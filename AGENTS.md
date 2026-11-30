@@ -1,0 +1,13 @@
+# gram
+
+A desktop app that replaces Grammarly. It helps you improve what you type in any text field without getting in your way. Bring your own AI subscription, or download a model and run it locally. Visual style follows the Hex STT aesthetic.
+
+## Agent skills
+
+### Issue tracker
+
+Issues live in Linear (team `GRAM`), reached through T3 Code's issue tools. See `docs/agents/issue-tracker.md`.
+
+### Domain docs
+
+Single-context: one `CONTEXT.md` + `docs/adr/` at the repo root. See `docs/agents/domain.md`.
