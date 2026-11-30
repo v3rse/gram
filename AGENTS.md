@@ -8,6 +8,10 @@ A desktop app that replaces Grammarly. It helps you improve what you type in any
 
 Issues live in Linear (team `GRAM`), reached through T3 Code's issue tools. See `docs/agents/issue-tracker.md`.
 
+### Triage labels
+
+Default vocabulary: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`, applied as Linear labels. See `docs/agents/triage-labels.md`.
+
 ### Domain docs
 
 Single-context: one `CONTEXT.md` + `docs/adr/` at the repo root. See `docs/agents/domain.md`.

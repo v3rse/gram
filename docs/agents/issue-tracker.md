@@ -4,7 +4,7 @@ Issues and specs for this repo live in Linear, team `GRAM`. Agents reach Linear 
 
 ## Tools
 
-- Create: `create_issue` (title, body, labels)
+- Create: `create_issue` (title, body, labels; triage labels come from `triage-labels.md`)
 - Read: `read_issue` (by key such as `GRAM-12`, or by URL)
 - Comment: `comment_on_issue`
 - Change state: `set_issue_state` (`read_issue` lists the valid states)
