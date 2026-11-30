@@ -1,0 +1,28 @@
+<!doctype html><html><body>
+<div style="overflow-x:auto">
+<svg viewBox="0 0 700 400" width="100%" style="max-width:700px;font-family:var(--font-sans);font-size:12px" xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="var(--muted-foreground)"/></marker></defs>
+<style>.b{fill:var(--card);stroke:var(--border)}.p{fill:none;stroke:var(--primary);stroke-width:1.5}.t{fill:var(--foreground)}.m{fill:var(--muted-foreground);font-size:11px}.h{font-weight:600}.l{stroke:var(--muted-foreground);stroke-width:1.2;fill:none;marker-end:url(#a)}.d{stroke-dasharray:4 3}</style>
+<!-- hotkey -->
+<rect class="b" x="10" y="20" width="150" height="54" rx="8"/><text class="t h" x="22" y="42">Hyprland key bind</text><text class="m" x="22" y="60">runs `gram trigger`</text>
+<path class="l" d="M160 47 H220"/><text class="m" x="168" y="40">D-Bus</text>
+<!-- daemon -->
+<rect class="p" x="222" y="10" width="270" height="250" rx="10"/><text class="t h" x="236" y="32">gram daemon (one Rust process, always on)</text>
+<rect class="b" x="236" y="46" width="242" height="46" rx="6"/><text class="t h" x="248" y="66">gram-core</text><text class="m" x="248" y="82">platform-free: flows, Corrections, UI state</text>
+<rect class="b" x="236" y="104" width="242" height="46" rx="6"/><text class="t h" x="248" y="124">gram-linux</text><text class="m" x="248" y="140">read · locate · replace (AT-SPI, Hyprland)</text>
+<rect class="b" x="236" y="162" width="242" height="40" rx="6"/><text class="t h" x="248" y="186">Pill, Review, Settings</text><text class="m" x="398" y="186">gram-shell · Rune</text>
+<rect class="b" x="236" y="212" width="242" height="38" rx="6"/><text class="t h" x="248" y="235">tagger (ONNX, in-process)</text>
+<path class="l" d="M357 92 V104"/>
+<!-- apps -->
+<rect class="b" x="540" y="90" width="150" height="54" rx="8"/><text class="t h" x="552" y="112">other apps</text><text class="m" x="552" y="130">Slack, Firefox, GTK…</text>
+<path class="l" d="M478 120 H540"/><text class="m" x="490" y="112">AT-SPI</text>
+<!-- fcitx -->
+<rect class="b" x="540" y="190" width="150" height="70" rx="8"/><text class="t h" x="552" y="212">fcitx5 process</text><text class="m" x="552" y="230">gram add-on (.so, C++)</text><text class="m" x="552" y="246">writes in Chromium/Electron</text>
+<path class="l" d="M478 140 C510 150 520 210 540 220"/><text class="m" x="496" y="190">D-Bus</text>
+<path class="l d" d="M615 190 V144"/>
+<!-- llama -->
+<rect class="b" x="236" y="300" width="242" height="54" rx="8"/><text class="t h" x="248" y="322">llama-server (sidecar)</text><text class="m" x="248" y="340">Rewrite model, started by daemon</text>
+<path class="l" d="M357 260 V300"/><text class="m" x="364" y="285">local socket</text>
+<rect class="b" x="10" y="140" width="150" height="54" rx="8"/><text class="t h" x="22" y="162">Settings window</text><text class="m" x="22" y="180">opens inside the daemon</text>
+<path class="l d" d="M160 167 H222"/>
+</svg></div></body></html>

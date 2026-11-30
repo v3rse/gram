@@ -1,0 +1,54 @@
+# gram v1 is a Rust daemon with a Rune shell behind two seams
+
+- Status: accepted (2026-11-30)
+- Ticket: GRAM-11 "Grilling: App stack for gram v1"
+- Inputs: GRAM-2 (text access research), GRAM-4 (Hex brief), GRAM-6 (text-access spike), `research/app-stack` branch (`docs/research/app-stack.md`, commit `90eff5d`)
+
+## Decision
+
+gram v1 is one always-on Rust **daemon**, started at login as a systemd user service. It is a Cargo workspace:
+
+| Crate | Job | May depend on |
+|---|---|---|
+| `gram-core` | Flows, Corrections, model calls, and UI *state* (what to show) | No platform or UI crate. The build fails if it imports one |
+| `gram-linux` | Text access on Linux: read, locate and replace through AT-SPI, the fcitx5 add-on and Hyprland | Linux crates (`zbus`, …) |
+| `gram-shell` | Draws the pill, the Review popup and the Settings window from the core's UI state | Rune, pinned to one commit |
+| `gram` | The binary: wires core, adapter and shell; CLI (`gram trigger`, …) | All of the above |
+
+Outside the daemon, only where they must be:
+
+- **fcitx5 add-on**: a thin C++ shared library loaded by fcitx5. It reports the selection and commits text the daemon sends over D-Bus. No gram logic lives in it.
+- **LLM helper**: the Rewrite model runs in a separate process (`llama-server` is the candidate). The Correction tagger runs inside the daemon and stays loaded. GRAM-10 picks the actual models and runtimes.
+
+**Trigger**: a Hyprland key bind runs `gram trigger` (with a flag for Review), which sends one D-Bus message to the daemon. The GlobalShortcuts portal may come later.
+
+**Settings** opens as a second window inside the daemon, created on open and destroyed on close.
+
+**Warm pill**: keep the GPU surface for 5 minutes after the pill hides, then release it, as Hex does. The timeout is tuned from measurements.
+
+**Fallback toolkit**: if Rune becomes too costly, rewrite `gram-shell` with gtk4-rs + gtk4-layer-shell (what Superwhisper's Linux indicator ships). Nothing else changes.
+
+## Why
+
+- **Rust**: the spike's adapter is already Rust (`zbus`), and the tagger runtimes (`ort`, `tract`) and Harper are Rust. The user wants to learn Rust.
+- **Two seams**: text access (the map's standing rule) and drawing (core emits state, shell renders) keep `gram-core` free of OS and toolkit code, so a macOS port replaces only `gram-linux` and, if needed, `gram-shell`.
+- **Rune**: the only candidate with a layer-shell overlay (no focus, click-through) *and* a macOS non-activating panel built in. It draws the Hex pill that gram's look follows, and Hex proves it on Hyprland.
+- **Thin C++ add-on**: fcitx5's add-on API is C++, so a C++ layer exists either way. fcitx5 handles every keystroke on the desktop, so gram bugs must not run inside it.
+- **LLM out of process**: a crash or out-of-memory stays out of the daemon, the model can be unloaded when idle, and `llama-server` speaks the same OpenAI-style API as bring-your-own providers. The cost is about 1 ms per call.
+- **CLI trigger**: works on any Hyprland setup today. The portal still needs a bind in Hyprland config, so it adds little for v1.
+
+## Considered
+
+- **Tauri v2**: no layer-shell; a hidden webview costs about 200 MB idle on Linux. Handy uses it with a GTK3 layer-shell hack.
+- **Qt Quick (C++) + LayerShellQt**: strong and how Omarchy's apps are built, but it puts a C++/Rust boundary through the app.
+- **iced + `iced_exwlshell`**: works on Linux, no macOS panel, third-party layer-shell crate with frequent breaking changes.
+- **gtk4-rs + gtk4-layer-shell**: mature and light (about 25 MB for Superwhisper's indicator), but no macOS story and harder Rust. Kept as the fallback.
+- **Slint, egui**: no layer-shell support of their own.
+- **Raw smithay-client-toolkit + wgpu**: full control, but text, layout and input are all ours.
+
+## Consequences
+
+- Rune is pre-release and git-only, and takes no pull requests. gram's root `Cargo.toml` must repeat Rune's `[patch]` entries (8 at current `dev`). Upgrades are deliberate, one pinned commit at a time.
+- Rune's MIT notice ships in gram's third-party licence file, like every dependency's. gram copies no code, sounds or images from Hex, Handy or Superwhisper.
+- On Hyprland, any layer surface that accepts keys takes focus away from the target field, and gram can only write to the focused field. How Review receives Enter / Shift+Enter is a separate prototype (fcitx5 key filter first, then temporary Hyprland binds, then a focus-taking popup).
+- First-frame time for the pill (warm and after a GPU release) is unmeasured. The Rune shell spike measures it.
