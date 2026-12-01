@@ -53,3 +53,9 @@ _Avoid_: guarded text, safe text
 Where the model that does a job runs: on the user's machine (local), or at a service the user brings, such as an API key or an installed OpenCode. Corrections always run locally; the user picks the provider for Rewrites.
 
 _Avoid_: backend, engine (when the provider is meant)
+
+## Tone
+
+The style a Rewrite aims for, picked from a fixed set: Concise, Friendly or Formal. gram starts with the tone the user picked last.
+
+_Avoid_: style, voice, mode
