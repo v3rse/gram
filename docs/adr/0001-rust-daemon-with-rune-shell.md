@@ -53,3 +53,26 @@ Outside the daemon, only where they must be:
 - Rune's MIT notice ships in gram's third-party licence file, like every dependency's. gram copies no code, sounds or images from Hex, Handy or Superwhisper.
 - On Hyprland, any layer surface that accepts keys takes focus away from the target field, and gram can only write to the focused field. So Review takes no keyboard input. While Review is open, the fcitx5 add-on catches Enter and Shift+Enter in the input context that had focus, and sends them to the daemon over D-Bus. The GRAM-12 spike passed this in Chromium, Electron, Firefox, GTK3 and GTK4. Fields with no fcitx5 input context (for example Qt5) get no Review keys.
 - The GRAM-12 spike measured the pill's first visible change after `gram trigger` at about 15–75 ms (p50–p95), warm or after a surface release, on a 60 Hz screen. The first pill after the daemon starts takes about 150–170 ms. This is accepted. gram's Hyprland setup adds a `no_anim` layer rule for the pill, so Hyprland's fade doesn't stack on the spring.
+
+## Amendment: one platform adapter (2026-12-01)
+
+- Ticket: GRAM-20 "Grilling: First run and packaging for testers"
+- Input: `research/first-run` branch (`docs/research/first-run.md`, commit `f5d481a`)
+
+The text-access seam widens into **one platform adapter**. `gram-core` reaches the OS only through seven jobs, and `gram-linux` is v1's adapter for Omarchy:
+
+| Job | What the core asks for | v1 on Omarchy |
+|---|---|---|
+| Text access | Read, locate, replace, watch (unchanged) | AT-SPI, the fcitx5 add-on, Hyprland window origin |
+| Setup | A list of steps, each with a check, a fix, whether it needs an app restart, and a reset | Accessibility flags, fcitx5 add-on, `hypr.lua`, `.desktop` overrides |
+| Keys | Install gram's binds, read their labels, catch keys while a card is open | Hyprland binds, fcitx5 add-on |
+| App identity | Name and identify the focused app | Hyprland window class |
+| Secrets | Store and read API keys | Secret Service, else a `0600` file |
+| Autostart | Launch at login on or off | systemd user unit |
+| Updates | Install a verified build and restart | Switch the `~/.local/share/gram/versions/current` symlink, restart the daemon and fcitx5 |
+
+The core keeps everything that is the same on every OS: the update check, download and signature check, the Settings and Setup pages, the model and provider layer, and where surfaces go (from field bounds). `gram-shell` (Rune) still draws on every OS.
+
+**Why**: GRAM-20 found that first run, updates and key storage are as platform-specific as text access. A macOS or Windows port should replace one adapter, and nothing in the core should name Hyprland, fcitx5 or systemd.
+
+**Changes to the Decision above**: the daemon is installed per user under `~/.local`, not by a system package, so gram can update itself (GRAM-20). The fcitx5 add-on loads from `~/.local/share/fcitx5/addon/`.
