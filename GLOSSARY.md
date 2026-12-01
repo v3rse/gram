@@ -14,9 +14,21 @@ _Avoid_: rephrase, generate
 
 ## Text access
 
-gram's ability to reach the field the user is typing in, inside another app. It is exactly three jobs: read the text, locate part of it on screen, and replace part of it. Everything gram does in other apps goes through these three jobs.
+gram's ability to reach the field the user is typing in, inside another app. It is exactly four jobs: read the text, locate part of it (or the whole field) on screen, replace part of it, and watch for a change of focus or text. Watch only says that something may have changed and carries no text; gram then reads to confirm. Everything gram does in other apps goes through these four jobs.
 
 _Avoid_: injection, hooking, scraping
+
+## On-request
+
+The trigger mode where gram does nothing until the user presses its hotkey, then checks the focused field or selection. Always available.
+
+_Avoid_: manual mode
+
+## Always-on
+
+The opt-in trigger mode where gram watches the focused field, checks the text when the user pauses typing, and shows that it found Corrections without changing anything. The user still triggers gram to apply or review them. Off by default.
+
+_Avoid_: live mode, background checking, autocorrect
 
 ## Apply-and-undo
 
