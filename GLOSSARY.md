@@ -42,9 +42,21 @@ The flow where gram shows the proposed Corrections and the user accepts or rejec
 
 _Avoid_: popup, suggestion mode
 
+## Dictionary
+
+The user's own list of words that gram treats as correct and never changes. Its words are **Protected text**.
+
+_Avoid_: word list, custom words, vocabulary
+
+## Blocklist
+
+The apps gram never reads, whether the user triggers it or **Always-on** is enabled. Password fields are never read in any app, whether or not the app is listed.
+
+_Avoid_: denylist, excluded apps, ignore list
+
 ## Protected text
 
-Text gram never changes, whatever an engine proposes: names, numbers, URLs, email addresses, code, Markdown marks, and words in the user's dictionary. A Correction that touches protected text is dropped.
+Text gram never changes, whatever an engine proposes: names, numbers, URLs, email addresses, code, Markdown marks, and words in the user's **Dictionary**. A Correction that touches protected text is dropped.
 
 _Avoid_: guarded text, safe text
 
