@@ -29,3 +29,15 @@ _Avoid_: auto-fix, autocorrect
 The flow where gram shows the proposed Corrections and the user accepts or rejects each one. The user chooses Review or Apply-and-undo with a keystroke each time they trigger gram.
 
 _Avoid_: popup, suggestion mode
+
+## Protected text
+
+Text gram never changes, whatever an engine proposes: names, numbers, URLs, email addresses, code, Markdown marks, and words in the user's dictionary. A Correction that touches protected text is dropped.
+
+_Avoid_: guarded text, safe text
+
+## Provider
+
+Where the model that does a job runs: on the user's machine (local), or at a service the user brings, such as an API key or an installed OpenCode. Corrections always run locally; the user picks the provider for Rewrites.
+
+_Avoid_: backend, engine (when the provider is meant)
