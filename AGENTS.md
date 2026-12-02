@@ -12,6 +12,10 @@ Issues live in Linear (team `GRAM`), reached through T3 Code's issue tools. See 
 
 Default vocabulary: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`, applied as Linear labels. See `docs/agents/triage-labels.md`.
 
+### Implementing
+
+Before building anything, read `docs/agents/implementing.md`: which model does each job through T3 Code's delegation, what to do when a provider runs out of quota, and the rules for using the live desktop.
+
 ### Domain docs
 
 Single-context: one `GLOSSARY.md` + `docs/adr/` at the repo root. See `docs/agents/domain.md`.
