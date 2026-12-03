@@ -1,0 +1,101 @@
+# Updates
+
+gram looks for a newer build once a day. It never installs one on its own. Settings → General has the check (on unless `update_check` is false) and, when a build has passed the signature check, an Install button.
+
+## What a release contains
+
+A release on GitHub has these files for Linux x86-64:
+
+- `gram-<version>-x86_64-unknown-linux-gnu.tar.gz`, the bundle
+- the same name with `.sha256`, the SHA-256 of the bundle (for the unsigned first install)
+- the same name with `.manifest`, the signed manifest
+- the same name with `.manifest.sig`, a 64-byte ed25519 signature over the manifest file
+- `install.sh`, stamped with the release's version, and with the public key once signed
+
+The manifest is exactly these bytes, including the newlines:
+
+```
+gram-release-v1
+<version>
+<lowercase hex SHA-256 of the bundle>
+```
+
+`<version>` is the text of the bundle's `VERSION` file, without a leading `v`. The version and the SHA-256 come from the manifest and from nowhere else. The GitHub tag is not signed and is not used. A manifest that is signed but not in this exact form is refused.
+
+The order is always the same:
+
+1. Verify the manifest signature under the public key compiled into gram (or configured for `install.sh`). A missing signature, a wrong key or a changed byte stops here. Nothing large is downloaded.
+2. Compare the manifest's version with the running one. An older or equal version is not offered.
+3. Stream the bundle into a private file and hash it as it arrives. The file is kept only when the hash is the manifest's SHA-256.
+4. Give `tar` exactly those bytes, and only after step 3.
+
+`scripts/build-release.sh` writes `VERSION` from `gram version` (the version compiled into the binary). It does not assume `0.1.0`.
+
+The check uses `ed25519-dalek` 2.2 (`verify_strict`) and `curve25519-dalek` 4.1.3. That curve crate has an AVX-512 bug (RUSTSEC-2026-0620) that is compiled only on nightly. gram's toolchain is stable, so that backend is not in the build. A wrong answer from it would reject a signature, not accept a forged one.
+
+## The signing key
+
+The private key stays with you. It is not in this repository and it is not written by the build unless you pass it in.
+
+Generate a key once, on your own machine:
+
+```sh
+openssl genpkey -algorithm Ed25519 -out gram-release-key.pem
+openssl pkey -in gram-release-key.pem -pubout -out data/update-public-key
+```
+
+Commit `data/update-public-key` (the public key only). Lines that start with `#` in that file are comments. Keep `gram-release-key.pem` off the repo, off CI logs, and off any machine you do not trust with releases.
+
+Put the same private key in the secret `GRAM_SIGNING_KEY` of the GitHub environment `release`, and protect that environment (required reviewers, tags only). The workflow has three kinds of job:
+
+- `checks` runs on every push and pull request. `release-bundle` runs on pushes to `main` and pushes of tags. It builds the unsigned bundle and stamped `install.sh`. Both jobs run without the signing key.
+- `sign-release` is the only job with the secret. It runs only on a tag of `v3rse/gram`, in the `release` environment, and never on a pull request. It signs what `release-bundle` built.
+
+Before it signs the bundle, `sign-release` proves the key matches the one in the binary it is about to release:
+
+1. `scripts/check-signing-key.sh sign` signs a fixture message with the secret key.
+2. `scripts/check-signing-key.sh verify` unpacks `gram` from the bundle, exactly as it ships, and runs `gram verify-signature` on that fixture. gram checks it with the public key compiled into it. This step has no secret in its environment.
+
+If the binary holds no key, or another key, the job stops. The check asks the binary, so a comment in the key file or a `GRAM_UPDATE_PUBLIC_KEY` build setting cannot make it pass by mistake. The fixture is not a manifest, so an updater refuses it.
+
+`scripts/sign-release.sh` writes `<bundle>.manifest` and `<bundle>.manifest.sig`, and writes the public key into the copy of `install.sh` it is given. It passes the key to openssl on standard input and turns shell tracing off. Sign a bundle locally the same way:
+
+```sh
+GRAM_SIGNING_KEY="$(cat gram-release-key.pem)" scripts/sign-release.sh target/release-bundle/gram-0.1.0-x86_64-unknown-linux-gnu.tar.gz target/release-bundle/install.sh
+```
+
+`scripts/check-release-signature.sh` signs a throwaway file with a throwaway key it deletes. It checks the signing script, not the release.
+
+## Install on click
+
+The check downloads into `$XDG_DATA_HOME/gram/incoming` (or `~/.local/share/gram/incoming`), a directory only you can use. The daemon only follows HTTPS. A loopback stub is a test seam, not a production URL. The default URL is the public GitHub latest-release API. Metadata, the manifest and the signature are small and time-limited. The bundle is written to disk as it arrives, never held in memory, and is limited in size and time.
+
+A download lives only while an offer points at it. It is removed when a later check replaces or withdraws the offer, when you turn the check off, after an install, and when gram starts. A check that fails or cannot confirm the offer withdraws it. The time of the last check is stored, so restarting gram does not look again until a day has passed.
+
+Settings shows the offer's version. The Install button sends that version and the SHA-256 back. If a later check has replaced or withdrawn the offer, the click installs nothing and Settings shows what is offered now.
+
+Clicking Install asks the platform to do this, holding the lock `gram/install.lock` that `install.sh` also takes:
+
+1. Open the bundle once and hash that open file. It must be the signed digest.
+2. Refuse a build that is not newer than the version `versions/current` points at.
+3. Unpack the bundle, feeding `tar` those bytes on its standard input, into `versions/<version>`. An existing directory of that version is reused only when its `.archive-sha256` file names the same digest. A directory that `current` or `previous` points at is never deleted.
+4. Point `versions/current` at it and `versions/previous` at the one it replaced.
+5. Start a transient systemd unit that restarts `gram.service` and `omarchy-fcitx5.service`. Both restarts always run. If either fails, the unit points `current` back at the old version (both directories stay on disk), restarts both again, and writes the outcome to `gram/update-outcome`. gram then shows "gram could not finish the update" and keeps the offer.
+
+`~/.local/bin/gram` and the fcitx5 descriptor already go through `current`, so they do not need a new path. The add-on `.so` and the ONNX Runtime library live inside the version directory and change with the symlink.
+
+The Rewrite runtime is separate. It stays in `rewrite/runtime/llama-b12867-vulkan` (and the model beside it, under its own revision directory). A gram update does not replace those files. A later runtime is a new directory next to the old one.
+
+## After a restart
+
+On start, gram reads the loaded add-on's version. When that version is present and is not the one this gram was built with, gram shows:
+
+```
+gram was updated. Press Super+. to finish
+```
+
+A missing add-on does not show that notice. Setup reports a missing add-on on its own.
+
+The first install script checks the signature only when a public key is configured (`GRAM_UPDATE_PUBLIC_KEY`, or the key embedded in a signed release's `install.sh`). With a key, it downloads the manifest and the signature first, verifies them, takes the version and the SHA-256 from the manifest, and only then reads the bundle. It refuses to install an older version over a newer one. A copy of the script with no key still checks the SHA-256, which is the GRAM-44 install.
+
+Every download in the script is HTTPS only, including redirects, and has a size and time limit. The script works in one private directory and unpacks the file it hashed. It takes the same lock as the updater. The release build stamps `install.sh` with its own version, so the default URL is the bundle of the release that shipped it. A copy that no release stamped needs `GRAM_URL`.

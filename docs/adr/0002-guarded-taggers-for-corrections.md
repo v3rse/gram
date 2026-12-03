@@ -40,5 +40,5 @@ The local LLM (Qwen3.5-0.8B on `llama-server`) is for Rewrites only.
 - v1 catches about 60% of seeded errors (23 of 38). Expect testers to notice misses, mostly past tense in stories.
 - gram's third-party licence file keeps Proofbird's `NOTICE`, credits Wikipedia (CC BY-SA 4.0), and the About page credits Proofbird, as its model card asks.
 - Building gram's own tagger (data pipeline, training, an independent test set) is about 3–5 weeks for one developer and needs a rented GPU. It blocks the public release, not tester builds.
-- The "both dictionaries" spelling rule and the merge rule come from small test sets. Check them again on real typing. Some Corrections depend on each other; accepting only one could leave a new error. Check this when Review is built.
+- The "both dictionaries" spelling rule and the merge rule come from small test sets. Check them again on real typing. Some Corrections depend on each other; accepting only one could leave a new error. Check this when Review is built. (Checked in GRAM-35: one pair needed linking, an article and the word after it. See `docs/review-dependencies.md`.)
 - Timings came from Python. The Rust build should be at least as fast, but measure it.

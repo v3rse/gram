@@ -1,0 +1,1366 @@
+use std::{pin::pin, time::Duration};
+
+use futures::{FutureExt, channel::mpsc, executor::block_on};
+use gram_core::testing::{
+    FakeClock, FakeCorrector, FakeField, FakePlatformAdapter, TimedCorrection,
+};
+use gram_core::{CaughtKey, Command, Core, Correction, SurfaceState, Trigger};
+
+#[test]
+fn fix_applies_two_corrections_in_one_undo_step() {
+    let mut field = FakeField::new("Keep teh dog runing today.");
+    field.selection = Some(5..19);
+    let adapter = FakePlatformAdapter::new(field);
+    let corrector = FakeCorrector::new([
+        Correction::new(0..3, "the"),
+        Correction::new(8..14, "running"),
+    ]);
+    let mut core = Core::new(adapter.clone(), corrector, FakeClock::default());
+    let mut surfaces = Vec::new();
+
+    let (commands, inbox) = mpsc::unbounded();
+    commands
+        .unbounded_send(Command::Trigger(Trigger::Fix))
+        .unwrap();
+    {
+        let mut run = pin!(core.run(inbox, |surface| surfaces.push(surface)));
+        assert!(run.as_mut().now_or_never().is_none());
+    }
+
+    assert!(matches!(
+        surfaces.last(),
+        Some(SurfaceState::Applied { .. })
+    ));
+    assert_eq!(surfaces.last().unwrap().label().as_deref(), Some("2 fixed"));
+    assert_eq!(
+        adapter.field_text().as_deref(),
+        Some("Keep the dog running today.")
+    );
+
+    adapter.undo_last_replace();
+    assert_eq!(
+        adapter.field_text().as_deref(),
+        Some("Keep teh dog runing today.")
+    );
+}
+
+#[test]
+fn an_interrupted_fix_reports_and_undoes_only_the_applied_corrections() {
+    let adapter = FakePlatformAdapter::new(wide_field(100.0, "Keep teh dog runing today."));
+    let corrector = FakeCorrector::new([
+        Correction::new(5..8, "the"),
+        Correction::new(13..19, "running"),
+    ]);
+    let mut core = Core::new(adapter.clone(), corrector, FakeClock::default());
+    let mut surfaces = Vec::new();
+    let (commands, inbox) = mpsc::unbounded();
+
+    {
+        let mut run = pin!(core.run(inbox, |surface| surfaces.push(surface)));
+        adapter.limit_next_replace(1);
+        commands
+            .unbounded_send(Command::Trigger(Trigger::Fix))
+            .unwrap();
+        assert!(run.as_mut().now_or_never().is_none());
+        assert_eq!(
+            adapter.field_text().as_deref(),
+            Some("Keep the dog runing today.")
+        );
+
+        assert!(adapter.press_key(CaughtKey::Undo));
+        assert!(run.as_mut().now_or_never().is_none());
+        assert_eq!(
+            adapter.field_text().as_deref(),
+            Some("Keep teh dog runing today.")
+        );
+    }
+
+    assert_eq!(
+        surfaces[1].label().as_deref(),
+        Some("1 fixed · Stopped early")
+    );
+    assert_eq!(adapter.replace_count(), 2);
+}
+
+#[test]
+fn a_post_commit_failure_on_a_single_edit_is_never_treated_as_a_clean_success() {
+    use std::sync::Mutex;
+
+    use gram_core::Notice;
+    use gram_core::platform::PlatformError;
+
+    let adapter = FakePlatformAdapter::new(wide_field(100.0, "teh dog"));
+    let corrector = FakeCorrector::new([Correction::new(0..3, "the")]);
+    let mut core = Core::new(adapter.clone(), corrector, FakeClock::default());
+    let surfaces = Mutex::new(Vec::new());
+    let (commands, inbox) = mpsc::unbounded();
+    {
+        let mut run = pin!(core.run(inbox, |surface| surfaces.lock().unwrap().push(surface)));
+        // Post-commit failure on a single-edit Fix marks it interrupted, never a clean "1 fixed".
+        adapter.fail_next_replace_after(1, PlatformError::Changed);
+        commands
+            .unbounded_send(Command::Trigger(Trigger::Fix))
+            .unwrap();
+        assert!(run.as_mut().now_or_never().is_none());
+        assert_eq!(
+            surfaces.lock().unwrap().last().unwrap().label().as_deref(),
+            Some("1 fixed · Stopped early")
+        );
+
+        // Post-commit failure on a 1-edit Undo reports UndoPartlyApplied, never Idle.
+        adapter.fail_next_replace_after(1, PlatformError::Changed);
+        assert!(adapter.press_key(CaughtKey::Undo));
+        assert!(run.as_mut().now_or_never().is_none());
+        assert!(matches!(
+            surfaces.lock().unwrap().last(),
+            Some(SurfaceState::Notice {
+                notice: Notice::UndoPartlyApplied,
+                ..
+            })
+        ));
+    }
+}
+
+#[test]
+fn fix_refuses_to_replace_after_the_field_changes() {
+    let adapter = FakePlatformAdapter::new(FakeField::new("teh dog"));
+    let clock = FakeClock::default();
+    let delay = Duration::from_secs(1);
+    let corrector = FakeCorrector::scripted(
+        clock.clone(),
+        [TimedCorrection {
+            after: delay,
+            result: Ok(Correction::new(0..3, "the")),
+        }],
+    );
+    let mut core = Core::new(adapter.clone(), corrector, clock.clone());
+    let mut surfaces = Vec::new();
+
+    {
+        let (commands, inbox) = mpsc::unbounded();
+        commands
+            .unbounded_send(Command::Trigger(Trigger::Fix))
+            .unwrap();
+        let mut run = pin!(core.run(inbox, |surface| surfaces.push(surface)));
+        assert!(run.as_mut().now_or_never().is_none());
+
+        // The covered span still matches. A change elsewhere must still stop the write.
+        adapter.set_field_text("teh dog barked");
+        clock.advance(delay);
+        assert!(run.as_mut().now_or_never().is_none());
+        drop(commands);
+        block_on(run);
+    }
+
+    assert_eq!(
+        surfaces.last().unwrap().label().as_deref(),
+        Some("Text changed. Press again.")
+    );
+    assert_eq!(adapter.field_text().as_deref(), Some("teh dog barked"));
+}
+
+#[test]
+fn dropping_a_pending_fix_keeps_the_original_field_text() {
+    let adapter = FakePlatformAdapter::new(FakeField::new("teh dog is runing"));
+    let clock = FakeClock::default();
+    let delay = Duration::from_secs(1);
+    let corrector = FakeCorrector::scripted(
+        clock.clone(),
+        [
+            TimedCorrection {
+                after: Duration::ZERO,
+                result: Ok(Correction::new(0..3, "the")),
+            },
+            TimedCorrection {
+                after: delay,
+                result: Ok(Correction::new(11..17, "running")),
+            },
+        ],
+    );
+    let mut core = Core::new(adapter.clone(), corrector, clock.clone());
+    let mut surfaces = Vec::new();
+
+    {
+        let (commands, inbox) = mpsc::unbounded();
+        commands
+            .unbounded_send(Command::Trigger(Trigger::Fix))
+            .unwrap();
+        let mut run = pin!(core.run(inbox, |surface| surfaces.push(surface)));
+        assert!(run.as_mut().now_or_never().is_none());
+    }
+    clock.advance(delay);
+
+    assert_eq!(surfaces, [SurfaceState::Busy { placement: None }]);
+    assert_eq!(adapter.field_text().as_deref(), Some("teh dog is runing"));
+}
+
+#[test]
+fn a_new_trigger_cancels_the_running_job_and_starts_a_new_one() {
+    let adapter = FakePlatformAdapter::new(FakeField::new("teh dog"));
+    let clock = FakeClock::default();
+    let half_delay = Duration::from_millis(500);
+    let corrector = FakeCorrector::scripted(
+        clock.clone(),
+        [TimedCorrection {
+            after: half_delay * 2,
+            result: Ok(Correction::new(0..3, "the")),
+        }],
+    );
+    let mut core = Core::new(adapter.clone(), corrector, clock.clone());
+    let (commands, inbox) = mpsc::unbounded();
+    let mut surfaces = Vec::new();
+
+    {
+        let mut run = pin!(core.run(inbox, |surface| surfaces.push(surface)));
+        commands
+            .unbounded_send(Command::Trigger(Trigger::Fix))
+            .unwrap();
+        assert!(run.as_mut().now_or_never().is_none());
+
+        clock.advance(half_delay);
+        commands
+            .unbounded_send(Command::Trigger(Trigger::Fix))
+            .unwrap();
+        assert!(run.as_mut().now_or_never().is_none());
+
+        clock.advance(half_delay);
+        assert!(run.as_mut().now_or_never().is_none());
+        assert_eq!(adapter.field_text().as_deref(), Some("teh dog"));
+        assert_eq!(adapter.replace_count(), 0);
+
+        clock.advance(half_delay);
+        assert!(run.as_mut().now_or_never().is_none());
+    }
+
+    assert_eq!(adapter.field_text().as_deref(), Some("the dog"));
+    assert_eq!(adapter.replace_count(), 1);
+    assert!(matches!(
+        surfaces.as_slice(),
+        [
+            SurfaceState::Busy { placement: None },
+            SurfaceState::Busy { placement: None },
+            SurfaceState::Applied { .. }
+        ]
+    ));
+}
+
+#[test]
+fn a_new_trigger_lets_an_in_flight_replace_finish() {
+    let adapter = FakePlatformAdapter::new(FakeField::new("teh dog"));
+    let finish_write = adapter.hold_next_replace();
+    let corrector = FakeCorrector::new([Correction::new(0..3, "the")]);
+    let mut core = Core::new(adapter.clone(), corrector, FakeClock::default());
+    let (commands, inbox) = mpsc::unbounded();
+    let mut run = pin!(core.run(inbox, |_| {}));
+
+    commands
+        .unbounded_send(Command::Trigger(Trigger::Fix))
+        .unwrap();
+    assert!(run.as_mut().now_or_never().is_none());
+    assert_eq!(adapter.field_text().as_deref(), Some("teh dog"));
+
+    commands
+        .unbounded_send(Command::Trigger(Trigger::Review))
+        .unwrap();
+    assert!(run.as_mut().now_or_never().is_none());
+    let _ = finish_write.send(());
+    assert!(run.as_mut().now_or_never().is_none());
+
+    assert_eq!(adapter.field_text().as_deref(), Some("the dog"));
+}
+
+#[test]
+fn escape_caught_by_the_adapter_stops_a_pending_fix() {
+    let adapter = FakePlatformAdapter::new(wide_field(100.0, "teh dog"));
+    let clock = FakeClock::default();
+    let delay = Duration::from_secs(1);
+    let corrector = FakeCorrector::scripted(
+        clock.clone(),
+        [TimedCorrection {
+            after: delay,
+            result: Ok(Correction::new(0..3, "the")),
+        }],
+    );
+    let mut core = Core::new(adapter.clone(), corrector, clock.clone());
+    let (commands, inbox) = mpsc::unbounded();
+    let mut surfaces = Vec::new();
+
+    {
+        let mut run = pin!(core.run(inbox, |surface| surfaces.push(surface)));
+        commands
+            .unbounded_send(Command::Trigger(Trigger::Fix))
+            .unwrap();
+        assert!(run.as_mut().now_or_never().is_none());
+
+        assert!(adapter.press_key(CaughtKey::Escape));
+        assert!(run.as_mut().now_or_never().is_none());
+        assert!(!adapter.press_key(CaughtKey::Escape));
+        clock.advance(delay);
+        assert!(run.as_mut().now_or_never().is_none());
+    }
+
+    assert_eq!(adapter.field_text().as_deref(), Some("teh dog"));
+    assert!(matches!(
+        surfaces.as_slice(),
+        [
+            SurfaceState::Busy { placement: Some(_) },
+            SurfaceState::Idle
+        ]
+    ));
+}
+
+#[test]
+fn apply_catches_undo_before_four_seconds_and_releases_it_at_the_deadline() {
+    let adapter = FakePlatformAdapter::new(wide_field(100.0, "runing dog"));
+    let clock = FakeClock::default();
+    let corrector = FakeCorrector::new([Correction::new(0..6, "running")]);
+    let mut core = Core::new(adapter.clone(), corrector, clock.clone());
+    let (commands, inbox) = mpsc::unbounded();
+    let mut surfaces = Vec::new();
+
+    {
+        let mut run = pin!(core.run(inbox, |surface| surfaces.push(surface)));
+        commands
+            .unbounded_send(Command::Trigger(Trigger::Fix))
+            .unwrap();
+        assert!(run.as_mut().now_or_never().is_none());
+
+        clock.advance(Duration::from_millis(3999));
+        assert!(run.as_mut().now_or_never().is_none());
+        assert!(adapter.press_key(CaughtKey::Undo));
+        assert!(run.as_mut().now_or_never().is_none());
+        assert_eq!(adapter.field_text().as_deref(), Some("runing dog"));
+        assert!(!adapter.press_key(CaughtKey::Undo));
+
+        commands
+            .unbounded_send(Command::Trigger(Trigger::Fix))
+            .unwrap();
+        assert!(run.as_mut().now_or_never().is_none());
+        clock.advance(Duration::from_secs(4));
+        assert!(run.as_mut().now_or_never().is_none());
+        assert!(!adapter.press_key(CaughtKey::Undo));
+
+        commands
+            .unbounded_send(Command::CaughtKey(CaughtKey::Undo))
+            .unwrap();
+        assert!(run.as_mut().now_or_never().is_none());
+        assert_eq!(adapter.field_text().as_deref(), Some("running dog"));
+        assert!(!adapter.press_key(CaughtKey::Undo));
+    }
+
+    assert!(matches!(
+        surfaces.as_slice(),
+        [
+            SurfaceState::Busy { placement: Some(_) },
+            SurfaceState::Applied { .. },
+            SurfaceState::Idle,
+            SurfaceState::Busy { placement: Some(_) },
+            SurfaceState::Applied { .. },
+            SurfaceState::Idle
+        ]
+    ));
+}
+
+#[test]
+fn applied_capsule_is_gone_by_its_deadline_during_a_new_field_lookup() {
+    use gram_core::platform::FieldGeometry;
+
+    let bounds = rect(140.0, 100.0, 220.0, 20.0);
+    let window = rect(0.0, 0.0, 600.0, 400.0);
+    let mut field = FakeField::new("teh dog");
+    field.geometry = Some(FieldGeometry {
+        bounds: Some(bounds),
+        visible_bounds: Some(bounds),
+        caret: None,
+        window,
+        work_area: window,
+    });
+    let adapter = FakePlatformAdapter::new(field);
+    let clock = FakeClock::default();
+    let corrector = FakeCorrector::new([Correction::new(0..3, "the")]);
+    let mut core = Core::new(adapter.clone(), corrector, clock.clone());
+    let (commands, inbox) = mpsc::unbounded();
+    let mut surfaces = Vec::new();
+
+    {
+        let mut run = pin!(core.run(inbox, |surface| surfaces.push(surface)));
+        commands
+            .unbounded_send(Command::Trigger(Trigger::Fix))
+            .unwrap();
+        assert!(run.as_mut().now_or_never().is_none());
+
+        clock.advance(Duration::from_millis(3999));
+        let _resume = adapter.pause_next_locate();
+        commands
+            .unbounded_send(Command::Trigger(Trigger::Fix))
+            .unwrap();
+        assert!(run.as_mut().now_or_never().is_none());
+
+        clock.advance(Duration::from_millis(1));
+        assert!(run.as_mut().now_or_never().is_none());
+        assert_eq!(adapter.read_count(), 1);
+    }
+
+    assert!(matches!(
+        surfaces.as_slice(),
+        [
+            SurfaceState::Busy { placement: Some(_) },
+            SurfaceState::Applied {
+                placement: Some(_),
+                ..
+            },
+            SurfaceState::Idle | SurfaceState::Busy { placement: None },
+        ]
+    ));
+}
+
+#[test]
+fn undo_refuses_to_replace_after_the_field_changes() {
+    let adapter = FakePlatformAdapter::new(wide_field(100.0, "teh dog"));
+    let corrector = FakeCorrector::new([Correction::new(0..3, "the")]);
+    let clock = FakeClock::default();
+    let mut core = Core::new(adapter.clone(), corrector, clock.clone());
+    let (commands, inbox) = mpsc::unbounded();
+    let mut surfaces = Vec::new();
+
+    {
+        let mut run = pin!(core.run(inbox, |surface| surfaces.push(surface)));
+        commands
+            .unbounded_send(Command::Trigger(Trigger::Fix))
+            .unwrap();
+        assert!(run.as_mut().now_or_never().is_none());
+
+        // The corrected span still matches. Undo must check the rest of the snapshot.
+        adapter.set_field_text("the dog barked");
+        assert!(adapter.press_key(CaughtKey::Undo));
+        assert!(run.as_mut().now_or_never().is_none());
+        assert!(!adapter.press_key(CaughtKey::Undo));
+
+        clock.advance(Duration::from_secs(2));
+        assert!(run.as_mut().now_or_never().is_none());
+    }
+
+    assert_eq!(adapter.field_text().as_deref(), Some("the dog barked"));
+    assert_eq!(
+        surfaces[surfaces.len() - 2].label().as_deref(),
+        Some("Undo skipped. Text changed.")
+    );
+    assert_eq!(surfaces.last(), Some(&SurfaceState::Idle));
+}
+
+#[test]
+fn changing_focus_dismisses_the_apply_flash() {
+    let adapter = FakePlatformAdapter::new(wide_field(100.0, "teh dog"));
+    let corrector = FakeCorrector::new([Correction::new(0..3, "the")]);
+    let mut core = Core::new(adapter.clone(), corrector, FakeClock::default());
+    let (commands, inbox) = mpsc::unbounded();
+    let mut surfaces = Vec::new();
+
+    {
+        let mut run = pin!(core.run(inbox, |surface| surfaces.push(surface)));
+        commands
+            .unbounded_send(Command::Trigger(Trigger::Fix))
+            .unwrap();
+        assert!(run.as_mut().now_or_never().is_none());
+
+        adapter.set_focused_field(Some(FakeField::new("the dog")));
+        assert!(run.as_mut().now_or_never().is_none());
+        commands
+            .unbounded_send(Command::CaughtKey(CaughtKey::Undo))
+            .unwrap();
+        assert!(run.as_mut().now_or_never().is_none());
+    }
+
+    assert_eq!(adapter.field_text().as_deref(), Some("the dog"));
+    assert_eq!(surfaces.last(), Some(&SurfaceState::Idle));
+}
+
+#[test]
+fn fix_places_both_surfaces_on_the_roomier_side_inside_the_work_area() {
+    use gram_core::platform::{FieldGeometry, ScreenRect};
+
+    let rect = |x, y, width, height| ScreenRect {
+        x,
+        y,
+        width,
+        height,
+    };
+    for (field_y, strip_y, capsule_y) in [(65.0, 89.0, 87.0), (89.0, 79.0, 65.0)] {
+        let bounds = rect(140.0, field_y, 220.0, 20.0);
+        let mut field = FakeField::new("teh dog");
+        field.geometry = Some(FieldGeometry {
+            bounds: Some(bounds),
+            visible_bounds: Some(bounds),
+            caret: None,
+            window: rect(100.0, 0.0, 300.0, 140.0),
+            work_area: rect(0.0, 45.0, 600.0, 300.0),
+        });
+        let clock = FakeClock::default();
+        let corrector = FakeCorrector::scripted(
+            clock.clone(),
+            [TimedCorrection {
+                after: Duration::from_secs(1),
+                result: Ok(Correction::new(0..3, "the")),
+            }],
+        );
+        let mut core = Core::new(FakePlatformAdapter::new(field), corrector, clock.clone());
+        let (commands, inbox) = mpsc::unbounded();
+        let mut surfaces = Vec::new();
+        {
+            let mut run = pin!(core.run(inbox, |surface| surfaces.push(surface)));
+            commands
+                .unbounded_send(Command::Trigger(Trigger::Fix))
+                .unwrap();
+            assert!(run.as_mut().now_or_never().is_none());
+            clock.advance(Duration::from_secs(1));
+            assert!(run.as_mut().now_or_never().is_none());
+            clock.advance(Duration::from_secs(4));
+            assert!(run.as_mut().now_or_never().is_none());
+        }
+
+        let [
+            SurfaceState::Busy {
+                placement: Some(busy),
+            },
+            SurfaceState::Applied {
+                placement: Some(applied),
+                ..
+            },
+            SurfaceState::Idle,
+        ] = surfaces.as_slice()
+        else {
+            panic!("expected strip, capsule, then idle: {surfaces:?}");
+        };
+        assert_eq!(busy.strip, Some(rect(150.0, strip_y, 200.0, 6.0)));
+        assert_eq!(applied.capsule, rect(252.0, capsule_y, 96.0, 22.0));
+    }
+}
+
+fn rect(x: f64, y: f64, width: f64, height: f64) -> gram_core::platform::ScreenRect {
+    gram_core::platform::ScreenRect {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
+/// Run one Fix on a field with the given geometry and return what surfaces showed.
+fn surfaces_for_fix_at(geometry: gram_core::platform::FieldGeometry) -> Vec<SurfaceState> {
+    let mut field = FakeField::new("teh dog");
+    field.geometry = Some(geometry);
+    let clock = FakeClock::default();
+    let corrector = FakeCorrector::scripted(
+        clock.clone(),
+        [TimedCorrection {
+            after: Duration::from_secs(1),
+            result: Ok(Correction::new(0..3, "the")),
+        }],
+    );
+    let mut core = Core::new(FakePlatformAdapter::new(field), corrector, clock.clone());
+    let (commands, inbox) = mpsc::unbounded();
+    let mut surfaces = Vec::new();
+    {
+        let mut run = pin!(core.run(inbox, |surface| surfaces.push(surface)));
+        commands
+            .unbounded_send(Command::Trigger(Trigger::Fix))
+            .unwrap();
+        assert!(run.as_mut().now_or_never().is_none());
+        clock.advance(Duration::from_secs(1));
+        assert!(run.as_mut().now_or_never().is_none());
+        clock.advance(Duration::from_secs(4));
+        assert!(run.as_mut().now_or_never().is_none());
+    }
+    surfaces
+}
+
+#[test]
+fn surfaces_follow_only_the_visible_part_of_a_clipped_field() {
+    use gram_core::platform::FieldGeometry;
+
+    let surfaces = surfaces_for_fix_at(FieldGeometry {
+        bounds: Some(rect(140.0, 30.0, 220.0, 100.0)),
+        visible_bounds: Some(rect(140.0, 90.0, 220.0, 40.0)),
+        caret: None,
+        window: rect(100.0, 0.0, 300.0, 400.0),
+        work_area: rect(0.0, 0.0, 600.0, 400.0),
+    });
+
+    let [
+        SurfaceState::Busy {
+            placement: Some(busy),
+        },
+        SurfaceState::Applied {
+            placement: Some(applied),
+            ..
+        },
+        SurfaceState::Idle,
+    ] = surfaces.as_slice()
+    else {
+        panic!("expected strip, capsule, then idle: {surfaces:?}");
+    };
+    // 90 px above the visible part, 270 px below: both go below its lower edge.
+    assert_eq!(busy.strip, Some(rect(150.0, 134.0, 200.0, 6.0)));
+    assert_eq!(applied.capsule, rect(252.0, 132.0, 96.0, 22.0));
+}
+
+#[test]
+fn a_fully_clipped_field_shows_no_surfaces_but_still_gets_fixed() {
+    use gram_core::platform::FieldGeometry;
+
+    let surfaces = surfaces_for_fix_at(FieldGeometry {
+        bounds: Some(rect(140.0, 500.0, 220.0, 20.0)),
+        visible_bounds: None,
+        caret: None,
+        window: rect(100.0, 0.0, 300.0, 400.0),
+        work_area: rect(0.0, 0.0, 600.0, 400.0),
+    });
+
+    assert!(matches!(
+        surfaces.as_slice(),
+        [
+            SurfaceState::Busy { placement: None },
+            SurfaceState::Applied {
+                placement: None,
+                ..
+            },
+            SurfaceState::Idle
+        ]
+    ));
+}
+
+#[test]
+fn a_field_without_room_for_a_capsule_shows_no_surfaces() {
+    use gram_core::platform::FieldGeometry;
+
+    // The field fills its window: no room above or below inside it.
+    let bounds = rect(100.0, 0.0, 300.0, 400.0);
+    let surfaces = surfaces_for_fix_at(FieldGeometry {
+        bounds: Some(bounds),
+        visible_bounds: Some(bounds),
+        caret: None,
+        window: bounds,
+        work_area: rect(0.0, 0.0, 600.0, 400.0),
+    });
+
+    assert!(matches!(
+        surfaces.first(),
+        Some(SurfaceState::Busy { placement: None })
+    ));
+}
+
+#[test]
+fn the_reserved_top_bar_decides_which_side_has_more_room() {
+    use gram_core::platform::FieldGeometry;
+
+    // The window runs under a 26 px bar. The field has 40 px above it inside
+    // the window but only 14 px inside the work area; 30 px below.
+    let bounds = rect(140.0, 40.0, 220.0, 40.0);
+    let surfaces = surfaces_for_fix_at(FieldGeometry {
+        bounds: Some(bounds),
+        visible_bounds: Some(bounds),
+        caret: None,
+        window: rect(100.0, 0.0, 300.0, 110.0),
+        work_area: rect(0.0, 26.0, 600.0, 374.0),
+    });
+
+    let Some(SurfaceState::Busy {
+        placement: Some(placement),
+    }) = surfaces.first()
+    else {
+        panic!("expected a strip: {surfaces:?}");
+    };
+    assert_eq!(placement.strip, Some(rect(150.0, 84.0, 200.0, 6.0)));
+}
+
+#[test]
+fn a_narrow_field_gets_a_capsule_but_no_strip() {
+    use gram_core::platform::FieldGeometry;
+
+    let bounds = rect(140.0, 100.0, 20.0, 20.0);
+    let surfaces = surfaces_for_fix_at(FieldGeometry {
+        bounds: Some(bounds),
+        visible_bounds: Some(bounds),
+        caret: None,
+        window: rect(100.0, 0.0, 300.0, 400.0),
+        work_area: rect(0.0, 0.0, 600.0, 400.0),
+    });
+
+    assert!(matches!(
+        surfaces.as_slice(),
+        [
+            SurfaceState::Busy {
+                placement: Some(strip_less)
+            },
+            SurfaceState::Applied {
+                placement: Some(_),
+                ..
+            },
+            SurfaceState::Idle
+        ] if strip_less.strip.is_none()
+    ));
+}
+
+/// The placement a Fix on this geometry shows while busy (`None`: no surfaces).
+fn busy_placement(
+    geometry: gram_core::platform::FieldGeometry,
+) -> Option<gram_core::SurfacePlacement> {
+    match surfaces_for_fix_at(geometry).first() {
+        Some(SurfaceState::Busy { placement }) => *placement,
+        other => panic!("expected a busy surface first: {other:?}"),
+    }
+}
+
+/// Geometry for a field with no bounds, like Firefox before it reports any.
+fn unbounded(caret: Option<gram_core::platform::ScreenRect>) -> gram_core::platform::FieldGeometry {
+    gram_core::platform::FieldGeometry {
+        bounds: None,
+        // With neither bounds nor caret the adapter reports the window's visible
+        // part, so a visible field still has something to anchor to.
+        visible_bounds: caret.or(Some(rect(100.0, 0.0, 300.0, 400.0))),
+        caret,
+        window: rect(100.0, 0.0, 300.0, 400.0),
+        work_area: rect(0.0, 0.0, 600.0, 400.0),
+    }
+}
+
+#[test]
+fn a_field_without_bounds_anchors_to_the_caret() {
+    let placement = busy_placement(unbounded(Some(rect(200.0, 100.0, 2.0, 18.0)))).unwrap();
+
+    // Roomier below. The capsule and strip are centred on the caret and stay clear of its line.
+    assert_eq!(placement.capsule, rect(153.0, 120.0, 96.0, 22.0));
+    assert_eq!(placement.strip, Some(rect(121.0, 122.0, 160.0, 6.0)));
+}
+
+#[test]
+fn a_caret_near_the_bottom_puts_the_surfaces_above_its_line() {
+    let placement = busy_placement(unbounded(Some(rect(200.0, 370.0, 2.0, 18.0)))).unwrap();
+
+    assert_eq!(placement.capsule, rect(153.0, 346.0, 96.0, 22.0));
+    assert_eq!(placement.strip, Some(rect(121.0, 360.0, 160.0, 6.0)));
+}
+
+#[test]
+fn a_caret_at_the_window_edge_keeps_the_surfaces_inside_it() {
+    let placement = busy_placement(unbounded(Some(rect(395.0, 100.0, 2.0, 18.0)))).unwrap();
+
+    assert_eq!(placement.capsule.right(), 400.0);
+    assert_eq!(placement.strip.unwrap().right(), 400.0);
+}
+
+#[test]
+fn a_caret_outside_the_window_shows_no_surfaces() {
+    // The page scrolled the caret out of sight.
+    assert_eq!(
+        busy_placement(unbounded(Some(rect(200.0, 500.0, 2.0, 18.0)))),
+        None
+    );
+}
+
+#[test]
+fn a_caret_the_adapter_clipped_away_shows_no_surfaces() {
+    // The caret is inside the window but under a scroll container's edge, so
+    // the adapter reports nothing visible. It must not fall back to the bottom centre.
+    let geometry = gram_core::platform::FieldGeometry {
+        visible_bounds: None,
+        ..unbounded(Some(rect(200.0, 100.0, 2.0, 18.0)))
+    };
+    assert_eq!(busy_placement(geometry), None);
+}
+
+#[test]
+fn a_hidden_field_with_neither_bounds_nor_caret_shows_no_surfaces() {
+    // The adapter knows the field is hidden but has nothing to anchor to. That
+    // must stay hidden, not fall back to the bottom centre of the window.
+    let hidden = gram_core::platform::FieldGeometry {
+        visible_bounds: None,
+        ..unbounded(None)
+    };
+    assert_eq!(busy_placement(hidden), None);
+    // The same geometry for a visible field is placed at the bottom centre.
+    assert!(busy_placement(unbounded(None)).is_some());
+}
+
+#[test]
+fn without_bounds_or_caret_the_surfaces_sit_at_the_windows_bottom_centre() {
+    let placement = busy_placement(unbounded(None)).unwrap();
+
+    assert_eq!(placement.capsule, rect(202.0, 376.0, 96.0, 22.0));
+    assert_eq!(placement.strip, Some(rect(170.0, 390.0, 160.0, 6.0)));
+}
+
+#[test]
+fn the_bottom_centre_of_a_maximised_window_stays_above_the_screen_edge() {
+    let window = rect(0.0, 0.0, 1920.0, 1080.0);
+    let placement = busy_placement(gram_core::platform::FieldGeometry {
+        window,
+        work_area: rect(0.0, 26.0, 1920.0, 1054.0),
+        ..unbounded(None)
+    })
+    .unwrap();
+
+    assert_eq!(placement.capsule, rect(912.0, 1056.0, 96.0, 22.0));
+    assert!(placement.capsule.bottom() <= window.bottom());
+}
+
+#[test]
+fn a_window_taller_than_its_output_keeps_surfaces_on_the_visible_screen() {
+    // The window hangs 60 px below the output. Its bottom centre is off-screen.
+    let placement = busy_placement(gram_core::platform::FieldGeometry {
+        window: rect(0.0, 26.0, 1536.0, 898.0),
+        work_area: rect(0.0, 26.0, 1536.0, 838.0),
+        ..unbounded(None)
+    })
+    .unwrap();
+
+    assert_eq!(placement.capsule, rect(720.0, 840.0, 96.0, 22.0));
+}
+
+#[test]
+fn fractional_scale_keeps_logical_coordinates_exact() {
+    use gram_core::platform::FieldGeometry;
+
+    // 1920x1080 at scale 1.25 is 1536x864 logical, with a 26 px bar. A field
+    // on a fractional logical position gets surfaces on the same fractions.
+    let bounds = rect(1537.5, 120.25, 218.5, 19.75);
+    let placement = busy_placement(FieldGeometry {
+        bounds: Some(bounds),
+        visible_bounds: Some(bounds),
+        caret: None,
+        window: rect(1500.0, 26.0, 1000.0, 838.0),
+        work_area: rect(1536.0, 26.0, 1706.5, 934.0),
+    })
+    .unwrap();
+
+    assert_eq!(placement.capsule, rect(1648.0, 142.0, 96.0, 22.0));
+    assert_eq!(placement.strip, Some(rect(1547.5, 144.0, 198.5, 6.0)));
+}
+
+#[test]
+fn a_field_on_the_second_display_gets_surfaces_on_that_display() {
+    use gram_core::platform::FieldGeometry;
+
+    // The window spans both displays; the adapter reports the second one's
+    // work area because the field is there. Nothing lands on the first.
+    let bounds = rect(1600.0, 200.0, 220.0, 20.0);
+    let work_area = rect(1536.0, 26.0, 1706.0, 934.0);
+    let placement = busy_placement(FieldGeometry {
+        bounds: Some(bounds),
+        visible_bounds: Some(bounds),
+        caret: None,
+        window: rect(1400.0, 100.0, 500.0, 400.0),
+        work_area,
+    })
+    .unwrap();
+
+    assert_eq!(placement.work_area, work_area);
+    assert_eq!(placement.capsule, rect(1712.0, 222.0, 96.0, 22.0));
+    assert!(placement.capsule.x >= work_area.x);
+}
+
+#[test]
+fn a_field_cut_off_by_its_display_edge_stays_clear_of_the_other_display() {
+    use gram_core::platform::FieldGeometry;
+
+    // The field's left half lies on the first display, which the adapter did
+    // not choose. Only the half on the chosen display counts.
+    let bounds = rect(1436.0, 200.0, 200.0, 20.0);
+    let placement = busy_placement(FieldGeometry {
+        bounds: Some(bounds),
+        visible_bounds: Some(rect(1536.0, 200.0, 100.0, 20.0)),
+        caret: None,
+        window: rect(1400.0, 100.0, 500.0, 400.0),
+        work_area: rect(1536.0, 26.0, 1706.0, 934.0),
+    })
+    .unwrap();
+
+    assert!(placement.capsule.x >= 1536.0);
+    assert!(placement.strip.unwrap().x >= 1536.0);
+}
+
+fn field_with(geometry: gram_core::platform::FieldGeometry, text: &str) -> FakeField {
+    let mut field = FakeField::new(text);
+    field.geometry = Some(geometry);
+    field
+}
+
+/// Fix a field and return the Applied state the core emitted.
+fn applied_for(field: FakeField, corrections: Vec<Correction>) -> SurfaceState {
+    let adapter = FakePlatformAdapter::new(field);
+    let mut core = Core::new(
+        adapter,
+        FakeCorrector::new(corrections),
+        FakeClock::default(),
+    );
+    let (commands, inbox) = mpsc::unbounded();
+    let mut surfaces = Vec::new();
+    {
+        let mut run = pin!(core.run(inbox, |surface| surfaces.push(surface)));
+        commands
+            .unbounded_send(Command::Trigger(Trigger::Fix))
+            .unwrap();
+        assert!(run.as_mut().now_or_never().is_none());
+    }
+    surfaces
+        .into_iter()
+        .find(|surface| matches!(surface, SurfaceState::Applied { .. }))
+        .expect("an Applied state")
+}
+
+fn card_of(state: &SurfaceState) -> Option<gram_core::ChangeCard> {
+    match state {
+        SurfaceState::Applied { card, .. } => *card,
+        other => panic!("expected Applied: {other:?}"),
+    }
+}
+
+#[test]
+fn the_card_opens_from_the_capsule_away_from_the_field_and_is_right_aligned() {
+    use gram_core::platform::FieldGeometry;
+
+    // The field is 20 px high. Room below: the capsule sits at 152..174 and the
+    // card hangs 4 px under it. Room above: the capsule sits at 226..248 and the
+    // card ends 4 px over it. One row is 24 px plus 8 px padding on each side.
+    for (field_y, card_y) in [(130.0, 178.0), (250.0, 182.0)] {
+        let bounds = rect(140.0, field_y, 220.0, 20.0);
+        let field = field_with(
+            FieldGeometry {
+                bounds: Some(bounds),
+                visible_bounds: Some(bounds),
+                caret: None,
+                window: rect(100.0, 0.0, 300.0, 400.0),
+                work_area: rect(0.0, 0.0, 600.0, 400.0),
+            },
+            "teh dog",
+        );
+        let applied = applied_for(field, vec![Correction::new(0..3, "the")]);
+        let card = card_of(&applied).expect("a card");
+
+        assert_eq!((card.rows, card.more), (1, 0));
+        assert_eq!(card.rect.y, card_y);
+        assert_eq!(card.rect.height, 40.0);
+        assert_eq!(card.rect.right(), bounds.right());
+        // The card may reach left past the field, but not out of the window.
+        assert_eq!(card.rect.width, 260.0);
+    }
+}
+
+const MANY_CHANGES: &str = "aaa bbb ccc ddd eee fff ggg hhh";
+
+fn wide_field(y: f64, text: &str) -> FakeField {
+    use gram_core::platform::FieldGeometry;
+
+    let bounds = rect(40.0, y, 900.0, 20.0);
+    field_with(
+        FieldGeometry {
+            bounds: Some(bounds),
+            visible_bounds: Some(bounds),
+            caret: None,
+            window: rect(0.0, 0.0, 1000.0, 600.0),
+            work_area: rect(0.0, 0.0, 1000.0, 600.0),
+        },
+        text,
+    )
+}
+
+fn many(count: usize) -> Vec<Correction> {
+    (0..count)
+        .map(|index| Correction::new(index * 4..index * 4 + 3, "xyz"))
+        .collect()
+}
+
+#[test]
+fn the_card_is_never_wider_than_380_px() {
+    let applied = applied_for(wide_field(100.0, MANY_CHANGES), many(1));
+    let card = card_of(&applied).expect("a card");
+    assert_eq!(card.rect.width, 380.0);
+    assert_eq!(card.rect.right(), 940.0);
+}
+
+#[test]
+fn the_card_lists_every_change_that_fits() {
+    let eight = card_of(&applied_for(wide_field(100.0, MANY_CHANGES), many(8))).unwrap();
+    assert_eq!((eight.rows, eight.more), (8, 0));
+    assert_eq!(eight.rect.height, 8.0 * 24.0 + 16.0);
+}
+
+#[test]
+fn the_card_lists_fewer_changes_when_the_room_is_short() {
+    // 112 px beyond the card gap: room for four 24 px lines and padding.
+    use gram_core::platform::FieldGeometry;
+    let bounds = rect(40.0, 100.0, 900.0, 20.0);
+    let field = field_with(
+        FieldGeometry {
+            bounds: Some(bounds),
+            visible_bounds: Some(bounds),
+            caret: None,
+            window: rect(0.0, 0.0, 1000.0, 260.0),
+            work_area: rect(0.0, 0.0, 1000.0, 260.0),
+        },
+        MANY_CHANGES,
+    );
+    let card = card_of(&applied_for(field, many(8))).expect("a card");
+    assert_eq!((card.rows, card.more), (3, 5));
+    assert!(card.rect.bottom() <= 260.0, "{card:?}");
+}
+
+#[test]
+fn a_card_with_room_for_only_one_row_is_omitted_when_more_than_one_change_landed() {
+    use gram_core::platform::FieldGeometry;
+    // Capsule sits at y = 46, leaving 42 px beyond the gap: room for one 24 px line plus padding.
+    let bounds = rect(40.0, 70.0, 900.0, 20.0);
+    let geometry = FieldGeometry {
+        bounds: Some(bounds),
+        visible_bounds: Some(bounds),
+        caret: None,
+        window: rect(0.0, 0.0, 1000.0, 140.0),
+        work_area: rect(0.0, 0.0, 1000.0, 140.0),
+    };
+    let one = card_of(&applied_for(field_with(geometry, MANY_CHANGES), many(1)))
+        .expect("one change fits on one row");
+    assert_eq!((one.rows, one.more), (1, 0));
+    assert_eq!(
+        card_of(&applied_for(field_with(geometry, MANY_CHANGES), many(2))),
+        None,
+        "capacity 1 with >1 change must not show a card with only '+N more'"
+    );
+}
+
+#[test]
+fn an_unplaced_field_gets_no_card() {
+    let applied = applied_for(
+        FakeField::new("teh dog"),
+        vec![Correction::new(0..3, "the")],
+    );
+    assert_eq!(card_of(&applied), None);
+}
+
+#[test]
+fn the_flash_catches_ctrl_z_and_esc_only() {
+    let adapter = FakePlatformAdapter::new(wide_field(100.0, "teh dog"));
+    let corrector = FakeCorrector::new([Correction::new(0..3, "the")]);
+    let mut core = Core::new(adapter.clone(), corrector, FakeClock::default());
+    let (commands, inbox) = mpsc::unbounded();
+    {
+        let mut run = pin!(core.run(inbox, |_| {}));
+        commands
+            .unbounded_send(Command::Trigger(Trigger::Fix))
+            .unwrap();
+        assert!(run.as_mut().now_or_never().is_none());
+
+        for key in [CaughtKey::Enter, CaughtKey::ShiftEnter, CaughtKey::Tab] {
+            assert!(!adapter.press_key(key), "{key:?} must reach the app");
+        }
+        // The key to catch is released with the flash: Ctrl+Z goes to the app again.
+        assert!(adapter.press_key(CaughtKey::Escape));
+        assert!(run.as_mut().now_or_never().is_none());
+        assert!(!adapter.press_key(CaughtKey::Undo));
+        assert!(!adapter.press_key(CaughtKey::Escape));
+    }
+}
+
+#[test]
+fn a_fix_without_a_visible_surface_leaves_keys_to_the_app() {
+    let adapter = FakePlatformAdapter::new(FakeField::new("teh dog"));
+    let clock = FakeClock::default();
+    let corrector = FakeCorrector::scripted(
+        clock.clone(),
+        [TimedCorrection {
+            after: Duration::from_secs(1),
+            result: Ok(Correction::new(0..3, "the")),
+        }],
+    );
+    let mut core = Core::new(adapter.clone(), corrector, clock.clone());
+    let (commands, inbox) = mpsc::unbounded();
+    let mut run = pin!(core.run(inbox, |_| {}));
+    commands
+        .unbounded_send(Command::Trigger(Trigger::Fix))
+        .unwrap();
+    assert!(run.as_mut().now_or_never().is_none());
+    assert!(
+        !adapter.press_key(CaughtKey::Escape),
+        "busy without a strip"
+    );
+
+    clock.advance(Duration::from_secs(1));
+    assert!(run.as_mut().now_or_never().is_none());
+    assert_eq!(adapter.field_text().as_deref(), Some("the dog"));
+    assert!(!adapter.press_key(CaughtKey::Escape));
+    assert!(!adapter.press_key(CaughtKey::Undo));
+}
+
+#[test]
+fn esc_closes_the_flash_and_leaves_the_text_alone() {
+    let adapter = FakePlatformAdapter::new(FakeField::new("teh dog"));
+    let corrector = FakeCorrector::new([Correction::new(0..3, "the")]);
+    let mut core = Core::new(adapter.clone(), corrector, FakeClock::default());
+    let (commands, inbox) = mpsc::unbounded();
+    let mut surfaces = Vec::new();
+    {
+        let mut run = pin!(core.run(inbox, |surface| surfaces.push(surface)));
+        commands
+            .unbounded_send(Command::Trigger(Trigger::Fix))
+            .unwrap();
+        assert!(run.as_mut().now_or_never().is_none());
+        commands
+            .unbounded_send(Command::CaughtKey(CaughtKey::Escape))
+            .unwrap();
+        assert!(run.as_mut().now_or_never().is_none());
+    }
+    assert_eq!(adapter.field_text().as_deref(), Some("the dog"));
+    assert_eq!(surfaces.last(), Some(&SurfaceState::Idle));
+}
+
+fn field_on(
+    work_area: gram_core::platform::ScreenRect,
+    x: f64,
+) -> gram_core::platform::FieldGeometry {
+    gram_core::platform::FieldGeometry {
+        bounds: Some(rect(x, 200.0, 300.0, 24.0)),
+        visible_bounds: Some(rect(x, 200.0, 300.0, 24.0)),
+        caret: None,
+        window: rect(work_area.x + 40.0, work_area.y + 40.0, 700.0, 500.0),
+        work_area,
+    }
+}
+
+#[test]
+fn surfaces_follow_a_field_dragged_to_another_display_within_200_ms() {
+    let first = rect(0.0, 26.0, 1536.0, 838.0);
+    let second = rect(1536.0, 26.0, 1706.0, 934.0);
+    let mut field = FakeField::new("teh dog");
+    field.geometry = Some(field_on(first, 100.0));
+    let adapter = FakePlatformAdapter::new(field.clone());
+    let clock = FakeClock::default();
+    let corrector = FakeCorrector::scripted(
+        clock.clone(),
+        [TimedCorrection {
+            after: Duration::from_secs(1),
+            result: Ok(Correction::new(0..3, "the")),
+        }],
+    );
+    let mut core = Core::new(adapter.clone(), corrector, clock.clone());
+    let (commands, inbox) = mpsc::unbounded();
+    let mut surfaces = Vec::new();
+    {
+        let mut run = pin!(core.run(inbox, |surface| surfaces.push(surface)));
+        commands
+            .unbounded_send(Command::Trigger(Trigger::Fix))
+            .unwrap();
+        assert!(run.as_mut().now_or_never().is_none());
+
+        // Drag the window to the second display while the Fix is running.
+        adapter.set_field_geometry(field_on(second, 1700.0));
+        clock.advance(Duration::from_millis(200));
+        assert!(run.as_mut().now_or_never().is_none());
+        // Nothing moves after that, so nothing more is drawn.
+        clock.advance(Duration::from_millis(200));
+        assert!(run.as_mut().now_or_never().is_none());
+        // The finished Fix keeps following: drag back during the undo window.
+        clock.advance(Duration::from_millis(600));
+        assert!(run.as_mut().now_or_never().is_none());
+        adapter.set_field_geometry(field_on(first, 100.0));
+        clock.advance(Duration::from_millis(200));
+        assert!(run.as_mut().now_or_never().is_none());
+    }
+
+    let work_areas: Vec<_> = surfaces
+        .iter()
+        .map(|surface| match surface {
+            SurfaceState::Busy { placement } | SurfaceState::Applied { placement, .. } => {
+                placement.map(|placement| placement.work_area)
+            }
+            other => panic!("unexpected surface {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        work_areas,
+        [
+            Some(first),
+            Some(second), // settled within 200 ms of the drag
+            Some(second), // the Applied capsule on the new display
+            Some(first),  // dragged back during the undo window
+        ]
+    );
+    // The card for the dragged-back capsule is placed on the display it is on.
+    let Some(SurfaceState::Applied {
+        placement, card, ..
+    }) = surfaces.last()
+    else {
+        panic!("expected the capsule last");
+    };
+    assert_eq!(placement.unwrap().work_area, first);
+    assert!(card.is_none_or(|card| card.rect.x >= first.x && card.rect.right() <= first.right()));
+}
+
+#[test]
+fn surfaces_do_not_follow_after_undo_is_skipped_or_the_field_is_gone() {
+    let first = rect(0.0, 26.0, 1536.0, 838.0);
+    let mut field = FakeField::new("teh dog");
+    field.geometry = Some(field_on(first, 100.0));
+    let adapter = FakePlatformAdapter::new(field);
+    let clock = FakeClock::default();
+    let mut core = Core::new(
+        adapter.clone(),
+        FakeCorrector::new([Correction::new(0..3, "the")]),
+        clock.clone(),
+    );
+    let (commands, inbox) = mpsc::unbounded();
+    let mut surfaces = Vec::new();
+    {
+        let mut run = pin!(core.run(inbox, |surface| surfaces.push(surface)));
+        commands
+            .unbounded_send(Command::Trigger(Trigger::Fix))
+            .unwrap();
+        assert!(run.as_mut().now_or_never().is_none());
+        // The lookup fails (the app closed the field): the surface stays put.
+        adapter.set_field_geometry_missing();
+        clock.advance(Duration::from_millis(200));
+        assert!(run.as_mut().now_or_never().is_none());
+        clock.advance(Duration::from_secs(4));
+        assert!(run.as_mut().now_or_never().is_none());
+    }
+    assert!(matches!(
+        surfaces.as_slice(),
+        [
+            SurfaceState::Busy { placement: Some(_) },
+            SurfaceState::Applied {
+                placement: Some(_),
+                ..
+            },
+            SurfaceState::Idle
+        ]
+    ));
+}
+
+fn field_scrolled_out(
+    work_area: gram_core::platform::ScreenRect,
+) -> gram_core::platform::FieldGeometry {
+    gram_core::platform::FieldGeometry {
+        visible_bounds: None,
+        ..field_on(work_area, 100.0)
+    }
+}
+
+#[test]
+fn surfaces_leave_when_the_field_scrolls_out_of_view_and_return_when_it_is_back() {
+    let area = rect(0.0, 26.0, 1536.0, 838.0);
+    let mut field = FakeField::new("teh dog");
+    field.geometry = Some(field_on(area, 100.0));
+    let adapter = FakePlatformAdapter::new(field);
+    let clock = FakeClock::default();
+    let corrector = FakeCorrector::scripted(
+        clock.clone(),
+        [TimedCorrection {
+            after: Duration::from_millis(500),
+            result: Ok(Correction::new(0..3, "the")),
+        }],
+    );
+    let mut core = Core::new(adapter.clone(), corrector, clock.clone());
+    let (commands, inbox) = mpsc::unbounded();
+    let mut surfaces = Vec::new();
+    {
+        let mut run = pin!(core.run(inbox, |surface| surfaces.push(surface)));
+        commands
+            .unbounded_send(Command::Trigger(Trigger::Fix))
+            .unwrap();
+        assert!(run.as_mut().now_or_never().is_none());
+
+        // Visible -> hidden while the Fix runs -> visible again.
+        adapter.set_field_geometry(field_scrolled_out(area));
+        clock.advance(Duration::from_millis(100));
+        assert!(run.as_mut().now_or_never().is_none());
+        adapter.set_field_geometry(field_on(area, 100.0));
+        clock.advance(Duration::from_millis(100));
+        assert!(run.as_mut().now_or_never().is_none());
+
+        // The same during the undo window, after the Fix applied.
+        clock.advance(Duration::from_millis(300));
+        assert!(run.as_mut().now_or_never().is_none());
+        adapter.set_field_geometry(field_scrolled_out(area));
+        clock.advance(Duration::from_millis(100));
+        assert!(run.as_mut().now_or_never().is_none());
+        // A failed lookup is not "hidden": nothing is drawn.
+        adapter.set_field_geometry_missing();
+        clock.advance(Duration::from_millis(100));
+        assert!(run.as_mut().now_or_never().is_none());
+        adapter.set_field_geometry(field_on(area, 100.0));
+        clock.advance(Duration::from_millis(100));
+        assert!(run.as_mut().now_or_never().is_none());
+    }
+
+    let shapes: Vec<_> = surfaces
+        .iter()
+        .map(|surface| match surface {
+            SurfaceState::Busy { placement } => ("busy", placement.is_some()),
+            SurfaceState::Applied { placement, .. } => ("applied", placement.is_some()),
+            other => panic!("unexpected surface {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        shapes,
+        [
+            ("busy", true),
+            ("busy", false),
+            ("busy", true),
+            ("applied", true),
+            ("applied", false),
+            ("applied", true),
+        ]
+    );
+}
+
+#[test]
+fn keys_ended_during_fix_undo_re_arms_keys_while_available() {
+    let adapter = FakePlatformAdapter::new(wide_field(100.0, "teh dog"));
+    let clock = FakeClock::default();
+    let corrector = FakeCorrector::new([Correction::new(0..3, "the")]);
+    let mut core = Core::new(adapter.clone(), corrector, clock.clone());
+    let (commands, inbox) = mpsc::unbounded();
+    let mut surfaces = Vec::new();
+
+    {
+        let mut run = pin!(core.run(inbox, |surface| surfaces.push(surface)));
+        commands
+            .unbounded_send(Command::Trigger(Trigger::Fix))
+            .unwrap();
+        assert!(run.as_mut().now_or_never().is_none());
+        assert_eq!(adapter.field_text().as_deref(), Some("the dog"));
+
+        // Capture drops mid-undo window: if capture is still available, Undo and Esc re-arm.
+        clock.advance(Duration::from_secs(2));
+        adapter.drop_key_capture();
+        assert!(run.as_mut().now_or_never().is_none());
+        let (keys, _) = adapter.key_lease().expect("Fix undo keys should re-arm");
+        assert_eq!(keys, [CaughtKey::Undo, CaughtKey::Escape]);
+        assert!(adapter.press_key(CaughtKey::Undo));
+        assert!(run.as_mut().now_or_never().is_none());
+        assert_eq!(adapter.field_text().as_deref(), Some("teh dog"));
+
+        // Second Fix where key capture goes away permanently: KeysEnded leaves keys un-armed.
+        commands
+            .unbounded_send(Command::Trigger(Trigger::Fix))
+            .unwrap();
+        assert!(run.as_mut().now_or_never().is_none());
+        assert_eq!(adapter.field_text().as_deref(), Some("the dog"));
+        adapter.set_can_catch_keys(false);
+        adapter.drop_key_capture();
+        assert!(run.as_mut().now_or_never().is_none());
+        assert!(adapter.key_lease().is_none());
+
+        clock.advance(Duration::from_secs(4));
+        assert!(run.as_mut().now_or_never().is_none());
+    }
+    assert!(matches!(
+        surfaces.as_slice(),
+        [
+            SurfaceState::Busy { placement: Some(_) },
+            SurfaceState::Applied { .. },
+            SurfaceState::Idle,
+            SurfaceState::Busy { placement: Some(_) },
+            SurfaceState::Applied { .. },
+            SurfaceState::Idle,
+        ]
+    ));
+}

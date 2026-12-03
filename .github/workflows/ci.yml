@@ -1,0 +1,139 @@
+name: CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Install system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libxkbcommon-dev dbus-daemon
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install --no-self-update
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Lint
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Test
+        run: |
+          scratch="$RUNNER_TEMP/gram-test-dbus"
+          mkdir -p "$scratch/run"
+          chmod 700 "$scratch/run"
+          DBUS_SESSION_BUS_ADDRESS="unix:path=$scratch/nobus" \
+            XDG_RUNTIME_DIR="$scratch/run" \
+            cargo test --workspace --locked
+      - name: Sign and verify a fixture release
+        run: scripts/check-release-signature.sh target/signature-check
+      - name: Check dependencies
+        run: |
+          cd "$RUNNER_TEMP"
+          archive=cargo-deny-0.22.2-x86_64-unknown-linux-musl
+          curl --fail --silent --show-error --location \
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.2/$archive.tar.gz" \
+            --output "$archive.tar.gz"
+          sha256sum --check <<< "9f831cfb5d03a5093c0810091a7bd3b5e4724a1288cbe5718d8ce8cef2590adf  $archive.tar.gz"
+          tar -xzf "$archive.tar.gz"
+          cd "$GITHUB_WORKSPACE"
+          PATH="$RUNNER_TEMP/$archive:$PATH" cargo deny --locked --all-features check
+
+  release-bundle:
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ca-certificates cmake ninja-build extra-cmake-modules pkg-config \
+            libxkbcommon-dev libfcitx5core-dev fcitx5-modules-dev curl unzip
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install --no-self-update
+      - name: Install uv
+        run: |
+          cd "$RUNNER_TEMP"
+          archive=uv-x86_64-unknown-linux-musl
+          curl --fail --silent --show-error --location \
+            "https://github.com/astral-sh/uv/releases/download/0.13.12/$archive.tar.gz" \
+            --output "$archive.tar.gz"
+          sha256sum --check <<< "0161ae6528adaf5e9d4520bdbe8d55f88de35a3ee6e1ec2db6da9b0358e859f1  $archive.tar.gz"
+          tar -xzf "$archive.tar.gz"
+          mkdir -p "$HOME/.local/bin"
+          install -m 755 "$archive/uv" "$HOME/.local/bin/uv"
+      - name: Fetch locked packages
+        run: cargo fetch --locked
+      - name: Build gram
+        run: cargo build --locked --release -p gram
+        env:
+          CARGO_BUILD_JOBS: "4"
+      - name: Build the add-on
+        run: cmake -S addon -B target/addon -G Ninja && cmake --build target/addon -j 4
+      - name: Pack the release bundle
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          scripts/build-release.sh --fetch --out target/release-bundle
+      - name: Check the release signature script
+        run: scripts/check-release-signature.sh target/signature-check
+      - name: Upload the bundle, its checksum and the installer
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: gram-linux-bundle
+          path: |
+            target/release-bundle/*.tar.gz
+            target/release-bundle/*.sha256
+            target/release-bundle/install.sh
+          if-no-files-found: error
+
+  # The only job that sees the signing key. It runs on a tag of this repository,
+  # in the protected `release` environment, and never on a pull request. It
+  # signs what the unprivileged job built, after proving that the packaged gram
+  # holds the public key that matches the signing key.
+  sign-release:
+    needs: release-bundle
+    if: github.event_name == 'push' && github.repository == 'v3rse/gram' && startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    environment: release
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Download the bundle
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: gram-linux-bundle
+          path: target/release-bundle
+      - name: Sign a key-check fixture
+        env:
+          GRAM_SIGNING_KEY: ${{ secrets.GRAM_SIGNING_KEY }}
+        run: scripts/check-signing-key.sh sign target/key-check
+      # The packaged binary runs here without the key in its environment.
+      - name: Verify the fixture with the packaged gram
+        run: |
+          archive=$(echo target/release-bundle/*.tar.gz)
+          scripts/check-signing-key.sh verify "$archive" target/key-check
+      - name: Sign the bundle
+        env:
+          GRAM_SIGNING_KEY: ${{ secrets.GRAM_SIGNING_KEY }}
+        run: |
+          archive=$(echo target/release-bundle/*.tar.gz)
+          scripts/sign-release.sh "$archive" target/release-bundle/install.sh
+      - name: Upload the signed manifest and the installer
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: gram-linux-bundle-signed
+          path: |
+            target/release-bundle/*.manifest
+            target/release-bundle/*.manifest.sig
+            target/release-bundle/install.sh
+          if-no-files-found: error

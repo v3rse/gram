@@ -1,0 +1,704 @@
+use std::{pin::pin, sync::Mutex, time::Duration};
+
+use futures::{FutureExt, StreamExt, channel::mpsc, stream};
+use gram_core::{
+    CaughtKey, Clock, Command, Core, RewriteStream, Rewriter, SurfaceFrame, SurfaceState, Tone,
+    Trigger,
+    platform::{FieldGeometry, ScreenRect},
+    testing::{FakeClock, FakeCorrector, FakeField, FakePlatformAdapter},
+};
+
+fn placed(text: &str) -> FakeField {
+    let area = ScreenRect {
+        x: 0.0,
+        y: 0.0,
+        width: 900.0,
+        height: 600.0,
+    };
+    let bounds = ScreenRect {
+        x: 150.0,
+        y: 140.0,
+        width: 480.0,
+        height: 24.0,
+    };
+    let mut field = FakeField::new(text);
+    field.geometry = Some(FieldGeometry {
+        bounds: Some(bounds),
+        visible_bounds: Some(bounds),
+        caret: None,
+        window: area,
+        work_area: area,
+    });
+    field
+}
+
+struct SelectedPassage;
+
+impl Rewriter for SelectedPassage {
+    fn rewrite(&self, text: String, tone: Tone) -> RewriteStream<'_> {
+        assert_eq!(text, "really long");
+        assert_eq!(tone, Tone::Concise);
+        stream::iter([Ok("Too".into()), Ok(" verbose".into())]).boxed()
+    }
+}
+
+#[test]
+fn previews_each_chunk_then_replaces_only_the_selection_and_can_undo() {
+    let mut field = placed("This is really long!");
+    field.selection = Some(8..19);
+    let adapter = FakePlatformAdapter::new(field);
+    let clock = FakeClock::default();
+    let mut core = Core::new(
+        adapter.clone(),
+        FakeCorrector::scripted(clock.clone(), []),
+        clock.clone(),
+    )
+    .with_rewriter(SelectedPassage);
+    let (send, receive) = mpsc::unbounded();
+    let surfaces = Mutex::new(Vec::new());
+    let mut run = pin!(core.run(receive, |state| surfaces.lock().unwrap().push(state)));
+
+    send.unbounded_send(Command::Trigger(Trigger::Rewrite))
+        .unwrap();
+    assert!(run.as_mut().now_or_never().is_none());
+    assert_eq!(
+        adapter.field_text().as_deref(),
+        Some("This is really long!")
+    );
+    let previews: Vec<_> = surfaces
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|state| match state {
+            SurfaceState::Rewrite {
+                card, streaming, ..
+            } => Some((card.text.clone(), *streaming)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        previews,
+        [
+            ("".into(), true),
+            ("Too".into(), true),
+            ("Too verbose".into(), true),
+            ("Too verbose".into(), false)
+        ]
+    );
+
+    send.unbounded_send(Command::SurfaceDrawn(rewrite_frame(&surfaces)))
+        .unwrap();
+    assert!(run.as_mut().now_or_never().is_none());
+    assert!(adapter.press_key(CaughtKey::Enter));
+    assert!(run.as_mut().now_or_never().is_none());
+    assert_eq!(
+        adapter.field_text().as_deref(),
+        Some("This is Too verbose!")
+    );
+    assert_eq!(
+        surfaces.lock().unwrap().last().unwrap().label().as_deref(),
+        Some("Rewritten")
+    );
+    clock.advance(Duration::from_millis(3999));
+    assert!(adapter.press_key(CaughtKey::Undo));
+    assert!(run.as_mut().now_or_never().is_none());
+    assert_eq!(
+        adapter.field_text().as_deref(),
+        Some("This is really long!")
+    );
+}
+
+impl<F> Rewriter for FakeRewrite<F>
+where
+    F: Fn(String, Tone) -> RewriteStream<'static> + Send + Sync,
+{
+    fn rewrite(&self, text: String, tone: Tone) -> RewriteStream<'_> {
+        (self.0)(text, tone)
+    }
+}
+
+struct FakeRewrite<F>(F);
+
+fn rewrite_frame(surfaces: &Mutex<Vec<SurfaceState>>) -> SurfaceFrame {
+    match surfaces.lock().unwrap().last().unwrap() {
+        SurfaceState::Rewrite { card, .. } => card.frame,
+        _ => panic!("expected a Rewrite card"),
+    }
+}
+
+fn run_with(
+    adapter: &FakePlatformAdapter,
+    clock: &FakeClock,
+    rewriter: impl Rewriter + 'static,
+    mut script: impl FnMut(&mut dyn FnMut(Option<Command>), &Mutex<Vec<SurfaceState>>),
+) {
+    let mut core = Core::new(
+        adapter.clone(),
+        FakeCorrector::scripted(clock.clone(), []),
+        clock.clone(),
+    )
+    .with_rewriter(rewriter);
+    let (send, receive) = mpsc::unbounded();
+    let surfaces = Mutex::new(Vec::new());
+    let mut run = pin!(core.run(receive, |state| surfaces.lock().unwrap().push(state)));
+    script(
+        &mut |command| {
+            if let Some(command) = command {
+                send.unbounded_send(command).unwrap();
+            }
+            assert!(run.as_mut().now_or_never().is_none());
+        },
+        &surfaces,
+    );
+}
+
+#[test]
+fn a_long_preview_shows_every_page_before_enter_can_replace() {
+    let mut field = placed("Original");
+    let geometry = field.geometry.as_mut().unwrap();
+    geometry.window.height = 280.0;
+    let adapter = FakePlatformAdapter::new(field);
+    let clock = FakeClock::default();
+    let revised = "This is a longer line.\n".repeat(12);
+    let output = revised.clone();
+    run_with(
+        &adapter,
+        &clock,
+        FakeRewrite(move |_, _| stream::iter([Ok(output.clone())]).boxed()),
+        |step, surfaces| {
+            step(Some(Command::Trigger(Trigger::Rewrite)));
+            let pages = match surfaces.lock().unwrap().last().unwrap() {
+                SurfaceState::Rewrite {
+                    card,
+                    streaming: false,
+                    ..
+                } => {
+                    assert_eq!(card.page, 1);
+                    card.pages
+                }
+                _ => panic!("expected a completed Rewrite preview"),
+            };
+            assert!(pages > 1);
+            let first = rewrite_frame(surfaces);
+            step(Some(Command::SurfaceDrawn(first)));
+            assert!(adapter.press_key(CaughtKey::Enter));
+            step(None);
+            assert_eq!(adapter.field_text().as_deref(), Some("Original"));
+            for _ in 0..pages {
+                assert!(adapter.press_key(CaughtKey::ShiftEnter));
+            }
+            assert!(adapter.press_key(CaughtKey::Enter));
+            step(None);
+            assert_eq!(adapter.replace_count(), 0);
+            step(Some(Command::SurfaceDrawn(first)));
+            assert!(adapter.press_key(CaughtKey::Enter));
+            step(None);
+            assert_eq!(adapter.replace_count(), 0);
+            for page in 2..=pages {
+                assert!(matches!(surfaces.lock().unwrap().last().unwrap(),
+                SurfaceState::Rewrite { card, .. } if card.page == page && card.pages == pages));
+                assert!(adapter.press_key(CaughtKey::Enter));
+                step(None);
+                assert_eq!(adapter.replace_count(), 0);
+                step(Some(Command::SurfaceDrawn(rewrite_frame(surfaces))));
+                if page < pages {
+                    assert!(adapter.press_key(CaughtKey::ShiftEnter));
+                    step(None);
+                }
+            }
+            assert!(adapter.press_key(CaughtKey::Enter));
+            step(None);
+            assert_eq!(adapter.field_text().as_deref(), Some(revised.as_str()));
+            assert!(!adapter.press_key(CaughtKey::ShiftEnter));
+        },
+    );
+}
+
+#[test]
+fn enter_is_caught_without_replacing_during_streaming_and_tone_changes() {
+    let adapter = FakePlatformAdapter::new(placed("Draft chat message"));
+    let clock = FakeClock::default();
+    run_with(
+        &adapter,
+        &clock,
+        FakeRewrite(|_, _| {
+            stream::iter([Ok("Partial preview".into())])
+                .chain(stream::pending())
+                .boxed()
+        }),
+        |step, surfaces| {
+            step(Some(Command::Trigger(Trigger::Rewrite)));
+            assert!(!adapter.press_key(CaughtKey::Enter));
+            assert!(!adapter.press_key(CaughtKey::Escape));
+            step(Some(Command::SurfaceDrawn(rewrite_frame(surfaces))));
+            assert!(adapter.press_key(CaughtKey::Enter));
+            step(None);
+            assert!(adapter.press_key(CaughtKey::Tab));
+            step(None);
+            assert!(adapter.press_key(CaughtKey::Enter));
+            step(None);
+            step(Some(Command::Trigger(Trigger::Rewrite)));
+            assert!(adapter.press_key(CaughtKey::Enter));
+            step(None);
+            assert_eq!(adapter.replace_count(), 0);
+            assert_eq!(adapter.field_text().as_deref(), Some("Draft chat message"));
+        },
+    );
+}
+
+#[test]
+fn cycles_tones_with_both_keys_and_remembers_the_last_tone_in_other_apps() {
+    let adapter = FakePlatformAdapter::new(placed("First app"));
+    let clock = FakeClock::default();
+    let requests = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let recorded = requests.clone();
+    run_with(
+        &adapter,
+        &clock,
+        FakeRewrite(move |text, tone| {
+            recorded.lock().unwrap().push((text, tone));
+            stream::iter([Ok("Preview".into())]).boxed()
+        }),
+        |step, surfaces| {
+            step(Some(Command::Trigger(Trigger::Rewrite)));
+            step(Some(Command::Trigger(Trigger::Rewrite)));
+            step(Some(Command::SurfaceDrawn(rewrite_frame(surfaces))));
+            assert!(adapter.press_key(CaughtKey::Tab));
+            step(None);
+            assert!(adapter.press_key(CaughtKey::Tab));
+            step(None);
+            step(Some(Command::Trigger(Trigger::Rewrite)));
+            assert!(adapter.press_key(CaughtKey::Escape));
+            step(None);
+            assert_eq!(adapter.field_text().as_deref(), Some("First app"));
+            assert!(!adapter.press_key(CaughtKey::Tab));
+
+            let mut other = placed("Second app");
+            other.app.id = "another-editor".into();
+            adapter.set_focused_field(Some(other));
+            step(Some(Command::Trigger(Trigger::Rewrite)));
+            assert!(matches!(surfaces.lock().unwrap().last().unwrap(),
+            SurfaceState::Rewrite { card, .. } if card.tone == Tone::Friendly));
+        },
+    );
+    let requests = requests.lock().unwrap();
+    assert_eq!(
+        requests
+            .iter()
+            .map(|(text, tone)| (text.as_str(), *tone))
+            .collect::<Vec<_>>(),
+        [
+            ("First app", Tone::Concise),
+            ("First app", Tone::Friendly),
+            ("First app", Tone::Formal),
+            ("First app", Tone::Concise),
+            ("First app", Tone::Friendly),
+            ("Second app", Tone::Friendly),
+        ]
+    );
+}
+
+#[test]
+fn caps_at_a_utf8_boundary_and_leaves_the_unread_suffix_in_place() {
+    let prefix = "a".repeat(3999);
+    let adapter = FakePlatformAdapter::new(placed(&format!("{prefix}é still here")));
+    let clock = FakeClock::default();
+    run_with(
+        &adapter,
+        &clock,
+        FakeRewrite(move |text, _| {
+            assert_eq!(text, prefix);
+            stream::iter([Ok("Shorter ".into())]).boxed()
+        }),
+        |step, surfaces| {
+            step(Some(Command::Trigger(Trigger::Rewrite)));
+            assert!(matches!(surfaces.lock().unwrap().last().unwrap(),
+            SurfaceState::Rewrite { card, .. } if card.capped));
+            step(Some(Command::SurfaceDrawn(rewrite_frame(surfaces))));
+            assert!(adapter.press_key(CaughtKey::Enter));
+            step(None);
+            assert_eq!(
+                adapter.field_text().as_deref(),
+                Some("Shorter é still here")
+            );
+            clock.advance(Duration::from_secs(4));
+            step(None);
+            assert!(!adapter.press_key(CaughtKey::Undo));
+            assert_eq!(surfaces.lock().unwrap().last(), Some(&SurfaceState::Idle));
+        },
+    );
+}
+
+#[test]
+fn shows_the_selected_providers_error_and_never_tries_another_request() {
+    use gram_core::{RewriteError, SurfaceError};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    for (error, label) in [
+        (RewriteError::Unavailable, "Rewrite provider unavailable"),
+        (RewriteError::Timeout, "Rewrite timed out"),
+        (RewriteError::Auth, "Rewrite authentication failed"),
+        (RewriteError::RateLimited, "Rewrite rate-limited"),
+        (RewriteError::BadOutput, "Rewrite returned invalid text"),
+    ] {
+        let adapter = FakePlatformAdapter::new(placed("Original"));
+        adapter.set_bind_label(Trigger::Rewrite, "Super+Alt+.");
+        let clock = FakeClock::default();
+        let requests = Arc::new(AtomicUsize::new(0));
+        let counted = requests.clone();
+        run_with(
+            &adapter,
+            &clock,
+            FakeRewrite(move |_, _| {
+                counted.fetch_add(1, Ordering::Relaxed);
+                stream::iter([Ok("Partial text".into()), Err(error)]).boxed()
+            }),
+            |step, surfaces| {
+                step(Some(Command::Trigger(Trigger::Rewrite)));
+                let states = surfaces.lock().unwrap();
+                let state = states.last().unwrap();
+                assert!(matches!(state,
+                SurfaceState::Error { error: SurfaceError::Rewrite(shown), .. } if *shown == error));
+                let expected = format!("{label} · Super+Alt+. retry");
+                assert_eq!(state.capsule_label().as_deref(), Some(expected.as_str()));
+                assert!(!adapter.press_key(CaughtKey::Enter));
+            },
+        );
+        assert_eq!(requests.load(Ordering::Relaxed), 1);
+        assert_eq!(adapter.replace_count(), 0);
+    }
+}
+
+#[test]
+fn escape_and_deadline_drop_a_stream_before_it_can_replace() {
+    use gram_core::{RewriteError, SurfaceError};
+    use std::{
+        future::pending,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+    };
+
+    struct Cancellation(Arc<AtomicBool>);
+    impl Drop for Cancellation {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+
+    for expire in [false, true] {
+        let adapter = FakePlatformAdapter::new(placed("Original"));
+        let clock = FakeClock::default();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let flag = cancelled.clone();
+        run_with(
+            &adapter,
+            &clock,
+            FakeRewrite(move |_, _| {
+                let cancellation = Cancellation(flag.clone());
+                stream::iter([Ok("Partial".into())])
+                    .chain(stream::once(async move {
+                        let _cancellation = cancellation;
+                        pending().await
+                    }))
+                    .boxed()
+            }),
+            |step, surfaces| {
+                let resume = adapter.pause_next_locate();
+                step(Some(Command::Trigger(Trigger::Rewrite)));
+                assert!(!adapter.press_key(CaughtKey::Escape));
+                drop(resume);
+                step(None);
+                step(Some(Command::SurfaceDrawn(rewrite_frame(surfaces))));
+                if expire {
+                    clock.advance(Duration::from_secs(30));
+                } else {
+                    assert!(adapter.press_key(CaughtKey::Escape));
+                }
+                step(None);
+                assert!(cancelled.load(Ordering::Relaxed));
+                assert!(!adapter.press_key(CaughtKey::Tab));
+                if expire {
+                    assert!(matches!(
+                        surfaces.lock().unwrap().last().unwrap(),
+                        SurfaceState::Error {
+                            error: SurfaceError::Rewrite(RewriteError::Timeout),
+                            ..
+                        }
+                    ));
+                } else {
+                    assert_eq!(surfaces.lock().unwrap().last(), Some(&SurfaceState::Idle));
+                }
+            },
+        );
+        assert_eq!(adapter.field_text().as_deref(), Some("Original"));
+        assert_eq!(adapter.replace_count(), 0);
+    }
+}
+
+#[test]
+fn enter_refuses_to_replace_new_typing_and_password_fields_are_never_read() {
+    use gram_core::Notice;
+    let adapter = FakePlatformAdapter::new(placed("Original"));
+    let clock = FakeClock::default();
+    run_with(
+        &adapter,
+        &clock,
+        FakeRewrite(|_, _| stream::iter([Ok("Preview".into())]).boxed()),
+        |step, surfaces| {
+            step(Some(Command::Trigger(Trigger::Rewrite)));
+            step(Some(Command::SurfaceDrawn(rewrite_frame(surfaces))));
+            adapter.set_field_text("Original plus new typing");
+            assert!(adapter.press_key(CaughtKey::Enter));
+            step(None);
+            assert_eq!(
+                adapter.field_text().as_deref(),
+                Some("Original plus new typing")
+            );
+            assert!(matches!(
+                surfaces.lock().unwrap().last().unwrap(),
+                SurfaceState::Notice {
+                    notice: Notice::TextChanged,
+                    ..
+                }
+            ));
+
+            let mut password = placed("A fixture password");
+            password.is_password = true;
+            adapter.set_focused_field(Some(password));
+            let reads = adapter.read_count();
+            step(Some(Command::Trigger(Trigger::Rewrite)));
+            assert_eq!(adapter.read_count(), reads);
+            assert!(!adapter.press_key(CaughtKey::Enter));
+        },
+    );
+}
+
+#[test]
+fn a_repress_keeps_the_card_up_and_cancels_the_request_it_replaces() {
+    use std::{
+        future::pending,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+    };
+
+    struct Cancellation(Arc<AtomicUsize>);
+    impl Drop for Cancellation {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    let adapter = FakePlatformAdapter::new(placed("Original"));
+    let clock = FakeClock::default();
+    let cancelled = Arc::new(AtomicUsize::new(0));
+    let counted = cancelled.clone();
+    run_with(
+        &adapter,
+        &clock,
+        FakeRewrite(move |_, _| {
+            let cancellation = Cancellation(counted.clone());
+            stream::iter([Ok("Partial".into())])
+                .chain(stream::once(async move {
+                    let _cancellation = cancellation;
+                    pending().await
+                }))
+                .boxed()
+        }),
+        |step, surfaces| {
+            step(Some(Command::Trigger(Trigger::Rewrite)));
+            let before = surfaces.lock().unwrap().len();
+            step(Some(Command::Trigger(Trigger::Rewrite)));
+            assert_eq!(cancelled.load(Ordering::Relaxed), 1);
+            let states = surfaces.lock().unwrap();
+            assert!(states[before..].iter().all(|state| matches!(
+                state,
+                SurfaceState::Rewrite {
+                    streaming: true,
+                    ..
+                }
+            )));
+            assert!(matches!(states.last().unwrap(),
+            SurfaceState::Rewrite { card, .. } if card.tone == Tone::Friendly));
+        },
+    );
+}
+
+#[test]
+fn every_key_lease_has_a_deadline_so_a_hung_daemon_cannot_swallow_keys() {
+    let adapter = FakePlatformAdapter::new(placed("Original"));
+    let clock = FakeClock::default();
+    let start = clock.now();
+    run_with(
+        &adapter,
+        &clock,
+        FakeRewrite(|_, _| stream::iter([Ok("Preview".into())]).boxed()),
+        |step, surfaces| {
+            step(Some(Command::Trigger(Trigger::Rewrite)));
+            step(Some(Command::SurfaceDrawn(rewrite_frame(surfaces))));
+            let (keys, deadline) = adapter.key_lease().unwrap();
+            assert_eq!(keys, [CaughtKey::Enter, CaughtKey::Tab, CaughtKey::Escape]);
+            assert_eq!(deadline, Some(start + Duration::from_secs(60)));
+
+            assert!(adapter.press_key(CaughtKey::Enter));
+            step(None);
+            let (keys, deadline) = adapter.key_lease().unwrap();
+            assert_eq!(keys, [CaughtKey::Undo]);
+            assert_eq!(deadline, Some(start + Duration::from_secs(4)));
+        },
+    );
+
+    let adapter = FakePlatformAdapter::new(placed("Original"));
+    run_with(
+        &adapter,
+        &clock,
+        FakeRewrite(|_, _| stream::pending().boxed()),
+        |step, surfaces| {
+            step(Some(Command::Trigger(Trigger::Rewrite)));
+            step(Some(Command::SurfaceDrawn(rewrite_frame(surfaces))));
+            let (keys, deadline) = adapter.key_lease().unwrap();
+            assert_eq!(keys, [CaughtKey::Enter, CaughtKey::Tab, CaughtKey::Escape]);
+            assert_eq!(deadline, Some(clock.now() + Duration::from_secs(30)));
+        },
+    );
+}
+
+#[test]
+fn only_an_explicit_rewrite_reaches_the_rewrite_provider() {
+    let adapter = FakePlatformAdapter::new(placed("Original"));
+    let clock = FakeClock::default();
+    let requests = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let recorded = requests.clone();
+    run_with(
+        &adapter,
+        &clock,
+        FakeRewrite(move |text, tone| {
+            recorded.lock().unwrap().push((text, tone));
+            stream::iter([Ok("Preview".into())]).boxed()
+        }),
+        |step, surfaces| {
+            step(Some(Command::ConfigChanged(
+                gram_core::Config::default().with_always_on(true),
+            )));
+            adapter.set_field_text("Updated draft");
+            step(None);
+            clock.advance(Duration::from_millis(700));
+            step(None);
+            assert_eq!(adapter.read_count(), 1, "Always-on checked the field");
+            step(Some(Command::Trigger(Trigger::Fix)));
+            step(Some(Command::Trigger(Trigger::Review)));
+            assert!(requests.lock().unwrap().is_empty());
+
+            step(Some(Command::Trigger(Trigger::Rewrite)));
+            step(Some(Command::SurfaceDrawn(rewrite_frame(surfaces))));
+            adapter.set_field_text("Typing during Rewrite");
+            step(None);
+            let reads = adapter.read_count();
+            clock.advance(Duration::from_millis(700));
+            step(None);
+            assert_eq!(adapter.read_count(), reads, "Always-on left Rewrite alone");
+            assert!(matches!(
+                surfaces.lock().unwrap().last(),
+                Some(SurfaceState::Rewrite { .. })
+            ));
+        },
+    );
+    assert_eq!(
+        *requests.lock().unwrap(),
+        [("Updated draft".into(), Tone::Concise)]
+    );
+    assert_eq!(adapter.replace_count(), 0);
+}
+
+#[test]
+fn an_unrelated_focus_event_keeps_rewrite_and_undo_while_real_focus_loss_cancels() {
+    let adapter = FakePlatformAdapter::new(placed("Original"));
+    let clock = FakeClock::default();
+    run_with(
+        &adapter,
+        &clock,
+        FakeRewrite(|_, _| stream::iter([Ok("Revised".into())]).boxed()),
+        |step, surfaces| {
+            step(Some(Command::Trigger(Trigger::Rewrite)));
+            adapter.signal_focus_change();
+            step(None);
+            assert!(matches!(
+                surfaces.lock().unwrap().last(),
+                Some(SurfaceState::Rewrite { .. })
+            ));
+
+            step(Some(Command::SurfaceDrawn(rewrite_frame(surfaces))));
+            assert!(adapter.press_key(CaughtKey::Enter));
+            step(None);
+            assert_eq!(adapter.field_text().as_deref(), Some("Revised"));
+            adapter.signal_focus_change();
+            step(None);
+            assert!(matches!(
+                surfaces.lock().unwrap().last(),
+                Some(SurfaceState::Rewritten { .. })
+            ));
+            assert!(adapter.press_key(CaughtKey::Undo));
+            step(None);
+            assert_eq!(adapter.field_text().as_deref(), Some("Original"));
+        },
+    );
+
+    let adapter = FakePlatformAdapter::new(placed("Original"));
+    run_with(
+        &adapter,
+        &clock,
+        FakeRewrite(|_, _| stream::pending().boxed()),
+        |step, surfaces| {
+            step(Some(Command::Trigger(Trigger::Rewrite)));
+            adapter.set_focused_field(None);
+            step(None);
+            assert_eq!(surfaces.lock().unwrap().last(), Some(&SurfaceState::Idle));
+        },
+    );
+}
+
+#[test]
+fn key_capture_restart_re_arms_rewrite_keys_or_closes_the_card_when_unavailable() {
+    let adapter = FakePlatformAdapter::new(placed("Original"));
+    let clock = FakeClock::default();
+    run_with(
+        &adapter,
+        &clock,
+        FakeRewrite(|_, _| stream::iter([Ok("Revised".into())]).boxed()),
+        |step, surfaces| {
+            step(Some(Command::Trigger(Trigger::Rewrite)));
+            step(Some(Command::SurfaceDrawn(rewrite_frame(surfaces))));
+
+            // Add-on returns right away: keys are re-armed and Enter still works.
+            adapter.drop_key_capture();
+            step(None);
+            assert!(adapter.key_lease().is_some());
+            assert!(adapter.press_key(CaughtKey::Enter));
+            step(None);
+            assert_eq!(adapter.field_text().as_deref(), Some("Revised"));
+        },
+    );
+
+    let adapter = FakePlatformAdapter::new(placed("Original"));
+    run_with(
+        &adapter,
+        &clock,
+        FakeRewrite(|_, _| stream::iter([Ok("Revised".into())]).boxed()),
+        |step, surfaces| {
+            step(Some(Command::Trigger(Trigger::Rewrite)));
+            step(Some(Command::SurfaceDrawn(rewrite_frame(surfaces))));
+
+            // Add-on is gone: close the un-answerable card instead of leaving it stale.
+            adapter.set_can_catch_keys(false);
+            adapter.drop_key_capture();
+            step(None);
+            assert_eq!(surfaces.lock().unwrap().last(), Some(&SurfaceState::Idle));
+        },
+    );
+}

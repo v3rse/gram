@@ -1,0 +1,104 @@
+use std::time::Instant;
+
+use crate::{
+    SurfaceError,
+    logline::{DiagnosticLog, EventCode, Field, Flow, Kind, Level, Outcome},
+    platform::{
+        FieldId, GuardedReplace, PlatformAdapter, PlatformError, PlatformResult, ReplaceOutcome,
+        TextSnapshot,
+    },
+};
+
+#[derive(Clone, Copy)]
+pub(crate) struct FlowLog<'a> {
+    log: &'a DiagnosticLog,
+    flow: Flow,
+    now: &'a (dyn Fn() -> Instant + Sync),
+}
+
+impl<'a> FlowLog<'a> {
+    pub(crate) fn new(
+        log: &'a DiagnosticLog,
+        flow: Flow,
+        now: &'a (dyn Fn() -> Instant + Sync),
+    ) -> Self {
+        Self { log, flow, now }
+    }
+
+    pub(crate) fn record(self, level: Level, code: EventCode, field: Field<'_>) {
+        self.log
+            .record(level, code, &[Field::flow(self.flow), field]);
+    }
+
+    pub(crate) fn refused(self, kind: Kind) {
+        self.record(Level::Warn, EventCode::Refused, Field::kind(kind));
+    }
+
+    pub(crate) fn failure(self, error: SurfaceError) {
+        let (code, kind) = match error {
+            SurfaceError::Platform(reason @ (PlatformError::Changed | PlatformError::NoField)) => {
+                self.refused(Kind::Platform(reason));
+                return;
+            }
+            SurfaceError::Platform(reason) => (EventCode::Error, Kind::Platform(reason)),
+            SurfaceError::Correction(reason) => (EventCode::Error, Kind::Correction(reason)),
+            SurfaceError::Rewrite(reason) => (EventCode::Provider, Kind::Rewrite(reason)),
+            SurfaceError::Download(reason) => (EventCode::Download, Kind::Download(reason)),
+        };
+        self.record(Level::Error, code, Field::kind(kind));
+    }
+
+    pub(crate) async fn read(
+        self,
+        platform: &impl PlatformAdapter,
+        field: &FieldId,
+    ) -> PlatformResult<TextSnapshot> {
+        if !self.log.enabled(Level::Debug) {
+            return platform.read(field).await;
+        }
+        self.record(
+            Level::Trace,
+            EventCode::Read,
+            Field::result(Outcome::Started),
+        );
+        let start = (self.now)();
+        let snapshot = platform.read(field).await?;
+        let mut fields = vec![
+            Field::flow(self.flow),
+            Field::bytes(snapshot.text.len()),
+            Field::duration((self.now)().saturating_duration_since(start)),
+        ];
+        let identity = platform.field_identity(field).await;
+        if let Some(identity) = &identity {
+            fields.extend(Field::app(&identity.app));
+            fields.extend(Field::toolkit(identity));
+        }
+        self.log.record(Level::Debug, EventCode::Read, &fields);
+        Ok(snapshot)
+    }
+
+    pub(crate) async fn replace(
+        self,
+        platform: &impl PlatformAdapter,
+        request: GuardedReplace<'_>,
+    ) -> PlatformResult<ReplaceOutcome> {
+        let count = request.edits.len();
+        let outcome = platform.replace(request).await?;
+        if self.log.enabled(Level::Info) && outcome.applied > 0 {
+            self.log.record(
+                Level::Info,
+                EventCode::Replace,
+                &[
+                    Field::flow(self.flow),
+                    Field::count(outcome.applied),
+                    Field::result(if outcome.is_complete(count) {
+                        Outcome::Ok
+                    } else {
+                        Outcome::Partial
+                    }),
+                ],
+            );
+        }
+        Ok(outcome)
+    }
+}

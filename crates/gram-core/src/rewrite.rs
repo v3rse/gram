@@ -1,0 +1,556 @@
+use std::{
+    fmt,
+    ops::Range,
+    time::{Duration, Instant},
+};
+
+use futures::stream::BoxStream;
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
+
+use crate::{
+    PlatformAdapter, SurfaceError, SurfaceFrame,
+    platform::{FieldId, PlatformError, ScreenRect, TextSnapshot},
+};
+
+pub(crate) const INPUT_LIMIT: usize = 4000;
+pub(crate) const OUTPUT_LIMIT: usize = 16_000;
+pub(crate) const REQUEST_DEADLINE: Duration = Duration::from_secs(30);
+pub(crate) const PREVIEW_LEASE: Duration = Duration::from_secs(60);
+pub(crate) const MIN_CARD_HEIGHT: f64 = 94.0;
+const CHROME_HEIGHT: f64 = 76.0;
+/// Space around the consent card's text: a top inset and a line of key hints.
+const CONSENT_CHROME_HEIGHT: f64 = 42.0;
+const ROW_HEIGHT: f64 = 18.0;
+const TEXT_INSET: f64 = 12.0;
+const COLUMN_WIDTH: f64 = 10.0;
+
+/// The fixed styles a writer can cycle through in Rewrite.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tone {
+    #[default]
+    Concise,
+    Friendly,
+    Formal,
+}
+
+impl Tone {
+    pub const ALL: [Self; 3] = [Self::Concise, Self::Friendly, Self::Formal];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Concise => "Concise",
+            Self::Friendly => "Friendly",
+            Self::Formal => "Formal",
+        }
+    }
+
+    pub(crate) fn next(self) -> Self {
+        match self {
+            Self::Concise => Self::Friendly,
+            Self::Friendly => Self::Formal,
+            Self::Formal => Self::Concise,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RewriteError {
+    Unavailable,
+    Timeout,
+    Auth,
+    RateLimited,
+    BadOutput,
+}
+
+impl RewriteError {
+    pub(crate) fn message(self) -> &'static str {
+        match self {
+            Self::Unavailable => "Rewrite provider unavailable",
+            Self::Timeout => "Rewrite timed out",
+            Self::Auth => "Rewrite authentication failed",
+            Self::RateLimited => "Rewrite rate-limited",
+            Self::BadOutput => "Rewrite returned invalid text",
+        }
+    }
+}
+
+pub type RewriteStream<'a> = BoxStream<'a, Result<String, RewriteError>>;
+
+/// Something a Provider must fetch before it can rewrite, such as the local model. The card
+/// asks the user before anything downloads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DownloadOffer {
+    /// The model's name, as the card shows it.
+    pub name: String,
+    /// Everything the download fetches, in bytes.
+    pub bytes: u64,
+}
+
+/// How much of a download has arrived, and how much is expected in all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DownloadProgress {
+    pub done: u64,
+    pub total: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DownloadError {
+    /// The network, the disk or the archive failed.
+    Failed,
+    /// A file arrived but its SHA-256 is not the pinned one. The file is discarded.
+    Mismatch,
+}
+
+impl DownloadError {
+    pub(crate) fn message(self) -> &'static str {
+        match self {
+            Self::Failed => "Model download failed",
+            Self::Mismatch => "Model download failed its SHA-256 check",
+        }
+    }
+}
+
+/// Progress of a download. When the stream ends without an error, every file is in place and
+/// checked. Dropping it cancels the download and removes any partial file.
+pub type DownloadStream<'a> = BoxStream<'a, Result<DownloadProgress, DownloadError>>;
+
+/// Produces chunks of rewritten text for one passage. Dropping the stream
+/// cancels the request, including a request still waiting for its first chunk.
+pub trait Rewriter: Send + Sync {
+    fn rewrite(&self, text: String, tone: Tone) -> RewriteStream<'_>;
+
+    /// What this Provider needs downloaded before it can rewrite, if anything. Core asks each
+    /// time the user starts a Rewrite and never downloads without the user's Enter.
+    fn download_offer(&self) -> Option<DownloadOffer> {
+        None
+    }
+
+    /// Fetch what `download_offer` described.
+    fn download(&self) -> DownloadStream<'_> {
+        Box::pin(futures::stream::empty())
+    }
+}
+
+/// What the Rewrite card is for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CardKind {
+    /// The Provider's output, page by page.
+    Preview,
+    /// Asks whether to download. Enter downloads, Esc cancels.
+    Offer(DownloadOffer),
+    Downloading(DownloadProgress),
+}
+
+/// The text and controls displayed by the Rewrite card.
+#[derive(Clone, PartialEq)]
+pub struct RewriteCard {
+    pub frame: SurfaceFrame,
+    pub kind: CardKind,
+    pub rect: ScreenRect,
+    pub text: String,
+    pub page: usize,
+    pub pages: usize,
+    pub tone: Tone,
+    pub capped: bool,
+    pub catches_keys: bool,
+}
+
+impl fmt::Debug for RewriteCard {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RewriteCard")
+            .field("kind", &self.kind)
+            .field("rect", &self.rect)
+            .field("page", &self.page)
+            .field("pages", &self.pages)
+            .field("tone", &self.tone)
+            .field("capped", &self.capped)
+            .field("catches_keys", &self.catches_keys)
+            .finish_non_exhaustive()
+    }
+}
+
+pub(crate) struct RewriteInput {
+    pub field: FieldId,
+    pub snapshot: TextSnapshot,
+    pub range: Range<usize>,
+    pub capped: bool,
+    pub catches_keys: bool,
+}
+
+impl RewriteInput {
+    pub async fn from_snapshot(
+        platform: &impl PlatformAdapter,
+        field: FieldId,
+        snapshot: TextSnapshot,
+    ) -> Result<Self, SurfaceError> {
+        let mut range = snapshot
+            .selection
+            .clone()
+            .filter(|range| !range.is_empty())
+            .unwrap_or(0..snapshot.text.len());
+        let passage = snapshot
+            .text
+            .get(range.clone())
+            .ok_or(SurfaceError::Platform(PlatformError::InvalidRange))?;
+        let capped = snapshot.truncated || passage.len() > INPUT_LIMIT;
+        range.end = range.start + passage.floor_char_boundary(INPUT_LIMIT.min(passage.len()));
+        let catches_keys = platform.can_catch_keys(&field).await.unwrap_or(false);
+        Ok(Self {
+            field,
+            snapshot,
+            range,
+            capped,
+            catches_keys,
+        })
+    }
+
+    pub fn passage(&self) -> &str {
+        &self.snapshot.text[self.range.clone()]
+    }
+}
+
+pub(crate) struct RewriteDraft<'a> {
+    pub input: RewriteInput,
+    pub rect: ScreenRect,
+    pub above: bool,
+    pub output: String,
+    pub stream: Option<RewriteStream<'a>>,
+    pub deadline: Instant,
+    pub visible: bool,
+    pages: Vec<String>,
+    page: usize,
+    frame: SurfaceFrame,
+    drawn: bool,
+}
+
+impl<'a> RewriteDraft<'a> {
+    pub fn new(
+        input: RewriteInput,
+        rect: ScreenRect,
+        above: bool,
+        stream: RewriteStream<'a>,
+        deadline: Instant,
+    ) -> Self {
+        Self {
+            input,
+            rect,
+            above,
+            output: String::new(),
+            stream: Some(stream),
+            deadline,
+            visible: false,
+            pages: vec![String::new()],
+            page: 0,
+            frame: SurfaceFrame::new(),
+            drawn: false,
+        }
+    }
+
+    /// Start over from the same passage with a new request.
+    pub fn restart(&mut self, stream: RewriteStream<'a>, deadline: Instant) {
+        self.output.clear();
+        self.pages = vec![String::new()];
+        self.page = 0;
+        self.stream = Some(stream);
+        self.deadline = deadline;
+        self.await_draw();
+    }
+
+    pub fn append(&mut self, chunk: &str) -> Result<(), RewriteError> {
+        if chunk.len() > OUTPUT_LIMIT - self.output.len() || chunk.contains('\0') {
+            return Err(RewriteError::BadOutput);
+        }
+        self.output.push_str(chunk);
+        let columns = card_columns(self.rect);
+        let rows = card_rows(self.rect, CHROME_HEIGHT);
+        self.pages = preview_lines(&self.output, columns)
+            .chunks(rows)
+            .map(|lines| lines.join("\n"))
+            .collect();
+        self.page = self.pages.len() - 1;
+        Ok(())
+    }
+
+    pub fn complete(&mut self, deadline: Instant) -> Result<(), RewriteError> {
+        if self.output.trim().is_empty() {
+            return Err(RewriteError::BadOutput);
+        }
+        self.stream = None;
+        self.deadline = deadline;
+        self.page = 0;
+        self.await_draw();
+        Ok(())
+    }
+
+    fn await_draw(&mut self) {
+        self.frame = SurfaceFrame::new();
+        self.drawn = false;
+    }
+
+    pub fn confirm_draw(&mut self, frame: SurfaceFrame) {
+        if self.frame == frame {
+            self.visible = true;
+            self.drawn = true;
+        }
+    }
+
+    pub fn is_ready(&self) -> bool {
+        self.stream.is_none()
+    }
+
+    pub fn can_accept(&self, now: Instant) -> bool {
+        self.is_ready() && self.drawn && self.page + 1 == self.pages.len() && now < self.deadline
+    }
+
+    pub fn next_page(&mut self, now: Instant) -> bool {
+        if self.is_ready() && self.drawn && self.pages.len() > 1 && now < self.deadline {
+            self.page = (self.page + 1) % self.pages.len();
+            self.await_draw();
+            return true;
+        }
+        false
+    }
+
+    pub fn keys(&self) -> &'static [crate::CaughtKey] {
+        use crate::CaughtKey::{Enter, Escape, ShiftEnter, Tab};
+        if self.is_ready() && self.pages.len() > 1 {
+            &[Enter, Tab, Escape, ShiftEnter]
+        } else {
+            &[Enter, Tab, Escape]
+        }
+    }
+
+    pub fn card(&self, tone: Tone) -> RewriteCard {
+        let text = &self.pages[self.page];
+        let lines = if self.pages.len() > 1 {
+            card_rows(self.rect, CHROME_HEIGHT)
+        } else {
+            text.split('\n').count()
+        };
+        let rect = card_rect(
+            self.rect,
+            self.above,
+            CHROME_HEIGHT + lines as f64 * ROW_HEIGHT,
+        );
+        RewriteCard {
+            frame: self.frame,
+            kind: CardKind::Preview,
+            rect,
+            text: text.clone(),
+            page: self.page + 1,
+            pages: self.pages.len(),
+            tone,
+            capped: self.input.capped,
+            catches_keys: self.input.catches_keys,
+        }
+    }
+}
+
+/// The consent card: asks before a download, then shows its progress. It keeps the passage so
+/// the Rewrite the user asked for can run when the download finishes.
+pub(crate) struct DownloadPrompt<'a> {
+    pub input: RewriteInput,
+    pub rect: ScreenRect,
+    pub above: bool,
+    offer: DownloadOffer,
+    pub download: Option<DownloadStream<'a>>,
+    progress: DownloadProgress,
+    frame: SurfaceFrame,
+    drawn: bool,
+    /// When the asking card fades and gives the keys back.
+    pub deadline: Instant,
+}
+
+impl<'a> DownloadPrompt<'a> {
+    pub fn new(
+        input: RewriteInput,
+        rect: ScreenRect,
+        above: bool,
+        offer: DownloadOffer,
+        deadline: Instant,
+    ) -> Self {
+        let progress = DownloadProgress {
+            done: 0,
+            total: offer.bytes,
+        };
+        Self {
+            input,
+            rect,
+            above,
+            offer,
+            download: None,
+            progress,
+            frame: SurfaceFrame::new(),
+            drawn: false,
+            deadline,
+        }
+    }
+
+    pub fn confirm_draw(&mut self, frame: SurfaceFrame) {
+        self.drawn |= self.frame == frame;
+    }
+
+    /// Enter counts only once the user could read what it agrees to, and before the lease expires.
+    pub fn can_start(&self, now: Instant) -> bool {
+        self.drawn && self.download.is_none() && now < self.deadline
+    }
+
+    pub fn is_downloading(&self) -> bool {
+        self.download.is_some()
+    }
+
+    pub fn start(&mut self, download: DownloadStream<'a>) {
+        self.download = Some(download);
+        self.progress.done = 0;
+    }
+
+    /// Record progress. Returns true when the card needs to be drawn again.
+    pub fn record(&mut self, progress: DownloadProgress) -> bool {
+        let percent = |progress: DownloadProgress| progress.done * 100 / progress.total.max(1);
+        let changed = percent(progress) != percent(self.progress);
+        self.progress = progress;
+        changed
+    }
+
+    pub fn keys(&self) -> &'static [crate::CaughtKey] {
+        use crate::CaughtKey::{Enter, Escape};
+        if self.is_downloading() {
+            &[Escape]
+        } else {
+            &[Enter, Escape]
+        }
+    }
+
+    pub fn card(&self, tone: Tone) -> RewriteCard {
+        let message = if self.is_downloading() {
+            let percent = self.progress.done * 100 / self.progress.total.max(1);
+            format!("Downloading {}… {percent}%", self.offer.name)
+        } else {
+            format!(
+                "Download {} (about {} MB) to rewrite on this computer? Or choose another \
+                 Provider in Settings → Rewrite.",
+                self.offer.name,
+                self.offer.bytes.div_ceil(1_000_000),
+            )
+        };
+        let columns = card_columns(self.rect);
+        let room = card_rows(self.rect, CONSENT_CHROME_HEIGHT);
+        let mut lines = preview_lines(&message, columns);
+        lines.truncate(room);
+        let rect = card_rect(
+            self.rect,
+            self.above,
+            CONSENT_CHROME_HEIGHT + lines.len() as f64 * ROW_HEIGHT,
+        );
+        RewriteCard {
+            frame: self.frame,
+            kind: if self.is_downloading() {
+                CardKind::Downloading(self.progress)
+            } else {
+                CardKind::Offer(self.offer.clone())
+            },
+            rect,
+            text: lines.join("\n"),
+            page: 1,
+            pages: 1,
+            tone,
+            capped: false,
+            catches_keys: self.input.catches_keys,
+        }
+    }
+}
+
+fn card_columns(rect: ScreenRect) -> usize {
+    (((rect.width - 2.0 * TEXT_INSET) / COLUMN_WIDTH) as usize).max(1)
+}
+
+fn card_rows(rect: ScreenRect, chrome_height: f64) -> usize {
+    (((rect.height - chrome_height) / ROW_HEIGHT) as usize).max(1)
+}
+
+fn card_rect(slot: ScreenRect, above: bool, height: f64) -> ScreenRect {
+    let height = height.min(slot.height);
+    ScreenRect {
+        y: if above {
+            slot.bottom() - height
+        } else {
+            slot.y
+        },
+        height,
+        ..slot
+    }
+}
+
+/// Wrap by grapheme boundaries so a page can show a long word, URL or Unicode
+/// text in the same fixed-width card. The exact Provider output is kept for the write.
+fn preview_lines(output: &str, columns: usize) -> Vec<String> {
+    let output = output
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .replace('\t', "    ");
+    let mut lines = Vec::new();
+    for mut rest in output.split('\n') {
+        loop {
+            let mut cells = 0;
+            let mut last_space = None;
+            let mut end = rest.len();
+            for (offset, cluster) in rest.grapheme_indices(true) {
+                cells += cluster.width().max(1);
+                if cells > columns && offset > 0 {
+                    end = last_space.unwrap_or(offset);
+                    break;
+                }
+                if cluster == " " {
+                    last_space = Some(offset + 1);
+                }
+            }
+            lines.push(rest[..end].to_owned());
+            if end == rest.len() {
+                break;
+            }
+            rest = &rest[end..];
+        }
+    }
+    lines
+}
+
+#[cfg(test)]
+mod tests {
+    use futures::{StreamExt, stream};
+
+    use super::*;
+
+    #[test]
+    fn a_short_or_narrow_card_slot_never_panics_and_keeps_one_row() {
+        let tiny = ScreenRect {
+            x: 0.0,
+            y: 0.0,
+            width: 20.0,
+            height: 80.0,
+        };
+        let input = RewriteInput {
+            field: FieldId("f".into()),
+            snapshot: TextSnapshot {
+                text: "hello".into(),
+                start: 0,
+                selection: None,
+                truncated: false,
+            },
+            range: 0..5,
+            capped: false,
+            catches_keys: true,
+        };
+        let mut draft = RewriteDraft::new(
+            input,
+            tiny,
+            false,
+            stream::pending().boxed(),
+            Instant::now(),
+        );
+        draft.append("hello world").unwrap();
+        let card = draft.card(Tone::Concise);
+        assert!(card.pages >= 1);
+        assert!(card.rect.height <= tiny.height);
+    }
+}

@@ -1,0 +1,17 @@
+[
+  {
+    "id": "chat-1",
+    "input": "I can meet tomorow, but I wont be there before lunch.",
+    "reference": "I can meet tomorrow, but I won't be there before lunch."
+  },
+  {
+    "id": "chat-2",
+    "input": "We was waiting at the wrong door. Are you still nearby?",
+    "reference": "We were waiting at the wrong door. Are you still nearby?"
+  },
+  {
+    "id": "chat-3",
+    "input": "Can you send me the adress when you get a chance?",
+    "reference": "Can you send me the address when you get a chance?"
+  }
+]

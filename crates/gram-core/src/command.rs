@@ -1,0 +1,2263 @@
+use std::{
+    collections::HashSet,
+    future::poll_fn,
+    ops::Range,
+    pin::pin,
+    sync::Arc,
+    task::Poll,
+    time::{Duration, Instant},
+};
+
+use futures::{
+    FutureExt, Stream, StreamExt, TryStreamExt,
+    future::BoxFuture,
+    stream::{self, BoxStream},
+};
+
+use crate::{
+    AppliedCorrection, CaughtKey, Clock, Correction, CorrectionError, Corrector, DownloadError,
+    DownloadProgress, Invalidation, Notice, PlatformAdapter, ReviewKeys, RewriteError,
+    RewriteStream, Rewriter, SurfaceError, SurfaceFrame, SurfacePlacement, SurfaceState, Tone,
+    Trigger, UpdateFeed, UpdateReport,
+    always_on::{AlwaysOn, AlwaysOnEvent, Checked, Pause},
+    flow_log::FlowLog,
+    focus::{Focused, focused_field},
+    logline::{DiagnosticLog, EventCode, Field, Flow as LogFlow, Kind, Level, Outcome, Step},
+    platform::{
+        EventStream, FieldId, GuardedReplace, LocateTarget, PlatformError, PlatformResult,
+        ReplaceGuard, ScreenRect, TextSnapshot,
+    },
+    review::{REVIEW_LEASE, ReviewSession},
+    rewrite::{DownloadPrompt, PREVIEW_LEASE, REQUEST_DEADLINE, RewriteDraft, RewriteInput},
+    sound::{Sound, Sounds},
+    update::{self, UpdateRun},
+};
+
+const UNDO_WINDOW: Duration = Duration::from_secs(4);
+/// How long Esc stays caught during a Fix check before gram renews the lease.
+const BUSY_ESCAPE_LEASE: Duration = Duration::from_secs(10);
+/// How long a Correction check may run before gram cancels it and releases keys.
+const CORRECTION_DEADLINE: Duration = Duration::from_secs(30);
+/// How long Esc stays caught before gram renews the lease. A download can outlast any one lease,
+/// but the lease must expire if the daemon hangs.
+const DOWNLOAD_LEASE: Duration = Duration::from_secs(2 * 60);
+/// How long the undo-skipped notice stays before it fades.
+const UNDO_NOTICE_DURATION: Duration = Duration::from_secs(2);
+/// How often a visible surface re-reads where its field is. With the lookup's own
+/// time, a dragged window's surfaces settle within 200 ms.
+const FOLLOW_INTERVAL: Duration = Duration::from_millis(100);
+/// How long a notice or error capsule stays before it fades. The spec asks for 4 to 6 seconds.
+const NOTICE_DURATION: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Config {
+    /// Platform app IDs that gram must skip before reading text. Matching ignores ASCII case.
+    pub blocklist: HashSet<String>,
+    /// The user's own words, which are Protected text. Stored lowercase.
+    pub dictionary: HashSet<String>,
+    /// Start gram when the user logs in. On unless `config.toml` says otherwise.
+    /// The platform turns the user unit on or off to match.
+    pub launch_at_login: bool,
+    /// Play the start, done and error sounds. `gram mute` and Settings turn this off.
+    pub sounds: bool,
+    /// Check for updates once a day. An update installs only when the user clicks.
+    pub update_check: bool,
+    /// Check the focused field when typing pauses and show how many Corrections it holds.
+    /// Off by default. Always-on never writes to the field.
+    pub always_on: bool,
+    pub pause: Pause,
+}
+
+/// The apps on the default Blocklist, each under every ID it is known by. Settings groups
+/// aliases with the same friendly name into one row.
+const KNOWN_APPS: [(&str, &str); 6] = [
+    ("keepassxc", "KeePassXC"),
+    ("org.keepassxc.keepassxc", "KeePassXC"),
+    ("1password", "1Password"),
+    ("com.onepassword.onepassword", "1Password"),
+    ("bitwarden", "Bitwarden"),
+    ("com.bitwarden.desktop", "Bitwarden"),
+];
+
+/// The apps on the Blocklist until the user changes it, in the order Settings writes them.
+pub const DEFAULT_BLOCKLIST: [&str; KNOWN_APPS.len()] = [
+    KNOWN_APPS[0].0,
+    KNOWN_APPS[1].0,
+    KNOWN_APPS[2].0,
+    KNOWN_APPS[3].0,
+    KNOWN_APPS[4].0,
+    KNOWN_APPS[5].0,
+];
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            blocklist: DEFAULT_BLOCKLIST.into_iter().map(String::from).collect(),
+            dictionary: HashSet::new(),
+            launch_at_login: true,
+            sounds: true,
+            update_check: true,
+            always_on: false,
+            pause: Pause::default(),
+        }
+    }
+}
+
+impl Config {
+    /// Send the result in `Command::ConfigChanged` to apply it live.
+    pub fn with_always_on(mut self, enabled: bool) -> Self {
+        self.always_on = enabled;
+        self
+    }
+
+    pub fn with_pause(mut self, pause: Pause) -> Self {
+        self.pause = pause;
+        self
+    }
+
+    /// Whether the Blocklist holds this app ID, by [`app_ids_match`].
+    pub fn blocks(&self, app_id: &str) -> bool {
+        self.blocklist.iter().any(|id| app_ids_match(id, app_id))
+    }
+}
+
+/// The one rule for comparing app IDs: equal ignoring case, for any script. Saving, removing and
+/// checking the Blocklist all use it, so an ID saved from Settings is the ID the check finds.
+pub fn app_ids_match(a: &str, b: &str) -> bool {
+    a == b || a.to_lowercase() == b.to_lowercase()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Command {
+    Trigger(Trigger),
+    CaughtKey(CaughtKey),
+    ConfigChanged(Config),
+    Invalidated(Invalidation),
+    /// The shell drew a Review or Rewrite card. The card answers its keys only after this.
+    SurfaceDrawn(SurfaceFrame),
+    /// Install the verified build Settings showed. Does nothing unless the offer
+    /// still has this version and SHA-256.
+    InstallUpdate {
+        version: String,
+        sha256_hex: String,
+    },
+    /// The add-on that is loaded is not the one this gram was built with.
+    ShowUpdateNotice,
+}
+
+pub struct Core<P, C, T> {
+    platform: P,
+    corrector: C,
+    clock: T,
+    config: Config,
+    rewriter: Option<Box<dyn Rewriter>>,
+    rewrite_tone: Tone,
+    remember_tone: Option<Box<dyn Fn(Tone) + Send + Sync>>,
+    sounds: Sounds,
+    update_feed: Option<Arc<dyn UpdateFeed>>,
+    update_version: String,
+    update_key: [u8; 32],
+    update_report: Option<Box<dyn FnMut(UpdateReport) + Send>>,
+    /// A check restored from the last run. `None` means gram has not checked yet.
+    update_checked_at: Option<Instant>,
+    update_checked_hook: Option<Box<dyn Fn() + Send>>,
+    log: DiagnosticLog,
+}
+
+impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
+    pub fn new(platform: P, corrector: C, clock: T) -> Self {
+        Self {
+            platform,
+            corrector,
+            clock,
+            config: Config::default(),
+            rewriter: None,
+            rewrite_tone: Tone::default(),
+            remember_tone: None,
+            sounds: Sounds::default(),
+            update_feed: None,
+            update_version: String::new(),
+            update_key: [0; 32],
+            update_report: None,
+            update_checked_at: None,
+            update_checked_hook: None,
+            log: DiagnosticLog::default(),
+        }
+    }
+
+    /// Check `feed` for a build newer than `current_version`, and accept one only when
+    /// `public_key` verifies its signature. Nothing is installed until [`Command::InstallUpdate`].
+    pub fn with_updates(
+        mut self,
+        current_version: impl Into<String>,
+        public_key: [u8; 32],
+        feed: impl UpdateFeed + 'static,
+    ) -> Self {
+        self.update_version = current_version.into();
+        self.update_key = public_key;
+        self.update_feed = Some(Arc::new(feed));
+        self
+    }
+
+    /// Hear the result of a check. The callback must return at once.
+    pub fn on_update(&mut self, report: impl FnMut(UpdateReport) + Send + 'static) {
+        self.update_report = Some(Box::new(report));
+    }
+
+    /// Treat `checked_at` as the last check, so a restart does not look again
+    /// until a day has passed. `None` checks on the next poll.
+    pub fn restore_update_check(mut self, checked_at: Option<Instant>) -> Self {
+        self.update_checked_at = checked_at;
+        self
+    }
+
+    /// Called when a check starts, so the caller can remember the time.
+    /// The callback must return at once.
+    pub fn on_update_checked(&mut self, hook: impl Fn() + Send + 'static) {
+        self.update_checked_hook = Some(Box::new(hook));
+    }
+
+    pub fn with_rewriter(mut self, rewriter: impl Rewriter + 'static) -> Self {
+        self.rewriter = Some(Box::new(rewriter));
+        self
+    }
+
+    pub fn with_log(mut self, log: DiagnosticLog) -> Self {
+        self.log = log;
+        self
+    }
+
+    /// Restore the last-used Tone and remember each change across all fields.
+    pub fn with_tone_preference(
+        mut self,
+        tone: Tone,
+        remember: impl Fn(Tone) + Send + Sync + 'static,
+    ) -> Self {
+        self.rewrite_tone = tone;
+        self.remember_tone = Some(Box::new(remember));
+        self
+    }
+
+    /// Send each sound to `sink`, right after the surface it goes with. Nothing is sent while
+    /// `Config::sounds` is off. The sink must not wait: see [`crate::Sound`].
+    pub fn set_sound_sink(&mut self, sink: impl FnMut(Sound) + Send + 'static) {
+        self.sounds.set_sink(sink);
+    }
+
+    /// Call `silencer` when sounds are turned off, so a player can drop sounds that were already
+    /// sent to the sink but have not started. Like the sink, it must not wait.
+    pub fn set_sound_silencer(&mut self, silencer: impl FnMut() + Send + 'static) {
+        self.sounds.set_silencer(silencer);
+    }
+
+    /// Run until the command stream closes. A new trigger cancels preparation,
+    /// but a started write finishes before the loop takes another command.
+    pub async fn run(
+        &mut self,
+        commands: impl Stream<Item = Command> + Send,
+        mut emit: impl FnMut(SurfaceState) + Send,
+    ) {
+        let log = &self.log;
+        let now = || self.clock.now();
+        let always_on_log = FlowLog::new(log, LogFlow::AlwaysOn, &now);
+        let mut commands = pin!(commands);
+        let mut active: Option<Flow<'_>> = None;
+        let mut always_on = AlwaysOn::default();
+        let mut updates = match self.update_feed.clone() {
+            Some(feed) => UpdateRun::new(
+                self.update_version.clone(),
+                self.update_key,
+                feed,
+                self.update_report.take(),
+                self.config.update_check,
+                self.update_checked_at,
+                self.update_checked_hook.take(),
+            ),
+            None => UpdateRun::disabled(),
+        };
+
+        while let Some(event) = poll_fn(|cx| {
+            if let Poll::Ready(command) = commands.as_mut().poll_next(cx) {
+                return Poll::Ready(command.map(Event::Command));
+            }
+            if let Poll::Ready(result) = updates.poll(&self.clock, cx) {
+                return Poll::Ready(Some(Event::Checked(result)));
+            }
+            if let Poll::Ready(event) = always_on.poll(cx, always_on_log) {
+                return Poll::Ready(Some(Event::AlwaysOn(event)));
+            }
+            let Some(flow) = &mut active else {
+                return Poll::Pending;
+            };
+            if let Some(watch) = &mut flow.watch
+                && let Poll::Ready(Some(invalidation)) = watch.as_mut().poll_next(cx)
+            {
+                return Poll::Ready(Some(Event::Command(Command::Invalidated(invalidation))));
+            }
+            if let Some(keys) = &mut flow.keys
+                && let Poll::Ready(key) = keys.as_mut().poll_next(cx)
+            {
+                return Poll::Ready(Some(match key {
+                    Some(key) => Event::Command(Command::CaughtKey(key)),
+                    None => Event::KeysEnded,
+                }));
+            }
+            if let Some(follow) = &mut flow.follow
+                && let Poll::Ready(placement) = follow.as_mut().poll(cx)
+            {
+                return Poll::Ready(Some(Event::Moved(placement)));
+            }
+            if let Some(renew) = &mut flow.lease_renew
+                && renew.as_mut().poll(cx).is_ready()
+            {
+                return Poll::Ready(Some(Event::LeaseRenew));
+            }
+            if let Poll::Ready(result) = flow.job.as_mut().poll(cx) {
+                return Poll::Ready(Some(Event::Job(result)));
+            }
+            if let Some(draft) = &mut flow.rewrite
+                && let Some(stream) = &mut draft.stream
+            {
+                return stream
+                    .as_mut()
+                    .poll_next(cx)
+                    .map(|chunk| Some(Event::Rewrite(chunk)));
+            }
+            if let Some(prompt) = &mut flow.prompt
+                && let Some(download) = &mut prompt.download
+            {
+                return download
+                    .as_mut()
+                    .poll_next(cx)
+                    .map(|progress| Some(Event::Download(progress)));
+            }
+            Poll::Pending
+        })
+        .await
+        {
+            // The lease is the card's life. A command that arrives at or after its deadline
+            // comes after the timer, whatever order the two became ready in. Where gram cannot
+            // catch keys, the trigger keys answer the card, so check that the card's field
+            // still has focus: a trigger can be ready before the focus event is.
+            let restarts = matches!(event, Event::Command(Command::Trigger(_)));
+            let now_time = self.clock.now();
+            let lease_over = matches!(event, Event::Command(_))
+                && active.as_ref().is_some_and(|flow| {
+                    (flow.review.is_some() && flow.lease.is_some_and(|lease| now_time >= lease))
+                        || flow.prompt.as_ref().is_some_and(|prompt| {
+                            !prompt.is_downloading() && now_time >= prompt.deadline
+                        })
+                        || flow
+                            .rewrite
+                            .as_ref()
+                            .is_some_and(|draft| draft.is_ready() && now_time >= draft.deadline)
+                });
+            let fallback_field = active
+                .as_ref()
+                .and_then(|flow| flow.review.as_ref())
+                .filter(|review| {
+                    !review.catches_keys
+                        && matches!(
+                            event,
+                            Event::Command(Command::Trigger(Trigger::Fix | Trigger::Review))
+                        )
+                })
+                .map(|review| review.field().clone());
+            let field_moved = match &fallback_field {
+                Some(field) if !lease_over => {
+                    !still_focused(&self.platform, &self.config, field).await
+                }
+                _ => false,
+            };
+            if lease_over || field_moved {
+                active = None;
+                // A trigger starts a new flow. Idle would answer the waiting
+                // Fix command, which belongs to that flow, so only clear the card.
+                emit(if restarts {
+                    SurfaceState::Busy { placement: None }
+                } else {
+                    SurfaceState::Idle
+                });
+            }
+            match event {
+                Event::Checked(result) => update::note(&mut updates, result),
+                Event::Command(Command::InstallUpdate {
+                    version,
+                    sha256_hex,
+                }) => match updates.take_for_install(&version, &sha256_hex) {
+                    Some(build) => {
+                        if self.platform.install_and_restart(&build).await.is_ok() {
+                            updates.installed(&build);
+                        } else {
+                            updates.restore(build);
+                            if active.is_none() {
+                                active = Some(resting_flow(
+                                    Trigger::Fix,
+                                    FlowLog::new(log, Trigger::Fix.into(), &now),
+                                ));
+                                finish(
+                                    &mut active,
+                                    &self.platform,
+                                    &self.clock,
+                                    notice_state(Notice::UpdateFailed),
+                                    &mut emit,
+                                    &mut self.sounds,
+                                )
+                                .await;
+                            }
+                        }
+                    }
+                    // Settings showed an offer that has since changed. Show the current one.
+                    None => updates.retell(),
+                },
+                Event::Command(Command::ShowUpdateNotice) => {
+                    if active.is_none() {
+                        active = Some(resting_flow(
+                            Trigger::Fix,
+                            FlowLog::new(log, Trigger::Fix.into(), &now),
+                        ));
+                        finish(
+                            &mut active,
+                            &self.platform,
+                            &self.clock,
+                            notice_state(Notice::Updated),
+                            &mut emit,
+                            &mut self.sounds,
+                        )
+                        .await;
+                    }
+                }
+                // Where gram cannot catch keys in the field, the trigger keys answer Review.
+                Event::Command(Command::Trigger(trigger @ (Trigger::Fix | Trigger::Review)))
+                    if active
+                        .as_ref()
+                        .and_then(|flow| flow.review.as_ref())
+                        .is_some_and(|review| !review.catches_keys) =>
+                {
+                    review_step(
+                        &mut active,
+                        &self.platform,
+                        &self.clock,
+                        trigger == Trigger::Fix,
+                        &mut emit,
+                        &mut self.sounds,
+                    )
+                    .await;
+                }
+                // The keys answer a card only once the shell has drawn it.
+                Event::Command(Command::CaughtKey(
+                    key @ (CaughtKey::Enter | CaughtKey::ShiftEnter),
+                )) if active
+                    .as_ref()
+                    .and_then(|flow| flow.review.as_ref())
+                    .is_some_and(ReviewSession::is_drawn) =>
+                {
+                    review_step(
+                        &mut active,
+                        &self.platform,
+                        &self.clock,
+                        key == CaughtKey::Enter,
+                        &mut emit,
+                        &mut self.sounds,
+                    )
+                    .await;
+                }
+                Event::Command(
+                    Command::Trigger(Trigger::Rewrite) | Command::CaughtKey(CaughtKey::Tab),
+                ) if active
+                    .as_ref()
+                    .and_then(|flow| flow.rewrite.as_ref())
+                    .is_some_and(|draft| self.clock.now() < draft.deadline) =>
+                {
+                    let flow = active.as_mut().unwrap();
+                    let draft = flow.rewrite.as_mut().unwrap();
+                    // A new Tone always starts from the original passage. The card stays
+                    // up; Enter still checks the field has not changed before it writes.
+                    let tone = self.rewrite_tone.next();
+                    self.rewrite_tone = tone;
+                    if let Some(remember) = &self.remember_tone {
+                        remember(tone);
+                    }
+                    let deadline = self.clock.now() + REQUEST_DEADLINE;
+                    let stream = rewrite_stream(&self.rewriter, draft.input.passage(), tone);
+                    draft.restart(stream, deadline);
+                    flow.keys = rewrite_keys(&self.platform, draft, flow.keys.take());
+                    flow.job = request_timeout(&self.clock, deadline).boxed();
+                    emit(rewrite_state(flow, tone));
+                }
+                // The consent card answers only to Enter and Esc. A second Rewrite request must
+                // not cancel a download the user just agreed to.
+                Event::Command(Command::Trigger(Trigger::Rewrite))
+                    if active.as_ref().is_some_and(|flow| flow.prompt.is_some()) => {}
+                Event::Command(Command::Trigger(trigger)) => {
+                    let flow_log = FlowLog::new(log, trigger.into(), &now);
+                    flow_log.record(
+                        Level::Info,
+                        EventCode::Trigger,
+                        Field::result(Outcome::Started),
+                    );
+                    let previous = active.take();
+                    let indicator = always_on.cancel();
+                    if matches!(trigger, Trigger::Fix | Trigger::Review | Trigger::Rewrite) {
+                        if indicator || previous.is_some_and(|flow| flow.placement.is_some()) {
+                            // Dismiss the previous surface before a slow lookup can leave
+                            // it on screen past its cancelled expiry timer.
+                            emit(SurfaceState::Busy { placement: None });
+                        }
+                        active = Some(Flow {
+                            trigger,
+                            log: flow_log,
+                            job: prepare_field(&self.platform, self.config.clone(), flow_log)
+                                .boxed(),
+                            review: None,
+                            field: None,
+                            lease: None,
+                            busy_lease: None,
+                            lease_renew: None,
+                            rewrite: None,
+                            prompt: None,
+                            watch: None,
+                            keys: None,
+                            undo: None,
+                            placement: None,
+                            lingering: false,
+                            field_hidden: false,
+                            follow: None,
+                            shown: None,
+                        });
+                    } else if indicator || previous.is_some() {
+                        emit(SurfaceState::Idle);
+                    }
+                }
+                Event::Command(Command::CaughtKey(CaughtKey::Escape)) => {
+                    active = None;
+                    emit(SurfaceState::Idle);
+                }
+                Event::Command(Command::CaughtKey(CaughtKey::Enter))
+                    if active.as_ref().is_some_and(|flow| {
+                        flow.prompt
+                            .as_ref()
+                            .is_some_and(|prompt| prompt.can_start(self.clock.now()))
+                    }) =>
+                {
+                    let flow = active.as_mut().unwrap();
+                    let prompt = flow.prompt.as_mut().unwrap();
+                    let download = self
+                        .rewriter
+                        .as_ref()
+                        .map(|rewriter| rewriter.download())
+                        .unwrap_or_else(|| stream::iter([Err(DownloadError::Failed)]).boxed());
+                    prompt.start(download);
+                    flow.log.record(
+                        Level::Info,
+                        EventCode::Download,
+                        Field::result(Outcome::Started),
+                    );
+                    let deadline = self.clock.now() + DOWNLOAD_LEASE;
+                    flow.keys = prompt_keys(&self.platform, prompt, deadline, flow.keys.take());
+                    flow.job = lease_timer(&self.clock, deadline).boxed();
+                    emit(rewrite_state(flow, self.rewrite_tone));
+                }
+                Event::Command(Command::CaughtKey(CaughtKey::Enter))
+                    if active.as_ref().is_some_and(|flow| {
+                        flow.rewrite
+                            .as_ref()
+                            .is_some_and(|draft| draft.can_accept(self.clock.now()))
+                    }) =>
+                {
+                    let flow = active.as_mut().unwrap();
+                    let Some(draft) = flow.rewrite.take() else {
+                        unreachable!();
+                    };
+                    let placement = flow.placement.expect("a Rewrite card is placed");
+                    flow.keys = None;
+                    // Finish any started write before accepting another command.
+                    match accept_rewrite(&self.platform, draft, flow.log).await {
+                        Ok(undo) => {
+                            let shown_at = self.clock.now();
+                            start_undo(flow, &self.platform, &self.clock, undo, shown_at);
+                            emit(SurfaceState::Rewritten {
+                                shown_at,
+                                placement,
+                            });
+                            self.sounds.play(Sound::Done);
+                        }
+                        Err(error) => {
+                            let state = failure_state(
+                                &self.platform,
+                                flow.log,
+                                Trigger::Rewrite,
+                                SurfaceError::Platform(error),
+                            )
+                            .await;
+                            finish(
+                                &mut active,
+                                &self.platform,
+                                &self.clock,
+                                state,
+                                &mut emit,
+                                &mut self.sounds,
+                            )
+                            .await;
+                        }
+                    }
+                }
+                Event::Command(Command::CaughtKey(CaughtKey::Undo)) => {
+                    if let Some(flow) = &mut active
+                        && let Some(placement) = flow.placement
+                        && let Some((undo, deadline)) = flow.undo.take()
+                    {
+                        if self.clock.now() < deadline {
+                            flow.keys = None;
+                            flow.follow = None;
+                            let state = match undo.apply(&self.platform, flow.log).await {
+                                Ok(true) => SurfaceState::Idle,
+                                Ok(false) => SurfaceState::Notice {
+                                    notice: Notice::UndoPartlyApplied,
+                                    placement: Some(placement.for_undo_notice()),
+                                },
+                                Err(PlatformError::Changed) => SurfaceState::Notice {
+                                    notice: Notice::UndoSkipped,
+                                    placement: Some(placement.for_undo_notice()),
+                                },
+                                Err(error) => {
+                                    failure_state(
+                                        &self.platform,
+                                        flow.log,
+                                        flow.trigger,
+                                        SurfaceError::Platform(error),
+                                    )
+                                    .await
+                                }
+                            };
+                            finish(
+                                &mut active,
+                                &self.platform,
+                                &self.clock,
+                                state,
+                                &mut emit,
+                                &mut self.sounds,
+                            )
+                            .await;
+                        } else {
+                            active = None;
+                            emit(SurfaceState::Idle);
+                        }
+                    }
+                }
+                // Focus events can come from unrelated windows or objects, so check
+                // what holds focus before cancelling an active card, Rewrite, Undo,
+                // or lingering feedback.
+                Event::Command(Command::Invalidated(Invalidation::Focus))
+                    if active.as_ref().is_some_and(|flow| {
+                        flow.review.is_some()
+                            || flow.trigger == Trigger::Rewrite
+                            || flow.undo.is_some()
+                            || flow.lingering
+                            || (flow.trigger == Trigger::Review && flow.field.is_some())
+                    }) =>
+                {
+                    let cancel = match active.as_ref().and_then(|flow| flow.field.clone()) {
+                        Some(field) => !still_focused(&self.platform, &self.config, &field).await,
+                        None => true,
+                    };
+                    if cancel {
+                        active = None;
+                        emit(SurfaceState::Idle);
+                    }
+                }
+                Event::Command(Command::CaughtKey(CaughtKey::ShiftEnter)) => {
+                    if let Some(flow) = &mut active
+                        && let Some(draft) = &mut flow.rewrite
+                        && draft.next_page(self.clock.now())
+                    {
+                        emit(rewrite_state(flow, self.rewrite_tone));
+                    }
+                }
+                Event::Command(Command::SurfaceDrawn(frame)) => {
+                    if let Some(flow) = &mut active {
+                        if let Some(review) = &mut flow.review {
+                            if review.confirm_draw(frame)
+                                && !arm_review_keys(flow, &self.platform, &mut emit).await
+                            {
+                                active = None;
+                                emit(SurfaceState::Idle);
+                            }
+                        } else if let Some(prompt) = &mut flow.prompt {
+                            let now_time = self.clock.now();
+                            if prompt.is_downloading() || now_time < prompt.deadline {
+                                let was_drawn =
+                                    prompt.can_start(now_time) || prompt.is_downloading();
+                                prompt.confirm_draw(frame);
+                                if !was_drawn && prompt.can_start(now_time) {
+                                    let deadline = prompt.deadline;
+                                    flow.keys = prompt_keys(
+                                        &self.platform,
+                                        prompt,
+                                        deadline,
+                                        flow.keys.take(),
+                                    );
+                                }
+                            }
+                        } else if let Some(draft) = &mut flow.rewrite
+                            && self.clock.now() < draft.deadline
+                        {
+                            let was_visible = draft.visible;
+                            draft.confirm_draw(frame);
+                            if !was_visible && draft.visible {
+                                flow.keys = rewrite_keys(&self.platform, draft, None);
+                            }
+                        }
+                    }
+                }
+                Event::Command(Command::ConfigChanged(config)) => {
+                    let blocklist_changed = self.config.blocklist != config.blocklist;
+                    let launch_at_login_changed =
+                        config.launch_at_login != self.config.launch_at_login;
+                    let launch_at_login = config.launch_at_login;
+                    let flow_ended = blocklist_changed && active.take().is_some();
+                    let indicator_ended =
+                        (blocklist_changed || !config.always_on) && always_on.cancel();
+                    if flow_ended || indicator_ended {
+                        emit(SurfaceState::Idle);
+                    }
+                    always_on.set_enabled(config.always_on, &self.platform);
+                    if config.pause != self.config.pause {
+                        always_on.change_pause(&self.clock, config.pause);
+                    }
+                    self.sounds.set_enabled(config.sounds);
+                    updates.set_enabled(config.update_check);
+                    self.config = config;
+                    // Only a change of the setting talks to the platform. Reading
+                    // the unit on every config edit would block the command loop.
+                    if launch_at_login_changed {
+                        let outcome = self.platform.set_autostart(launch_at_login).await;
+                        let (level, result) = if outcome.is_ok() {
+                            (Level::Info, Outcome::Ok)
+                        } else {
+                            (Level::Warn, Outcome::Failed)
+                        };
+                        log.record(
+                            level,
+                            EventCode::Setup,
+                            &[Field::step(Step::Autostart), Field::result(result)],
+                        );
+                    }
+                }
+                Event::AlwaysOn(AlwaysOnEvent::Invalidated(invalidation)) => {
+                    // A flow owns the field until it ends, including its own writes.
+                    if active.is_none() {
+                        if invalidation == Invalidation::Focus {
+                            // The event may come from an object other than the field.
+                            always_on.confirm_focus(&self.platform, self.config.clone());
+                        }
+                        always_on.restart_pause(&self.clock, self.config.pause);
+                    }
+                }
+                Event::AlwaysOn(AlwaysOnEvent::FocusChecked(same_field)) => {
+                    if !same_field && active.is_none() && always_on.hide() {
+                        emit(SurfaceState::Idle);
+                    }
+                }
+                Event::AlwaysOn(AlwaysOnEvent::Moved(followed)) => {
+                    if let Some(shown) = always_on.moved(followed, &self.platform, &self.clock) {
+                        emit(SurfaceState::ToFix {
+                            count: shown.count,
+                            hotkey: shown.hotkey,
+                            shown_at: self.clock.now(),
+                            placement: shown.placement,
+                        });
+                    }
+                }
+                Event::AlwaysOn(AlwaysOnEvent::PauseElapsed) => {
+                    if active.is_none() {
+                        always_on.start_check(
+                            &self.platform,
+                            &self.corrector,
+                            &self.clock,
+                            self.config.clone(),
+                            always_on_log,
+                        );
+                    }
+                }
+                Event::AlwaysOn(AlwaysOnEvent::Checked(checked)) => match checked {
+                    Checked::ToFix(shown) => {
+                        if always_on.show(&shown) {
+                            always_on.follow(&self.platform, &self.clock);
+                            emit(SurfaceState::ToFix {
+                                count: shown.count,
+                                hotkey: shown.hotkey,
+                                shown_at: self.clock.now(),
+                                placement: shown.placement,
+                            });
+                        }
+                    }
+                    Checked::Clear => {
+                        if always_on.hide() {
+                            emit(SurfaceState::Idle);
+                        }
+                    }
+                    Checked::Failed(_) => {}
+                },
+                Event::Command(Command::CaughtKey(_) | Command::Invalidated(_)) => {}
+                Event::KeysEnded => {
+                    handle_keys_ended(
+                        &mut active,
+                        &self.platform,
+                        &self.clock,
+                        self.rewrite_tone,
+                        &self.config,
+                        &mut emit,
+                    )
+                    .await;
+                }
+                Event::LeaseRenew => {
+                    if let Some(flow) = &mut active {
+                        if flow.busy_lease.is_some()
+                            && flow.review.is_none()
+                            && flow.undo.is_none()
+                            && !flow.lingering
+                        {
+                            let deadline = self.clock.now() + BUSY_ESCAPE_LEASE;
+                            flow.busy_lease = Some(deadline);
+                            flow.lease_renew = Some(self.clock.sleep_until(deadline).boxed());
+                            if flow
+                                .placement
+                                .and_then(|placement| placement.strip)
+                                .is_some()
+                                && let Some(field) = flow.field.clone()
+                            {
+                                flow.keys = Some(renew_escape_key(
+                                    &self.platform,
+                                    field,
+                                    deadline,
+                                    flow.keys.take(),
+                                ));
+                            }
+                        } else {
+                            flow.lease_renew = None;
+                        }
+                    }
+                }
+                Event::Moved(followed) => {
+                    let flow = active.as_mut().expect("only active flows follow");
+                    let field = flow.field.clone().expect("a followed flow has a field");
+                    flow.follow = Some(follow(&self.platform, &self.clock, field).boxed());
+                    let placement = match followed {
+                        Followed::Placed(placement) => Some(placement),
+                        // The field scrolled or clipped out of sight: take the surface away.
+                        Followed::Hidden => None,
+                        // A failed lookup leaves the surface where it is.
+                        Followed::Unknown => continue,
+                    };
+                    if flow.placement != placement
+                        && let Some(shown) = flow.shown.take()
+                    {
+                        let was_hidden = flow.placement.is_none();
+                        flow.placement = placement;
+                        let moved = match shown {
+                            SurfaceState::Applied {
+                                changes,
+                                skipped,
+                                shown_at,
+                                partial,
+                                interrupted,
+                                ..
+                            } => SurfaceState::Applied {
+                                card: placement.and_then(|placement| {
+                                    placement.card_slot.card_for(changes.len())
+                                }),
+                                changes,
+                                skipped,
+                                shown_at,
+                                placement,
+                                partial,
+                                interrupted,
+                            },
+                            _ => SurfaceState::Busy { placement },
+                        };
+                        if placement.is_none() {
+                            // Nothing is on screen, so no key is caught.
+                            flow.keys = None;
+                        } else if was_hidden {
+                            flow.keys = regain_keys(&self.platform, flow, placement);
+                        }
+                        flow.shown = Some(moved.clone());
+                        emit(moved);
+                    }
+                }
+                Event::Rewrite(chunk) => {
+                    let flow = active.as_mut().unwrap();
+                    let draft = flow.rewrite.as_mut().unwrap();
+                    let progress = match chunk {
+                        Some(Ok(chunk)) if chunk.is_empty() => continue,
+                        Some(Ok(chunk)) => draft.append(&chunk),
+                        Some(Err(error)) => Err(error),
+                        None => {
+                            let deadline = self.clock.now() + PREVIEW_LEASE;
+                            draft.complete(deadline).map(|()| {
+                                flow.job = dismiss_at(&self.clock, deadline).boxed();
+                                flow.keys = rewrite_keys(&self.platform, draft, flow.keys.take());
+                            })
+                        }
+                    };
+                    match progress {
+                        Ok(()) => emit(rewrite_state(flow, self.rewrite_tone)),
+                        Err(error) => {
+                            flow.rewrite = None;
+                            flow.keys = None;
+                            let state = failure_state(
+                                &self.platform,
+                                flow.log,
+                                Trigger::Rewrite,
+                                SurfaceError::Rewrite(error),
+                            )
+                            .await;
+                            finish(
+                                &mut active,
+                                &self.platform,
+                                &self.clock,
+                                state,
+                                &mut emit,
+                                &mut self.sounds,
+                            )
+                            .await;
+                        }
+                    }
+                }
+                Event::Download(progress) => {
+                    let flow = active.as_mut().unwrap();
+                    match progress {
+                        Some(Ok(progress)) => {
+                            if flow.prompt.as_mut().unwrap().record(progress) {
+                                emit(rewrite_state(flow, self.rewrite_tone));
+                            }
+                        }
+                        // Every file is in place and checked: run the Rewrite that was asked for.
+                        None => {
+                            flow.log.record(
+                                Level::Info,
+                                EventCode::Download,
+                                Field::result(Outcome::Ok),
+                            );
+                            let prompt = flow.prompt.take().unwrap();
+                            flow.keys = None;
+                            let state = start_draft(
+                                &self.rewriter,
+                                &self.clock,
+                                self.rewrite_tone,
+                                flow,
+                                prompt.input,
+                                prompt.rect,
+                            );
+                            emit(state);
+                        }
+                        Some(Err(error)) => {
+                            flow.prompt = None;
+                            flow.keys = None;
+                            let state = failure_state(
+                                &self.platform,
+                                flow.log,
+                                Trigger::Rewrite,
+                                SurfaceError::Download(error),
+                            )
+                            .await;
+                            finish(
+                                &mut active,
+                                &self.platform,
+                                &self.clock,
+                                state,
+                                &mut emit,
+                                &mut self.sounds,
+                            )
+                            .await;
+                        }
+                    }
+                }
+                Event::Job(result) => {
+                    let flow = active.as_mut().expect("only active flows run jobs");
+                    match result {
+                        Ok(JobResult::FieldFound(field)) => {
+                            flow.job = locate_field(&self.platform, field).boxed();
+                        }
+                        Ok(JobResult::FieldLocated {
+                            field,
+                            placement,
+                            field_hidden,
+                        }) if flow.trigger == Trigger::Review => {
+                            flow.field_hidden = field_hidden;
+                            flow.placement = placement;
+                            flow.field = Some(field.clone());
+                            let Some((placement, rect)) = placement.and_then(|placement| {
+                                Some((placement, placement.card_slot.review_rect()?))
+                            }) else {
+                                // Review needs its card. Without room or a placed field, keys
+                                // stay with the app, as with a Fix that has no surface.
+                                finish(
+                                    &mut active,
+                                    &self.platform,
+                                    &self.clock,
+                                    notice_state(Notice::NoReviewCard),
+                                    &mut emit,
+                                    &mut self.sounds,
+                                )
+                                .await;
+                                continue;
+                            };
+                            flow.watch = Some(subscribe(self.platform.watch()));
+                            flow.keys = placement.strip.map(|_| {
+                                catch_keys(
+                                    &self.platform,
+                                    field.clone(),
+                                    &[CaughtKey::Escape],
+                                    Some(self.clock.now() + REVIEW_LEASE),
+                                )
+                            });
+                            emit(SurfaceState::Busy {
+                                placement: Some(placement),
+                            });
+                            flow.job = prepare_review(
+                                &self.platform,
+                                &self.corrector,
+                                &self.clock,
+                                field,
+                                rect,
+                                flow.log,
+                            )
+                            .boxed();
+                        }
+                        Ok(JobResult::ReviewReady(review)) => {
+                            flow.busy_lease = None;
+                            flow.lease_renew = None;
+                            // The user may have moved on while the check ran.
+                            if !still_focused(&self.platform, &self.config, review.field()).await {
+                                active = None;
+                                emit(SurfaceState::Idle);
+                                continue;
+                            }
+                            flow.review = Some(review);
+                            if !show_review(flow, &self.platform, &self.clock, &mut emit).await {
+                                active = None;
+                                emit(SurfaceState::Idle);
+                            }
+                        }
+                        Ok(JobResult::FieldLocated {
+                            field,
+                            placement,
+                            field_hidden,
+                        }) if flow.trigger == Trigger::Rewrite => {
+                            flow.field_hidden = field_hidden;
+                            flow.placement = placement;
+                            flow.field = Some(field.clone());
+                            if let Some(rect) =
+                                placement.and_then(|placement| placement.card_slot.rewrite_rect())
+                            {
+                                flow.watch = Some(subscribe(self.platform.watch()));
+                                flow.job =
+                                    prepare_rewrite(&self.platform, field, rect, flow.log).boxed();
+                            } else {
+                                finish(
+                                    &mut active,
+                                    &self.platform,
+                                    &self.clock,
+                                    notice_state(Notice::NoRewritePreview),
+                                    &mut emit,
+                                    &mut self.sounds,
+                                )
+                                .await;
+                            }
+                        }
+                        Ok(JobResult::FieldLocated {
+                            field,
+                            placement,
+                            field_hidden,
+                        }) => {
+                            flow.field_hidden = field_hidden;
+                            flow.watch = Some(subscribe(self.platform.watch()));
+                            // Decision (GRAM-29 over GRAM-30): Esc is caught only while a gram
+                            // surface is on screen. Before the strip is placed, or when the
+                            // field has none, Esc goes to the app. A new trigger still cancels.
+                            if placement.and_then(|placement| placement.strip).is_some() {
+                                let deadline = self.clock.now() + BUSY_ESCAPE_LEASE;
+                                flow.busy_lease = Some(deadline);
+                                flow.lease_renew = Some(self.clock.sleep_until(deadline).boxed());
+                                flow.keys = Some(catch_keys(
+                                    &self.platform,
+                                    field.clone(),
+                                    &[CaughtKey::Escape],
+                                    Some(deadline),
+                                ));
+                            }
+                            flow.placement = placement;
+                            if placement.is_some() {
+                                flow.follow = Some(
+                                    follow(&self.platform, &self.clock, field.clone()).boxed(),
+                                );
+                            }
+                            flow.field = Some(field.clone());
+                            let state = SurfaceState::Busy { placement };
+                            flow.shown = Some(state.clone());
+                            emit(state);
+                            self.sounds.play(Sound::Start);
+                            flow.job = prepare_edits(
+                                &self.platform,
+                                &self.corrector,
+                                &self.clock,
+                                field,
+                                flow.log,
+                            )
+                            .boxed();
+                        }
+                        Ok(JobResult::RewriteReady { input, rect }) => {
+                            let offer = self
+                                .rewriter
+                                .as_ref()
+                                .and_then(|rewriter| rewriter.download_offer());
+                            if let Some(offer) = offer {
+                                // Nothing downloads until the user presses Enter on this card.
+                                let above = flow
+                                    .placement
+                                    .is_some_and(|placement| placement.card_slot.above);
+                                let deadline = self.clock.now() + PREVIEW_LEASE;
+                                flow.prompt =
+                                    Some(DownloadPrompt::new(input, rect, above, offer, deadline));
+                                flow.job = dismiss_at(&self.clock, deadline).boxed();
+                                emit(rewrite_state(flow, self.rewrite_tone));
+                            } else {
+                                let state = start_draft(
+                                    &self.rewriter,
+                                    &self.clock,
+                                    self.rewrite_tone,
+                                    flow,
+                                    input,
+                                    rect,
+                                );
+                                emit(state);
+                            }
+                        }
+                        Ok(JobResult::DownloadLease) => {
+                            if let Some(prompt) = flow.prompt.as_ref()
+                                && prompt.is_downloading()
+                            {
+                                let deadline = self.clock.now() + DOWNLOAD_LEASE;
+                                flow.keys =
+                                    prompt_keys(&self.platform, prompt, deadline, flow.keys.take());
+                                flow.job = lease_timer(&self.clock, deadline).boxed();
+                            }
+                        }
+                        Ok(JobResult::FixPrepared(write)) => {
+                            flow.busy_lease = None;
+                            flow.lease_renew = None;
+                            // Once the adapter starts a write, let it commit or recover
+                            // before processing another command.
+                            let partial = write.snapshot.truncated;
+                            let (changes, undo, interrupted) =
+                                match write.apply(&self.platform, flow.log).await {
+                                    Ok(applied) => applied,
+                                    Err(error) => {
+                                        let state = failure_state(
+                                            &self.platform,
+                                            flow.log,
+                                            Trigger::Fix,
+                                            SurfaceError::Platform(error),
+                                        )
+                                        .await;
+                                        finish(
+                                            &mut active,
+                                            &self.platform,
+                                            &self.clock,
+                                            state,
+                                            &mut emit,
+                                            &mut self.sounds,
+                                        )
+                                        .await;
+                                        continue;
+                                    }
+                                };
+                            let shown_at = self.clock.now();
+                            start_undo(flow, &self.platform, &self.clock, undo, shown_at);
+                            let card = flow
+                                .placement
+                                .and_then(|placement| placement.card_slot.card_for(changes.len()));
+                            let state = SurfaceState::Applied {
+                                changes,
+                                skipped: 0,
+                                shown_at,
+                                placement: flow.placement,
+                                card,
+                                partial,
+                                interrupted,
+                            };
+                            flow.shown = Some(state.clone());
+                            emit(state);
+                            self.sounds.play(Sound::Done);
+                        }
+                        Ok(JobResult::Done(state)) => {
+                            finish(
+                                &mut active,
+                                &self.platform,
+                                &self.clock,
+                                state,
+                                &mut emit,
+                                &mut self.sounds,
+                            )
+                            .await;
+                        }
+                        Err(error) => {
+                            if flow.trigger == Trigger::Rewrite {
+                                flow.rewrite = None;
+                                flow.prompt = None;
+                                flow.keys = None;
+                            }
+                            let state =
+                                failure_state(&self.platform, flow.log, flow.trigger, error).await;
+                            finish(
+                                &mut active,
+                                &self.platform,
+                                &self.clock,
+                                state,
+                                &mut emit,
+                                &mut self.sounds,
+                            )
+                            .await;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct Flow<'a> {
+    trigger: Trigger,
+    log: FlowLog<'a>,
+    review: Option<ReviewSession>,
+    /// The field a Review prepares for, once located.
+    field: Option<FieldId>,
+    /// When the Review card and its keys expire.
+    lease: Option<Instant>,
+    /// Current Esc lease deadline while a Fix check is running.
+    busy_lease: Option<Instant>,
+    lease_renew: Option<BoxFuture<'a, ()>>,
+    rewrite: Option<RewriteDraft<'a>>,
+    /// The consent card, before and during a download. Never together with `rewrite`.
+    prompt: Option<DownloadPrompt<'a>>,
+    job: BoxFuture<'a, Result<JobResult, SurfaceError>>,
+    watch: Option<BoxStream<'a, Invalidation>>,
+    keys: Option<BoxStream<'a, CaughtKey>>,
+    undo: Option<(Undo, Instant)>,
+    placement: Option<SurfacePlacement>,
+    /// A notice or error is on screen and the flow only waits for it to fade.
+    lingering: bool,
+    field_hidden: bool,
+    /// Re-reads the field's position while the strip or capsule is visible, so
+    /// they follow a dragged window and leave when the field scrolls out of sight.
+    follow: Option<BoxFuture<'a, Followed>>,
+    /// The strip or capsule on screen, redrawn when the field moves.
+    shown: Option<SurfaceState>,
+}
+
+enum Event {
+    Command(Command),
+    Checked(update::CheckResult),
+    AlwaysOn(AlwaysOnEvent),
+    Job(Result<JobResult, SurfaceError>),
+    KeysEnded,
+    LeaseRenew,
+    Moved(Followed),
+    Rewrite(Option<Result<String, RewriteError>>),
+    Download(Option<Result<DownloadProgress, DownloadError>>),
+}
+
+enum JobResult {
+    /// The focused field passed the privacy checks. Its bounds are still to come.
+    FieldFound(FieldId),
+    FieldLocated {
+        field: FieldId,
+        placement: Option<SurfacePlacement>,
+        field_hidden: bool,
+    },
+    FixPrepared(FixWrite),
+    ReviewReady(ReviewSession),
+    RewriteReady {
+        input: RewriteInput,
+        rect: ScreenRect,
+    },
+    /// The Esc lease of a running download is about to run out.
+    DownloadLease,
+    Done(SurfaceState),
+}
+
+fn resting_flow<'a>(trigger: Trigger, log: FlowLog<'a>) -> Flow<'a> {
+    Flow {
+        trigger,
+        log,
+        review: None,
+        field: None,
+        lease: None,
+        busy_lease: None,
+        lease_renew: None,
+        rewrite: None,
+        prompt: None,
+        job: async { Ok(JobResult::Done(SurfaceState::Idle)) }.boxed(),
+        watch: None,
+        keys: None,
+        undo: None,
+        placement: None,
+        lingering: true,
+        field_hidden: false,
+        follow: None,
+        shown: None,
+    }
+}
+
+fn notice_state(notice: Notice) -> SurfaceState {
+    SurfaceState::Notice {
+        notice,
+        placement: None,
+    }
+}
+
+async fn failure_state(
+    platform: &impl PlatformAdapter,
+    log: FlowLog<'_>,
+    trigger: Trigger,
+    error: SurfaceError,
+) -> SurfaceState {
+    log.failure(error);
+    match error {
+        SurfaceError::Platform(PlatformError::Changed) => notice_state(Notice::TextChanged),
+        SurfaceError::Platform(PlatformError::NoField) => notice_state(Notice::NoTextField),
+        // No accessibility root on an app that grows one after a restart.
+        // `focus` walks that tree again and drops the last field, so the name
+        // comes from the window list instead.
+        SurfaceError::Platform(PlatformError::NeedsRestart) => {
+            let name = match platform.focused_app().await {
+                Ok(Some(app)) => friendly_app_name(&app.name),
+                _ => "this app".into(),
+            };
+            notice_state(Notice::RestartApp(name))
+        }
+        error => SurfaceState::Error {
+            error,
+            hotkey: platform.bind_label(trigger).await.ok(),
+            placement: None,
+        },
+    }
+}
+
+/// End a flow with its last surface. Notices and errors stay up for `NOTICE_DURATION`,
+/// then go idle; a new trigger or a focus change dismisses them sooner.
+async fn finish<'a>(
+    active: &mut Option<Flow<'a>>,
+    platform: &'a impl PlatformAdapter,
+    clock: &'a impl Clock,
+    mut state: SurfaceState,
+    emit: &mut impl FnMut(SurfaceState),
+    sounds: &mut Sounds,
+) {
+    if let SurfaceState::Notice { placement, .. } | SurfaceState::Error { placement, .. } =
+        &mut state
+        && let Some(flow) = active
+    {
+        if placement.is_none() {
+            *placement = flow.placement;
+        }
+        if placement.is_none()
+            && !flow.field_hidden
+            && let Ok((window, area)) = platform.notice_anchor().await
+        {
+            *placement = SurfacePlacement::for_window_bottom(window, area);
+        }
+        flow.placement = *placement;
+        flow.watch
+            .get_or_insert_with(|| subscribe(platform.watch()));
+        let duration = match state {
+            SurfaceState::Notice {
+                notice: Notice::UndoSkipped | Notice::UndoPartlyApplied,
+                ..
+            } => UNDO_NOTICE_DURATION,
+            _ => NOTICE_DURATION,
+        };
+        let deadline = clock.now() + duration;
+        flow.keys = None;
+        flow.busy_lease = None;
+        flow.lease_renew = None;
+        flow.undo = None;
+        flow.review = None;
+        flow.follow = None;
+        flow.rewrite = None;
+        flow.prompt = None;
+        flow.lingering = true;
+        flow.job = async move {
+            clock.sleep_until(deadline).await;
+            Ok(JobResult::Done(SurfaceState::Idle))
+        }
+        .boxed();
+    } else {
+        *active = None;
+    }
+    let sound = Sound::for_state(&state);
+    emit(state);
+    if let Some(sound) = sound {
+        sounds.play(sound);
+    }
+}
+
+fn catch_keys<'a>(
+    platform: &'a impl PlatformAdapter,
+    field: FieldId,
+    keys: &'static [CaughtKey],
+    deadline: Option<Instant>,
+) -> BoxStream<'a, CaughtKey> {
+    subscribe(async move { platform.catch_keys(&field, keys, deadline).await })
+}
+
+/// What one follow lookup found.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Followed {
+    Placed(SurfacePlacement),
+    /// The lookup worked, but the field is out of sight or has no room for a surface.
+    Hidden,
+    /// The lookup failed. The surfaces stay where they are.
+    Unknown,
+}
+
+/// After one `FOLLOW_INTERVAL`, look up where the field is now.
+pub(crate) async fn follow(
+    platform: &impl PlatformAdapter,
+    clock: &impl Clock,
+    field: FieldId,
+) -> Followed {
+    clock.sleep(FOLLOW_INTERVAL).await;
+    match platform.locate(&field, LocateTarget::Field).await {
+        Ok(geometry) => {
+            SurfacePlacement::for_field(geometry).map_or(Followed::Hidden, Followed::Placed)
+        }
+        Err(_) => Followed::Unknown,
+    }
+}
+
+async fn handle_keys_ended<'a>(
+    active: &mut Option<Flow<'a>>,
+    platform: &'a impl PlatformAdapter,
+    clock: &'a impl Clock,
+    tone: Tone,
+    config: &Config,
+    emit: &mut impl FnMut(SurfaceState),
+) {
+    let Some(flow) = active.as_mut() else {
+        return;
+    };
+    flow.keys = None;
+    let Some(field) = flow.field.clone() else {
+        return;
+    };
+    if !still_focused(platform, config, &field).await {
+        *active = None;
+        emit(SurfaceState::Idle);
+        return;
+    }
+    let now = clock.now();
+    if let Some(review) = flow.review.as_mut() {
+        if flow.lease.is_some_and(|lease| now >= lease) {
+            *active = None;
+            emit(SurfaceState::Idle);
+            return;
+        }
+        if review.is_drawn() && review.catches_keys && !arm_review_keys(flow, platform, emit).await
+        {
+            *active = None;
+            emit(SurfaceState::Idle);
+        }
+        return;
+    }
+    if let Some(prompt) = flow.prompt.as_mut() {
+        let downloading = prompt.is_downloading();
+        if !downloading && now >= prompt.deadline {
+            *active = None;
+            emit(SurfaceState::Idle);
+            return;
+        }
+        if prompt.input.catches_keys {
+            let deadline = if downloading {
+                clock.now() + DOWNLOAD_LEASE
+            } else {
+                prompt.deadline
+            };
+            if let Ok(keys) = platform
+                .catch_keys(&field, prompt.keys(), Some(deadline))
+                .await
+            {
+                flow.keys = Some(keys.boxed());
+                if downloading {
+                    flow.job = lease_timer(clock, deadline).boxed();
+                }
+            } else if downloading {
+                prompt.input.catches_keys = false;
+                emit(rewrite_state(flow, tone));
+            } else {
+                *active = None;
+                emit(SurfaceState::Idle);
+            }
+        }
+        return;
+    }
+    if let Some(draft) = flow.rewrite.as_ref() {
+        if draft.is_ready() && now >= draft.deadline {
+            *active = None;
+            emit(SurfaceState::Idle);
+            return;
+        }
+        if draft.visible && draft.input.catches_keys {
+            match platform
+                .catch_keys(&field, draft.keys(), Some(draft.deadline))
+                .await
+            {
+                Ok(keys) => flow.keys = Some(keys.boxed()),
+                Err(_) => {
+                    *active = None;
+                    emit(SurfaceState::Idle);
+                }
+            }
+        }
+        return;
+    }
+    if let Some((undo, deadline)) = &flow.undo {
+        if now < *deadline && flow.placement.is_some() {
+            let keys: &[_] = if flow.trigger == Trigger::Rewrite {
+                &[CaughtKey::Undo]
+            } else {
+                &[CaughtKey::Undo, CaughtKey::Escape]
+            };
+            if let Ok(stream) = platform
+                .catch_keys(&undo.field, keys, Some(*deadline))
+                .await
+            {
+                flow.keys = Some(stream.boxed());
+            }
+        }
+        return;
+    }
+    let escape_deadline = flow
+        .busy_lease
+        .or((flow.trigger == Trigger::Review && !flow.lingering).then(|| now + REVIEW_LEASE));
+    if let Some(deadline) = escape_deadline
+        && flow.placement.and_then(|p| p.strip).is_some()
+        && now < deadline
+        && let Ok(stream) = platform
+            .catch_keys(&field, &[CaughtKey::Escape], Some(deadline))
+            .await
+    {
+        flow.keys = Some(stream.boxed());
+    }
+}
+
+fn renew_escape_key<'a>(
+    platform: &'a impl PlatformAdapter,
+    field: FieldId,
+    deadline: Instant,
+    previous: Option<BoxStream<'a, CaughtKey>>,
+) -> BoxStream<'a, CaughtKey> {
+    subscribe(async move {
+        // Keep the old lease until the adapter replaces it so Esc stays caught.
+        let renewed = platform
+            .catch_keys(&field, &[CaughtKey::Escape], Some(deadline))
+            .await;
+        drop(previous);
+        renewed
+    })
+}
+
+/// Catch the keys a surface needs once its field is back in sight.
+fn regain_keys<'a>(
+    platform: &'a impl PlatformAdapter,
+    flow: &Flow<'a>,
+    placement: Option<SurfacePlacement>,
+) -> Option<BoxStream<'a, CaughtKey>> {
+    if let Some((undo, deadline)) = &flow.undo {
+        let keys: &[_] = &[CaughtKey::Undo, CaughtKey::Escape];
+        return Some(catch_keys(
+            platform,
+            undo.field.clone(),
+            keys,
+            Some(*deadline),
+        ));
+    }
+    let field = flow.field.clone()?;
+    let deadline = flow.busy_lease?;
+    placement?
+        .strip
+        .map(|_| catch_keys(platform, field, &[CaughtKey::Escape], Some(deadline)))
+}
+
+async fn dismiss_at(clock: &impl Clock, deadline: Instant) -> Result<JobResult, SurfaceError> {
+    clock.sleep_until(deadline).await;
+    Ok(JobResult::Done(SurfaceState::Idle))
+}
+
+// If a subscription is unavailable, guarded reads and writes still enforce field safety.
+pub(crate) fn subscribe<'a, T: Send + 'static>(
+    open: impl Future<Output = PlatformResult<EventStream<T>>> + Send + 'a,
+) -> BoxStream<'a, T> {
+    stream::once(open)
+        .filter_map(|result| async { result.ok() })
+        .flatten()
+        .fuse()
+        .boxed()
+}
+
+async fn prepare_field(
+    platform: &impl PlatformAdapter,
+    config: Config,
+    log: FlowLog<'_>,
+) -> Result<JobResult, SurfaceError> {
+    match focused_field(platform, &config).await? {
+        Focused::Field(field) => Ok(JobResult::FieldFound(field)),
+        Focused::Blocked(app) => {
+            log.refused(Kind::BlockedApp);
+            Ok(JobResult::Done(notice_state(Notice::OffIn(
+                friendly_app_name(&app),
+            ))))
+        }
+        Focused::Password => {
+            log.refused(Kind::Password);
+            Ok(JobResult::Done(SurfaceState::Idle))
+        }
+        Focused::NoField => {
+            log.refused(Kind::Platform(PlatformError::NoField));
+            Ok(JobResult::Done(notice_state(Notice::NoTextField)))
+        }
+    }
+}
+
+/// The name of the well-known app this ID belongs to. Two IDs with the same name here are
+/// aliases of one app, so Settings may show them as one. An ID counts only as a whole
+/// (by [`app_ids_match`], which ignores case): an unknown ID that merely contains a
+/// known one, such as `notbitwarden`, is not the app.
+pub fn known_app_name(app_id: &str) -> Option<&'static str> {
+    KNOWN_APPS
+        .iter()
+        .find(|(id, _)| app_ids_match(id, app_id))
+        .map(|(_, name)| *name)
+}
+
+/// Platform names can be raw window classes such as `org.keepassxc.KeePassXC`.
+/// Name the apps on the default Blocklist properly; otherwise use the last dotted part.
+pub fn friendly_app_name(name: &str) -> String {
+    if let Some(known) = known_app_name(name) {
+        return known.into();
+    }
+    match name.rsplit_once('.') {
+        Some((_, last)) if !last.is_empty() && !name.contains(char::is_whitespace) => last.into(),
+        _ => name.into(),
+    }
+}
+
+async fn locate_field(
+    platform: &impl PlatformAdapter,
+    field: FieldId,
+) -> Result<JobResult, SurfaceError> {
+    let geometry = platform.locate(&field, LocateTarget::Field).await.ok();
+    // `visible_bounds` of `None` means the field is out of sight, with or without
+    // bounds or a caret to anchor to.
+    let field_hidden = geometry.is_some_and(|geometry| geometry.visible_bounds.is_none());
+    let placement = geometry.and_then(SurfacePlacement::for_field);
+    Ok(JobResult::FieldLocated {
+        field,
+        placement,
+        field_hidden,
+    })
+}
+
+/// Read the passage Review covers: the selection, else the whole field.
+async fn read_passage(
+    platform: &impl PlatformAdapter,
+    field: &FieldId,
+    log: FlowLog<'_>,
+) -> Result<(TextSnapshot, Range<usize>), SurfaceError> {
+    let snapshot = log
+        .read(platform, field)
+        .await
+        .map_err(SurfaceError::Platform)?;
+    let selection = snapshot
+        .selection
+        .clone()
+        .filter(|range| range.start != range.end)
+        .unwrap_or(0..snapshot.text.len());
+    if snapshot.text.get(selection.clone()).is_none() {
+        return Err(SurfaceError::Platform(PlatformError::InvalidRange));
+    }
+    Ok((snapshot, selection))
+}
+
+pub(crate) async fn collect_corrections(
+    corrector: &impl Corrector,
+    clock: &impl Clock,
+    passage: &str,
+) -> Result<Vec<Correction>, SurfaceError> {
+    let deadline = clock.now() + CORRECTION_DEADLINE;
+    let collect = pin!(corrector.correct(passage).try_collect::<Vec<_>>());
+    let timeout = pin!(clock.sleep_until(deadline));
+    match futures::future::select(collect, timeout).await {
+        futures::future::Either::Left((result, _)) => result.map_err(SurfaceError::Correction),
+        futures::future::Either::Right(((), _)) => {
+            Err(SurfaceError::Correction(CorrectionError::Timeout))
+        }
+    }
+}
+
+async fn prepare_review(
+    platform: &impl PlatformAdapter,
+    corrector: &impl Corrector,
+    clock: &impl Clock,
+    field: FieldId,
+    rect: ScreenRect,
+    log: FlowLog<'_>,
+) -> Result<JobResult, SurfaceError> {
+    let (snapshot, selection) = read_passage(platform, &field, log).await?;
+    let truncated = snapshot.truncated;
+    let corrections =
+        collect_corrections(corrector, clock, &snapshot.text[selection.clone()]).await?;
+    let session = ReviewSession::new(
+        field,
+        snapshot,
+        selection.start,
+        selection.len(),
+        corrections,
+        rect,
+    )
+    .map_err(SurfaceError::Correction)?;
+    Ok(match session {
+        Some(session) => JobResult::ReviewReady(session),
+        None => JobResult::Done(notice_state(if truncated {
+            Notice::PartialCheck
+        } else {
+            Notice::NothingToFix
+        })),
+    })
+}
+
+/// Is `field` still the focused, readable field?
+async fn still_focused(platform: &impl PlatformAdapter, config: &Config, field: &FieldId) -> bool {
+    matches!(
+        focused_field(platform, config).await,
+        Ok(Focused::Field(now)) if now == *field
+    )
+}
+
+/// Show the current Review step. Its keys come later, in `arm_review_keys`, once the shell
+/// reports the card drawn, so the user never answers a card that is not on screen yet. Where
+/// gram cannot catch keys in the field, the card shows the trigger keys instead.
+///
+/// Returns false when focus left the field while the card was prepared: Review ends and
+/// shows nothing.
+async fn show_review<'a>(
+    flow: &mut Flow<'a>,
+    platform: &'a impl PlatformAdapter,
+    clock: &'a impl Clock,
+    emit: &mut impl FnMut(SurfaceState),
+) -> bool {
+    let deadline = clock.now() + REVIEW_LEASE;
+    flow.lease = Some(deadline);
+    flow.job = dismiss_at(clock, deadline).boxed();
+    let Some(review) = flow.review.as_mut() else {
+        return true;
+    };
+    review.catches_keys = match platform.can_catch_keys(review.field()).await {
+        Ok(can_catch) => can_catch,
+        // Not the field Review was prepared for: a card for it would be a stale one.
+        Err(PlatformError::Changed | PlatformError::NoField) => return false,
+        Err(_) => false,
+    };
+    review.await_draw();
+    emit(review_state(platform, flow.placement, review).await);
+    if !review.catches_keys {
+        flow.keys = None;
+    }
+    true
+}
+
+/// The shell drew the current card: catch Enter, Shift+Enter and Esc until the lease ends.
+/// Returns false when focus left the field.
+async fn arm_review_keys<'a>(
+    flow: &mut Flow<'a>,
+    platform: &'a impl PlatformAdapter,
+    emit: &mut impl FnMut(SurfaceState),
+) -> bool {
+    let Some(review) = flow.review.as_mut() else {
+        return true;
+    };
+    if !review.catches_keys {
+        return true;
+    }
+    let keys = platform
+        .catch_keys(
+            review.field(),
+            &[CaughtKey::Enter, CaughtKey::ShiftEnter, CaughtKey::Escape],
+            flow.lease,
+        )
+        .await;
+    match keys {
+        Ok(keys) => flow.keys = Some(keys.boxed()),
+        Err(PlatformError::Changed | PlatformError::NoField) => return false,
+        Err(_) => {
+            // The card promised keys gram cannot catch: show the trigger keys instead.
+            flow.keys = None;
+            review.catches_keys = false;
+            emit(review_state(platform, flow.placement, review).await);
+        }
+    }
+    true
+}
+
+async fn review_state(
+    platform: &impl PlatformAdapter,
+    placement: Option<SurfacePlacement>,
+    review: &ReviewSession,
+) -> SurfaceState {
+    let keys = if review.catches_keys {
+        ReviewKeys {
+            accept: "Enter".into(),
+            skip: "Shift+Enter".into(),
+            stop: Some("Esc".into()),
+        }
+    } else {
+        ReviewKeys {
+            accept: platform
+                .bind_label(Trigger::Fix)
+                .await
+                .unwrap_or_else(|_| "Super+.".into()),
+            skip: platform
+                .bind_label(Trigger::Review)
+                .await
+                .unwrap_or_else(|_| "Super+Shift+.".into()),
+            stop: None,
+        }
+    };
+    SurfaceState::Review {
+        placement: placement.expect("a Review card is placed"),
+        card: review.card(keys),
+    }
+}
+
+/// Accept or skip the current Review step, then show the next one or the result.
+async fn review_step<'a>(
+    active: &mut Option<Flow<'a>>,
+    platform: &'a impl PlatformAdapter,
+    clock: &'a impl Clock,
+    accept: bool,
+    emit: &mut impl FnMut(SurfaceState),
+    sounds: &mut Sounds,
+) {
+    let Some(flow) = active.as_mut() else { return };
+    let Some(review) = flow.review.as_mut() else {
+        return;
+    };
+    // A started write finishes before the loop takes another command.
+    let step = if accept {
+        review.accept(platform, flow.log).await
+    } else {
+        review.skip();
+        Ok(())
+    };
+    if let Err(error) = step {
+        flow.review = None;
+        flow.keys = None;
+        let state = failure_state(
+            platform,
+            flow.log,
+            Trigger::Review,
+            SurfaceError::Platform(error),
+        )
+        .await;
+        finish(active, platform, clock, state, emit, sounds).await;
+        return;
+    }
+    if !review.is_done() {
+        if !show_review(flow, platform, clock, emit).await {
+            *active = None;
+            emit(SurfaceState::Idle);
+        }
+        return;
+    }
+    let outcome = flow.review.take().expect("a finished Review").finish();
+    flow.keys = None;
+    let Some(undo) = outcome.undo else {
+        let notice = Notice::ReviewKept {
+            skipped: outcome.skipped,
+            partial: outcome.partial,
+        };
+        finish(active, platform, clock, notice_state(notice), emit, sounds).await;
+        return;
+    };
+    let shown_at = clock.now();
+    start_undo(flow, platform, clock, undo, shown_at);
+    let card = flow
+        .placement
+        .and_then(|placement| placement.card_slot.card_for(outcome.changes.len()));
+    emit(SurfaceState::Applied {
+        changes: outcome.changes,
+        skipped: outcome.skipped,
+        partial: outcome.partial,
+        interrupted: false,
+        shown_at,
+        placement: flow.placement,
+        card,
+    });
+    sounds.play(Sound::Done);
+}
+
+fn rewrite_state(flow: &Flow<'_>, tone: Tone) -> SurfaceState {
+    let card = match (&flow.rewrite, &flow.prompt) {
+        (Some(draft), _) => draft.card(tone),
+        (None, Some(prompt)) => prompt.card(tone),
+        (None, None) => unreachable!("an active Rewrite card"),
+    };
+    SurfaceState::Rewrite {
+        placement: flow.placement.expect("a Rewrite card is placed"),
+        card,
+        streaming: flow
+            .rewrite
+            .as_ref()
+            .is_some_and(|draft| draft.stream.is_some()),
+    }
+}
+
+/// Ask the Provider for the Rewrite and show its card, which waits to be drawn before it
+/// takes keys.
+fn start_draft<'a>(
+    rewriter: &'a Option<Box<dyn Rewriter>>,
+    clock: &'a impl Clock,
+    tone: Tone,
+    flow: &mut Flow<'a>,
+    input: RewriteInput,
+    rect: ScreenRect,
+) -> SurfaceState {
+    let stream = rewrite_stream(rewriter, input.passage(), tone);
+    let deadline = clock.now() + REQUEST_DEADLINE;
+    let above = flow
+        .placement
+        .is_some_and(|placement| placement.card_slot.above);
+    flow.rewrite = Some(RewriteDraft::new(input, rect, above, stream, deadline));
+    flow.job = request_timeout(clock, deadline).boxed();
+    rewrite_state(flow, tone)
+}
+
+/// Catch the keys the consent card answers to, with a lease that ends at `deadline`.
+fn prompt_keys<'a>(
+    platform: &'a impl PlatformAdapter,
+    prompt: &DownloadPrompt<'_>,
+    deadline: Instant,
+    previous: Option<BoxStream<'a, CaughtKey>>,
+) -> Option<BoxStream<'a, CaughtKey>> {
+    if !prompt.input.catches_keys {
+        return None;
+    }
+    let field = prompt.input.field.clone();
+    let keys = prompt.keys();
+    Some(subscribe(async move {
+        // Keep the old lease until the adapter replaces it so Esc stays caught.
+        let renewed = platform.catch_keys(&field, keys, Some(deadline)).await;
+        drop(previous);
+        renewed
+    }))
+}
+
+async fn lease_timer(clock: &impl Clock, deadline: Instant) -> Result<JobResult, SurfaceError> {
+    clock.sleep_until(deadline).await;
+    Ok(JobResult::DownloadLease)
+}
+
+fn rewrite_keys<'a>(
+    platform: &'a impl PlatformAdapter,
+    draft: &RewriteDraft<'_>,
+    previous: Option<BoxStream<'a, CaughtKey>>,
+) -> Option<BoxStream<'a, CaughtKey>> {
+    if !draft.visible || !draft.input.catches_keys {
+        return None;
+    }
+    let field = draft.input.field.clone();
+    let keys = draft.keys();
+    let deadline = draft.deadline;
+    Some(subscribe(async move {
+        // Keep the old lease until the adapter replaces it so Enter stays caught.
+        let renewed = platform.catch_keys(&field, keys, Some(deadline)).await;
+        drop(previous);
+        renewed
+    }))
+}
+
+async fn prepare_rewrite(
+    platform: &impl PlatformAdapter,
+    field: FieldId,
+    rect: ScreenRect,
+    log: FlowLog<'_>,
+) -> Result<JobResult, SurfaceError> {
+    let snapshot = log
+        .read(platform, &field)
+        .await
+        .map_err(SurfaceError::Platform)?;
+    let input = RewriteInput::from_snapshot(platform, field, snapshot).await?;
+    if input.passage().trim().is_empty() {
+        return Ok(JobResult::Done(notice_state(Notice::NothingToRewrite)));
+    }
+    Ok(JobResult::RewriteReady { input, rect })
+}
+
+fn rewrite_stream<'a>(
+    rewriter: &'a Option<Box<dyn Rewriter>>,
+    passage: &str,
+    tone: Tone,
+) -> RewriteStream<'a> {
+    match rewriter {
+        Some(rewriter) => rewriter.rewrite(passage.to_owned(), tone),
+        None => stream::iter([Err(RewriteError::Unavailable)]).boxed(),
+    }
+}
+
+async fn request_timeout(clock: &impl Clock, deadline: Instant) -> Result<JobResult, SurfaceError> {
+    clock.sleep_until(deadline).await;
+    Err(SurfaceError::Rewrite(RewriteError::Timeout))
+}
+
+async fn accept_rewrite(
+    platform: &impl PlatformAdapter,
+    draft: RewriteDraft<'_>,
+    log: FlowLog<'_>,
+) -> PlatformResult<Undo> {
+    let RewriteInput {
+        field,
+        snapshot,
+        range,
+        ..
+    } = draft.input;
+    let replacement = draft.output;
+    let edits = [Correction::new(range.clone(), replacement.clone())];
+    let outcome = log
+        .replace(
+            platform,
+            GuardedReplace {
+                field: &field,
+                expected: &snapshot,
+                guard: ReplaceGuard::Snapshot,
+                edits: &edits,
+            },
+        )
+        .await?;
+    if let Some(error) = outcome.error {
+        return Err(error);
+    }
+    if outcome.applied != 1 {
+        return Err(PlatformError::Changed);
+    }
+    Ok(Undo::after_replace(field, snapshot, range, &replacement))
+}
+
+/// Catch Ctrl+Z and Esc for four seconds, and keep the inverse ready.
+fn start_undo<'a>(
+    flow: &mut Flow<'a>,
+    platform: &'a impl PlatformAdapter,
+    clock: &'a impl Clock,
+    undo: Undo,
+    shown_at: Instant,
+) {
+    let deadline = shown_at + UNDO_WINDOW;
+    flow.keys = flow.placement.map(|_| {
+        let keys: &[_] = if flow.trigger == Trigger::Rewrite {
+            &[CaughtKey::Undo]
+        } else {
+            &[CaughtKey::Undo, CaughtKey::Escape]
+        };
+        catch_keys(platform, undo.field.clone(), keys, Some(deadline))
+    });
+    flow.undo = flow.placement.map(|_| (undo, deadline));
+    flow.job = dismiss_at(clock, deadline).boxed();
+}
+
+async fn prepare_edits(
+    platform: &impl PlatformAdapter,
+    corrector: &impl Corrector,
+    clock: &impl Clock,
+    field: FieldId,
+    log: FlowLog<'_>,
+) -> Result<JobResult, SurfaceError> {
+    let snapshot = log
+        .read(platform, &field)
+        .await
+        .map_err(SurfaceError::Platform)?;
+    let selection = snapshot
+        .selection
+        .clone()
+        .filter(|range| range.start != range.end)
+        .unwrap_or(0..snapshot.text.len());
+    let passage = snapshot
+        .text
+        .get(selection.clone())
+        .ok_or(SurfaceError::Platform(PlatformError::InvalidRange))?;
+
+    let corrections = collect_corrections(corrector, clock, passage).await?;
+    let Some(batch) = EditBatch::new(passage, corrections).map_err(SurfaceError::Correction)?
+    else {
+        // Only the read part is known to be clean.
+        return Ok(JobResult::Done(notice_state(if snapshot.truncated {
+            Notice::PartialCheck
+        } else {
+            Notice::NothingToFix
+        })));
+    };
+    let mut batch = batch;
+    for edit in &mut batch.edits {
+        edit.range.start += selection.start;
+        edit.range.end += selection.start;
+    }
+    Ok(JobResult::FixPrepared(FixWrite {
+        field,
+        snapshot,
+        batch,
+    }))
+}
+
+struct FixWrite {
+    field: FieldId,
+    snapshot: TextSnapshot,
+    batch: EditBatch,
+}
+
+impl FixWrite {
+    async fn apply(
+        self,
+        platform: &impl PlatformAdapter,
+        log: FlowLog<'_>,
+    ) -> PlatformResult<(Vec<AppliedCorrection>, Undo, bool)> {
+        let Self {
+            field,
+            snapshot,
+            mut batch,
+        } = self;
+        let outcome = log
+            .replace(
+                platform,
+                GuardedReplace {
+                    field: &field,
+                    expected: &snapshot,
+                    guard: ReplaceGuard::Snapshot,
+                    edits: &batch.edits,
+                },
+            )
+            .await?;
+        if outcome.applied == 0 {
+            return Err(outcome.error.unwrap_or(PlatformError::Changed));
+        }
+        let applied = outcome.applied;
+        let edits = batch
+            .edits
+            .get(..applied)
+            .ok_or(PlatformError::InvalidRange)?;
+        let interrupted = outcome.error.is_some() || applied < batch.edits.len();
+        batch.changes.truncate(applied);
+
+        let mut inverse = Vec::with_capacity(applied);
+        let mut old_end = 0;
+        let mut new_end = 0;
+        for edit in edits {
+            let start = new_end + (edit.range.start - old_end);
+            new_end = start + edit.replacement.len();
+            old_end = edit.range.end;
+            inverse.push(Correction::new(
+                start..new_end,
+                &snapshot.text[edit.range.clone()],
+            ));
+        }
+        let mut expected = snapshot;
+        for edit in edits.iter().rev() {
+            expected
+                .text
+                .replace_range(edit.range.clone(), &edit.replacement);
+        }
+        expected.selection = None;
+        Ok((
+            batch.changes,
+            Undo {
+                field,
+                expected,
+                inverse,
+            },
+            interrupted,
+        ))
+    }
+}
+
+pub(crate) struct Undo {
+    pub(crate) field: FieldId,
+    pub(crate) expected: TextSnapshot,
+    pub(crate) inverse: Vec<Correction>,
+}
+
+impl Undo {
+    /// Undo for one range replacement, including Rewrite's accepted draft.
+    fn after_replace(
+        field: FieldId,
+        mut expected: TextSnapshot,
+        range: Range<usize>,
+        replacement: &str,
+    ) -> Self {
+        let original = expected.text[range.clone()].to_owned();
+        let written = range.start..range.start + replacement.len();
+        expected.text.replace_range(range, replacement);
+        expected.selection = None;
+        Self {
+            field,
+            expected,
+            inverse: vec![Correction::new(written, original)],
+        }
+    }
+
+    async fn apply(
+        self,
+        platform: &impl PlatformAdapter,
+        log: FlowLog<'_>,
+    ) -> PlatformResult<bool> {
+        let outcome = log
+            .replace(
+                platform,
+                GuardedReplace {
+                    field: &self.field,
+                    expected: &self.expected,
+                    guard: ReplaceGuard::TextOnly,
+                    edits: &self.inverse,
+                },
+            )
+            .await?;
+        if outcome.applied == 0 {
+            return Err(outcome.error.unwrap_or(PlatformError::Changed));
+        }
+        Ok(outcome.is_complete(self.inverse.len()))
+    }
+}
+
+pub(crate) struct EditBatch {
+    edits: Vec<Correction>,
+    pub(crate) changes: Vec<AppliedCorrection>,
+}
+
+impl EditBatch {
+    pub(crate) fn new(
+        passage: &str,
+        corrections: Vec<Correction>,
+    ) -> Result<Option<Self>, CorrectionError> {
+        let edits = crate::correction::normalize_edits(passage, corrections)?;
+        if edits.is_empty() {
+            return Ok(None);
+        }
+
+        let changes = edits
+            .iter()
+            .map(|edit| AppliedCorrection {
+                before: passage[edit.range.clone()].to_owned(),
+                after: edit.replacement.clone(),
+            })
+            .collect();
+        Ok(Some(Self { edits, changes }))
+    }
+}

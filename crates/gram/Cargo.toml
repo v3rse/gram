@@ -1,0 +1,34 @@
+[package]
+name = "gram"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-stream = "0.3.6"
+futures-timer = "3.0.4"
+gram-core.workspace = true
+gram-linux.workspace = true
+gram-shell.workspace = true
+gram-spelling = { path = "../gram-spelling" }
+futures = { version = "0.3.32", default-features = false, features = ["std"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+inotify = { version = "0.11.5", default-features = false }
+zbus = { version = "5.19.0", default-features = false, features = ["tokio"] }
+bytes = "1"
+rustix = { version = "1.1", features = ["fs", "process"] }
+reqwest = { version = "0.12.28", default-features = false, features = ["json", "rustls-tls-native-roots"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10.9"
+tempfile = "3.27"
+time = { version = "0.3", features = ["formatting"] }
+toml = { version = "1.2", default-features = false, features = ["parse", "serde"] }
+toml_edit = "0.25"
+
+[dev-dependencies]
+gram-core = { workspace = true, features = ["testing"] }
+ed25519-dalek = { version = "2.2.0", default-features = false, features = ["std"] }
+futures = { version = "0.3.32", default-features = false, features = ["executor"] }
+tokio = { version = "1", features = ["macros", "net", "rt", "time", "io-util", "process", "test-util"] }

@@ -1,0 +1,277 @@
+#!/usr/bin/env bash
+# Live check for Chromium and Electron text access (GRAM-34).
+#
+# From an Omarchy session:
+#   cargo build --locked -p gram
+#   cmake -S addon -B target/addon -G Ninja && cmake --build target/addon
+#   scripts/check-chromium.sh target/debug/gram target/addon
+#
+# Needs labwc (the private headless parent compositor), Hyprland, fcitx5, chromium, wtype,
+# at-spi2-core, dbus, gdbus, jq and rg. If labwc is missing the script prints UNRUN and
+# exits 77: the check did not run, which is not a pass.
+# The script takes the shared desktop lock itself; don't wrap it in flock.
+#
+# Everything runs in a private session built by scripts/lib/private-session.sh: its own
+# headless Hyprland inside a headless labwc, its own D-Bus, accessibility bus and fcitx5,
+# and a throwaway Chromium profile with --password-store=basic. Nothing opens in your
+# session. Your Chromium, Slack, Discord and fcitx5 are never touched: the private
+# XDG_CONFIG_HOME means your chromium-flags.conf is not read either.
+#
+# What it checks, in Chromium and in a Chromium app window (how Omarchy runs Discord):
+#   * Fix corrects the field; the reply counts the changes
+#   * gram's Ctrl+Z inside four seconds restores the original in one step
+#   * a deletion-only Correction is one native undo step after the four-second window
+#   * two Corrections in a rich editor keep the formatting between them
+#   * a field of more than 4000 bytes: only the text near the caret is corrected, and the
+#     capsule says "Only part of this field was checked"
+# With GRAM_CHECK_ELECTRON=<electron binary> it also runs an Electron window (the stand-in
+# for Slack). It never starts your Slack: that needs your login.
+set -euo pipefail
+source "$(dirname "$(realpath -- "${BASH_SOURCE[0]}")")/lib/private-session.sh"
+
+if [[ ${1:-} != --inside ]]; then
+    gram=$(realpath -- "${1:-target/debug/gram}")
+    addon=$(realpath -- "${2:-target/addon}")
+    if ! command -v labwc >/dev/null; then
+        echo 'UNRUN: labwc is not installed, so there is no private parent compositor.' >&2
+        echo 'Install labwc and run this again. No live check ran.' >&2
+        exit 77
+    fi
+    for tool in Hyprland fcitx5 chromium wtype jq rg gdbus dbus-run-session flock; do
+        command -v "$tool" >/dev/null || { echo "FAIL: $tool is required." >&2; exit 1; }
+    done
+    [[ -x $gram ]] || { echo 'FAIL: Build gram first with cargo build --locked -p gram.' >&2; exit 1; }
+    [[ -f $addon/libgramaddon.so && -f $addon/gram.conf ]] || {
+        echo 'FAIL: Build the add-on first: cmake -S addon -B target/addon -G Ninja && cmake --build target/addon.' >&2
+        exit 1
+    }
+    electron=${GRAM_CHECK_ELECTRON:-}
+    [[ -z $electron ]] || electron=$(realpath -- "$electron")
+    ps_enter "$(realpath -- "${BASH_SOURCE[0]}")" "$gram" "$addon" "$electron"
+fi
+shift
+scratch=$1
+gram=$2
+addon=$3
+electron=${4:-}
+ps_begin "$scratch"
+
+fail() {
+    printf 'FAIL: %s\n' "$*" >&2
+    local log
+    for log in gram.log fcitx5.log hyprland.log parent.log chromium.log; do
+        { echo "-- $log (tail)"; tail -12 "$scratch/$log"; } >&2 2>/dev/null || true
+    done
+    exit 1
+}
+pass() { printf 'ok: %s\n' "$*"; }
+
+# The private parent compositor and the private Hyprland on top of it.
+mkdir "$scratch/labwc"
+printf '<labwc_config><core><xwayland>false</xwayland></core></labwc_config>\n' >"$scratch/labwc/rc.xml"
+export PS_PARENT_CMD="env WLR_BACKENDS=headless WLR_RENDERER=gles2 WLR_LIBINPUT_NO_DEVICES=1 labwc --config-dir $scratch/labwc"
+cat >"$scratch/hyprland.conf" <<'HYPR'
+monitor = ,preferred,auto,1
+xwayland:enabled = false
+ecosystem:no_update_news = true
+ecosystem:no_donation_nag = true
+layerrule = no_anim on, match:namespace gram-status
+HYPR
+ps_start_hyprland "$scratch/hyprland.conf"
+ps_create_outputs 1
+ps_start_keyboard
+ps_start_a11y
+
+# gram's add-on loads from the private data dir through an absolute Library path.
+mkdir -p "$XDG_DATA_HOME/fcitx5/addon"
+cp "$addon/gram.conf" "$XDG_DATA_HOME/fcitx5/addon/gram.conf"
+ps_spawn fcitx5 --disable clipboard,notificationitem,superwhisper >"$scratch/fcitx5.log" 2>&1
+gdbus wait --session --timeout=15 org.gram.Addon || fail 'fcitx5 did not load the gram add-on.'
+
+ps_spawn env GRAM_TRACE_SURFACES=1 RUST_LOG=trace "$gram" daemon >"$scratch/gram.log" 2>&1
+gdbus wait --session --timeout=60 org.gram.Gram || fail 'The gram daemon did not start.'
+
+# One page, with plain and rich fields. The page copies the field into its title, so the check reads
+# the field's text from the window title and needs no extra tools in the browser.
+# #short: an empty field. #long: about 7000 bytes with a typo at byte 3500 (where the
+# caret sits) and another at the very end, which is more than 2000 bytes from the caret
+# and so outside what gram reads.
+cat >"$scratch/page.html" <<'HTML'
+<!doctype html>
+<meta charset="utf-8">
+<title>ready</title>
+<textarea id="short" rows="4" cols="60"></textarea>
+<textarea id="long" rows="8" cols="60"></textarea>
+<div id="rich" contenteditable="true" role="textbox">teh <strong>dog</strong> and recieve it</div>
+<script>
+  const which = location.hash.slice(1) || 'short';
+  const field = document.getElementById(which);
+  const filler = 'word '.repeat(700);
+  function report() {
+    const v = field.value ?? field.textContent;
+    if (which === 'long') {
+      document.title = 'near=' + v.slice(3500, 3515) + '|far=' + v.slice(-15) + '|len=' + v.length;
+    } else {
+      const bold = field.querySelector('strong')?.textContent ?? '';
+      document.title = which === 'rich' ? 'T:' + v + '|bold=' + bold : 'T:' + v;
+    }
+  }
+  if (which === 'long') {
+    field.value = filler + 'teh dog ' + filler + 'and recieve it';
+    field.setSelectionRange(3508, 3508);
+  }
+  field.addEventListener('input', report);
+  field.focus();
+  if (which === 'rich') getSelection().collapse(field, field.childNodes.length);
+  report();
+</script>
+HTML
+cat >"$scratch/electron-main.js" <<'JS'
+const { app, BrowserWindow } = require('electron');
+app.whenReady().then(() => {
+  const window = new BrowserWindow({ width: 700, height: 400 });
+  window.loadURL(process.argv[process.argv.length - 1]);
+});
+JS
+
+app_pid=
+stop_app() {
+    [[ -z $app_pid ]] || ps_stop "$app_pid"
+    app_pid=
+}
+
+# The title of the one window in the private compositor, without the browser's suffix.
+window_title() {
+    ps_hyprctl -j clients | jq -r '.[0].title // ""' | sed 's/ - Chromium$//'
+}
+
+wait_for_title() {
+    local pattern=$1 title
+    for _ in {1..150}; do
+        title=$(window_title)
+        # shellcheck disable=SC2053 # the pattern is meant as a glob
+        [[ $title == $pattern ]] && return
+        sleep 0.1
+    done
+    fail "Expected the field to show '$pattern', found '$(window_title)'."
+}
+
+# launch_page KIND FIELD: start the page in a fresh private browser, wait until its field
+# has the keyboard and the add-on sees an input context for it.
+launch_page() {
+    local kind=$1 field=$2 url="file://$scratch/page.html#$2"
+    stop_app
+    local profile
+    profile=$(mktemp -d "$scratch/profile.XXXXXX")
+    local flags=(--user-data-dir="$profile" --password-store=basic --no-first-run
+        --no-default-browser-check --ozone-platform=wayland
+        --enable-wayland-ime --wayland-text-input-version=3 --force-renderer-accessibility)
+    case $kind in
+        chromium) ps_spawn env ACCESSIBILITY_ENABLED=1 chromium "${flags[@]}" "$url" >"$scratch/chromium.log" 2>&1 ;;
+        app) ps_spawn env ACCESSIBILITY_ENABLED=1 chromium "${flags[@]}" --app="$url" >"$scratch/chromium.log" 2>&1 ;;
+        electron) ps_spawn env ACCESSIBILITY_ENABLED=1 "$electron" --user-data-dir="$profile" --ozone-platform=wayland \
+            --enable-wayland-ime --wayland-text-input-version=3 --force-renderer-accessibility \
+            "$scratch/electron-main.js" "$url" >"$scratch/chromium.log" 2>&1 ;;
+    esac
+    app_pid=$PS_PID
+    for _ in {1..300}; do
+        [[ $(ps_hyprctl -j activewindow | jq -r '.title // ""') == '' ]] || break
+        sleep 0.1
+    done
+    if [[ $field == long ]]; then wait_for_title 'near=*'; else wait_for_title 'T:*'; fi
+    for _ in {1..300}; do
+        gdbus call --session --dest org.gram.Addon --object-path /org/gram/Addon \
+            --method org.gram.Addon3.CanCatch | rg -q true && return
+        sleep 0.1
+    done
+    fail "$kind: the add-on never saw an input context for the page's field."
+}
+
+# The compositor drops the first key of a new virtual keyboard, so every call starts with
+# a throwaway Shift tap.
+keys() { wtype -k Shift_L -s 150 "$@"; sleep 0.4; }
+type_text() { wtype -k Shift_L -s 150 -s 150 "$1"; sleep 0.4; }
+ctrl_z() { keys -M ctrl -k z -m ctrl; }
+fix() {
+    "$gram" trigger fix >"$scratch/reply" 2>&1 || fail "Fix failed: $(<"$scratch/reply")"
+}
+
+original='teh dog and recieve it'
+fixed='the dog and receive it'
+
+check_short() {
+    local kind=$1
+    launch_page "$kind" short
+    type_text "$original"
+    wait_for_title "T:$original"
+
+    # 1. Fix corrects the field.
+    fix
+    rg -q '2 fixed' "$scratch/reply" || fail "$kind: unexpected Fix reply: $(<"$scratch/reply")"
+    wait_for_title "T:$fixed"
+    pass "$kind: Fix corrected the field."
+
+    # 2. gram's own Ctrl+Z inside four seconds puts the original back.
+    ctrl_z
+    wait_for_title "T:$original"
+    pass "$kind: Ctrl+Z inside 4 s restored the original."
+
+    ! rg -q 'recieve|teh dog' "$scratch/gram.log" || fail "$kind: field text appeared in gram's log."
+}
+
+check_deletion() {
+    local kind=$1 repeated='I saw the the movie last night.' corrected='I saw the movie last night.'
+    launch_page "$kind" short
+    type_text "$repeated"
+    wait_for_title "T:$repeated"
+    fix
+    rg -q '1 fixed' "$scratch/reply" || fail "$kind: unexpected deletion reply: $(<"$scratch/reply")"
+    wait_for_title "T:$corrected"
+    sleep 5
+    ctrl_z
+    wait_for_title "T:$repeated"
+    pass "$kind: one app Ctrl+Z undid the deletion-only Correction."
+}
+
+check_rich() {
+    local kind=$1
+    launch_page "$kind" rich
+    wait_for_title "T:$original|bold=dog"
+    fix
+    wait_for_title "T:$fixed|bold=dog"
+    ctrl_z
+    wait_for_title "T:$original|bold=dog"
+    pass "$kind: Fix and gram undo kept the formatting between Corrections."
+}
+
+check_long() {
+    local kind=$1
+    launch_page "$kind" long
+    local before
+    before=$(rg -c 'Only part of this field was checked' "$scratch/gram.log" || true)
+    fix
+    # The typo at the caret is fixed; the typo at the far end is not, and the field is
+    # otherwise untouched ("teh" -> "the" keeps the length).
+    wait_for_title 'near=the dog*|far= and recieve it|len=7022'
+    local after
+    after=$(rg -c 'Only part of this field was checked' "$scratch/gram.log" || true)
+    (( ${after:-0} > ${before:-0} )) || fail "$kind: the capsule did not say only part of the field was checked."
+    pass "$kind: a field over the cap was corrected near the caret only, and the capsule said so."
+}
+
+run_kind() {
+    check_short "$1"
+    check_deletion "$1"
+    check_rich "$1"
+    check_long "$1"
+    stop_app
+}
+
+run_kind chromium
+run_kind app
+if [[ -n $electron ]]; then
+    run_kind electron
+else
+    echo 'skipped: Electron (set GRAM_CHECK_ELECTRON=<electron binary> to run it).'
+fi
+echo 'PASS'

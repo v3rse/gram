@@ -1,0 +1,373 @@
+#!/usr/bin/env bash
+# Build with cargo build --locked -p gram.
+# Then run scripts/check-settings.sh target/debug/gram.
+# Needs Hyprland (Lua config), labwc, grim, jq, rg, at-spi2-core, dbus, wtype, wlrctl and
+# ImageMagick. labwc is the private headless parent compositor (see
+# scripts/lib/private-session.sh).
+# The script takes the shared desktop lock itself; don't wrap it in flock.
+# It runs a private session that cannot reach yours, and a private XDG_CONFIG_HOME and
+# XDG_DATA_HOME, so it never touches your config or launcher entries.
+# GRAM_CHECK_SHOTS=<dir> keeps screenshots of the Settings window there.
+set -euo pipefail
+source "$(dirname "$(realpath -- "${BASH_SOURCE[0]}")")/lib/private-session.sh"
+
+fail() {
+    printf 'FAIL: %s\n' "$*" >&2
+    if [[ -n ${scratch:-} && -d $scratch ]]; then
+        { tail -v -n 20 "$scratch"/{labwc,hyprland,gram}.log; } >&2 2>/dev/null || true
+    fi
+    exit 1
+}
+pass() { printf 'ok: %s\n' "$*"; }
+
+if [[ ${1:-} != --inside ]]; then
+    gram=$(realpath -- "${1:-target/debug/gram}")
+    [[ -x $gram ]] || fail 'Build gram first with cargo build --locked -p gram.'
+    repo=$(dirname -- "$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")")
+    ps_enter "$(realpath -- "${BASH_SOURCE[0]}")" "$gram" "$repo"
+fi
+shift
+scratch=$1
+gram=$2
+repo=$3
+shots=${GRAM_CHECK_SHOTS:-}
+[[ -z $shots ]] || mkdir -p "$shots"
+ps_begin "$scratch"
+config=$XDG_CONFIG_HOME/gram/config.toml
+
+# Lua config, like Omarchy's. The binds are the lines Settings offers to copy.
+mkdir -p "$scratch/hypr"
+cat > "$scratch/hypr/hyprland.lua" <<'LUA'
+hl.monitor({ output = "", mode = "preferred", position = "auto", scale = 1 })
+hl.monitor({ output = "WAYLAND-1", disabled = true })
+hl.config({
+  xwayland = { enabled = false },
+  ecosystem = { no_update_news = true, no_donation_nag = true },
+  -- As Omarchy sets it: a raised window takes focus.
+  misc = { focus_on_activate = true },
+})
+hl.bind("SUPER + PERIOD", hl.dsp.exec_cmd("true"), { description = "gram fix" })
+hl.bind("SUPER + SHIFT + PERIOD", hl.dsp.exec_cmd("true"), { description = "gram review" })
+hl.bind("SUPER + ALT + PERIOD", hl.dsp.exec_cmd("true"), { description = "gram rewrite" })
+LUA
+# Aquamarine needs a GPU allocator even when Hyprland uses a headless output. A private
+# headless labwc supplies it without Hyprland connecting to your Wayland socket.
+command -v labwc >/dev/null || fail 'labwc is required to provide a private Wayland socket.'
+ulimit -c 0
+mkdir "$scratch/labwc"
+printf '<labwc_config><core><xwayland>false</xwayland></core></labwc_config>\n' >"$scratch/labwc/rc.xml"
+PS_PARENT_CMD="env WLR_RENDERER=gles2 labwc --config-dir $scratch/labwc"
+ps_start_hyprland "$scratch/hypr/hyprland.lua"
+ps_create_outputs 1
+# The Settings checks can hold the session open for a while: a long keyboard hold.
+ps_start_keyboard 1800000
+
+# BEGIN HELPERS
+settings_windows() { ps_hyprctl -j clients | jq '[.[] | select(.class == "gram")] | length'; }
+window_count() { settings_windows; }
+window_id() { ps_hyprctl -j clients | jq -r '[.[] | select(.class == "gram")][0].stableId'; }
+window_address() { ps_hyprctl -j clients | jq -r '[.[] | select(.class == "gram")][0].address'; }
+active_is() { [[ $(active_class) == "$1" ]]; }
+active_class() { ps_hyprctl -j activewindow | jq -r '.class // ""'; }
+windows_are() { [[ $(window_count) == "$1" ]]; }
+shot() { [[ -z $shots ]] || grim "$shots/$1.png"; }
+gram_at() { # gram_at DX DY: a point in the Settings window, as X,Y
+    ps_hyprctl -j clients | jq -r --argjson dx "$1" --argjson dy "$2" \
+        '[.[] | select(.class == "gram")][0] | "\(.at[0] + $dx),\(.at[1] + $dy)"'
+}
+shot_window() { # shot_window NAME: the Settings window only
+    [[ -z $shots ]] || grim -g "$(gram_at 0 0) 980x760" "$shots/$1.png"
+}
+wait_until() { # wait_until DESCRIPTION COMMAND...: retry for about 40 s
+    local what=$1; shift
+    for attempt in {1..400}; do "$@" >/dev/null 2>&1 && return 0; sleep 0.1; done
+    shot "timeout-$(tr -c 'a-z0-9' - <<<"$what")"
+    fail "Timed out waiting for: $what"
+}
+config_has() { rg -q -- "$1" "$config" 2>/dev/null; }
+
+# Rune's accessibility feature is off, so click the Settings controls by position.
+fresh_window() {
+    if [[ $(window_count) != 0 ]]; then
+        ps_hyprctl dispatch "hl.dsp.window.close({ window = \"address:$(window_address)\" })" >/dev/null
+        wait_until 'the window to close' windows_are 0
+    fi
+    "$gram" settings
+    wait_until 'the Settings window' windows_are 1
+    sleep 1.5
+}
+dispatch() {
+    local reply
+    if ! reply=$(ps_hyprctl dispatch "$1" 2>&1) || [[ $reply != ok ]]; then
+        fail "Hyprland refused $1: $reply"
+    fi
+}
+click() {
+    local address x y
+    address=$(window_address)
+    [[ $address =~ ^0x[0-9a-fA-F]+$ ]] || fail 'Expected the private Settings window address.'
+    dispatch "hl.dsp.focus({ window = \"address:$address\" })"
+    IFS=, read -r x y < <(gram_at "$1" "$2")
+    dispatch "hl.dsp.cursor.move({ x = $x, y = $y })"
+    [[ $(ps_hyprctl -j activewindow | jq -r '.address') == "$address" ]] ||
+        fail 'Settings must have focus before a click.'
+    wlrctl pointer click
+    sleep 0.6
+}
+# The colour at a point in the window, as RRGGBB.
+pixel() { # pixel X Y
+    grim -g "$(gram_at "$1" "$2") 1x1" -t png - | magick png:- -format '%[hex:p{0,0}]' info:
+}
+# Whether the error line (danger colour, #F17471) is drawn under the page title.
+has_error_text() {
+    local red
+    red=$(grim -g "$(gram_at 250 95) 400x25" -t png - |
+        magick png:- -fuzz 10% -fill black +opaque 'srgb(241,116,113)' -format '%[fx:mean.r]' info:)
+    awk -v red="$red" 'BEGIN { exit !(red > 0.001) }'
+}
+no_error_text() { ! has_error_text; }
+# A switch is blue (accent) when on and grey with a white knob when off.
+switch_is_on() { local c; c=$(pixel 917 "$1"); (( 16#${c:4:2} > 192 && 16#${c:0:2} < 128 )); }
+switch_is_off() { local c; c=$(pixel 917 "$1"); [[ ${c:0:2} == "${c:2:2}" ]]; }
+SOUNDS=190
+# END HELPERS
+
+# A GTK3 entry; "other" gives it an app id the default Blocklist does not cover.
+# SIGUSR1 changes just this fixture's text without sending keys.
+cc -x c - -o "$scratch/gram-fixture" $(pkg-config --cflags --libs gtk+-3.0) <<'C'
+#include <signal.h>
+#include <string.h>
+#include <glib-unix.h>
+#include <gtk/gtk.h>
+static gboolean change_text(gpointer widget) {
+    gtk_entry_set_text(GTK_ENTRY(widget), "teh quick dog");
+    return G_SOURCE_CONTINUE;
+}
+int main(int argc, char **argv) {
+    if (argc > 1 && strcmp(argv[1], "other") == 0) g_set_prgname("gram-check-other");
+    gtk_init(&argc, &argv);
+    GtkWidget *window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+    GtkWidget *entry = gtk_entry_new();
+    gtk_entry_set_text(GTK_ENTRY(entry), "teh quick fox");
+    g_unix_signal_add(SIGUSR1, change_text, entry);
+    gtk_container_add(GTK_CONTAINER(window), entry);
+    g_signal_connect(window, "destroy", G_CALLBACK(gtk_main_quit), NULL);
+    gtk_widget_show_all(window);
+    gtk_widget_grab_focus(entry);
+    gtk_main();
+    return 0;
+}
+C
+
+start_daemon() {
+    ps_spawn env GRAM_TRACE_SURFACES=1 "$gram" daemon >"$scratch/gram.log" 2>&1
+    gram_pid=$PS_PID
+    gdbus wait --session --timeout=60 org.gram.Gram
+}
+
+mkdir -p "$(dirname "$config")"
+printf '\377' >"$config"
+start_daemon
+
+# Debugging: GRAM_CHECK_SHELL=<dir> holds the private session open and runs <dir>/run.sh
+# (sourced, so the functions above work) each time it appears; output goes to <dir>/out.txt.
+# It gives up after 15 minutes without a command, which releases the desktop lock.
+if [[ -n ${GRAM_CHECK_SHELL:-} ]]; then
+    idle=0
+    while (( idle < 900 )); do
+        if [[ -f $GRAM_CHECK_SHELL/run.sh ]]; then
+            idle=0
+            mv "$GRAM_CHECK_SHELL/run.sh" "$GRAM_CHECK_SHELL/running.sh"
+            ( set +e; source "$GRAM_CHECK_SHELL/running.sh" ) >"$GRAM_CHECK_SHELL/out.txt" 2>&1 || true
+            : >"$GRAM_CHECK_SHELL/done"
+        fi
+        sleep 1
+        idle=$((idle + 1))
+    done
+    exit 0
+fi
+
+fixture() { # fixture other: a focused GTK entry; sets fixture_pid
+    ps_spawn "$scratch/gram-fixture" "$@"
+    fixture_pid=$PS_PID
+    wait_until 'the fixture to take focus' active_is "${1:+gram-check-}${1:-gram-fixture}"
+}
+trigger() { # trigger: runs gram trigger fix; sets status and reply
+    status=0
+    reply=$("$gram" trigger fix 2>&1) || status=$?
+}
+always_on_found() {
+    tail -n "+$((trace_line + 1))" "$scratch/gram.log" | rg -q '^surface: 1 to fix · Super\+\.$'
+}
+
+# A startup read failure is visible on the first open and clears after repair.
+fresh_window
+wait_until 'the unreadable startup config error' has_error_text
+: >"$config"
+wait_until 'the unreadable startup config error to clear' no_error_text
+wait_until 'Sounds on after restoring the defaults' switch_is_on $SOUNDS
+pass 'Unreadable startup config shows an error, uses defaults and recovers after repair'
+ps_stop "$gram_pid"
+wait_until 'Settings to close after stopping the daemon' windows_are 0
+
+# The first request comes in as soon as the new daemon claims its bus name.
+printf 'blocklist = ["gram-check-other"]\n' >"$config"
+fixture other
+start_daemon
+trigger
+[[ $status != 0 && $reply == 'off in gram-check-other' ]] ||
+    fail "The first Fix did not honor the startup Blocklist (got: $reply)."
+ps_stop "$fixture_pid"
+rm "$config"
+pass 'The first Fix honors the startup Blocklist'
+
+# 1. Rapid opens create one window; a later request raises the same window.
+ps_spawn "$gram" settings
+early_settings=$PS_PID
+"$gram" settings
+wait "$early_settings" 2>/dev/null || true
+wait_until 'the Settings window' windows_are 1
+[[ $(ps_hyprctl -j clients | jq -r '.[0].class') == gram ]] || fail 'The window has no app id gram.'
+sleep 1.5
+shot_window general
+pass 'gram settings opens the Settings window (app id gram)'
+fixture other
+first_id=$(window_id)
+"$gram" settings
+wait_until 'a second request to raise Settings' active_is gram
+[[ $(window_id) == "$first_id" ]] && windows_are 1 || fail 'A second request changed the window.'
+pass 'a second gram settings raises the same window'
+ps_stop "$fixture_pid"
+
+# 2. Keys: read back from Hyprland, shown in the window, and copied.
+shot_window general-keys
+if command -v wl-paste >/dev/null; then
+    click 900 313
+    expected='hl.bind("SUPER + PERIOD", hl.dsp.exec_cmd("gram trigger fix"), { description = "gram fix" })'
+    wait_until 'the copied bind line' bash -c "[[ \$(wl-paste 2>/dev/null) == '$expected' ]]"
+    pass 'Copy bind line puts the Lua bind for Super+. on the clipboard'
+    # Hyprland itself must accept the pasted line.
+    before=$(ps_hyprctl -j binds | jq '[.[] | select(.description == "gram fix")] | length')
+    eval_reply=$(ps_hyprctl eval "$expected" 2>&1) || true
+    after=$(ps_hyprctl -j binds | jq '[.[] | select(.description == "gram fix")] | length')
+    (( after == before + 1 )) || fail "Hyprland did not accept the bind line (reply: $eval_reply)."
+    pass 'Hyprland accepts the copied bind line (a new bind with the description gram fix appeared)'
+    click 900 375
+    click 900 436
+    [[ $(timeout 3 wl-paste) == "$expected" ]] || fail 'An unavailable trigger put a bind on the clipboard.'
+    pass 'The unavailable trigger commands have no copy buttons'
+else
+    printf 'skipped: wl-paste is not installed, so the copied text was not read\n'
+fi
+[[ -z $shots ]] || printf 'Read-back key labels are visible in %s/general-keys.png\n' "$shots"
+
+# 3. A toggle in the window writes config.toml and the window shows the applied state.
+fresh_window
+switch_is_on $SOUNDS || fail 'Sounds should start on.'
+click 917 "$SOUNDS"
+wait_until 'sounds = false in config.toml' config_has 'sounds = false'
+[[ $(<"$config") == $'[general]\nsounds = false' ]] ||
+    fail 'Changing Sounds also wrote unrelated defaults.'
+fresh_window
+wait_until 'Sounds off in a fresh window' switch_is_off $SOUNDS
+pass 'Toggling Sounds wrote config.toml; a new window shows it off'
+click 917 "$SOUNDS"
+wait_until 'sounds = true in config.toml' config_has 'sounds = true'
+# Always-on page: select it, turn it on, pick 1200 ms.
+click 80 62
+click 917 128
+wait_until 'always_on enabled' config_has 'enabled = true'
+click 917 190
+wait_until 'pause 1200 in config.toml' config_has 'pause_ms = 1200'
+shot_window always-on
+pass 'Always-on toggle and pause (1200 ms) work from the window'
+fixture other
+trace_line=$(wc -l <"$scratch/gram.log")
+kill -USR1 "$fixture_pid"
+wait_until 'Always-on to notice an edit after enabling it in Settings' always_on_found
+ps_stop "$fixture_pid"
+click 917 128
+wait_until 'always_on disabled' config_has 'enabled = false'
+fixture other
+trace_line=$(wc -l <"$scratch/gram.log")
+kill -USR1 "$fixture_pid"
+sleep 2
+if always_on_found; then fail 'Always-on kept checking after being disabled in Settings.'; fi
+ps_stop "$fixture_pid"
+pass 'The running daemon starts and stops Always-on checks after changes in Settings'
+
+# 4. A hand edit applies with no restart: to the window, and to what gram does.
+printf '[general]\nsounds = false\n' >"$config"
+fresh_window
+wait_until 'the hand edit in a new window' switch_is_off $SOUNDS
+fixture other
+trigger
+[[ $status == 0 && $reply == '1 fixed' ]] || fail "The fixture entry was not fixed (got: $reply)."
+ps_stop "$fixture_pid"
+# The window that is open follows a hand edit too.
+printf '[general]\nsounds = true\n' >"$config"
+wait_until 'the open window to follow the edit' switch_is_on $SOUNDS
+shot_window hand-edit
+printf 'blocklist = ["gram-check-other"]\n[general]\nsounds = true\n' >"$config"
+fixture other
+trigger
+[[ $status != 0 && $reply == 'off in gram-check-other' ]] ||
+    fail "The hand-edited Blocklist was not applied (got: $reply)."
+pass 'A hand edit changed the open window and the Blocklist without a restart'
+
+# 5. An invalid file shows its error and keeps the last good config.
+fresh_window
+printf 'blocklist = [\n' >"$config"
+wait_until 'the error in the window' has_error_text
+shot_window invalid
+fixture other
+trigger
+[[ $status != 0 && $reply == 'off in gram-check-other' ]] ||
+    fail "The last good Blocklist was dropped after an invalid edit (got: $reply)."
+pass 'An invalid file shows an error in the window and keeps the last good config'
+ps_stop "$fixture_pid"
+# Settings must not overwrite a file the user is still fixing.
+click 917 248
+sleep 1
+[[ $(<"$config") == 'blocklist = [' ]] || fail 'Settings overwrote the invalid file.'
+pass 'Settings does not overwrite an invalid file'
+printf '[always_on]\npause_ms = 600\n' >"$config"
+wait_until 'the pause error in the window' has_error_text
+click 917 248
+[[ $(<"$config") == $'[always_on]\npause_ms = 600' ]] ||
+    fail 'Settings overwrote a pause that gram rejects.'
+pass 'Settings preserves an invalid pause for the user to repair'
+# Undoing the bad edit puts back the config already in force: the error must still go.
+printf 'blocklist = ["gram-check-other"]\n[general]\nsounds = true\n' >"$config"
+wait_until 'the error to clear' no_error_text
+shot_window recovered
+pass 'Fixing the file clears the error'
+
+# 6. Closing frees the window; opening again makes a new one.
+first=$(window_address)
+first_id=$(window_id)
+ps_hyprctl dispatch "hl.dsp.window.close({ window = \"address:$first\" })" >/dev/null
+wait_until 'the window to close' windows_are 0
+kill -0 "$gram_pid" || fail 'Closing Settings stopped the daemon.'
+rss_closed=$(awk '/VmRSS/ { print $2 }' "/proc/$gram_pid/status")
+"$gram" settings
+wait_until 'Settings to reopen' windows_are 1
+[[ $(window_id) != "$first_id" ]] || fail 'The reopened window is the old one.'
+rss_open=$(awk '/VmRSS/ { print $2 }' "/proc/$gram_pid/status")
+pass "Closing destroys the window; reopening makes a new one (daemon RSS ${rss_closed} kB closed, ${rss_open} kB open)"
+
+# 7. The launcher entry, installed only into the private XDG_DATA_HOME.
+ps_hyprctl dispatch "hl.dsp.window.close({ window = \"address:$(window_address)\" })" >/dev/null
+wait_until 'the window to close' windows_are 0
+mkdir -p "$XDG_DATA_HOME/applications"
+awk -v gram="$gram" '{ gsub(/@GRAM@/, gram); print }' "$repo/data/gram.desktop" \
+    > "$XDG_DATA_HOME/applications/gram.desktop"
+desktop-file-validate "$XDG_DATA_HOME/applications/gram.desktop" ||
+    fail 'desktop-file-validate rejects data/gram.desktop.'
+pass 'desktop-file-validate accepts the launcher entry'
+gtk-launch gram
+wait_until 'the launcher entry to open Settings' windows_are 1
+pass 'The launcher entry (private XDG_DATA_HOME) opens Settings'
+
+kill -0 "$gram_pid" || fail 'The daemon stopped.'
+printf 'All Settings checks passed.\n'

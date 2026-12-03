@@ -1,0 +1,126 @@
+use std::{fs, path::Path, process::Command};
+
+const MODEL: &str = "gram/corrections/proofbird/1b999f25dd798388efa517dd0ab7c8746b90b75c";
+const RUNTIME: &str = "lib/libonnxruntime.so.1.32.0";
+
+fn daemon_error(data: &Path) -> String {
+    let runtime = data.join("runtime");
+    fs::create_dir_all(&runtime).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_gram"))
+        .arg("daemon")
+        .env("XDG_DATA_HOME", data)
+        .env("XDG_STATE_HOME", data.join("state"))
+        .env("XDG_RUNTIME_DIR", &runtime)
+        .env(
+            "DBUS_SESSION_BUS_ADDRESS",
+            "unix:path=/nonexistent/gram-test-bus",
+        )
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    String::from_utf8(output.stderr).unwrap()
+}
+
+#[test]
+fn daemon_starts_in_degraded_mode_when_correction_assets_are_missing_or_corrupt() {
+    let data = tempfile::tempdir().unwrap();
+    let model = data.path().join(MODEL);
+    let missing = daemon_error(data.path());
+    assert!(!missing.contains("config.json"), "{missing}");
+    assert!(!missing.contains("No such file"), "{missing}");
+    assert!(
+        missing.contains("Cannot connect to the session bus") || missing.contains("event loop"),
+        "{missing}"
+    );
+
+    fs::create_dir_all(&model).unwrap();
+    fs::write(model.join("config.json"), vec![0; 31_089]).unwrap();
+    let corrupt = daemon_error(data.path());
+    assert!(!corrupt.contains("config.json"), "{corrupt}");
+    assert!(!corrupt.contains("SHA-256 mismatch"), "{corrupt}");
+    assert!(
+        corrupt.contains("Cannot connect to the session bus") || corrupt.contains("event loop"),
+        "{corrupt}"
+    );
+    let log = fs::read_to_string(data.path().join("state/gram/gram.log")).unwrap();
+    assert_eq!(
+        log.lines()
+            .filter(|line| line.ends_with("ERROR error step=correction_assets result=failed"))
+            .count(),
+        2
+    );
+    assert!(log.lines().all(|line| {
+        gram_core::logline::parse_line(line).is_some()
+            && (line.ends_with("ERROR error step=correction_assets result=failed")
+                || line.ends_with("ERROR error step=startup result=failed"))
+    }));
+}
+
+#[test]
+fn installer_rejects_missing_or_corrupt_runtime_before_provisioning() {
+    let binary = Path::new(env!("CARGO_BIN_EXE_gram"));
+    let release = tempfile::tempdir_in(binary.parent().unwrap()).unwrap();
+    let executable = release.path().join("gram");
+    fs::hard_link(binary, &executable).unwrap();
+    let data = release.path().join("data");
+    let install = || {
+        let output = Command::new(&executable)
+            .args(["install-correction-assets", "unused-model.onnx"])
+            .env("XDG_DATA_HOME", &data)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(!data.exists());
+        String::from_utf8(output.stderr).unwrap()
+    };
+
+    let missing = install();
+    assert!(missing.contains(RUNTIME), "{missing}");
+    assert!(missing.contains("No such file"), "{missing}");
+
+    let runtime = release.path().join(RUNTIME);
+    fs::create_dir(runtime.parent().unwrap()).unwrap();
+    fs::File::create(runtime)
+        .unwrap()
+        .set_len(34_824_680)
+        .unwrap();
+    let corrupt = install();
+    assert!(corrupt.contains(RUNTIME), "{corrupt}");
+    assert!(corrupt.contains("SHA-256 mismatch"), "{corrupt}");
+}
+
+/// Needs a staged release: `GRAM_STAGED_RELEASE` names a folder holding `gram`, `lib/` and
+/// `data/` (the Correction assets installed with `XDG_DATA_HOME` pointing there).
+/// See docs/correction-assets.md.
+#[test]
+#[ignore = "needs the staged release described in docs/correction-assets.md"]
+fn daemon_loads_the_engines_without_creating_an_onnx_runtime_telemetry_cache() {
+    let release = std::path::PathBuf::from(std::env::var_os("GRAM_STAGED_RELEASE").unwrap());
+    let cache = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    // The daemon loads the engines first, then stops because no desktop is available.
+    let output = Command::new(release.join("gram"))
+        .arg("daemon")
+        .env("XDG_DATA_HOME", release.join("data"))
+        .env("XDG_CACHE_HOME", cache.path())
+        .env("XDG_STATE_HOME", state.path())
+        .env_remove("ORT_DISABLE_TELEMETRY")
+        .env(
+            "DBUS_SESSION_BUS_ADDRESS",
+            "unix:path=/nonexistent/gram-test-bus",
+        )
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        !stderr.contains("Correction assets are unavailable"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("Cannot load Proofbird"), "{stderr}");
+    let log = fs::read_to_string(state.path().join("gram/gram.log")).unwrap();
+    assert!(
+        log.lines()
+            .any(|line| line.ends_with("INFO setup step=correction_assets result=ok"))
+    );
+    assert_eq!(fs::read_dir(cache.path()).unwrap().count(), 0);
+}

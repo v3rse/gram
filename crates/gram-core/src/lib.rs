@@ -1,0 +1,55 @@
+//! Platform-independent flows and interfaces for gram.
+
+mod always_on;
+mod clock;
+mod command;
+mod correction;
+pub mod engines;
+mod flow_log;
+mod focus;
+pub mod logline;
+mod pipeline;
+pub mod platform;
+mod protected;
+mod review;
+mod rewrite;
+mod secrets;
+pub mod setup;
+mod setup_page;
+mod sound;
+mod surface;
+#[cfg(feature = "testing")]
+pub mod testing;
+mod text;
+mod update;
+
+pub use always_on::Pause;
+pub use clock::Clock;
+pub use command::{
+    Command, Config, Core, DEFAULT_BLOCKLIST, app_ids_match, friendly_app_name, known_app_name,
+};
+pub use correction::{Correction, CorrectionError, CorrectionStream, Corrector};
+pub use pipeline::{CorrectionPipeline, Dictionary};
+pub use platform::{CaughtKey, Invalidation, PlatformAdapter, ReplaceOutcome, Trigger};
+pub use protected::is_protectable_word;
+pub use review::{ReviewCard, ReviewContext, ReviewKeys, ReviewMark, review_steps};
+pub use rewrite::{
+    CardKind, DownloadError, DownloadOffer, DownloadProgress, DownloadStream, RewriteCard,
+    RewriteError, RewriteStream, Rewriter, Tone,
+};
+pub use secrets::{
+    ApiKeys, FILE_WARNING, KEYRING_STORED, KeyPlace, KeyReport, KeyedProvider, NO_PASSWORD_NOTE,
+    SecretError, prefer_env,
+};
+pub use setup::{SetupMode, SetupReport, StepReport, reset_setup, run_setup};
+pub use setup_page::{AppRestart, PRACTICE_TEXT, SetupGuide, SetupView, compose};
+pub use sound::Sound;
+pub use surface::{
+    AppliedCorrection, CARD_MAX_WIDTH, CardSlot, ChangeCard, Notice, SurfaceError, SurfaceFrame,
+    SurfacePlacement, SurfaceState,
+};
+pub use update::{
+    AnnouncedRelease, CHECK_INTERVAL, Manifest, ReleaseError, SIGNING_DOMAIN, UpdateFeed,
+    UpdateReport, file_sha256, is_newer, manifest_bytes, reader_sha256, verify_manifest,
+    verify_signature, version_name,
+};

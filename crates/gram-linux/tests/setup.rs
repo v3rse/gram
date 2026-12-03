@@ -1,0 +1,2204 @@
+use std::{
+    fs,
+    io::Cursor,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+};
+
+use gram_core::{AppRestart, SetupMode, platform::SetupStatus, run_setup, setup::StepState};
+use gram_linux::{
+    Accept, ChangeKind, Consent, CorrectionAssetHandler, Decline, LiveBind, OmarchySetup,
+    OpenWindow, PlannedChange, SetupAdapter, SetupDirs, SetupHost, TerminalConsent,
+    apps_needing_restart, expected_addon_version, focus_needs_restart, purge_kept_data,
+};
+
+struct TempRoot(PathBuf);
+
+impl TempRoot {
+    fn new() -> Self {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let base = std::env::var_os("CARGO_TARGET_TMPDIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let path = base.join(format!(
+            "gram-setup-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for TempRoot {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+struct HostState {
+    log: Mutex<Vec<String>>,
+    bus: Mutex<bool>,
+    version: Mutex<Option<String>>,
+    release_addon: bool,
+    release_after_reload: bool,
+    restarts: Mutex<u32>,
+    binds: Mutex<Vec<LiveBind>>,
+    load_gram_binds: AtomicBool,
+    fail_session: Mutex<Option<String>>,
+    fail: Mutex<Vec<String>>,
+    /// `addon_version` returns nothing this many times, then the stored version.
+    late_answers: Mutex<u32>,
+    restart_list: Mutex<Vec<AppRestart>>,
+    restart_error: Mutex<Option<String>>,
+    restart_calls: AtomicU64,
+}
+
+struct Recorder(Arc<HostState>);
+
+impl Recorder {
+    fn rejected(&self, action: &str) -> Result<(), String> {
+        if self
+            .0
+            .fail
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|name| name == action)
+        {
+            Err(format!("{action} failed"))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl SetupHost for Recorder {
+    async fn accessibility_enabled(&self) -> bool {
+        *self.0.bus.lock().unwrap()
+    }
+
+    async fn enable_accessibility(&self) -> Result<(), String> {
+        self.0
+            .log
+            .lock()
+            .unwrap()
+            .push("enable-accessibility".into());
+        *self.0.bus.lock().unwrap() = true;
+        Ok(())
+    }
+
+    async fn addon_version(&self) -> Option<String> {
+        let mut left = self.0.late_answers.lock().unwrap();
+        if *left > 0 {
+            *left -= 1;
+            return None;
+        }
+        self.0.version.lock().unwrap().clone()
+    }
+
+    async fn restart_input_method(&self) -> Result<(), String> {
+        self.rejected("restart-fcitx5")?;
+        self.0.log.lock().unwrap().push("restart-fcitx5".into());
+        let mut restarts = self.0.restarts.lock().unwrap();
+        *restarts += 1;
+        let release = self.0.release_addon || (self.0.release_after_reload && *restarts >= 2);
+        if release {
+            *self.0.version.lock().unwrap() = Some(expected_addon_version().to_owned());
+        }
+        Ok(())
+    }
+
+    async fn reload_keys(&self) -> Result<(), String> {
+        self.rejected("reload-hyprland")?;
+        self.0.log.lock().unwrap().push("reload-hyprland".into());
+        if self.0.load_gram_binds.load(Ordering::Relaxed) {
+            let mut binds = self.0.binds.lock().unwrap();
+            binds.retain(|bind| !bind.description.starts_with("gram "));
+            binds.extend(gram_binds());
+        }
+        Ok(())
+    }
+
+    async fn daemon_reload(&self) -> Result<(), String> {
+        self.rejected("daemon-reload")?;
+        self.0.log.lock().unwrap().push("daemon-reload".into());
+        Ok(())
+    }
+
+    async fn live_binds(&self) -> Result<Vec<LiveBind>, String> {
+        Ok(self.0.binds.lock().unwrap().clone())
+    }
+
+    async fn apply_session_environment(&self) -> Result<(), String> {
+        if let Some(error) = self.0.fail_session.lock().unwrap().clone() {
+            return Err(error);
+        }
+        self.0.log.lock().unwrap().push("apply-session".into());
+        Ok(())
+    }
+
+    async fn clear_session_environment(&self) -> Result<(), String> {
+        self.rejected("clear-session")?;
+        self.0.log.lock().unwrap().push("clear-session".into());
+        Ok(())
+    }
+
+    async fn stop_daemon(&self) -> Result<(), String> {
+        self.rejected("stop-daemon")?;
+        self.0.log.lock().unwrap().push("stop-daemon".into());
+        Ok(())
+    }
+
+    async fn restart_apps(&self) -> Result<Vec<AppRestart>, String> {
+        self.0.restart_calls.fetch_add(1, Ordering::Relaxed);
+        if let Some(error) = self.0.restart_error.lock().unwrap().clone() {
+            return Err(error);
+        }
+        Ok(self.0.restart_list.lock().unwrap().clone())
+    }
+}
+
+fn gram_binds() -> Vec<LiveBind> {
+    ["gram fix", "gram review", "gram rewrite"]
+        .into_iter()
+        .zip(["Super+.", "Super+Shift+.", "Super+Alt+."])
+        .map(|(description, label)| LiveBind {
+            description: description.into(),
+            label: label.into(),
+        })
+        .collect()
+}
+
+struct Home {
+    _root: TempRoot,
+    config: PathBuf,
+    data: PathBuf,
+    state: Arc<HostState>,
+    setup: OmarchySetup<Recorder>,
+}
+
+struct HostOptions {
+    omarchy: bool,
+    library: bool,
+    release_addon: bool,
+    release_after_reload: bool,
+}
+
+fn home(omarchy: bool, library: bool) -> Home {
+    home_with(HostOptions {
+        omarchy,
+        library,
+        release_addon: library,
+        release_after_reload: false,
+    })
+}
+
+fn home_with(options: HostOptions) -> Home {
+    let root = TempRoot::new();
+    let config = root.0.join("config");
+    let data = root.0.join("data");
+    let applications = root.0.join("applications");
+    let marker = root.0.join("omarchy");
+    fs::create_dir_all(&config).unwrap();
+    fs::create_dir_all(&data).unwrap();
+    fs::create_dir_all(&applications).unwrap();
+    if options.omarchy {
+        fs::create_dir_all(&marker).unwrap();
+    }
+    fs::create_dir_all(config.join("hypr")).unwrap();
+    fs::write(
+        config.join("hypr/hyprland.lua"),
+        "require(\"hypr.bindings\")\n",
+    )
+    .unwrap();
+    fs::write(
+        applications.join("slack.desktop"),
+        "[Desktop Entry]\nName=Slack\nExec=/usr/bin/slack %U\nType=Application\n",
+    )
+    .unwrap();
+    if options.library {
+        let library = data.join("gram/versions/current/lib/libgramaddon.so");
+        fs::create_dir_all(library.parent().unwrap()).unwrap();
+        fs::write(&library, "addon").unwrap();
+    }
+    let state = Arc::new(HostState {
+        log: Mutex::new(Vec::new()),
+        bus: Mutex::new(false),
+        version: Mutex::new(None),
+        release_addon: options.release_addon,
+        release_after_reload: options.release_after_reload,
+        restarts: Mutex::new(0),
+        binds: Mutex::new(Vec::new()),
+        load_gram_binds: AtomicBool::new(true),
+        fail_session: Mutex::new(None),
+        fail: Mutex::new(Vec::new()),
+        late_answers: Mutex::new(0),
+        restart_list: Mutex::new(Vec::new()),
+        restart_error: Mutex::new(None),
+        restart_calls: AtomicU64::new(0),
+    });
+    let setup = OmarchySetup::new(
+        SetupDirs {
+            home: root.0.join("home"),
+            config: config.clone(),
+            data: data.clone(),
+            system_applications: applications,
+            omarchy: marker,
+        },
+        Recorder(state.clone()),
+    );
+    Home {
+        _root: root,
+        config,
+        data,
+        state,
+        setup,
+    }
+}
+
+#[tokio::test]
+async fn setup_on_a_fresh_omarchy_home_writes_tagged_backups_and_passes_the_same_checks() {
+    let home = home(true, true);
+    fs::create_dir_all(home._root.0.join("home/.mozilla/firefox/profile")).unwrap();
+    fs::write(
+        home._root.0.join("home/.mozilla/firefox/profile/user.js"),
+        "user_pref(\"accessibility.force_disabled\", 1);\n",
+    )
+    .unwrap();
+    fs::write(
+        home.config.join("electron43-flags.conf"),
+        "--ozone-platform=wayland\n",
+    )
+    .unwrap();
+    let chromium = home.config.join("chromium-flags.conf");
+    let hyprland = home.config.join("hypr/hyprland.lua");
+    let original_hyprland = fs::read_to_string(&hyprland).unwrap();
+    let log = home.state.clone();
+
+    home.setup
+        .fix("accessibility", &mut |change: PlannedChange| {
+            if change.path.as_ref() == Some(&chromium) {
+                assert!(change.preview.contains("# gram"));
+                assert!(
+                    !fs::read_to_string(&chromium)
+                        .unwrap_or_default()
+                        .contains("# gram")
+                );
+            }
+            true
+        })
+        .await
+        .unwrap();
+    home.setup
+        .fix("keys", &mut |change: PlannedChange| {
+            if change.preview.contains("Reload Hyprland") {
+                log.log
+                    .lock()
+                    .unwrap()
+                    .push(format!("shown: {}", change.preview));
+            }
+            if change.path.as_ref() == Some(&hyprland) {
+                assert_eq!(
+                    fs::read_to_string(&hyprland).unwrap(),
+                    original_hyprland,
+                    "the require line is shown before it is written"
+                );
+                assert!(change.preview.contains("# gram"));
+            }
+            true
+        })
+        .await
+        .unwrap();
+    home.setup
+        .fix("input-method", &mut |change: PlannedChange| {
+            if change.preview.contains("Restart fcitx5") {
+                log.log.lock().unwrap().push("shown: restart".into());
+            }
+            true
+        })
+        .await
+        .unwrap();
+
+    let flags = fs::read_to_string(&chromium).unwrap();
+    assert_eq!(flags, "# gram\n--force-renderer-accessibility\n");
+    assert!(
+        fs::read_to_string(home.config.join("electron-flags.conf"))
+            .unwrap()
+            .contains("--force-renderer-accessibility")
+    );
+    let electron43 = fs::read_to_string(home.config.join("electron43-flags.conf")).unwrap();
+    assert!(electron43.contains("--ozone-platform=wayland"));
+    assert!(electron43.contains("# gram\n--force-renderer-accessibility\n"));
+    assert_eq!(
+        fs::read_to_string(home.config.join("electron43-flags.conf.gram-backup")).unwrap(),
+        "--ozone-platform=wayland\n"
+    );
+    let env = fs::read_to_string(home.config.join("environment.d/gram.conf")).unwrap();
+    assert_eq!(
+        env,
+        "GNOME_ACCESSIBILITY=1\nQT_LINUX_ACCESSIBILITY_ALWAYS_ON=1\nACCESSIBILITY_ENABLED=1\n"
+    );
+    assert!(!env.contains("NO_AT_BRIDGE"));
+    assert!(!env.contains("GTK_A11Y"));
+    let slack = fs::read_to_string(home.data.join("applications/slack.desktop")).unwrap();
+    assert!(slack.lines().next().unwrap().contains("# gram"));
+    assert!(slack.contains("ACCESSIBILITY_ENABLED=1"));
+    assert!(slack.contains("--force-renderer-accessibility"));
+    assert!(slack.contains("%U"));
+    let firefox =
+        fs::read_to_string(home._root.0.join("home/.mozilla/firefox/profile/user.js")).unwrap();
+    assert!(firefox.contains("accessibility.force_disabled\", 0"));
+    assert!(firefox.contains("# gram"));
+    assert!(
+        fs::read_to_string(
+            home._root
+                .0
+                .join("home/.mozilla/firefox/profile/user.js.gram-backup"),
+        )
+        .unwrap()
+        .contains(", 1)")
+    );
+
+    let gram_lua = fs::read_to_string(home.config.join("hypr/gram.lua")).unwrap();
+    let expected_bin = home.data.join("gram/versions/current/gram");
+    assert!(
+        gram_lua.contains(&format!("{} trigger fix", expected_bin.display())),
+        "{gram_lua}"
+    );
+    assert!(gram_lua.contains("SUPER + PERIOD"));
+    assert!(gram_lua.contains("SUPER + SHIFT + PERIOD"));
+    assert!(gram_lua.contains("SUPER + ALT + PERIOD"));
+    assert!(gram_lua.contains("description = \"gram fix\""));
+    assert!(gram_lua.contains("description = \"gram review\""));
+    assert!(gram_lua.contains("description = \"gram rewrite\""));
+    assert!(gram_lua.contains("namespace = \"gram-status\""));
+    assert!(gram_lua.contains("no_anim = true"));
+    assert!(!gram_lua.contains("CTRL"));
+    let hyprland_text = fs::read_to_string(&hyprland).unwrap();
+    assert_eq!(hyprland_text.matches("# gram").count(), 1);
+    assert!(hyprland_text.contains("require(\"hypr.gram\") -- # gram"));
+    assert_eq!(
+        fs::read_to_string(home.config.join("hypr/hyprland.lua.gram-backup")).unwrap(),
+        original_hyprland
+    );
+
+    let conf = fs::read_to_string(home.data.join("fcitx5/addon/gram.conf")).unwrap();
+    let library = home.data.join("gram/versions/current/lib/libgramaddon");
+    assert!(library.is_absolute());
+    assert_eq!(
+        conf,
+        include_str!("../../../data/gram-addon.conf.in")
+            .replace("@LIBRARY@", &library.display().to_string())
+    );
+    assert!(conf.contains(&format!("Library={}", library.display())));
+    assert!(
+        !conf
+            .lines()
+            .any(|line| line.starts_with("Library=") && line.ends_with(".so"))
+    );
+    assert!(
+        !home
+            .config
+            .join("systemd/user/omarchy-fcitx5.service.d/gram.conf")
+            .exists()
+    );
+
+    let events = home.state.log.lock().unwrap().clone();
+    let shown = events
+        .iter()
+        .position(|event| event == "shown: restart")
+        .unwrap();
+    let restarted = events
+        .iter()
+        .position(|event| event == "restart-fcitx5")
+        .unwrap();
+    assert!(shown < restarted);
+    assert!(
+        events
+            .iter()
+            .any(|event| event.starts_with("shown: Reload Hyprland"))
+    );
+    assert!(events.iter().any(|event| event == "reload-hyprland"));
+    assert!(events.iter().any(|event| event == "enable-accessibility"));
+    assert!(events.iter().any(|event| event == "apply-session"));
+
+    assert!(matches!(
+        home.setup.check("accessibility").await.unwrap(),
+        SetupStatus::Ready { warning: None }
+    ));
+    assert!(matches!(
+        home.setup.check("input-method").await.unwrap(),
+        SetupStatus::Ready { warning: None }
+    ));
+    assert!(matches!(
+        home.setup.check("keys").await.unwrap(),
+        SetupStatus::Ready { warning: None }
+    ));
+
+    home.setup.fix("keys", &mut |_| true).await.unwrap();
+    assert_eq!(
+        fs::read_to_string(&hyprland)
+            .unwrap()
+            .matches("# gram")
+            .count(),
+        1
+    );
+    assert_eq!(
+        fs::read_to_string(home.config.join("hypr/hyprland.lua.gram-backup")).unwrap(),
+        original_hyprland
+    );
+}
+
+#[tokio::test]
+async fn gram_setup_and_gram_doctor_share_the_steps_and_a_clash_is_reported() {
+    let home = home(true, true);
+    home.state.binds.lock().unwrap().push(LiveBind {
+        description: "omarchy.emojis".into(),
+        label: "Super+.".into(),
+    });
+    let adapter = SetupAdapter::with_consent(home.setup, Accept);
+    let before = run_setup(&adapter, SetupMode::Check).await.unwrap();
+    assert!(!before.ok());
+    assert!(
+        before
+            .render()
+            .contains("Accessibility: Turn on the accessibility bus")
+    );
+    assert!(before.render().contains("omarchy.emojis"));
+    assert!(!before.render().contains("✓ Super+."));
+
+    let after = run_setup(&adapter, SetupMode::Fix).await.unwrap();
+    assert!(after.ok(), "{}", after.render());
+    assert!(
+        after
+            .render()
+            .contains("Accessibility: ✓ Restart the affected apps once. If an app still has no accessibility tree, log in again.")
+    );
+    assert!(after.render().contains("Input method: ✓"));
+    assert!(
+        after
+            .render()
+            .contains("Keys: ✓ Super+. is already bound to omarchy.emojis")
+    );
+    assert!(!after.render().contains("SUPER + CTRL"));
+}
+
+#[tokio::test]
+async fn a_missing_add_on_library_keeps_the_absolute_path_and_skips_the_fallback() {
+    let home = home(true, false);
+    home.setup.fix("input-method", &mut |_| true).await.unwrap();
+    let conf = fs::read_to_string(home.data.join("fcitx5/addon/gram.conf")).unwrap();
+    let library = home.data.join("gram/versions/current/lib/libgramaddon");
+    assert!(conf.contains(&format!("Library={}", library.display())));
+    assert!(!library.display().to_string().ends_with(".so"));
+    assert!(
+        !home
+            .config
+            .join("systemd/user/omarchy-fcitx5.service.d/gram.conf")
+            .exists()
+    );
+    let events = home.state.log.lock().unwrap().clone();
+    assert!(events.iter().any(|event| event == "restart-fcitx5"));
+    assert!(!events.iter().any(|event| event == "daemon-reload"));
+    let status = home.setup.check("input-method").await.unwrap();
+    let SetupStatus::NeedsFix { guidance } = status else {
+        panic!("expected the missing library to keep the step failing");
+    };
+    assert!(guidance.contains(&library.with_extension("so").display().to_string()));
+}
+
+#[tokio::test]
+async fn reset_removes_gram_lines_and_gram_files() {
+    let home = home(true, true);
+    for id in ["accessibility", "input-method", "keys"] {
+        home.setup.fix(id, &mut |_| true).await.unwrap();
+    }
+    for id in ["accessibility", "input-method", "keys"] {
+        home.setup.reset(id, &mut |_| true).await.unwrap();
+    }
+    assert!(!home.config.join("chromium-flags.conf").exists());
+    assert!(!home.config.join("environment.d/gram.conf").exists());
+    assert!(!home.data.join("applications/slack.desktop").exists());
+    assert!(!home.data.join("fcitx5/addon/gram.conf").exists());
+    assert!(!home.config.join("hypr/gram.lua").exists());
+    assert_eq!(
+        fs::read_to_string(home.config.join("hypr/hyprland.lua")).unwrap(),
+        "require(\"hypr.bindings\")\n"
+    );
+    assert!(!home.config.join("hypr/hyprland.lua.gram-backup").exists());
+    let events = home.state.log.lock().unwrap().clone();
+    assert!(
+        events
+            .iter()
+            .filter(|event| *event == "restart-fcitx5")
+            .count()
+            >= 2
+    );
+    assert!(
+        events
+            .iter()
+            .filter(|event| *event == "reload-hyprland")
+            .count()
+            >= 2
+    );
+    assert!(events.iter().any(|event| event == "clear-session"));
+}
+
+#[tokio::test]
+async fn another_setup_is_told_what_is_missing_and_its_files_stay_untouched() {
+    let home = home(false, false);
+    let before = fs::read_to_string(home.config.join("hypr/hyprland.lua")).unwrap();
+    let adapter = SetupAdapter::with_consent(home.setup, Accept);
+    let report = run_setup(&adapter, SetupMode::Fix).await.unwrap();
+    assert!(!report.ok());
+    assert!(report.render().contains("Omarchy was not detected"));
+    assert!(report.render().contains("omarchy-fcitx5.service"));
+    assert!(report.render().contains("Hyprland"));
+    assert_eq!(
+        fs::read_to_string(home.config.join("hypr/hyprland.lua")).unwrap(),
+        before
+    );
+    assert!(!home.config.join("hypr/gram.lua").exists());
+    assert!(!home.config.join("chromium-flags.conf").exists());
+    assert!(home.state.log.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_gtk_accessibility_opt_out_is_reported_and_left_alone() {
+    let home = home(true, true);
+    let other = home.config.join("environment.d/session.conf");
+    fs::create_dir_all(other.parent().unwrap()).unwrap();
+    fs::write(&other, "GTK_A11Y=none\n").unwrap();
+    home.setup
+        .fix("accessibility", &mut |_| true)
+        .await
+        .unwrap();
+    assert_eq!(fs::read_to_string(&other).unwrap(), "GTK_A11Y=none\n");
+    let SetupStatus::NeedsFix { guidance } = home.setup.check("accessibility").await.unwrap()
+    else {
+        panic!("expected the opt-out to fail the accessibility check");
+    };
+    assert!(guidance.contains("GTK_A11Y=none"));
+    assert!(guidance.contains("session.conf"));
+    assert!(guidance.contains("Setup cannot change that file"));
+}
+
+#[tokio::test]
+async fn a_declined_user_file_is_not_written() {
+    let home = home(true, true);
+    let chromium = home.config.join("chromium-flags.conf");
+    home.setup
+        .fix("accessibility", &mut |change: PlannedChange| {
+            change.path.as_ref() != Some(&chromium)
+        })
+        .await
+        .unwrap();
+    assert!(!chromium.exists());
+    assert!(
+        fs::read_to_string(home.config.join("electron-flags.conf"))
+            .unwrap()
+            .contains("--force-renderer-accessibility")
+    );
+    assert!(home.config.join("environment.d/gram.conf").is_file());
+}
+
+#[tokio::test]
+async fn a_declined_restart_leaves_fcitx5_running() {
+    let home = home(true, true);
+    home.setup
+        .fix("input-method", &mut |change: PlannedChange| {
+            change.kind != ChangeKind::Session
+        })
+        .await
+        .unwrap();
+    assert!(home.data.join("fcitx5/addon/gram.conf").is_file());
+    assert!(
+        !home
+            .state
+            .log
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| event == "restart-fcitx5")
+    );
+}
+
+#[tokio::test]
+async fn a_silent_add_on_gets_the_directory_fallback_after_the_first_restart() {
+    let home = home_with(HostOptions {
+        omarchy: true,
+        library: true,
+        release_addon: false,
+        release_after_reload: true,
+    });
+    home.setup.fix("input-method", &mut |_| true).await.unwrap();
+    let library = home.data.join("gram/versions/current/lib/libgramaddon");
+    let drop_in = fs::read_to_string(
+        home.config
+            .join("systemd/user/omarchy-fcitx5.service.d/gram.conf"),
+    )
+    .unwrap();
+    assert!(drop_in.contains(&format!(
+        "Environment=FCITX_ADDON_DIRS={}:/usr/lib/fcitx5",
+        library.parent().unwrap().display()
+    )));
+    let events = home.state.log.lock().unwrap().clone();
+    let first = events
+        .iter()
+        .position(|event| event == "restart-fcitx5")
+        .unwrap();
+    let reload = events
+        .iter()
+        .position(|event| event == "daemon-reload")
+        .unwrap();
+    let second = events
+        .iter()
+        .rposition(|event| event == "restart-fcitx5")
+        .unwrap();
+    assert!(first < reload && reload < second);
+    assert!(matches!(
+        home.setup.check("input-method").await.unwrap(),
+        SetupStatus::Ready { warning: None }
+    ));
+
+    home.setup
+        .reset("input-method", &mut |_| true)
+        .await
+        .unwrap();
+    assert!(
+        !home
+            .config
+            .join("systemd/user/omarchy-fcitx5.service.d/gram.conf")
+            .exists()
+    );
+    assert!(
+        events_after(&home)
+            .iter()
+            .filter(|event| *event == "daemon-reload")
+            .count()
+            >= 2
+    );
+}
+
+#[tokio::test]
+async fn a_declined_drop_in_does_not_reload_systemd() {
+    let home = home_with(HostOptions {
+        omarchy: true,
+        library: true,
+        release_addon: false,
+        release_after_reload: true,
+    });
+    let drop_in = home
+        .config
+        .join("systemd/user/omarchy-fcitx5.service.d/gram.conf");
+    home.setup
+        .fix("input-method", &mut |change: PlannedChange| {
+            change.path.as_ref() != Some(&drop_in)
+        })
+        .await
+        .unwrap();
+    assert!(!drop_in.exists());
+    assert!(
+        !home
+            .state
+            .log
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| event == "daemon-reload")
+    );
+}
+
+#[tokio::test]
+async fn a_declined_reset_leaves_every_file_and_does_not_reload() {
+    let home = home(true, true);
+    for id in ["accessibility", "input-method", "keys"] {
+        home.setup.fix(id, &mut |_| true).await.unwrap();
+    }
+    let before = snapshot(&home._root.0);
+    let events_before = home.state.log.lock().unwrap().len();
+    for id in ["accessibility", "input-method", "keys"] {
+        home.setup.reset(id, &mut |_| false).await.unwrap();
+    }
+    assert_eq!(snapshot(&home._root.0), before);
+    assert_eq!(home.state.log.lock().unwrap().len(), events_before);
+}
+
+fn kept_paths(home: &Home) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
+    let settings = home.config.join("gram/config.toml");
+    let secrets = home.config.join("gram/secrets");
+    let model = home.data.join("gram/rewrite/models/rev/model.gguf");
+    let correction = home.data.join("gram/corrections/proofbird/rev/model.onnx");
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    fs::create_dir_all(model.parent().unwrap()).unwrap();
+    fs::create_dir_all(correction.parent().unwrap()).unwrap();
+    fs::write(&settings, "sounds = true\n").unwrap();
+    fs::write(&secrets, "{\"openai\":\"stored\"}\n").unwrap();
+    fs::write(&model, "model").unwrap();
+    fs::write(&correction, "correction").unwrap();
+    (settings, secrets, model, correction)
+}
+
+#[tokio::test]
+async fn purge_removes_settings_the_secrets_file_and_models() {
+    let home = home(true, true);
+    let (settings, secrets, model, correction) = kept_paths(&home);
+    purge_kept_data(&home.config, &home.data, None, &mut |_| true)
+        .await
+        .unwrap();
+    assert!(!settings.exists());
+    assert!(!secrets.exists());
+    assert!(!model.exists());
+    assert!(!correction.exists());
+    purge_kept_data(&home.config, &home.data, None, &mut |_| true)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_declined_purge_keeps_settings_the_secrets_file_and_models() {
+    let home = home(true, true);
+    let (settings, secrets, model, correction) = kept_paths(&home);
+    purge_kept_data(&home.config, &home.data, None, &mut |_| false)
+        .await
+        .unwrap();
+    assert_eq!(fs::read_to_string(&settings).unwrap(), "sounds = true\n");
+    assert!(secrets.is_file());
+    assert!(model.is_file());
+    assert!(correction.is_file());
+}
+
+#[tokio::test]
+async fn reset_removes_the_user_unit_and_keeps_settings_keys_and_models() {
+    let home = home(true, true);
+    let unit = home.config.join("systemd/user/gram.service");
+    let wants = home
+        .config
+        .join("systemd/user/graphical-session.target.wants/gram.service");
+    fs::create_dir_all(unit.parent().unwrap()).unwrap();
+    fs::create_dir_all(wants.parent().unwrap()).unwrap();
+    fs::write(&unit, "[Service]\nExecStart=/tmp/gram daemon\n").unwrap();
+    std::os::unix::fs::symlink("../gram.service", &wants).unwrap();
+    let settings = home.config.join("gram/config.toml");
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    fs::write(&settings, "sounds = true\n").unwrap();
+    let secrets = home.config.join("gram/secrets");
+    fs::write(&secrets, "{\"openai\":\"stored\"}\n").unwrap();
+    let model = home.data.join("gram/rewrite/models/rev/model.gguf");
+    fs::create_dir_all(model.parent().unwrap()).unwrap();
+    fs::write(&model, "model").unwrap();
+    let correction = home.data.join("gram/corrections/proofbird/rev/model.onnx");
+    fs::create_dir_all(correction.parent().unwrap()).unwrap();
+    fs::write(&correction, "correction").unwrap();
+    let desktop = home.data.join("applications/gram.desktop");
+    fs::create_dir_all(desktop.parent().unwrap()).unwrap();
+    fs::write(&desktop, "[Desktop Entry]\nName=gram\n").unwrap();
+    let marker = home.data.join("gram/first-run");
+    fs::write(&marker, "").unwrap();
+    let bin = home._root.0.join("home/.local/bin/gram");
+    fs::create_dir_all(bin.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(home.data.join("gram/versions/current/gram"), &bin).unwrap();
+    let other = home._root.0.join("home/.local/bin/other");
+    fs::write(&other, "keep").unwrap();
+
+    for id in ["accessibility", "input-method", "keys"] {
+        home.setup.reset(id, &mut |_| true).await.unwrap();
+    }
+    assert!(!unit.exists());
+    assert!(!desktop.exists());
+    assert!(!marker.exists());
+    assert!(fs::symlink_metadata(&bin).is_err());
+    assert!(other.is_file());
+    assert!(!home.data.join("gram/versions").exists());
+    assert!(
+        !fs::symlink_metadata(&wants).is_ok(),
+        "launch-at-login link was not removed"
+    );
+    assert!(
+        home.state
+            .log
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| event == "daemon-reload")
+    );
+    assert_eq!(fs::read_to_string(&settings).unwrap(), "sounds = true\n");
+    assert!(secrets.is_file());
+    assert!(model.is_file());
+    assert!(correction.is_file());
+
+    for id in ["accessibility", "input-method", "keys"] {
+        home.setup.reset(id, &mut |_| true).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn reset_twice_leaves_the_restored_files_alone() {
+    let home = home(true, true);
+    let flags = home.config.join("chromium-flags.conf");
+    let original = "--ozone-platform=wayland\n";
+    fs::write(&flags, original).unwrap();
+    for id in ["accessibility", "input-method", "keys"] {
+        home.setup.fix(id, &mut |_| true).await.unwrap();
+    }
+    for _ in 0..2 {
+        for id in ["accessibility", "input-method", "keys"] {
+            home.setup.reset(id, &mut |_| true).await.unwrap();
+        }
+    }
+    assert_eq!(fs::read_to_string(&flags).unwrap(), original);
+    assert!(
+        !flags
+            .with_file_name("chromium-flags.conf.gram-backup")
+            .exists()
+    );
+    assert!(!home.config.join("hypr/gram.lua").exists());
+    assert_eq!(
+        fs::read_to_string(home.config.join("hypr/hyprland.lua")).unwrap(),
+        "require(\"hypr.bindings\")\n"
+    );
+    assert!(!home.config.join("hypr/hyprland.lua.gram-backup").exists());
+    assert!(!home.config.join("environment.d/gram.conf").exists());
+    assert!(!home.data.join("fcitx5/addon/gram.conf").exists());
+}
+
+#[tokio::test]
+async fn reset_tells_the_user_the_activation_environment_lasts_until_login() {
+    let home = home(true, true);
+    fs::create_dir_all(home.config.join("environment.d")).unwrap();
+    fs::write(
+        home.config.join("environment.d/gram.conf"),
+        "GNOME_ACCESSIBILITY=1\n",
+    )
+    .unwrap();
+    let mut shown = Vec::new();
+    let mut consent = TerminalConsent {
+        yes: true,
+        ask_own: true,
+        input: Cursor::new(b""),
+        output: &mut shown,
+    };
+    home.setup
+        .reset("accessibility", &mut consent)
+        .await
+        .unwrap();
+    let shown = String::from_utf8(shown).unwrap();
+    assert!(
+        shown.contains("next login"),
+        "the reset prompt should say the activation environment stays: {shown}"
+    );
+}
+
+#[tokio::test]
+async fn reset_restores_the_firefox_pref_from_its_backup() {
+    let home = home(true, true);
+    let pref = home._root.0.join("home/.mozilla/firefox/profile/user.js");
+    fs::create_dir_all(pref.parent().unwrap()).unwrap();
+    let original = "user_pref(\"accessibility.force_disabled\", 1);\nuser_pref(\"other\", true);\n";
+    fs::write(&pref, original).unwrap();
+    home.setup
+        .fix("accessibility", &mut |_| true)
+        .await
+        .unwrap();
+    assert!(fs::read_to_string(&pref).unwrap().contains("# gram"));
+    home.setup
+        .reset("accessibility", &mut |_| true)
+        .await
+        .unwrap();
+    assert_eq!(fs::read_to_string(&pref).unwrap(), original);
+    assert!(!pref.with_file_name("user.js.gram-backup").exists());
+}
+
+#[tokio::test]
+async fn a_symlinked_flags_file_stays_a_symlink() {
+    let home = home(true, true);
+    let real = home._root.0.join("real-flags.conf");
+    fs::write(&real, "--ozone-platform=wayland\n").unwrap();
+    let link = home.config.join("chromium-flags.conf");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    home.setup
+        .fix("accessibility", &mut |_| true)
+        .await
+        .unwrap();
+    assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
+    let text = fs::read_to_string(&real).unwrap();
+    assert!(text.contains("--ozone-platform=wayland"));
+    assert!(text.contains("# gram\n--force-renderer-accessibility\n"));
+}
+
+#[tokio::test]
+async fn unloaded_binds_fail_the_key_check_after_the_files_are_written() {
+    let home = home(true, true);
+    home.state.load_gram_binds.store(false, Ordering::Relaxed);
+    home.setup.fix("keys", &mut |_| true).await.unwrap();
+    let SetupStatus::NeedsFix { guidance } = home.setup.check("keys").await.unwrap() else {
+        panic!("expected a Lua load failure to fail the key check");
+    };
+    assert!(guidance.contains("not loaded in Hyprland"));
+    assert!(guidance.contains("gram.lua did not load"));
+    assert!(
+        fs::read_to_string(home.config.join("hypr/gram.lua"))
+            .unwrap()
+            .contains("gram fix")
+    );
+}
+
+#[tokio::test]
+async fn a_session_environment_failure_is_reported_on_the_step() {
+    let home = home(true, true);
+    *home.state.fail_session.lock().unwrap() = Some("systemctl failed: not a user session".into());
+    let adapter = SetupAdapter::with_consent(home.setup, Accept);
+    let report = run_setup(&adapter, SetupMode::Fix).await.unwrap();
+    assert!(
+        report
+            .render()
+            .contains("Accessibility: systemctl failed: not a user session")
+    );
+    assert!(!report.ok());
+    assert!(
+        home.data.join("applications/slack.desktop").is_file(),
+        "a session-environment failure must not skip the Slack override"
+    );
+}
+
+#[tokio::test]
+async fn a_new_environment_file_is_applied_only_with_consent() {
+    let home = home(true, true);
+    let env = home.config.join("environment.d/gram.conf");
+    assert!(!env.exists());
+    home.setup
+        .fix("accessibility", &mut |change: PlannedChange| {
+            change.kind != ChangeKind::Session
+        })
+        .await
+        .unwrap();
+    assert!(
+        env.is_file(),
+        "gram's own environment file is still written"
+    );
+    assert!(
+        !home
+            .state
+            .log
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| event == "apply-session"),
+        "a declined session change must not apply the new file"
+    );
+}
+
+#[tokio::test]
+async fn an_already_correct_environment_file_is_applied_only_with_consent() {
+    let home = home(true, true);
+    let env = home.config.join("environment.d/gram.conf");
+    fs::create_dir_all(env.parent().unwrap()).unwrap();
+    fs::write(
+        &env,
+        "GNOME_ACCESSIBILITY=1\nQT_LINUX_ACCESSIBILITY_ALWAYS_ON=1\nACCESSIBILITY_ENABLED=1\n",
+    )
+    .unwrap();
+    let mut asked = false;
+    home.setup
+        .fix("accessibility", &mut |change: PlannedChange| {
+            if change.kind == ChangeKind::Session && change.preview.contains("this session") {
+                asked = true;
+                return false;
+            }
+            true
+        })
+        .await
+        .unwrap();
+    assert!(asked, "applying an existing environment file is shown");
+    assert!(
+        !home
+            .state
+            .log
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| event == "apply-session")
+    );
+}
+
+#[tokio::test]
+async fn a_declined_fix_does_not_edit_user_files() {
+    let home = home(true, true);
+    let before = snapshot(&home._root.0);
+    home.setup.fix("accessibility", &mut Decline).await.unwrap();
+    assert_eq!(snapshot(&home._root.0), before);
+}
+
+#[tokio::test]
+async fn a_late_add_on_answer_skips_the_directory_fallback() {
+    let home = home_with(HostOptions {
+        omarchy: true,
+        library: true,
+        release_addon: false,
+        release_after_reload: false,
+    });
+    *home.state.version.lock().unwrap() = Some(expected_addon_version().to_owned());
+    *home.state.late_answers.lock().unwrap() = 3;
+    home.setup.fix("input-method", &mut |_| true).await.unwrap();
+    assert!(
+        !home
+            .config
+            .join("systemd/user/omarchy-fcitx5.service.d/gram.conf")
+            .exists()
+    );
+}
+
+#[test]
+fn restarts_lists_only_open_apps_that_need_one() {
+    let windows = [
+        OpenWindow {
+            class: "Slack".into(),
+            pid: 1,
+            mapped: true,
+        },
+        OpenWindow {
+            class: "firefox".into(),
+            pid: 2,
+            mapped: true,
+        },
+        OpenWindow {
+            class: "chromium".into(),
+            pid: 3,
+            mapped: true,
+        },
+        OpenWindow {
+            class: "chromium".into(),
+            pid: 4,
+            mapped: true,
+        },
+        OpenWindow {
+            class: "kitty".into(),
+            pid: 5,
+            mapped: true,
+        },
+        OpenWindow {
+            class: "code".into(),
+            pid: 6,
+            mapped: false,
+        },
+    ];
+    assert_eq!(
+        apps_needing_restart(&windows, &[1, 3].into()),
+        [
+            AppRestart {
+                name: "Slack".into(),
+                readable: true,
+            },
+            AppRestart {
+                name: "chromium".into(),
+                readable: false,
+            },
+        ]
+    );
+    assert!(apps_needing_restart(&windows, &[1, 3, 4].into())[1].readable);
+}
+
+#[test]
+fn a_missing_accessibility_root_asks_for_a_restart_only_for_those_classes() {
+    assert!(focus_needs_restart("Slack", false));
+    assert!(focus_needs_restart("brave-browser", false));
+    assert!(focus_needs_restart("chrome-discord.com__-Default", false));
+    assert!(!focus_needs_restart("Slack", true));
+    assert!(!focus_needs_restart("firefox", false));
+    assert!(!focus_needs_restart("kitty", false));
+    assert!(!focus_needs_restart("", false));
+}
+
+#[tokio::test]
+async fn restarts_names_only_the_open_apps_gram_cannot_read_yet() {
+    let home = home(true, true);
+    *home.state.restart_list.lock().unwrap() = vec![
+        AppRestart {
+            name: "Slack".into(),
+            readable: false,
+        },
+        AppRestart {
+            name: "Chromium".into(),
+            readable: true,
+        },
+    ];
+    let status = home.setup.check("restarts").await.unwrap();
+    let SetupStatus::NeedsFix { guidance } = status else {
+        panic!("an unread app keeps the step open");
+    };
+    assert_eq!(guidance, "Restart Slack");
+    assert_eq!(
+        home.setup.restart_list().await.unwrap(),
+        [AppRestart {
+            name: "Slack".into(),
+            readable: false
+        },]
+    );
+
+    // The old Slack process leaves the window list while it restarts.
+    let mut slack = home.state.restart_list.lock().unwrap().remove(0);
+    assert!(home.setup.restart_list().await.unwrap().is_empty());
+    slack.readable = true;
+    home.state.restart_list.lock().unwrap().push(slack.clone());
+    assert_eq!(home.setup.restart_list().await.unwrap(), [slack]);
+    assert!(matches!(
+        home.setup.check("restarts").await.unwrap(),
+        SetupStatus::Ready { warning: None }
+    ));
+}
+
+#[tokio::test]
+async fn a_window_list_error_is_the_restart_step_and_the_list() {
+    let home = home(true, true);
+    *home.state.restart_error.lock().unwrap() = Some("hyprctl failed: down".into());
+    let SetupStatus::NeedsFix { guidance } = home.setup.check("restarts").await.unwrap() else {
+        panic!("a failed window list keeps the step open");
+    };
+    assert_eq!(guidance, "Cannot list open apps: hyprctl failed: down");
+    assert_eq!(
+        home.setup.restart_list().await.unwrap_err(),
+        "hyprctl failed: down"
+    );
+}
+
+#[tokio::test]
+async fn one_refresh_lists_open_apps_once() {
+    let home = home(true, true);
+    home.setup.load_restarts().await.unwrap();
+    home.setup.check("restarts").await.unwrap();
+    home.setup.restart_list().await.unwrap();
+    assert_eq!(home.state.restart_calls.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn try_it_waits_on_keys_and_accessibility() {
+    let home = home(true, true);
+    let step = home
+        .setup
+        .steps()
+        .into_iter()
+        .find(|step| step.id == "try-it")
+        .unwrap();
+    assert!(step.depends_on.iter().any(|id| id == "keys"));
+    assert!(step.depends_on.iter().any(|id| id == "accessibility"));
+}
+
+#[tokio::test]
+async fn gram_doctor_leaves_every_file_untouched() {
+    let home = home(true, true);
+    fs::write(home.config.join("notes.txt"), "keep\n").unwrap();
+    let before = snapshot(&home._root.0);
+    let adapter = SetupAdapter::with_consent(home.setup, Accept);
+    let report = run_setup(&adapter, SetupMode::Check).await.unwrap();
+    assert!(!report.ok());
+    assert_eq!(snapshot(&home._root.0), before);
+    assert!(home.state.log.lock().unwrap().is_empty());
+}
+
+#[test]
+fn the_prompt_asks_before_a_user_file_and_yes_skips_the_question() {
+    let user = PlannedChange {
+        path: Some(PathBuf::from("/tmp/user.js")),
+        preview: "user_pref".into(),
+        kind: ChangeKind::User,
+    };
+    let mut declined = TerminalConsent {
+        yes: false,
+        ask_own: false,
+        input: Cursor::new(b"\n"),
+        output: Vec::new(),
+    };
+    assert!(!declined.approve(user.clone()));
+    let shown = String::from_utf8(declined.output).unwrap();
+    assert!(shown.contains("user_pref"));
+    assert!(shown.contains("Apply this change? [y/N]"));
+
+    let mut accepted = TerminalConsent {
+        yes: false,
+        ask_own: false,
+        input: Cursor::new(b"y\n"),
+        output: Vec::new(),
+    };
+    assert!(accepted.approve(user.clone()));
+
+    let mut automatic = TerminalConsent {
+        yes: true,
+        ask_own: false,
+        input: Cursor::new(b""),
+        output: Vec::new(),
+    };
+    assert!(automatic.approve(user));
+
+    let mut own = TerminalConsent {
+        yes: false,
+        ask_own: false,
+        input: Cursor::new(b"n\n"),
+        output: Vec::new(),
+    };
+    assert!(own.approve(PlannedChange {
+        path: Some(PathBuf::from("/tmp/gram.conf")),
+        preview: "GNOME_ACCESSIBILITY=1".into(),
+        kind: ChangeKind::Own,
+    }));
+
+    let mut reset_own = TerminalConsent {
+        yes: false,
+        ask_own: true,
+        input: Cursor::new(b"n\n"),
+        output: Vec::new(),
+    };
+    assert!(!reset_own.approve(PlannedChange {
+        path: Some(PathBuf::from("/tmp/gram.conf")),
+        preview: "Remove gram's installed files.".into(),
+        kind: ChangeKind::Own,
+    }));
+    let mut reset_yes = TerminalConsent {
+        yes: true,
+        ask_own: true,
+        input: Cursor::new(b""),
+        output: Vec::new(),
+    };
+    assert!(reset_yes.approve(PlannedChange {
+        path: Some(PathBuf::from("/tmp/gram.conf")),
+        preview: "Remove gram's installed files.".into(),
+        kind: ChangeKind::Own,
+    }));
+}
+
+#[tokio::test]
+async fn a_failed_session_clear_still_restores_later_files() {
+    let home = home(true, true);
+    let pref = home._root.0.join("home/.mozilla/firefox/profile/user.js");
+    fs::create_dir_all(pref.parent().unwrap()).unwrap();
+    let original = "user_pref(\"accessibility.force_disabled\", 1);\nuser_pref(\"other\", true);\n";
+    fs::write(&pref, original).unwrap();
+    home.setup
+        .fix("accessibility", &mut |_| true)
+        .await
+        .unwrap();
+    home.setup.fix("keys", &mut |_| true).await.unwrap();
+    home.state
+        .fail
+        .lock()
+        .unwrap()
+        .extend(["clear-session".into(), "reload-hyprland".into()]);
+    let mut errors = Vec::new();
+    for id in ["accessibility", "keys"] {
+        if let Err(error) = home.setup.reset(id, &mut |_| true).await {
+            errors.push(error);
+        }
+    }
+    let errors = errors.join("\n");
+    assert!(
+        errors.contains("clear-session failed"),
+        "missing clear failure: {errors}"
+    );
+    assert!(
+        errors.contains("reload-hyprland failed"),
+        "missing reload failure: {errors}"
+    );
+    assert_eq!(fs::read_to_string(&pref).unwrap(), original);
+    assert!(!home.config.join("hypr/gram.lua").exists());
+    assert!(
+        !fs::read_to_string(home.config.join("hypr/hyprland.lua"))
+            .unwrap()
+            .contains("hypr.gram")
+    );
+}
+
+#[tokio::test]
+async fn collected_reset_errors_name_their_step() {
+    let home = home(true, true);
+    home.setup.fix("input-method", &mut |_| true).await.unwrap();
+    let unit = home.config.join("systemd/user/gram.service");
+    fs::create_dir_all(unit.parent().unwrap()).unwrap();
+    fs::write(&unit, "[Service]\nExecStart=/tmp/gram daemon\n").unwrap();
+    *home.state.fail.lock().unwrap() = vec!["restart-fcitx5".into(), "daemon-reload".into()];
+    let error = home
+        .setup
+        .reset("input-method", &mut |_| true)
+        .await
+        .unwrap_err();
+    let lines: Vec<_> = error.lines().collect();
+    assert!(
+        lines.iter().any(
+            |line| line.starts_with("input-method: ") && line.contains("restart-fcitx5 failed")
+        ),
+        "{error}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with("login-unit: ") && line.contains("daemon-reload failed")),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_restart_still_removes_the_service_files() {
+    let home = home(true, true);
+    home.setup.fix("input-method", &mut |_| true).await.unwrap();
+    let unit = home.config.join("systemd/user/gram.service");
+    fs::create_dir_all(unit.parent().unwrap()).unwrap();
+    fs::write(&unit, "[Service]\nExecStart=/tmp/gram daemon\n").unwrap();
+    *home.state.fail.lock().unwrap() = vec!["restart-fcitx5".into()];
+    let error = home
+        .setup
+        .reset("input-method", &mut |_| true)
+        .await
+        .unwrap_err();
+    assert!(error.contains("restart-fcitx5 failed"), "{error}");
+    assert!(
+        !unit.exists(),
+        "the unit is removed after a restart failure"
+    );
+    assert!(!home.data.join("fcitx5/addon/gram.conf").exists());
+}
+
+#[tokio::test]
+async fn a_failed_daemon_reload_still_removes_the_install() {
+    let home = home(true, true);
+    let unit = home.config.join("systemd/user/gram.service");
+    fs::create_dir_all(unit.parent().unwrap()).unwrap();
+    fs::write(&unit, "[Service]\nExecStart=/tmp/gram daemon\n").unwrap();
+    let desktop = home.data.join("applications/gram.desktop");
+    fs::create_dir_all(desktop.parent().unwrap()).unwrap();
+    fs::write(&desktop, "[Desktop Entry]\nName=gram\n").unwrap();
+    *home.state.fail.lock().unwrap() = vec!["daemon-reload".into()];
+    let error = home
+        .setup
+        .reset("input-method", &mut |_| true)
+        .await
+        .unwrap_err();
+    assert!(error.contains("daemon-reload failed"), "{error}");
+    assert!(!unit.exists());
+    assert!(!desktop.exists());
+    assert!(!home.data.join("gram/versions").exists());
+}
+
+#[tokio::test]
+async fn declining_the_hyprland_edit_leaves_gram_lua() {
+    let home = home(true, true);
+    home.setup.fix("keys", &mut |_| true).await.unwrap();
+    let hyprland = home.config.join("hypr/hyprland.lua");
+    let lua = home.config.join("hypr/gram.lua");
+    let before = home.state.log.lock().unwrap().len();
+    home.setup
+        .reset("keys", &mut |change: PlannedChange| {
+            change.path.as_ref() != Some(&hyprland)
+        })
+        .await
+        .unwrap();
+    assert!(
+        lua.is_file(),
+        "gram.lua stays while hyprland.lua still requires it"
+    );
+    assert!(fs::read_to_string(&hyprland).unwrap().contains("hypr.gram"));
+    assert_eq!(home.state.log.lock().unwrap().len(), before);
+}
+
+#[tokio::test]
+async fn declining_the_add_on_descriptor_leaves_the_install_tree() {
+    let home = home(true, true);
+    home.setup.fix("input-method", &mut |_| true).await.unwrap();
+    let conf = home.data.join("fcitx5/addon/gram.conf");
+    let versions = home.data.join("gram/versions");
+    assert!(conf.is_file());
+    assert!(versions.is_dir());
+    home.setup
+        .reset("input-method", &mut |change: PlannedChange| {
+            change.path.as_ref() != Some(&conf)
+        })
+        .await
+        .unwrap();
+    assert!(conf.is_file());
+    assert!(
+        versions.is_dir(),
+        "versions stays while the descriptor still points into it"
+    );
+    assert!(fs::read_to_string(&conf).unwrap().contains("Library="));
+}
+
+struct NoticeConsent {
+    decline: PathBuf,
+    notices: Vec<String>,
+}
+
+impl Consent for NoticeConsent {
+    fn approve(&mut self, change: PlannedChange) -> bool {
+        change.path.as_ref() != Some(&self.decline)
+    }
+
+    fn notify(&mut self, message: &str) {
+        self.notices.push(message.to_owned());
+    }
+}
+
+#[tokio::test]
+async fn keeping_versions_says_which_file_still_points_into_them() {
+    let home = home(true, true);
+    home.setup.fix("input-method", &mut |_| true).await.unwrap();
+    let conf = home.data.join("fcitx5/addon/gram.conf");
+    let versions = home.data.join("gram/versions");
+    let mut consent = NoticeConsent {
+        decline: conf.clone(),
+        notices: Vec::new(),
+    };
+    home.setup
+        .reset("input-method", &mut consent)
+        .await
+        .unwrap();
+    assert!(conf.is_file());
+    assert!(versions.is_dir());
+    assert_eq!(
+        consent.notices,
+        ["gram's installed files stay because the add-on descriptor still points into them."]
+    );
+}
+
+#[tokio::test]
+async fn reset_restores_a_flag_file_that_had_no_trailing_newline() {
+    let home = home(true, true);
+    let flags = home.config.join("chromium-flags.conf");
+    let original = "--ozone-platform=wayland";
+    fs::write(&flags, original).unwrap();
+    home.setup
+        .fix("accessibility", &mut |_| true)
+        .await
+        .unwrap();
+    home.setup
+        .reset("accessibility", &mut |_| true)
+        .await
+        .unwrap();
+    assert_eq!(fs::read(&flags).unwrap(), original.as_bytes());
+}
+
+#[tokio::test]
+async fn reset_restores_crlf_flag_and_hyprland_bytes() {
+    let fixture = home(true, true);
+    let flags = fixture.config.join("chromium-flags.conf");
+    let flags_original = "--ozone-platform=wayland\r\n";
+    fs::write(&flags, flags_original).unwrap();
+    let hyprland = fixture.config.join("hypr/hyprland.lua");
+    let hyprland_original = "require(\"hypr.bindings\")\r\n";
+    fs::write(&hyprland, hyprland_original).unwrap();
+    fixture
+        .setup
+        .fix("accessibility", &mut |_| true)
+        .await
+        .unwrap();
+    fixture.setup.fix("keys", &mut |_| true).await.unwrap();
+    fixture
+        .setup
+        .reset("accessibility", &mut |_| true)
+        .await
+        .unwrap();
+    fixture.setup.reset("keys", &mut |_| true).await.unwrap();
+    assert_eq!(fs::read(&flags).unwrap(), flags_original.as_bytes());
+    assert_eq!(fs::read(&hyprland).unwrap(), hyprland_original.as_bytes());
+    let bare = home(true, true);
+    let bare_lua = bare.config.join("hypr/hyprland.lua");
+    let bare_original = "require(\"hypr.bindings\")";
+    fs::write(&bare_lua, bare_original).unwrap();
+    bare.setup.fix("keys", &mut |_| true).await.unwrap();
+    bare.setup.reset("keys", &mut |_| true).await.unwrap();
+    assert_eq!(fs::read(&bare_lua).unwrap(), bare_original.as_bytes());
+}
+
+#[tokio::test]
+async fn reset_restores_an_originally_empty_hyprland_file() {
+    let home = home(true, true);
+    let hyprland = home.config.join("hypr/hyprland.lua");
+    fs::write(&hyprland, "").unwrap();
+    home.setup.fix("keys", &mut |_| true).await.unwrap();
+    let backup = home.config.join("hypr/hyprland.lua.gram-backup");
+    assert_eq!(fs::read(&backup).unwrap(), b"");
+    assert!(fs::read_to_string(&hyprland).unwrap().contains("hypr.gram"));
+    let mut previews = Vec::new();
+    home.setup
+        .reset("keys", &mut |change: PlannedChange| {
+            if change.path.as_ref() == Some(&hyprland) {
+                previews.push(change.preview.clone());
+            }
+            true
+        })
+        .await
+        .unwrap();
+    assert!(
+        hyprland.is_file(),
+        "an empty hyprland.lua is restored, not deleted"
+    );
+    assert_eq!(fs::read(&hyprland).unwrap(), b"");
+    assert!(!backup.exists());
+    assert_eq!(
+        previews,
+        ["Restore hyprland.lua to the empty file gram found."]
+    );
+}
+
+#[tokio::test]
+async fn reset_removes_a_require_only_hyprland_file_that_has_no_backup() {
+    let home = home(true, true);
+    let hyprland = home.config.join("hypr/hyprland.lua");
+    fs::write(&hyprland, "require(\"hypr.gram\") -- # gram\n").unwrap();
+    let mut previews = Vec::new();
+    home.setup
+        .reset("keys", &mut |change: PlannedChange| {
+            if change.path.as_ref() == Some(&hyprland) {
+                previews.push(change.preview.clone());
+            }
+            true
+        })
+        .await
+        .unwrap();
+    assert!(
+        !hyprland.exists(),
+        "a file that holds only gram's require line, with no backup, is removed"
+    );
+    assert_eq!(
+        previews,
+        ["Remove hyprland.lua. It only contains gram's require line."]
+    );
+}
+
+#[tokio::test]
+async fn reset_keeps_a_later_edit_and_its_line_endings() {
+    let home = home(true, true);
+    let flags = home.config.join("electron-flags.conf");
+    fs::write(&flags, "alpha\r\n").unwrap();
+    home.setup
+        .fix("accessibility", &mut |_| true)
+        .await
+        .unwrap();
+    let mut current = fs::read(&flags).unwrap();
+    current.extend_from_slice(b"beta\r\n");
+    fs::write(&flags, &current).unwrap();
+    home.setup
+        .reset("accessibility", &mut |_| true)
+        .await
+        .unwrap();
+    assert_eq!(fs::read(&flags).unwrap(), b"alpha\r\nbeta\r\n");
+
+    let pref = home._root.0.join("home/.mozilla/firefox/profile/user.js");
+    fs::create_dir_all(pref.parent().unwrap()).unwrap();
+    fs::write(
+        &pref,
+        "user_pref(\"accessibility.force_disabled\", 1);\r\nuser_pref(\"other\", true);\r\n",
+    )
+    .unwrap();
+    fs::write(
+        &pref,
+        "user_pref(\"other\", true);\r\nuser_pref(\"accessibility.force_disabled\", 0); // # gram\r\nuser_pref(\"extra\", 1);\r\n",
+    )
+    .unwrap();
+    home.setup
+        .reset("accessibility", &mut |_| true)
+        .await
+        .unwrap();
+    assert_eq!(
+        fs::read(&pref).unwrap(),
+        b"user_pref(\"other\", true);\r\nuser_pref(\"extra\", 1);\r\n"
+    );
+}
+
+#[tokio::test]
+async fn the_command_link_is_removed_only_when_it_resolves_inside_this_install() {
+    let home = home(true, true);
+    let bin_dir = home._root.0.join("home/.local/bin");
+    fs::create_dir_all(&bin_dir).unwrap();
+    let link = bin_dir.join("gram");
+    fs::create_dir_all(home.data.join("gram/versions/current")).unwrap();
+    fs::write(home.data.join("gram/versions/current/gram"), "binary").unwrap();
+    std::os::unix::fs::symlink("../../../data/gram/versions/current/gram", &link).unwrap();
+    home.setup
+        .reset("input-method", &mut |_| true)
+        .await
+        .unwrap();
+    assert!(
+        fs::symlink_metadata(&link).is_err(),
+        "a relative link into this install is removed"
+    );
+
+    let foreign = home._root.0.join("other/gram/versions/x/gram");
+    fs::create_dir_all(foreign.parent().unwrap()).unwrap();
+    fs::write(&foreign, "keep").unwrap();
+    std::os::unix::fs::symlink("../../../other/gram/versions/x/gram", &link).unwrap();
+    home.setup
+        .reset("input-method", &mut |_| true)
+        .await
+        .unwrap();
+    assert!(
+        link.symlink_metadata().unwrap().file_type().is_symlink(),
+        "a link into another versions tree stays"
+    );
+    assert_eq!(fs::read_to_string(&foreign).unwrap(), "keep");
+}
+
+#[tokio::test]
+async fn reset_off_omarchy_still_removes_installer_files() {
+    let home = home(false, false);
+    let hyprland = fs::read(home.config.join("hypr/hyprland.lua")).unwrap();
+    let unit = home.config.join("systemd/user/gram.service");
+    let wants = home
+        .config
+        .join("systemd/user/graphical-session.target.wants/gram.service");
+    fs::create_dir_all(unit.parent().unwrap()).unwrap();
+    fs::create_dir_all(wants.parent().unwrap()).unwrap();
+    fs::write(&unit, "[Service]\nExecStart=/tmp/gram daemon\n").unwrap();
+    std::os::unix::fs::symlink("../gram.service", &wants).unwrap();
+    let desktop = home.data.join("applications/gram.desktop");
+    fs::create_dir_all(desktop.parent().unwrap()).unwrap();
+    fs::write(&desktop, "[Desktop Entry]\nName=gram\n").unwrap();
+    let marker = home.data.join("gram/first-run");
+    fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    fs::write(&marker, "").unwrap();
+    let versions = home.data.join("gram/versions/current");
+    fs::create_dir_all(&versions).unwrap();
+    fs::write(versions.join("gram"), "binary").unwrap();
+    let link = home._root.0.join("home/.local/bin/gram");
+    fs::create_dir_all(link.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(home.data.join("gram/versions/current/gram"), &link).unwrap();
+
+    home.setup
+        .reset("input-method", &mut |_| true)
+        .await
+        .unwrap();
+    assert!(!unit.exists());
+    assert!(
+        !wants.parent().unwrap().exists(),
+        "an empty wants directory gram created is removed"
+    );
+    assert!(!desktop.exists());
+    assert!(!marker.exists());
+    assert!(!home.data.join("gram/versions").exists());
+    assert!(fs::symlink_metadata(&link).is_err());
+    assert_eq!(
+        fs::read(home.config.join("hypr/hyprland.lua")).unwrap(),
+        hyprland
+    );
+}
+
+#[tokio::test]
+async fn reset_does_not_stop_gram_when_no_unit_is_installed() {
+    let home = home(true, true);
+    assert!(home.data.join("gram/versions").is_dir());
+    assert!(!home.config.join("systemd/user/gram.service").exists());
+    home.setup
+        .reset("input-method", &mut |_| true)
+        .await
+        .unwrap();
+    assert!(
+        !home
+            .state
+            .log
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| event.contains("stop")),
+        "a versions directory alone is not a running unit"
+    );
+}
+
+#[tokio::test]
+async fn reset_asks_to_stop_gram_before_removing_the_install() {
+    let home = home(true, true);
+    let unit = home.config.join("systemd/user/gram.service");
+    fs::create_dir_all(unit.parent().unwrap()).unwrap();
+    fs::write(&unit, "[Service]\nExecStart=/tmp/gram daemon\n").unwrap();
+    let mut prompts = Vec::new();
+    home.setup
+        .reset("input-method", &mut |change: PlannedChange| {
+            prompts.push(change.preview.clone());
+            true
+        })
+        .await
+        .unwrap();
+    let stop = prompts.iter().position(|preview| {
+        preview.contains("gram.service") && preview.to_lowercase().contains("stop")
+    });
+    let tree = prompts
+        .iter()
+        .position(|preview| preview.contains("installed files"));
+    assert!(
+        stop.is_some() && tree.is_some() && stop.unwrap() < tree.unwrap(),
+        "{prompts:?}"
+    );
+    assert!(
+        home.state
+            .log
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| event.contains("stop")),
+        "stopping gram is a session action the host records"
+    );
+}
+
+#[tokio::test]
+async fn declining_to_stop_gram_says_it_keeps_running_until_logout() {
+    let home = home(true, true);
+    let unit = home.config.join("systemd/user/gram.service");
+    fs::create_dir_all(unit.parent().unwrap()).unwrap();
+    fs::write(&unit, "[Service]\nExecStart=/tmp/gram daemon\n").unwrap();
+    let versions = home.data.join("gram/versions");
+    assert!(versions.is_dir());
+    let answers = "n\n".repeat(40);
+    let mut shown = Vec::new();
+    let mut consent = TerminalConsent {
+        yes: false,
+        ask_own: true,
+        input: Cursor::new(answers.as_bytes()),
+        output: &mut shown,
+    };
+    home.setup
+        .reset("input-method", &mut consent)
+        .await
+        .unwrap();
+    let shown = String::from_utf8(shown).unwrap();
+    assert!(
+        shown.contains("gram keeps running until logout."),
+        "{shown}"
+    );
+    assert!(versions.is_dir());
+    assert!(
+        !home
+            .state
+            .log
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| event.contains("stop"))
+    );
+}
+
+#[tokio::test]
+async fn declining_the_environment_file_does_not_offer_to_unset_session_variables() {
+    let home = home(true, true);
+    let env = home.config.join("environment.d/gram.conf");
+    fs::create_dir_all(env.parent().unwrap()).unwrap();
+    fs::write(&env, "GNOME_ACCESSIBILITY=1\n").unwrap();
+    let mut prompts = Vec::new();
+    home.setup
+        .reset("accessibility", &mut |change: PlannedChange| {
+            prompts.push(change.preview.clone());
+            false
+        })
+        .await
+        .unwrap();
+    assert!(
+        prompts
+            .iter()
+            .any(|preview| preview.contains("environment file"))
+    );
+    assert!(
+        !prompts.iter().any(|preview| preview.contains("Unset")),
+        "{prompts:?}"
+    );
+    assert!(env.is_file());
+    assert!(
+        !home
+            .state
+            .log
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| event == "clear-session")
+    );
+}
+
+#[tokio::test]
+async fn a_declined_session_unset_is_offered_again() {
+    let home = home(true, true);
+    let env = home.config.join("environment.d/gram.conf");
+    fs::create_dir_all(env.parent().unwrap()).unwrap();
+    fs::write(
+        &env,
+        "GNOME_ACCESSIBILITY=1\nQT_LINUX_ACCESSIBILITY_ALWAYS_ON=1\nACCESSIBILITY_ENABLED=1\n",
+    )
+    .unwrap();
+    home.setup
+        .reset("accessibility", &mut |change: PlannedChange| {
+            !change.preview.contains("Unset")
+        })
+        .await
+        .unwrap();
+    assert!(!env.exists());
+    assert!(
+        !home
+            .state
+            .log
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| event == "clear-session")
+    );
+    let mut prompts = Vec::new();
+    home.setup
+        .reset("accessibility", &mut |change: PlannedChange| {
+            prompts.push(change.preview.clone());
+            true
+        })
+        .await
+        .unwrap();
+    assert!(
+        prompts.iter().any(|preview| preview.contains("Unset")),
+        "{prompts:?}"
+    );
+    assert!(
+        home.state
+            .log
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| event == "clear-session")
+    );
+}
+
+#[tokio::test]
+async fn a_grammar_comment_is_not_grams_tag() {
+    let home = home(true, true);
+    let pref = home._root.0.join("home/.mozilla/firefox/profile/user.js");
+    fs::create_dir_all(pref.parent().unwrap()).unwrap();
+    fs::write(
+        &pref,
+        "user_pref(\"spell\", 1); // # grammar\nuser_pref(\"accessibility.force_disabled\", 0); // # gram\n",
+    )
+    .unwrap();
+    home.setup
+        .reset("accessibility", &mut |_| true)
+        .await
+        .unwrap();
+    let text = fs::read_to_string(&pref).unwrap();
+    assert!(text.contains("# grammar"), "{text}");
+    assert!(
+        !text.lines().any(|line| line.trim_end().ends_with("# gram")),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn reset_removes_an_empty_drop_in_directory_and_keeps_a_shared_one() {
+    let home = home_with(HostOptions {
+        omarchy: true,
+        library: true,
+        release_addon: false,
+        release_after_reload: true,
+    });
+    home.setup.fix("input-method", &mut |_| true).await.unwrap();
+    let dir = home.config.join("systemd/user/omarchy-fcitx5.service.d");
+    assert!(dir.join("gram.conf").is_file());
+    home.setup
+        .reset("input-method", &mut |_| true)
+        .await
+        .unwrap();
+    assert!(!dir.exists(), "an empty drop-in directory is removed");
+
+    let shared = home_with(HostOptions {
+        omarchy: true,
+        library: true,
+        release_addon: false,
+        release_after_reload: true,
+    });
+    shared
+        .setup
+        .fix("input-method", &mut |_| true)
+        .await
+        .unwrap();
+    let shared_dir = shared.config.join("systemd/user/omarchy-fcitx5.service.d");
+    fs::write(shared_dir.join("other.conf"), "[Service]\n").unwrap();
+    shared
+        .setup
+        .reset("input-method", &mut |_| true)
+        .await
+        .unwrap();
+    assert!(!shared_dir.join("gram.conf").exists());
+    assert_eq!(
+        fs::read_to_string(shared_dir.join("other.conf")).unwrap(),
+        "[Service]\n"
+    );
+}
+
+#[tokio::test]
+async fn reset_keys_discards_a_stray_backup_when_hyprland_already_matches_it() {
+    let home = home(true, true);
+    let hyprland = home.config.join("hypr/hyprland.lua");
+    let backup = home.config.join("hypr/hyprland.lua.gram-backup");
+    fs::create_dir_all(hyprland.parent().unwrap()).unwrap();
+    fs::write(&hyprland, "").unwrap();
+    fs::write(&backup, "").unwrap();
+    home.setup.reset("keys", &mut |_| true).await.unwrap();
+    assert_eq!(fs::read(&hyprland).unwrap(), b"");
+    assert!(!backup.exists(), "stray .gram-backup should be discarded");
+}
+
+#[tokio::test]
+async fn reset_keys_keeps_gram_lua_when_hyprland_lua_is_unreadable() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = home(true, true);
+    home.setup.fix("keys", &mut |_| true).await.unwrap();
+    let hyprland = home.config.join("hypr/hyprland.lua");
+    let gram_lua = home.config.join("hypr/gram.lua");
+    assert!(gram_lua.is_file());
+    fs::set_permissions(&hyprland, fs::Permissions::from_mode(0o000)).unwrap();
+
+    let error = home.setup.reset("keys", &mut |_| true).await.unwrap_err();
+    fs::set_permissions(&hyprland, fs::Permissions::from_mode(0o644)).unwrap();
+
+    assert!(!error.is_empty());
+    assert!(
+        gram_lua.is_file(),
+        "gram.lua must stay when hyprland.lua could not be read"
+    );
+}
+
+#[tokio::test]
+async fn reset_restores_original_firefox_pref_even_after_later_user_edits() {
+    let home = home(true, true);
+    let pref = home._root.0.join("home/.mozilla/firefox/profile/user.js");
+    fs::create_dir_all(pref.parent().unwrap()).unwrap();
+    let original = "user_pref(\"accessibility.force_disabled\", 1);\nuser_pref(\"other\", true);\n";
+    fs::write(&pref, original).unwrap();
+
+    home.setup
+        .fix("accessibility", &mut |_| true)
+        .await
+        .unwrap();
+
+    let mut edited = fs::read_to_string(&pref).unwrap();
+    edited.push_str("user_pref(\"later.setting\", 42);\n");
+    fs::write(&pref, edited).unwrap();
+
+    home.setup
+        .reset("accessibility", &mut |_| true)
+        .await
+        .unwrap();
+
+    let restored = fs::read_to_string(&pref).unwrap();
+    assert_eq!(
+        restored,
+        "user_pref(\"accessibility.force_disabled\", 1);\nuser_pref(\"other\", true);\nuser_pref(\"later.setting\", 42);\n"
+    );
+    assert!(!pref.with_file_name("user.js.gram-backup").exists());
+}
+
+#[tokio::test]
+async fn setup_checks_and_repairs_correction_assets_when_handler_is_attached() {
+    struct FakeAssets {
+        ok: AtomicBool,
+        repaired: Mutex<u32>,
+    }
+
+    impl CorrectionAssetHandler for FakeAssets {
+        fn verify(&self) -> Result<(), String> {
+            if self.ok.load(Ordering::Relaxed) {
+                Ok(())
+            } else {
+                Err("Missing config.json".into())
+            }
+        }
+
+        fn repair(&self) -> Result<(), String> {
+            *self.repaired.lock().unwrap() += 1;
+            self.ok.store(true, Ordering::Relaxed);
+            Ok(())
+        }
+    }
+
+    let home = home(true, true);
+    let assets = Arc::new(FakeAssets {
+        ok: AtomicBool::new(false),
+        repaired: Mutex::new(0),
+    });
+    let setup = home.setup.with_assets(assets.clone());
+
+    let try_it = setup
+        .steps()
+        .into_iter()
+        .find(|step| step.id == "try-it")
+        .unwrap();
+    assert!(
+        try_it
+            .depends_on
+            .iter()
+            .any(|dep| dep == "correction-assets")
+    );
+    let adapter = SetupAdapter::with_consent(
+        setup,
+        TerminalConsent {
+            yes: true,
+            ask_own: false,
+            input: Cursor::new(Vec::<u8>::new()),
+            output: Vec::<u8>::new(),
+        },
+    );
+    let check_report = run_setup(&adapter, SetupMode::Check).await.unwrap();
+    let asset_step = check_report
+        .steps
+        .iter()
+        .find(|step| step.id == "correction-assets")
+        .unwrap();
+    assert!(matches!(asset_step.state, StepState::NeedsFix { .. }));
+    let try_step = check_report
+        .steps
+        .iter()
+        .find(|step| step.id == "try-it")
+        .unwrap();
+    assert!(matches!(try_step.state, StepState::Blocked { .. }));
+
+    let fix_report = run_setup(&adapter, SetupMode::Fix).await.unwrap();
+    assert_eq!(*assets.repaired.lock().unwrap(), 1);
+    let asset_step = fix_report
+        .steps
+        .iter()
+        .find(|step| step.id == "correction-assets")
+        .unwrap();
+    assert!(matches!(asset_step.state, StepState::Ready { .. }));
+}
+
+#[tokio::test]
+async fn hyprland_conf_is_detected_never_edited_and_shows_exact_paste_lines() {
+    let home = home(true, true);
+    fs::remove_file(home.config.join("hypr/hyprland.lua")).unwrap();
+    let conf = home.config.join("hypr/hyprland.conf");
+    let original = "bind = SUPER, Q, killactive,\n";
+    fs::write(&conf, original).unwrap();
+
+    let setup = Arc::new(home.setup);
+    let adapter = SetupAdapter::sharing(setup.clone(), Accept);
+    let expected_bin = home.data.join("gram/versions/current/gram");
+    let expected = [
+        format!(
+            "bindd = SUPER, period, gram fix, exec, {} trigger fix",
+            expected_bin.display()
+        ),
+        format!(
+            "bindd = SUPER SHIFT, period, gram review, exec, {} trigger review",
+            expected_bin.display()
+        ),
+        format!(
+            "bindd = SUPER ALT, period, gram rewrite, exec, {} trigger rewrite",
+            expected_bin.display()
+        ),
+        "layerrule = no_anim on, match:namespace gram-status".into(),
+    ]
+    .join("\n");
+    for mode in [SetupMode::Check, SetupMode::Fix] {
+        let report = run_setup(&adapter, mode).await.unwrap();
+        let keys = report.steps.iter().find(|step| step.id == "keys").unwrap();
+        assert!(matches!(keys.state, StepState::Manual { .. }));
+        assert!(!keys.applied_fix);
+        let rendered = report.render();
+        assert!(
+            rendered.contains("not configured automatically"),
+            "{rendered}"
+        );
+        assert!(rendered.contains(&format!("\n{expected}\n")), "{rendered}");
+    }
+
+    setup.fix("keys", &mut |_| true).await.unwrap();
+    assert_eq!(fs::read_to_string(&conf).unwrap(), original);
+    assert!(!home.config.join("hypr/gram.lua").exists());
+
+    // Once the user adds the binds and reloads Hyprland, live binds satisfy the check.
+    *home.state.binds.lock().unwrap() = vec![
+        LiveBind {
+            label: "Super+.".into(),
+            description: "gram fix".into(),
+        },
+        LiveBind {
+            label: "Super+Shift+.".into(),
+            description: "gram review".into(),
+        },
+        LiveBind {
+            label: "Super+Alt+.".into(),
+            description: "gram rewrite".into(),
+        },
+    ];
+    let status = setup.check("keys").await.unwrap();
+    assert!(matches!(status, SetupStatus::Ready { warning: None }));
+}
+
+#[tokio::test]
+async fn reset_slack_restores_original_exec_line_even_after_later_user_edit() {
+    let home = home(true, true);
+    let slack = home.data.join("applications/slack.desktop");
+    fs::create_dir_all(slack.parent().unwrap()).unwrap();
+    let original =
+        "[Desktop Entry]\nName=Slack\nExec=/usr/bin/slack --custom %U\nType=Application\n";
+    fs::write(&slack, original).unwrap();
+
+    home.setup
+        .fix("accessibility", &mut |_| true)
+        .await
+        .unwrap();
+    let mut edited = fs::read_to_string(&slack).unwrap();
+    assert!(edited.contains("ACCESSIBILITY_ENABLED=1"));
+    assert!(edited.contains("--force-renderer-accessibility"));
+    edited.push_str("Comment=User note\n");
+    let action = "[Desktop Action New]
+Exec=/usr/bin/slack --new-window
+";
+    edited.insert_str(0, action);
+    fs::write(&slack, edited).unwrap();
+
+    home.setup
+        .reset("accessibility", &mut |_| true)
+        .await
+        .unwrap();
+    let restored = fs::read_to_string(&slack).unwrap();
+    assert!(!restored.contains("# gram"), "{restored}");
+    assert!(!restored.contains("ACCESSIBILITY_ENABLED=1"), "{restored}");
+    assert!(
+        !restored.contains("--force-renderer-accessibility"),
+        "{restored}"
+    );
+    assert!(
+        restored.contains("Exec=/usr/bin/slack --custom %U\n"),
+        "{restored}"
+    );
+    assert!(restored.contains("Comment=User note\n"), "{restored}");
+    assert!(restored.starts_with(action), "{restored}");
+}
+
+fn events_after(home: &Home) -> Vec<String> {
+    home.state.log.lock().unwrap().clone()
+}
+
+fn snapshot(root: &Path) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    walk(root, root, &mut found);
+    found.sort();
+    found
+}
+
+fn walk(root: &Path, directory: &Path, found: &mut Vec<(String, String)>) {
+    let Ok(entries) = fs::read_dir(directory) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let relative = path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .display()
+            .to_string();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            let target = fs::read_link(&path).unwrap_or_default();
+            found.push((relative, format!("link:{}", target.display())));
+        } else if meta.is_dir() {
+            found.push((relative, "dir".into()));
+            walk(root, &path, found);
+        } else {
+            let bytes = fs::read(&path).unwrap_or_default();
+            found.push((relative, String::from_utf8_lossy(&bytes).into_owned()));
+        }
+    }
+}

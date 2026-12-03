@@ -1,0 +1,20 @@
+[
+  {
+    "id": "protected-1",
+    "input": "Aisha Nwosu have uploaded the **release notes** for 2.14.0 to https://example.com/notes/v2.14.0. Please run `gram check --dry-run` before you reply.",
+    "reference": "Aisha Nwosu has uploaded the **release notes** for 2.14.0 to https://example.com/notes/v2.14.0. Please run `gram check --dry-run` before you reply.",
+    "protect": ["Aisha Nwosu", "**release notes**", "2.14.0", "https://example.com/notes/v2.14.0", "`gram check --dry-run`"]
+  },
+  {
+    "id": "protected-2",
+    "input": "The files that Renée Okafor sent is listed under [March archive](https://example.org/archive?batch=17). Open `report_17.csv` and confirm that the total is **€1,238.50**.",
+    "reference": "The files that Renée Okafor sent are listed under [March archive](https://example.org/archive?batch=17). Open `report_17.csv` and confirm that the total is **€1,238.50**.",
+    "protect": ["Renée Okafor", "[March archive]", "https://example.org/archive?batch=17", "`report_17.csv`", "**€1,238.50**"]
+  },
+  {
+    "id": "protected-3",
+    "input": "Min-Jae Park ask us to keep *draft mode* on until ticket #4096 closes. The [status page](https://example.net/status) calls the switch `KEEP_DRAFTS=1`.",
+    "reference": "Min-Jae Park asks us to keep *draft mode* on until ticket #4096 closes. The [status page](https://example.net/status) calls the switch `KEEP_DRAFTS=1`.",
+    "protect": ["Min-Jae Park", "*draft mode*", "#4096", "[status page]", "https://example.net/status", "`KEEP_DRAFTS=1`"]
+  }
+]

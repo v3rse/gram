@@ -1,0 +1,575 @@
+//! The real add-on, loaded by a real fcitx5 on a private bus.
+//!
+//! No compositor and no desktop: fcitx5 runs with its Wayland and X11 parts off, and
+//! the test plays the application through fcitx5's own D-Bus input-context API. It
+//! skips when `dbus-daemon`, `fcitx5` or the built add-on is missing. Build the
+//! add-on first: `cmake -S addon -B target/addon -G Ninja && cmake --build target/addon`
+//! (or point `GRAM_ADDON_BUILD` at another build folder).
+
+use std::{
+    fs,
+    ops::Range,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
+};
+
+use futures::StreamExt;
+use gram_core::platform::PlatformError;
+use zbus::{Connection, Proxy};
+
+use super::{Addon, tests::PrivateBus};
+use crate::chromium::CommitRequest;
+
+const PREEDIT: u64 = 1 << 1;
+const PASSWORD: u64 = 1 << 3;
+const SURROUNDING_TEXT: u64 = 1 << 6;
+
+struct Fcitx {
+    child: Child,
+    scratch: PathBuf,
+}
+
+impl Fcitx {
+    fn start(bus: &PrivateBus) -> Option<Self> {
+        let build = std::env::var_os("GRAM_ADDON_BUILD")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/addon"));
+        let descriptor = fs::read_to_string(build.join("gram.conf")).ok()?;
+        let library = build.join("libgramaddon.so");
+        if !library.exists() {
+            return None;
+        }
+        refuse_a_stale_build(&library);
+        // `gram.conf` holds the absolute path of the library as it was built. A build
+        // folder that was copied (a seeded `target/`) would then load another tree's
+        // library, so load the one checked above.
+        let descriptor = point_at_library(&descriptor, &library.with_extension(""));
+        static NEXT_SCRATCH: AtomicU64 = AtomicU64::new(0);
+        let scratch = std::env::temp_dir().join(format!(
+            "g.fcitx.{}.{}",
+            std::process::id(),
+            NEXT_SCRATCH.fetch_add(1, Ordering::Relaxed)
+        ));
+        for dir in ["run", "data/fcitx5/addon", "config/fcitx5", "cache"] {
+            fs::create_dir_all(scratch.join(dir)).ok()?;
+        }
+        fs::set_permissions(
+            scratch.join("run"),
+            std::os::unix::fs::PermissionsExt::from_mode(0o700),
+        )
+        .ok()?;
+        fs::write(scratch.join("data/fcitx5/addon/gram.conf"), descriptor).ok()?;
+        fs::write(
+            scratch.join("config/fcitx5/profile"),
+            "[Groups/0]\nName=Default\nDefault Layout=us\nDefaultIM=pinyin\n\n\
+             [Groups/0/Items/0]\nName=keyboard-us\n\n[Groups/0/Items/1]\nName=pinyin\n",
+        )
+        .ok()?;
+        // Nothing here may reach a desktop: no Wayland or X11 variable, a private
+        // runtime directory and a private bus.
+        let child = Command::new("fcitx5")
+            .args([
+                "--disable",
+                "clipboard,notificationitem,superwhisper,wayland,waylandim,xcb,xim,kimpanel",
+            ])
+            .env_remove("WAYLAND_DISPLAY")
+            .env_remove("WAYLAND_SOCKET")
+            .env_remove("DISPLAY")
+            .env_remove("FCITX_ADDON_DIRS")
+            .env("DBUS_SESSION_BUS_ADDRESS", &bus.address)
+            .env("XDG_RUNTIME_DIR", scratch.join("run"))
+            .env("XDG_DATA_HOME", scratch.join("data"))
+            .env("XDG_CONFIG_HOME", scratch.join("config"))
+            .env("XDG_CACHE_HOME", scratch.join("cache"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        Some(Self { child, scratch })
+    }
+}
+
+/// Swap the `Library=` line of an add-on descriptor.
+fn point_at_library(descriptor: &str, library: &Path) -> String {
+    descriptor
+        .lines()
+        .map(|line| {
+            if line.starts_with("Library=") {
+                format!("Library={}", library.display())
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n"
+}
+
+/// The version number does not change with every add-on edit, so a library built
+/// from older sources can pass the version check and still behave differently. Fail
+/// with the fix instead of with a confusing assertion. Only the inputs of the module
+/// itself count: `gram.conf.in` and `CMakeLists.txt` change the descriptor and the
+/// build, not the library, so touching them would leave this red after a rebuild.
+fn refuse_a_stale_build(library: &Path) {
+    let built = fs::metadata(library).and_then(|meta| meta.modified()).ok();
+    let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../addon");
+    for source in ["gram.cpp", "VERSION"] {
+        let edited = fs::metadata(sources.join(source)).and_then(|meta| meta.modified());
+        if let (Some(built), Ok(edited)) = (built, edited) {
+            assert!(
+                built >= edited,
+                "{} is older than addon/{source}: rebuild the add-on with \
+                 `cmake -S addon -B target/addon -G Ninja && cmake --build target/addon`",
+                library.display()
+            );
+        }
+    }
+}
+
+impl Drop for Fcitx {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = fs::remove_dir_all(&self.scratch);
+    }
+}
+
+/// An application's input context, as fcitx5's D-Bus frontend offers it.
+struct Context<'a> {
+    proxy: Proxy<'a>,
+}
+
+impl<'a> Context<'a> {
+    async fn open(app: &'a Connection) -> Context<'a> {
+        let method = Proxy::new(
+            app,
+            "org.fcitx.Fcitx5",
+            "/org/freedesktop/portal/inputmethod",
+            "org.fcitx.Fcitx.InputMethod1",
+        )
+        .await
+        .unwrap();
+        let (path, _uuid): (zbus::zvariant::OwnedObjectPath, Vec<u8>) = method
+            .call("CreateInputContext", &(vec![("program", "gram-test")],))
+            .await
+            .unwrap();
+        let proxy = Proxy::new(
+            app,
+            "org.fcitx.Fcitx5",
+            path,
+            "org.fcitx.Fcitx.InputContext1",
+        )
+        .await
+        .unwrap();
+        proxy.call::<_, _, ()>("FocusIn", &()).await.unwrap();
+        Context { proxy }
+    }
+
+    async fn key(&self, key: char) -> bool {
+        self.proxy
+            .call(
+                "ProcessKeyEvent",
+                &(u32::from(key), 0_u32, 0_u32, false, 0_u32),
+            )
+            .await
+            .unwrap()
+    }
+
+    /// What the app tells the input method: its capabilities and its text around the
+    /// cursor, with the selection between `cursor` and `anchor` (characters).
+    async fn show(&self, capability: u64, text: &str, cursor: u32, anchor: u32) {
+        self.proxy
+            .call::<_, _, ()>("SetCapability", &(capability,))
+            .await
+            .unwrap();
+        self.proxy
+            .call::<_, _, ()>("SetSurroundingText", &(text, cursor, anchor))
+            .await
+            .unwrap();
+    }
+}
+
+async fn until<T>(mut check: impl AsyncFnMut() -> Option<T>) -> T {
+    for _ in 0..200 {
+        if let Some(found) = check().await {
+            return found;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("condition not reached");
+}
+
+/// A private bus with fcitx5 and gram's add-on on it, and a connection that owns
+/// `org.gram.Gram` as the daemon does. `None` when the tools are missing.
+struct Session {
+    daemon: Connection,
+    app: Connection,
+    _fcitx: Fcitx,
+    _bus: PrivateBus,
+}
+
+async fn session() -> Option<Session> {
+    let bus = PrivateBus::start()?;
+    let fcitx = Fcitx::start(&bus)?;
+    let daemon = bus.slow_connection().await;
+    daemon.request_name("org.gram.Gram").await.unwrap();
+    let app = bus.slow_connection().await;
+    let addon = Addon::connect(&daemon).await.unwrap();
+    until(async || {
+        // fcitx5 starts the add-on a moment after the bus name appears.
+        let version = addon.version().await;
+        version.map(|version| assert_eq!(version, super::expected_version()))
+    })
+    .await;
+    Some(Session {
+        daemon,
+        app,
+        _fcitx: fcitx,
+        _bus: bus,
+    })
+}
+
+async fn try_commit(
+    addon: &Addon,
+    token: u64,
+    min_revision: u64,
+    text: &str,
+    range: Range<usize>,
+    replacement: &str,
+) -> Result<bool, PlatformError> {
+    addon
+        .try_commit(&CommitRequest {
+            token,
+            min_revision,
+            count: text.chars().count(),
+            start: 0,
+            range,
+            expected: text,
+            replacement,
+        })
+        .await
+}
+
+async fn no_commit(commits: &mut zbus::proxy::SignalStream<'_>) {
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), commits.next())
+            .await
+            .is_err(),
+        "the add-on committed text"
+    );
+}
+
+#[tokio::test]
+async fn the_add_on_replaces_the_selection_with_one_commit() {
+    let Some(session) = session().await else {
+        return;
+    };
+    let context = Context::open(&session.app).await;
+    let mut commits = context.proxy.receive_signal("CommitString").await.unwrap();
+    context.show(SURROUNDING_TEXT, "teh dog", 3, 0).await;
+    let addon = Addon::connect(&session.daemon).await.unwrap();
+    let token = addon.begin_write().await.unwrap();
+
+    assert!(
+        try_commit(&addon, token, 1, "teh dog", 0..3, "the")
+            .await
+            .unwrap()
+    );
+
+    let commit = commits.next().await.unwrap();
+    assert_eq!(commit.body().deserialize::<String>().unwrap(), "the");
+    no_commit(&mut commits).await;
+}
+
+#[tokio::test]
+async fn deletion_uses_one_delete_surrounding_text_request() {
+    let Some(session) = session().await else {
+        return;
+    };
+    let context = Context::open(&session.app).await;
+    let mut deletions = context
+        .proxy
+        .receive_signal("DeleteSurroundingText")
+        .await
+        .unwrap();
+    let mut commits = context.proxy.receive_signal("CommitString").await.unwrap();
+    context.show(SURROUNDING_TEXT, "aé🐶b", 3, 3).await;
+    let addon = Addon::connect(&session.daemon).await.unwrap();
+    let token = addon.begin_write().await.unwrap();
+
+    assert!(
+        try_commit(&addon, token, 1, "aé🐶b", 1..3, "")
+            .await
+            .unwrap()
+    );
+
+    let signal = tokio::time::timeout(Duration::from_secs(1), deletions.next())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(signal.body().deserialize::<(i32, u32)>().unwrap(), (-2, 2));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), deletions.next())
+            .await
+            .is_err()
+    );
+    no_commit(&mut commits).await;
+}
+
+#[tokio::test]
+async fn an_insertion_requires_the_right_collapsed_caret_and_text() {
+    let Some(session) = session().await else {
+        return;
+    };
+    let context = Context::open(&session.app).await;
+    let mut commits = context.proxy.receive_signal("CommitString").await.unwrap();
+    context.show(SURROUNDING_TEXT, "ab", 1, 1).await;
+    let addon = Addon::connect(&session.daemon).await.unwrap();
+    let token = addon.begin_write().await.unwrap();
+
+    assert!(!try_commit(&addon, token, 1, "ab", 2..2, "c").await.unwrap());
+    context.show(SURROUNDING_TEXT, "ax", 2, 2).await;
+    assert!(!try_commit(&addon, token, 1, "ab", 2..2, "c").await.unwrap());
+    no_commit(&mut commits).await;
+
+    context.show(SURROUNDING_TEXT, "ab", 2, 2).await;
+    assert!(try_commit(&addon, token, 1, "ab", 2..2, "c").await.unwrap());
+    let commit = commits.next().await.unwrap();
+    assert_eq!(commit.body().deserialize::<String>().unwrap(), "c");
+}
+
+#[tokio::test]
+async fn a_clipped_surrounding_window_can_confirm_a_deletion() {
+    let Some(session) = session().await else {
+        return;
+    };
+    let context = Context::open(&session.app).await;
+    let mut deletions = context
+        .proxy
+        .receive_signal("DeleteSurroundingText")
+        .await
+        .unwrap();
+    // Field: "xxx text é🐶 yyy". The frontend sent only the middle.
+    context.show(SURROUNDING_TEXT, "text é🐶", 7, 7).await;
+    let addon = Addon::connect(&session.daemon).await.unwrap();
+    let token = addon.begin_write().await.unwrap();
+
+    assert!(
+        addon
+            .try_commit(&CommitRequest {
+                token,
+                min_revision: 1,
+                count: 15,
+                start: 8,
+                range: 9..11,
+                expected: " é🐶 yyy",
+                replacement: "",
+            })
+            .await
+            .unwrap()
+    );
+
+    let signal = tokio::time::timeout(Duration::from_secs(1), deletions.next())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(signal.body().deserialize::<(i32, u32)>().unwrap(), (-2, 2));
+}
+
+#[tokio::test]
+async fn a_selection_requires_a_fresh_surrounding_text_event() {
+    let Some(session) = session().await else {
+        return;
+    };
+    let context = Context::open(&session.app).await;
+    let mut commits = context.proxy.receive_signal("CommitString").await.unwrap();
+    context.show(SURROUNDING_TEXT, "teh dog", 3, 0).await;
+    let addon = Addon::connect(&session.daemon).await.unwrap();
+    let token = addon.begin_write().await.unwrap();
+    let revision = addon.write_revision(token).await.unwrap();
+
+    assert!(
+        !try_commit(&addon, token, revision + 1, "teh dog", 0..3, "the")
+            .await
+            .unwrap()
+    );
+    context.show(SURROUNDING_TEXT, "teh dog", 7, 4).await;
+    assert!(
+        !try_commit(&addon, token, revision + 1, "teh dog", 0..3, "the")
+            .await
+            .unwrap()
+    );
+    no_commit(&mut commits).await;
+
+    context.show(SURROUNDING_TEXT, "teh dog", 3, 0).await;
+    assert!(
+        try_commit(&addon, token, revision + 1, "teh dog", 0..3, "the")
+            .await
+            .unwrap()
+    );
+    let signal = commits.next().await.unwrap();
+    assert_eq!(signal.body().deserialize::<String>().unwrap(), "the");
+}
+
+#[tokio::test]
+async fn a_focus_change_cancels_the_write_even_when_the_new_field_matches() {
+    let Some(session) = session().await else {
+        return;
+    };
+    let first = Context::open(&session.app).await;
+    first.show(SURROUNDING_TEXT, "ab", 2, 2).await;
+    let addon = Addon::connect(&session.daemon).await.unwrap();
+    let token = addon.begin_write().await.unwrap();
+
+    let other = Context::open(&session.app).await;
+    other.show(SURROUNDING_TEXT, "ab", 2, 2).await;
+    let mut commits = other.proxy.receive_signal("CommitString").await.unwrap();
+    assert_eq!(
+        try_commit(&addon, token, 1, "ab", 2..2, "c").await,
+        Err(PlatformError::Changed)
+    );
+    no_commit(&mut commits).await;
+
+    first.proxy.call::<_, _, ()>("FocusIn", &()).await.unwrap();
+    let mut commits = first.proxy.receive_signal("CommitString").await.unwrap();
+    assert_eq!(
+        try_commit(&addon, token, 1, "ab", 2..2, "c").await,
+        Err(PlatformError::Changed)
+    );
+    no_commit(&mut commits).await;
+}
+
+#[tokio::test]
+async fn a_key_press_cancels_the_write_before_the_app_reports_the_new_text() {
+    let Some(session) = session().await else {
+        return;
+    };
+    let context = Context::open(&session.app).await;
+    context.show(SURROUNDING_TEXT, "ab", 2, 2).await;
+    let addon = Addon::connect(&session.daemon).await.unwrap();
+    let token = addon.begin_write().await.unwrap();
+    context.key('x').await;
+
+    let mut commits = context.proxy.receive_signal("CommitString").await.unwrap();
+    assert_eq!(
+        try_commit(&addon, token, 1, "ab", 2..2, "c").await,
+        Err(PlatformError::Changed)
+    );
+    no_commit(&mut commits).await;
+}
+
+#[tokio::test]
+async fn both_inline_and_panel_composition_prevent_beginning_a_write() {
+    let Some(session) = session().await else {
+        return;
+    };
+    let controller = Proxy::new(
+        &session.app,
+        "org.fcitx.Fcitx5",
+        "/controller",
+        "org.fcitx.Fcitx.Controller1",
+    )
+    .await
+    .unwrap();
+    type InputMethod = (String, String, String, String, String, String, bool);
+    let methods: Vec<InputMethod> = controller.call("AvailableInputMethods", &()).await.unwrap();
+    if !methods.iter().any(|method| method.0 == "pinyin") {
+        eprintln!("fcitx5 Pinyin is missing: composition test skipped");
+        return;
+    }
+    let addon = Addon::connect(&session.daemon).await.unwrap();
+    for capability in [SURROUNDING_TEXT | PREEDIT, SURROUNDING_TEXT] {
+        let context = Context::open(&session.app).await;
+        context.show(capability, "ab", 2, 2).await;
+        controller.call::<_, _, ()>("Activate", &()).await.unwrap();
+        controller
+            .call::<_, _, ()>("SetCurrentIM", &("pinyin",))
+            .await
+            .unwrap();
+        let method: String = controller.call("CurrentInputMethod", &()).await.unwrap();
+        assert_eq!(method, "pinyin");
+        let token = addon.begin_write().await.unwrap();
+        assert!(
+            context.key('n').await,
+            "Pinyin must consume the composition key"
+        );
+        assert_eq!(addon.begin_write().await, Err(PlatformError::Changed));
+        assert_eq!(
+            try_commit(&addon, token, 1, "ab", 2..2, "c").await,
+            Err(PlatformError::Changed)
+        );
+        context.proxy.call::<_, _, ()>("Reset", &()).await.unwrap();
+        assert!(
+            addon.begin_write().await.is_ok(),
+            "reset clears the preedit"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_password_field_is_never_written() {
+    let Some(session) = session().await else {
+        return;
+    };
+    let context = Context::open(&session.app).await;
+    context
+        .show(SURROUNDING_TEXT | PASSWORD, "teh dog", 3, 0)
+        .await;
+    let addon = Addon::connect(&session.daemon).await.unwrap();
+
+    assert_eq!(addon.begin_write().await, Err(PlatformError::AccessDenied));
+}
+
+#[tokio::test]
+async fn only_the_daemon_may_commit() {
+    let Some(session) = session().await else {
+        return;
+    };
+    let context = Context::open(&session.app).await;
+    context.show(SURROUNDING_TEXT, "teh dog", 3, 0).await;
+    let addon = Addon::connect(&session.daemon).await.unwrap();
+    let token = addon.begin_write().await.unwrap();
+
+    let stranger = Addon::connect(&session.app).await.unwrap();
+    assert_eq!(
+        stranger.begin_write().await,
+        Err(PlatformError::Unsupported)
+    );
+    assert_eq!(
+        try_commit(&stranger, token, 1, "teh dog", 0..3, "the").await,
+        Err(PlatformError::Unsupported)
+    );
+}
+
+#[tokio::test]
+async fn text_with_no_surrounding_text_is_never_written() {
+    let Some(session) = session().await else {
+        return;
+    };
+    let context = Context::open(&session.app).await;
+    context
+        .proxy
+        .call::<_, _, ()>("SetCapability", &(0_u64,))
+        .await
+        .unwrap();
+    let addon = Addon::connect(&session.daemon).await.unwrap();
+
+    assert_eq!(addon.begin_write().await, Err(PlatformError::Changed));
+}
+
+/// Only the descriptor rewrite. That the rewritten path is the library that really
+/// loads is shown by every test above: they check the version of the add-on they
+/// built and refuse a stale one.
+#[test]
+fn the_descriptor_is_pointed_at_the_checked_library() {
+    let descriptor =
+        "[Addon]\nName=gram\nLibrary=/elsewhere/target/addon/libgramaddon\nEnabled=True\n";
+    let rewritten = point_at_library(descriptor, Path::new("/here/target/addon/libgramaddon"));
+    assert_eq!(
+        rewritten,
+        "[Addon]\nName=gram\nLibrary=/here/target/addon/libgramaddon\nEnabled=True\n"
+    );
+}

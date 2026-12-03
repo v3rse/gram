@@ -38,7 +38,7 @@ _Avoid_: auto-fix, autocorrect
 
 ## Review
 
-The flow where gram shows the proposed Corrections and the user accepts or rejects each one. The user chooses Review or Apply-and-undo with a keystroke each time they trigger gram.
+The flow where gram shows the proposed Corrections and the user accepts or rejects each one. The user chooses Review or Apply-and-undo with a keystroke each time they trigger gram. Review asks about one step at a time. A step is one Correction, except that an `a`/`an` change and the Correction on the word right after it are one step, because accepting only one of them would leave a new error.
 
 _Avoid_: popup, suggestion mode
 
@@ -65,6 +65,12 @@ _Avoid_: guarded text, safe text
 Where the model that does a job runs: on the user's machine (local), or at a service the user brings, such as an API key or an installed OpenCode. Corrections always run locally; the user picks the provider for Rewrites.
 
 _Avoid_: backend, engine (when the provider is meant)
+
+## Update
+
+A newer gram build that has passed the signature check. gram looks for one once a day when the check is on, and installs it only when you click. The previous version stays on disk.
+
+_Avoid_: silent upgrade, auto-update
 
 ## Tone
 

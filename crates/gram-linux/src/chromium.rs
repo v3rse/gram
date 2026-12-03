@@ -1,0 +1,1190 @@
+//! Chromium and Electron fields.
+//!
+//! Reading goes through AT-SPI like everywhere else, but gram looks at no more than
+//! [`READ_CAP`] bytes. That is what Chromium's input method side sees, and it is
+//! the limit the spec sets. Writing cannot use AT-SPI: Chromium's fields have no
+//! `EditableText`. gram selects the range through AT-SPI and asks the fcitx5
+//! add-on to commit the new text. Each Correction has its own edit. gram can
+//! reverse the whole batch with one guarded undo.
+//!
+//! This module holds the decisions and the order of steps. It talks to the field
+//! through [`CommitField`], so tests can drive it without a desktop.
+
+use std::{ops::Range, time::Duration};
+
+use gram_core::platform::{
+    GuardedReplace, PlatformError, PlatformResult, ReplaceGuard, ReplaceOutcome, TextSnapshot,
+};
+
+/// The most bytes of a field gram reads in Chromium and Electron.
+pub(crate) const READ_CAP: usize = 4000;
+
+/// How far from a window edge gram looks for a word break, so a Correction never
+/// sees half a word.
+const BREAK_REACH: usize = 200;
+
+/// How long gram waits for the app to show a commit, and how often it looks.
+const SETTLE_ATTEMPTS: u32 = 50;
+const SETTLE_STEP: Duration = Duration::from_millis(20);
+
+/// How gram writes to a field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Route {
+    /// The toolkit's own AT-SPI editing (GTK).
+    Toolkit,
+    /// AT-SPI selects, the fcitx5 add-on commits (Chromium and Electron).
+    Commit,
+}
+
+impl Route {
+    /// `toolkit` is the name an application reports on its AT-SPI root. Chromium
+    /// reports `Chromium`, and so does every Electron app built on it, such as Slack
+    /// and Discord, and Chromium's app windows.
+    pub(crate) fn for_toolkit(toolkit: &str) -> Self {
+        if toolkit.eq_ignore_ascii_case("chromium") {
+            Self::Commit
+        } else {
+            Self::Toolkit
+        }
+    }
+}
+
+/// What the replace steps need from a field.
+pub(crate) trait CommitField {
+    async fn verify_focus(&self) -> PlatformResult<()>;
+    async fn position(&self) -> PlatformResult<FieldPosition>;
+    async fn read_range(&self, range: Range<usize>) -> PlatformResult<String>;
+    async fn select(&self, range: Range<usize>) -> PlatformResult<()>;
+    async fn begin_write(&self) -> PlatformResult<u64>;
+    async fn write_revision(&self, token: u64) -> PlatformResult<u64>;
+    async fn try_commit(&self, request: &CommitRequest<'_>) -> PlatformResult<bool>;
+}
+
+pub(crate) struct CommitRequest<'a> {
+    pub(crate) token: u64,
+    pub(crate) min_revision: u64,
+    pub(crate) count: usize,
+    pub(crate) start: usize,
+    pub(crate) range: Range<usize>,
+    pub(crate) expected: &'a str,
+    pub(crate) replacement: &'a str,
+}
+
+/// A field's size, caret, and selection, in AT-SPI characters.
+pub(crate) struct FieldPosition {
+    pub(crate) count: usize,
+    pub(crate) caret: usize,
+    pub(crate) selection: Option<Range<usize>>,
+}
+
+impl FieldPosition {
+    pub(crate) fn range(&self) -> Range<usize> {
+        self.selection.clone().unwrap_or(self.caret..self.caret)
+    }
+}
+
+/// Read at most `READ_CAP` bytes from AT-SPI, around the selection or caret.
+pub(crate) async fn snapshot<F: Future<Output = PlatformResult<String>>>(
+    position: FieldPosition,
+    mut read: impl FnMut(Range<usize>) -> F,
+) -> PlatformResult<TextSnapshot> {
+    let anchor = position.range().start;
+    if position.range().end > position.count || position.caret > position.count {
+        return Err(PlatformError::Changed);
+    }
+    let left_budget = if position.selection.is_some() {
+        0
+    } else {
+        READ_CAP / 2
+    };
+    let (mut start, mut before) =
+        read_bounded(&mut read, anchor, anchor, left_budget, true).await?;
+    let (end, after) = read_bounded(
+        &mut read,
+        anchor,
+        position.count - anchor,
+        READ_CAP - before.len(),
+        false,
+    )
+    .await?;
+    if end == position.count {
+        let (outer_start, mut extra) = read_bounded(
+            &mut read,
+            start,
+            start,
+            READ_CAP - before.len() - after.len(),
+            true,
+        )
+        .await?;
+        extra.push_str(&before);
+        before = extra;
+        start = outer_start;
+    }
+    before.push_str(&after);
+    let text = before;
+    let protected_start = byte_offset(&text, anchor - start);
+    let protected_end = byte_offset(&text, position.range().end - start);
+    let mut first = 0;
+    let mut last = text.len();
+    if start > 0 {
+        let reach = floor_boundary(&text, BREAK_REACH.min(protected_start));
+        if let Some((byte, space)) = text[..reach]
+            .char_indices()
+            .find(|(_, ch)| ch.is_whitespace())
+        {
+            first = byte + space.len_utf8();
+        }
+    }
+    if end < position.count {
+        let protected_end = if position.range().end > end {
+            protected_start
+        } else {
+            protected_end
+        };
+        let reach = ceil_boundary(
+            &text,
+            text.len().saturating_sub(BREAK_REACH).max(protected_end),
+        );
+        if let Some(space) = text[reach..].rfind(char::is_whitespace)
+            && reach + space > protected_start
+        {
+            last = reach + space;
+        }
+    }
+    let selection = position.selection.and_then(|_| {
+        let end = protected_end.min(last);
+        (protected_start < end).then(|| protected_start - first..end - first)
+    });
+    Ok(TextSnapshot {
+        text: text[first..last].to_owned(),
+        start: start + text[..first].chars().count(),
+        selection,
+        truncated: start > 0 || end < position.count,
+    })
+}
+
+/// Request only as many characters as can fit even at four bytes each. ASCII
+/// leaves room for more, so subsequent requests fill the remaining budget.
+async fn read_bounded<F: Future<Output = PlatformResult<String>>>(
+    read: &mut impl FnMut(Range<usize>) -> F,
+    mut edge: usize,
+    mut available: usize,
+    mut budget: usize,
+    backwards: bool,
+) -> PlatformResult<(usize, String)> {
+    let mut chunks = Vec::new();
+    while available > 0 && budget >= 4 {
+        let count = available.min(budget / 4);
+        let range = if backwards {
+            edge - count..edge
+        } else {
+            edge..edge + count
+        };
+        let chunk = read(range.clone()).await?;
+        if chunk.chars().count() != count {
+            return Err(PlatformError::Changed);
+        }
+        edge = if backwards { range.start } else { range.end };
+        budget -= chunk.len();
+        available -= count;
+        chunks.push(chunk);
+    }
+    if backwards {
+        chunks.reverse();
+    }
+    Ok((edge, chunks.concat()))
+}
+
+/// Apply each Correction in the original input context. Keep the unedited
+/// spans between Corrections out of the input method's commits.
+pub(crate) async fn replace(
+    field: &impl CommitField,
+    request: GuardedReplace<'_>,
+) -> PlatformResult<ReplaceOutcome> {
+    request.validate()?;
+    if request
+        .edits
+        .iter()
+        .any(|edit| edit.replacement.contains(['\0', '\r']))
+    {
+        return Err(PlatformError::InvalidRange);
+    }
+    let guard = SnapshotGuard {
+        start: request.expected.start,
+        truncated: request.expected.truncated,
+        guard: request.guard,
+        selection: request.expected.selection.as_ref(),
+    };
+    let mut window = request.expected.text.clone();
+    let mut current = guard.check_initial(field, &window).await?;
+    if request
+        .edits
+        .iter()
+        .all(|edit| window[edit.range.clone()] == edit.replacement)
+    {
+        return Ok(ReplaceOutcome::complete(request.edits.len()));
+    }
+
+    let token = field.begin_write().await?;
+    let mut applied = 0;
+    let mut caret = current.caret;
+    let mut old_end = 0;
+    let mut new_end = 0;
+    let result = async {
+        for correction in request.edits {
+            let start = new_end + (correction.range.start - old_end);
+            let end = start + correction.range.len();
+            old_end = correction.range.end;
+            new_end = start + correction.replacement.len();
+            let edit = minimal_edit(&window[start..end], &correction.replacement);
+            if edit.removed.is_empty() && edit.inserted.is_empty() {
+                applied += 1;
+                continue;
+            }
+
+            let first = start + edit.start;
+            let last = first + edit.removed.len();
+            let from = guard.start + char_offset(&window, first);
+            let to = from + edit.removed.chars().count();
+            let inserted = edit.inserted.chars().count();
+            guard
+                .apply_edit(
+                    field,
+                    &current,
+                    CommitRequest {
+                        token,
+                        min_revision: 0,
+                        count: current.count,
+                        start: guard.start,
+                        range: from..to,
+                        expected: &window,
+                        replacement: edit.inserted,
+                    },
+                )
+                .await?;
+
+            let count = current.count - (to - from) + inserted;
+            let collapsed = from + inserted;
+            window.replace_range(first..last, edit.inserted);
+            caret = shifted(caret, from..to, inserted);
+            current = guard.settled(field, token, &window, count).await?;
+            if current.range() != (collapsed..collapsed) {
+                return Err(PlatformError::Changed);
+            }
+            applied += 1;
+        }
+        Ok(())
+    }
+    .await;
+
+    let error = match result {
+        Ok(()) => {
+            if applied > 0
+                && caret != current.caret
+                && field.write_revision(token).await.is_ok()
+                && guard.check(field, &window).await.is_ok_and(|state| {
+                    state.count == current.count && state.range() == current.range()
+                })
+            {
+                let _ = field.select(caret..caret).await;
+            }
+            None
+        }
+        Err(error) => {
+            if applied == 0 {
+                return Err(error);
+            }
+            Some(error)
+        }
+    };
+    Ok(ReplaceOutcome { applied, error })
+}
+
+#[derive(Clone, Copy)]
+struct SnapshotGuard<'a> {
+    start: usize,
+    truncated: bool,
+    guard: ReplaceGuard,
+    selection: Option<&'a Range<usize>>,
+}
+
+impl SnapshotGuard<'_> {
+    async fn check_initial(
+        self,
+        field: &impl CommitField,
+        expected: &str,
+    ) -> PlatformResult<FieldPosition> {
+        let state = self.check(field, expected).await?;
+        if self.guard == ReplaceGuard::Snapshot
+            && !selection_matches(
+                state.selection.as_ref(),
+                self.start,
+                expected,
+                self.selection,
+            )
+        {
+            return Err(PlatformError::Changed);
+        }
+        Ok(state)
+    }
+
+    async fn check(
+        self,
+        field: &impl CommitField,
+        expected: &str,
+    ) -> PlatformResult<FieldPosition> {
+        field.verify_focus().await?;
+        let state = field.position().await?;
+        let end = self
+            .start
+            .checked_add(expected.chars().count())
+            .ok_or(PlatformError::InvalidRange)?;
+        if state.caret > state.count
+            || state.range().end > state.count
+            || end > state.count
+            || (!self.truncated && (self.start != 0 || end != state.count))
+            || field.read_range(self.start..end).await? != expected
+        {
+            return Err(PlatformError::Changed);
+        }
+        field.verify_focus().await?;
+        Ok(state)
+    }
+
+    async fn apply_edit(
+        self,
+        field: &impl CommitField,
+        before: &FieldPosition,
+        mut request: CommitRequest<'_>,
+    ) -> PlatformResult<()> {
+        let picked = if request.replacement.is_empty() {
+            request.range.end..request.range.end
+        } else {
+            request.range.clone()
+        };
+        let revision = field.write_revision(request.token).await?;
+        let current = self.check(field, request.expected).await?;
+        if current.count != before.count || current.range() != before.range() {
+            return Err(PlatformError::Changed);
+        }
+        let moved = current.range() != picked;
+        request.min_revision = revision + u64::from(moved);
+        if moved {
+            field.select(picked.clone()).await?;
+        }
+
+        let result = self.commit(field, before, &picked, &request).await;
+        // Restore only if our selection is still there and no user input or
+        // focus change interrupted the write.
+        // A transport failure can leave a commit in flight. Moving the
+        // selection in that case could redirect it.
+        if result.is_err_and(|error| error != PlatformError::Unavailable)
+            && moved
+            && field.write_revision(request.token).await.is_ok()
+            && self
+                .check(field, request.expected)
+                .await
+                .is_ok_and(|state| state.count == before.count && state.range() == picked)
+        {
+            let _ = field.select(before.range()).await;
+        }
+        result
+    }
+
+    async fn commit(
+        self,
+        field: &impl CommitField,
+        before: &FieldPosition,
+        picked: &Range<usize>,
+        request: &CommitRequest<'_>,
+    ) -> PlatformResult<()> {
+        for attempt in 0..SETTLE_ATTEMPTS {
+            if attempt > 0 {
+                tokio::time::sleep(SETTLE_STEP).await;
+            }
+            field.write_revision(request.token).await?;
+            let state = self.check(field, request.expected).await?;
+            if state.count != before.count {
+                return Err(PlatformError::Changed);
+            }
+            if &state.range() == picked {
+                if field.try_commit(request).await? {
+                    return Ok(());
+                }
+            } else if state.range() != before.range() {
+                return Err(PlatformError::Changed);
+            }
+        }
+        Err(PlatformError::Changed)
+    }
+
+    async fn settled(
+        self,
+        field: &impl CommitField,
+        token: u64,
+        expected: &str,
+        count: usize,
+    ) -> PlatformResult<FieldPosition> {
+        for attempt in 0..SETTLE_ATTEMPTS {
+            if attempt > 0 {
+                tokio::time::sleep(SETTLE_STEP).await;
+            }
+            field.write_revision(token).await?;
+            match self.check(field, expected).await {
+                Ok(state) if state.count == count => return Ok(state),
+                Ok(_) | Err(PlatformError::Changed) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Err(PlatformError::Changed)
+    }
+}
+
+/// Does `live` (field character offsets) match `expected` (UTF-8 byte offsets clipped to `window`)?
+fn selection_matches(
+    live: Option<&Range<usize>>,
+    start: usize,
+    window: &str,
+    expected: Option<&Range<usize>>,
+) -> bool {
+    let clipped = live.and_then(|range| {
+        let end = start + window.chars().count();
+        let from = range.start.clamp(start, end) - start;
+        let to = range.end.clamp(start, end) - start;
+        (from < to).then(|| byte_offset(window, from)..byte_offset(window, to))
+    });
+    if live.is_some_and(|range| !range.is_empty()) && clipped.is_none() {
+        return false;
+    }
+    clipped.as_ref() == expected
+}
+
+/// Where a caret at `caret` goes when `removed` is replaced by `inserted` characters.
+fn shifted(caret: usize, removed: Range<usize>, inserted: usize) -> usize {
+    if caret >= removed.end {
+        caret - removed.len() + inserted
+    } else if caret > removed.start {
+        removed.start + inserted
+    } else {
+        caret
+    }
+}
+
+/// The smallest change that turns `old` into `new`: what to remove, where, and
+/// what to put there. Committing only that keeps the commit short and leaves the
+/// rest of a rich editor's text, and its formatting, alone.
+struct Edit<'old, 'new> {
+    /// Bytes into `old`.
+    start: usize,
+    removed: &'old str,
+    inserted: &'new str,
+}
+
+fn minimal_edit<'old, 'new>(old: &'old str, new: &'new str) -> Edit<'old, 'new> {
+    let mut prefix = old
+        .bytes()
+        .zip(new.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    prefix = floor_boundary(old, prefix);
+    prefix = floor_boundary(new, prefix);
+    let mut suffix = old.as_bytes()[prefix..]
+        .iter()
+        .rev()
+        .zip(new.as_bytes()[prefix..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    while suffix > 0
+        && !(old.is_char_boundary(old.len() - suffix) && new.is_char_boundary(new.len() - suffix))
+    {
+        suffix -= 1;
+    }
+    Edit {
+        start: prefix,
+        removed: &old[prefix..old.len() - suffix],
+        inserted: &new[prefix..new.len() - suffix],
+    }
+}
+
+fn char_offset(text: &str, byte: usize) -> usize {
+    text[..byte].chars().count()
+}
+
+/// The byte offset of the `chars`th character, or the end of the text.
+fn byte_offset(text: &str, chars: usize) -> usize {
+    text.char_indices()
+        .nth(chars)
+        .map_or(text.len(), |(byte, _)| byte)
+}
+
+fn floor_boundary(text: &str, mut index: usize) -> usize {
+    index = index.min(text.len());
+    while !text.is_char_boundary(index) {
+        index -= 1;
+    }
+    index
+}
+
+fn ceil_boundary(text: &str, mut index: usize) -> usize {
+    index = index.min(text.len());
+    while !text.is_char_boundary(index) {
+        index += 1;
+    }
+    index
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use gram_core::Correction;
+    use gram_core::platform::FieldId;
+
+    use super::*;
+
+    async fn capped(text: &str, caret: usize, selection: Option<Range<usize>>) -> TextSnapshot {
+        let mut bytes_read = 0;
+        let result = snapshot(
+            FieldPosition {
+                count: text.chars().count(),
+                caret,
+                selection,
+            },
+            |range| {
+                let read = &text[byte_offset(text, range.start)..byte_offset(text, range.end)];
+                bytes_read += read.len();
+                std::future::ready(Ok(read.to_owned()))
+            },
+        )
+        .await
+        .unwrap();
+        assert!(bytes_read <= READ_CAP, "AT-SPI returned {bytes_read} bytes");
+        result
+    }
+
+    async fn fake_snapshot(fake: &Fake) -> TextSnapshot {
+        let position = fake.position().await.unwrap();
+        capped(&fake.text(), position.caret, position.selection).await
+    }
+
+    #[test]
+    fn chromium_and_electron_commit_and_other_toolkits_write_themselves() {
+        assert_eq!(Route::for_toolkit("Chromium"), Route::Commit);
+        assert_eq!(Route::for_toolkit("chromium"), Route::Commit);
+        for other in ["gtk", "GTK", "Qt", "Gecko", "", "Chromium Embedded"] {
+            assert_eq!(Route::for_toolkit(other), Route::Toolkit, "{other}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_short_field_is_read_whole() {
+        let snapshot = capped("teh dog", 7, Some(0..3)).await;
+        assert_eq!(snapshot.text, "teh dog");
+        assert_eq!(snapshot.start, 0);
+        assert!(!snapshot.truncated);
+        assert_eq!(snapshot.selection, Some(0..3));
+    }
+
+    #[tokio::test]
+    async fn a_selection_is_reported_in_bytes_of_the_text_not_characters() {
+        // "é" is two bytes: characters 5..8 are bytes 6..9.
+        let snapshot = capped("café teh dog", 11, Some(5..8)).await;
+        assert_eq!(&snapshot.text[snapshot.selection.unwrap()], "teh");
+    }
+
+    #[tokio::test]
+    async fn a_field_over_the_cap_is_cut_to_about_four_thousand_bytes() {
+        let text = "word ".repeat(1500); // 7500 bytes
+        let snapshot = capped(&text, text.chars().count(), None).await;
+        assert!(snapshot.truncated);
+        assert!(snapshot.text.len() <= READ_CAP);
+        assert!(snapshot.text.len() > READ_CAP - 2 * BREAK_REACH);
+        assert_eq!(
+            &text[snapshot.start..snapshot.start + snapshot.text.len()],
+            snapshot.text
+        );
+    }
+
+    #[tokio::test]
+    async fn the_window_follows_the_caret_and_never_cuts_a_word() {
+        // The caret sits in the middle of 9000 bytes of numbered words.
+        let text: String = (0..1500).map(|n| format!("w{n:04} ")).collect();
+        let caret = 4500;
+        let snapshot = capped(&text, caret, None).await;
+        assert!(snapshot.truncated);
+        assert!(snapshot.start > 0 && snapshot.start + snapshot.text.len() < text.len());
+        assert!(snapshot.start <= caret && caret <= snapshot.start + snapshot.text.len());
+        // Starts after a space and ends before one: only whole words.
+        assert!(text[..snapshot.start].ends_with(' '));
+        assert!(text[snapshot.start + snapshot.text.len()..].starts_with(' '));
+    }
+
+    #[tokio::test]
+    async fn a_window_at_the_end_of_the_field_still_fills_the_cap() {
+        let text = "word ".repeat(1500);
+        let snapshot = capped(&text, text.chars().count(), None).await;
+        assert!(snapshot.start + snapshot.text.len() >= text.len() - BREAK_REACH);
+    }
+
+    #[tokio::test]
+    async fn a_selection_starts_the_window_and_is_clipped_to_it() {
+        let text = "word ".repeat(1500);
+        let snapshot = capped(&text, 100, Some(10..7000)).await;
+        assert!(snapshot.truncated);
+        assert_eq!(snapshot.start, 10);
+        assert_eq!(snapshot.selection, Some(0..snapshot.text.len()));
+    }
+
+    #[tokio::test]
+    async fn trimming_a_capped_window_keeps_the_users_selection() {
+        let text = format!(
+            "{}abc{} {}",
+            "x".repeat(1001),
+            "x".repeat(7),
+            "x".repeat(3988)
+        );
+        let snapshot = capped(&text, 1003, Some(1001..1003)).await;
+        assert!(snapshot.truncated);
+        assert_eq!(&snapshot.text[snapshot.selection.unwrap()], "ab");
+    }
+
+    #[tokio::test]
+    async fn the_window_never_splits_a_character() {
+        let text = "é".repeat(4000); // 8000 bytes
+        let snapshot = capped(&text, 2000, None).await;
+        assert!(snapshot.truncated);
+        assert!(snapshot.text.len() <= READ_CAP);
+        assert!(snapshot.text.chars().all(|c| c == 'é'));
+    }
+
+    #[test]
+    fn a_smallest_edit_keeps_what_both_texts_share() {
+        let edit = minimal_edit("a recieve b", "a receive b");
+        assert_eq!((edit.start, edit.removed, edit.inserted), (5, "ie", "ei"));
+
+        let edit = minimal_edit("teh dog", "the dog");
+        assert_eq!((edit.start, edit.removed, edit.inserted), (1, "eh", "he"));
+
+        let edit = minimal_edit("same", "same");
+        assert_eq!((edit.removed, edit.inserted), ("", ""));
+
+        let edit = minimal_edit("ab", "abc");
+        assert_eq!((edit.start, edit.removed, edit.inserted), (2, "", "c"));
+    }
+
+    #[test]
+    fn a_smallest_edit_never_splits_a_character() {
+        // "é" and "è" share their first byte.
+        let edit = minimal_edit("é", "è");
+        assert_eq!((edit.removed, edit.inserted), ("é", "è"));
+        let edit = minimal_edit("aé", "aè b");
+        assert_eq!((edit.removed, edit.inserted), ("é", "è b"));
+    }
+
+    #[test]
+    fn a_caret_moves_with_the_edit_before_it() {
+        assert_eq!(shifted(20, 5..8, 3), 20);
+        assert_eq!(shifted(20, 5..8, 5), 22);
+        assert_eq!(shifted(20, 5..8, 1), 18);
+        assert_eq!(shifted(6, 5..8, 4), 9); // inside the edit: after the new text
+        assert_eq!(shifted(2, 5..8, 4), 2); // before it: unchanged
+    }
+
+    /// An in-memory Chromium field with an add-on that behaves like the real one.
+    struct Fake {
+        state: Mutex<State>,
+    }
+
+    struct State {
+        text: String,
+        caret: usize,
+        selection: Option<Range<usize>>,
+        focused: bool,
+        calls: Vec<String>,
+        /// Commits are shown only after this many reads, as an app shows them late.
+        show_after_reads: usize,
+        pending: Option<(String, usize)>,
+        refuse_commit: Option<PlatformError>,
+        type_after_select: bool,
+        styled: Option<Range<usize>>,
+        interrupt_after: Option<usize>,
+        unfocus_on_select_after: Option<usize>,
+        writes: usize,
+        caret_after_commit: Option<usize>,
+    }
+
+    impl Fake {
+        fn new(text: &str, caret: usize) -> Self {
+            Self {
+                state: Mutex::new(State {
+                    text: text.into(),
+                    caret,
+                    selection: None,
+                    focused: true,
+                    calls: Vec::new(),
+                    show_after_reads: 0,
+                    pending: None,
+                    refuse_commit: None,
+                    type_after_select: false,
+                    styled: None,
+                    interrupt_after: None,
+                    unfocus_on_select_after: None,
+                    writes: 0,
+                    caret_after_commit: None,
+                }),
+            }
+        }
+
+        fn text(&self) -> String {
+            self.state.lock().unwrap().text.clone()
+        }
+
+        fn calls(&self) -> Vec<String> {
+            self.state.lock().unwrap().calls.clone()
+        }
+    }
+
+    impl CommitField for Fake {
+        async fn verify_focus(&self) -> PlatformResult<()> {
+            if self.state.lock().unwrap().focused {
+                Ok(())
+            } else {
+                Err(PlatformError::Changed)
+            }
+        }
+
+        async fn position(&self) -> PlatformResult<FieldPosition> {
+            let mut state = self.state.lock().unwrap();
+            if let Some((text, remaining)) = state.pending.take() {
+                if remaining == 0 {
+                    state.text = text;
+                } else {
+                    state.pending = Some((text, remaining - 1));
+                }
+            }
+            Ok(FieldPosition {
+                count: state.text.chars().count(),
+                caret: state.caret,
+                selection: state.selection.clone(),
+            })
+        }
+
+        async fn read_range(&self, range: Range<usize>) -> PlatformResult<String> {
+            let state = self.state.lock().unwrap();
+            Ok(state.text
+                [byte_offset(&state.text, range.start)..byte_offset(&state.text, range.end)]
+                .into())
+        }
+
+        async fn select(&self, range: Range<usize>) -> PlatformResult<()> {
+            let mut state = self.state.lock().unwrap();
+            state
+                .calls
+                .push(format!("select {}..{}", range.start, range.end));
+            state.caret = range.end;
+            state.selection = (!range.is_empty()).then_some(range);
+            if state.unfocus_on_select_after == Some(state.writes) {
+                state.focused = false;
+            }
+            if std::mem::take(&mut state.type_after_select) {
+                state.text.push('!');
+                state.caret = state.text.chars().count();
+                state.selection = None;
+            }
+            Ok(())
+        }
+
+        async fn begin_write(&self) -> PlatformResult<u64> {
+            self.verify_focus().await?;
+            Ok(1)
+        }
+
+        async fn write_revision(&self, _token: u64) -> PlatformResult<u64> {
+            self.verify_focus().await?;
+            let state = self.state.lock().unwrap();
+            if state.interrupt_after == Some(state.writes) {
+                return Err(PlatformError::Changed);
+            }
+            Ok(2)
+        }
+
+        async fn try_commit(&self, request: &CommitRequest<'_>) -> PlatformResult<bool> {
+            let mut state = self.state.lock().unwrap();
+            let from = byte_offset(&state.text, request.range.start);
+            let to = byte_offset(&state.text, request.range.end);
+            let removed = &state.text[from..to];
+            let replacement = request.replacement;
+            let call = format!("commit {removed:?} -> {replacement:?}");
+            state.calls.push(call);
+            if let Some(error) = state.refuse_commit {
+                return Err(error);
+            }
+            let mut text = state.text.clone();
+            text.replace_range(from..to, replacement);
+            if state.styled.as_ref().is_some_and(|style| {
+                request.range.start < style.end && request.range.end > style.start
+            }) {
+                state.styled = None;
+            }
+            state.caret = state
+                .caret_after_commit
+                .take()
+                .unwrap_or(request.range.start + replacement.chars().count());
+            state.selection = None;
+            state.writes += 1;
+            state.pending = Some((text, state.show_after_reads));
+            if state.show_after_reads == 0 {
+                state.text = state.pending.take().unwrap().0;
+            }
+            Ok(true)
+        }
+    }
+
+    async fn replace_one(
+        field: &Fake,
+        expected: &TextSnapshot,
+        range: Range<usize>,
+        replacement: &str,
+    ) -> PlatformResult<ReplaceOutcome> {
+        replace_edits(field, expected, &[Correction::new(range, replacement)]).await
+    }
+
+    async fn replace_edits(
+        field: &Fake,
+        expected: &TextSnapshot,
+        edits: &[Correction],
+    ) -> PlatformResult<ReplaceOutcome> {
+        replace_with_guard(field, expected, ReplaceGuard::Snapshot, edits).await
+    }
+
+    async fn replace_with_guard(
+        field: &Fake,
+        expected: &TextSnapshot,
+        guard: ReplaceGuard,
+        edits: &[Correction],
+    ) -> PlatformResult<ReplaceOutcome> {
+        replace(
+            field,
+            GuardedReplace {
+                field: &FieldId("chromium".into()),
+                expected,
+                guard,
+                edits,
+            },
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn one_replace_keeps_the_formatting_between_corrections() {
+        let fake = Fake::new("teh dog and recieve it", 22);
+        fake.state.lock().unwrap().styled = Some(4..7);
+        let expected = fake_snapshot(&fake).await;
+        assert_eq!(
+            replace_edits(
+                &fake,
+                &expected,
+                &[
+                    Correction::new(0..3, "the"),
+                    Correction::new(12..19, "receive")
+                ],
+            )
+            .await,
+            Ok(ReplaceOutcome::complete(2)),
+        );
+
+        assert_eq!(fake.text(), "the dog and receive it");
+        assert_eq!(fake.state.lock().unwrap().styled, Some(4..7));
+    }
+
+    #[tokio::test]
+    async fn an_interrupted_batch_reports_the_prefix_it_sent() {
+        let fake = Fake::new("teh dog and recieve it", 22);
+        let expected = fake_snapshot(&fake).await;
+        fake.state.lock().unwrap().unfocus_on_select_after = Some(1);
+
+        assert_eq!(
+            replace_edits(
+                &fake,
+                &expected,
+                &[
+                    Correction::new(0..3, "the"),
+                    Correction::new(12..19, "receive")
+                ],
+            )
+            .await,
+            Ok(ReplaceOutcome {
+                applied: 1,
+                error: Some(PlatformError::Changed),
+            }),
+        );
+        assert_eq!(fake.text(), "the dog and recieve it");
+    }
+
+    #[tokio::test]
+    async fn length_changes_shift_later_edits_and_their_inverse() {
+        let fake = Fake::new("ab dog 🐶!", 9);
+        let expected = fake_snapshot(&fake).await;
+
+        assert_eq!(
+            replace_edits(
+                &fake,
+                &expected,
+                &[Correction::new(1..1, "é"), Correction::new(7..11, "")],
+            )
+            .await,
+            Ok(ReplaceOutcome::complete(2)),
+        );
+        assert_eq!(fake.text(), "aéb dog !");
+        let after = fake_snapshot(&fake).await;
+
+        assert_eq!(
+            replace_edits(
+                &fake,
+                &after,
+                &[Correction::new(1..3, ""), Correction::new(9..9, "🐶")],
+            )
+            .await,
+            Ok(ReplaceOutcome::complete(2)),
+        );
+        assert_eq!(fake.text(), "ab dog 🐶!");
+    }
+
+    #[tokio::test]
+    async fn a_commit_the_app_shows_late_is_waited_for() {
+        let fake = Fake::new("teh dog", 7);
+        fake.state.lock().unwrap().show_after_reads = 3;
+        let expected = fake_snapshot(&fake).await;
+        replace_one(&fake, &expected, 0..3, "the").await.unwrap();
+        assert_eq!(fake.text(), "the dog");
+    }
+
+    #[tokio::test]
+    async fn typing_after_selection_cancels_an_insertion() {
+        let fake = Fake::new("dog", 3);
+        let expected = fake_snapshot(&fake).await;
+        fake.state.lock().unwrap().type_after_select = true;
+
+        let result = replace_one(&fake, &expected, 0..0, "a ").await;
+
+        assert_eq!(result, Err(PlatformError::Changed));
+        assert_eq!(fake.text(), "dog!");
+        assert_eq!(fake.state.lock().unwrap().caret, 4);
+    }
+
+    #[tokio::test]
+    async fn a_field_that_changed_since_the_read_is_left_alone() {
+        let fake = Fake::new("teh dog", 7);
+        let expected = fake_snapshot(&fake).await;
+        fake.state.lock().unwrap().text = "teh dogs".into();
+
+        let result = replace_one(&fake, &expected, 0..3, "the").await;
+
+        assert_eq!(result, Err(PlatformError::Changed));
+        assert!(fake.calls().is_empty(), "nothing was selected or committed");
+        assert_eq!(fake.text(), "teh dogs");
+    }
+
+    #[tokio::test]
+    async fn a_field_that_lost_focus_is_left_alone() {
+        let fake = Fake::new("teh dog", 7);
+        let expected = fake_snapshot(&fake).await;
+        fake.state.lock().unwrap().focused = false;
+
+        let result = replace_one(&fake, &expected, 0..3, "the").await;
+
+        assert_eq!(result, Err(PlatformError::Changed));
+        assert!(fake.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_refused_commit_gives_the_selection_back() {
+        let fake = Fake::new("teh dog", 7);
+        fake.state.lock().unwrap().refuse_commit = Some(PlatformError::Changed);
+        let expected = fake_snapshot(&fake).await;
+
+        let result = replace_one(&fake, &expected, 0..3, "the").await;
+
+        assert_eq!(result, Err(PlatformError::Changed));
+        assert_eq!(fake.text(), "teh dog");
+        assert_eq!(fake.calls().last().map(String::as_str), Some("select 7..7"));
+    }
+
+    #[tokio::test]
+    async fn a_user_selection_comes_back_after_a_refused_commit() {
+        let fake = Fake::new("teh dog", 3);
+        fake.state.lock().unwrap().selection = Some(0..3);
+        fake.state.lock().unwrap().refuse_commit = Some(PlatformError::Changed);
+        let expected = fake_snapshot(&fake).await;
+
+        let _ = replace_one(&fake, &expected, 0..3, "the").await;
+
+        assert_eq!(fake.state.lock().unwrap().selection, Some(0..3));
+    }
+
+    #[tokio::test]
+    async fn a_capped_read_writes_at_its_offset_in_the_whole_field() {
+        let text = format!("{}teh dog {}", "é 🐶 ".repeat(1200), "word ".repeat(1200));
+        let fake = Fake::new(&text, 4800);
+        let expected = fake_snapshot(&fake).await;
+        assert!(expected.truncated && expected.start > 0);
+        let at = expected.text.find("teh").unwrap();
+
+        replace_one(&fake, &expected, at..at + 3, "the")
+            .await
+            .unwrap();
+
+        assert_eq!(fake.text(), text.replacen("teh dog", "the dog", 1));
+    }
+
+    #[tokio::test]
+    async fn text_outside_a_capped_read_may_change_without_stopping_the_write() {
+        // gram guards what it read. The unread end is not its to guard.
+        let text = format!("teh dog {}", "word ".repeat(1500));
+        let fake = Fake::new(&text, 0);
+        let expected = fake_snapshot(&fake).await;
+        assert!(expected.truncated);
+        fake.state.lock().unwrap().text.push_str("more");
+
+        replace_one(&fake, &expected, 0..3, "the").await.unwrap();
+
+        assert!(fake.text().starts_with("the dog "));
+    }
+
+    #[tokio::test]
+    async fn the_undo_of_a_write_is_one_commit_too() {
+        let fake = Fake::new("teh dog", 7);
+        let expected = fake_snapshot(&fake).await;
+        replace_one(&fake, &expected, 0..3, "the").await.unwrap();
+        let after = fake_snapshot(&fake).await;
+
+        replace_one(&fake, &after, 0..3, "teh").await.unwrap();
+
+        assert_eq!(fake.text(), "teh dog");
+        assert_eq!(
+            fake.calls()
+                .iter()
+                .filter(|c| c.starts_with("commit"))
+                .count(),
+            2
+        );
+    }
+
+    #[tokio::test]
+    async fn a_replacement_with_a_line_break_is_allowed_but_a_null_or_cr_is_not() {
+        let fake = Fake::new("teh\ndog", 7);
+        let expected = fake_snapshot(&fake).await;
+        replace_one(&fake, &expected, 0..7, "the\ndog")
+            .await
+            .unwrap();
+        assert_eq!(fake.text(), "the\ndog");
+
+        let expected = fake_snapshot(&fake).await;
+        for bad in ["a\0b", "a\rb"] {
+            let result = replace_one(&fake, &expected, 0..7, bad).await;
+            assert_eq!(result, Err(PlatformError::InvalidRange));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_replacement_equal_to_the_text_writes_nothing() {
+        let fake = Fake::new("same text", 9);
+        let expected = fake_snapshot(&fake).await;
+        replace_one(&fake, &expected, 0..4, "same").await.unwrap();
+        assert!(fake.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_single_edit_that_fails_to_settle_or_lands_at_wrong_caret_is_an_error() {
+        let fake = Fake::new("teh dog", 7);
+        let expected = fake_snapshot(&fake).await;
+        fake.state.lock().unwrap().interrupt_after = Some(1);
+        assert_eq!(
+            replace_one(&fake, &expected, 0..3, "the").await,
+            Err(PlatformError::Changed)
+        );
+
+        let fake = Fake::new("teh dog", 7);
+        let expected = fake_snapshot(&fake).await;
+        fake.state.lock().unwrap().caret_after_commit = Some(0);
+        assert_eq!(
+            replace_one(&fake, &expected, 0..3, "the").await,
+            Err(PlatformError::Changed)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_second_edit_failing_after_commit_reports_one_applied_and_the_error() {
+        let fake = Fake::new("teh dog and recieve it", 22);
+        let expected = fake_snapshot(&fake).await;
+        fake.state.lock().unwrap().interrupt_after = Some(2);
+
+        let result = replace_edits(
+            &fake,
+            &expected,
+            &[
+                Correction::new(0..3, "the"),
+                Correction::new(12..19, "receive"),
+            ],
+        )
+        .await;
+
+        assert_eq!(
+            result,
+            Ok(ReplaceOutcome {
+                applied: 1,
+                error: Some(PlatformError::Changed),
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn snapshot_guard_rejects_a_changed_selection_while_text_only_allows_it() {
+        let fake = Fake::new("teh dog", 7);
+        let expected = fake_snapshot(&fake).await;
+        fake.state.lock().unwrap().selection = Some(0..3);
+
+        assert_eq!(
+            replace_one(&fake, &expected, 0..3, "the").await,
+            Err(PlatformError::Changed)
+        );
+        assert!(fake.calls().is_empty());
+
+        assert_eq!(
+            replace_with_guard(
+                &fake,
+                &expected,
+                ReplaceGuard::TextOnly,
+                &[Correction::new(0..3, "the")],
+            )
+            .await,
+            Ok(ReplaceOutcome::complete(1))
+        );
+    }
+
+    #[tokio::test]
+    async fn snapshot_guard_clips_a_capped_selection_and_rejects_selection_outside_the_window() {
+        let text = "word ".repeat(1500);
+        let fake = Fake::new(&text, 100);
+        fake.state.lock().unwrap().selection = Some(10..7000);
+        let expected = fake_snapshot(&fake).await;
+        assert!(expected.truncated);
+        assert_eq!(expected.selection, Some(0..expected.text.len()));
+
+        // Matching clipped selection succeeds.
+        assert_eq!(
+            replace_one(&fake, &expected, 0..4, "WORD").await,
+            Ok(ReplaceOutcome::complete(1))
+        );
+
+        // Selection outside the read window when snapshot expected None is rejected.
+        let fake = Fake::new(&text, 7500);
+        let expected = fake_snapshot(&fake).await;
+        assert!(expected.start > 10 && expected.selection.is_none());
+        fake.state.lock().unwrap().selection = Some(0..4);
+        assert_eq!(
+            replace_one(&fake, &expected, 0..4, "WORD").await,
+            Err(PlatformError::Changed)
+        );
+    }
+}

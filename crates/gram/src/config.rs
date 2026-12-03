@@ -1,0 +1,606 @@
+//! `~/.config/gram/config.toml`: the source of truth for the Blocklist and the Dictionary.
+//!
+//! The file holds only what the user chose. A key that is missing means the default; keys gram
+//! does not know are ignored and kept when gram saves. Errors never quote the file, which may
+//! hold the user's words.
+
+use std::{
+    ffi::OsString,
+    fmt, fs, io,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::{Arc, RwLock},
+};
+
+use futures::channel::mpsc;
+use gram_core::{Config, DEFAULT_BLOCKLIST, Pause, app_ids_match, is_protectable_word};
+use gram_shell::{RewriteChoice, SettingsChange};
+use inotify::{Inotify, WatchMask};
+use serde::Deserialize;
+use toml_edit::{Array, DocumentMut, Item, Table, Value};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigError(String);
+
+impl fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ConfigError {}
+
+#[derive(Deserialize)]
+struct File {
+    blocklist: Option<Vec<String>>,
+    dictionary: Option<Vec<String>>,
+    general: Option<General>,
+    always_on: Option<AlwaysOn>,
+}
+
+#[derive(Deserialize)]
+struct General {
+    launch_at_login: Option<bool>,
+    sounds: Option<bool>,
+    update_check: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct AlwaysOn {
+    enabled: Option<bool>,
+    pause_ms: Option<u32>,
+}
+
+/// The config path for the given `XDG_CONFIG_HOME` and `HOME` values.
+pub fn path_from(xdg_config_home: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
+    gram_linux::xdg_dir_from(xdg_config_home, home, ".config")
+        .map(|base| base.join("gram").join("config.toml"))
+}
+
+pub fn default_path() -> Option<PathBuf> {
+    path_from(
+        std::env::var_os("XDG_CONFIG_HOME"),
+        std::env::var_os("HOME"),
+    )
+}
+
+pub fn parse(text: &str) -> Result<Config, ConfigError> {
+    parse_snapshot(text).map(|snapshot| snapshot.core)
+}
+
+/// One validated snapshot of `config.toml` shared by the core and the Rewrite Providers.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ValidatedConfig {
+    pub core: Config,
+    pub rewrite: RewriteFields,
+}
+
+/// Thread-safe handle to the last valid [`ValidatedConfig`].
+#[derive(Clone, Default)]
+pub struct SharedConfig(Arc<RwLock<ValidatedConfig>>);
+
+impl SharedConfig {
+    pub fn new(initial: ValidatedConfig) -> Self {
+        Self(Arc::new(RwLock::new(initial)))
+    }
+
+    pub fn get(&self) -> ValidatedConfig {
+        self.0
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+
+    pub fn set(&self, next: ValidatedConfig) {
+        *self.0.write().unwrap_or_else(|error| error.into_inner()) = next;
+    }
+}
+
+/// Parse and validate both core settings and `[rewrite]` settings together.
+/// Any error rejects the whole file so core and Providers never split across configs.
+pub fn parse_snapshot(text: &str) -> Result<ValidatedConfig, ConfigError> {
+    let file: File = toml::from_str(text).map_err(|error| {
+        let line = error
+            .span()
+            .map(|span| text[..span.start.min(text.len())].matches('\n').count() + 1);
+        ConfigError(match line {
+            Some(line) => format!("config.toml is not valid (line {line})"),
+            None => "config.toml is not valid".into(),
+        })
+    })?;
+    let mut config = Config::default();
+    if let Some(blocklist) = file.blocklist {
+        config.blocklist = blocklist.into_iter().collect();
+    }
+    if let Some(dictionary) = file.dictionary {
+        config.dictionary = dictionary
+            .into_iter()
+            .map(|word| word.to_lowercase())
+            .collect();
+    }
+    if let Some(general) = file.general {
+        config.launch_at_login = general.launch_at_login.unwrap_or(config.launch_at_login);
+        config.sounds = general.sounds.unwrap_or(config.sounds);
+        config.update_check = general.update_check.unwrap_or(config.update_check);
+    }
+    if let Some(always_on) = file.always_on {
+        config.always_on = always_on.enabled.unwrap_or(config.always_on);
+        if let Some(millis) = always_on.pause_ms {
+            config.pause = Pause::from_millis(millis)
+                .ok_or_else(|| ConfigError("always_on.pause_ms must be 500, 700 or 1200".into()))?;
+        }
+    }
+    let rewrite = rewrite_from(text)?;
+    Ok(ValidatedConfig {
+        core: config,
+        rewrite,
+    })
+}
+
+/// Load the full validated snapshot; a missing file is the default snapshot.
+pub fn load_snapshot(path: &Path) -> Result<ValidatedConfig, ConfigError> {
+    match read(path)? {
+        Some(text) => parse_snapshot(&text),
+        None => Ok(ValidatedConfig::default()),
+    }
+}
+
+/// The Rewrite settings in `text`. A key written under `[rewrite]` is ignored.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RewriteFields {
+    pub provider: RewriteChoice,
+    pub endpoint: String,
+    pub model: String,
+    pub idle_minutes: u64,
+}
+
+impl Default for RewriteFields {
+    fn default() -> Self {
+        Self {
+            provider: RewriteChoice::Local,
+            endpoint: String::new(),
+            model: String::new(),
+            idle_minutes: 15,
+        }
+    }
+}
+
+pub fn rewrite_from(text: &str) -> Result<RewriteFields, ConfigError> {
+    #[derive(Deserialize)]
+    struct File {
+        rewrite: Option<Section>,
+    }
+    #[derive(Default, Deserialize)]
+    struct Section {
+        provider: Option<String>,
+        endpoint: Option<String>,
+        model: Option<String>,
+        idle_minutes: Option<u64>,
+    }
+    let file: File =
+        toml::from_str(text).map_err(|_| ConfigError("config.toml is not valid".into()))?;
+    let section = file.rewrite.unwrap_or_default();
+    let provider = match section.provider.as_deref() {
+        None => RewriteChoice::Local,
+        Some(name) => RewriteChoice::parse(name)
+            .ok_or_else(|| ConfigError("rewrite.provider is not a known provider".into()))?,
+    };
+    Ok(RewriteFields {
+        provider,
+        endpoint: section.endpoint.unwrap_or_default(),
+        model: section.model.unwrap_or_default(),
+        idle_minutes: section.idle_minutes.unwrap_or(15),
+    })
+}
+
+fn read(path: &Path) -> Result<Option<String>, ConfigError> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(ConfigError("config.toml cannot be read".into())),
+    }
+}
+
+/// Load the file; a missing file is the default config.
+pub fn load(path: &Path) -> Result<Config, ConfigError> {
+    match read(path)? {
+        Some(text) => parse(&text),
+        None => Ok(Config::default()),
+    }
+}
+
+fn folder_of(path: &Path) -> &Path {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
+fn lock_folder(path: &Path) -> Result<gram_linux::ParentLock, ConfigError> {
+    gram_linux::lock_parent(path).map_err(|_| ConfigError("config.toml cannot be written".into()))
+}
+
+/// Write one Settings change, preserving other keys and comments. The file must be valid
+/// before editing it. The watcher only sees the completed write.
+pub fn save(path: &Path, change: SettingsChange) -> Result<(), ConfigError> {
+    let _lock = lock_folder(path)?;
+    save_locked(path, change)
+}
+
+fn save_locked(path: &Path, change: SettingsChange) -> Result<(), ConfigError> {
+    let original = read(path)?;
+    let text = original.as_deref().unwrap_or_default();
+    parse(text)?;
+    let mut document = text
+        .parse::<DocumentMut>()
+        .map_err(|_| ConfigError("config.toml is not valid".into()))?;
+
+    let edited = match change {
+        SettingsChange::LaunchAtLogin(on) => {
+            set_in(&mut document, "general", "launch_at_login", on.into())?
+        }
+        SettingsChange::Sounds(on) => set_in(&mut document, "general", "sounds", on.into())?,
+        SettingsChange::UpdateCheck(on) => {
+            set_in(&mut document, "general", "update_check", on.into())?
+        }
+        SettingsChange::AlwaysOn(on) => set_in(&mut document, "always_on", "enabled", on.into())?,
+        SettingsChange::Pause(pause) => set_in(
+            &mut document,
+            "always_on",
+            "pause_ms",
+            i64::from(pause.millis()).into(),
+        )?,
+        SettingsChange::AddDictionaryWord(word) => {
+            let word = dictionary_word(&word)?.to_lowercase();
+            edit_list(&mut document, "dictionary", &[], |entries| {
+                add_entry(entries, word)
+            })?
+        }
+        SettingsChange::RemoveDictionaryWord(word) => {
+            let word = word.trim().to_lowercase();
+            edit_list(&mut document, "dictionary", &[], |entries| {
+                remove_entries(entries, &[word])
+            })?
+        }
+        SettingsChange::AddBlockedApp(app) => {
+            let app = app_id(&app)?.to_lowercase();
+            edit_list(&mut document, "blocklist", &DEFAULT_BLOCKLIST, |entries| {
+                add_entry(entries, app)
+            })?
+        }
+        SettingsChange::RemoveBlockedApps(apps) => {
+            edit_list(&mut document, "blocklist", &DEFAULT_BLOCKLIST, |entries| {
+                remove_entries(entries, &apps)
+            })?
+        }
+        SettingsChange::RewriteProvider(provider) => {
+            set_in(&mut document, "rewrite", "provider", provider.id().into())?
+        }
+        SettingsChange::RewriteEndpoint(endpoint) => {
+            set_text(&mut document, "rewrite", "endpoint", &endpoint)?
+        }
+        SettingsChange::RewriteModel(model) => set_text(&mut document, "rewrite", "model", &model)?,
+        SettingsChange::IdleMinutes(minutes) => set_in(
+            &mut document,
+            "rewrite",
+            "idle_minutes",
+            i64::try_from(minutes).unwrap_or(i64::MAX).into(),
+        )?,
+        // The key never goes into this file. The caller stores it elsewhere.
+        SettingsChange::StoreApiKey(_, _) | SettingsChange::StoreApiKeyInFile(_, _) => {
+            return Err(ConfigError("An API key is not saved in config.toml".into()));
+        }
+        SettingsChange::DeleteLocalModel => {
+            return Err(ConfigError(
+                "Deleting the model does not change config.toml".into(),
+            ));
+        }
+        SettingsChange::InstallUpdate(_) => {
+            return Err(ConfigError(
+                "Installing an update does not change config.toml".into(),
+            ));
+        }
+    };
+    if !edited {
+        return Ok(());
+    }
+
+    let folder = folder_of(path);
+    let write = || -> io::Result<tempfile::NamedTempFile> {
+        fs::create_dir_all(folder)?;
+        let mut temporary = tempfile::NamedTempFile::new_in(folder)?;
+        write!(temporary, "{document}")?;
+        Ok(temporary)
+    };
+    let write_error = || ConfigError("config.toml cannot be written".into());
+    let temporary = write().map_err(|_| write_error())?;
+    if read(path)? != original {
+        return Err(ConfigError(
+            "config.toml changed during the save. Try again.".into(),
+        ));
+    }
+    temporary.persist(path).map_err(|_| write_error())?;
+    Ok(())
+}
+
+/// Set a string key, or remove it when the text is empty, so the default applies.
+fn set_text(
+    document: &mut DocumentMut,
+    section: &str,
+    key: &str,
+    text: &str,
+) -> Result<bool, ConfigError> {
+    let text = text.trim();
+    if text.is_empty() {
+        let Some(table) = document.get_mut(section).and_then(Item::as_table_like_mut) else {
+            return Ok(false);
+        };
+        return Ok(table.remove(key).is_some());
+    }
+    set_in(document, section, key, text.into())
+}
+
+/// Set `section.key`, keeping the comment beside an existing value. Always an edit.
+fn set_in(
+    document: &mut DocumentMut,
+    section: &str,
+    key: &str,
+    mut value: Value,
+) -> Result<bool, ConfigError> {
+    let table = document
+        .entry(section)
+        .or_insert(Item::Table(Table::new()))
+        .as_table_like_mut()
+        .ok_or_else(|| ConfigError(format!("{section} in config.toml is not a table")))?;
+    if let Some(existing) = table.get_mut(key).and_then(Item::as_value_mut) {
+        *value.decor_mut() = existing.decor().clone();
+        *existing = value;
+    } else {
+        table.insert(key, Item::Value(value));
+    }
+    Ok(true)
+}
+
+/// A Dictionary word: one that gram can protect in full. The error never quotes the input.
+fn dictionary_word(input: &str) -> Result<&str, ConfigError> {
+    let input = input.trim();
+    if input.is_empty() {
+        return Err(ConfigError("A Dictionary word cannot be empty".into()));
+    }
+    if input.contains(char::is_whitespace) {
+        return Err(ConfigError(
+            "A Dictionary word is one word, with no spaces".into(),
+        ));
+    }
+    if !is_protectable_word(input) {
+        return Err(ConfigError(
+            "A Dictionary word uses letters and digits, with ' or - between them".into(),
+        ));
+    }
+    Ok(input)
+}
+
+/// An app ID, as the platform names it. Window classes may hold spaces. The error never quotes
+/// the input.
+fn app_id(input: &str) -> Result<&str, ConfigError> {
+    let input = input.trim();
+    if input.is_empty() {
+        return Err(ConfigError("An app ID cannot be empty".into()));
+    }
+    if input.contains(char::is_control) {
+        return Err(ConfigError("An app ID is one line of text".into()));
+    }
+    Ok(input)
+}
+
+/// Edit the top-level list of strings `key`. A missing key starts as `built_in`, so the first
+/// edit of the Blocklist keeps the apps gram blocks without being told. `edit` says whether it
+/// changed anything; if not, the file is left as it is. Returns whether the file must be written.
+fn edit_list(
+    document: &mut DocumentMut,
+    key: &str,
+    built_in: &[&str],
+    edit: impl FnOnce(&mut Array) -> bool,
+) -> Result<bool, ConfigError> {
+    let not_a_list = || ConfigError(format!("{key} in config.toml is not a list"));
+    let mut array = match document.get(key) {
+        Some(item) => item.as_array().ok_or_else(not_a_list)?.clone(),
+        None => built_in.iter().copied().collect(),
+    };
+    let missing = document.get(key).is_none();
+    if !edit(&mut array) {
+        return Ok(false);
+    }
+    match document.get_mut(key) {
+        Some(item) => *item.as_array_mut().ok_or_else(not_a_list)? = array,
+        None => {
+            debug_assert!(missing);
+            document.insert(key, Item::Value(Value::Array(array)));
+        }
+    }
+    Ok(true)
+}
+
+fn entry_is(value: &Value, wanted: &str) -> bool {
+    value
+        .as_str()
+        .is_some_and(|entry| app_ids_match(entry, wanted))
+}
+
+/// Append `entry` unless the list has it already, by [`app_ids_match`]: the one rule for app
+/// IDs and Dictionary words alike.
+fn add_entry(entries: &mut Array, entry: String) -> bool {
+    if entries.iter().any(|existing| entry_is(existing, &entry)) {
+        return false;
+    }
+    entries.push(entry);
+    true
+}
+
+/// Remove every entry equal to one of `wanted`, ignoring case.
+fn remove_entries(entries: &mut Array, wanted: &[String]) -> bool {
+    let before = entries.len();
+    entries.retain(|entry| !wanted.iter().any(|wanted| entry_is(entry, wanted.trim())));
+    // Removing the first entry leaves the next one with the space that followed a comma.
+    if let Some(first) = entries.get_mut(0)
+        && first.decor().prefix().and_then(|prefix| prefix.as_str()) == Some(" ")
+    {
+        first.decor_mut().set_prefix("");
+    }
+    entries.len() != before
+}
+
+/// Flip `[general] sounds` in the file, as `gram mute` does. Returns whether sounds are now on.
+/// The read and the write happen under one lock, so two flips at once end where they began.
+/// The daemon's watcher applies the edit like any other.
+pub fn toggle_sounds(path: &Path) -> Result<bool, ConfigError> {
+    let _lock = lock_folder(path)?;
+    let on = !load(path)?.sounds;
+    save_locked(path, SettingsChange::Sounds(on))?;
+    Ok(on)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Update {
+    /// The config in force changed. Sent once at the start, too.
+    Changed(Config),
+    /// The file is not valid; the previous config stays in force. Sent once per bad content.
+    Invalid(ConfigError),
+    /// The file is valid again and holds the config already in force, so only the error goes.
+    Restored,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WatchUpdate {
+    /// Core settings changed, failed validation, or became valid again.
+    Update(Update),
+    /// Only `[rewrite]` changed while core settings stayed identical.
+    RewriteOnly,
+}
+
+/// Notices edits to the file by comparing its content, so editors that replace the file work.
+pub struct ConfigWatcher {
+    path: PathBuf,
+    seen: Option<Result<Option<String>, ConfigError>>,
+    in_force: ValidatedConfig,
+    invalid: bool,
+}
+
+impl ConfigWatcher {
+    pub fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            seen: None,
+            in_force: ValidatedConfig::default(),
+            invalid: false,
+        }
+    }
+
+    pub fn current(&self) -> &ValidatedConfig {
+        &self.in_force
+    }
+
+    pub fn poll(&mut self) -> Option<Update> {
+        match self.poll_snapshot()? {
+            WatchUpdate::Update(update) => Some(update),
+            WatchUpdate::RewriteOnly => None,
+        }
+    }
+
+    pub fn poll_snapshot(&mut self) -> Option<WatchUpdate> {
+        let content = read(&self.path);
+        if self.seen.as_ref() == Some(&content) {
+            return None;
+        }
+        let parsed = match &content {
+            Ok(Some(text)) => parse_snapshot(text),
+            Ok(None) => Ok(ValidatedConfig::default()),
+            Err(error) => Err(error.clone()),
+        };
+        let first = self.seen.replace(content).is_none();
+        let was_invalid = std::mem::replace(&mut self.invalid, parsed.is_err());
+        match parsed {
+            Ok(snapshot) if !first && self.in_force == snapshot => {
+                was_invalid.then_some(WatchUpdate::Update(Update::Restored))
+            }
+            Ok(snapshot) => {
+                let core_changed = first || self.in_force.core != snapshot.core;
+                self.in_force = snapshot;
+                if core_changed {
+                    Some(WatchUpdate::Update(Update::Changed(
+                        self.in_force.core.clone(),
+                    )))
+                } else if was_invalid {
+                    Some(WatchUpdate::Update(Update::Restored))
+                } else {
+                    Some(WatchUpdate::RewriteOnly)
+                }
+            }
+            Err(error) => Some(WatchUpdate::Update(Update::Invalid(error))),
+        }
+    }
+}
+
+/// Wakes whenever something may have changed the file, without polling.
+///
+/// The folder is watched, not the file, so an editor that saves by replacing the file is seen.
+/// Only finished writes and renames count, so half a file is never read. A wake does not say
+/// what changed: pass it to [`ConfigWatcher::poll`], which compares content. One wake comes
+/// first, to read the file as it is now.
+pub fn file_events(path: &Path) -> mpsc::UnboundedReceiver<()> {
+    let (wakes, receiver) = mpsc::unbounded();
+    let _ = wakes.unbounded_send(());
+    let folder = path.parent().unwrap_or(Path::new(".")).to_owned();
+    let name = path.file_name().map(OsString::from);
+    // If the thread cannot start, the first wake still loads the file once.
+    let _ = std::thread::Builder::new()
+        .name("config-watch".into())
+        .spawn(move || watch_folder(&folder, name.as_deref(), &wakes));
+    receiver
+}
+
+fn watch_folder(folder: &Path, name: Option<&std::ffi::OsStr>, wakes: &mpsc::UnboundedSender<()>) {
+    let mask = WatchMask::CLOSE_WRITE
+        | WatchMask::MOVED_TO
+        | WatchMask::MOVED_FROM
+        | WatchMask::DELETE
+        | WatchMask::DELETE_SELF
+        | WatchMask::MOVE_SELF;
+    let mut buffer = [0u8; 4096];
+    while !wakes.is_closed() {
+        let session = (|| {
+            // gram's own folder; it is made so the watch has something to hold.
+            fs::create_dir_all(folder)?;
+            let inotify = Inotify::init()?;
+            inotify.watches().add(folder, mask)?;
+            io::Result::Ok(inotify)
+        })();
+        let Ok(mut inotify) = session else {
+            std::thread::sleep(RETRY);
+            continue;
+        };
+        // The folder may have changed between the first wake and the watch.
+        let _ = wakes.unbounded_send(());
+        loop {
+            let Ok(events) = inotify.read_events_blocking(&mut buffer) else {
+                break;
+            };
+            let mut wake = false;
+            let mut lost = false;
+            for event in events {
+                use inotify::EventMask;
+                lost |= event
+                    .mask
+                    .intersects(EventMask::IGNORED | EventMask::DELETE_SELF | EventMask::MOVE_SELF);
+                wake |= name.is_none_or(|name| event.name == Some(name));
+            }
+            if (wake || lost) && wakes.unbounded_send(()).is_err() {
+                return;
+            }
+            if lost {
+                break;
+            }
+        }
+    }
+}
+
+const RETRY: std::time::Duration = std::time::Duration::from_secs(2);

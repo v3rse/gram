@@ -1,0 +1,189 @@
+//! The Rewrite settings page: which Provider is chosen, and where its key lives.
+//!
+//! A key from the environment wins. Otherwise the key is in the system keyring, or in
+//! the file fallback when no keyring is available. `config.toml` never holds a key.
+
+use std::{
+    collections::HashMap,
+    future::Future,
+    path::Path,
+    sync::{Arc, Mutex},
+};
+
+use gram_core::{ApiKeys, KEYRING_STORED, KeyedProvider, PlatformAdapter, platform::PlatformError};
+use gram_shell::{RewriteChoice, RewriteView, SettingsChange};
+
+use crate::{
+    config::{self, RewriteFields},
+    provider::ConfiguredRewriter,
+};
+
+/// Keys already read for a Rewrite. A lookup reads the keyring or the file the first
+/// time that provider is needed, and only remembers a key it found. A miss is tried
+/// again on the next Rewrite, so a locked keyring at login does not stick.
+#[derive(Clone, Default)]
+pub struct KeyCache {
+    keys: Arc<Mutex<HashMap<KeyedProvider, String>>>,
+}
+
+impl KeyCache {
+    pub fn remember(&self, provider: KeyedProvider, key: String) {
+        self.keys.lock().unwrap().insert(provider, key);
+    }
+
+    /// A lookup for [`ConfiguredRewriter`]. `env` returns the variable's value, if set.
+    /// The keyring is not touched until a Rewrite asks for a provider that takes a key.
+    pub fn lookup<P, F>(
+        &self,
+        platform: P,
+        env: F,
+    ) -> impl Fn(&str) -> Option<String> + Send + Sync + 'static
+    where
+        P: PlatformAdapter + Clone + Send + Sync + 'static,
+        F: Fn(&str) -> Option<String> + Send + Sync + 'static,
+    {
+        let keys = Arc::clone(&self.keys);
+        move |variable| {
+            let provider = KeyedProvider::from_env_var(variable)?;
+            if let Some(from_env) = env(variable)
+                .as_deref()
+                .map(str::trim)
+                .filter(|key| !key.is_empty())
+            {
+                return Some(from_env.to_owned());
+            }
+            if let Some(cached) = keys.lock().unwrap().get(&provider).cloned() {
+                return Some(cached);
+            }
+            let platform = platform.clone();
+            let found =
+                wait(async move { ApiKeys::new(platform).stored(provider).await.ok().flatten() });
+            if let Some(key) = found.clone() {
+                keys.lock().unwrap().insert(provider, key);
+            }
+            found
+        }
+    }
+}
+
+/// Run a key read from the synchronous Rewrite path. The daemon's runtime is
+/// multi-threaded, so the read stays on that runtime. Tests without one get a
+/// short-lived runtime; the fake adapter does not need the caller's reactor.
+fn wait<T: Send>(future: impl Future<Output = T> + Send) -> T {
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(|| handle.block_on(future))
+        }
+        _ => std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .expect("key lookup runtime")
+                        .block_on(future)
+                })
+                .join()
+                .expect("key lookup")
+        }),
+    }
+}
+
+fn keyed(choice: RewriteChoice) -> Option<KeyedProvider> {
+    Some(match choice {
+        RewriteChoice::OpenAi => KeyedProvider::OpenAi,
+        RewriteChoice::Google => KeyedProvider::Google,
+        RewriteChoice::OpenRouter => KeyedProvider::OpenRouter,
+        RewriteChoice::Ollama => KeyedProvider::Ollama,
+        RewriteChoice::LlamaCpp => KeyedProvider::LlamaCpp,
+        RewriteChoice::Anthropic => KeyedProvider::Anthropic,
+        RewriteChoice::Local | RewriteChoice::OpenCode => return None,
+    })
+}
+
+/// What the Rewrite page shows. `env_set` reports whether that variable is set to a
+/// non-empty value. It does not receive the value, and the view never contains a key.
+pub async fn view<P: PlatformAdapter + Clone>(
+    platform: &P,
+    fields: &RewriteFields,
+    installed: bool,
+    bytes: u64,
+    env_set: impl Fn(&str) -> bool,
+) -> Result<RewriteView, PlatformError> {
+    let mut shown = RewriteView {
+        provider: fields.provider,
+        endpoint: fields.endpoint.clone(),
+        model: fields.model.clone(),
+        idle_minutes: fields.idle_minutes,
+        model_installed: installed,
+        model_bytes: bytes,
+        ..RewriteView::default()
+    };
+    let Some(provider) = keyed(fields.provider) else {
+        return Ok(shown);
+    };
+    let report = match ApiKeys::new(platform.clone())
+        .report(provider, env_set(provider.env_var()))
+        .await
+    {
+        Ok(report) => report,
+        Err(PlatformError::KeyringLocked) => {
+            shown.keyring_available = true;
+            shown.key_line = PlatformError::KeyringLocked.to_string();
+            return Ok(shown);
+        }
+        Err(error) => return Err(error),
+    };
+    shown.key_read_only = report.read_only;
+    shown.key_present = report.present;
+    shown.keyring_available = report.read_only || report.keyring_available;
+    shown.key_line = if report.read_only {
+        String::new()
+    } else if let Some(warning) = report.warning {
+        warning.to_owned()
+    } else {
+        KEYRING_STORED.to_owned()
+    };
+    shown.key_note = report.note.unwrap_or("").to_owned();
+    Ok(shown)
+}
+
+/// Apply one Settings change. An API key goes to the keyring or, with consent, the secrets file.
+/// Everything else is one key in config.toml.
+pub async fn apply<P: PlatformAdapter + Clone>(
+    change: SettingsChange,
+    config_path: &Path,
+    platform: P,
+    rewriter: &ConfiguredRewriter,
+    cache: &KeyCache,
+) -> Result<(), String> {
+    match change {
+        SettingsChange::StoreApiKey(provider, key) => {
+            store_key(provider, &key, false, platform, cache).await
+        }
+        SettingsChange::StoreApiKeyInFile(provider, key) => {
+            store_key(provider, &key, true, platform, cache).await
+        }
+        SettingsChange::DeleteLocalModel => rewriter.delete_local_model(),
+        other => config::save(config_path, other).map_err(|error| error.to_string()),
+    }
+}
+
+async fn store_key<P: PlatformAdapter>(
+    provider: RewriteChoice,
+    key: &str,
+    allow_file: bool,
+    platform: P,
+    cache: &KeyCache,
+) -> Result<(), String> {
+    let Some(provider) = keyed(provider) else {
+        return Err("This provider does not use an API key.".into());
+    };
+    let key = key.trim().to_owned();
+    ApiKeys::new(platform)
+        .store_with_file_consent(provider, &key, allow_file)
+        .await
+        .map_err(|error| error.to_string())?;
+    cache.remember(provider, key);
+    Ok(())
+}

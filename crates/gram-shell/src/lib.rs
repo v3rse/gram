@@ -1,0 +1,1296 @@
+//! Draw gram's field-edge surfaces and Settings window with Rune.
+
+mod settings;
+
+pub use settings::{
+    AvailableUpdate, KeyInfo, OnChange, OnListApps, OnSetup, OpenApp, RewriteChoice, RewriteView,
+    SettingsChange, SettingsInfo, SetupAction, ShownChange, THIRD_PARTY_LICENSES,
+};
+
+/// Replace what an open Settings window is showing. The daemon uses this after a change
+/// that does not go through the config file, such as storing an API key.
+pub fn publish_settings(info: SettingsInfo) {
+    settings::publish(info);
+}
+
+mod rewrite_card;
+
+use std::{
+    cell::RefCell,
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use gram_core::{
+    ChangeCard, Notice, ReviewCard, ReviewMark, RewriteCard, SurfaceFrame, SurfacePlacement,
+    SurfaceState, platform::ScreenRect,
+};
+use rune::{
+    App, AppHandle, AppSpec, Color, Compositor, Cx, Display, DisplayTarget, El, KeyPolicy,
+    OverlayHandle, OverlayInput, OverlayLevel, OverlayOptions, OverlayPlacement, OverlaySpec,
+    RunOptions, Spring, TextStyle, Tx, WindowHandle, WindowSpec, color::srgb_decode,
+    compose::Frame, el, row, text,
+};
+
+const NAMESPACE: &str = "gram-status";
+/// The Wayland app id: it matches `gram.desktop`, so the launcher icon and window rules apply.
+const APP_ID: &str = "gram";
+const FRAME: Duration = Duration::from_millis(16);
+const ENTRANCE: f32 = 0.30;
+const FADE: f32 = 0.11;
+const KEEP_WARM: Duration = Duration::from_secs(5 * 60);
+/// One pass of the warm sweep that announces an Always-on result.
+const SWEEP: f32 = 0.9;
+
+static OPEN_SETTINGS: Mutex<Option<bool>> = Mutex::new(None);
+static SETTINGS_OPEN: AtomicBool = AtomicBool::new(false);
+
+fn set_settings_open(open: bool) {
+    if SETTINGS_OPEN.swap(open, Ordering::AcqRel) != open {
+        settings::settings_visibility(open);
+    }
+}
+
+thread_local! {
+    /// The Settings window, on the UI thread: created on open, gone when closed.
+    static SETTINGS: RefCell<Option<WindowHandle>> = const { RefCell::new(None) };
+}
+
+/// Runs on the UI thread when the daemon wakes the host app.
+fn host_poll(_: &mut (), _: f64, _: &mut Tx) -> bool {
+    let request = OPEN_SETTINGS.lock().unwrap().take();
+    if let Some(first_run) = request {
+        SETTINGS.with(|window| {
+            let mut window = window.borrow_mut();
+            match window.as_ref() {
+                Some(open) => open.open(),
+                None => {
+                    let app = App::new(settings::spec(first_run))
+                        .float_on_open()
+                        .on_close(|_, _| {
+                            SETTINGS.with(|window| window.borrow_mut().take());
+                            set_settings_open(false);
+                        });
+                    *window = Some(rune::open_window(WindowSpec::from_app(
+                        "gram-settings",
+                        app,
+                    )));
+                }
+            }
+            set_settings_open(true);
+        });
+    }
+    false
+}
+
+/// Run only the Settings window, for a visual check: `cargo run -p gram-shell --example settings`.
+/// Rune's own flags apply, such as `--snap out.png` for a headless picture.
+pub fn run_settings_preview(info: SettingsInfo) {
+    rune::set_app_id(APP_ID);
+    // The preview has no platform to ask, so the picker lists sample windows.
+    let sample = SettingsInfo {
+        open_apps: Some(Ok(["firefox", "kitty", "org.example.Vault"]
+            .map(|class| OpenApp {
+                id: class.to_ascii_lowercase(),
+                name: gram_core::friendly_app_name(class),
+            })
+            .to_vec())),
+        ..info.clone()
+    };
+    settings::set_on_list_apps(Arc::new(move || settings::publish(sample.clone())));
+    settings::publish(info);
+    settings::set_on_change(Arc::new(|_| Ok(())));
+    rune::run(settings::spec(false));
+}
+
+/// Run Rune's event loop on the main thread.
+pub fn run(start: impl FnOnce(Shell) + 'static) {
+    rune::set_app_id(APP_ID);
+    rune::run_windows_with_args(RunOptions { accessory: true }, [], move |displays| {
+        let spec = AppSpec {
+            poll: Some(host_poll),
+            ..AppSpec::new("gram", (1.0, 1.0), || (), |_, _| el())
+        };
+        let mut app = App::new(spec).windowless();
+        let overlay = Arc::new(
+            app.overlay(
+                OverlaySpec::new(NAMESPACE, (1.0, 1.0), view)
+                    .options(OverlayOptions {
+                        keys: KeyPolicy::None,
+                        input: OverlayInput::None,
+                        level: OverlayLevel::AboveStatus,
+                        ..Default::default()
+                    })
+                    .poll(animate)
+                    .compositor(DrawRenderer),
+                Visual::default(),
+            ),
+        );
+        let weak = Arc::downgrade(&overlay);
+        overlay.update_if(|visual, _| {
+            visual.overlay = weak;
+            false
+        });
+        start(Shell {
+            app: app.handle(),
+            overlay,
+            displays: displays.to_vec(),
+        });
+        [WindowSpec::from_app("gram", app)]
+    });
+}
+
+pub struct Shell {
+    app: AppHandle<()>,
+    overlay: Arc<OverlayHandle<Visual>>,
+    displays: Vec<Display>,
+}
+
+impl Shell {
+    pub fn quit(&self) {
+        self.app.quit();
+    }
+
+    /// Open the Settings window, or raise it if it is already open.
+    pub fn open_settings(&self, first_run: bool) {
+        let mut request = OPEN_SETTINGS.lock().unwrap();
+        *request.get_or_insert(false) |= first_run;
+        drop(request);
+        self.app.wake();
+    }
+
+    /// Tell an open or future Settings window about the config file.
+    pub fn set_settings_info(&self, info: SettingsInfo) {
+        settings::publish(info);
+    }
+
+    /// Set how the Settings window saves an edited config.
+    pub fn on_settings_change(&self, on_change: OnChange) {
+        settings::set_on_change(on_change);
+    }
+
+    /// Call `callback` with a card's frame once that card has been drawn and presented.
+    pub fn on_drawn(&self, callback: impl Fn(SurfaceFrame) + Send + 'static) {
+        self.overlay.update_if(move |visual, _| {
+            visual.on_drawn = Some(Box::new(callback));
+            false
+        });
+    }
+
+    /// Set what the Privacy page calls when the user asks to pick an open window.
+    pub fn on_list_open_apps(&self, on_list_apps: OnListApps) {
+        settings::set_on_list_apps(on_list_apps);
+    }
+
+    /// Set what the Setup page calls for a fix, a step change, or a consent answer.
+    pub fn on_setup(&self, on_setup: OnSetup) {
+        settings::set_on_setup(on_setup);
+    }
+
+    /// Publish settings for an open or future window. The setup task uses this from
+    /// another thread; it does not need the shell handle.
+    pub fn publish_settings(info: SettingsInfo) {
+        settings::publish(info);
+    }
+
+    pub fn present(&self, state: &SurfaceState) {
+        let (placement, mode) = match state {
+            SurfaceState::Busy {
+                placement: Some(placement),
+            } if placement.strip.is_some() => (*placement, Mode::Busy),
+            SurfaceState::Applied {
+                placement: Some(placement),
+                changes,
+                card,
+                ..
+            } => {
+                let label = state.label().unwrap().into_owned();
+                (
+                    // The partial-field note makes this label longer than the default capsule.
+                    placement.with_capsule_width(label_width(&label)),
+                    Mode::Applied(Box::new(Flash::new(label, changes, *card))),
+                )
+            }
+            SurfaceState::Review { placement, card } => {
+                let label = state.label().unwrap().into_owned();
+                (
+                    placement.with_capsule_width(label_width(&label)),
+                    Mode::Review(Box::new(ReviewFace::new(label, card))),
+                )
+            }
+            SurfaceState::Rewrite {
+                placement,
+                card,
+                streaming,
+            } => {
+                let mut placement = *placement;
+                if !streaming {
+                    placement.strip = None;
+                }
+                (placement, Mode::Rewrite(Box::new(card.clone()), *streaming))
+            }
+            SurfaceState::Rewritten { placement, .. } => {
+                let mut placement = *placement;
+                placement.strip = None;
+                (placement, Mode::Capsule("Rewritten".into(), Tone::Notice))
+            }
+            SurfaceState::Error { .. } | SurfaceState::Notice { .. } => {
+                let label = state.capsule_label().unwrap().into_owned();
+                let given = match state {
+                    SurfaceState::Error { placement, .. }
+                    | SurfaceState::Notice { placement, .. } => *placement,
+                    _ => None,
+                };
+                // Startup can have no focused window. The notice still has to
+                // land somewhere the user can see, on the primary display.
+                let placement = notice_placement(given, &label, &self.displays);
+                let tone = match state {
+                    SurfaceState::Error { .. } => Tone::Error,
+                    SurfaceState::Notice {
+                        notice: Notice::UndoSkipped | Notice::UndoPartlyApplied,
+                        ..
+                    } => Tone::Plain,
+                    _ => Tone::Notice,
+                };
+                let mode = Mode::Capsule(label, tone);
+                (placement, mode)
+            }
+            SurfaceState::ToFix {
+                placement: Some(placement),
+                ..
+            } => {
+                let label = state.label().unwrap().into_owned();
+                (
+                    placement.with_capsule_width(label_width(&label)),
+                    Mode::Found(label),
+                )
+            }
+            _ => {
+                self.overlay.update_if(|visual, tx| visual.dismiss(tx));
+                return;
+            }
+        };
+        // Rune reports a display's position in physical units of its whole-number
+        // scale and its size as the unrotated mode, so its bounds are wrong at
+        // fractional scale or rotation. The position still gives the logical
+        // origin exactly, so choose the display by where it starts.
+        let origins: Vec<_> = self
+            .displays
+            .iter()
+            .map(|display| {
+                [
+                    f64::from(display.position.0) / display.scale,
+                    f64::from(display.position.1) / display.scale,
+                ]
+            })
+            .collect();
+        let display = display_at(&origins, placement.work_area).map(|index| &self.displays[index]);
+        if let Some(id) = display.and_then(|display| display.id.clone()) {
+            self.overlay.set_display(DisplayTarget::Id(id));
+        } else {
+            self.overlay.set_display(DisplayTarget::Primary);
+        }
+        let card = match &mode {
+            Mode::Applied(flash) => flash.card.map(|card| card.rect),
+            Mode::Review(face) => Some(face.rect),
+            Mode::Rewrite(card, _) => Some(card.rect),
+            _ => None,
+        };
+        let (canvas, layout) = Layout::from_placement(placement, card);
+        self.overlay.set_placement(Some(canvas));
+        self.overlay.update(move |visual, tx| {
+            visual.layout = Some(layout);
+            // A later Always-on check only changes the count: no second sweep.
+            if let (Mode::Found(shown), Mode::Found(label)) = (&mut visual.mode, &mode) {
+                shown.clone_from(label);
+                return;
+            }
+            // The next Review step swaps the card's text without opening it again.
+            if let (Mode::Review(shown), Mode::Review(next)) = (&mut visual.mode, &mode) {
+                shown.clone_from(next);
+                return;
+            }
+            visual.set_mode(mode);
+            tx.wake_after(FRAME);
+        });
+        self.overlay.show();
+    }
+}
+
+/// Use the placement gram already has, or the bottom of the primary display
+/// when a notice has no window to anchor to.
+fn notice_placement(
+    placement: Option<SurfacePlacement>,
+    label: &str,
+    displays: &[Display],
+) -> SurfacePlacement {
+    let placement = placement.unwrap_or_else(|| {
+        SurfacePlacement::for_work_area(primary_area(displays)).unwrap_or_else(|| {
+            SurfacePlacement::for_work_area(ScreenRect {
+                x: 0.0,
+                y: 0.0,
+                width: 1280.0,
+                height: 800.0,
+            })
+            .expect("a default work area can hold a notice")
+        })
+    });
+    placement.with_capsule_width(label_width(label))
+}
+
+fn primary_area(displays: &[Display]) -> ScreenRect {
+    let display = displays
+        .iter()
+        .find(|display| display.primary)
+        .or_else(|| displays.first());
+    if let Some(display) = display {
+        let [x, y, width, height] = display.native_bounds();
+        if width > 0.0 && height > 0.0 {
+            return ScreenRect {
+                x,
+                y,
+                width,
+                height,
+            };
+        }
+    }
+    ScreenRect {
+        x: 0.0,
+        y: 0.0,
+        width: 1280.0,
+        height: 800.0,
+    }
+}
+
+/// The display whose origin is nearest above and left of the work area's
+/// corner. Reserved bars only push the corner a little inside its display.
+fn display_at(origins: &[[f64; 2]], area: ScreenRect) -> Option<usize> {
+    origins
+        .iter()
+        .enumerate()
+        .filter(|(_, [x, y])| *x <= area.x && *y <= area.y)
+        .min_by(|(_, a), (_, b)| {
+            let distance = |[x, y]: &[f64; 2]| (area.x - x) + (area.y - y);
+            distance(a).total_cmp(&distance(b))
+        })
+        .map(|(index, _)| index)
+}
+
+/// Rough width of a capsule label at 11 px, plus the dot and padding.
+fn label_width(label: &str) -> f64 {
+    label.chars().count() as f64 * 6.2 + 34.0
+}
+
+struct Layout {
+    capsule: ScreenRect,
+    strip: Option<ScreenRect>,
+    card: Option<ScreenRect>,
+}
+
+impl Layout {
+    fn from_placement(
+        placement: SurfacePlacement,
+        card: Option<ScreenRect>,
+    ) -> (OverlayPlacement, Self) {
+        let capsule = placement.capsule;
+        let strip = placement.strip.unwrap_or(capsule);
+        let card_bounds = card.unwrap_or(capsule);
+        // Layer-shell margins are whole logical pixels, and at fractional scale
+        // placements are not. Round the canvas outwards so it always covers them.
+        let x = capsule.x.min(strip.x).min(card_bounds.x).floor();
+        let y = capsule.y.min(strip.y).min(card_bounds.y).floor();
+        let right = capsule
+            .right()
+            .max(strip.right())
+            .max(card_bounds.right())
+            .ceil();
+        let bottom = capsule
+            .bottom()
+            .max(strip.bottom())
+            .max(card_bounds.bottom())
+            .ceil();
+        let canvas = OverlayPlacement::Rect {
+            x: (x - placement.work_area.x) as f32,
+            y: (y - placement.work_area.y) as f32,
+            width: (right - x) as f32,
+            height: (bottom - y) as f32,
+        };
+        let local = |rect: ScreenRect| ScreenRect {
+            x: rect.x - x,
+            y: rect.y - y,
+            ..rect
+        };
+        (
+            canvas,
+            Self {
+                capsule: local(capsule),
+                strip: placement.strip.map(local),
+                card: card.map(local),
+            },
+        )
+    }
+}
+
+/// What the apply flash shows: the capsule label and the change list.
+#[derive(Clone)]
+struct Flash {
+    label: String,
+    card: Option<ChangeCard>,
+    rows: Vec<(String, String)>,
+    more: usize,
+}
+
+impl Flash {
+    fn new(
+        label: String,
+        changes: &[gram_core::AppliedCorrection],
+        card: Option<ChangeCard>,
+    ) -> Self {
+        let shown = card.map_or(0, |card| card.rows);
+        Self {
+            label,
+            card,
+            rows: changes
+                .iter()
+                .take(shown)
+                .map(|change| (change.before.clone(), change.after.clone()))
+                .collect(),
+            more: card.map_or(0, |card| card.more),
+        }
+    }
+}
+
+/// The dot in front of a capsule's label.
+#[derive(Clone, Copy)]
+enum Tone {
+    Notice,
+    Error,
+    Plain,
+    /// Always-on found Corrections.
+    Warm,
+    Blue,
+}
+
+/// What Review's card shows: the change, its context, the progress dots and the keys.
+#[derive(Clone)]
+struct ReviewFace {
+    frame: SurfaceFrame,
+    label: String,
+    /// The card, in screen coordinates until `Layout` makes it local.
+    rect: ScreenRect,
+    from: String,
+    to: String,
+    before: String,
+    after: String,
+    marks: Vec<ReviewMark>,
+    current: usize,
+    hint: String,
+}
+
+impl ReviewFace {
+    fn new(label: String, card: &ReviewCard) -> Self {
+        let keys = &card.keys;
+        let hint = match &keys.stop {
+            Some(stop) => format!("{} accept · {} skip · {stop} stop", keys.accept, keys.skip),
+            None => format!("{} accept · {} skip", keys.accept, keys.skip),
+        };
+        Self {
+            frame: card.frame,
+            label,
+            rect: card.rect,
+            from: card.from.clone(),
+            to: card.to.clone(),
+            before: card.context.before.clone(),
+            after: card.context.after.clone(),
+            marks: card.marks.clone(),
+            current: card.index,
+            hint,
+        }
+    }
+}
+
+#[derive(Default)]
+enum Mode {
+    #[default]
+    Blank,
+    Busy,
+    Applied(Box<Flash>),
+    Rewrite(Box<RewriteCard>, bool),
+    Fading(Box<Flash>),
+    /// Review's capsule and card.
+    Review(Box<ReviewFace>),
+    FadingReview(Box<ReviewFace>),
+    /// A notice or error capsule, without a change list.
+    Capsule(String, Tone),
+    /// A capsule on its way out.
+    FadingCapsule(String, Tone),
+    /// Always-on found Corrections: one warm sweep, then the capsule.
+    Found(String),
+}
+
+#[derive(Default)]
+struct Visual {
+    layout: Option<Layout>,
+    mode: Mode,
+    started: Option<Instant>,
+    elapsed: f32,
+    overlay: Weak<OverlayHandle<Self>>,
+    on_drawn: Option<Box<dyn Fn(SurfaceFrame) + Send>>,
+    last_drawn: Option<SurfaceFrame>,
+}
+
+/// Tells the core when a Review card or a Rewrite page has reached the screen. The core
+/// answers keys only for what was drawn, so no key lands on a card the user cannot see yet.
+struct DrawRenderer;
+
+impl Visual {
+    fn current_frame(&self) -> Option<SurfaceFrame> {
+        match &self.mode {
+            Mode::Review(face) => Some(face.frame),
+            Mode::Rewrite(card, _) => Some(card.frame),
+            _ => None,
+        }
+    }
+
+    /// The card now in `mode`, unless it was already reported.
+    fn unreported(&self) -> Option<SurfaceFrame> {
+        self.on_drawn
+            .as_ref()
+            .and(self.current_frame())
+            .filter(|frame| self.last_drawn != Some(*frame))
+    }
+
+    /// Report `frame` if it is still the card on screen and not yet reported.
+    fn report(&mut self, frame: SurfaceFrame) {
+        if self.last_drawn != Some(frame)
+            && self.current_frame() == Some(frame)
+            && let Some(callback) = &self.on_drawn
+        {
+            self.last_drawn = Some(frame);
+            callback(frame);
+        }
+    }
+}
+
+impl Compositor<Visual> for DrawRenderer {
+    fn render(&mut self, frame: &mut Frame<'_, Visual>) {
+        frame.draw_ui();
+        let Some(drawn) = frame.rt.state.unreported() else {
+            return;
+        };
+        let Some(overlay) = frame.rt.state.overlay.upgrade() else {
+            return;
+        };
+        let before = overlay.surface_stats().totals.presents;
+        // Rune submits after render returns. Check the present count on the next UI turn,
+        // so a queued update or a failed draw cannot confirm a card.
+        overlay.update_if(move |visual, _| {
+            if let Some(overlay) = visual.overlay.upgrade()
+                && overlay.surface_stats().totals.presents > before
+            {
+                visual.report(drawn);
+            }
+            false
+        });
+    }
+}
+
+impl Visual {
+    /// When the capsule has finished its entrance. A field too narrow for the strip
+    /// skips the sweep.
+    fn found_settled(&self) -> f32 {
+        self.sweep() + ENTRANCE
+    }
+
+    fn sweep(&self) -> f32 {
+        if self
+            .layout
+            .as_ref()
+            .is_some_and(|layout| layout.strip.is_some())
+        {
+            SWEEP
+        } else {
+            0.0
+        }
+    }
+
+    /// Whether the last drawn frame showed the `Found` capsule, or only the sweep.
+    /// Uses the same `elapsed` that `view` draws from, so a late frame can't make
+    /// dismissal fade in a capsule that never reached the screen. Once the capsule
+    /// settles, `animate` stops updating `elapsed` at a value past the sweep.
+    fn capsule_showing(&self) -> bool {
+        self.started.is_some() && self.elapsed >= self.sweep()
+    }
+
+    fn set_mode(&mut self, mode: Mode) {
+        let updating_rewrite =
+            matches!(self.mode, Mode::Rewrite(..)) && matches!(mode, Mode::Rewrite(..));
+        self.mode = mode;
+        if updating_rewrite {
+            return;
+        }
+        self.started = Some(Instant::now());
+        self.elapsed = 0.0;
+    }
+
+    fn dismiss(&mut self, tx: &mut Tx) -> bool {
+        let Some(wake) = self.leave() else {
+            return false;
+        };
+        tx.wake_after(wake);
+        true
+    }
+
+    /// Take the visible surface away. Returns when to wake next, or `None` if nothing
+    /// was on screen.
+    fn leave(&mut self) -> Option<Duration> {
+        let wake = match std::mem::take(&mut self.mode) {
+            Mode::Applied(flash) => {
+                self.set_mode(Mode::Fading(flash));
+                FRAME
+            }
+            Mode::Review(face) => {
+                self.set_mode(Mode::FadingReview(face));
+                FRAME
+            }
+            Mode::Capsule(label, tone) => {
+                self.set_mode(Mode::FadingCapsule(label, tone));
+                FRAME
+            }
+            Mode::Found(label) if self.capsule_showing() => {
+                self.set_mode(Mode::FadingCapsule(label, Tone::Warm));
+                FRAME
+            }
+            // No capsule has appeared during the sweep, so clear the strip directly
+            // instead of fading in a capsule that was never seen.
+            Mode::Busy | Mode::Found(_) | Mode::Rewrite(..) => {
+                self.set_mode(Mode::Blank);
+                KEEP_WARM
+            }
+            mode => {
+                self.mode = mode;
+                return None;
+            }
+        };
+        Some(wake)
+    }
+}
+
+fn animate(visual: &mut Visual, _: f64, tx: &mut Tx) -> bool {
+    let Some(started) = visual.started else {
+        return false;
+    };
+    let elapsed = started.elapsed();
+    let seconds = elapsed.as_secs_f32();
+    match visual.mode {
+        Mode::Blank if elapsed >= KEEP_WARM => {
+            if let Some(overlay) = visual.overlay.upgrade() {
+                overlay.hide();
+            }
+            visual.started = None;
+            false
+        }
+        Mode::Blank => {
+            tx.wake_after(KEEP_WARM - elapsed);
+            false
+        }
+        Mode::Fading(..) | Mode::FadingCapsule(..) | Mode::FadingReview(..) if seconds >= FADE => {
+            // Keep the transparent layer mapped, including its swapchain, until idle.
+            visual.set_mode(Mode::Blank);
+            tx.wake_after(KEEP_WARM);
+            true
+        }
+        Mode::Applied(_) | Mode::Capsule(..) | Mode::Review(_) | Mode::Rewrite(_, false)
+            if visual.elapsed >= ENTRANCE =>
+        {
+            false
+        }
+        Mode::Found(_) if visual.elapsed >= visual.found_settled() => false,
+        _ => {
+            visual.elapsed = seconds;
+            tx.wake_after(FRAME);
+            true
+        }
+    }
+}
+
+fn view(visual: &Visual, _: &mut Cx<Visual>) -> El {
+    let Some(layout) = &visual.layout else {
+        return el();
+    };
+    match &visual.mode {
+        Mode::Blank => el(),
+        Mode::Busy => el().children(layout.strip.map(|rect| strip(rect, visual.elapsed, blue()))),
+        Mode::Applied(flash) => flash_view(layout, flash, entrance_scale(visual.elapsed), 1.0),
+        Mode::Rewrite(card, streaming) => {
+            let status = match (streaming, layout.strip) {
+                (true, Some(rect)) => strip(rect, visual.elapsed, blue()),
+                _ => capsule(layout.capsule, "Rewrite", Some(Tone::Blue)),
+            };
+            let opens_upward = layout.card.is_some_and(|rect| rect.y < layout.capsule.y);
+            el().child(status).children(layout.card.map(|rect| {
+                rewrite_card::view(rect, card, *streaming)
+                    .origin(1.0, if opens_upward { 1.0 } else { 0.0 })
+                    .scale(entrance_scale(visual.elapsed))
+            }))
+        }
+        Mode::Capsule(label, tone) => el().child(
+            capsule(layout.capsule, label, Some(*tone)).scale(entrance_scale(visual.elapsed)),
+        ),
+        Mode::Found(label) => {
+            let sweep = visual.sweep();
+            let t = visual.elapsed;
+            if t < sweep {
+                // The leading glow crosses the strip once, left to right.
+                return el().children(
+                    layout
+                        .strip
+                        .map(|rect| strip(rect, t * (1.0 / SWEEP) * 0.9, warm())),
+                );
+            }
+            el().child(
+                capsule(layout.capsule, label, Some(Tone::Warm)).scale(entrance_scale(t - sweep)),
+            )
+        }
+        Mode::FadingCapsule(label, tone) => el().child(
+            capsule(layout.capsule, label, Some(*tone)).opacity(1.0 - visual.elapsed / FADE),
+        ),
+        Mode::Fading(flash) => flash_view(layout, flash, 1.0, 1.0 - visual.elapsed / FADE),
+        Mode::Review(face) => review_view(layout, face, entrance_scale(visual.elapsed), 1.0),
+        Mode::FadingReview(face) => review_view(layout, face, 1.0, 1.0 - visual.elapsed / FADE),
+    }
+}
+
+/// Review's capsule, and the card that opens from it on the same side.
+fn review_view(layout: &Layout, face: &ReviewFace, scale: f32, opacity: f32) -> El {
+    let opens_upward = layout.card.is_some_and(|card| card.y < layout.capsule.y);
+    el().child(
+        capsule(layout.capsule, &face.label, Some(Tone::Warm))
+            .scale(scale)
+            .opacity(opacity),
+    )
+    .children(layout.card.map(|rect| {
+        review_card(rect, face)
+            .origin(1.0, if opens_upward { 1.0 } else { 0.0 })
+            .scale(scale)
+            .opacity(opacity)
+    }))
+}
+
+/// "from → to", a line of context, one dot per step and the keys, on the capsule's plate.
+fn review_card(rect: ScreenRect, face: &ReviewFace) -> El {
+    const PAD: f32 = 10.0;
+    const DOT: f32 = 6.0;
+    const PITCH: f32 = 12.0;
+    let width = rect.width as f32;
+    let inner = width - 2.0 * PAD;
+    let (x, mut y) = (rect.x as f32 + PAD, rect.y as f32 + 8.0);
+    let ink = rgb(250, 245, 235, 1.0);
+    let dim = rgb(250, 245, 235, 0.55);
+
+    let plate = el()
+        .absolute(rect.x as f32, rect.y as f32)
+        .size(width, rect.height as f32)
+        .radius(10.0)
+        .fill(rgb(17, 17, 20, 1.0));
+
+    let half = (inner - 24.0) / 2.0;
+    let change = row()
+        .absolute(x, y)
+        .size(inner, 24.0)
+        .items_center()
+        .gap(6.0)
+        .child(
+            text(if face.from.is_empty() {
+                "\u{2205}"
+            } else {
+                &face.from
+            })
+            .font(TextStyle::new(13.0, 400.0))
+            .color(dim)
+            .truncate()
+            .max_w(half),
+        )
+        .child(
+            text("\u{2192}")
+                .font(TextStyle::new(13.0, 400.0))
+                .color(warm()),
+        )
+        .child(
+            text(&face.to)
+                .font(TextStyle::new(13.0, 600.0))
+                .color(ink)
+                .truncate()
+                .max_w(half),
+        );
+    y += 26.0;
+
+    let side = (inner / 3.0).max(0.0);
+    let context = row()
+        .absolute(x, y)
+        .size(inner, 18.0)
+        .items_center()
+        .child(
+            text(&face.before)
+                .font(TextStyle::new(11.0, 400.0))
+                .color(dim)
+                .truncate()
+                .max_w(side),
+        )
+        .child(
+            text(if face.from.is_empty() {
+                "|"
+            } else {
+                &face.from
+            })
+            .font(TextStyle::new(11.0, 600.0))
+            .color(warm())
+            .truncate()
+            .max_w(side),
+        )
+        .child(
+            text(&face.after)
+                .font(TextStyle::new(11.0, 400.0))
+                .color(dim)
+                .truncate()
+                .max_w(side),
+        );
+    y += 22.0;
+
+    // One dot per step. Past what fits, the strip shows the steps around the current one.
+    let fit = (((inner - DOT) / PITCH).floor() as usize + 1).max(1);
+    let first = face
+        .current
+        .saturating_sub(fit / 2)
+        .min(face.marks.len().saturating_sub(fit));
+    let dots_y = y;
+    let dots = face
+        .marks
+        .iter()
+        .enumerate()
+        .skip(first)
+        .take(fit)
+        .map(|(index, mark)| {
+            let color = match mark {
+                ReviewMark::Accepted => green(),
+                ReviewMark::Skipped => rgb(250, 245, 235, 0.35),
+                ReviewMark::Pending => rgb(250, 245, 235, 0.18),
+            };
+            let size = if index == face.current {
+                DOT + 2.0
+            } else {
+                DOT
+            };
+            el().absolute(
+                x + (index - first) as f32 * PITCH + (DOT - size) / 2.0,
+                dots_y + (DOT + 2.0 - size) / 2.0,
+            )
+            .size(size, size)
+            .radius(size / 2.0)
+            .fill(if index == face.current { warm() } else { color })
+        });
+    y += 16.0;
+
+    let hint = row().absolute(x, y).size(inner, 16.0).items_center().child(
+        text(&face.hint)
+            .font(TextStyle::new(10.0, 400.0))
+            .color(dim)
+            .truncate()
+            .max_w(inner),
+    );
+
+    el().child(plate)
+        .child(change)
+        .child(context)
+        .children(dots)
+        .child(hint)
+}
+
+fn entrance_scale(t: f32) -> f32 {
+    if t < ENTRANCE {
+        Spring::new(ENTRANCE, 0.15).sample(0.9, 0.0, 1.0, t).0
+    } else {
+        1.0
+    }
+}
+
+/// The capsule, and the card that opens from it on the same side.
+fn flash_view(layout: &Layout, flash: &Flash, scale: f32, opacity: f32) -> El {
+    let opens_upward = layout.card.is_some_and(|card| card.y < layout.capsule.y);
+    el().child(
+        capsule(layout.capsule, &flash.label, Some(Tone::Notice))
+            .scale(scale)
+            .opacity(opacity),
+    )
+    .children(layout.card.map(|rect| {
+        card(rect, flash)
+            .origin(1.0, if opens_upward { 1.0 } else { 0.0 })
+            .scale(scale)
+            .opacity(opacity)
+    }))
+}
+
+/// A capsule with its label. `tone` picks the dot; `Plain` has none.
+fn capsule(rect: ScreenRect, label: &str, tone: Option<Tone>) -> El {
+    let dot = match tone {
+        Some(Tone::Error) => Some(rgb(232, 112, 104, 1.0)),
+        Some(Tone::Notice) => Some(rgb(107, 213, 134, 1.0)),
+        Some(Tone::Warm) => Some(warm()),
+        Some(Tone::Blue) => Some(blue()),
+        Some(Tone::Plain) | None => None,
+    };
+    let applied = dot.is_some();
+    row()
+        .absolute(rect.x as f32, rect.y as f32)
+        .size(rect.width as f32, rect.height as f32)
+        .radius(rect.height as f32 / 2.0)
+        .fill(rgb(17, 17, 20, 1.0))
+        .items_center()
+        .justify_center()
+        .gap(6.0)
+        .children(dot.map(|dot| el().size(7.0, 7.0).radius(3.5).fill(dot)))
+        .child(
+            text(label)
+                .font(TextStyle::new(11.0, 500.0))
+                .color(rgb(250, 245, 235, 1.0))
+                .truncate()
+                .max_w((rect.width as f32 - if applied { 25.0 } else { 12.0 }).max(0.0)),
+        )
+}
+
+/// One line per change, "from → to", on the same dark plate as the capsule.
+fn card(rect: ScreenRect, flash: &Flash) -> El {
+    const ROW: f32 = 24.0;
+    const PAD: f32 = 8.0;
+    let width = rect.width as f32;
+    let text_width = (width - 2.0 * PAD - 20.0) / 2.0;
+    let line = |y: f32, children: [El; 3]| {
+        row()
+            .absolute(rect.x as f32 + PAD, y)
+            .size(width - 2.0 * PAD, ROW)
+            .items_center()
+            .gap(6.0)
+            .children(children)
+    };
+    let from = |value: &str| {
+        text(value)
+            .font(TextStyle::new(12.0, 400.0))
+            .color(rgb(250, 245, 235, 0.55))
+            .truncate()
+            .max_w(text_width)
+    };
+    let to = |value: &str| {
+        text(value)
+            .font(TextStyle::new(12.0, 500.0))
+            .color(rgb(250, 245, 235, 1.0))
+            .truncate()
+            .max_w(text_width)
+    };
+    let arrow = || {
+        text("\u{2192}")
+            .font(TextStyle::new(12.0, 400.0))
+            .color(rgb(107, 213, 134, 1.0))
+    };
+    let top = rect.y as f32 + PAD;
+    el().child(
+        el().absolute(rect.x as f32, rect.y as f32)
+            .size(width, rect.height as f32)
+            .radius(10.0)
+            .fill(rgb(17, 17, 20, 1.0)),
+    )
+    .children(
+        flash
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(index, (before, after))| {
+                line(top + index as f32 * ROW, [from(before), arrow(), to(after)])
+            }),
+    )
+    .children((flash.more > 0).then(|| {
+        row()
+            .absolute(rect.x as f32 + PAD, top + flash.rows.len() as f32 * ROW)
+            .size(width - 2.0 * PAD, ROW)
+            .items_center()
+            .child(
+                text(format!("+{} more", flash.more))
+                    .font(TextStyle::new(12.0, 400.0))
+                    .color(rgb(250, 245, 235, 0.55)),
+            )
+    }))
+}
+
+fn strip(rect: ScreenRect, elapsed: f32, color: Color) -> El {
+    // A dark plate keeps the dots readable on light and dark fields alike.
+    const DOT: f32 = 6.0;
+    const PITCH: f32 = 8.0;
+    let height = rect.height as f32;
+    let inset = (height - DOT) / 2.0;
+    let travel = rect.width as f32 - 2.0 * inset - DOT;
+    let count = (travel / PITCH).floor() as usize + 1;
+    let leading = (elapsed / 0.9).fract() * (travel + 72.0) - 36.0;
+    el().child(
+        el().absolute(rect.x as f32, rect.y as f32)
+            .size(rect.width as f32, height)
+            .radius(height / 2.0)
+            .fill(rgb(17, 17, 20, 0.94)),
+    )
+    .children((0..count).map(|index| {
+        let x = index as f32 * PITCH;
+        let glow = (1.0 - (x - leading).abs() / 36.0).max(0.0);
+        el().absolute(rect.x as f32 + inset + x, rect.y as f32 + inset)
+            .size(DOT, DOT)
+            .radius(DOT / 2.0)
+            .fill(Color {
+                a: 0.3 + 0.7 * glow,
+                ..color
+            })
+    }))
+}
+
+fn warm() -> Color {
+    rgb(240, 184, 96, 1.0)
+}
+
+fn green() -> Color {
+    rgb(107, 213, 134, 1.0)
+}
+
+fn blue() -> Color {
+    rgb(179, 199, 230, 1.0)
+}
+
+/// An sRGB colour, as the design values are written. Rune colours are linear light, so each
+/// channel is decoded; the raw value would draw too light.
+fn rgb(r: u8, g: u8, b: u8, a: f32) -> Color {
+    let channel = |value: u8| srgb_decode(f32::from(value) / 255.0);
+    Color {
+        r: channel(r),
+        g: channel(g),
+        b: channel(b),
+        a,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rune::color::srgb_encode;
+
+    use super::*;
+    use gram_core::CardSlot;
+
+    fn rect(x: f64, y: f64, width: f64, height: f64) -> ScreenRect {
+        ScreenRect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    /// What the screen shows for a Rune colour, as 0-255 sRGB channels.
+    fn shown(color: rune::Color) -> [u8; 3] {
+        [color.r, color.g, color.b].map(|channel| (srgb_encode(channel) * 255.0).round() as u8)
+    }
+
+    #[test]
+    fn surface_colours_show_as_the_design_values() {
+        // Rune colours are linear light, so the sRGB values of the design must be decoded.
+        assert_eq!(shown(rgb(17, 17, 20, 1.0)), [17, 17, 20], "capsule");
+        assert_eq!(
+            shown(rgb(107, 213, 134, 1.0)),
+            [107, 213, 134],
+            "status light"
+        );
+        assert_eq!(shown(rgb(250, 245, 235, 1.0)), [250, 245, 235], "label");
+        assert_eq!(shown(rgb(179, 199, 230, 1.0)), [179, 199, 230], "strip dot");
+    }
+
+    /// A `Found` surface started `sweep_ago` (wall clock) whose last drawn frame was at
+    /// `drawn` seconds.
+    fn found_drawn(sweep_ago: Duration, drawn: f32, strip: bool) -> Visual {
+        Visual {
+            elapsed: drawn,
+            ..found(sweep_ago, strip)
+        }
+    }
+
+    fn found(sweep_ago: Duration, strip: bool) -> Visual {
+        let rect = ScreenRect {
+            x: 0.0,
+            y: 0.0,
+            width: 100.0,
+            height: 20.0,
+        };
+        Visual {
+            layout: Some(Layout {
+                capsule: rect,
+                strip: strip.then_some(rect),
+                card: None,
+            }),
+            mode: Mode::Found("1 to fix".into()),
+            started: Instant::now().checked_sub(sweep_ago),
+            ..Visual::default()
+        }
+    }
+
+    #[test]
+    fn the_apply_capsule_is_as_wide_as_its_longest_label() {
+        let area = ScreenRect {
+            x: 0.0,
+            y: 0.0,
+            width: 1000.0,
+            height: 600.0,
+        };
+        let capsule = ScreenRect {
+            x: 800.0,
+            y: 300.0,
+            width: 96.0,
+            height: 22.0,
+        };
+        let placement = SurfacePlacement {
+            work_area: area,
+            strip: None,
+            capsule,
+            card_slot: gram_core::CardSlot {
+                right: 896.0,
+                left: 0.0,
+                above: false,
+                from_y: 322.0,
+                limit_y: 600.0,
+            },
+        };
+        let label = "1 fixed · 1 skipped";
+        let wide = placement.with_capsule_width(label_width(label));
+        assert!(wide.capsule.width > label_width(label) - 0.01);
+        assert!(wide.capsule.width > 96.0);
+        assert_eq!(wide.capsule.right(), capsule.right(), "grows to the left");
+    }
+
+    #[test]
+    fn an_update_notice_without_a_window_is_placed_on_the_primary_display() {
+        let display = Display {
+            id: None,
+            name: None,
+            position: (100, 40),
+            size: (1600, 900),
+            scale: 1.0,
+            primary: true,
+        };
+        let label = "gram was updated. Press Super+. to finish";
+        let placed = notice_placement(None, label, &[display]);
+        assert_eq!(placed.work_area.x, 100.0);
+        assert_eq!(placed.work_area.y, 40.0);
+        assert_eq!(placed.work_area.width, 1600.0);
+        assert!(placed.capsule.y >= placed.work_area.y);
+        assert!(placed.capsule.bottom() <= placed.work_area.bottom());
+        assert!(placed.capsule.right() <= placed.work_area.right());
+        assert!(placed.capsule.width > 96.0);
+    }
+
+    #[test]
+    fn the_display_is_the_one_the_work_area_starts_inside() {
+        // Two displays side by side, the second under a 26 px bar.
+        let origins = [[0.0, 0.0], [1536.0, 0.0]];
+        assert_eq!(
+            display_at(&origins, rect(0.0, 26.0, 1536.0, 838.0)),
+            Some(0)
+        );
+        assert_eq!(
+            display_at(&origins, rect(1536.0, 26.0, 1280.0, 694.0)),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn stacked_displays_do_not_steal_each_others_surfaces() {
+        let origins = [[0.0, 0.0], [0.0, 864.0]];
+        assert_eq!(
+            display_at(&origins, rect(0.0, 890.0, 1536.0, 838.0)),
+            Some(1)
+        );
+        assert_eq!(
+            display_at(&origins, rect(0.0, 26.0, 1536.0, 838.0)),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn a_work_area_above_every_display_has_no_match() {
+        assert_eq!(
+            display_at(&[[0.0, 100.0]], rect(0.0, 0.0, 10.0, 10.0)),
+            None
+        );
+        assert_eq!(display_at(&[], rect(0.0, 0.0, 10.0, 10.0)), None);
+    }
+
+    #[test]
+    fn the_canvas_covers_fractional_placements_on_whole_pixels() {
+        let placement = SurfacePlacement {
+            work_area: rect(1536.0, 26.0, 1706.0, 934.0),
+            strip: Some(rect(1547.5, 144.0, 198.5, 6.0)),
+            capsule: rect(1648.0, 142.25, 96.0, 22.0),
+            card_slot: CardSlot {
+                right: 1744.0,
+                left: 1536.0,
+                above: true,
+                from_y: 142.25,
+                limit_y: 26.0,
+            },
+        };
+        let (
+            OverlayPlacement::Rect {
+                x,
+                y,
+                width,
+                height,
+            },
+            layout,
+        ) = Layout::from_placement(placement, None)
+        else {
+            panic!("expected a rectangle");
+        };
+        // Offsets from the work area's corner, rounded out to whole pixels.
+        assert_eq!((x, y, width, height), (11.0, 116.0, 199.0, 23.0));
+        assert_eq!(layout.capsule, rect(101.0, 0.25, 96.0, 22.0));
+        assert_eq!(layout.strip, Some(rect(0.5, 2.0, 198.5, 6.0)));
+    }
+
+    #[test]
+    fn leaving_during_the_sweep_clears_without_showing_a_capsule() {
+        let mut visual = found(Duration::from_millis(100), true);
+        assert_eq!(visual.leave(), Some(KEEP_WARM));
+        assert!(matches!(visual.mode, Mode::Blank));
+    }
+
+    #[test]
+    fn leaving_a_visible_capsule_fades_it() {
+        let mut visual = found_drawn(Duration::from_secs_f32(SWEEP + 0.1), SWEEP + 0.1, true);
+        assert_eq!(visual.leave(), Some(FRAME));
+        assert!(matches!(visual.mode, Mode::FadingCapsule(..)));
+    }
+
+    #[test]
+    fn a_late_frame_that_still_showed_the_sweep_clears_without_a_capsule() {
+        // The wall clock is past the sweep, but the last frame drawn still showed it.
+        let mut visual = found_drawn(Duration::from_secs_f32(SWEEP + 0.3), SWEEP - 0.05, true);
+        assert_eq!(visual.leave(), Some(KEEP_WARM));
+        assert!(matches!(visual.mode, Mode::Blank));
+    }
+
+    #[test]
+    fn a_field_too_narrow_for_the_strip_has_no_sweep_to_wait_for() {
+        let mut visual = found(Duration::from_millis(10), false);
+        assert_eq!(visual.leave(), Some(FRAME));
+        assert!(matches!(visual.mode, Mode::FadingCapsule(..)));
+    }
+
+    #[test]
+    fn leaving_when_nothing_shows_changes_nothing() {
+        let mut visual = Visual::default();
+        assert_eq!(visual.leave(), None);
+    }
+}

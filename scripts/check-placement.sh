@@ -1,0 +1,446 @@
+#!/usr/bin/env bash
+# Live placement check (GRAM-32). From an Omarchy session:
+#   cargo build --locked -p gram --bins --examples && scripts/check-placement.sh target/debug
+# Needs GTK3 and GTK4 headers, Hyprland, a private headless parent compositor
+# (see scripts/lib/private-session.sh), wtype, grim, quickshell, at-spi2-core,
+# dbus, jq, python3 and cc. Zen (a Gecko browser) and Chromium are optional.
+# The script takes the shared desktop lock itself; don't wrap it in flock.
+# ONLY=<regex> runs just the cases whose names match, e.g. ONLY=gecko.
+#
+# It runs in a private session that cannot reach yours: nothing opens on your
+# desktop. Inside it starts a Hyprland with two virtual displays and a 26 px top bar:
+#   HEADLESS-1  scale 1.25, at 0,0
+#   HEADLESS-2  scale 1.5, rotated a quarter turn, at 1536,0
+# and checks, per case, that the field bounds gram reads match what the fixture
+# app reports, that the surfaces gram places stay outside the field and inside
+# the field's display, and that the real layer surface lands exactly there.
+#
+# The Gecko case runs in Zen, because Firefox is not installed on the laptop.
+# Real Firefox stays for GRAM-48. Because Gecko reports field bounds some seconds
+# after start, that case and one GTK case switch the bounds off with a debug-only
+# hook (GRAM_DEBUG_NO_FIELD_BOUNDS, debug builds only) so that the caret path
+# always runs. A case that expects the caret path fails if it did not run.
+set -euo pipefail
+source "$(dirname "$(realpath -- "${BASH_SOURCE[0]}")")/lib/private-session.sh"
+
+fail() { ps_fail "$@"; }
+
+if [[ ${1:-} != --inside ]]; then
+    bin=$(realpath -- "${1:-target/debug}")
+    [[ -x $bin/gram && -x $bin/examples/place_check ]] ||
+        fail 'Build first: cargo build --locked -p gram --bins --examples'
+    ps_enter "$(realpath -- "${BASH_SOURCE[0]}")" "$bin" "${OUT:-}"
+fi
+shift
+scratch=$1
+bin=$2
+out=${3:-}
+ps_begin "$scratch"
+cat > "$scratch/hyprland.conf" <<'HYPR'
+monitor = ,preferred,auto,1
+xwayland:enabled = false
+ecosystem:no_update_news = true
+ecosystem:no_donation_nag = true
+HYPR
+ps_start_hyprland "$scratch/hyprland.conf"
+ps_create_outputs 2
+# The private parent shows Hyprland as a window, an output named WAYLAND-1. Switch it off.
+if grep -q '^WAYLAND-1$' <<< "$PS_ALL_OUTPUTS"; then
+    ps_hyprctl keyword monitor WAYLAND-1,disable >/dev/null
+fi
+ps_hyprctl keyword monitor HEADLESS-1,1920x1080@60,0x0,1.25 >/dev/null
+ps_hyprctl keyword monitor HEADLESS-2,1920x1080@60,1536x0,1.5,transform,1 >/dev/null
+sleep 1
+ps_assert_headless
+ps_start_keyboard
+ps_start_a11y
+
+# A 26 px top bar on both displays, like Omarchy's.
+cat > "$scratch/bar.qml" <<'QML'
+import Quickshell
+import QtQuick
+Variants {
+    model: Quickshell.screens
+    PanelWindow {
+        required property var modelData
+        screen: modelData
+        anchors { top: true; left: true; right: true }
+        implicitHeight: 26
+        color: "#303030"
+    }
+}
+QML
+ps_spawn env QT_QPA_PLATFORM=wayland quickshell -p "$scratch/bar.qml" >"$scratch/bar.log" 2>&1
+for attempt in {1..100}; do
+    [[ $(ps_hyprctl -j monitors | jq '[.[] | select(.reserved[1] == 26)] | length') == 2 ]] && break
+    sleep 0.1
+done
+[[ $(ps_hyprctl -j monitors | jq '[.[] | select(.reserved[1] == 26)] | length') == 2 ]] ||
+    fail 'The test bar did not reserve 26 px on both displays.'
+
+# Fixture: a GTK entry. Prints its window-relative position: ENTRY x y w h.
+# mode "scroll" puts it in a scrolled box and scrolls it half out of view.
+common='
+static gboolean report(gpointer entry) {
+    int x, y;
+    GtkWidget *top = gtk_widget_get_toplevel(entry);
+    gtk_widget_translate_coordinates(entry, top, 0, 0, &x, &y);
+    printf("ENTRY %d %d %d %d\n", x, y, gtk_widget_get_allocated_width(entry),
+           gtk_widget_get_allocated_height(entry));
+    fflush(stdout);
+    return FALSE;
+}'
+cc -x c - -o "$scratch/fx-gtk3" $(pkg-config --cflags --libs gtk+-3.0) <<C
+#include <stdlib.h>
+#include <string.h>
+#include <gtk/gtk.h>
+$common
+static GtkAdjustment *scroll_to;
+static gboolean scroll_away(gpointer unused) { gtk_adjustment_set_value(scroll_to, 0); return FALSE; }
+int main(int argc, char **argv) {
+    gtk_init(&argc, &argv);
+    int top = atoi(argv[1]);
+    GtkWidget *window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+    gtk_window_set_title(GTK_WINDOW(window), "gram placement fixture");
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    GtkWidget *entry = gtk_entry_new();
+    gtk_entry_set_text(GTK_ENTRY(entry), "teh quick fox");
+    gtk_widget_set_margin_start(entry, 40);
+    gtk_widget_set_margin_end(entry, 40);
+    gtk_widget_set_margin_top(entry, top);
+    gtk_box_pack_start(GTK_BOX(box), entry, FALSE, FALSE, 0);
+    GtkWidget *root = box;
+    if (argc > 2 && strcmp(argv[2], "scroll") == 0) {
+        GtkWidget *scrolled = gtk_scrolled_window_new(NULL, NULL);
+        gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(scrolled), 100);
+        gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(scrolled), 100);
+        gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(scrolled), FALSE);
+        gtk_widget_set_valign(scrolled, GTK_ALIGN_START);
+        gtk_container_add(GTK_CONTAINER(scrolled), box);
+        scroll_to = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(scrolled));
+        GtkWidget *tail = gtk_label_new("below");
+        gtk_widget_set_margin_top(tail, 300);
+        gtk_box_pack_start(GTK_BOX(box), tail, FALSE, FALSE, 0);
+        root = scrolled;
+        g_timeout_add(500, scroll_away, NULL);
+    }
+    gtk_container_add(GTK_CONTAINER(window), root);
+    g_signal_connect(window, "destroy", G_CALLBACK(gtk_main_quit), NULL);
+    gtk_widget_show_all(window);
+    gtk_widget_grab_focus(entry);
+    g_timeout_add(1500, report, entry);
+    gtk_main();
+    return 0;
+}
+C
+cc -x c - -o "$scratch/fx-gtk4" $(pkg-config --cflags --libs gtk4) <<C
+#include <stdlib.h>
+#include <gtk/gtk.h>
+static gboolean report(gpointer entry) {
+    graphene_point_t in = GRAPHENE_POINT_INIT(0, 0), out;
+    gtk_widget_compute_point(entry, GTK_WIDGET(gtk_widget_get_root(entry)), &in, &out);
+    printf("ENTRY %d %d %d %d\n", (int)out.x, (int)out.y, gtk_widget_get_width(entry),
+           gtk_widget_get_height(entry));
+    fflush(stdout);
+    return FALSE;
+}
+static void activate(GtkApplication *app, gpointer top) {
+    GtkWidget *window = gtk_application_window_new(app);
+    gtk_window_set_title(GTK_WINDOW(window), "gram placement fixture");
+    GtkWidget *entry = gtk_entry_new();
+    gtk_editable_set_text(GTK_EDITABLE(entry), "teh quick fox");
+    gtk_widget_set_margin_start(entry, 40);
+    gtk_widget_set_margin_end(entry, 40);
+    gtk_widget_set_margin_top(entry, GPOINTER_TO_INT(top));
+    gtk_widget_set_valign(entry, GTK_ALIGN_START);
+    gtk_window_set_child(GTK_WINDOW(window), entry);
+    gtk_window_present(GTK_WINDOW(window));
+    gtk_widget_grab_focus(entry);
+    g_timeout_add(1500, report, entry);
+}
+int main(int argc, char **argv) {
+    GtkApplication *app = gtk_application_new("org.gram.placement", G_APPLICATION_NON_UNIQUE);
+    g_signal_connect(app, "activate", G_CALLBACK(activate), GINT_TO_POINTER(atoi(argv[1])));
+    return g_application_run(G_APPLICATION(app), 1, argv);
+}
+C
+
+ps_spawn "$bin/gram" daemon >"$scratch/gram.log" 2>&1
+gdbus wait --session --timeout=60 org.gram.Gram
+
+passed=0
+failed=0
+# check CASE FIXTURE-OUTPUT-FILE LAYER-IF-ANY: compares what gram computed with
+# what the fixture and the compositor report.
+verify() {
+    python3 -I - "$@" <<'PY'
+import json, sys
+name, window_f, entry_f, geom_f, layer_f, expect = sys.argv[1:7]
+window = json.load(open(window_f))
+entry = [int(v) for v in open(entry_f).read().split()[1:5]] if entry_f != '-' else None
+geom = json.load(open(geom_f))
+layer = json.load(open(layer_f)) if layer_f != '-' else None
+problems = []
+def close(a, b, tol=1.5): return all(abs(x - y) <= tol for x, y in zip(a, b))
+def inter(a, b):
+    x, y = max(a[0], b[0]), max(a[1], b[1])
+    r, bt = min(a[0] + a[2], b[0] + b[2]), min(a[1] + a[3], b[1] + b[3])
+    return [x, y, r - x, bt - y] if r > x and bt > y else None
+if entry and geom['bounds']:
+    want = [window['at'][0] + entry[0], window['at'][1] + entry[1], entry[2], entry[3]]
+    if not close(geom['bounds'], want): problems.append(f"bounds {geom['bounds']} != fixture {want}")
+work = geom['work_area']
+cap, strip, vis = geom['capsule'], geom['strip'], geom['visible']
+# Chromium and the clipping cases must report the field's bounds. Without them the
+# checks below would pass without comparing anything.
+if ('chromium' in expect or 'clipped' in expect) and expect != 'hidden' and geom['bounds'] is None:
+    problems.append('the field bounds are missing')
+if 'chromium' in expect and geom['bounds']:
+    b = geom['bounds']
+    # The input is 360 px wide plus border and 40 px high. At scale 1.25 Chromium's own
+    # numbers are device pixels, so a missing conversion would give about 457 x 57.
+    if not (355 <= b[2] <= 375 and 38 <= b[3] <= 50): problems.append(f'bounds {b} are not logical pixels')
+if expect == 'hidden':
+    if cap is not None: problems.append(f'capsule {cap} shown for a hidden field')
+else:
+    if cap is None: problems.append('no capsule placed')
+    else:
+        anchor = vis or geom['caret'] or None
+        for label, r in (('capsule', cap), ('strip', strip)):
+            if r is None: continue
+            if inter(r, work) is None or abs(inter(r, work)[2] - r[2]) > .01 or abs(inter(r, work)[3] - r[3]) > .01:
+                problems.append(f'{label} {r} leaves the work area {work}')
+            if anchor and inter(r, anchor): problems.append(f'{label} {r} covers the field {anchor}')
+        if 'clipped' in expect:
+            if not vis or not geom['bounds']:
+                problems.append('a clipped field needs both its bounds and its visible part')
+            elif vis[3] >= geom['bounds'][3] - 1:
+                problems.append(f"visible {vis} is not smaller than bounds {geom['bounds']}")
+        if 'caret' in expect:
+            c = geom['caret']
+            # The debug hook switches the field bounds off, so only the caret can anchor
+            # the surfaces. If bounds are present anyway, the caret path did not run and
+            # a pass would prove nothing.
+            if geom['bounds'] is not None:
+                problems.append('the caret path did not run: the field bounds were not switched off')
+            elif c is None: problems.append('expected a caret anchor')
+            elif not (window['at'][0] + 95 <= c[0] <= window['at'][0] + 130):
+                problems.append(f"caret {c} is not at the input's start")
+            elif abs((cap[0] + cap[2] / 2) - (c[0] + c[2] / 2)) > 1:
+                problems.append(f'capsule {cap} is not centred on the caret {c}')
+        if layer is None: problems.append('gram-status layer missing')
+        else:
+            import math
+            def canvas(card):
+                # The layer covers every surface of the shown state: strip, capsule, card.
+                rects = [r for r in (cap, strip, card) if r]
+                x = math.floor(min(r[0] for r in rects)); y = math.floor(min(r[1] for r in rects))
+                right = math.ceil(max(r[0] + r[2] for r in rects)); bottom = math.ceil(max(r[1] + r[3] for r in rects))
+                return [x, y, right - x, bottom - y]
+            got = [layer['x'], layer['y'], layer['w'], layer['h']]
+            # The Apply layer holds the change card. Every fixture holds exactly
+            # one typo, so the canvas must be the one-change card's: a card for
+            # two or three changes would mean the placement maths slipped.
+            wanted = canvas(geom['cards'][0])
+            if got != wanted:
+                problems.append(f"layer {got} != placement with a card for one change {wanted}")
+print(('FAIL ' if problems else 'PASS ') + name + ('' if not problems else ': ' + '; '.join(problems)))
+sys.exit(1 if problems else 0)
+PY
+}
+
+# case NAME FIXTURE ARGS X Y W H EXPECT: open a floating fixture window at the
+# given global logical position and size, then run gram's placement and a real Fix.
+case_gtk() {
+    local name=$1 fixture=$2 args=$3 x=$4 y=$5 w=$6 h=$7 expect=$8
+    [[ -z ${ONLY:-} || $name =~ $ONLY ]] || return 0
+    ps_spawn "$scratch/$fixture" $args >"$scratch/$name.entry" 2>"$scratch/$name.err"
+    local pid=$PS_PID
+    for attempt in {1..100}; do
+        ps_hyprctl -j activewindow | jq -e --argjson p "$pid" '.pid == $p' >/dev/null 2>&1 && break
+        sleep 0.1
+    done
+    ps_hyprctl dispatch setfloating "pid:$pid" >/dev/null
+    ps_hyprctl dispatch resizewindowpixel "exact $w $h,pid:$pid" >/dev/null
+    ps_hyprctl dispatch movewindowpixel "exact $x $y,pid:$pid" >/dev/null
+    sleep 2.5
+    ps_hyprctl -j activewindow > "$scratch/$name.window"
+    "$bin/examples/place_check" --no-show > "$scratch/$name.geom" 2>"$scratch/$name.err" ||
+        { cat "$scratch/$name.err"; failed=$((failed + 1)); echo "FAIL $name: place_check"; ps_stop "$pid"; return; }
+    local layer=-
+    if [[ $expect != hidden ]]; then
+        "$bin/gram" trigger fix >/dev/null 2>&1 || true
+        ps_hyprctl -j layers | jq -c '[.. | objects | select(.namespace? == "gram-status") | {x,y,w,h}] | first // empty' \
+            > "$scratch/$name.layer"
+        [[ -s $scratch/$name.layer ]] && layer=$scratch/$name.layer
+        if [[ -n $out ]]; then
+            sleep 1   # let the capsule finish its entrance
+            # Capture the window and a margin around it, in global logical coordinates.
+            grim -g "$(jq -r '"\([.at[0] - 20, 0] | max),\([.at[1] - 40, 0] | max) \(.size[0] + 60)x\(.size[1] + 100)"' \
+                "$scratch/$name.window")" "$out/$name.png" 2>/dev/null || true
+        fi
+    fi
+    # GTK4 measures from a surface that includes its invisible shadow, so its own
+    # report of the entry's position is not comparable. Its screenshot is the check.
+    local entry=$scratch/$name.entry
+    [[ $fixture == fx-gtk4 ]] && entry=-
+    if verify "$name" "$scratch/$name.window" "$entry" "$scratch/$name.geom" "$layer" "$expect"; then
+        passed=$((passed + 1))
+    else
+        failed=$((failed + 1))
+        jq -c '{at,size,monitor,class}' "$scratch/$name.window" >&2
+        cat "$scratch/$name.entry" "$scratch/$name.geom" >&2
+    fi
+    ps_stop "$pid"
+    sleep 4   # the previous capsule's undo window must pass
+}
+# At-spi turns accessibility on for apps only while some client listens for
+# events, as gram's watcher will. Chromium decides at startup, so listen first.
+start_listener() {
+    cat > "$scratch/listener.py" <<'PY'
+import gi
+gi.require_version('Atspi', '2.0')
+from gi.repository import Atspi
+Atspi.init()
+listener = Atspi.EventListener.new(lambda event: None)
+listener.register('object:text-changed')
+Atspi.event_main()
+PY
+    ps_spawn python3 -I "$scratch/listener.py" >"$scratch/listener.log" 2>&1
+    sleep 1
+}
+
+start_listener
+
+# case_browser NAME EXPECT COMMAND...: a browser window with one input, placed by
+# the compositor. A browser cannot take a Fix yet, so show the surfaces with
+# place_check instead, and read the layer it makes.
+case_browser() {
+    local name=$1 expect=$2
+    shift 2
+    [[ -z ${ONLY:-} || $name =~ $ONLY ]] || return 0
+    ps_spawn "$@" >"$scratch/$name.log" 2>&1
+    local pid=$PS_PID
+    local ok= shower=
+    # A case that expects the caret path switches the field bounds off (debug builds only).
+    local -a force=()
+    [[ $expect == *caret* ]] && force=(env GRAM_DEBUG_NO_FIELD_BOUNDS=1)
+    for attempt in {1..120}; do
+        sleep 1
+        if "${force[@]}" "$bin/examples/place_check" --no-show > "$scratch/$name.geom" 2>"$scratch/$name.err"; then
+            ok=1
+            break
+        fi
+    done
+    ps_hyprctl -j activewindow > "$scratch/$name.window"
+    if [[ -z $ok ]]; then
+        cat "$scratch/$name.err" >&2
+        failed=$((failed + 1))
+        echo "FAIL $name: no focused field found"
+        ps_stop "$pid"
+        return
+    fi
+    local layer=-
+    if [[ $expect != hidden ]]; then
+        ps_spawn "${force[@]}" "$bin/examples/place_check" > /dev/null 2>&1
+        shower=$PS_PID
+        # The first layer to appear is the Busy one (strip + capsule, no card).
+        # Waiting for it only proves place_check is drawing: place_check holds
+        # it for 3 s and then shows the Apply layer, whose canvas carries the
+        # one-change card the verifier compares. Read the layer after the swap.
+        for attempt in {1..40}; do
+            ps_hyprctl -j layers | jq -c --argjson p "$shower" \
+                '[.. | objects | select(.namespace? == "gram-status" and .pid == $p) | {x,y,w,h}] | first // empty' \
+                > "$scratch/$name.layer"
+            [[ -s $scratch/$name.layer ]] && break
+            sleep 0.25
+        done
+        sleep 3.5
+        ps_hyprctl -j layers | jq -c --argjson p "$shower" \
+            '[.. | objects | select(.namespace? == "gram-status" and .pid == $p) | {x,y,w,h}] | first // empty' \
+            > "$scratch/$name.layer"
+        sleep 1   # let the capsule finish its entrance
+        [[ -s $scratch/$name.layer ]] && layer=$scratch/$name.layer
+        if [[ -n $out ]]; then
+            grim -g "$(jq -r '"\([.at[0] - 20, 0] | max),\([.at[1] - 40, 0] | max) \(.size[0] + 60)x\(.size[1] + 100)"' \
+                "$scratch/$name.window")" "$out/$name.png" 2>/dev/null || true
+        fi
+    fi
+    if verify "$name" "$scratch/$name.window" - "$scratch/$name.geom" "$layer" "$expect"; then
+        passed=$((passed + 1))
+    else
+        failed=$((failed + 1))
+        jq -c '{at,size,monitor,class}' "$scratch/$name.window" >&2
+        cat "$scratch/$name.geom" >&2
+    fi
+    [[ -z $shower ]] || ps_stop "$shower"
+    ps_stop "$pid"
+    sleep 3
+}
+
+[[ -n $out ]] && mkdir -p "$out"
+# Scale 1.25, field with room on both sides, under the bar.
+case_gtk gtk3-scale-1.25 fx-gtk3 "120" 100 100 700 320 shown
+# Rotated display at scale 1.5, global position on the second display.
+case_gtk gtk3-rotated-1.5 fx-gtk3 "120" 1570 300 600 320 shown
+# GTK4 entry (no caret extents).
+case_gtk gtk4-scale-1.25 fx-gtk4 "120" 100 100 700 320 shown
+# Field half under the top bar: the visible part starts at the work area.
+case_gtk gtk3-under-bar fx-gtk3 "20" 100 0 700 320 shown
+# Field flush with the work area's top edge: capsule goes below.
+case_gtk gtk3-top-edge fx-gtk3 "0" 100 26 700 320 shown
+# Field half scrolled out of a scroll pane.
+case_gtk gtk3-scrolled fx-gtk3 "80 scroll" 100 100 700 320 clipped
+
+# Gecko (Zen, because Firefox is not installed here; real Firefox is GRAM-48) reports
+# no field bounds at first, so the caret anchors the surfaces. The case forces that
+# path with the debug hook, whatever Gecko reports later. A throwaway profile; no
+# password store is used.
+if command -v zen-browser >/dev/null; then
+    cat > "$scratch/page.html" <<'HTML'
+<!doctype html><meta charset=utf-8><title>gram placement</title>
+<body style="margin:0"><input id=f value="teh quick fox"
+ style="position:absolute;left:100px;top:200px;width:400px;height:30px;font-size:16px">
+<script>document.getElementById('f').focus()</script>
+HTML
+    zen_profile=$(mktemp -d "$scratch/zen.XXXX")
+    cat > "$zen_profile/user.js" <<'JS'
+user_pref("browser.aboutwelcome.enabled", false);
+user_pref("zen.welcome-screen.seen", true);
+user_pref("browser.shell.checkDefaultBrowser", false);
+user_pref("toolkit.telemetry.reportingpolicy.firstRun", false);
+user_pref("datareporting.policy.dataSubmissionEnabled", false);
+JS
+    echo 'NOTE gecko-caret: run in Zen with the field bounds switched off by GRAM_DEBUG_NO_FIELD_BOUNDS (debug hook); real Firefox is checked in GRAM-48'
+    case_browser gecko-caret-scale-1.25 caret env GNOME_ACCESSIBILITY=1 MOZ_ENABLE_WAYLAND=1 \
+        zen-browser --no-remote --profile "$zen_profile" "file://$scratch/page.html"
+else
+    echo 'SKIP gecko-caret: zen-browser is not installed'
+fi
+
+# Chromium reports web content in device pixels. One input half cut off by an
+# overflow box, then the same input scrolled out of sight.
+if command -v chromium >/dev/null; then
+    for scroll in 195 400; do
+        cat > "$scratch/clip$scroll.html" <<HTML
+<!doctype html><meta charset=utf-8><title>gram clip</title>
+<body style="margin:0;background:#fff">
+<div id=box style="position:absolute;left:100px;top:100px;width:400px;height:200px;overflow:auto;border:1px solid #888">
+ <div style="height:180px">filler</div>
+ <input id=f value="teh quick fox" style="width:360px;height:40px;font-size:16px;display:block">
+ <div style="height:400px">more</div>
+</div>
+<script>f.focus(); box.scrollTop = $scroll;</script>
+HTML
+        if [[ $scroll == 195 ]]; then expect='chromium clipped'; else expect=hidden; fi
+        case_browser chromium-scroll-$scroll "$expect" env ACCESSIBILITY_ENABLED=1 \
+            chromium --ozone-platform=wayland --force-renderer-accessibility --password-store=basic \
+            --user-data-dir="$scratch/chrome$scroll" --no-first-run --no-default-browser-check \
+            --app="file://$scratch/clip$scroll.html"
+    done
+else
+    echo 'SKIP chromium cases: chromium is not installed'
+fi
+
+printf '%s passed, %s failed\n' "$passed" "$failed"
+if [[ $failed -ne 0 ]]; then exit 1; fi

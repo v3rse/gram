@@ -1,0 +1,212 @@
+[
+  {
+    "id": "agreement-1",
+    "input": "The list of items are on the desk.",
+    "reference": "The list of items is on the desk."
+  },
+  {
+    "id": "agreement-2",
+    "input": "My brother have two cats.",
+    "reference": "My brother has two cats."
+  },
+  {
+    "id": "agreement-3",
+    "input": "She don't like the new schedule.",
+    "reference": "She doesn't like the new schedule."
+  },
+  {
+    "id": "agreement-4",
+    "input": "The results of the last three tests shows a clear trend.",
+    "reference": "The results of the last three tests show a clear trend."
+  },
+  {
+    "id": "agreement-5",
+    "input": "There is several reasons to wait.",
+    "reference": "There are several reasons to wait."
+  },
+  {
+    "id": "agreement-6",
+    "input": "Each of the players have a locker.",
+    "reference": "Each of the players has a locker."
+  },
+  {
+    "id": "agreement-7",
+    "input": "He go to the gym every morning.",
+    "reference": "He goes to the gym every morning."
+  },
+  {
+    "id": "agreement-8",
+    "input": "The people who lives next door are friendly.",
+    "reference": "The people who live next door are friendly."
+  },
+  {
+    "id": "verb form-1",
+    "input": "I have went there twice already.",
+    "reference": "I have gone there twice already."
+  },
+  {
+    "id": "verb form-2",
+    "input": "Yesterday we walk to the market.",
+    "reference": "Yesterday we walked to the market."
+  },
+  {
+    "id": "verb form-3",
+    "input": "She is work on the report now.",
+    "reference": "She is working on the report now."
+  },
+  {
+    "id": "verb form-4",
+    "input": "They have already ate lunch.",
+    "reference": "They have already eaten lunch."
+  },
+  {
+    "id": "verb form-5",
+    "input": "I look forward to hear from you.",
+    "reference": "I look forward to hearing from you."
+  },
+  {
+    "id": "verb form-6",
+    "input": "Can you helps me with this?",
+    "reference": "Can you help me with this?"
+  },
+  {
+    "id": "article/prep-1",
+    "input": "I need a hour to finish.",
+    "reference": "I need an hour to finish."
+  },
+  {
+    "id": "article/prep-2",
+    "input": "She is good in solving puzzles.",
+    "reference": "She is good at solving puzzles."
+  },
+  {
+    "id": "article/prep-3",
+    "input": "We arrived to the station early.",
+    "reference": "We arrived at the station early."
+  },
+  {
+    "id": "article/prep-4",
+    "input": "He bought new car last week.",
+    "reference": "He bought a new car last week."
+  },
+  {
+    "id": "article/prep-5",
+    "input": "It depends of the weather.",
+    "reference": "It depends on the weather."
+  },
+  {
+    "id": "article/prep-6",
+    "input": "Can you send me the link of the meeting?",
+    "reference": "Can you send me the link to the meeting?"
+  },
+  {
+    "id": "confusable-1",
+    "input": "Your going to love this place.",
+    "reference": "You're going to love this place."
+  },
+  {
+    "id": "confusable-2",
+    "input": "Their going to arrive at noon.",
+    "reference": "They're going to arrive at noon."
+  },
+  {
+    "id": "confusable-3",
+    "input": "The dog hurt it's paw.",
+    "reference": "The dog hurt its paw."
+  },
+  {
+    "id": "confusable-4",
+    "input": "She is taller then me.",
+    "reference": "She is taller than me."
+  },
+  {
+    "id": "confusable-5",
+    "input": "I want to loose some weight.",
+    "reference": "I want to lose some weight."
+  },
+  {
+    "id": "confusable-6",
+    "input": "This will effect our budget.",
+    "reference": "This will affect our budget."
+  },
+  {
+    "id": "confusable-7",
+    "input": "I could of finished it yesterday.",
+    "reference": "I could have finished it yesterday."
+  },
+  {
+    "id": "confusable-8",
+    "input": "He gave to much information.",
+    "reference": "He gave too much information."
+  },
+  {
+    "id": "spelling-1",
+    "input": "We definately need more chairs.",
+    "reference": "We definitely need more chairs."
+  },
+  {
+    "id": "spelling-2",
+    "input": "The meeting was succesful.",
+    "reference": "The meeting was successful."
+  },
+  {
+    "id": "spelling-3",
+    "input": "Please send it untill Friday.",
+    "reference": "Please send it until Friday."
+  },
+  {
+    "id": "spelling-4",
+    "input": "I beleive that is wrong.",
+    "reference": "I believe that is wrong."
+  },
+  {
+    "id": "spelling-5",
+    "input": "It occured to me last night.",
+    "reference": "It occurred to me last night."
+  },
+  {
+    "id": "spelling-6",
+    "input": "The wether is lovely today.",
+    "reference": "The weather is lovely today."
+  },
+  {
+    "id": "spelling-7",
+    "input": "Thnaks for your help.",
+    "reference": "Thanks for your help."
+  },
+  {
+    "id": "spelling-8",
+    "input": "I will be ther in five minutes.",
+    "reference": "I will be there in five minutes."
+  },
+  {
+    "id": "punct/missing-1",
+    "input": "I dont know what she meant.",
+    "reference": "I don't know what she meant."
+  },
+  {
+    "id": "punct/missing-2",
+    "input": "i think we should leave now.",
+    "reference": "I think we should leave now."
+  },
+  {
+    "id": "punct/missing-3",
+    "input": "We want go home early.",
+    "reference": "We want to go home early."
+  },
+  {
+    "id": "punct/missing-4",
+    "input": "However we still need a plan.",
+    "reference": "However, we still need a plan."
+  },
+  {
+    "id": "punct/missing-5",
+    "input": "I saw the the movie last night.",
+    "reference": "I saw the movie last night."
+  },
+  {
+    "id": "punct/missing-6",
+    "input": "monday works for me.",
+    "reference": "Monday works for me."
+  }
+]

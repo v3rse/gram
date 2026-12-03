@@ -49,7 +49,7 @@ Outside the daemon, only where they must be:
 
 ## Consequences
 
-- Rune is pre-release and git-only, and takes no pull requests. gram's root `Cargo.toml` must repeat Rune's `[patch]` entries (8 at current `dev`). Upgrades are deliberate, one pinned commit at a time.
+- Rune is pre-release and git-only, and takes no pull requests. gram's root `Cargo.toml` repeats every `[patch]` entry of the pinned Rune revision. Upgrades are deliberate, one pinned commit at a time.
 - Rune's MIT notice ships in gram's third-party licence file, like every dependency's. gram copies no code, sounds or images from Hex, Handy or Superwhisper.
 - On Hyprland, any layer surface that accepts keys takes focus away from the target field, and gram can only write to the focused field. So Review takes no keyboard input. While Review is open, the fcitx5 add-on catches Enter and Shift+Enter in the input context that had focus, and sends them to the daemon over D-Bus. The GRAM-12 spike passed this in Chromium, Electron, Firefox, GTK3 and GTK4. Fields with no fcitx5 input context (for example Qt5) get no Review keys.
 - The GRAM-12 spike measured the pill's first visible change after `gram trigger` at about 15–75 ms (p50–p95), warm or after a surface release, on a 60 Hz screen. The first pill after the daemon starts takes about 150–170 ms. This is accepted. gram's Hyprland setup adds a `no_anim` layer rule for the pill, so Hyprland's fade doesn't stack on the spring.

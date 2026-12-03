@@ -1,0 +1,222 @@
+#!/bin/sh
+# Build the Linux x86-64 tester bundle and its SHA-256 file.
+#
+# The bundle holds the gram binary, the fcitx5 add-on, the int8 Proofbird
+# weights, ONNX Runtime 1.32.0, licences, the systemd user unit and the
+# launcher entry. It signs the archive when GRAM_SIGNING_KEY is set (GRAM-46)
+# and it does not publish a GitHub release.
+#
+#   scripts/build-release.sh --fetch --out target/release-bundle
+#
+# Tests pass the inputs and --fixture. --fixture skips the pinned asset
+# checksums. A real bundle refuses weights or a runtime whose SHA-256 is not
+# the one in docs/correction-assets.md.
+set -eu
+
+die() {
+    printf '%s\n' "$1" >&2
+    exit 1
+}
+
+repo=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+
+# Pinned in docs/correction-assets.md.
+WEIGHTS_SHA=5526337897d5a46a24843f72044354441f78a0f183fecbb9e9bbcd3b40e64bf5
+RUNTIME_SHA=6c1585d1bbf45b0712ea4a21b705c5fcb4ba04ff2e30f1fbf81a49faf658638f
+WHEEL_SHA=99e1074c4b2197accd5073052a465361be17b89c093b8ffb6e6bd8f986c52df8
+WHEEL_URL=https://files.pythonhosted.org/packages/a3/81/55845186c20cba59f614991f4065dea148e48eeb9749893768c85ce64327/onnxruntime-1.32.0-cp312-cp312-manylinux_2_28_x86_64.whl
+
+hash_of() {
+    sha256sum "$1" | awk 'NR==1 { print $1 }'
+}
+
+version=
+binary=
+addon=
+runtime=
+weights=
+onnx_license=
+onnx_notices=
+licenses=
+notice=$repo/NOTICE
+desktop=$repo/data/gram.desktop
+unit=$repo/data/gram.service
+license=$repo/LICENSE
+addon_descriptor=$repo/data/gram-addon.conf.in
+out=
+fixture=0
+fetch=0
+
+while [ $# -gt 0 ]; do
+    case $1 in
+        --version)
+            version=$2
+            shift 2
+            ;;
+        --binary)
+            binary=$2
+            shift 2
+            ;;
+        --addon)
+            addon=$2
+            shift 2
+            ;;
+        --runtime)
+            runtime=$2
+            shift 2
+            ;;
+        --weights)
+            weights=$2
+            shift 2
+            ;;
+        --onnx-license)
+            onnx_license=$2
+            shift 2
+            ;;
+        --onnx-notices)
+            onnx_notices=$2
+            shift 2
+            ;;
+        --licenses)
+            licenses=$2
+            shift 2
+            ;;
+        --notice)
+            notice=$2
+            shift 2
+            ;;
+        --out)
+            out=$2
+            shift 2
+            ;;
+        --fixture)
+            fixture=1
+            shift
+            ;;
+        --fetch)
+            fetch=1
+            shift
+            ;;
+        *)
+            die "Unknown argument: $1"
+            ;;
+    esac
+done
+
+out=${out:-$repo/target/release-bundle}
+case $out in
+    /tmp | /tmp/*) die "Refusing to write the release bundle to /tmp." ;;
+    /*) ;;
+    *) out=$repo/$out ;;
+esac
+
+if [ "$fetch" -eq 1 ]; then
+    binary=${binary:-$repo/target/release/gram}
+    addon=${addon:-$repo/target/addon/libgramaddon.so}
+    cache=$out/cache
+    case $cache in
+        /tmp | /tmp/*) die "Refusing to download release files into /tmp." ;;
+    esac
+    mkdir -p "$cache"
+    wheel=$cache/onnxruntime-1.32.0.whl
+    curl --fail --silent --show-error --location --output "$wheel" "$WHEEL_URL"
+    wheel_hash=$(hash_of "$wheel")
+    if [ "$wheel_hash" != "$WHEEL_SHA" ]; then
+        die "SHA-256 mismatch for the ONNX Runtime wheel. Expected $WHEEL_SHA."
+    fi
+    runtime=$cache/libonnxruntime.so.1.32.0
+    onnx_license=$cache/LICENSE
+    onnx_notices=$cache/ThirdPartyNotices.txt
+    unzip -p "$wheel" onnxruntime/capi/libonnxruntime.so.1.32.0 > "$runtime"
+    unzip -p "$wheel" onnxruntime/LICENSE > "$onnx_license"
+    unzip -p "$wheel" onnxruntime/ThirdPartyNotices.txt > "$onnx_notices"
+    model_dir=$(uv run "$repo/scripts/prepare-proofbird.py" | awk 'END { print }')
+    weights=$cache/model.per-tensor.onnx
+    cp "$model_dir/model.per-tensor.onnx" "$weights"
+fi
+
+if [ -n "$binary" ] && [ -f "$binary" ]; then
+    reported=$("$binary" version 2>/dev/null | awk 'NR==1 { print $1 }' || true)
+    case $reported in
+        ''|*[!0-9A-Za-z._+-]*) reported= ;;
+    esac
+else
+    reported=
+fi
+if [ -n "$version" ] && [ -n "$reported" ] && [ "$version" != "$reported" ]; then
+    die "The bundle version $version does not match the binary's version $reported."
+fi
+version=${version:-$reported}
+if [ -z "$version" ]; then
+    die "Pass --version, or a gram binary that prints its version. The bundle does not assume 0.1.0."
+fi
+case $version in
+    *[!0-9A-Za-z._+-]*) die "The bundle version is not safe to use in a file name or a URL." ;;
+esac
+
+for need in "$binary" "$addon" "$runtime" "$weights" "$onnx_license" "$onnx_notices" "$notice" "$desktop" "$unit" "$license" "$addon_descriptor"; do
+    if [ -z "$need" ] || [ ! -f "$need" ]; then
+        die "Release input is missing: ${need:-"(not set)"}"
+    fi
+done
+
+if [ "$fixture" -eq 0 ]; then
+    weights_hash=$(hash_of "$weights")
+    runtime_hash=$(hash_of "$runtime")
+    if [ "$weights_hash" != "$WEIGHTS_SHA" ]; then
+        die "SHA-256 mismatch for model.per-tensor.onnx. Expected $WEIGHTS_SHA."
+    fi
+    if [ "$runtime_hash" != "$RUNTIME_SHA" ]; then
+        die "SHA-256 mismatch for libonnxruntime.so.1.32.0. Expected $RUNTIME_SHA."
+    fi
+else
+    weights_hash=$(hash_of "$weights")
+    runtime_hash=$(hash_of "$runtime")
+fi
+
+name=gram-$version-x86_64-unknown-linux-gnu
+work=$out/work
+rm -rf "$work"
+stage=$work/$name
+mkdir -p "$stage/lib" "$stage/share/onnxruntime"
+cp "$binary" "$stage/gram"
+chmod 755 "$stage/gram"
+cp "$addon" "$stage/lib/libgramaddon.so"
+cp "$runtime" "$stage/lib/libonnxruntime.so.1.32.0"
+cp "$weights" "$stage/model.per-tensor.onnx"
+cp "$desktop" "$stage/share/gram.desktop"
+cp "$unit" "$stage/share/gram.service"
+cp "$notice" "$stage/share/NOTICE"
+cp "$license" "$stage/share/LICENSE"
+cp "$addon_descriptor" "$stage/share/gram-addon.conf.in"
+cp "$onnx_license" "$stage/share/onnxruntime/LICENSE"
+cp "$onnx_notices" "$stage/share/onnxruntime/ThirdPartyNotices.txt"
+printf '%s\n' "$version" > "$stage/VERSION"
+if [ -n "$licenses" ]; then
+    cp "$licenses" "$stage/share/THIRD_PARTY_LICENSES.txt"
+else
+    "$binary" licenses > "$stage/share/THIRD_PARTY_LICENSES.txt"
+fi
+printf '%s  %s\n%s  %s\n' \
+    "$weights_hash" model.per-tensor.onnx \
+    "$runtime_hash" lib/libonnxruntime.so.1.32.0 \
+    > "$stage/share/SHA256SUMS"
+
+mkdir -p "$out"
+archive=$out/$name.tar.gz
+tar --sort=name --mtime='UTC 2026-01-01' --owner=0 --group=0 --numeric-owner \
+    --mode='u=rwX,go=rX' \
+    -C "$work" -czf "$archive" "$name"
+printf '%s  %s\n' "$(hash_of "$archive")" "$name.tar.gz" > "$archive.sha256"
+# The installer that ships with this release knows which release it is, so its
+# default URL is this version's bundle and never another.
+sed "s/^EMBEDDED_RELEASE_VERSION=''/EMBEDDED_RELEASE_VERSION='$version'/" \
+    "$repo/scripts/install.sh" > "$out/install.sh"
+chmod 755 "$out/install.sh"
+if ! grep -q "^EMBEDDED_RELEASE_VERSION='$version'\$" "$out/install.sh"; then
+    die "Could not stamp install.sh with version $version."
+fi
+if [ -n "${GRAM_SIGNING_KEY:-}" ]; then
+    "$repo/scripts/sign-release.sh" "$archive"
+fi
+printf '%s\n' "$archive"

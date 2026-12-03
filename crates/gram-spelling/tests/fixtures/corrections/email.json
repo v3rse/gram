@@ -1,0 +1,17 @@
+[
+  {
+    "id": "email-1",
+    "input": "Thanks for sending the revised schedule. I looked through the notes this morning and noticed that the afternoon sessions overlaps with the setup window. Could we move the first session back by half an hour? That would give the volunteers enough time to check the microphones and put the signs by the door. I have attached the room plan so everyone can see where the tables will go. Please let me know if you recieve a different estimate from the venue. I can make the final changes on Thursday once we agrees on a time.",
+    "reference": "Thanks for sending the revised schedule. I looked through the notes this morning and noticed that the afternoon sessions overlap with the setup window. Could we move the first session back by half an hour? That would give the volunteers enough time to check the microphones and put the signs by the door. I have attached the room plan so everyone can see where the tables will go. Please let me know if you receive a different estimate from the venue. I can make the final changes on Thursday once we agree on a time."
+  },
+  {
+    "id": "email-2",
+    "input": "I am following up on the books we ordered for the reading group. The first box arrived yesterday, but two copies was missing from the shipment. We can start with the copies we have because several people already own the book. Still, it would be helpfull to know when the remaining copies will arrive. Could you check with the warehouse and send me an update by Friday? If there is a delay, I can ask the library whether it has spare copies. The delivery address on the invoice is correct, so please keep it the same.",
+    "reference": "I am following up on the books we ordered for the reading group. The first box arrived yesterday, but two copies were missing from the shipment. We can start with the copies we have because several people already own the book. Still, it would be helpful to know when the remaining copies will arrive. Could you check with the warehouse and send me an update by Friday? If there is a delay, I can ask the library whether it has spare copies. The delivery address on the invoice is correct, so please keep it the same."
+  },
+  {
+    "id": "email-3",
+    "input": "Thank you for taking the time to show me around the workshop. I enjoyed hearing how the team decide which repairs to take on each week. I spoke to our coordinator this afternoon, and she would like to visit next month with two new volunteers. We can come on any weekday except Monday. Would you prefer a morning visit or a afternoon visit? We would only need about forty minutes, including time for questions. If you send me a few possible dates, I will check our calendar and get back to you before the end of the week.",
+    "reference": "Thank you for taking the time to show me around the workshop. I enjoyed hearing how the team decides which repairs to take on each week. I spoke to our coordinator this afternoon, and she would like to visit next month with two new volunteers. We can come on any weekday except Monday. Would you prefer a morning visit or an afternoon visit? We would only need about forty minutes, including time for questions. If you send me a few possible dates, I will check our calendar and get back to you before the end of the week."
+  }
+]

@@ -1,0 +1,466 @@
+//! The local Provider asks before it downloads anything (GRAM-39). These tests drive the core
+//! with a Provider that offers a download and a fake download the test controls.
+
+use std::{
+    pin::pin,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+
+use futures::{FutureExt, StreamExt, channel::mpsc, stream};
+use gram_core::{
+    CardKind, CaughtKey, Clock, Command, Core, DownloadError, DownloadOffer, DownloadProgress,
+    DownloadStream, RewriteStream, Rewriter, SurfaceError, SurfaceState, Tone, Trigger,
+    platform::{FieldGeometry, ScreenRect},
+    testing::{FakeClock, FakeCorrector, FakeField, FakePlatformAdapter},
+};
+
+fn placed(text: &str) -> FakeField {
+    let area = ScreenRect {
+        x: 0.0,
+        y: 0.0,
+        width: 900.0,
+        height: 600.0,
+    };
+    let bounds = ScreenRect {
+        x: 150.0,
+        y: 140.0,
+        width: 480.0,
+        height: 24.0,
+    };
+    let mut field = FakeField::new(text);
+    field.geometry = Some(FieldGeometry {
+        bounds: Some(bounds),
+        visible_bounds: Some(bounds),
+        caret: None,
+        window: area,
+        work_area: area,
+    });
+    field
+}
+
+type DownloadItem = Result<DownloadProgress, DownloadError>;
+
+/// A Provider with no model on disk until the test says the download finished.
+#[derive(Clone, Default)]
+struct NeedsModel {
+    installed: Arc<AtomicBool>,
+    downloads: Arc<AtomicUsize>,
+    dropped: Arc<AtomicBool>,
+    rewrites: Arc<Mutex<Vec<(String, Tone)>>>,
+    progress: Arc<Mutex<Option<mpsc::UnboundedSender<DownloadItem>>>>,
+}
+
+struct SetOnDrop(Arc<AtomicBool>);
+
+impl Drop for SetOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+impl NeedsModel {
+    fn send(&self, item: DownloadItem) {
+        let progress = self.progress.lock().unwrap();
+        progress.as_ref().unwrap().unbounded_send(item).unwrap();
+    }
+
+    /// The files are on disk and the download stream ends.
+    fn finish(&self) {
+        self.installed.store(true, Ordering::SeqCst);
+        self.progress.lock().unwrap().take();
+    }
+}
+
+impl Rewriter for NeedsModel {
+    fn rewrite(&self, text: String, tone: Tone) -> RewriteStream<'_> {
+        self.rewrites.lock().unwrap().push((text, tone));
+        stream::iter([Ok("Shorter".into())]).boxed()
+    }
+
+    fn download_offer(&self) -> Option<DownloadOffer> {
+        (!self.installed.load(Ordering::SeqCst)).then(|| DownloadOffer {
+            name: "Qwen3.5-0.8B".into(),
+            bytes: 570_000_000,
+        })
+    }
+
+    fn download(&self) -> DownloadStream<'_> {
+        self.downloads.fetch_add(1, Ordering::SeqCst);
+        let (send, receive) = mpsc::unbounded();
+        *self.progress.lock().unwrap() = Some(send);
+        let guard = SetOnDrop(self.dropped.clone());
+        receive
+            .map(move |item| {
+                let _keep = &guard;
+                item
+            })
+            .boxed()
+    }
+}
+
+struct Fixture {
+    adapter: FakePlatformAdapter,
+    clock: FakeClock,
+    provider: NeedsModel,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        Self {
+            adapter: FakePlatformAdapter::new(placed("Original text")),
+            clock: FakeClock::default(),
+            provider: NeedsModel::default(),
+        }
+    }
+
+    fn run(&self, script: impl FnOnce(&mut dyn FnMut(Option<Command>), &Mutex<Vec<SurfaceState>>)) {
+        let mut core = Core::new(
+            self.adapter.clone(),
+            FakeCorrector::scripted(self.clock.clone(), []),
+            self.clock.clone(),
+        )
+        .with_rewriter(self.provider.clone());
+        let (send, receive) = mpsc::unbounded();
+        let surfaces = Mutex::new(Vec::new());
+        let mut run = pin!(core.run(receive, |state| surfaces.lock().unwrap().push(state)));
+        script(
+            &mut |command| {
+                if let Some(command) = command {
+                    send.unbounded_send(command).unwrap();
+                }
+                assert!(run.as_mut().now_or_never().is_none());
+            },
+            &surfaces,
+        );
+    }
+}
+
+fn last_card(surfaces: &Mutex<Vec<SurfaceState>>) -> gram_core::RewriteCard {
+    match surfaces.lock().unwrap().last().unwrap() {
+        SurfaceState::Rewrite { card, .. } => card.clone(),
+        other => panic!("expected a Rewrite card, got {other:?}"),
+    }
+}
+
+fn draw(step: &mut dyn FnMut(Option<Command>), surfaces: &Mutex<Vec<SurfaceState>>) {
+    step(Some(Command::SurfaceDrawn(last_card(surfaces).frame)));
+}
+
+#[test]
+fn asks_before_downloading_and_only_enter_and_escape_act() {
+    let fixture = Fixture::new();
+    let start = fixture.clock.now();
+    fixture.run(|step, surfaces| {
+        step(Some(Command::Trigger(Trigger::Rewrite)));
+        let card = last_card(surfaces);
+        assert_eq!(
+            card.kind,
+            CardKind::Offer(DownloadOffer {
+                name: "Qwen3.5-0.8B".into(),
+                bytes: 570_000_000,
+            })
+        );
+        assert_eq!(fixture.provider.downloads.load(Ordering::SeqCst), 0);
+        assert!(fixture.provider.rewrites.lock().unwrap().is_empty());
+        assert!(
+            !fixture.adapter.press_key(CaughtKey::Enter),
+            "Enter cannot start a download the user has not seen"
+        );
+
+        draw(step, surfaces);
+        let (keys, deadline) = fixture.adapter.key_lease().unwrap();
+        assert_eq!(keys, [CaughtKey::Enter, CaughtKey::Escape]);
+        assert_eq!(deadline, Some(start + Duration::from_secs(60)));
+
+        let shown = surfaces.lock().unwrap().len();
+        step(Some(Command::CaughtKey(CaughtKey::Tab)));
+        assert_eq!(surfaces.lock().unwrap().len(), shown, "Tab does nothing");
+        assert_eq!(fixture.provider.downloads.load(Ordering::SeqCst), 0);
+        assert!(fixture.provider.rewrites.lock().unwrap().is_empty());
+    });
+    assert_eq!(fixture.adapter.replace_count(), 0);
+}
+
+#[test]
+fn enter_downloads_then_runs_the_requested_rewrite_without_another_key() {
+    let fixture = Fixture::new();
+    fixture.run(|step, surfaces| {
+        step(Some(Command::Trigger(Trigger::Rewrite)));
+        draw(step, surfaces);
+        assert!(fixture.adapter.press_key(CaughtKey::Enter));
+        step(None);
+
+        assert_eq!(fixture.provider.downloads.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            last_card(surfaces).kind,
+            CardKind::Downloading(DownloadProgress {
+                done: 0,
+                total: 570_000_000
+            })
+        );
+        let (keys, deadline) = fixture.adapter.key_lease().unwrap();
+        assert_eq!(keys, [CaughtKey::Escape]);
+        assert!(deadline.is_some(), "every lease has a deadline");
+
+        fixture.provider.send(Ok(DownloadProgress {
+            done: 285_000_000,
+            total: 570_000_000,
+        }));
+        step(None);
+        assert_eq!(
+            last_card(surfaces).kind,
+            CardKind::Downloading(DownloadProgress {
+                done: 285_000_000,
+                total: 570_000_000
+            })
+        );
+        assert!(fixture.provider.rewrites.lock().unwrap().is_empty());
+
+        fixture.provider.finish();
+        step(None);
+        assert_eq!(
+            *fixture.provider.rewrites.lock().unwrap(),
+            [("Original text".into(), Tone::Concise)]
+        );
+        let card = last_card(surfaces);
+        assert_eq!(card.kind, CardKind::Preview);
+        assert_eq!(card.text, "Shorter");
+
+        draw(step, surfaces);
+        assert!(fixture.adapter.press_key(CaughtKey::Enter));
+        step(None);
+        assert_eq!(fixture.adapter.field_text().as_deref(), Some("Shorter"));
+    });
+    assert_eq!(fixture.provider.downloads.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn escape_cancels_the_download_and_leaves_the_field_alone() {
+    let fixture = Fixture::new();
+    fixture.run(|step, surfaces| {
+        step(Some(Command::Trigger(Trigger::Rewrite)));
+        draw(step, surfaces);
+        assert!(fixture.adapter.press_key(CaughtKey::Enter));
+        step(None);
+        assert!(!fixture.provider.dropped.load(Ordering::SeqCst));
+
+        assert!(fixture.adapter.press_key(CaughtKey::Escape));
+        step(None);
+        assert!(
+            fixture.provider.dropped.load(Ordering::SeqCst),
+            "dropping the stream is how a download is cancelled"
+        );
+        assert!(matches!(
+            surfaces.lock().unwrap().last(),
+            Some(SurfaceState::Idle)
+        ));
+        assert!(fixture.provider.rewrites.lock().unwrap().is_empty());
+    });
+    assert_eq!(fixture.adapter.replace_count(), 0);
+    assert_eq!(
+        fixture.adapter.field_text().as_deref(),
+        Some("Original text")
+    );
+}
+
+#[test]
+fn escape_on_the_asking_card_never_starts_a_download() {
+    let fixture = Fixture::new();
+    fixture.run(|step, surfaces| {
+        step(Some(Command::Trigger(Trigger::Rewrite)));
+        draw(step, surfaces);
+        assert!(fixture.adapter.press_key(CaughtKey::Escape));
+        step(None);
+        assert!(matches!(
+            surfaces.lock().unwrap().last(),
+            Some(SurfaceState::Idle)
+        ));
+    });
+    assert_eq!(fixture.provider.downloads.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_failed_check_shows_an_error_and_never_rewrites() {
+    let fixture = Fixture::new();
+    fixture.run(|step, surfaces| {
+        step(Some(Command::Trigger(Trigger::Rewrite)));
+        draw(step, surfaces);
+        assert!(fixture.adapter.press_key(CaughtKey::Enter));
+        step(None);
+        fixture.provider.send(Err(DownloadError::Mismatch));
+        step(None);
+
+        let surfaces = surfaces.lock().unwrap();
+        let Some(SurfaceState::Error { error, .. }) = surfaces.last() else {
+            panic!("expected an error capsule");
+        };
+        assert_eq!(*error, SurfaceError::Download(DownloadError::Mismatch));
+        assert_eq!(
+            surfaces.last().unwrap().label().as_deref(),
+            Some("Model download failed its SHA-256 check")
+        );
+        assert!(fixture.provider.dropped.load(Ordering::SeqCst));
+        assert!(fixture.provider.rewrites.lock().unwrap().is_empty());
+    });
+}
+
+#[test]
+fn a_network_failure_shows_an_error_too() {
+    let fixture = Fixture::new();
+    fixture.run(|step, surfaces| {
+        step(Some(Command::Trigger(Trigger::Rewrite)));
+        draw(step, surfaces);
+        assert!(fixture.adapter.press_key(CaughtKey::Enter));
+        step(None);
+        fixture.provider.send(Err(DownloadError::Failed));
+        step(None);
+        assert_eq!(
+            surfaces.lock().unwrap().last().unwrap().label().as_deref(),
+            Some("Model download failed")
+        );
+    });
+}
+
+#[test]
+fn the_asking_card_fades_and_gives_the_keys_back() {
+    let fixture = Fixture::new();
+    fixture.run(|step, surfaces| {
+        step(Some(Command::Trigger(Trigger::Rewrite)));
+        draw(step, surfaces);
+        fixture.clock.advance(Duration::from_secs(60));
+        step(None);
+        assert!(matches!(
+            surfaces.lock().unwrap().last(),
+            Some(SurfaceState::Idle)
+        ));
+        assert!(fixture.adapter.key_lease().is_none());
+    });
+    assert_eq!(fixture.provider.downloads.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn enter_at_the_asking_cards_lease_deadline_does_not_start_a_download() {
+    let fixture = Fixture::new();
+    fixture.run(|step, surfaces| {
+        step(Some(Command::Trigger(Trigger::Rewrite)));
+        draw(step, surfaces);
+        fixture.clock.advance(Duration::from_secs(60));
+        step(Some(Command::CaughtKey(CaughtKey::Enter)));
+        assert!(matches!(
+            surfaces.lock().unwrap().last(),
+            Some(SurfaceState::Idle)
+        ));
+        assert!(fixture.adapter.key_lease().is_none());
+    });
+    assert_eq!(fixture.provider.downloads.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_long_download_renews_its_escape_lease_and_a_new_press_of_the_key_changes_nothing() {
+    let fixture = Fixture::new();
+    fixture.run(|step, surfaces| {
+        step(Some(Command::Trigger(Trigger::Rewrite)));
+        draw(step, surfaces);
+        assert!(fixture.adapter.press_key(CaughtKey::Enter));
+        step(None);
+        let (_, first) = fixture.adapter.key_lease().unwrap();
+
+        fixture.clock.advance(Duration::from_secs(10 * 60));
+        step(None);
+        let (keys, renewed) = fixture.adapter.key_lease().unwrap();
+        assert_eq!(keys, [CaughtKey::Escape]);
+        assert!(
+            renewed > first,
+            "Esc stays available for as long as it downloads"
+        );
+
+        step(Some(Command::Trigger(Trigger::Rewrite)));
+        assert!(!fixture.provider.dropped.load(Ordering::SeqCst));
+        assert_eq!(fixture.provider.downloads.load(Ordering::SeqCst), 1);
+    });
+}
+
+#[test]
+fn a_focus_change_cancels_the_download() {
+    let fixture = Fixture::new();
+    fixture.run(|step, surfaces| {
+        step(Some(Command::Trigger(Trigger::Rewrite)));
+        draw(step, surfaces);
+        assert!(fixture.adapter.press_key(CaughtKey::Enter));
+        step(None);
+        fixture.adapter.set_focused_field(None);
+        step(None);
+        assert!(fixture.provider.dropped.load(Ordering::SeqCst));
+        assert!(matches!(
+            surfaces.lock().unwrap().last(),
+            Some(SurfaceState::Idle)
+        ));
+    });
+}
+
+#[test]
+fn an_unrelated_focus_event_does_not_cancel_the_offer_or_download() {
+    let fixture = Fixture::new();
+    fixture.run(|step, surfaces| {
+        step(Some(Command::Trigger(Trigger::Rewrite)));
+        fixture.adapter.signal_focus_change();
+        step(None);
+        assert!(matches!(last_card(surfaces).kind, CardKind::Offer(_)));
+
+        draw(step, surfaces);
+        assert!(fixture.adapter.press_key(CaughtKey::Enter));
+        step(None);
+        fixture.adapter.signal_focus_change();
+        step(None);
+        assert!(!fixture.provider.dropped.load(Ordering::SeqCst));
+        assert!(matches!(last_card(surfaces).kind, CardKind::Downloading(_)));
+    });
+}
+
+#[test]
+fn key_capture_exit_closes_an_offer_card_and_updates_a_running_download() {
+    let fixture = Fixture::new();
+    fixture.run(|step, surfaces| {
+        step(Some(Command::Trigger(Trigger::Rewrite)));
+        draw(step, surfaces);
+        fixture.adapter.set_can_catch_keys(false);
+        fixture.adapter.drop_key_capture();
+        step(None);
+        assert!(matches!(
+            surfaces.lock().unwrap().last(),
+            Some(SurfaceState::Idle)
+        ));
+    });
+
+    let fixture = Fixture::new();
+    fixture.run(|step, surfaces| {
+        step(Some(Command::Trigger(Trigger::Rewrite)));
+        draw(step, surfaces);
+        assert!(fixture.adapter.press_key(CaughtKey::Enter));
+        step(None);
+
+        fixture.adapter.set_can_catch_keys(false);
+        fixture.adapter.drop_key_capture();
+        step(None);
+        assert!(!fixture.provider.dropped.load(Ordering::SeqCst));
+        let card = last_card(surfaces);
+        assert!(matches!(card.kind, CardKind::Downloading(_)));
+        assert!(!card.catches_keys);
+    });
+}
+
+#[test]
+fn a_provider_with_nothing_to_download_goes_straight_to_the_rewrite() {
+    let fixture = Fixture::new();
+    fixture.provider.installed.store(true, Ordering::SeqCst);
+    fixture.run(|step, surfaces| {
+        step(Some(Command::Trigger(Trigger::Rewrite)));
+        assert_eq!(last_card(surfaces).kind, CardKind::Preview);
+    });
+    assert_eq!(fixture.provider.downloads.load(Ordering::SeqCst), 0);
+    assert_eq!(fixture.provider.rewrites.lock().unwrap().len(), 1);
+}

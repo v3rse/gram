@@ -1,0 +1,946 @@
+use std::{
+    pin::pin,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+
+use futures::{FutureExt, StreamExt, channel::mpsc, stream};
+use gram_core::{
+    CaughtKey, Command, Config, Core, Correction, CorrectionError, CorrectionStream, Corrector,
+    Notice, Pause, SurfaceState, Trigger,
+    logline::{DiagnosticLog, EventCode, Level},
+    platform::{FieldGeometry, PlatformError, ScreenRect},
+    testing::{FakeClock, FakeCorrector, FakeField, FakePlatformAdapter, TimedCorrection},
+};
+
+/// One Correction per "teh". The text decides, so a clean re-check finds nothing.
+#[derive(Clone, Default)]
+struct Typos(Arc<AtomicUsize>);
+
+impl Corrector for Typos {
+    fn correct<'a>(&'a self, text: &'a str) -> CorrectionStream<'a> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        stream::iter(
+            text.match_indices("teh")
+                .map(|(start, _)| Ok(Correction::new(start..start + 3, "the"))),
+        )
+        .boxed()
+    }
+}
+
+type Surfaces = Arc<Mutex<Vec<SurfaceState>>>;
+
+struct Rig {
+    adapter: FakePlatformAdapter,
+    clock: FakeClock,
+    checks: Arc<AtomicUsize>,
+    surfaces: Surfaces,
+    commands: mpsc::UnboundedSender<Command>,
+}
+
+impl Rig {
+    fn new(
+        field: FakeField,
+    ) -> (
+        Self,
+        Core<FakePlatformAdapter, Typos, FakeClock>,
+        mpsc::UnboundedReceiver<Command>,
+    ) {
+        let adapter = FakePlatformAdapter::new(field);
+        let clock = FakeClock::default();
+        let typos = Typos::default();
+        let checks = typos.0.clone();
+        let core = Core::new(adapter.clone(), typos, clock.clone());
+        let (commands, inbox) = mpsc::unbounded();
+        let rig = Self {
+            adapter,
+            clock,
+            checks,
+            surfaces: Surfaces::default(),
+            commands,
+        };
+        (rig, core, inbox)
+    }
+
+    fn send(&self, command: Command) {
+        self.commands.unbounded_send(command).unwrap();
+    }
+
+    fn configure(&self, always_on: bool, pause: Pause) {
+        self.send(Command::ConfigChanged(
+            Config::default()
+                .with_always_on(always_on)
+                .with_pause(pause),
+        ));
+    }
+
+    fn advance(&self, millis: u64) {
+        self.clock.advance(Duration::from_millis(millis));
+    }
+
+    fn checks(&self) -> usize {
+        self.checks.load(Ordering::SeqCst)
+    }
+
+    fn surfaces(&self) -> Vec<SurfaceState> {
+        self.surfaces.lock().unwrap().clone()
+    }
+
+    fn labels(&self) -> Vec<Option<String>> {
+        self.surfaces()
+            .iter()
+            .map(|state| state.label().map(|label| label.into_owned()))
+            .collect()
+    }
+
+    fn emit(&self) -> impl FnMut(SurfaceState) + Send + use<> {
+        let surfaces = self.surfaces.clone();
+        move |state| surfaces.lock().unwrap().push(state)
+    }
+}
+
+macro_rules! step {
+    ($run:expr) => {
+        assert!($run.as_mut().now_or_never().is_none())
+    };
+}
+
+fn window_geometry() -> FieldGeometry {
+    let window = ScreenRect {
+        x: 0.0,
+        y: 0.0,
+        width: 600.0,
+        height: 400.0,
+    };
+    let bounds = ScreenRect {
+        x: 140.0,
+        y: 100.0,
+        width: 220.0,
+        height: 20.0,
+    };
+    FieldGeometry {
+        bounds: Some(bounds),
+        visible_bounds: Some(bounds),
+        caret: None,
+        window,
+        work_area: window,
+    }
+}
+
+#[test]
+fn always_on_is_off_by_default() {
+    let (rig, mut core, inbox) = Rig::new(FakeField::new("teh dog"));
+    let mut run = pin!(core.run(inbox, rig.emit()));
+    step!(run);
+
+    rig.adapter.set_field_text("teh dog and teh cat");
+    step!(run);
+    rig.advance(5_000);
+    step!(run);
+
+    assert_eq!(rig.checks(), 0);
+    assert_eq!(rig.adapter.read_count(), 0);
+    assert!(rig.surfaces().is_empty());
+}
+
+#[test]
+fn checks_after_each_pause_setting_and_not_before() {
+    for (pause, millis) in [
+        (Pause::Ms500, 500),
+        (Pause::Ms700, 700),
+        (Pause::Ms1200, 1200),
+    ] {
+        let (rig, mut core, inbox) = Rig::new(FakeField::new("a dog"));
+        let mut run = pin!(core.run(inbox, rig.emit()));
+        rig.configure(true, pause);
+        step!(run);
+
+        rig.adapter.set_field_text("teh dog");
+        step!(run);
+        rig.advance(millis - 1);
+        step!(run);
+        assert_eq!(rig.checks(), 0, "{pause:?} must wait the whole pause");
+        assert!(rig.surfaces().is_empty());
+
+        rig.advance(1);
+        step!(run);
+        assert_eq!(rig.checks(), 1, "{pause:?}");
+        assert_eq!(
+            rig.labels(),
+            [Some("1 to fix · Super+.".to_owned())],
+            "{pause:?}"
+        );
+    }
+}
+
+#[test]
+fn does_not_check_while_the_user_keeps_typing() {
+    let (rig, mut core, inbox) = Rig::new(FakeField::new("a dog"));
+    let mut run = pin!(core.run(inbox, rig.emit()));
+    rig.configure(true, Pause::Ms700);
+    step!(run);
+
+    // Every keystroke lands less than one pause after the last.
+    for text in ["t", "te", "teh", "teh d", "teh do", "teh dog"] {
+        rig.adapter.set_field_text(text);
+        step!(run);
+        rig.advance(600);
+        step!(run);
+    }
+    assert_eq!(rig.checks(), 0);
+    assert_eq!(rig.adapter.read_count(), 0);
+    assert!(rig.surfaces().is_empty());
+
+    rig.advance(100);
+    step!(run);
+    assert_eq!(rig.checks(), 1);
+    assert_eq!(rig.adapter.read_count(), 1);
+    assert_eq!(rig.labels(), [Some("1 to fix · Super+.".to_owned())]);
+}
+
+#[test]
+fn never_writes_to_the_field() {
+    let (rig, mut core, inbox) = Rig::new(FakeField::new("a dog"));
+    let mut run = pin!(core.run(inbox, rig.emit()));
+    rig.configure(true, Pause::Ms700);
+    step!(run);
+
+    rig.adapter.set_field_text("teh dog and teh cat");
+    step!(run);
+    rig.advance(700);
+    step!(run);
+
+    assert_eq!(rig.labels(), [Some("2 to fix · Super+.".to_owned())]);
+    assert_eq!(rig.adapter.replace_count(), 0);
+    assert_eq!(
+        rig.adapter.field_text().as_deref(),
+        Some("teh dog and teh cat")
+    );
+}
+
+#[test]
+fn shows_the_platform_label_for_the_fix_key() {
+    let (rig, mut core, inbox) = Rig::new(FakeField::new("a dog"));
+    rig.adapter.set_bind_label(Trigger::Fix, "Super+;");
+    let mut run = pin!(core.run(inbox, rig.emit()));
+    rig.configure(true, Pause::Ms700);
+    step!(run);
+
+    rig.adapter.set_field_text("teh dog");
+    step!(run);
+    rig.advance(700);
+    step!(run);
+
+    assert_eq!(rig.labels(), [Some("1 to fix · Super+;".to_owned())]);
+}
+
+#[test]
+fn the_indicator_carries_the_field_placement() {
+    let mut field = FakeField::new("a dog");
+    field.geometry = Some(window_geometry());
+    let (rig, mut core, inbox) = Rig::new(field);
+    let mut run = pin!(core.run(inbox, rig.emit()));
+    rig.configure(true, Pause::Ms700);
+    step!(run);
+
+    rig.adapter.set_field_text("teh dog");
+    step!(run);
+    rig.advance(700);
+    step!(run);
+
+    assert!(matches!(
+        rig.surfaces().as_slice(),
+        [SurfaceState::ToFix {
+            count: 1,
+            placement: Some(_),
+            ..
+        }]
+    ));
+}
+
+#[test]
+fn indicator_stays_through_a_pause_and_clears_when_focus_leaves() {
+    let (rig, mut core, inbox) = Rig::new(FakeField::new("a dog"));
+    let mut run = pin!(core.run(inbox, rig.emit()));
+    rig.configure(true, Pause::Ms700);
+    step!(run);
+    rig.adapter.set_field_text("teh dog");
+    step!(run);
+    rig.advance(700);
+    step!(run);
+    assert_eq!(rig.surfaces().len(), 1);
+
+    // Typing again keeps the last count visible while gram waits for the next pause.
+    rig.adapter.set_field_text("teh dog is");
+    step!(run);
+    rig.advance(600);
+    step!(run);
+    assert_eq!(rig.surfaces().len(), 1);
+
+    // Another field takes focus: the indicator is gone at once.
+    rig.adapter.set_focused_field(Some(FakeField::new("fine")));
+    step!(run);
+    assert!(matches!(rig.surfaces().last(), Some(SurfaceState::Idle)));
+    assert_eq!(rig.surfaces().len(), 2);
+}
+
+#[test]
+fn a_clean_re_check_clears_the_indicator() {
+    let (rig, mut core, inbox) = Rig::new(FakeField::new("a dog"));
+    let mut run = pin!(core.run(inbox, rig.emit()));
+    rig.configure(true, Pause::Ms700);
+    step!(run);
+    rig.adapter.set_field_text("teh dog");
+    step!(run);
+    rig.advance(700);
+    step!(run);
+
+    rig.adapter.set_field_text("the dog");
+    step!(run);
+    rig.advance(700);
+    step!(run);
+
+    assert_eq!(rig.checks(), 2);
+    assert_eq!(rig.labels(), [Some("1 to fix · Super+.".to_owned()), None]);
+    assert!(matches!(rig.surfaces().last(), Some(SurfaceState::Idle)));
+}
+
+#[test]
+fn a_clean_field_shows_nothing() {
+    let (rig, mut core, inbox) = Rig::new(FakeField::new("a dog"));
+    let mut run = pin!(core.run(inbox, rig.emit()));
+    rig.configure(true, Pause::Ms700);
+    step!(run);
+
+    rig.adapter.set_field_text("the dog");
+    step!(run);
+    rig.advance(700);
+    step!(run);
+
+    assert_eq!(rig.checks(), 1);
+    assert!(rig.surfaces().is_empty());
+}
+
+#[test]
+fn re_checks_after_more_typing_and_after_re_focus() {
+    let (rig, mut core, inbox) = Rig::new(FakeField::new("a dog"));
+    let mut run = pin!(core.run(inbox, rig.emit()));
+    rig.configure(true, Pause::Ms700);
+    step!(run);
+
+    rig.adapter.set_field_text("teh dog");
+    step!(run);
+    rig.advance(700);
+    step!(run);
+    rig.adapter.set_field_text("teh dog and teh cat");
+    step!(run);
+    rig.advance(700);
+    step!(run);
+    assert_eq!(
+        rig.labels(),
+        [
+            Some("1 to fix · Super+.".to_owned()),
+            Some("2 to fix · Super+.".to_owned())
+        ]
+    );
+
+    // Leave the field, then come back to one that holds the same text.
+    rig.adapter
+        .set_focused_field(Some(FakeField::new("elsewhere")));
+    step!(run);
+    rig.advance(700);
+    step!(run);
+    rig.adapter
+        .set_focused_field(Some(FakeField::new("teh dog and teh cat")));
+    step!(run);
+    rig.advance(700);
+    step!(run);
+
+    assert_eq!(
+        rig.labels().last(),
+        Some(&Some("2 to fix · Super+.".to_owned()))
+    );
+    assert_eq!(rig.checks(), 4);
+    assert_eq!(rig.adapter.replace_count(), 0);
+}
+
+#[test]
+fn a_trigger_dismisses_the_indicator_and_its_own_edits_do_not_bring_it_back() {
+    let (rig, mut core, inbox) = Rig::new(FakeField::new("a dog"));
+    let mut run = pin!(core.run(inbox, rig.emit()));
+    rig.configure(true, Pause::Ms700);
+    step!(run);
+    rig.adapter.set_field_text("teh dog and teh cat");
+    step!(run);
+    rig.advance(700);
+    step!(run);
+
+    rig.send(Command::Trigger(Trigger::Fix));
+    step!(run);
+    assert_eq!(
+        rig.adapter.field_text().as_deref(),
+        Some("the dog and the cat")
+    );
+    // The Apply flash and its undo window run to their end without an Always-on check.
+    let checks = rig.checks();
+    rig.advance(4_000);
+    step!(run);
+    rig.advance(5_000);
+    step!(run);
+
+    let states = rig.surfaces();
+    assert!(matches!(
+        states.as_slice(),
+        [
+            SurfaceState::ToFix { count: 2, .. },
+            // The first dismisses the indicator; the second is the Fix itself.
+            SurfaceState::Busy { placement: None },
+            SurfaceState::Busy { placement: None },
+            SurfaceState::Applied { .. },
+            SurfaceState::Idle,
+        ]
+    ));
+    assert_eq!(rig.checks(), checks, "no Always-on check follows the Fix");
+}
+
+#[test]
+fn a_trigger_cancels_a_pending_check() {
+    let (rig, mut core, inbox) = Rig::new(FakeField::new("a dog"));
+    let mut run = pin!(core.run(inbox, rig.emit()));
+    rig.configure(true, Pause::Ms700);
+    step!(run);
+    rig.adapter.set_field_text("teh dog");
+    step!(run);
+    rig.advance(300);
+    step!(run);
+
+    rig.send(Command::Trigger(Trigger::Review));
+    step!(run);
+    rig.advance(1_000);
+    step!(run);
+
+    assert_eq!(rig.checks(), 0);
+    // Review has no placed field to open on, so it only says so. No Always-on result shows.
+    assert!(
+        rig.surfaces()
+            .iter()
+            .all(|surface| !matches!(surface, SurfaceState::ToFix { .. }))
+    );
+}
+
+#[test]
+fn blocklisted_apps_and_password_fields_are_never_read() {
+    let mut blocked = FakeField::new("teh dog");
+    blocked.app.id = "org.keepassxc.KeePassXC".into();
+    blocked.app.name = "KeePassXC".into();
+    let mut password = FakeField::new("teh dog");
+    password.is_password = true;
+
+    for field in [blocked, password] {
+        let (rig, mut core, inbox) = Rig::new(field);
+        let mut run = pin!(core.run(inbox, rig.emit()));
+        rig.configure(true, Pause::Ms700);
+        step!(run);
+
+        rig.adapter.set_field_text("teh dog");
+        step!(run);
+        rig.advance(700);
+        step!(run);
+        rig.adapter.set_field_text("teh dog again");
+        step!(run);
+        rig.advance(700);
+        step!(run);
+
+        assert_eq!(rig.adapter.read_count(), 0);
+        assert_eq!(rig.checks(), 0);
+        assert!(rig.surfaces().is_empty());
+    }
+}
+
+#[test]
+fn expected_always_on_refusals_do_not_write_at_info() {
+    let mut blocked = FakeField::new("teh dog");
+    blocked.app.id = "org.keepassxc.KeePassXC".into();
+    let mut password = FakeField::new("teh dog");
+    password.is_password = true;
+    let mut changed = FakeField::new("teh dog");
+    changed.read_error = Some(PlatformError::Changed);
+    let mut no_field = FakeField::new("teh dog");
+    no_field.read_error = Some(PlatformError::NoField);
+
+    for (reason, field) in [
+        ("blocklisted app", blocked),
+        ("password field", password),
+        ("changed", changed),
+        ("no field", no_field),
+    ] {
+        let writes = Arc::new(AtomicUsize::new(0));
+        let sink_writes = writes.clone();
+        let log = DiagnosticLog::filtered(Level::Info, move |_, _, _| {
+            sink_writes.fetch_add(1, Ordering::SeqCst);
+        });
+        let (rig, core, inbox) = Rig::new(field);
+        let mut core = core.with_log(log);
+        let mut run = pin!(core.run(inbox, rig.emit()));
+        rig.configure(true, Pause::Ms700);
+        step!(run);
+
+        for text in ["teh dog again", "teh dog and cat"] {
+            rig.adapter.set_field_text(text);
+            step!(run);
+            rig.advance(700);
+            step!(run);
+        }
+
+        assert_eq!(writes.load(Ordering::SeqCst), 0, "{reason}");
+    }
+}
+
+#[test]
+fn always_on_logs_one_platform_error_per_failure_streak() {
+    let writes = Arc::new(AtomicUsize::new(0));
+    let sink_writes = writes.clone();
+    let log = DiagnosticLog::filtered(Level::Info, move |level, code, _| {
+        assert_eq!((level, code), (Level::Error, EventCode::Error));
+        sink_writes.fetch_add(1, Ordering::SeqCst);
+    });
+    let (rig, core, inbox) = Rig::new(FakeField::new("a dog"));
+    let mut core = core.with_log(log);
+    let mut run = pin!(core.run(inbox, rig.emit()));
+    rig.configure(true, Pause::Ms700);
+    step!(run);
+
+    let mut unavailable = FakeField::new("a dog");
+    unavailable.read_error = Some(PlatformError::Unavailable);
+    rig.adapter.set_focused_field(Some(unavailable.clone()));
+    for (text, expected_writes) in [("a dog again", 1), ("a dog and cat", 1)] {
+        rig.adapter.set_field_text(text);
+        step!(run);
+        rig.advance(700);
+        step!(run);
+        assert_eq!(writes.load(Ordering::SeqCst), expected_writes);
+    }
+
+    rig.adapter.set_focused_field(Some(FakeField::new("a dog")));
+    step!(run);
+    rig.advance(700);
+    step!(run);
+    assert_eq!(rig.checks(), 1);
+    assert_eq!(writes.load(Ordering::SeqCst), 1);
+
+    rig.adapter.set_focused_field(Some(unavailable));
+    step!(run);
+    rig.advance(700);
+    step!(run);
+    assert_eq!(writes.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn always_on_logs_one_correction_error_per_failure_streak() {
+    let writes = Arc::new(AtomicUsize::new(0));
+    let sink_writes = writes.clone();
+    let log = DiagnosticLog::filtered(Level::Info, move |level, code, _| {
+        assert_eq!((level, code), (Level::Error, EventCode::Error));
+        sink_writes.fetch_add(1, Ordering::SeqCst);
+    });
+    let mut failing = FakeField::new("a dog");
+    failing.app.id = "open-editor".into();
+    let adapter = FakePlatformAdapter::new(failing.clone());
+    let clock = FakeClock::default();
+    // A broken engine, such as a missing local model, fails every check.
+    let corrector = FakeCorrector::scripted(
+        clock.clone(),
+        [TimedCorrection {
+            after: Duration::ZERO,
+            result: Err(CorrectionError::Unavailable),
+        }],
+    );
+    let mut core = Core::new(adapter.clone(), corrector, clock.clone()).with_log(log);
+    let (commands, inbox) = mpsc::unbounded();
+    let mut run = pin!(core.run(inbox, |_| {}));
+    commands
+        .unbounded_send(Command::ConfigChanged(
+            Config {
+                blocklist: ["fake-editor".to_owned()].into(),
+                ..Config::default()
+            }
+            .with_always_on(true),
+        ))
+        .unwrap();
+    step!(run);
+
+    // Every pause fails the same way: one line, not one line per pause.
+    for text in ["teh dog", "teh dog again"] {
+        adapter.set_field_text(text);
+        step!(run);
+        clock.advance(Duration::from_millis(700));
+        step!(run);
+    }
+    assert_eq!(
+        writes.load(Ordering::SeqCst),
+        1,
+        "the same failure is one story"
+    );
+
+    // A check that clears ends the streak (a Blocklist app has focus now), so
+    // the failure coming back is news again.
+    adapter.set_focused_field(Some(FakeField::new("a dog")));
+    step!(run);
+    clock.advance(Duration::from_millis(700));
+    step!(run);
+    assert_eq!(writes.load(Ordering::SeqCst), 1);
+
+    adapter.set_focused_field(Some(failing));
+    step!(run);
+    clock.advance(Duration::from_millis(700));
+    step!(run);
+    assert_eq!(writes.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn a_configured_blocklist_entry_stops_checks_and_clears_the_indicator() {
+    let (rig, mut core, inbox) = Rig::new(FakeField::new("a dog"));
+    let mut run = pin!(core.run(inbox, rig.emit()));
+    rig.configure(true, Pause::Ms700);
+    step!(run);
+    rig.adapter.set_field_text("teh dog");
+    step!(run);
+    rig.advance(700);
+    step!(run);
+    assert_eq!(rig.surfaces().len(), 1);
+
+    rig.send(Command::ConfigChanged(Config {
+        blocklist: ["fake-editor".into()].into(),
+        ..Config::default().with_always_on(true)
+    }));
+    step!(run);
+    assert!(matches!(rig.surfaces().last(), Some(SurfaceState::Idle)));
+    let reads = rig.adapter.read_count();
+
+    rig.adapter.set_field_text("teh dog again");
+    step!(run);
+    rig.advance(700);
+    step!(run);
+    assert_eq!(rig.adapter.read_count(), reads);
+    assert_eq!(rig.surfaces().len(), 2);
+}
+
+#[test]
+fn enabling_and_disabling_take_effect_without_a_restart() {
+    let (rig, mut core, inbox) = Rig::new(FakeField::new("a dog"));
+    let mut run = pin!(core.run(inbox, rig.emit()));
+    step!(run);
+
+    rig.adapter.set_field_text("teh dog");
+    step!(run);
+    rig.advance(700);
+    step!(run);
+    assert_eq!(rig.checks(), 0);
+
+    rig.configure(true, Pause::Ms700);
+    step!(run);
+    rig.adapter.set_field_text("teh dog and teh cat");
+    step!(run);
+    rig.advance(700);
+    step!(run);
+    assert_eq!(rig.labels(), [Some("2 to fix · Super+.".to_owned())]);
+
+    // Turning it off clears the indicator and cancels a pending check.
+    rig.adapter.set_field_text("teh dog and teh cat!");
+    step!(run);
+    rig.configure(false, Pause::Ms700);
+    step!(run);
+    assert!(matches!(rig.surfaces().last(), Some(SurfaceState::Idle)));
+    rig.advance(5_000);
+    step!(run);
+    assert_eq!(rig.checks(), 1);
+    assert_eq!(rig.surfaces().len(), 2);
+}
+
+#[test]
+fn typing_cancels_a_check_that_is_still_running() {
+    let adapter = FakePlatformAdapter::new(FakeField::new("a dog"));
+    let clock = FakeClock::default();
+    let corrector = FakeCorrector::scripted(
+        clock.clone(),
+        [TimedCorrection {
+            after: Duration::from_millis(400),
+            result: Ok(Correction::new(0..3, "the")),
+        }],
+    );
+    let mut core = Core::new(adapter.clone(), corrector.clone(), clock.clone());
+    let (commands, inbox) = mpsc::unbounded();
+    let surfaces = Surfaces::default();
+    let emitted = surfaces.clone();
+    let mut run = pin!(core.run(inbox, move |state| emitted.lock().unwrap().push(state)));
+    commands
+        .unbounded_send(Command::ConfigChanged(
+            Config::default().with_always_on(true),
+        ))
+        .unwrap();
+    step!(run);
+
+    adapter.set_field_text("teh dog");
+    step!(run);
+    clock.advance(Duration::from_millis(700));
+    step!(run);
+    assert_eq!(corrector.requests().len(), 1);
+
+    adapter.set_field_text("teh dogs");
+    step!(run);
+    assert!(corrector.requests()[0].cancelled);
+    clock.advance(Duration::from_millis(400));
+    step!(run);
+    assert!(surfaces.lock().unwrap().is_empty());
+
+    clock.advance(Duration::from_millis(300));
+    step!(run);
+    assert_eq!(corrector.requests().len(), 2);
+    clock.advance(Duration::from_millis(400));
+    step!(run);
+    assert!(matches!(
+        surfaces.lock().unwrap().as_slice(),
+        [SurfaceState::ToFix { count: 1, .. }]
+    ));
+}
+
+#[test]
+fn caught_keys_and_notices_are_not_affected() {
+    // A trigger in a field with nothing to catch still reports as before.
+    let (rig, mut core, inbox) = Rig::new(FakeField::new("clean"));
+    let mut run = pin!(core.run(inbox, rig.emit()));
+    rig.configure(true, Pause::Ms700);
+    step!(run);
+    rig.send(Command::Trigger(Trigger::Fix));
+    step!(run);
+    assert!(matches!(
+        rig.surfaces().last(),
+        Some(SurfaceState::Notice {
+            notice: Notice::NothingToFix,
+            ..
+        })
+    ));
+    assert!(!rig.adapter.press_key(CaughtKey::Escape));
+}
+
+#[test]
+fn an_unchanged_result_is_not_shown_again() {
+    let (rig, mut core, inbox) = Rig::new(FakeField::new("a dog"));
+    let mut run = pin!(core.run(inbox, rig.emit()));
+    rig.configure(true, Pause::Ms700);
+    step!(run);
+
+    rig.adapter.set_field_text("teh dog");
+    step!(run);
+    rig.advance(700);
+    step!(run);
+    rig.adapter.set_field_text("teh dog is here");
+    step!(run);
+    rig.advance(700);
+    step!(run);
+
+    assert_eq!(rig.checks(), 2);
+    assert_eq!(rig.labels(), [Some("1 to fix · Super+.".to_owned())]);
+}
+
+#[test]
+fn a_longer_pause_applies_to_a_check_that_is_already_waiting() {
+    let (rig, mut core, inbox) = Rig::new(FakeField::new("a dog"));
+    let mut run = pin!(core.run(inbox, rig.emit()));
+    rig.configure(true, Pause::Ms500);
+    step!(run);
+    rig.adapter.set_field_text("teh dog");
+    step!(run);
+    rig.advance(400);
+    step!(run);
+
+    rig.configure(true, Pause::Ms1200);
+    step!(run);
+    rig.advance(100);
+    step!(run);
+    assert_eq!(rig.adapter.read_count(), 0, "the old 500 ms has passed");
+    rig.advance(699);
+    step!(run);
+    assert_eq!(rig.adapter.read_count(), 0, "1200 ms from the last typing");
+
+    rig.advance(1);
+    step!(run);
+    assert_eq!(rig.checks(), 1);
+    assert_eq!(rig.labels(), [Some("1 to fix · Super+.".to_owned())]);
+}
+
+#[test]
+fn a_shorter_pause_applies_to_a_check_that_is_already_waiting() {
+    let (rig, mut core, inbox) = Rig::new(FakeField::new("a dog"));
+    let mut run = pin!(core.run(inbox, rig.emit()));
+    rig.configure(true, Pause::Ms1200);
+    step!(run);
+    rig.adapter.set_field_text("teh dog");
+    step!(run);
+    rig.advance(600);
+    step!(run);
+
+    // 600 ms of quiet already satisfies the new 500 ms pause.
+    rig.configure(true, Pause::Ms500);
+    step!(run);
+    assert_eq!(rig.checks(), 1);
+
+    // A new setting changes nothing when no check is waiting.
+    rig.configure(true, Pause::Ms1200);
+    step!(run);
+    rig.advance(5000);
+    step!(run);
+    assert_eq!(rig.checks(), 1);
+}
+
+#[test]
+fn a_focus_event_for_the_same_field_keeps_the_indicator() {
+    let (rig, mut core, inbox) = Rig::new(FakeField::new("a dog"));
+    let mut run = pin!(core.run(inbox, rig.emit()));
+    rig.configure(true, Pause::Ms700);
+    step!(run);
+    rig.adapter.set_field_text("teh dog");
+    step!(run);
+    rig.advance(700);
+    step!(run);
+    assert_eq!(rig.surfaces().len(), 1);
+
+    // Some other object reports a focus change; the field itself still has focus.
+    rig.adapter.signal_focus_change();
+    step!(run);
+    assert_eq!(rig.surfaces().len(), 1, "the indicator must stay");
+
+    // It checks again after the pause, and an identical result is not drawn twice.
+    rig.advance(700);
+    step!(run);
+    assert_eq!(rig.checks(), 2);
+    assert_eq!(rig.surfaces().len(), 1);
+
+    // A real focus change still clears it.
+    rig.adapter.set_focused_field(Some(FakeField::new("fine")));
+    step!(run);
+    assert!(matches!(rig.surfaces().last(), Some(SurfaceState::Idle)));
+    assert_eq!(rig.surfaces().len(), 2);
+}
+
+#[test]
+fn focus_moving_to_no_field_clears_the_indicator() {
+    let (rig, mut core, inbox) = Rig::new(FakeField::new("a dog"));
+    let mut run = pin!(core.run(inbox, rig.emit()));
+    rig.configure(true, Pause::Ms700);
+    step!(run);
+    rig.adapter.set_field_text("teh dog");
+    step!(run);
+    rig.advance(700);
+    step!(run);
+
+    rig.adapter.set_focused_field(None);
+    step!(run);
+    assert!(matches!(rig.surfaces().last(), Some(SurfaceState::Idle)));
+}
+
+#[test]
+fn a_changed_fix_key_label_refreshes_the_indicator() {
+    let (rig, mut core, inbox) = Rig::new(FakeField::new("a dog"));
+    let mut run = pin!(core.run(inbox, rig.emit()));
+    rig.configure(true, Pause::Ms700);
+    step!(run);
+    rig.adapter.set_field_text("teh dog");
+    step!(run);
+    rig.advance(700);
+    step!(run);
+
+    rig.adapter.set_bind_label(Trigger::Fix, "Super+;");
+    rig.adapter.set_field_text("teh dog is");
+    step!(run);
+    rig.advance(700);
+    step!(run);
+
+    assert_eq!(
+        rig.labels(),
+        [
+            Some("1 to fix · Super+.".to_owned()),
+            Some("1 to fix · Super+;".to_owned()),
+        ]
+    );
+}
+
+fn moved_geometry(x: f64, hidden: bool) -> FieldGeometry {
+    let area = ScreenRect {
+        x,
+        y: 0.0,
+        width: 1000.0,
+        height: 800.0,
+    };
+    let bounds = ScreenRect {
+        x: x + 140.0,
+        y: 100.0,
+        width: 220.0,
+        height: 24.0,
+    };
+    FieldGeometry {
+        bounds: Some(bounds),
+        visible_bounds: (!hidden).then_some(bounds),
+        caret: None,
+        window: ScreenRect {
+            x: x + 40.0,
+            y: 40.0,
+            width: 600.0,
+            height: 400.0,
+        },
+        work_area: area,
+    }
+}
+
+#[test]
+fn the_capsule_follows_a_dragged_field_within_200_ms_and_leaves_when_it_is_hidden() {
+    let mut field = FakeField::new("teh dog");
+    field.geometry = Some(moved_geometry(0.0, false));
+    let (rig, mut core, inbox) = Rig::new(field);
+    {
+        let mut run = pin!(core.run(inbox, rig.emit()));
+        rig.configure(true, Pause::Ms700);
+        step!(run);
+        rig.adapter.set_field_text("teh dog.");
+        step!(run);
+        rig.advance(700);
+        step!(run);
+        let areas = |rig: &Rig| -> Vec<Option<f64>> {
+            rig.surfaces()
+                .iter()
+                .map(|state| match state {
+                    SurfaceState::ToFix { placement, .. } => placement.map(|p| p.work_area.x),
+                    other => panic!("unexpected surface {other:?}"),
+                })
+                .collect()
+        };
+        assert_eq!(areas(&rig), [Some(0.0)]);
+
+        // Dragged to another display: redrawn there within 200 ms.
+        rig.adapter
+            .set_field_geometry(moved_geometry(1000.0, false));
+        rig.advance(200);
+        step!(run);
+        assert_eq!(areas(&rig), [Some(0.0), Some(1000.0)]);
+        // Nothing moved, so nothing is drawn again.
+        rig.advance(200);
+        step!(run);
+        assert_eq!(areas(&rig).len(), 2);
+
+        // Scrolled out of view: the capsule goes. A failed lookup changes nothing.
+        rig.adapter.set_field_geometry(moved_geometry(1000.0, true));
+        rig.advance(100);
+        step!(run);
+        rig.adapter.set_field_geometry_missing();
+        rig.advance(100);
+        step!(run);
+        rig.adapter
+            .set_field_geometry(moved_geometry(1000.0, false));
+        rig.advance(100);
+        step!(run);
+        assert_eq!(areas(&rig), [Some(0.0), Some(1000.0), None, Some(1000.0)]);
+    }
+}

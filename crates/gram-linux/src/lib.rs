@@ -1,0 +1,642 @@
+//! Linux implementation of gram's platform adapter.
+
+mod addon;
+mod atspi;
+mod autostart;
+mod chromium;
+mod events;
+mod geometry;
+mod hyprland;
+mod secrets;
+mod setup;
+mod update;
+mod write;
+
+use std::{
+    env,
+    ffi::OsString,
+    fs, io,
+    ops::Range,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use atspi_proxies::text::TextProxy;
+use gram_core::{
+    CaughtKey, Invalidation, PlatformAdapter, Trigger,
+    platform::{
+        AppIdentity, EventStream, FieldGeometry, FieldId, FieldIdentity, Focus, FocusedField,
+        GuardedReplace, KeyringStatus, LocateTarget, PlatformError, PlatformResult, ReplaceOutcome,
+        ScreenRect, SecretStore, SetupError, SetupStatus, SetupStep, TextSnapshot, VerifiedBuild,
+    },
+};
+use tokio::{
+    sync::{Mutex, OnceCell},
+    time::sleep,
+};
+use zbus::Connection;
+
+pub use crate::addon::expected_version as expected_addon_version;
+pub use crate::autostart::{set_user_unit, user_unit_enabled};
+pub use crate::setup::{
+    Accept, ChangeKind, Consent, CorrectionAssetHandler, Decline, LiveBind, OmarchySetup,
+    OpenWindow, PlannedChange, SetupAdapter, SetupDirs, SetupHost, SystemHost, TerminalConsent,
+    apps_needing_restart, default_installed_binary, focus_needs_restart, installed_binary,
+    lua_bind_line, purge_kept_data,
+};
+pub use crate::update::{ARCHIVE_MARKER, UpdateTools, activate_verified_build, lock_path};
+use crate::{
+    addon::Addon,
+    atspi::{Atspi, EditableField, Field, read_text, text_selection, unavailable},
+    chromium::{CommitField, CommitRequest, FieldPosition, Route},
+    hyprland::{Hyprland, Window},
+    secrets::HostSecrets,
+    write::{GuardedField, TextOffsets},
+};
+
+/// The version the running fcitx5 add-on reports, or `None` when it is not loaded.
+pub async fn running_addon_version() -> Option<String> {
+    let connection = Connection::session().await.ok()?;
+    Addon::connect(&connection).await.ok()?.version().await
+}
+
+/// The focused app for a bug report. `window_title` is for redaction only.
+pub struct ReportFocus {
+    pub class: String,
+    pub toolkit: Option<String>,
+    /// Kept so a report can remove it from doctor text. [`Debug`] prints `<redacted>`.
+    pub window_title: String,
+}
+
+impl std::fmt::Debug for ReportFocus {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ReportFocus")
+            .field("class", &self.class)
+            .field("toolkit", &self.toolkit)
+            .field("window_title", &"<redacted>")
+            .finish()
+    }
+}
+
+/// The focused window's class and toolkit. The title is returned so a report can
+/// remove it from logs; it is not an app name.
+pub async fn focused_for_report() -> Option<ReportFocus> {
+    let hyprland = Hyprland::from_env().ok()?;
+    let window = hyprland.report_window().await.ok()??;
+    let toolkit = async {
+        let session = Connection::session().await.ok()?;
+        let atspi = Atspi::connect(&session).await.ok()?;
+        let field = atspi.focused_field(window.pid).await.ok()?.field?;
+        atspi.toolkit_name(&field).await.ok()
+    }
+    .await;
+    Some(ReportFocus {
+        class: window.class,
+        toolkit,
+        window_title: window.title,
+    })
+}
+
+/// DEBUG BUILDS ONLY. A live check sets `GRAM_DEBUG_NO_FIELD_BOUNDS` to make every
+/// field look like Gecko's, which reports no bounds, so that the caret path runs
+/// whatever the app reports. Release builds ignore it.
+#[cfg(debug_assertions)]
+fn bounds_switched_off() -> bool {
+    std::env::var_os("GRAM_DEBUG_NO_FIELD_BOUNDS").is_some()
+}
+
+#[cfg(not(debug_assertions))]
+fn bounds_switched_off() -> bool {
+    false
+}
+
+struct Target {
+    id: FieldId,
+    window: Window,
+    field: Field,
+    /// Toolkit name from AT-SPI. Known on the first read or write.
+    toolkit: OnceCell<String>,
+}
+
+/// The description gram's Hyprland binds carry, so the platform can find them again.
+pub fn bind_description(trigger: Trigger) -> &'static str {
+    match trigger {
+        Trigger::Fix => "gram fix",
+        Trigger::Review => "gram review",
+        Trigger::Rewrite => "gram rewrite",
+    }
+}
+
+/// Reads gram's keys back from Hyprland. It is separate from the platform so Settings can read
+/// them again after the core owns the platform.
+pub struct KeyReader(Hyprland);
+
+impl KeyReader {
+    pub async fn label(&self, trigger: Trigger) -> PlatformResult<String> {
+        self.0.bind_label(bind_description(trigger)).await
+    }
+}
+
+pub struct LinuxPlatform {
+    hyprland: Hyprland,
+    atspi: Atspi,
+    addon: Addon,
+    secrets: HostSecrets,
+    target: Mutex<Option<Arc<Target>>>,
+    write: Mutex<()>,
+}
+
+impl LinuxPlatform {
+    pub fn key_reader(&self) -> KeyReader {
+        KeyReader(self.hyprland.clone())
+    }
+
+    fn setup_session(&self) -> PlatformResult<OmarchySetup<SystemHost>> {
+        OmarchySetup::from_env().map_err(|_| PlatformError::Unavailable)
+    }
+
+    pub async fn connect(session: &Connection) -> PlatformResult<Self> {
+        Ok(Self {
+            hyprland: Hyprland::from_env()?,
+            atspi: Atspi::connect(session).await?,
+            addon: Addon::connect(session).await?,
+            secrets: HostSecrets::for_session(session.clone()),
+            target: Mutex::new(None),
+            write: Mutex::new(()),
+        })
+    }
+
+    /// The version of gram's fcitx5 add-on, or `None` when fcitx5 has not loaded it.
+    /// Compare it with [`expected_addon_version`].
+    pub async fn addon_version(&self) -> Option<String> {
+        self.addon.version().await
+    }
+
+    async fn target_for(&self, id: &FieldId) -> PlatformResult<Arc<Target>> {
+        self.target
+            .lock()
+            .await
+            .as_ref()
+            .filter(|target| target.id == *id)
+            .cloned()
+            .ok_or(PlatformError::Changed)
+    }
+
+    /// Chromium and Electron fields are read through a cap and written through the
+    /// add-on. Everything else writes through its toolkit.
+    async fn route(&self, target: &Target) -> PlatformResult<Route> {
+        let toolkit = target
+            .toolkit
+            .get_or_try_init(|| self.atspi.toolkit_name(&target.field))
+            .await?;
+        Ok(Route::for_toolkit(toolkit))
+    }
+
+    async fn verify_focus(&self, target: &Target) -> PlatformResult<()> {
+        if self.hyprland.active_window().await?.as_ref() != Some(&target.window) {
+            return Err(PlatformError::Changed);
+        }
+        self.atspi.validate(&target.field).await
+    }
+}
+
+impl PlatformAdapter for LinuxPlatform {
+    async fn focused_app(&self) -> PlatformResult<Option<AppIdentity>> {
+        self.hyprland
+            .active_window()
+            .await?
+            .as_ref()
+            .map(Window::app_identity)
+            .transpose()
+    }
+
+    async fn focus(&self) -> PlatformResult<Option<Focus>> {
+        let mut last_target = self.target.lock().await;
+        *last_target = None;
+        let Some(window) = self.hyprland.active_window().await? else {
+            return Ok(None);
+        };
+        let app = window.app_identity()?;
+        let lookup = self.atspi.focused_field(window.pid).await?;
+        if lookup.field.is_none()
+            && crate::setup::focus_needs_restart(&window.class, lookup.root_present)
+        {
+            return Err(PlatformError::NeedsRestart);
+        }
+        let mut field = None;
+        if let Some(target) = lookup.field {
+            let id = FieldId(format!(
+                "{}:{}:{}:{}",
+                window.address,
+                window.pid,
+                target
+                    .object
+                    .name_as_str()
+                    .ok_or(PlatformError::Unavailable)?,
+                target.object.path_as_str(),
+            ));
+            field = Some(FocusedField {
+                id: id.clone(),
+                is_password: target.is_password,
+            });
+            *last_target = Some(Arc::new(Target {
+                id,
+                window,
+                field: target,
+                toolkit: OnceCell::new(),
+            }));
+        }
+        Ok(Some(Focus { app, field }))
+    }
+
+    async fn read(&self, field: &FieldId) -> PlatformResult<TextSnapshot> {
+        let target = self.target_for(field).await?;
+        self.verify_focus(&target).await?;
+        let snapshot = match self.route(&target).await? {
+            Route::Commit => self.atspi.chromium_snapshot(&target.field).await?,
+            Route::Toolkit => self.atspi.snapshot(&target.field).await?,
+        };
+        self.verify_focus(&target).await?;
+        Ok(snapshot)
+    }
+
+    async fn field_identity(&self, field: &FieldId) -> Option<FieldIdentity> {
+        let target = self.target_for(field).await.ok()?;
+        Some(FieldIdentity {
+            app: target.window.app_identity().ok()?,
+            toolkit: target.toolkit.get().cloned(),
+        })
+    }
+
+    async fn replace(&self, request: GuardedReplace<'_>) -> PlatformResult<ReplaceOutcome> {
+        let target = self.target_for(request.field).await?;
+        if self.route(&target).await? == Route::Commit {
+            let _write = self.write.lock().await;
+            return chromium::replace(
+                &Committed {
+                    platform: self,
+                    target: &target,
+                },
+                request,
+            )
+            .await;
+        }
+        let count = request.edits.len();
+        let _write = self.write.lock().await;
+        let target = self.target_for(request.field).await?;
+        self.verify_focus(&target).await?;
+        let live = LiveField {
+            platform: self,
+            editable: self.atspi.editable_field(&target.field).await?,
+            text: self.atspi.text(&target.field).await?,
+            target: &target,
+        };
+        write::replace_range(&live, request).await?;
+        Ok(ReplaceOutcome::complete(count))
+    }
+
+    async fn locate(
+        &self,
+        field: &FieldId,
+        requested: LocateTarget,
+    ) -> PlatformResult<FieldGeometry> {
+        if requested != LocateTarget::Field {
+            return Err(PlatformError::Unsupported);
+        }
+        let target = self.target_for(field).await?;
+        self.atspi.validate(&target.field).await?;
+        let (window, outputs, window_output) = self.hyprland.geometry(&target.window).await?;
+        // Apps measure in logical pixels; a few parts measure in device pixels.
+        let scale = outputs
+            .iter()
+            .find(|output| output.id == window_output)
+            .map_or(1.0, |output| output.scale);
+        let to_screen = |mut rect: ScreenRect| {
+            rect.x += window.x;
+            rect.y += window.y;
+            rect
+        };
+        let view = self.atspi.view(&target.field, scale).await?;
+        let bounds = view
+            .bounds
+            .filter(|_| !bounds_switched_off())
+            .map(to_screen);
+        // Firefox reports no field bounds. Its caret anchors the surfaces instead.
+        let caret = match bounds {
+            Some(_) => None,
+            None => self
+                .atspi
+                .caret_rect(&target.field, scale)
+                .await?
+                .map(to_screen),
+        };
+        let clips: Vec<_> = view.clips.into_iter().map(to_screen).collect();
+        let geometry = geometry::resolve(geometry::Measured {
+            window,
+            window_output,
+            outputs: &outputs,
+            bounds,
+            caret,
+            showing: view.showing,
+            clips: &clips,
+        })
+        .ok_or(PlatformError::Unavailable)?;
+        self.verify_focus(&target).await?;
+        Ok(geometry)
+    }
+
+    async fn watch(&self) -> PlatformResult<EventStream<Invalidation>> {
+        self.atspi.watch().await
+    }
+
+    async fn notice_anchor(&self) -> PlatformResult<(ScreenRect, ScreenRect)> {
+        self.hyprland.notice_anchor().await
+    }
+
+    async fn setup_steps(&self) -> PlatformResult<Vec<SetupStep>> {
+        Ok(self.setup_session()?.steps())
+    }
+
+    async fn check_setup(&self, id: &str) -> PlatformResult<SetupStatus> {
+        self.setup_session()?.check(id).await
+    }
+
+    async fn fix_setup(&self, _: &str) -> Result<(), SetupError> {
+        // No generic path may edit files. The Setup page calls `OmarchySetup::fix`
+        // with the consent the page is showing.
+        Err(SetupError::from(PlatformError::Unsupported))
+    }
+
+    async fn reset_setup(&self, _: &str) -> Result<(), SetupError> {
+        Err(SetupError::from(PlatformError::Unsupported))
+    }
+
+    async fn bind_label(&self, trigger: Trigger) -> PlatformResult<String> {
+        self.key_reader().label(trigger).await
+    }
+
+    async fn can_catch_keys(&self, field: &FieldId) -> PlatformResult<bool> {
+        let target = self.target_for(field).await?;
+        self.verify_focus(&target).await?;
+        Ok(self.addon.can_catch().await)
+    }
+
+    async fn catch_keys(
+        &self,
+        field: &FieldId,
+        keys: &[CaughtKey],
+        deadline: Option<Instant>,
+    ) -> PlatformResult<EventStream<CaughtKey>> {
+        let target = self.target_for(field).await?;
+        self.verify_focus(&target).await?;
+        let stream = self.addon.catch(keys, deadline).await?;
+        // Focus may have moved while arming. Dropping the stream disarms.
+        self.verify_focus(&target).await?;
+        Ok(stream)
+    }
+
+    async fn open_apps(&self) -> PlatformResult<Vec<AppIdentity>> {
+        self.hyprland.open_apps().await
+    }
+
+    async fn keyring_status(&self) -> PlatformResult<KeyringStatus> {
+        self.secrets.status().await
+    }
+
+    async fn store_secret(&self, store: SecretStore, id: &str, value: &str) -> PlatformResult<()> {
+        self.secrets.store(store, id, value).await
+    }
+
+    async fn read_secret(&self, store: SecretStore, id: &str) -> PlatformResult<Option<String>> {
+        self.secrets.read(store, id).await
+    }
+
+    async fn autostart_enabled(&self) -> PlatformResult<bool> {
+        let program = autostart::systemctl_program();
+        match tokio::task::spawn_blocking(move || autostart::user_unit_enabled(&program)).await {
+            Ok(result) => result,
+            Err(_) => Err(PlatformError::Unavailable),
+        }
+    }
+
+    async fn set_autostart(&self, enabled: bool) -> PlatformResult<()> {
+        let program = autostart::systemctl_program();
+        match tokio::task::spawn_blocking(move || autostart::set_user_unit(&program, enabled)).await
+        {
+            Ok(result) => result,
+            Err(_) => Err(PlatformError::Unavailable),
+        }
+    }
+
+    async fn install_and_restart(&self, build: &VerifiedBuild) -> PlatformResult<()> {
+        let data = xdg_dir("XDG_DATA_HOME", ".local/share").ok_or(PlatformError::Unavailable)?;
+        let tools = update::UpdateTools::system();
+        let build = build.clone();
+        match tokio::task::spawn_blocking(move || {
+            update::activate_verified_build(&data, &tools, &build)
+        })
+        .await
+        {
+            Ok(result) => result,
+            Err(_) => Err(PlatformError::Unavailable),
+        }
+    }
+}
+
+/// Returns an absolute path from environment variable `key`, or `None` if unset or relative.
+pub fn absolute_env(key: &str) -> Option<PathBuf> {
+    absolute_path(env::var_os(key))
+}
+
+/// Resolves an XDG base directory from env `var` or `$HOME/<home_subpath>`, enforcing that
+/// both `var` and `HOME` are absolute paths.
+pub fn xdg_dir(var: &str, home_subpath: &str) -> Option<PathBuf> {
+    xdg_dir_from(env::var_os(var), env::var_os("HOME"), home_subpath)
+}
+
+/// Pure form of [`xdg_dir`] using explicit values instead of process environment.
+pub fn xdg_dir_from(
+    xdg: Option<OsString>,
+    home: Option<OsString>,
+    home_subpath: &str,
+) -> Option<PathBuf> {
+    absolute_path(xdg).or_else(|| absolute_path(home).map(|home| home.join(home_subpath)))
+}
+
+fn absolute_path(value: Option<OsString>) -> Option<PathBuf> {
+    value.map(PathBuf::from).filter(|path| path.is_absolute())
+}
+
+/// Exclusive advisory lock on `path`'s parent directory, shared across gram processes
+/// so atomic swaps in config or secrets folders do not race. Released when dropped.
+pub struct ParentLock {
+    _folder: fs::File,
+}
+
+/// Creates `path`'s parent directory if needed and locks it cleanly with `flock`.
+pub fn lock_parent(path: &Path) -> io::Result<ParentLock> {
+    let dir = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    fs::create_dir_all(dir)?;
+    let folder = fs::File::open(dir)?;
+    folder.lock()?;
+    Ok(ParentLock { _folder: folder })
+}
+
+/// A Chromium or Electron field, written through the fcitx5 add-on.
+struct Committed<'a> {
+    platform: &'a LinuxPlatform,
+    target: &'a Target,
+}
+
+impl CommitField for Committed<'_> {
+    async fn verify_focus(&self) -> PlatformResult<()> {
+        self.platform.verify_focus(self.target).await
+    }
+
+    async fn position(&self) -> PlatformResult<FieldPosition> {
+        self.platform.atspi.field_position(&self.target.field).await
+    }
+
+    async fn read_range(&self, range: Range<usize>) -> PlatformResult<String> {
+        self.platform
+            .atspi
+            .field_range(&self.target.field, range)
+            .await
+    }
+
+    async fn select(&self, range: Range<usize>) -> PlatformResult<()> {
+        self.platform.atspi.select(&self.target.field, range).await
+    }
+
+    async fn begin_write(&self) -> PlatformResult<u64> {
+        self.platform.addon.begin_write().await
+    }
+
+    async fn write_revision(&self, token: u64) -> PlatformResult<u64> {
+        self.platform.addon.write_revision(token).await
+    }
+
+    async fn try_commit(&self, request: &CommitRequest<'_>) -> PlatformResult<bool> {
+        self.platform.addon.try_commit(request).await
+    }
+}
+
+/// The focused field of a [`Target`], as the guarded write sees it.
+struct LiveField<'a> {
+    platform: &'a LinuxPlatform,
+    target: &'a Target,
+    editable: EditableField<'a>,
+    text: TextProxy<'a>,
+}
+
+impl GuardedField for LiveField<'_> {
+    fn offsets(&self) -> TextOffsets {
+        self.editable.offsets
+    }
+
+    fn multiline(&self) -> bool {
+        self.editable.multiline
+    }
+
+    async fn verify(&self) -> PlatformResult<()> {
+        self.platform.verify_focus(self.target).await
+    }
+
+    async fn snapshot(&self) -> PlatformResult<TextSnapshot> {
+        self.platform.atspi.snapshot(&self.target.field).await
+    }
+
+    async fn caret(&self) -> Option<i32> {
+        self.text.caret_offset().await.ok()
+    }
+
+    async fn selection(&self) -> Option<Option<(i32, i32)>> {
+        text_selection(&self.text).await.ok()
+    }
+
+    async fn delete(&self, start: i32, end: i32) -> PlatformResult<bool> {
+        self.editable
+            .proxy
+            .delete_text(start, end)
+            .await
+            .map_err(unavailable)
+    }
+
+    async fn insert(&self, position: i32, text: &str) -> PlatformResult<bool> {
+        // AT-SPI counts the length in bytes, as ATK does.
+        let length = i32::try_from(text.len()).map_err(|_| PlatformError::InvalidRange)?;
+        self.editable
+            .proxy
+            .insert_text(position, text, length)
+            .await
+            .map_err(unavailable)
+    }
+
+    fn edits_in_place(&self) -> bool {
+        self.editable.in_place
+    }
+
+    async fn set_text(&self, text: &str) -> PlatformResult<bool> {
+        self.editable
+            .proxy
+            .set_text_contents(text)
+            .await
+            .map_err(unavailable)
+    }
+
+    async fn text_after_write(&self, before: &str) -> PlatformResult<String> {
+        let deadline = Instant::now() + Duration::from_millis(100);
+        loop {
+            self.verify().await?;
+            let actual = read_text(&self.text, &self.target.field).await?;
+            if !self.editable.asynchronous || actual != before || Instant::now() >= deadline {
+                return Ok(actual);
+            }
+            // Gecko and Rune can reply before the app applies the accessibility edit.
+            sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    async fn set_caret(&self, offset: i32) {
+        let _ = self.text.set_caret_offset(offset).await;
+    }
+
+    async fn settle(&self) {
+        if self.editable.asynchronous {
+            sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    async fn set_selection(&self, anchor: i32, cursor: i32, existing: bool) {
+        let _ = if existing {
+            self.text.set_selection(0, anchor, cursor).await
+        } else {
+            self.text.add_selection(anchor, cursor).await
+        };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ReportFocus;
+
+    #[test]
+    fn debug_hides_the_window_title() {
+        let focus = ReportFocus {
+            class: "firefox".into(),
+            toolkit: Some("gtk".into()),
+            window_title: "Quarterly plan — secret window title".into(),
+        };
+        let text = format!("{focus:?}");
+        assert!(text.contains("firefox"), "{text}");
+        assert!(text.contains("gtk"), "{text}");
+        assert!(text.contains("<redacted>"), "{text}");
+        assert!(!text.contains("Quarterly"), "{text}");
+        assert!(!text.contains("secret"), "{text}");
+    }
+}

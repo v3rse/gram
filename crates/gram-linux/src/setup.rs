@@ -1,0 +1,2548 @@
+//! Omarchy setup steps. File edits go through [`SetupDirs`], never a hard-coded home.
+//! [`SystemHost`] is the only path that restarts fcitx5 or reloads Hyprland, and only when
+//! `gram setup` runs. Tests pass their own host and a temporary directory.
+
+use std::{
+    collections::{HashMap, HashSet},
+    env, fs,
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use gram_core::{
+    AppRestart, CaughtKey, Invalidation, PlatformAdapter, Trigger,
+    platform::{
+        AppIdentity, EventStream, FieldGeometry, FieldId, Focus, GuardedReplace, KeyringStatus,
+        LocateTarget, PlatformError, PlatformResult, ReplaceOutcome, ScreenRect, SecretStore,
+        SetupError, SetupStatus, SetupStep, TextSnapshot, VerifiedBuild,
+    },
+};
+use zbus::proxy::CacheProperties;
+
+use crate::{addon::Addon, expected_addon_version};
+
+const FLAG: &str = "--force-renderer-accessibility";
+const REQUIRE: &str = "require(\"hypr.gram\") -- # gram";
+const ENV_FILE: &str = "\
+GNOME_ACCESSIBILITY=1
+QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1
+ACCESSIBILITY_ENABLED=1
+";
+
+/// Where setup reads and writes. Every path is absolute and supplied by the caller.
+pub struct SetupDirs {
+    pub home: PathBuf,
+    pub config: PathBuf,
+    pub data: PathBuf,
+    pub system_applications: PathBuf,
+    /// Directory that exists only on Omarchy, usually `/usr/share/omarchy`.
+    pub omarchy: PathBuf,
+}
+
+/// Who a change belongs to. The Setup page uses this to decide which question to show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChangeKind {
+    /// Gram's own file. Shown, then written.
+    Own,
+    /// A user file. Needs a yes before it is written.
+    User,
+    /// A session action, such as restarting fcitx5. Needs a yes before it runs.
+    Session,
+}
+
+/// A change about to be written, or a notice such as an fcitx5 restart.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlannedChange {
+    pub path: Option<PathBuf>,
+    pub preview: String,
+    pub kind: ChangeKind,
+}
+
+/// Says yes or no to one shown change. The Setup page supplies its own.
+pub trait Consent: Send {
+    fn approve(&mut self, change: PlannedChange) -> bool;
+
+    /// A notice that is not a question, such as gram staying up until logout.
+    fn notify(&mut self, _message: &str) {}
+}
+
+impl<F> Consent for F
+where
+    F: FnMut(PlannedChange) -> bool + Send,
+{
+    fn approve(&mut self, change: PlannedChange) -> bool {
+        self(change)
+    }
+}
+
+/// Approves every change without printing. Tests use this. The Settings page does not:
+/// [`crate::LinuxPlatform`] refuses `fix_setup` so a fix goes through [`OmarchySetup::fix`]
+/// with the page's own consent.
+pub struct Accept;
+
+/// Refuses every change. A generic fix path uses this so it cannot edit files.
+pub struct Decline;
+
+impl Consent for Accept {
+    fn approve(&mut self, _: PlannedChange) -> bool {
+        true
+    }
+}
+
+impl Consent for Decline {
+    fn approve(&mut self, _: PlannedChange) -> bool {
+        false
+    }
+}
+
+/// Prints each change. Asks `y/N` before a user file or a session action.
+/// `yes` applies those without asking, which is `gram setup --yes` and `gram reset --yes`.
+/// `ask_own` also asks before gram's own files. `gram reset` sets it; `gram setup` does not.
+pub struct TerminalConsent<R, W> {
+    pub yes: bool,
+    pub ask_own: bool,
+    pub input: R,
+    pub output: W,
+}
+
+impl<R: Read + Send, W: Write + Send> Consent for TerminalConsent<R, W> {
+    fn approve(&mut self, change: PlannedChange) -> bool {
+        if show_change(&mut self.output, &change).is_err() {
+            return false;
+        }
+        if self.yes || (change.kind == ChangeKind::Own && !self.ask_own) {
+            return true;
+        }
+        if writeln!(self.output, "Apply this change? [y/N]").is_err()
+            || self.output.flush().is_err()
+        {
+            return false;
+        }
+        answer_is_yes(&read_answer(&mut self.input))
+    }
+
+    fn notify(&mut self, message: &str) {
+        let _ = writeln!(self.output, "{message}");
+        let _ = self.output.flush();
+    }
+}
+
+/// One bind read back from Hyprland. `label` is `Super+Shift+.`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveBind {
+    pub description: String,
+    pub label: String,
+}
+
+const GRAM_BINDS: &[(&str, &str)] = &[
+    ("gram fix", "Super+."),
+    ("gram review", "Super+Shift+."),
+    ("gram rewrite", "Super+Alt+."),
+];
+
+/// Live session actions. The default host is [`SystemHost`]. Tests supply a stand-in.
+pub trait SetupHost: Send + Sync {
+    fn accessibility_enabled(&self) -> impl Future<Output = bool> + Send;
+    fn enable_accessibility(&self) -> impl Future<Output = Result<(), String>> + Send;
+    fn addon_version(&self) -> impl Future<Output = Option<String>> + Send;
+    fn restart_input_method(&self) -> impl Future<Output = Result<(), String>> + Send;
+    fn reload_keys(&self) -> impl Future<Output = Result<(), String>> + Send;
+    fn daemon_reload(&self) -> impl Future<Output = Result<(), String>> + Send;
+    fn live_binds(&self) -> impl Future<Output = Result<Vec<LiveBind>, String>> + Send;
+    fn apply_session_environment(&self) -> impl Future<Output = Result<(), String>> + Send;
+    fn clear_session_environment(&self) -> impl Future<Output = Result<(), String>> + Send;
+    fn stop_daemon(&self) -> impl Future<Output = Result<(), String>> + Send;
+    /// Open apps that can need a restart, with their current readability.
+    fn restart_apps(&self) -> impl Future<Output = Result<Vec<AppRestart>, String>> + Send;
+}
+
+/// Talks to the signed-in session. Constructed only from [`OmarchySetup::from_env`].
+pub struct SystemHost;
+
+impl SetupHost for SystemHost {
+    async fn accessibility_enabled(&self) -> bool {
+        accessibility_enabled().await.unwrap_or(false)
+    }
+
+    async fn enable_accessibility(&self) -> Result<(), String> {
+        set_accessibility_enabled(true).await
+    }
+
+    async fn addon_version(&self) -> Option<String> {
+        let connection = zbus::Connection::session().await.ok()?;
+        Addon::connect(&connection).await.ok()?.version().await
+    }
+
+    async fn restart_input_method(&self) -> Result<(), String> {
+        run(
+            "systemctl",
+            &["--user", "restart", "omarchy-fcitx5.service"],
+        )
+        .await
+    }
+
+    async fn reload_keys(&self) -> Result<(), String> {
+        run("hyprctl", &["reload"]).await
+    }
+
+    async fn daemon_reload(&self) -> Result<(), String> {
+        run("systemctl", &["--user", "daemon-reload"]).await
+    }
+
+    async fn live_binds(&self) -> Result<Vec<LiveBind>, String> {
+        let json = command_output("hyprctl", &["binds", "-j"]).await?;
+        Ok(crate::hyprland::described_binds(&json)?
+            .into_iter()
+            .map(|(description, label)| LiveBind { description, label })
+            .collect())
+    }
+
+    async fn apply_session_environment(&self) -> Result<(), String> {
+        let assignments = session_assignments();
+        let mut systemctl = vec!["--user", "set-environment"];
+        systemctl.extend(assignments.iter().map(String::as_str));
+        run("systemctl", &systemctl).await?;
+        let dbus: Vec<&str> = assignments.iter().map(String::as_str).collect();
+        run("dbus-update-activation-environment", &dbus).await
+    }
+
+    async fn clear_session_environment(&self) -> Result<(), String> {
+        run(
+            "systemctl",
+            &[
+                "--user",
+                "unset-environment",
+                "GNOME_ACCESSIBILITY",
+                "QT_LINUX_ACCESSIBILITY_ALWAYS_ON",
+                "ACCESSIBILITY_ENABLED",
+            ],
+        )
+        .await
+    }
+
+    async fn stop_daemon(&self) -> Result<(), String> {
+        run("systemctl", &["--user", "stop", "gram.service"]).await
+    }
+
+    async fn restart_apps(&self) -> Result<Vec<AppRestart>, String> {
+        let json = command_output("hyprctl", &["clients", "-j"]).await?;
+        let windows = parse_open_windows(&json)?;
+        let pids: HashSet<_> = restart_windows(&windows).map(|window| window.pid).collect();
+        if pids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let connection = zbus::Connection::session()
+            .await
+            .map_err(|error| error.to_string())?;
+        let atspi = crate::atspi::Atspi::connect(&connection)
+            .await
+            .map_err(|error| error.to_string())?;
+        let readable = atspi
+            .applications_present(&pids)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(apps_needing_restart(&windows, &readable))
+    }
+}
+
+/// Verifies and repairs Correction assets on behalf of Setup without coupling
+/// `gram-linux` to Proofbird or ONNX Runtime.
+pub trait CorrectionAssetHandler: Send + Sync {
+    fn verify(&self) -> Result<(), String>;
+    fn repair(&self) -> Result<(), String>;
+}
+
+pub struct OmarchySetup<H> {
+    dirs: SetupDirs,
+    host: H,
+    assets: Option<Arc<dyn CorrectionAssetHandler>>,
+    last_error: Mutex<Option<(String, String)>>,
+    /// One window-list read, shared by the Restarts check and the list on the page.
+    listed_restarts: Mutex<Option<Result<Vec<AppRestart>, String>>>,
+    seen_unreadable: Mutex<HashSet<String>>,
+}
+
+impl OmarchySetup<SystemHost> {
+    /// The signed-in user's directories. Tests use [`OmarchySetup::new`] instead.
+    pub fn from_env() -> Result<Self, String> {
+        let home =
+            crate::absolute_env("HOME").ok_or("Cannot locate the home directory: set HOME")?;
+        let config = crate::xdg_dir("XDG_CONFIG_HOME", ".config")
+            .ok_or("Cannot locate the config directory: set HOME or XDG_CONFIG_HOME")?;
+        let data = crate::xdg_dir("XDG_DATA_HOME", ".local/share")
+            .ok_or("Cannot locate the data directory: set HOME or XDG_DATA_HOME")?;
+        // Tests point GRAM_OMARCHY at a temporary directory. Unset, this is the real Omarchy tree.
+        let omarchy = crate::absolute_env("GRAM_OMARCHY")
+            .unwrap_or_else(|| PathBuf::from("/usr/share/omarchy"));
+        Ok(Self::new(
+            SetupDirs {
+                home,
+                config,
+                data,
+                system_applications: PathBuf::from("/usr/share/applications"),
+                omarchy,
+            },
+            SystemHost,
+        ))
+    }
+}
+
+impl<H: SetupHost> OmarchySetup<H> {
+    pub fn new(dirs: SetupDirs, host: H) -> Self {
+        Self {
+            dirs,
+            host,
+            assets: None,
+            last_error: Mutex::new(None),
+            listed_restarts: Mutex::new(None),
+            seen_unreadable: Mutex::new(HashSet::new()),
+        }
+    }
+
+    pub fn with_assets(mut self, assets: Arc<dyn CorrectionAssetHandler>) -> Self {
+        self.assets = Some(assets);
+        self
+    }
+
+    pub fn config_home(&self) -> &Path {
+        &self.dirs.config
+    }
+
+    pub fn data_home(&self) -> &Path {
+        &self.dirs.data
+    }
+
+    pub fn steps(&self) -> Vec<SetupStep> {
+        let mut steps = vec![
+            SetupStep {
+                id: "welcome".into(),
+                title: "Welcome".into(),
+                depends_on: Vec::new(),
+                needs_app_restart: false,
+            },
+            SetupStep {
+                id: "accessibility".into(),
+                title: "Accessibility".into(),
+                depends_on: Vec::new(),
+                needs_app_restart: true,
+            },
+            SetupStep {
+                id: "input-method".into(),
+                title: "Input method".into(),
+                depends_on: Vec::new(),
+                needs_app_restart: false,
+            },
+            SetupStep {
+                id: "keys".into(),
+                title: "Keys".into(),
+                depends_on: Vec::new(),
+                needs_app_restart: false,
+            },
+        ];
+        let mut try_deps = vec!["keys".into(), "accessibility".into()];
+        if self.assets.is_some() {
+            steps.push(SetupStep {
+                id: "correction-assets".into(),
+                title: "Correction assets".into(),
+                depends_on: Vec::new(),
+                needs_app_restart: false,
+            });
+            try_deps.push("correction-assets".into());
+        }
+        steps.push(SetupStep {
+            id: "restarts".into(),
+            title: "Restarts".into(),
+            depends_on: vec!["accessibility".into()],
+            needs_app_restart: false,
+        });
+        steps.push(SetupStep {
+            id: "try-it".into(),
+            title: "Try it".into(),
+            depends_on: try_deps,
+            needs_app_restart: false,
+        });
+        steps
+    }
+
+    /// Read the open-app list once. A refresh checks Restarts and draws the list
+    /// from this, so Hyprland and AT-SPI are asked one time.
+    pub async fn load_restarts(&self) -> Result<Vec<AppRestart>, String> {
+        let result = self.read_restarts().await;
+        *self.listed_restarts.lock().unwrap() = Some(result.clone());
+        result
+    }
+
+    /// Drop the shared list so the next check reads the windows again.
+    pub fn clear_listed_restarts(&self) {
+        *self.listed_restarts.lock().unwrap() = None;
+    }
+
+    /// Open apps that need one restart. An error is the same one the Restarts step shows.
+    pub async fn restart_list(&self) -> Result<Vec<AppRestart>, String> {
+        if let Some(result) = self.listed_restarts.lock().unwrap().clone() {
+            return result;
+        }
+        self.read_restarts().await
+    }
+
+    async fn read_restarts(&self) -> Result<Vec<AppRestart>, String> {
+        let mut apps = self.host.restart_apps().await?;
+        let mut seen_unreadable = self.seen_unreadable.lock().unwrap();
+        // Keep showing a tick if an app we asked the user to restart becomes readable.
+        // Its old process can disappear from the list before the new one opens.
+        apps.retain(|app| {
+            let class = app.name.to_ascii_lowercase();
+            if !app.readable {
+                seen_unreadable.insert(class);
+                true
+            } else {
+                seen_unreadable.contains(&class)
+            }
+        });
+        Ok(apps)
+    }
+
+    pub async fn check(&self, id: &str) -> PlatformResult<SetupStatus> {
+        if id == "keys" && self.uses_hyprland_conf() {
+            return self.check_manual_keys().await;
+        }
+        if let Some(error) = self.error_for(id) {
+            return Ok(SetupStatus::NeedsFix { guidance: error });
+        }
+        if !self.omarchy() && !matches!(id, "welcome" | "restarts" | "try-it" | "correction-assets")
+        {
+            return Ok(SetupStatus::NeedsFix {
+                guidance: missing_omarchy(id)?,
+            });
+        }
+        match id {
+            "welcome" | "try-it" => Ok(SetupStatus::Ready { warning: None }),
+            "accessibility" => self.check_accessibility().await,
+            "input-method" => self.check_input().await,
+            "keys" => self.check_keys().await,
+            "correction-assets" => match self.assets.as_ref().map(|assets| assets.verify()) {
+                Some(Ok(())) => Ok(SetupStatus::Ready { warning: None }),
+                Some(Err(guidance)) => Ok(SetupStatus::NeedsFix { guidance }),
+                None => Err(PlatformError::Unsupported),
+            },
+            "restarts" => self.check_restarts().await,
+            _ => Err(PlatformError::Unsupported),
+        }
+    }
+
+    pub async fn fix(&self, id: &str, consent: &mut impl Consent) -> Result<(), String> {
+        self.clear_error(id);
+        if !known(id) {
+            return Err("Operation unavailable here".into());
+        }
+        if !self.omarchy() && id != "correction-assets" {
+            return Ok(());
+        }
+        let result = match id {
+            "welcome" | "restarts" | "try-it" => Ok(()),
+            "accessibility" => self.fix_accessibility(consent).await,
+            "input-method" => self.fix_input(consent).await,
+            "keys" => self.fix_keys(consent).await,
+            "correction-assets" => self.fix_assets(consent),
+            _ => Ok(()),
+        };
+        match result {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                self.set_error(id, error.clone());
+                Err(error)
+            }
+        }
+    }
+
+    pub async fn reset(&self, id: &str, consent: &mut impl Consent) -> Result<(), String> {
+        if !known(id) {
+            return if self.omarchy() {
+                Err("Operation unavailable here".into())
+            } else {
+                Ok(())
+            };
+        }
+        let mut errors = Vec::new();
+        if self.omarchy() {
+            let result = match id {
+                "welcome" | "restarts" | "try-it" | "correction-assets" => Ok(()),
+                "accessibility" => self.reset_accessibility(consent).await,
+                "input-method" => self.reset_input(consent).await,
+                "keys" => self.reset_keys(consent).await,
+                _ => Err("Operation unavailable here".into()),
+            };
+            if let Err(error) = result {
+                push_step_error(&mut errors, id, error);
+            }
+        }
+        // The installer is not an Omarchy step. Clean it once, on the input-method
+        // pass, including machines that are not Omarchy.
+        if id == "input-method"
+            && let Err(error) = self.remove_login_unit(consent).await
+        {
+            push_step_error(&mut errors, "login-unit", error);
+        }
+        finish_errors(errors)
+    }
+
+    fn omarchy(&self) -> bool {
+        self.dirs.omarchy.is_dir()
+    }
+
+    async fn check_accessibility(&self) -> PlatformResult<SetupStatus> {
+        let mut gaps = Vec::new();
+        if !self.host.accessibility_enabled().await {
+            gaps.push("Turn on the accessibility bus".to_owned());
+        }
+        for path in self.flag_paths() {
+            if !has_flag(&read(&path).unwrap_or_default()) {
+                let name = file_name(&path);
+                gaps.push(format!("Add {FLAG} to {name}"));
+            }
+        }
+        if !env_ok(&read(&self.env_path()).unwrap_or_default()) {
+            gaps.push(
+                "Set GNOME_ACCESSIBILITY, QT_LINUX_ACCESSIBILITY_ALWAYS_ON and ACCESSIBILITY_ENABLED for Firefox, GTK and Qt"
+                    .to_owned(),
+            );
+        }
+        if let Some(message) = self.blocking_environment() {
+            gaps.push(message);
+        }
+        if self.system_slack().is_file() && !self.slack_ready() {
+            gaps.push(
+                "Add a Slack desktop override with ACCESSIBILITY_ENABLED=1 and --force-renderer-accessibility"
+                    .to_owned(),
+            );
+        }
+        for pref in self.firefox_prefs() {
+            if pref_disables_accessibility(&read(&pref).unwrap_or_default()) {
+                gaps.push(format!(
+                    "Set accessibility.force_disabled to 0 in {}",
+                    pref.display()
+                ));
+            }
+        }
+        if gaps.is_empty() {
+            let warning = (!self.system_slack().is_file() && !self.slack_ready()).then(|| {
+                "Slack is not installed, so there is no desktop entry to override.".to_owned()
+            });
+            Ok(SetupStatus::Ready { warning })
+        } else {
+            Ok(SetupStatus::NeedsFix {
+                guidance: gaps.join(". "),
+            })
+        }
+    }
+
+    async fn check_input(&self) -> PlatformResult<SetupStatus> {
+        let mut gaps = Vec::new();
+        if let Err(message) = self.library_line() {
+            gaps.push(message);
+        }
+        if !self.library_so().is_file() {
+            gaps.push(format!(
+                "Install gram's add-on library at {}",
+                self.library_so().display()
+            ));
+        }
+        match self.host.addon_version().await {
+            Some(version) if version == expected_addon_version() => {}
+            Some(version) => gaps.push(format!(
+                "The gram add-on answered {version}; expected {}",
+                expected_addon_version()
+            )),
+            None => gaps.push(
+                "The gram add-on did not answer. Restart fcitx5 after installing it".to_owned(),
+            ),
+        }
+        finish(gaps, None)
+    }
+
+    async fn check_manual_keys(&self) -> PlatformResult<SetupStatus> {
+        let binds = match self.host.live_binds().await {
+            Ok(binds) => binds,
+            Err(error) => {
+                return Ok(SetupStatus::Manual {
+                    guidance: format!(
+                        "Cannot read Hyprland's binds: {error}\n{}",
+                        self.hyprland_conf_guidance()
+                    ),
+                });
+            }
+        };
+        let clashes = bind_clashes(&binds);
+        let warning = (!clashes.is_empty()).then(|| clashes.join("; "));
+        if live_key_gap(&binds).is_none() {
+            Ok(SetupStatus::Ready { warning })
+        } else {
+            let manual = self.hyprland_conf_guidance();
+            Ok(SetupStatus::Manual {
+                guidance: match warning {
+                    Some(warning) => format!("{warning}\n{manual}"),
+                    None => manual,
+                },
+            })
+        }
+    }
+
+    async fn check_keys(&self) -> PlatformResult<SetupStatus> {
+        let file_gap = self.keys_gap();
+        let binds = match self.host.live_binds().await {
+            Ok(binds) => binds,
+            Err(error) => {
+                let mut gaps = Vec::new();
+                if let Some(gap) = file_gap {
+                    gaps.push(gap);
+                }
+                gaps.push(format!("Read Hyprland's binds: {error}"));
+                return finish(gaps, None);
+            }
+        };
+        let clashes = bind_clashes(&binds);
+        let mut gaps = Vec::new();
+        if let Some(gap) = &file_gap {
+            gaps.push(gap.clone());
+        } else if let Some(gap) = live_key_gap(&binds) {
+            gaps.push(gap);
+        }
+        if gaps.is_empty() {
+            return finish(
+                Vec::new(),
+                (!clashes.is_empty()).then(|| clashes.join("; ")),
+            );
+        }
+        if !clashes.is_empty() {
+            let gap = gaps.last_mut().expect("a gap was just pushed");
+            gap.push_str(". ");
+            gap.push_str(&clashes.join("; "));
+        }
+        finish(gaps, None)
+    }
+
+    async fn fix_accessibility(&self, consent: &mut impl Consent) -> Result<(), String> {
+        let mut failure = None;
+        if !self.host.accessibility_enabled().await {
+            let approved = consent.approve(session_change(
+                "Turn on the accessibility bus (org.a11y.Status.IsEnabled).",
+            ));
+            if approved && let Err(error) = self.host.enable_accessibility().await {
+                failure = Some(error);
+            }
+        }
+        for path in self.flag_paths() {
+            let current = read(&path)?;
+            if has_flag(&current) {
+                continue;
+            }
+            let next = append_flag_block(&current);
+            self.write_user(consent, &path, &next, &format!("# gram\n{FLAG}"))?;
+        }
+        let env_was_ready = env_ok(&read(&self.env_path())?);
+        if !env_was_ready {
+            self.write_own(consent, &self.env_path(), ENV_FILE, ENV_FILE)?;
+        }
+        if self.system_slack().is_file() && !self.slack_ready() {
+            self.write_slack(consent)?;
+        }
+        for pref in self.firefox_prefs() {
+            let current = read(&pref)?;
+            if let Some(next) = enable_firefox(&current) {
+                self.write_user(
+                    consent,
+                    &pref,
+                    &next,
+                    "user_pref(\"accessibility.force_disabled\", 0); // # gram",
+                )?;
+            }
+        }
+        // Session environment is last. A missing dbus-update-activation-environment
+        // must not skip the Slack and Firefox edits above. Applying it is a session
+        // change and needs a yes, including the first time the file is written.
+        if env_ok(&read(&self.env_path())?) {
+            let apply = consent.approve(session_change(
+                "Apply GNOME_ACCESSIBILITY, QT_LINUX_ACCESSIBILITY_ALWAYS_ON and ACCESSIBILITY_ENABLED to this session.",
+            ));
+            if apply && let Err(error) = self.host.apply_session_environment().await {
+                failure.get_or_insert(error);
+            }
+        }
+        match failure {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+
+    async fn fix_input(&self, consent: &mut impl Consent) -> Result<(), String> {
+        let conf = self.addon_conf_text();
+        if read(&self.addon_conf())? != conf {
+            self.write_own(consent, &self.addon_conf(), &conf, &conf)?;
+        }
+        if !self.restart_input(consent).await? {
+            return Ok(());
+        }
+        // The directory fallback is only useful once the library is on disk and
+        // fcitx5 still did not load it. A missing library cannot be found by path.
+        // The add-on registers a moment after fcitx5 restarts. Wait before deciding
+        // it failed and writing the directory fallback.
+        if self.library_so().is_file() && !self.addon_answers_soon().await {
+            let drop_in = self.drop_in_text();
+            let drop_in_path = self.drop_in_path();
+            let already = read(&drop_in_path)? == drop_in;
+            let written = if already {
+                true
+            } else {
+                self.write_own(consent, &drop_in_path, &drop_in, &drop_in)?
+            };
+            // A declined override must not reload systemd.
+            if written
+                && consent.approve(session_change(
+                    "Reload systemd user units so fcitx5 sees the add-on directory.",
+                ))
+            {
+                self.host.daemon_reload().await?;
+            }
+            self.restart_input(consent).await?;
+        }
+        Ok(())
+    }
+
+    fn fix_assets(&self, consent: &mut impl Consent) -> Result<(), String> {
+        let Some(assets) = &self.assets else {
+            return Err("Correction assets check is unavailable".into());
+        };
+        if !consent.approve(PlannedChange {
+            path: None,
+            preview: "Verify Correction files, repair them if needed, and reload the engine."
+                .into(),
+            kind: ChangeKind::Own,
+        }) {
+            return Ok(());
+        }
+        assets.repair()
+    }
+
+    async fn fix_keys(&self, consent: &mut impl Consent) -> Result<(), String> {
+        if self.uses_hyprland_conf() {
+            return Ok(());
+        }
+        let lua = gram_lua(&self.gram_bin());
+        let mut changed = false;
+        if read(&self.gram_lua())? != lua
+            && self.write_own(consent, &self.gram_lua(), &lua, &lua)?
+        {
+            changed = true;
+        }
+        if self.hyprland_lua().is_file() {
+            let current = read(&self.hyprland_lua())?;
+            if let Some(next) = ensure_require(&current)
+                && self.write_user(consent, &self.hyprland_lua(), &next, REQUIRE)?
+            {
+                changed = true;
+            }
+        }
+        let loaded = live_key_gap(&self.host.live_binds().await?).is_none();
+        if changed || !loaded {
+            let approved = consent.approve(session_change("Reload Hyprland so gram's keys load."));
+            if approved {
+                self.host.reload_keys().await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn reset_accessibility(&self, consent: &mut impl Consent) -> Result<(), String> {
+        let mut errors = Vec::new();
+        for path in self.flag_paths() {
+            match flag_needs_reset(&path) {
+                Ok(false) => continue,
+                Ok(true) => {
+                    if consent.approve(user_change(
+                        &path,
+                        "Remove the # gram accessibility flag and gram's backup.",
+                    )) {
+                        note(&mut errors, reset_flag_file(&path));
+                    }
+                }
+                Err(error) => errors.push(error),
+            }
+        }
+        let env = self.env_path();
+        if env.is_file() && consent.approve(own_change(&env, "Remove gram's environment file.")) {
+            match fs::remove_file(&env).map_err(|error| write_error(&env, error)) {
+                Ok(()) => note(
+                    &mut errors,
+                    write_atomic(&self.session_unset_pending(), "pending\n"),
+                ),
+                Err(error) => errors.push(error),
+            }
+        }
+        // A declined removal leaves the file, so the unset is not offered yet.
+        // A declined or failed unset leaves the marker, so the next reset offers it again.
+        // systemctl can drop the variables for later processes. dbus-update-activation-environment
+        // has no unset, so programs activated on this login keep the old values until the next login.
+        if self.session_unset_pending().is_file()
+            && consent.approve(session_change(
+                "Unset the accessibility variables for this session. The dbus activation environment cannot be cleared until the next login.",
+            ))
+        {
+            match self.host.clear_session_environment().await {
+                Ok(()) => note(
+                    &mut errors,
+                    fs::remove_file(self.session_unset_pending())
+                        .map_err(|error| write_error(&self.session_unset_pending(), error)),
+                ),
+                Err(error) => errors.push(error),
+            }
+        }
+        note(&mut errors, self.reset_slack(consent));
+        for pref in self.firefox_prefs() {
+            match backed_change(&pref) {
+                Ok(false) => continue,
+                Ok(true) => {
+                    if consent.approve(user_change(
+                        &pref,
+                        "Restore this Firefox preference from gram's backup.",
+                    )) {
+                        note(&mut errors, restore_backed_up(&pref));
+                    }
+                }
+                Err(error) => errors.push(error),
+            }
+        }
+        finish_errors(errors)
+    }
+
+    async fn reset_input(&self, consent: &mut impl Consent) -> Result<(), String> {
+        let mut errors = Vec::new();
+        let mut removed = false;
+        let mut dropped = false;
+        let drop_in = self.drop_in_path();
+        for path in [self.addon_conf(), drop_in.clone()] {
+            if !path.is_file() {
+                continue;
+            }
+            let preview = if path == drop_in {
+                "Remove gram's fcitx5 systemd override."
+            } else {
+                "Remove gram's fcitx5 add-on descriptor."
+            };
+            if !consent.approve(own_change(&path, preview)) {
+                continue;
+            }
+            if let Err(error) = fs::remove_file(&path).map_err(|error| write_error(&path, error)) {
+                errors.push(error);
+                continue;
+            }
+            removed = true;
+            dropped = dropped || path == drop_in;
+            if path == drop_in {
+                note(&mut errors, remove_dir_if_empty(path.parent()));
+            }
+        }
+        if dropped
+            && consent.approve(session_change(
+                "Reload systemd user units so the fcitx5 override is gone.",
+            ))
+            && let Err(error) = self.host.daemon_reload().await
+        {
+            errors.push(error);
+        }
+        if removed && let Err(error) = self.restart_input(consent).await {
+            errors.push(error);
+        }
+        finish_errors(errors)
+    }
+
+    /// The installer writes `gram.service` and the launch-at-login link.
+    /// Neither is a setup step, but reset removes both.
+    async fn remove_login_unit(&self, consent: &mut impl Consent) -> Result<(), String> {
+        let mut errors = Vec::new();
+        note(&mut errors, self.stop_running_daemon(consent).await);
+        let unit = self.unit_path();
+        let wants = self.wants_path();
+        let mut removed = false;
+        if present(&unit) && consent.approve(own_change(&unit, "Remove gram's systemd user unit."))
+        {
+            match fs::remove_file(&unit).map_err(|error| write_error(&unit, error)) {
+                Ok(()) => removed = true,
+                Err(error) => errors.push(error),
+            }
+        }
+        if present(&wants)
+            && consent.approve(own_change(&wants, "Remove gram's launch-at-login link."))
+        {
+            match fs::remove_file(&wants).map_err(|error| write_error(&wants, error)) {
+                Ok(()) => {
+                    removed = true;
+                    note(&mut errors, remove_dir_if_empty(wants.parent()));
+                }
+                Err(error) => errors.push(error),
+            }
+        }
+        if removed
+            && consent.approve(session_change(
+                "Reload systemd user units so gram no longer starts at login.",
+            ))
+            && let Err(error) = self.host.daemon_reload().await
+        {
+            errors.push(error);
+        }
+        note(&mut errors, self.remove_owned_install(consent));
+        finish_errors(errors)
+    }
+
+    /// Ask before stopping a running daemon. A decline or a failed stop leaves it
+    /// running until logout, and the rest of the cleanup still runs.
+    async fn stop_running_daemon(&self, consent: &mut impl Consent) -> Result<(), String> {
+        // `systemctl stop` fails with "not loaded" when the unit was never installed.
+        // A versions directory is not a unit.
+        if !present(&self.unit_path()) {
+            return Ok(());
+        }
+        if !consent.approve(session_change(
+            "Stop gram.service before its files are removed.",
+        )) {
+            consent.notify("gram keeps running until logout.");
+            return Ok(());
+        }
+        if let Err(error) = self.host.stop_daemon().await {
+            consent.notify("gram keeps running until logout.");
+            return Err(format!("gram keeps running until logout: {error}"));
+        }
+        Ok(())
+    }
+
+    /// Installer files that are not settings, keys or models.
+    fn remove_owned_install(&self, consent: &mut impl Consent) -> Result<(), String> {
+        let mut errors = Vec::new();
+        let desktop = self.dirs.data.join("applications/gram.desktop");
+        if present(&desktop) && consent.approve(own_change(&desktop, "Remove gram's launcher.")) {
+            note(
+                &mut errors,
+                fs::remove_file(&desktop).map_err(|error| write_error(&desktop, error)),
+            );
+        }
+        for name in ["first-run", "install-complete", "setup-complete"] {
+            let marker = self.dirs.data.join("gram").join(name);
+            if present(&marker)
+                && consent.approve(own_change(&marker, format!("Remove gram's {name} marker.")))
+            {
+                note(
+                    &mut errors,
+                    fs::remove_file(&marker).map_err(|error| write_error(&marker, error)),
+                );
+            }
+        }
+        let versions = self.versions_dir();
+        let bin = self.command_link();
+        if link_points_into(&bin, &versions)
+            && consent.approve(own_change(&bin, "Remove the gram command link."))
+        {
+            note(
+                &mut errors,
+                fs::remove_file(&bin).map_err(|error| write_error(&bin, error)),
+            );
+        }
+        // A declined descriptor, drop-in, unit or command link can still name a file
+        // inside versions. Leave the tree until nothing points into it, and say which.
+        if present(&versions) {
+            let reasons = self.install_reference_reasons();
+            if !reasons.is_empty() {
+                let verb = if reasons.len() == 1 {
+                    "points"
+                } else {
+                    "point"
+                };
+                consent.notify(&format!(
+                    "gram's installed files stay because {} still {verb} into them.",
+                    english_list(&reasons)
+                ));
+            } else if consent.approve(own_change(&versions, "Remove gram's installed files.")) {
+                note(
+                    &mut errors,
+                    fs::remove_dir_all(&versions).map_err(|error| write_error(&versions, error)),
+                );
+            }
+        }
+        finish_errors(errors)
+    }
+
+    async fn reset_keys(&self, consent: &mut impl Consent) -> Result<(), String> {
+        let mut errors = Vec::new();
+        let mut removed = false;
+        let hyprland = self.hyprland_lua();
+        if hyprland.is_file() {
+            match read(&hyprland) {
+                Ok(current) => {
+                    match restored_text(&hyprland, &current, ensure_require, strip_require) {
+                        Ok(next) if next != current => {
+                            match hyprland_restore_preview(&hyprland, &next) {
+                                Ok(preview) => {
+                                    if consent.approve(user_change(&hyprland, preview)) {
+                                        let write = if next.is_empty() {
+                                            restore_when_result_is_empty(&hyprland)
+                                        } else {
+                                            write_atomic(&hyprland, &next)
+                                        };
+                                        match write {
+                                            Ok(()) => {
+                                                note(&mut errors, discard_backup(&hyprland));
+                                                removed = true;
+                                            }
+                                            Err(error) => errors.push(error),
+                                        }
+                                    }
+                                }
+                                Err(error) => errors.push(error),
+                            }
+                        }
+                        Ok(_) => note(&mut errors, discard_backup(&hyprland)),
+                        Err(error) => errors.push(error),
+                    }
+                }
+                Err(error) => errors.push(error),
+            }
+        } else {
+            note(&mut errors, discard_backup(&hyprland));
+        }
+        // gram.lua is what `require("hypr.gram")` loads. Remove it only after that line is gone.
+        let lua = self.gram_lua();
+        let require_remains = hyprland.is_file()
+            && match read(&hyprland) {
+                Ok(text) => has_require(&text),
+                Err(_) => true,
+            };
+        if lua.is_file()
+            && !require_remains
+            && consent.approve(own_change(&lua, "Remove gram's Hyprland key file."))
+        {
+            match fs::remove_file(&lua).map_err(|error| write_error(&lua, error)) {
+                Ok(()) => removed = true,
+                Err(error) => errors.push(error),
+            }
+        }
+        if removed
+            && consent.approve(session_change(
+                "Reload Hyprland so gram's keys are removed.",
+            ))
+            && let Err(error) = self.host.reload_keys().await
+        {
+            errors.push(error);
+        }
+        finish_errors(errors)
+    }
+
+    fn write_user(
+        &self,
+        consent: &mut impl Consent,
+        path: &Path,
+        contents: &str,
+        preview: &str,
+    ) -> Result<bool, String> {
+        if !consent.approve(user_change(path, preview)) {
+            return Ok(false);
+        }
+        backup(path)?;
+        write_atomic(path, contents)?;
+        Ok(true)
+    }
+
+    fn write_own(
+        &self,
+        consent: &mut impl Consent,
+        path: &Path,
+        contents: &str,
+        preview: &str,
+    ) -> Result<bool, String> {
+        if !consent.approve(own_change(path, preview)) {
+            return Ok(false);
+        }
+        write_atomic(path, contents)?;
+        Ok(true)
+    }
+
+    fn write_slack(&self, consent: &mut impl Consent) -> Result<bool, String> {
+        let path = self.user_slack();
+        let existed = path.is_file();
+        let source = if existed {
+            read(&path)?
+        } else {
+            read(&self.system_slack())?
+        };
+        let next = slack_override(&source)?;
+        let exec = next
+            .lines()
+            .find(|line| line.trim_start().starts_with("Exec="))
+            .unwrap_or("Exec=");
+        let preview = format!("# gram\n{exec}");
+        if !consent.approve(user_change(&path, preview)) {
+            return Ok(false);
+        }
+        if existed {
+            backup(&path)?;
+        }
+        write_atomic(&path, &next)?;
+        Ok(true)
+    }
+
+    async fn addon_answers(&self) -> bool {
+        self.host.addon_version().await.as_deref() == Some(expected_addon_version())
+    }
+
+    async fn addon_answers_soon(&self) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            if self.addon_answers().await {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    async fn check_restarts(&self) -> PlatformResult<SetupStatus> {
+        let apps = match self.restart_list().await {
+            Ok(apps) => apps,
+            Err(error) => {
+                return Ok(SetupStatus::NeedsFix {
+                    guidance: format!("Cannot list open apps: {error}"),
+                });
+            }
+        };
+        let pending: Vec<_> = apps
+            .iter()
+            .filter(|app| !app.readable)
+            .map(|app| app.name.as_str())
+            .collect();
+        if pending.is_empty() {
+            Ok(SetupStatus::Ready { warning: None })
+        } else {
+            Ok(SetupStatus::NeedsFix {
+                guidance: format!("Restart {}", pending.join(" and ")),
+            })
+        }
+    }
+
+    async fn restart_input(&self, consent: &mut impl Consent) -> Result<bool, String> {
+        let approved = consent.approve(session_change(
+            "Restart fcitx5 so the gram add-on can load. This interrupts input for a moment.",
+        ));
+        if !approved {
+            return Ok(false);
+        }
+        self.host.restart_input_method().await?;
+        Ok(true)
+    }
+
+    fn flag_paths(&self) -> Vec<PathBuf> {
+        let mut paths = vec![
+            self.dirs.config.join("chromium-flags.conf"),
+            self.dirs.config.join("electron-flags.conf"),
+        ];
+        if let Ok(entries) = fs::read_dir(&self.dirs.config) {
+            let mut extra = entries
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| {
+                    let name = file_name(path);
+                    name.starts_with("electron")
+                        && name.ends_with("-flags.conf")
+                        && name != "electron-flags.conf"
+                })
+                .collect::<Vec<_>>();
+            extra.sort();
+            paths.extend(extra);
+        }
+        paths
+    }
+
+    fn env_path(&self) -> PathBuf {
+        self.dirs.config.join("environment.d/gram.conf")
+    }
+
+    fn system_slack(&self) -> PathBuf {
+        self.dirs.system_applications.join("slack.desktop")
+    }
+
+    fn user_slack(&self) -> PathBuf {
+        self.dirs.data.join("applications/slack.desktop")
+    }
+
+    fn firefox_prefs(&self) -> Vec<PathBuf> {
+        let root = self.dirs.home.join(".mozilla/firefox");
+        let Ok(entries) = fs::read_dir(&root) else {
+            return Vec::new();
+        };
+        let mut paths = entries
+            .flatten()
+            .map(|entry| entry.path().join("user.js"))
+            .filter(|path| path.is_file())
+            .collect::<Vec<_>>();
+        paths.sort();
+        paths
+    }
+
+    fn blocking_environment(&self) -> Option<String> {
+        let directory = self.dirs.config.join("environment.d");
+        let Ok(entries) = fs::read_dir(&directory) else {
+            return None;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if file_name(&path) == "gram.conf" {
+                continue;
+            }
+            let Ok(text) = read(&path) else {
+                continue;
+            };
+            let blocks = text.lines().any(|line| {
+                let line = line.trim();
+                !line.starts_with('#')
+                    && (line.starts_with("NO_AT_BRIDGE=") || line.starts_with("GTK_A11Y=none"))
+            });
+            if blocks {
+                return Some(format!(
+                    "Unset NO_AT_BRIDGE and GTK_A11Y=none in {}. Setup cannot change that file. GTK stays on the accessibility bus only when those are unset",
+                    path.display()
+                ));
+            }
+        }
+        None
+    }
+
+    fn slack_ready(&self) -> bool {
+        let Ok(text) = read(&self.user_slack()) else {
+            return false;
+        };
+        text_has_gram_tag(&text) && text.contains("ACCESSIBILITY_ENABLED=1") && text.contains(FLAG)
+    }
+
+    fn reset_slack(&self, consent: &mut impl Consent) -> Result<(), String> {
+        let path = self.user_slack();
+        if !backed_change(&path)? {
+            return Ok(());
+        }
+        if !consent.approve(user_change(
+            &path,
+            "Remove gram's Slack override and restore the previous desktop entry.",
+        )) {
+            return Ok(());
+        }
+        let backup = backup_path(&path);
+        if backup.is_file() {
+            let original = read(&backup)?;
+            let current = read(&path).unwrap_or_default();
+            let produced = slack_override(&original).ok();
+            if current == original || produced.as_deref() == Some(current.as_str()) {
+                write_atomic(&path, &original)?;
+                return discard_backup(&path);
+            }
+            let next = restore_slack_from_backup(&current, &original);
+            if next.is_empty() {
+                fs::remove_file(&path).map_err(|error| write_error(&path, error))?;
+            } else if next != current {
+                write_atomic(&path, &next)?;
+            }
+            return discard_backup(&path);
+        }
+        // Gram created this override. There is no previous desktop entry to restore.
+        if path.is_file() && text_has_gram_tag(&read(&path).unwrap_or_default()) {
+            fs::remove_file(&path).map_err(|error| write_error(&path, error))?;
+        }
+        Ok(())
+    }
+
+    fn addon_conf(&self) -> PathBuf {
+        self.dirs.data.join("fcitx5/addon/gram.conf")
+    }
+
+    fn library(&self) -> PathBuf {
+        self.dirs
+            .data
+            .join("gram/versions/current/lib/libgramaddon")
+    }
+
+    fn gram_bin(&self) -> PathBuf {
+        installed_binary(&self.dirs.data)
+    }
+
+    fn library_so(&self) -> PathBuf {
+        self.library().with_extension("so")
+    }
+
+    fn drop_in_path(&self) -> PathBuf {
+        self.dirs
+            .config
+            .join("systemd/user/omarchy-fcitx5.service.d/gram.conf")
+    }
+
+    fn addon_conf_text(&self) -> String {
+        include_str!("../../../data/gram-addon.conf.in")
+            .replace("@LIBRARY@", &self.library().display().to_string())
+    }
+
+    fn drop_in_text(&self) -> String {
+        let library = self.library();
+        let directory = library
+            .parent()
+            .unwrap_or(Path::new("/usr/lib/fcitx5"))
+            .display();
+        format!("[Service]\nEnvironment=FCITX_ADDON_DIRS={directory}:/usr/lib/fcitx5\n")
+    }
+
+    fn library_line(&self) -> Result<(), String> {
+        let text = read(&self.addon_conf()).unwrap_or_default();
+        let Some(line) = text.lines().find(|line| line.starts_with("Library=")) else {
+            return Err(
+                "Install the gram fcitx5 add-on descriptor with an absolute Library= path"
+                    .to_owned(),
+            );
+        };
+        let path = line.trim_start_matches("Library=");
+        if Path::new(path).is_absolute()
+            && !path.ends_with(".so")
+            && Path::new(path) == self.library()
+        {
+            Ok(())
+        } else {
+            Err(format!(
+                "Set Library={} in the gram add-on descriptor (absolute path, no .so)",
+                self.library().display()
+            ))
+        }
+    }
+
+    fn gram_lua(&self) -> PathBuf {
+        self.dirs.config.join("hypr/gram.lua")
+    }
+
+    fn hyprland_lua(&self) -> PathBuf {
+        self.dirs.config.join("hypr/hyprland.lua")
+    }
+
+    fn hyprland_conf(&self) -> PathBuf {
+        self.dirs.config.join("hypr/hyprland.conf")
+    }
+
+    fn uses_hyprland_conf(&self) -> bool {
+        !self.hyprland_lua().is_file() && self.hyprland_conf().is_file()
+    }
+
+    fn hyprland_conf_guidance(&self) -> String {
+        let cmd = shell_quote(&self.gram_bin());
+        format!(
+            "Hyprland's hyprland.conf is not configured automatically. Add these lines to {} and reload Hyprland:\n{}",
+            self.hyprland_conf().display(),
+            [
+                format!(
+                    "bindd = SUPER, period, {}, exec, {cmd} trigger fix",
+                    crate::bind_description(Trigger::Fix)
+                ),
+                format!(
+                    "bindd = SUPER SHIFT, period, {}, exec, {cmd} trigger review",
+                    crate::bind_description(Trigger::Review)
+                ),
+                format!(
+                    "bindd = SUPER ALT, period, {}, exec, {cmd} trigger rewrite",
+                    crate::bind_description(Trigger::Rewrite)
+                ),
+                "layerrule = no_anim on, match:namespace gram-status".to_owned(),
+            ]
+            .join("\n")
+        )
+    }
+
+    fn session_unset_pending(&self) -> PathBuf {
+        self.dirs.config.join("gram/session-env-pending")
+    }
+
+    fn unit_path(&self) -> PathBuf {
+        self.dirs.config.join("systemd/user/gram.service")
+    }
+
+    fn wants_path(&self) -> PathBuf {
+        self.dirs
+            .config
+            .join("systemd/user/graphical-session.target.wants/gram.service")
+    }
+
+    fn versions_dir(&self) -> PathBuf {
+        self.dirs.data.join("gram/versions")
+    }
+
+    fn command_link(&self) -> PathBuf {
+        self.dirs.home.join(".local/bin/gram")
+    }
+
+    fn install_reference_reasons(&self) -> Vec<&'static str> {
+        let versions = self.versions_dir();
+        let mut reasons = Vec::new();
+        if file_points_into(&self.addon_conf(), &versions) {
+            reasons.push("the add-on descriptor");
+        }
+        if file_points_into(&self.drop_in_path(), &versions) {
+            reasons.push("the fcitx5 override");
+        }
+        if file_points_into(&self.unit_path(), &versions) {
+            reasons.push("the systemd unit");
+        }
+        if link_points_into(&self.command_link(), &versions) {
+            reasons.push("the gram command link");
+        }
+        reasons
+    }
+
+    fn keys_gap(&self) -> Option<String> {
+        let mut gaps = Vec::new();
+        if read(&self.gram_lua()).unwrap_or_default() != gram_lua(&self.gram_bin()) {
+            gaps.push(
+                "Write gram's Hyprland file with Super+., Super+Shift+., Super+Alt+. and the no_anim layer rule"
+                    .to_owned(),
+            );
+        }
+        if !self.hyprland_lua().is_file() {
+            gaps.push(
+                "Hyprland's hyprland.lua is missing, so gram cannot add its require line"
+                    .to_owned(),
+            );
+        } else if !has_require(&read(&self.hyprland_lua()).unwrap_or_default()) {
+            gaps.push("Add require(\"hypr.gram\") to hyprland.lua".to_owned());
+        }
+        (!gaps.is_empty()).then(|| gaps.join(". "))
+    }
+
+    fn error_for(&self, id: &str) -> Option<String> {
+        self.last_error
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|(step, error)| (step == id).then(|| error.clone()))
+    }
+
+    fn set_error(&self, id: &str, error: String) {
+        *self.last_error.lock().unwrap() = Some((id.to_owned(), error));
+    }
+
+    fn clear_error(&self, id: &str) {
+        let mut slot = self.last_error.lock().unwrap();
+        if slot.as_ref().is_some_and(|(step, _)| step == id) {
+            *slot = None;
+        }
+    }
+}
+
+/// Runs setup without connecting to Hyprland or AT-SPI. `gram setup` and `gram doctor` use this.
+/// The consent is the one `gram setup` shows. The Settings page does not use `fix_setup`;
+/// it calls [`OmarchySetup::fix`] with the consent on screen.
+pub struct SetupAdapter<H, C = Accept> {
+    inner: Arc<OmarchySetup<H>>,
+    consent: tokio::sync::Mutex<C>,
+}
+
+impl<H: SetupHost, C: Consent> SetupAdapter<H, C> {
+    pub fn with_consent(inner: OmarchySetup<H>, consent: C) -> Self {
+        Self::sharing(Arc::new(inner), consent)
+    }
+
+    /// Share the engine a page already holds, so a check and a fix see the same files.
+    pub fn sharing(inner: Arc<OmarchySetup<H>>, consent: C) -> Self {
+        Self {
+            inner,
+            consent: tokio::sync::Mutex::new(consent),
+        }
+    }
+}
+
+impl<H: SetupHost, C: Consent> PlatformAdapter for SetupAdapter<H, C> {
+    async fn read(&self, _: &FieldId) -> PlatformResult<TextSnapshot> {
+        Err(PlatformError::Unsupported)
+    }
+
+    async fn locate(&self, _: &FieldId, _: LocateTarget) -> PlatformResult<FieldGeometry> {
+        Err(PlatformError::Unsupported)
+    }
+
+    async fn notice_anchor(&self) -> PlatformResult<(ScreenRect, ScreenRect)> {
+        Err(PlatformError::Unsupported)
+    }
+
+    async fn replace(&self, _: GuardedReplace<'_>) -> PlatformResult<ReplaceOutcome> {
+        Err(PlatformError::Unsupported)
+    }
+
+    async fn watch(&self) -> PlatformResult<EventStream<Invalidation>> {
+        Err(PlatformError::Unsupported)
+    }
+
+    async fn setup_steps(&self) -> PlatformResult<Vec<SetupStep>> {
+        Ok(self.inner.steps())
+    }
+
+    async fn check_setup(&self, id: &str) -> PlatformResult<SetupStatus> {
+        self.inner.check(id).await
+    }
+
+    async fn fix_setup(&self, id: &str) -> Result<(), SetupError> {
+        let mut consent = self.consent.lock().await;
+        self.inner
+            .fix(id, &mut *consent)
+            .await
+            .map_err(SetupError::Failed)
+    }
+
+    async fn reset_setup(&self, id: &str) -> Result<(), SetupError> {
+        let mut consent = self.consent.lock().await;
+        self.inner
+            .reset(id, &mut *consent)
+            .await
+            .map_err(SetupError::Failed)
+    }
+
+    async fn bind_label(&self, _: Trigger) -> PlatformResult<String> {
+        Err(PlatformError::Unsupported)
+    }
+
+    async fn can_catch_keys(&self, _: &FieldId) -> PlatformResult<bool> {
+        Err(PlatformError::Unsupported)
+    }
+
+    async fn catch_keys(
+        &self,
+        _: &FieldId,
+        _: &[CaughtKey],
+        _: Option<Instant>,
+    ) -> PlatformResult<EventStream<CaughtKey>> {
+        Err(PlatformError::Unsupported)
+    }
+
+    async fn focused_app(&self) -> PlatformResult<Option<AppIdentity>> {
+        Err(PlatformError::Unsupported)
+    }
+
+    async fn open_apps(&self) -> PlatformResult<Vec<AppIdentity>> {
+        Err(PlatformError::Unsupported)
+    }
+
+    async fn focus(&self) -> PlatformResult<Option<Focus>> {
+        Err(PlatformError::Unsupported)
+    }
+
+    async fn keyring_status(&self) -> PlatformResult<KeyringStatus> {
+        Err(PlatformError::Unsupported)
+    }
+
+    async fn store_secret(&self, _: SecretStore, _: &str, _: &str) -> PlatformResult<()> {
+        Err(PlatformError::Unsupported)
+    }
+
+    async fn read_secret(&self, _: SecretStore, _: &str) -> PlatformResult<Option<String>> {
+        Err(PlatformError::Unsupported)
+    }
+
+    async fn autostart_enabled(&self) -> PlatformResult<bool> {
+        Err(PlatformError::Unsupported)
+    }
+
+    async fn set_autostart(&self, _: bool) -> PlatformResult<()> {
+        Err(PlatformError::Unsupported)
+    }
+
+    async fn install_and_restart(&self, _: &VerifiedBuild) -> PlatformResult<()> {
+        Err(PlatformError::Unsupported)
+    }
+}
+
+fn finish(gaps: Vec<String>, warning: Option<String>) -> PlatformResult<SetupStatus> {
+    if gaps.is_empty() {
+        Ok(SetupStatus::Ready { warning })
+    } else {
+        Ok(SetupStatus::NeedsFix {
+            guidance: gaps.join(". "),
+        })
+    }
+}
+
+fn known(id: &str) -> bool {
+    matches!(
+        id,
+        "welcome"
+            | "accessibility"
+            | "input-method"
+            | "keys"
+            | "correction-assets"
+            | "restarts"
+            | "try-it"
+    )
+}
+
+fn missing_omarchy(id: &str) -> PlatformResult<String> {
+    Ok(match id {
+        "accessibility" => {
+            "Omarchy was not detected. The accessibility bus, Chromium and Electron flags, Firefox, GTK and Qt settings, and the Slack override are missing."
+        }
+        "input-method" => {
+            "Omarchy was not detected. omarchy-fcitx5.service is not available, so the gram add-on is not installed."
+        }
+        "keys" => {
+            "Omarchy was not detected. Hyprland's Lua config is not available, so gram's keys are not installed."
+        }
+        _ => return Err(PlatformError::Unsupported),
+    }
+    .to_owned())
+}
+
+/// Installed binary path under `data` (`$XDG_DATA_HOME` or `~/.local/share`).
+pub fn installed_binary(data: &Path) -> PathBuf {
+    data.join("gram/versions/current/gram")
+}
+
+/// Resolve an absolute path to the `gram` binary from the user data dir or running exe.
+pub fn default_installed_binary() -> Option<PathBuf> {
+    if let Some(data) = crate::xdg_dir("XDG_DATA_HOME", ".local/share") {
+        return Some(installed_binary(&data));
+    }
+    env::current_exe().ok()
+}
+
+fn shell_quote(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    let safe = !text.is_empty()
+        && text.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'.' | b'-' | b'_' | b'/' | b'@' | b'%' | b'+' | b'=' | b',' | b':'
+                )
+        });
+    if safe {
+        text.into_owned()
+    } else {
+        format!("'{}'", text.replace('\'', "'\\''"))
+    }
+}
+
+fn lua_escape(text: &str) -> String {
+    text.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+fn trigger_command(trigger: Trigger) -> &'static str {
+    match trigger {
+        Trigger::Fix => "fix",
+        Trigger::Review => "review",
+        Trigger::Rewrite => "rewrite",
+    }
+}
+
+/// Format one `hl.bind(...)` line invoking `gram_bin` with an absolute path.
+pub fn lua_bind_line(chord: &str, trigger: Trigger, gram_bin: &Path) -> String {
+    let cmd = format!(
+        "{} trigger {}",
+        shell_quote(gram_bin),
+        trigger_command(trigger)
+    );
+    format!(
+        "hl.bind(\"{chord}\", hl.dsp.exec_cmd(\"{}\"), {{ description = \"{}\" }})",
+        lua_escape(&cmd),
+        crate::bind_description(trigger)
+    )
+}
+
+fn gram_lua(gram_bin: &Path) -> String {
+    format!(
+        "{}\n{}\n{}\nhl.layer_rule({{ name = \"gram_status\", match = {{ namespace = \"gram-status\" }}, no_anim = true }})\n",
+        lua_bind_line("SUPER + PERIOD", Trigger::Fix, gram_bin),
+        lua_bind_line("SUPER + SHIFT + PERIOD", Trigger::Review, gram_bin),
+        lua_bind_line("SUPER + ALT + PERIOD", Trigger::Rewrite, gram_bin),
+    )
+}
+
+fn has_flag(text: &str) -> bool {
+    text.lines().any(|line| {
+        let line = line.trim();
+        !line.is_empty()
+            && !line.starts_with('#')
+            && line.split_whitespace().any(|word| word == FLAG)
+    })
+}
+
+fn env_ok(text: &str) -> bool {
+    let has = |key: &str| text.lines().any(|line| line.trim() == key);
+    has("GNOME_ACCESSIBILITY=1")
+        && has("QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1")
+        && has("ACCESSIBILITY_ENABLED=1")
+        && !text.contains("NO_AT_BRIDGE")
+        && !text.contains("GTK_A11Y=")
+}
+
+fn append_flag_block(current: &str) -> String {
+    let mut next = current.to_owned();
+    if !next.is_empty() && !next.ends_with('\n') {
+        next.push('\n');
+    }
+    next.push_str("# gram\n");
+    next.push_str(FLAG);
+    next.push('\n');
+    next
+}
+
+fn strip_flag_block(text: &str) -> String {
+    let lines = split_keep(text);
+    let mut kept = Vec::new();
+    let mut index = 0;
+    while index < lines.len() {
+        if lines[index].0.trim() == "# gram" {
+            if lines
+                .get(index + 1)
+                .is_some_and(|(line, _)| line.trim() == FLAG)
+            {
+                index += 2;
+            } else {
+                index += 1;
+            }
+            continue;
+        }
+        kept.push(lines[index]);
+        index += 1;
+    }
+    join_keep(&kept)
+}
+
+fn pref_disables_accessibility(text: &str) -> bool {
+    text.lines().any(disables_accessibility)
+}
+
+fn disables_accessibility(line: &str) -> bool {
+    let line = line.trim();
+    !line.starts_with("//")
+        && line.contains("accessibility.force_disabled")
+        && (line.contains(", 1)") || line.contains(", true)"))
+}
+
+fn enable_firefox(text: &str) -> Option<String> {
+    if !pref_disables_accessibility(text) {
+        return None;
+    }
+    let lines = text
+        .lines()
+        .map(|line| {
+            if disables_accessibility(line) {
+                "user_pref(\"accessibility.force_disabled\", 0); // # gram".to_owned()
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect::<Vec<_>>();
+    Some(finish_lines(
+        &lines.iter().map(String::as_str).collect::<Vec<_>>(),
+        true,
+    ))
+}
+
+fn slack_override(source: &str) -> Result<String, String> {
+    let mut found = false;
+    let mut lines = source
+        .lines()
+        .map(|line| {
+            let trimmed = line.trim_start();
+            if let Some(exec) = trimmed.strip_prefix("Exec=") {
+                found = true;
+                let indent_len = line.len() - trimmed.len();
+                format!(
+                    "{}Exec={}",
+                    &line[..indent_len],
+                    accessibility_exec(exec.trim())
+                )
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect::<Vec<_>>();
+    if !found {
+        return Err("Slack's desktop entry has no Exec line".into());
+    }
+    if !lines.iter().any(|line| line.trim() == "# gram") {
+        lines.insert(0, "# gram".to_owned());
+    }
+    Ok(finish_lines(
+        &lines.iter().map(String::as_str).collect::<Vec<_>>(),
+        true,
+    ))
+}
+
+fn restore_slack_from_backup(current: &str, original: &str) -> String {
+    let stripped = strip_tagged_lines(current);
+    let mut original_execs = HashMap::new();
+    let mut section = "";
+    for line in original.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            section = trimmed;
+        } else if let Some(exec) = line.trim_start().strip_prefix("Exec=") {
+            original_execs.insert((section, accessibility_exec(exec.trim())), line);
+        }
+    }
+    let mut out = String::new();
+    section = "";
+    for (line, ending) in split_keep(&stripped) {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            section = trimmed;
+        }
+        let restored = trimmed
+            .strip_prefix("Exec=")
+            .and_then(|exec| original_execs.remove(&(section, exec.to_owned())))
+            .unwrap_or(line);
+        out.push_str(restored);
+        out.push_str(ending);
+    }
+    out
+}
+
+fn accessibility_exec(exec: &str) -> String {
+    let parts: Vec<&str> = exec.split_whitespace().collect();
+    let mut index = 0;
+    let mut assigned = Vec::new();
+    if parts.first() == Some(&"env") {
+        index = 1;
+        while index < parts.len() && parts[index].contains('=') && !parts[index].starts_with('%') {
+            assigned.push(parts[index]);
+            index += 1;
+        }
+    }
+    let mut command: Vec<&str> = parts[index..].to_vec();
+    if !assigned
+        .iter()
+        .any(|item| item.starts_with("ACCESSIBILITY_ENABLED="))
+    {
+        assigned.insert(0, "ACCESSIBILITY_ENABLED=1");
+    }
+    if !command.contains(&FLAG) {
+        let at = command
+            .iter()
+            .position(|item| item.starts_with('%'))
+            .unwrap_or(command.len());
+        command.insert(at, FLAG);
+    }
+    let mut out = String::from("env");
+    for item in assigned.into_iter().chain(command) {
+        out.push(' ');
+        out.push_str(item);
+    }
+    out
+}
+
+fn ensure_require(text: &str) -> Option<String> {
+    if has_require(text) {
+        return None;
+    }
+    let mut next = text.to_owned();
+    if !next.is_empty() && !next.ends_with('\n') {
+        next.push('\n');
+    }
+    next.push_str(REQUIRE);
+    next.push('\n');
+    Some(next)
+}
+
+fn has_require(text: &str) -> bool {
+    text.lines().any(|line| line.trim() == REQUIRE)
+}
+
+fn strip_require(text: &str) -> String {
+    let kept = split_keep(text)
+        .into_iter()
+        .filter(|(line, _)| line.trim() != REQUIRE)
+        .collect::<Vec<_>>();
+    join_keep(&kept)
+}
+
+fn strip_tagged_lines(text: &str) -> String {
+    let kept = split_keep(text)
+        .into_iter()
+        .filter(|(line, _)| !gram_tag(line))
+        .collect::<Vec<_>>();
+    join_keep(&kept)
+}
+
+fn text_has_gram_tag(text: &str) -> bool {
+    split_keep(text).iter().any(|(line, _)| gram_tag(line))
+}
+
+/// `# gram` is gram's tag. `# grammar` is not.
+fn gram_tag(line: &str) -> bool {
+    line.trim_end().ends_with("# gram")
+}
+
+/// Line text plus its original ending (`\n`, `\r\n`, or nothing).
+fn split_keep(text: &str) -> Vec<(&str, &str)> {
+    let mut lines = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        if let Some(index) = rest.find('\n') {
+            let ending_at = if index > 0 && rest.as_bytes()[index - 1] == b'\r' {
+                index - 1
+            } else {
+                index
+            };
+            lines.push((&rest[..ending_at], &rest[ending_at..=index]));
+            rest = &rest[index + 1..];
+        } else {
+            lines.push((rest, ""));
+            break;
+        }
+    }
+    lines
+}
+
+fn join_keep(lines: &[(&str, &str)]) -> String {
+    let mut out = String::new();
+    for (text, ending) in lines {
+        out.push_str(text);
+        out.push_str(ending);
+    }
+    out
+}
+
+fn english_list(items: &[&str]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => (*one).to_owned(),
+        [first, second] => format!("{first} and {second}"),
+        [head @ .., last] => format!("{}, and {last}", head.join(", ")),
+    }
+}
+
+fn finish_lines(lines: &[&str], trailing_newline: bool) -> String {
+    if lines.is_empty() {
+        return String::new();
+    }
+    let mut text = lines.join("\n");
+    if trailing_newline {
+        text.push('\n');
+    }
+    text
+}
+
+fn backup(path: &Path) -> Result<(), String> {
+    if !path.is_file() {
+        return Ok(());
+    }
+    let backup = backup_path(path);
+    if backup.exists() {
+        return Ok(());
+    }
+    if let Some(parent) = backup.parent() {
+        fs::create_dir_all(parent).map_err(|error| write_error(parent, error))?;
+    }
+    fs::copy(path, &backup)
+        .map(|_| ())
+        .map_err(|error| write_error(path, error))
+}
+
+fn backup_path(path: &Path) -> PathBuf {
+    let name = file_name(path);
+    path.with_file_name(format!("{name}.gram-backup"))
+}
+
+fn write_atomic(path: &Path, contents: &str) -> Result<(), String> {
+    let path = write_target(path);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|error| write_error(parent, error))?;
+    }
+    let temporary = path.with_extension("gram-new");
+    fs::write(&temporary, contents).map_err(|error| write_error(&temporary, error))?;
+    fs::rename(&temporary, &path).map_err(|error| write_error(&path, error))
+}
+
+/// A symlinked path is written through to its target. Replacing the symlink
+/// itself would turn the user's link into a regular file.
+fn write_target(path: &Path) -> PathBuf {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return path.to_path_buf();
+    };
+    if !meta.file_type().is_symlink() {
+        return path.to_path_buf();
+    }
+    if let Ok(target) = path.canonicalize() {
+        return target;
+    }
+    match fs::read_link(path) {
+        Ok(target) if target.is_absolute() => target,
+        Ok(target) => path.parent().unwrap_or(Path::new(".")).join(target),
+        Err(_) => path.to_path_buf(),
+    }
+}
+
+fn read(path: &Path) -> Result<String, String> {
+    if !path.exists() {
+        return Ok(String::new());
+    }
+    fs::read_to_string(path).map_err(|error| format!("Cannot read {}: {error}", path.display()))
+}
+
+fn write_error(path: &Path, error: std::io::Error) -> String {
+    format!("Cannot write {}: {error}", path.display())
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+async fn run(program: &str, args: &[&str]) -> Result<(), String> {
+    command_output(program, args).await.map(|_| ())
+}
+
+async fn command_output(program: &str, args: &[&str]) -> Result<String, String> {
+    let output = tokio::process::Command::new(program)
+        .args(args)
+        .output()
+        .await
+        .map_err(|error| format!("Cannot run {program}: {error}"))?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stderr = stderr.trim();
+        Err(format!("{program} failed: {stderr}"))
+    }
+}
+
+/// One open window, as Hyprland lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenWindow {
+    pub class: String,
+    pub pid: u32,
+    pub mapped: bool,
+}
+
+fn restart_windows(windows: &[OpenWindow]) -> impl Iterator<Item = &OpenWindow> {
+    windows
+        .iter()
+        .filter(|window| window.mapped && needs_one_restart(&window.class))
+}
+
+/// Group open Chromium and Electron windows by class. A class is readable only
+/// when each open instance has an accessibility tree.
+pub fn apps_needing_restart(
+    windows: &[OpenWindow],
+    readable_pids: &HashSet<u32>,
+) -> Vec<AppRestart> {
+    let mut apps: Vec<AppRestart> = Vec::new();
+    for window in restart_windows(windows) {
+        let name = window.class.trim();
+        let readable = readable_pids.contains(&window.pid);
+        if let Some(app) = apps
+            .iter_mut()
+            .find(|app| app.name.eq_ignore_ascii_case(name))
+        {
+            app.readable &= readable;
+        } else {
+            apps.push(AppRestart {
+                name: name.into(),
+                readable,
+            });
+        }
+    }
+    apps
+}
+
+/// A focused window whose process has no accessibility root, and whose class
+/// grows one after a single restart. `LinuxPlatform::focus` returns
+/// [`PlatformError::NeedsRestart`] only then.
+pub fn focus_needs_restart(class: &str, root_present: bool) -> bool {
+    !root_present && needs_one_restart(class)
+}
+
+fn needs_one_restart(class: &str) -> bool {
+    let class = class.trim().to_lowercase();
+    matches!(
+        class.as_str(),
+        "chromium"
+            | "google-chrome"
+            | "brave"
+            | "brave-browser"
+            | "slack"
+            | "discord"
+            | "electron"
+            | "code"
+            | "code-oss"
+            | "vesktop"
+    ) || class.starts_with("chrome-")
+        || class.contains("electron")
+        || class.contains("chromium")
+}
+
+#[derive(serde::Deserialize)]
+struct ListedWindow {
+    #[serde(default)]
+    class: String,
+    #[serde(default)]
+    pid: u32,
+    #[serde(default = "listed_mapped")]
+    mapped: bool,
+}
+
+fn listed_mapped() -> bool {
+    true
+}
+
+fn parse_open_windows(json: &str) -> Result<Vec<OpenWindow>, String> {
+    let listed: Vec<ListedWindow> =
+        serde_json::from_str(json).map_err(|_| "Hyprland's window list is not valid".to_owned())?;
+    Ok(listed
+        .into_iter()
+        .map(|window| OpenWindow {
+            class: window.class,
+            pid: window.pid,
+            mapped: window.mapped,
+        })
+        .collect())
+}
+
+fn session_assignments() -> Vec<String> {
+    [
+        "GNOME_ACCESSIBILITY",
+        "QT_LINUX_ACCESSIBILITY_ALWAYS_ON",
+        "ACCESSIBILITY_ENABLED",
+    ]
+    .into_iter()
+    .map(|key| format!("{key}=1"))
+    .collect()
+}
+
+fn session_change(preview: impl Into<String>) -> PlannedChange {
+    PlannedChange {
+        path: None,
+        preview: preview.into(),
+        kind: ChangeKind::Session,
+    }
+}
+
+fn user_change(path: &Path, preview: impl Into<String>) -> PlannedChange {
+    PlannedChange {
+        path: Some(path.to_owned()),
+        preview: preview.into(),
+        kind: ChangeKind::User,
+    }
+}
+
+fn own_change(path: &Path, preview: impl Into<String>) -> PlannedChange {
+    PlannedChange {
+        path: Some(path.to_owned()),
+        preview: preview.into(),
+        kind: ChangeKind::Own,
+    }
+}
+
+fn show_change(output: &mut impl Write, change: &PlannedChange) -> io::Result<()> {
+    match &change.path {
+        Some(path) => writeln!(output, "{}\n{}", path.display(), change.preview)?,
+        None => writeln!(output, "{}", change.preview)?,
+    }
+    output.flush()
+}
+
+fn read_answer(input: &mut impl Read) -> String {
+    let mut line = Vec::new();
+    let mut byte = [0_u8; 1];
+    loop {
+        match input.read(&mut byte) {
+            Ok(0) | Err(_) => break,
+            Ok(_) if byte[0] == b'\n' => break,
+            Ok(_) => line.push(byte[0]),
+        }
+    }
+    String::from_utf8_lossy(&line).trim().to_owned()
+}
+
+fn answer_is_yes(answer: &str) -> bool {
+    answer.eq_ignore_ascii_case("y") || answer.eq_ignore_ascii_case("yes")
+}
+
+fn live_key_gap(binds: &[LiveBind]) -> Option<String> {
+    let mut missing = Vec::new();
+    let mut wrong = Vec::new();
+    for (description, label) in GRAM_BINDS {
+        match binds.iter().find(|bind| bind.description == *description) {
+            Some(bind) if bind.label == *label => {}
+            Some(bind) => wrong.push(format!(
+                "{description} is bound to {}, not {label}",
+                bind.label
+            )),
+            None => missing.push(*description),
+        }
+    }
+    if !missing.is_empty() {
+        return Some(format!(
+            "{} is not loaded in Hyprland. gram.lua did not load",
+            missing.join(", ")
+        ));
+    }
+    (!wrong.is_empty()).then(|| wrong.join(". "))
+}
+
+fn bind_clashes(binds: &[LiveBind]) -> Vec<String> {
+    binds
+        .iter()
+        .filter(|bind| {
+            GRAM_BINDS
+                .iter()
+                .all(|(description, _)| *description != bind.description)
+                && GRAM_BINDS.iter().any(|(_, label)| *label == bind.label)
+        })
+        .map(|bind| {
+            if bind.description.is_empty() {
+                format!("{} is already bound in Hyprland", bind.label)
+            } else {
+                format!("{} is already bound to {}", bind.label, bind.description)
+            }
+        })
+        .collect()
+}
+
+/// `--purge` removes settings, the fallback secrets file, keyring items and models.
+/// A missing file is fine. A declined change is left in place. Other keyring items stay.
+pub async fn purge_kept_data(
+    config_home: &Path,
+    data_home: &Path,
+    connection: Option<&zbus::Connection>,
+    consent: &mut impl Consent,
+) -> Result<(), String> {
+    let mut errors = Vec::new();
+    let settings = config_home.join("gram/config.toml");
+    if settings.is_file()
+        && consent.approve(user_change(
+            &settings,
+            "Remove gram's settings (config.toml).",
+        ))
+        && let Err(error) = fs::remove_file(&settings)
+    {
+        errors.push(write_error(&settings, error));
+    }
+    let secrets = config_home.join("gram/secrets");
+    if secrets.is_file()
+        && consent.approve(user_change(
+            &secrets,
+            "Remove gram's fallback secrets file.",
+        ))
+        && let Err(error) = fs::remove_file(&secrets)
+    {
+        errors.push(write_error(&secrets, error));
+    }
+    if let Some(connection) = connection {
+        match crate::secrets::gram_keyring(connection).await {
+            Ok(crate::secrets::GramKeyring::Present) => {
+                if consent.approve(session_change(
+                    "Remove gram's API keys from the system keyring.",
+                )) && let Err(error) = crate::secrets::clear_keyring_on(connection).await
+                {
+                    errors.push(error);
+                }
+            }
+            Ok(crate::secrets::GramKeyring::Absent | crate::secrets::GramKeyring::Empty) => {}
+            Err(error) => errors.push(error),
+        }
+    }
+    for (relative, preview) in [
+        (
+            "gram/rewrite",
+            "Remove the downloaded Rewrite model and its runtime.",
+        ),
+        (
+            "gram/corrections",
+            "Remove the downloaded Correction model.",
+        ),
+    ] {
+        let path = data_home.join(relative);
+        if path.exists()
+            && consent.approve(user_change(&path, preview))
+            && let Err(error) = fs::remove_dir_all(&path)
+        {
+            errors.push(write_error(&path, error));
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join(". "))
+    }
+}
+
+fn present(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok()
+}
+
+fn flag_needs_reset(path: &Path) -> Result<bool, String> {
+    if backup_path(path).is_file() {
+        return Ok(true);
+    }
+    if !path.is_file() {
+        return Ok(false);
+    }
+    let current = read(path)?;
+    Ok(strip_flag_block(&current) != current)
+}
+
+fn backed_change(path: &Path) -> Result<bool, String> {
+    if backup_path(path).is_file() {
+        return Ok(true);
+    }
+    if !path.is_file() {
+        return Ok(false);
+    }
+    Ok(text_has_gram_tag(&read(path)?))
+}
+
+fn reset_flag_file(path: &Path) -> Result<(), String> {
+    apply_restore(path, flag_produced, strip_flag_block)
+}
+
+fn restore_backed_up(path: &Path) -> Result<(), String> {
+    apply_restore_with_backup(path, enable_firefox, restore_firefox_lines)
+}
+
+fn restore_firefox_lines(current: &str, original: Option<&str>) -> String {
+    let mut originals = original
+        .into_iter()
+        .flat_map(split_keep)
+        .map(|(line, _)| line)
+        .filter(|line| disables_accessibility(line));
+    let mut kept = Vec::new();
+    for (line, ending) in split_keep(current) {
+        if gram_tag(line) {
+            if line.contains("accessibility.force_disabled")
+                && let Some(prior) = originals.next()
+            {
+                kept.push((prior, ending));
+            }
+        } else {
+            kept.push((line, ending));
+        }
+    }
+    join_keep(&kept)
+}
+
+fn flag_produced(original: &str) -> Option<String> {
+    if has_flag(original) {
+        None
+    } else {
+        Some(append_flag_block(original))
+    }
+}
+
+/// The bytes to write back. A backup is restored only when the file is still that
+/// backup plus the lines gram added. Otherwise only gram's line is removed.
+fn restored_text(
+    path: &Path,
+    current: &str,
+    produced: impl Fn(&str) -> Option<String>,
+    strip: impl Fn(&str) -> String,
+) -> Result<String, String> {
+    restored_text_with_backup(path, current, produced, |current, _| strip(current))
+}
+
+fn restored_text_with_backup(
+    path: &Path,
+    current: &str,
+    produced: impl Fn(&str) -> Option<String>,
+    fallback: impl Fn(&str, Option<&str>) -> String,
+) -> Result<String, String> {
+    let backup = backup_path(path);
+    if backup.is_file() {
+        let original = read(&backup)?;
+        if current == original || produced(&original).as_deref() == Some(current) {
+            return Ok(original);
+        }
+        return Ok(fallback(current, Some(&original)));
+    }
+    Ok(fallback(current, None))
+}
+
+fn apply_restore(
+    path: &Path,
+    produced: impl Fn(&str) -> Option<String>,
+    strip: impl Fn(&str) -> String,
+) -> Result<(), String> {
+    apply_restore_with_backup(path, produced, |current, _| strip(current))
+}
+
+fn apply_restore_with_backup(
+    path: &Path,
+    produced: impl Fn(&str) -> Option<String>,
+    fallback: impl Fn(&str, Option<&str>) -> String,
+) -> Result<(), String> {
+    if !path.is_file() && !backup_path(path).is_file() {
+        return Ok(());
+    }
+    let current = if path.is_file() {
+        read(path)?
+    } else {
+        String::new()
+    };
+    let next = restored_text_with_backup(path, &current, produced, fallback)?;
+    if next.is_empty() {
+        restore_when_result_is_empty(path)?;
+    } else if next != current {
+        write_atomic(path, &next)?;
+    }
+    discard_backup(path)
+}
+
+/// An empty backup is the file gram found. Write that empty file back.
+/// Anything else that restores to nothing only contained gram's lines, so the file goes.
+fn restore_when_result_is_empty(path: &Path) -> Result<(), String> {
+    let backup = backup_path(path);
+    if backup.is_file() && read(&backup)?.is_empty() {
+        if path.exists() {
+            write_atomic(path, "")?;
+        }
+        Ok(())
+    } else if path.exists() {
+        fs::remove_file(path).map_err(|error| write_error(path, error))
+    } else {
+        Ok(())
+    }
+}
+
+fn hyprland_restore_preview(path: &Path, next: &str) -> Result<String, String> {
+    if !next.is_empty() {
+        return Ok("Remove the # gram line from hyprland.lua.".into());
+    }
+    let backup = backup_path(path);
+    if backup.is_file() && read(&backup)?.is_empty() {
+        return Ok("Restore hyprland.lua to the empty file gram found.".into());
+    }
+    Ok("Remove hyprland.lua. It only contains gram's require line.".into())
+}
+
+fn note(errors: &mut Vec<String>, result: Result<(), String>) {
+    if let Err(error) = result {
+        errors.push(error);
+    }
+}
+
+fn push_step_error(errors: &mut Vec<String>, step: &str, error: String) {
+    for line in error.lines().filter(|line| !line.is_empty()) {
+        if line.starts_with(&format!("{step}:")) {
+            errors.push(line.to_owned());
+        } else {
+            errors.push(format!("{step}: {line}"));
+        }
+    }
+}
+
+fn finish_errors(errors: Vec<String>) -> Result<(), String> {
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("\n"))
+    }
+}
+
+fn remove_dir_if_empty(dir: Option<&Path>) -> Result<(), String> {
+    let Some(dir) = dir else {
+        return Ok(());
+    };
+    if !dir.is_dir() {
+        return Ok(());
+    }
+    let empty = fs::read_dir(dir)
+        .map_err(|error| write_error(dir, error))?
+        .next()
+        .is_none();
+    if empty {
+        fs::remove_dir(dir).map_err(|error| write_error(dir, error))?;
+    }
+    Ok(())
+}
+
+fn link_points_into(link: &Path, versions: &Path) -> bool {
+    let Ok(target) = fs::read_link(link) else {
+        return false;
+    };
+    let resolved = if target.is_absolute() {
+        target
+    } else {
+        link.parent().unwrap_or(Path::new("/")).join(target)
+    };
+    normalize_lexical(&resolved).starts_with(normalize_lexical(versions))
+}
+
+fn file_points_into(path: &Path, versions: &Path) -> bool {
+    let Ok(text) = read(path) else {
+        return false;
+    };
+    let marker = format!("{}/", versions.display());
+    text.contains(&marker)
+}
+
+fn normalize_lexical(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+fn discard_backup(path: &Path) -> Result<(), String> {
+    let backup = backup_path(path);
+    if backup.is_file() {
+        fs::remove_file(&backup).map_err(|error| write_error(&backup, error))?;
+    }
+    Ok(())
+}
+
+#[zbus::proxy(
+    interface = "org.a11y.Status",
+    default_service = "org.a11y.Bus",
+    default_path = "/org/a11y/bus"
+)]
+trait A11yStatus {
+    #[zbus(property)]
+    fn is_enabled(&self) -> zbus::Result<bool>;
+
+    #[zbus(property)]
+    fn set_is_enabled(&self, value: bool) -> zbus::Result<()>;
+}
+
+async fn accessibility_enabled() -> Result<bool, String> {
+    let proxy = a11y_proxy().await?;
+    proxy
+        .is_enabled()
+        .await
+        .map_err(|error| format!("Cannot read the accessibility bus: {error}"))
+}
+
+async fn set_accessibility_enabled(enabled: bool) -> Result<(), String> {
+    let proxy = a11y_proxy().await?;
+    proxy
+        .set_is_enabled(enabled)
+        .await
+        .map_err(|error| format!("Cannot turn on the accessibility bus: {error}"))
+}
+
+async fn a11y_proxy() -> Result<A11yStatusProxy<'static>, String> {
+    let connection = zbus::Connection::session()
+        .await
+        .map_err(|error| format!("Cannot reach the session bus: {error}"))?;
+    A11yStatusProxy::builder(&connection)
+        .cache_properties(CacheProperties::No)
+        .build()
+        .await
+        .map_err(|error| format!("Cannot reach the accessibility bus: {error}"))
+}

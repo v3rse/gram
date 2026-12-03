@@ -1,0 +1,17 @@
+[
+  {
+    "id": "clean-1",
+    "input": "The bakery is closed on Mondays. If we leave a note on Friday, the owner can set aside two loaves for us on Saturday. I will pick them up on the way to the park, so there is no need to change our plans.",
+    "reference": "The bakery is closed on Mondays. If we leave a note on Friday, the owner can set aside two loaves for us on Saturday. I will pick them up on the way to the park, so there is no need to change our plans."
+  },
+  {
+    "id": "clean-2",
+    "input": "I pushed the door open with my elbow because both of my hands were full. The dog woke up, looked at me for a moment, and went straight back to sleep. I left the groceries on the counter and opened the window to let in some air.",
+    "reference": "I pushed the door open with my elbow because both of my hands were full. The dog woke up, looked at me for a moment, and went straight back to sleep. I left the groceries on the counter and opened the window to let in some air."
+  },
+  {
+    "id": "clean-3",
+    "input": "None of the lights in the stairwell worked, but we knew the way down. There was enough daylight at the landing to see the last few steps. By the time we reached the courtyard, the rain had stopped and the sky was beginning to clear.",
+    "reference": "None of the lights in the stairwell worked, but we knew the way down. There was enough daylight at the landing to see the last few steps. By the time we reached the courtyard, the rain had stopped and the sky was beginning to clear."
+  }
+]

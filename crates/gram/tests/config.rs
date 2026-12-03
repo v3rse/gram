@@ -1,0 +1,605 @@
+use std::{fs, path::PathBuf};
+
+use gram::config::{self, ConfigWatcher, Update};
+use gram_core::{Config, Pause};
+use gram_shell::SettingsChange;
+
+fn dir(name: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn missing_keys_fall_back_to_the_defaults() {
+    let config = config::parse("").unwrap();
+    assert_eq!(config, Config::default());
+    assert!(config.launch_at_login, "launch at login is on by default");
+}
+
+#[test]
+fn blocklist_replaces_the_default_and_dictionary_is_lowercased() {
+    let config = config::parse(
+        r#"
+        blocklist = ["Org.Example.Vault"]
+        dictionary = ["Gram", "Hyprland"]
+        "#,
+    )
+    .unwrap();
+
+    assert_eq!(config.blocklist, ["Org.Example.Vault".to_owned()].into());
+    assert_eq!(
+        config.dictionary,
+        ["gram".to_owned(), "hyprland".to_owned()].into()
+    );
+}
+
+#[test]
+fn an_empty_blocklist_is_kept_empty() {
+    let config = config::parse("blocklist = []").unwrap();
+    assert!(config.blocklist.is_empty());
+}
+
+#[test]
+fn unknown_keys_are_ignored() {
+    let config = config::parse("api_key = \"secret\"\n[rewrite]\nmodel = \"x\"").unwrap();
+    assert_eq!(config, Config::default());
+}
+
+#[test]
+fn wrong_types_are_errors_that_do_not_echo_the_file() {
+    let error = config::parse("dictionary = \"secretword\"").unwrap_err();
+    assert!(!error.to_string().contains("secretword"), "{error}");
+}
+
+#[test]
+fn saving_keeps_keys_gram_does_not_know() {
+    let path = dir("save").join("config.toml");
+    fs::write(&path, "[rewrite]\nmodel = \"x\"\n").unwrap();
+    config::save(&path, SettingsChange::Pause(Pause::Ms1200)).unwrap();
+
+    assert_eq!(config::load(&path).unwrap().pause, Pause::Ms1200);
+    assert!(fs::read_to_string(&path).unwrap().contains("model = \"x\""));
+}
+
+#[test]
+fn saving_creates_the_directory_and_writes_only_the_changed_key() {
+    let path = dir("create").join("nested/config.toml");
+    config::save(&path, SettingsChange::Sounds(false)).unwrap();
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "[general]\nsounds = false\n"
+    );
+}
+
+#[test]
+fn saving_sounds_preserves_a_new_hand_edit_and_its_comments() {
+    let path = dir("hand-edit-before-save").join("config.toml");
+    let displayed = config::load(&path).unwrap();
+    fs::write(
+        &path,
+        "# My blocked apps\nblocklist = [\"a\"]\n[general]\nsounds = true # Keep this note\n",
+    )
+    .unwrap();
+    config::save(&path, SettingsChange::Sounds(!displayed.sounds)).unwrap();
+
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "# My blocked apps\nblocklist = [\"a\"]\n[general]\nsounds = false # Keep this note\n"
+    );
+}
+
+#[test]
+fn saving_sounds_rejects_an_invalid_pause() {
+    let path = dir("invalid-before-save").join("config.toml");
+    let invalid = "[always_on]\npause_ms = 600";
+    fs::write(&path, invalid).unwrap();
+
+    assert!(config::save(&path, SettingsChange::Sounds(false)).is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), invalid);
+}
+
+#[test]
+fn a_missing_file_loads_the_defaults() {
+    let path = dir("missing").join("config.toml");
+    assert_eq!(config::load(&path).unwrap(), Config::default());
+}
+
+#[test]
+fn the_watcher_reports_the_first_load_then_only_changes() {
+    let path = dir("watch").join("config.toml");
+    let mut watcher = ConfigWatcher::new(path.clone());
+
+    assert_eq!(watcher.poll(), Some(Update::Changed(Config::default())));
+    assert_eq!(watcher.poll(), None);
+
+    fs::write(&path, "dictionary = [\"gram\"]").unwrap();
+    let Some(Update::Changed(config)) = watcher.poll() else {
+        panic!("expected a change");
+    };
+    assert!(config.dictionary.contains("gram"));
+    assert_eq!(watcher.poll(), None);
+
+    fs::remove_file(&path).unwrap();
+    assert_eq!(watcher.poll(), Some(Update::Changed(Config::default())));
+}
+
+#[test]
+fn the_watcher_keeps_the_last_good_config_while_the_file_is_invalid() {
+    let path = dir("invalid").join("config.toml");
+    let mut watcher = ConfigWatcher::new(path.clone());
+    fs::write(&path, "blocklist = [\"a\"]").unwrap();
+    assert!(matches!(watcher.poll(), Some(Update::Changed(_))));
+
+    fs::write(&path, "blocklist = [").unwrap();
+    assert!(matches!(watcher.poll(), Some(Update::Invalid(_))));
+    assert_eq!(watcher.poll(), None, "reported once per bad content");
+
+    fs::write(&path, "blocklist = [\"a\"]").unwrap();
+    assert_eq!(
+        watcher.poll(),
+        Some(Update::Restored),
+        "the file is valid again, so the error must go, though the config in force is the same"
+    );
+    assert_eq!(watcher.poll(), None);
+}
+
+#[test]
+fn the_watcher_reports_unreadable_startup_config_and_clears_the_error_after_repair() {
+    let path = dir("startup-unreadable").join("config.toml");
+    fs::write(&path, [0xff]).unwrap();
+    let mut watcher = ConfigWatcher::new(path.clone());
+
+    let Some(Update::Invalid(error)) = watcher.poll() else {
+        panic!("expected an error on the first read");
+    };
+    assert_eq!(error.to_string(), "config.toml cannot be read");
+    assert_eq!(watcher.poll(), None);
+
+    fs::write(&path, "").unwrap();
+    assert_eq!(watcher.poll(), Some(Update::Restored));
+    assert_eq!(watcher.poll(), None);
+}
+
+#[test]
+fn the_default_path_follows_xdg_config_home() {
+    assert_eq!(
+        config::path_from(Some("/x/cfg".into()), Some("/home/u".into())),
+        Some(PathBuf::from("/x/cfg/gram/config.toml"))
+    );
+    assert_eq!(
+        config::path_from(None, Some("/home/u".into())),
+        Some(PathBuf::from("/home/u/.config/gram/config.toml"))
+    );
+    assert_eq!(
+        config::path_from(Some("relative/cfg".into()), Some("/home/u".into())),
+        Some(PathBuf::from("/home/u/.config/gram/config.toml"))
+    );
+    assert_eq!(
+        config::path_from(Some("relative/cfg".into()), Some("relative/home".into())),
+        None
+    );
+    assert_eq!(config::path_from(None, None), None);
+}
+
+#[test]
+fn general_and_always_on_tables_are_read() {
+    let config = config::parse(
+        r#"
+        [general]
+        launch_at_login = true
+        sounds = false
+        update_check = false
+
+        [always_on]
+        enabled = true
+        pause_ms = 500
+        "#,
+    )
+    .unwrap();
+
+    assert!(config.launch_at_login);
+    assert!(!config.sounds);
+    assert!(!config.update_check);
+    assert!(config.always_on);
+    assert_eq!(config.pause, Pause::Ms500);
+}
+
+#[test]
+fn a_pause_settings_does_not_offer_is_an_error() {
+    let error = config::parse("[always_on]\npause_ms = 600").unwrap_err();
+    assert!(error.to_string().contains("500, 700 or 1200"), "{error}");
+}
+
+#[test]
+fn a_partial_table_keeps_the_other_defaults() {
+    let config = config::parse("[general]\nsounds = false").unwrap();
+    assert_eq!(
+        config,
+        Config {
+            sounds: false,
+            ..Config::default()
+        }
+    );
+}
+
+#[test]
+fn saving_writes_the_tables_and_keeps_unknown_keys_inside_them() {
+    let path = dir("tables").join("config.toml");
+    fs::write(&path, "[general]\nfuture_flag = 3\n").unwrap();
+    let config = Config {
+        launch_at_login: true,
+        ..Config::default()
+    };
+
+    config::save(&path, SettingsChange::LaunchAtLogin(true)).unwrap();
+
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("future_flag = 3"), "{text}");
+    assert_eq!(config::load(&path).unwrap(), config);
+}
+
+#[test]
+fn saving_keeps_inline_and_dotted_tables() {
+    let path = dir("table-formats").join("config.toml");
+    for (before, after) in [
+        (
+            "general = { update_check = false } # note\n",
+            "general = { update_check = false , sounds = false } # note\n",
+        ),
+        (
+            "general.update_check = false\n",
+            "general.update_check = false\ngeneral.sounds = false\n",
+        ),
+    ] {
+        fs::write(&path, before).unwrap();
+        config::save(&path, SettingsChange::Sounds(false)).unwrap();
+        let written = fs::read_to_string(&path).unwrap();
+        assert_eq!(written.replace(" ,", ","), after.replace(" ,", ","));
+        let config = config::load(&path).unwrap();
+        assert!(!config.sounds && !config.update_check);
+    }
+}
+
+mod lists {
+    use super::*;
+
+    fn saved(name: &str, existing: Option<&str>, change: SettingsChange) -> (PathBuf, String) {
+        let path = dir(name).join("config.toml");
+        if let Some(existing) = existing {
+            fs::write(&path, existing).unwrap();
+        }
+        config::save(&path, change).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        (path, text)
+    }
+
+    #[test]
+    fn a_dictionary_word_is_saved_lowercase_and_keeps_the_rest_of_the_file() {
+        let (path, text) = saved(
+            "dictionary-add",
+            Some("[general]\nsounds = false # quiet\n"),
+            SettingsChange::AddDictionaryWord("  Hyprland ".into()),
+        );
+        assert_eq!(
+            text,
+            "dictionary = [\"hyprland\"]\n[general]\nsounds = false # quiet\n"
+        );
+        assert!(config::load(&path).unwrap().dictionary.contains("hyprland"));
+    }
+
+    #[test]
+    fn dictionary_words_are_added_to_an_existing_list_once() {
+        let existing = "dictionary = [\"gram\"] # my words\n";
+        let (_, text) = saved(
+            "dictionary-append",
+            Some(existing),
+            SettingsChange::AddDictionaryWord("Rune".into()),
+        );
+        assert_eq!(text, "dictionary = [\"gram\", \"rune\"] # my words\n");
+
+        let (_, unchanged) = saved(
+            "dictionary-duplicate",
+            Some(existing),
+            SettingsChange::AddDictionaryWord("GRAM".into()),
+        );
+        assert_eq!(
+            unchanged, existing,
+            "a word already there is not written again"
+        );
+    }
+
+    #[test]
+    fn a_dictionary_word_is_removed_whatever_its_case() {
+        let (path, text) = saved(
+            "dictionary-remove",
+            Some("dictionary = [\"gram\", \"rune\"]\n"),
+            SettingsChange::RemoveDictionaryWord("Gram".into()),
+        );
+        assert_eq!(text, "dictionary = [\"rune\"]\n");
+        let config = config::load(&path).unwrap();
+        assert!(!config.dictionary.contains("gram"));
+        assert!(config.dictionary.contains("rune"));
+    }
+
+    #[test]
+    fn a_dictionary_entry_is_one_word() {
+        let path = dir("dictionary-invalid").join("config.toml");
+        for word in [
+            "",
+            "   ",
+            "two words",
+            "tab\tbed",
+            "line\nbreak",
+            "c++",
+            "node.js",
+            "a_b",
+            "-lead",
+        ] {
+            assert!(
+                config::save(&path, SettingsChange::AddDictionaryWord(word.into())).is_err(),
+                "{word:?}"
+            );
+        }
+        assert!(!path.exists(), "nothing was written");
+    }
+
+    #[test]
+    fn the_first_blocklist_change_writes_the_built_in_list_with_it() {
+        let (path, _) = saved(
+            "blocklist-first-add",
+            None,
+            SettingsChange::AddBlockedApp(" Org.Example.Vault ".into()),
+        );
+        let config = config::load(&path).unwrap();
+        let mut expected = Config::default().blocklist;
+        expected.insert("org.example.vault".into());
+        assert_eq!(config.blocklist, expected);
+    }
+
+    #[test]
+    fn a_hand_written_blocklist_gains_an_app_once() {
+        let existing = "# apps I never want read\nblocklist = [\"vault\"]\n";
+        let (_, text) = saved(
+            "blocklist-append",
+            Some(existing),
+            SettingsChange::AddBlockedApp("Signal".into()),
+        );
+        assert_eq!(
+            text,
+            "# apps I never want read\nblocklist = [\"vault\", \"signal\"]\n"
+        );
+        let (_, unchanged) = saved(
+            "blocklist-duplicate",
+            Some(existing),
+            SettingsChange::AddBlockedApp("VAULT".into()),
+        );
+        assert_eq!(unchanged, existing);
+    }
+
+    #[test]
+    fn removing_blocked_apps_matches_ignoring_case_and_can_empty_the_list() {
+        let (path, _) = saved(
+            "blocklist-remove",
+            Some("blocklist = [\"Vault\", \"org.example.vault\", \"signal\"]\n"),
+            SettingsChange::RemoveBlockedApps(vec!["vault".into(), "org.example.vault".into()]),
+        );
+        assert_eq!(
+            config::load(&path).unwrap().blocklist,
+            ["signal".to_owned()].into()
+        );
+
+        config::save(
+            &path,
+            SettingsChange::RemoveBlockedApps(vec!["signal".into()]),
+        )
+        .unwrap();
+        assert!(config::load(&path).unwrap().blocklist.is_empty());
+    }
+
+    #[test]
+    fn removing_a_built_in_app_writes_the_rest_of_the_built_in_list() {
+        let (path, _) = saved(
+            "blocklist-remove-builtin",
+            None,
+            SettingsChange::RemoveBlockedApps(vec![
+                "bitwarden".into(),
+                "com.bitwarden.desktop".into(),
+            ]),
+        );
+        let blocklist = config::load(&path).unwrap().blocklist;
+        assert_eq!(blocklist.len(), 4);
+        assert!(
+            blocklist.contains("keepassxc") && blocklist.contains("com.onepassword.onepassword")
+        );
+        assert!(!blocklist.contains("bitwarden"));
+    }
+
+    #[test]
+    fn a_blocked_app_is_one_line_and_may_hold_spaces() {
+        let path = dir("blocklist-invalid").join("config.toml");
+        for app in ["", " ", "two\nlines"] {
+            assert!(config::save(&path, SettingsChange::AddBlockedApp(app.into())).is_err());
+        }
+        assert!(!path.exists());
+
+        let (path, _) = saved(
+            "blocklist-spaces",
+            None,
+            SettingsChange::AddBlockedApp("Visual Studio Code".into()),
+        );
+        assert!(config::load(&path).unwrap().blocks("visual studio code"));
+    }
+
+    #[test]
+    fn a_saved_app_is_found_by_the_check_in_any_script() {
+        let (path, _) = saved(
+            "blocklist-unicode",
+            None,
+            SettingsChange::AddBlockedApp("Éditeur".into()),
+        );
+        let config = config::load(&path).unwrap();
+        assert!(config.blocklist.contains("éditeur"));
+        assert!(config.blocks("Éditeur") && config.blocks("éditeur"));
+
+        config::save(
+            &path,
+            SettingsChange::RemoveBlockedApps(vec!["Éditeur".into()]),
+        )
+        .unwrap();
+        assert!(!config::load(&path).unwrap().blocks("Éditeur"));
+    }
+
+    #[test]
+    fn removing_one_app_keeps_another_with_the_same_last_word() {
+        let (path, _) = saved(
+            "blocklist-same-word",
+            Some("blocklist = [\"org.alpha.editor\", \"org.beta.editor\"]\n"),
+            SettingsChange::RemoveBlockedApps(vec!["org.alpha.editor".into()]),
+        );
+        let config = config::load(&path).unwrap();
+        assert!(!config.blocks("org.alpha.editor"));
+        assert!(config.blocks("org.beta.editor"));
+    }
+
+    #[test]
+    fn list_edits_refuse_an_invalid_file_and_a_key_of_the_wrong_kind() {
+        let path = dir("lists-invalid").join("config.toml");
+        fs::write(&path, "dictionary = [").unwrap();
+        assert!(config::save(&path, SettingsChange::AddDictionaryWord("a".into())).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "dictionary = [");
+    }
+
+    #[test]
+    fn rewrite_settings_change_one_key_and_a_config_key_is_not_a_credential() {
+        let path = dir("rewrite").join("config.toml");
+        fs::write(&path, "[rewrite]\napi_key = \"do-not-use-this\"\n").unwrap();
+        config::save(
+            &path,
+            SettingsChange::RewriteProvider(gram_shell::RewriteChoice::OpenAi),
+        )
+        .unwrap();
+        config::save(&path, SettingsChange::IdleMinutes(2)).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("provider = \"openai\""));
+        assert!(text.contains("idle_minutes = 2"));
+        // An unknown key is kept, and it is not what gram uses.
+        assert!(text.contains("do-not-use-this"));
+        let fields = config::rewrite_from(&text).unwrap();
+        assert_eq!(fields.provider, gram_shell::RewriteChoice::OpenAi);
+        assert_eq!(fields.idle_minutes, 2);
+        assert!(!format!("{fields:?}").contains("do-not-use-this"));
+        let error = config::save(
+            &path,
+            SettingsChange::StoreApiKey(
+                gram_shell::RewriteChoice::OpenAi,
+                "sk-from-the-page".into(),
+            ),
+        )
+        .unwrap_err();
+        assert!(!error.to_string().contains("sk-from-the-page"));
+        assert!(
+            !fs::read_to_string(&path)
+                .unwrap()
+                .contains("sk-from-the-page")
+        );
+    }
+}
+
+#[test]
+fn toggling_sounds_writes_the_new_state_and_keeps_the_rest_of_the_file() {
+    let path = dir("mute").join("config.toml");
+    fs::write(
+        &path,
+        "# My blocked apps\nblocklist = [\"a\"]\n[general]\nsounds = true # Keep this note\n",
+    )
+    .unwrap();
+
+    assert!(!config::toggle_sounds(&path).unwrap());
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "# My blocked apps\nblocklist = [\"a\"]\n[general]\nsounds = false # Keep this note\n"
+    );
+    assert!(!config::load(&path).unwrap().sounds);
+
+    assert!(config::toggle_sounds(&path).unwrap());
+    assert!(config::load(&path).unwrap().sounds);
+}
+
+#[test]
+fn toggling_sounds_without_a_file_mutes_because_sounds_start_on() {
+    let path = dir("mute-new").join("config.toml");
+
+    assert!(!config::toggle_sounds(&path).unwrap());
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "[general]\nsounds = false\n"
+    );
+}
+
+#[test]
+fn toggling_sounds_refuses_an_invalid_file_and_leaves_it_alone() {
+    let path = dir("mute-invalid").join("config.toml");
+    fs::write(&path, "dictionary = \"secretword\"").unwrap();
+
+    let error = config::toggle_sounds(&path).unwrap_err();
+
+    assert!(!error.to_string().contains("secretword"), "{error}");
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "dictionary = \"secretword\""
+    );
+}
+
+#[test]
+fn a_hand_edit_to_sounds_is_a_config_change_the_core_can_apply() {
+    // `gram mute` and the Settings toggle both end as a file edit that the watcher reports.
+    let path = dir("mute-watch").join("config.toml");
+    let mut watcher = ConfigWatcher::new(path.clone());
+    assert!(matches!(watcher.poll(), Some(Update::Changed(config)) if config.sounds));
+
+    config::toggle_sounds(&path).unwrap();
+
+    assert!(matches!(watcher.poll(), Some(Update::Changed(config)) if !config.sounds));
+}
+
+#[test]
+fn toggling_sounds_at_once_loses_no_flip() {
+    let path = dir("toggle-race").join("config.toml");
+    let threads = 8;
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(threads));
+    let flips: Vec<_> = (0..threads)
+        .map(|_| {
+            let (path, barrier) = (path.clone(), barrier.clone());
+            std::thread::spawn(move || {
+                barrier.wait();
+                config::toggle_sounds(&path).unwrap()
+            })
+        })
+        .collect();
+    let on: Vec<bool> = flips.into_iter().map(|flip| flip.join().unwrap()).collect();
+
+    // Each flip saw the result of the one before: half muted, half on, back where it began.
+    assert_eq!(on.iter().filter(|on| **on).count(), threads / 2, "{on:?}");
+    assert!(config::load(&path).unwrap().sounds);
+}
+
+#[test]
+fn a_settings_save_and_a_toggle_do_not_overwrite_each_other() {
+    let path = dir("toggle-and-save").join("config.toml");
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let toggle = {
+        let (path, barrier) = (path.clone(), barrier.clone());
+        std::thread::spawn(move || {
+            barrier.wait();
+            config::toggle_sounds(&path).unwrap()
+        })
+    };
+    barrier.wait();
+    config::save(&path, SettingsChange::Pause(Pause::Ms1200)).unwrap();
+    let on = toggle.join().unwrap();
+
+    let config = config::load(&path).unwrap();
+    assert_eq!((config.sounds, config.pause), (on, Pause::Ms1200));
+}

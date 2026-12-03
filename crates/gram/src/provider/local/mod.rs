@@ -1,0 +1,151 @@
+//! The local Provider: Qwen3.5-0.8B on a pinned `llama-server`, started and stopped by gram.
+
+mod assets;
+mod server;
+
+use std::{path::PathBuf, sync::Arc, time::Duration};
+
+use futures::{StreamExt, TryStreamExt, stream};
+use gram_core::{Clock, DownloadOffer, DownloadStream, RewriteError, RewriteStream, Tone};
+
+pub use assets::{Asset, LocalAssets};
+pub use server::{Launch, Lease, ProcessLauncher, Running, Supervisor};
+
+use super::openai::OpenAiCompatible;
+
+/// How long the server may sit unused before it is stopped.
+pub const DEFAULT_IDLE: Duration = Duration::from_secs(15 * 60);
+/// The server serves one model, so the name only has to be present.
+const MODEL: &str = "qwen3.5-0.8b";
+
+pub struct LocalProvider<C: Clock + Clone + Send + Sync + 'static> {
+    assets: LocalAssets,
+    supervisor: Supervisor<C>,
+}
+
+impl<C: Clock + Clone + Send + Sync + 'static> LocalProvider<C> {
+    pub fn new(assets: LocalAssets, launcher: impl Launch, clock: C) -> Self {
+        Self {
+            assets,
+            supervisor: Supervisor::new(launcher, clock),
+        }
+    }
+
+    /// The real thing: pinned files under `data`, `llama-server` as a child process.
+    pub fn installed_under(data: PathBuf, socket_parent: Option<PathBuf>, clock: C) -> Self {
+        let assets = LocalAssets::pinned(&data);
+        let launcher = ProcessLauncher {
+            binary: assets.server_binary(),
+            model: assets.model_path().to_owned(),
+            socket_parent,
+            threads: 6,
+        };
+        Self::new(assets, launcher, clock)
+    }
+
+    /// The data directory for the local files: `$XDG_DATA_HOME/gram`, or `~/.local/share/gram`.
+    pub fn default_data_dir() -> Option<PathBuf> {
+        gram_linux::xdg_dir("XDG_DATA_HOME", ".local/share").map(|base| base.join("gram"))
+    }
+
+    pub fn assets(&self) -> &LocalAssets {
+        &self.assets
+    }
+
+    /// Bytes the model and runtime take on disk.
+    pub fn on_disk(&self) -> u64 {
+        self.assets.on_disk()
+    }
+
+    /// Stop the server and delete the model and runtime.
+    pub fn delete(&self) -> std::io::Result<()> {
+        self.supervisor.stop();
+        self.assets.remove()
+    }
+
+    pub fn supervisor(&self) -> &Supervisor<C> {
+        &self.supervisor
+    }
+
+    /// What the consent card offers, or `None` when the files are in place.
+    pub fn download_offer(&self) -> Option<DownloadOffer> {
+        self.assets.offer()
+    }
+
+    pub fn download(&self) -> DownloadStream<'static> {
+        self.assets.download()
+    }
+
+    /// Load the model now, if it is downloaded, so the first Rewrite does not wait for it.
+    pub async fn warm_up(&self, idle: Option<Duration>) -> Result<(), RewriteError> {
+        if !self.assets.installed() {
+            return Ok(());
+        }
+        self.start(idle).await.map(drop)
+    }
+
+    /// Check the model and runtime manifest, then get a running server. Damaged files are
+    /// removed so the next Rewrite offers the download again.
+    async fn start(&self, idle: Option<Duration>) -> Result<Lease<C>, RewriteError> {
+        let stop_epoch = self.supervisor.stop_count();
+        if !self.supervisor.is_running() {
+            let assets = self.assets.clone();
+            let intact = tokio::task::spawn_blocking(move || {
+                assets.verify_model() && assets.verify_runtime()
+            })
+            .await
+            .unwrap_or(false);
+            if !intact {
+                return Err(RewriteError::Unavailable);
+            }
+        }
+        self.supervisor.acquire_since(idle, stop_epoch).await
+    }
+
+    pub fn rewrite(
+        &self,
+        idle: Option<Duration>,
+        text: String,
+        tone: Tone,
+    ) -> RewriteStream<'static> {
+        if !self.assets.installed() {
+            return stream::iter([Err(RewriteError::Unavailable)]).boxed();
+        }
+        let provider = self.clone_handles();
+        stream::once(async move {
+            let lease = provider.start(idle).await?;
+            let request = OpenAiCompatible::with_client(
+                lease.client().clone(),
+                "http://localhost/v1",
+                MODEL,
+                None,
+            )?
+            .greedy();
+            let lease = Arc::new(lease);
+            // A server that dies mid-answer ends the stream early. Say so, not "bad output".
+            Ok(request
+                .request(text, tone)
+                .then(move |item| {
+                    let lease = lease.clone();
+                    async move {
+                        match item {
+                            Err(RewriteError::BadOutput) if lease.server_gone().await => {
+                                Err(RewriteError::Unavailable)
+                            }
+                            item => item,
+                        }
+                    }
+                })
+                .boxed())
+        })
+        .try_flatten()
+        .boxed()
+    }
+
+    fn clone_handles(&self) -> Self {
+        Self {
+            assets: self.assets.clone(),
+            supervisor: self.supervisor.clone(),
+        }
+    }
+}

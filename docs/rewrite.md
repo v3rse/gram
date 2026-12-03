@@ -1,0 +1,147 @@
+# Rewrite with a Provider
+
+With no `[rewrite]` settings, Rewrite uses the **local** Provider: Qwen3.5-0.8B on a
+`llama-server` that gram runs on your machine. See [Local Provider](#local-provider). To use
+another Provider, choose it as follows.
+
+Choose a Provider and model in `$XDG_CONFIG_HOME/gram/config.toml`, or in
+`~/.config/gram/config.toml` when `XDG_CONFIG_HOME` is unset.
+
+```toml
+[rewrite]
+provider = "llama_cpp"
+endpoint = "http://127.0.0.1:8080/v1"
+model = "your-model-name"
+```
+
+Set `model` to the name your Provider accepts. Omit `endpoint` to use the
+default, or set it to the base URL or the full Chat Completions URL. Remote
+endpoints require HTTPS. Local endpoints can use HTTP with a loopback address
+or `localhost`.
+
+| `provider` | Default endpoint | API key in the daemon's environment |
+| --- | --- | --- |
+| `openai` | `https://api.openai.com/v1` | `GRAM_OPENAI_API_KEY` |
+| `google` | `https://generativelanguage.googleapis.com/v1beta/openai` | `GRAM_GOOGLE_API_KEY` |
+| `openrouter` | `https://openrouter.ai/api/v1` | `GRAM_OPENROUTER_API_KEY` |
+| `ollama` | `http://127.0.0.1:11434/v1` | `GRAM_OLLAMA_API_KEY` (optional) |
+| `llama_cpp` | `http://127.0.0.1:8080/v1` | `GRAM_LLAMA_CPP_API_KEY` (optional) |
+| `anthropic` | `https://api.anthropic.com/v1` | `GRAM_ANTHROPIC_API_KEY` |
+| `opencode` | the running OpenCode (found by gram) | none |
+
+`anthropic` uses Anthropic's Messages API with an API key. Set `model` to a
+model your key can use. Sign-in with a Claude, ChatGPT or Gemini subscription
+is not supported.
+
+gram turns thinking off so the first text arrives sooner, but only where the
+model accepts it. The models differ:
+
+| Model | What gram sends |
+| --- | --- |
+| Haiku 5.5, Opus 5, Sonnet 5 | `thinking: {"type": "disabled"}` |
+| Sonnet 5.5 | `thinking: {"type": "between_tools"}` (it rejects `disabled` with HTTP 400) |
+| Opus 5.5, Fable 5.x, Mythos 5.x | no `thinking` field (they reject `disabled`; they think at the default effort) |
+| Any other model | no `thinking` field |
+
+A model that thinks anyway sends `thinking` blocks before its text. gram skips
+them and shows only the first `text` block. Thinking counts against
+`max_tokens` (16,000), so a model that thinks at length can still delay the
+first text. The `anthropic` Provider has not run against the live API yet: no
+key was available. That check is pending.
+
+`opencode` sends the Rewrite to an OpenCode that is already running. gram never
+starts OpenCode. It finds the local service in
+`$XDG_STATE_HOME/opencode/service.json` (or `~/.local/state/opencode/service.json`),
+which must be a regular file (not a symlink) that you own and that nobody else
+can read. gram talks only to a loopback address (it dials `127.0.0.1` for
+`localhost`). A file can outlive the OpenCode that wrote it, and its port or PID
+can be reused. So before gram sends the passage it calls `GET /api/info` and
+checks that the service reports the same `pid` as the file. If it does not, gram
+sends nothing and the Rewrite fails as unavailable. The service password goes to
+that identity check, so it reaches whatever listens on the loopback address.
+Set `model` to `provider/model`, for example `opencode-go/deepseek-v4-pro`. If
+you leave `model` out, OpenCode uses its own default, which may be a model that
+trains on your text. OpenCode answers in one piece, so the card shows the text
+only when the Rewrite is complete. The Rewrite goes to whatever model you pick
+there, under that provider's terms. A live Rewrite through the running OpenCode
+took 3.4 s (`cargo run -p gram --example gram38_live opencode`).
+
+The daemon reads the settings at the start of each Rewrite request. A key
+placed in the TOML file has no effect. Set the key in Settings → Rewrite, or
+with `GRAM_<PROVIDER>_API_KEY` in the daemon's environment. The environment
+variable wins and Settings shows it as read-only. A key entered in Settings is
+stored in the system keyring. The page says "stored in your system keyring".
+If that keyring has no password, the page says so in one line. If no keyring
+is available, gram says so and stores the key in a file of mode `0600` in
+gram's config folder. Keys are never written to a log.
+
+Run `gram trigger rewrite` from your Rewrite shortcut. In Hyprland's Lua config:
+
+```lua
+hl.bind("SUPER + ALT + PERIOD", hl.dsp.exec_cmd("gram trigger rewrite"), { description = "gram rewrite" })
+```
+
+Keep the description: gram finds the bind by it to show the key in its error capsule.
+
+The card previews your selection
+or the field text, up to 4,000 UTF-8 bytes. Tab or the same shortcut
+cycles the Tone. If the preview takes multiple pages, Shift+Enter advances to
+the next page once the current page is visible. Enter replaces the text once
+the card shows the last page of the completed Rewrite. Esc closes the card.
+Ctrl+Z restores the original for four seconds after a replacement.
+
+The first Rewrite ever uses Concise. Later ones start with the Tone you used
+last. gram stores it for all apps in `$XDG_STATE_HOME/gram/last-tone` (or
+`~/.local/state/gram/last-tone`). A new Tone starts from your original text.
+
+If the Provider fails, the error capsule says why: unavailable, timed out,
+authentication failed, rate-limited, or invalid output. gram never tries another
+Provider. Provider output skips the Protected-text guard; you see all of it
+before Enter writes it.
+
+gram holds the Enter, Tab and Esc keys only while the card is on screen: for
+30 seconds of streaming, then 60 seconds for you to decide. After that the keys
+go back to the app, even if the daemon hangs.
+
+## Local Provider
+
+`provider = "local"` is the default. Nothing is downloaded until you agree.
+
+**First Rewrite.** If the model is not on disk, the card asks: "Download Qwen3.5-0.8B (about
+570 MB) to rewrite on this computer?" Enter downloads and Esc cancels. Only Enter and Esc act on
+this card (Tab does nothing), and Enter counts only after the card is on screen. The card says
+to choose another Provider in Settings → Rewrite. With another Provider chosen, gram never
+asks and never downloads.
+
+**Download.** gram fetches two files over HTTPS, the pinned Qwen3.5-0.8B Q4_K_M GGUF (532,517,120
+bytes) from Hugging Face and the pinned llama.cpp b12867 Vulkan release archive (37,437,143
+bytes) from GitHub. Each file is written to a temporary file and checked against its size and
+SHA-256 before it is moved into place, and the archive is unpacked only after its check. A
+mismatch shows "Model download failed its SHA-256 check" and discards the file. Esc (or moving to
+another field) cancels and removes the partial file. When the download ends, gram runs the
+Rewrite you asked for without another key press. A file that is already in place is kept, so a
+second try fetches only what is missing.
+
+Files live under `$XDG_DATA_HOME/gram/rewrite/` (`~/.local/share/gram/rewrite/`): the model in
+`models/<revision>/` and the runtime in `runtime/llama-b12867-vulkan/`. They never go in git.
+The model stays across gram upgrades.
+
+**The server.** gram starts `llama-server` out of process: thinking off, no web interface, every
+layer on a Vulkan device when there is one, otherwise 6 CPU threads. It listens on a Unix socket
+in `$XDG_RUNTIME_DIR` (a private folder), not on a network port. gram checks the model's SHA-256
+each time it starts the server, and removes a model that fails, so the next Rewrite asks again.
+
+- **At login.** Once the model is downloaded, the daemon loads it as it starts, so the first
+  Rewrite does not wait for the load.
+- **Idle.** After 15 minutes with no Rewrite the server stops and its memory is freed. The next
+  Rewrite starts it again (about 3 s). Change the time in Settings → Rewrite, or with
+  `idle_minutes` under `[rewrite]`; `0` keeps it loaded. The same page shows whether the
+  model is on disk and how large it is, and can delete it.
+- **Crash.** If `llama-server` dies, the Rewrite in flight shows "Rewrite provider unavailable".
+  The daemon keeps running, and the next Rewrite starts a new server.
+
+**Timing.** On the benchmark laptop (AMD Renoir iGPU, Vulkan, power-saver profile), warm, six
+passages of 100 to 130 words, 30 runs: first text p95 0.57 s, done p95 3.3 s. The budget is 1.2 s
+and 6 s. The same run on 6 CPU threads missed the first-text budget (p95 about 2 s).
+`cargo test -p gram --test local_real -- --ignored --nocapture real_timing` repeats it (see the
+file's header for the data folder).

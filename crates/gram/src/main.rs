@@ -1,0 +1,1311 @@
+use std::{
+    env,
+    ffi::OsString,
+    panic::AssertUnwindSafe,
+    path::{Path, PathBuf},
+    process::ExitCode,
+    sync::{Arc, Mutex, RwLock},
+    time::{Duration, SystemTime},
+};
+
+use futures::{StreamExt, channel::mpsc, stream};
+use gram::{
+    SystemClock, apps,
+    config::{self, ConfigWatcher, SharedConfig, Update, WatchUpdate},
+    correction_assets::CorrectionAssets,
+    daemon_log::DaemonLog,
+    first_run, keys,
+    provider::{ConfiguredRewriter, local::LocalProvider},
+    rewrite_page, setup, setup_ui,
+    sounds::{self, PipeWire},
+};
+use gram_core::{
+    Clock, Command, Core, CorrectionError, CorrectionPipeline, CorrectionStream, Corrector,
+    Dictionary, Notice, SetupMode, SurfaceState, Trigger, UpdateReport,
+    logline::{DiagnosticLog, EventCode, Field, Level, Outcome, Step},
+};
+use gram_linux::{KeyReader, LinuxPlatform, OmarchySetup};
+use gram_shell::{KeyInfo, SettingsInfo, SetupAction};
+use tokio::sync::oneshot;
+use zbus::{connection::Builder, proxy::CacheProperties};
+
+#[cfg(debug_assertions)]
+mod debug_corrector;
+mod tone_memory;
+
+const BUS_NAME: &str = "org.gram.Gram";
+const OBJECT_PATH: &str = "/org/gram/Gram";
+
+type FixReply = oneshot::Sender<(bool, String)>;
+
+enum Request {
+    Fix(FixReply),
+    Review,
+    Rewrite,
+}
+
+struct Gram {
+    requests: mpsc::UnboundedSender<Request>,
+    settings: mpsc::UnboundedSender<()>,
+    config_path: Option<PathBuf>,
+}
+
+#[zbus::interface(name = "org.gram.Gram")]
+impl Gram {
+    async fn fix(&self) -> (bool, String) {
+        let (reply, result) = oneshot::channel();
+        if self.requests.unbounded_send(Request::Fix(reply)).is_err() {
+            return (false, "Fix failed".into());
+        }
+        result
+            .await
+            .unwrap_or_else(|_| (false, "Fix failed".into()))
+    }
+
+    /// Open Review. It answers once the trigger is queued: Review runs until the user
+    /// finishes it, so the command has no result to wait for.
+    async fn review(&self) -> bool {
+        self.requests.unbounded_send(Request::Review).is_ok()
+    }
+
+    async fn rewrite(&self) -> bool {
+        self.requests.unbounded_send(Request::Rewrite).is_ok()
+    }
+
+    async fn open_settings(&self) -> bool {
+        self.settings.unbounded_send(()).is_ok()
+    }
+
+    /// Flip sounds, as `gram mute` asks. The flip is one locked read and write of config.toml,
+    /// the same lock Settings saves take, so no change is lost. The watcher then applies it.
+    async fn mute(&self) -> (bool, String) {
+        let Some(path) = self.config_path.clone() else {
+            return (false, "Cannot find config.toml".into());
+        };
+        match tokio::task::spawn_blocking(move || config::toggle_sounds(&path)).await {
+            Ok(Ok(on)) => (true, mute_message(on).into()),
+            Ok(Err(error)) => (false, error.to_string()),
+            Err(_) => (false, "Cannot change config.toml".into()),
+        }
+    }
+}
+
+fn mute_message(sounds_on: bool) -> &'static str {
+    if sounds_on {
+        "Sounds on"
+    } else {
+        "Sounds muted"
+    }
+}
+
+fn fix_outcome(state: &SurfaceState) -> Option<(bool, String)> {
+    Some(match state {
+        SurfaceState::Busy { .. } => return None,
+        // Applied after a Review also says how many were skipped.
+        SurfaceState::Applied { .. } => (true, state.label()?.into_owned()),
+        // Where gram cannot catch keys, `gram trigger fix` accepts a Review step.
+        SurfaceState::Review { .. } => (true, state.label()?.into_owned()),
+        SurfaceState::Notice {
+            notice: Notice::NothingToFix | Notice::PartialCheck,
+            ..
+        } => (true, state.label()?.into_owned()),
+        SurfaceState::Idle => (false, "Cannot access this field".into()),
+        state => (
+            false,
+            state.label().unwrap_or("Fix failed".into()).into_owned(),
+        ),
+    })
+}
+
+#[zbus::proxy(
+    interface = "org.gram.Gram",
+    default_service = "org.gram.Gram",
+    default_path = "/org/gram/Gram"
+)]
+trait GramControl {
+    fn fix(&self) -> zbus::Result<(bool, String)>;
+    fn review(&self) -> zbus::Result<bool>;
+    fn rewrite(&self) -> zbus::Result<bool>;
+    fn open_settings(&self) -> zbus::Result<bool>;
+    fn mute(&self) -> zbus::Result<(bool, String)>;
+}
+
+/// Hot-swappable handle to the Correction pipeline so Setup can repair and reload
+/// Correction assets after starting in degraded mode.
+#[derive(Clone)]
+struct SharedCorrector {
+    pipeline: Arc<RwLock<Arc<CorrectionPipeline>>>,
+    dictionary: Dictionary,
+}
+
+impl SharedCorrector {
+    fn new(pipeline: CorrectionPipeline) -> Self {
+        let dictionary = pipeline.dictionary();
+        Self {
+            pipeline: Arc::new(RwLock::new(Arc::new(pipeline))),
+            dictionary,
+        }
+    }
+
+    fn unavailable() -> Self {
+        Self::new(CorrectionPipeline::unavailable())
+    }
+
+    fn current(&self) -> Arc<CorrectionPipeline> {
+        self.pipeline
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+
+    fn replace(&self, pipeline: CorrectionPipeline) {
+        let next = Arc::new(pipeline.share_dictionary(self.dictionary.clone()));
+        *self
+            .pipeline
+            .write()
+            .unwrap_or_else(|error| error.into_inner()) = next;
+    }
+
+    fn dictionary(&self) -> Dictionary {
+        self.dictionary.clone()
+    }
+}
+
+impl Corrector for SharedCorrector {
+    fn correct<'a>(&'a self, text: &'a str) -> CorrectionStream<'a> {
+        let pipeline = self.current();
+        // Keep inference inside the returned stream so canceling a check releases
+        // the engine future and its session lock.
+        let corrections = async_stream::stream! {
+            let mut stream = pipeline.correct(text);
+            while let Some(item) = stream.next().await {
+                yield item;
+            }
+        };
+        Box::pin(
+            AssertUnwindSafe(corrections)
+                .catch_unwind()
+                .map(|result| result.unwrap_or(Err(CorrectionError::Unavailable))),
+        )
+    }
+}
+
+async fn serve(
+    shell: &gram_shell::Shell,
+    corrector: SharedCorrector,
+    log: &DiagnosticLog,
+) -> Result<(), &'static str> {
+    let session = Builder::session()
+        .map_err(|_| "Cannot connect to the session bus")?
+        .method_timeout(Duration::from_secs(2))
+        .build()
+        .await
+        .map_err(|_| "Cannot connect to the session bus")?;
+    let platform = LinuxPlatform::connect(&session)
+        .await
+        .map_err(|_| "Cannot connect to Hyprland and the accessibility bus")?;
+    let key_reader = platform.key_reader();
+    // The core owns one handle; the Privacy page's window picker uses the other.
+    let platform = Arc::new(platform);
+    let view = Arc::new(Mutex::new(SettingsInfo {
+        keys: key_rows(&key_reader).await,
+        ..SettingsInfo::default()
+    }));
+    let shared_corrector = corrector.clone();
+    let dictionary = corrector.dictionary();
+    let setup_actions = if let Ok(engine) = OmarchySetup::from_env() {
+        let status_corrector = shared_corrector.clone();
+        let reload_corrector = shared_corrector.clone();
+        let reload_log = log.clone();
+        let engine = engine.with_assets(setup::AssetsStep::with_reload(
+            move || status_corrector.current().is_available(),
+            move || {
+                let result = CorrectionAssets::for_installation()
+                    .and_then(|assets| assets.load())
+                    .map(|loaded| reload_corrector.replace(loaded));
+                let (level, code, outcome) = if result.is_ok() {
+                    (Level::Info, EventCode::Setup, Outcome::Ok)
+                } else {
+                    (Level::Error, EventCode::Error, Outcome::Failed)
+                };
+                reload_log.record(
+                    level,
+                    code,
+                    &[Field::step(Step::CorrectionAssets), Field::result(outcome)],
+                );
+                result
+            },
+        ));
+        let slot = Arc::new(Mutex::new(None));
+        let (setup_actions, setup_inbox) = mpsc::unbounded();
+        let answers = Arc::clone(&slot);
+        let actions = setup_actions.clone();
+        shell.on_setup(Arc::new(move |action| match action {
+            SetupAction::Allow(seq) => setup_ui::answer(&answers, seq, true),
+            SetupAction::Decline(seq) => setup_ui::answer(&answers, seq, false),
+            other => {
+                let _ = actions.unbounded_send(setup_ui::Request::Action(other));
+            }
+        }));
+        let setup_view = Arc::clone(&view);
+        tokio::spawn(setup_ui::serve(
+            Arc::new(engine),
+            setup_inbox,
+            setup_view,
+            slot,
+        ));
+        Some(setup_actions)
+    } else {
+        None
+    };
+    #[cfg(debug_assertions)]
+    let corrector = debug_corrector::DebugCorrector::new(shared_corrector);
+    #[cfg(not(debug_assertions))]
+    let corrector = shared_corrector;
+    let local = LocalProvider::<SystemClock>::default_data_dir().map(|data| {
+        LocalProvider::installed_under(
+            data,
+            gram_linux::absolute_env("XDG_RUNTIME_DIR"),
+            SystemClock,
+        )
+    });
+    let cache = rewrite_page::KeyCache::default();
+    let shared_config = SharedConfig::default();
+    // Keys are read when a Rewrite needs one, not at login. A locked keyring is
+    // tried again on the next Rewrite, and the local provider never touches it.
+    let rewriter = ConfiguredRewriter::from_snapshot(shared_config.clone(), local)
+        .with_log(log.clone())
+        .with_keys(cache.lookup(Arc::clone(&platform), |name| env::var(name).ok()));
+    let mut core = Core::new(platform.clone(), corrector, SystemClock)
+        .with_rewriter(rewriter.clone())
+        .with_log(log.clone());
+    if let Some(key) = gram::updates::public_key()
+        && let Some(data_dir) = gram::updates::data_home()
+    {
+        let url = env::var("GRAM_RELEASES_URL")
+            .unwrap_or_else(|_| gram::updates::GITHUB_LATEST.to_owned());
+        let incoming = data_dir.join("gram/incoming");
+        if let Some(feed) = gram::updates::ReleaseClient::open(url, incoming) {
+            let last_check = data_dir.join("gram/last-check");
+            let restored =
+                gram::updates::restored_check(&last_check, SystemTime::now(), SystemClock.now());
+            core = core
+                .with_updates(env!("CARGO_PKG_VERSION"), key, feed)
+                .restore_update_check(restored);
+            let record = last_check.clone();
+            core.on_update_checked(move || {
+                let _ = gram::updates::record_check(&record, SystemTime::now());
+            });
+            let view = view.clone();
+            core.on_update(move |report| {
+                let snapshot = {
+                    let mut info = view.lock().unwrap();
+                    info.available_update = match report {
+                        UpdateReport::Available {
+                            version,
+                            sha256_hex,
+                        } => Some(gram_shell::AvailableUpdate {
+                            version,
+                            sha256_hex,
+                        }),
+                        UpdateReport::Rejected | UpdateReport::None => None,
+                    };
+                    info.clone()
+                };
+                gram_shell::publish_settings(snapshot);
+            });
+        }
+    }
+    if let Some(path) = tone_memory::path() {
+        let log = log.clone();
+        core = core.with_tone_preference(tone_memory::load(&path), move |tone| {
+            if tone_memory::save(&path, tone).is_err() {
+                log.record(
+                    Level::Warn,
+                    EventCode::Error,
+                    &[
+                        Field::step(Step::ToneMemory),
+                        Field::result(Outcome::Failed),
+                    ],
+                );
+            }
+        });
+    }
+    // The player runs on its own thread; the sink only queues, so sounds never delay a surface.
+    let (sound_sink, silencer) = sounds::player(PipeWire::default().with_log(log.clone()));
+    core.set_sound_sink(sound_sink);
+    // Muting drops the sounds still waiting, so none starts after the mute took effect.
+    core.set_sound_silencer(move || silencer.silence());
+    let (install_send, install_recv) = mpsc::unbounded();
+    let (initial_config, config_changes) = config_updates(
+        shell,
+        view.clone(),
+        dictionary,
+        platform.clone(),
+        rewriter.clone(),
+        shared_config.clone(),
+        cache,
+        install_send,
+    );
+    let _ = refresh_rewrite(&view, &platform, &rewriter, &shared_config).await;
+    // As gram starts at login, load the local model, if it is downloaded and chosen, so the
+    // first Rewrite does not wait for it. (After the initial config snapshot is loaded.)
+    tokio::spawn({
+        let rewriter = rewriter.clone();
+        async move { rewriter.warm_up().await }
+    });
+    let (send, requests) = mpsc::unbounded();
+    let (settings, settings_requests) = mpsc::unbounded();
+    let (list_apps, list_apps_requests) = mpsc::unbounded();
+    shell.on_list_open_apps(Arc::new(move || {
+        let _ = list_apps.unbounded_send(());
+    }));
+    let service = Gram {
+        requests: send,
+        settings,
+        config_path: config::default_path(),
+    };
+    session
+        .object_server()
+        .at(OBJECT_PATH, service)
+        .await
+        .map_err(|_| "Cannot register gram's D-Bus interface")?;
+    session
+        .request_name(BUS_NAME)
+        .await
+        .map_err(|_| "Cannot claim gram's D-Bus name")?;
+    log.record(
+        Level::Info,
+        EventCode::Setup,
+        &[Field::step(Step::Startup), Field::result(Outcome::Ok)],
+    );
+    if first_run::pending() {
+        setup_ui::prepare_open(setup_actions.as_ref()).await;
+        shell.open_settings(true);
+        first_run::clear();
+    }
+    // Keep the command loop alive after replying so the apply flash and undo
+    // window can expire on the core's clock.
+    let pending = Mutex::new(None::<FixReply>);
+    // The keys are read again each time, so binds added since the last visit show up.
+    let settings_requests = settings_requests.filter_map(|()| {
+        let view = view.clone();
+        let key_reader = &key_reader;
+        let platform = &platform;
+        let rewriter = &rewriter;
+        let shared_config = &shared_config;
+        let setup_actions = setup_actions.as_ref();
+        async move {
+            let keys = key_rows(key_reader).await;
+            {
+                let mut view = view.lock().unwrap();
+                view.keys = keys;
+            }
+            let _ = refresh_rewrite(&view, platform, rewriter, shared_config).await;
+            setup_ui::prepare_open(setup_actions).await;
+            shell.open_settings(false);
+            None::<Command>
+        }
+    });
+    // The window list is read only when the user asks to pick an app.
+    let list_apps_requests = list_apps_requests.filter_map(|()| {
+        let view = view.clone();
+        let platform = &platform;
+        async move {
+            {
+                let mut info = view.lock().unwrap();
+                info.open_apps = None;
+                shell.set_settings_info(info.clone());
+            }
+            let apps = apps::list_open_apps(platform).await;
+            let mut info = view.lock().unwrap();
+            info.open_apps = Some(apps);
+            shell.set_settings_info(info.clone());
+            None::<Command>
+        }
+    });
+    let (drawn, frames) = mpsc::unbounded();
+    // The shell reports each Review card and Rewrite page once it is on screen. Their keys
+    // are caught only after that.
+    shell.on_drawn(move |frame| {
+        let _ = drawn.unbounded_send(Command::SurfaceDrawn(frame));
+    });
+    let installs = install_recv.map(|update| Command::InstallUpdate {
+        version: update.version,
+        sha256_hex: update.sha256_hex,
+    });
+    let other_commands = stream::select(
+        stream::select(
+            stream::select(settings_requests, list_apps_requests),
+            stream::select(config_changes, installs),
+        ),
+        frames,
+    );
+    let addon_notice = gram::updates::addon_mismatch(
+        platform.addon_version().await.as_deref(),
+        gram_linux::expected_addon_version(),
+    );
+    let commands = daemon_commands(
+        initial_config,
+        requests,
+        other_commands,
+        &pending,
+        addon_notice,
+    );
+    // The private desktop fixtures use stderr to assert what the shell drew.
+    let trace = env::var_os("GRAM_TRACE_SURFACES").is_some();
+    core.run(commands, |state| {
+        if trace {
+            let label = match &state {
+                SurfaceState::Rewrite {
+                    streaming: true,
+                    card,
+                    ..
+                } if card.text.is_empty() => "Rewrite waiting".into(),
+                SurfaceState::Rewrite {
+                    streaming: true, ..
+                } => "Rewrite streaming".into(),
+                SurfaceState::Rewrite {
+                    streaming: false, ..
+                } => "Rewrite ready".into(),
+                SurfaceState::Busy { .. } => "busy".into(),
+                state => state.label().unwrap_or("idle".into()),
+            };
+            eprintln!("surface: {label}");
+        }
+        shell.present(&state);
+        if let Some(outcome) = fix_outcome(&state)
+            && let Some(reply) = pending.lock().unwrap().take()
+        {
+            let _ = reply.send(outcome);
+        }
+    })
+    .await;
+    Ok(())
+}
+
+fn daemon_commands(
+    initial_config: Option<Command>,
+    requests: mpsc::UnboundedReceiver<Request>,
+    other: impl stream::Stream<Item = Command>,
+    pending: &Mutex<Option<FixReply>>,
+    addon_notice: bool,
+) -> impl stream::Stream<Item = Command> {
+    let triggers = requests.map(move |request| {
+        // A write in progress replies before the core polls for the next request.
+        let (trigger, reply) = match request {
+            Request::Fix(reply) => (Trigger::Fix, Some(reply)),
+            Request::Review => (Trigger::Review, None),
+            Request::Rewrite => (Trigger::Rewrite, None),
+        };
+        if let Some(previous) = std::mem::replace(&mut *pending.lock().unwrap(), reply) {
+            let _ = previous.send((false, "Fix cancelled".into()));
+        }
+        Command::Trigger(trigger)
+    });
+    // A request can already be waiting when the daemon claims its bus name.
+    // The add-on notice follows the first config, so a mismatch is not hidden by startup.
+    stream::iter(initial_config)
+        .chain(stream::iter(
+            addon_notice.then_some(Command::ShowUpdateNotice),
+        ))
+        .chain(stream::select(triggers, other))
+}
+
+/// Applies `config.toml` at start and after every edit. A file that is not valid leaves the
+/// last good settings in force and tells the Settings window why.
+#[allow(clippy::too_many_arguments)]
+fn config_updates(
+    shell: &gram_shell::Shell,
+    view: Arc<Mutex<SettingsInfo>>,
+    dictionary: Dictionary,
+    platform: Arc<LinuxPlatform>,
+    rewriter: ConfiguredRewriter,
+    shared_config: SharedConfig,
+    cache: rewrite_page::KeyCache,
+    install: mpsc::UnboundedSender<gram_shell::AvailableUpdate>,
+) -> (Option<Command>, impl stream::Stream<Item = Command> + Send) {
+    let path = config::default_path();
+    if let Some(path) = path.clone() {
+        // A key is stored outside the file. Every other control writes one key in it.
+        // The Settings window calls this from the UI thread, which is a runtime worker,
+        // so the keyring call waits with block_in_place.
+        let handle = tokio::runtime::Handle::current();
+        let platform = platform.clone();
+        let rewriter = rewriter.clone();
+        let shared_config = shared_config.clone();
+        let cache = cache.clone();
+        let view = view.clone();
+        shell.on_settings_change(Arc::new(move |change| {
+            if let gram_shell::SettingsChange::InstallUpdate(update) = change {
+                return if install.unbounded_send(update).is_ok() {
+                    Ok(())
+                } else {
+                    Err("gram cannot install an update right now.".into())
+                };
+            }
+            let platform = platform.clone();
+            let rewriter = rewriter.clone();
+            let shared_config = shared_config.clone();
+            let cache = cache.clone();
+            let view = view.clone();
+            let path = path.clone();
+            tokio::task::block_in_place(|| {
+                handle.block_on(async move {
+                    let result =
+                        rewrite_page::apply(change, &path, platform.clone(), &rewriter, &cache)
+                            .await;
+                    if result.is_ok()
+                        && let Ok(snapshot) = config::load_snapshot(&path)
+                    {
+                        shared_config.set(snapshot);
+                    }
+                    let _ = refresh_rewrite(&view, &platform, &rewriter, &shared_config).await;
+                    result
+                })
+            })
+        }));
+    }
+    {
+        let mut view = view.lock().unwrap();
+        view.config_path = path
+            .as_ref()
+            .map_or_else(|| "unavailable".into(), |path| path.display().to_string());
+        shell.set_settings_info(view.clone());
+    }
+    let mut watcher = path.map(|path| {
+        let wakes = config::file_events(&path);
+        (ConfigWatcher::new(path), wakes)
+    });
+    let initial = watcher
+        .as_mut()
+        .and_then(|(watcher, _)| apply_watch_update(watcher, &shared_config))
+        .and_then(|update| publish_config_update(shell, &view, &dictionary, update));
+    let changes = stream::unfold(watcher, |watcher| async move {
+        let (mut watcher, mut wakes) = watcher?;
+        loop {
+            // Each wake means the file may have changed; the watcher compares content.
+            wakes.next().await?;
+            if let Some(event) = watcher.poll_snapshot() {
+                return Some(((event, watcher.current().clone()), Some((watcher, wakes))));
+            }
+        }
+    })
+    .filter_map(move |(event, current)| {
+        let view = view.clone();
+        let platform = platform.clone();
+        let rewriter = rewriter.clone();
+        let shared_config = shared_config.clone();
+        let command = match event {
+            WatchUpdate::Update(update) => {
+                if matches!(update, Update::Changed(_) | Update::Restored) {
+                    shared_config.set(current);
+                }
+                publish_config_update(shell, &view, &dictionary, update)
+            }
+            WatchUpdate::RewriteOnly => {
+                shared_config.set(current);
+                None
+            }
+        };
+        async move {
+            // The toggle reaches the core before the Rewrite page is refreshed.
+            // A slow key or model lookup must not keep yesterday's check running.
+            let view = view.clone();
+            let platform = platform.clone();
+            let rewriter = rewriter.clone();
+            let shared_config = shared_config.clone();
+            tokio::spawn(async move {
+                let _ = refresh_rewrite(&view, &platform, &rewriter, &shared_config).await;
+            });
+            command
+        }
+    });
+    (initial, changes)
+}
+
+fn apply_watch_update(watcher: &mut ConfigWatcher, shared: &SharedConfig) -> Option<Update> {
+    match watcher.poll_snapshot()? {
+        WatchUpdate::Update(update) => {
+            if matches!(update, Update::Changed(_) | Update::Restored) {
+                shared.set(watcher.current().clone());
+            }
+            Some(update)
+        }
+        WatchUpdate::RewriteOnly => {
+            shared.set(watcher.current().clone());
+            None
+        }
+    }
+}
+
+/// Fill the Rewrite page from the validated config snapshot and the key store.
+/// The page never receives a key.
+async fn refresh_rewrite(
+    view: &Mutex<SettingsInfo>,
+    platform: &Arc<LinuxPlatform>,
+    rewriter: &ConfiguredRewriter,
+    shared_config: &SharedConfig,
+) -> Result<(), String> {
+    let fields = shared_config.get().rewrite;
+    let (installed, bytes) = rewriter.local_status();
+    let rewrite = rewrite_page::view(platform, &fields, installed, bytes, |name| {
+        env::var(name).is_ok_and(|value| !value.trim().is_empty())
+    })
+    .await
+    .map_err(|error| error.to_string())?;
+    let mut info = view.lock().unwrap();
+    info.rewrite = rewrite;
+    gram_shell::publish_settings(info.clone());
+    Ok(())
+}
+
+fn publish_config_update(
+    shell: &gram_shell::Shell,
+    view: &Mutex<SettingsInfo>,
+    dictionary: &Dictionary,
+    update: Update,
+) -> Option<Command> {
+    let mut view = view.lock().unwrap();
+    let command = match update {
+        Update::Changed(config) => {
+            view.config_error = None;
+            view.config = config.clone();
+            dictionary.replace(config.dictionary.iter().cloned());
+            Some(Command::ConfigChanged(config))
+        }
+        Update::Invalid(error) => {
+            view.config_error = Some(error.to_string());
+            None
+        }
+        Update::Restored => {
+            view.config_error = None;
+            None
+        }
+    };
+    shell.set_settings_info(view.clone());
+    command
+}
+
+/// Each gram key as the platform reports it. A key the platform cannot read shows as not set up.
+async fn key_rows(reader: &KeyReader) -> Vec<KeyInfo> {
+    let mut rows = Vec::new();
+    for trigger in [Trigger::Fix, Trigger::Review, Trigger::Rewrite] {
+        let label = reader.label(trigger).await.ok();
+        rows.push(KeyInfo {
+            name: keys::trigger_name(trigger).into(),
+            bind_line: label
+                .as_deref()
+                .and_then(|label| keys::bind_line(trigger, label)),
+            label,
+        });
+    }
+    rows
+}
+
+async fn daemon() -> Result<(), String> {
+    // Load Correction assets when present; if they are missing or corrupt, start
+    // in degraded mode so Rewrites, Settings, and Setup repair stay available.
+    let log = DaemonLog::from_env();
+    let corrector = match CorrectionAssets::for_installation().and_then(|assets| assets.load()) {
+        Ok(corrector) => {
+            log.record(
+                Level::Info,
+                EventCode::Setup,
+                &[
+                    Field::step(Step::CorrectionAssets),
+                    Field::result(Outcome::Ok),
+                ],
+            );
+            SharedCorrector::new(corrector)
+        }
+        Err(_) => {
+            log.record(
+                Level::Error,
+                EventCode::Error,
+                &[
+                    Field::step(Step::CorrectionAssets),
+                    Field::result(Outcome::Failed),
+                ],
+            );
+            SharedCorrector::unavailable()
+        }
+    };
+    let (finished, mut result) = oneshot::channel();
+    let task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>> = Arc::new(Mutex::new(None));
+    let task_slot = Arc::clone(&task);
+    let shutdown_log = log.clone();
+    gram_shell::run(move |shell| {
+        let handle = tokio::spawn(async move {
+            let result = serve(&shell, corrector, &log).await;
+            if result.is_err() {
+                log.record(
+                    Level::Error,
+                    EventCode::Error,
+                    &[Field::step(Step::Startup), Field::result(Outcome::Failed)],
+                );
+            }
+            let _ = finished.send(result);
+            shell.quit();
+        });
+        *task_slot.lock().unwrap() = Some(handle);
+    });
+    if let Some(handle) = task.lock().unwrap().take() {
+        handle.abort();
+    }
+    collect_daemon_result(&mut result, &shutdown_log)
+}
+
+fn collect_daemon_result(
+    result: &mut oneshot::Receiver<Result<(), &'static str>>,
+    log: &DiagnosticLog,
+) -> Result<(), String> {
+    match result.try_recv() {
+        Ok(outcome) => outcome.map_err(String::from),
+        Err(_) => {
+            log.record(
+                Level::Error,
+                EventCode::Error,
+                &[Field::step(Step::Startup), Field::result(Outcome::Failed)],
+            );
+            Err("Desktop shell exited unexpectedly".into())
+        }
+    }
+}
+
+async fn open_settings() -> Result<(), String> {
+    let result = async { control().await?.open_settings().await }.await;
+    match result {
+        Ok(true) => Ok(()),
+        _ => Err("Cannot contact the gram daemon".into()),
+    }
+}
+
+/// Check a signature file against the release key compiled into this binary.
+fn verify_signature(message: &OsString, signature: &OsString) -> Result<(), String> {
+    let read = |path: &OsString| {
+        std::fs::read(path)
+            .map_err(|error| format!("Could not read {}: {error}", path.to_string_lossy()))
+    };
+    gram::updates::check_signature(
+        gram::updates::public_key(),
+        &read(message)?,
+        &read(signature)?,
+    )?;
+    println!("The signature matches the release key compiled into gram.");
+    Ok(())
+}
+
+/// Flips sounds. The running daemon does it, under the lock Settings saves take. With no daemon
+/// running, `gram mute` does the same locked edit of config.toml itself.
+async fn mute() -> Result<(), String> {
+    let asked = async {
+        // No session bus, so no daemon either.
+        let session = Builder::session()
+            .map_err(|_| zbus::Error::Unsupported)?
+            .method_timeout(Duration::from_secs(5))
+            .build()
+            .await
+            .map_err(|_| zbus::Error::Unsupported)?;
+        GramControlProxy::builder(&session)
+            .cache_properties(CacheProperties::No)
+            .build()
+            .await?
+            .mute()
+            .await
+    }
+    .await;
+    match asked {
+        Ok((true, message)) => {
+            println!("{message}");
+            Ok(())
+        }
+        Ok((false, reason)) => Err(reason),
+        Err(error) if no_daemon(&error) => {
+            let path = config::default_path().ok_or("Cannot find config.toml")?;
+            let on = config::toggle_sounds(&path).map_err(|error| error.to_string())?;
+            println!("{}", mute_message(on));
+            Ok(())
+        }
+        // The daemon may have flipped it; flipping again here could undo that.
+        Err(_) => Err("Cannot contact the gram daemon".into()),
+    }
+}
+
+/// The call never reached a daemon: there is no session bus, or nothing owns gram's name.
+fn no_daemon(error: &zbus::Error) -> bool {
+    use zbus::fdo::Error as Fdo;
+    match error {
+        zbus::Error::Unsupported => true,
+        zbus::Error::FDO(error) => {
+            matches!(**error, Fdo::ServiceUnknown(_) | Fdo::NameHasNoOwner(_))
+        }
+        zbus::Error::MethodError(name, ..) => matches!(
+            name.as_str(),
+            "org.freedesktop.DBus.Error.ServiceUnknown"
+                | "org.freedesktop.DBus.Error.NameHasNoOwner"
+        ),
+        _ => false,
+    }
+}
+
+async fn trigger_fix() -> Result<(), String> {
+    let result = async { control().await?.fix().await }.await;
+    match result {
+        Ok((true, summary)) => {
+            println!("{summary}");
+            Ok(())
+        }
+        Ok((false, reason)) => Err(reason),
+        Err(_) => Err("Cannot contact the gram daemon".into()),
+    }
+}
+
+async fn control() -> zbus::Result<GramControlProxy<'static>> {
+    let session = Builder::session()?
+        .method_timeout(Duration::from_secs(5))
+        .build()
+        .await?;
+    GramControlProxy::builder(&session)
+        .cache_properties(CacheProperties::No)
+        .build()
+        .await
+}
+
+async fn trigger_review() -> Result<(), String> {
+    match async { control().await?.review().await }.await {
+        Ok(true) => Ok(()),
+        Ok(false) => Err("Review failed".into()),
+        Err(_) => Err("Cannot contact the gram daemon".into()),
+    }
+}
+
+async fn trigger_rewrite() -> Result<(), String> {
+    match async { control().await?.rewrite().await }.await {
+        Ok(true) => Ok(()),
+        Ok(false) => Err("Rewrite failed".into()),
+        Err(_) => Err("Cannot contact the gram daemon".into()),
+    }
+}
+
+fn main() -> ExitCode {
+    // The pinned runtime reads this before its environment API can disable telemetry.
+    // SAFETY: This runs at process entry, before Tokio or ONNX starts any threads.
+    unsafe { env::set_var("ORT_DISABLE_TELEMETRY", "1") };
+    run()
+}
+
+#[tokio::main]
+async fn run() -> ExitCode {
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    let result = match args.as_slice() {
+        [command] if command == "daemon" => daemon().await,
+        [command, kind] if command == "trigger" && kind == keys::FIX_COMMAND => trigger_fix().await,
+        [command, kind] if command == "trigger" && kind == keys::REVIEW_COMMAND => {
+            trigger_review().await
+        }
+        [command, kind] if command == "trigger" && kind == keys::REWRITE_COMMAND => {
+            trigger_rewrite().await
+        }
+        [command] if command == "settings" => open_settings().await,
+        [command] if command == "setup" => gram::setup::run(SetupMode::Fix, false).await,
+        [command, flag] if command == "setup" && flag == "--yes" => {
+            gram::setup::run(SetupMode::Fix, true).await
+        }
+        [command] if command == "doctor" => gram::setup::run(SetupMode::Check, false).await,
+        [command] if command == "report" => gram::report::run().await,
+        [command, rest @ ..] if command == "reset" => match gram::reset::flags(rest) {
+            Ok((yes, purge)) => gram::reset::run(yes, purge).await,
+            Err(message) => Err(message),
+        },
+        [command] if command == "licenses" => {
+            print!("{}", gram_shell::THIRD_PARTY_LICENSES);
+            Ok(())
+        }
+        [command] if command == "version" => {
+            println!("{}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        [command, message, signature] if command == "verify-signature" => {
+            verify_signature(message, signature)
+        }
+        [command] if command == "mute" => mute().await,
+        [command, weights] if command == "install-correction-assets" => {
+            CorrectionAssets::for_installation()
+                .and_then(|assets| assets.install(Path::new(weights)))
+        }
+        _ => Err(
+            "Usage: gram daemon | gram trigger fix | gram trigger review | gram trigger rewrite | gram settings | gram mute | gram setup [--yes] | gram doctor | gram report | gram version | gram verify-signature <message> <signature> | gram reset [--purge] [--yes] | gram licenses | gram install-correction-assets <int8-model>"
+                .into(),
+        ),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("{message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        fs,
+        pin::pin,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+
+    use futures::FutureExt;
+    use gram_core::{
+        RewriteStream, Rewriter, Tone,
+        platform::{FieldGeometry, ScreenRect},
+        testing::{FakeClock, FakeCorrector, FakeField, FakePlatformAdapter},
+    };
+
+    use super::*;
+
+    #[tokio::test]
+    async fn a_rewrite_queued_at_startup_cannot_read_or_send_text_from_a_blocked_app() {
+        let config_dir = tempfile::tempdir().unwrap();
+        let path = config_dir.path().join("config.toml");
+        fs::write(&path, "blocklist = [\"private-chat\"]\n").unwrap();
+        let Some(Update::Changed(config)) = ConfigWatcher::new(path).poll() else {
+            panic!("expected a startup Blocklist");
+        };
+
+        let area = ScreenRect {
+            x: 0.0,
+            y: 0.0,
+            width: 900.0,
+            height: 600.0,
+        };
+        let bounds = ScreenRect {
+            x: 150.0,
+            y: 140.0,
+            width: 480.0,
+            height: 24.0,
+        };
+        let mut field = FakeField::new("A private draft");
+        field.app.id = "private-chat".into();
+        field.geometry = Some(FieldGeometry {
+            bounds: Some(bounds),
+            visible_bounds: Some(bounds),
+            caret: None,
+            window: area,
+            work_area: area,
+        });
+        let adapter = FakePlatformAdapter::new(field);
+        let provider_calls = Arc::new(AtomicUsize::new(0));
+        struct CountingRewriter(Arc<AtomicUsize>);
+        impl Rewriter for CountingRewriter {
+            fn rewrite(&self, _: String, _: Tone) -> RewriteStream<'_> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                stream::pending().boxed()
+            }
+        }
+        let mut core = Core::new(
+            adapter.clone(),
+            FakeCorrector::new([]),
+            FakeClock::default(),
+        )
+        .with_rewriter(CountingRewriter(provider_calls.clone()));
+        let (send, requests) = mpsc::unbounded();
+        let (settings, _settings_requests) = mpsc::unbounded();
+        let service = Gram {
+            requests: send,
+            settings,
+            config_path: None,
+        };
+        assert!(service.rewrite().await);
+
+        let pending = Mutex::new(None);
+        let commands = daemon_commands(
+            Some(Command::ConfigChanged(config)),
+            requests,
+            stream::pending(),
+            &pending,
+            false,
+        );
+        let mut surfaces = Vec::new();
+        assert!(
+            core.run(commands, |state| surfaces.push(state))
+                .now_or_never()
+                .is_none()
+        );
+
+        assert_eq!(adapter.read_count(), 0);
+        assert_eq!(provider_calls.load(Ordering::Relaxed), 0);
+        assert!(matches!(
+            surfaces.as_slice(),
+            [SurfaceState::Notice {
+                notice: Notice::OffIn(_),
+                ..
+            }]
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_second_fix_reaches_the_core_while_the_first_waits_for_a_reply() {
+        let (send, mut requests) = mpsc::unbounded();
+        let (settings, _settings_requests) = mpsc::unbounded();
+        let service = Gram {
+            requests: send,
+            settings,
+            config_path: None,
+        };
+        let mut first = pin!(service.fix());
+        assert!(first.as_mut().now_or_never().is_none());
+        let Some(Request::Fix(first_reply)) = requests.next().await else {
+            panic!("expected the first Fix request");
+        };
+
+        let mut second = pin!(service.fix());
+        assert!(second.as_mut().now_or_never().is_none());
+        let Some(Request::Fix(second_reply)) = requests.next().await else {
+            panic!("expected the second Fix request");
+        };
+
+        first_reply.send((false, "Fix cancelled".into())).unwrap();
+        second_reply.send((true, "1 fixed".into())).unwrap();
+        assert_eq!(first.await, (false, "Fix cancelled".into()));
+        assert_eq!(second.await, (true, "1 fixed".into()));
+    }
+
+    #[test]
+    fn review_steps_and_the_final_card_reply_to_a_waiting_fix_command() {
+        use gram_core::{
+            ReviewCard, ReviewContext, ReviewKeys, SurfacePlacement, platform::ScreenRect,
+        };
+        let rect = ScreenRect {
+            x: 0.0,
+            y: 0.0,
+            width: 100.0,
+            height: 100.0,
+        };
+        let placement = SurfacePlacement {
+            work_area: rect,
+            strip: None,
+            capsule: rect,
+            card_slot: gram_core::CardSlot {
+                right: 100.0,
+                left: 0.0,
+                above: false,
+                from_y: 0.0,
+                limit_y: 100.0,
+            },
+        };
+        let review = SurfaceState::Review {
+            placement,
+            card: ReviewCard {
+                frame: gram_core::SurfaceFrame::new(),
+                rect,
+                index: 1,
+                total: 3,
+                from: String::new(),
+                to: String::new(),
+                context: ReviewContext {
+                    before: String::new(),
+                    after: String::new(),
+                },
+                marks: Vec::new(),
+                keys: ReviewKeys {
+                    accept: "Super+.".into(),
+                    skip: "Super+Shift+.".into(),
+                    stop: None,
+                },
+            },
+        };
+        assert_eq!(fix_outcome(&review), Some((true, "Review 2/3".into())));
+        let applied = SurfaceState::Applied {
+            changes: Vec::new(),
+            skipped: 2,
+            partial: false,
+            interrupted: false,
+            shown_at: std::time::Instant::now(),
+            placement: None,
+            card: None,
+        };
+        assert_eq!(
+            fix_outcome(&applied),
+            Some((true, "0 fixed · 2 skipped".into()))
+        );
+    }
+
+    #[tokio::test]
+    async fn review_queues_a_trigger_and_answers_at_once() {
+        let (requests, mut inbox) = mpsc::unbounded();
+        let (settings, _settings_requests) = mpsc::unbounded();
+        let service = Gram {
+            requests,
+            settings,
+            config_path: None,
+        };
+        assert!(service.review().await);
+        assert!(matches!(inbox.next().await, Some(Request::Review)));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn two_mute_requests_at_once_each_flip_once() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("gram/config.toml");
+        let (requests, _inbox) = mpsc::unbounded();
+        let (settings, _settings_requests) = mpsc::unbounded();
+        let service = Gram {
+            requests,
+            settings,
+            config_path: Some(path.clone()),
+        };
+
+        let (first, second) = tokio::join!(service.mute(), service.mute());
+
+        let mut said = [first.1, second.1];
+        said.sort();
+        assert_eq!(said, ["Sounds muted", "Sounds on"]);
+        assert!(config::load(&path).unwrap().sounds);
+    }
+
+    #[test]
+    fn only_a_missing_daemon_falls_back_to_editing_the_file() {
+        let missing = zbus::Error::MethodError(
+            "org.freedesktop.DBus.Error.ServiceUnknown"
+                .try_into()
+                .unwrap(),
+            None,
+            zbus::message::Message::method_call("/", "Ping")
+                .unwrap()
+                .build(&())
+                .unwrap(),
+        );
+        assert!(no_daemon(&missing));
+        assert!(no_daemon(&zbus::Error::Unsupported));
+        assert!(!no_daemon(&zbus::Error::InvalidReply));
+        assert!(!no_daemon(&zbus::Error::InputOutput(
+            std::io::Error::other("lost").into()
+        )));
+    }
+
+    #[tokio::test]
+    async fn shared_corrector_recovers_on_reload_and_keeps_dictionary() {
+        use futures::TryStreamExt;
+        use gram_core::{Correction, CorrectionError};
+
+        struct Stub(bool);
+        impl Corrector for Stub {
+            fn correct<'a>(&'a self, _text: &'a str) -> CorrectionStream<'a> {
+                if self.0 {
+                    Box::pin(stream::iter([Ok(Correction::new(0..3, "the"))]))
+                } else {
+                    Box::pin(stream::empty())
+                }
+            }
+        }
+
+        let shared = SharedCorrector::unavailable();
+        shared.dictionary().replace(["teh".to_owned()]);
+        let err = shared
+            .correct("teh cat")
+            .try_collect::<Vec<_>>()
+            .await
+            .unwrap_err();
+        assert_eq!(err, CorrectionError::Unavailable);
+
+        shared.replace(CorrectionPipeline::proofbird_only(Stub(true)));
+        let skipped = shared
+            .correct("teh cat")
+            .try_collect::<Vec<_>>()
+            .await
+            .unwrap();
+        assert!(skipped.is_empty());
+
+        shared.dictionary().replace(std::iter::empty());
+        let fixed = shared
+            .correct("teh cat")
+            .try_collect::<Vec<_>>()
+            .await
+            .unwrap();
+        assert_eq!(fixed, vec![Correction::new(0..3, "the")]);
+    }
+
+    #[tokio::test]
+    async fn dropping_shared_correction_cancels_the_engine_future() {
+        use std::{
+            future,
+            task::{Context, Poll, Waker},
+        };
+
+        struct PendingEngine(Arc<()>);
+        impl Corrector for PendingEngine {
+            fn correct<'a>(&'a self, _: &'a str) -> CorrectionStream<'a> {
+                let in_flight = Arc::clone(&self.0);
+                Box::pin(stream::once(async move {
+                    future::pending::<()>().await;
+                    drop(in_flight);
+                    Err(gram_core::CorrectionError::Unavailable)
+                }))
+            }
+        }
+
+        let in_flight = Arc::new(());
+        let shared = SharedCorrector::new(CorrectionPipeline::proofbird_only(PendingEngine(
+            Arc::clone(&in_flight),
+        )));
+        let mut corrections = shared.correct("text");
+        assert_eq!(
+            corrections
+                .as_mut()
+                .poll_next(&mut Context::from_waker(Waker::noop())),
+            Poll::Pending
+        );
+        tokio::task::yield_now().await;
+        assert_eq!(Arc::strong_count(&in_flight), 3);
+        drop(corrections);
+        assert_eq!(Arc::strong_count(&in_flight), 2);
+    }
+
+    #[tokio::test]
+    async fn shared_correction_reports_engine_panics_as_errors() {
+        struct PanickingEngine;
+        impl Corrector for PanickingEngine {
+            fn correct<'a>(&'a self, _: &'a str) -> CorrectionStream<'a> {
+                panic!("engine failed");
+            }
+        }
+
+        let shared = SharedCorrector::new(CorrectionPipeline::proofbird_only(PanickingEngine));
+        let mut corrections = shared.correct("text");
+        assert_eq!(
+            corrections.next().await,
+            Some(Err(gram_core::CorrectionError::Unavailable))
+        );
+        assert_eq!(corrections.next().await, None);
+    }
+
+    #[test]
+    fn shell_exit_without_serve_result_counts_as_a_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let log_path = dir.path().join("gram.log");
+        let log = DaemonLog::new(log_path.clone()).sink();
+
+        let (tx, mut rx) = oneshot::channel();
+        drop(tx);
+        let err = collect_daemon_result(&mut rx, &log).unwrap_err();
+        assert!(err.contains("exited unexpectedly"), "{err}");
+        let lines = std::fs::read_to_string(&log_path).unwrap();
+        assert!(
+            lines.ends_with("ERROR error step=startup result=failed\n"),
+            "{lines}"
+        );
+
+        let (_tx_open, mut rx_open) = oneshot::channel();
+        assert!(collect_daemon_result(&mut rx_open, &log).is_err());
+
+        let (tx_ok, mut rx_ok) = oneshot::channel();
+        tx_ok.send(Ok(())).unwrap();
+        assert!(collect_daemon_result(&mut rx_ok, &log).is_ok());
+
+        let (tx_err, mut rx_err) = oneshot::channel();
+        tx_err.send(Err("boom")).unwrap();
+        assert_eq!(collect_daemon_result(&mut rx_err, &log), Err("boom".into()));
+    }
+}

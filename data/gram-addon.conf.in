@@ -1,0 +1,10 @@
+[Addon]
+Name=gram
+Type=SharedLibrary
+Library=@LIBRARY@
+Category=Module
+Enabled=True
+OnDemand=False
+
+[Addon/Dependencies]
+0=dbus
