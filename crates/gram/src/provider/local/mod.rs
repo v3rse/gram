@@ -108,6 +108,16 @@ impl<C: Clock + Clone + Send + Sync + 'static> LocalProvider<C> {
         text: String,
         tone: Tone,
     ) -> RewriteStream<'static> {
+        self.complete(idle, text, super::openai::instructions(tone))
+    }
+
+    /// Run a greedy completion against the local `llama-server` with custom system instructions.
+    pub fn complete(
+        &self,
+        idle: Option<Duration>,
+        text: String,
+        prompt: String,
+    ) -> RewriteStream<'static> {
         if !self.assets.installed() {
             return stream::iter([Err(RewriteError::Unavailable)]).boxed();
         }
@@ -124,7 +134,7 @@ impl<C: Clock + Clone + Send + Sync + 'static> LocalProvider<C> {
             let lease = Arc::new(lease);
             // A server that dies mid-answer ends the stream early. Say so, not "bad output".
             Ok(request
-                .request(text, tone)
+                .request_with_instructions(text, prompt)
                 .then(move |item| {
                     let lease = lease.clone();
                     async move {

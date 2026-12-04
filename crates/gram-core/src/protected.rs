@@ -180,7 +180,7 @@ fn is_standalone_sentence_start_titlecase(text: &str, range: Range<usize>) -> bo
             (letter.is_alphabetic() && letter.is_lowercase()).then_some(count + 1)
         })
         .unwrap_or(0);
-    if rest_len < 2 {
+    if rest_len < 1 {
         return false;
     }
     let prefix = text[..range.start].trim_end_matches([' ', '\t', '"', '\'', '“', '‘', '(', '[']);
@@ -213,6 +213,80 @@ fn name_particle(word: &str) -> bool {
     )
 }
 
+/// True if replacing `full_text[range]` with `replacement` introduces digits, Markdown/wrapper
+/// syntax (`|`, `@`, backticks, emphasis, brackets, headings), URL prefixes (`://`, `www.`), or
+/// structured literals (URLs, emails, domains, numbers, snake_case, calls) inside the surrounding
+/// whitespace-delimited token span. Checking the surrounding token span prevents an LLM from
+/// assembling domains/URLs/emails out of fragments (e.g. `evil` -> `evil.com`, `bob at acme.com`
+/// -> `bob@acme.com`, `google` -> `https://google`).
+pub(crate) fn introduces_protected_syntax(
+    full_text: &str,
+    range: &Range<usize>,
+    replacement: &str,
+) -> bool {
+    let ctx_start = full_text[..range.start]
+        .rfind(char::is_whitespace)
+        .map_or(0, |idx| {
+            idx + full_text[idx..].chars().next().map_or(0, char::len_utf8)
+        });
+    let ctx_end = full_text[range.end..]
+        .find(char::is_whitespace)
+        .map_or(full_text.len(), |off| range.end + off);
+    let orig_ctx = &full_text[ctx_start..ctx_end];
+    let repl_ctx = format!(
+        "{}{}{}",
+        &full_text[ctx_start..range.start],
+        replacement,
+        &full_text[range.end..ctx_end]
+    );
+
+    // Reject any newly introduced ASCII digits (e.g. `500` -> `500 000`, `them` -> `them 500`).
+    let orig_digits = orig_ctx.bytes().filter(u8::is_ascii_digit).count();
+    let repl_digits = repl_ctx.bytes().filter(u8::is_ascii_digit).count();
+    if repl_digits > orig_digits {
+        return true;
+    }
+    // Reject newly introduced Markdown / wrapper / email / table syntax and Unicode full-stop
+    // lookalikes that can spoof domain separators (`evil。com`, `evil．com`).
+    for ch in [
+        '`', '*', '_', '~', '[', ']', '<', '>', '#', '|', '@', '。', '．', '｡',
+    ] {
+        let orig_count = orig_ctx.chars().filter(|&c| c == ch).count();
+        let repl_count = repl_ctx.chars().filter(|&c| c == ch).count();
+        if repl_count > orig_count {
+            return true;
+        }
+    }
+    // Reject newly introduced URL scheme or `www.` prefixes even without a TLD
+    // (e.g. `google` -> `https://google` or `www.google`).
+    let orig_lower = orig_ctx.to_ascii_lowercase();
+    let repl_lower = repl_ctx.to_ascii_lowercase();
+    if (repl_lower.contains("://") && !orig_lower.contains("://"))
+        || (repl_lower.contains("www.") && !orig_lower.contains("www."))
+    {
+        return true;
+    }
+    // Reject any newly introduced URL, email, domain (`evil.com`, `site.ru`), structured number,
+    // or identifier formed by the replacement and its immediate neighbors.
+    let orig_structured: HashSet<&str> =
+        STRUCTURED.find_iter(orig_ctx).map(|m| m.as_str()).collect();
+    STRUCTURED
+        .find_iter(&repl_ctx)
+        .any(|m| !orig_structured.contains(m.as_str()))
+}
+
+/// Byte spans in `candidate` matched by `STRUCTURED` whose text was not already a `STRUCTURED`
+/// match in `original` (catches multi-hunk assembly such as `evil . com` -> `evil.com`).
+pub(crate) fn newly_formed_structured_spans(original: &str, candidate: &str) -> Vec<Range<usize>> {
+    let orig_structured: HashSet<&str> =
+        STRUCTURED.find_iter(original).map(|m| m.as_str()).collect();
+    STRUCTURED
+        .find_iter(candidate)
+        .filter(|m| !orig_structured.contains(m.as_str()))
+        .map(|m| m.range())
+        .collect()
+}
+
 fn likely_name(word: &str) -> bool {
     // Protect capitalized and internally capitalized tokens, including a name
     // at the beginning of a sentence. Common sentence starters are exempt.
@@ -221,11 +295,12 @@ fn likely_name(word: &str) -> bool {
     // after it is dropped. That costs little on the corpus and protects real
     // names. Do not tighten it without re-running the composed corpus and the
     // Protected samples (docs/correction-benchmark.md).
-    const SENTENCE_STARTERS: &str = concat!(
+    const PROOFBIRD_STARTERS: &str = concat!(
         "A An And Are As At But By Can Could Did Do Does For Had Has Have He Her Here His ",
         "However I If In Is It Its May My No Not Of On Or Our Please She So Some That The ",
         "Their Them Then There These They This Those To Was We Were What When Where Which ",
         "Who Why Will With Would Yes You Your",
     );
-    word.chars().any(char::is_uppercase) && !SENTENCE_STARTERS.split(' ').any(|start| start == word)
+    word.chars().any(char::is_uppercase)
+        && !PROOFBIRD_STARTERS.split(' ').any(|start| start == word)
 }

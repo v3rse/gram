@@ -7,6 +7,7 @@ mod correction;
 pub mod engines;
 mod flow_log;
 mod focus;
+mod llm_correction;
 pub mod logline;
 mod pipeline;
 pub mod platform;
@@ -28,7 +29,11 @@ pub use clock::Clock;
 pub use command::{
     Command, Config, Core, DEFAULT_BLOCKLIST, app_ids_match, friendly_app_name, known_app_name,
 };
-pub use correction::{Correction, CorrectionError, CorrectionStream, Corrector};
+pub use correction::{
+    CORRECTION_INSTRUCTIONS, Correction, CorrectionEngine, CorrectionError, CorrectionStream,
+    Corrector,
+};
+pub use llm_correction::diff_llm_corrections;
 pub use pipeline::{CorrectionPipeline, Dictionary};
 pub use platform::{CaughtKey, Invalidation, PlatformAdapter, ReplaceOutcome, Trigger};
 pub use protected::is_protectable_word;

@@ -92,9 +92,17 @@ impl OpenCode {
     }
 
     pub(super) fn request(&self, text: String, tone: Tone) -> RewriteStream<'static> {
+        self.request_with_instructions(text, instructions(tone))
+    }
+
+    pub(super) fn request_with_instructions(
+        &self,
+        text: String,
+        system_prompt: String,
+    ) -> RewriteStream<'static> {
         // The route has no system prompt: the instructions go in the prompt,
         // and the passage is marked as data.
-        let prompt = format!("{}\n\n<passage>\n{text}\n</passage>", instructions(tone));
+        let prompt = format!("{system_prompt}\n\n<passage>\n{text}\n</passage>");
         let mut body = serde_json::json!({ "prompt": prompt });
         if let Some((provider, id)) = &self.model {
             body["model"] = serde_json::json!({ "providerID": provider, "id": id });

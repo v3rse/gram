@@ -13,7 +13,9 @@ use std::{
 };
 
 use futures::channel::mpsc;
-use gram_core::{Config, DEFAULT_BLOCKLIST, Pause, app_ids_match, is_protectable_word};
+use gram_core::{
+    Config, CorrectionEngine, DEFAULT_BLOCKLIST, Pause, app_ids_match, is_protectable_word,
+};
 use gram_shell::{RewriteChoice, SettingsChange};
 use inotify::{Inotify, WatchMask};
 use serde::Deserialize;
@@ -36,6 +38,12 @@ struct File {
     dictionary: Option<Vec<String>>,
     general: Option<General>,
     always_on: Option<AlwaysOn>,
+    corrections: Option<Corrections>,
+}
+
+#[derive(Deserialize)]
+struct Corrections {
+    engine: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -129,6 +137,13 @@ pub fn parse_snapshot(text: &str) -> Result<ValidatedConfig, ConfigError> {
             config.pause = Pause::from_millis(millis)
                 .ok_or_else(|| ConfigError("always_on.pause_ms must be 500, 700 or 1200".into()))?;
         }
+    }
+    if let Some(corrections) = file.corrections
+        && let Some(engine) = corrections.engine
+    {
+        config.correction_engine = CorrectionEngine::parse(&engine).ok_or_else(|| {
+            ConfigError("corrections.engine must be fast, local_llm or provider".into())
+        })?;
     }
     let rewrite = rewrite_from(text)?;
     Ok(ValidatedConfig {
@@ -249,6 +264,9 @@ fn save_locked(path: &Path, change: SettingsChange) -> Result<(), ConfigError> {
             "pause_ms",
             i64::from(pause.millis()).into(),
         )?,
+        SettingsChange::CorrectionEngine(engine) => {
+            set_in(&mut document, "corrections", "engine", engine.id().into())?
+        }
         SettingsChange::AddDictionaryWord(word) => {
             let word = dictionary_word(&word)?.to_lowercase();
             edit_list(&mut document, "dictionary", &[], |entries| {

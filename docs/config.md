@@ -18,6 +18,9 @@ launch_at_login = true
 sounds = true
 update_check = true   # daily check; a new version installs only when you click Install
 
+[corrections]        # Settings → General (Correction engine)
+engine = "fast"      # "fast" (built-in offline tagger + spelling), "local_llm" (Qwen3.5-0.8B), or "provider" (Settings → Rewrite)
+
 [always_on]          # Settings → Always-on
 enabled = false
 pause_ms = 700       # 500, 700 or 1200; anything else is an error

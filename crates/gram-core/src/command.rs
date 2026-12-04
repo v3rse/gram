@@ -15,10 +15,10 @@ use futures::{
 };
 
 use crate::{
-    AppliedCorrection, CaughtKey, Clock, Correction, CorrectionError, Corrector, DownloadError,
-    DownloadProgress, Invalidation, Notice, PlatformAdapter, ReviewKeys, RewriteError,
-    RewriteStream, Rewriter, SurfaceError, SurfaceFrame, SurfacePlacement, SurfaceState, Tone,
-    Trigger, UpdateFeed, UpdateReport,
+    AppliedCorrection, CaughtKey, Clock, Correction, CorrectionEngine, CorrectionError, Corrector,
+    DownloadError, DownloadProgress, Invalidation, Notice, PlatformAdapter, ReviewKeys,
+    RewriteError, RewriteStream, Rewriter, SurfaceError, SurfaceFrame, SurfacePlacement,
+    SurfaceState, Tone, Trigger, UpdateFeed, UpdateReport,
     always_on::{AlwaysOn, AlwaysOnEvent, Checked, Pause},
     flow_log::FlowLog,
     focus::{Focused, focused_field},
@@ -66,6 +66,8 @@ pub struct Config {
     /// Off by default. Always-on never writes to the field.
     pub always_on: bool,
     pub pause: Pause,
+    /// Which model tier runs Corrections (`Fast`, `LocalLlm`, or `Provider`).
+    pub correction_engine: CorrectionEngine,
 }
 
 /// The apps on the default Blocklist, each under every ID it is known by. Settings groups
@@ -99,6 +101,7 @@ impl Default for Config {
             update_check: true,
             always_on: false,
             pause: Pause::default(),
+            correction_engine: CorrectionEngine::default(),
         }
     }
 }

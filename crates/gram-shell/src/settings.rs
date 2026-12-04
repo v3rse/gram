@@ -16,9 +16,10 @@ use std::{
     time::Duration,
 };
 
-use gram_core::{Config, Pause, SetupView};
+use gram_core::{Config, CorrectionEngine, Pause, SetupView};
 use rune::{
-    AppSpec, Color, Cx, El, TextEdit, TextStyle, Tx, col, color::srgb_decode, el, row, text,
+    AppSpec, Color, Cx, El, ScrollSpec, TextEdit, TextStyle, Tx, col, color::srgb_decode, el, row,
+    text,
 };
 
 /// One gram key as read back from the system, for the General page.
@@ -223,6 +224,7 @@ pub enum SettingsChange {
     UpdateCheck(bool),
     AlwaysOn(bool),
     Pause(Pause),
+    CorrectionEngine(CorrectionEngine),
     /// Words are one word each; the daemon stores them in lowercase.
     AddDictionaryWord(String),
     RemoveDictionaryWord(String),
@@ -255,6 +257,10 @@ impl fmt::Debug for SettingsChange {
             Self::UpdateCheck(on) => formatter.debug_tuple("UpdateCheck").field(on).finish(),
             Self::AlwaysOn(on) => formatter.debug_tuple("AlwaysOn").field(on).finish(),
             Self::Pause(pause) => formatter.debug_tuple("Pause").field(pause).finish(),
+            Self::CorrectionEngine(engine) => formatter
+                .debug_tuple("CorrectionEngine")
+                .field(engine)
+                .finish(),
             Self::AddDictionaryWord(word) => formatter
                 .debug_tuple("AddDictionaryWord")
                 .field(word)
@@ -486,6 +492,7 @@ impl Model {
             SettingsChange::UpdateCheck(on) => config.update_check = on,
             SettingsChange::AlwaysOn(on) => config.always_on = on,
             SettingsChange::Pause(pause) => config.pause = pause,
+            SettingsChange::CorrectionEngine(engine) => config.correction_engine = engine,
             SettingsChange::AddDictionaryWord(word) => {
                 config.dictionary.insert(word.trim().to_lowercase());
             }
@@ -895,7 +902,7 @@ fn content(model: &Model, p: Palette) -> El {
     }
     column.child(match page {
         Page::General => general(model, p),
-        Page::AlwaysOn => always_on(&model.info.config, p),
+        Page::AlwaysOn => always_on(&model.info, p),
         Page::Privacy => pages::privacy(model, p),
         Page::Dictionary => pages::dictionary(model, p),
         Page::About => pages::about(p),
@@ -909,6 +916,9 @@ fn general(model: &Model, p: Palette) -> El {
     let config = &info.config;
     let mut page = col()
         .key("general")
+        .grow(1.0)
+        .min_h(0.0)
+        .child(correction_engine_row(p, info))
         .child(toggle_row(
             p,
             "launch-at-login",
@@ -961,6 +971,108 @@ fn general(model: &Model, p: Palette) -> El {
         "general-error",
         model.list_error.as_deref(),
     ))
+    .scroll(ScrollSpec {
+        stick_bottom: false,
+    })
+}
+
+fn correction_engine_row(p: Palette, info: &SettingsInfo) -> El {
+    let selected = info.config.correction_engine;
+    let description = match selected {
+        CorrectionEngine::Fast => "Built-in offline grammar and spelling (~60–250 ms).".to_owned(),
+        CorrectionEngine::LocalLlm if info.rewrite.model_installed => {
+            "Qwen3.5-0.8B on this computer, diff-guarded.".to_owned()
+        }
+        CorrectionEngine::LocalLlm => "Qwen3.5-0.8B is not downloaded yet.".to_owned(),
+        CorrectionEngine::Provider => format!(
+            "Uses {} from Rewrite, diff-guarded.",
+            info.rewrite.provider.label()
+        ),
+    };
+    let note = match selected {
+        CorrectionEngine::LocalLlm if !info.rewrite.model_installed => {
+            if info.rewrite.provider == RewriteChoice::Local {
+                Some(
+                    "Press Super+Alt+. and Enter on the download prompt to install Qwen3.5-0.8B."
+                        .to_owned(),
+                )
+            } else {
+                Some(
+                    "Switch Settings → Rewrite to Local, then press Super+Alt+. and Enter to download Qwen3.5-0.8B."
+                        .to_owned(),
+                )
+            }
+        }
+        CorrectionEngine::Provider if info.rewrite.provider != RewriteChoice::Local => {
+            Some(format!(
+                "Corrections send text to {}. If Always-on is on, text is sent when you pause.",
+                info.rewrite.provider.label()
+            ))
+        }
+        _ => None,
+    };
+    let control = row()
+        .key("correction-engine-control")
+        .role("radiogroup")
+        .label("Correction engine")
+        .gap(2.0)
+        .padding(2.0)
+        .radius(8.0)
+        .border(1.0, p.border)
+        .children(CorrectionEngine::ALL.map(|engine| {
+            let on = engine == selected;
+            row()
+                .key(format!("correction-engine-{}", engine.id()))
+                .role("radio")
+                .label(engine.label())
+                .checked(on)
+                .focusable(true)
+                .h(28.0)
+                .px(12.0)
+                .items_center()
+                .radius(6.0)
+                .fill(if on { p.selected } else { Color::TRANSPARENT })
+                .hover(p.selected)
+                .on_press(move |model: &mut Model| {
+                    model.change(SettingsChange::CorrectionEngine(engine));
+                })
+                .child(
+                    text(engine.label())
+                        .font(UI)
+                        .color(if on { p.accent_text } else { p.muted })
+                        .a11y_hidden(),
+                )
+        }));
+    let mut section = col().key("correction-engine").child(
+        row()
+            .min_h(60.0)
+            .py(8.0)
+            .items_center()
+            .justify_between()
+            .gap(24.0)
+            .child(
+                col()
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .gap(2.0)
+                    .child(text("Correction engine").font(ITEM_TITLE).color(p.text))
+                    .child(text(description).font(DESCRIPTION).color(p.faint).wrap()),
+            )
+            .child(control),
+    );
+    if let Some(note) = note {
+        section = section.child(
+            col().pb(10.0).child(
+                text(note)
+                    .key("correction-engine-note")
+                    .font(DESCRIPTION)
+                    .color(p.muted)
+                    .wrap(),
+            ),
+        );
+    }
+    section.child(el().h(1.0).fill(p.border).a11y_hidden())
 }
 
 fn key_row(p: Palette, key: &KeyInfo) -> El {
@@ -998,8 +1110,9 @@ fn key_row(p: Palette, key: &KeyInfo) -> El {
     )
 }
 
-fn always_on(config: &Config, p: Palette) -> El {
-    col()
+fn always_on(info: &SettingsInfo, p: Palette) -> El {
+    let config = &info.config;
+    let mut page = col()
         .key("always-on")
         .child(toggle_row(
             p,
@@ -1015,7 +1128,24 @@ fn always_on(config: &Config, p: Palette) -> El {
             "Pause before checking",
             "How long you stop typing before gram looks.",
             pause_control(p, config),
-        ))
+        ));
+    if config.correction_engine == CorrectionEngine::Provider
+        && info.rewrite.provider != RewriteChoice::Local
+    {
+        page = page.child(
+            col().pt(12.0).child(
+                text(format!(
+                    "Always-on sends text to {} after each pause while Correction engine is Rewrite provider.",
+                    info.rewrite.provider.label()
+                ))
+                .key("always-on-remote-note")
+                .font(DESCRIPTION)
+                .color(p.muted)
+                .wrap(),
+            ),
+        );
+    }
+    page
 }
 
 fn pause_control(p: Palette, config: &Config) -> El {
@@ -2468,5 +2598,63 @@ mod tests {
         );
         assert!(rt.find("file-key-consent").is_none());
         assert!(rt.state.key_input.text.is_empty());
+    }
+
+    #[test]
+    fn correction_engine_picker_updates_setting_and_status_description() {
+        let mut info = model(None);
+        info.info.rewrite.provider = RewriteChoice::Anthropic;
+        info.info.rewrite.model_installed = false;
+        let (info, saved) = recording(info);
+        let mut rt = runtime(info);
+
+        assert!(page_text(&rt).contains("Built-in offline grammar and spelling"));
+
+        click(&mut rt, "correction-engine-local_llm");
+        assert_eq!(
+            rt.state.info.config.correction_engine,
+            CorrectionEngine::LocalLlm
+        );
+        let text = page_text(&rt);
+        assert!(text.contains("not downloaded yet"));
+        assert!(
+            text.contains("Switch Settings → Rewrite to Local"),
+            "when Rewrite is remote, the hint explains switching Rewrite to Local first"
+        );
+
+        rt.update(|model, _| model.info.rewrite.provider = RewriteChoice::Local);
+        rt.frame(1.0 / 60.0);
+        let text = page_text(&rt);
+        assert!(text.contains("Press Super+Alt+. and Enter on the download prompt"));
+        assert!(!text.contains("Switch Settings → Rewrite to Local"));
+
+        rt.update(|model, _| model.info.rewrite.model_installed = true);
+        rt.frame(1.0 / 60.0);
+        assert!(page_text(&rt).contains("Qwen3.5-0.8B on this computer"));
+        assert!(rt.find("correction-engine-note").is_none());
+
+        rt.update(|model, _| model.info.rewrite.provider = RewriteChoice::Anthropic);
+        click(&mut rt, "correction-engine-provider");
+        assert_eq!(
+            rt.state.info.config.correction_engine,
+            CorrectionEngine::Provider
+        );
+        let text = page_text(&rt);
+        assert!(text.contains("Uses Anthropic from Rewrite, diff-guarded."));
+        assert!(text.contains("Corrections send text to Anthropic"));
+        assert!(text.contains("If Always-on is on"));
+
+        click(&mut rt, "nav-Always-on");
+        let always_on_text = page_text(&rt);
+        assert!(rt.find("always-on-remote-note").is_some());
+        assert!(always_on_text.contains("Always-on sends text to Anthropic"));
+
+        assert_eq!(
+            saved.lock().unwrap().as_slice(),
+            &[
+                SettingsChange::CorrectionEngine(CorrectionEngine::LocalLlm),
+                SettingsChange::CorrectionEngine(CorrectionEngine::Provider),
+            ]
+        );
     }
 }

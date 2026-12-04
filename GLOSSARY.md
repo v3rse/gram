@@ -62,7 +62,7 @@ _Avoid_: guarded text, safe text
 
 ## Provider
 
-Where the model that does a job runs: on the user's machine (local), or at a service the user brings, such as an API key or an installed OpenCode. Corrections always run locally; the user picks the provider for Rewrites.
+Where the model that does a job runs: on the user's machine (local), or at a service the user brings, such as an API key or an installed OpenCode. Corrections default to the fast local tagger and spelling engine, and can optionally use the local LLM or the user's chosen Rewrite provider (diff-guarded).
 
 _Avoid_: backend, engine (when the provider is meant)
 

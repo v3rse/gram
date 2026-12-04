@@ -71,7 +71,14 @@ impl OpenAiCompatible {
     }
 
     pub(super) fn request(&self, text: String, tone: Tone) -> RewriteStream<'static> {
-        let prompt = instructions(tone);
+        self.request_with_instructions(text, instructions(tone))
+    }
+
+    pub(super) fn request_with_instructions(
+        &self,
+        text: String,
+        prompt: String,
+    ) -> RewriteStream<'static> {
         let mut body = serde_json::json!({
             "model": self.model,
             "stream": true,

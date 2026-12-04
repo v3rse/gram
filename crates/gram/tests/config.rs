@@ -603,3 +603,41 @@ fn a_settings_save_and_a_toggle_do_not_overwrite_each_other() {
     let config = config::load(&path).unwrap();
     assert_eq!((config.sounds, config.pause), (on, Pause::Ms1200));
 }
+
+#[test]
+fn correction_engine_is_parsed_validated_and_saved() {
+    use gram_core::CorrectionEngine;
+
+    assert_eq!(
+        config::parse("").unwrap().correction_engine,
+        CorrectionEngine::Fast
+    );
+    assert_eq!(
+        config::parse("[corrections]\nengine = \"local_llm\"\n")
+            .unwrap()
+            .correction_engine,
+        CorrectionEngine::LocalLlm
+    );
+    assert_eq!(
+        config::parse("[corrections]\nengine = \"provider\"\n")
+            .unwrap()
+            .correction_engine,
+        CorrectionEngine::Provider
+    );
+    assert!(config::parse("[corrections]\nengine = \"bogus\"\n").is_err());
+
+    let path = dir("correction-engine").join("config.toml");
+    fs::write(&path, "# keep me\n[general]\nsounds = false\n").unwrap();
+    config::save(
+        &path,
+        SettingsChange::CorrectionEngine(CorrectionEngine::Provider),
+    )
+    .unwrap();
+    let written = fs::read_to_string(&path).unwrap();
+    assert!(written.contains("# keep me"), "{written}");
+    assert!(written.contains("engine = \"provider\""), "{written}");
+    assert_eq!(
+        config::load(&path).unwrap().correction_engine,
+        CorrectionEngine::Provider
+    );
+}

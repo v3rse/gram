@@ -26,7 +26,7 @@ impl Dictionary {
         *self.0.write().unwrap_or_else(|error| error.into_inner()) = snapshot;
     }
 
-    fn snapshot(&self) -> Arc<HashSet<String>> {
+    pub fn snapshot(&self) -> Arc<HashSet<String>> {
         self.0
             .read()
             .unwrap_or_else(|error| error.into_inner())

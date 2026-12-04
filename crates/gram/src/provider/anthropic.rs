@@ -60,11 +60,19 @@ impl Anthropic {
     }
 
     pub(super) fn request(&self, text: String, tone: Tone) -> RewriteStream<'static> {
+        self.request_with_instructions(text, instructions(tone))
+    }
+
+    pub(super) fn request_with_instructions(
+        &self,
+        text: String,
+        prompt: String,
+    ) -> RewriteStream<'static> {
         let mut body = serde_json::json!({
             "model": self.model,
             "max_tokens": MAX_TOKENS,
             "stream": true,
-            "system": instructions(tone),
+            "system": prompt,
             "messages": [{ "role": "user", "content": text }],
         });
         if let Some(thinking) = thinking_off(&self.model) {

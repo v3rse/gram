@@ -20,8 +20,9 @@ use gram::{
     sounds::{self, PipeWire},
 };
 use gram_core::{
-    Clock, Command, Core, CorrectionError, CorrectionPipeline, CorrectionStream, Corrector,
-    Dictionary, Notice, SetupMode, SurfaceState, Trigger, UpdateReport,
+    CORRECTION_INSTRUCTIONS, Clock, Command, Core, CorrectionEngine, CorrectionError,
+    CorrectionPipeline, CorrectionStream, Corrector, Dictionary, Notice, RewriteError, SetupMode,
+    SurfaceState, Trigger, UpdateReport, diff_llm_corrections,
     logline::{DiagnosticLog, EventCode, Field, Level, Outcome, Step},
 };
 use gram_linux::{KeyReader, LinuxPlatform, OmarchySetup};
@@ -190,6 +191,97 @@ impl Corrector for SharedCorrector {
     }
 }
 
+/// Routes Corrections to either the fast offline tagger+spelling pipeline or a diff-guarded
+/// LLM tier (local `llama-server` or the configured Rewrite provider) based on live config.
+#[derive(Clone)]
+struct RoutedCorrector {
+    fast: SharedCorrector,
+    config: SharedConfig,
+    rewriter: ConfiguredRewriter,
+}
+
+impl RoutedCorrector {
+    fn new(fast: SharedCorrector, config: SharedConfig, rewriter: ConfiguredRewriter) -> Self {
+        Self {
+            fast,
+            config,
+            rewriter,
+        }
+    }
+}
+
+fn map_rewrite_error(error: RewriteError) -> CorrectionError {
+    match error {
+        RewriteError::Timeout => CorrectionError::Timeout,
+        RewriteError::BadOutput => CorrectionError::InvalidOutput,
+        RewriteError::Unavailable | RewriteError::Auth | RewriteError::RateLimited => {
+            CorrectionError::Unavailable
+        }
+    }
+}
+
+/// Matches Rewrite's 4,000-byte input ceiling so an LLM Correction tier never sends an
+/// unbounded passage to a local or remote provider.
+const LLM_CORRECTION_INPUT_LIMIT: usize = 4_000;
+
+impl Corrector for RoutedCorrector {
+    fn correct<'a>(&'a self, text: &'a str) -> CorrectionStream<'a> {
+        let engine = self.config.get().core.correction_engine;
+        match engine {
+            CorrectionEngine::Fast => self.fast.correct(text),
+            CorrectionEngine::LocalLlm | CorrectionEngine::Provider => {
+                if text.len() > LLM_CORRECTION_INPUT_LIMIT {
+                    return Box::pin(stream::iter([Err(CorrectionError::InvalidOutput)]));
+                }
+                let rewriter = self.rewriter.clone();
+                let dictionary = self.fast.dictionary();
+                let input = text.to_owned();
+                let corrections = async_stream::stream! {
+                    let mut chunks = match engine {
+                        CorrectionEngine::LocalLlm => {
+                            rewriter.complete_local(input.clone(), CORRECTION_INSTRUCTIONS.into())
+                        }
+                        CorrectionEngine::Provider => {
+                            rewriter.complete_configured(input.clone(), CORRECTION_INSTRUCTIONS.into())
+                        }
+                        CorrectionEngine::Fast => unreachable!(),
+                    };
+                    let mut output = String::new();
+                    while let Some(chunk) = chunks.next().await {
+                        match chunk {
+                            Ok(part) => {
+                                if output.len() + part.len() > 16_000 {
+                                    yield Err(CorrectionError::InvalidOutput);
+                                    return;
+                                }
+                                output.push_str(&part);
+                            }
+                            Err(error) => {
+                                yield Err(map_rewrite_error(error));
+                                return;
+                            }
+                        }
+                    }
+                    let words = dictionary.snapshot();
+                    match diff_llm_corrections(&input, &output, &words) {
+                        Ok(edits) => {
+                            for edit in edits {
+                                yield Ok(edit);
+                            }
+                        }
+                        Err(error) => yield Err(error),
+                    }
+                };
+                Box::pin(
+                    AssertUnwindSafe(corrections)
+                        .catch_unwind()
+                        .map(|result| result.unwrap_or(Err(CorrectionError::Unavailable))),
+                )
+            }
+        }
+    }
+}
+
 async fn serve(
     shell: &gram_shell::Shell,
     corrector: SharedCorrector,
@@ -258,10 +350,6 @@ async fn serve(
     } else {
         None
     };
-    #[cfg(debug_assertions)]
-    let corrector = debug_corrector::DebugCorrector::new(shared_corrector);
-    #[cfg(not(debug_assertions))]
-    let corrector = shared_corrector;
     let local = LocalProvider::<SystemClock>::default_data_dir().map(|data| {
         LocalProvider::installed_under(
             data,
@@ -276,6 +364,12 @@ async fn serve(
     let rewriter = ConfiguredRewriter::from_snapshot(shared_config.clone(), local)
         .with_log(log.clone())
         .with_keys(cache.lookup(Arc::clone(&platform), |name| env::var(name).ok()));
+    let routed_corrector =
+        RoutedCorrector::new(shared_corrector, shared_config.clone(), rewriter.clone());
+    #[cfg(debug_assertions)]
+    let corrector = debug_corrector::DebugCorrector::new(routed_corrector);
+    #[cfg(not(debug_assertions))]
+    let corrector = routed_corrector;
     let mut core = Core::new(platform.clone(), corrector, SystemClock)
         .with_rewriter(rewriter.clone())
         .with_log(log.clone());
@@ -618,6 +712,7 @@ fn config_updates(
             let shared_config = shared_config.clone();
             tokio::spawn(async move {
                 let _ = refresh_rewrite(&view, &platform, &rewriter, &shared_config).await;
+                rewriter.warm_up().await;
             });
             command
         }
@@ -1308,5 +1403,122 @@ mod tests {
         let (tx_err, mut rx_err) = oneshot::channel();
         tx_err.send(Err("boom")).unwrap();
         assert_eq!(collect_daemon_result(&mut rx_err, &log), Err("boom".into()));
+    }
+
+    #[tokio::test]
+    async fn routed_corrector_switches_between_fast_local_llm_and_provider() {
+        use futures::TryStreamExt;
+        use gram_core::Correction;
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+        };
+
+        struct FastStub;
+        impl Corrector for FastStub {
+            fn correct<'a>(&'a self, _: &'a str) -> CorrectionStream<'a> {
+                Box::pin(stream::iter([Ok(Correction::new(0..3, "The"))]))
+            }
+        }
+
+        // Mock OpenAI-compatible SSE server returning a copy-edited passage.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen_body = Arc::new(Mutex::new(String::new()));
+        let seen_body_server = Arc::clone(&seen_body);
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                let n = socket.read(&mut buf).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buf[..n]);
+                if let Some(split) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let headers = String::from_utf8_lossy(&request[..split]);
+                    let content_len = headers
+                        .lines()
+                        .find_map(|line| {
+                            let (k, v) = line.split_once(':')?;
+                            k.eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    if request.len() >= split + 4 + content_len {
+                        break;
+                    }
+                }
+            }
+            *seen_body_server.lock().unwrap() = String::from_utf8_lossy(&request).into_owned();
+            let sse = concat!(
+                "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"The people jump every time they're working with GrammarWord.\"},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: [DONE]\n\n"
+            );
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                sse.len(),
+                sse
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        });
+
+        let fast = SharedCorrector::new(CorrectionPipeline::proofbird_only(FastStub));
+        fast.dictionary().replace(["gramword".to_owned()]);
+        let mut snap = config::ValidatedConfig::default();
+        snap.rewrite.provider = gram_shell::RewriteChoice::LlamaCpp;
+        snap.rewrite.endpoint = format!("http://{addr}/v1");
+        snap.rewrite.model = "test-model".into();
+        let shared_config = SharedConfig::new(snap);
+        let rewriter = ConfiguredRewriter::from_snapshot(shared_config.clone(), None);
+        let routed = RoutedCorrector::new(fast, shared_config.clone(), rewriter);
+
+        // 1. Default `Fast` uses the fast pipeline.
+        let fast_edits = routed
+            .correct("teh dog")
+            .try_collect::<Vec<_>>()
+            .await
+            .unwrap();
+        assert_eq!(fast_edits, vec![Correction::new(0..3, "The")]);
+
+        // 2. `LocalLlm` without a local model returns Unavailable cleanly.
+        let mut next = shared_config.get();
+        next.core.correction_engine = CorrectionEngine::LocalLlm;
+        shared_config.set(next);
+        let local_err = routed
+            .correct("teh dog")
+            .try_collect::<Vec<_>>()
+            .await
+            .unwrap_err();
+        assert_eq!(local_err, CorrectionError::Unavailable);
+
+        // 3. `Provider` streams from the configured Rewrite provider and applies diff + Dictionary.
+        let mut next = shared_config.get();
+        next.core.correction_engine = CorrectionEngine::Provider;
+        shared_config.set(next);
+        let input = "Teh people jumps eveytime their working with GramWord.";
+        let provider_edits = routed.correct(input).try_collect::<Vec<_>>().await.unwrap();
+        let mut out = input.to_owned();
+        for edit in provider_edits.into_iter().rev() {
+            out.replace_range(edit.range, &edit.replacement);
+        }
+        assert_eq!(
+            out,
+            "The people jump every time they're working with GramWord."
+        );
+        let body = seen_body.lock().unwrap().clone();
+        assert!(body.contains("strict copy editor"), "{body}");
+        assert!(body.contains("\"temperature\":0.0"), "{body}");
+
+        // 4. Oversized input (> 4,000 bytes) is rejected before contacting the provider.
+        let oversized = "a".repeat(LLM_CORRECTION_INPUT_LIMIT + 1);
+        let oversize_err = routed
+            .correct(&oversized)
+            .try_collect::<Vec<_>>()
+            .await
+            .unwrap_err();
+        assert_eq!(oversize_err, CorrectionError::InvalidOutput);
     }
 }

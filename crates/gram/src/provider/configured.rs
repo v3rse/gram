@@ -2,7 +2,7 @@ use std::{env, path::PathBuf, sync::Arc, time::Duration};
 
 use futures::{StreamExt, stream};
 use gram_core::{
-    DownloadOffer, DownloadStream, RewriteError, RewriteStream, Rewriter, Tone,
+    CorrectionEngine, DownloadOffer, DownloadStream, RewriteError, RewriteStream, Rewriter, Tone,
     logline::{DiagnosticLog, EventCode, Field, Flow, Level, Outcome, ProviderId},
 };
 use gram_shell::RewriteChoice;
@@ -106,30 +106,49 @@ impl ConfiguredRewriter {
         }
     }
 
-    fn chosen(&self) -> Result<Chosen, RewriteError> {
-        let rewrite = match &self.inner.source {
-            ConfigSource::Shared(shared) => shared.get().rewrite,
+    fn idle_duration(minutes: u64) -> Option<Duration> {
+        match minutes {
+            0 => None,
+            minutes => Some(Duration::from_secs(minutes.saturating_mul(60))),
+        }
+    }
+
+    fn snapshot(&self) -> Result<config::ValidatedConfig, RewriteError> {
+        match &self.inner.source {
+            ConfigSource::Shared(shared) => Ok(shared.get()),
             ConfigSource::File(path) => {
                 let path = path.as_ref().ok_or(RewriteError::Unavailable)?;
-                config::load_snapshot(path)
-                    .map_err(|_| RewriteError::Unavailable)?
-                    .rewrite
+                config::load_snapshot(path).map_err(|_| RewriteError::Unavailable)
             }
-        };
+        }
+    }
+
+    fn chosen(&self) -> Result<Chosen, RewriteError> {
+        let rewrite = self.snapshot()?.rewrite;
         match rewrite.provider {
-            RewriteChoice::Local => {
-                // 0 means never unload.
-                let idle = match rewrite.idle_minutes {
-                    0 => None,
-                    minutes => Some(Duration::from_secs(minutes.saturating_mul(60))),
-                };
-                Ok(Chosen::Local { idle })
-            }
+            RewriteChoice::Local => Ok(Chosen::Local {
+                idle: Self::idle_duration(rewrite.idle_minutes),
+            }),
             provider => Ok(Chosen::Remote(provider, rewrite)),
         }
     }
 
     fn request(&self, text: String, tone: Tone) -> Result<RewriteStream<'_>, RewriteError> {
+        self.request_with(
+            text,
+            super::openai::instructions(tone),
+            Flow::Rewrite,
+            false,
+        )
+    }
+
+    fn request_with(
+        &self,
+        text: String,
+        prompt: String,
+        flow: Flow,
+        greedy: bool,
+    ) -> Result<RewriteStream<'_>, RewriteError> {
         let chosen = self.chosen()?;
         let provider_id = match &chosen {
             Chosen::Local { .. } => ProviderId::Local,
@@ -143,7 +162,7 @@ impl ConfiguredRewriter {
                     .as_ref()
                     .filter(|local| local.assets().installed())
                     .ok_or(RewriteError::Unavailable)?;
-                local.rewrite(idle, text, tone)
+                local.complete(idle, text, prompt)
             }
             Chosen::Remote(provider, rewrite) => {
                 let client = self.inner.client.clone()?;
@@ -158,10 +177,21 @@ impl ConfiguredRewriter {
                     };
                     if provider == RewriteChoice::Anthropic {
                         let key = key.ok_or(RewriteError::Auth)?;
-                        Anthropic::with_client(client, endpoint, &model, &key)?.request(text, tone)
+                        Anthropic::with_client(client, endpoint, &model, &key)?
+                            .request_with_instructions(text, prompt)
                     } else {
-                        OpenAiCompatible::with_client(client, endpoint, &model, key.as_deref())?
-                            .request(text, tone)
+                        let mut openai = OpenAiCompatible::with_client(
+                            client,
+                            endpoint,
+                            &model,
+                            key.as_deref(),
+                        )?;
+                        if greedy
+                            && matches!(provider, RewriteChoice::Ollama | RewriteChoice::LlamaCpp)
+                        {
+                            openai = openai.greedy();
+                        }
+                        openai.request_with_instructions(text, prompt)
                     }
                 } else {
                     // OpenCode: found through its own service file; no key from gram.
@@ -169,7 +199,8 @@ impl ConfiguredRewriter {
                         .opencode_service
                         .as_deref()
                         .ok_or(RewriteError::Unavailable)?;
-                    OpenCode::with_client(client, service, &model)?.request(text, tone)
+                    OpenCode::with_client(client, service, &model)?
+                        .request_with_instructions(text, prompt)
                 }
             }
         };
@@ -177,12 +208,50 @@ impl ConfiguredRewriter {
             Level::Debug,
             EventCode::Provider,
             &[
-                Field::flow(Flow::Rewrite),
+                Field::flow(flow),
                 Field::provider(provider_id),
                 Field::result(Outcome::Started),
             ],
         );
         Ok(stream)
+    }
+
+    /// Run a greedy completion against the local `llama-server` regardless of the chosen Rewrite
+    /// provider (used by the `Local LLM` Correction tier).
+    pub fn complete_local(&self, text: String, prompt: String) -> RewriteStream<'_> {
+        let idle = self
+            .snapshot()
+            .map(|snap| Self::idle_duration(snap.rewrite.idle_minutes))
+            .unwrap_or(Some(super::local::DEFAULT_IDLE));
+        let Some(local) = self
+            .inner
+            .local
+            .as_ref()
+            .filter(|local| local.assets().installed())
+        else {
+            return stream::iter([Err(RewriteError::Unavailable)]).boxed();
+        };
+        self.log.record(
+            Level::Debug,
+            EventCode::Provider,
+            &[
+                Field::flow(Flow::Fix),
+                Field::provider(ProviderId::Local),
+                Field::result(Outcome::Started),
+            ],
+        );
+        local.complete(idle, text, prompt)
+    }
+
+    /// Run a completion against whichever Provider is configured on Settings → Rewrite
+    /// (used by the `Rewrite provider` Correction tier). Sets greedy decoding (`temperature: 0.0`)
+    /// on local servers (`Local`, `Ollama`, `llama.cpp`) and omits `temperature` on remote APIs
+    /// so models that reject `temperature: 0` (such as OpenAI reasoning models) keep working.
+    pub fn complete_configured(&self, text: String, prompt: String) -> RewriteStream<'_> {
+        match self.request_with(text, prompt, Flow::Fix, true) {
+            Ok(stream) => stream,
+            Err(error) => stream::iter([Err(error)]).boxed(),
+        }
     }
 
     /// The local provider, when the settings choose it.
@@ -211,10 +280,20 @@ impl ConfiguredRewriter {
         }
     }
 
-    /// Load the local model now, as gram starts at login, when it is downloaded and chosen.
-    /// A failure shows up as `Unavailable` on the next Rewrite, so it is not reported here.
+    /// Load the local model now, as gram starts at login, when it is downloaded and chosen
+    /// for either Rewrite or Corrections. A failure shows up as `Unavailable` on the next
+    /// request, so it is not reported here.
     pub async fn warm_up(&self) {
-        if let Some((local, idle)) = self.local() {
+        let wants_local = self.snapshot().ok().is_some_and(|snap| {
+            snap.rewrite.provider == RewriteChoice::Local
+                || snap.core.correction_engine == CorrectionEngine::LocalLlm
+        });
+        if wants_local && let Some(local) = &self.inner.local {
+            let idle = self
+                .snapshot()
+                .ok()
+                .map(|snap| Self::idle_duration(snap.rewrite.idle_minutes))
+                .unwrap_or(Some(super::local::DEFAULT_IDLE));
             let _ = local.warm_up(idle).await;
         }
     }
