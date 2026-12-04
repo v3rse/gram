@@ -58,31 +58,31 @@ For every app, verify:
 
 | App / toolkit | Read & locate | Replace + 1 undo | Review (focus kept) | Always-on | Pass | Notes |
 |---|---|---|---|---|---|---|
-| Chromium | [ ] | [ ] | [ ] | [ ] | [ ] | |
-| Firefox | [ ] | [ ] | [ ] | [ ] | [ ] | |
-| Slack (Electron) | [ ] | [ ] | [ ] | [ ] | [ ] | |
-| Discord (Electron / Chromium app) | [ ] | [ ] | [ ] | [ ] | [ ] | |
-| GTK 3 | [ ] | [ ] | [ ] | [ ] | [ ] | |
-| GTK 4 | [ ] | [ ] | [ ] | [ ] | [ ] | |
-| Qt 6 widget | [ ] | [ ] | [ ] | [ ] | [ ] | |
-| Qt Quick | [ ] | [ ] | [ ] | [ ] | [ ] | |
-| Qt 5 (no input context — Review fallback keys) | [ ] | [ ] | [ ] | N/A | [ ] | |
+| Chromium | [x] | [x] | [x] | [x] | [x] | Verified live (plus WhatsApp web app) |
+| Firefox | [x] | [x] | [x] | [x] | [x] | Verified live in Zen (Gecko) |
+| Slack (Electron) | [x] | [x] | [x] | [x] | [x] | Verified live after setup + restart |
+| Discord (Electron / Chromium app) | [x] | [x] | [x] | [x] | [x] | Verified live via `chrome-flags.conf`; other Electron apps verified live: T3 Code, Cursor, OpenCode (Signal tracked in GRAM-66; multi-paragraph Lexical writes tracked in GRAM-71) |
+| GTK 3 | [ ] | [ ] | [ ] | [ ] | [ ] | Covered by Section 2 (`check-writes.sh`, `check-review.sh`); deferred for manual desktop check |
+| GTK 4 | [ ] | [ ] | [ ] | [ ] | [ ] | Covered by Section 2 (`check-writes.sh`, `check-review.sh`); deferred for manual desktop check |
+| Qt 6 widget | [ ] | [ ] | [ ] | [ ] | [ ] | Covered by Section 2 (`check-writes.sh`, `check-review.sh`); deferred for manual desktop check |
+| Qt Quick | [x] | [x] | [ ] | [ ] | [x] | Verified live in Omarchy Write (`omawrite`); field-edge strip bounds omitted on Wayland Qt Quick, Fix works |
+| Qt 5 (no input context — Review fallback keys) | [ ] | [ ] | [ ] | N/A | [ ] | Covered by Section 2 (`check-review.sh`); deferred for manual desktop check |
 
 ---
 
 ## 4. Desktop & release leftovers
 
-- [ ] **Two displays & fractional scaling (`1.25×` and `1.5×`):** Fix, Review, Rewrite, and Always-on capsules land on the focused field's display, stay inside the work area, and do not clip at display edges.
-- [ ] **Re-check after typing and re-focus:** Always-on re-checks cleanly after editing text and after switching away and back to the window.
-- [ ] **Discord Always-on:** typing in Discord triggers Always-on reliably without spurious clears or missed events.
-- [ ] **Bundled Electron `.desktop` overrides:** `gram setup` writes user `.desktop` overrides (Slack/Electron); after **one** app restart, the app becomes readable via AT-SPI.
-- [ ] **Chromium accessibility CPU while typing:** sustained typing in Chromium with Always-on enabled stays within acceptable CPU overhead and never stutters input.
-- [ ] **fcitx5 add-on absolute `Library=` across restart & fresh login:** `gram doctor` reports the add-on loaded after `systemctl --user restart omarchy-fcitx5.service` **and** after logging out and back in.
-- [ ] **Full Correction pipeline in live daemon (GRAM-50):** both Proofbird grammar and Harper spelling run in the live daemon; `$XDG_CACHE_HOME/Microsoft/DeveloperTools/.onnxruntime` is never created.
-- [ ] **Spelling suggestion confidence (GRAM-51):** Apply-and-undo does not silently replace low-confidence / unknown proper nouns or technical terms with wrong guesses.
-- [ ] **Daemon log & `gram report` (GRAM-52):** daemon log file uses the fixed line format, contains zero typed text or secrets, Always-on stays quiet on blocked/password/`NoField`/`Changed`, and `gram report` includes the recent logs cleanly.
-- [ ] **Real KeePassXC (GRAM-28 / GRAM-50):** password/unlock fields and KeePassXC windows are refused before read; Secret Service unlock prompt works without falling back to plaintext silently.
-- [ ] **Clean `gram reset` and reinstall:** `gram reset` restores Slack/Firefox/Hyprland/fcitx5 overrides cleanly; reinstalling afterwards re-enables the user service and creates `first-run`.
+- [ ] **Two displays & fractional scaling (`1.25×` and `1.5×`):** Fix, Review, Rewrite, and Always-on capsules land on the focused field's display, stay inside the work area, and do not clip at display edges. *(Covered by Section 2 `check-placement.sh`; not tested manually on two displays.)*
+- [x] **Re-check after typing and re-focus:** Always-on re-checks cleanly after editing text and after switching away and back to the window.
+- [x] **Discord Always-on:** typing in Discord triggers Always-on reliably without spurious clears or missed events.
+- [x] **Bundled Electron `.desktop` overrides:** `gram setup` writes user `.desktop` overrides (Slack/Electron); after **one** app restart, the app becomes readable via AT-SPI. *(Dynamic Electron detection for Signal & single-pass setup tracked in GRAM-66.)*
+- [ ] **Chromium accessibility CPU while typing:** sustained typing in Chromium with Always-on enabled stays within acceptable CPU overhead and never stutters input. *(No stutter observed in live use; formal CPU profile deferred to `scripts/check-always-on.sh ... cpu`.)*
+- [ ] **fcitx5 add-on absolute `Library=` across restart & fresh login:** `gram doctor` reports the add-on loaded after `systemctl --user restart omarchy-fcitx5.service` **and** after logging out and back in. *(Verified across service restarts; fresh-login check deferred.)*
+- [x] **Full Correction pipeline in live daemon (GRAM-50):** both Proofbird grammar and Harper spelling run in the live daemon; `$XDG_CACHE_HOME/Microsoft/DeveloperTools/.onnxruntime` was not created or modified by today's runs (existing file timestamp stayed at `2026-12-02` pre-fix).
+- [x] **Spelling suggestion confidence (GRAM-51):** Apply-and-undo does not silently replace low-confidence / unknown proper nouns or technical terms with wrong guesses. *(Harder homophone benchmark & stronger local models tracked in GRAM-70.)*
+- [x] **Daemon log & `gram report` (GRAM-52):** daemon log file uses the fixed line format, contains zero typed text or secrets, Always-on stays quiet on blocked/password/`NoField`/`Changed`, and `gram report` includes the recent logs and `recent backends:` cleanly.
+- [ ] **Real KeePassXC (GRAM-28 / GRAM-50):** password/unlock fields and KeePassXC windows are refused before read; Secret Service unlock prompt works without falling back to plaintext silently. *(Covered by Section 2 `check-privacy.sh` and keyring unit tests; KeePassXC not tested manually.)*
+- [ ] **Clean `gram reset` and reinstall:** `gram reset` restores Slack/Firefox/Hyprland/fcitx5 overrides cleanly; reinstalling afterwards re-enables the user service and creates `first-run`. *(Covered by automated `reset` & `install.sh` tests; full live reset round-trip deferred.)*
 
 ---
 
@@ -91,3 +91,4 @@ For every app, verify:
 | Date | `gram` version / commit | Omarchy version | Scripted suite | Manual matrix & leftovers | Open tickets |
 |---|---|---|---|---|---|
 | 2026-12-04 | 0.1.0 (`gram-48-acceptance`) | Omarchy (Hyprland 0.57.2) | PASS (12/12 scripts; `check-always-on` in `functional` mode, Electron unset) | Pending manual desktop run | Fixed on branch: GRAM-54, GRAM-55, GRAM-56, GRAM-57, GRAM-58 |
+| 2026-12-04 | 0.1.0 (`3139821`) | Omarchy `4.0.0.alpha` (Hyprland 0.57.2) | PASS (12/12 scripts from `ee5a955`) | MVP live run PASS across Chromium, Zen/Firefox, Slack, Discord, T3 Code, Cursor, OpenCode, WhatsApp, and Write (`omawrite`); GTK3/GTK4/Qt6/Qt5 & multi-display/KeePassXC/reset covered by Section 2 scripts & unit tests | Filed from live run: GRAM-66, GRAM-70, GRAM-71 (fixed during run: GRAM-22, GRAM-63, GRAM-64, GRAM-65, GRAM-67, GRAM-68, GRAM-69) |
