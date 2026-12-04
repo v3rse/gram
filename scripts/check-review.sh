@@ -54,7 +54,16 @@ resume_daemon() {
     daemon_stopped=
 }
 trap 'resume_daemon; ps_cleanup' EXIT
-fail() { ps_fail "$*"; }
+fail() {
+    if [[ -n ${scratch:-} && -d $scratch ]]; then
+        {
+            echo '--- gram.log ---'; tail -n 30 "$scratch/gram.log"
+            echo '--- keys ---'; cat "$scratch/keys"
+            echo '--- addon-bus ---'; tail -n 45 "$scratch/addon-bus"
+        } >&2 2>/dev/null || true
+    fi
+    ps_fail "$*"
+}
 ok() { printf 'ok: %s\n' "$*"; }
 skip() { printf 'SKIPPED: %s\n' "$*"; skipped+=("$*"); }
 skipped=()
@@ -68,31 +77,32 @@ done
 mkdir "$scratch/labwc"
 printf '<labwc_config><core><xwayland>false</xwayland></core></labwc_config>\n' >"$scratch/labwc/rc.xml"
 export PS_PARENT_CMD="env WLR_BACKENDS=headless WLR_RENDERER=gles2 WLR_LIBINPUT_NO_DEVICES=1 labwc --config-dir $scratch/labwc"
-cat > "$scratch/hyprland.conf" <<'HYPR'
-monitor = ,preferred,auto,1
-monitor = WAYLAND-1,disable
-xwayland:enabled = false
-ecosystem:no_update_news = true
-ecosystem:no_donation_nag = true
-# What Setup installs later (GRAM-41): surfaces appear without the compositor's fade.
-layerrule = no_anim on, match:namespace gram-status
-HYPR
+cat > "$scratch/hyprland.lua" <<'LUA'
+hl.monitor({ output = "", mode = "preferred", position = "auto", scale = 1 })
+hl.monitor({ output = "WAYLAND-1", disabled = true })
+hl.config({
+  xwayland = { enabled = false },
+  ecosystem = { no_update_news = true, no_donation_nag = true },
+})
+-- What Setup installs later (GRAM-41): surfaces appear without the compositor's fade.
+hl.layer_rule({ name = "gram_status", match = { namespace = "gram-status" }, no_anim = true })
+LUA
 ulimit -c 0
-ps_start_hyprland "$scratch/hyprland.conf"
+ps_start_hyprland "$scratch/hyprland.lua"
 ps_create_outputs 1
 ps_start_keyboard
 ps_start_a11y
 
 # The Correction model, linked into the private data dir where the daemon looks.
 mkdir -p "$XDG_DATA_HOME/${model_path%/*}"
-ln -s "$model" "$XDG_DATA_HOME/$model_path"
+ln -sfn "$model" "$XDG_DATA_HOME/$model_path"
 # The add-on loads from the private data dir, through an absolute Library path.
 mkdir -p "$XDG_DATA_HOME/fcitx5/addon"
 cp "$addon/gram.conf" "$XDG_DATA_HOME/fcitx5/addon/gram.conf"
 ps_spawn fcitx5 --disable clipboard,notificationitem,superwhisper >"$scratch/fcitx5.log" 2>&1
 gdbus wait --session --timeout=15 org.gram.Addon || fail 'fcitx5 did not load the gram add-on.'
 # What crosses the add-on's D-Bus interface (key names and metadata only).
-ps_spawn stdbuf -oL dbus-monitor --session "destination='org.gram.Addon'" "interface='org.gram.Addon2'" \
+ps_spawn stdbuf -oL dbus-monitor --session "destination='org.gram.Addon'" "interface='org.gram.Addon3'" \
     >"$scratch/addon-bus" 2>&1
 
 export RUST_LOG=trace GRAM_TRACE_SURFACES=1
@@ -157,6 +167,8 @@ build_qt5() {
 #include <QApplication>
 #include <QKeyEvent>
 #include <QLineEdit>
+#include <QVBoxLayout>
+#include <QWidget>
 #include <cstdio>
 // A plain Qt5 widget, started without QT_IM_MODULE: fcitx5 has no input context for it,
 // so gram cannot catch keys here.
@@ -178,17 +190,23 @@ int main(int argc, char **argv) {
     Logger logger;
     logger.keys = fopen(argv[2], "w");
     QApplication app(argc, argv);
-    QLineEdit edit(argv[3]);
-    edit.setWindowTitle("gram review fixture");
-    edit.resize(640, 40);
+    QWidget window;
+    window.setWindowTitle("gram review fixture");
+    window.resize(640, 240);
+    auto *layout = new QVBoxLayout(&window);
+    auto *edit = new QLineEdit(argv[3], &window);
+    layout->addStretch();
+    layout->addWidget(edit);
+    layout->addStretch();
     fprintf(texts, "%s\n", argv[3]);
     fflush(texts);
-    QObject::connect(&edit, &QLineEdit::textChanged, [texts](const QString &text) {
+    QObject::connect(edit, &QLineEdit::textChanged, [texts](const QString &text) {
         fprintf(texts, "%s\n", text.toUtf8().constData());
         fflush(texts);
     });
-    edit.installEventFilter(&logger);
-    edit.show();
+    edit->installEventFilter(&logger);
+    window.show();
+    edit->setFocus();
     return app.exec();
 }
 CPP
@@ -269,12 +287,53 @@ open_fixture() {
     if [[ $kind != qt5 ]]; then
         for attempt in {1..100}; do
             if gdbus call --session --dest org.gram.Addon --object-path /org/gram/Addon \
-                --method org.gram.Addon2.CanCatch | rg -q 'true'; then
-                return
+                --method org.gram.Addon3.CanCatch | rg -q 'true'; then
+                break
             fi
             sleep 0.1
         done
-        fail "The add-on never saw a focused input context in the $kind fixture."
+        gdbus call --session --dest org.gram.Addon --object-path /org/gram/Addon \
+            --method org.gram.Addon3.CanCatch | rg -q 'true' ||
+            fail "The add-on never saw a focused input context in the $kind fixture."
+    fi
+    if [[ $kind == chromium ]]; then
+        # Wait for Chromium's renderer accessibility tree to publish the focused editable node.
+        local chrome_pid
+        chrome_pid=$(ps_hyprctl -j activewindow | jq -r '.pid // 0')
+        python3 - "$chrome_pid" <<'PY' || fail 'Chromium AT-SPI never exposed the focused editable field.'
+import sys, time
+import gi
+gi.require_version("Atspi", "2.0")
+from gi.repository import Atspi, GLib
+Atspi.init()
+desktop = Atspi.get_desktop(0)
+pid = int(sys.argv[1])
+def has_focused_editable():
+    for i in range(desktop.get_child_count()):
+        app = desktop.get_child_at_index(i)
+        if not app or app.get_process_id() != pid:
+            continue
+        q = [app]
+        while q:
+            n = q.pop()
+            st = n.get_state_set()
+            if st.contains(Atspi.StateType.FOCUSED) and st.contains(Atspi.StateType.EDITABLE):
+                return True
+            for j in range(n.get_child_count()):
+                c = n.get_child_at_index(j)
+                if c:
+                    q.append(c)
+    return False
+deadline = time.monotonic() + 10.0
+while time.monotonic() < deadline:
+    try:
+        if has_focused_editable():
+            sys.exit(0)
+    except GLib.Error:
+        pass
+    time.sleep(0.1)
+sys.exit(1)
+PY
     fi
 }
 
@@ -445,7 +504,7 @@ lease_case() { # the add-on lets go of Enter on its own when the daemon stalls
 fallback_case() { # Qt5: no key catching, so Super+. accepts and Super+Shift+. skips
     open_fixture qt5
     gdbus call --session --dest org.gram.Addon --object-path /org/gram/Addon \
-        --method org.gram.Addon2.CanCatch | rg -q 'false' ||
+        --method org.gram.Addon3.CanCatch | rg -q 'false' ||
         fail 'The add-on can catch keys in the Qt5 field, so this is not the fallback case.'
     await 'Review 1/2' result review
     # Review armed nothing: Enter and Esc belong to the app.

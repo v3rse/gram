@@ -1,0 +1,169 @@
+#!/usr/bin/env bash
+# Run all scripted live acceptance checks for GRAM-48 in one command.
+#
+# Every check runs inside scripts/lib/private-session.sh (headless labwc + nested
+# Hyprland + private D-Bus/AT-SPI/fcitx5) and never opens windows in your session.
+#
+# Usage:
+#   scripts/run-acceptance.sh [--no-build] [--no-stage-assets] [--only <regex>]
+#
+# By default, ONNX Runtime and Proofbird assets are staged via uv. Pass
+# --no-stage-assets only when those assets are already installed (or set
+# GRAM_PROOFBIRD_DIR) and libonnxruntime.so.1.32.0 is in target/debug/lib/.
+set -euo pipefail
+
+repo=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+cd "$repo"
+
+build=1
+stage_assets=1
+only=''
+
+while [[ $# -gt 0 ]]; do
+    case $1 in
+        --no-build) build=0 ;;
+        --stage-assets) stage_assets=1 ;;
+        --no-stage-assets) stage_assets=0 ;;
+        --only)
+            shift
+            only=${1:?Pass a regex after --only}
+            ;;
+        -h | --help)
+            sed -n '2,12p' "$0"
+            exit 0
+            ;;
+        *)
+            printf 'Unknown option: %s\n' "$1" >&2
+            exit 2
+            ;;
+    esac
+    shift
+done
+
+if ! command -v labwc >/dev/null 2>&1; then
+    printf 'Missing prerequisite: labwc (install with: sudo pacman -S labwc)\n' >&2
+    exit 1
+fi
+
+log_dir="$repo/target/acceptance-logs"
+mkdir -p "$log_dir"
+
+labwc_dir=$(mktemp -d "$repo/target/acceptance-labwc-XXXXXX")
+trap 'rm -rf "$labwc_dir"' EXIT
+printf '<labwc_config><core><xwayland>false</xwayland></core></labwc_config>\n' >"$labwc_dir/rc.xml"
+export PS_PARENT_CMD="env WLR_BACKENDS=headless WLR_RENDERER=gles2 WLR_LIBINPUT_NO_DEVICES=1 labwc --config-dir $labwc_dir"
+
+if ((build)); then
+    echo '==> Building gram, fixtures, and fcitx5 add-on'
+    cargo build --locked -p gram --bins --examples
+    cargo build --locked -p gram-linux --example write_check
+    cmake -S addon -B target/addon -G Ninja
+    cmake --build target/addon
+fi
+
+gram_bin="$repo/target/debug/gram"
+addon_dir="$repo/target/addon"
+
+proofbird_rev="1b999f25dd798388efa517dd0ab7c8746b90b75c"
+proofbird_dir="${GRAM_PROOFBIRD_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/gram/corrections/proofbird/$proofbird_rev}"
+
+if ((stage_assets)); then
+    echo '==> Staging ONNX Runtime and Proofbird assets via uv'
+    mkdir -p "$repo/target/debug/lib"
+    cp "$(uv run scripts/prepare-proofbird.py --runtime)" "$repo/target/debug/lib/"
+    proofbird_dir=$(uv run scripts/prepare-proofbird.py)
+    export GRAM_PROOFBIRD_DIR="$proofbird_dir"
+fi
+
+assets_ready=0
+corrections_dir="$labwc_dir/corrections"
+if [[ -d $proofbird_dir && -e "$repo/target/debug/lib/libonnxruntime.so.1.32.0" ]]; then
+    export GRAM_PROOFBIRD_DIR="$proofbird_dir"
+    mkdir -p "$corrections_dir/proofbird"
+    ln -s "$proofbird_dir" "$corrections_dir/proofbird/$proofbird_rev"
+    assets_ready=1
+fi
+
+passed=()
+failed=()
+skipped=()
+
+run_case() {
+    local name=$1
+    shift
+    if [[ -n $only && ! $name =~ $only ]]; then
+        return 0
+    fi
+    local log="$log_dir/$name.log"
+    printf '==> %-24s ' "$name"
+    if "$@" >"$log" 2>&1; then
+        printf 'PASS\n'
+        passed+=("$name")
+    else
+        local rc=$?
+        if [[ $rc -eq 77 ]]; then
+            printf 'SKIP (exit 77; see %s)\n' "$log"
+            skipped+=("$name")
+        else
+            printf 'FAIL (exit %d; see %s)\n' "$rc" "$log"
+            tail -n 20 "$log" | sed 's/^/    /'
+            failed+=("$name")
+        fi
+    fi
+}
+
+skip_case() {
+    local name=$1
+    local reason=$2
+    if [[ -n $only && ! $name =~ $only ]]; then
+        return 0
+    fi
+    printf '==> %-24s SKIP (%s)\n' "$name" "$reason"
+    skipped+=("$name ($reason)")
+}
+
+run_case check-private-session scripts/check-private-session.sh
+run_case check-writes          scripts/check-writes.sh "$gram_bin"
+run_case check-flow-guards     scripts/check-flow-guards.sh "$gram_bin"
+run_case check-placement       scripts/check-placement.sh "$repo/target/debug"
+run_case check-always-on       scripts/check-always-on.sh "$gram_bin" functional
+run_case check-rewrite         scripts/check-rewrite.sh "$gram_bin" "$addon_dir"
+
+if command -v wlrctl >/dev/null 2>&1; then
+    run_case check-settings scripts/check-settings.sh "$gram_bin"
+else
+    skip_case check-settings 'wlrctl not installed (yay -S wlrctl)'
+fi
+
+if ((assets_ready)); then
+    run_case check-addon          scripts/check-addon.sh "$gram_bin" "$addon_dir"
+    run_case check-chromium       scripts/check-chromium.sh "$gram_bin" "$addon_dir"
+    run_case check-privacy        scripts/check-privacy.sh "$gram_bin"
+    run_case check-review         scripts/check-review.sh "$gram_bin" "$addon_dir"
+    run_case check-setup-practice scripts/check-setup-practice.sh "$gram_bin" "$corrections_dir"
+else
+    asset_reason='Correction assets/ONNX Runtime missing (omit --no-stage-assets or stage assets first)'
+    skip_case check-addon          "$asset_reason"
+    skip_case check-chromium       "$asset_reason"
+    skip_case check-privacy        "$asset_reason"
+    skip_case check-review         "$asset_reason"
+    skip_case check-setup-practice "$asset_reason"
+fi
+
+echo
+echo "=== Acceptance summary ==="
+printf 'Passed : %d\n' "${#passed[@]}"
+printf 'Skipped: %d\n' "${#skipped[@]}"
+printf 'Failed : %d\n' "${#failed[@]}"
+printf 'Logs   : %s\n' "$log_dir"
+
+if ((${#skipped[@]} > 0)); then
+    printf '\nSkipped checks (not counted as passed):\n'
+    printf '  - %s\n' "${skipped[@]}"
+fi
+
+if ((${#failed[@]} > 0)); then
+    printf '\nFailed checks:\n'
+    printf '  - %s\n' "${failed[@]}"
+    exit 1
+fi

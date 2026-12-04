@@ -155,3 +155,84 @@ fn an_unavailable_pipeline_fails_correction_requests_with_unavailable() {
     ));
     assert_eq!(results, vec![Err(CorrectionError::Unavailable)]);
 }
+
+#[test]
+fn proofbird_case_only_edit_merges_with_spelling_fix() {
+    let grammar = FakeCorrector::new(vec![Correction::new(0..3, "Teh")]);
+    let spelling = FakeCorrector::new(vec![
+        Correction::new(0..3, "the"),
+        Correction::new(12..19, "receive"),
+    ]);
+    let pipeline = CorrectionPipeline::new(grammar, spelling);
+    let corrections: Vec<_> =
+        block_on(pipeline.correct("teh dog and recieve it").try_collect()).unwrap();
+    assert_eq!(
+        corrections,
+        vec![
+            Correction::new(0..3, "The"),
+            Correction::new(12..19, "receive"),
+        ]
+    );
+}
+
+#[test]
+fn proofbird_case_only_edit_still_applies_without_spelling_conflict() {
+    let grammar = FakeCorrector::new(vec![Correction::new(0..3, "The")]);
+    let spelling = FakeCorrector::new(vec![Correction::new(12..19, "receive")]);
+    let pipeline = CorrectionPipeline::new(grammar, spelling);
+    let corrections: Vec<_> =
+        block_on(pipeline.correct("the dog and recieve it").try_collect()).unwrap();
+    assert_eq!(
+        corrections,
+        vec![
+            Correction::new(12..19, "receive"),
+            Correction::new(0..3, "The"),
+        ]
+    );
+}
+
+#[test]
+fn proofbird_case_only_edit_yields_to_overlapping_spelling_fix() {
+    let grammar = FakeCorrector::new(vec![Correction::new(0..3, "Teh")]);
+    let spelling = FakeCorrector::new(vec![Correction::new(0..5, "there")]);
+    let pipeline = CorrectionPipeline::new(grammar, spelling);
+    let corrections: Vec<_> = block_on(pipeline.correct("tehre").try_collect()).unwrap();
+    assert_eq!(corrections, vec![Correction::new(0..5, "there")]);
+}
+
+#[test]
+fn proofbird_all_caps_case_only_edit_merges_with_spelling_fix() {
+    let grammar = FakeCorrector::new(vec![Correction::new(0..3, "TEH")]);
+    let spelling = FakeCorrector::new(vec![Correction::new(0..3, "the")]);
+    let pipeline = CorrectionPipeline::new(grammar, spelling);
+    let corrections: Vec<_> = block_on(pipeline.correct("teh dog").try_collect()).unwrap();
+    assert_eq!(corrections, vec![Correction::new(0..3, "THE")]);
+}
+
+#[test]
+fn touching_spelling_edit_yields_to_deferred_proofbird_case_edit() {
+    let grammar = FakeCorrector::new(vec![Correction::new(0..3, "The")]);
+    let spelling = FakeCorrector::new(vec![Correction::new(3..3, ",")]);
+    let pipeline = CorrectionPipeline::new(grammar, spelling);
+    let corrections: Vec<_> = block_on(pipeline.correct("the dog").try_collect()).unwrap();
+    assert_eq!(corrections, vec![Correction::new(0..3, "The")]);
+}
+
+#[test]
+fn proofbird_only_pipeline_emits_case_only_edit_directly() {
+    let grammar = FakeCorrector::new(vec![Correction::new(0..3, "The")]);
+    let pipeline = CorrectionPipeline::proofbird_only(grammar);
+    let corrections: Vec<_> = block_on(pipeline.correct("the dog").try_collect()).unwrap();
+    assert_eq!(corrections, vec![Correction::new(0..3, "The")]);
+}
+
+#[test]
+fn protected_spelling_edit_does_not_drop_deferred_proofbird_case_edit() {
+    let grammar = FakeCorrector::new(vec![Correction::new(0..3, "The")]);
+    // Spelling proposes a wider span covering protected inline code (`code`), so it is rejected
+    // by the protected-span guard; Proofbird's deferred case edit on `the` must still apply.
+    let spelling = FakeCorrector::new(vec![Correction::new(0..10, "they code")]);
+    let pipeline = CorrectionPipeline::new(grammar, spelling);
+    let corrections: Vec<_> = block_on(pipeline.correct("the `code`").try_collect()).unwrap();
+    assert_eq!(corrections, vec![Correction::new(0..3, "The")]);
+}

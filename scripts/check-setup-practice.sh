@@ -18,7 +18,8 @@ gram=$3
 ps_begin "$scratch"
 export HOME="$scratch/home" XDG_CONFIG_DIRS="$scratch/config" XDG_DATA_DIRS=/usr/share
 mkdir -p "$HOME" "$XDG_DATA_HOME/gram"
-ln -s "$4" "$XDG_DATA_HOME/gram/corrections"
+rm -rf "$XDG_DATA_HOME/gram/corrections"
+ln -sfn "$4" "$XDG_DATA_HOME/gram/corrections"
 touch "$XDG_DATA_HOME/gram/first-run"
 ln -s "$gram" "$scratch/gram"
 cat >"$scratch/hyprland.lua" <<LUA
@@ -86,7 +87,7 @@ def wait(description, condition):
     raise SystemExit(f"Timed out waiting for {description}")
 
 
-for step in ("Welcome", "Accessibility", "Input method", "Keys", "Restarts"):
+for step in ("Welcome", "Accessibility", "Input method", "Keys", "Correction assets", "Restarts"):
     wait(step, lambda: find(step))
     button = wait(f"Continue on {step}", lambda: find("Continue"))
     assert button.get_action_iface().do_action(0)

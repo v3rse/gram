@@ -41,13 +41,15 @@ ps_begin "$scratch"
 bulk=$(mktemp -d "${GRAM_SCRATCH:-$HOME/Projects/gram-scratch}/ao.XXXXXX")
 trap 'rm -rf -- "$bulk" >/dev/null 2>&1 || true; ps_cleanup' EXIT
 
-cat > "$scratch/hyprland.conf" <<'HYPR'
-monitor = ,preferred,auto,1
-xwayland:enabled = false
-ecosystem:no_update_news = true
-ecosystem:no_donation_nag = true
-HYPR
-ps_start_hyprland "$scratch/hyprland.conf"
+cat > "$scratch/hyprland.lua" <<'LUA'
+hl.monitor({ output = "", mode = "preferred", position = "auto", scale = 1 })
+hl.monitor({ output = "WAYLAND-1", disabled = true })
+hl.config({
+  xwayland = { enabled = false },
+  ecosystem = { no_update_news = true, no_donation_nag = true },
+})
+LUA
+ps_start_hyprland "$scratch/hyprland.lua"
 ps_create_outputs 1
 ps_start_keyboard
 ps_start_a11y
@@ -175,7 +177,7 @@ data = Image.open(sys.argv[1]).convert("RGB").tobytes()
 count = sum(
     1
     for i in range(0, len(data), 3)
-    if data[i] > 225 and 200 < data[i + 1] < 235 and 140 < data[i + 2] < 190
+    if data[i] > 220 and 165 < data[i + 1] < 205 and 80 < data[i + 2] < 115
 )
 print(count)
 PY
@@ -202,7 +204,7 @@ focus_pid() {
     local address
     address=$(ps_hyprctl -j clients | jq -r --argjson pid "$1" '[.[] | select(.pid == $pid)][0].address // empty')
     [[ -n $address ]] || fail "No window for process $1."
-    ps_hyprctl dispatch focuswindow "address:$address" >/dev/null
+    ps_hyprctl dispatch "hl.dsp.focus({ window = \"address:$address\" })" >/dev/null
     sleep 1.5
 }
 

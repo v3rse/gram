@@ -54,15 +54,17 @@ trap addon_cleanup EXIT
 mkdir -p "$XDG_DATA_HOME/fcitx5/addon"
 cp "$addon/gram.conf" "$XDG_DATA_HOME/fcitx5/addon/gram.conf"
 
-cat > "$scratch/hyprland.conf" <<'HYPR'
-monitor = ,preferred,auto,1
-xwayland:enabled = false
-ecosystem:no_update_news = true
-ecosystem:no_donation_nag = true
-# What Setup installs later (GRAM-41): surfaces appear without the compositor's fade.
-layerrule = no_anim on, match:namespace gram-status
-HYPR
-ps_start_hyprland "$scratch/hyprland.conf"
+cat > "$scratch/hyprland.lua" <<'LUA'
+hl.monitor({ output = "", mode = "preferred", position = "auto", scale = 1 })
+hl.monitor({ output = "WAYLAND-1", disabled = true })
+hl.config({
+  xwayland = { enabled = false },
+  ecosystem = { no_update_news = true, no_donation_nag = true },
+})
+-- What Setup installs later (GRAM-41): surfaces appear without the compositor's fade.
+hl.layer_rule({ name = "gram_status", match = { namespace = "gram-status" }, no_anim = true })
+LUA
+ps_start_hyprland "$scratch/hyprland.lua"
 ps_create_outputs 1
 # GTK reports no focus without a keyboard.
 ps_start_keyboard
@@ -178,7 +180,7 @@ wait_for_undo_arm() {
     fail 'The daemon did not arm undo.'
 }
 
-fixed='the dog and receive it'
+fixed='The dog and receive it'
 original='teh dog and recieve it'
 
 # The add-on version matches the file the daemon was built against.

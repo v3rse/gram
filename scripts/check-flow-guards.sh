@@ -30,14 +30,17 @@ scratch=$1
 gram=$2
 ps_begin "$scratch"
 
-cat > "$scratch/hyprland.conf" <<'HYPR'
-monitor = ,preferred,auto,1
-xwayland:enabled = false
-ecosystem:no_update_news = true
-ecosystem:no_donation_nag = true
-layerrule = no_anim on, match:namespace gram-status
-HYPR
-ps_start_hyprland "$scratch/hyprland.conf"
+cat > "$scratch/hyprland.lua" <<'LUA'
+hl.monitor({ output = "", mode = "preferred", position = "auto", scale = 1 })
+hl.monitor({ output = "WAYLAND-1", disabled = true })
+hl.config({
+  xwayland = { enabled = false },
+  ecosystem = { no_update_news = true, no_donation_nag = true },
+  misc = { disable_hyprland_logo = true, force_default_wallpaper = 0 },
+})
+hl.layer_rule({ name = "gram_status", match = { namespace = "gram-status" }, no_anim = true })
+LUA
+ps_start_hyprland "$scratch/hyprland.lua"
 ps_create_outputs 1
 # The whole run, with its fades and slow Fix, outlasts the default keyboard hold.
 ps_start_keyboard 180000
@@ -73,7 +76,7 @@ int main(int argc, char **argv) {
         gtk_widget_set_margin_top(box, 24);
         gtk_widget_set_halign(entry, GTK_ALIGN_START);
         gtk_widget_set_size_request(entry, 320, -1);
-        gtk_entry_set_text(GTK_ENTRY(entry), strcmp(mode, "clean") == 0 ? "the quick fox" : "teh quick fox");
+        gtk_entry_set_text(GTK_ENTRY(entry), strcmp(mode, "clean") == 0 ? "The quick fox." : "teh quick fox");
         if (strcmp(mode, "slow") == 0 && argc > 2) {
             g_signal_connect(entry, "changed", G_CALLBACK(check_typed_text), argv[2]);
         }
@@ -122,6 +125,17 @@ launch() {
     fixture_pid=$PS_PID
 }
 
+ocr_capsule() {
+    # Try without -trim first (on an empty dark workspace -fuzz 12% -trim eats the dark
+    # capsule surface itself), then fall back to the trimmed crop for larger layers.
+    (magick -limit thread 1 "$scratch/capsule.png" -shave 4x2 -resize 400% \
+        -colorspace gray -negate -bordercolor white -border 20 png:- 2>/dev/null |
+        OMP_THREAD_LIMIT=1 tesseract stdin stdout --psm 7 2>/dev/null) || true
+    (magick -limit thread 1 "$scratch/capsule.png" -fuzz 12% -trim +repage -shave 8x3 -resize 400% \
+        -colorspace gray -negate -bordercolor white -border 20 png:- 2>/dev/null |
+        OMP_THREAD_LIMIT=1 tesseract stdin stdout --psm 7 2>/dev/null) || true
+}
+
 check_capsule() {
     local geometry
     sleep 0.4 # Let the capsule finish its entrance animation.
@@ -130,13 +144,17 @@ check_capsule() {
             [.. | objects | select(.namespace? == "gram-status")] | first |
             select(.w > 0 and .h > 0) | "\(.x),\(.y) \(.w)x\(.h)"'
         ) && grim -g "$geometry" "$scratch/capsule.png" &&
-            magick -limit thread 1 "$scratch/capsule.png" -fuzz 12% -trim +repage -shave 8x3 -resize 400% \
-                -colorspace gray -negate -bordercolor white -border 20 png:- 2>/dev/null |
-                OMP_THREAD_LIMIT=1 tesseract stdin stdout --psm 7 2>/dev/null | rg -F -- "$1" >/dev/null; then
+            ocr_capsule | rg -F -- "$1" >/dev/null; then
             return
         fi
         sleep 0.1
     done
+    {
+        echo '-- layers'
+        ps_hyprctl -j layers
+        echo '-- ocr'
+        ocr_capsule
+    } >&2 2>/dev/null || true
     fail "The rendered capsule did not say \"$1\"."
 }
 
@@ -158,7 +176,7 @@ fi
 check_capsule 'No text field here'
 printf '%s\n' 'Window without a field says "No text field here".'
 
-ps_hyprctl dispatch workspace 2 >/dev/null
+ps_hyprctl dispatch 'hl.dsp.focus({ workspace = 2 })' >/dev/null
 ps_hyprctl -j activewindow | jq -e 'length == 0' >/dev/null ||
     fail 'Expected an empty private workspace.'
 if "$gram" trigger fix >"$scratch/reply" 2>&1 || [[ $(<"$scratch/reply") != 'No text field here' ]]; then
@@ -212,7 +230,7 @@ address=$(ps_hyprctl -j activewindow | jq -er --argjson pid "$fixture_pid" 'sele
 "$gram" trigger fix >"$scratch/reply" 2>&1 &
 slow_fix=$!
 wait_for_snapshot 3
-ps_hyprctl dispatch focuswindow "address:$address" >/dev/null
+ps_hyprctl dispatch "hl.dsp.focus({ window = \"address:$address\" })" >/dev/null
 wait_for_window "$fixture_pid"
 # A fresh virtual keyboard can lose its first key. Start with a Shift tap.
 wtype -k Shift_L -s 100 -k End ' while gram waited'

@@ -138,32 +138,82 @@ std::string_view characters(std::string_view text, size_t start, size_t count) {
     return text.substr(first, length);
 }
 
+constexpr std::string_view kEmbeddedObject = "\xef\xbf\xbc"; // U+FFFC
+
 // AT-SPI positions count characters from the start of the field. The frontend
 // may send a shorter window. Align the two windows at the requested selection
 // and compare all common text, including the characters to be deleted.
+//
+// In rich contenteditable fields, AT-SPI replaces inline child elements with
+// U+FFFC while SurroundingText sends the flattened plain text. When U+FFFC is
+// present in `expected`, compare the contiguous non-U+FFFC segment around
+// `[from, to]` aligned at the selection instead, and refuse to overwrite U+FFFC.
 bool matches(const fcitx::SurroundingText &surrounding, uint32_t count,
              uint32_t start, uint32_t from, uint32_t to,
              std::string_view expected, bool deletion) {
-    const auto [low, high] = std::minmax(surrounding.cursor(), surrounding.anchor());
+    const auto cursor = surrounding.cursor();
+    const auto anchor = surrounding.anchor();
+    const auto [low, high] = std::minmax(cursor, anchor);
     const auto selectionStart = deletion ? to : from;
-    if (high - low != to - selectionStart || low > selectionStart) {
+    if (high - low != to - selectionStart) {
         return false;
     }
-    const size_t actualStart = selectionStart - low;
     const auto &actual = surrounding.text();
-    const auto actualEnd = actualStart + fcitx::utf8::length(actual);
-    const auto expectedEnd = start + fcitx::utf8::length(expected);
-    if (actualEnd > count || expectedEnd > count || from < start ||
-        from < actualStart || to > expectedEnd || to > actualEnd) {
+    const size_t actualLen = fcitx::utf8::length(actual);
+    const size_t expectedLen = fcitx::utf8::length(expected);
+    const size_t expectedEnd = start + expectedLen;
+    if (high > actualLen || expectedEnd > count || from < start || to > expectedEnd) {
         return false;
     }
-    const auto first = std::max<size_t>(actualStart, start);
-    const auto last = std::min(actualEnd, expectedEnd);
-    if (first == last && count != 0) {
+    if (expected.find(kEmbeddedObject) == std::string_view::npos) {
+        if (low > selectionStart) {
+            return false;
+        }
+        const size_t actualStart = selectionStart - low;
+        const size_t actualEnd = actualStart + actualLen;
+        if (actualEnd > count || from < actualStart || to > actualEnd) {
+            return false;
+        }
+        const auto first = std::max<size_t>(actualStart, start);
+        const auto last = std::min(actualEnd, expectedEnd);
+        if (first == last && count != 0) {
+            return false;
+        }
+        return characters(actual, first - actualStart, last - first) ==
+               characters(expected, first - start, last - first);
+    }
+
+    const size_t localFrom = from - start;
+    const size_t localTo = to - start;
+    if (characters(expected, localFrom, localTo - localFrom)
+            .find(kEmbeddedObject) != std::string_view::npos) {
         return false;
     }
-    return characters(actual, first - actualStart, last - first) ==
-           characters(expected, first - start, last - first);
+    const size_t fromByte = fcitx::utf8::ncharByteLength(expected.begin(), localFrom);
+    const size_t toByte = fcitx::utf8::ncharByteLength(expected.begin(), localTo);
+    size_t segStart = 0;
+    if (const auto prev = expected.substr(0, fromByte).rfind(kEmbeddedObject);
+        prev != std::string_view::npos) {
+        segStart = fcitx::utf8::length(expected.substr(0, prev)) + 1;
+    }
+    size_t segEnd = expectedLen;
+    if (const auto next = expected.find(kEmbeddedObject, toByte);
+        next != std::string_view::npos) {
+        segEnd = fcitx::utf8::length(expected.substr(0, next));
+    }
+
+    const size_t localSel = selectionStart - start;
+    const size_t leftAvail = std::min<size_t>(low, localSel - segStart);
+    const size_t rightAvail = std::min<size_t>(actualLen - low, segEnd - localSel);
+    if (localSel - leftAvail > localFrom || localSel + rightAvail < localTo) {
+        return false;
+    }
+    const size_t overlap = leftAvail + rightAvail;
+    if (overlap == 0 && count != 0) {
+        return false;
+    }
+    return characters(actual, low - leftAvail, overlap) ==
+           characters(expected, localSel - leftAvail, overlap);
 }
 
 class GramAddon : public fcitx::AddonInstance,

@@ -35,15 +35,17 @@ ps_begin "$scratch"
 
 # The daemon reads the model through the private data dir, from the staged copy.
 mkdir -p "$XDG_DATA_HOME/${model_path%/*}"
-ln -s "$model" "$XDG_DATA_HOME/$model_path"
+ln -sfn "$model" "$XDG_DATA_HOME/$model_path"
 
-cat > "$scratch/hyprland.conf" <<'HYPR'
-monitor = ,preferred,auto,1
-xwayland:enabled = false
-ecosystem:no_update_news = true
-ecosystem:no_donation_nag = true
-HYPR
-ps_start_hyprland "$scratch/hyprland.conf"
+cat > "$scratch/hyprland.lua" <<'LUA'
+hl.monitor({ output = "", mode = "preferred", position = "auto", scale = 1 })
+hl.monitor({ output = "WAYLAND-1", disabled = true })
+hl.config({
+  xwayland = { enabled = false },
+  ecosystem = { no_update_news = true, no_donation_nag = true },
+})
+LUA
+ps_start_hyprland "$scratch/hyprland.lua"
 ps_create_outputs 1
 ps_start_keyboard
 ps_start_a11y

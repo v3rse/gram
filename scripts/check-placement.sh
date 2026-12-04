@@ -36,20 +36,17 @@ scratch=$1
 bin=$2
 out=${3:-}
 ps_begin "$scratch"
-cat > "$scratch/hyprland.conf" <<'HYPR'
-monitor = ,preferred,auto,1
-xwayland:enabled = false
-ecosystem:no_update_news = true
-ecosystem:no_donation_nag = true
-HYPR
-ps_start_hyprland "$scratch/hyprland.conf"
+cat > "$scratch/hyprland.lua" <<'LUA'
+hl.monitor({ output = "WAYLAND-1", disabled = true })
+hl.monitor({ output = "HEADLESS-1", mode = "1920x1080@60", position = "0x0", scale = 1.25 })
+hl.monitor({ output = "HEADLESS-2", mode = "1920x1080@60", position = "1536x0", scale = 1.5, transform = 1 })
+hl.config({
+  xwayland = { enabled = false },
+  ecosystem = { no_update_news = true, no_donation_nag = true },
+})
+LUA
+ps_start_hyprland "$scratch/hyprland.lua"
 ps_create_outputs 2
-# The private parent shows Hyprland as a window, an output named WAYLAND-1. Switch it off.
-if grep -q '^WAYLAND-1$' <<< "$PS_ALL_OUTPUTS"; then
-    ps_hyprctl keyword monitor WAYLAND-1,disable >/dev/null
-fi
-ps_hyprctl keyword monitor HEADLESS-1,1920x1080@60,0x0,1.25 >/dev/null
-ps_hyprctl keyword monitor HEADLESS-2,1920x1080@60,1536x0,1.5,transform,1 >/dev/null
 sleep 1
 ps_assert_headless
 ps_start_keyboard
@@ -260,9 +257,9 @@ case_gtk() {
         ps_hyprctl -j activewindow | jq -e --argjson p "$pid" '.pid == $p' >/dev/null 2>&1 && break
         sleep 0.1
     done
-    ps_hyprctl dispatch setfloating "pid:$pid" >/dev/null
-    ps_hyprctl dispatch resizewindowpixel "exact $w $h,pid:$pid" >/dev/null
-    ps_hyprctl dispatch movewindowpixel "exact $x $y,pid:$pid" >/dev/null
+    ps_hyprctl dispatch "hl.dsp.window.float({ action = \"set\", window = \"pid:$pid\" })" >/dev/null
+    ps_hyprctl dispatch "hl.dsp.window.resize({ x = $w, y = $h, exact = true, window = \"pid:$pid\" })" >/dev/null
+    ps_hyprctl dispatch "hl.dsp.window.move({ x = $x, y = $y, exact = true, window = \"pid:$pid\" })" >/dev/null
     sleep 2.5
     ps_hyprctl -j activewindow > "$scratch/$name.window"
     "$bin/examples/place_check" --no-show > "$scratch/$name.geom" 2>"$scratch/$name.err" ||
@@ -270,8 +267,12 @@ case_gtk() {
     local layer=-
     if [[ $expect != hidden ]]; then
         "$bin/gram" trigger fix >/dev/null 2>&1 || true
-        ps_hyprctl -j layers | jq -c '[.. | objects | select(.namespace? == "gram-status") | {x,y,w,h}] | first // empty' \
-            > "$scratch/$name.layer"
+        for attempt in {1..30}; do
+            ps_hyprctl -j layers | jq -c '[.. | objects | select(.namespace? == "gram-status") | {x,y,w,h}] | first // empty' \
+                > "$scratch/$name.layer"
+            [[ -s $scratch/$name.layer ]] && break
+            sleep 0.1
+        done
         [[ -s $scratch/$name.layer ]] && layer=$scratch/$name.layer
         if [[ -n $out ]]; then
             sleep 1   # let the capsule finish its entrance

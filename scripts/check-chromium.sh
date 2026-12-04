@@ -60,8 +60,11 @@ fail() {
     printf 'FAIL: %s\n' "$*" >&2
     local log
     for log in gram.log fcitx5.log hyprland.log parent.log chromium.log; do
-        { echo "-- $log (tail)"; tail -12 "$scratch/$log"; } >&2 2>/dev/null || true
+        { echo "-- $log (tail)"; tail -20 "$scratch/$log"; } >&2 2>/dev/null || true
     done
+    { echo "-- state/gram.log (tail)"; tail -30 "$XDG_STATE_HOME/gram/gram.log"; } >&2 2>/dev/null || true
+    { echo "-- addon-bus (tail)"; tail -60 "$scratch/addon-bus"; } >&2 2>/dev/null || true
+    { echo "-- window_title"; window_title; } >&2 2>/dev/null || true
     exit 1
 }
 pass() { printf 'ok: %s\n' "$*"; }
@@ -70,14 +73,16 @@ pass() { printf 'ok: %s\n' "$*"; }
 mkdir "$scratch/labwc"
 printf '<labwc_config><core><xwayland>false</xwayland></core></labwc_config>\n' >"$scratch/labwc/rc.xml"
 export PS_PARENT_CMD="env WLR_BACKENDS=headless WLR_RENDERER=gles2 WLR_LIBINPUT_NO_DEVICES=1 labwc --config-dir $scratch/labwc"
-cat >"$scratch/hyprland.conf" <<'HYPR'
-monitor = ,preferred,auto,1
-xwayland:enabled = false
-ecosystem:no_update_news = true
-ecosystem:no_donation_nag = true
-layerrule = no_anim on, match:namespace gram-status
-HYPR
-ps_start_hyprland "$scratch/hyprland.conf"
+cat >"$scratch/hyprland.lua" <<'LUA'
+hl.monitor({ output = "", mode = "preferred", position = "auto", scale = 1 })
+hl.monitor({ output = "WAYLAND-1", disabled = true })
+hl.config({
+  xwayland = { enabled = false },
+  ecosystem = { no_update_news = true, no_donation_nag = true },
+})
+hl.layer_rule({ name = "gram_status", match = { namespace = "gram-status" }, no_anim = true })
+LUA
+ps_start_hyprland "$scratch/hyprland.lua"
 ps_create_outputs 1
 ps_start_keyboard
 ps_start_a11y
@@ -87,6 +92,8 @@ mkdir -p "$XDG_DATA_HOME/fcitx5/addon"
 cp "$addon/gram.conf" "$XDG_DATA_HOME/fcitx5/addon/gram.conf"
 ps_spawn fcitx5 --disable clipboard,notificationitem,superwhisper >"$scratch/fcitx5.log" 2>&1
 gdbus wait --session --timeout=15 org.gram.Addon || fail 'fcitx5 did not load the gram add-on.'
+ps_spawn stdbuf -oL dbus-monitor --session "destination='org.gram.Addon'" "interface='org.gram.Addon3'" \
+    >"$scratch/addon-bus" 2>&1
 
 ps_spawn env GRAM_TRACE_SURFACES=1 RUST_LOG=trace "$gram" daemon >"$scratch/gram.log" 2>&1
 gdbus wait --session --timeout=60 org.gram.Gram || fail 'The gram daemon did not start.'
@@ -181,10 +188,48 @@ launch_page() {
     if [[ $field == long ]]; then wait_for_title 'near=*'; else wait_for_title 'T:*'; fi
     for _ in {1..300}; do
         gdbus call --session --dest org.gram.Addon --object-path /org/gram/Addon \
-            --method org.gram.Addon3.CanCatch | rg -q true && return
+            --method org.gram.Addon3.CanCatch | rg -q true && break
         sleep 0.1
     done
-    fail "$kind: the add-on never saw an input context for the page's field."
+    gdbus call --session --dest org.gram.Addon --object-path /org/gram/Addon \
+        --method org.gram.Addon3.CanCatch | rg -q true ||
+        fail "$kind: the add-on never saw an input context for the page's field."
+    # Wait for Chromium's renderer accessibility tree to publish the focused editable node.
+    python3 - "$app_pid" <<'PY' || fail "$kind: AT-SPI never exposed the focused editable field."
+import sys, time
+import gi
+gi.require_version("Atspi", "2.0")
+from gi.repository import Atspi, GLib
+Atspi.init()
+desktop = Atspi.get_desktop(0)
+pid = int(sys.argv[1])
+def has_focused_editable():
+    for i in range(desktop.get_child_count()):
+        app = desktop.get_child_at_index(i)
+        if not app or app.get_process_id() != pid:
+            continue
+        q = [app]
+        while q:
+            n = q.pop()
+            st = n.get_state_set()
+            if st.contains(Atspi.StateType.FOCUSED) and st.contains(Atspi.StateType.EDITABLE):
+                return True
+            for j in range(n.get_child_count()):
+                c = n.get_child_at_index(j)
+                if c:
+                    q.append(c)
+    return False
+deadline = time.monotonic() + 10.0
+while time.monotonic() < deadline:
+    try:
+        if has_focused_editable():
+            sys.exit(0)
+    except GLib.Error:
+        pass
+    time.sleep(0.1)
+sys.exit(1)
+PY
+    return
 }
 
 # The compositor drops the first key of a new virtual keyboard, so every call starts with
@@ -197,7 +242,7 @@ fix() {
 }
 
 original='teh dog and recieve it'
-fixed='the dog and receive it'
+fixed='The dog and receive it'
 
 check_short() {
     local kind=$1

@@ -108,6 +108,11 @@ ps_begin() {
         [[ -z ${!name:-} ]] || ps_fail "$name is set: this could reach another session."
     done
     [[ ! -e /proc/self/fd/9 ]] || ps_fail 'The desktop lock (fd 9) leaked into the private session.'
+    if [[ -n ${GRAM_PROOFBIRD_DIR:-} && -d ${GRAM_PROOFBIRD_DIR:-} ]]; then
+        mkdir -p "$XDG_DATA_HOME/gram/corrections/proofbird"
+        ln -sfn "$GRAM_PROOFBIRD_DIR" \
+            "$XDG_DATA_HOME/gram/corrections/proofbird/1b999f25dd798388efa517dd0ab7c8746b90b75c"
+    fi
     trap 'printf "FAIL: script error at line %s\n" "$LINENO" >&2' ERR
     trap ps_cleanup EXIT
 }
@@ -202,7 +207,7 @@ and the only parent it could use is your session, which a check must never use.
 Name a private headless compositor in PS_PARENT_CMD (see scripts/lib/private-session.sh).'
     local cmd
     read -ra cmd <<< "$PS_PARENT_CMD"
-    ps_spawn env WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 "${cmd[@]}" \
+    ps_spawn setpriv --no-new-privs env WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 "${cmd[@]}" \
         >"$PS_SCRATCH/parent.log" 2>&1
     PS_PARENT_PID=$PS_PID
     local sock
@@ -319,7 +324,7 @@ ps_create_outputs() {
 # private session. It stays for the whole run; a check longer than the default
 # pass tells the hold it needs.
 ps_start_keyboard() {
-    ps_spawn wtype -M shift -s "${1:-110000}" >/dev/null 2>&1
+    ps_spawn wtype -s "${1:-110000}" >/dev/null 2>&1
 }
 
 # ps_start_a11y: the private accessibility bus. Exports AT_SPI_BUS_ADDRESS.

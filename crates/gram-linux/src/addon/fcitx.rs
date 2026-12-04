@@ -545,6 +545,134 @@ async fn only_the_daemon_may_commit() {
 }
 
 #[tokio::test]
+async fn rich_contenteditable_embedded_objects_match_surrounding_text_by_segment() {
+    let Some(session) = session().await else {
+        return;
+    };
+    let context = Context::open(&session.app).await;
+    // AT-SPI represents `<strong>dog</strong>` as U+FFFC (20 chars), while
+    // SurroundingText sends the flattened plain text `"teh dog and recieve it"` (22 chars).
+    context
+        .show(SURROUNDING_TEXT, "teh dog and recieve it", 3, 0)
+        .await;
+    let addon = Addon::connect(&session.daemon).await.unwrap();
+    let token = addon.begin_write().await.unwrap();
+    let mut commits = context.proxy.receive_signal("CommitString").await.unwrap();
+    let mut deletes = context
+        .proxy
+        .receive_signal("DeleteSurroundingText")
+        .await
+        .unwrap();
+
+    // Edit before U+FFFC: AT-SPI 0..3 ("teh"), SurroundingText 0..3 ("teh").
+    assert!(
+        try_commit(&addon, token, 1, "teh \u{fffc} and recieve it", 0..3, "The")
+            .await
+            .unwrap()
+    );
+    let signal = commits.next().await.unwrap();
+    assert_eq!(signal.body().deserialize::<String>().unwrap(), "The");
+
+    // Edit after U+FFFC: AT-SPI 13..15 ("ie"), SurroundingText 15..17 ("ie").
+    let rev = addon.write_revision(token).await.unwrap();
+    context
+        .show(SURROUNDING_TEXT, "The dog and recieve it", 17, 15)
+        .await;
+    assert!(
+        try_commit(
+            &addon,
+            token,
+            rev + 1,
+            "The \u{fffc} and recieve it",
+            13..15,
+            "ei"
+        )
+        .await
+        .unwrap()
+    );
+    let signal = commits.next().await.unwrap();
+    assert_eq!(signal.body().deserialize::<String>().unwrap(), "ei");
+
+    // Deletion after U+FFFC: AT-SPI 5..9 (" and"), SurroundingText caret at 11.
+    let rev = addon.write_revision(token).await.unwrap();
+    context
+        .show(SURROUNDING_TEXT, "The dog and receive it", 11, 11)
+        .await;
+    assert!(
+        try_commit(
+            &addon,
+            token,
+            rev + 1,
+            "The \u{fffc} and receive it",
+            5..9,
+            ""
+        )
+        .await
+        .unwrap()
+    );
+    let signal = deletes.next().await.unwrap();
+    assert_eq!(signal.body().deserialize::<(i32, u32)>().unwrap(), (-4, 4));
+
+    // Refuses to overwrite U+FFFC itself.
+    let rev = addon.write_revision(token).await.unwrap();
+    context
+        .show(SURROUNDING_TEXT, "The dog and receive it", 5, 4)
+        .await;
+    assert!(
+        !try_commit(
+            &addon,
+            token,
+            rev + 1,
+            "The \u{fffc} and receive it",
+            4..5,
+            "cat"
+        )
+        .await
+        .unwrap()
+    );
+    no_commit(&mut commits).await;
+
+    // Refuses when the active non-U+FFFC segment does not match SurroundingText.
+    let rev = addon.write_revision(token).await.unwrap();
+    context
+        .show(SURROUNDING_TEXT, "The dog and altered it", 17, 15)
+        .await;
+    assert!(
+        !try_commit(
+            &addon,
+            token,
+            rev + 1,
+            "The \u{fffc} and recieve it",
+            13..15,
+            "ei"
+        )
+        .await
+        .unwrap()
+    );
+    no_commit(&mut commits).await;
+
+    // Allows an insertion directly next to U+FFFC when the adjacent plain segment matches.
+    let rev = addon.write_revision(token).await.unwrap();
+    context
+        .show(SURROUNDING_TEXT, "The dog and receive it", 4, 4)
+        .await;
+    assert!(
+        try_commit(
+            &addon,
+            token,
+            rev + 1,
+            "The \u{fffc} and receive it",
+            4..4,
+            "big "
+        )
+        .await
+        .unwrap()
+    );
+    let signal = commits.next().await.unwrap();
+    assert_eq!(signal.body().deserialize::<String>().unwrap(), "big ");
+}
+
+#[tokio::test]
 async fn text_with_no_surrounding_text_is_never_written() {
     let Some(session) = session().await else {
         return;

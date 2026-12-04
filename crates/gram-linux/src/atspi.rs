@@ -57,9 +57,10 @@ pub(crate) struct FocusedPid {
     pub(crate) root_present: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Toolkit {
     Gtk,
+    Qt5,
     Qt6,
     Gecko,
     Rune,
@@ -559,7 +560,7 @@ impl Atspi {
         }
         let qt = field.toolkit == Toolkit::Qt6;
         let offsets = match field.toolkit {
-            Toolkit::Qt6 | Toolkit::Gecko => TextOffsets::Utf16,
+            Toolkit::Qt5 | Toolkit::Qt6 | Toolkit::Gecko => TextOffsets::Utf16,
             Toolkit::Gtk | Toolkit::Rune => TextOffsets::Characters,
             Toolkit::Chromium | Toolkit::Other => return Err(PlatformError::Unsupported),
         };
@@ -629,14 +630,12 @@ impl Atspi {
             .await
             .map_err(unavailable)?;
         let name = app.toolkit_name().await.map_err(unavailable)?;
-        Ok(match name.to_ascii_lowercase().as_str() {
-            "gtk" => Toolkit::Gtk,
-            "qt" if app.version().await.map_err(unavailable)?.starts_with("6.") => Toolkit::Qt6,
-            "gecko" => Toolkit::Gecko,
-            "rune" => Toolkit::Rune,
-            "chromium" => Toolkit::Chromium,
-            _ => Toolkit::Other,
-        })
+        let version = if name.eq_ignore_ascii_case("qt") {
+            app.version().await.map_err(unavailable)?
+        } else {
+            String::new()
+        };
+        Ok(classify_toolkit(&name, &version))
     }
 
     async fn accessible(&self, object: &ObjectRefOwned) -> PlatformResult<AccessibleProxy<'_>> {
@@ -691,9 +690,9 @@ async fn read_text_with_offsets(
         return Err(PlatformError::InvalidRange);
     }
     let mut text = proxy.get_text(0, count).await.map_err(unavailable)?;
-    // Qt Quick can return QTextCursor's paragraph separators in place of
+    // Qt text documents can return QTextCursor's paragraph separators in place of
     // newlines. Both count as one UTF-16 unit.
-    if toolkit == Toolkit::Qt6 && text.contains('\u{2029}') {
+    if matches!(toolkit, Toolkit::Qt5 | Toolkit::Qt6) && text.contains('\u{2029}') {
         text = text.replace('\u{2029}', "\n");
     }
     // GTK counts Unicode characters. Firefox and Qt count UTF-16 units.
@@ -720,6 +719,34 @@ pub(crate) async fn text_selection(proxy: &TextProxy<'_>) -> PlatformResult<Opti
     }
 }
 
+fn classify_toolkit(name: &str, version: &str) -> Toolkit {
+    match name.to_ascii_lowercase().as_str() {
+        "gtk" => Toolkit::Gtk,
+        "qt" if version.starts_with("6.") => Toolkit::Qt6,
+        "qt" if version.starts_with("5.") => Toolkit::Qt5,
+        "gecko" => Toolkit::Gecko,
+        "rune" => Toolkit::Rune,
+        "chromium" => Toolkit::Chromium,
+        _ => Toolkit::Other,
+    }
+}
+
 pub(crate) fn unavailable<E>(_: E) -> PlatformError {
     PlatformError::Unavailable
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Toolkit, classify_toolkit};
+
+    #[test]
+    fn classify_toolkit_recognizes_qt5_and_qt6() {
+        assert_eq!(classify_toolkit("Qt", "5.15.19"), Toolkit::Qt5);
+        assert_eq!(classify_toolkit("qt", "6.8.1"), Toolkit::Qt6);
+        assert_eq!(classify_toolkit("Qt", "4.8.7"), Toolkit::Other);
+        assert_eq!(classify_toolkit("gtk", ""), Toolkit::Gtk);
+        assert_eq!(classify_toolkit("Gecko", ""), Toolkit::Gecko);
+        assert_eq!(classify_toolkit("Chromium", ""), Toolkit::Chromium);
+        assert_eq!(classify_toolkit("Rune", ""), Toolkit::Rune);
+    }
 }

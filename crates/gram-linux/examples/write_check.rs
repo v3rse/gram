@@ -68,14 +68,22 @@ async fn main() {
     let field = focus.field.expect("a focused field").id;
     let before = platform.read(&field).await.unwrap();
     let caret_before = caret(&field).await;
-    let start = before.text.find("teh").or_else(|| before.text.find("the"));
+    let start = before
+        .text
+        .find("teh")
+        .or_else(|| before.text.find("The"))
+        .or_else(|| before.text.find("the"));
     let start = start.expect("seeded word");
     let range = start..start + 3;
 
     if mode == "fixed" {
         let selection = before.selection.clone().expect("a selection");
-        assert_eq!(&before.text[range], "the");
-        assert_eq!(&before.text[selection.clone()], "the");
+        assert!(
+            before.text[range.clone()].eq_ignore_ascii_case("the"),
+            "expected 'the' or 'The', got {:?}",
+            &before.text[range.clone()]
+        );
+        assert_eq!(&before.text[selection.clone()], &before.text[range.clone()]);
         // The fixtures are ASCII, so byte and character offsets agree.
         assert_eq!(caret_before, selection.end as i32);
         return;

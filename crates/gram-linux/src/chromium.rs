@@ -241,6 +241,9 @@ pub(crate) async fn replace(
                 applied += 1;
                 continue;
             }
+            if edit.removed.contains('\u{fffc}') {
+                return Err(PlatformError::Unsupported);
+            }
 
             let first = start + edit.start;
             let last = first + edit.removed.len();
@@ -267,10 +270,9 @@ pub(crate) async fn replace(
             let collapsed = from + inserted;
             window.replace_range(first..last, edit.inserted);
             caret = shifted(caret, from..to, inserted);
-            current = guard.settled(field, token, &window, count).await?;
-            if current.range() != (collapsed..collapsed) {
-                return Err(PlatformError::Changed);
-            }
+            current = guard
+                .settled(field, token, &window, count, collapsed..collapsed)
+                .await?;
             applied += 1;
         }
         Ok(())
@@ -424,6 +426,7 @@ impl SnapshotGuard<'_> {
         token: u64,
         expected: &str,
         count: usize,
+        range: Range<usize>,
     ) -> PlatformResult<FieldPosition> {
         for attempt in 0..SETTLE_ATTEMPTS {
             if attempt > 0 {
@@ -431,7 +434,7 @@ impl SnapshotGuard<'_> {
             }
             field.write_revision(token).await?;
             match self.check(field, expected).await {
-                Ok(state) if state.count == count => return Ok(state),
+                Ok(state) if state.count == count && state.range() == range => return Ok(state),
                 Ok(_) | Err(PlatformError::Changed) => {}
                 Err(error) => return Err(error),
             }
@@ -703,7 +706,10 @@ mod tests {
         calls: Vec<String>,
         /// Commits are shown only after this many reads, as an app shows them late.
         show_after_reads: usize,
+        /// Selection stays at the committed range for this many reads after the text updates.
+        clear_selection_after_reads: usize,
         pending: Option<(String, usize)>,
+        pending_selection_clears: usize,
         refuse_commit: Option<PlatformError>,
         type_after_select: bool,
         styled: Option<Range<usize>>,
@@ -723,7 +729,9 @@ mod tests {
                     focused: true,
                     calls: Vec::new(),
                     show_after_reads: 0,
+                    clear_selection_after_reads: 0,
                     pending: None,
+                    pending_selection_clears: 0,
                     refuse_commit: None,
                     type_after_select: false,
                     styled: None,
@@ -762,10 +770,20 @@ mod tests {
                     state.pending = Some((text, remaining - 1));
                 }
             }
+            let selection = if state.pending_selection_clears > 0 {
+                state.pending_selection_clears -= 1;
+                let current = state.selection.clone();
+                if state.pending_selection_clears == 0 {
+                    state.selection = None;
+                }
+                current
+            } else {
+                state.selection.clone()
+            };
             Ok(FieldPosition {
                 count: state.text.chars().count(),
                 caret: state.caret,
-                selection: state.selection.clone(),
+                selection,
             })
         }
 
@@ -830,7 +848,11 @@ mod tests {
                 .caret_after_commit
                 .take()
                 .unwrap_or(request.range.start + replacement.chars().count());
-            state.selection = None;
+            if state.clear_selection_after_reads > 0 {
+                state.pending_selection_clears = state.clear_selection_after_reads;
+            } else {
+                state.selection = None;
+            }
             state.writes += 1;
             state.pending = Some((text, state.show_after_reads));
             if state.show_after_reads == 0 {
@@ -948,6 +970,40 @@ mod tests {
             Ok(ReplaceOutcome::complete(2)),
         );
         assert_eq!(fake.text(), "ab dog 🐶!");
+    }
+
+    #[tokio::test]
+    async fn an_embedded_object_placeholder_is_never_replaced() {
+        let fake = Fake::new("teh \u{fffc} and recieve it", 20);
+        let expected = fake_snapshot(&fake).await;
+        let at = expected.text.find('\u{fffc}').unwrap();
+
+        let result = replace_one(&fake, &expected, at..at + '\u{fffc}'.len_utf8(), "dog").await;
+
+        assert_eq!(result, Err(PlatformError::Unsupported));
+        assert!(fake.calls().is_empty());
+        assert_eq!(fake.text(), "teh \u{fffc} and recieve it");
+    }
+
+    #[tokio::test]
+    async fn a_commit_whose_selection_collapses_late_is_waited_for() {
+        let fake = Fake::new("teh dog and recieve it", 22);
+        fake.state.lock().unwrap().clear_selection_after_reads = 2;
+        let expected = fake_snapshot(&fake).await;
+
+        assert_eq!(
+            replace_edits(
+                &fake,
+                &expected,
+                &[
+                    Correction::new(0..3, "The"),
+                    Correction::new(12..19, "receive"),
+                ],
+            )
+            .await,
+            Ok(ReplaceOutcome::complete(2)),
+        );
+        assert_eq!(fake.text(), "The dog and receive it");
     }
 
     #[tokio::test]

@@ -404,6 +404,7 @@ async fn serve(
             let _ = refresh_rewrite(&view, platform, rewriter, shared_config).await;
             setup_ui::prepare_open(setup_actions).await;
             shell.open_settings(false);
+            platform.focus_own_window().await;
             None::<Command>
         }
     });

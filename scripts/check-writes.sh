@@ -222,13 +222,15 @@ cc "$scratch/gtk.c" -o "$scratch/gtk4" $(pkg-config --cflags --libs gtk4)
 g++ -std=c++17 -fPIC "$scratch/qt.cpp" -o "$scratch/qt6" $(pkg-config --cflags --libs Qt6Widgets)
 
 # --- Private desktop ------------------------------------------------------------
-cat > "$scratch/hyprland.conf" <<'HYPR'
-monitor = ,preferred,auto,1
-xwayland:enabled = false
-ecosystem:no_update_news = true
-ecosystem:no_donation_nag = true
-HYPR
-ps_start_hyprland "$scratch/hyprland.conf"
+cat > "$scratch/hyprland.lua" <<'LUA'
+hl.monitor({ output = "", mode = "preferred", position = "auto", scale = 1 })
+hl.monitor({ output = "WAYLAND-1", disabled = true })
+hl.config({
+  xwayland = { enabled = false },
+  ecosystem = { no_update_news = true, no_donation_nag = true },
+})
+LUA
+ps_start_hyprland "$scratch/hyprland.lua"
 ps_create_outputs 1
 ps_start_keyboard
 ps_start_a11y

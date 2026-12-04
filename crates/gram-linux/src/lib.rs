@@ -174,6 +174,11 @@ impl LinuxPlatform {
         self.addon.version().await
     }
 
+    /// Ask Hyprland to focus this daemon's own Settings window when it is already open.
+    pub async fn focus_own_window(&self) {
+        self.hyprland.focus_own_window(std::process::id()).await;
+    }
+
     async fn target_for(&self, id: &FieldId) -> PlatformResult<Arc<Target>> {
         self.target
             .lock()

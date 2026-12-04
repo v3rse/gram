@@ -95,13 +95,15 @@ kill "$victim" 2>/dev/null || true
 wait "$tree_root" 2>/dev/null || true
 echo 'ps_kill_tree checks the start time of every tree member, not only the root: yes'
 
-cat > "$scratch/hyprland.conf" <<'HYPR'
-monitor = ,preferred,auto,1
-xwayland:enabled = false
-ecosystem:no_update_news = true
-ecosystem:no_donation_nag = true
-HYPR
-ps_start_hyprland "$scratch/hyprland.conf"
+cat > "$scratch/hyprland.lua" <<'LUA'
+hl.monitor({ output = "", mode = "preferred", position = "auto", scale = 1 })
+hl.monitor({ output = "WAYLAND-1", disabled = true })
+hl.config({
+  xwayland = { enabled = false },
+  ecosystem = { no_update_news = true, no_donation_nag = true },
+})
+LUA
+ps_start_hyprland "$scratch/hyprland.lua"
 echo "instance:  $HYPRLAND_INSTANCE_SIGNATURE (pid $PS_HYPRLAND_PID)"
 echo "socket:    $WAYLAND_DISPLAY (inside $XDG_RUNTIME_DIR)"
 echo "outputs at start: $(tr '\n' ' ' <<< "${PS_ALL_OUTPUTS:-none}")"

@@ -55,19 +55,18 @@ trap '[[ -z $paused ]] || kill -CONT "$paused" 2>/dev/null; ps_cleanup' EXIT
 # The key lives only in the environment of the stub and the daemon.
 key=live-check-key-not-for-logs
 
-cat > "$scratch/hyprland.conf" <<'HYPR'
-monitor = ,preferred,auto,1
-xwayland:enabled = false
-ecosystem:no_update_news = true
-ecosystem:no_donation_nag = true
-# What Setup installs later (GRAM-41): surfaces appear without the compositor's fade.
-layerrule = no_anim on, match:namespace gram-status
-HYPR
-ps_start_hyprland "$scratch/hyprland.conf"
+cat > "$scratch/hyprland.lua" <<'LUA'
+hl.monitor({ output = "", mode = "preferred", position = "auto", scale = 1 })
+hl.monitor({ output = "WAYLAND-1", disabled = true })
+hl.config({
+  xwayland = { enabled = false },
+  ecosystem = { no_update_news = true, no_donation_nag = true },
+})
+-- What Setup installs later (GRAM-41): surfaces appear without the compositor's fade.
+hl.layer_rule({ name = "gram_status", match = { namespace = "gram-status" }, no_anim = true })
+LUA
+ps_start_hyprland "$scratch/hyprland.lua"
 ps_create_outputs 1
-if grep -q '^WAYLAND-1$' <<< "$PS_ALL_OUTPUTS"; then
-    ps_hyprctl keyword monitor WAYLAND-1,disable >/dev/null
-fi
 sleep 1
 ps_assert_headless
 # GTK reports no focus without a keyboard. A lock key keeps the other keys unmodified.
@@ -156,7 +155,7 @@ new_fixture() {
         fail 'The fixture never acquired focus in the private compositor.'
     for _ in {1..100}; do
         gdbus call --session --dest org.gram.Addon --object-path /org/gram/Addon \
-            --method org.gram.Addon2.CanCatch | rg -q 'true' && return
+            --method org.gram.Addon3.CanCatch | rg -q 'true' && return
         sleep 0.1
     done
     fail 'The add-on never saw a focused input context in the fixture.'
@@ -265,8 +264,9 @@ sleep 5.5
 
 # 5. The key lease: with the daemon hung mid-request, keys return to the app after the lease.
 new_fixture "HANG $original"
+waiting=$(surfaces 'Rewrite waiting')
 rewrite
-for _ in {1..100}; do rg -q '^surface: Rewrite waiting$' "$scratch/gram.log" && break; sleep 0.05; done
+wait_surface 'Rewrite waiting' "$waiting"
 kill -STOP "$daemon_pid"
 paused=$daemon_pid
 keys -k Escape

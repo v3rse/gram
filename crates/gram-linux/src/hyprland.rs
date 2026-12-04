@@ -305,6 +305,19 @@ impl Hyprland {
         bind_label(&binds, description).ok_or(PlatformError::Unavailable)
     }
 
+    /// Raise and focus this process's own window (Settings) on Hyprland.
+    ///
+    /// Hyprland 0.57+ treats self-issued `xdg_activation_v1` tokens from an unfocused
+    /// client as urgent-only, so `gram settings` focuses its own PID directly over IPC.
+    pub(crate) async fn focus_own_window(&self, pid: u32) {
+        let lua = format!("dispatch hl.dsp.focus({{ window = \"pid:{pid}\" }})");
+        if self.send(lua.as_bytes(), 1024).await.as_deref() == Ok(b"ok") {
+            return;
+        }
+        let legacy = format!("dispatch focuswindow pid:{pid}");
+        let _ = self.send(legacy.as_bytes(), 1024).await;
+    }
+
     async fn active<T: serde::de::DeserializeOwned>(&self) -> PlatformResult<Option<T>> {
         let response: serde_json::Value = self.query(b"j/activewindow").await?;
         if response.as_object().is_some_and(|object| object.is_empty()) {
@@ -319,12 +332,8 @@ impl Hyprland {
         self.query_up_to(request, 64 * 1024).await
     }
 
-    async fn query_up_to<T: serde::de::DeserializeOwned>(
-        &self,
-        request: &[u8],
-        limit: u64,
-    ) -> PlatformResult<T> {
-        let data = timeout(Duration::from_secs(1), async {
+    async fn send(&self, request: &[u8], limit: u64) -> PlatformResult<Vec<u8>> {
+        timeout(Duration::from_secs(1), async {
             let mut socket = UnixStream::connect(&self.socket).await?;
             socket.write_all(request).await?;
             let mut data = Vec::new();
@@ -333,7 +342,15 @@ impl Hyprland {
         })
         .await
         .map_err(|_| PlatformError::Unavailable)?
-        .map_err(|_| PlatformError::Unavailable)?;
+        .map_err(|_| PlatformError::Unavailable)
+    }
+
+    async fn query_up_to<T: serde::de::DeserializeOwned>(
+        &self,
+        request: &[u8],
+        limit: u64,
+    ) -> PlatformResult<T> {
+        let data = self.send(request, limit).await?;
         serde_json::from_slice(&data).map_err(|_| PlatformError::Unavailable)
     }
 }
@@ -573,5 +590,59 @@ mod tests {
         let off_screen = rect(5000.0, 5000.0, 10.0, 10.0);
         assert_eq!(output_for(&outputs, 0, Some(off_screen)).unwrap().id, 0);
         assert_eq!(output_for(&[], 0, None), None);
+    }
+
+    #[tokio::test]
+    async fn focus_own_window_uses_lua_dispatch_and_falls_back_to_legacy() {
+        use tokio::net::UnixListener;
+
+        let dir = std::env::temp_dir().join(format!(
+            "gram-hypr-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join(".socket.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+
+        let server = tokio::spawn(async move {
+            let mut seen = Vec::new();
+            // 1. Hyprland 0.57+ accepts Lua dispatch on the first try.
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 256];
+            let n = stream.read(&mut buf).await.unwrap();
+            seen.push(String::from_utf8(buf[..n].to_vec()).unwrap());
+            stream.write_all(b"ok").await.unwrap();
+            drop(stream);
+
+            // 2. Older Hyprland rejects Lua dispatch, so focus_own_window falls back.
+            for reply in [b"Invalid dispatcher".as_slice(), b"ok".as_slice()] {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let n = stream.read(&mut buf).await.unwrap();
+                seen.push(String::from_utf8(buf[..n].to_vec()).unwrap());
+                stream.write_all(reply).await.unwrap();
+            }
+            seen
+        });
+
+        let hyprland = Hyprland {
+            socket: socket.clone(),
+        };
+        hyprland.focus_own_window(4242).await;
+        hyprland.focus_own_window(4242).await;
+
+        let seen = server.await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            seen,
+            [
+                r#"dispatch hl.dsp.focus({ window = "pid:4242" })"#,
+                r#"dispatch hl.dsp.focus({ window = "pid:4242" })"#,
+                "dispatch focuswindow pid:4242",
+            ]
+        );
     }
 }

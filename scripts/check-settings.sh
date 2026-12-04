@@ -14,7 +14,12 @@ source "$(dirname "$(realpath -- "${BASH_SOURCE[0]}")")/lib/private-session.sh"
 fail() {
     printf 'FAIL: %s\n' "$*" >&2
     if [[ -n ${scratch:-} && -d $scratch ]]; then
-        { tail -v -n 20 "$scratch"/{labwc,hyprland,gram}.log; } >&2 2>/dev/null || true
+        {
+            [[ -n ${gram_pid:-} ]] && ps -fp "$gram_pid"
+            echo '-- clients'
+            ps_hyprctl -j clients
+            tail -v -n 20 "$scratch"/{labwc,hyprland,gram}.log "$XDG_STATE_HOME/gram/gram.log"
+        } >&2 2>/dev/null || true
     fi
     exit 1
 }
@@ -43,8 +48,9 @@ hl.monitor({ output = "WAYLAND-1", disabled = true })
 hl.config({
   xwayland = { enabled = false },
   ecosystem = { no_update_news = true, no_donation_nag = true },
+  animations = { enabled = false },
   -- As Omarchy sets it: a raised window takes focus.
-  misc = { focus_on_activate = true },
+  misc = { focus_on_activate = true, disable_hyprland_logo = true, force_default_wallpaper = 0 },
 })
 hl.bind("SUPER + PERIOD", hl.dsp.exec_cmd("true"), { description = "gram fix" })
 hl.bind("SUPER + SHIFT + PERIOD", hl.dsp.exec_cmd("true"), { description = "gram review" })
@@ -56,11 +62,51 @@ command -v labwc >/dev/null || fail 'labwc is required to provide a private Wayl
 ulimit -c 0
 mkdir "$scratch/labwc"
 printf '<labwc_config><core><xwayland>false</xwayland></core></labwc_config>\n' >"$scratch/labwc/rc.xml"
-PS_PARENT_CMD="env WLR_RENDERER=gles2 labwc --config-dir $scratch/labwc"
+export PS_PARENT_CMD="env WLR_BACKENDS=headless WLR_RENDERER=gles2 WLR_LIBINPUT_NO_DEVICES=1 labwc --config-dir $scratch/labwc"
 ps_start_hyprland "$scratch/hypr/hyprland.lua"
 ps_create_outputs 1
-# The Settings checks can hold the session open for a while: a long keyboard hold.
+# The Settings checks can hold the session open for a while: a long keyboard hold,
+# plus a persistent virtual pointer so Hyprland advertises wl_pointer to Rune.
 ps_start_keyboard 1800000
+cc -x c - -o "$scratch/hold-pointer" -lwayland-client <<'C'
+#include <string.h>
+#include <wayland-client.h>
+static const struct wl_interface zwlr_vp_iface = {
+    "zwlr_virtual_pointer_v1", 2, 0, NULL, 0, NULL,
+};
+static const struct wl_interface *create_types[] = { &wl_seat_interface, &zwlr_vp_iface };
+static const struct wl_message mgr_requests[] = {
+    { "create_virtual_pointer", "?on", create_types },
+};
+static const struct wl_interface zwlr_vp_mgr_iface = {
+    "zwlr_virtual_pointer_manager_v1", 2, 1, mgr_requests, 0, NULL,
+};
+static struct wl_proxy *mgr = NULL;
+static void reg_global(void *d, struct wl_registry *r, uint32_t id, const char *iface, uint32_t ver) {
+    (void)d;
+    if (strcmp(iface, zwlr_vp_mgr_iface.name) == 0)
+        mgr = wl_registry_bind(r, id, &zwlr_vp_mgr_iface, ver < 2 ? ver : 2);
+}
+static void reg_remove(void *d, struct wl_registry *r, uint32_t id) { (void)d; (void)r; (void)id; }
+static const struct wl_registry_listener reg_listener = { reg_global, reg_remove };
+int main(void) {
+    struct wl_display *dpy = wl_display_connect(NULL);
+    if (!dpy) return 1;
+    struct wl_registry *reg = wl_display_get_registry(dpy);
+    wl_registry_add_listener(reg, &reg_listener, NULL);
+    wl_display_roundtrip(dpy);
+    if (!mgr) return 2;
+    struct wl_proxy *vp = wl_proxy_marshal_flags(
+        mgr, 0, &zwlr_vp_iface, wl_proxy_get_version(mgr), 0, NULL, NULL);
+    if (!vp) return 3;
+    wl_display_roundtrip(dpy);
+    while (wl_display_dispatch(dpy) != -1) {}
+    return 0;
+}
+C
+ps_spawn "$scratch/hold-pointer"
+sleep 0.2
+ps_start_a11y
 
 # BEGIN HELPERS
 settings_windows() { ps_hyprctl -j clients | jq '[.[] | select(.class == "gram")] | length'; }
@@ -86,6 +132,36 @@ wait_until() { # wait_until DESCRIPTION COMMAND...: retry for about 40 s
 }
 config_has() { rg -q -- "$1" "$config" 2>/dev/null; }
 
+window_painted() {
+    local sb pn
+    sb=$(pixel 150 600)
+    pn=$(pixel 400 600)
+    [[ ($sb == 080808* && $pn == 161616*) || ($sb == FAFAFA* && $pn == FFFFFF*) ]]
+}
+general_selected() {
+    window_painted && [[ $(pixel 150 28) != "$(pixel 150 600)" && $(pixel 150 198) == "$(pixel 150 600)" ]]
+}
+settings_is_sized() {
+    ps_hyprctl -j clients | jq -e '[.[] | select(.class == "gram")][0] | .floating == true and .size == [980, 760]' >/dev/null 2>&1
+}
+float_settings() {
+    local address
+    address=$(window_address)
+    [[ $address =~ ^0x[0-9a-fA-F]+$ ]] || fail 'Expected the private Settings window address.'
+    dispatch "hl.dsp.window.float({ action = \"set\", window = \"address:$address\" })"
+    dispatch "hl.dsp.window.resize({ x = 980, y = 760, exact = true, window = \"address:$address\" })"
+    dispatch "hl.dsp.window.move({ x = 100, y = 100, exact = true, window = \"address:$address\" })"
+    wait_until 'Settings to float at 980x760' settings_is_sized
+    wait_until 'Settings to repaint after resize' window_painted
+}
+open_general() {
+    wait_until 'Settings to paint its first frame' window_painted
+    if ! settings_is_sized; then
+        float_settings
+    fi
+    click 80 28
+    wait_until 'General page to open' general_selected
+}
 # Rune's accessibility feature is off, so click the Settings controls by position.
 fresh_window() {
     if [[ $(window_count) != 0 ]]; then
@@ -94,7 +170,7 @@ fresh_window() {
     fi
     "$gram" settings
     wait_until 'the Settings window' windows_are 1
-    sleep 1.5
+    open_general
 }
 dispatch() {
     local reply
@@ -111,6 +187,8 @@ click() {
     dispatch "hl.dsp.cursor.move({ x = $x, y = $y })"
     [[ $(ps_hyprctl -j activewindow | jq -r '.address') == "$address" ]] ||
         fail 'Settings must have focus before a click.'
+    wlrctl pointer move 1 0
+    wlrctl pointer move -1 0
     wlrctl pointer click
     sleep 0.6
 }
@@ -162,7 +240,7 @@ C
 start_daemon() {
     ps_spawn env GRAM_TRACE_SURFACES=1 "$gram" daemon >"$scratch/gram.log" 2>&1
     gram_pid=$PS_PID
-    gdbus wait --session --timeout=60 org.gram.Gram
+    gdbus wait --session --timeout=60 org.gram.Gram || fail 'gram daemon did not register org.gram.Gram'
 }
 
 mkdir -p "$(dirname "$config")"
@@ -228,7 +306,7 @@ early_settings=$PS_PID
 wait "$early_settings" 2>/dev/null || true
 wait_until 'the Settings window' windows_are 1
 [[ $(ps_hyprctl -j clients | jq -r '.[0].class') == gram ]] || fail 'The window has no app id gram.'
-sleep 1.5
+wait_until 'Settings to paint its first frame' window_painted
 shot_window general
 pass 'gram settings opens the Settings window (app id gram)'
 fixture other
@@ -240,10 +318,11 @@ pass 'a second gram settings raises the same window'
 ps_stop "$fixture_pid"
 
 # 2. Keys: read back from Hyprland, shown in the window, and copied.
+open_general
 shot_window general-keys
 if command -v wl-paste >/dev/null; then
     click 900 313
-    expected='hl.bind("SUPER + PERIOD", hl.dsp.exec_cmd("gram trigger fix"), { description = "gram fix" })'
+    expected="hl.bind(\"SUPER + PERIOD\", hl.dsp.exec_cmd(\"$XDG_DATA_HOME/gram/versions/current/gram trigger fix\"), { description = \"gram fix\" })"
     wait_until 'the copied bind line' bash -c "[[ \$(wl-paste 2>/dev/null) == '$expected' ]]"
     pass 'Copy bind line puts the Lua bind for Super+. on the clipboard'
     # Hyprland itself must accept the pasted line.
@@ -253,9 +332,12 @@ if command -v wl-paste >/dev/null; then
     (( after == before + 1 )) || fail "Hyprland did not accept the bind line (reply: $eval_reply)."
     pass 'Hyprland accepts the copied bind line (a new bind with the description gram fix appeared)'
     click 900 375
+    expected_review="hl.bind(\"SUPER + SHIFT + PERIOD\", hl.dsp.exec_cmd(\"$XDG_DATA_HOME/gram/versions/current/gram trigger review\"), { description = \"gram review\" })"
+    wait_until 'the Review bind line' bash -c "[[ \$(wl-paste 2>/dev/null) == '$expected_review' ]]"
     click 900 436
-    [[ $(timeout 3 wl-paste) == "$expected" ]] || fail 'An unavailable trigger put a bind on the clipboard.'
-    pass 'The unavailable trigger commands have no copy buttons'
+    expected_rewrite="hl.bind(\"SUPER + ALT + PERIOD\", hl.dsp.exec_cmd(\"$XDG_DATA_HOME/gram/versions/current/gram trigger rewrite\"), { description = \"gram rewrite\" })"
+    wait_until 'the Rewrite bind line' bash -c "[[ \$(wl-paste 2>/dev/null) == '$expected_rewrite' ]]"
+    pass 'Copy bind line also works for Review and Rewrite'
 else
     printf 'skipped: wl-paste is not installed, so the copied text was not read\n'
 fi
