@@ -16,7 +16,7 @@ use std::{
 };
 
 use gram_core::friendly_app_name;
-use gram_core::logline::{accepted_line, looks_like_secret, scrub_secrets};
+use gram_core::logline::{EventCode, accepted_line, looks_like_secret, parse_line, scrub_secrets};
 
 use crate::daemon_log::log_path;
 
@@ -53,17 +53,20 @@ impl Report {
             &secrets,
             &self.window_title,
         ));
-        let logs = section(&present_logs(
-            self.logs.as_deref(),
-            &secrets,
-            &self.window_title,
-        ));
+        let raw_logs = present_logs(self.logs.as_deref(), &secrets, &self.window_title);
+        let backends = recent_backends(&raw_logs);
+        let logs = section(&raw_logs);
         let addon = match &self.addon_running {
             Some(running) => format!("add-on {} (running {running})", self.addon_expected),
             None => format!("add-on {} (not running)", self.addon_expected),
         };
+        let backends_block = if backends.is_empty() {
+            String::new()
+        } else {
+            format!("\nrecent backends:\n{backends}\n")
+        };
         format!(
-            "gram {version}\n{addon}\n\ngram doctor:\n{doctor}\nfocused app: {app}\ntoolkit: {toolkit}\n\nlogs:\n{logs}",
+            "gram {version}\n{addon}\n\ngram doctor:\n{doctor}\nfocused app: {app}\ntoolkit: {toolkit}\n{backends_block}\nlogs:\n{logs}",
             version = self.gram_version,
             app = name_or_unavailable(&self.class),
             toolkit = shown_or_unavailable(&self.toolkit),
@@ -249,6 +252,18 @@ fn read_text(path: &Path) -> String {
     fs::read(path)
         .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
         .unwrap_or_default()
+}
+
+/// Extract up to the last 10 accepted `provider` events from the already-scrubbed log tail
+/// so users and issue readers can immediately verify which engine/provider handled recent runs.
+fn recent_backends(scrubbed_logs: &str) -> String {
+    const MAX_BACKENDS: usize = 10;
+    let lines: Vec<&str> = scrubbed_logs
+        .lines()
+        .filter(|line| parse_line(line).is_some_and(|event| event.code == EventCode::Provider))
+        .collect();
+    let start = lines.len().saturating_sub(MAX_BACKENDS);
+    lines[start..].join("\n")
 }
 
 fn present_logs(logs: Option<&str>, secrets: &[String], title: &str) -> String {

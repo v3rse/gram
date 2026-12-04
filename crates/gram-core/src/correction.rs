@@ -110,4 +110,13 @@ pub(crate) fn normalize_edits(
 /// stream must cancel the work for that request.
 pub trait Corrector: Send + Sync {
     fn correct<'a>(&'a self, text: &'a str) -> CorrectionStream<'a>;
+
+    /// Like [`correct`](Self::correct), carrying which flow triggered it for diagnostics.
+    fn correct_for<'a>(
+        &'a self,
+        text: &'a str,
+        _flow: crate::logline::Flow,
+    ) -> CorrectionStream<'a> {
+        self.correct(text)
+    }
 }

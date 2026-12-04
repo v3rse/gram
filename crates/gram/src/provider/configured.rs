@@ -2,15 +2,17 @@ use std::{env, path::PathBuf, sync::Arc, time::Duration};
 
 use futures::{StreamExt, stream};
 use gram_core::{
-    CorrectionEngine, DownloadOffer, DownloadStream, RewriteError, RewriteStream, Rewriter, Tone,
+    CorrectionEngine, DownloadOffer, DownloadProgress, DownloadStream, RewriteError, RewriteStream,
+    Rewriter, Tone,
     logline::{DiagnosticLog, EventCode, Field, Flow, Level, Outcome, ProviderId},
 };
 use gram_shell::RewriteChoice;
 use reqwest::Client;
+use tokio::sync::watch;
 
 use super::{
     anthropic::Anthropic,
-    local::LocalProvider,
+    local::{DownloadSnapshot, LocalProvider},
     openai::{OpenAiCompatible, client},
     opencode::OpenCode,
 };
@@ -138,6 +140,7 @@ impl ConfiguredRewriter {
             text,
             super::openai::instructions(tone),
             Flow::Rewrite,
+            None,
             false,
         )
     }
@@ -147,6 +150,7 @@ impl ConfiguredRewriter {
         text: String,
         prompt: String,
         flow: Flow,
+        engine: Option<CorrectionEngine>,
         greedy: bool,
     ) -> Result<RewriteStream<'_>, RewriteError> {
         let chosen = self.chosen()?;
@@ -204,21 +208,49 @@ impl ConfiguredRewriter {
                 }
             }
         };
-        self.log.record(
-            Level::Debug,
-            EventCode::Provider,
-            &[
-                Field::flow(flow),
-                Field::provider(provider_id),
-                Field::result(Outcome::Started),
-            ],
-        );
+        let level = if flow == Flow::AlwaysOn {
+            Level::Debug
+        } else {
+            Level::Info
+        };
+        if let Some(engine) = engine {
+            self.log.record(
+                level,
+                EventCode::Provider,
+                &[
+                    Field::flow(flow),
+                    Field::engine(engine),
+                    Field::provider(provider_id),
+                    Field::result(Outcome::Started),
+                ],
+            );
+        } else {
+            self.log.record(
+                level,
+                EventCode::Provider,
+                &[
+                    Field::flow(flow),
+                    Field::provider(provider_id),
+                    Field::result(Outcome::Started),
+                ],
+            );
+        }
         Ok(stream)
     }
 
     /// Run a greedy completion against the local `llama-server` regardless of the chosen Rewrite
     /// provider (used by the `Local LLM` Correction tier).
     pub fn complete_local(&self, text: String, prompt: String) -> RewriteStream<'_> {
+        self.complete_local_for(Flow::Fix, text, prompt)
+    }
+
+    /// Like [`complete_local`](Self::complete_local), recording the triggering [`Flow`].
+    pub fn complete_local_for(
+        &self,
+        flow: Flow,
+        text: String,
+        prompt: String,
+    ) -> RewriteStream<'_> {
         let idle = self
             .snapshot()
             .map(|snap| Self::idle_duration(snap.rewrite.idle_minutes))
@@ -231,11 +263,17 @@ impl ConfiguredRewriter {
         else {
             return stream::iter([Err(RewriteError::Unavailable)]).boxed();
         };
+        let level = if flow == Flow::AlwaysOn {
+            Level::Debug
+        } else {
+            Level::Info
+        };
         self.log.record(
-            Level::Debug,
+            level,
             EventCode::Provider,
             &[
-                Field::flow(Flow::Fix),
+                Field::flow(flow),
+                Field::engine(CorrectionEngine::LocalLlm),
                 Field::provider(ProviderId::Local),
                 Field::result(Outcome::Started),
             ],
@@ -248,7 +286,17 @@ impl ConfiguredRewriter {
     /// on local servers (`Local`, `Ollama`, `llama.cpp`) and omits `temperature` on remote APIs
     /// so models that reject `temperature: 0` (such as OpenAI reasoning models) keep working.
     pub fn complete_configured(&self, text: String, prompt: String) -> RewriteStream<'_> {
-        match self.request_with(text, prompt, Flow::Fix, true) {
+        self.complete_configured_for(Flow::Fix, text, prompt)
+    }
+
+    /// Like [`complete_configured`](Self::complete_configured), recording the triggering [`Flow`].
+    pub fn complete_configured_for(
+        &self,
+        flow: Flow,
+        text: String,
+        prompt: String,
+    ) -> RewriteStream<'_> {
+        match self.request_with(text, prompt, flow, Some(CorrectionEngine::Provider), true) {
             Ok(stream) => stream,
             Err(error) => stream::iter([Err(error)]).boxed(),
         }
@@ -278,6 +326,39 @@ impl ConfiguredRewriter {
                 .map_err(|_| "The local model could not be deleted".into()),
             None => Ok(()),
         }
+    }
+
+    /// Start downloading the local model in the background (works regardless of which Rewrite
+    /// provider is currently selected, so `Local LLM` Corrections can download it directly).
+    pub fn start_local_download(&self) -> Result<(), String> {
+        let Some(local) = &self.inner.local else {
+            return Err("The local model directory is unavailable.".into());
+        };
+        local.start_download();
+        Ok(())
+    }
+
+    /// Cancel an in-flight local model download.
+    pub fn cancel_local_download(&self) {
+        if let Some(local) = &self.inner.local {
+            local.cancel_download();
+        }
+    }
+
+    /// Latest local model download snapshot for Settings.
+    pub fn local_download_snapshot(&self) -> DownloadSnapshot {
+        self.inner
+            .local
+            .as_ref()
+            .map_or(DownloadSnapshot::Idle, LocalProvider::download_snapshot)
+    }
+
+    /// Subscribe to local model download progress and completion events.
+    pub fn subscribe_local_download(&self) -> Option<watch::Receiver<DownloadSnapshot>> {
+        self.inner
+            .local
+            .as_ref()
+            .map(LocalProvider::subscribe_download)
     }
 
     /// Load the local model now, as gram starts at login, when it is downloaded and chosen
@@ -317,6 +398,14 @@ impl Rewriter for ConfiguredRewriter {
             Some((local, _)) => local.download(),
             None => stream::empty().boxed(),
         }
+    }
+
+    fn download_progress(&self) -> Option<DownloadProgress> {
+        self.local()?.0.download_progress()
+    }
+
+    fn cancel_download(&self) {
+        self.cancel_local_download();
     }
 }
 

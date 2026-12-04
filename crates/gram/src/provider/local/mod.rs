@@ -1,14 +1,19 @@
 //! The local Provider: Qwen3.5-0.8B on a pinned `llama-server`, started and stopped by gram.
 
 mod assets;
+mod download;
 mod server;
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use futures::{StreamExt, TryStreamExt, stream};
-use gram_core::{Clock, DownloadOffer, DownloadStream, RewriteError, RewriteStream, Tone};
+use gram_core::{
+    Clock, DownloadOffer, DownloadProgress, DownloadStream, RewriteError, RewriteStream, Tone,
+};
+use tokio::sync::watch;
 
 pub use assets::{Asset, LocalAssets};
+pub use download::DownloadSnapshot;
 pub use server::{Launch, Lease, ProcessLauncher, Running, Supervisor};
 
 use super::openai::OpenAiCompatible;
@@ -21,6 +26,7 @@ const MODEL: &str = "qwen3.5-0.8b";
 pub struct LocalProvider<C: Clock + Clone + Send + Sync + 'static> {
     assets: LocalAssets,
     supervisor: Supervisor<C>,
+    downloads: download::DownloadHub,
 }
 
 impl<C: Clock + Clone + Send + Sync + 'static> LocalProvider<C> {
@@ -28,6 +34,7 @@ impl<C: Clock + Clone + Send + Sync + 'static> LocalProvider<C> {
         Self {
             assets,
             supervisor: Supervisor::new(launcher, clock),
+            downloads: download::DownloadHub::default(),
         }
     }
 
@@ -57,8 +64,9 @@ impl<C: Clock + Clone + Send + Sync + 'static> LocalProvider<C> {
         self.assets.on_disk()
     }
 
-    /// Stop the server and delete the model and runtime.
+    /// Stop any in-flight download, stop the server, and delete the model and runtime.
     pub fn delete(&self) -> std::io::Result<()> {
+        self.downloads.cancel();
         self.supervisor.stop();
         self.assets.remove()
     }
@@ -72,8 +80,35 @@ impl<C: Clock + Clone + Send + Sync + 'static> LocalProvider<C> {
         self.assets.offer()
     }
 
+    /// Attach to (or start) the daemon-owned persistent local model download. Dropping the
+    /// returned stream only detaches the caller; call [`cancel_download`] to abort it.
     pub fn download(&self) -> DownloadStream<'static> {
-        self.assets.download()
+        self.downloads.stream(&self.assets)
+    }
+
+    /// Current progress when a background download is in flight.
+    pub fn download_progress(&self) -> Option<DownloadProgress> {
+        self.downloads.progress()
+    }
+
+    /// Start downloading in the background (idempotent if already running or installed).
+    pub fn start_download(&self) {
+        let _ = self.downloads.ensure_started(&self.assets);
+    }
+
+    /// Cancel an in-flight background download and remove any partial files.
+    pub fn cancel_download(&self) {
+        self.downloads.cancel();
+    }
+
+    /// Latest download status snapshot for Settings.
+    pub fn download_snapshot(&self) -> DownloadSnapshot {
+        self.downloads.snapshot()
+    }
+
+    /// Subscribe to background download status transitions.
+    pub fn subscribe_download(&self) -> watch::Receiver<DownloadSnapshot> {
+        self.downloads.subscribe()
     }
 
     /// Load the model now, if it is downloaded, so the first Rewrite does not wait for it.
@@ -156,6 +191,7 @@ impl<C: Clock + Clone + Send + Sync + 'static> LocalProvider<C> {
         Self {
             assets: self.assets.clone(),
             supervisor: self.supervisor.clone(),
+            downloads: self.downloads.clone(),
         }
     }
 }

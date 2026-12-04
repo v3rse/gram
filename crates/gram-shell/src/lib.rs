@@ -3,8 +3,9 @@
 mod settings;
 
 pub use settings::{
-    AvailableUpdate, KeyInfo, OnChange, OnListApps, OnSetup, OpenApp, RewriteChoice, RewriteView,
-    SettingsChange, SettingsInfo, SetupAction, ShownChange, THIRD_PARTY_LICENSES,
+    AvailableUpdate, KeyInfo, LocalDownloadState, OnChange, OnListApps, OnSetup, OpenApp,
+    RewriteChoice, RewriteView, SettingsChange, SettingsInfo, SetupAction, ShownChange,
+    THIRD_PARTY_LICENSES,
 };
 
 /// Replace what an open Settings window is showing. The daemon uses this after a change
@@ -723,11 +724,15 @@ fn view(visual: &Visual, _: &mut Cx<Visual>) -> El {
     };
     match &visual.mode {
         Mode::Blank => el(),
-        Mode::Busy => el().children(layout.strip.map(|rect| strip(rect, visual.elapsed, blue()))),
+        Mode::Busy => el().children(
+            layout
+                .strip
+                .map(|rect| strip(rect, visual.elapsed, scanner_blue(), true)),
+        ),
         Mode::Applied(flash) => flash_view(layout, flash, entrance_scale(visual.elapsed), 1.0),
         Mode::Rewrite(card, streaming) => {
             let status = match (streaming, layout.strip) {
-                (true, Some(rect)) => strip(rect, visual.elapsed, blue()),
+                (true, Some(rect)) => strip(rect, visual.elapsed, scanner_blue(), true),
                 _ => capsule(layout.capsule, "Rewrite", Some(Tone::Blue)),
             };
             let opens_upward = layout.card.is_some_and(|rect| rect.y < layout.capsule.y);
@@ -745,11 +750,7 @@ fn view(visual: &Visual, _: &mut Cx<Visual>) -> El {
             let t = visual.elapsed;
             if t < sweep {
                 // The leading glow crosses the strip once, left to right.
-                return el().children(
-                    layout
-                        .strip
-                        .map(|rect| strip(rect, t * (1.0 / SWEEP) * 0.9, warm())),
-                );
+                return el().children(layout.strip.map(|rect| strip(rect, t, warm(), false)));
             }
             el().child(
                 capsule(layout.capsule, label, Some(Tone::Warm)).scale(entrance_scale(t - sweep)),
@@ -1023,32 +1024,170 @@ fn card(rect: ScreenRect, flash: &Flash) -> El {
     }))
 }
 
-fn strip(rect: ScreenRect, elapsed: f32, color: Color) -> El {
-    // A dark plate keeps the dots readable on light and dark fields alike.
-    const DOT: f32 = 6.0;
-    const PITCH: f32 = 8.0;
+/// Pixelated Larson ("Knight Rider") scanner strip along the field edge (GRAM-22).
+/// When `bidirectional` is true (Busy / Rewrite streaming), a bright pixel head sweeps back
+/// and forth with a smooth phosphor-persistence trail. When false (Always-on announcement),
+/// it sweeps once left-to-right before handing off to the capsule. Under reduced motion,
+/// renders a calm slowly pulsing bar without sweeping movement.
+fn strip(rect: ScreenRect, elapsed: f32, color: Color, bidirectional: bool) -> El {
+    strip_with_motion(
+        rect,
+        elapsed,
+        color,
+        bidirectional,
+        prefers_reduced_motion(),
+    )
+}
+
+fn strip_with_motion(
+    rect: ScreenRect,
+    elapsed: f32,
+    color: Color,
+    bidirectional: bool,
+    reduced_motion: bool,
+) -> El {
+    const PIXEL: f32 = 4.0;
+    const PITCH: f32 = 5.0;
     let height = rect.height as f32;
-    let inset = (height - DOT) / 2.0;
-    let travel = rect.width as f32 - 2.0 * inset - DOT;
+    let inset = ((height - PIXEL) / 2.0).max(1.0);
+    let travel = (rect.width as f32 - 2.0 * inset - PIXEL).max(0.0);
     let count = (travel / PITCH).floor() as usize + 1;
-    let leading = (elapsed / 0.9).fract() * (travel + 72.0) - 36.0;
     el().child(
+        // Soft translucent dark slate track with a hairline border stays crisp on both
+        // white/light fields and dark editors without looking like a heavy black pill.
         el().absolute(rect.x as f32, rect.y as f32)
             .size(rect.width as f32, height)
-            .radius(height / 2.0)
-            .fill(rgb(17, 17, 20, 0.94)),
+            .radius(2.0)
+            .fill(rgb(24, 26, 32, 0.78))
+            .border(1.0, rgb(17, 17, 20, 0.22)),
     )
     .children((0..count).map(|index| {
         let x = index as f32 * PITCH;
-        let glow = (1.0 - (x - leading).abs() / 36.0).max(0.0);
+        let glow = if reduced_motion {
+            reduced_motion_glow(elapsed)
+        } else {
+            scanner_pixel_glow(x, elapsed, travel, bidirectional)
+        };
         el().absolute(rect.x as f32 + inset + x, rect.y as f32 + inset)
-            .size(DOT, DOT)
-            .radius(DOT / 2.0)
+            .size(PIXEL, PIXEL)
+            .radius(0.5)
             .fill(Color {
-                a: 0.3 + 0.7 * glow,
+                a: 0.14 + 0.86 * glow,
                 ..color
             })
     }))
+}
+
+/// Checks `GRAM_REDUCED_MOTION=1` or GTK's `gtk-enable-animations=0` setting once per process.
+fn prefers_reduced_motion() -> bool {
+    static REDUCED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *REDUCED.get_or_init(|| {
+        if let Ok(val) = std::env::var("GRAM_REDUCED_MOTION") {
+            let v = val.trim();
+            return matches!(v, "1" | "true" | "TRUE" | "yes" | "YES");
+        }
+        let Some(home) = std::env::var_os("HOME") else {
+            return false;
+        };
+        let config_dir = std::env::var_os("XDG_CONFIG_HOME")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(home).join(".config"));
+        for sub in ["gtk-4.0/settings.ini", "gtk-3.0/settings.ini"] {
+            if let Ok(content) = std::fs::read_to_string(config_dir.join(sub))
+                && content.lines().any(|line| {
+                    let trimmed = line.trim();
+                    trimmed
+                        .strip_prefix("gtk-enable-animations")
+                        .and_then(|rest| rest.trim_start().strip_prefix('='))
+                        .is_some_and(|val| {
+                            let val = val.trim();
+                            val == "0" || val.eq_ignore_ascii_case("false")
+                        })
+                })
+            {
+                return true;
+            }
+        }
+        false
+    })
+}
+
+/// Calm uniform pulse in `[0.25, 0.75]` used when reduced motion is enabled.
+fn reduced_motion_glow(elapsed: f32) -> f32 {
+    const PULSE_PERIOD: f32 = 2.4;
+    let angle = (elapsed / PULSE_PERIOD) * std::f32::consts::TAU;
+    0.5 + 0.25 * angle.cos()
+}
+
+/// Position of the scanner head in `[0, travel]` (or slightly past edges on a one-way sweep).
+fn scanner_head(elapsed: f32, travel: f32, bidirectional: bool) -> f32 {
+    if bidirectional {
+        const PERIOD: f32 = 1.5;
+        let phase = (elapsed / PERIOD).rem_euclid(1.0);
+        if phase < 0.5 {
+            phase * 2.0 * travel
+        } else {
+            (1.0 - (phase - 0.5) * 2.0) * travel
+        }
+    } else {
+        // Cross the full strip and clear the trailing glow before the sweep hands off to the capsule.
+        let t = (elapsed / SWEEP).clamp(0.0, 1.0);
+        t * (travel + 72.0) - 24.0
+    }
+}
+
+/// Phosphor-persistence glow at pixel `x`: evaluates the continuous path swept over the
+/// recent trail window (capped to `MAX_TRAIL_PX` so wide fields keep a crisp, unbroken
+/// Knight Rider comet without splitting into separate dots or stretching across the screen).
+fn scanner_pixel_glow(x: f32, elapsed: f32, travel: f32, bidirectional: bool) -> f32 {
+    const SEGMENTS: usize = 8;
+    const TRAIL_SECS: f32 = 0.22;
+    const MAX_TRAIL_PX: f32 = 64.0;
+    const HEAD_RADIUS: f32 = 9.0;
+
+    let speed = if bidirectional {
+        travel / 0.75
+    } else {
+        (travel + 72.0) / SWEEP
+    };
+    let trail_dur = TRAIL_SECS.min(MAX_TRAIL_PX / speed.max(1.0));
+    let dt = trail_dur / SEGMENTS as f32;
+
+    let mut best = 0.0f32;
+    for seg in 0..SEGMENTS {
+        let t0 = elapsed - seg as f32 * dt;
+        let t1 = elapsed - (seg + 1) as f32 * dt;
+        if !bidirectional && t0 < 0.0 {
+            break;
+        }
+        let t1 = if !bidirectional { t1.max(0.0) } else { t1 };
+        let p0 = scanner_head(t0, travel, bidirectional);
+        let p1 = scanner_head(t1, travel, bidirectional);
+        let lo = p0.min(p1);
+        let hi = p0.max(p1);
+        let seg_len = (p1 - p0).abs();
+
+        let contrib = if x >= lo && x <= hi {
+            let u = if seg_len < 1e-4 {
+                0.0
+            } else {
+                ((x - p0) / (p1 - p0)).clamp(0.0, 1.0)
+            };
+            let age_frac = (seg as f32 + u) / SEGMENTS as f32;
+            (1.0 - age_frac).max(0.0).powf(1.5)
+        } else {
+            let (dist, age_frac) = if (x - p0).abs() <= (x - p1).abs() {
+                ((x - p0).abs(), seg as f32 / SEGMENTS as f32)
+            } else {
+                ((x - p1).abs(), (seg + 1) as f32 / SEGMENTS as f32)
+            };
+            let proximity = (1.0 - dist / HEAD_RADIUS).max(0.0);
+            let decay = (1.0 - age_frac).max(0.0).powf(1.5);
+            proximity * decay
+        };
+        best = best.max(contrib);
+    }
+    best
 }
 
 fn warm() -> Color {
@@ -1061,6 +1200,11 @@ fn green() -> Color {
 
 fn blue() -> Color {
     rgb(179, 199, 230, 1.0)
+}
+
+/// Crisp ice-blue scanner accent tuned to stay legible on both white and dark backgrounds.
+fn scanner_blue() -> Color {
+    rgb(122, 178, 255, 1.0)
 }
 
 /// An sRGB colour, as the design values are written. Rune colours are linear light, so each
@@ -1107,6 +1251,59 @@ mod tests {
         );
         assert_eq!(shown(rgb(250, 245, 235, 1.0)), [250, 245, 235], "label");
         assert_eq!(shown(rgb(179, 199, 230, 1.0)), [179, 199, 230], "strip dot");
+    }
+
+    #[test]
+    fn scanner_strip_oscillates_back_and_forth_with_smooth_trail_and_reduced_motion() {
+        let travel = 100.0;
+        let h1 = scanner_head(0.25, travel, true);
+        let h2 = scanner_head(0.50, travel, true);
+        let h3 = scanner_head(1.00, travel, true);
+        let h4 = scanner_head(1.25, travel, true);
+        assert!(h2 > h1, "moves right in the first half");
+        assert!(h4 < h3, "reverses left in the second half");
+
+        // Moving right: trailing pixels behind the head stay brighter than pixels ahead.
+        assert!(
+            scanner_pixel_glow(h2 - 16.0, 0.50, travel, true)
+                > scanner_pixel_glow(h2 + 16.0, 0.50, travel, true)
+        );
+        // Moving left: trailing pixels to the right of the head stay brighter than pixels ahead.
+        assert!(
+            scanner_pixel_glow(h3 + 16.0, 1.00, travel, true)
+                > scanner_pixel_glow(h3 - 16.0, 1.00, travel, true)
+        );
+        // Immediately after the right turnaround (t = 0.78 > 0.75), the edge pixel still glows smoothly.
+        assert!(
+            scanner_pixel_glow(travel, 0.78, travel, true) > 0.4,
+            "trail persists smoothly across turnaround"
+        );
+        // One-way warm sweep clears completely by the end of SWEEP.
+        assert_eq!(scanner_pixel_glow(travel, SWEEP, travel, false), 0.0);
+        // Wide fields (800 px and 1200 px) must keep a single contiguous lit comet with no gaps
+        // for both bidirectional and one-way sweeps.
+        for wide in [800.0f32, 1200.0] {
+            for (t, bidir) in [(0.35, true), (1.10, true), (SWEEP * 0.5, false)] {
+                let mut runs = 0usize;
+                let mut in_run = false;
+                let mut x = 0.0;
+                while x <= wide {
+                    let lit = scanner_pixel_glow(x, t, wide, bidir) > 0.02;
+                    if lit && !in_run {
+                        runs += 1;
+                    }
+                    in_run = lit;
+                    x += 5.0;
+                }
+                assert_eq!(
+                    runs, 1,
+                    "expected 1 contiguous lit segment for travel={wide}, t={t}, bidir={bidir}"
+                );
+            }
+        }
+        // Reduced motion produces a calm bounded pulse without spatial sweep.
+        let pulse = reduced_motion_glow(0.6);
+        assert!((0.25..=0.75).contains(&pulse), "{pulse}");
     }
 
     /// A `Found` surface started `sweep_ago` (wall clock) whose last drawn frame was at

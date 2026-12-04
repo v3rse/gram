@@ -337,3 +337,39 @@ fn report_redacts_all_shared_secret_formats_in_config_and_doctor_text() {
     assert!(!bundle.contains("sk_test_known_key"), "{bundle}");
     assert!(bundle.contains("[redacted]"), "{bundle}");
 }
+
+#[test]
+fn report_surfaces_recent_backends_from_provider_events() {
+    let report = Report {
+        gram_version: "0.1.0".into(),
+        addon_expected: "0.4.2".into(),
+        addon_running: Some("0.4.2".into()),
+        doctor: "ok\n".into(),
+        class: "firefox".into(),
+        window_title: String::new(),
+        toolkit: "gtk".into(),
+        config: String::new(),
+        home: String::new(),
+        logs: Some(concat!(
+            "2026-12-04T20:00:00Z INFO trigger flow=fix result=started\n",
+            "2026-12-04T20:00:01Z INFO provider flow=fix engine=local_llm provider=local result=started\n",
+            "2026-12-04T20:00:02Z INFO provider flow=rewrite provider=opencode result=started\n",
+            "2026-12-04T20:00:03Z INFO provider flow=review engine=fast provider=fast result=started\n",
+        )
+        .into()),
+    };
+    let bundle = report.bundle();
+    assert!(bundle.contains("recent backends:\n"), "{bundle}");
+    assert!(
+        bundle.contains("INFO provider flow=fix engine=local_llm provider=local result=started"),
+        "{bundle}"
+    );
+    assert!(
+        bundle.contains("INFO provider flow=rewrite provider=opencode result=started"),
+        "{bundle}"
+    );
+    assert!(
+        bundle.contains("INFO provider flow=review engine=fast provider=fast result=started"),
+        "{bundle}"
+    );
+}

@@ -124,6 +124,27 @@ impl RewriteChoice {
     }
 }
 
+/// Progress state of the daemon-owned local model download (GRAM-67).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum LocalDownloadState {
+    #[default]
+    Idle,
+    Downloading {
+        done: u64,
+        total: u64,
+    },
+    Failed(String),
+}
+
+impl LocalDownloadState {
+    pub(crate) fn percent(&self) -> u64 {
+        match *self {
+            Self::Downloading { done, total } if total > 0 => (done * 100 / total).min(100),
+            _ => 0,
+        }
+    }
+}
+
 /// What the Rewrite page shows. The key itself is never here.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RewriteView {
@@ -140,6 +161,7 @@ pub struct RewriteView {
     pub key_note: String,
     pub model_installed: bool,
     pub model_bytes: u64,
+    pub download: LocalDownloadState,
 }
 
 impl Default for RewriteView {
@@ -156,6 +178,7 @@ impl Default for RewriteView {
             key_note: String::new(),
             model_installed: false,
             model_bytes: 0,
+            download: LocalDownloadState::Idle,
         }
     }
 }
@@ -244,6 +267,8 @@ pub enum SettingsChange {
     /// Store an API key in the `0600` file fallback after the user explicitly confirmed
     /// saving without a system keyring. Debug prints `<redacted>` in place of the key.
     StoreApiKeyInFile(RewriteChoice, String),
+    DownloadLocalModel,
+    CancelLocalModelDownload,
     DeleteLocalModel,
     /// Install the verified update Settings showed. This is not written to config.toml.
     InstallUpdate(AvailableUpdate),
@@ -294,6 +319,8 @@ impl fmt::Debug for SettingsChange {
             Self::StoreApiKeyInFile(provider, _key) => {
                 write!(formatter, "StoreApiKeyInFile({provider:?}, <redacted>)")
             }
+            Self::DownloadLocalModel => formatter.write_str("DownloadLocalModel"),
+            Self::CancelLocalModelDownload => formatter.write_str("CancelLocalModelDownload"),
             Self::DeleteLocalModel => formatter.write_str("DeleteLocalModel"),
             Self::InstallUpdate(update) => write!(formatter, "InstallUpdate({update:?})"),
         }
@@ -472,6 +499,8 @@ impl Model {
             change,
             SettingsChange::StoreApiKey(_, _)
                 | SettingsChange::StoreApiKeyInFile(_, _)
+                | SettingsChange::DownloadLocalModel
+                | SettingsChange::CancelLocalModelDownload
                 | SettingsChange::DeleteLocalModel
                 | SettingsChange::InstallUpdate(_)
         );
@@ -518,9 +547,22 @@ impl Model {
             SettingsChange::StoreApiKey(_, _) | SettingsChange::StoreApiKeyInFile(_, _) => {
                 self.info.rewrite.key_present = true;
             }
+            SettingsChange::DownloadLocalModel => {
+                if !matches!(
+                    self.info.rewrite.download,
+                    LocalDownloadState::Downloading { .. }
+                ) {
+                    self.info.rewrite.download =
+                        LocalDownloadState::Downloading { done: 0, total: 0 };
+                }
+            }
+            SettingsChange::CancelLocalModelDownload => {
+                self.info.rewrite.download = LocalDownloadState::Idle;
+            }
             SettingsChange::DeleteLocalModel => {
                 self.info.rewrite.model_installed = false;
                 self.info.rewrite.model_bytes = 0;
+                self.info.rewrite.download = LocalDownloadState::Idle;
             }
             SettingsChange::InstallUpdate(_) => {}
         }
@@ -676,6 +718,16 @@ impl Model {
         if self.change(SettingsChange::IdleMinutes(minutes)) {
             Self::clear(&mut self.idle_input);
         }
+    }
+
+    pub(crate) fn download_local_model(&mut self) {
+        self.list_error = None;
+        self.change(SettingsChange::DownloadLocalModel);
+    }
+
+    pub(crate) fn cancel_local_model_download(&mut self) {
+        self.list_error = None;
+        self.change(SettingsChange::CancelLocalModelDownload);
     }
 
     pub(crate) fn delete_local_model(&mut self) {
@@ -978,38 +1030,23 @@ fn general(model: &Model, p: Palette) -> El {
 
 fn correction_engine_row(p: Palette, info: &SettingsInfo) -> El {
     let selected = info.config.correction_engine;
+    let download = &info.rewrite.download;
     let description = match selected {
         CorrectionEngine::Fast => "Built-in offline grammar and spelling (~60–250 ms).".to_owned(),
         CorrectionEngine::LocalLlm if info.rewrite.model_installed => {
             "Qwen3.5-0.8B on this computer, diff-guarded.".to_owned()
         }
-        CorrectionEngine::LocalLlm => "Qwen3.5-0.8B is not downloaded yet.".to_owned(),
+        CorrectionEngine::LocalLlm => match download {
+            LocalDownloadState::Downloading { done, total } => {
+                format_download_progress(*done, *total)
+            }
+            LocalDownloadState::Failed(message) => format!("Download failed: {message}"),
+            LocalDownloadState::Idle => "Qwen3.5-0.8B is not downloaded yet.".to_owned(),
+        },
         CorrectionEngine::Provider => format!(
             "Uses {} from Rewrite, diff-guarded.",
             info.rewrite.provider.label()
         ),
-    };
-    let note = match selected {
-        CorrectionEngine::LocalLlm if !info.rewrite.model_installed => {
-            if info.rewrite.provider == RewriteChoice::Local {
-                Some(
-                    "Press Super+Alt+. and Enter on the download prompt to install Qwen3.5-0.8B."
-                        .to_owned(),
-                )
-            } else {
-                Some(
-                    "Switch Settings → Rewrite to Local, then press Super+Alt+. and Enter to download Qwen3.5-0.8B."
-                        .to_owned(),
-                )
-            }
-        }
-        CorrectionEngine::Provider if info.rewrite.provider != RewriteChoice::Local => {
-            Some(format!(
-                "Corrections send text to {}. If Always-on is on, text is sent when you pause.",
-                info.rewrite.provider.label()
-            ))
-        }
-        _ => None,
     };
     let control = row()
         .key("correction-engine-control")
@@ -1061,18 +1098,111 @@ fn correction_engine_row(p: Palette, info: &SettingsInfo) -> El {
             )
             .child(control),
     );
-    if let Some(note) = note {
-        section = section.child(
-            col().pb(10.0).child(
-                text(note)
+    match selected {
+        CorrectionEngine::LocalLlm if !info.rewrite.model_installed => {
+            section = section.child(local_download_banner(p, download));
+        }
+        CorrectionEngine::Provider if info.rewrite.provider != RewriteChoice::Local => {
+            section = section.child(
+                col().pb(10.0).child(
+                    text(format!(
+                        "Corrections send text to {}. If Always-on is on, text is sent when you pause.",
+                        info.rewrite.provider.label()
+                    ))
                     .key("correction-engine-note")
                     .font(DESCRIPTION)
                     .color(p.muted)
                     .wrap(),
-            ),
-        );
+                ),
+            );
+        }
+        _ => {}
     }
     section.child(el().h(1.0).fill(p.border).a11y_hidden())
+}
+
+pub(crate) fn format_download_progress(done: u64, total: u64) -> String {
+    if total == 0 {
+        return "Starting Qwen3.5-0.8B download…".to_owned();
+    }
+    let percent = (done * 100 / total).min(100);
+    format!(
+        "Downloading Qwen3.5-0.8B… {percent}% ({:.0} / {:.0} MB)",
+        done as f64 / 1_000_000.0,
+        total as f64 / 1_000_000.0
+    )
+}
+
+pub(crate) fn download_progress_bar(p: Palette, done: u64, total: u64) -> El {
+    const TRACK: f32 = 220.0;
+    let ratio = if total > 0 {
+        (done as f32 / total as f32).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    el().key("download-progress-bar")
+        .w(TRACK)
+        .h(6.0)
+        .radius(3.0)
+        .fill(p.off)
+        .child(
+            el().w((TRACK * ratio).clamp(0.0, TRACK))
+                .h(6.0)
+                .radius(3.0)
+                .fill(p.accent)
+                .a11y_hidden(),
+        )
+}
+
+fn local_download_banner(p: Palette, download: &LocalDownloadState) -> El {
+    match download {
+        LocalDownloadState::Downloading { done, total } => row()
+            .key("correction-engine-note")
+            .pb(10.0)
+            .gap(12.0)
+            .items_center()
+            .child(download_progress_bar(p, *done, *total))
+            .child(button(
+                p,
+                "general-cancel-download".into(),
+                "Cancel",
+                |model: &mut Model, _: &mut Tx| model.cancel_local_model_download(),
+            )),
+        LocalDownloadState::Failed(_) => row()
+            .key("correction-engine-note")
+            .pb(10.0)
+            .gap(12.0)
+            .items_center()
+            .child(
+                text("Download did not finish. Try again to install Qwen3.5-0.8B (~570 MB).")
+                    .font(DESCRIPTION)
+                    .color(p.danger)
+                    .wrap(),
+            )
+            .child(primary_button(
+                p,
+                "general-download-model".into(),
+                "Retry download",
+                |model: &mut Model, _: &mut Tx| model.download_local_model(),
+            )),
+        LocalDownloadState::Idle => row()
+            .key("correction-engine-note")
+            .pb(10.0)
+            .gap(12.0)
+            .items_center()
+            .child(
+                text("Download Qwen3.5-0.8B (~570 MB) to run local LLM corrections offline.")
+                    .font(DESCRIPTION)
+                    .color(p.muted)
+                    .wrap(),
+            )
+            .child(primary_button(
+                p,
+                "general-download-model".into(),
+                "Download model",
+                |model: &mut Model, _: &mut Tx| model.download_local_model(),
+            )),
+    }
 }
 
 fn key_row(p: Palette, key: &KeyInfo) -> El {
@@ -2617,23 +2747,32 @@ mod tests {
         );
         let text = page_text(&rt);
         assert!(text.contains("not downloaded yet"));
-        assert!(
-            text.contains("Switch Settings → Rewrite to Local"),
-            "when Rewrite is remote, the hint explains switching Rewrite to Local first"
-        );
+        assert!(rt.find("general-download-model").is_some());
 
-        rt.update(|model, _| model.info.rewrite.provider = RewriteChoice::Local);
+        click(&mut rt, "general-download-model");
+        assert!(rt.find("download-progress-bar").is_some());
+        assert!(rt.find("general-cancel-download").is_some());
+
+        rt.update(|model, _| {
+            model.info.rewrite.download = LocalDownloadState::Downloading {
+                done: 266_500_000,
+                total: 533_000_000,
+            };
+        });
         rt.frame(1.0 / 60.0);
-        let text = page_text(&rt);
-        assert!(text.contains("Press Super+Alt+. and Enter on the download prompt"));
-        assert!(!text.contains("Switch Settings → Rewrite to Local"));
+        assert!(page_text(&rt).contains("50%"));
 
-        rt.update(|model, _| model.info.rewrite.model_installed = true);
+        click(&mut rt, "general-cancel-download");
+        assert!(rt.find("general-download-model").is_some());
+
+        rt.update(|model, _| {
+            model.info.rewrite.model_installed = true;
+            model.info.rewrite.download = LocalDownloadState::Idle;
+        });
         rt.frame(1.0 / 60.0);
         assert!(page_text(&rt).contains("Qwen3.5-0.8B on this computer"));
         assert!(rt.find("correction-engine-note").is_none());
 
-        rt.update(|model, _| model.info.rewrite.provider = RewriteChoice::Anthropic);
         click(&mut rt, "correction-engine-provider");
         assert_eq!(
             rt.state.info.config.correction_engine,
@@ -2653,7 +2792,55 @@ mod tests {
             saved.lock().unwrap().as_slice(),
             &[
                 SettingsChange::CorrectionEngine(CorrectionEngine::LocalLlm),
+                SettingsChange::DownloadLocalModel,
+                SettingsChange::CancelLocalModelDownload,
                 SettingsChange::CorrectionEngine(CorrectionEngine::Provider),
+            ]
+        );
+    }
+
+    #[test]
+    fn rewrite_page_can_download_show_progress_and_cancel_local_model() {
+        let mut info = model(None);
+        info.info.rewrite.provider = RewriteChoice::Local;
+        info.info.rewrite.model_installed = false;
+        let (info, saved) = recording(info);
+        let mut rt = runtime(info);
+
+        click(&mut rt, "nav-Rewrite");
+        assert!(page_text(&rt).contains("Not downloaded"));
+        assert!(rt.find("download-model").is_some());
+
+        click(&mut rt, "download-model");
+        assert!(rt.find("model-download-progress").is_some());
+        assert!(rt.find("cancel-download").is_some());
+
+        rt.update(|model, _| {
+            model.info.rewrite.download = LocalDownloadState::Downloading {
+                done: 213_200_000,
+                total: 533_000_000,
+            };
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(page_text(&rt).contains("40%"));
+
+        click(&mut rt, "cancel-download");
+        assert!(rt.find("download-model").is_some());
+
+        rt.update(|model, _| {
+            model.info.rewrite.download =
+                LocalDownloadState::Failed("Model download failed its SHA-256 check.".into());
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(page_text(&rt).contains("Download failed"));
+        assert!(rt.find("model-download-error").is_some());
+        assert!(rt.find("download-model").is_some());
+
+        assert_eq!(
+            saved.lock().unwrap().as_slice(),
+            &[
+                SettingsChange::DownloadLocalModel,
+                SettingsChange::CancelLocalModelDownload,
             ]
         );
     }

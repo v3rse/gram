@@ -307,6 +307,11 @@ fn save_locked(path: &Path, change: SettingsChange) -> Result<(), ConfigError> {
         SettingsChange::StoreApiKey(_, _) | SettingsChange::StoreApiKeyInFile(_, _) => {
             return Err(ConfigError("An API key is not saved in config.toml".into()));
         }
+        SettingsChange::DownloadLocalModel | SettingsChange::CancelLocalModelDownload => {
+            return Err(ConfigError(
+                "Downloading the model does not change config.toml".into(),
+            ));
+        }
         SettingsChange::DeleteLocalModel => {
             return Err(ConfigError(
                 "Deleting the model does not change config.toml".into(),

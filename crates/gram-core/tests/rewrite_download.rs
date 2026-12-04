@@ -50,6 +50,8 @@ struct NeedsModel {
     installed: Arc<AtomicBool>,
     downloads: Arc<AtomicUsize>,
     dropped: Arc<AtomicBool>,
+    cancelled: Arc<AtomicBool>,
+    in_flight: Arc<Mutex<Option<DownloadProgress>>>,
     rewrites: Arc<Mutex<Vec<(String, Tone)>>>,
     progress: Arc<Mutex<Option<mpsc::UnboundedSender<DownloadItem>>>>,
 }
@@ -99,6 +101,15 @@ impl Rewriter for NeedsModel {
                 item
             })
             .boxed()
+    }
+
+    fn download_progress(&self) -> Option<DownloadProgress> {
+        *self.in_flight.lock().unwrap()
+    }
+
+    fn cancel_download(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        self.in_flight.lock().unwrap().take();
     }
 }
 
@@ -254,6 +265,10 @@ fn escape_cancels_the_download_and_leaves_the_field_alone() {
             fixture.provider.dropped.load(Ordering::SeqCst),
             "dropping the stream is how a download is cancelled"
         );
+        assert!(
+            fixture.provider.cancelled.load(Ordering::SeqCst),
+            "Escape explicitly cancels the background download"
+        );
         assert!(matches!(
             surfaces.lock().unwrap().last(),
             Some(SurfaceState::Idle)
@@ -395,6 +410,10 @@ fn a_focus_change_cancels_the_download() {
         fixture.adapter.set_focused_field(None);
         step(None);
         assert!(fixture.provider.dropped.load(Ordering::SeqCst));
+        assert!(
+            !fixture.provider.cancelled.load(Ordering::SeqCst),
+            "focusing away detaches the toast without cancelling a background download"
+        );
         assert!(matches!(
             surfaces.lock().unwrap().last(),
             Some(SurfaceState::Idle)
@@ -463,4 +482,61 @@ fn a_provider_with_nothing_to_download_goes_straight_to_the_rewrite() {
     });
     assert_eq!(fixture.provider.downloads.load(Ordering::SeqCst), 0);
     assert_eq!(fixture.provider.rewrites.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn reopening_rewrite_while_download_is_in_progress_reattaches_to_live_progress() {
+    let fixture = Fixture::new();
+    *fixture.provider.in_flight.lock().unwrap() = Some(DownloadProgress {
+        done: 228_000_000,
+        total: 570_000_000,
+    });
+    fixture.run(|step, surfaces| {
+        step(Some(Command::Trigger(Trigger::Rewrite)));
+        let card = last_card(surfaces);
+        assert_eq!(
+            card.kind,
+            CardKind::Downloading(DownloadProgress {
+                done: 228_000_000,
+                total: 570_000_000,
+            }),
+            "re-attaches directly to live progress without asking consent again"
+        );
+        assert!(card.text.contains("40%"), "{}", card.text);
+
+        fixture.provider.send(Ok(DownloadProgress {
+            done: 456_000_000,
+            total: 570_000_000,
+        }));
+        step(None);
+        assert!(last_card(surfaces).text.contains("80%"));
+
+        *fixture.provider.in_flight.lock().unwrap() = None;
+        fixture.provider.finish();
+        step(None);
+        assert_eq!(last_card(surfaces).kind, CardKind::Preview);
+        assert_eq!(last_card(surfaces).text, "Shorter");
+    });
+    assert_eq!(fixture.provider.downloads.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn cancelling_from_settings_closes_an_attached_toast_quietly() {
+    let fixture = Fixture::new();
+    *fixture.provider.in_flight.lock().unwrap() = Some(DownloadProgress {
+        done: 114_000_000,
+        total: 570_000_000,
+    });
+    fixture.run(|step, surfaces| {
+        step(Some(Command::Trigger(Trigger::Rewrite)));
+        assert!(matches!(last_card(surfaces).kind, CardKind::Downloading(_)));
+
+        fixture.provider.send(Err(DownloadError::Cancelled));
+        step(None);
+        assert!(
+            matches!(surfaces.lock().unwrap().last(), Some(SurfaceState::Idle)),
+            "cancelling in Settings closes an attached toast quietly without an error capsule"
+        );
+    });
+    assert!(fixture.provider.rewrites.lock().unwrap().is_empty());
 }

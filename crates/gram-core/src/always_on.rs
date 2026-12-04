@@ -13,6 +13,7 @@ use crate::{
     command::{EditBatch, Followed, collect_corrections, follow, subscribe},
     flow_log::FlowLog,
     focus::{Focused, focused_field},
+    logline::Flow,
     platform::{FieldId, LocateTarget, PlatformAdapter, PlatformError},
     surface::SurfacePlacement,
 };
@@ -271,10 +272,11 @@ async fn check(
         Err(PlatformError::Changed | PlatformError::NoField) => return Checked::Clear,
         Err(error) => return Checked::Failed(SurfaceError::Platform(error)),
     };
-    let corrections = match collect_corrections(corrector, clock, &snapshot.text).await {
-        Ok(corrections) => corrections,
-        Err(error) => return Checked::Failed(error),
-    };
+    let corrections =
+        match collect_corrections(corrector, clock, &snapshot.text, Flow::AlwaysOn).await {
+            Ok(corrections) => corrections,
+            Err(error) => return Checked::Failed(error),
+        };
     let count = match EditBatch::new(&snapshot.text, corrections) {
         Ok(Some(batch)) => batch.changes.len(),
         Ok(None) => return Checked::Clear,

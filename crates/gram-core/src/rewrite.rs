@@ -100,6 +100,8 @@ pub enum DownloadError {
     Failed,
     /// A file arrived but its SHA-256 is not the pinned one. The file is discarded.
     Mismatch,
+    /// The user cancelled the download (e.g. from Settings while a Rewrite toast was attached).
+    Cancelled,
 }
 
 impl DownloadError {
@@ -107,6 +109,7 @@ impl DownloadError {
         match self {
             Self::Failed => "Model download failed",
             Self::Mismatch => "Model download failed its SHA-256 check",
+            Self::Cancelled => "Model download cancelled",
         }
     }
 }
@@ -130,6 +133,18 @@ pub trait Rewriter: Send + Sync {
     fn download(&self) -> DownloadStream<'_> {
         Box::pin(futures::stream::empty())
     }
+
+    /// Progress of an in-flight background model download, if one is already running.
+    /// When `Some`, pressing Rewrite attaches directly to the running download
+    /// instead of asking for download consent again.
+    fn download_progress(&self) -> Option<DownloadProgress> {
+        None
+    }
+
+    /// Explicitly cancel an in-flight model download (for example, when the user
+    /// presses Escape on the download card). Focusing away only drops the stream
+    /// subscription so the background download can keep running.
+    fn cancel_download(&self) {}
 }
 
 /// What the Rewrite card is for.

@@ -533,6 +533,14 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                     }
                 }
                 Event::Command(Command::CaughtKey(CaughtKey::Escape)) => {
+                    if active.as_ref().is_some_and(|flow| {
+                        flow.prompt
+                            .as_ref()
+                            .is_some_and(|prompt| prompt.is_downloading())
+                    }) && let Some(rewriter) = &self.rewriter
+                    {
+                        rewriter.cancel_download();
+                    }
                     active = None;
                     emit(SurfaceState::Idle);
                 }
@@ -551,11 +559,6 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                         .map(|rewriter| rewriter.download())
                         .unwrap_or_else(|| stream::iter([Err(DownloadError::Failed)]).boxed());
                     prompt.start(download);
-                    flow.log.record(
-                        Level::Info,
-                        EventCode::Download,
-                        Field::result(Outcome::Started),
-                    );
                     let deadline = self.clock.now() + DOWNLOAD_LEASE;
                     flow.keys = prompt_keys(&self.platform, prompt, deadline, flow.keys.take());
                     flow.job = lease_timer(&self.clock, deadline).boxed();
@@ -938,11 +941,6 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                         }
                         // Every file is in place and checked: run the Rewrite that was asked for.
                         None => {
-                            flow.log.record(
-                                Level::Info,
-                                EventCode::Download,
-                                Field::result(Outcome::Ok),
-                            );
                             let prompt = flow.prompt.take().unwrap();
                             flow.keys = None;
                             let state = start_draft(
@@ -955,16 +953,24 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                             );
                             emit(state);
                         }
+                        Some(Err(DownloadError::Cancelled)) => {
+                            // Cancelled explicitly (e.g. from Settings while this toast was
+                            // attached): close quietly without showing an error capsule.
+                            flow.prompt = None;
+                            flow.keys = None;
+                            active = None;
+                            emit(SurfaceState::Idle);
+                        }
                         Some(Err(error)) => {
                             flow.prompt = None;
                             flow.keys = None;
-                            let state = failure_state(
-                                &self.platform,
-                                flow.log,
-                                Trigger::Rewrite,
-                                SurfaceError::Download(error),
-                            )
-                            .await;
+                            // The daemon download watcher logs download failures once; build
+                            // the error capsule directly here so attached toasts don't duplicate.
+                            let state = SurfaceState::Error {
+                                error: SurfaceError::Download(error),
+                                hotkey: self.platform.bind_label(Trigger::Rewrite).await.ok(),
+                                placement: None,
+                            };
                             finish(
                                 &mut active,
                                 &self.platform,
@@ -1117,15 +1123,47 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                                 .as_ref()
                                 .and_then(|rewriter| rewriter.download_offer());
                             if let Some(offer) = offer {
-                                // Nothing downloads until the user presses Enter on this card.
                                 let above = flow
                                     .placement
                                     .is_some_and(|placement| placement.card_slot.above);
-                                let deadline = self.clock.now() + PREVIEW_LEASE;
-                                flow.prompt =
-                                    Some(DownloadPrompt::new(input, rect, above, offer, deadline));
-                                flow.job = dismiss_at(&self.clock, deadline).boxed();
-                                emit(rewrite_state(flow, self.rewrite_tone));
+                                let in_progress = self
+                                    .rewriter
+                                    .as_ref()
+                                    .and_then(|rewriter| rewriter.download_progress());
+                                if let Some(progress) = in_progress {
+                                    // A download is already running in the background (started from
+                                    // Settings or from an earlier Rewrite toast before focus
+                                    // changed): re-attach directly to live progress.
+                                    let deadline = self.clock.now() + DOWNLOAD_LEASE;
+                                    let mut prompt =
+                                        DownloadPrompt::new(input, rect, above, offer, deadline);
+                                    let download = self
+                                        .rewriter
+                                        .as_ref()
+                                        .map(|rewriter| rewriter.download())
+                                        .unwrap_or_else(|| {
+                                            stream::iter([Err(DownloadError::Failed)]).boxed()
+                                        });
+                                    prompt.start(download);
+                                    prompt.record(progress);
+                                    flow.keys = prompt_keys(
+                                        &self.platform,
+                                        &prompt,
+                                        deadline,
+                                        flow.keys.take(),
+                                    );
+                                    flow.job = lease_timer(&self.clock, deadline).boxed();
+                                    flow.prompt = Some(prompt);
+                                    emit(rewrite_state(flow, self.rewrite_tone));
+                                } else {
+                                    // Nothing downloads until the user presses Enter on this card.
+                                    let deadline = self.clock.now() + PREVIEW_LEASE;
+                                    flow.prompt = Some(DownloadPrompt::new(
+                                        input, rect, above, offer, deadline,
+                                    ));
+                                    flow.job = dismiss_at(&self.clock, deadline).boxed();
+                                    emit(rewrite_state(flow, self.rewrite_tone));
+                                }
                             } else {
                                 let state = start_draft(
                                     &self.rewriter,
@@ -1698,9 +1736,10 @@ pub(crate) async fn collect_corrections(
     corrector: &impl Corrector,
     clock: &impl Clock,
     passage: &str,
+    flow: crate::logline::Flow,
 ) -> Result<Vec<Correction>, SurfaceError> {
     let deadline = clock.now() + CORRECTION_DEADLINE;
-    let collect = pin!(corrector.correct(passage).try_collect::<Vec<_>>());
+    let collect = pin!(corrector.correct_for(passage, flow).try_collect::<Vec<_>>());
     let timeout = pin!(clock.sleep_until(deadline));
     match futures::future::select(collect, timeout).await {
         futures::future::Either::Left((result, _)) => result.map_err(SurfaceError::Correction),
@@ -1720,8 +1759,13 @@ async fn prepare_review(
 ) -> Result<JobResult, SurfaceError> {
     let (snapshot, selection) = read_passage(platform, &field, log).await?;
     let truncated = snapshot.truncated;
-    let corrections =
-        collect_corrections(corrector, clock, &snapshot.text[selection.clone()]).await?;
+    let corrections = collect_corrections(
+        corrector,
+        clock,
+        &snapshot.text[selection.clone()],
+        crate::logline::Flow::Review,
+    )
+    .await?;
     let session = ReviewSession::new(
         field,
         snapshot,
@@ -2099,7 +2143,8 @@ async fn prepare_edits(
         .get(selection.clone())
         .ok_or(SurfaceError::Platform(PlatformError::InvalidRange))?;
 
-    let corrections = collect_corrections(corrector, clock, passage).await?;
+    let corrections =
+        collect_corrections(corrector, clock, passage, crate::logline::Flow::Fix).await?;
     let Some(batch) = EditBatch::new(passage, corrections).map_err(SurfaceError::Correction)?
     else {
         // Only the read part is known to be clean.

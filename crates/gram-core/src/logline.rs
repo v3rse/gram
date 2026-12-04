@@ -42,7 +42,7 @@
 //! | `flow` | `fix`, `review`, `rewrite`, or `always_on` |
 //! | `app` | app id, 1–64 of `A–Z a–z 0–9 . _ -` |
 //! | `toolkit` | 1–32 of `A–Z a–z 0–9 . _ - +` |
-//! | `kind`, `step`, `provider`, `result` | `[a-z][a-z0-9_-]{0,31}` |
+//! | `kind`, `step`, `provider`, `engine`, `result` | `[a-z][a-z0-9_-]{0,31}` |
 //!
 //! The grammar is a backstop. A single word from a field can match it. The writer uses
 //! typed labels and takes app and toolkit values only from the platform adapter's metadata.
@@ -53,7 +53,7 @@
 use std::{borrow::Cow, collections::HashSet, fmt, sync::Arc, time::Duration};
 
 use crate::{
-    CorrectionError, DownloadError, RewriteError, Trigger,
+    CorrectionEngine, CorrectionError, DownloadError, RewriteError, Trigger,
     platform::{AppIdentity, FieldIdentity, PlatformError},
 };
 
@@ -147,13 +147,14 @@ pub enum FieldKey {
     Duration,
     Step,
     Provider,
+    Engine,
     Flow,
     Result,
     Bytes,
 }
 
 impl FieldKey {
-    pub const ALL: [FieldKey; 10] = [
+    pub const ALL: [FieldKey; 11] = [
         FieldKey::App,
         FieldKey::Toolkit,
         FieldKey::Kind,
@@ -161,6 +162,7 @@ impl FieldKey {
         FieldKey::Duration,
         FieldKey::Step,
         FieldKey::Provider,
+        FieldKey::Engine,
         FieldKey::Flow,
         FieldKey::Result,
         FieldKey::Bytes,
@@ -175,6 +177,7 @@ impl FieldKey {
             FieldKey::Duration => "duration",
             FieldKey::Step => "step",
             FieldKey::Provider => "provider",
+            FieldKey::Engine => "engine",
             FieldKey::Flow => "flow",
             FieldKey::Result => "result",
             FieldKey::Bytes => "bytes",
@@ -217,6 +220,7 @@ impl From<Trigger> for Flow {
 }
 
 labels!(ProviderId {
+    Fast => "fast",
     Local => "local",
     OpenAi => "openai",
     Google => "google",
@@ -289,6 +293,7 @@ impl Kind {
             Self::Download(error) => match error {
                 DownloadError::Failed => "download_failed",
                 DownloadError::Mismatch => "checksum_mismatch",
+                DownloadError::Cancelled => "download_cancelled",
             },
             Self::BlockedApp => "blocked_app",
             Self::Password => "password",
@@ -319,6 +324,10 @@ impl<'a> Field<'a> {
 
     pub fn provider(value: ProviderId) -> Self {
         Self(FieldKey::Provider, value.as_str().into())
+    }
+
+    pub fn engine(value: CorrectionEngine) -> Self {
+        Self(FieldKey::Engine, value.id().into())
     }
 
     pub fn result(value: Outcome) -> Self {
@@ -520,7 +529,11 @@ fn value_allowed(key: FieldKey, value: &str) -> bool {
         FieldKey::Flow => matches!(value, "fix" | "review" | "rewrite" | "always_on"),
         FieldKey::App => is_token(value, 64, "._-"),
         FieldKey::Toolkit => is_token(value, 32, "._-+"),
-        FieldKey::Kind | FieldKey::Step | FieldKey::Provider | FieldKey::Result => is_label(value),
+        FieldKey::Kind
+        | FieldKey::Step
+        | FieldKey::Provider
+        | FieldKey::Engine
+        | FieldKey::Result => is_label(value),
     }
 }
 

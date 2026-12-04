@@ -15,7 +15,10 @@ use gram::{
     correction_assets::CorrectionAssets,
     daemon_log::DaemonLog,
     first_run, keys,
-    provider::{ConfiguredRewriter, local::LocalProvider},
+    provider::{
+        ConfiguredRewriter,
+        local::{DownloadSnapshot, LocalProvider},
+    },
     rewrite_page, setup, setup_ui,
     sounds::{self, PipeWire},
 };
@@ -23,7 +26,7 @@ use gram_core::{
     CORRECTION_INSTRUCTIONS, Clock, Command, Core, CorrectionEngine, CorrectionError,
     CorrectionPipeline, CorrectionStream, Corrector, Dictionary, Notice, RewriteError, SetupMode,
     SurfaceState, Trigger, UpdateReport, diff_llm_corrections,
-    logline::{DiagnosticLog, EventCode, Field, Level, Outcome, Step},
+    logline::{DiagnosticLog, EventCode, Field, Flow, Kind, Level, Outcome, ProviderId, Step},
 };
 use gram_linux::{KeyReader, LinuxPlatform, OmarchySetup};
 use gram_shell::{KeyInfo, SettingsInfo, SetupAction};
@@ -198,6 +201,7 @@ struct RoutedCorrector {
     fast: SharedCorrector,
     config: SharedConfig,
     rewriter: ConfiguredRewriter,
+    log: DiagnosticLog,
 }
 
 impl RoutedCorrector {
@@ -206,7 +210,13 @@ impl RoutedCorrector {
             fast,
             config,
             rewriter,
+            log: DiagnosticLog::default(),
         }
+    }
+
+    fn with_log(mut self, log: DiagnosticLog) -> Self {
+        self.log = log;
+        self
     }
 }
 
@@ -226,9 +236,30 @@ const LLM_CORRECTION_INPUT_LIMIT: usize = 4_000;
 
 impl Corrector for RoutedCorrector {
     fn correct<'a>(&'a self, text: &'a str) -> CorrectionStream<'a> {
+        self.correct_for(text, Flow::Fix)
+    }
+
+    fn correct_for<'a>(&'a self, text: &'a str, flow: Flow) -> CorrectionStream<'a> {
         let engine = self.config.get().core.correction_engine;
         match engine {
-            CorrectionEngine::Fast => self.fast.correct(text),
+            CorrectionEngine::Fast => {
+                let level = if flow == Flow::AlwaysOn {
+                    Level::Debug
+                } else {
+                    Level::Info
+                };
+                self.log.record(
+                    level,
+                    EventCode::Provider,
+                    &[
+                        Field::flow(flow),
+                        Field::engine(CorrectionEngine::Fast),
+                        Field::provider(ProviderId::Fast),
+                        Field::result(Outcome::Started),
+                    ],
+                );
+                self.fast.correct(text)
+            }
             CorrectionEngine::LocalLlm | CorrectionEngine::Provider => {
                 if text.len() > LLM_CORRECTION_INPUT_LIMIT {
                     return Box::pin(stream::iter([Err(CorrectionError::InvalidOutput)]));
@@ -238,12 +269,16 @@ impl Corrector for RoutedCorrector {
                 let input = text.to_owned();
                 let corrections = async_stream::stream! {
                     let mut chunks = match engine {
-                        CorrectionEngine::LocalLlm => {
-                            rewriter.complete_local(input.clone(), CORRECTION_INSTRUCTIONS.into())
-                        }
-                        CorrectionEngine::Provider => {
-                            rewriter.complete_configured(input.clone(), CORRECTION_INSTRUCTIONS.into())
-                        }
+                        CorrectionEngine::LocalLlm => rewriter.complete_local_for(
+                            flow,
+                            input.clone(),
+                            CORRECTION_INSTRUCTIONS.into(),
+                        ),
+                        CorrectionEngine::Provider => rewriter.complete_configured_for(
+                            flow,
+                            input.clone(),
+                            CORRECTION_INSTRUCTIONS.into(),
+                        ),
                         CorrectionEngine::Fast => unreachable!(),
                     };
                     let mut output = String::new();
@@ -365,7 +400,8 @@ async fn serve(
         .with_log(log.clone())
         .with_keys(cache.lookup(Arc::clone(&platform), |name| env::var(name).ok()));
     let routed_corrector =
-        RoutedCorrector::new(shared_corrector, shared_config.clone(), rewriter.clone());
+        RoutedCorrector::new(shared_corrector, shared_config.clone(), rewriter.clone())
+            .with_log(log.clone());
     #[cfg(debug_assertions)]
     let corrector = debug_corrector::DebugCorrector::new(routed_corrector);
     #[cfg(not(debug_assertions))]
@@ -442,6 +478,67 @@ async fn serve(
         install_send,
     );
     let _ = refresh_rewrite(&view, &platform, &rewriter, &shared_config).await;
+    // Publish live local model download progress to Settings, log lifecycle events once for
+    // both Settings-initiated and Rewrite-initiated downloads, and warm up once complete.
+    if let Some(mut download_rx) = rewriter.subscribe_local_download() {
+        let view = view.clone();
+        let rewriter = rewriter.clone();
+        let log = log.clone();
+        tokio::spawn(async move {
+            let mut last_percent: Option<u64> = None;
+            let mut started_logged = false;
+            while download_rx.changed().await.is_ok() {
+                let snapshot = *download_rx.borrow_and_update();
+                if let DownloadSnapshot::Running(progress) = snapshot {
+                    if !started_logged {
+                        started_logged = true;
+                        log.record(
+                            Level::Info,
+                            EventCode::Download,
+                            &[Field::result(Outcome::Started)],
+                        );
+                    }
+                    let percent = progress.done * 100 / progress.total.max(1);
+                    if last_percent == Some(percent) && progress.done > 0 {
+                        continue;
+                    }
+                    last_percent = Some(percent);
+                } else {
+                    last_percent = None;
+                    started_logged = false;
+                }
+                {
+                    let (installed, bytes) = rewriter.local_status();
+                    let mut info = view.lock().unwrap();
+                    info.rewrite.model_installed = installed;
+                    info.rewrite.model_bytes = bytes;
+                    info.rewrite.download = rewrite_page::download_state(snapshot);
+                    gram_shell::publish_settings(info.clone());
+                }
+                match snapshot {
+                    DownloadSnapshot::Done => {
+                        log.record(
+                            Level::Info,
+                            EventCode::Download,
+                            &[Field::result(Outcome::Ok)],
+                        );
+                        rewriter.warm_up().await;
+                    }
+                    DownloadSnapshot::Failed(error) => {
+                        log.record(
+                            Level::Error,
+                            EventCode::Download,
+                            &[
+                                Field::kind(Kind::Download(error)),
+                                Field::result(Outcome::Failed),
+                            ],
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        });
+    }
     // As gram starts at login, load the local model, if it is downloaded and chosen, so the
     // first Rewrite does not wait for it. (After the initial config snapshot is loaded.)
     tokio::spawn({
@@ -744,13 +841,16 @@ async fn refresh_rewrite(
     shared_config: &SharedConfig,
 ) -> Result<(), String> {
     let fields = shared_config.get().rewrite;
-    let (installed, bytes) = rewriter.local_status();
-    let rewrite = rewrite_page::view(platform, &fields, installed, bytes, |name| {
+    let mut rewrite = rewrite_page::view(platform, &fields, false, 0, |name| {
         env::var(name).is_ok_and(|value| !value.trim().is_empty())
     })
     .await
     .map_err(|error| error.to_string())?;
     let mut info = view.lock().unwrap();
+    let (installed, bytes) = rewriter.local_status();
+    rewrite.model_installed = installed;
+    rewrite.model_bytes = bytes;
+    rewrite.download = rewrite_page::download_state(rewriter.local_download_snapshot());
     info.rewrite = rewrite;
     gram_shell::publish_settings(info.clone());
     Ok(())

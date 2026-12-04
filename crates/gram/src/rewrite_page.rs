@@ -10,12 +10,14 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use gram_core::{ApiKeys, KEYRING_STORED, KeyedProvider, PlatformAdapter, platform::PlatformError};
-use gram_shell::{RewriteChoice, RewriteView, SettingsChange};
+use gram_core::{
+    ApiKeys, DownloadError, KEYRING_STORED, KeyedProvider, PlatformAdapter, platform::PlatformError,
+};
+use gram_shell::{LocalDownloadState, RewriteChoice, RewriteView, SettingsChange};
 
 use crate::{
     config::{self, RewriteFields},
-    provider::ConfiguredRewriter,
+    provider::{ConfiguredRewriter, local::DownloadSnapshot},
 };
 
 /// Keys already read for a Rewrite. A lookup reads the keyring or the file the first
@@ -101,6 +103,26 @@ fn keyed(choice: RewriteChoice) -> Option<KeyedProvider> {
     })
 }
 
+/// Convert the local download hub's snapshot into the Settings UI state.
+pub fn download_state(snapshot: DownloadSnapshot) -> LocalDownloadState {
+    match snapshot {
+        DownloadSnapshot::Idle | DownloadSnapshot::Done => LocalDownloadState::Idle,
+        DownloadSnapshot::Running(progress) => LocalDownloadState::Downloading {
+            done: progress.done,
+            total: progress.total,
+        },
+        DownloadSnapshot::Failed(error) => match error {
+            DownloadError::Cancelled => LocalDownloadState::Idle,
+            DownloadError::Mismatch => {
+                LocalDownloadState::Failed("Model download failed its SHA-256 check.".into())
+            }
+            DownloadError::Failed => LocalDownloadState::Failed(
+                "Model download failed. Check your connection and try again.".into(),
+            ),
+        },
+    }
+}
+
 /// What the Rewrite page shows. `env_set` reports whether that variable is set to a
 /// non-empty value. It does not receive the value, and the view never contains a key.
 pub async fn view<P: PlatformAdapter + Clone>(
@@ -163,6 +185,11 @@ pub async fn apply<P: PlatformAdapter + Clone>(
         }
         SettingsChange::StoreApiKeyInFile(provider, key) => {
             store_key(provider, &key, true, platform, cache).await
+        }
+        SettingsChange::DownloadLocalModel => rewriter.start_local_download(),
+        SettingsChange::CancelLocalModelDownload => {
+            rewriter.cancel_local_download();
+            Ok(())
         }
         SettingsChange::DeleteLocalModel => rewriter.delete_local_model(),
         other => config::save(config_path, other).map_err(|error| error.to_string()),

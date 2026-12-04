@@ -236,7 +236,7 @@ async fn configured_provider_auth_failure_keeps_the_request_and_key_out_of_the_l
     server.await.unwrap();
 
     let log = fs::read_to_string(path).unwrap();
-    assert!(log.contains("DEBUG provider flow=rewrite provider=openai result=started"));
+    assert!(log.contains("INFO provider flow=rewrite provider=openai result=started"));
     assert!(log.contains("ERROR provider flow=rewrite kind=auth"));
     assert!(!log.contains(WORD));
     assert!(!log.contains(KEY));

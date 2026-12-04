@@ -115,12 +115,18 @@ asks and never downloads.
 
 **Download.** gram fetches two files over HTTPS, the pinned Qwen3.5-0.8B Q4_K_M GGUF (532,517,120
 bytes) from Hugging Face and the pinned llama.cpp b12867 Vulkan release archive (37,437,143
-bytes) from GitHub. Each file is written to a temporary file and checked against its size and
-SHA-256 before it is moved into place, and the archive is unpacked only after its check. A
-mismatch shows "Model download failed its SHA-256 check" and discards the file. Esc (or moving to
-another field) cancels and removes the partial file. When the download ends, gram runs the
-Rewrite you asked for without another key press. A file that is already in place is kept, so a
-second try fetches only what is missing.
+bytes) from GitHub (about 570 MB total). You can start the download from **Settings → Rewrite**
+(or **Settings → General** when **Local LLM** is selected) or by pressing Enter on the first
+Rewrite card. Each file is written to a temporary file and checked against its size and SHA-256
+before it is moved into place, and the archive is unpacked only after its check. A mismatch shows
+"Model download failed its SHA-256 check" and discards the file.
+
+Downloads run in the daemon background so focusing another field or closing Settings only detaches
+the view—progress continues in Settings, and pressing the Rewrite key again re-attaches directly
+to the live progress card. Pressing Esc on the downloading card or clicking **Cancel** in Settings
+aborts the transfer and removes temporary files. When a download finishes while the Rewrite card
+is attached, gram runs the Rewrite you asked for without another key press. A file that is already
+in place is kept, so a second try fetches only what is missing.
 
 Files live under `$XDG_DATA_HOME/gram/rewrite/` (`~/.local/share/gram/rewrite/`): the model in
 `models/<revision>/` and the runtime in `runtime/llama-b12867-vulkan/`. They never go in git.

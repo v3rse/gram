@@ -1,8 +1,11 @@
 //! Settings → Rewrite: the Provider, its key, and the local model's files.
 
-use rune::{Color, El, ScrollSpec, Tx, col, row, text};
+use rune::{Color, El, ScrollSpec, Tx, col, el, row, text};
 
-use super::{DESCRIPTION, ITEM_TITLE, Model, Palette, RewriteChoice, UI, button, pages};
+use super::{
+    DESCRIPTION, ITEM_TITLE, LocalDownloadState, Model, Palette, RewriteChoice, UI, button,
+    download_progress_bar, format_download_progress, pages, primary_button,
+};
 
 pub(super) fn page(model: &Model, p: Palette) -> El {
     let provider = model.info.rewrite.provider;
@@ -66,32 +69,123 @@ fn providers(model: &Model, p: Palette) -> El {
 fn local_model(model: &Model, p: Palette) -> El {
     let view = &model.info.rewrite;
     let present = view.model_installed || view.model_bytes > 0;
-    let status = if !present {
-        "Not downloaded".to_owned()
-    } else if view.model_installed {
-        format!("Ready · {:.1} MB", megabytes(view.model_bytes))
-    } else {
-        format!("On this computer · {:.1} MB", megabytes(view.model_bytes))
+    let mut control = row().gap(12.0).items_center();
+    let extra = match &view.download {
+        LocalDownloadState::Downloading { done, total } if !view.model_installed => {
+            let status = if *total > 0 {
+                format!("{}%", view.download.percent())
+            } else {
+                "Starting…".to_owned()
+            };
+            control = control
+                .child(text(status).key("model-status").font(UI).color(p.text))
+                .child(button(
+                    p,
+                    "cancel-download".into(),
+                    "Cancel",
+                    |model: &mut Model, _: &mut Tx| model.cancel_local_model_download(),
+                ));
+            Some(
+                row()
+                    .key("model-download-progress")
+                    .pb(10.0)
+                    .gap(12.0)
+                    .items_center()
+                    .child(download_progress_bar(p, *done, *total))
+                    .child(
+                        text(format_download_progress(*done, *total))
+                            .font(DESCRIPTION)
+                            .color(p.muted),
+                    ),
+            )
+        }
+        LocalDownloadState::Failed(message) if !view.model_installed => {
+            control = control
+                .child(
+                    text("Download failed")
+                        .key("model-status")
+                        .font(UI)
+                        .color(p.danger),
+                )
+                .child(primary_button(
+                    p,
+                    "download-model".into(),
+                    "Retry download",
+                    |model: &mut Model, _: &mut Tx| model.download_local_model(),
+                ));
+            if present {
+                control = control.child(button(
+                    p,
+                    "delete-model".into(),
+                    "Delete model",
+                    |model: &mut Model, _: &mut Tx| model.delete_local_model(),
+                ));
+            }
+            Some(
+                col().pb(10.0).child(
+                    text(message.clone())
+                        .key("model-download-error")
+                        .font(DESCRIPTION)
+                        .color(p.danger)
+                        .wrap(),
+                ),
+            )
+        }
+        _ => {
+            let status = if !present {
+                "Not downloaded".to_owned()
+            } else if view.model_installed {
+                format!("Ready · {:.1} MB", megabytes(view.model_bytes))
+            } else {
+                format!("On this computer · {:.1} MB", megabytes(view.model_bytes))
+            };
+            control = control.child(text(status).key("model-status").font(UI).color(p.text));
+            if !view.model_installed {
+                control = control.child(primary_button(
+                    p,
+                    "download-model".into(),
+                    "Download model",
+                    |model: &mut Model, _: &mut Tx| model.download_local_model(),
+                ));
+            }
+            if present {
+                control = control.child(button(
+                    p,
+                    "delete-model".into(),
+                    "Delete model",
+                    |model: &mut Model, _: &mut Tx| model.delete_local_model(),
+                ));
+            }
+            None
+        }
     };
-    let mut control = row()
-        .gap(12.0)
-        .items_center()
-        .child(text(status).key("model-status").font(UI).color(p.text));
-    if present {
-        control = control.child(button(
-            p,
-            "delete-model".into(),
-            "Delete model",
-            |model: &mut Model, _: &mut Tx| model.delete_local_model(),
-        ));
+    let mut section = col().key("local-model").child(
+        row()
+            .min_h(60.0)
+            .py(8.0)
+            .items_center()
+            .justify_between()
+            .gap(24.0)
+            .child(
+                col()
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .gap(2.0)
+                    .child(text("Local model").font(ITEM_TITLE).color(p.text))
+                    .child(
+                        text("Qwen3.5-0.8B and runtime (~570 MB), runs offline on this computer.")
+                            .font(DESCRIPTION)
+                            .color(p.faint)
+                            .wrap(),
+                    ),
+            )
+            .child(control),
+    );
+    if let Some(extra) = extra {
+        section = section.child(extra);
     }
-    super::setting_row(
-        p,
-        "local-model",
-        "Local model",
-        "Qwen3.5-0.8B, downloaded only after you agree.",
-        control,
-    )
+    section.child(el().h(1.0).fill(p.border).a11y_hidden())
 }
 
 fn megabytes(bytes: u64) -> f64 {

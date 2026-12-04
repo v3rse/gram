@@ -1228,3 +1228,137 @@ async fn a_corrupt_runtime_library_is_removed_and_never_started() {
     assert!(provider.download_offer().is_some());
     assert_eq!(launcher.launches.load(Ordering::SeqCst), 0);
 }
+
+#[tokio::test]
+async fn persistent_download_survives_dropped_subscriber_and_reattaches_while_cancel_aborts() {
+    let files = Files::new();
+    let (base, _stub) = stub(files.routes()).await;
+    let assets = files.assets(&base);
+    let launcher = FakeLauncher::new();
+    let clock = FakeClock::default();
+    let provider = LocalProvider::new(assets, launcher.clone(), clock.clone());
+
+    // Attach first subscriber, read initial progress, then drop it (simulating focus change).
+    let mut first = provider.download();
+    let first_item = timeout(LIMIT, first.next()).await.unwrap();
+    assert!(matches!(first_item, Some(Ok(_))), "{first_item:?}");
+    drop(first);
+
+    // Re-attach a second subscriber: the background task keeps running and finishes cleanly.
+    let rest: Vec<_> = timeout(LIMIT, provider.download().collect::<Vec<_>>())
+        .await
+        .unwrap();
+    assert!(rest.iter().all(Result::is_ok), "{rest:?}");
+    assert!(provider.assets().installed());
+    assert_eq!(provider.download_progress(), None);
+
+    // Explicit cancel aborts a stalled background download and cleans up partial files.
+    let stalled_files = Files::new();
+    let (stall_base, _stall_stub) = stub(vec![
+        (
+            "/runtime.tar.gz",
+            Body::Whole(stalled_files.runtime.clone()),
+        ),
+        (
+            "/model.gguf",
+            Body::Stall(stalled_files.model.clone(), 2 * 1024 * 1024),
+        ),
+    ])
+    .await;
+    let stalled_provider = LocalProvider::new(stalled_files.assets(&stall_base), launcher, clock);
+    stalled_provider.start_download();
+    let mut sub = stalled_provider.subscribe_download();
+    let runtime_len = stalled_files.runtime.len() as u64;
+    timeout(LIMIT, async {
+        loop {
+            if let gram::provider::local::DownloadSnapshot::Running(progress) = *sub.borrow()
+                && progress.done > runtime_len
+            {
+                break;
+            }
+            sub.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    assert!(stalled_provider.download_progress().is_some());
+    stalled_provider.cancel_download();
+    assert_eq!(stalled_provider.download_progress(), None);
+    assert_eq!(
+        stalled_provider.download_snapshot(),
+        gram::provider::local::DownloadSnapshot::Idle
+    );
+    // Give the aborted task a moment to run its drop cleanup for the temporary model file.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!stalled_provider.assets().model_path().exists());
+    let mut left = files_under(stalled_files.root.path());
+    left.sort();
+    let mut expected_runtime = vec![
+        stalled_provider.assets().server_binary(),
+        stalled_provider
+            .assets()
+            .server_binary()
+            .with_file_name("libllama.so"),
+        stalled_provider
+            .assets()
+            .server_binary()
+            .with_file_name(".gram-runtime.json"),
+    ];
+    expected_runtime.sort();
+    assert_eq!(
+        left, expected_runtime,
+        "cancelling removes all temporary download files"
+    );
+
+    // Cancel an actively running task followed immediately by a restart: the old task's
+    // drop guard must not reset or fail the newly started download.
+    let restart_files = Files::new();
+    let (restart_base, _restart_stub) = stub(vec![
+        (
+            "/runtime.tar.gz",
+            Body::Whole(restart_files.runtime.clone()),
+        ),
+        (
+            "/model.gguf",
+            Body::Stall(restart_files.model.clone(), 2 * 1024 * 1024),
+        ),
+    ])
+    .await;
+    let restart_provider = LocalProvider::new(
+        restart_files.assets(&restart_base),
+        FakeLauncher::new(),
+        FakeClock::default(),
+    );
+    restart_provider.start_download();
+    let mut restart_sub = restart_provider.subscribe_download();
+    let restart_runtime_len = restart_files.runtime.len() as u64;
+    timeout(LIMIT, async {
+        loop {
+            if let gram::provider::local::DownloadSnapshot::Running(progress) =
+                *restart_sub.borrow()
+                && progress.done > restart_runtime_len
+            {
+                break;
+            }
+            restart_sub.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    // Now the first task IS running with its drop guard live: cancel and immediately start a
+    // second download without yielding in between.
+    restart_provider.cancel_download();
+    let mut second = restart_provider.download();
+    let first_of_second = timeout(LIMIT, second.next()).await.unwrap();
+    assert!(
+        matches!(first_of_second, Some(Ok(_))),
+        "restarted download must stay Running, got {first_of_second:?}"
+    );
+    // Let the aborted first task finish dropping and verify the second download is still active.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(
+        restart_provider.download_progress().is_some(),
+        "old task's drop guard must not reset the restarted download"
+    );
+    restart_provider.cancel_download();
+}
