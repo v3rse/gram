@@ -673,6 +673,127 @@ async fn rich_contenteditable_embedded_objects_match_surrounding_text_by_segment
 }
 
 #[tokio::test]
+async fn multi_block_rich_contenteditable_matches_active_paragraph_on_newline_boundaries() {
+    let Some(session) = session().await else {
+        return;
+    };
+    let context = Context::open(&session.app).await;
+    // SurroundingText sends the whole multi-paragraph editor while AT-SPI exposes
+    // only the active `<p>` node `"We was waiting here."` (20 chars).
+    let whole = "teh dog and recieve it\n\nWe was waiting here.";
+    context.show(SURROUNDING_TEXT, whole, 30, 27).await;
+    let addon = Addon::connect(&session.daemon).await.unwrap();
+    let token = addon.begin_write().await.unwrap();
+    let mut commits = context.proxy.receive_signal("CommitString").await.unwrap();
+
+    // Active second paragraph: AT-SPI 3..6 ("was"), SurroundingText 27..30 ("was").
+    assert!(
+        try_commit(&addon, token, 1, "We was waiting here.", 3..6, "were")
+            .await
+            .unwrap()
+    );
+    let signal = commits.next().await.unwrap();
+    assert_eq!(signal.body().deserialize::<String>().unwrap(), "were");
+
+    // Active first paragraph followed by `\n\n` and a second paragraph.
+    let rev = addon.write_revision(token).await.unwrap();
+    context
+        .show(
+            SURROUNDING_TEXT,
+            "teh dog and recieve it\n\nWe were waiting here.",
+            3,
+            0,
+        )
+        .await;
+    assert!(
+        try_commit(
+            &addon,
+            token,
+            rev + 1,
+            "teh dog and recieve it",
+            0..3,
+            "The"
+        )
+        .await
+        .unwrap()
+    );
+    let signal = commits.next().await.unwrap();
+    assert_eq!(signal.body().deserialize::<String>().unwrap(), "The");
+
+    // Single `<div>` block with trailing newline in SurroundingText.
+    let rev = addon.write_revision(token).await.unwrap();
+    context.show(SURROUNDING_TEXT, "teh dog\n", 3, 0).await;
+    assert!(
+        try_commit(&addon, token, rev + 1, "teh dog", 0..3, "The")
+            .await
+            .unwrap()
+    );
+    let signal = commits.next().await.unwrap();
+    assert_eq!(signal.body().deserialize::<String>().unwrap(), "The");
+
+    // Refuses a non-newline boundary (prevents matching a repeated phrase inside one block).
+    let rev = addon.write_revision(token).await.unwrap();
+    context
+        .show(SURROUNDING_TEXT, "prefix We was waiting here.", 13, 10)
+        .await;
+    assert!(
+        !try_commit(&addon, token, rev + 1, "We was waiting here.", 3..6, "were")
+            .await
+            .unwrap()
+    );
+    no_commit(&mut commits).await;
+
+    // Refuses matching a single multiline field at the wrong line even when separated by `\n`.
+    let rev = addon.write_revision(token).await.unwrap();
+    context.show(SURROUNDING_TEXT, "teh\nteh", 7, 4).await;
+    assert!(
+        !try_commit(&addon, token, rev + 1, "teh\nteh", 0..3, "the")
+            .await
+            .unwrap()
+    );
+    no_commit(&mut commits).await;
+
+    // Clipped multi-block SurroundingText (>= 3500 bytes) matches the active block.
+    let rev = addon.write_revision(token).await.unwrap();
+    let prefix = "a".repeat(3600);
+    let clipped = format!("{prefix}\nWe was waiting here.");
+    let sel_start = (prefix.len() + 1 + 3) as u32;
+    context
+        .show(SURROUNDING_TEXT, &clipped, sel_start + 3, sel_start)
+        .await;
+    assert!(
+        try_commit(&addon, token, rev + 1, "We was waiting here.", 3..6, "were")
+            .await
+            .unwrap()
+    );
+    let signal = commits.next().await.unwrap();
+    assert_eq!(signal.body().deserialize::<String>().unwrap(), "were");
+
+    // Truncated AT-SPI window (start > 0) inside a multi-block SurroundingText.
+    let rev = addon.write_revision(token).await.unwrap();
+    let long_block_whole = "header\n0123456789 We was waiting here.\nfooter";
+    context
+        .show(SURROUNDING_TEXT, long_block_whole, 24, 21)
+        .await;
+    assert!(
+        addon
+            .try_commit(&CommitRequest {
+                token,
+                min_revision: rev + 1,
+                count: 31,
+                start: 11,
+                range: 14..17,
+                expected: "We was waiting here.",
+                replacement: "were",
+            })
+            .await
+            .unwrap()
+    );
+    let signal = commits.next().await.unwrap();
+    assert_eq!(signal.body().deserialize::<String>().unwrap(), "were");
+}
+
+#[tokio::test]
 async fn text_with_no_surrounding_text_is_never_written() {
     let Some(session) = session().await else {
         return;

@@ -8,6 +8,8 @@ use crate::setup::{SetupReport, StepReport, StepState};
 
 /// The sentence in the practice field. It holds two seeded mistakes.
 pub const PRACTICE_TEXT: &str = "Keep teh dog runing today.";
+/// The expected sentence after gram fixes [`PRACTICE_TEXT`].
+pub const PRACTICE_FIXED: &str = "Keep the dog running today.";
 
 /// An open app that needs one restart before gram can read it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,6 +45,13 @@ impl SetupGuide {
             self.index = 0;
         } else {
             self.index += 1;
+        }
+    }
+
+    /// Move to the previous step while in first-run mode.
+    pub fn back(&mut self) {
+        if !self.completed && self.index > 0 {
+            self.index -= 1;
         }
     }
 }

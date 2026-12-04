@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use atspi_proxies::registry::RegistryProxy;
+use atspi_proxies::{accessible::AccessibleProxy, common::State, registry::RegistryProxy};
 use futures::{StreamExt, stream};
 use gram_core::{
     Invalidation,
@@ -16,21 +16,34 @@ use zbus::{
 use crate::atspi::unavailable;
 
 const OBJECT_EVENTS: &str = "org.a11y.atspi.Event.Object";
+/// Maximum parent hops when verifying that a rich-text child (`<p>` / `<div>`) belongs
+/// to the currently focused editable container.
+const MAX_DESCENDANT_DEPTH: usize = 8;
 
-/// The object that last gained focus, as its bus name and path. `None` until the
-/// first focus event.
+/// An AT-SPI object as its bus name and object path.
 #[derive(Clone, PartialEq, Eq)]
 struct Source {
     sender: OwnedUniqueName,
     path: String,
 }
 
-/// Ask the accessibility registry for text and focus events and turn them into
+#[derive(Default)]
+struct FocusState {
+    /// The object that last gained `State::Focused`. `None` until the first focus event.
+    focused: Option<Source>,
+    /// The last verified editable descendant of `focused` (such as an active `<p>` inside
+    /// a `contenteditable` editor), cached so typing there avoids repeated parent lookups.
+    active_descendant: Option<Source>,
+}
+
+/// Ask the accessibility registry for text, caret and focus events and turn them into
 /// `Focus` and `Text` invalidations.
 ///
-/// Text events reach the stream only from the focused object, so background text
-/// changes in a page or chat window do not wake gram. The event body is never read:
-/// a text-changed signal carries the typed text, and gram does not need it.
+/// Text events reach the stream only from the focused object or an editable descendant
+/// of it (such as a `<p>` inside a rich `contenteditable` editor), so background text
+/// changes in a page or chat window do not wake gram. Caret moves between editable
+/// descendants of the focused container emit `Invalidation::Focus`. No event body is
+/// read for text or caret signals, so typed text never enters this module.
 ///
 /// The registry keeps this watch's registrations for as long as `bus` stays open, so the
 /// stream owns the connection and drops it with the watch.
@@ -40,20 +53,28 @@ pub(crate) async fn watch(bus: Connection) -> PlatformResult<EventStream<Invalid
         .build()
         .await
         .map_err(unavailable)?;
-    for event in ["object:text-changed", "object:state-changed"] {
+    for event in [
+        "object:text-changed",
+        "object:text-caret-moved",
+        "object:state-changed",
+    ] {
         registry.register_event(event).await.map_err(unavailable)?;
     }
     let texts = signals(&bus, "TextChanged").await?;
+    let carets = signals(&bus, "TextCaretMoved").await?;
     let states = signals(&bus, "StateChanged").await?;
 
-    let focused = Arc::new(Mutex::new(None::<Source>));
+    let state = Arc::new(Mutex::new(FocusState::default()));
     let events = stream::select(
-        texts.map(|message| (Kind::Text, message)),
+        stream::select(
+            texts.map(|message| (Kind::Text, message)),
+            carets.map(|message| (Kind::Caret, message)),
+        ),
         states.map(|message| (Kind::State, message)),
     )
     .filter_map(move |(kind, message)| {
-        let _bus = &bus;
-        let focused = focused.clone();
+        let bus = bus.clone();
+        let state = state.clone();
         async move {
             let message = message.ok()?;
             let header = message.header();
@@ -63,19 +84,72 @@ pub(crate) async fn watch(bus: Connection) -> PlatformResult<EventStream<Invalid
             };
             match kind {
                 Kind::Text => {
-                    let focused = focused.lock().unwrap();
-                    (focused.as_ref().is_none_or(|focused| *focused == source))
-                        .then_some(Invalidation::Text)
+                    let candidate_parent = {
+                        let guard = state.lock().unwrap();
+                        match &guard.focused {
+                            None => return Some(Invalidation::Text),
+                            Some(focused) if *focused == source => {
+                                return Some(Invalidation::Text);
+                            }
+                            Some(_) if guard.active_descendant.as_ref() == Some(&source) => {
+                                return Some(Invalidation::Text);
+                            }
+                            Some(focused) if focused.sender == source.sender => focused.clone(),
+                            Some(_) => return None,
+                        }
+                    };
+                    if is_editable_descendant(&bus, &source, &candidate_parent).await {
+                        let mut guard = state.lock().unwrap();
+                        if guard.focused.as_ref() == Some(&candidate_parent) {
+                            guard.active_descendant = Some(source);
+                            return Some(Invalidation::Text);
+                        }
+                    }
+                    None
+                }
+                Kind::Caret => {
+                    let candidate_parent = {
+                        let guard = state.lock().unwrap();
+                        match &guard.focused {
+                            Some(focused)
+                                if focused.sender == source.sender
+                                    && *focused != source
+                                    && guard.active_descendant.as_ref() != Some(&source) =>
+                            {
+                                focused.clone()
+                            }
+                            _ => return None,
+                        }
+                    };
+                    if is_editable_descendant(&bus, &source, &candidate_parent).await {
+                        let mut guard = state.lock().unwrap();
+                        if guard.focused.as_ref() == Some(&candidate_parent)
+                            && guard.active_descendant.as_ref() != Some(&source)
+                        {
+                            guard.active_descendant = Some(source);
+                            return Some(Invalidation::Focus);
+                        }
+                    }
+                    None
                 }
                 Kind::State => {
                     // Only the first two fields: the state's name and whether it is set.
-                    let (state, set) = state_change(&message)?;
-                    let mut focused = focused.lock().unwrap();
-                    match state.as_str() {
-                        "focused" if set => *focused = Some(source),
-                        "focused" if focused.as_ref() == Some(&source) => *focused = None,
+                    let (name, set) = state_change(&message)?;
+                    let mut guard = state.lock().unwrap();
+                    match name.as_str() {
+                        "focused" if set => {
+                            guard.focused = Some(source);
+                            guard.active_descendant = None;
+                        }
+                        "focused" if guard.focused.as_ref() == Some(&source) => {
+                            guard.focused = None;
+                            guard.active_descendant = None;
+                        }
                         // A window losing focus moves focus away from its field, too.
-                        "active" if !set => *focused = None,
+                        "active" if !set => {
+                            guard.focused = None;
+                            guard.active_descendant = None;
+                        }
                         "focused" | "active" => {}
                         _ => return None,
                     }
@@ -87,9 +161,58 @@ pub(crate) async fn watch(bus: Connection) -> PlatformResult<EventStream<Invalid
     Ok(events.boxed())
 }
 
+async fn is_editable_descendant(bus: &Connection, child: &Source, ancestor: &Source) -> bool {
+    if child.sender != ancestor.sender {
+        return false;
+    }
+    let Ok(proxy) = AccessibleProxy::builder(bus)
+        .destination(child.sender.clone())
+        .and_then(|builder| builder.path(child.path.clone()))
+    else {
+        return false;
+    };
+    let Ok(proxy) = proxy.cache_properties(CacheProperties::No).build().await else {
+        return false;
+    };
+    let Ok(states) = proxy.get_state().await else {
+        return false;
+    };
+    if !states.contains(State::Editable) || states.contains(State::ReadOnly) {
+        return false;
+    }
+    let mut current_path = child.path.clone();
+    for _ in 0..MAX_DESCENDANT_DEPTH {
+        let Ok(node) = AccessibleProxy::builder(bus)
+            .destination(child.sender.clone())
+            .and_then(|builder| builder.path(current_path.clone()))
+        else {
+            return false;
+        };
+        let Ok(node) = node.cache_properties(CacheProperties::No).build().await else {
+            return false;
+        };
+        let Ok(parent) = node.parent().await else {
+            return false;
+        };
+        if parent.is_null() {
+            return false;
+        }
+        let parent_path = parent.path_as_str();
+        if parent_path == ancestor.path {
+            return true;
+        }
+        if parent_path == current_path {
+            return false;
+        }
+        current_path = parent_path.to_owned();
+    }
+    false
+}
+
 #[derive(Clone, Copy)]
 enum Kind {
     Text,
+    Caret,
     State,
 }
 

@@ -7,18 +7,18 @@
 
 mod pages;
 mod rewrite;
+mod setup;
 
 use std::{
+    collections::HashSet,
     fmt,
     sync::{Arc, LazyLock, Mutex},
     time::Duration,
 };
 
-use gram_core::setup::StepState;
 use gram_core::{Config, Pause, SetupView};
 use rune::{
-    AppSpec, Color, Cx, El, ScrollSpec, TextEdit, TextStyle, Tx, col, color::srgb_decode, el, row,
-    text, text_input,
+    AppSpec, Color, Cx, El, TextEdit, TextStyle, Tx, col, color::srgb_decode, el, row, text,
 };
 
 /// One gram key as read back from the system, for the General page.
@@ -204,6 +204,7 @@ pub struct ShownChange {
 pub enum SetupAction {
     Fix(String),
     Advance,
+    Back,
     /// `seq` is the prompt that was on screen when the button was drawn.
     Allow(u64),
     Decline(u64),
@@ -419,6 +420,10 @@ pub(crate) struct Model {
     pub(crate) picking: bool,
     /// Waiting for explicit user confirmation to save an API key in the plaintext file fallback.
     pub(crate) confirm_file_key: bool,
+    /// Setup step IDs whose "Technical details" block is currently expanded.
+    pub(crate) expanded_details: HashSet<String>,
+    /// Setup step IDs where the user clicked Fix, so a failed or declined fix shows why.
+    pub(crate) attempted_fix: HashSet<String>,
 }
 
 impl Model {
@@ -442,6 +447,8 @@ impl Model {
             list_error: None,
             picking: false,
             confirm_file_key: false,
+            expanded_details: HashSet::new(),
+            attempted_fix: HashSet::new(),
         }
     }
 
@@ -686,15 +693,22 @@ fn poll(model: &mut Model, _: f64, tx: &mut Tx) -> bool {
 pub(crate) struct Palette {
     pub(crate) sidebar: Color,
     pub(crate) panel: Color,
+    pub(crate) surface: Color,
+    pub(crate) input_bg: Color,
     pub(crate) text: Color,
     pub(crate) muted: Color,
     pub(crate) faint: Color,
     pub(crate) border: Color,
     pub(crate) accent: Color,
+    pub(crate) accent_hover: Color,
     pub(crate) accent_text: Color,
     pub(crate) selected: Color,
     pub(crate) off: Color,
     pub(crate) danger: Color,
+    pub(crate) success: Color,
+    pub(crate) success_bg: Color,
+    pub(crate) warning: Color,
+    pub(crate) warning_bg: Color,
 }
 
 fn rgb(hex: u32) -> Color {
@@ -718,29 +732,43 @@ impl Palette {
             Self {
                 sidebar: rgb(0x080808),
                 panel: rgb(0x161616),
+                surface: rgb(0x1E1E1E),
+                input_bg: rgb(0x111111),
                 text: rgb(0xFAFAFA),
                 muted: rgb(0xAEAEAE),
                 faint: rgb(0x808080),
                 border: rgba(0xFFFFFF, 0.10),
                 accent: rgb(0x3B5CF6),
+                accent_hover: rgb(0x4C6CF8),
                 accent_text: rgb(0xA2BCFF),
                 selected: rgba(0xFFFFFF, 0.07),
                 off: rgba(0xFFFFFF, 0.18),
                 danger: rgb(0xF17471),
+                success: rgb(0x34C759),
+                success_bg: rgba(0x34C759, 0.14),
+                warning: rgb(0xF5A623),
+                warning_bg: rgba(0xF5A623, 0.14),
             }
         } else {
             Self {
                 sidebar: rgb(0xFAFAFA),
                 panel: rgb(0xFFFFFF),
+                surface: rgb(0xF5F5F7),
+                input_bg: rgb(0xFFFFFF),
                 text: rgb(0x161616),
                 muted: rgb(0x5C5C5C),
                 faint: rgb(0x808080),
                 border: rgba(0x000000, 0.10),
                 accent: rgb(0x3B5CF6),
+                accent_hover: rgb(0x2F4EE0),
                 accent_text: rgb(0x3B5CF6),
                 selected: rgba(0x000000, 0.06),
                 off: rgba(0x000000, 0.20),
                 danger: rgb(0xB82D35),
+                success: rgb(0x1A7F37),
+                success_bg: rgba(0x1A7F37, 0.10),
+                warning: rgb(0x9A6700),
+                warning_bg: rgba(0x9A6700, 0.12),
             }
         }
     }
@@ -790,6 +818,7 @@ fn sidebar(current: Page, attention: bool, p: Palette) -> El {
                 .focusable(true)
                 .h(32.0)
                 .px(12.0)
+                .gap(8.0)
                 .items_center()
                 .radius(6.0)
                 .fill(if selected {
@@ -871,7 +900,7 @@ fn content(model: &Model, p: Palette) -> El {
         Page::Dictionary => pages::dictionary(model, p),
         Page::About => pages::about(p),
         Page::Rewrite => rewrite::page(model, p),
-        Page::Setup => setup_page(model, p),
+        Page::Setup => setup::page(model, p),
     })
 }
 
@@ -1099,6 +1128,32 @@ fn button(
         .child(text(label.to_owned()).font(UI).color(p.text).a11y_hidden())
 }
 
+fn primary_button(
+    p: Palette,
+    key: String,
+    label: &str,
+    on_press: impl Fn(&mut Model, &mut Tx) + 'static,
+) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .h(30.0)
+        .px(14.0)
+        .items_center()
+        .radius(6.0)
+        .fill(p.accent)
+        .hover(p.accent_hover)
+        .on_press_tx(on_press)
+        .child(
+            text(label.to_owned())
+                .font(UI)
+                .color(rgb(0xFFFFFF))
+                .a11y_hidden(),
+        )
+}
+
 fn setting_row(p: Palette, key: &str, title: &str, description: &str, control: El) -> El {
     col()
         .key(key)
@@ -1121,201 +1176,6 @@ fn setting_row(p: Palette, key: &str, title: &str, description: &str, control: E
                 .child(control),
         )
         .child(el().h(1.0).fill(p.border).a11y_hidden())
-}
-
-fn setup_page(model: &Model, p: Palette) -> El {
-    let view = &model.info.setup;
-    let mut column = col()
-        .key("setup")
-        .gap(16.0)
-        .grow(1.0)
-        .min_h(0.0)
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        });
-    if !model.info.setup_changes.is_empty() {
-        column = column.child(setup_changes(model, p));
-    }
-    if view.steps.is_empty() {
-        return column.child(
-            text("Checking setup.")
-                .key("setup-status")
-                .font(UI)
-                .color(p.muted),
-        );
-    }
-    if view.guided {
-        if let Some(step) = view.focused_step() {
-            column = column.child(setup_step(model, p, step, true));
-        }
-    } else {
-        column = column.children(
-            view.steps
-                .iter()
-                .map(|step| setup_step(model, p, step, false)),
-        );
-    }
-    column
-}
-
-fn setup_changes(model: &Model, p: Palette) -> El {
-    let mut column = col().key("setup-changes").gap(8.0);
-    for (index, change) in model.info.setup_changes.iter().enumerate() {
-        let mut block = col().key(format!("change-{index}")).gap(2.0);
-        if let Some(path) = &change.path {
-            block = block.child(
-                text(path.clone())
-                    .key(format!("change-{index}-path"))
-                    .font(DESCRIPTION)
-                    .color(p.faint),
-            );
-        }
-        block = block.child(
-            text(change.preview.clone())
-                .key(format!("change-{index}-preview"))
-                .font(UI)
-                .color(p.text),
-        );
-        column = column.child(block);
-    }
-    if let Some(seq) = model
-        .info
-        .setup_changes
-        .iter()
-        .rev()
-        .find(|change| change.needs_yes)
-        .map(|change| change.seq)
-    {
-        column = column.child(
-            row()
-                .gap(8.0)
-                .child(button(p, "setup-allow".into(), "Allow", move |model, _| {
-                    model.setup_action(SetupAction::Allow(seq))
-                }))
-                .child(button(
-                    p,
-                    "setup-decline".into(),
-                    "Not now",
-                    move |model, _| model.setup_action(SetupAction::Decline(seq)),
-                )),
-        );
-    }
-    column
-}
-
-fn setup_step(model: &Model, p: Palette, step: &gram_core::StepReport, guided: bool) -> El {
-    let mut block = col()
-        .key(format!("step-{}", step.id))
-        .gap(6.0)
-        .child(
-            text(step.title.clone())
-                .key(format!("step-title-{}", step.id))
-                .font(ITEM_TITLE)
-                .color(p.text),
-        )
-        .child(
-            text(step.line())
-                .key(format!("step-line-{}", step.id))
-                .font(UI)
-                .color(p.muted)
-                .wrap_anywhere(),
-        );
-    if step.id == "welcome" {
-        block = block.child(
-            text(
-                "gram checks the field you are typing in. The next steps turn on what that needs.",
-            )
-            .font(DESCRIPTION)
-            .color(p.faint),
-        );
-    }
-    if step.id == "restarts" {
-        if let Some(error) = &model.info.setup.restarts_error {
-            block = block.child(
-                text(error.clone())
-                    .key("restarts-error")
-                    .font(DESCRIPTION)
-                    .color(p.faint),
-            );
-        } else if model.info.setup.restarts.is_empty() {
-            block = block.child(
-                text("No open app needs a restart.")
-                    .key("restarts-none")
-                    .font(DESCRIPTION)
-                    .color(p.faint),
-            );
-        }
-        block = block.children(model.info.setup.restarts.iter().map(|app| {
-            let mark = if app.readable { "✓" } else { "·" };
-            let mut row = row()
-                .key(format!("restart-{}", app.name))
-                .gap(8.0)
-                .child(text(format!("{mark} {}", app.name)).font(UI).color(p.text));
-            if app.readable {
-                row = row.child(el().key(format!("restart-{}-done", app.name)));
-            }
-            row
-        }));
-    }
-    if step.id == "try-it" {
-        block = block
-            .child(
-                text("Press Super+. to fix this.")
-                    .key("practice-hint")
-                    .font(DESCRIPTION)
-                    .color(p.faint),
-            )
-            .child(
-                text_input(&model.practice, UI)
-                    .single_line()
-                    .key("practice-field")
-                    .label("Practice text")
-                    .w(420.0)
-                    .h(32.0)
-                    .color(p.text)
-                    .caret(p.text, p.selected)
-                    .on_edit(|model: &mut Model| &mut model.practice),
-            )
-            .child(button(
-                p,
-                "practice-again".into(),
-                "Try again",
-                |model, _| model.reseed_practice(),
-            ));
-    }
-    let mut actions = row().gap(8.0);
-    let can_fix = matches!(
-        (&step.state, step.id.as_str()),
-        (
-            StepState::NeedsFix { .. },
-            "accessibility" | "input-method" | "keys" | "correction-assets"
-        )
-    );
-    if can_fix {
-        let id = step.id.clone();
-        actions = actions.child(button(
-            p,
-            format!("fix-{}", step.id),
-            "Fix",
-            move |model, _| {
-                model.setup_action(SetupAction::Fix(id.clone()));
-            },
-        ));
-    }
-    if guided {
-        let label = if step.id == "try-it" {
-            "Done"
-        } else {
-            "Continue"
-        };
-        actions = actions.child(button(
-            p,
-            format!("continue-{}", step.id),
-            label,
-            |model, _| model.setup_action(SetupAction::Advance),
-        ));
-    }
-    block.child(actions)
 }
 
 pub(crate) fn spec(first_run: bool) -> AppSpec<Model> {
@@ -1393,6 +1253,8 @@ mod tests {
             list_error: None,
             picking: false,
             confirm_file_key: false,
+            expanded_details: HashSet::new(),
+            attempted_fix: HashSet::new(),
         }
     }
 
@@ -2027,6 +1889,7 @@ mod tests {
 
     #[test]
     fn setup_displays_manual_hyprland_binds_on_separate_lines_without_fix_button() {
+        use gram_core::setup::StepState;
         let mut model = model(None);
         model.page = Page::Setup;
         let paste = [
@@ -2082,7 +1945,7 @@ mod tests {
             .find(|element| element.key.as_deref() == Some("step-line-keys"))
             .and_then(|element| element.text)
             .unwrap();
-        assert_eq!(rendered, format!("Keys: {guidance}"));
+        assert_eq!(rendered, guidance);
 
         let setup = rect(&rt, "setup");
         let keys_line = rect(&rt, "step-line-keys");
@@ -2096,7 +1959,7 @@ mod tests {
         );
 
         let (x, y) = (setup[0] + setup[2] / 2.0, setup[1] + setup[3] / 2.0);
-        for _ in 0..40 {
+        for _ in 0..80 {
             rt.wheel(x, y, -120.0);
             rt.frame(1.0 / 60.0);
         }
@@ -2109,6 +1972,7 @@ mod tests {
 
     #[test]
     fn setup_can_request_correction_asset_repair() {
+        use gram_core::setup::StepState;
         let mut model = model(None);
         model.page = Page::Setup;
         model.info.setup.steps = vec![step(
@@ -2181,8 +2045,130 @@ mod tests {
             .find(|element| element.key.as_deref() == Some("step-line-restarts"))
             .and_then(|element| element.text)
             .unwrap();
-        assert_eq!(line, "Restarts: Restart Slack");
+        assert!(
+            line.contains("Restart these open apps"),
+            "plain-English restarts guidance: {line}"
+        );
         assert!(rt.find("practice-again").is_some());
+        let input_box = rect(&rt, "practice-input-box");
+        let try_again = rect(&rt, "practice-again");
+        assert!(
+            input_box[2] > try_again[2] * 2.0,
+            "practice text box ({input_box:?}) should be unmistakably wider than the compact Try again button ({try_again:?})"
+        );
+    }
+
+    #[test]
+    fn guided_setup_hides_technical_jargon_until_expanded_and_supports_back() {
+        use gram_core::setup::StepState;
+
+        let mut model = model(None);
+        model.page = Page::Setup;
+        model.info.setup = SetupView {
+            guided: true,
+            focus_index: 1,
+            attention: true,
+            practice: gram_core::PRACTICE_TEXT.into(),
+            restarts: Vec::new(),
+            restarts_error: None,
+            steps: vec![
+                step("welcome", "Welcome", StepState::Ready { warning: None }),
+                step(
+                    "accessibility",
+                    "Accessibility",
+                    StepState::NeedsFix {
+                        guidance: "Add --force-renderer-accessibility to chromium-flags.conf."
+                            .into(),
+                    },
+                ),
+            ],
+        };
+        let actions = Arc::new(Mutex::new(Vec::new()));
+        let sink = actions.clone();
+        model.on_setup = Some(Arc::new(move |action| sink.lock().unwrap().push(action)));
+
+        let mut rt = runtime(model);
+        let counter = rt
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("setup-step-counter"))
+            .and_then(|element| element.text)
+            .unwrap();
+        assert_eq!(counter, "Step 2 of 2");
+        assert!(
+            !page_text(&rt).contains("--force-renderer-accessibility"),
+            "raw technical flags stay tucked behind Technical details by default"
+        );
+        assert!(rt.find("step-details-accessibility").is_none());
+
+        click(&mut rt, "details-toggle-accessibility");
+        assert!(rt.find("step-details-accessibility").is_some());
+        assert!(page_text(&rt).contains("--force-renderer-accessibility"));
+
+        click(&mut rt, "setup-back");
+        assert_eq!(actions.lock().unwrap().as_slice(), &[SetupAction::Back]);
+    }
+
+    #[test]
+    fn failed_fix_opens_details_and_unsupported_platform_hides_dead_fix_button() {
+        use gram_core::setup::StepState;
+
+        let mut model = model(None);
+        model.page = Page::Setup;
+        model.info.setup = SetupView {
+            guided: false,
+            focus_index: 0,
+            attention: true,
+            practice: gram_core::PRACTICE_TEXT.into(),
+            restarts: Vec::new(),
+            restarts_error: None,
+            steps: vec![
+                step(
+                    "accessibility",
+                    "Accessibility",
+                    StepState::NeedsFix {
+                        guidance: "Write failed: permission denied".into(),
+                    },
+                ),
+                step(
+                    "keys",
+                    "Keys",
+                    StepState::NeedsFix {
+                        guidance: "Omarchy was not detected. Configure Hyprland binds manually."
+                            .into(),
+                    },
+                ),
+            ],
+        };
+        let mut rt = runtime(model);
+
+        // Non-Omarchy guidance is shown directly with no dead Fix button.
+        assert!(rt.find("fix-keys").is_none());
+        assert!(page_text(&rt).contains("Omarchy was not detected."));
+
+        // Clicking Fix opens technical details and shows a retry note if the step stays NeedsFix.
+        assert!(rt.find("step-details-accessibility").is_none());
+        click(&mut rt, "fix-accessibility");
+        assert!(rt.find("step-details-accessibility").is_some());
+        assert!(rt.find("step-retry-note-accessibility").is_some());
+        assert!(page_text(&rt).contains("Write failed: permission denied"));
+    }
+
+    #[test]
+    fn setup_changes_without_pending_consent_does_not_say_permission_needed() {
+        let mut model = model(None);
+        model.page = Page::Setup;
+        model.info.setup_changes = vec![ShownChange {
+            path: Some("/home/u/.config/hypr/gram.lua".into()),
+            preview: "-- gram binds".into(),
+            needs_yes: false,
+            seq: 1,
+        }];
+        let rt = runtime(model);
+        let rendered = page_text(&rt);
+        assert!(!rendered.contains("Permission needed"));
+        assert!(rendered.contains("Applying setup changes"));
+        assert!(rt.find("setup-allow").is_none());
     }
 
     #[test]

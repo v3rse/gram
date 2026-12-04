@@ -69,6 +69,19 @@ fn first_run_walks_one_step_at_a_time_and_then_shows_status() {
         assert_eq!(view.focused_step().unwrap().title, title);
     }
 
+    guide.back();
+    let back = compose(&guide, &report, Ok(Vec::new()));
+    assert!(back.guided);
+    assert_eq!(back.focused_step().unwrap().title, "Restarts");
+    guide.advance(report.steps.len());
+    assert_eq!(
+        compose(&guide, &report, Ok(Vec::new()))
+            .focused_step()
+            .unwrap()
+            .title,
+        "Try it"
+    );
+
     guide.advance(report.steps.len());
     let status = compose(&guide, &report, Ok(Vec::new()));
     assert!(!status.guided);

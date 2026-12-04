@@ -145,9 +145,13 @@ constexpr std::string_view kEmbeddedObject = "\xef\xbf\xbc"; // U+FFFC
 // and compare all common text, including the characters to be deleted.
 //
 // In rich contenteditable fields, AT-SPI replaces inline child elements with
-// U+FFFC while SurroundingText sends the flattened plain text. When U+FFFC is
+// U+FFFC while SurroundingText sends the flattened plain text, and multi-block
+// editors (<p>/<div> children) expose one block node via AT-SPI while
+// SurroundingText sends the whole editor separated by '\n'. When U+FFFC is
 // present in `expected`, compare the contiguous non-U+FFFC segment around
-// `[from, to]` aligned at the selection instead, and refuse to overwrite U+FFFC.
+// `[from, to]` aligned at the selection and refuse to overwrite U+FFFC. When
+// SurroundingText holds more than the active block, match the block aligned at
+// the selection only on '\n' block boundaries.
 bool matches(const fcitx::SurroundingText &surrounding, uint32_t count,
              uint32_t start, uint32_t from, uint32_t to,
              std::string_view expected, bool deletion) {
@@ -165,26 +169,56 @@ bool matches(const fcitx::SurroundingText &surrounding, uint32_t count,
     if (high > actualLen || expectedEnd > count || from < start || to > expectedEnd) {
         return false;
     }
-    if (expected.find(kEmbeddedObject) == std::string_view::npos) {
-        if (low > selectionStart) {
-            return false;
-        }
-        const size_t actualStart = selectionStart - low;
-        const size_t actualEnd = actualStart + actualLen;
-        if (actualEnd > count || from < actualStart || to > actualEnd) {
-            return false;
-        }
-        const auto first = std::max<size_t>(actualStart, start);
-        const auto last = std::min(actualEnd, expectedEnd);
-        if (first == last && count != 0) {
-            return false;
-        }
-        return characters(actual, first - actualStart, last - first) ==
-               characters(expected, first - start, last - first);
-    }
-
     const size_t localFrom = from - start;
     const size_t localTo = to - start;
+    const size_t localSel = selectionStart - start;
+
+    if (expected.find(kEmbeddedObject) == std::string_view::npos) {
+        if (low <= selectionStart) {
+            const size_t actualStart = selectionStart - low;
+            const size_t actualEnd = actualStart + actualLen;
+            if (actualEnd <= count && from >= actualStart && to <= actualEnd) {
+                const auto first = std::max<size_t>(actualStart, start);
+                const auto last = std::min(actualEnd, expectedEnd);
+                if (first == last && count != 0) {
+                    return false;
+                }
+                return characters(actual, first - actualStart, last - first) ==
+                       characters(expected, first - start, last - first);
+            }
+        }
+
+        constexpr size_t kClippedSurroundingBytes = 3500;
+        const bool clipped = actual.size() >= kClippedSurroundingBytes;
+        if (actualLen <= count && !clipped) {
+            return false;
+        }
+        const size_t leftAvail = std::min<size_t>(low, localSel);
+        const size_t rightAvail = std::min<size_t>(actualLen - low, expectedLen - localSel);
+        if (!clipped && (leftAvail != localSel || rightAvail != expectedLen - localSel)) {
+            return false;
+        }
+        if (localSel - leftAvail > localFrom || localSel + rightAvail < localTo) {
+            return false;
+        }
+        const size_t overlap = leftAvail + rightAvail;
+        if (overlap == 0 && count != 0) {
+            return false;
+        }
+        const size_t blockStart = low - leftAvail;
+        const size_t blockEnd = low + rightAvail;
+        if (start == 0 && leftAvail == localSel && blockStart > 0 &&
+            characters(actual, blockStart - 1, 1) != "\n") {
+            return false;
+        }
+        if (expectedEnd == count && rightAvail == expectedLen - localSel &&
+            blockEnd < actualLen && characters(actual, blockEnd, 1) != "\n") {
+            return false;
+        }
+        return characters(actual, blockStart, overlap) ==
+               characters(expected, localSel - leftAvail, overlap);
+    }
+
     if (characters(expected, localFrom, localTo - localFrom)
             .find(kEmbeddedObject) != std::string_view::npos) {
         return false;
@@ -202,7 +236,6 @@ bool matches(const fcitx::SurroundingText &surrounding, uint32_t count,
         segEnd = fcitx::utf8::length(expected.substr(0, next));
     }
 
-    const size_t localSel = selectionStart - start;
     const size_t leftAvail = std::min<size_t>(low, localSel - segStart);
     const size_t rightAvail = std::min<size_t>(actualLen - low, segEnd - localSel);
     if (localSel - leftAvail > localFrom || localSel + rightAvail < localTo) {
@@ -212,7 +245,18 @@ bool matches(const fcitx::SurroundingText &surrounding, uint32_t count,
     if (overlap == 0 && count != 0) {
         return false;
     }
-    return characters(actual, low - leftAvail, overlap) ==
+    const size_t segActualStart = low - leftAvail;
+    const size_t segActualEnd = low + rightAvail;
+    if (segStart == 0 && start == 0 && leftAvail == localSel && segActualStart > 0 &&
+        characters(actual, segActualStart - 1, 1) != "\n") {
+        return false;
+    }
+    if (segEnd == expectedLen && expectedEnd == count &&
+        rightAvail == segEnd - localSel && segActualEnd < actualLen &&
+        characters(actual, segActualEnd, 1) != "\n") {
+        return false;
+    }
+    return characters(actual, segActualStart, overlap) ==
            characters(expected, localSel - leftAvail, overlap);
 }
 

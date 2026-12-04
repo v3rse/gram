@@ -1,12 +1,19 @@
-use std::{collections::HashSet, ops::Range, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+    time::Duration,
+};
 
 use crate::write::TextOffsets;
 use atspi_proxies::{
-    Interface,
+    Interface, InterfaceSet,
     accessible::AccessibleProxy,
     application::ApplicationProxy,
     bus::BusProxy,
-    common::{CoordType, Role, State, object_ref::ObjectRefOwned},
+    collection::CollectionProxy,
+    common::{
+        CoordType, MatchType, ObjectMatchRule, Role, SortOrder, State, object_ref::ObjectRefOwned,
+    },
     component::ComponentProxy,
     editable_text::EditableTextProxy,
     text::TextProxy,
@@ -17,6 +24,8 @@ use crate::chromium::{self, FieldPosition};
 use zbus::{Connection, connection::Builder, fdo::DBusProxy, proxy::CacheProperties};
 
 const MAX_TREE_NODES: usize = 1024;
+const MAX_DESCEND_NODES: usize = 512;
+const MAX_COLLECTION_MATCHES: i32 = 16;
 const CARET_ATTEMPTS: usize = 3;
 
 pub(crate) struct Atspi {
@@ -44,6 +53,10 @@ pub(crate) struct FieldView {
 
 pub(crate) struct Field {
     pub(crate) object: ObjectRefOwned,
+    /// The node that actually holds `State::Focused`. Equal to `object` for single-node
+    /// fields, or the enclosing editable container when `find_field` descended into an
+    /// active editable block child (such as a `<p>` inside a `contenteditable` editor).
+    focus_owner: ObjectRefOwned,
     pub(crate) root: ObjectRefOwned,
     window: ObjectRefOwned,
     pub(crate) is_password: bool,
@@ -204,6 +217,9 @@ impl Atspi {
         root: &ObjectRefOwned,
         window: ObjectRefOwned,
     ) -> PlatformResult<Option<Field>> {
+        if let Some(found) = self.find_field_via_collection(root, &window).await? {
+            return Ok(found);
+        }
         let mut queue = vec![(window.clone(), false)];
         let mut visited = 0;
         while let Some((object, password_ancestor)) = queue.pop() {
@@ -226,8 +242,15 @@ impl Atspi {
                         .await?
                 };
                 if let Some(toolkit) = toolkit {
+                    let focus_owner = object.clone();
+                    let active = if is_password {
+                        object
+                    } else {
+                        self.descend_active_block(root, object).await?
+                    };
                     return Ok(Some(Field {
-                        object,
+                        object: active,
+                        focus_owner,
                         root: root.clone(),
                         window,
                         is_password,
@@ -239,6 +262,140 @@ impl Atspi {
             queue.extend(children.into_iter().rev().map(|child| (child, is_password)));
         }
         Ok(None)
+    }
+
+    /// Ask the window's AT-SPI `Collection` interface for `State::Focused` nodes in one
+    /// round trip. Chromium and Electron apps (Slack, Discord, T3 Code, Notion) routinely
+    /// exceed `MAX_TREE_NODES` in chat/document views, so `Collection` finds the focused
+    /// composer in ~20 ms without walking thousands of message nodes.
+    ///
+    /// Returns `Ok(Some(field_or_none))` when `Collection` answered with focused node(s)
+    /// (so no DFS fallback is needed), or `Ok(None)` to fall back to DFS when `Collection`
+    /// is unsupported, failed, or returned no matches.
+    async fn find_field_via_collection(
+        &self,
+        root: &ObjectRefOwned,
+        window: &ObjectRefOwned,
+    ) -> PlatformResult<Option<Option<Field>>> {
+        let Ok(win_acc) = self.accessible(window).await else {
+            return Ok(None);
+        };
+        let Ok(ifaces) = win_acc.get_interfaces().await else {
+            return Ok(None);
+        };
+        if !ifaces.contains(Interface::Collection) {
+            return Ok(None);
+        }
+        let Some(dest) = window.name() else {
+            return Ok(None);
+        };
+        let Ok(collection) = CollectionProxy::builder(&self.bus)
+            .destination(dest.clone())
+            .and_then(|builder| builder.path(window.path().clone()))
+        else {
+            return Ok(None);
+        };
+        let Ok(collection) = collection
+            .cache_properties(CacheProperties::No)
+            .build()
+            .await
+        else {
+            return Ok(None);
+        };
+        let rule = ObjectMatchRule::builder()
+            .states([State::Focused], MatchType::All)
+            .attributes(HashMap::new(), MatchType::All)
+            .roles(&[], MatchType::All)
+            .interfaces(InterfaceSet::empty(), MatchType::All)
+            .invert(false)
+            .build();
+        let Ok(matches) = collection
+            .get_matches(rule, SortOrder::Canonical, MAX_COLLECTION_MATCHES, true)
+            .await
+        else {
+            return Ok(None);
+        };
+        if matches.is_empty() {
+            return Ok(None);
+        }
+        for object in matches {
+            if object.is_null() || object.name() != root.name() {
+                continue;
+            }
+            let Ok(accessible) = self.accessible(&object).await else {
+                continue;
+            };
+            let Ok(states) = accessible.get_state().await else {
+                continue;
+            };
+            if !states.contains(State::Focused) {
+                continue;
+            }
+            let Some(password_ancestor) = self.window_ancestry(&object, window, root).await else {
+                continue;
+            };
+            let Ok(role) = accessible.get_role().await else {
+                continue;
+            };
+            let is_password = password_ancestor || role == Role::PasswordText;
+            let toolkit = if is_password {
+                Some(Toolkit::Other)
+            } else {
+                self.editable_toolkit(root, &accessible, role, states)
+                    .await?
+            };
+            if let Some(toolkit) = toolkit {
+                let focus_owner = object.clone();
+                let active = if is_password {
+                    object
+                } else {
+                    self.descend_active_block(root, object).await?
+                };
+                return Ok(Some(Some(Field {
+                    object: active,
+                    focus_owner,
+                    root: root.clone(),
+                    window: window.clone(),
+                    is_password,
+                    toolkit,
+                })));
+            }
+        }
+        Ok(Some(None))
+    }
+
+    /// Walk `object`'s ancestors up to `window`. Returns `Some(has_password_ancestor)` if
+    /// `window` is reached within `MAX_TREE_NODES` hops, or `None` if detached.
+    async fn window_ancestry(
+        &self,
+        object: &ObjectRefOwned,
+        window: &ObjectRefOwned,
+        root: &ObjectRefOwned,
+    ) -> Option<bool> {
+        let mut current = object.clone();
+        let mut password_ancestor = false;
+        for _ in 0..MAX_TREE_NODES {
+            if current == *window {
+                return Some(password_ancestor);
+            }
+            if current.is_null() || current.name() != root.name() {
+                return None;
+            }
+            let node = self.accessible(&current).await.ok()?;
+            let role = node.get_role().await.ok()?;
+            if matches!(role, Role::Invalid | Role::Unknown) {
+                return None;
+            }
+            if role == Role::PasswordText {
+                password_ancestor = true;
+            }
+            let parent = node.parent().await.ok()?;
+            if parent == current {
+                return None;
+            }
+            current = parent;
+        }
+        None
     }
 
     async fn editable_toolkit(
@@ -263,13 +420,151 @@ impl Atspi {
         Ok((editable || toolkit == Toolkit::Qt6).then_some(toolkit))
     }
 
+    /// Rich `contenteditable` editors (ProseMirror, Lexical, TipTap, Slate) put `State::Focused`
+    /// on the outer `entry` whose AT-SPI text is only `U+FFFC` placeholders (one per `<p>` or
+    /// `<div>` block), while the actual text and caret live in an editable child node.
+    /// Descend to that active child with its own bounded `MAX_DESCEND_NODES` budget.
+    async fn descend_active_block(
+        &self,
+        root: &ObjectRefOwned,
+        mut current: ObjectRefOwned,
+    ) -> PlatformResult<ObjectRefOwned> {
+        let mut visited = 0;
+        while visited < MAX_DESCEND_NODES {
+            let Ok(text) = self.text_for(&current).await else {
+                break;
+            };
+            let Ok(count) = text.character_count().await else {
+                break;
+            };
+            if count <= 0 {
+                break;
+            }
+            let caret = text.caret_offset().await.unwrap_or(-1);
+            let (sample, sample_start) = if count <= 4096 {
+                (text.get_text(0, count).await.ok(), 0)
+            } else {
+                let center = caret.clamp(0, count);
+                let start = (center - 32).max(0);
+                let end = (center + 32).min(count);
+                (text.get_text(start, end).await.ok(), start)
+            };
+            let Some(sample) = sample.as_deref() else {
+                break;
+            };
+            if !is_embedded_container_text(sample) {
+                break;
+            }
+            let selection = text_selection(&text).await.ok().flatten();
+            if let Some((start, end)) = selection
+                && (end - start).abs() > 1
+            {
+                // Selection spans multiple embedded block children; do not pick just one.
+                break;
+            }
+            let children = self
+                .accessible(&current)
+                .await?
+                .get_children()
+                .await
+                .map_err(unavailable)?;
+            if children.is_empty() {
+                break;
+            }
+            let hint = selection
+                .map(|(start, end)| start.min(end))
+                .unwrap_or(caret);
+            let child_hint = embedded_object_index(sample, sample_start, hint);
+            let mut next = None;
+            for candidate in hinted_child_indices(child_hint, children.len()) {
+                if visited >= MAX_DESCEND_NODES {
+                    break;
+                }
+                visited += 1;
+                if let Ok(Some(_)) = self.child_active_state(root, &children[candidate]).await {
+                    next = Some(children[candidate].clone());
+                    break;
+                }
+            }
+            if next.is_none() {
+                let mut selected = Vec::new();
+                let mut careted = Vec::new();
+                let mut truncated = false;
+                for child in &children {
+                    if visited >= MAX_DESCEND_NODES {
+                        truncated = true;
+                        break;
+                    }
+                    visited += 1;
+                    let Ok(state) = self.child_active_state(root, child).await else {
+                        continue;
+                    };
+                    match state {
+                        Some(ActiveChild::Selected) => {
+                            selected.push(child.clone());
+                            if selected.len() > 1 {
+                                break;
+                            }
+                        }
+                        Some(ActiveChild::Careted) => careted.push(child.clone()),
+                        None => {}
+                    }
+                }
+                if !truncated {
+                    if selected.len() == 1 {
+                        next = selected.pop();
+                    } else if selected.is_empty() && careted.len() == 1 {
+                        next = careted.pop();
+                    }
+                }
+            }
+            match next {
+                Some(child) => current = child,
+                None => break,
+            }
+        }
+        Ok(current)
+    }
+
+    async fn child_active_state(
+        &self,
+        root: &ObjectRefOwned,
+        child: &ObjectRefOwned,
+    ) -> PlatformResult<Option<ActiveChild>> {
+        if child.is_null() || child.name() != root.name() {
+            return Ok(None);
+        }
+        let accessible = self.accessible(child).await?;
+        let role = accessible.get_role().await.map_err(unavailable)?;
+        if matches!(role, Role::PasswordText | Role::Invalid | Role::Unknown) {
+            return Ok(None);
+        }
+        let states = accessible.get_state().await.map_err(unavailable)?;
+        if !states.contains(State::Editable) || states.contains(State::ReadOnly) {
+            return Ok(None);
+        }
+        let interfaces = accessible.get_interfaces().await.map_err(unavailable)?;
+        if !interfaces.contains(Interface::Text) {
+            return Ok(None);
+        }
+        let text = self.text_for(child).await?;
+        if text_selection(&text).await.ok().flatten().is_some() {
+            return Ok(Some(ActiveChild::Selected));
+        }
+        if text.caret_offset().await.is_ok_and(|caret| caret >= 0) {
+            return Ok(Some(ActiveChild::Careted));
+        }
+        Ok(None)
+    }
+
     pub(crate) async fn validate(&self, field: &Field) -> PlatformResult<()> {
         if field.is_password {
             return Err(PlatformError::AccessDenied);
         }
         let accessible = self.accessible(&field.object).await?;
         let states = accessible.get_state().await.map_err(unavailable)?;
-        if !states.contains(State::Focused) || states.contains(State::ReadOnly) {
+        let descended = field.object != field.focus_owner;
+        if (!descended && !states.contains(State::Focused)) || states.contains(State::ReadOnly) {
             return Err(PlatformError::Changed);
         }
         if !(states.contains(State::Editable)
@@ -283,11 +578,36 @@ impl Atspi {
         {
             return Err(PlatformError::Changed);
         }
+        if descended {
+            let owner_states = self
+                .accessible(&field.focus_owner)
+                .await?
+                .get_state()
+                .await
+                .map_err(unavailable)?;
+            if !owner_states.contains(State::Focused) || owner_states.contains(State::ReadOnly) {
+                return Err(PlatformError::Changed);
+            }
+            let text = self.text(field).await?;
+            let has_selection = text_selection(&text).await?.is_some();
+            let has_caret = text.caret_offset().await.is_ok_and(|caret| caret >= 0);
+            if !has_selection && !has_caret {
+                return Err(PlatformError::Changed);
+            }
+            // Confirm the focused container still resolves to this exact active block.
+            let active = self
+                .descend_active_block(&field.root, field.focus_owner.clone())
+                .await?;
+            if active != field.object {
+                return Err(PlatformError::Changed);
+            }
+        }
 
         // Focus discovery is metadata only. Prove the current path to the
         // application root before asking the widget for its text.
         let mut object = field.object.clone();
         let mut reached_window = false;
+        let mut reached_focus_owner = !descended;
         for _ in 0..MAX_TREE_NODES {
             if object.is_null() || object.name() != field.root.name() {
                 return Err(PlatformError::AccessDenied);
@@ -296,6 +616,9 @@ impl Atspi {
             let role = node.get_role().await.map_err(unavailable)?;
             if matches!(role, Role::PasswordText | Role::Invalid | Role::Unknown) {
                 return Err(PlatformError::AccessDenied);
+            }
+            if object == field.focus_owner {
+                reached_focus_owner = true;
             }
             if object == field.window {
                 let active = node
@@ -309,7 +632,7 @@ impl Atspi {
                 reached_window = true;
             }
             if object == field.root {
-                return if reached_window && role == Role::Application {
+                return if reached_window && reached_focus_owner && role == Role::Application {
                     Ok(())
                 } else {
                     Err(PlatformError::AccessDenied)
@@ -602,16 +925,14 @@ impl Atspi {
     }
 
     pub(crate) async fn text(&self, field: &Field) -> PlatformResult<TextProxy<'_>> {
+        self.text_for(&field.object).await
+    }
+
+    async fn text_for(&self, object: &ObjectRefOwned) -> PlatformResult<TextProxy<'_>> {
         TextProxy::builder(&self.bus)
-            .destination(
-                field
-                    .object
-                    .name()
-                    .ok_or(PlatformError::Unavailable)?
-                    .clone(),
-            )
+            .destination(object.name().ok_or(PlatformError::Unavailable)?.clone())
             .map_err(unavailable)?
-            .path(field.object.path().clone())
+            .path(object.path().clone())
             .map_err(unavailable)?
             .cache_properties(CacheProperties::No)
             .build()
@@ -731,13 +1052,66 @@ fn classify_toolkit(name: &str, version: &str) -> Toolkit {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ActiveChild {
+    Selected,
+    Careted,
+}
+
+fn is_embedded_container_text(text: &str) -> bool {
+    text.contains('\u{fffc}')
+        && text.chars().all(|ch| {
+            matches!(
+                ch,
+                '\u{fffc}' | '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{feff}'
+            ) || ch.is_whitespace()
+        })
+}
+
+/// Convert a character offset in a container's text into an embedded-child index by
+/// counting only `U+FFFC` placeholders before `offset` (ignoring intervening whitespace).
+/// Falls back to `offset` when `sample` does not start at character 0.
+fn embedded_object_index(sample: &str, sample_start: i32, offset: i32) -> i32 {
+    if offset < 0 {
+        return -1;
+    }
+    if sample_start != 0 {
+        return offset;
+    }
+    let count = sample
+        .chars()
+        .take(offset as usize)
+        .filter(|&ch| ch == '\u{fffc}')
+        .count();
+    i32::try_from(count).unwrap_or(i32::MAX)
+}
+
+fn hinted_child_indices(hint: i32, child_count: usize) -> Vec<usize> {
+    let mut indices = Vec::with_capacity(2);
+    if let Ok(index) = usize::try_from(hint) {
+        if index < child_count {
+            indices.push(index);
+        }
+        if index > 0 && index <= child_count {
+            let prev = index - 1;
+            if !indices.contains(&prev) {
+                indices.push(prev);
+            }
+        }
+    }
+    indices
+}
+
 pub(crate) fn unavailable<E>(_: E) -> PlatformError {
     PlatformError::Unavailable
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Toolkit, classify_toolkit};
+    use super::{
+        Toolkit, classify_toolkit, embedded_object_index, hinted_child_indices,
+        is_embedded_container_text,
+    };
 
     #[test]
     fn classify_toolkit_recognizes_qt5_and_qt6() {
@@ -748,5 +1122,34 @@ mod tests {
         assert_eq!(classify_toolkit("Gecko", ""), Toolkit::Gecko);
         assert_eq!(classify_toolkit("Chromium", ""), Toolkit::Chromium);
         assert_eq!(classify_toolkit("Rune", ""), Toolkit::Rune);
+    }
+
+    #[test]
+    fn embedded_container_text_distinguishes_block_wrappers_from_inline_rich_text() {
+        assert!(is_embedded_container_text("\u{fffc}"));
+        assert!(is_embedded_container_text("\u{fffc}\u{fffc}"));
+        assert!(is_embedded_container_text("\u{fffc}\n\u{fffc}"));
+        assert!(is_embedded_container_text("\u{fffc}\u{200b}\u{feff}"));
+        assert!(!is_embedded_container_text(""));
+        assert!(!is_embedded_container_text("   "));
+        assert!(!is_embedded_container_text("teh \u{fffc} and recieve it"));
+        assert!(!is_embedded_container_text("We was waiting here."));
+    }
+
+    #[test]
+    fn embedded_object_index_ignores_whitespace_between_placeholders() {
+        assert_eq!(embedded_object_index("\u{fffc}\n\u{fffc}", 0, 0), 0);
+        assert_eq!(embedded_object_index("\u{fffc}\n\u{fffc}", 0, 2), 1);
+        assert_eq!(embedded_object_index("\u{fffc}\n\u{fffc}", 0, 3), 2);
+        assert_eq!(embedded_object_index("\u{fffc}\u{fffc}", 0, -1), -1);
+    }
+
+    #[test]
+    fn hinted_child_indices_covers_direct_and_end_of_container_offsets() {
+        assert_eq!(hinted_child_indices(0, 2), vec![0]);
+        assert_eq!(hinted_child_indices(1, 2), vec![1, 0]);
+        assert_eq!(hinted_child_indices(2, 2), vec![1]);
+        assert_eq!(hinted_child_indices(-1, 2), Vec::<usize>::new());
+        assert_eq!(hinted_child_indices(5, 2), Vec::<usize>::new());
     }
 }

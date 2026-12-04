@@ -119,6 +119,11 @@ impl<H: SetupHost + 'static> Session<H> {
         self.refresh().await;
     }
 
+    async fn back(&mut self) {
+        self.guide.back();
+        self.refresh().await;
+    }
+
     fn start_fix(&self, id: String) -> JoinHandle<()> {
         let engine = Arc::clone(&self.engine);
         let view = Arc::clone(&self.view);
@@ -195,6 +200,7 @@ pub async fn serve<H: SetupHost + 'static>(
                     }
                     Request::Action(SetupAction::Visible(false)) => session.open = false,
                     Request::Action(SetupAction::Advance) if fix.is_none() => session.advance().await,
+                    Request::Action(SetupAction::Back) if fix.is_none() => session.back().await,
                     Request::Action(SetupAction::Fix(id)) if fix.is_none() => {
                         fix = Some(session.start_fix(id));
                     }

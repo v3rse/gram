@@ -110,14 +110,30 @@ cat >"$scratch/page.html" <<'HTML'
 <textarea id="short" rows="4" cols="60"></textarea>
 <textarea id="long" rows="8" cols="60"></textarea>
 <div id="rich" contenteditable="true" role="textbox">teh <strong>dog</strong> and recieve it</div>
+<div id="blocks" contenteditable="true" role="textbox"><p>First line stays fine.</p><p>teh dog and recieve it</p></div>
+<div id="bigdom" style="display:none"><div id="msgs"></div><div id="biged" contenteditable="true" role="textbox" aria-multiline="true"><p dir="ltr"><span>teh dog and recieve it</span></p></div></div>
 <script>
   const which = location.hash.slice(1) || 'short';
-  const field = document.getElementById(which);
+  let field = document.getElementById(which);
+  if (which === 'bigdom') {
+    field.style.display = 'block';
+    const msgs = document.getElementById('msgs');
+    for (let i = 0; i < 600; i++) {
+      const d = document.createElement('div');
+      d.innerHTML = `<article><span>User ${i}</span><p>Message body ${i}</p></article>`;
+      msgs.appendChild(d);
+    }
+    field = document.getElementById('biged');
+    field.scrollIntoView();
+  }
   const filler = 'word '.repeat(700);
   function report() {
     const v = field.value ?? field.textContent;
     if (which === 'long') {
       document.title = 'near=' + v.slice(3500, 3515) + '|far=' + v.slice(-15) + '|len=' + v.length;
+    } else if (which === 'blocks') {
+      const ps = [...field.querySelectorAll('p')].map(p => p.textContent);
+      document.title = 'T:' + ps.join('|');
     } else {
       const bold = field.querySelector('strong')?.textContent ?? '';
       document.title = which === 'rich' ? 'T:' + v + '|bold=' + bold : 'T:' + v;
@@ -128,9 +144,23 @@ cat >"$scratch/page.html" <<'HTML'
     field.setSelectionRange(3508, 3508);
   }
   field.addEventListener('input', report);
-  field.focus();
-  if (which === 'rich') getSelection().collapse(field, field.childNodes.length);
-  report();
+  if (which === 'bigdom') {
+    setTimeout(() => {
+      field.scrollIntoView();
+      field.focus();
+      const span = field.querySelector('span');
+      getSelection().collapse(span.firstChild, span.firstChild.length);
+      report();
+    }, 100);
+  } else {
+    field.focus();
+    if (which === 'rich') getSelection().collapse(field, field.childNodes.length);
+    if (which === 'blocks') {
+      const second = field.querySelectorAll('p')[1];
+      getSelection().collapse(second.firstChild, second.firstChild.length);
+    }
+    report();
+  }
 </script>
 HTML
 cat >"$scratch/electron-main.js" <<'JS'
@@ -204,20 +234,26 @@ Atspi.init()
 desktop = Atspi.get_desktop(0)
 pid = int(sys.argv[1])
 def has_focused_editable():
+    ss = Atspi.StateSet()
+    ss.add(Atspi.StateType.FOCUSED)
+    rule = Atspi.MatchRule.new(
+        ss, Atspi.CollectionMatchType.ALL,
+        {}, Atspi.CollectionMatchType.ALL,
+        [], Atspi.CollectionMatchType.ALL,
+        [], Atspi.CollectionMatchType.ALL,
+        False,
+    )
     for i in range(desktop.get_child_count()):
         app = desktop.get_child_at_index(i)
         if not app or app.get_process_id() != pid:
             continue
-        q = [app]
-        while q:
-            n = q.pop()
-            st = n.get_state_set()
-            if st.contains(Atspi.StateType.FOCUSED) and st.contains(Atspi.StateType.EDITABLE):
-                return True
-            for j in range(n.get_child_count()):
-                c = n.get_child_at_index(j)
-                if c:
-                    q.append(c)
+        for w_idx in range(app.get_child_count()):
+            win = app.get_child_at_index(w_idx)
+            if not win or "Collection" not in win.get_interfaces():
+                continue
+            for m in Atspi.Collection.get_matches(win, rule, Atspi.CollectionSortOrder.CANONICAL, 16, True):
+                if m.get_state_set().contains(Atspi.StateType.EDITABLE):
+                    return True
     return False
 deadline = time.monotonic() + 10.0
 while time.monotonic() < deadline:
@@ -289,6 +325,28 @@ check_rich() {
     pass "$kind: Fix and gram undo kept the formatting between Corrections."
 }
 
+check_blocks() {
+    local kind=$1
+    launch_page "$kind" blocks
+    wait_for_title "T:First line stays fine.|$original"
+    fix
+    rg -q '2 fixed' "$scratch/reply" || fail "$kind: unexpected multi-block Fix reply: $(<"$scratch/reply")"
+    wait_for_title "T:First line stays fine.|$fixed"
+    ctrl_z
+    wait_for_title "T:First line stays fine.|$original"
+    pass "$kind: Fix and gram undo worked inside a multi-paragraph contenteditable editor."
+}
+
+check_bigdom() {
+    local kind=$1
+    launch_page "$kind" bigdom
+    wait_for_title "T:$original"
+    fix
+    rg -q '2 fixed' "$scratch/reply" || fail "$kind: unexpected bigdom Fix reply: $(<"$scratch/reply")"
+    wait_for_title "T:$fixed"
+    pass "$kind: Fix found and corrected the composer in a 2,500+ node DOM via AT-SPI Collection."
+}
+
 check_long() {
     local kind=$1
     launch_page "$kind" long
@@ -308,6 +366,8 @@ run_kind() {
     check_short "$1"
     check_deletion "$1"
     check_rich "$1"
+    check_blocks "$1"
+    check_bigdom "$1"
     check_long "$1"
     stop_app
 }

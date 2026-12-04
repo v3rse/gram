@@ -1,0 +1,638 @@
+//! The Setup wizard and live status view.
+//!
+//! First run walks one step at a time with plain-English explanations, a progress bar,
+//! and an optional "Technical details" toggle for exact flags and paths. Once completed,
+//! the page shows every step as a compact status card with the same practice box.
+
+use gram_core::setup::{StepReport, StepState};
+use rune::{El, ScrollSpec, TextStyle, col, el, row, text, text_input};
+
+use super::{DESCRIPTION, ITEM_TITLE, Model, Palette, SetupAction, UI, button, primary_button};
+
+const STEP_TITLE: TextStyle = TextStyle::new(16.0, 600.0);
+
+fn is_unsupported_platform(step: &StepReport) -> bool {
+    matches!(
+        &step.state,
+        StepState::NeedsFix { guidance } if guidance.starts_with("Omarchy was not detected")
+    )
+}
+
+pub(super) fn page(model: &Model, p: Palette) -> El {
+    let view = &model.info.setup;
+    let mut column = col()
+        .key("setup")
+        .gap(16.0)
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        });
+    if !model.info.setup_changes.is_empty() {
+        column = column.child(setup_changes(model, p));
+    }
+    if view.steps.is_empty() {
+        return column.child(
+            text("Checking your setup…")
+                .key("setup-status")
+                .font(UI)
+                .color(p.muted),
+        );
+    }
+    if view.guided {
+        column = column.child(progress_header(view.focus_index, view.steps.len(), p));
+        if let Some(step) = view.focused_step() {
+            column = column.child(step_card(model, p, step, true));
+        }
+    } else {
+        column = column.children(
+            view.steps
+                .iter()
+                .map(|step| step_card(model, p, step, false)),
+        );
+    }
+    column
+}
+
+fn progress_header(focus_index: usize, total: usize, p: Palette) -> El {
+    let current = (focus_index + 1).min(total.max(1));
+    let segments = (0..total).map(|index| {
+        let color = if index < focus_index {
+            p.accent
+        } else if index == focus_index {
+            p.accent_text
+        } else {
+            p.border
+        };
+        el().grow(1.0).h(4.0).radius(2.0).fill(color).a11y_hidden()
+    });
+    col()
+        .key("setup-progress")
+        .gap(8.0)
+        .child(
+            row().items_center().justify_between().child(
+                text(format!("Step {current} of {total}"))
+                    .key("setup-step-counter")
+                    .font(DESCRIPTION)
+                    .color(p.muted),
+            ),
+        )
+        .child(row().gap(6.0).children(segments))
+}
+
+fn setup_changes(model: &Model, p: Palette) -> El {
+    let pending_seq = model
+        .info
+        .setup_changes
+        .iter()
+        .rev()
+        .find(|change| change.needs_yes)
+        .map(|change| change.seq);
+    let (heading, subtitle, border) = if pending_seq.is_some() {
+        (
+            "Permission needed",
+            "Review what gram will change before allowing it.",
+            p.accent,
+        )
+    } else {
+        (
+            "Applying setup changes",
+            "gram is updating these setup files.",
+            p.border,
+        )
+    };
+    let mut card = col()
+        .key("setup-changes")
+        .gap(10.0)
+        .padding(16.0)
+        .radius(10.0)
+        .fill(p.surface)
+        .border(1.0, border)
+        .child(
+            col()
+                .gap(2.0)
+                .child(text(heading).font(ITEM_TITLE).color(p.text))
+                .child(text(subtitle).font(DESCRIPTION).color(p.muted)),
+        );
+    for (index, change) in model.info.setup_changes.iter().enumerate() {
+        let mut block = col()
+            .key(format!("change-{index}"))
+            .gap(4.0)
+            .padding(10.0)
+            .radius(6.0)
+            .fill(p.input_bg)
+            .border(1.0, p.border);
+        if let Some(path) = &change.path {
+            block = block.child(
+                text(path.clone())
+                    .key(format!("change-{index}-path"))
+                    .font(DESCRIPTION)
+                    .color(p.faint)
+                    .wrap_anywhere(),
+            );
+        }
+        block = block.child(
+            text(change.preview.clone())
+                .key(format!("change-{index}-preview"))
+                .font(UI)
+                .color(p.text)
+                .wrap_anywhere(),
+        );
+        card = card.child(block);
+    }
+    if let Some(seq) = pending_seq {
+        card = card.child(
+            row()
+                .gap(8.0)
+                .items_center()
+                .child(primary_button(
+                    p,
+                    "setup-allow".into(),
+                    "Allow",
+                    move |model, _| model.setup_action(SetupAction::Allow(seq)),
+                ))
+                .child(button(
+                    p,
+                    "setup-decline".into(),
+                    "Not now",
+                    move |model, _| model.setup_action(SetupAction::Decline(seq)),
+                )),
+        );
+    }
+    card
+}
+
+fn step_card(model: &Model, p: Palette, step: &StepReport, guided: bool) -> El {
+    let mut card = col()
+        .key(format!("step-{}", step.id))
+        .gap(if guided { 14.0 } else { 10.0 })
+        .padding(if guided { 20.0 } else { 16.0 })
+        .radius(10.0)
+        .fill(p.surface)
+        .border(1.0, p.border);
+
+    // Header: step title on the left, status pill on the right.
+    let mut header = row().items_center().justify_between().gap(12.0).child(
+        text(step.title.clone())
+            .key(format!("step-title-{}", step.id))
+            .font(if guided { STEP_TITLE } else { ITEM_TITLE })
+            .color(p.text),
+    );
+    if step.id != "welcome" {
+        header = header.child(status_badge(step, p));
+    }
+    card = card.child(header);
+
+    // Body copy: manual steps show their exact pasteable instructions directly;
+    // every other step uses warm, plain-English guidance with optional technical details.
+    match &step.state {
+        StepState::Manual { guidance } => {
+            card = card
+                .child(
+                    text("Add these lines to your config so gram's shortcuts work:")
+                        .font(UI)
+                        .color(p.muted),
+                )
+                .child(
+                    col()
+                        .padding(12.0)
+                        .radius(6.0)
+                        .fill(p.input_bg)
+                        .border(1.0, p.border)
+                        .child(
+                            text(guidance.clone())
+                                .key(format!("step-line-{}", step.id))
+                                .font(DESCRIPTION)
+                                .color(p.text)
+                                .wrap_anywhere(),
+                        ),
+                );
+        }
+        _ => {
+            card = card.child(
+                text(friendly_summary(step))
+                    .key(format!("step-line-{}", step.id))
+                    .font(UI)
+                    .color(p.muted)
+                    .wrap_anywhere(),
+            );
+        }
+    }
+
+    if step.applied_fix && step.needs_app_restart {
+        card = card.child(
+            text("Restart the affected apps once so they pick up the change. If an app still does not respond, log out and back in.")
+                .font(DESCRIPTION)
+                .color(p.warning)
+                .wrap_anywhere(),
+        );
+    }
+
+    let fix_still_needed =
+        model.attempted_fix.contains(&step.id) && matches!(step.state, StepState::NeedsFix { .. });
+    if fix_still_needed && !is_unsupported_platform(step) {
+        card = card.child(
+            text("This step still needs attention. Review the details below.")
+                .key(format!("step-retry-note-{}", step.id))
+                .font(DESCRIPTION)
+                .color(p.warning)
+                .wrap_anywhere(),
+        );
+    }
+
+    if step.id == "welcome" {
+        card = card.child(
+            text("Nothing is changed without your permission. You can review every change before it runs.")
+                .font(DESCRIPTION)
+                .color(p.faint)
+                .wrap_anywhere(),
+        );
+    }
+
+    // Optional technical details toggle for power users. Unsupported-platform messages are
+    // already displayed verbatim above; failed Fix attempts open details automatically.
+    if let Some(details) = technical_details(step) {
+        let expanded = model.expanded_details.contains(&step.id);
+        let toggle_id = step.id.clone();
+        let toggle_label = if expanded {
+            "Hide technical details"
+        } else {
+            "Technical details"
+        };
+        card = card.child(
+            row().child(
+                row()
+                    .key(format!("details-toggle-{}", step.id))
+                    .role("button")
+                    .label(toggle_label)
+                    .focusable(true)
+                    .h(24.0)
+                    .px(8.0)
+                    .items_center()
+                    .radius(5.0)
+                    .hover(p.selected)
+                    .on_press(move |model: &mut Model| {
+                        if !model.expanded_details.remove(&toggle_id) {
+                            model.expanded_details.insert(toggle_id.clone());
+                        }
+                    })
+                    .child(
+                        text(if expanded {
+                            "▾ Hide technical details"
+                        } else {
+                            "▸ Technical details"
+                        })
+                        .font(DESCRIPTION)
+                        .color(p.accent_text)
+                        .a11y_hidden(),
+                    ),
+            ),
+        );
+        if expanded {
+            card = card.child(
+                col()
+                    .key(format!("step-details-{}", step.id))
+                    .padding(10.0)
+                    .radius(6.0)
+                    .fill(p.input_bg)
+                    .border(1.0, p.border)
+                    .child(
+                        text(details)
+                            .font(DESCRIPTION)
+                            .color(p.muted)
+                            .wrap_anywhere(),
+                    ),
+            );
+        }
+    }
+
+    if step.id == "restarts" {
+        card = card.child(restarts_list(model, p));
+    }
+
+    if step.id == "try-it" {
+        card = card.child(practice_box(model, p));
+    }
+
+    // Footer actions: Back on the left in guided mode, primary Fix / Continue / Done on the right.
+    let can_fix = !is_unsupported_platform(step)
+        && matches!(
+            (&step.state, step.id.as_str()),
+            (
+                StepState::NeedsFix { .. },
+                "accessibility" | "input-method" | "keys" | "correction-assets"
+            )
+        );
+    if can_fix || guided {
+        let show_back = guided && model.info.setup.focus_index > 0;
+        let left = if show_back {
+            button(p, "setup-back".into(), "Back", |model, _| {
+                model.setup_action(SetupAction::Back);
+            })
+        } else {
+            el().w(0.0).a11y_hidden()
+        };
+
+        let mut right = row().gap(8.0).items_center();
+        if can_fix {
+            let id = step.id.clone();
+            right = right.child(primary_button(
+                p,
+                format!("fix-{}", step.id),
+                "Fix",
+                move |model, _| {
+                    model.attempted_fix.insert(id.clone());
+                    model.expanded_details.insert(id.clone());
+                    model.setup_action(SetupAction::Fix(id.clone()));
+                },
+            ));
+        }
+        if guided {
+            let label = if step.id == "try-it" {
+                "Done"
+            } else {
+                "Continue"
+            };
+            let advance_key = format!("continue-{}", step.id);
+            let advance_btn = if can_fix {
+                button(p, advance_key, label, |model, _| {
+                    model.setup_action(SetupAction::Advance);
+                })
+            } else {
+                primary_button(p, advance_key, label, |model, _| {
+                    model.setup_action(SetupAction::Advance);
+                })
+            };
+            right = right.child(advance_btn);
+        }
+        card = card.child(
+            row()
+                .items_center()
+                .justify_between()
+                .gap(12.0)
+                .child(left)
+                .child(right),
+        );
+    }
+
+    card
+}
+
+fn status_badge(step: &StepReport, p: Palette) -> El {
+    let (label, fg, bg) = match &step.state {
+        StepState::Ready { warning: None } => ("✓ Ready", p.success, p.success_bg),
+        StepState::Ready { warning: Some(_) } => ("✓ Ready", p.warning, p.warning_bg),
+        StepState::NeedsFix { .. } => ("Needs setup", p.warning, p.warning_bg),
+        StepState::Manual { .. } => ("Manual step", p.warning, p.warning_bg),
+        StepState::Blocked { .. } => ("Waiting", p.muted, p.selected),
+    };
+    row()
+        .key(format!("step-badge-{}", step.id))
+        .h(24.0)
+        .px(10.0)
+        .items_center()
+        .radius(12.0)
+        .fill(bg)
+        .child(text(label).font(DESCRIPTION).color(fg))
+}
+
+fn restarts_list(model: &Model, p: Palette) -> El {
+    let mut list = col().gap(6.0);
+    if let Some(error) = &model.info.setup.restarts_error {
+        return list.child(
+            text(error.clone())
+                .key("restarts-error")
+                .font(DESCRIPTION)
+                .color(p.danger)
+                .wrap_anywhere(),
+        );
+    }
+    if model.info.setup.restarts.is_empty() {
+        return list.child(
+            text("No open app needs a restart.")
+                .key("restarts-none")
+                .font(DESCRIPTION)
+                .color(p.faint),
+        );
+    }
+    for app in &model.info.setup.restarts {
+        let (mark, status, color) = if app.readable {
+            ("✓", "Ready", p.success)
+        } else {
+            ("○", "Restart to enable", p.warning)
+        };
+        let mut status_cell = row()
+            .items_center()
+            .child(text(status).font(DESCRIPTION).color(color));
+        if app.readable {
+            status_cell =
+                status_cell.child(el().key(format!("restart-{}-done", app.name)).a11y_hidden());
+        }
+        let item = row()
+            .key(format!("restart-{}", app.name))
+            .h(34.0)
+            .px(12.0)
+            .items_center()
+            .justify_between()
+            .radius(6.0)
+            .fill(p.input_bg)
+            .border(1.0, p.border)
+            .child(
+                row()
+                    .gap(8.0)
+                    .items_center()
+                    .child(text(mark).font(UI).color(color))
+                    .child(text(app.name.clone()).font(UI).color(p.text)),
+            )
+            .child(status_cell);
+        list = list.child(item);
+    }
+    list
+}
+
+fn practice_box(model: &Model, p: Palette) -> El {
+    let focused = model.practice.focused;
+    let is_fixed = model.practice.text.trim() == gram_core::PRACTICE_FIXED;
+    let border_color = if is_fixed {
+        p.success
+    } else if focused {
+        p.accent
+    } else {
+        p.off
+    };
+
+    col()
+        .key("practice-card")
+        .gap(10.0)
+        .child(
+            row()
+                .items_center()
+                .justify_between()
+                .gap(8.0)
+                .child(text("Practice text box").font(ITEM_TITLE).color(p.text))
+                .child(
+                    row()
+                        .h(22.0)
+                        .px(8.0)
+                        .items_center()
+                        .radius(5.0)
+                        .fill(p.input_bg)
+                        .border(1.0, p.border)
+                        .child(text("Super+.").font(DESCRIPTION).color(p.text)),
+                ),
+        )
+        .child(
+            text("Click inside the text box below, then press Super+. to fix the mistakes.")
+                .key("practice-hint")
+                .font(DESCRIPTION)
+                .color(p.muted)
+                .wrap_anywhere(),
+        )
+        .child(
+            row()
+                .key("practice-input-box")
+                .w_full()
+                .h(44.0)
+                .px(14.0)
+                .items_center()
+                .radius(8.0)
+                .fill(p.input_bg)
+                .border(if focused || is_fixed { 1.5 } else { 1.0 }, border_color)
+                .child(
+                    text_input(&model.practice, ITEM_TITLE)
+                        .single_line()
+                        .key("practice-field")
+                        .label("Practice text")
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .color(p.text)
+                        .caret(p.accent_text, p.selected)
+                        .on_edit(|model: &mut Model| &mut model.practice),
+                ),
+        )
+        .child(
+            row()
+                .items_center()
+                .justify_between()
+                .gap(12.0)
+                .child(if is_fixed {
+                    text("✓ Fixed! gram is working.")
+                        .key("practice-fixed")
+                        .font(DESCRIPTION)
+                        .color(p.success)
+                } else if model.practice.text == gram_core::PRACTICE_TEXT {
+                    text("2 seeded typos ready to fix")
+                        .font(DESCRIPTION)
+                        .color(p.faint)
+                } else {
+                    text("Press Super+. anytime to check this text")
+                        .font(DESCRIPTION)
+                        .color(p.faint)
+                })
+                .child(button(
+                    p,
+                    "practice-again".into(),
+                    "Try again",
+                    |model, _| model.reseed_practice(),
+                )),
+        )
+}
+
+fn friendly_summary(step: &StepReport) -> String {
+    if let StepState::NeedsFix { guidance } = &step.state
+        && is_unsupported_platform(step)
+    {
+        return guidance.clone();
+    }
+    match (&step.state, step.id.as_str()) {
+        (_, "welcome") => {
+            "gram checks and fixes your writing in any text field on your desktop. The next few steps turn on what gram needs.".into()
+        }
+        (StepState::Ready { warning: None }, "accessibility") => {
+            "Apps can share their text fields with gram.".into()
+        }
+        (StepState::Ready { warning: Some(_) }, "accessibility") => {
+            "Accessibility is set up, with a note you can inspect below.".into()
+        }
+        (StepState::NeedsFix { .. }, "accessibility") => {
+            "Apps need permission to share text fields so gram can read and fix your writing. Click Fix to turn this on automatically.".into()
+        }
+        (StepState::Ready { warning: None }, "input-method") => {
+            "Browsers and desktop apps can accept fixes from gram.".into()
+        }
+        (StepState::Ready { warning: Some(_) }, "input-method") => {
+            "gram's input helper is installed, with a note you can inspect below.".into()
+        }
+        (StepState::NeedsFix { .. }, "input-method") => {
+            "Browsers and apps like Slack or Discord need gram's small input helper so fixes apply cleanly. Click Fix to install it.".into()
+        }
+        (StepState::Ready { warning: None }, "keys") => {
+            "Your shortcuts are ready: Super+. to fix, Super+Shift+. to review, and Super+Alt+. to rewrite.".into()
+        }
+        (StepState::Ready { warning: Some(_) }, "keys") => {
+            "Your shortcuts are set up, with a note you can inspect below.".into()
+        }
+        (StepState::NeedsFix { .. }, "keys") => {
+            "Add gram's keyboard shortcuts (Super+., Super+Shift+., Super+Alt+.) so you can trigger gram from any app. Click Fix to set them up.".into()
+        }
+        (StepState::Ready { warning: None }, "correction-assets") => {
+            "The offline grammar and spelling model is installed and ready.".into()
+        }
+        (StepState::Ready { warning: Some(_) }, "correction-assets") => {
+            "The offline grammar model is installed, with a note you can inspect below.".into()
+        }
+        (StepState::NeedsFix { .. }, "correction-assets") => {
+            "gram checks spelling and grammar locally on your machine so your writing stays private. Click Fix to install the model.".into()
+        }
+        (StepState::Ready { .. }, "restarts") => {
+            "All open apps are ready to work with gram.".into()
+        }
+        (StepState::NeedsFix { .. }, "restarts") => {
+            "Restart these open apps once so they pick up the new settings. They update here automatically once ready.".into()
+        }
+        (StepState::Ready { .. }, "try-it") => {
+            "Test gram right here before closing setup.".into()
+        }
+        (StepState::Blocked { waiting_on }, "try-it") => {
+            format!(
+                "Finish {} first, then test Super+. in the practice box below.",
+                friendly_step_name(waiting_on)
+            )
+        }
+        (StepState::Blocked { waiting_on }, _) => {
+            format!("Finish {} first, then this step will check automatically.", friendly_step_name(waiting_on))
+        }
+        (StepState::Ready { warning: None }, _) => "Ready.".into(),
+        (StepState::Ready { warning: Some(warning) }, _) => warning.clone(),
+        (StepState::NeedsFix { guidance }, _) | (StepState::Manual { guidance }, _) => {
+            guidance.clone()
+        }
+    }
+}
+
+fn friendly_step_name(id: &str) -> &str {
+    match id {
+        "accessibility" => "Accessibility",
+        "input-method" => "Input method",
+        "keys" => "Keys",
+        "correction-assets" => "Correction assets",
+        "restarts" => "Restarts",
+        other => other,
+    }
+}
+
+fn technical_details(step: &StepReport) -> Option<String> {
+    if is_unsupported_platform(step) {
+        return None;
+    }
+    match &step.state {
+        StepState::Ready {
+            warning: Some(warning),
+        } => Some(warning.clone()),
+        StepState::NeedsFix { guidance } => Some(guidance.clone()),
+        StepState::Ready { warning: None }
+        | StepState::Manual { .. }
+        | StepState::Blocked { .. } => None,
+    }
+}
