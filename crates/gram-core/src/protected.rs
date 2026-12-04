@@ -40,16 +40,22 @@ pub fn is_protectable_word(entry: &str) -> bool {
         .is_some_and(|found| found.range() == (0..entry.len()))
 }
 
-pub(crate) struct ProtectedText(Vec<Range<usize>>);
+pub(crate) struct ProtectedText {
+    /// All protected spans, including standalone sentence-initial TitleCase words.
+    all: Vec<Range<usize>>,
+    /// Hard-protected spans: URLs, emails, numbers, code, Markdown, user Dictionary,
+    /// mid-sentence capitalized tokens, CamelCase/ALLCAPS, and multi-word names.
+    hard: Vec<Range<usize>>,
+}
 
 impl ProtectedText {
     pub(crate) fn new(text: &str, dictionary: &HashSet<String>) -> Self {
-        let mut spans: Vec<_> = STRUCTURED
+        let mut hard: Vec<_> = STRUCTURED
             .find_iter(text)
             .map(|item| item.range())
             .collect();
-        spans.extend(MARKERS.find_iter(text).map(|marker| marker.range()));
-        spans.extend(
+        hard.extend(MARKERS.find_iter(text).map(|marker| marker.range()));
+        hard.extend(
             Parser::new_ext(
                 text,
                 Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS,
@@ -77,53 +83,108 @@ impl ProtectedText {
 
         for token in ENTRY.find_iter(text) {
             if dictionary.contains(&token.as_str().to_lowercase()) {
-                spans.push(token.range());
+                hard.push(token.range());
             }
         }
 
-        let mut previous_name: Option<Range<usize>> = None;
-        for word in WORD.find_iter(text) {
+        let words: Vec<_> = WORD.find_iter(text).collect();
+        let mut soft_name_spans = Vec::new();
+        let mut previous_name: Option<(usize, Range<usize>)> = None;
+        let mut linked_name = vec![false; words.len()];
+
+        for (index, word) in words.iter().enumerate() {
             let value = word.as_str();
             if dictionary.contains(&value.to_lowercase()) {
-                spans.push(word.range());
+                hard.push(word.range());
             }
             if likely_name(value) {
-                if let Some(previous) = &previous_name
+                if let Some((prev_index, previous)) = &previous_name
                     && name_separator(&text[previous.end..word.start()])
                 {
-                    spans.push(previous.end..word.start());
+                    hard.push(previous.end..word.start());
+                    linked_name[*prev_index] = true;
+                    linked_name[index] = true;
                 }
-                spans.push(word.range());
-                previous_name = Some(word.range());
+                previous_name = Some((index, word.range()));
             } else if !name_particle(value) {
                 previous_name = None;
             }
         }
 
-        // Union spans so one binary search covers even nested Markdown and URLs.
-        spans.sort_unstable_by_key(|range| range.start);
-        let mut merged: Vec<Range<usize>> = Vec::new();
-        for range in spans {
-            if let Some(previous) = merged.last_mut()
-                && range.start <= previous.end
-            {
-                previous.end = previous.end.max(range.end);
+        for (index, word) in words.iter().enumerate() {
+            let value = word.as_str();
+            if !likely_name(value) {
+                continue;
+            }
+            if !linked_name[index] && is_standalone_sentence_start_titlecase(text, word.range()) {
+                soft_name_spans.push(word.range());
             } else {
-                merged.push(range);
+                hard.push(word.range());
             }
         }
-        Self(merged)
+
+        let mut all = hard.clone();
+        all.extend(soft_name_spans);
+        Self {
+            all: merge_spans(all),
+            hard: merge_spans(hard),
+        }
     }
 
     pub(crate) fn touches(&self, edit: &Range<usize>) -> bool {
-        if edit.is_empty() {
-            let i = self.0.partition_point(|span| span.end < edit.start);
-            self.0.get(i).is_some_and(|span| span.start <= edit.start)
+        spans_touch(&self.all, edit)
+    }
+
+    pub(crate) fn touches_hard(&self, edit: &Range<usize>) -> bool {
+        spans_touch(&self.hard, edit)
+    }
+}
+
+fn merge_spans(mut spans: Vec<Range<usize>>) -> Vec<Range<usize>> {
+    // Union spans so one binary search covers even nested Markdown and URLs.
+    spans.sort_unstable_by_key(|range| range.start);
+    let mut merged: Vec<Range<usize>> = Vec::new();
+    for range in spans {
+        if let Some(previous) = merged.last_mut()
+            && range.start <= previous.end
+        {
+            previous.end = previous.end.max(range.end);
         } else {
-            let i = self.0.partition_point(|span| span.end <= edit.start);
-            self.0.get(i).is_some_and(|span| span.start < edit.end)
+            merged.push(range);
         }
     }
+    merged
+}
+
+fn spans_touch(spans: &[Range<usize>], edit: &Range<usize>) -> bool {
+    if edit.is_empty() {
+        let i = spans.partition_point(|span| span.end < edit.start);
+        spans.get(i).is_some_and(|span| span.start <= edit.start)
+    } else {
+        let i = spans.partition_point(|span| span.end <= edit.start);
+        spans.get(i).is_some_and(|span| span.start < edit.end)
+    }
+}
+
+fn is_standalone_sentence_start_titlecase(text: &str, range: Range<usize>) -> bool {
+    let word = &text[range.clone()];
+    let mut chars = word.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !(first.is_alphabetic() && first.is_uppercase()) {
+        return false;
+    }
+    let rest_len = chars
+        .try_fold(0usize, |count, letter| {
+            (letter.is_alphabetic() && letter.is_lowercase()).then_some(count + 1)
+        })
+        .unwrap_or(0);
+    if rest_len < 2 {
+        return false;
+    }
+    let prefix = text[..range.start].trim_end_matches([' ', '\t', '"', '\'', '“', '‘', '(', '[']);
+    prefix.is_empty() || prefix.ends_with(['.', '!', '?', '\n', '\r'])
 }
 
 fn name_separator(gap: &str) -> bool {

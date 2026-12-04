@@ -151,10 +151,18 @@ fn composed_stack_meets_the_corpus_floor_and_latency_budget() {
         check(&pipeline, input).0,
         "We were waiting. Fix the quick fox. Email dev+notes@example.com."
     );
+    assert_eq!(
+        check(&pipeline, "Teh people jumps eveytime their working").0,
+        "The people jump every time they're working"
+    );
     pipeline.dictionary().replace(["teh".to_owned()]);
     assert_eq!(
         check(&pipeline, input).0,
         "We were waiting. Fix teh quick fox. Email dev+notes@example.com."
+    );
+    assert!(
+        check(&pipeline, "Teh quick fox.").0.starts_with("Teh "),
+        "dictionary must still protect sentence-initial Teh"
     );
 }
 

@@ -36,10 +36,149 @@ const MARGIN: f32 = 0.3;
 const HARPER_WEIGHT: f32 = 0.02;
 /// A candidate that needs more edit cost than this is never offered.
 const MAX_COST: f32 = 1.7;
+/// Maximum edit cost for fuzzy matching a misspelled fused compound (`eveytime` -> `every time`).
+const FUSED_FUZZY_MAX_COST: f32 = 1.0;
+/// Shortest fused compound eligible for fuzzy (1-edit) matching.
+const FUSED_FUZZY_MIN_LEN: usize = 7;
 /// A typo this common in the list is a real word the dictionaries lack.
 const KNOWN_WORD: f32 = 5.0;
 /// Shortest stem that identifies a word family.
 const MIN_STEM: usize = 3;
+
+/// Unambiguous fused two-word typos rejected by both US and British dictionaries.
+const FUSED_COMPOUNDS: &[(&str, &str)] = &[
+    ("alot", "a lot"),
+    ("aswell", "as well"),
+    ("atleast", "at least"),
+    ("bestfriend", "best friend"),
+    ("eachother", "each other"),
+    ("eventhough", "even though"),
+    ("everytime", "every time"),
+    ("highschool", "high school"),
+    ("icecream", "ice cream"),
+    ("infact", "in fact"),
+    ("infront", "in front"),
+    ("noone", "no one"),
+    ("ofcourse", "of course"),
+    ("thankyou", "thank you"),
+];
+
+/// Explicit sentence-initial TitleCase typos. Fuzzy matching on capitalized words
+/// corrupts real names and brands (`Nana` -> `Naan`, `Tunde` -> `Tuned`, `Noor` -> `Nor`,
+/// `Astro` -> `Astor`), so sentence-initial capitalized corrections use only this
+/// explicit table (plus non-surname fused compounds).
+const SENTENCE_START_TYPOS: &[(&str, &str)] = &[
+    ("abotu", "about"),
+    ("abuot", "about"),
+    ("adn", "and"),
+    ("adress", "address"),
+    ("agian", "again"),
+    ("ahve", "have"),
+    ("alwasy", "always"),
+    ("alwyas", "always"),
+    ("anotehr", "another"),
+    ("anoter", "another"),
+    ("arent", "aren't"),
+    ("beacuse", "because"),
+    ("becasue", "because"),
+    ("becuase", "because"),
+    ("befroe", "before"),
+    ("beleive", "believe"),
+    ("belive", "believe"),
+    ("beofre", "before"),
+    ("betwen", "between"),
+    ("coudl", "could"),
+    ("couldnt", "couldn't"),
+    ("definately", "definitely"),
+    ("definatly", "definitely"),
+    ("didnt", "didn't"),
+    ("diferent", "different"),
+    ("diffrent", "different"),
+    ("doesnt", "doesn't"),
+    ("dont", "don't"),
+    ("everthing", "everything"),
+    ("everythign", "everything"),
+    ("eveytime", "every time"),
+    ("evrytime", "every time"),
+    ("firts", "first"),
+    ("fomr", "from"),
+    ("frist", "first"),
+    ("hadnt", "hadn't"),
+    ("hasnt", "hasn't"),
+    ("havent", "haven't"),
+    ("helo", "hello"),
+    ("hllo", "hello"),
+    ("howevr", "however"),
+    ("howver", "however"),
+    ("hte", "the"),
+    ("hvae", "have"),
+    ("immediatly", "immediately"),
+    ("importnat", "important"),
+    ("intrested", "interested"),
+    ("isnt", "isn't"),
+    ("jsut", "just"),
+    ("maek", "make"),
+    ("mayeb", "maybe"),
+    ("mkae", "make"),
+    ("myabe", "maybe"),
+    ("neccessary", "necessary"),
+    ("occured", "occurred"),
+    ("peolpe", "people"),
+    ("peopel", "people"),
+    ("plase", "please"),
+    ("pleae", "please"),
+    ("plesae", "please"),
+    ("poeple", "people"),
+    ("probaby", "probably"),
+    ("probaly", "probably"),
+    ("raelly", "really"),
+    ("realy", "really"),
+    ("recieve", "receive"),
+    ("recieved", "received"),
+    ("remeber", "remember"),
+    ("remmeber", "remember"),
+    ("seperate", "separate"),
+    ("shoudl", "should"),
+    ("shouldnt", "shouldn't"),
+    ("soemthing", "something"),
+    ("someting", "something"),
+    ("sometiems", "sometimes"),
+    ("sorrry", "sorry"),
+    ("succesful", "successful"),
+    ("tahnk", "thank"),
+    ("tahnks", "thanks"),
+    ("tahnsk", "thanks"),
+    ("taht", "that"),
+    ("teh", "the"),
+    ("tehir", "their"),
+    ("thansk", "thanks"),
+    ("theres", "there's"),
+    ("theyre", "they're"),
+    ("thier", "their"),
+    ("thnak", "thank"),
+    ("thnaks", "thanks"),
+    ("thsi", "this"),
+    ("tht", "that"),
+    ("tihs", "this"),
+    ("tommorow", "tomorrow"),
+    ("tommorrow", "tomorrow"),
+    ("tomorow", "tomorrow"),
+    ("untill", "until"),
+    ("waht", "what"),
+    ("wasnt", "wasn't"),
+    ("wehn", "when"),
+    ("werent", "weren't"),
+    ("whcih", "which"),
+    ("wher", "where"),
+    ("whne", "when"),
+    ("whre", "where"),
+    ("whta", "what"),
+    ("wihch", "which"),
+    ("wiht", "with"),
+    ("woudl", "would"),
+    ("wouldnt", "wouldn't"),
+    ("wtih", "with"),
+];
 
 static WORDS: LazyLock<HashMap<&'static str, f32>> = LazyLock::new(|| {
     FREQUENCIES
@@ -57,7 +196,7 @@ fn frequency(word: &str) -> Option<f32> {
     WORDS.get(word).copied()
 }
 
-/// Pick the one replacement to offer for `typo`, or `None` to stay silent.
+/// Pick the one replacement to offer for a lowercase `typo`, or `None` to stay silent.
 ///
 /// `candidates` are lowercase words both dictionaries accept, each with
 /// Harper's score, in any order.
@@ -68,6 +207,9 @@ pub(crate) fn choose(
     // A word that is common in text but missing from Harper (`lol`) is not a typo.
     if frequency(typo).is_some_and(|log| log >= KNOWN_WORD) {
         return None;
+    }
+    if let Some((_, split)) = FUSED_COMPOUNDS.iter().find(|(fused, _)| *fused == typo) {
+        return Some((*split).to_owned());
     }
     if irregular_past(typo) {
         return None;
@@ -93,14 +235,50 @@ pub(crate) fn choose(
         .collect();
     ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut ranked = ranked.into_iter();
-    let (best, family, word) = ranked.next()?;
-    if !family {
+    if let Some((best, family, word)) = ranked.next() {
+        if !family {
+            return None;
+        }
+        return match ranked.next() {
+            Some((second, ..)) if second - best < MARGIN => None,
+            _ => Some(word),
+        };
+    }
+    fuzzy_fused_compound(&typo_chars)
+}
+
+/// Explicit lookup for sentence-initial TitleCase typos (`Teh` -> `The`, `Eveytime` -> `Every time`).
+/// Never runs fuzzy search so real names and brands stay untouched.
+pub(crate) fn choose_sentence_start(lower: &str) -> Option<String> {
+    if let Some((_, replacement)) = SENTENCE_START_TYPOS.iter().find(|(typo, _)| *typo == lower) {
+        return Some((*replacement).to_owned());
+    }
+    // `Aswell`, `Infront` and `Noone` are also real surnames/brand names; fix them only in lowercase.
+    if matches!(lower, "aswell" | "infront" | "noone") {
         return None;
     }
-    match ranked.next() {
-        Some((second, ..)) if second - best < MARGIN => None,
-        _ => Some(word),
+    FUSED_COMPOUNDS
+        .iter()
+        .find(|(fused, _)| *fused == lower)
+        .map(|(_, split)| (*split).to_owned())
+}
+
+fn fuzzy_fused_compound(typo_chars: &[char]) -> Option<String> {
+    if typo_chars.len() < FUSED_FUZZY_MIN_LEN - 1 {
+        return None;
     }
+    let mut best: Option<(f32, &str)> = None;
+    for &(fused, split) in FUSED_COMPOUNDS {
+        if fused.len() < FUSED_FUZZY_MIN_LEN {
+            continue;
+        }
+        let fused_chars: Vec<char> = fused.chars().collect();
+        let cost = edit_cost(typo_chars, &fused_chars);
+        if cost <= FUSED_FUZZY_MAX_COST && best.is_none_or(|(prev, _)| cost < prev) {
+            best = Some((cost, split));
+        }
+    }
+    best.map(|(_, split)| split.to_owned())
 }
 
 /// Verbs whose past tense is not `-ed`. A typo such as `puted`, `flyed` or

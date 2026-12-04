@@ -1,0 +1,30 @@
+# Platform setup is seamless, automated, consent-gated, and reversible
+
+- Status: accepted (2026-12-04)
+- Related tickets: GRAM-41, GRAM-60, GRAM-63, GRAM-66
+- Related ADRs: ADR 0001 (`PlatformAdapter` seam)
+
+## Decision
+
+Every platform backend (`gram-linux`, and future `gram-macos` and `gram-windows`) owns its own setup and teardown through the `PlatformAdapter` setup seam (`setup_steps`, `check_setup`, `fix_setup`, `reset_setup`), and must meet four invariants:
+
+1. **Automated, not manual checklists.** Anything gram needs for Text access (accessibility buses, browser/Electron flags, desktop entry overrides, input-method add-ons, global shortcuts, login startup) is detected and applied by `gram setup` and the guided Setup UI. Manual paste instructions are reserved only for configurations gram explicitly refuses to edit (for example, an unmanaged `hyprland.conf`).
+2. **Plain-English UX, technical details on demand.** Setup steps explain *why* a permission or helper is needed in plain language. Exact file paths, flags, and launcher edits live behind an expandable details view and in explicit consent prompts — never as wall-of-text jargon.
+3. **Consent before touching user files or session state.** No file owned by the user or another app is edited without showing the planned change and getting approval. Every edited user file is backed up atomically with its original permissions preserved (and refreshed when an app's own updater rewrites a clean file).
+4. **Clean, exact rollback (`gram reset`).** Everything setup adds or edits must be removable by `gram reset`, restoring prior user files and keeping later user edits intact.
+
+## Why
+
+- **System-wide Text access always has OS-specific plumbing.** Even on macOS and Windows, Chromium and Electron keep their renderer accessibility trees off by default for performance. On macOS, writing assistants send a runtime `AXManualAccessibility = true` attribute and still fall back to paste/keystroke helpers in rich web editors; on Windows, Chromium enables UI Automation lazily when queried; on Linux/Wayland, Chromium/Electron has no per-app runtime AT-SPI toggle, so `*-flags.conf` and `.desktop` overrides (plus the fcitx5 add-on for `text-input-v3` writes) are the clean alternative to enabling global `ScreenReaderEnabled=true` everywhere.
+- **Users should never feel that plumbing.** If a user has to hand-edit `chrome-flags.conf` or `t3code.desktop` to make Discord or T3 Code work, gram feels brittle. Automating discovery, patching, restart detection, and exact rollback makes platform quirks invisible while keeping the user in control.
+
+## Platform expectations
+
+- **Linux (`gram-linux`):** Enables AT-SPI, writes Chromium-family and Electron `*-flags.conf` files, manages bundled Electron `.desktop` overrides with atomic backups, installs and verifies the fcitx5 add-on, configures compositor binds, and detects apps that need one restart. Follow-up work (GRAM-66) extends this from a fixed list of bundled Electron apps to dynamic detection and one-click enable on first use.
+- **macOS (future `gram-macos`):** Checks Accessibility permission and deep-links to System Settings, enables runtime `AXManualAccessibility = true` on Chromium/Electron windows without modifying user files, and cleans up login items cleanly on reset.
+- **Windows (future `gram-windows`):** Verifies UI Automation Text access readiness, manages startup registration, and removes all gram state cleanly on reset.
+
+## Consequences
+
+- Every new platform backend must implement guided setup checks, one-click fixes, and exact `reset` tests before shipping — never a README list of manual commands.
+- On Linux, when a newly installed app lacks Text access, the product bug is "Setup didn't detect or offer to enable it," not "the user forgot to pass a flag."

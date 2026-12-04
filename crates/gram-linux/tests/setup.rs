@@ -2165,6 +2165,212 @@ Exec=/usr/bin/slack --new-window
     assert!(restored.starts_with(action), "{restored}");
 }
 
+#[tokio::test]
+async fn chrome_and_claude_flags_are_configured_when_installed_and_removed_on_reset() {
+    let home = home(true, true);
+    let system_apps = home._root.0.join("applications");
+    fs::write(
+        system_apps.join("google-chrome.desktop"),
+        "[Desktop Entry]\nName=Google Chrome\nExec=/usr/bin/google-chrome-stable %U\nType=Application\n",
+    )
+    .unwrap();
+    let user_apps = home.data.join("applications");
+    fs::create_dir_all(&user_apps).unwrap();
+    fs::write(
+        user_apps.join("com.anthropic.Claude.desktop"),
+        "[Desktop Entry]\nName=Claude\nExec=claude-desktop %U\nType=Application\n",
+    )
+    .unwrap();
+
+    let SetupStatus::NeedsFix { guidance } = home.setup.check("accessibility").await.unwrap()
+    else {
+        panic!("expected accessibility to report chrome-flags.conf and claude-desktop-flags.conf");
+    };
+    assert!(guidance.contains("chrome-flags.conf"), "{guidance}");
+    assert!(guidance.contains("claude-desktop-flags.conf"), "{guidance}");
+
+    home.setup
+        .fix("accessibility", &mut |_| true)
+        .await
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(home.config.join("chrome-flags.conf")).unwrap(),
+        "# gram\n--force-renderer-accessibility\n"
+    );
+    assert_eq!(
+        fs::read_to_string(home.config.join("claude-desktop-flags.conf")).unwrap(),
+        "# gram\n--force-renderer-accessibility\n"
+    );
+    assert_eq!(
+        home.setup.check("accessibility").await.unwrap(),
+        SetupStatus::Ready { warning: None }
+    );
+
+    // Removing the browser desktop entry must not stop reset from cleaning up gram's flags file.
+    fs::remove_file(system_apps.join("google-chrome.desktop")).unwrap();
+    home.setup
+        .reset("accessibility", &mut |_| true)
+        .await
+        .unwrap();
+    assert!(!home.config.join("chrome-flags.conf").exists());
+    assert!(!home.config.join("claude-desktop-flags.conf").exists());
+}
+
+#[tokio::test]
+async fn user_installed_electron_appimage_desktop_entry_is_overridden_and_restored() {
+    let home = home(true, true);
+    let user_apps = home.data.join("applications");
+    fs::create_dir_all(&user_apps).unwrap();
+    let t3 = user_apps.join("t3code.desktop");
+    let original = concat!(
+        "[Desktop Entry]\n",
+        "Name=T3 Code (Nightly)\n",
+        "Exec=\"/home/user/My Apps/T3-Code.AppImage\" %U\n",
+        "TryExec=/home/user/My Apps/T3-Code.AppImage\n",
+        "Type=Application\n",
+        "StartupWMClass=t3code\n",
+    );
+    fs::write(&t3, original).unwrap();
+    // Hidden stubs and Omarchy webapps must not be overridden.
+    let hidden = user_apps.join("obsidian.desktop");
+    fs::write(&hidden, "[Desktop Entry]\nHidden=true\n").unwrap();
+    let webapp = user_apps.join("discord.desktop");
+    fs::write(
+        &webapp,
+        "[Desktop Entry]\nName=Discord\nExec=omarchy-launch-webapp https://discord.com/app\nType=Application\n",
+    )
+    .unwrap();
+
+    let SetupStatus::NeedsFix { guidance } = home.setup.check("accessibility").await.unwrap()
+    else {
+        panic!("expected accessibility to report T3 Code");
+    };
+    assert!(guidance.contains("T3 Code"), "{guidance}");
+    assert!(!guidance.contains("Obsidian"), "{guidance}");
+    assert!(!guidance.contains("Discord"), "{guidance}");
+
+    home.setup
+        .fix("accessibility", &mut |_| true)
+        .await
+        .unwrap();
+    let patched = fs::read_to_string(&t3).unwrap();
+    assert!(patched.lines().next().unwrap().contains("# gram"));
+    assert!(
+        patched.contains(
+            "Exec=env ACCESSIBILITY_ENABLED=1 \"/home/user/My Apps/T3-Code.AppImage\" --force-renderer-accessibility %U\n"
+        ),
+        "{patched}"
+    );
+    assert!(patched.contains("TryExec=/home/user/My Apps/T3-Code.AppImage\n"));
+    assert_eq!(
+        fs::read_to_string(&hidden).unwrap(),
+        "[Desktop Entry]\nHidden=true\n"
+    );
+    assert!(!fs::read_to_string(&webapp).unwrap().contains("# gram"));
+    assert_eq!(
+        home.setup.check("accessibility").await.unwrap(),
+        SetupStatus::Ready { warning: None }
+    );
+
+    home.setup
+        .reset("accessibility", &mut |_| true)
+        .await
+        .unwrap();
+    assert_eq!(fs::read_to_string(&t3).unwrap(), original);
+    assert!(!user_apps.join("t3code.desktop.gram-backup").exists());
+}
+
+#[test]
+fn restart_detection_recognizes_t3code_claude_and_obsidian() {
+    assert!(focus_needs_restart("t3code", false));
+    assert!(focus_needs_restart("com.t3tools.T3Code", false));
+    assert!(focus_needs_restart("com.anthropic.Claude", false));
+    assert!(focus_needs_restart("md.obsidian.Obsidian", false));
+    assert!(!focus_needs_restart("t3code", true));
+}
+
+#[tokio::test]
+async fn vivaldi_and_code_oss_use_their_arch_flag_file_names() {
+    let home = home(true, true);
+    let system_apps = home._root.0.join("applications");
+    fs::write(
+        system_apps.join("vivaldi-stable.desktop"),
+        "[Desktop Entry]\nName=Vivaldi\nExec=/usr/bin/vivaldi-stable %U\nType=Application\n",
+    )
+    .unwrap();
+    fs::write(
+        system_apps.join("code-oss.desktop"),
+        "[Desktop Entry]\nName=Code - OSS\nExec=/usr/bin/code-oss %F\nType=Application\n",
+    )
+    .unwrap();
+
+    let SetupStatus::NeedsFix { guidance } = home.setup.check("accessibility").await.unwrap()
+    else {
+        panic!("expected accessibility to report vivaldi-stable.conf and code-flags.conf");
+    };
+    assert!(guidance.contains("vivaldi-stable.conf"), "{guidance}");
+    assert!(guidance.contains("code-flags.conf"), "{guidance}");
+
+    home.setup
+        .fix("accessibility", &mut |_| true)
+        .await
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(home.config.join("vivaldi-stable.conf")).unwrap(),
+        "# gram\n--force-renderer-accessibility\n"
+    );
+    assert_eq!(
+        fs::read_to_string(home.config.join("code-flags.conf")).unwrap(),
+        "# gram\n--force-renderer-accessibility\n"
+    );
+    assert_eq!(
+        home.setup.check("accessibility").await.unwrap(),
+        SetupStatus::Ready { warning: None }
+    );
+
+    home.setup
+        .reset("accessibility", &mut |_| true)
+        .await
+        .unwrap();
+    assert!(!home.config.join("vivaldi-stable.conf").exists());
+    assert!(!home.config.join("code-flags.conf").exists());
+}
+
+#[tokio::test]
+async fn reset_cleans_override_after_an_app_rewrites_its_desktop_entry_between_fixes() {
+    let home = home(true, true);
+    let user_apps = home.data.join("applications");
+    fs::create_dir_all(&user_apps).unwrap();
+    let t3 = user_apps.join("t3code.desktop");
+    let v1 = "[Desktop Entry]\nName=T3 Code\nExec=/opt/T3-1.AppImage %U\nType=Application\n";
+    let v2 = "[Desktop Entry]\nName=T3 Code\nExec=/opt/T3-2.AppImage %U\nType=Application\n";
+    fs::write(&t3, v1).unwrap();
+
+    home.setup
+        .fix("accessibility", &mut |_| true)
+        .await
+        .unwrap();
+    assert!(fs::read_to_string(&t3).unwrap().contains("T3-1.AppImage"));
+
+    // Simulate the app's auto-updater rewriting t3code.desktop cleanly for v2.
+    fs::write(&t3, v2).unwrap();
+    home.setup
+        .fix("accessibility", &mut |_| true)
+        .await
+        .unwrap();
+    let patched_v2 = fs::read_to_string(&t3).unwrap();
+    assert!(patched_v2.contains("T3-2.AppImage"), "{patched_v2}");
+    assert!(patched_v2.contains("--force-renderer-accessibility"));
+
+    // Reset must restore v2 cleanly without leaving ACCESSIBILITY_ENABLED=1 or the flag.
+    home.setup
+        .reset("accessibility", &mut |_| true)
+        .await
+        .unwrap();
+    assert_eq!(fs::read_to_string(&t3).unwrap(), v2);
+    assert!(!user_apps.join("t3code.desktop.gram-backup").exists());
+}
+
 fn events_after(home: &Home) -> Vec<String> {
     home.state.log.lock().unwrap().clone()
 }

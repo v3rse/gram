@@ -236,3 +236,217 @@ fn protected_spelling_edit_does_not_drop_deferred_proofbird_case_edit() {
     let corrections: Vec<_> = block_on(pipeline.correct("the `code`").try_collect()).unwrap();
     assert_eq!(corrections, vec![Correction::new(0..3, "The")]);
 }
+
+#[test]
+fn sentence_initial_spelling_fix_passes_while_dictionary_and_names_stay_protected() {
+    let grammar = FakeCorrector::new(vec![
+        Correction::new(0..3, "The"),
+        Correction::new(14..21, "Changed"),
+    ]);
+    let spelling = FakeCorrector::new(vec![
+        Correction::new(0..3, "The"),
+        Correction::new(14..21, "Changed"),
+    ]);
+    let pipeline = CorrectionPipeline::new(grammar, spelling);
+    // Standalone sentence-initial `Teh` is eligible for spelling (not Proofbird),
+    // while mid-sentence `Okafor` stays hard-protected from both engines.
+    let corrections: Vec<_> =
+        block_on(pipeline.correct("Teh people saw Okafor.").try_collect()).unwrap();
+    assert_eq!(corrections, vec![Correction::new(0..3, "The")]);
+
+    // Adding `teh` to the user Dictionary hard-protects `Teh` even at sentence start.
+    pipeline.dictionary().replace(["teh".to_owned()]);
+    let blocked: Vec<_> =
+        block_on(pipeline.correct("Teh people saw Okafor.").try_collect()).unwrap();
+    assert_eq!(blocked, vec![]);
+}
+
+#[test]
+fn followup_proofbird_pass_projects_utf8_offsets_and_respects_guards() {
+    use futures::stream;
+    use gram_core::CorrectionStream;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    struct TwoPassGrammar(AtomicUsize);
+    impl Corrector for TwoPassGrammar {
+        fn correct<'a>(&'a self, text: &'a str) -> CorrectionStream<'a> {
+            let pass = self.0.fetch_add(1, Ordering::SeqCst);
+            let edits = if pass == 0 {
+                // First pass on raw text sees the misspelling and misses `their`.
+                Vec::new()
+            } else {
+                // Follow-up pass sees spelling-fixed text ("élan every time their working").
+                assert_eq!(text, "élan every time their working");
+                let their = text.find("their").unwrap();
+                let every = text.find("every").unwrap();
+                vec![
+                    // Touches an already-applied spelling edit: must be ignored.
+                    Correction::new(every..every + 5, "each"),
+                    // Untouched span after length-changing spelling fix: must project back!
+                    Correction::new(their..their + 5, "they're"),
+                ]
+            };
+            Box::pin(stream::iter(edits.into_iter().map(Ok)))
+        }
+    }
+
+    let input = "élan eveytime their working";
+    let eveytime = input.find("eveytime").unwrap();
+    let their = input.find("their").unwrap();
+    let grammar = Arc::new(TwoPassGrammar(AtomicUsize::new(0)));
+    let spelling = FakeCorrector::new(vec![Correction::new(eveytime..eveytime + 8, "every time")]);
+    let pipeline = CorrectionPipeline::new(TwoPassWrapper(grammar.clone()), spelling);
+    let corrections: Vec<_> = block_on(pipeline.correct(input).try_collect()).unwrap();
+    assert_eq!(grammar.0.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        corrections,
+        vec![
+            Correction::new(eveytime..eveytime + 8, "every time"),
+            Correction::new(their..their + 5, "they're"),
+        ]
+    );
+
+    struct TwoPassWrapper(Arc<TwoPassGrammar>);
+    impl Corrector for TwoPassWrapper {
+        fn correct<'a>(&'a self, text: &'a str) -> CorrectionStream<'a> {
+            self.0.correct(text)
+        }
+    }
+}
+
+#[test]
+fn dropping_pipeline_during_followup_cancels_the_followup_stream() {
+    use futures::stream;
+    use gram_core::CorrectionStream;
+
+    struct CancelCheckGrammar {
+        first_done: std::sync::atomic::AtomicBool,
+        second: FakeCorrector,
+    }
+    impl Corrector for CancelCheckGrammar {
+        fn correct<'a>(&'a self, text: &'a str) -> CorrectionStream<'a> {
+            if !self
+                .first_done
+                .swap(true, std::sync::atomic::Ordering::SeqCst)
+            {
+                Box::pin(stream::empty())
+            } else {
+                self.second.correct(text)
+            }
+        }
+    }
+
+    let second = FakeCorrector::scripted(
+        FakeClock::default(),
+        [TimedCorrection {
+            after: Duration::from_secs(1),
+            result: Ok(Correction::new(0..3, "The")),
+        }],
+    );
+    let grammar = CancelCheckGrammar {
+        first_done: std::sync::atomic::AtomicBool::new(false),
+        second: second.clone(),
+    };
+    let spelling = FakeCorrector::new(vec![Correction::new(0..3, "the")]);
+    let pipeline = CorrectionPipeline::new(grammar, spelling);
+    let mut edits = pipeline.correct("teh dog");
+    let waker = Waker::noop();
+    let mut cx = Context::from_waker(waker);
+    // First poll yields the spelling edit.
+    assert!(matches!(
+        edits.as_mut().poll_next(&mut cx),
+        std::task::Poll::Ready(Some(Ok(_)))
+    ));
+    // Next poll enters FollowUp and waits on the scripted second pass.
+    assert!(edits.as_mut().poll_next(&mut cx).is_pending());
+    drop(edits);
+    assert!(second.requests()[0].cancelled);
+}
+
+#[test]
+fn followup_checks_only_dirty_sentences_and_survives_followup_errors() {
+    use std::sync::{Arc, Mutex};
+
+    use futures::stream;
+    use gram_core::CorrectionStream;
+
+    struct RecordingGrammar {
+        seen: Arc<Mutex<Vec<String>>>,
+        fail_followup: bool,
+    }
+    impl Corrector for RecordingGrammar {
+        fn correct<'a>(&'a self, text: &'a str) -> CorrectionStream<'a> {
+            let mut seen = self.seen.lock().unwrap();
+            let first = seen.is_empty();
+            seen.push(text.to_owned());
+            if first {
+                Box::pin(stream::empty())
+            } else if self.fail_followup {
+                Box::pin(stream::iter([Err(CorrectionError::Unavailable)]))
+            } else {
+                let their = text.find("their").unwrap();
+                Box::pin(stream::iter([Ok(Correction::new(
+                    their..their + 5,
+                    "they're",
+                ))]))
+            }
+        }
+    }
+
+    let text = "Clean first sentence. Second eveytime their working. Clean third sentence.";
+    let eveytime = text.find("eveytime").unwrap();
+    let their = text.find("their").unwrap();
+
+    // Only the dirty middle sentence is sent to the follow-up pass.
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let pipeline = CorrectionPipeline::new(
+        RecordingGrammar {
+            seen: seen.clone(),
+            fail_followup: false,
+        },
+        FakeCorrector::new(vec![Correction::new(eveytime..eveytime + 8, "every time")]),
+    );
+    let edits: Vec<_> = block_on(pipeline.correct(text).try_collect()).unwrap();
+    assert_eq!(
+        edits,
+        vec![
+            Correction::new(eveytime..eveytime + 8, "every time"),
+            Correction::new(their..their + 5, "they're"),
+        ]
+    );
+    let calls = seen.lock().unwrap().clone();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1], "Second every time their working.");
+
+    // A follow-up error does not fail already-emitted edits or panic if polled again.
+    let seen_err = Arc::new(Mutex::new(Vec::new()));
+    let failing = CorrectionPipeline::new(
+        RecordingGrammar {
+            seen: seen_err,
+            fail_followup: true,
+        },
+        FakeCorrector::new(vec![Correction::new(eveytime..eveytime + 8, "every time")]),
+    );
+    let mut stream = failing.correct(text);
+    let waker = Waker::noop();
+    let mut cx = Context::from_waker(waker);
+    assert_eq!(
+        stream.as_mut().poll_next(&mut cx),
+        std::task::Poll::Ready(Some(Ok(Correction::new(
+            eveytime..eveytime + 8,
+            "every time",
+        ))))
+    );
+    assert_eq!(
+        stream.as_mut().poll_next(&mut cx),
+        std::task::Poll::Ready(None)
+    );
+    // Re-polling after completion must stay Ready(None), never panic.
+    assert_eq!(
+        stream.as_mut().poll_next(&mut cx),
+        std::task::Poll::Ready(None)
+    );
+}

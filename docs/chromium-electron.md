@@ -18,17 +18,17 @@ gram works in Chromium-based browsers and in Electron apps such as Slack and Dis
 3. The app on Wayland with the input method working: type in a field with fcitx5 running. Chromium 138 and later does this by default. For an older bundled Electron, add `--enable-wayland-ime --wayland-text-input-version=3` next to the flag in the steps below.
 4. Accessibility on **at launch**. Chromium and Electron check once at start and never again. After you change a file below, quit the app fully and start it again.
 
-## Chromium and Chromium web apps (Discord on Omarchy)
+## Chromium, Google Chrome and Omarchy web apps (Discord on Omarchy)
 
-Omarchy's Discord, and every other Omarchy web app, is Chromium in app mode. It reads the same file as Chromium.
+Omarchy's Discord, and every other Omarchy web app, runs in Chromium or Google Chrome app mode (when Chrome is installed, `omarchy-launch-webapp` prefers `google-chrome.desktop`). Chromium reads `~/.config/chromium-flags.conf` and Google Chrome reads `~/.config/chrome-flags.conf`. `gram setup` configures both (along with `brave-flags.conf`, `vivaldi-stable.conf`, `claude-desktop-flags.conf`, and `code-flags.conf` when those apps are installed).
 
-1. Add one line to `~/.config/chromium-flags.conf`:
+1. Add one line to `~/.config/chromium-flags.conf` (and `~/.config/chrome-flags.conf` if Google Chrome is installed):
 
    ```
    --force-renderer-accessibility
    ```
 
-2. Quit every Chromium window and web app. Start gram. Start the app again.
+2. Quit every Chromium/Chrome window and web app. Start gram. Start the app again.
 
 If gram cannot reach a field, start the app once with the environment variable too:
 

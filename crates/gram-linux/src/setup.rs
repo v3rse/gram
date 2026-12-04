@@ -512,11 +512,13 @@ impl<H: SetupHost> OmarchySetup<H> {
         if let Some(message) = self.blocking_environment() {
             gaps.push(message);
         }
-        if self.system_slack().is_file() && !self.slack_ready() {
-            gaps.push(
-                "Add a Slack desktop override with ACCESSIBILITY_ENABLED=1 and --force-renderer-accessibility"
-                    .to_owned(),
-            );
+        for app in BUNDLED_ELECTRON_APPS {
+            if self.desktop_app_present(app) && !self.desktop_app_ready(app) {
+                gaps.push(format!(
+                    "Add a {} desktop override ({}) with ACCESSIBILITY_ENABLED=1 and --force-renderer-accessibility",
+                    app.label, app.file
+                ));
+            }
         }
         for pref in self.firefox_prefs() {
             if pref_disables_accessibility(&read(&pref).unwrap_or_default()) {
@@ -527,8 +529,11 @@ impl<H: SetupHost> OmarchySetup<H> {
             }
         }
         if gaps.is_empty() {
-            let warning = (!self.system_slack().is_file() && !self.slack_ready()).then(|| {
-                "Slack is not installed, so there is no desktop entry to override.".to_owned()
+            let any_desktop_app = BUNDLED_ELECTRON_APPS
+                .iter()
+                .any(|app| self.desktop_app_present(app) || self.desktop_app_ready(app));
+            let warning = (!any_desktop_app).then(|| {
+                "No bundled Electron app (such as Slack or T3 Code) is installed, so there is no desktop entry to override.".to_owned()
             });
             Ok(SetupStatus::Ready { warning })
         } else {
@@ -645,8 +650,10 @@ impl<H: SetupHost> OmarchySetup<H> {
         if !env_was_ready {
             self.write_own(consent, &self.env_path(), ENV_FILE, ENV_FILE)?;
         }
-        if self.system_slack().is_file() && !self.slack_ready() {
-            self.write_slack(consent)?;
+        for app in BUNDLED_ELECTRON_APPS {
+            if self.desktop_app_present(app) && !self.desktop_app_ready(app) {
+                self.write_desktop_override(app, consent)?;
+            }
         }
         for pref in self.firefox_prefs() {
             let current = read(&pref)?;
@@ -798,7 +805,9 @@ impl<H: SetupHost> OmarchySetup<H> {
                 Err(error) => errors.push(error),
             }
         }
-        note(&mut errors, self.reset_slack(consent));
+        for app in BUNDLED_ELECTRON_APPS {
+            note(&mut errors, self.reset_desktop_override(app, consent));
+        }
         for pref in self.firefox_prefs() {
             match backed_change(&pref) {
                 Ok(false) => continue,
@@ -1065,15 +1074,19 @@ impl<H: SetupHost> OmarchySetup<H> {
         Ok(true)
     }
 
-    fn write_slack(&self, consent: &mut impl Consent) -> Result<bool, String> {
-        let path = self.user_slack();
+    fn write_desktop_override(
+        &self,
+        app: &DesktopApp,
+        consent: &mut impl Consent,
+    ) -> Result<bool, String> {
+        let path = self.user_desktop(app.file);
         let existed = path.is_file();
         let source = if existed {
             read(&path)?
         } else {
-            read(&self.system_slack())?
+            read(&self.system_desktop(app.file))?
         };
-        let next = slack_override(&source)?;
+        let next = desktop_override(&source, app.label)?;
         let exec = next
             .lines()
             .find(|line| line.trim_start().starts_with("Exec="))
@@ -1083,7 +1096,14 @@ impl<H: SetupHost> OmarchySetup<H> {
             return Ok(false);
         }
         if existed {
-            backup(&path)?;
+            if !text_has_gram_tag(&source)
+                && !source.contains("ACCESSIBILITY_ENABLED=1")
+                && !source.contains(FLAG)
+            {
+                refresh_backup(&path)?;
+            } else {
+                backup(&path)?;
+            }
         }
         write_atomic(&path, &next)?;
         Ok(true)
@@ -1145,6 +1165,17 @@ impl<H: SetupHost> OmarchySetup<H> {
             self.dirs.config.join("chromium-flags.conf"),
             self.dirs.config.join("electron-flags.conf"),
         ];
+        for (flags_file, desktop_files) in OPTIONAL_FLAG_FILES {
+            let path = self.dirs.config.join(flags_file);
+            if path.is_file()
+                || backup_path(&path).is_file()
+                || desktop_files
+                    .iter()
+                    .any(|file| self.has_desktop_entry(file))
+            {
+                paths.push(path);
+            }
+        }
         if let Ok(entries) = fs::read_dir(&self.dirs.config) {
             let mut extra = entries
                 .flatten()
@@ -1166,12 +1197,30 @@ impl<H: SetupHost> OmarchySetup<H> {
         self.dirs.config.join("environment.d/gram.conf")
     }
 
-    fn system_slack(&self) -> PathBuf {
-        self.dirs.system_applications.join("slack.desktop")
+    fn system_desktop(&self, file: &str) -> PathBuf {
+        self.dirs.system_applications.join(file)
     }
 
-    fn user_slack(&self) -> PathBuf {
-        self.dirs.data.join("applications/slack.desktop")
+    fn user_desktop(&self, file: &str) -> PathBuf {
+        self.dirs.data.join("applications").join(file)
+    }
+
+    fn has_desktop_entry(&self, file: &str) -> bool {
+        let user = self.user_desktop(file);
+        if user.is_file() {
+            return !desktop_is_hidden(&read(&user).unwrap_or_default());
+        }
+        let system = self.system_desktop(file);
+        system.is_file() && !desktop_is_hidden(&read(&system).unwrap_or_default())
+    }
+
+    fn desktop_app_present(&self, app: &DesktopApp) -> bool {
+        let user = self.user_desktop(app.file);
+        if user.is_file() {
+            return desktop_entry_needs_override(&read(&user).unwrap_or_default());
+        }
+        let system = self.system_desktop(app.file);
+        system.is_file() && desktop_entry_needs_override(&read(&system).unwrap_or_default())
     }
 
     fn firefox_prefs(&self) -> Vec<PathBuf> {
@@ -1216,34 +1265,44 @@ impl<H: SetupHost> OmarchySetup<H> {
         None
     }
 
-    fn slack_ready(&self) -> bool {
-        let Ok(text) = read(&self.user_slack()) else {
+    fn desktop_app_ready(&self, app: &DesktopApp) -> bool {
+        let Ok(text) = read(&self.user_desktop(app.file)) else {
             return false;
         };
         text_has_gram_tag(&text) && text.contains("ACCESSIBILITY_ENABLED=1") && text.contains(FLAG)
     }
 
-    fn reset_slack(&self, consent: &mut impl Consent) -> Result<(), String> {
-        let path = self.user_slack();
+    fn reset_desktop_override(
+        &self,
+        app: &DesktopApp,
+        consent: &mut impl Consent,
+    ) -> Result<(), String> {
+        let path = self.user_desktop(app.file);
         if !backed_change(&path)? {
             return Ok(());
         }
         if !consent.approve(user_change(
             &path,
-            "Remove gram's Slack override and restore the previous desktop entry.",
+            format!(
+                "Remove gram's {} override and restore the previous desktop entry.",
+                app.label
+            ),
         )) {
             return Ok(());
         }
         let backup = backup_path(&path);
         if backup.is_file() {
+            if !path.is_file() {
+                return discard_backup(&path);
+            }
             let original = read(&backup)?;
             let current = read(&path).unwrap_or_default();
-            let produced = slack_override(&original).ok();
+            let produced = desktop_override(&original, app.label).ok();
             if current == original || produced.as_deref() == Some(current.as_str()) {
                 write_atomic(&path, &original)?;
                 return discard_backup(&path);
             }
-            let next = restore_slack_from_backup(&current, &original);
+            let next = restore_desktop_from_backup(&current, &original);
             if next.is_empty() {
                 fs::remove_file(&path).map_err(|error| write_error(&path, error))?;
             } else if next != current {
@@ -1744,7 +1803,94 @@ fn enable_firefox(text: &str) -> Option<String> {
     ))
 }
 
-fn slack_override(source: &str) -> Result<String, String> {
+struct DesktopApp {
+    label: &'static str,
+    file: &'static str,
+}
+
+/// Optional Chromium-family and Electron-wrapper flag files written only when the
+/// corresponding desktop entry is installed (or the flags file already exists).
+const OPTIONAL_FLAG_FILES: &[(&str, &[&str])] = &[
+    (
+        "chrome-flags.conf",
+        &["google-chrome.desktop", "com.google.Chrome.desktop"],
+    ),
+    ("brave-flags.conf", &["brave-browser.desktop"]),
+    ("vivaldi-stable.conf", &["vivaldi-stable.desktop"]),
+    (
+        "claude-desktop-flags.conf",
+        &["com.anthropic.Claude.desktop", "claude-desktop.desktop"],
+    ),
+    (
+        "code-flags.conf",
+        &[
+            "code.desktop",
+            "code-oss.desktop",
+            "visual-studio-code.desktop",
+        ],
+    ),
+];
+
+/// Bundled-Electron apps whose launchers ignore `electron-flags.conf` and need a
+/// desktop entry override with `ACCESSIBILITY_ENABLED=1` and
+/// `--force-renderer-accessibility`.
+const BUNDLED_ELECTRON_APPS: &[DesktopApp] = &[
+    DesktopApp {
+        label: "Slack",
+        file: "slack.desktop",
+    },
+    DesktopApp {
+        label: "Discord",
+        file: "discord.desktop",
+    },
+    DesktopApp {
+        label: "T3 Code",
+        file: "t3code.desktop",
+    },
+    DesktopApp {
+        label: "T3 Code",
+        file: "com.t3tools.T3Code.desktop",
+    },
+    DesktopApp {
+        label: "Obsidian",
+        file: "obsidian.desktop",
+    },
+    DesktopApp {
+        label: "Cursor",
+        file: "cursor.desktop",
+    },
+    DesktopApp {
+        label: "Cursor",
+        file: "cursor-url-handler.desktop",
+    },
+    DesktopApp {
+        label: "Notion",
+        file: "notion-app.desktop",
+    },
+    DesktopApp {
+        label: "Notion",
+        file: "notion-app-enhanced.desktop",
+    },
+];
+
+fn desktop_is_hidden(source: &str) -> bool {
+    source
+        .lines()
+        .any(|line| line.trim().eq_ignore_ascii_case("Hidden=true"))
+}
+
+fn desktop_entry_needs_override(source: &str) -> bool {
+    if desktop_is_hidden(source) {
+        return false;
+    }
+    let mut execs = source
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix("Exec="))
+        .peekable();
+    execs.peek().is_some() && execs.all(|exec| !exec.contains("omarchy-launch-webapp"))
+}
+
+fn desktop_override(source: &str, label: &str) -> Result<String, String> {
     let mut found = false;
     let mut lines = source
         .lines()
@@ -1764,7 +1910,7 @@ fn slack_override(source: &str) -> Result<String, String> {
         })
         .collect::<Vec<_>>();
     if !found {
-        return Err("Slack's desktop entry has no Exec line".into());
+        return Err(format!("{label}'s desktop entry has no Exec line"));
     }
     if !lines.iter().any(|line| line.trim() == "# gram") {
         lines.insert(0, "# gram".to_owned());
@@ -1775,7 +1921,7 @@ fn slack_override(source: &str) -> Result<String, String> {
     ))
 }
 
-fn restore_slack_from_backup(current: &str, original: &str) -> String {
+fn restore_desktop_from_backup(current: &str, original: &str) -> String {
     let stripped = strip_tagged_lines(current);
     let mut original_execs = HashMap::new();
     let mut section = "";
@@ -1804,8 +1950,41 @@ fn restore_slack_from_backup(current: &str, original: &str) -> String {
     out
 }
 
+fn split_exec_tokens(exec: &str) -> Vec<&str> {
+    let mut tokens = Vec::new();
+    let bytes = exec.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let start = i;
+        let mut in_quotes = false;
+        while i < bytes.len() {
+            if bytes[i] == b'\\' && in_quotes && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if bytes[i] == b'"' {
+                in_quotes = !in_quotes;
+                i += 1;
+                continue;
+            }
+            if !in_quotes && bytes[i].is_ascii_whitespace() {
+                break;
+            }
+            i += 1;
+        }
+        tokens.push(&exec[start..i]);
+    }
+    tokens
+}
+
 fn accessibility_exec(exec: &str) -> String {
-    let parts: Vec<&str> = exec.split_whitespace().collect();
+    let parts = split_exec_tokens(exec);
     let mut index = 0;
     let mut assigned = Vec::new();
     if parts.first() == Some(&"env") {
@@ -1937,12 +2116,32 @@ fn backup(path: &Path) -> Result<(), String> {
     if backup.exists() {
         return Ok(());
     }
+    write_backup(path, &backup)
+}
+
+/// Replace an existing backup when the user file was cleanly rewritten (e.g. by an app
+/// auto-updater) so a later reset restores that clean file instead of a stale version.
+fn refresh_backup(path: &Path) -> Result<(), String> {
+    if !path.is_file() {
+        return Ok(());
+    }
+    let backup = backup_path(path);
+    write_backup(path, &backup)
+}
+
+fn write_backup(path: &Path, backup: &Path) -> Result<(), String> {
     if let Some(parent) = backup.parent() {
         fs::create_dir_all(parent).map_err(|error| write_error(parent, error))?;
     }
-    fs::copy(path, &backup)
-        .map(|_| ())
-        .map_err(|error| write_error(path, error))
+    let meta =
+        fs::metadata(path).map_err(|error| format!("Cannot read {}: {error}", path.display()))?;
+    let bytes =
+        fs::read(path).map_err(|error| format!("Cannot read {}: {error}", path.display()))?;
+    let temporary = backup.with_extension("gram-new");
+    fs::write(&temporary, bytes).map_err(|error| write_error(&temporary, error))?;
+    fs::set_permissions(&temporary, meta.permissions())
+        .map_err(|error| write_error(&temporary, error))?;
+    fs::rename(&temporary, backup).map_err(|error| write_error(backup, error))
 }
 
 fn backup_path(path: &Path) -> PathBuf {
@@ -2069,12 +2268,21 @@ fn needs_one_restart(class: &str) -> bool {
             | "google-chrome"
             | "brave"
             | "brave-browser"
+            | "vivaldi-stable"
             | "slack"
             | "discord"
             | "electron"
             | "code"
             | "code-oss"
             | "vesktop"
+            | "t3code"
+            | "t3 code"
+            | "com.t3tools.t3code"
+            | "claude"
+            | "com.anthropic.claude"
+            | "obsidian"
+            | "md.obsidian.obsidian"
+            | "cursor"
     ) || class.starts_with("chrome-")
         || class.contains("electron")
         || class.contains("chromium")

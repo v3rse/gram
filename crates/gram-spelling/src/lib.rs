@@ -64,14 +64,16 @@ impl SpellingCorrector {
                 }
                 let range = *offsets.get(start)?..*offsets.get(end)?;
                 let word = text.get(range.clone())?;
-                if !word
-                    .chars()
-                    .all(|letter| letter.is_alphabetic() && letter.is_lowercase())
-                {
-                    return None;
+                if is_all_lowercase(word) {
+                    let replacement = self.confident_replacement(word)?;
+                    Some(Correction::new(range, replacement))
+                } else if is_sentence_start_titlecase(text, &range, word) {
+                    let lower = word.to_lowercase();
+                    let replacement = confidence::choose_sentence_start(&lower)?;
+                    Some(Correction::new(range, capitalize_first(&replacement)))
+                } else {
+                    None
                 }
-                let replacement = self.confident_replacement(word)?;
-                Some(Correction::new(range, replacement))
             })
             .collect())
     }
@@ -94,6 +96,55 @@ impl SpellingCorrector {
                     (candidate.iter().collect::<String>().to_lowercase(), score)
                 });
         confidence::choose(word, candidates)
+    }
+}
+
+fn is_all_lowercase(word: &str) -> bool {
+    word.chars()
+        .all(|letter| letter.is_alphabetic() && letter.is_lowercase())
+}
+
+/// Standalone TitleCase word at the start of a sentence (not part of a multi-word proper name).
+fn is_sentence_start_titlecase(text: &str, range: &std::ops::Range<usize>, word: &str) -> bool {
+    let mut chars = word.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !(first.is_alphabetic() && first.is_uppercase()) {
+        return false;
+    }
+    let rest_len = chars
+        .try_fold(0usize, |count, letter| {
+            (letter.is_alphabetic() && letter.is_lowercase()).then_some(count + 1)
+        })
+        .unwrap_or(0);
+    // Skip 1- and 2-letter capitalized tokens (`I`, `Im`, `Jo`, `Li`).
+    if rest_len < 2 {
+        return false;
+    }
+    if !is_sentence_start(text, range.start) {
+        return false;
+    }
+    // Skip hyphenated/apostrophe compounds and multi-word capitalized names at sentence start
+    // (`Teh-Foo`, `Renée Okafor`, `Priya Raghunathan`).
+    let rest = &text[range.end..];
+    if rest.starts_with(['-', '\'', '’']) {
+        return false;
+    }
+    let after = rest.trim_start_matches([' ', '\t']);
+    !after.chars().next().is_some_and(char::is_uppercase)
+}
+
+fn is_sentence_start(text: &str, byte_offset: usize) -> bool {
+    let prefix = text[..byte_offset].trim_end_matches([' ', '\t', '"', '\'', '“', '‘', '(', '[']);
+    prefix.is_empty() || prefix.ends_with(['.', '!', '?', '\n', '\r'])
+}
+
+fn capitalize_first(word: &str) -> String {
+    let mut chars = word.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
     }
 }
 

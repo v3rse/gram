@@ -1,15 +1,19 @@
 use std::{
     collections::HashSet,
+    future::Future,
     ops::Range,
     pin::Pin,
-    sync::{Arc, RwLock},
+    sync::{Arc, LazyLock, RwLock},
     task::{Context, Poll},
 };
 
-use futures::{Stream, stream};
+use futures::{Stream, TryStreamExt, stream};
+use regex::Regex;
 
 use crate::protected::ProtectedText;
 use crate::{Correction, CorrectionError, CorrectionStream, Corrector};
+
+static WHITESPACE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").unwrap());
 
 /// A shared handle to the words protected by the Correction pipeline.
 #[derive(Clone, Default)]
@@ -91,26 +95,48 @@ impl Corrector for CorrectionPipeline {
         };
         Box::pin(PipelineStream {
             text,
+            proofbird,
             spelling: self.spelling.as_deref(),
             protected: ProtectedText::new(text, &self.dictionary.snapshot()),
             accepted: Vec::new(),
+            applied: Vec::new(),
+            spelling_ranges: Vec::new(),
             deferred_case: Vec::new(),
             stage: Stage::Proofbird(proofbird.correct(text)),
         })
     }
 }
 
+type FollowUpFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<Vec<Correction>, CorrectionError>> + Send + 'a>>;
+
+struct MappedSpan {
+    original: Range<usize>,
+    rewritten: Range<usize>,
+}
+
+struct DirtySentence {
+    offset: usize,
+    rewritten: String,
+    spans: Vec<MappedSpan>,
+}
+
 enum Stage<'a> {
     Proofbird(CorrectionStream<'a>),
     Spelling(CorrectionStream<'a>),
     Deferred(std::vec::IntoIter<Correction>),
+    FollowUp(FollowUpFuture<'a>),
+    EmitFollowUp(std::vec::IntoIter<Correction>),
 }
 
 struct PipelineStream<'a> {
     text: &'a str,
+    proofbird: &'a dyn Corrector,
     spelling: Option<&'a dyn Corrector>,
     protected: ProtectedText,
     accepted: Vec<(usize, Range<usize>)>,
+    applied: Vec<Correction>,
+    spelling_ranges: Vec<Range<usize>>,
     deferred_case: Vec<Correction>,
     stage: Stage<'a>,
 }
@@ -152,6 +178,7 @@ impl Stream for PipelineStream<'_> {
                         this.deferred_case
                             .retain(|earlier| !conflicts(&earlier.range, &edit.range, false));
                         this.accepted.push((0, edit.range.clone()));
+                        this.applied.push(edit.clone());
                         return Poll::Ready(Some(Ok(edit)));
                     }
                     Poll::Ready(None) => {
@@ -171,7 +198,7 @@ impl Stream for PipelineStream<'_> {
                             return Poll::Ready(Some(Err(CorrectionError::InvalidOutput)));
                         };
                         if original == edit.replacement
-                            || this.protected.touches(&edit.range)
+                            || this.protected.touches_hard(&edit.range)
                             || this.accepted.iter().any(|(earlier, range)| {
                                 conflicts(range, &edit.range, *earlier != 1)
                             })
@@ -198,6 +225,8 @@ impl Stream for PipelineStream<'_> {
                             continue;
                         }
                         this.accepted.push((1, edit.range.clone()));
+                        this.spelling_ranges.push(edit.range.clone());
+                        this.applied.push(edit.clone());
                         return Poll::Ready(Some(Ok(edit)));
                     }
                     Poll::Ready(None) => {
@@ -214,14 +243,186 @@ impl Stream for PipelineStream<'_> {
                                 continue;
                             }
                             this.accepted.push((0, edit.range.clone()));
+                            this.applied.push(edit.clone());
                             return Poll::Ready(Some(Ok(edit)));
                         }
-                        None => return Poll::Ready(None),
+                        None => {
+                            let dirty = std::mem::take(&mut this.spelling_ranges);
+                            if dirty.is_empty() {
+                                return Poll::Ready(None);
+                            }
+                            // Re-run Proofbird only on sentences where spelling actually fixed a typo
+                            // so clean sentences in a long passage pay zero extra inference latency.
+                            let targets = dirty_sentences(this.text, &dirty, &this.applied);
+                            if targets.is_empty() {
+                                return Poll::Ready(None);
+                            }
+                            let proofbird = this.proofbird;
+                            let future = Box::pin(async move {
+                                let mut projected = Vec::new();
+                                for target in targets {
+                                    let edits = proofbird
+                                        .correct(&target.rewritten)
+                                        .try_collect::<Vec<_>>()
+                                        .await?;
+                                    for edit in edits {
+                                        let Some(current_slice) =
+                                            target.rewritten.get(edit.range.clone())
+                                        else {
+                                            return Err(CorrectionError::InvalidOutput);
+                                        };
+                                        if current_slice == edit.replacement {
+                                            continue;
+                                        }
+                                        let Some(local_range) =
+                                            map_untouched_range(&target.spans, &edit.range)
+                                        else {
+                                            continue;
+                                        };
+                                        projected.push(Correction::new(
+                                            target.offset + local_range.start
+                                                ..target.offset + local_range.end,
+                                            edit.replacement,
+                                        ));
+                                    }
+                                }
+                                Ok(projected)
+                            });
+                            this.stage = Stage::FollowUp(future);
+                        }
                     }
                 }
+                Stage::FollowUp(future) => match future.as_mut().poll(cx) {
+                    Poll::Pending => return Poll::Pending,
+                    Poll::Ready(Err(_)) => {
+                        // First pass + spelling already succeeded; transition out of the completed
+                        // future and preserve the edits already emitted.
+                        this.stage = Stage::EmitFollowUp(Vec::new().into_iter());
+                    }
+                    Poll::Ready(Ok(edits)) => {
+                        let mut emitted = Vec::new();
+                        for edit in edits {
+                            let Some(original) = this.text.get(edit.range.clone()) else {
+                                this.stage = Stage::EmitFollowUp(Vec::new().into_iter());
+                                return Poll::Ready(Some(Err(CorrectionError::InvalidOutput)));
+                            };
+                            if original == edit.replacement
+                                || this.protected.touches(&edit.range)
+                                || this.accepted.iter().any(|(earlier, range)| {
+                                    conflicts(range, &edit.range, *earlier != 2)
+                                })
+                            {
+                                continue;
+                            }
+                            this.accepted.push((2, edit.range.clone()));
+                            emitted.push(edit);
+                        }
+                        this.stage = Stage::EmitFollowUp(emitted.into_iter());
+                    }
+                },
+                Stage::EmitFollowUp(iter) => match iter.next() {
+                    Some(edit) => return Poll::Ready(Some(Ok(edit))),
+                    None => return Poll::Ready(None),
+                },
             }
         }
     }
+}
+
+/// Sentences containing at least one accepted spelling edit, rewritten with all accepted edits
+/// inside each sentence so Proofbird only re-checks sentences whose spelling changed.
+fn dirty_sentences(
+    text: &str,
+    spelling_ranges: &[Range<usize>],
+    applied: &[Correction],
+) -> Vec<DirtySentence> {
+    sentence_ranges(text)
+        .into_iter()
+        .filter(|sentence| {
+            spelling_ranges
+                .iter()
+                .any(|range| range.start >= sentence.start && range.end <= sentence.end)
+        })
+        .map(|sentence| {
+            let local_edits: Vec<Correction> = applied
+                .iter()
+                .filter(|edit| edit.range.start >= sentence.start && edit.range.end <= sentence.end)
+                .map(|edit| {
+                    Correction::new(
+                        edit.range.start - sentence.start..edit.range.end - sentence.start,
+                        edit.replacement.clone(),
+                    )
+                })
+                .collect();
+            let (rewritten, spans) = apply_edits(&text[sentence.clone()], &local_edits);
+            DirtySentence {
+                offset: sentence.start,
+                rewritten,
+                spans,
+            }
+        })
+        .collect()
+}
+
+/// Split `text` into sentence ranges matching Proofbird's own sentence boundaries.
+fn sentence_ranges(text: &str) -> Vec<Range<usize>> {
+    let mut ranges = Vec::new();
+    let mut start = 0;
+    for gap in WHITESPACE.find_iter(text) {
+        let before = text.as_bytes()[..gap.start()].last();
+        let after = text.as_bytes().get(gap.end());
+        let sentence_break =
+            matches!(before, Some(b'.' | b'!' | b'?')) && after.is_none_or(u8::is_ascii_uppercase);
+        if sentence_break || gap.as_str().contains(['\n', '\r']) {
+            ranges.push(start..gap.start());
+            start = gap.end();
+        }
+    }
+    ranges.push(start..text.len());
+    ranges
+}
+
+/// Apply disjoint edits to `original` and record each `(original, rewritten)` span pair
+/// in ascending order so untouched gaps can be projected back to `original`.
+fn apply_edits(original: &str, edits: &[Correction]) -> (String, Vec<MappedSpan>) {
+    let mut sorted: Vec<&Correction> = edits.iter().collect();
+    sorted.sort_by_key(|edit| (edit.range.start, edit.range.end));
+    let mut out = String::with_capacity(original.len());
+    let mut spans = Vec::with_capacity(sorted.len());
+    let mut cursor = 0;
+    for edit in sorted {
+        out.push_str(&original[cursor..edit.range.start]);
+        let start = out.len();
+        out.push_str(&edit.replacement);
+        let end = out.len();
+        spans.push(MappedSpan {
+            original: edit.range.clone(),
+            rewritten: start..end,
+        });
+        cursor = edit.range.end;
+    }
+    out.push_str(&original[cursor..]);
+    (out, spans)
+}
+
+/// Map a range in the rewritten string back to `original`, returning `None` if it overlaps or
+/// touches any previously applied edit.
+fn map_untouched_range(spans: &[MappedSpan], current: &Range<usize>) -> Option<Range<usize>> {
+    if spans
+        .iter()
+        .any(|span| conflicts(&span.rewritten, current, true))
+    {
+        return None;
+    }
+    let shift = spans
+        .iter()
+        .rev()
+        .find(|span| span.rewritten.end < current.start)
+        .map(|span| span.original.end as isize - span.rewritten.end as isize)
+        .unwrap_or(0);
+    let start = usize::try_from(current.start as isize + shift).ok()?;
+    let end = usize::try_from(current.end as isize + shift).ok()?;
+    Some(start..end)
 }
 
 fn overlaps(first: &Range<usize>, second: &Range<usize>) -> bool {

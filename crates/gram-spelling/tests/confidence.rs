@@ -175,3 +175,98 @@ fn typo_sets_outside_the_tuning_fixture_stay_within_their_wrong_ceiling() {
         assert!(right >= floor, "{name}: only {right} typos were corrected");
     }
 }
+
+#[test]
+fn sentence_initial_titlecase_typos_are_corrected_without_touching_names() {
+    let apply = |input: &str| {
+        let mut out = input.to_owned();
+        let mut edits = corrections(input);
+        edits.sort_by_key(|edit| (edit.range.start, edit.range.end));
+        for edit in edits.into_iter().rev() {
+            out.replace_range(edit.range, &edit.replacement);
+        }
+        out
+    };
+    assert_eq!(apply("Teh quick fox."), "The quick fox.");
+    assert_eq!(apply("Helo there."), "Hello there.");
+    assert_eq!(apply("Recieve the note."), "Receive the note.");
+    assert_eq!(apply("Definately not."), "Definitely not.");
+    assert_eq!(apply("Done. Teh next line."), "Done. The next line.");
+    assert_eq!(
+        apply("First line.\nSeperate line."),
+        "First line.\nSeparate line."
+    );
+    assert_eq!(apply("\"Teh quote\""), "\"The quote\"");
+
+    // Mid-sentence proper nouns, short sentence-initial names, multi-word names,
+    // and ALLCAPS stay untouched.
+    for untouched in [
+        "We met Teh yesterday.",
+        "Nana",
+        "Thanks,\nNana",
+        "Nana joined the call.",
+        "Boateng shipped the release.",
+        "Tunde reviewed the PR.",
+        "Camila sent the link.",
+        "Pooja updated the ticket.",
+        "Manish checked the metrics.",
+        "Noor fixed the layout.",
+        "Femke wrote the notes.",
+        "Lotte tested it live.",
+        "Kasia opened the issue.",
+        "Bartek merged the branch.",
+        "Tomek ran the benchmark.",
+        "Astro builds static sites.",
+        "Turso hosts SQLite databases.",
+        "Deel handles payroll.",
+        "Noone arrived on time.",
+        "Aswell joined the team.",
+        "Infront reported earnings.",
+        "Sory sent a message.",
+        "Atlast is a project name.",
+        "Sami went home.",
+        "Lior wrote back.",
+        "Mika left early.",
+        "Kira joined today.",
+        "Daria called us.",
+        "Tarek reviewed it.",
+        "Amina shipped the patch.",
+        "Nikhil checked the logs.",
+        "Renée Okafor sent it.",
+        "Priya Raghunathan will join the call from Utrecht.",
+        "Omarchy runs Hyprland.",
+        "TEH stays uppercase.",
+        "Teh Team met today.",
+        "Teh-Foo is a product.",
+    ] {
+        assert_eq!(apply(untouched), untouched, "{untouched}");
+    }
+}
+
+#[test]
+fn fused_compound_typos_and_close_misspellings_are_split() {
+    for (typo, expected) in [
+        ("alot", "a lot"),
+        ("everytime", "every time"),
+        ("eveytime", "every time"),
+        ("evrytime", "every time"),
+        ("thankyou", "thank you"),
+        ("atleast", "at least"),
+        ("aswell", "as well"),
+        ("eachother", "each other"),
+        ("noone", "no one"),
+        ("eventhough", "even though"),
+        ("infact", "in fact"),
+        ("infront", "in front"),
+        ("ofcourse", "of course"),
+    ] {
+        assert_eq!(replacement(typo).as_deref(), Some(expected), "{typo}");
+    }
+    assert_eq!(
+        corrections("Eveytime it rains, thanks alot."),
+        vec![
+            Correction::new(0..8, "Every time"),
+            Correction::new(26..30, "a lot"),
+        ]
+    );
+}
