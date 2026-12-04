@@ -1,0 +1,109 @@
+# gram
+
+**gram** is a free, Apache-2.0 desktop writing assistant that replaces Grammarly. It improves what you type in any text field without getting in your way — bring your own AI subscription (OpenAI-compatible API, Anthropic, or installed OpenCode) or download a local model and run completely offline.
+
+> **Status:** Linux / Wayland MVP (`v0.1.0`, targeting Omarchy / Hyprland). Broader Wayland desktop support and macOS support are tracked on the [v1.0 roadmap](https://linear.app/wonder-works/issue/GRAM-82).
+
+## What it does
+
+- **Correction** — Fixes spelling, grammar, punctuation, and clarity in the focused text field. Defaults to a fast local tagger (Proofbird + SymSpell) with optional diff-guarded local LLM (`Qwen3.5-0.8B`) or Rewrite **Provider** tiers.
+- **Apply-and-undo** (`Super+.`) — Applies Corrections in place, briefly shows what changed, and lets one undo revert them.
+- **Review** (`Super+Shift+.`) — Walks through proposed Corrections one step at a time while focus stays in your text field.
+- **Rewrite** (`Super+Alt+.`) — Rewrites a selected passage in a chosen **Tone** (`Concise`, `Friendly`, or `Formal`) using a local model (`llama-server`) or your configured AI **Provider**.
+- **Always-on** *(opt-in, off by default)* — Watches the focused field and flags Corrections when you pause typing without changing text until you trigger gram.
+- **Privacy by default** — Password fields are never read in any app, apps on your **Blocklist** are never touched, **Protected text** (names, numbers, URLs, emails, code, Markdown marks, and your **Dictionary**) is never altered, and ONNX Runtime telemetry is hard-disabled at process startup.
+
+## Quick Start
+
+### Install a release bundle (Linux x86-64, no root)
+
+Release bundles contain the `gram` binary, the fcitx5 add-on, int8 Proofbird weights, ONNX Runtime, systemd user unit, and launcher entry:
+
+```sh
+# From a local release bundle built with scripts/build-release.sh:
+GRAM_BUNDLE=target/release-bundle/gram-0.1.0-x86_64-unknown-linux-gnu.tar.gz \
+  GRAM_SHA256=target/release-bundle/gram-0.1.0-x86_64-unknown-linux-gnu.tar.gz.sha256 \
+  sh scripts/install.sh
+
+# Configure hotkeys, Text access, and fcitx5 integration interactively:
+gram setup
+```
+
+### Build from source
+
+Requires Linux x86-64, `rustup` (uses pinned toolchain `1.99.1` from [`rust-toolchain.toml`](rust-toolchain.toml)), `libxkbcommon`, `dbus-daemon`, and for the fcitx5 add-on: `cmake`, `ninja`, `extra-cmake-modules`, `pkg-config`, and `fcitx5` development headers.
+
+```sh
+git clone https://github.com/v3rse/gram.git
+cd gram
+
+# Build the Rust workspace
+cargo build --workspace --locked
+
+# Build the C++ fcitx5 add-on
+cmake -S addon -B target/addon -G Ninja
+cmake --build target/addon
+```
+
+See [`docs/onboarding.md`](docs/onboarding.md) for full prerequisites (Arch/Omarchy and Ubuntu/Debian), Correction asset setup, isolated testing, and desktop safety rules.
+
+## Common Commands
+
+### CLI (`gram`)
+
+| Command | Description |
+| --- | --- |
+| `gram daemon` | Run the background daemon (exposes `org.gram.Gram` on the session D-Bus) |
+| `gram trigger fix` | Trigger **Apply-and-undo** Corrections on the focused field |
+| `gram trigger review` | Trigger step-by-step **Review** on the focused field |
+| `gram trigger rewrite` | Trigger **Rewrite** on the current selection |
+| `gram settings` | Open the Settings window |
+| `gram mute` | Toggle feedback sounds in `config.toml` |
+| `gram setup [--yes]` | Run consent-gated platform setup (hotkeys, fcitx5 add-on, Text access) |
+| `gram doctor` | Check setup status without modifying anything |
+| `gram report` | Print a privacy-safe diagnostic report (config summary, recent backends/logs) |
+| `gram reset [--purge] [--yes]` | Undo platform setup changes (and optionally purge local data) |
+| `gram version` / `gram licenses` | Print version or third-party license notices |
+
+### Development & CI
+
+| Command | Description |
+| --- | --- |
+| `cargo fmt --all --check` | Check Rust formatting |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | Lint all workspace targets |
+| `DBUS_SESSION_BUS_ADDRESS="unix:path=/tmp/gram-nobus" XDG_RUNTIME_DIR="/tmp/gram-run" cargo test --workspace --locked` | Run workspace unit & integration tests isolated from your desktop D-Bus |
+| `cargo deny --locked --all-features check` | Audit crate licenses, advisories, and bans |
+| `scripts/build-release.sh --fetch --out target/release-bundle` | Package the Linux x86-64 release bundle |
+| `scripts/run-acceptance.sh` | Run scripted acceptance checks inside a headless private session |
+
+## Architecture Overview
+
+`gram` is a Rust daemon paired with a [Rune](https://github.com/anomalyco/rune) UI shell behind two platform seams ([ADR 0001](docs/adr/0001-rust-daemon-with-rune-shell.md)):
+
+```
+crates/
+├── gram/           # CLI entry point, daemon loop, config watcher, providers (local llama-server, OpenAI, Anthropic, OpenCode), setup & report
+├── gram-core/      # Platform-free state machine, CorrectionPipeline, Protected text guards, Review/Rewrite/Always-on logic, PlatformAdapter trait
+├── gram-linux/     # Linux PlatformAdapter: AT-SPI2 Text access, Chromium/Electron support, Hyprland geometry, fcitx5 D-Bus bridge, keyring, setup
+├── gram-shell/     # Rune field-edge surfaces (status indicator, Review/Rewrite/change cards) and Settings window
+└── gram-spelling/  # Fast local SymSpell dictionary engine and bundled frequency/word data
+addon/              # Thin C++17 fcitx5 module that reports focused input context and catches requested keys over D-Bus
+```
+
+See [`docs/architecture.md`](docs/architecture.md) for module boundaries, data flows, runtime paths, and interactive diagrams in [`docs/diagrams/`](docs/diagrams/).
+
+## Documentation
+
+- **Start here (contributors & agents):** [`docs/onboarding.md`](docs/onboarding.md) · [`docs/architecture.md`](docs/architecture.md) · [`AGENTS.md`](AGENTS.md)
+- **Domain language:** [`GLOSSARY.md`](GLOSSARY.md)
+- **Architecture Decision Records:** [`docs/adr/`](docs/adr/)
+  - [0001 — Rust daemon with Rune shell behind two seams](docs/adr/0001-rust-daemon-with-rune-shell.md)
+  - [0002 — Guarded taggers for Corrections](docs/adr/0002-guarded-taggers-for-corrections.md)
+  - [0003 — Apache-2.0 license](docs/adr/0003-apache-2-licence.md)
+  - [0004 — Seamless, reversible platform setup](docs/adr/0004-seamless-reversible-platform-setup.md)
+  - [0005 — Optional diff-guarded LLM tiers for Corrections](docs/adr/0005-optional-diff-guarded-llm-corrections.md)
+- **Subsystem guides:** [`docs/config.md`](docs/config.md) · [`docs/linux-writes.md`](docs/linux-writes.md) · [`docs/chromium-electron.md`](docs/chromium-electron.md) · [`docs/addon-dbus.md`](docs/addon-dbus.md) · [`docs/review.md`](docs/review.md) · [`docs/rewrite.md`](docs/rewrite.md) · [`docs/correction-assets.md`](docs/correction-assets.md) · [`docs/updates.md`](docs/updates.md) · [`docs/acceptance-checklist.md`](docs/acceptance-checklist.md)
+
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE). Third-party attributions live in [`NOTICE`](NOTICE).

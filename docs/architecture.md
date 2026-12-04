@@ -1,0 +1,98 @@
+# Architecture
+
+`gram` is a Rust daemon paired with a [Rune](https://github.com/anomalyco/rune) UI shell behind two narrow seams ([ADR 0001](adr/0001-rust-daemon-with-rune-shell.md)). All product logic stays platform-independent so new OS backends (such as macOS) plug into the same core without duplicating flows or UI.
+
+> **Interactive diagrams:** Open [`docs/diagrams/app-stack-processes.html`](diagrams/app-stack-processes.html), [`docs/diagrams/port-seam.html`](diagrams/port-seam.html), [`docs/diagrams/text-access-routes.html`](diagrams/text-access-routes.html), and [`docs/diagrams/map-frontier.html`](diagrams/map-frontier.html) in a browser.
+
+## Workspace Crates & Components
+
+```
+┌─────────────────────────────────────────────────────────────────────────┐
+│                           crates/gram (binary)                          │
+│  CLI · D-Bus service (org.gram.Gram) · ConfigWatcher · Providers ·      │
+│  DownloadHub · Setup / Doctor / Report / Reset · PipeWire sounds        │
+├───────────────────────────────────┬─────────────────────────────────────┤
+│         crates/gram-core          │          crates/gram-shell          │
+│  Core state machine · Always-on   │  Rune UI thread:                    │
+│  Review · Rewrite · Protected     │  • Field-edge status indicator      │
+│  text · CorrectionPipeline ·      │  • Change / Review / Rewrite cards  │
+│  diff_llm_corrections ·           │  • Settings window                  │
+│  PlatformAdapter trait · fakes    │                                     │
+├─────────────────┬─────────────────┴─────────────────────────────────────┤
+│ gram-spelling   │                 crates/gram-linux                     │
+│ SymSpell engine │  LinuxPlatform (AT-SPI2 Text access, Chromium/Electron│
+│ + word/freq data│  block handling, Hyprland geometry, keyring secrets,  │
+│                 │  OmarchySetup, update verification, fcitx5 bridge)    │
+└─────────────────┴──────────────────────────┬────────────────────────────┘
+                                             │ Session D-Bus
+                                             ▼
+                                   addon/ (C++17 fcitx5)
+                           Reports focused IC & catches keys
+```
+
+### 1. `crates/gram-core` — Domain & State Machine
+- Zero OS or UI toolkit dependencies.
+- Owns `Core`, `Command`, `SurfaceState`, `CorrectionPipeline`, `Protected text` filtering, `diff_llm_corrections`, `Review` step grouping (including `a`/`an` dependent steps), `Rewrite` streaming, `Always-on` pause detection, `Setup` planning, and `Update` manifest/signature verification.
+- Defines the **`PlatformAdapter`** seam (`crates/gram-core/src/platform/`) covering the four **Text access** jobs (read, locate, guarded replace, watch) plus focus/app identity, key catching, secrets, and setup.
+- Ships deterministic test doubles under the `testing` feature (`FakePlatformAdapter`, `FakeField`, `FakeCorrector`, `FakeClock`) so flow logic is exhaustively unit-tested without a desktop.
+
+### 2. `crates/gram-linux` — Linux Platform Adapter
+- Implements `PlatformAdapter` via `LinuxPlatform`.
+- **Text access:** Reads and writes focused text fields over AT-SPI2 (`atspi` / `write`), with dedicated handling for Chromium/Electron rich editors (`chromium`). See [`docs/linux-writes.md`](linux-writes.md) and [`docs/chromium-electron.md`](chromium-electron.md).
+- **Geometry:** Resolves field, caret, window, and display work-area bounds (`geometry`, `hyprland`) so surfaces attach cleanly to the focused field edge.
+- **Key catching & input context:** Talks to the fcitx5 add-on over session D-Bus (`addon`).
+- **Setup & secrets:** Implements consent-gated, reversible Omarchy/Hyprland setup (`OmarchySetup`), systemd user unit control (`autostart`), and host keyring storage (`secrets`).
+
+### 3. `crates/gram-shell` — Rune UI Surfaces & Settings
+- Runs the Rune UI thread (`crates/gram-shell/src/lib.rs`, `settings.rs`, `rewrite_card.rs`).
+- Renders layer-shell field-edge overlays (status indicator, Apply-and-undo change card, Review step card, Rewrite streaming/tone card, notices) without stealing focus from the active text field.
+- Renders the Settings window (`crates/gram-shell/src/settings.rs`) and exposes `publish_settings` for live daemon updates (API key state, download progress, setup status, update availability).
+
+### 4. `crates/gram-spelling` — Local Spelling Engine
+- Wraps SymSpell with bundled frequency and word lists (MIT / CC BY 3.0 / SCOWL; attributions in [`NOTICE`](../NOTICE)) to catch regular spelling errors cleanly inside `CorrectionPipeline`.
+
+### 5. `crates/gram` — CLI & Daemon Orchestrator
+- Single binary supporting both long-running `gram daemon` and short-lived CLI commands (`trigger`, `settings`, `mute`, `setup`, `doctor`, `report`, `reset`, `verify-signature`, etc.) that talk to the daemon over `org.gram.Gram` on session D-Bus.
+- Owns runtime integrations:
+  - `config.rs`: `inotify`-watched `~/.config/gram/config.toml` hot reload.
+  - `provider/`: `ConfiguredRewriter` supporting **local** (`llama-server` over Unix socket + daemon-owned persistent `DownloadHub` for GGUF downloads), **OpenAI-compatible**, **Anthropic**, and installed **OpenCode**.
+  - `correction_assets.rs`: Loads int8 Proofbird ONNX weights and pinned ONNX Runtime (`1.32.0`, telemetry disabled).
+  - `daemon_log.rs` & `report.rs`: Structured, privacy-safe diagnostics (never logs user text).
+  - `sounds.rs`: Non-blocking PipeWire audio feedback.
+
+### 6. `addon/` — Thin C++17 fcitx5 Add-on
+- Loaded inside `fcitx5` (`libgramaddon.so`). Holds **no** gram domain logic.
+- Reports focused input-context changes and catches only the specific keys the daemon asks for (e.g., Review accept/skip, undo, Rewrite tone/accept) while focus stays in the app. See [`docs/addon-dbus.md`](addon-dbus.md).
+
+## Core Flows
+
+1. **Correction (`On-request` or `Always-on`)**
+   - `gram trigger fix` (or an `Always-on` pause event) sends a `Command` to `Core`.
+   - `Core` checks `Blocklist` and password-field state before reading text.
+   - Depending on the configured `CorrectionEngine`:
+     - **Fast (default):** Runs `CorrectionPipeline` (Proofbird ONNX tagger + `gram-spelling` SymSpell + `Protected text` filter).
+     - **Local LLM / Rewrite provider (optional, [ADR 0005](adr/0005-optional-diff-guarded-llm-corrections.md)):** Sends bounded text with strict instructions, then diffs the output through `diff_llm_corrections` and the same `Protected text` guard so only small, local edits survive.
+   - `Core` either applies Corrections via `PlatformAdapter::replace` (**Apply-and-undo**) or enters **Review** one step at a time.
+2. **Rewrite**
+   - `gram trigger rewrite` reads the active selection, checks `Blocklist` / password guards, streams a rewrite in the remembered **Tone** (`Concise`, `Friendly`, `Formal`) from `ConfiguredRewriter`, and previews it in the Rewrite card until the user accepts, changes tone, or cancels.
+
+## Runtime Files on Disk (Linux)
+
+| Path | Purpose |
+| --- | --- |
+| `~/.config/gram/config.toml` | Source of truth for user settings (hot-reloaded via `inotify`) |
+| `~/.local/bin/gram` | Symlink to `~/.local/share/gram/versions/current/gram` |
+| `~/.local/share/gram/versions/<ver>/` | Installed release bundles (`current` symlink points to active version; previous version kept for rollback) |
+| `~/.local/share/gram/corrections/` | Installed Proofbird int8 weights and ONNX Runtime library |
+| `~/.local/share/gram/rewrite/` | Downloaded local `llama-server` runtime and GGUF models |
+| `~/.local/share/fcitx5/addon/gram.conf` | User-level fcitx5 add-on descriptor |
+| `~/.cache/gram/proofbird/` | Build-time cache populated by `scripts/prepare-proofbird.py` |
+
+## Architectural Decisions (ADRs)
+
+All major, hard-to-reverse decisions live in [`docs/adr/`](adr/):
+- [0001 — Rust daemon with Rune shell behind two seams](adr/0001-rust-daemon-with-rune-shell.md)
+- [0002 — Guarded taggers for Corrections (no LLM by default; Mindtype excluded)](adr/0002-guarded-taggers-for-corrections.md)
+- [0003 — Apache-2.0 license](adr/0003-apache-2-licence.md)
+- [0004 — Seamless, reversible platform setup](adr/0004-seamless-reversible-platform-setup.md)
+- [0005 — Optional diff-guarded LLM tiers for Corrections](adr/0005-optional-diff-guarded-llm-corrections.md)

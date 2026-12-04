@@ -1,0 +1,157 @@
+# Developer Onboarding
+
+This guide gets humans and coding agents from a fresh clone of `gram` to green tests, a local build, and safe desktop verification without stepping on known traps.
+
+> **Keep this doc current:** If your change alters prerequisites, build/test commands, workspace layout, scripts, or invariants, update this file in the same PR (see [`AGENTS.md`](../AGENTS.md#documentation-maintenance-required)).
+
+## 1. Read First (5 minutes)
+
+Before writing code, read:
+1. [`GLOSSARY.md`](../GLOSSARY.md) — Use the exact domain terms (**Correction**, **Rewrite**, **Text access**, **Apply-and-undo**, **Review**, **Always-on**, **Protected text**, **Provider**, **Blocklist**, **Dictionary**, **Tone**, **Update**). Avoid the listed synonyms in code, docs, and tickets.
+2. [`docs/architecture.md`](architecture.md) — Crate boundaries, seams, runtime paths, and data flows.
+3. [`AGENTS.md`](../AGENTS.md) and [`docs/agents/implementing.md`](agents/implementing.md) — Required for agents: model delegation, git rules, desktop safety, and Linear conventions.
+4. Relevant ADRs in [`docs/adr/`](adr/) for the subsystem you are changing.
+
+## 2. Prerequisites
+
+### Rust toolchain
+The repo pins Rust **`1.99.1`** with `clippy` and `rustfmt` in [`rust-toolchain.toml`](../rust-toolchain.toml). `rustup` installs it automatically on first `cargo` command, or run:
+
+```sh
+rustup toolchain install --no-self-update
+```
+
+### System libraries
+
+**Arch Linux / Omarchy:**
+```sh
+sudo pacman -S --needed libxkbcommon dbus cmake ninja extra-cmake-modules pkgconf fcitx5 curl unzip
+```
+
+**Ubuntu 24.04 / Debian (matches [`.github/workflows/ci.yml`](../.github/workflows/ci.yml)):**
+```sh
+sudo apt-get update
+sudo apt-get install -y --no-install-recommends \
+  ca-certificates cmake ninja-build extra-cmake-modules pkg-config \
+  libxkbcommon-dev dbus-daemon libfcitx5core-dev fcitx5-modules-dev curl unzip
+```
+
+### Optional tools
+- **`uv`** — Needed by `scripts/prepare-proofbird.py` and `scripts/build-release.sh --fetch` to fetch/quantize Proofbird ONNX assets.
+- **`cargo-deny`** — Runs the license/advisory check (`cargo deny --locked --all-features check`). CI pins `0.22.2`.
+- **`labwc` + `Hyprland` + `wtype` + `grim`** — Needed for scripted private-session checks (`scripts/run-acceptance.sh` and `scripts/check-*.sh`).
+
+## 3. Repository Layout
+
+```
+gram/
+├── Cargo.toml                 # Workspace root, Rune [patch.crates-io], dev profile tweaks
+├── rust-toolchain.toml        # Pinned Rust channel (1.99.1)
+├── .cargo/config.toml         # Sets ORT_DISABLE_TELEMETRY=1 during dev/test runs
+├── deny.toml                  # License, ban, and advisory policy
+├── AGENTS.md                  # Agent rules, doc maintenance contract, skill pointers
+├── GLOSSARY.md                # Canonical domain vocabulary
+├── crates/
+│   ├── gram/                  # Main binary: CLI, daemon, config, providers, setup, report, reset
+│   ├── gram-core/             # Platform-free state machine, pipelines, guards, traits, test fakes
+│   ├── gram-linux/            # Linux PlatformAdapter (AT-SPI2, Hyprland, Chromium/Electron, fcitx5, secrets)
+│   ├── gram-shell/            # Rune UI: floating field-edge surfaces + Settings window
+│   └── gram-spelling/         # SymSpell engine + bundled dictionary/frequency data
+├── addon/                     # C++17 fcitx5 module (CMake + Ninja)
+├── data/                      # systemd user unit, .desktop file, fcitx5 addon descriptor template
+├── scripts/                   # Release bundler, installer, signing, and private-session check scripts
+└── docs/                      # Architecture, ADRs, subsystem specs, diagrams, acceptance checklist
+```
+
+## 4. Build, Lint, and Test
+
+### Fast local checks (matches CI `checks` job)
+
+```sh
+# 1. Formatting
+cargo fmt --all --check
+
+# 2. Clippy (all workspace targets, warnings denied)
+cargo clippy --workspace --all-targets --locked -- -D warnings
+
+# 3. Workspace tests — ALWAYS isolate D-Bus so tests never talk to your live desktop session
+scratch=$(mktemp -d)
+mkdir -p "$scratch/run" && chmod 700 "$scratch/run"
+DBUS_SESSION_BUS_ADDRESS="unix:path=$scratch/nobus" \
+  XDG_RUNTIME_DIR="$scratch/run" \
+  cargo test --workspace --locked
+rm -rf "$scratch"
+
+# 4. Release signature verification fixture
+scripts/check-release-signature.sh target/signature-check
+
+# 5. Dependency & license audit (if cargo-deny is installed)
+cargo deny --locked --all-features check
+```
+
+> **Why isolate D-Bus for `cargo test`?**
+> Several tests verify daemon/AT-SPI/keyring failure paths and D-Bus registration. Running without an isolated `DBUS_SESSION_BUS_ADDRESS` and `XDG_RUNTIME_DIR` can collide with a running `gram daemon` or your desktop keyring.
+
+### Build the fcitx5 C++ add-on
+
+```sh
+cmake -S addon -B target/addon -G Ninja
+cmake --build target/addon
+```
+
+This produces `target/addon/libgramaddon.so` and a local `target/addon/gram.conf` descriptor. See [`docs/addon-dbus.md`](addon-dbus.md) for the D-Bus protocol and add-on versioning (`addon/VERSION`).
+
+### Prepare Correction assets & build a release bundle
+
+```sh
+# Build release binary + add-on
+cargo build --locked --release -p gram
+cmake -S addon -B target/addon -G Ninja && cmake --build target/addon
+
+# Fetch pinned Proofbird weights + ONNX Runtime 1.32.0 and pack the tarball
+scripts/build-release.sh --fetch --out target/release-bundle
+```
+
+`scripts/prepare-proofbird.py` caches downloaded weights in `~/.cache/gram/proofbird/<revision>/`. See [`docs/correction-assets.md`](correction-assets.md) for pinned SHA-256 checksums and [`docs/correction-benchmark.md`](correction-benchmark.md) for accuracy/latency benchmarks.
+
+## 5. Live & Headless Desktop Checks
+
+Scripted desktop checks live in `scripts/check-*.sh` and run inside [`scripts/lib/private-session.sh`](../scripts/lib/private-session.sh) (headless `labwc` + nested Hyprland + private D-Bus/AT-SPI/fcitx5) so they never open windows in your active session:
+
+```sh
+# Run the full scripted acceptance suite
+scripts/run-acceptance.sh
+
+# Run a single check without rebuilding
+scripts/run-acceptance.sh --no-build --no-stage-assets --only check-settings
+```
+
+Before releasing, follow [`docs/acceptance-checklist.md`](acceptance-checklist.md) for the scripted + manual live desktop matrix.
+
+**Desktop safety rules (especially for agents):**
+- Never screenshot, query over AT-SPI, or send synthetic input to windows you did not launch.
+- Never edit the user's dotfiles, `~/.config/hypr`, or restart `omarchy-fcitx5.service` / user apps during tests.
+- If a live desktop check is required outside a private session, hold `flock /run/user/$UID/gram-desktop.lock` on a fresh workspace and clean up afterwards (see [`docs/agents/implementing.md`](agents/implementing.md#the-desktop)).
+
+## 6. Key Gotchas & Invariants
+
+- **ONNX Runtime telemetry:** `.cargo/config.toml` sets `ORT_DISABLE_TELEMETRY=1`, and `crates/gram/src/main.rs` sets it at process entry before spawning threads. `gram` refuses to load ONNX Runtime without it.
+- **Rune patches in root `Cargo.toml`:** `gram-shell` depends on a pinned revision of `anomalyco/rune`. The `[patch.crates-io]` table in the workspace `Cargo.toml` must stay aligned with that pinned revision.
+- **`sha2` dev optimization:** `[profile.dev.package.sha2] opt-level = 3` is intentional — hashing the ~530 MB local GGUF model in debug mode is otherwise unusably slow.
+- **Protected text & privacy invariants:** Never bypass `Protected text` filtering, password-field blocking, or `Blocklist` checks. Any LLM Correction path must stay diff-guarded ([ADR 0005](adr/0005-optional-diff-guarded-llm-corrections.md)).
+- **Live config reload:** `~/.config/gram/config.toml` is watched via `inotify` and applied immediately without restarting the daemon ([`docs/config.md`](config.md)).
+- **Disk hygiene:** Debug + release Rust builds plus seeded targets can exceed 15–20 GB. Run `cargo clean` (or clean `target/`) when wrapping up heavy workstreams.
+- **Git workflow:** Work on feature branches (never push directly to `main`, never force-push). Open a PR and ensure CI (`fmt`, `clippy`, `test`, `signature`, `cargo-deny`) is green before merging.
+
+## 7. Subsystem Reading Map
+
+| If you are touching… | Read first |
+| --- | --- |
+| Core flows, state machine, guards | [`docs/architecture.md`](architecture.md), [`GLOSSARY.md`](../GLOSSARY.md), [ADR 0001](adr/0001-rust-daemon-with-rune-shell.md) |
+| Correction engines, Proofbird, spelling, LLM diff-guard | [ADR 0002](adr/0002-guarded-taggers-for-corrections.md), [ADR 0005](adr/0005-optional-diff-guarded-llm-corrections.md), [`docs/correction-assets.md`](correction-assets.md), [`docs/correction-benchmark.md`](correction-benchmark.md) |
+| Review flow & dependent Corrections | [`docs/review.md`](review.md), [`docs/review-dependencies.md`](review-dependencies.md) |
+| Rewrite & Providers (local `llama-server`, OpenAI, Anthropic, OpenCode) | [`docs/rewrite.md`](rewrite.md) |
+| Linux Text access, AT-SPI writes, Chromium/Electron | [`docs/linux-writes.md`](linux-writes.md), [`docs/chromium-electron.md`](chromium-electron.md) |
+| fcitx5 C++ add-on & key catching | [`docs/addon-dbus.md`](addon-dbus.md) |
+| Settings, `config.toml`, hotkeys | [`docs/config.md`](config.md), [ADR 0004](adr/0004-seamless-reversible-platform-setup.md) |
+| Packaging, signing, self-updates | [`docs/updates.md`](updates.md), [ADR 0003](adr/0003-apache-2-licence.md) |
