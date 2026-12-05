@@ -1,6 +1,7 @@
 use std::{pin::pin, time::Duration};
 
 use futures::{FutureExt, channel::mpsc, executor::block_on};
+use gram_core::Clock as _;
 use gram_core::testing::{
     FakeClock, FakeCorrector, FakeField, FakePlatformAdapter, TimedCorrection,
 };
@@ -108,6 +109,7 @@ fn an_interrupted_fix_reports_and_undoes_only_the_applied_corrections() {
         );
     }
 
+    let surfaces = settled(surfaces);
     assert_eq!(
         surfaces[1].capsule_label().as_deref(),
         Some("1 fixed · Stopped early · Ctrl+Z undo")
@@ -387,6 +389,7 @@ fn apply_catches_undo_before_four_seconds_and_releases_it_at_the_deadline() {
         assert!(!adapter.press_key(CaughtKey::Undo));
     }
 
+    let surfaces = settled(surfaces);
     assert!(matches!(
         surfaces.as_slice(),
         [
@@ -440,6 +443,7 @@ fn applied_capsule_is_gone_by_its_deadline_during_a_new_field_lookup() {
         assert_eq!(adapter.read_count(), 1);
     }
 
+    let surfaces = settled(surfaces);
     assert!(matches!(
         surfaces.as_slice(),
         [
@@ -557,6 +561,7 @@ fn fix_places_both_surfaces_on_the_roomier_side_inside_the_work_area() {
             assert!(run.as_mut().now_or_never().is_none());
         }
 
+        let surfaces = settled(surfaces);
         let [
             SurfaceState::Busy {
                 placement: Some(busy),
@@ -582,6 +587,35 @@ fn rect(x: f64, y: f64, width: f64, height: f64) -> gram_core::platform::ScreenR
         width,
         height,
     }
+}
+
+/// What was shown once the keys answered: a capsule without its undo cue that the same
+/// capsule with it replaces counts once.
+fn settled(surfaces: Vec<SurfaceState>) -> Vec<SurfaceState> {
+    let mut settled: Vec<SurfaceState> = Vec::new();
+    for surface in surfaces {
+        if let (
+            Some(SurfaceState::Applied {
+                undo_key: None,
+                shown_at: before,
+                placement: was,
+                ..
+            }),
+            SurfaceState::Applied {
+                undo_key: Some(_),
+                shown_at,
+                placement,
+                ..
+            },
+        ) = (settled.last(), &surface)
+            && before == shown_at
+            && was == placement
+        {
+            settled.pop();
+        }
+        settled.push(surface);
+    }
+    settled
 }
 
 /// Run one Fix on a field with the given geometry and return what surfaces showed.
@@ -610,7 +644,7 @@ fn surfaces_for_fix_at(geometry: gram_core::platform::FieldGeometry) -> Vec<Surf
         clock.advance(Duration::from_secs(4));
         assert!(run.as_mut().now_or_never().is_none());
     }
-    surfaces
+    settled(surfaces)
 }
 
 #[test]
@@ -1353,6 +1387,7 @@ fn surfaces_follow_a_field_dragged_to_another_display_within_200_ms() {
         assert!(run.as_mut().now_or_never().is_none());
     }
 
+    let surfaces = settled(surfaces);
     let work_areas: Vec<_> = surfaces
         .iter()
         .map(|surface| match surface {
@@ -1409,6 +1444,7 @@ fn surfaces_do_not_follow_after_undo_is_skipped_or_the_field_is_gone() {
         clock.advance(Duration::from_secs(4));
         assert!(run.as_mut().now_or_never().is_none());
     }
+    let surfaces = settled(surfaces);
     assert!(matches!(
         surfaces.as_slice(),
         [
@@ -1478,6 +1514,7 @@ fn surfaces_leave_when_the_field_scrolls_out_of_view_and_return_when_it_is_back(
         assert!(run.as_mut().now_or_never().is_none());
     }
 
+    let surfaces = settled(surfaces);
     let shapes: Vec<_> = surfaces
         .iter()
         .map(|surface| match surface {
@@ -1497,6 +1534,125 @@ fn surfaces_leave_when_the_field_scrolls_out_of_view_and_return_when_it_is_back(
             ("applied", true),
         ]
     );
+}
+
+/// Run a Fix whose undo key capture is held back, then hand the script what it needs.
+fn with_delayed_capture(
+    script: impl FnOnce(
+        &FakePlatformAdapter,
+        &FakeClock,
+        futures::channel::oneshot::Sender<()>,
+        &mut dyn FnMut(),
+        &dyn Fn() -> Vec<SurfaceState>,
+    ),
+) {
+    let adapter = FakePlatformAdapter::new(wide_field(100.0, "teh dog"));
+    let clock = FakeClock::default();
+    let corrector = FakeCorrector::scripted(
+        clock.clone(),
+        [TimedCorrection {
+            after: Duration::from_secs(1),
+            result: Ok(Correction::new(0..3, "the")),
+        }],
+    );
+    let mut core = Core::new(adapter.clone(), corrector, clock.clone());
+    let (commands, inbox) = mpsc::unbounded();
+    let surfaces = std::sync::Mutex::new(Vec::new());
+    let mut run = pin!(core.run(inbox, |surface| surfaces.lock().unwrap().push(surface)));
+    let mut settle = || assert!(run.as_mut().now_or_never().is_none());
+    commands
+        .unbounded_send(Command::Trigger(Trigger::Fix))
+        .unwrap();
+    settle();
+    // Esc is already caught under the orb, so the pause lands on the undo keys.
+    let resume = adapter.pause_next_catch_keys();
+    clock.advance(Duration::from_secs(1));
+    settle();
+    script(&adapter, &clock, resume, &mut settle, &|| {
+        surfaces.lock().unwrap().clone()
+    });
+}
+
+fn cue_of(surfaces: &[SurfaceState]) -> Option<String> {
+    surfaces
+        .last()
+        .and_then(|surface| surface.capsule_label())
+        .map(|label| label.into_owned())
+}
+
+#[test]
+fn a_slow_key_capture_never_delays_the_capsule_and_adds_the_cue_when_held() {
+    with_delayed_capture(|adapter, clock, resume, settle, surfaces| {
+        assert_eq!(cue_of(&surfaces()).as_deref(), Some("1 fixed"));
+        assert!(adapter.key_lease().is_none(), "nothing is held yet");
+
+        clock.advance(Duration::from_secs(1));
+        settle();
+        resume.send(()).unwrap();
+        settle();
+        assert_eq!(
+            cue_of(&surfaces()).as_deref(),
+            Some("1 fixed · Ctrl+Z undo")
+        );
+        let (keys, deadline) = adapter.key_lease().expect("the undo keys are held");
+        assert_eq!(keys, [CaughtKey::Undo, CaughtKey::Escape]);
+        // Four seconds from when the capsule appeared, not from when the keys were held.
+        assert_eq!(deadline, Some(clock.now() + Duration::from_secs(3)));
+
+        clock.advance(Duration::from_secs(3));
+        settle();
+        assert_eq!(surfaces().last(), Some(&SurfaceState::Idle));
+    });
+}
+
+#[test]
+fn a_key_capture_slower_than_the_undo_window_leaves_nothing_behind() {
+    // Answering exactly at the deadline, and never answering before it.
+    for answers_at_the_deadline in [true, false] {
+        with_delayed_capture(|adapter, clock, resume, settle, surfaces| {
+            clock.advance(Duration::from_secs(4));
+            if answers_at_the_deadline {
+                resume.send(()).unwrap();
+                settle();
+            } else {
+                settle();
+                let _ = resume.send(());
+                settle();
+            }
+            let surfaces = surfaces();
+            assert_eq!(surfaces.last(), Some(&SurfaceState::Idle));
+            assert!(
+                surfaces.iter().all(|surface| !matches!(
+                    surface,
+                    SurfaceState::Applied {
+                        undo_key: Some(_),
+                        ..
+                    }
+                )),
+                "{surfaces:?}"
+            );
+            assert!(adapter.key_lease().is_none());
+        });
+    }
+}
+
+#[test]
+fn the_cue_is_gone_while_ended_capture_is_being_re_armed() {
+    with_delayed_capture(|adapter, _, resume, settle, surfaces| {
+        resume.send(()).unwrap();
+        settle();
+        let again = adapter.pause_next_catch_keys();
+        adapter.drop_key_capture();
+        settle();
+        assert_eq!(cue_of(&surfaces()).as_deref(), Some("1 fixed"));
+
+        again.send(()).unwrap();
+        settle();
+        assert_eq!(
+            cue_of(&surfaces()).as_deref(),
+            Some("1 fixed · Ctrl+Z undo")
+        );
+    });
 }
 
 #[test]
@@ -1540,20 +1696,31 @@ fn keys_ended_during_fix_undo_re_arms_keys_while_available() {
         clock.advance(Duration::from_secs(4));
         assert!(run.as_mut().now_or_never().is_none());
     }
-    assert!(matches!(
-        surfaces.as_slice(),
+    // `Some(true)` is a capsule with its cue, `Some(false)` one without.
+    let cues: Vec<_> = surfaces
+        .iter()
+        .map(|surface| match surface {
+            SurfaceState::Applied { undo_key, .. } => Some(undo_key.is_some()),
+            SurfaceState::Busy { .. } | SurfaceState::Idle => None,
+            other => panic!("unexpected surface {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        cues,
         [
-            SurfaceState::Busy { placement: Some(_) },
-            SurfaceState::Applied { .. },
-            SurfaceState::Idle,
-            SurfaceState::Busy { placement: Some(_) },
-            SurfaceState::Applied {
-                undo_key: Some(_),
-                ..
-            },
-            // The cue goes once capture cannot be restored.
-            SurfaceState::Applied { undo_key: None, .. },
-            SurfaceState::Idle,
+            // Held, dropped and held again, then used.
+            None,
+            Some(false),
+            Some(true),
+            Some(false),
+            Some(true),
+            None,
+            // Held, then gone for good.
+            None,
+            Some(false),
+            Some(true),
+            Some(false),
+            None,
         ]
-    ));
+    );
 }

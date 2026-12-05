@@ -85,7 +85,7 @@ crates/
 ├── gram/           # CLI entry point, daemon loop, config watcher, providers (local llama-server, OpenAI, Anthropic, OpenCode), setup & report
 ├── gram-core/      # Platform-free state machine, CorrectionPipeline, Protected text guards, Review/Rewrite/Always-on logic, PlatformAdapter trait
 ├── gram-linux/     # Linux PlatformAdapter: AT-SPI2 Text access, Chromium/Electron support, Hyprland geometry, fcitx5 D-Bus bridge, keyring, setup
-├── gram-shell/     # Rune field-edge surfaces (status indicator, Review/Rewrite/change cards) and Settings window
+├── gram-shell/     # Rune field-edge surfaces (status orb, Review/Rewrite/change cards) and Settings window
 └── gram-spelling/  # Fast local SymSpell dictionary engine and bundled frequency/word data
 addon/              # Thin C++17 fcitx5 module that reports focused input context and catches requested keys over D-Bus
 ```

@@ -45,7 +45,7 @@
 
 ### 3. `crates/gram-shell` — Rune UI Surfaces & Settings
 - Runs the Rune UI thread (`crates/gram-shell/src/lib.rs`, `settings.rs`, `rewrite_card.rs`).
-- Renders layer-shell field-edge overlays (the pixelated status orb, Apply-and-undo change card, Review step card, Rewrite streaming/tone card, notices) without stealing focus from the active text field. After an Apply or a Rewrite, the capsule shows the undo cue only while gram holds the undo key. With reduced motion (`GRAM_REDUCED_MOTION=1`, or GTK animations off), the orb holds still and capsules and cards open at full size.
+- Renders layer-shell field-edge overlays (the pixelated status orb, Apply-and-undo change card, Review step card, Rewrite streaming/tone card, notices) without stealing focus from the active text field. After an Apply or a Rewrite, the capsule appears as soon as the text is written and its 4 s undo window starts. gram captures the undo key beside the command loop; the capsule shows the undo cue only while gram holds that key. With reduced motion (`GRAM_REDUCED_MOTION=1`, or GTK animations off), the orb holds still, and capsules and cards open at full size and close without a fade.
 - Renders the Settings window (`crates/gram-shell/src/settings.rs`) and exposes `publish_settings` for live daemon updates (API key state, download progress, setup status, update availability).
 
 ### 4. `crates/gram-spelling` — Local Spelling Engine

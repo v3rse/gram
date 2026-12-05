@@ -83,6 +83,7 @@ struct State {
     replace_count: usize,
     next_locate: Option<oneshot::Receiver<()>>,
     next_can_catch_keys: Option<oneshot::Receiver<()>>,
+    next_catch_keys: Option<oneshot::Receiver<()>>,
     next_replace_reply: Option<oneshot::Receiver<()>>,
     next_replace_limit: Option<usize>,
     next_replace_failure: Option<(usize, PlatformError)>,
@@ -197,6 +198,14 @@ impl FakePlatformAdapter {
     pub fn pause_next_can_catch_keys(&self) -> oneshot::Sender<()> {
         let (resume, paused) = oneshot::channel();
         self.state().next_can_catch_keys = Some(paused);
+        resume
+    }
+
+    /// Pause the next key capture until the sender fires or is dropped, as when the add-on
+    /// answers slowly.
+    pub fn pause_next_catch_keys(&self) -> oneshot::Sender<()> {
+        let (resume, paused) = oneshot::channel();
+        self.state().next_catch_keys = Some(paused);
         resume
     }
 
@@ -567,6 +576,10 @@ impl PlatformAdapter for FakePlatformAdapter {
         keys: &[CaughtKey],
         deadline: Option<Instant>,
     ) -> PlatformResult<EventStream<CaughtKey>> {
+        let paused = self.state().next_catch_keys.take();
+        if let Some(paused) = paused {
+            let _ = paused.await;
+        }
         let mut state = self.state();
         if !state.field(field)?.can_catch_keys {
             return Err(PlatformError::Unsupported);

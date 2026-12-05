@@ -564,7 +564,7 @@ fn the_undo_cue_leaves_when_key_capture_cannot_be_restored() {
 }
 
 #[test]
-fn the_undo_cue_stays_when_key_capture_is_restored() {
+fn the_undo_cue_returns_when_key_capture_is_restored() {
     let surfaces = session(field(TEXT), three(), |ctl| {
         ctl.trigger(Trigger::Review);
         for _ in 0..3 {
@@ -575,11 +575,15 @@ fn the_undo_cue_stays_when_key_capture_is_restored() {
 
         assert!(ctl.adapter.key_lease().is_some(), "caught again");
     });
-    let applied = surfaces
+    let cues: Vec<_> = surfaces
         .iter()
-        .filter(|surface| matches!(surface, SurfaceState::Applied { .. }))
-        .count();
-    assert_eq!(applied, 1, "an unchanged cue is not drawn again");
+        .filter_map(|surface| match surface {
+            SurfaceState::Applied { undo_key, .. } => Some(undo_key.is_some()),
+            _ => None,
+        })
+        .collect();
+    // Shown, held, lost, held again.
+    assert_eq!(cues, [false, true, false, true]);
 }
 
 #[test]

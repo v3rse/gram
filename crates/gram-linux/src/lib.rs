@@ -694,11 +694,17 @@ mod tests {
         assert_eq!(caret, None);
     }
 
-    #[tokio::test]
+    // The paused clock jumps to the next timer, so the wait is measured exactly.
+    #[tokio::test(start_paused = true)]
     async fn a_caret_query_that_never_returns_is_given_up() {
-        let started = Instant::now();
+        let started = tokio::time::Instant::now();
         assert_eq!(optional_caret(std::future::pending()).await, None);
-        assert!(started.elapsed() < Duration::from_secs(5));
+        let waited = started.elapsed();
+        assert!(waited >= CARET_DEADLINE, "{waited:?}");
+        assert!(
+            waited < CARET_DEADLINE + Duration::from_millis(10),
+            "{waited:?}"
+        );
     }
 
     #[test]

@@ -290,23 +290,20 @@ impl Shell {
             Mode::Rewrite(card, _) => Some(card.rect),
             _ => None,
         };
+        let outcome = match state {
+            SurfaceState::Applied { shown_at, .. } | SurfaceState::Rewritten { shown_at, .. } => {
+                Some(*shown_at)
+            }
+            _ => None,
+        };
         let backdrop = *self.backdrop.lock().unwrap();
         let (canvas, layout) = Layout::from_placement(placement, card, backdrop);
         self.overlay.set_placement(Some(canvas));
         self.overlay.update(move |visual, tx| {
             visual.layout = Some(layout);
-            // A later Always-on check only changes the count: no second pulse.
-            if let (Mode::Found(shown), Mode::Found(label)) = (&mut visual.mode, &mode) {
-                shown.clone_from(label);
-                return;
+            if visual.show(outcome, mode) {
+                tx.wake_after(FRAME);
             }
-            // The next Review step swaps the card's text without opening it again.
-            if let (Mode::Review(shown), Mode::Review(next)) = (&mut visual.mode, &mode) {
-                shown.clone_from(next);
-                return;
-            }
-            visual.set_mode(mode);
-            tx.wake_after(FRAME);
         });
         self.overlay.show();
     }
@@ -597,6 +594,8 @@ struct Visual {
     overlay: Weak<OverlayHandle<Self>>,
     on_drawn: Option<Box<dyn Fn(SurfaceFrame) + Send>>,
     last_drawn: Option<SurfaceFrame>,
+    /// When the Apply or Rewrite on screen appeared, to know its capsule from a new one.
+    outcome: Option<Instant>,
     /// The user asked for less motion: effects hold still.
     reduced_motion: bool,
     /// The visual check's backdrop: width, height, and whether it is white.
@@ -731,6 +730,27 @@ impl Visual {
         }
     }
 
+    /// Put `mode` on screen. Returns true when it opens anew and needs frames.
+    fn show(&mut self, outcome: Option<Instant>, mode: Mode) -> bool {
+        let same_outcome = outcome.is_some() && self.outcome == outcome;
+        self.outcome = outcome;
+        match (&mut self.mode, mode) {
+            // A later Always-on check only changes the count: no second pulse.
+            (Mode::Found(shown), Mode::Found(label)) => *shown = label,
+            // The next Review step swaps the card's text without opening it again.
+            (Mode::Review(shown), Mode::Review(next)) => *shown = next,
+            // The undo cue joins or leaves the capsule already there.
+            (shown @ (Mode::Applied(_) | Mode::Capsule(..)), next) if same_outcome => {
+                *shown = next;
+            }
+            (_, mode) => {
+                self.set_mode(mode);
+                return true;
+            }
+        }
+        false
+    }
+
     fn set_mode(&mut self, mode: Mode) {
         let updating_rewrite =
             matches!(self.mode, Mode::Rewrite(..)) && matches!(mode, Mode::Rewrite(..));
@@ -754,6 +774,13 @@ impl Visual {
     /// was on screen.
     fn leave(&mut self) -> Option<Duration> {
         let wake = match std::mem::take(&mut self.mode) {
+            // Reduced motion: no fade, the capsule and card go at once.
+            Mode::Applied(_) | Mode::Review(_) | Mode::Capsule(..) | Mode::Found(_)
+                if self.reduced_motion =>
+            {
+                self.set_mode(Mode::Blank);
+                KEEP_WARM
+            }
             Mode::Applied(flash) => {
                 self.set_mode(Mode::Fading(flash));
                 FRAME
@@ -1366,6 +1393,57 @@ mod tests {
         assert!((at(0.0) - at(PULSE)).abs() < 1e-5, "ends where it began");
         assert!(at(PULSE / 2.0) > at(PULSE / 4.0));
         assert!(at(PULSE / 4.0) > at(0.0));
+    }
+
+    #[test]
+    fn reduced_motion_clears_a_closing_capsule_or_card_without_a_fade() {
+        let applied = || {
+            Mode::Applied(Box::new(Flash {
+                label: "1 fixed".into(),
+                card: None,
+                rows: Vec::new(),
+                more: 0,
+            }))
+        };
+        let capsule = || Mode::Capsule("Rewritten".into(), Tone::Notice);
+        let found = || Mode::Found("1 to fix".into());
+        for mode in [applied(), capsule(), found()] {
+            let mut visual = Visual {
+                mode,
+                reduced_motion: true,
+                started: Some(Instant::now()),
+                ..Visual::default()
+            };
+            assert_eq!(visual.leave(), Some(KEEP_WARM));
+            assert!(matches!(visual.mode, Mode::Blank));
+        }
+
+        let mut moving = Visual {
+            mode: applied(),
+            ..Visual::default()
+        };
+        assert_eq!(moving.leave(), Some(FRAME));
+        assert!(matches!(moving.mode, Mode::Fading(_)));
+    }
+
+    #[test]
+    fn a_changed_undo_cue_does_not_open_the_capsule_again() {
+        let shown_at = Instant::now();
+        let capsule = |label: &str| Mode::Capsule(label.into(), Tone::Notice);
+        let mut visual = Visual::default();
+        assert!(visual.show(Some(shown_at), capsule("Rewritten")));
+        visual.elapsed = ENTRANCE;
+
+        assert!(!visual.show(Some(shown_at), capsule("Rewritten · Ctrl+Z undo")));
+
+        assert_eq!(visual.elapsed, ENTRANCE);
+        assert!(matches!(&visual.mode, Mode::Capsule(label, _) if label.ends_with("undo")));
+        // The next outcome, and a notice after it, open as new capsules.
+        assert!(visual.show(
+            Some(shown_at + Duration::from_secs(1)),
+            capsule("Rewritten")
+        ));
+        assert!(visual.show(None, capsule("Undo skipped. Text changed.")));
     }
 
     #[test]

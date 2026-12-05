@@ -82,7 +82,7 @@ For every app, verify:
 - [x] **Spelling suggestion confidence (GRAM-51):** Apply-and-undo does not silently replace low-confidence / unknown proper nouns or technical terms with wrong guesses. *(Harder homophone benchmark & stronger local models tracked in GRAM-70.)*
 - [x] **Daemon log & `gram report` (GRAM-52):** daemon log file uses the fixed line format, contains zero typed text or secrets, Always-on stays quiet on blocked/password/`NoField`/`Changed`, and `gram report` includes the recent logs and `recent backends:` cleanly.
 - [ ] **Real KeePassXC (GRAM-28 / GRAM-50):** password/unlock fields and KeePassXC windows are refused before read; Secret Service unlock prompt works without falling back to plaintext silently. *(Covered by Section 2 `check-privacy.sh` and keyring unit tests; KeePassXC not tested manually.)*
-- [ ] **Status orb on white and black (GRAM-75):** run `cargo run -p gram-shell --example surfaces -- fixtures`; idle, busy, streaming, ready and error read clearly on both backdrops. Run it again with `GRAM_REDUCED_MOTION=1`: the orb holds still and capsules and cards do not spring open.
+- [ ] **Status orb on white and black (GRAM-75):** run `cargo run -p gram-shell --example surfaces -- fixtures`; idle, busy, streaming, ready and error read clearly on both backdrops. Run it again with `GRAM_REDUCED_MOTION=1`: the orb holds still, and capsules and cards neither spring open nor fade out.
 - [ ] **Clean `gram reset` and reinstall:** `gram reset` restores Slack/Firefox/Hyprland/fcitx5 overrides cleanly; reinstalling afterwards re-enables the user service and creates `first-run`. *(Covered by automated `reset` & `install.sh` tests; full live reset round-trip deferred.)*
 
 ---
