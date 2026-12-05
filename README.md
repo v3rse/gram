@@ -7,11 +7,11 @@
 ## What it does
 
 - **Correction** — Fixes spelling, grammar, punctuation, and clarity in the focused text field. Defaults to a fast local tagger (Proofbird + SymSpell) with optional diff-guarded local LLM (`Qwen3.5-0.8B`) or Rewrite **Provider** tiers.
-- **Apply-and-undo** (`Super+.`) — Applies Corrections in place, briefly shows what changed, and lets one undo revert them.
+- **Apply-and-undo** (`Super+.`) — Applies Corrections in place, including across paragraphs in supported Chromium and Electron editors. One undo reverts the batch.
 - **Review** (`Super+Shift+.`) — Walks through proposed Corrections one step at a time while focus stays in your text field.
 - **Rewrite** (`Super+Alt+.`) — Rewrites a selected passage in a chosen **Tone** (`Concise`, `Friendly`, or `Formal`) using a local model (`llama-server`) or your configured AI **Provider**.
-- **Always-on** *(opt-in, off by default)* — Watches the focused field and flags Corrections when you pause typing without changing text until you trigger gram.
-- **Privacy by default** — Password fields are never read in any app, apps on your **Blocklist** are never touched, **Protected text** (names, numbers, URLs, emails, code, Markdown marks, and your **Dictionary**) is never altered, and ONNX Runtime telemetry is hard-disabled at process startup.
+- **Always-on** *(opt-in, off by default)* — Watches the focused field and flags Corrections when you pause typing without changing text until you trigger gram. After a provider rate-limits an Always-on check, gram skips checks for 30 seconds.
+- **Privacy by default** — Password fields are never read in any app, apps on your **Blocklist** are never touched, **Protected text** (names, numbers, URLs, emails, code, Markdown marks, embedded-object placeholders (`U+FFFC`), and your **Dictionary**) is never altered, and ONNX Runtime telemetry is hard-disabled at process startup.
 
 ## Quick Start
 

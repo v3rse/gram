@@ -241,7 +241,7 @@ pub(crate) async fn replace(
                 applied += 1;
                 continue;
             }
-            if edit.removed.contains('\u{fffc}') {
+            if edit.removed.contains('\u{fffc}') || edit.inserted.contains('\u{fffc}') {
                 return Err(PlatformError::Unsupported);
             }
 
