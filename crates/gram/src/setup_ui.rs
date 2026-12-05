@@ -16,12 +16,14 @@ use futures::{
     StreamExt,
     channel::mpsc::{UnboundedReceiver, UnboundedSender},
 };
-use gram_core::{SetupGuide, SetupMode, compose, run_setup};
+use gram_core::{Hotkeys, SetupGuide, SetupMode, compose, run_setup};
 use gram_linux::{
-    ChangeKind, Consent, Decline, OmarchySetup, PlannedChange, SetupAdapter, SetupHost,
+    Accept, ChangeKind, Consent, Decline, OmarchySetup, PlannedChange, SetupAdapter, SetupHost,
 };
 use gram_shell::{SettingsInfo, SetupAction, Shell, ShownChange};
 use tokio::{sync::oneshot, task::JoinHandle};
+
+use crate::keys;
 
 type PromptReply = Option<(u64, SyncSender<bool>)>;
 type ConsentSlot = Arc<Mutex<PromptReply>>;
@@ -100,7 +102,14 @@ impl<H: SetupHost + 'static> Session<H> {
         let restarts = self.engine.restart_list().await;
         self.engine.clear_listed_restarts();
         let setup = compose(&self.guide, &report, restarts);
+        let bound = self.engine.bound_keys().await;
         let mut info = self.view.lock().unwrap();
+        if let Ok(bound) = bound {
+            info.keys = bound
+                .into_iter()
+                .map(|key| keys::info(key.trigger, &key.configured, key.live))
+                .collect();
+        }
         info.setup = setup;
         info.setup_changes.clear();
         Shell::publish_settings(info.clone());
@@ -122,6 +131,22 @@ impl<H: SetupHost + 'static> Session<H> {
     async fn back(&mut self) {
         self.guide.back();
         self.refresh().await;
+    }
+
+    /// Rebind the shortcuts the General page showed. The click is the consent for gram's
+    /// own key file and the Hyprland reload; nothing of the user's is edited.
+    fn start_apply(&self, shown: Hotkeys) -> JoinHandle<()> {
+        let engine = Arc::clone(&self.engine);
+        let view = Arc::clone(&self.view);
+        let handle = tokio::runtime::Handle::current();
+        tokio::task::spawn_blocking(move || {
+            handle.block_on(async move {
+                let result = engine.apply_hotkeys(&shown, &mut Accept).await;
+                let mut info = view.lock().unwrap();
+                info.hotkeys_error = result.err();
+                Shell::publish_settings(info.clone());
+            })
+        })
     }
 
     fn start_fix(&self, id: String) -> JoinHandle<()> {
@@ -203,6 +228,9 @@ pub async fn serve<H: SetupHost + 'static>(
                     Request::Action(SetupAction::Back) if fix.is_none() => session.back().await,
                     Request::Action(SetupAction::Fix(id)) if fix.is_none() => {
                         fix = Some(session.start_fix(id));
+                    }
+                    Request::Action(SetupAction::ApplyHotkeys(shown)) if fix.is_none() => {
+                        fix = Some(session.start_apply(shown));
                     }
                     Request::Action(_) => {}
                 }

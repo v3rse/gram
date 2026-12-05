@@ -641,3 +641,242 @@ fn correction_engine_is_parsed_validated_and_saved() {
         CorrectionEngine::Provider
     );
 }
+
+mod hotkeys {
+    use gram_core::{Chord, Hotkeys, Trigger};
+    use gram_linux::hotkey_policy;
+
+    use super::*;
+
+    fn chord(text: &str) -> Chord {
+        Chord::parse(text).unwrap()
+    }
+
+    /// The shortcuts `text` binds.
+    fn bound(text: &str) -> Hotkeys {
+        config::bound_hotkeys(&config::parse(text).unwrap())
+    }
+
+    fn loaded(path: &std::path::Path) -> Hotkeys {
+        config::bound_hotkeys(&config::load(path).unwrap())
+    }
+
+    fn defaults() -> Hotkeys {
+        hotkey_policy().defaults()
+    }
+
+    fn error_of(text: &str) -> String {
+        config::parse(text).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn missing_table_or_keys_mean_the_defaults() {
+        assert_eq!(bound(""), defaults());
+        assert_eq!(bound("[hotkeys]"), defaults());
+        assert_eq!(
+            bound("[hotkeys]\nfix = \"Super+Alt+f\"\n").get(Trigger::Review),
+            defaults().get(Trigger::Review)
+        );
+    }
+
+    #[test]
+    fn custom_values_load_into_the_config() {
+        let keys = bound(
+            "[hotkeys]\nfix = \"Super+Alt+f\"\nreview = \"Super+Alt+r\"\nrewrite = \"Super+Alt+w\"\n",
+        );
+
+        assert_eq!(keys.get(Trigger::Fix), &chord("Super+Alt+F"));
+        assert_eq!(keys.get(Trigger::Review), &chord("Super+Alt+R"));
+        assert_eq!(keys.get(Trigger::Rewrite), &chord("Super+Alt+W"));
+    }
+
+    #[test]
+    fn loose_spelling_loads() {
+        let keys = bound("[hotkeys]\nfix = \"super+ctrl+period\"\n");
+        assert_eq!(keys.get(Trigger::Fix).to_string(), "Super+Ctrl+.");
+    }
+
+    #[test]
+    fn a_modifier_alone_is_rejected() {
+        let error = error_of("[hotkeys]\nfix = \"Super\"\n");
+        assert!(error.starts_with("hotkeys"), "{error}");
+    }
+
+    #[test]
+    fn an_unknown_key_is_rejected() {
+        let error = error_of("[hotkeys]\nfix = \"Super+Frobnicate\"\n");
+        assert!(error.starts_with("hotkeys"), "{error}");
+    }
+
+    #[test]
+    fn a_reserved_shortcut_is_rejected() {
+        let error = error_of("[hotkeys]\nfix = \"Ctrl+C\"\n");
+        assert!(error.starts_with("hotkeys"), "{error}");
+        assert!(error.contains("reserved"), "{error}");
+    }
+
+    #[test]
+    fn two_actions_sharing_a_chord_are_rejected() {
+        let error = error_of("[hotkeys]\nfix = \"Super+Alt+k\"\nreview = \"super+alt+K\"\n");
+        assert!(error.starts_with("hotkeys"), "{error}");
+    }
+
+    #[test]
+    fn a_custom_value_that_collides_with_another_default_is_rejected() {
+        // Review's default on Hyprland is Super+Shift+.
+        let error = error_of("[hotkeys]\nfix = \"Super+Shift+.\"\n");
+        assert!(error.starts_with("hotkeys"), "{error}");
+    }
+
+    #[test]
+    fn saving_a_hotkey_writes_its_key_and_keeps_the_rest_of_the_file() {
+        let path = dir("hotkey-save").join("config.toml");
+        fs::write(
+            &path,
+            "# keep me\n[general]\nsounds = false\n[rewrite]\nmodel = \"x\"\n",
+        )
+        .unwrap();
+
+        config::save(
+            &path,
+            SettingsChange::Hotkey(Trigger::Review, chord("Super+Alt+r")),
+        )
+        .unwrap();
+
+        let written = fs::read_to_string(&path).unwrap();
+        assert!(written.contains("# keep me"), "{written}");
+        assert!(written.contains("sounds = false"), "{written}");
+        assert!(written.contains("model = \"x\""), "{written}");
+        assert!(written.contains("[hotkeys]"), "{written}");
+        assert!(written.contains("review = \"Super+Alt+R\""), "{written}");
+    }
+
+    #[test]
+    fn saved_hotkeys_round_trip_through_load() {
+        let path = dir("hotkey-round-trip").join("config.toml");
+        config::save(
+            &path,
+            SettingsChange::Hotkey(Trigger::Fix, chord("Super+Alt+f")),
+        )
+        .unwrap();
+        config::save(
+            &path,
+            SettingsChange::Hotkey(Trigger::Review, chord("Super+Alt+r")),
+        )
+        .unwrap();
+        config::save(
+            &path,
+            SettingsChange::Hotkey(Trigger::Rewrite, chord("Super+Alt+w")),
+        )
+        .unwrap();
+
+        let keys = loaded(&path);
+        assert_eq!(keys.get(Trigger::Fix), &chord("Super+Alt+F"));
+        assert_eq!(keys.get(Trigger::Review), &chord("Super+Alt+R"));
+        assert_eq!(keys.get(Trigger::Rewrite), &chord("Super+Alt+W"));
+    }
+
+    #[test]
+    fn a_duplicate_hotkey_is_refused_and_the_file_is_unchanged() {
+        let path = dir("hotkey-duplicate").join("config.toml");
+        let original = "# keep me\n[hotkeys]\nfix = \"Super+Alt+f\"\n";
+        fs::write(&path, original).unwrap();
+
+        let error = config::save(
+            &path,
+            SettingsChange::Hotkey(Trigger::Review, chord("Super+Alt+F")),
+        )
+        .unwrap_err();
+
+        assert!(error.to_string().starts_with("hotkeys"), "{error}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    }
+
+    #[test]
+    fn a_hotkey_that_collides_with_another_default_is_refused_and_no_file_is_made() {
+        let path = dir("hotkey-default-collision").join("config.toml");
+
+        // Fix's default on Hyprland is Super+.
+        let error = config::save(
+            &path,
+            SettingsChange::Hotkey(Trigger::Rewrite, chord("Super+.")),
+        )
+        .unwrap_err();
+
+        assert!(error.to_string().starts_with("hotkeys"), "{error}");
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn reset_removes_the_hotkeys_table_and_keeps_everything_else() {
+        let path = dir("hotkey-reset").join("config.toml");
+        fs::write(
+            &path,
+            "# keep me\n[general]\nsounds = false\n[hotkeys]\nfix = \"Super+Alt+f\"\n[rewrite]\nmodel = \"x\"\n",
+        )
+        .unwrap();
+
+        config::save(&path, SettingsChange::ResetHotkeys).unwrap();
+
+        let written = fs::read_to_string(&path).unwrap();
+        assert!(!written.contains("hotkeys"), "{written}");
+        assert!(written.contains("# keep me"), "{written}");
+        assert!(written.contains("sounds = false"), "{written}");
+        assert!(written.contains("model = \"x\""), "{written}");
+        assert_eq!(loaded(&path), defaults());
+    }
+
+    #[test]
+    fn reset_works_when_the_hotkeys_are_invalid() {
+        let path = dir("hotkey-reset-invalid").join("config.toml");
+        fs::write(
+            &path,
+            "[hotkeys]\nfix = \"Ctrl+C\"\n[general]\nsounds = false\n",
+        )
+        .unwrap();
+
+        config::save(&path, SettingsChange::ResetHotkeys).unwrap();
+
+        let written = fs::read_to_string(&path).unwrap();
+        assert!(!written.contains("hotkeys"), "{written}");
+        assert!(written.contains("sounds = false"), "{written}");
+        assert_eq!(loaded(&path), defaults());
+    }
+
+    #[test]
+    fn the_watcher_checks_shortcuts_against_the_policy_it_is_given() {
+        let path = dir("hotkey-watcher-policy").join("config.toml");
+        fs::write(&path, "[hotkeys]\nfix = \"Super+Alt+f\"\n").unwrap();
+        let strict = gram_core::HotkeyPolicy {
+            reserved: |chord| (chord.to_string() == "Super+Alt+F").then_some("this test"),
+            ..hotkey_policy()
+        };
+
+        let update = config::ConfigWatcher::new(path)
+            .with_hotkey_policy(strict)
+            .poll();
+
+        assert!(
+            matches!(&update, Some(config::Update::Invalid(error)) if error.to_string().contains("reserved for this test")),
+            "{update:?}"
+        );
+    }
+
+    #[test]
+    fn the_hotkey_source_reports_an_invalid_file_and_returns_the_configured_keys() {
+        let path = dir("hotkey-source").join("config.toml");
+
+        fs::write(&path, "[hotkeys]\nfix = \"Ctrl+C\"\n").unwrap();
+        let source = config::hotkey_source(Some(path.clone()));
+        let error = source().unwrap_err();
+        assert!(error.starts_with("hotkeys"), "{error}");
+
+        fs::write(&path, "[hotkeys]\nfix = \"Super+Alt+f\"\n").unwrap();
+        let hotkeys = config::hotkey_source(Some(path.clone()))().unwrap();
+        assert_eq!(hotkeys.get(Trigger::Fix), &chord("Super+Alt+F"));
+        assert_eq!(
+            hotkeys.get(Trigger::Review),
+            defaults().get(Trigger::Review)
+        );
+    }
+}

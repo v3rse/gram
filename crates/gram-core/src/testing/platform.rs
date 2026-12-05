@@ -13,6 +13,7 @@ use futures::{
     },
 };
 
+use crate::HotkeyPolicy;
 use crate::platform::{
     AppIdentity, CaughtKey, EventStream, FieldGeometry, FieldId, FieldIdentity, Focus,
     FocusedField, GuardedReplace, Invalidation, KeyringStatus, LocateTarget, PlatformAdapter,
@@ -431,6 +432,13 @@ impl State {
     }
 }
 
+/// The fake desktop's shortcut rules. It reserves nothing.
+pub const FAKE_HOTKEYS: HotkeyPolicy = HotkeyPolicy {
+    backend: "fake",
+    default_chords: ["Super+.", "Super+Shift+.", "Super+Alt+."],
+    reserved: |_| None,
+};
+
 impl PlatformAdapter for FakePlatformAdapter {
     async fn read(&self, field: &FieldId) -> PlatformResult<TextSnapshot> {
         let paused = self.state().next_read.take();
@@ -541,6 +549,10 @@ impl PlatformAdapter for FakePlatformAdapter {
         let script = state.setup_step(id).map_err(SetupError::from)?;
         script.status = Ok(script.reset.clone()?);
         Ok(())
+    }
+
+    fn hotkey_policy(&self) -> HotkeyPolicy {
+        FAKE_HOTKEYS
     }
 
     async fn bind_label(&self, trigger: Trigger) -> PlatformResult<String> {

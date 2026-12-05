@@ -9,8 +9,8 @@ use std::{
 
 use futures::{FutureExt, StreamExt, channel::mpsc, stream};
 use gram_core::{
-    CaughtKey, Command, Config, Core, Correction, CorrectionError, CorrectionStream, Corrector,
-    Notice, Pause, SurfaceState, Trigger,
+    CaughtKey, Chord, Command, Config, Core, Correction, CorrectionError, CorrectionStream,
+    Corrector, Notice, Pause, SurfaceState, Trigger,
     logline::{DiagnosticLog, EventCode, Level},
     platform::{FieldGeometry, PlatformError, ScreenRect},
     testing::{FakeClock, FakeCorrector, FakeField, FakePlatformAdapter, TimedCorrection},
@@ -787,6 +787,25 @@ fn a_configured_blocklist_entry_stops_checks_and_clears_the_indicator() {
     step!(run);
     assert_eq!(rig.adapter.read_count(), reads);
     assert_eq!(rig.surfaces().len(), 2);
+}
+
+#[test]
+fn the_indicator_shows_the_configured_fix_key_when_the_platform_reports_none() {
+    let (rig, mut core, inbox) = Rig::new(FakeField::new("a dog"));
+    let mut run = pin!(core.run(inbox, rig.emit()));
+    let mut config = Config::default().with_always_on(true);
+    config
+        .hotkeys
+        .set(Trigger::Fix, Chord::parse("Super+Alt+G").unwrap());
+    rig.send(Command::ConfigChanged(config));
+    step!(run);
+
+    rig.adapter.set_field_text("teh dog");
+    step!(run);
+    rig.advance(700);
+    step!(run);
+
+    assert_eq!(rig.labels(), [Some("1 to fix · Super+Alt+G".to_owned())]);
 }
 
 #[test]

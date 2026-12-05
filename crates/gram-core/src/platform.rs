@@ -4,7 +4,7 @@ use std::{fmt, future::Future, ops::Range, path::PathBuf, time::Instant};
 
 use futures::stream::BoxStream;
 
-use crate::Correction;
+use crate::{Correction, HotkeyPolicy};
 
 pub type PlatformResult<T> = Result<T, PlatformError>;
 pub type EventStream<T> = BoxStream<'static, T>;
@@ -250,6 +250,19 @@ pub enum Trigger {
     Rewrite,
 }
 
+impl Trigger {
+    pub const ALL: [Self; 3] = [Self::Fix, Self::Review, Self::Rewrite];
+
+    /// The name Settings shows.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Fix => "Fix",
+            Self::Review => "Review",
+            Self::Rewrite => "Rewrite",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CaughtKey {
     Enter,
@@ -351,6 +364,8 @@ pub trait PlatformAdapter: Send + Sync {
 
     // Keys
 
+    /// This desktop's default shortcuts and the chords gram must not bind on it.
+    fn hotkey_policy(&self) -> HotkeyPolicy;
     fn bind_label(&self, trigger: Trigger) -> impl Future<Output = PlatformResult<String>> + Send;
     fn can_catch_keys(&self, field: &FieldId) -> impl Future<Output = PlatformResult<bool>> + Send;
     /// Catch only these keys while the stream is open, the field has focus,
@@ -445,6 +460,9 @@ impl<P: PlatformAdapter> PlatformAdapter for std::sync::Arc<P> {
     }
     fn reset_setup(&self, id: &str) -> impl Future<Output = Result<(), SetupError>> + Send {
         (**self).reset_setup(id)
+    }
+    fn hotkey_policy(&self) -> HotkeyPolicy {
+        (**self).hotkey_policy()
     }
     fn bind_label(&self, trigger: Trigger) -> impl Future<Output = PlatformResult<String>> + Send {
         (**self).bind_label(trigger)

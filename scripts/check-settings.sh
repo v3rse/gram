@@ -207,7 +207,7 @@ no_error_text() { ! has_error_text; }
 # A switch is blue (accent) when on and grey with a white knob when off.
 switch_is_on() { local c; c=$(pixel 917 "$1"); (( 16#${c:4:2} > 192 && 16#${c:0:2} < 128 )); }
 switch_is_off() { local c; c=$(pixel 917 "$1"); [[ ${c:0:2} == "${c:2:2}" ]]; }
-SOUNDS=190
+SOUNDS=251
 # END HELPERS
 
 # A GTK3 entry; "other" gives it an app id the default Blocklist does not cover.
@@ -321,7 +321,7 @@ ps_stop "$fixture_pid"
 open_general
 shot_window general-keys
 if command -v wl-paste >/dev/null; then
-    click 900 313
+    click 890 372
     expected="hl.bind(\"SUPER + PERIOD\", hl.dsp.exec_cmd(\"$XDG_DATA_HOME/gram/versions/current/gram trigger fix\"), { description = \"gram fix\" })"
     wait_until 'the copied bind line' bash -c "[[ \$(wl-paste 2>/dev/null) == '$expected' ]]"
     pass 'Copy bind line puts the Lua bind for Super+. on the clipboard'
@@ -331,10 +331,10 @@ if command -v wl-paste >/dev/null; then
     after=$(ps_hyprctl -j binds | jq '[.[] | select(.description == "gram fix")] | length')
     (( after == before + 1 )) || fail "Hyprland did not accept the bind line (reply: $eval_reply)."
     pass 'Hyprland accepts the copied bind line (a new bind with the description gram fix appeared)'
-    click 900 375
+    click 890 433
     expected_review="hl.bind(\"SUPER + SHIFT + PERIOD\", hl.dsp.exec_cmd(\"$XDG_DATA_HOME/gram/versions/current/gram trigger review\"), { description = \"gram review\" })"
     wait_until 'the Review bind line' bash -c "[[ \$(wl-paste 2>/dev/null) == '$expected_review' ]]"
-    click 900 436
+    click 890 494
     expected_rewrite="hl.bind(\"SUPER + ALT + PERIOD\", hl.dsp.exec_cmd(\"$XDG_DATA_HOME/gram/versions/current/gram trigger rewrite\"), { description = \"gram rewrite\" })"
     wait_until 'the Rewrite bind line' bash -c "[[ \$(wl-paste 2>/dev/null) == '$expected_rewrite' ]]"
     pass 'Copy bind line also works for Review and Rewrite'

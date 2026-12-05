@@ -16,12 +16,13 @@ use futures::{
 
 use crate::{
     AppliedCorrection, CaughtKey, Clock, Correction, CorrectionEngine, CorrectionError,
-    CorrectionStream, Corrector, DownloadError, DownloadProgress, Invalidation, Notice,
-    PlatformAdapter, ReviewKeys, RewriteError, RewriteStream, Rewriter, SurfaceError, SurfaceFrame,
-    SurfacePlacement, SurfaceState, Tone, Trigger, UpdateFeed, UpdateReport,
+    CorrectionStream, Corrector, DownloadError, DownloadProgress, HotkeyOverrides, Invalidation,
+    Notice, PlatformAdapter, ReviewKeys, RewriteError, RewriteStream, Rewriter, SurfaceError,
+    SurfaceFrame, SurfacePlacement, SurfaceState, Tone, Trigger, UpdateFeed, UpdateReport,
     always_on::{AlwaysOn, AlwaysOnEvent, Checked, Pause},
     flow_log::FlowLog,
     focus::{Focused, focused_field},
+    hotkey::hotkey_label,
     logline::{DiagnosticLog, EventCode, Field, Flow as LogFlow, Kind, Level, Outcome, Step},
     platform::{
         EventStream, FieldId, GuardedReplace, LocateTarget, PlatformError, PlatformResult,
@@ -68,6 +69,9 @@ pub struct Config {
     pub pause: Pause,
     /// Which model tier runs Corrections (`Fast`, `LocalLlm`, or `Provider`).
     pub correction_engine: CorrectionEngine,
+    /// The global shortcuts the user chose; the platform's policy fills in the rest. The
+    /// platform binds them. Surfaces name these when it cannot say what is bound.
+    pub hotkeys: HotkeyOverrides,
 }
 
 /// The apps on the default Blocklist, each under every ID it is known by. Settings groups
@@ -102,6 +106,7 @@ impl Default for Config {
             always_on: false,
             pause: Pause::default(),
             correction_engine: CorrectionEngine::default(),
+            hotkeys: HotkeyOverrides::default(),
         }
     }
 }
@@ -415,6 +420,8 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                 },
                 Event::Command(Command::ShowUpdateNotice) => {
                     if active.is_none() {
+                        let fix =
+                            hotkey_label(&self.platform, &self.config.hotkeys, Trigger::Fix).await;
                         active = Some(resting_flow(
                             Trigger::Fix,
                             FlowLog::new(log, Trigger::Fix.into(), &now),
@@ -423,7 +430,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                             &mut active,
                             &self.platform,
                             &self.clock,
-                            notice_state(Notice::Updated),
+                            notice_state(Notice::Updated(fix)),
                             &mut emit,
                             &mut self.sounds,
                         )
@@ -1031,6 +1038,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                                 &self.clock,
                                 field,
                                 rect,
+                                self.config.hotkeys.clone(),
                                 flow.log,
                             )
                             .boxed();
@@ -1763,6 +1771,7 @@ async fn prepare_review(
     clock: &impl Clock,
     field: FieldId,
     rect: ScreenRect,
+    hotkeys: HotkeyOverrides,
     log: FlowLog<'_>,
 ) -> Result<JobResult, SurfaceError> {
     let (snapshot, selection) = read_passage(platform, &field, log).await?;
@@ -1784,7 +1793,10 @@ async fn prepare_review(
     )
     .map_err(SurfaceError::Correction)?;
     Ok(match session {
-        Some(session) => JobResult::ReviewReady(session),
+        Some(mut session) => {
+            *session.hotkeys = hotkeys;
+            JobResult::ReviewReady(session)
+        }
         None => JobResult::Done(notice_state(if truncated {
             Notice::PartialCheck
         } else {
@@ -1879,14 +1891,8 @@ async fn review_state(
         }
     } else {
         ReviewKeys {
-            accept: platform
-                .bind_label(Trigger::Fix)
-                .await
-                .unwrap_or_else(|_| "Super+.".into()),
-            skip: platform
-                .bind_label(Trigger::Review)
-                .await
-                .unwrap_or_else(|_| "Super+Shift+.".into()),
+            accept: hotkey_label(platform, &review.hotkeys, Trigger::Fix).await,
+            skip: hotkey_label(platform, &review.hotkeys, Trigger::Review).await,
             stop: None,
         }
     };
