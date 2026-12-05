@@ -1,0 +1,13 @@
+# gitleaks settings for scripts/check-public-hygiene.sh. Keep the default rules
+# and allow only known false positives.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "SHA-256 digests of pinned assets are not secrets"
+regexTarget = "secret"
+regexes = ['''^[0-9a-f]{64}$''']
+
+[[allowlists]]
+description = "Prose that looks like a key"
+stopwords = ["Chromium/Electron"]

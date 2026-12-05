@@ -6,15 +6,33 @@ A desktop app that replaces Grammarly. It helps you improve what you type in any
 
 ### Issue tracker
 
-Issues live in Linear (team `GRAM`), reached through T3 Code's issue tools. See `docs/agents/issue-tracker.md`.
+Issues live in GitHub Issues on `v3rse/gram`, grouped by milestone (`MVP`, `v1.0`). See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
-Default vocabulary: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`, applied as Linear labels. See `docs/agents/triage-labels.md`.
+Default vocabulary: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`, applied as GitHub labels. See `docs/agents/triage-labels.md`.
 
 ### Implementing
 
-Before building anything, read [`docs/onboarding.md`](docs/onboarding.md), [`docs/architecture.md`](docs/architecture.md), and [`docs/agents/implementing.md`](docs/agents/implementing.md): prerequisites, isolated testing, architecture seams, which model does each job through T3 Code's delegation, what to do when a provider runs out of quota, and the rules for using the live desktop.
+Before building anything, read [`docs/onboarding.md`](docs/onboarding.md) and [`docs/architecture.md`](docs/architecture.md): prerequisites, isolated testing, architecture seams, and the desktop safety rules.
+
+If `AGENTS.local.md` exists next to this file, read it too. It holds a maintainer's local workflow notes and is never committed.
+
+### Git and pull requests
+
+- One issue, one short-lived branch, one small PR to `main`. The PR body says `Closes #N`.
+- Never push to `main` and never force-push a shared branch. CI must be green before merge.
+- Commits and PR text carry no AI attribution: no `Co-Authored-By` trailers for agents and no "Generated with" lines.
+
+### Building in public
+
+This repository is public. Before you commit, check that the change holds nothing private:
+
+- No secrets, tokens, or personal email addresses. Use the GitHub `noreply` address.
+- No absolute home paths (`/home/<name>/…`) in code, tests, or docs. Use `$HOME`, `~`, or a placeholder user.
+- No personal tool files or private planning notes. Local agent files (`AGENTS.local.md`, `CLAUDE.local.md`, `.claude/`, `.agents/`) are git-ignored; keep them that way.
+
+Run `scripts/check-public-hygiene.sh` before you push. CI runs it on every PR.
 
 ### Domain docs
 
@@ -32,6 +50,6 @@ Documentation must not drift from the code. Whenever your change modifies user-f
 | `config.toml` keys, Rewrite providers, Review rules, AT-SPI/Chromium writes, fcitx5 D-Bus protocol, assets, or updates | The matching guide in `docs/` (`config.md`, `rewrite.md`, `review.md`, `linux-writes.md`, `chromium-electron.md`, `addon-dbus.md`, `correction-assets.md`, `updates.md`) |
 | New or renamed domain concepts | `GLOSSARY.md` |
 | Significant, hard-to-reverse technical decisions (or superseding an old one) | Add a new numbered ADR in `docs/adr/` (`NNNN-short-title.md`) and link it in `README.md` and `docs/architecture.md` |
-| Agent workflow, delegation, or desktop rules | `AGENTS.md` and `docs/agents/*.md` |
+| Agent workflow, git rules, or desktop rules | `AGENTS.md`, `docs/agents/*.md`, and `docs/onboarding.md` |
 
 Reviewers must treat missing doc updates for the changes above as review findings, not optional follow-ups.

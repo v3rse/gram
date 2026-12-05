@@ -9,7 +9,7 @@ This guide gets humans and coding agents from a fresh clone of `gram` to green t
 Before writing code, read:
 1. [`GLOSSARY.md`](../GLOSSARY.md) — Use the exact domain terms (**Correction**, **Rewrite**, **Text access**, **Apply-and-undo**, **Review**, **Always-on**, **Protected text**, **Provider**, **Blocklist**, **Dictionary**, **Tone**, **Update**). Avoid the listed synonyms in code, docs, and tickets.
 2. [`docs/architecture.md`](architecture.md) — Crate boundaries, seams, runtime paths, and data flows.
-3. [`AGENTS.md`](../AGENTS.md) and [`docs/agents/implementing.md`](agents/implementing.md) — Required for agents: model delegation, git rules, desktop safety, and Linear conventions.
+3. [`AGENTS.md`](../AGENTS.md) — Required for agents: git and PR rules, building-in-public rules, and issue conventions.
 4. Relevant ADRs in [`docs/adr/`](adr/) for the subsystem you are changing.
 
 ## 2. Prerequisites
@@ -134,7 +134,10 @@ Before releasing, follow [`docs/acceptance-checklist.md`](acceptance-checklist.m
 **Desktop safety rules (especially for agents):**
 - Never screenshot, query over AT-SPI, or send synthetic input to windows you did not launch.
 - Never edit the user's dotfiles, `~/.config/hypr`, or restart `omarchy-fcitx5.service` / user apps during tests.
-- If a live desktop check is required outside a private session, hold `flock /run/user/$UID/gram-desktop.lock` on a fresh workspace and clean up afterwards (see [`docs/agents/implementing.md`](agents/implementing.md#the-desktop)).
+- If a live desktop check is required outside a private session, hold `flock /run/user/$UID/gram-desktop.lock` for the whole run, so only one agent uses the desktop at a time.
+- Work on a fresh, empty workspace, only in windows you launched (fixture apps, throwaway browser profiles with `--password-store=basic`). Close them and return to the original workspace afterwards.
+- Never send keys (`wtype`, Hyprland `send_shortcut`) without an explicit window address that belongs to your fixture. Load gram's fcitx5 add-on only in a private nested session.
+- If something asks for a password or a keyring unlock, stop that step and note it on the issue. Leave issues labelled `ready-for-human` to a person.
 
 ## 6. Key Gotchas & Invariants
 
@@ -147,7 +150,8 @@ Before releasing, follow [`docs/acceptance-checklist.md`](acceptance-checklist.m
 - **Shortcuts are user settings:** The Fix, Review and Rewrite chords are the platform adapter's `HotkeyPolicy` defaults with the user's `[hotkeys]` over them (`HotkeyPolicy::resolve`). Never hardcode `Super+.` or any other chord in a hint, error, notice, or label a user sees. Use the label the platform reports, or the resolved chord. Keep desktop-specific defaults and reserved chords out of `gram-core`. Test fixtures may use the defaults.
 - **Live config reload:** `~/.config/gram/config.toml` is watched via `inotify` and applied immediately without restarting the daemon ([`docs/config.md`](config.md)).
 - **Disk hygiene:** Debug + release Rust builds plus seeded targets can exceed 15–20 GB. Run `cargo clean` (or clean `target/`) when wrapping up heavy workstreams.
-- **Git workflow:** Work on feature branches (never push directly to `main`, never force-push). Open a PR and ensure CI (`fmt`, `clippy`, `test`, `signature`, `cargo-deny`) is green before merging.
+- **Git workflow:** One issue, one short-lived branch, one small PR to `main` that says `Closes #N`. Never push directly to `main`, never force-push. CI (`fmt`, `clippy`, `test`, `signature`, `cargo-deny`, `hygiene`) must be green before merging.
+- **Public repository:** Run `scripts/check-public-hygiene.sh` before you push. It scans for secrets with gitleaks and rejects home paths and AI attribution trailers.
 
 ## 7. Subsystem Reading Map
 

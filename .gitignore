@@ -1,1 +1,19 @@
 /target/
+
+# Local agent and editor files. Keep private notes and personal tool settings
+# out of this public repository.
+/AGENTS.local.md
+/CLAUDE.local.md
+*.local.md
+.agents/
+.claude/
+.codex/
+.cursor/
+.opencode/
+.pi/
+.t3/
+.vscode/
+.idea/
+.diagram-design
+.env
+.env.*
