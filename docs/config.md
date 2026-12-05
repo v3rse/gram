@@ -34,6 +34,13 @@ provider = "local"   # the default; "openai", "google", "openrouter", "ollama", 
 idle_minutes = 15    # local Provider only: unload the model after this long unused; 0 never unloads
 ```
 
+```toml
+[hotkeys]                # Settings → General. A missing key means its default.
+fix = "Super+."
+review = "Super+Shift+."
+rewrite = "Super+Alt+."
+```
+
 Settings → Rewrite chooses the Provider, the endpoint and model name, and the idle-unload time. It also takes an API key for a Provider that needs one. The key is not written here. gram stores it in the system keyring, or, when no keyring is available, in a file only your user can read (`secrets`, mode `0600`, next to this file). `GRAM_<PROVIDER>_API_KEY` overrides that stored key. A key typed into this file is ignored.
 
 Settings changes only the key you selected and keeps your other settings and comments. The daemon applies the change the same way it applies a hand edit.
@@ -46,7 +53,48 @@ Settings changes only the key you selected and keeps your other settings and com
 - Settings saves replace `config.toml` atomically, so a symlinked `config.toml` becomes a regular file; symlink the `~/.config/gram` directory instead if you manage dotfiles with symlinks.
 - API keys never live here. Settings → Rewrite stores them in the system keyring.
 
-Settings → General shows your keys as Hyprland has them (`Super+.` Fix, `Super+Shift+.` Review, `Super+Alt+.` Rewrite). "Copy bind line" is available for Fix. Review and Rewrite get copy buttons when their commands ship. The Fix line is `hl.bind("SUPER + PERIOD", hl.dsp.exec_cmd("gram trigger fix"), { description = "gram fix" })`. Keep the description so gram can find the bind again.
+## Shortcuts (`[hotkeys]`)
+
+Three global shortcuts start the actions: `fix` (Apply-and-undo), `review` and `rewrite`. Each value is one chord: modifiers, `+`, and a key. For example, `Super+Shift+.`
+
+- Modifiers: `Super`, `Ctrl`, `Alt`, `Shift`. Aliases such as `cmd`, `control` and `option` also work.
+- Key: a letter or digit, a function key from `F1` to `F24`, or a name such as `period`, `Space` or `PageDown`.
+- Case and spaces do not matter. `super+alt+period` reads as `Super+Alt+.`.
+- A chord needs `Super`, `Ctrl` or `Alt` with its key. Function keys are the only exception.
+
+A missing key uses its default. Each platform has its own defaults:
+
+| Action | Hyprland (the only backend today) | XDG portal and macOS (backends not built yet) |
+| --- | --- | --- |
+| `fix` | `Super+.` | `Ctrl+Alt+.` |
+| `review` | `Super+Shift+.` | `Ctrl+Alt+Shift+.` |
+| `rewrite` | `Super+Alt+.` | `Ctrl+Alt+,` |
+
+gram refuses these chords:
+
+- A chord gram cannot bind, such as one with no key or an unknown key name.
+- Chords that apps or the system rely on: `Esc`; `Tab` with `Alt` or `Super`; `Alt+F4`; on Linux, `Ctrl+Alt+Delete` and `Ctrl+Alt+F1` to `F12`; `Ctrl` with `A`, `C`, `V`, `X`, `Y` or `Z`; and `Ctrl+S`, `Ctrl+W` or `Ctrl+Q` without `Shift`.
+- Two actions with the same chord. This includes a value equal to another action's default, such as `fix = "Super+Shift+."`.
+
+An invalid value rejects the whole file, as any other invalid setting does. The daemon keeps the last good settings. Setup binds nothing, rather than falling back to the defaults.
+
+### Changing a shortcut in Settings
+
+Settings → General shows one row for each action. Press **Change**, then press the new chord. Hold `Super`, `Ctrl` or `Alt` with the key. `Esc` cancels. A plain `Tab` leaves the recorder. A refused chord keeps the recorder open and says why.
+
+The recorder only sees keys that reach the Settings window. It cannot see a chord the desktop already holds, including gram's own shortcut once it is bound. Use another chord in that case.
+
+Each row says whether your system uses the shortcut: "Active on your system.", "Your system still has … bound.", or "Not set up on your system."
+
+**Apply to Hyprland** appears when a saved shortcut is not live yet. It rewrites gram's own `~/.config/hypr/gram.lua` and reloads Hyprland (`hyprctl reload`). The click is your consent. gram never edits your own files, such as `hyprland.lua`. Apply refuses, and changes nothing, when:
+
+- Another Hyprland bind already uses a chord you changed. The message names it. A clash on a shortcut that already works stays a Setup warning.
+- gram's keys were never set up. Run Fix Keys on the Setup page first.
+- Your Hyprland config is an unmanaged `hyprland.conf`. Copy the bind lines from Setup instead.
+
+**Copy bind line** appears on each row when gram's installed binary is found. It copies a Hyprland Lua bind for that shortcut. Use it if you keep your own binds. Keep the bind's description, because gram finds its binds by it.
+
+**Restore default shortcuts** appears when a shortcut differs from its default. It removes `[hotkeys]` from the file. Other settings stay. `gram reset` does the same after it asks (see the README).
 
 ## Sounds and `gram mute`
 

@@ -139,6 +139,7 @@ Before releasing, follow [`docs/acceptance-checklist.md`](acceptance-checklist.m
 - **Rune patches in root `Cargo.toml`:** `gram-shell` depends on a pinned revision of `anomalyco/rune`. The `[patch.crates-io]` table in the workspace `Cargo.toml` must stay aligned with that pinned revision.
 - **`sha2` dev optimization:** `[profile.dev.package.sha2] opt-level = 3` is intentional — hashing the ~530 MB local GGUF model in debug mode is otherwise unusably slow.
 - **Protected text & privacy invariants:** Never bypass `Protected text` filtering, password-field blocking, or `Blocklist` checks. Any LLM Correction path must stay diff-guarded ([ADR 0005](adr/0005-optional-diff-guarded-llm-corrections.md)).
+- **Shortcuts are user settings:** The Fix, Review and Rewrite chords come from `[hotkeys]` (`Hotkeys` in `crates/gram-core/src/hotkey.rs`). Never hardcode `Super+.` or any other chord in a hint, error, notice, or label a user sees. Read the configured chord with `Hotkeys::get`, or the label Hyprland reports. Test fixtures may use the defaults.
 - **Live config reload:** `~/.config/gram/config.toml` is watched via `inotify` and applied immediately without restarting the daemon ([`docs/config.md`](config.md)).
 - **Disk hygiene:** Debug + release Rust builds plus seeded targets can exceed 15–20 GB. Run `cargo clean` (or clean `target/`) when wrapping up heavy workstreams.
 - **Git workflow:** Work on feature branches (never push directly to `main`, never force-push). Open a PR and ensure CI (`fmt`, `clippy`, `test`, `signature`, `cargo-deny`) is green before merging.
@@ -154,4 +155,5 @@ Before releasing, follow [`docs/acceptance-checklist.md`](acceptance-checklist.m
 | Linux Text access, AT-SPI writes, Chromium/Electron | [`docs/linux-writes.md`](linux-writes.md), [`docs/chromium-electron.md`](chromium-electron.md) |
 | fcitx5 C++ add-on & key catching | [`docs/addon-dbus.md`](addon-dbus.md) |
 | Settings, `config.toml`, hotkeys | [`docs/config.md`](config.md), [ADR 0004](adr/0004-seamless-reversible-platform-setup.md) |
+| Shortcuts (`[hotkeys]`, chord rules, Hyprland binds) | [`docs/config.md`](config.md#shortcuts-hotkeys), `crates/gram-core/src/hotkey.rs`, `crates/gram-linux/src/setup/shortcuts.rs` |
 | Packaging, signing, self-updates | [`docs/updates.md`](updates.md), [ADR 0003](adr/0003-apache-2-licence.md) |
