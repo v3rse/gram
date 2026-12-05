@@ -18,6 +18,19 @@ const ENABLED: &str = "ACCESSIBILITY_ENABLED=1";
 const ENV_KEY: &str = "ACCESSIBILITY_ENABLED=";
 const TAG: &str = "# gram";
 
+/// The launchers the second released writer edited. The first edited only Slack.
+const RELEASED_LAUNCHERS: [&str; 9] = [
+    "slack.desktop",
+    "discord.desktop",
+    "t3code.desktop",
+    "com.t3tools.T3Code.desktop",
+    "obsidian.desktop",
+    "cursor.desktop",
+    "cursor-url-handler.desktop",
+    "notion-app.desktop",
+    "notion-app-enhanced.desktop",
+];
+
 /// Password managers gram never offers to change. Renderer accessibility would
 /// expose their windows to every client on the accessibility bus.
 const PASSWORD_MANAGERS: [&str; 6] = [
@@ -106,6 +119,11 @@ impl Launcher {
             program,
             no_display,
         })
+    }
+
+    /// This launcher as its file reads now.
+    pub fn reload(&self, inspector: &Path) -> Option<Self> {
+        Self::from_file(self.id.clone(), self.path.clone(), inspector)
     }
 
     /// The window classes this app's windows can carry.
@@ -645,24 +663,57 @@ pub(super) fn carries_settings(current: &str, original: Option<&str>) -> bool {
             && original.is_none_or(|text| dbus_activatable(text) == Some(true)))
 }
 
-/// The exact files released versions of gram, which kept no copy of their output,
-/// could have written from `original`. Empty when they would have added nothing.
-pub(super) fn legacy_overrides(id: &str, original: &str) -> Vec<String> {
-    // The first release edited only Slack and split arguments at any space.
-    let first: Option<Splitter> =
-        (id == "slack.desktop").then_some(|exec| exec.split_whitespace().collect());
-    [Some(legacy_tokens as Splitter), first]
+/// What released versions of gram, which kept no copy of their output, would have
+/// written for this launcher. `original` is the user's own launcher when `user_file`,
+/// and otherwise the system one. Empty when no released version would have written.
+pub(super) fn legacy_overrides(
+    id: &str,
+    original: &str,
+    user_file: bool,
+    system_exists: bool,
+) -> Vec<String> {
+    // A user launcher that already looked done was skipped by both.
+    if user_file && looked_done(original) {
+        return Vec::new();
+    }
+    // The first release edited only an installed Slack, and split at any space.
+    let first: Option<Splitter> = (id == "slack.desktop" && system_exists)
+        .then_some(|exec| exec.split_whitespace().collect());
+    let second: Option<Splitter> = (RELEASED_LAUNCHERS.contains(&id) && needed_override(original))
+        .then_some(legacy_tokens as Splitter);
+    [first, second]
         .into_iter()
         .flatten()
         .filter_map(|split| legacy_override(original, split))
         .collect()
 }
 
+// The functions below repeat the released writers byte for byte. Do not tidy them.
+fn looked_done(text: &str) -> bool {
+    text.lines().any(|line| line.trim_end().ends_with(TAG))
+        && text.contains(ENABLED)
+        && text.contains(FLAG)
+}
+
+fn needed_override(source: &str) -> bool {
+    if source
+        .lines()
+        .any(|line| line.trim().eq_ignore_ascii_case("Hidden=true"))
+    {
+        return false;
+    }
+    let mut execs = source
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix("Exec="))
+        .peekable();
+    execs.peek().is_some() && execs.all(|exec| !exec.contains("omarchy-launch-webapp"))
+}
+
 type Splitter = fn(&str) -> Vec<&str>;
 
 // The functions below repeat the released writers byte for byte. Do not tidy them.
 fn legacy_override(source: &str, split: Splitter) -> Option<String> {
-    let mut changed = false;
+    let mut found = false;
     let mut lines: Vec<String> = source
         .lines()
         .map(|line| {
@@ -670,15 +721,12 @@ fn legacy_override(source: &str, split: Splitter) -> Option<String> {
             let Some(exec) = trimmed.strip_prefix("Exec=") else {
                 return line.to_owned();
             };
-            let parts = split(exec.trim());
-            let next = legacy_exec(&parts);
-            changed |= !(parts.first() == Some(&"env")
-                && parts.contains(&FLAG)
-                && parts.iter().any(|part| part.starts_with(ENV_KEY)));
+            found = true;
+            let next = legacy_exec(&split(exec.trim()));
             format!("{}Exec={next}", &line[..line.len() - trimmed.len()])
         })
         .collect();
-    if !changed {
+    if !found {
         return None;
     }
     if !lines.iter().any(|line| line.trim() == TAG) {

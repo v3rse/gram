@@ -27,21 +27,22 @@ On the first trigger in a recognized app that has no AT-SPI tree, gram shows **E
 
 ### What reset does with a launcher
 
-Reset is exact or hands-off.
+Reset is exact or hands-off. For each launcher it writes, gram keeps the original, an exact copy of what it wrote (`<app>.desktop.gram-written`), and what the launcher was before (`<app>.desktop.gram-kind`: a file, a symlink, or none because gram generated it from the system launcher).
 
-* **The launcher is exactly what gram wrote** (every byte matches `<app>.desktop.gram-written`): reset puts the saved original back, or removes an override that gram generated, and deletes its saved files.
-* **Anything differs** (an app update, your own edit, a damaged or unreadable `.gram-written` file, a missing saved copy): reset changes nothing. The launcher and the saved files stay, and `gram reset` prints which file it left and what to remove.
+* **The launcher is a regular file with exactly the bytes gram wrote**, and the saved copy that its kind needs is there: reset puts the original file or symlink back, or removes the generated override, and deletes gram's saved files.
+* **Anything else** (an app update, your own edit, a symlink where gram wrote a file, a damaged or missing `.gram-written` or `.gram-kind`, a missing saved copy): reset changes nothing. The launcher and the saved files stay, and `gram reset` prints which file it left, which settings to inspect, and where the saved files are.
 
 So after an app update, reset can ask you to clean up by hand:
 
-1. Open the file named in the message.
-2. On its `Exec=` lines, delete `ACCESSIBILITY_ENABLED=1` (and `env`, if nothing else follows it) and `--force-renderer-accessibility`.
-3. If the message mentions `DBusActivatable`, set it back to `true` when the app had it.
-4. The message also names gram's saved copy, so you can compare the two or copy it back yourself.
+1. Open the file named in the message, and compare it with the saved files the message lists. gram cannot tell which settings in a changed file are its own.
+2. On its `Exec=` lines, look at `ACCESSIBILITY_ENABLED=1` and `--force-renderer-accessibility`. Delete the ones the app or you did not have before (and `env`, if nothing else follows it).
+3. If the message mentions `DBusActivatable`, compare that line too. The message says so when gram's own record shows that it changed `true` to `false`.
 
-**Restoring Text access after a change.** Setup shows the change first. If the changed launcher has none of gram's settings left, gram replaces its saved copy with the current file, so reset can later restore that file exactly. If some settings are left, gram edits the launcher and keeps the older saved copy; reset then leaves the launcher to you, unless it is again exactly what gram last recorded. **Technical details** says which case applies.
+Same-user tampering with gram's own recovery files is outside the threat model: a program that can write both a launcher and gram's copy of it already controls your session.
 
-**Launchers from older gram versions** have no `.gram-written` file. Reset restores or removes one only when it is byte-identical to what a released gram version would have written from the saved original or from the system launcher. Otherwise it keeps the file and, when the file looks like gram's, says so. A `# gram` comment alone never makes reset touch a launcher.
+**Restoring Text access after a change.** Setup shows the change first, and asks again if the launcher or the saved files change while it is shown. If the changed launcher has none of gram's settings left, gram saves the current file as the new original, so reset can later restore it exactly. If some settings are left, gram edits the launcher and leaves its saved files as they are (it creates none if there were none), so a drifted file never becomes the "original". Reset then leaves the launcher to you, unless it is again exactly what gram recorded. gram does not replace a changed symlink that still has settings. **Technical details** says which case applies.
+
+**Launchers from older gram versions** have no record. Reset restores or removes one only when it is a regular file, byte-identical to what a released gram version would have written for that app from the saved original or from the system launcher. The first release edited only Slack; the next one edited Slack, Discord, T3 Code, Obsidian, Cursor and Notion. Otherwise reset keeps the file and, when the file looks like gram's, says so. Older versions edited the target of a symlinked launcher without noting which file it was, so reset leaves those alone.
 
 ## What you need
 
