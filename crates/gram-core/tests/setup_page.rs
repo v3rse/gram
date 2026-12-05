@@ -243,6 +243,50 @@ fn an_unreachable_app_asks_for_one_restart_and_names_the_app() {
 }
 
 #[test]
+fn an_unreachable_electron_app_offers_setup_until_its_launcher_is_ready() {
+    for (ready, blocked, expected) in [
+        (false, false, Notice::EnableTextAccess("Signal".into())),
+        (true, false, Notice::RestartApp("Signal".into())),
+        (false, true, Notice::OffIn("Signal".into())),
+    ] {
+        let mut field = FakeField::new("private");
+        field.unreachable = true;
+        field.launcher_ready = Some(ready);
+        field.app = AppIdentity {
+            id: "signal".into(),
+            name: "Signal".into(),
+        };
+        let adapter = FakePlatformAdapter::new(field);
+        let mut core = Core::new(
+            adapter.clone(),
+            FakeCorrector::new([]),
+            gram_core::testing::FakeClock::default(),
+        );
+        let mut config = gram_core::Config::default();
+        if blocked {
+            config.blocklist.insert("signal".into());
+        }
+        let (commands, inbox) = mpsc::unbounded();
+        commands
+            .unbounded_send(Command::ConfigChanged(config))
+            .unwrap();
+        commands
+            .unbounded_send(Command::Trigger(Trigger::Fix))
+            .unwrap();
+        let mut surfaces = Vec::new();
+        {
+            let mut run = pin!(core.run(inbox, |surface| surfaces.push(surface)));
+            assert!(run.as_mut().now_or_never().is_none());
+        }
+        assert!(
+            matches!(surfaces.last(), Some(SurfaceState::Notice { notice, .. }) if *notice == expected)
+        );
+        assert_eq!(adapter.read_count(), 0);
+        assert_eq!(adapter.replace_count(), 0);
+    }
+}
+
+#[test]
 fn access_denied_is_not_a_restart_notice() {
     let mut field = FakeField::new("secret");
     field.read_error = Some(PlatformError::AccessDenied);

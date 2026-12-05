@@ -29,7 +29,8 @@ use gram_core::{
     platform::{
         AppIdentity, EventStream, FieldGeometry, FieldId, FieldIdentity, Focus, FocusedField,
         GuardedReplace, KeyringStatus, LocateTarget, PlatformError, PlatformResult, ReplaceOutcome,
-        ScreenRect, SecretStore, SetupError, SetupStatus, SetupStep, TextSnapshot, VerifiedBuild,
+        ScreenRect, SecretStore, SetupError, SetupStatus, SetupStep, TextAccessApp, TextSnapshot,
+        VerifiedBuild,
     },
 };
 use tokio::{
@@ -223,6 +224,34 @@ impl PlatformAdapter for LinuxPlatform {
             .as_ref()
             .map(Window::app_identity)
             .transpose()
+    }
+
+    async fn text_access_app(&self) -> Option<TextAccessApp> {
+        let window = self.hyprland.active_window().await.ok()??;
+        if self
+            .atspi
+            .applications_present(&[window.pid].into())
+            .await
+            .ok()?
+            .contains(&window.pid)
+        {
+            return None;
+        }
+        let mut app = window.app_identity().ok()?;
+        let class = window.class.clone();
+        let (name, launcher_ready) = tokio::task::spawn_blocking(move || {
+            OmarchySetup::from_env().ok()?.desktop_for_class(&class)
+        })
+        .await
+        .ok()??;
+        if self.hyprland.active_window().await.ok()?.as_ref() != Some(&window) {
+            return None;
+        }
+        app.name = name;
+        Some(TextAccessApp {
+            app,
+            launcher_ready,
+        })
     }
 
     async fn focus(&self) -> PlatformResult<Option<Focus>> {
