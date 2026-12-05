@@ -13,6 +13,7 @@ fn main() {
             gram_shell::KeyInfo {
                 trigger: gram_core::Trigger::Fix,
                 label: Some("Super+.".into()),
+                unreadable: false,
                 bind_line: Some(
                     "hl.bind(\"SUPER + PERIOD\", hl.dsp.exec_cmd(\"gram trigger fix\"), { description = \"gram fix\" })"
                         .into(),
@@ -21,6 +22,7 @@ fn main() {
             gram_shell::KeyInfo {
                 trigger: gram_core::Trigger::Review,
                 label: None,
+                unreadable: false,
                 bind_line: None,
             },
         ],

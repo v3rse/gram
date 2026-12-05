@@ -307,6 +307,15 @@ impl Hyprland {
         bind_label(&binds, description).ok_or(PlatformError::Unavailable)
     }
 
+    /// The key bound to each of these descriptions, from one read of the bind list.
+    pub(crate) async fn bind_labels<const N: usize>(
+        &self,
+        descriptions: [&str; N],
+    ) -> PlatformResult<[Option<String>; N]> {
+        let binds: Vec<Bind> = self.query_up_to(b"j/binds", 4 * 1024 * 1024).await?;
+        Ok(descriptions.map(|description| bind_label(&binds, description)))
+    }
+
     /// Raise and focus this process's own window (Settings) on Hyprland.
     ///
     /// Hyprland 0.57+ treats self-issued `xdg_activation_v1` tokens from an unfocused

@@ -15,6 +15,8 @@ use std::{
     time::Duration,
 };
 
+use gram::keys::bind_line_with;
+use gram_core::{Hotkeys, Trigger};
 use zbus::{
     Connection,
     connection::Builder,
@@ -56,7 +58,7 @@ async fn reset_keeps_settings_keys_and_models_until_purge() {
         "require(\"hypr.bindings\")\nrequire(\"hypr.gram\") -- # gram\n",
     )
     .unwrap();
-    fs::write(config.join("hypr/gram.lua"), "hl.bind(\"gram\")\n").unwrap();
+    fs::write(config.join("hypr/gram.lua"), generated_gram_lua(&data)).unwrap();
     fs::create_dir_all(config.join("environment.d")).unwrap();
     fs::write(
         config.join("environment.d/gram.conf"),
@@ -230,6 +232,16 @@ async fn reset_without_yes_asks_before_deleting_gram_owned_files() {
     );
     let log = fs::read_to_string(home.join("commands")).unwrap_or_default();
     assert!(!log.contains("systemctl"), "{log}");
+}
+
+/// gram's Hyprland file as `gram setup` writes it for an install under `data`.
+fn generated_gram_lua(data: &Path) -> String {
+    let bin = gram_linux::installed_binary(data);
+    let hotkeys = Hotkeys::default();
+    Trigger::ALL
+        .into_iter()
+        .map(|trigger| bind_line_with(trigger, hotkeys.get(trigger), &bin) + "\n")
+        .collect()
 }
 
 async fn output(command: &mut tokio::process::Command) -> (bool, String) {

@@ -201,6 +201,7 @@ impl Chord {
         if let Some(use_) = self.reserved(platform) {
             return Err(ChordError::Reserved(use_));
         }
+        // Of the keys alone, only function keys do not type. F1 to F12 are reserved above.
         let modified = self.super_key || self.ctrl || self.alt;
         if !modified && function_key(&self.key).is_none() {
             return Err(ChordError::NeedsModifier);
@@ -215,6 +216,13 @@ impl Chord {
         }
         if key == "Tab" && (self.alt || self.super_key) {
             return Some("switching windows");
+        }
+        if key == "Tab" && self.ctrl {
+            return Some("switching tabs");
+        }
+        let bare = !(self.super_key || self.ctrl || self.alt || self.shift);
+        if bare && function_key(key).is_some_and(|number| number <= 12) {
+            return Some("apps' own function keys");
         }
         if key == "F4" && self.alt && !self.ctrl && !self.super_key {
             return Some("closing windows");

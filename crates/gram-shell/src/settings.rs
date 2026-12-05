@@ -29,6 +29,8 @@ pub struct KeyInfo {
     pub trigger: Trigger,
     /// The key as the system reports it, or `None` when it is not set up.
     pub label: Option<String>,
+    /// The system could not be asked, so `label` says nothing.
+    pub unreadable: bool,
     /// A line the user can paste into their Hyprland config to bind the configured shortcut.
     pub bind_line: Option<String>,
 }
@@ -1470,16 +1472,19 @@ pub(super) mod tests {
                     KeyInfo {
                         trigger: Trigger::Fix,
                         label: Some("Super+.".into()),
+                        unreadable: false,
                         bind_line: Some("bind".into()),
                     },
                     KeyInfo {
                         trigger: Trigger::Review,
                         label: Some("Super+Shift+.".into()),
+                        unreadable: false,
                         bind_line: None,
                     },
                     KeyInfo {
                         trigger: Trigger::Rewrite,
                         label: Some("Super+Alt+.".into()),
+                        unreadable: false,
                         bind_line: None,
                     },
                 ],

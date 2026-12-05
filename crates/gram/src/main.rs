@@ -893,14 +893,20 @@ fn publish_config_update(
     command
 }
 
-/// Each gram key as the platform reports it. A key the platform cannot read shows as not set up.
+/// Each gram key as the platform reports it.
 async fn key_rows(reader: &KeyReader, hotkeys: &Hotkeys) -> Vec<KeyInfo> {
-    let mut rows = Vec::new();
-    for trigger in Trigger::ALL {
-        let live = reader.label(trigger).await.ok();
-        rows.push(keys::info(trigger, hotkeys.get(trigger), live));
-    }
-    rows
+    let live = reader.labels().await;
+    Trigger::ALL
+        .into_iter()
+        .enumerate()
+        .map(|(index, trigger)| {
+            let live = live
+                .as_ref()
+                .map(|labels| labels[index].clone())
+                .map_err(|error| *error);
+            keys::info(trigger, hotkeys.get(trigger), live)
+        })
+        .collect()
 }
 
 async fn daemon() -> Result<(), String> {

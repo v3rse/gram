@@ -137,6 +137,12 @@ impl KeyReader {
     pub async fn label(&self, trigger: Trigger) -> PlatformResult<String> {
         self.0.bind_label(bind_description(trigger)).await
     }
+
+    /// Each key in [`Trigger::ALL`] order, `None` where Hyprland has no bind for it. An
+    /// error means Hyprland could not be asked.
+    pub async fn labels(&self) -> PlatformResult<[Option<String>; 3]> {
+        self.0.bind_labels(Trigger::ALL.map(bind_description)).await
+    }
 }
 
 pub struct LinuxPlatform {

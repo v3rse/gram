@@ -3,7 +3,10 @@
 
 use std::{path::Path, sync::Arc};
 
-use gram_core::{Chord, Hotkeys, Trigger};
+use gram_core::{
+    Chord, Hotkeys, Trigger,
+    platform::{PlatformError, PlatformResult},
+};
 
 use super::{
     ChangeKind, Consent, LiveBind, OmarchySetup, PlannedChange, SetupHost, has_require, read,
@@ -19,8 +22,9 @@ pub type HotkeySource = Arc<dyn Fn() -> Result<Hotkeys, String> + Send + Sync>;
 pub struct BoundKey {
     pub trigger: Trigger,
     pub configured: Chord,
-    /// The label Hyprland reports for gram's bind, if one is loaded.
-    pub live: Option<String>,
+    /// The label Hyprland reports for gram's bind, if one is loaded. An error means
+    /// Hyprland could not be asked, which says nothing about the bind.
+    pub live: PlatformResult<Option<String>>,
 }
 
 /// Hyprland's (xkb) name for a chord's key.
@@ -80,6 +84,42 @@ pub(super) fn conf_lines(hotkeys: &Hotkeys, gram_bin: &Path) -> Vec<String> {
         .collect()
 }
 
+/// The last line of gram's Hyprland file.
+const LAYER_RULE: &str = "hl.layer_rule({ name = \"gram_status\", match = { namespace = \"gram-status\" }, no_anim = true })";
+
+/// Why gram will not rewrite or delete an edited `gram.lua`.
+pub(super) const HAND_EDITED: &str = "hypr/gram.lua has edits gram did not make. Move your own binds to hyprland.lua, then try again.";
+
+/// The action a line binds, if the line is exactly one gram writes for `gram_bin`.
+fn generated_bind(line: &str, gram_bin: &Path) -> Option<Trigger> {
+    let (written, _) = line.strip_prefix("hl.bind(\"")?.split_once('"')?;
+    let chord = hyprland_chord(&Chord::parse(written).ok()?);
+    Trigger::ALL
+        .into_iter()
+        .find(|trigger| line == super::lua_bind_line(&chord, *trigger, gram_bin))
+}
+
+/// Whether `text` holds only what gram writes: its layer rule and one bind for each
+/// action, with any shortcuts. Blank lines do not count. Anything else is the user's.
+pub(super) fn gram_generated(text: &str, gram_bin: &Path) -> bool {
+    let mut bound = Vec::new();
+    for line in text.lines().filter(|line| !line.trim().is_empty()) {
+        if line == LAYER_RULE {
+            continue;
+        }
+        match generated_bind(line, gram_bin) {
+            Some(trigger) if !bound.contains(&trigger) => bound.push(trigger),
+            _ => return false,
+        }
+    }
+    bound.len() == Trigger::ALL.len()
+}
+
+/// Whether gram may replace or delete a `gram.lua` holding `text`.
+pub(super) fn may_replace(text: &str, gram_bin: &Path) -> bool {
+    text.trim().is_empty() || gram_generated(text, gram_bin)
+}
+
 /// gram's whole Hyprland file.
 pub(super) fn gram_lua(hotkeys: &Hotkeys, gram_bin: &Path) -> String {
     let mut lua = String::new();
@@ -91,9 +131,8 @@ pub(super) fn gram_lua(hotkeys: &Hotkeys, gram_bin: &Path) -> String {
         ));
         lua.push('\n');
     }
-    lua.push_str(
-        "hl.layer_rule({ name = \"gram_status\", match = { namespace = \"gram-status\" }, no_anim = true })\n",
-    );
+    lua.push_str(LAYER_RULE);
+    lua.push('\n');
     lua
 }
 
@@ -208,13 +247,20 @@ impl<H: SetupHost> OmarchySetup<H> {
     /// Each shortcut as configured and as Hyprland has it.
     pub async fn bound_keys(&self) -> Result<Vec<BoundKey>, String> {
         let hotkeys = self.configured_hotkeys()?;
-        let binds = self.host.live_binds().await.unwrap_or_default();
+        let binds = self
+            .host
+            .live_binds()
+            .await
+            .map_err(|_| PlatformError::Unavailable);
         Ok(Trigger::ALL
             .into_iter()
             .map(|trigger| BoundKey {
                 trigger,
                 configured: hotkeys.get(trigger).clone(),
-                live: live(&binds, trigger).map(|bind| bind.label.clone()),
+                live: binds
+                    .as_ref()
+                    .map(|binds| live(binds, trigger).map(|bind| bind.label.clone()))
+                    .map_err(|error| *error),
             })
             .collect())
     }

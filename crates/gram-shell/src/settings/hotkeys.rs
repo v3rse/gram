@@ -167,6 +167,7 @@ fn status(model: &Model, trigger: Trigger, key: Option<&KeyInfo>) -> String {
             .unwrap_or_else(|| "Hold Super, Ctrl or Alt and press a key. Esc cancels.".into());
     }
     match key {
+        Some(key) if key.unreadable => "Cannot check: your system did not answer.".into(),
         Some(key) if is_live(key, &model.info.config.hotkeys) => "Active on your system.".into(),
         Some(KeyInfo {
             label: Some(live), ..
@@ -235,13 +236,21 @@ pub(super) fn rows(model: &Model, p: Palette) -> Vec<El> {
         .into_iter()
         .map(|trigger| key_row(model, p, trigger))
         .collect();
-    let pending =
-        !model.info.keys.is_empty() && model.info.keys.iter().any(|key| !is_live(key, hotkeys));
+    let unreadable = model.info.keys.iter().any(|key| key.unreadable);
+    // What cannot be read is not known to need applying.
+    let pending = !unreadable && model.info.keys.iter().any(|key| !is_live(key, hotkeys));
     let custom = *hotkeys != Hotkeys::default();
-    if !pending && !custom {
+    if !unreadable && !pending && !custom {
         return rows;
     }
     let mut footer = col().key("hotkeys-footer").py(10.0).gap(8.0);
+    if unreadable {
+        footer = footer.child(note(
+            "hotkeys-unreadable",
+            "gram cannot ask Hyprland which shortcuts are bound. Check that Hyprland is running, then open Settings again.".into(),
+            p.danger,
+        ));
+    }
     if pending {
         footer = footer.child(note(
             "hotkeys-pending",
@@ -422,6 +431,34 @@ mod tests {
             actions.lock().unwrap().as_slice(),
             [SetupAction::ApplyHotkeys(expected)]
         );
+    }
+
+    #[test]
+    fn a_system_that_cannot_be_asked_shows_an_error_not_a_missing_shortcut() {
+        let mut model = model(None);
+        for key in &mut model.info.keys {
+            key.label = None;
+            key.unreadable = true;
+        }
+
+        let rt = runtime(model);
+
+        assert!(rt.find("hotkeys-unreadable").is_some());
+        assert!(rt.find("apply-hotkeys").is_none());
+        let text = page_text(&rt);
+        assert!(text.contains("Cannot check"), "{text}");
+        assert!(!text.contains("Not set up"), "{text}");
+    }
+
+    #[test]
+    fn a_bind_gram_cannot_name_is_shown_as_the_system_reports_it() {
+        let mut model = model(None);
+        model.info.keys[0].label = Some("Super+Code:60".into());
+
+        let text = page_text(&runtime(model));
+
+        assert!(text.contains("still has Super+Code:60 bound"), "{text}");
+        assert!(!text.contains("Not set up"), "{text}");
     }
 
     #[test]

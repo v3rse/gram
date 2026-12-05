@@ -40,7 +40,7 @@ fn a_shortcut_needs_super_ctrl_or_alt_unless_it_is_a_function_key() {
             "{text}"
         );
     }
-    for text in ["F9", "Shift+F12", "Super+A", "Alt+Space"] {
+    for text in ["F13", "Shift+F12", "Super+F9", "Super+A", "Alt+Space"] {
         assert_eq!(
             chord(text).check(HotkeyPlatform::Hyprland),
             Ok(()),
@@ -75,6 +75,11 @@ fn shortcuts_apps_and_the_system_rely_on_are_reserved() {
         "Alt+F4",
         "Ctrl+Alt+Delete",
         "Ctrl+Alt+F2",
+        "Ctrl+Tab",
+        "Ctrl+Shift+Tab",
+        "F1",
+        "F5",
+        "F12",
     ] {
         reserved(text, HotkeyPlatform::Hyprland);
         reserved(text, HotkeyPlatform::Portal);
@@ -90,6 +95,10 @@ fn shortcuts_apps_and_the_system_rely_on_are_reserved() {
         "Cmd+M",
         "Cmd+Space",
         "Cmd+Tab",
+        "Ctrl+Tab",
+        "Ctrl+Shift+Tab",
+        "F1",
+        "F12",
     ] {
         reserved(text, HotkeyPlatform::MacOs);
     }

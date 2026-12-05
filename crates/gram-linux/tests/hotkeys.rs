@@ -10,13 +10,16 @@ use std::{
 };
 
 use gram_core::{AppRestart, Chord, Hotkeys, Trigger, platform::SetupStatus};
-use gram_linux::{ChangeKind, LiveBind, OmarchySetup, PlannedChange, SetupDirs, SetupHost};
+use gram_linux::{
+    ChangeKind, Consent, LiveBind, OmarchySetup, PlannedChange, SetupDirs, SetupHost,
+};
 
 #[derive(Default)]
 struct Session {
     binds: Mutex<Vec<LiveBind>>,
     reloads: AtomicU64,
     reload_fails: Mutex<bool>,
+    binds_fail: Mutex<bool>,
 }
 
 /// A Hyprland that loads gram's binds from `gram.lua` when it reloads.
@@ -77,6 +80,9 @@ impl SetupHost for Hyprland {
     }
 
     async fn live_binds(&self) -> Result<Vec<LiveBind>, String> {
+        if *self.session.binds_fail.lock().unwrap() {
+            return Err("hyprctl failed".into());
+        }
         Ok(self.session.binds.lock().unwrap().clone())
     }
 
@@ -230,7 +236,7 @@ async fn applying_rebinds_live_without_touching_the_users_files() {
     let keys = home.setup.bound_keys().await.unwrap();
     assert!(
         keys.iter()
-            .all(|key| { key.live.as_deref() == Some(key.configured.to_string().as_str()) })
+            .all(|key| key.live == Ok(Some(key.configured.to_string())))
     );
 }
 
@@ -399,4 +405,96 @@ async fn reset_removes_custom_binds() {
     assert_eq!(home.gram_lua(), "");
     assert_eq!(home.hyprland_lua(), USER_LUA);
     assert_eq!(home.live("gram fix"), None);
+}
+
+const REFUSAL: &str = "hypr/gram.lua has edits gram did not make. Move your own binds to hyprland.lua, then try again.";
+
+/// Ways a user edits gram's file: their own bind, a changed command, a commented-out
+/// line, and a second copy of one of gram's binds.
+fn hand_edits(generated: &str) -> [String; 4] {
+    let first = generated.lines().next().unwrap();
+    [
+        format!("{generated}hl.bind(\"SUPER + E\", hl.dsp.exec_cmd(\"nautilus\"))\n"),
+        generated.replacen("trigger fix", "trigger fix && notify-send done", 1),
+        generated.replacen("hl.bind", "-- hl.bind", 1),
+        format!("{generated}{first}\n"),
+    ]
+}
+
+#[tokio::test]
+async fn a_hand_edited_gram_lua_is_never_overwritten() {
+    let home = Home::set_up().await;
+    let path = home.root.join("config/hypr/gram.lua");
+    let generated = home.gram_lua();
+    let chosen = home.choose(Trigger::Fix, "Super+Alt+F");
+
+    for edited in hand_edits(&generated) {
+        fs::write(&path, &edited).unwrap();
+
+        let applied = home.setup.apply_hotkeys(&chosen, &mut |_| true).await;
+        assert_eq!(applied, Err(REFUSAL.into()), "{edited}");
+        let fixed = home.setup.fix("keys", &mut |_| true).await;
+        assert_eq!(fixed, Err(REFUSAL.into()), "{edited}");
+        assert_eq!(home.gram_lua(), edited);
+        assert_eq!(
+            home.setup.check("keys").await.unwrap(),
+            SetupStatus::NeedsFix {
+                guidance: REFUSAL.into()
+            }
+        );
+    }
+
+    // Putting gram's own lines back lets the change through, blank lines and all.
+    fs::write(&path, format!("\n{generated}\n")).unwrap();
+    home.setup
+        .apply_hotkeys(&chosen, &mut |_| true)
+        .await
+        .unwrap();
+    assert_eq!(home.live("gram fix").as_deref(), Some("Super+Alt+F"));
+}
+
+#[tokio::test]
+async fn reset_keeps_a_hand_edited_gram_lua_and_says_why() {
+    let home = Home::set_up().await;
+    let path = home.root.join("config/hypr/gram.lua");
+    let edited = hand_edits(&home.gram_lua())[0].clone();
+    fs::write(&path, &edited).unwrap();
+    let mut consent = Notes::default();
+
+    home.setup.reset("keys", &mut consent).await.unwrap();
+
+    assert_eq!(home.gram_lua(), edited);
+    assert_eq!(home.hyprland_lua(), USER_LUA);
+    assert!(
+        consent
+            .0
+            .iter()
+            .any(|note| note.contains("gram.lua") && note.contains("edits gram did not make")),
+        "{:?}",
+        consent.0
+    );
+}
+
+#[tokio::test]
+async fn binds_that_cannot_be_read_are_not_reported_as_missing() {
+    let home = Home::set_up().await;
+    *home.session.binds_fail.lock().unwrap() = true;
+
+    let keys = home.setup.bound_keys().await.unwrap();
+
+    assert_eq!(keys.len(), 3);
+    assert!(keys.iter().all(|key| key.live.is_err()));
+}
+
+#[derive(Default)]
+struct Notes(Vec<String>);
+
+impl Consent for Notes {
+    fn approve(&mut self, _: PlannedChange) -> bool {
+        true
+    }
+
+    fn notify(&mut self, message: &str) {
+        self.0.push(message.to_owned());
+    }
 }
