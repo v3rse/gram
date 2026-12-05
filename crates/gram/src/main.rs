@@ -224,9 +224,8 @@ fn map_rewrite_error(error: RewriteError) -> CorrectionError {
     match error {
         RewriteError::Timeout => CorrectionError::Timeout,
         RewriteError::BadOutput => CorrectionError::InvalidOutput,
-        RewriteError::Unavailable | RewriteError::Auth | RewriteError::RateLimited => {
-            CorrectionError::Unavailable
-        }
+        RewriteError::RateLimited => CorrectionError::RateLimited,
+        RewriteError::Unavailable | RewriteError::Auth => CorrectionError::Unavailable,
     }
 }
 
@@ -1505,6 +1504,14 @@ mod tests {
         assert_eq!(collect_daemon_result(&mut rx_err, &log), Err("boom".into()));
     }
 
+    #[test]
+    fn provider_rate_limit_remains_distinct_for_corrections() {
+        assert_eq!(
+            map_rewrite_error(RewriteError::RateLimited),
+            CorrectionError::RateLimited
+        );
+    }
+
     #[tokio::test]
     async fn routed_corrector_switches_between_fast_local_llm_and_provider() {
         use futures::TryStreamExt;
@@ -1611,6 +1618,9 @@ mod tests {
         let body = seen_body.lock().unwrap().clone();
         assert!(body.contains("strict copy editor"), "{body}");
         assert!(body.contains("\"temperature\":0.0"), "{body}");
+        let (_, json) = body.split_once("\r\n\r\n").unwrap();
+        let payload: serde_json::Value = serde_json::from_str(json).unwrap();
+        assert_eq!(payload["max_tokens"], 64 + input.len().div_ceil(2));
 
         // 4. Oversized input (> 4,000 bytes) is rejected before contacting the provider.
         let oversized = "a".repeat(LLM_CORRECTION_INPUT_LIMIT + 1);

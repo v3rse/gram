@@ -58,6 +58,8 @@ async fn delivers_chat_completion_deltas_before_the_response_finishes() {
         assert!(headers.contains("authorization: Bearer contract-key"));
         assert_eq!(body["model"], "stub-model");
         assert_eq!(body["stream"], true);
+        assert!(body.get("max_tokens").is_none());
+        assert!(body.get("max_completion_tokens").is_none());
         assert!(
             body["messages"][0]["content"]
                 .as_str()

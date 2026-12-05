@@ -9,7 +9,8 @@ use std::{
 use futures::{FutureExt, StreamExt, future::BoxFuture, stream::BoxStream};
 
 use crate::{
-    Clock, Config, Corrector, Invalidation, SurfaceError, Trigger,
+    Clock, Config, CorrectionEngine, CorrectionError, Corrector, Invalidation, SurfaceError,
+    Trigger,
     command::{EditBatch, Followed, collect_corrections, follow, subscribe},
     flow_log::FlowLog,
     focus::{Focused, focused_field},
@@ -50,6 +51,7 @@ impl Pause {
 
 /// Shown when the adapter cannot report the key that runs Fix. gram installs this one.
 const DEFAULT_FIX_LABEL: &str = "Super+.";
+const RATE_LIMIT_COOLDOWN: Duration = Duration::from_secs(30);
 
 pub(crate) enum AlwaysOnEvent {
     Invalidated(Invalidation),
@@ -85,7 +87,8 @@ pub(crate) enum Checked {
 pub(crate) struct AlwaysOn<'a> {
     watch: Option<BoxStream<'a, Invalidation>>,
     timer: Option<BoxFuture<'a, ()>>,
-    check: Option<BoxFuture<'a, Checked>>,
+    check: Option<(CorrectionEngine, BoxFuture<'a, Checked>)>,
+    rate_limited_until: Option<(CorrectionEngine, Instant)>,
     /// The error the last completed check failed with, so a failure that keeps
     /// repeating on every pause is logged once, not once per pause.
     last_failure: Option<SurfaceError>,
@@ -159,7 +162,17 @@ impl<'a> AlwaysOn<'a> {
         config: Config,
         log: FlowLog<'a>,
     ) {
-        self.check = Some(check(platform, corrector, clock, config, log).boxed());
+        let engine = config.correction_engine;
+        if self
+            .rate_limited_until
+            .is_some_and(|(limited, until)| limited == engine && clock.now() < until)
+        {
+            return;
+        }
+        self.check = Some((
+            engine,
+            check(platform, corrector, clock, config, log).boxed(),
+        ));
     }
 
     /// Record a result. Returns false if the indicator already shows exactly this.
@@ -206,7 +219,12 @@ impl<'a> AlwaysOn<'a> {
         Some(shown.clone())
     }
 
-    pub(crate) fn poll(&mut self, cx: &mut Context<'_>, log: FlowLog<'_>) -> Poll<AlwaysOnEvent> {
+    pub(crate) fn poll(
+        &mut self,
+        cx: &mut Context<'_>,
+        clock: &impl Clock,
+        log: FlowLog<'_>,
+    ) -> Poll<AlwaysOnEvent> {
         if let Some(watch) = &mut self.watch
             && let Poll::Ready(Some(invalidation)) = watch.poll_next_unpin(cx)
         {
@@ -230,9 +248,15 @@ impl<'a> AlwaysOn<'a> {
             self.timer = None;
             return Poll::Ready(AlwaysOnEvent::PauseElapsed);
         }
-        if let Some(check) = &mut self.check
+        if let Some((engine, check)) = &mut self.check
             && let Poll::Ready(result) = check.poll_unpin(cx)
         {
+            if matches!(
+                result,
+                Checked::Failed(SurfaceError::Correction(CorrectionError::RateLimited))
+            ) {
+                self.rate_limited_until = Some((*engine, clock.now() + RATE_LIMIT_COOLDOWN));
+            }
             self.check = None;
             let failure = match result {
                 Checked::Failed(error) => Some(error),

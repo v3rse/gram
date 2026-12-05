@@ -49,16 +49,29 @@ impl Rig {
         Core<FakePlatformAdapter, Typos, FakeClock>,
         mpsc::UnboundedReceiver<Command>,
     ) {
-        let adapter = FakePlatformAdapter::new(field);
-        let clock = FakeClock::default();
         let typos = Typos::default();
         let checks = typos.0.clone();
-        let core = Core::new(adapter.clone(), typos, clock.clone());
+        let (mut rig, core, inbox) = Self::with_corrector(field, typos);
+        rig.checks = checks;
+        (rig, core, inbox)
+    }
+
+    fn with_corrector<C: Corrector>(
+        field: FakeField,
+        corrector: C,
+    ) -> (
+        Self,
+        Core<FakePlatformAdapter, C, FakeClock>,
+        mpsc::UnboundedReceiver<Command>,
+    ) {
+        let adapter = FakePlatformAdapter::new(field);
+        let clock = FakeClock::default();
+        let core = Core::new(adapter.clone(), corrector, clock.clone());
         let (commands, inbox) = mpsc::unbounded();
         let rig = Self {
             adapter,
             clock,
-            checks,
+            checks: Arc::default(),
             surfaces: Surfaces::default(),
             commands,
         };
@@ -598,6 +611,52 @@ fn always_on_logs_one_correction_error_per_failure_streak() {
     clock.advance(Duration::from_millis(700));
     step!(run);
     assert_eq!(writes.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn rate_limited_always_on_waits_before_checking_again_and_fix_still_runs() {
+    let (rig, mut core, inbox) = Rig::with_corrector(FakeField::new("teh dog"), RateLimited);
+    let mut run = pin!(core.run(inbox, rig.emit()));
+    rig.configure(true, Pause::Ms700);
+    step!(run);
+
+    rig.adapter.set_field_text("teh cat");
+    step!(run);
+    rig.advance(700);
+    step!(run);
+    assert_eq!(rig.adapter.read_count(), 1);
+
+    rig.adapter.set_field_text("teh dog again");
+    step!(run);
+    rig.advance(700);
+    step!(run);
+    assert_eq!(rig.adapter.read_count(), 1);
+
+    rig.send(Command::Trigger(Trigger::Fix));
+    step!(run);
+    assert!(
+        rig.labels()
+            .iter()
+            .any(|label| label.as_deref() == Some("Correction rate-limited"))
+    );
+    assert_eq!(rig.adapter.read_count(), 2);
+
+    rig.advance(30_000);
+    step!(run);
+    assert_eq!(rig.adapter.read_count(), 2);
+    rig.adapter.set_field_text("teh cat again");
+    step!(run);
+    rig.advance(700);
+    step!(run);
+    assert_eq!(rig.adapter.read_count(), 3);
+}
+
+struct RateLimited;
+
+impl Corrector for RateLimited {
+    fn correct<'a>(&'a self, _: &'a str) -> CorrectionStream<'a> {
+        stream::iter([Err(CorrectionError::RateLimited)]).boxed()
+    }
 }
 
 #[test]

@@ -286,7 +286,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
             if let Poll::Ready(result) = updates.poll(&self.clock, cx) {
                 return Poll::Ready(Some(Event::Checked(result)));
             }
-            if let Poll::Ready(event) = always_on.poll(cx, always_on_log) {
+            if let Poll::Ready(event) = always_on.poll(cx, &self.clock, always_on_log) {
                 return Poll::Ready(Some(Event::AlwaysOn(event)));
             }
             let Some(flow) = &mut active else {

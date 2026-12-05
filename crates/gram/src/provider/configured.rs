@@ -23,6 +23,11 @@ use crate::{
 
 const DEADLINE: Duration = Duration::from_secs(30);
 
+/// Allow roughly twice the expected English output, with room for short passages.
+fn correction_token_limit(text: &str) -> usize {
+    64 + text.len().div_ceil(2)
+}
+
 type Keys = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
 /// Reads the chosen Provider and model from the validated config snapshot for each new request.
@@ -136,13 +141,7 @@ impl ConfiguredRewriter {
     }
 
     fn request(&self, text: String, tone: Tone) -> Result<RewriteStream<'_>, RewriteError> {
-        self.request_with(
-            text,
-            super::openai::instructions(tone),
-            Flow::Rewrite,
-            None,
-            false,
-        )
+        self.request_with(text, super::openai::instructions(tone), Flow::Rewrite, None)
     }
 
     fn request_with(
@@ -151,13 +150,13 @@ impl ConfiguredRewriter {
         prompt: String,
         flow: Flow,
         engine: Option<CorrectionEngine>,
-        greedy: bool,
     ) -> Result<RewriteStream<'_>, RewriteError> {
         let chosen = self.chosen()?;
         let provider_id = match &chosen {
             Chosen::Local { .. } => ProviderId::Local,
             Chosen::Remote(provider, _) => log_id(*provider),
         };
+        let output_limit = engine.map(|_| correction_token_limit(&text));
         let stream = match chosen {
             Chosen::Local { idle } => {
                 let local = self
@@ -166,7 +165,7 @@ impl ConfiguredRewriter {
                     .as_ref()
                     .filter(|local| local.assets().installed())
                     .ok_or(RewriteError::Unavailable)?;
-                local.complete(idle, text, prompt)
+                local.complete_with_limit(idle, text, prompt, output_limit)
             }
             Chosen::Remote(provider, rewrite) => {
                 let client = self.inner.client.clone()?;
@@ -182,7 +181,7 @@ impl ConfiguredRewriter {
                     if provider == RewriteChoice::Anthropic {
                         let key = key.ok_or(RewriteError::Auth)?;
                         Anthropic::with_client(client, endpoint, &model, &key)?
-                            .request_with_instructions(text, prompt)
+                            .request_with_instructions(text, prompt, output_limit)
                     } else {
                         let mut openai = OpenAiCompatible::with_client(
                             client,
@@ -190,15 +189,24 @@ impl ConfiguredRewriter {
                             &model,
                             key.as_deref(),
                         )?;
-                        if greedy
+                        if engine.is_some()
                             && matches!(provider, RewriteChoice::Ollama | RewriteChoice::LlamaCpp)
                         {
                             openai = openai.greedy();
                         }
-                        openai.request_with_instructions(text, prompt)
+                        let limit_field = if provider == RewriteChoice::OpenAi {
+                            "max_completion_tokens"
+                        } else {
+                            "max_tokens"
+                        };
+                        openai.request_with_instructions(
+                            text,
+                            prompt,
+                            output_limit.map(|limit| (limit_field, limit)),
+                        )
                     }
                 } else {
-                    // OpenCode: found through its own service file; no key from gram.
+                    // The stateless OpenCode API accepts a prompt and a model, with no token cap.
                     let service = self
                         .opencode_service
                         .as_deref()
@@ -278,7 +286,8 @@ impl ConfiguredRewriter {
                 Field::result(Outcome::Started),
             ],
         );
-        local.complete(idle, text, prompt)
+        let limit = correction_token_limit(&text);
+        local.complete_with_limit(idle, text, prompt, Some(limit))
     }
 
     /// Run a completion against whichever Provider is configured on Settings → Rewrite
@@ -296,7 +305,7 @@ impl ConfiguredRewriter {
         text: String,
         prompt: String,
     ) -> RewriteStream<'_> {
-        match self.request_with(text, prompt, flow, Some(CorrectionEngine::Provider), true) {
+        match self.request_with(text, prompt, flow, Some(CorrectionEngine::Provider)) {
             Ok(stream) => stream,
             Err(error) => stream::iter([Err(error)]).boxed(),
         }

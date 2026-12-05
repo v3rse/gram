@@ -37,7 +37,7 @@ fn drops_whole_corrections_touching_protected_text() {
         "Email dev+notes@example.com. Run `cargo chekc` and keep **draft mode**.\n",
         "Use [March notes](https://example.net), GramWord and gramword.\n",
         "# teh heading\n\n~~~rust\nlet count = 42;\n~~~\n",
-        "    another_code()\n\nThey was ready."
+        "    another_code()\n\nThey was ready. See \u{fffc}."
     );
     let span = |word: &str| {
         let start = text.find(word).unwrap();
@@ -58,6 +58,7 @@ fn drops_whole_corrections_touching_protected_text() {
         "#",
         "count",
         "another_code",
+        "\u{fffc}",
     ];
     let mut changes: Vec<_> = protected
         .into_iter()

@@ -14,9 +14,15 @@ use std::{
 };
 
 use futures::{FutureExt, StreamExt, future::BoxFuture};
-use gram::provider::local::{Asset, Launch, LocalAssets, LocalProvider, Running};
+use gram::{
+    SystemClock,
+    provider::{
+        ConfiguredRewriter,
+        local::{Asset, Launch, LocalAssets, LocalProvider, Running},
+    },
+};
 use gram_core::{
-    DownloadError, DownloadProgress, RewriteError, Rewriter, Tone, testing::FakeClock,
+    Clock, DownloadError, DownloadProgress, RewriteError, Rewriter, Tone, testing::FakeClock,
 };
 use sha2::{Digest, Sha256};
 use tokio::{
@@ -492,10 +498,10 @@ impl Launch for FakeLauncher {
 }
 
 /// A provider whose files are "installed" and whose server is the fake.
-fn provider(
+fn provider<C: Clock + Clone + Send + Sync + 'static>(
     launcher: &FakeLauncher,
-    clock: &FakeClock,
-) -> (LocalProvider<FakeClock>, tempfile::TempDir) {
+    clock: &C,
+) -> (LocalProvider<C>, tempfile::TempDir) {
     let root = tempfile::tempdir().unwrap();
     let model = root.path().join("model.gguf");
     fs::write(&model, b"model").unwrap();
@@ -545,6 +551,31 @@ async fn rewrites_through_the_server_with_the_most_likely_text() {
     let bodies = launcher.bodies.lock().unwrap();
     assert_eq!(bodies[0]["temperature"], 0.0);
     assert_eq!(bodies[0]["messages"][1]["content"], "Me and him goes");
+}
+
+#[tokio::test]
+async fn local_correction_requests_cap_output_proportionally() {
+    let launcher = FakeLauncher::new();
+    let (provider, root) = provider(&launcher, &SystemClock);
+    let config = root.path().join("config.toml");
+    fs::write(&config, "").unwrap();
+    let rewriter = ConfiguredRewriter::new(Some(config), Some(provider));
+
+    let short = "Café";
+    let longer = "The café is on the other side of the street.";
+    for response in [
+        rewriter.complete_local(short.into(), "Correct this".into()),
+        rewriter.complete_configured(longer.into(), "Correct this".into()),
+        rewriter.rewrite(longer.into(), Tone::Concise),
+    ] {
+        let chunks: Vec<_> = response.collect().await;
+        assert_eq!(chunks, [Ok("Hello".into()), Ok(" world".into())]);
+    }
+
+    let bodies = launcher.bodies.lock().unwrap();
+    assert_eq!(bodies[0]["max_tokens"], 64 + short.len().div_ceil(2));
+    assert_eq!(bodies[1]["max_tokens"], 64 + longer.len().div_ceil(2));
+    assert!(bodies[2].get("max_tokens").is_none());
 }
 
 #[tokio::test]
