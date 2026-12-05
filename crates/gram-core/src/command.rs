@@ -581,12 +581,15 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                     match accept_rewrite(&self.platform, draft, flow.log).await {
                         Ok(undo) => {
                             let shown_at = self.clock.now();
-                            start_undo(flow, &self.platform, &self.clock, undo, shown_at);
-                            emit(SurfaceState::Rewritten {
+                            let undo_key =
+                                start_undo(flow, &self.platform, &self.clock, undo, shown_at).await;
+                            let state = SurfaceState::Rewritten {
                                 shown_at,
                                 placement,
-                                undo_key: self.platform.undo_label(),
-                            });
+                                undo_key,
+                            };
+                            flow.shown = Some(state.clone());
+                            emit(state);
                             self.sounds.play(Sound::Done);
                         }
                         Err(error) => {
@@ -859,7 +862,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                     {
                         let was_hidden = flow.placement.is_none();
                         flow.placement = placement;
-                        let moved = match shown {
+                        let mut moved = match shown {
                             SurfaceState::Applied {
                                 changes,
                                 skipped,
@@ -885,8 +888,18 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                         if placement.is_none() {
                             // Nothing is on screen, so no key is caught.
                             flow.keys = None;
+                            if let SurfaceState::Applied { undo_key, .. } = &mut moved {
+                                *undo_key = None;
+                            }
                         } else if was_hidden {
-                            flow.keys = regain_keys(&self.platform, flow, placement);
+                            if flow.undo.is_some() {
+                                let cue = rearm_undo(flow, &self.platform).await;
+                                if let SurfaceState::Applied { undo_key, .. } = &mut moved {
+                                    *undo_key = cue;
+                                }
+                            } else {
+                                flow.keys = regain_keys(&self.platform, flow, placement);
+                            }
                         }
                         flow.shown = Some(moved.clone());
                         emit(moved);
@@ -1216,7 +1229,8 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                                     }
                                 };
                             let shown_at = self.clock.now();
-                            start_undo(flow, &self.platform, &self.clock, undo, shown_at);
+                            let undo_key =
+                                start_undo(flow, &self.platform, &self.clock, undo, shown_at).await;
                             let card = flow
                                 .placement
                                 .and_then(|placement| placement.card_slot.card_for(changes.len()));
@@ -1228,7 +1242,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                                 card,
                                 partial,
                                 interrupted,
-                                undo_key: self.platform.undo_label(),
+                                undo_key,
                             };
                             flow.shown = Some(state.clone());
                             emit(state);
@@ -1565,19 +1579,10 @@ async fn handle_keys_ended<'a>(
         }
         return;
     }
-    if let Some((undo, deadline)) = &flow.undo {
+    if let Some((_, deadline)) = &flow.undo {
         if now < *deadline && flow.placement.is_some() {
-            let keys: &[_] = if flow.trigger == Trigger::Rewrite {
-                &[CaughtKey::Undo]
-            } else {
-                &[CaughtKey::Undo, CaughtKey::Escape]
-            };
-            if let Ok(stream) = platform
-                .catch_keys(&undo.field, keys, Some(*deadline))
-                .await
-            {
-                flow.keys = Some(stream.boxed());
-            }
+            let cue = arm_undo(flow, platform).await;
+            set_undo_cue(flow, cue, emit);
         }
         return;
     }
@@ -1611,21 +1616,12 @@ fn renew_escape_key<'a>(
     })
 }
 
-/// Catch the keys a surface needs once its field is back in sight.
+/// Catch Esc again once a field under a running check is back in sight.
 fn regain_keys<'a>(
     platform: &'a impl PlatformAdapter,
     flow: &Flow<'a>,
     placement: Option<SurfacePlacement>,
 ) -> Option<BoxStream<'a, CaughtKey>> {
-    if let Some((undo, deadline)) = &flow.undo {
-        let keys: &[_] = &[CaughtKey::Undo, CaughtKey::Escape];
-        return Some(catch_keys(
-            platform,
-            undo.field.clone(),
-            keys,
-            Some(*deadline),
-        ));
-    }
     let field = flow.field.clone()?;
     let deadline = flow.busy_lease?;
     placement?
@@ -1940,11 +1936,11 @@ async fn review_step<'a>(
         return;
     };
     let shown_at = clock.now();
-    start_undo(flow, platform, clock, undo, shown_at);
+    let undo_key = start_undo(flow, platform, clock, undo, shown_at).await;
     let card = flow
         .placement
         .and_then(|placement| placement.card_slot.card_for(outcome.changes.len()));
-    emit(SurfaceState::Applied {
+    let state = SurfaceState::Applied {
         changes: outcome.changes,
         skipped: outcome.skipped,
         partial: outcome.partial,
@@ -1952,8 +1948,10 @@ async fn review_step<'a>(
         shown_at,
         placement: flow.placement,
         card,
-        undo_key: platform.undo_label(),
-    });
+        undo_key,
+    };
+    flow.shown = Some(state.clone());
+    emit(state);
     sounds.play(Sound::Done);
 }
 
@@ -2103,25 +2101,59 @@ async fn accept_rewrite(
     Ok(Undo::after_replace(field, snapshot, range, &replacement))
 }
 
-/// Catch Ctrl+Z and Esc for four seconds, and keep the inverse ready.
-fn start_undo<'a>(
+/// Keep the inverse ready for four seconds and catch Ctrl+Z and Esc. Returns the undo
+/// key's label only once the adapter holds it, so no capsule offers a key gram does not
+/// catch.
+async fn start_undo<'a>(
     flow: &mut Flow<'a>,
     platform: &'a impl PlatformAdapter,
     clock: &'a impl Clock,
     undo: Undo,
     shown_at: Instant,
-) {
+) -> Option<String> {
     let deadline = shown_at + UNDO_WINDOW;
-    flow.keys = flow.placement.map(|_| {
-        let keys: &[_] = if flow.trigger == Trigger::Rewrite {
-            &[CaughtKey::Undo]
-        } else {
-            &[CaughtKey::Undo, CaughtKey::Escape]
-        };
-        catch_keys(platform, undo.field.clone(), keys, Some(deadline))
-    });
+    flow.keys = None;
     flow.undo = flow.placement.map(|_| (undo, deadline));
     flow.job = dismiss_at(clock, deadline).boxed();
+    flow.undo.as_ref()?;
+    rearm_undo(flow, platform).await
+}
+
+/// Arm the undo keys. When that fails, leave an ended key stream behind, so the loop
+/// checks focus and tries once more.
+async fn rearm_undo<'a>(flow: &mut Flow<'a>, platform: &'a impl PlatformAdapter) -> Option<String> {
+    let cue = arm_undo(flow, platform).await;
+    if cue.is_none() {
+        flow.keys = Some(stream::empty().boxed());
+    }
+    cue
+}
+
+/// Catch the keys of the pending Undo. Returns the undo key's label when they are held.
+async fn arm_undo<'a>(flow: &mut Flow<'a>, platform: &'a impl PlatformAdapter) -> Option<String> {
+    let (undo, deadline) = flow.undo.as_ref()?;
+    let keys: &[_] = if flow.trigger == Trigger::Rewrite {
+        &[CaughtKey::Undo]
+    } else {
+        &[CaughtKey::Undo, CaughtKey::Escape]
+    };
+    let stream = platform
+        .catch_keys(&undo.field, keys, Some(*deadline))
+        .await
+        .ok()?;
+    flow.keys = Some(stream.boxed());
+    Some(platform.undo_label())
+}
+
+/// Add or remove the undo cue on the capsule on screen.
+fn set_undo_cue(flow: &mut Flow<'_>, cue: Option<String>, emit: &mut impl FnMut(SurfaceState)) {
+    if let Some(SurfaceState::Applied { undo_key, .. } | SurfaceState::Rewritten { undo_key, .. }) =
+        &mut flow.shown
+        && *undo_key != cue
+    {
+        *undo_key = cue;
+        emit(flow.shown.clone().expect("the capsule just changed"));
+    }
 }
 
 async fn prepare_edits(

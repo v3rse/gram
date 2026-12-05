@@ -149,7 +149,8 @@ fn surface_diagnostics_omit_original_and_corrected_text() {
     ));
     assert_eq!(
         surfaces[1].capsule_label().as_deref(),
-        Some("1 fixed · Ctrl+Z undo")
+        // This field has no surface, so gram holds no undo key to offer.
+        Some("1 fixed")
     );
     let diagnostics = format!("{correction:?} {surfaces:?}");
     assert!(!diagnostics.contains("teh"));

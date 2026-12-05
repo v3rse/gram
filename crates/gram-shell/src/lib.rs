@@ -45,6 +45,8 @@ const FADE: f32 = 0.11;
 const KEEP_WARM: Duration = Duration::from_secs(5 * 60);
 /// How long the ready orb pulses before it hands off to the capsule.
 const PULSE: f32 = 0.9;
+/// The orb's glow when motion is reduced.
+const STEADY_GLOW: f32 = 0.7;
 
 static OPEN_SETTINGS: Mutex<Option<bool>> = Mutex::new(None);
 static SETTINGS_OPEN: AtomicBool = AtomicBool::new(false);
@@ -127,7 +129,10 @@ pub fn run(start: impl FnOnce(Shell) + 'static) {
                     })
                     .poll(animate)
                     .compositor(DrawRenderer),
-                Visual::default(),
+                Visual {
+                    reduced_motion: prefers_reduced_motion(),
+                    ..Visual::default()
+                },
             ),
         );
         let weak = Arc::downgrade(&overlay);
@@ -139,6 +144,7 @@ pub fn run(start: impl FnOnce(Shell) + 'static) {
             app: app.handle(),
             overlay,
             displays: displays.to_vec(),
+            backdrop: Mutex::new(None),
         });
         [WindowSpec::from_app("gram", app)]
     });
@@ -148,6 +154,8 @@ pub struct Shell {
     app: AppHandle<()>,
     overlay: Arc<OverlayHandle<Visual>>,
     displays: Vec<Display>,
+    /// Set only by the visual check: see [`Shell::show_backdrop`].
+    backdrop: Mutex<Option<ScreenRect>>,
 }
 
 impl Shell {
@@ -210,8 +218,7 @@ impl Shell {
             } => {
                 let label = state.capsule_label().unwrap().into_owned();
                 (
-                    // The partial-field note makes this label longer than the default capsule.
-                    placement.with_capsule_width(label_width(&label)),
+                    outcome_placement(state).unwrap_or(*placement),
                     Mode::Applied(Box::new(Flash::new(label, changes, *card))),
                 )
             }
@@ -234,12 +241,9 @@ impl Shell {
                 (placement, Mode::Rewrite(Box::new(card.clone()), *streaming))
             }
             SurfaceState::Rewritten { placement, .. } => {
-                let mut placement = *placement;
-                placement.orb = None;
                 let label = state.capsule_label().unwrap().into_owned();
-                // "Rewritten · Ctrl+Z undo" is wider than the default capsule.
                 (
-                    placement.with_capsule_width(label_width(&label)),
+                    outcome_placement(state).unwrap_or(*placement),
                     Mode::Capsule(label, Tone::Notice),
                 )
             }
@@ -279,33 +283,15 @@ impl Shell {
                 return;
             }
         };
-        // Rune reports a display's position in physical units of its whole-number
-        // scale and its size as the unrotated mode, so its bounds are wrong at
-        // fractional scale or rotation. The position still gives the logical
-        // origin exactly, so choose the display by where it starts.
-        let origins: Vec<_> = self
-            .displays
-            .iter()
-            .map(|display| {
-                [
-                    f64::from(display.position.0) / display.scale,
-                    f64::from(display.position.1) / display.scale,
-                ]
-            })
-            .collect();
-        let display = display_at(&origins, placement.work_area).map(|index| &self.displays[index]);
-        if let Some(id) = display.and_then(|display| display.id.clone()) {
-            self.overlay.set_display(DisplayTarget::Id(id));
-        } else {
-            self.overlay.set_display(DisplayTarget::Primary);
-        }
+        self.place_on(placement.work_area);
         let card = match &mode {
             Mode::Applied(flash) => flash.card.map(|card| card.rect),
             Mode::Review(face) => Some(face.rect),
             Mode::Rewrite(card, _) => Some(card.rect),
             _ => None,
         };
-        let (canvas, layout) = Layout::from_placement(placement, card);
+        let backdrop = *self.backdrop.lock().unwrap();
+        let (canvas, layout) = Layout::from_placement(placement, card, backdrop);
         self.overlay.set_placement(Some(canvas));
         self.overlay.update(move |visual, tx| {
             visual.layout = Some(layout);
@@ -324,6 +310,66 @@ impl Shell {
         });
         self.overlay.show();
     }
+
+    /// Fill `rect` with pure white or black under everything gram draws, so the `surfaces`
+    /// example can show each state on both. Later surfaces must lie inside `rect`.
+    #[doc(hidden)]
+    pub fn show_backdrop(&self, work_area: ScreenRect, rect: ScreenRect, white: bool) {
+        *self.backdrop.lock().unwrap() = Some(rect);
+        self.place_on(work_area);
+        self.overlay.set_placement(Some(OverlayPlacement::Rect {
+            x: (rect.x - work_area.x) as f32,
+            y: (rect.y - work_area.y) as f32,
+            width: rect.width as f32,
+            height: rect.height as f32,
+        }));
+        self.overlay.update(move |visual, _| {
+            visual.backdrop = Some((rect.width as f32, rect.height as f32, white));
+            visual.set_mode(Mode::Blank);
+        });
+        self.overlay.show();
+    }
+
+    /// Put the overlay on the display that holds `work_area`.
+    fn place_on(&self, work_area: ScreenRect) {
+        // Rune reports a display's position in physical units of its whole-number
+        // scale and its size as the unrotated mode, so its bounds are wrong at
+        // fractional scale or rotation. The position still gives the logical
+        // origin exactly, so choose the display by where it starts.
+        let origins: Vec<_> = self
+            .displays
+            .iter()
+            .map(|display| {
+                [
+                    f64::from(display.position.0) / display.scale,
+                    f64::from(display.position.1) / display.scale,
+                ]
+            })
+            .collect();
+        let display = display_at(&origins, work_area).map(|index| &self.displays[index]);
+        if let Some(id) = display.and_then(|display| display.id.clone()) {
+            self.overlay.set_display(DisplayTarget::Id(id));
+        } else {
+            self.overlay.set_display(DisplayTarget::Primary);
+        }
+    }
+}
+
+/// Where an Apply or a finished Rewrite is drawn: the capsule widened to fit its label,
+/// and no orb once a Rewrite is done. [`Shell::present`] draws this, and the live
+/// placement check reads it to know the layer's size. `None` for other states, or without
+/// a placement.
+pub fn outcome_placement(state: &SurfaceState) -> Option<SurfacePlacement> {
+    let placement = match state {
+        SurfaceState::Applied { placement, .. } => (*placement)?,
+        SurfaceState::Rewritten { placement, .. } => SurfacePlacement {
+            orb: None,
+            ..*placement
+        },
+        _ => return None,
+    };
+    // The undo cue and the partial-field note outgrow the default capsule.
+    Some(placement.with_capsule_width(label_width(&state.capsule_label()?)))
 }
 
 /// Use the placement gram already has, or the bottom of the primary display
@@ -397,26 +443,31 @@ struct Layout {
 }
 
 impl Layout {
+    /// The canvas that holds the surfaces, and `backdrop` when there is one.
     fn from_placement(
         placement: SurfacePlacement,
         card: Option<ScreenRect>,
+        backdrop: Option<ScreenRect>,
     ) -> (OverlayPlacement, Self) {
         let capsule = placement.capsule;
         let orb = placement.orb.unwrap_or(capsule);
         let card_bounds = card.unwrap_or(capsule);
+        let under = backdrop.unwrap_or(capsule);
         // Layer-shell margins are whole logical pixels, and at fractional scale
         // placements are not. Round the canvas outwards so it always covers them.
-        let x = capsule.x.min(orb.x).min(card_bounds.x).floor();
-        let y = capsule.y.min(orb.y).min(card_bounds.y).floor();
+        let x = capsule.x.min(orb.x).min(card_bounds.x).min(under.x).floor();
+        let y = capsule.y.min(orb.y).min(card_bounds.y).min(under.y).floor();
         let right = capsule
             .right()
             .max(orb.right())
             .max(card_bounds.right())
+            .max(under.right())
             .ceil();
         let bottom = capsule
             .bottom()
             .max(orb.bottom())
             .max(card_bounds.bottom())
+            .max(under.bottom())
             .ceil();
         let canvas = OverlayPlacement::Rect {
             x: (x - placement.work_area.x) as f32,
@@ -546,6 +597,21 @@ struct Visual {
     overlay: Weak<OverlayHandle<Self>>,
     on_drawn: Option<Box<dyn Fn(SurfaceFrame) + Send>>,
     last_drawn: Option<SurfaceFrame>,
+    /// The user asked for less motion: effects hold still.
+    reduced_motion: bool,
+    /// The visual check's backdrop: width, height, and whether it is white.
+    backdrop: Option<(f32, f32, bool)>,
+}
+
+/// What the animation clock does for the surface on screen.
+#[derive(Debug, PartialEq)]
+enum Pace {
+    /// Draw the next frame.
+    Animate,
+    /// Nothing changes for this many seconds.
+    Wait(f32),
+    /// Nothing changes until the next state.
+    Rest,
 }
 
 /// Tells the core when a Review card or a Rewrite page has reached the screen. The core
@@ -631,6 +697,40 @@ impl Visual {
         self.started.is_some() && self.elapsed >= self.pulse()
     }
 
+    /// How to continue `seconds` after the mode started, for a surface that is not
+    /// fading or gone. With reduced motion only a change of what is shown needs a frame.
+    fn pace(&self, seconds: f32) -> Pace {
+        match self.mode {
+            Mode::Applied(_) | Mode::Capsule(..) | Mode::Review(_) | Mode::Rewrite(_, false)
+                if self.reduced_motion || self.elapsed >= ENTRANCE =>
+            {
+                Pace::Rest
+            }
+            Mode::Busy | Mode::Rewrite(_, true) if self.reduced_motion => Pace::Rest,
+            // The one change left is the ready orb handing off to the capsule.
+            Mode::Found(_) if self.reduced_motion => {
+                if self.elapsed >= self.pulse() {
+                    Pace::Rest
+                } else if seconds < self.pulse() {
+                    Pace::Wait(self.pulse() - seconds)
+                } else {
+                    Pace::Animate
+                }
+            }
+            Mode::Found(_) if self.elapsed >= self.found_settled() => Pace::Rest,
+            _ => Pace::Animate,
+        }
+    }
+
+    /// The scale of a capsule or card `t` seconds into its entrance.
+    fn entrance(&self, t: f32) -> f32 {
+        if self.reduced_motion {
+            1.0
+        } else {
+            entrance_scale(t)
+        }
+    }
+
     fn set_mode(&mut self, mode: Mode) {
         let updating_rewrite =
             matches!(self.mode, Mode::Rewrite(..)) && matches!(mode, Mode::Rewrite(..));
@@ -709,21 +809,36 @@ fn animate(visual: &mut Visual, _: f64, tx: &mut Tx) -> bool {
             tx.wake_after(KEEP_WARM);
             true
         }
-        Mode::Applied(_) | Mode::Capsule(..) | Mode::Review(_) | Mode::Rewrite(_, false)
-            if visual.elapsed >= ENTRANCE =>
-        {
-            false
-        }
-        Mode::Found(_) if visual.elapsed >= visual.found_settled() => false,
-        _ => {
-            visual.elapsed = seconds;
-            tx.wake_after(FRAME);
-            true
-        }
+        _ => match visual.pace(seconds) {
+            Pace::Animate => {
+                visual.elapsed = seconds;
+                tx.wake_after(FRAME);
+                true
+            }
+            Pace::Wait(rest) => {
+                tx.wake_after(Duration::from_secs_f32(rest));
+                false
+            }
+            Pace::Rest => false,
+        },
     }
 }
 
 fn view(visual: &Visual, _: &mut Cx<Visual>) -> El {
+    let Some((width, height, white)) = visual.backdrop else {
+        return surfaces(visual);
+    };
+    let shade = if white { 255 } else { 0 };
+    el().child(
+        el().absolute(0.0, 0.0)
+            .size(width, height)
+            .fill(rgb(shade, shade, shade, 1.0)),
+    )
+    .child(surfaces(visual).absolute(0.0, 0.0).size(width, height))
+}
+
+/// What gram draws for the mode on screen.
+fn surfaces(visual: &Visual) -> El {
     let Some(layout) = &visual.layout else {
         return el();
     };
@@ -731,40 +846,42 @@ fn view(visual: &Visual, _: &mut Cx<Visual>) -> El {
     match &visual.mode {
         Mode::Blank => el(),
         Mode::Busy => match orb_frame(&visual.mode, layout, visual.elapsed, pulse) {
-            Some((rect, kind)) => el().children([orb(rect, kind, visual.elapsed)]),
+            Some((rect, kind)) => {
+                el().children([orb(rect, kind, visual.elapsed, visual.reduced_motion)])
+            }
             None => el(),
         },
-        Mode::Applied(flash) => flash_view(layout, flash, entrance_scale(visual.elapsed), 1.0),
+        Mode::Applied(flash) => flash_view(layout, flash, visual.entrance(visual.elapsed), 1.0),
         Mode::Rewrite(card, streaming) => {
             let status = match orb_frame(&visual.mode, layout, visual.elapsed, pulse) {
-                Some((rect, kind)) => orb(rect, kind, visual.elapsed),
+                Some((rect, kind)) => orb(rect, kind, visual.elapsed, visual.reduced_motion),
                 None => capsule(layout.capsule, "Rewrite", Some(Tone::Blue)),
             };
             let opens_upward = layout.card.is_some_and(|rect| rect.y < layout.capsule.y);
             el().child(status).children(layout.card.map(|rect| {
                 rewrite_card::view(rect, card, *streaming)
                     .origin(1.0, if opens_upward { 1.0 } else { 0.0 })
-                    .scale(entrance_scale(visual.elapsed))
+                    .scale(visual.entrance(visual.elapsed))
             }))
         }
         Mode::Capsule(label, tone) => el().child(
-            capsule(layout.capsule, label, Some(*tone)).scale(entrance_scale(visual.elapsed)),
+            capsule(layout.capsule, label, Some(*tone)).scale(visual.entrance(visual.elapsed)),
         ),
         Mode::Found(label) => {
             let t = visual.elapsed;
             if let Some((rect, kind)) = orb_frame(&visual.mode, layout, t, pulse) {
                 // The warm orb pulses once before handing off to the capsule.
-                return el().children([orb(rect, kind, t)]);
+                return el().children([orb(rect, kind, t, visual.reduced_motion)]);
             }
             el().child(
-                capsule(layout.capsule, label, Some(Tone::Warm)).scale(entrance_scale(t - pulse)),
+                capsule(layout.capsule, label, Some(Tone::Warm)).scale(visual.entrance(t - pulse)),
             )
         }
         Mode::FadingCapsule(label, tone) => el().child(
             capsule(layout.capsule, label, Some(*tone)).opacity(1.0 - visual.elapsed / FADE),
         ),
         Mode::Fading(flash) => flash_view(layout, flash, 1.0, 1.0 - visual.elapsed / FADE),
-        Mode::Review(face) => review_view(layout, face, entrance_scale(visual.elapsed), 1.0),
+        Mode::Review(face) => review_view(layout, face, visual.entrance(visual.elapsed), 1.0),
         Mode::FadingReview(face) => review_view(layout, face, 1.0, 1.0 - visual.elapsed / FADE),
     }
 }
@@ -1028,8 +1145,8 @@ fn card(rect: ScreenRect, flash: &Flash) -> El {
     }))
 }
 
-/// The pixelated status orb's state. It replaces the wide Knight Rider scanner strip
-/// (GRAM-22) with a compact, calm indicator that reads on both white and black fields.
+/// The pixelated status orb's state: a compact, calm indicator that reads on both white
+/// and black fields.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum OrbKind {
     /// A Fix or Review check is running: a slow breathing glow.
@@ -1049,11 +1166,7 @@ const ORB_GRID: [[u8; 5]; 5] = [
     [0, 0, 1, 0, 0],
 ];
 
-fn orb(rect: ScreenRect, kind: OrbKind, elapsed: f32) -> El {
-    orb_with_motion(rect, kind, elapsed, prefers_reduced_motion())
-}
-
-fn orb_with_motion(rect: ScreenRect, kind: OrbKind, elapsed: f32, reduced_motion: bool) -> El {
+fn orb(rect: ScreenRect, kind: OrbKind, elapsed: f32, reduced_motion: bool) -> El {
     let size = rect.width as f32;
     let cell = size / ORB_GRID.len() as f32;
     let color = match kind {
@@ -1110,18 +1223,22 @@ fn orb_frame(
     }
 }
 
-/// The orb's glow in `[0, 1]`. Busy and Ready breathe slowly; Streaming shimmers a touch
-/// quicker so it reads as active. Reduced motion collapses to a single calm pulse.
+/// The orb's glow in `[0, 1]`. Busy breathes slowly and Streaming shimmers a touch quicker
+/// so it reads as active. Ready swells once over its `PULSE`. Reduced motion holds every
+/// state at one steady glow.
 fn orb_glow(kind: OrbKind, elapsed: f32, reduced_motion: bool) -> f32 {
     if reduced_motion {
-        return reduced_motion_glow(elapsed);
+        return STEADY_GLOW;
     }
-    let period = match kind {
-        OrbKind::Busy | OrbKind::Ready => 2.2,
-        OrbKind::Streaming => 1.1,
-    };
-    let angle = (elapsed / period) * std::f32::consts::TAU;
-    0.7 + 0.25 * angle.sin()
+    let wave = |period: f32| 0.7 + 0.25 * (elapsed / period * std::f32::consts::TAU).sin();
+    match kind {
+        OrbKind::Busy => wave(2.2),
+        OrbKind::Streaming => wave(1.1),
+        OrbKind::Ready => {
+            let progress = (elapsed / PULSE).clamp(0.0, 1.0);
+            0.45 + 0.5 * (progress * std::f32::consts::PI).sin()
+        }
+    }
 }
 
 /// Checks `GRAM_REDUCED_MOTION=1` or GTK's `gtk-enable-animations=0` setting once per process.
@@ -1156,13 +1273,6 @@ fn prefers_reduced_motion() -> bool {
         }
         false
     })
-}
-
-/// Calm uniform pulse in `[0.25, 0.75]` used when reduced motion is enabled.
-fn reduced_motion_glow(elapsed: f32) -> f32 {
-    const PULSE_PERIOD: f32 = 2.4;
-    let angle = (elapsed / PULSE_PERIOD) * std::f32::consts::TAU;
-    0.5 + 0.25 * angle.cos()
 }
 
 fn warm() -> Color {
@@ -1234,12 +1344,13 @@ mod tests {
     }
 
     #[test]
-    fn the_orb_breathes_within_bounds_and_reduced_motion_is_calm() {
+    fn the_orb_breathes_within_bounds_and_holds_still_with_reduced_motion() {
         // Every state stays within a calm, bounded glow range.
         for kind in [OrbKind::Busy, OrbKind::Streaming, OrbKind::Ready] {
             for t in [0.0, 0.4, 1.1, 2.5] {
                 let glow = orb_glow(kind, t, false);
                 assert!((0.0..=1.0).contains(&glow), "{kind:?} at {t}: {glow}");
+                assert_eq!(orb_glow(kind, t, true), STEADY_GLOW, "{kind:?} at {t}");
             }
         }
         // Streaming shimmers quicker than Busy, so the two read as different states.
@@ -1247,13 +1358,51 @@ mod tests {
             orb_glow(OrbKind::Busy, 0.3, false),
             orb_glow(OrbKind::Streaming, 0.3, false)
         );
-        // Reduced motion collapses every state to the same calm bounded pulse.
-        let pulse = orb_glow(OrbKind::Busy, 0.6, true);
-        assert!((0.25..=0.75).contains(&pulse), "{pulse}");
-        assert_eq!(
-            orb_glow(OrbKind::Busy, 0.6, true),
-            orb_glow(OrbKind::Streaming, 0.6, true)
-        );
+    }
+
+    #[test]
+    fn the_ready_glow_swells_once_within_its_pulse() {
+        let at = |t| orb_glow(OrbKind::Ready, t, false);
+        assert!((at(0.0) - at(PULSE)).abs() < 1e-5, "ends where it began");
+        assert!(at(PULSE / 2.0) > at(PULSE / 4.0));
+        assert!(at(PULSE / 4.0) > at(0.0));
+    }
+
+    #[test]
+    fn entrances_are_full_size_with_reduced_motion() {
+        let calm = Visual {
+            reduced_motion: true,
+            ..Visual::default()
+        };
+        assert_eq!(calm.entrance(0.0), 1.0);
+        assert!(Visual::default().entrance(0.0) < 1.0);
+    }
+
+    #[test]
+    fn reduced_motion_skips_frames_that_only_animate_effects() {
+        let calm = |mode| Visual {
+            mode,
+            reduced_motion: true,
+            ..Visual::default()
+        };
+        for mode in [Mode::Busy, Mode::Capsule("Rewritten".into(), Tone::Notice)] {
+            assert_eq!(calm(mode).pace(0.0), Pace::Rest);
+        }
+        let moving = Visual {
+            mode: Mode::Busy,
+            ..Visual::default()
+        };
+        assert_eq!(moving.pace(0.0), Pace::Animate);
+
+        // The ready orb still hands off to its capsule: one wait, one frame, then rest.
+        let mut ready = Visual {
+            reduced_motion: true,
+            ..found(Duration::ZERO, true)
+        };
+        assert_eq!(ready.pace(0.0), Pace::Wait(PULSE));
+        assert_eq!(ready.pace(PULSE), Pace::Animate);
+        ready.elapsed = PULSE;
+        assert_eq!(ready.pace(PULSE), Pace::Rest);
     }
 
     #[test]
@@ -1338,11 +1487,10 @@ mod tests {
     #[test]
     fn the_rewritten_capsule_is_as_wide_as_its_undo_label() {
         let area = rect(0.0, 0.0, 1000.0, 600.0);
-        let capsule = rect(800.0, 300.0, 96.0, 22.0);
         let placement = SurfacePlacement {
             work_area: area,
-            orb: None,
-            capsule,
+            orb: Some(rect(850.0, 301.0, 20.0, 20.0)),
+            capsule: rect(800.0, 300.0, 96.0, 22.0),
             card_slot: CardSlot {
                 right: 896.0,
                 left: 0.0,
@@ -1354,13 +1502,14 @@ mod tests {
         let state = SurfaceState::Rewritten {
             shown_at: std::time::Instant::now(),
             placement,
-            undo_key: "Ctrl+Z".into(),
+            undo_key: Some("Ctrl+Z".into()),
         };
-        let label = state.capsule_label().unwrap().into_owned();
-        assert_eq!(label, "Rewritten · Ctrl+Z undo");
-        let wide = placement.with_capsule_width(label_width(&label));
-        assert!(wide.capsule.width >= label_width(&label) - 0.01);
-        assert!(wide.capsule.width > 96.0);
+
+        let drawn = outcome_placement(&state).unwrap();
+
+        assert!(drawn.capsule.width >= label_width("Rewritten · Ctrl+Z undo") - 0.01);
+        assert_eq!(drawn.capsule.right(), placement.capsule.right());
+        assert_eq!(drawn.orb, None);
     }
 
     #[test]
@@ -1536,7 +1685,7 @@ mod tests {
                 height,
             },
             layout,
-        ) = Layout::from_placement(placement, None)
+        ) = Layout::from_placement(placement, None, None)
         else {
             panic!("expected a rectangle");
         };

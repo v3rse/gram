@@ -1321,7 +1321,7 @@ mod tests {
             shown_at: std::time::Instant::now(),
             placement: None,
             card: None,
-            undo_key: "Ctrl+Z".into(),
+            undo_key: Some("Ctrl+Z".into()),
         };
         assert_eq!(
             fix_outcome(&applied),

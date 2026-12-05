@@ -57,7 +57,8 @@ pub enum SurfaceState {
         /// The app applied a prefix of the guarded batch.
         interrupted: bool,
         /// The key that undoes these changes, as the platform labels it (`Ctrl+Z` / `Cmd+Z`).
-        undo_key: String,
+        /// `None` while gram does not hold the undo key.
+        undo_key: Option<String>,
     },
     /// Review shows one Correction at a time. The text changes only when the user accepts.
     Review {
@@ -73,7 +74,8 @@ pub enum SurfaceState {
         shown_at: Instant,
         placement: SurfacePlacement,
         /// The key that undoes the rewrite, as the platform labels it (`Ctrl+Z` / `Cmd+Z`).
-        undo_key: String,
+        /// `None` while gram does not hold that key.
+        undo_key: Option<String>,
     },
     Notice {
         notice: Notice,
@@ -172,8 +174,14 @@ impl SurfaceState {
                 hotkey: Some(hotkey),
                 ..
             } => format!("{label} · {hotkey} retry").into(),
-            Self::Applied { undo_key, .. } => format!("{label} · {undo_key} undo").into(),
-            Self::Rewritten { undo_key, .. } => format!("{label} · {undo_key} undo").into(),
+            Self::Applied {
+                undo_key: Some(key),
+                ..
+            }
+            | Self::Rewritten {
+                undo_key: Some(key),
+                ..
+            } => format!("{label} · {key} undo").into(),
             _ => label,
         })
     }
@@ -430,16 +438,18 @@ impl SurfacePlacement {
             };
         }
         let field = visible.intersection(usable)?;
+        // A narrow anchor inside the field must not squeeze the cards: they keep
+        // the room the field itself would give them.
+        let roomy = |mut placed: Self| {
+            let right = (field.x + CARD_MAX_WIDTH).min(field.right());
+            placed.card_slot.right = placed.card_slot.right.max(right);
+            placed
+        };
         let at_caret = || {
             let mut caret = geometry.caret?;
             // A caret may be reported with no width, which would intersect nothing.
             caret.width = caret.width.max(1.0);
-            let mut placed = place(Target::Caret(caret.intersection(field)?))?;
-            // A caret at the start of a line must not squeeze the cards: they
-            // keep the room the field itself would give them.
-            let roomy = (field.x + CARD_MAX_WIDTH).min(field.right());
-            placed.card_slot.right = placed.card_slot.right.max(roomy);
-            Some(placed)
+            place(Target::Caret(caret.intersection(field)?)).map(roomy)
         };
         let beside_field = || place(Target::Field(field));
         let near = if field.height > usable.height / 2.0 {
@@ -447,7 +457,7 @@ impl SurfacePlacement {
         } else {
             beside_field().or_else(at_caret)
         };
-        near.or_else(|| place(Target::WindowBottom))
+        near.or_else(|| place(Target::WindowBottom).map(roomy))
     }
 
     fn beside(target: Target, usable: ScreenRect, work_area: ScreenRect) -> Option<Self> {
@@ -505,7 +515,8 @@ impl SurfacePlacement {
             anchor.bottom() + CAPSULE_GAP + CAPSULE_HEIGHT / 2.0 - ORB_SIZE / 2.0
         };
         let orb = match anchor_x {
-            Some(x) => Some(ScreenRect {
+            // A sliver of a window too narrow for the orb gets the capsule only.
+            Some(x) => (usable.width >= ORB_SIZE).then(|| ScreenRect {
                 x: centred(x, ORB_SIZE).x,
                 y: orb_y,
                 width: ORB_SIZE,

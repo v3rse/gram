@@ -42,6 +42,23 @@ async fn locate() -> Result<FieldGeometry, String> {
         .map_err(|e| e.to_string())
 }
 
+/// The state a real one-change Fix shows, card included.
+fn applied(placement: SurfacePlacement) -> SurfaceState {
+    SurfaceState::Applied {
+        changes: vec![AppliedCorrection {
+            before: String::new(),
+            after: String::new(),
+        }],
+        skipped: 0,
+        shown_at: std::time::Instant::now(),
+        placement: Some(placement),
+        card: placement.card_slot.card_for(1),
+        partial: false,
+        interrupted: false,
+        undo_key: Some("Ctrl+Z".into()),
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<(), String> {
     let show = env::args().all(|arg| arg != "--no-show");
@@ -49,13 +66,19 @@ async fn main() -> Result<(), String> {
     let placement = SurfacePlacement::for_field(geometry);
     println!(
         "{{\"bounds\":{},\"visible\":{},\"caret\":{},\"window\":{},\"work_area\":{},\
-         \"capsule\":{},\"orb\":{},\"cards\":[{}]}}",
+         \"capsule\":{},\"apply\":{},\"orb\":{},\"cards\":[{}]}}",
         json(geometry.bounds),
         json(geometry.visible_bounds),
         json(geometry.caret),
         json(Some(geometry.window)),
         json(Some(geometry.work_area)),
         json(placement.map(|p| p.capsule)),
+        // The Apply capsule is wider than the one placed, so its layer is too.
+        json(
+            placement
+                .and_then(|p| gram_shell::outcome_placement(&applied(p)))
+                .map(|p| p.capsule)
+        ),
         json(placement.and_then(|p| p.orb)),
         (1..=3)
             .map(|changes| {
@@ -79,20 +102,7 @@ async fn main() -> Result<(), String> {
             });
             tokio::time::sleep(Duration::from_secs(3)).await;
             // The orb is drawn; swap to the capsule and hold it for the screenshot.
-            // The state a real one-change Fix shows, card included.
-            shell.present(&SurfaceState::Applied {
-                changes: vec![AppliedCorrection {
-                    before: String::new(),
-                    after: String::new(),
-                }],
-                skipped: 0,
-                shown_at: std::time::Instant::now(),
-                placement: Some(placement),
-                card: placement.card_slot.card_for(1),
-                partial: false,
-                interrupted: false,
-                undo_key: "Ctrl+Z".into(),
-            });
+            shell.present(&applied(placement));
             tokio::time::sleep(Duration::from_secs(6)).await;
             shell.quit();
         });

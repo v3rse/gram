@@ -90,7 +90,7 @@ mod tests {
         let rewritten = SurfaceState::Rewritten {
             shown_at: std::time::Instant::now(),
             placement,
-            undo_key: "Ctrl+Z".into(),
+            undo_key: Some("Ctrl+Z".into()),
         };
         assert_eq!(Sound::for_state(&rewritten), Some(Sound::Done));
         assert_eq!(Sound::for_state(&SurfaceState::Idle), None);

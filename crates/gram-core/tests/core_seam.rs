@@ -8,7 +8,7 @@ use gram_core::{CaughtKey, Command, Core, Correction, SurfaceState, Trigger};
 
 #[test]
 fn fix_applies_two_corrections_in_one_undo_step() {
-    let mut field = FakeField::new("Keep teh dog runing today.");
+    let mut field = wide_field(100.0, "Keep teh dog runing today.");
     field.selection = Some(5..19);
     let adapter = FakePlatformAdapter::new(field);
     let corrector = FakeCorrector::new([
@@ -49,7 +49,7 @@ fn fix_applies_two_corrections_in_one_undo_step() {
 
 #[test]
 fn the_undo_cue_uses_the_platform_undo_label_and_keeps_label_plain() {
-    let mut field = FakeField::new("Keep teh dog runing today.");
+    let mut field = wide_field(100.0, "Keep teh dog runing today.");
     field.selection = Some(5..19);
     let adapter = FakePlatformAdapter::new(field);
     adapter.set_undo_label("Cmd+Z");
@@ -776,6 +776,44 @@ fn a_tall_field_with_its_caret_scrolled_away_falls_back_to_the_window_bottom() {
     .unwrap();
 
     assert_eq!(placement.capsule, rect(202.0, 376.0, 96.0, 22.0));
+}
+
+#[test]
+fn the_window_bottom_fallback_keeps_the_fields_room_for_cards() {
+    use gram_core::platform::FieldGeometry;
+
+    // A 260 px editor filling its window: a card as narrow as the centred capsule's
+    // right edge (178 px) would be below the 188 px a Review or Rewrite card needs.
+    let bounds = rect(0.0, 0.0, 260.0, 400.0);
+    let placement = busy_placement(FieldGeometry {
+        bounds: Some(bounds),
+        visible_bounds: Some(bounds),
+        caret: None,
+        window: bounds,
+        work_area: rect(0.0, 0.0, 600.0, 400.0),
+    })
+    .unwrap();
+
+    assert_eq!(placement.card_slot.left, 0.0);
+    assert_eq!(placement.card_slot.right, 260.0);
+}
+
+#[test]
+fn a_window_sliver_narrower_than_the_orb_gets_no_orb() {
+    use gram_core::platform::FieldGeometry;
+
+    for (width, has_orb) in [(19.0, false), (20.0, true)] {
+        let bounds = rect(0.0, 0.0, width, 400.0);
+        let placement = busy_placement(FieldGeometry {
+            bounds: Some(bounds),
+            visible_bounds: Some(bounds),
+            caret: None,
+            window: bounds,
+            work_area: rect(0.0, 0.0, 600.0, 400.0),
+        })
+        .unwrap();
+        assert_eq!(placement.orb.is_some(), has_orb, "{width} px window");
+    }
 }
 
 #[test]
@@ -1509,7 +1547,12 @@ fn keys_ended_during_fix_undo_re_arms_keys_while_available() {
             SurfaceState::Applied { .. },
             SurfaceState::Idle,
             SurfaceState::Busy { placement: Some(_) },
-            SurfaceState::Applied { .. },
+            SurfaceState::Applied {
+                undo_key: Some(_),
+                ..
+            },
+            // The cue goes once capture cannot be restored.
+            SurfaceState::Applied { undo_key: None, .. },
             SurfaceState::Idle,
         ]
     ));

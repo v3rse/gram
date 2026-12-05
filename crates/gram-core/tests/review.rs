@@ -542,6 +542,47 @@ fn the_busy_orb_keeps_esc_on_a_lease_too() {
 }
 
 #[test]
+fn the_undo_cue_leaves_when_key_capture_cannot_be_restored() {
+    session(field(TEXT), three(), |ctl| {
+        ctl.trigger(Trigger::Review);
+        for _ in 0..3 {
+            ctl.press(CaughtKey::Enter);
+        }
+        assert_eq!(
+            ctl.last().capsule_label().as_deref(),
+            Some("3 fixed · Ctrl+Z undo")
+        );
+
+        ctl.adapter.set_can_catch_keys(false);
+        ctl.adapter.drop_key_capture();
+        ctl.advance(Duration::ZERO);
+
+        assert_eq!(ctl.last().capsule_label().as_deref(), Some("3 fixed"));
+        ctl.advance(4 * SECOND);
+        assert_eq!(ctl.last(), SurfaceState::Idle);
+    });
+}
+
+#[test]
+fn the_undo_cue_stays_when_key_capture_is_restored() {
+    let surfaces = session(field(TEXT), three(), |ctl| {
+        ctl.trigger(Trigger::Review);
+        for _ in 0..3 {
+            ctl.press(CaughtKey::Enter);
+        }
+        ctl.adapter.drop_key_capture();
+        ctl.advance(Duration::ZERO);
+
+        assert!(ctl.adapter.key_lease().is_some(), "caught again");
+    });
+    let applied = surfaces
+        .iter()
+        .filter(|surface| matches!(surface, SurfaceState::Applied { .. }))
+        .count();
+    assert_eq!(applied, 1, "an unchanged cue is not drawn again");
+}
+
+#[test]
 fn without_key_catching_the_trigger_keys_accept_and_skip() {
     let mut no_catch = field(TEXT);
     no_catch.can_catch_keys = false;
@@ -564,9 +605,10 @@ fn without_key_catching_the_trigger_keys_accept_and_skip() {
 
         ctl.trigger(Trigger::Fix);
         assert_eq!(ctl.text(), "the dog is runing and the cat sleep");
+        // gram holds no undo key here, so the capsule offers none.
         assert_eq!(
             ctl.last().capsule_label().as_deref(),
-            Some("2 fixed · 1 skipped · Ctrl+Z undo")
+            Some("2 fixed · 1 skipped")
         );
     });
 }
@@ -1086,10 +1128,7 @@ fn a_fix_trigger_after_the_lease_is_a_fresh_fix_not_an_answer() {
         ctl.trigger(Trigger::Review);
         ctl.clock.advance(60 * SECOND);
         ctl.trigger(Trigger::Fix);
-        assert_eq!(
-            ctl.last().capsule_label().as_deref(),
-            Some("3 fixed · Ctrl+Z undo")
-        );
+        assert_eq!(ctl.last().capsule_label().as_deref(), Some("3 fixed"));
         assert_eq!(ctl.text(), "the dog is running and the cat sleep");
     });
 }
@@ -1210,7 +1249,11 @@ fn a_fix_at_the_lease_deadline_is_not_answered_by_the_old_cards_dismissal() {
             assert_eq!(after.first(), Some(&SurfaceState::Busy { placement: None }));
             assert_eq!(
                 ctl.last().capsule_label().as_deref(),
-                Some("3 fixed · Ctrl+Z undo")
+                Some(if catches_keys {
+                    "3 fixed · Ctrl+Z undo"
+                } else {
+                    "3 fixed"
+                })
             );
         });
     }
@@ -1305,10 +1348,7 @@ fn a_fix_queued_ahead_of_the_focus_event_does_not_answer_the_old_card() {
         ctl.trigger(Trigger::Fix);
         let after = ctl.surfaces.lock().unwrap()[before..].to_vec();
         assert!(!after.contains(&SurfaceState::Idle), "{after:?}");
-        assert_eq!(
-            ctl.last().capsule_label().as_deref(),
-            Some("3 fixed · Ctrl+Z undo")
-        );
+        assert_eq!(ctl.last().capsule_label().as_deref(), Some("3 fixed"));
         assert_eq!(ctl.text(), "the dog is running and the cat sleep");
     });
 }
