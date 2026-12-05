@@ -127,6 +127,8 @@ scripts/run-acceptance.sh
 scripts/run-acceptance.sh --no-build --no-stage-assets --only check-settings
 ```
 
+To look at the status orb and capsules on pure white and pure black, run `cargo run -p gram-shell --example surfaces -- fixtures`.
+
 Before releasing, follow [`docs/acceptance-checklist.md`](acceptance-checklist.md) for the scripted + manual live desktop matrix.
 
 **Desktop safety rules (especially for agents):**

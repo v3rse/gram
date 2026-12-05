@@ -7,7 +7,7 @@
 ## What it does
 
 - **Correction** — Fixes spelling, grammar, punctuation, and clarity in the focused text field. Defaults to a fast local tagger (Proofbird + SymSpell) with optional diff-guarded local LLM (`Qwen3.5-0.8B`) or Rewrite **Provider** tiers.
-- **Apply-and-undo** (`Super+.` by default) — Applies Corrections in place, including across paragraphs in supported Chromium and Electron editors. One undo reverts the batch.
+- **Apply-and-undo** (`Super+.` by default) — Applies Corrections in place, including across paragraphs in supported Chromium and Electron editors, briefly shows what changed, and lets one undo revert the batch. The 4 s undo window starts when the write finishes. Once gram catches the undo key, the capsule says `Ctrl+Z undo`; wait for that cue before you press it.
 - **Review** (`Super+Shift+.` by default) — Walks through proposed Corrections one step at a time while focus stays in your text field.
 - **Rewrite** (`Super+Alt+.` by default) — Rewrites a selected passage in a chosen **Tone** (`Concise`, `Friendly`, or `Formal`) using a local model (`llama-server`) or your configured AI **Provider**.
 - **Always-on** *(opt-in, off by default)* — Watches the focused field and flags Corrections when you pause typing without changing text until you trigger gram. After a rate-limited Always-on check, gram skips checks for 30 seconds for the source that returned the rate limit (the Correction engine, or its Rewrite provider, model and endpoint).
@@ -88,7 +88,7 @@ crates/
 ├── gram/           # CLI entry point, daemon loop, config watcher, providers (local llama-server, OpenAI, Anthropic, OpenCode), setup & report
 ├── gram-core/      # Platform-free state machine, CorrectionPipeline, Protected text guards, Review/Rewrite/Always-on logic, PlatformAdapter trait
 ├── gram-linux/     # Linux PlatformAdapter: AT-SPI2 Text access, Chromium/Electron support, dynamic app launcher setup, Hyprland geometry, fcitx5 D-Bus bridge, keyring, setup
-├── gram-shell/     # Rune field-edge surfaces (status indicator, Review/Rewrite/change cards) and Settings window
+├── gram-shell/     # Rune field-edge surfaces (status orb, Review/Rewrite/change cards) and Settings window
 └── gram-spelling/  # Fast local SymSpell dictionary engine and bundled frequency/word data
 addon/              # Thin C++17 fcitx5 module that reports focused input context and catches requested keys over D-Bus
 ```

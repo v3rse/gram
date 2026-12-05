@@ -17,7 +17,7 @@
 # private parent (sway 1.12) offers xdg_wm_base v5 and Hyprland's nested backend needs v6,
 # so the private Hyprland did not start. The stub and the Rust tests cover the same
 # flow; run this once a working parent compositor is available.
-# GRAM_CHECK_SHOT_DIR=<dir> keeps screenshots of the streaming strip and the card.
+# GRAM_CHECK_SHOT_DIR=<dir> keeps screenshots of the streaming orb and the card.
 set -euo pipefail
 source "$(dirname "$(realpath -- "${BASH_SOURCE[0]}")")/lib/private-session.sh"
 : "${PS_PARENT_CMD:=env WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 sway -c /dev/null}"
@@ -180,6 +180,19 @@ wait_surface() {
     done
     fail "No '$1' surface appeared."
 }
+# The daemon prints "capture: held [..]" only once the add-on has armed those keys.
+held() { # held KEY: how often gram has armed a set that holds KEY
+    local count
+    count=$(rg -c "^capture: held .*\b$1\b" "$scratch/gram.log" || true)
+    echo "${count:-0}"
+}
+wait_held() { # wait_held KEY BEFORE: gram armed KEY again since BEFORE
+    for _ in {1..200}; do
+        (( $(held "$1") > $2 )) && return
+        sleep 0.02
+    done
+    fail "gram never held $1."
+}
 wait_for_text() {
     for _ in {1..40}; do
         [[ $(last_text) == "$1" ]] && return
@@ -196,6 +209,7 @@ original='teh dog and recieve it'
 new_fixture "SLOW $original"
 streaming=$(surfaces 'Rewrite streaming')
 ready=$(surfaces 'Rewrite ready')
+escape=$(held Escape)
 rewrite
 wait_surface 'Rewrite streaming' "$streaming"
 sleep 1
@@ -205,6 +219,7 @@ shot rewrite-ready
 [[ $(stub_tones) == 'Concise ' ]] || fail "Expected a Concise request, saw: $(stub_tones)"
 rg -q 'key=bad' "$scratch/stub.log" && fail 'The daemon sent the wrong key.'
 echo 'First Rewrite streamed with Concise and the key from GRAM_LLAMA_CPP_API_KEY.'
+wait_held Escape "$escape"
 keys -k Escape
 ! rg -q 'Escape' "$scratch/keys" || fail 'Esc reached the app while the card was open.'
 [[ $(last_text) == "SLOW $original" ]] || fail 'Esc changed the text.'
@@ -230,6 +245,7 @@ wait_surface 'Rewrite ready' "$ready"
 echo 'Re-press and Tab moved Concise, Friendly, Formal; Formal is remembered.'
 shot rewrite-formal
 before=$(text_count)
+undo=$(held Undo)
 keys -k Return
 wait_for_text '[Formal] the dog and receive it'
 (( $(text_count) - before == 1 )) || fail 'Enter took more than one write.'
@@ -237,6 +253,7 @@ wait_for_text '[Formal] the dog and receive it'
 sleep 1
 shot rewritten
 rg -q '^surface: Rewritten$' "$scratch/gram.log" || fail 'No "Rewritten" surface.'
+wait_held Undo "$undo"
 keys -M ctrl -k z -m ctrl
 wait_for_text "$original"
 ! rg -q 'ctrl\+z' "$scratch/keys" || fail 'Ctrl+Z reached the app inside the undo window.'
@@ -265,8 +282,10 @@ sleep 5.5
 # 5. The key lease: with the daemon hung mid-request, keys return to the app after the lease.
 new_fixture "HANG $original"
 waiting=$(surfaces 'Rewrite waiting')
+escape=$(held Escape)
 rewrite
 wait_surface 'Rewrite waiting' "$waiting"
+wait_held Escape "$escape"
 kill -STOP "$daemon_pid"
 paused=$daemon_pid
 keys -k Escape

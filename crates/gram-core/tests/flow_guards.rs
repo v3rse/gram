@@ -168,7 +168,7 @@ fn notices_and_early_errors_have_a_window_anchor_without_a_placed_field() {
         let placement = placement.expect("feedback needs a capsule at the window bottom");
         assert_eq!(placement.capsule.x + placement.capsule.width / 2.0, 300.0);
         assert!(placement.capsule.y > 350.0);
-        assert!(placement.strip.is_none());
+        assert!(placement.orb.is_none());
         assert_eq!(rig.adapter.read_count(), 0);
     }
 }
@@ -475,7 +475,7 @@ fn escape_reaches_the_app_until_the_fix_is_placed_then_stops_it() {
         step(Step::Settle);
         assert!(
             rig.adapter.press_key(CaughtKey::Escape),
-            "the strip is visible, so Esc is caught"
+            "the orb is visible, so Esc is caught"
         );
         step(Step::Settle);
         step(Step::Advance(SECOND));
@@ -589,8 +589,9 @@ fn error_capsule_widens_leftwards_and_stays_inside_the_work_area() {
     assert_eq!(wide.capsule.width, 250.0);
 
     let huge = placement.with_capsule_width(5000.0);
+    // At the left edge the capsule grows rightward rather than cutting its label.
     assert_eq!(huge.capsule.x, placement.work_area.x);
-    assert_eq!(huge.capsule.right(), placement.capsule.right());
+    assert_eq!(huge.capsule.width, placement.work_area.width);
 
     let narrow = placement.with_capsule_width(10.0);
     assert_eq!(narrow.capsule, placement.capsule);

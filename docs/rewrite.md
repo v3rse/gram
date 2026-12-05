@@ -89,7 +89,9 @@ or the field text, up to 4,000 UTF-8 bytes. Tab or the same shortcut
 cycles the Tone. If the preview takes multiple pages, Shift+Enter advances to
 the next page once the current page is visible. Enter replaces the text once
 the card shows the last page of the completed Rewrite. Esc closes the card.
-Ctrl+Z restores the original for four seconds after a replacement.
+Ctrl+Z restores the original for four seconds after a replacement; the capsule
+says `Rewritten · Ctrl+Z undo` while gram holds that key. If gram cannot
+catch it, the capsule says only `Rewritten`.
 In Chromium editors with separate paragraph blocks, accept a Rewrite within one
 paragraph at a time. gram refuses a replacement that would overwrite a block break or insert a newline.
 

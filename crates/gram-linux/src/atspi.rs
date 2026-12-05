@@ -68,6 +68,13 @@ pub(crate) struct Field {
     toolkit: Toolkit,
 }
 
+impl Field {
+    /// Chromium and Electron fields.
+    pub(crate) fn is_chromium(&self) -> bool {
+        self.toolkit == Toolkit::Chromium
+    }
+}
+
 /// The focused field of one process, and whether that process has an accessibility root.
 pub(crate) struct FocusedPid {
     pub(crate) field: Option<Field>,

@@ -116,7 +116,7 @@ To go back, move your own binds to `hyprland.lua`, delete `hypr/gram.lua`, then 
 
 ## Sounds and `gram mute`
 
-gram plays a short sound when a Fix starts (the busy strip opens), when it is done (Corrections applied, a Review finished with changes, or a Rewrite accepted) and when it fails (the error capsule). Notices such as "Nothing to fix" are silent. The sounds are gram's own; see `crates/gram/assets/sounds/README.md`.
+gram plays a short sound when a Fix starts (the busy orb opens), when it is done (Corrections applied, a Review finished with changes, or a Rewrite accepted) and when it fails (the error capsule). Notices such as "Nothing to fix" are silent. The sounds are gram's own; see `crates/gram/assets/sounds/README.md`.
 
 Turn them off with the Sounds switch in Settings → General, by setting `sounds = false`, or with `gram mute`. `gram mute` flips the setting, writes it to `config.toml` and prints the new state (`Sounds muted` or `Sounds on`). With the daemon running, it asks the daemon to do the flip; without one, it edits the file itself. Either way the read and the write happen under one lock, shared with Settings saves, so two flips at once never undo each other. The daemon applies the change at once, drops any sound still waiting to play, and an open Settings window shows it. gram gives `gram mute` no key. Bind it yourself if you want one, for example `hl.bind("SUPER + ALT + M", hl.dsp.exec_cmd("gram mute"))`.
 

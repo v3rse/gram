@@ -373,6 +373,9 @@ pub trait PlatformAdapter: Send + Sync {
     /// This desktop's default shortcuts and the chords gram must not bind on it.
     fn hotkey_policy(&self) -> HotkeyPolicy;
     fn bind_label(&self, trigger: Trigger) -> impl Future<Output = PlatformResult<String>> + Send;
+    /// The key chord that undoes the last Apply, as the platform labels it: `Ctrl+Z` on
+    /// Linux, `Cmd+Z` on macOS. The add-on catches the same key as [`CaughtKey::Undo`].
+    fn undo_label(&self) -> String;
     fn can_catch_keys(&self, field: &FieldId) -> impl Future<Output = PlatformResult<bool>> + Send;
     /// Catch only these keys while the stream is open, the field has focus,
     /// and the optional deadline has not passed.
@@ -477,6 +480,9 @@ impl<P: PlatformAdapter> PlatformAdapter for std::sync::Arc<P> {
     }
     fn bind_label(&self, trigger: Trigger) -> impl Future<Output = PlatformResult<String>> + Send {
         (**self).bind_label(trigger)
+    }
+    fn undo_label(&self) -> String {
+        (**self).undo_label()
     }
     fn can_catch_keys(&self, field: &FieldId) -> impl Future<Output = PlatformResult<bool>> + Send {
         (**self).can_catch_keys(field)

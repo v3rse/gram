@@ -92,7 +92,7 @@ fn failing() -> FakeCorrector {
 }
 
 #[test]
-fn a_fix_plays_start_when_the_strip_opens_and_done_when_the_text_is_applied() {
+fn a_fix_plays_start_when_the_orb_opens_and_done_when_the_text_is_applied() {
     let heard = run(a_typo(), FakeField::new("teh dog"), [fix()]);
 
     assert_eq!(
@@ -153,7 +153,7 @@ fn mute_and_unmute_apply_to_the_next_sound_without_a_restart() {
 
 #[test]
 fn notices_are_silent_after_the_start_sound() {
-    // "Nothing to fix" is a notice; the strip did open, so only Start plays.
+    // "Nothing to fix" is a notice; the orb did open, so only Start plays.
     let heard = run(FakeCorrector::new([]), FakeField::new("fine"), [fix()]);
     assert_eq!(
         heard,
@@ -171,7 +171,7 @@ fn no_sound(heard: &[Heard]) -> bool {
 
 #[test]
 fn blocked_fields_are_silent() {
-    // A password field never reaches the strip: no sound at all.
+    // A password field never reaches the orb: no sound at all.
     let mut password = FakeField::new("secret");
     password.is_password = true;
     assert!(no_sound(&run(a_typo(), password, [fix()])));

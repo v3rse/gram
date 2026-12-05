@@ -1326,7 +1326,7 @@ mod tests {
         };
         let placement = SurfacePlacement {
             work_area: rect,
-            strip: None,
+            orb: None,
             capsule: rect,
             card_slot: gram_core::CardSlot {
                 right: 100.0,
@@ -1366,6 +1366,7 @@ mod tests {
             shown_at: std::time::Instant::now(),
             placement: None,
             card: None,
+            undo_key: Some("Ctrl+Z".into()),
         };
         assert_eq!(
             fix_outcome(&applied),
