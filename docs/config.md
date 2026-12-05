@@ -28,6 +28,8 @@ pause_ms = 700       # 500, 700 or 1200; anything else is an error
 
 Settings → Dictionary adds and removes `dictionary` words (one word each, stored lowercase). Settings → Privacy edits `blocklist`: type an app's class, or pick an open window (gram reads the window list only when you press the button). The first Blocklist edit writes the built-in list into the file with your change. Both take effect as soon as the file is saved.
 
+The Local LLM and Rewrite provider tiers cap Correction output on providers that accept a request limit. When a provider rate-limits Fix or Review, gram shows **"Correction rate-limited"**. After a rate-limited Always-on check, gram skips checks for 30 seconds and resumes on a later typing pause. See [Correction requests](rewrite.md#correction-requests).
+
 ```toml
 [rewrite]            # Settings → Rewrite; see rewrite.md
 provider = "local"   # the default; "openai", "google", "openrouter", "ollama", "llama_cpp", "anthropic" or "opencode"
@@ -35,6 +37,8 @@ idle_minutes = 15    # local Provider only: unload the model after this long unu
 ```
 
 Settings → Rewrite chooses the Provider, the endpoint and model name, and the idle-unload time. It also takes an API key for a Provider that needs one. The key is not written here. gram stores it in the system keyring, or, when no keyring is available, in a file only your user can read (`secrets`, mode `0600`, next to this file). `GRAM_<PROVIDER>_API_KEY` overrides that stored key. A key typed into this file is ignored.
+
+With `provider = "opencode"`, the Model row says the model is optional and shows **OpenCode's default model** when the field is blank. Enter a `provider/model` name if you want to override the default. See [rewrite.md](rewrite.md).
 
 Settings changes only the key you selected and keeps your other settings and comments. The daemon applies the change the same way it applies a hand edit.
 
