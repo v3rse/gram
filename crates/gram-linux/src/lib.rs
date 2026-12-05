@@ -406,10 +406,13 @@ impl PlatformAdapter for LinuxPlatform {
         deadline: Option<Instant>,
     ) -> PlatformResult<EventStream<CaughtKey>> {
         let target = self.target_for(field).await?;
+        // Every check comes before the add-on starts to intercept: once it does, a key it
+        // keeps must reach gram. The context is read first and the field checked after,
+        // and the add-on arms only that context.
+        let context = self.addon.focused_id().await?;
         self.verify_focus(&target).await?;
-        let stream = self.addon.catch(keys, deadline).await?;
-        // Focus may have moved while arming. Dropping the stream disarms.
-        self.verify_focus(&target).await?;
+        let stream = self.addon.catch(&context, keys, deadline).await?;
+        trace_capture(keys);
         Ok(stream)
     }
 
@@ -634,6 +637,13 @@ impl GuardedField for LiveField<'_> {
         } else {
             self.text.add_selection(anchor, cursor).await
         };
+    }
+}
+
+/// The private desktop fixtures wait for this line: the add-on holds these keys now.
+fn trace_capture(keys: &[CaughtKey]) {
+    if env::var_os("GRAM_TRACE_SURFACES").is_some() {
+        eprintln!("capture: held {keys:?}");
     }
 }
 
