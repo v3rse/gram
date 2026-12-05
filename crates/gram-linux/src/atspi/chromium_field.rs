@@ -5,6 +5,7 @@ use std::{
     future::Future,
     ops::Range,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use atspi_proxies::{Interface, common::object_ref::ObjectRefOwned, text::TextProxy};
@@ -30,6 +31,30 @@ where
         results.extend(try_join_all(chunk.iter().map(&mut query)).await?);
     }
     Ok(results)
+}
+
+/// How often, and how far apart, gram reads again while the editor reports a selection
+/// that no block holds.
+const SELECTION_ATTEMPTS: u32 = 10;
+const SELECTION_STEP: Duration = Duration::from_millis(20);
+
+/// Read the position until the editor and its blocks agree about the selection. They are
+/// read one after another, so a selection that is moving can show in only one of them. One
+/// that stays that way, such as only the break between two paragraphs, is refused: reading
+/// it as a bare caret would let Fix change text the user did not select.
+async fn agreed_position<F>(mut read: impl FnMut() -> F) -> PlatformResult<FieldPosition>
+where
+    F: Future<Output = PlatformResult<Option<FieldPosition>>>,
+{
+    for attempt in 0..SELECTION_ATTEMPTS {
+        if attempt > 0 {
+            tokio::time::sleep(SELECTION_STEP).await;
+        }
+        if let Some(position) = read().await? {
+            return Ok(position);
+        }
+    }
+    Err(PlatformError::Changed)
 }
 
 impl Atspi {
@@ -165,6 +190,11 @@ impl ChromiumField<'_> {
         if self.blocks.is_empty() {
             return field_position(&self.editor).await;
         }
+        agreed_position(|| self.block_position()).await
+    }
+
+    /// One reading of the blocks and the editor around them.
+    async fn block_position(&self) -> PlatformResult<Option<FieldPosition>> {
         let layout = self.measure().await?;
         let positions = query_blocks(&self.blocks, |block| async {
             let (caret, selection) =
@@ -172,7 +202,10 @@ impl ChromiumField<'_> {
             Ok((caret.map_err(unavailable)?, selection?))
         })
         .await?;
-        layout.position(positions)
+        let editor_selected = text_selection(&self.editor)
+            .await?
+            .is_some_and(|(start, end)| start != end);
+        layout.position(positions, editor_selected)
     }
 
     pub(crate) async fn read(&self, range: Range<usize>) -> PlatformResult<String> {
@@ -336,7 +369,14 @@ impl BlockLayout {
             .ok_or(PlatformError::Unsupported)
     }
 
-    fn position(&self, positions: Vec<(i32, Option<(i32, i32)>)>) -> PlatformResult<FieldPosition> {
+    /// The field's caret and selection from each block's own. `editor_selected` says that
+    /// the editor around the blocks reports a selection. `None` means it does but no
+    /// block holds any of it.
+    fn position(
+        &self,
+        positions: Vec<(i32, Option<(i32, i32)>)>,
+        editor_selected: bool,
+    ) -> PlatformResult<Option<FieldPosition>> {
         let mut caret = None;
         let mut selection: Option<Range<usize>> = None;
         for (block, (offset, selected)) in self.blocks.iter().zip(positions) {
@@ -359,11 +399,15 @@ impl BlockLayout {
                 }
             }
         }
-        Ok(FieldPosition {
+        let selection = selection.filter(|span| !span.is_empty());
+        if editor_selected && selection.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(FieldPosition {
             count: self.count,
             caret: caret.ok_or(PlatformError::Changed)?,
-            selection: selection.filter(|span| !span.is_empty()),
-        })
+            selection,
+        }))
     }
 }
 
@@ -439,7 +483,8 @@ mod tests {
     #[test]
     fn a_caret_in_the_last_block_is_counted_from_the_start_of_the_field() {
         let position = three_blocks()
-            .position(vec![(-1, None), (-1, None), (5, None)])
+            .position(vec![(-1, None), (-1, None), (5, None)], false)
+            .unwrap()
             .unwrap();
         assert_eq!(position.count, 23);
         assert_eq!(position.caret, 14);
@@ -449,11 +494,11 @@ mod tests {
     #[test]
     fn a_selection_across_blocks_is_one_span_of_the_field() {
         let position = three_blocks()
-            .position(vec![
-                (-1, Some((4, 7))),
-                (-1, Some((0, 0))),
-                (3, Some((0, 3))),
-            ])
+            .position(
+                vec![(-1, Some((4, 7))), (-1, Some((0, 0))), (3, Some((0, 3)))],
+                true,
+            )
+            .unwrap()
             .unwrap();
         assert_eq!(position.selection, Some(4..12));
         assert_eq!(position.caret, 12);
@@ -461,8 +506,57 @@ mod tests {
 
     #[test]
     fn two_blocks_reporting_a_caret_mean_the_field_is_changing() {
-        let position = three_blocks().position(vec![(2, None), (-1, None), (5, None)]);
+        let position = three_blocks().position(vec![(2, None), (-1, None), (5, None)], false);
         assert_eq!(position.err(), Some(PlatformError::Changed));
+    }
+
+    #[test]
+    fn a_selection_that_only_the_editor_reports_is_not_read_as_a_caret() {
+        let layout = three_blocks();
+        // No block reports a selection, or only an empty one.
+        for positions in [
+            vec![(7, None), (-1, None), (-1, None)],
+            vec![(7, Some((7, 7))), (-1, None), (-1, None)],
+        ] {
+            assert!(
+                matches!(layout.position(positions.clone(), true), Ok(None)),
+                "{positions:?}"
+            );
+            let caret = layout.position(positions, false).unwrap().unwrap();
+            assert_eq!((caret.caret, caret.selection), (7, None));
+        }
+    }
+
+    /// A reading of a three block field, with the editor's selection held by a block
+    /// or by none.
+    fn reading(held: bool) -> PlatformResult<Option<FieldPosition>> {
+        let selected = held.then_some((0, 3));
+        three_blocks().position(vec![(3, selected), (-1, None), (-1, None)], true)
+    }
+
+    #[tokio::test]
+    async fn a_selection_that_stays_in_no_block_refuses_the_field() {
+        let mut reads = 0;
+        let position = agreed_position(|| {
+            reads += 1;
+            std::future::ready(reading(false))
+        })
+        .await;
+        assert_eq!(position.err(), Some(PlatformError::Changed));
+        assert_eq!(reads, SELECTION_ATTEMPTS);
+    }
+
+    #[tokio::test]
+    async fn a_selection_that_is_still_moving_is_read_again() {
+        let mut reads = 0;
+        let position = agreed_position(|| {
+            reads += 1;
+            std::future::ready(reading(reads == 3))
+        })
+        .await
+        .unwrap();
+        assert_eq!(position.selection, Some(0..3));
+        assert_eq!(reads, 3);
     }
 
     #[test]

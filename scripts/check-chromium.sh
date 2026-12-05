@@ -23,6 +23,7 @@
 #   * a deletion-only Correction is one native undo step after the four-second window
 #   * Corrections in a rich editor keep the formatting between them
 #   * Fix and undo cover multiple paragraphs with a caret or a selection across blocks
+#   * Fix changes nothing when only the break between two paragraphs is selected
 #   * a field of more than 4000 bytes: only the text near the caret is corrected, and the
 #     capsule says "Only part of this field was checked"
 # With GRAM_CHECK_ELECTRON=<electron binary> it also runs an Electron window (the stand-in
@@ -154,6 +155,9 @@ cat >"$scratch/page.html" <<'HTML'
       if (selection === 'across') {
         getSelection().setBaseAndExtent(first.firstChild, first.firstChild.data.indexOf("teh"),
           second.firstChild, second.firstChild.length);
+      } else if (selection === 'break') {
+        getSelection().setBaseAndExtent(first.lastChild, first.lastChild.length,
+          second.firstChild, 0);
       } else {
         getSelection().collapse(second.firstChild, second.firstChild.length);
       }
@@ -379,6 +383,26 @@ check_blocks() {
     pass "$kind: Fix and gram undo worked across paragraphs with $description."
 }
 
+# Only the break between two paragraphs is selected: no block holds any of the selection,
+# so Fix must not treat it as a caret and correct text around it.
+check_break() {
+    local kind=$1
+    local original_blocks="T:I can recieve it. teh first cargo check and recieve it.|$original here.|code=cargo check|link=https://example.test/"
+    launch_page "$kind" blocks:break
+    wait_for_title "$original_blocks"
+    local commits status=0
+    commits=$(rg -c 'member=GuardedCommit' "$scratch/addon-bus" || true)
+    "$gram" trigger fix >"$scratch/reply" 2>&1 || status=$?
+    sleep 1
+    [[ $(window_title) == "$original_blocks" ]] ||
+        fail "$kind: Fix edited text outside a selected paragraph break: $(window_title)"
+    [[ $(rg -c 'member=GuardedCommit' "$scratch/addon-bus" || true) == "$commits" ]] ||
+        fail "$kind: Fix sent an edit while only a paragraph break was selected."
+    ((status != 0)) && rg -q 'Text changed' "$scratch/reply" ||
+        fail "$kind: unexpected reply for a selected paragraph break: $(<"$scratch/reply")"
+    pass "$kind: Fix changed nothing while only a paragraph break was selected."
+}
+
 check_bigdom() {
     local kind=$1
     launch_page "$kind" bigdom
@@ -415,6 +439,7 @@ run_kind() {
     check_rich "$1"
     check_blocks "$1" caret
     check_blocks "$1" across
+    check_break "$1"
     check_bigdom "$1"
     check_long "$1"
     stop_app
