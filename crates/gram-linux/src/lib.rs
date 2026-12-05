@@ -703,7 +703,7 @@ const CARET_DEADLINE: Duration = Duration::from_millis(300);
 
 /// Whether to ask for the caret of a field that has bounds. Short fields skip the extra
 /// calls. Chromium and Electron measure character extents from another origin than field
-/// bounds, so their fields keep the bounds until GRAM-89 normalises the two.
+/// bounds, so their fields keep the bounds until #20 normalises the two.
 fn wants_caret(chromium: bool, bounds: ScreenRect, window: ScreenRect) -> bool {
     !chromium && bounds.height * 3.0 >= window.height
 }
