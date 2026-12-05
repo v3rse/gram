@@ -1,7 +1,11 @@
 //! Chromium exposes block editors as a focused node with one U+FFFC per child.
 //! Use each block's Text interface for real offsets and join the blocks for the core.
 
-use std::{future::Future, ops::Range};
+use std::{
+    future::Future,
+    ops::Range,
+    sync::{Arc, Mutex},
+};
 
 use atspi_proxies::{Interface, common::object_ref::ObjectRefOwned, text::TextProxy};
 use futures::future::try_join_all;
@@ -99,6 +103,7 @@ impl Atspi {
             field,
             editor,
             blocks,
+            layout: Mutex::default(),
         })
     }
 }
@@ -109,6 +114,9 @@ pub(crate) struct ChromiumField<'a> {
     field: &'a Field,
     editor: TextProxy<'a>,
     blocks: Vec<TextProxy<'a>>,
+    /// Measuring asks every block for its length, so `position` measures and the
+    /// reads of that snapshot or check share the result.
+    layout: Mutex<Option<Arc<BlockLayout>>>,
 }
 
 impl ChromiumField<'_> {
@@ -135,20 +143,29 @@ impl ChromiumField<'_> {
         Ok(snapshot)
     }
 
-    async fn layout(&self) -> PlatformResult<BlockLayout> {
+    /// Read every block's length now, and keep it for the reads that follow.
+    async fn measure(&self) -> PlatformResult<Arc<BlockLayout>> {
         let lengths = query_blocks(&self.blocks, |block| async {
             let count = block.character_count().await.map_err(unavailable)?;
             usize::try_from(count).map_err(|_| PlatformError::Changed)
         })
         .await?;
-        Ok(BlockLayout::new(lengths))
+        let layout = Arc::new(BlockLayout::new(lengths));
+        *self.measured() = Some(layout.clone());
+        Ok(layout)
+    }
+
+    fn measured(&self) -> std::sync::MutexGuard<'_, Option<Arc<BlockLayout>>> {
+        self.layout
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
     }
 
     pub(crate) async fn position(&self) -> PlatformResult<FieldPosition> {
         if self.blocks.is_empty() {
             return field_position(&self.editor).await;
         }
-        let layout = self.layout().await?;
+        let layout = self.measure().await?;
         let positions = query_blocks(&self.blocks, |block| async {
             let (caret, selection) =
                 futures::future::join(block.caret_offset(), text_selection(block)).await;
@@ -162,34 +179,38 @@ impl ChromiumField<'_> {
         if self.blocks.is_empty() {
             return read_range(&self.editor, range).await;
         }
-        let layout = self.layout().await?;
-        if range.start > range.end || range.end > layout.count {
-            return Err(PlatformError::Changed);
-        }
-        let mut text = String::new();
-        for (index, block) in layout.blocks.iter().enumerate() {
-            let start = range.start.max(block.start);
-            let end = range.end.min(block.end);
-            if start < end {
-                let part =
-                    read_range(&self.blocks[index], start - block.start..end - block.start).await?;
-                if part.chars().count() != end - start {
-                    return Err(PlatformError::Changed);
-                }
-                text.push_str(&part);
+        let known = self.measured().clone();
+        let layout = match known {
+            Some(layout) => layout,
+            None => self.measure().await?,
+        };
+        let pieces = layout.pieces(range)?;
+        let texts = query_blocks(&pieces, |piece| async {
+            if piece.local.is_empty() {
+                return Ok(String::new());
             }
-            if index + 1 < self.blocks.len() && range.contains(&block.end) {
-                text.push('\n');
+            let text = read_range(&self.blocks[piece.block], piece.local.clone()).await?;
+            if text.chars().count() != piece.local.len() {
+                return Err(PlatformError::Changed);
+            }
+            Ok(text)
+        })
+        .await?;
+        let mut joined = String::new();
+        for (piece, text) in pieces.iter().zip(texts) {
+            joined.push_str(&text);
+            if piece.line_break {
+                joined.push('\n');
             }
         }
-        Ok(text)
+        Ok(joined)
     }
 
     pub(crate) async fn select(&self, range: Range<usize>) -> PlatformResult<()> {
         if self.blocks.is_empty() {
             return select(&self.editor, range).await;
         }
-        let layout = self.layout().await?;
+        let layout = self.measure().await?;
         let (index, block) = layout.owner(&range)?;
         self.verify_structure().await?;
         if !self
@@ -208,6 +229,7 @@ impl ChromiumField<'_> {
 
     /// The add-on can match one block against the input method's surrounding text,
     /// even when the accessibility text for that block has inline objects.
+    /// The blocks are measured again here: this is the last look before the commit.
     pub(crate) async fn commit_request<'r>(
         &self,
         request: &CommitRequest<'r>,
@@ -218,14 +240,71 @@ impl ChromiumField<'_> {
                 ..*request
             });
         }
-        let layout = self.layout().await?;
-        if request.count != layout.count {
+        self.measure().await?.project(request)
+    }
+}
+
+/// The part of one block that a read of the joined field covers.
+#[derive(Debug, PartialEq)]
+struct Piece {
+    block: usize,
+    /// Characters within the block.
+    local: Range<usize>,
+    /// The read also covers the line break that follows the block.
+    line_break: bool,
+}
+
+struct BlockLayout {
+    blocks: Vec<Range<usize>>,
+    count: usize,
+}
+
+impl BlockLayout {
+    fn new(lengths: Vec<usize>) -> Self {
+        let mut count = 0;
+        let blocks = lengths
+            .into_iter()
+            .enumerate()
+            .map(|(index, len)| {
+                let start = count + usize::from(index > 0);
+                count = start + len;
+                start..count
+            })
+            .collect();
+        Self { blocks, count }
+    }
+
+    fn pieces(&self, range: Range<usize>) -> PlatformResult<Vec<Piece>> {
+        if range.start > range.end || range.end > self.count {
+            return Err(PlatformError::Changed);
+        }
+        Ok(self
+            .blocks
+            .iter()
+            .enumerate()
+            .filter_map(|(index, block)| {
+                let start = range.start.clamp(block.start, block.end);
+                let end = range.end.clamp(block.start, block.end);
+                let line_break = index + 1 < self.blocks.len() && range.contains(&block.end);
+                (start < end || line_break).then(|| Piece {
+                    block: index,
+                    local: start - block.start..end - block.start,
+                    line_break,
+                })
+            })
+            .collect())
+    }
+
+    /// Turn a commit on the joined field into one on the block that owns the edit,
+    /// with the part of the expected text that lies in that block.
+    fn project<'r>(&self, request: &CommitRequest<'r>) -> PlatformResult<CommitRequest<'r>> {
+        if request.count != self.count {
             return Err(PlatformError::Changed);
         }
         if request.replacement.contains(['\n', '\u{fffc}']) {
             return Err(PlatformError::Unsupported);
         }
-        let (_, block) = layout.owner(&request.range)?;
+        let (_, block) = self.owner(&request.range)?;
         let window_start = block.start.max(request.start);
         let window_end = block
             .end
@@ -247,27 +326,6 @@ impl ChromiumField<'_> {
             expected: &request.expected[byte(window_start)..byte(window_end)],
             ..*request
         })
-    }
-}
-
-struct BlockLayout {
-    blocks: Vec<Range<usize>>,
-    count: usize,
-}
-
-impl BlockLayout {
-    fn new(lengths: Vec<usize>) -> Self {
-        let mut count = 0;
-        let blocks = lengths
-            .into_iter()
-            .enumerate()
-            .map(|(index, len)| {
-                let start = count + usize::from(index > 0);
-                count = start + len;
-                start..count
-            })
-            .collect();
-        Self { blocks, count }
     }
 
     fn owner(&self, range: &Range<usize>) -> PlatformResult<(usize, &Range<usize>)> {
@@ -306,5 +364,180 @@ impl BlockLayout {
             caret: caret.ok_or(PlatformError::Changed)?,
             selection: selection.filter(|span| !span.is_empty()),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// "teh dog", an empty paragraph, then "and recieve it":
+    /// blocks 0..7, 8..8 and 9..23 of the joined field.
+    fn three_blocks() -> BlockLayout {
+        BlockLayout::new(vec![7, 0, 14])
+    }
+
+    const JOINED: &str = "teh dog\n\nand recieve it";
+
+    fn request<'a>(
+        range: Range<usize>,
+        start: usize,
+        expected: &'a str,
+        replacement: &'a str,
+    ) -> CommitRequest<'a> {
+        CommitRequest {
+            token: 3,
+            min_revision: 4,
+            count: 23,
+            start,
+            range,
+            expected,
+            replacement,
+        }
+    }
+
+    /// The projected range, block length, window start and window text.
+    fn projected(
+        layout: &BlockLayout,
+        request: &CommitRequest<'_>,
+    ) -> PlatformResult<(Range<usize>, usize, usize, String)> {
+        layout
+            .project(request)
+            .map(|block| (block.range, block.count, block.start, block.expected.into()))
+    }
+
+    #[test]
+    fn blocks_are_joined_with_one_line_break_even_when_one_is_empty() {
+        let layout = three_blocks();
+        assert_eq!(layout.blocks, [0..7, 8..8, 9..23]);
+        assert_eq!(layout.count, 23);
+        assert_eq!(layout.count, JOINED.chars().count());
+    }
+
+    #[test]
+    fn a_read_takes_each_blocks_part_and_the_line_breaks_between() {
+        let piece = |block, local, line_break| Piece {
+            block,
+            local,
+            line_break,
+        };
+        let layout = three_blocks();
+        assert_eq!(
+            layout.pieces(4..12),
+            Ok(vec![
+                piece(0, 4..7, true),
+                piece(1, 0..0, true),
+                piece(2, 0..3, false),
+            ])
+        );
+        assert_eq!(layout.pieces(7..8), Ok(vec![piece(0, 7..7, true)]));
+        assert_eq!(layout.pieces(9..23), Ok(vec![piece(2, 0..14, false)]));
+        assert_eq!(layout.pieces(7..7), Ok(Vec::new()));
+        assert_eq!(layout.pieces(9..24), Err(PlatformError::Changed));
+    }
+
+    #[test]
+    fn a_caret_in_the_last_block_is_counted_from_the_start_of_the_field() {
+        let position = three_blocks()
+            .position(vec![(-1, None), (-1, None), (5, None)])
+            .unwrap();
+        assert_eq!(position.count, 23);
+        assert_eq!(position.caret, 14);
+        assert_eq!(position.selection, None);
+    }
+
+    #[test]
+    fn a_selection_across_blocks_is_one_span_of_the_field() {
+        let position = three_blocks()
+            .position(vec![
+                (-1, Some((4, 7))),
+                (-1, Some((0, 0))),
+                (3, Some((0, 3))),
+            ])
+            .unwrap();
+        assert_eq!(position.selection, Some(4..12));
+        assert_eq!(position.caret, 12);
+    }
+
+    #[test]
+    fn two_blocks_reporting_a_caret_mean_the_field_is_changing() {
+        let position = three_blocks().position(vec![(2, None), (-1, None), (5, None)]);
+        assert_eq!(position.err(), Some(PlatformError::Changed));
+    }
+
+    #[test]
+    fn an_insertion_goes_to_the_block_on_its_side_of_the_line_break() {
+        let layout = three_blocks();
+        assert_eq!(
+            projected(&layout, &request(7..7, 0, JOINED, "s")),
+            Ok((7..7, 7, 0, "teh dog".into()))
+        );
+        assert_eq!(
+            projected(&layout, &request(8..8, 0, JOINED, "s")),
+            Ok((0..0, 0, 0, String::new()))
+        );
+        assert_eq!(
+            projected(&layout, &request(9..9, 0, JOINED, "s")),
+            Ok((0..0, 14, 0, "and recieve it".into()))
+        );
+    }
+
+    #[test]
+    fn an_edit_in_a_later_block_is_moved_to_that_blocks_offsets() {
+        let block = three_blocks()
+            .project(&request(13..20, 0, JOINED, "receive"))
+            .unwrap();
+        assert_eq!(block.range, 4..11);
+        assert_eq!(&block.expected[4..11], "recieve");
+        assert_eq!(
+            (block.token, block.min_revision, block.replacement),
+            (3, 4, "receive")
+        );
+    }
+
+    #[test]
+    fn an_edit_across_blocks_or_adding_a_line_break_is_unsupported() {
+        let layout = three_blocks();
+        for (range, replacement) in [(4..11, "x"), (7..8, ""), (0..3, "the\n")] {
+            assert_eq!(
+                projected(&layout, &request(range.clone(), 0, JOINED, replacement)),
+                Err(PlatformError::Unsupported),
+                "{range:?} -> {replacement:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_edit_on_a_field_whose_length_changed_is_refused() {
+        let mut stale = request(0..3, 0, JOINED, "the");
+        stale.count = 22;
+        assert_eq!(
+            projected(&three_blocks(), &stale),
+            Err(PlatformError::Changed)
+        );
+    }
+
+    #[test]
+    fn a_clipped_window_is_cut_at_character_boundaries() {
+        // Blocks "café 😀 teh" and "naïve 😀 dog"; the window starts at "fé" and
+        // ends inside the second block.
+        let layout = BlockLayout::new(vec![10, 11]);
+        let window = "fé 😀 teh\nnaïve 😀 do";
+        let mut first = request(7..10, 2, window, "the");
+        first.count = 22;
+        assert_eq!(
+            projected(&layout, &first),
+            Ok((7..10, 10, 2, "fé 😀 teh".into()))
+        );
+        let mut second = request(19..21, 2, window, "Do");
+        second.count = 22;
+        assert_eq!(
+            projected(&layout, &second),
+            Ok((8..10, 11, 0, "naïve 😀 do".into()))
+        );
+        // The window does not reach the end of this edit.
+        let mut outside = request(19..22, 2, window, "Dog");
+        outside.count = 22;
+        assert_eq!(projected(&layout, &outside), Err(PlatformError::Changed));
     }
 }
