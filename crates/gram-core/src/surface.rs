@@ -106,7 +106,6 @@ impl SurfaceState {
                 partial,
                 interrupted,
                 skipped,
-                undo_key,
                 ..
             } => {
                 let mut label = format!("{} fixed", changes.len());
@@ -120,14 +119,11 @@ impl SurfaceState {
                     label.push_str(" · ");
                     label.push_str(PARTIAL_CHECK);
                 }
-                label.push_str(" · ");
-                label.push_str(undo_key);
-                label.push_str(" undo");
                 label.into()
             }
             Self::Review { card, .. } => format!("Review {}/{}", card.index + 1, card.total).into(),
             Self::Rewrite { .. } => "Rewrite".into(),
-            Self::Rewritten { undo_key, .. } => format!("Rewritten · {undo_key} undo").into(),
+            Self::Rewritten { .. } => "Rewritten".into(),
             Self::ToFix { count, hotkey, .. } => format!("{count} to fix · {hotkey}").into(),
             Self::Notice { notice, .. } => match notice {
                 Notice::TextChanged => PlatformError::Changed.message().into(),
@@ -166,7 +162,9 @@ impl SurfaceState {
         })
     }
 
-    /// The label as the error capsule draws it: the reason, then how to retry.
+    /// The label a capsule draws on screen: the undo cue for an Apply or Rewrite, and the
+    /// retry key for an error. `label()` stays cue-free so the CLI reply and the `surface:`
+    /// log line carry only the outcome.
     pub fn capsule_label(&self) -> Option<Cow<'_, str>> {
         let label = self.label()?;
         Some(match self {
@@ -174,6 +172,8 @@ impl SurfaceState {
                 hotkey: Some(hotkey),
                 ..
             } => format!("{label} · {hotkey} retry").into(),
+            Self::Applied { undo_key, .. } => format!("{label} · {undo_key} undo").into(),
+            Self::Rewritten { undo_key, .. } => format!("{label} · {undo_key} undo").into(),
             _ => label,
         })
     }
@@ -369,7 +369,9 @@ impl SurfacePlacement {
         let width = width.clamp(capsule.width, self.work_area.width.max(capsule.width));
         let right = capsule.right();
         capsule.x = (right - width).max(self.work_area.x);
-        capsule.width = right - capsule.x;
+        // When the left edge hits the work area, keep the full width instead of
+        // shrinking the capsule (which would cut a label like the undo cue).
+        capsule.width = width.min(self.work_area.right() - capsule.x);
         self
     }
 
@@ -412,17 +414,40 @@ impl SurfacePlacement {
     /// is the anchor, and without a caret the bottom centre of the window.
     /// `visible_bounds` of `None` always means the field is out of sight, even
     /// when there is neither a bounds nor a caret to anchor to.
+    ///
+    /// A tall field (more than half the window's height) with a known caret
+    /// anchors to the caret, so the surfaces stay near the text being edited.
+    /// A field with no room beside it and no usable caret gets the window's
+    /// bottom centre. Both may cover some of the field's own lines.
     pub fn for_field(geometry: FieldGeometry) -> Option<Self> {
         let usable = geometry.window.intersection(geometry.work_area)?;
-        let target = if geometry.bounds.is_some() {
-            Target::Field(geometry.visible_bounds?.intersection(usable)?)
-        } else if geometry.caret.is_some() {
-            Target::Caret(geometry.visible_bounds?.intersection(usable)?)
-        } else {
-            geometry.visible_bounds?;
-            Target::WindowBottom
+        let visible = geometry.visible_bounds?;
+        let place = |target| Self::beside(target, usable, geometry.work_area);
+        if geometry.bounds.is_none() {
+            return match geometry.caret {
+                Some(_) => place(Target::Caret(visible.intersection(usable)?)),
+                None => place(Target::WindowBottom),
+            };
+        }
+        let field = visible.intersection(usable)?;
+        let at_caret = || {
+            let mut caret = geometry.caret?;
+            // A caret may be reported with no width, which would intersect nothing.
+            caret.width = caret.width.max(1.0);
+            let mut placed = place(Target::Caret(caret.intersection(field)?))?;
+            // A caret at the start of a line must not squeeze the cards: they
+            // keep the room the field itself would give them.
+            let roomy = (field.x + CARD_MAX_WIDTH).min(field.right());
+            placed.card_slot.right = placed.card_slot.right.max(roomy);
+            Some(placed)
         };
-        Self::beside(target, usable, geometry.work_area)
+        let beside_field = || place(Target::Field(field));
+        let near = if field.height > usable.height / 2.0 {
+            at_caret().or_else(beside_field)
+        } else {
+            beside_field().or_else(at_caret)
+        };
+        near.or_else(|| place(Target::WindowBottom))
     }
 
     fn beside(target: Target, usable: ScreenRect, work_area: ScreenRect) -> Option<Self> {

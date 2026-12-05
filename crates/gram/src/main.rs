@@ -1325,7 +1325,7 @@ mod tests {
         };
         assert_eq!(
             fix_outcome(&applied),
-            Some((true, "0 fixed · 2 skipped · Ctrl+Z undo".into()))
+            Some((true, "0 fixed · 2 skipped".into()))
         );
     }
 

@@ -11,7 +11,7 @@ pub(crate) struct Measured<'a> {
     pub(crate) window_output: i64,
     pub(crate) outputs: &'a [Output],
     pub(crate) bounds: Option<ScreenRect>,
-    /// Only measured when `bounds` is unknown.
+    /// Only measured when `bounds` is unknown or tall for the window.
     pub(crate) caret: Option<ScreenRect>,
     /// False when the app says the field is not on screen.
     pub(crate) showing: bool,

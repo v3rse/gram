@@ -1567,6 +1567,10 @@ impl<H: SetupHost, C: Consent> PlatformAdapter for SetupAdapter<H, C> {
         Err(PlatformError::Unsupported)
     }
 
+    fn undo_label(&self) -> String {
+        "Ctrl+Z".to_owned()
+    }
+
     async fn can_catch_keys(&self, _: &FieldId) -> PlatformResult<bool> {
         Err(PlatformError::Unsupported)
     }

@@ -43,8 +43,8 @@ const FRAME: Duration = Duration::from_millis(16);
 const ENTRANCE: f32 = 0.30;
 const FADE: f32 = 0.11;
 const KEEP_WARM: Duration = Duration::from_secs(5 * 60);
-/// One pass of the warm sweep that announces an Always-on result.
-const SWEEP: f32 = 0.9;
+/// How long the ready orb pulses before it hands off to the capsule.
+const PULSE: f32 = 0.9;
 
 static OPEN_SETTINGS: Mutex<Option<bool>> = Mutex::new(None);
 static SETTINGS_OPEN: AtomicBool = AtomicBool::new(false);
@@ -208,7 +208,7 @@ impl Shell {
                 card,
                 ..
             } => {
-                let label = state.label().unwrap().into_owned();
+                let label = state.capsule_label().unwrap().into_owned();
                 (
                     // The partial-field note makes this label longer than the default capsule.
                     placement.with_capsule_width(label_width(&label)),
@@ -236,8 +236,12 @@ impl Shell {
             SurfaceState::Rewritten { placement, .. } => {
                 let mut placement = *placement;
                 placement.orb = None;
-                let label = state.label().unwrap().into_owned();
-                (placement, Mode::Capsule(label, Tone::Notice))
+                let label = state.capsule_label().unwrap().into_owned();
+                // "Rewritten · Ctrl+Z undo" is wider than the default capsule.
+                (
+                    placement.with_capsule_width(label_width(&label)),
+                    Mode::Capsule(label, Tone::Notice),
+                )
             }
             SurfaceState::Error { .. } | SurfaceState::Notice { .. } => {
                 let label = state.capsule_label().unwrap().into_owned();
@@ -305,7 +309,7 @@ impl Shell {
         self.overlay.set_placement(Some(canvas));
         self.overlay.update(move |visual, tx| {
             visual.layout = Some(layout);
-            // A later Always-on check only changes the count: no second sweep.
+            // A later Always-on check only changes the count: no second pulse.
             if let (Mode::Found(shown), Mode::Found(label)) = (&mut visual.mode, &mode) {
                 shown.clone_from(label);
                 return;
@@ -529,7 +533,7 @@ enum Mode {
     Capsule(String, Tone),
     /// A capsule on its way out.
     FadingCapsule(String, Tone),
-    /// Always-on found Corrections: one warm sweep, then the capsule.
+    /// Always-on found Corrections: one warm pulse, then the capsule.
     Found(String),
 }
 
@@ -602,29 +606,29 @@ impl Compositor<Visual> for DrawRenderer {
 
 impl Visual {
     /// When the capsule has finished its entrance. A field too narrow for the orb
-    /// skips the sweep.
+    /// skips the pulse.
     fn found_settled(&self) -> f32 {
-        self.sweep() + ENTRANCE
+        self.pulse() + ENTRANCE
     }
 
-    fn sweep(&self) -> f32 {
+    fn pulse(&self) -> f32 {
         if self
             .layout
             .as_ref()
             .is_some_and(|layout| layout.orb.is_some())
         {
-            SWEEP
+            PULSE
         } else {
             0.0
         }
     }
 
-    /// Whether the last drawn frame showed the `Found` capsule, or only the sweep.
+    /// Whether the last drawn frame showed the `Found` capsule, or only the pulse.
     /// Uses the same `elapsed` that `view` draws from, so a late frame can't make
     /// dismissal fade in a capsule that never reached the screen. Once the capsule
-    /// settles, `animate` stops updating `elapsed` at a value past the sweep.
+    /// settles, `animate` stops updating `elapsed` at a value past the pulse.
     fn capsule_showing(&self) -> bool {
-        self.started.is_some() && self.elapsed >= self.sweep()
+        self.started.is_some() && self.elapsed >= self.pulse()
     }
 
     fn set_mode(&mut self, mode: Mode) {
@@ -666,7 +670,7 @@ impl Visual {
                 self.set_mode(Mode::FadingCapsule(label, Tone::Warm));
                 FRAME
             }
-            // No capsule has appeared during the sweep, so clear the orb directly
+            // No capsule has appeared during the pulse, so clear the orb directly
             // instead of fading in a capsule that was never seen.
             Mode::Busy | Mode::Found(_) | Mode::Rewrite(..) => {
                 self.set_mode(Mode::Blank);
@@ -723,18 +727,18 @@ fn view(visual: &Visual, _: &mut Cx<Visual>) -> El {
     let Some(layout) = &visual.layout else {
         return el();
     };
+    let pulse = visual.pulse();
     match &visual.mode {
         Mode::Blank => el(),
-        Mode::Busy => el().children(
-            layout
-                .orb
-                .map(|rect| orb(rect, OrbKind::Busy, visual.elapsed)),
-        ),
+        Mode::Busy => match orb_frame(&visual.mode, layout, visual.elapsed, pulse) {
+            Some((rect, kind)) => el().children([orb(rect, kind, visual.elapsed)]),
+            None => el(),
+        },
         Mode::Applied(flash) => flash_view(layout, flash, entrance_scale(visual.elapsed), 1.0),
         Mode::Rewrite(card, streaming) => {
-            let status = match (streaming, layout.orb) {
-                (true, Some(rect)) => orb(rect, OrbKind::Streaming, visual.elapsed),
-                _ => capsule(layout.capsule, "Rewrite", Some(Tone::Blue)),
+            let status = match orb_frame(&visual.mode, layout, visual.elapsed, pulse) {
+                Some((rect, kind)) => orb(rect, kind, visual.elapsed),
+                None => capsule(layout.capsule, "Rewrite", Some(Tone::Blue)),
             };
             let opens_upward = layout.card.is_some_and(|rect| rect.y < layout.capsule.y);
             el().child(status).children(layout.card.map(|rect| {
@@ -747,14 +751,13 @@ fn view(visual: &Visual, _: &mut Cx<Visual>) -> El {
             capsule(layout.capsule, label, Some(*tone)).scale(entrance_scale(visual.elapsed)),
         ),
         Mode::Found(label) => {
-            let sweep = visual.sweep();
             let t = visual.elapsed;
-            if t < sweep {
+            if let Some((rect, kind)) = orb_frame(&visual.mode, layout, t, pulse) {
                 // The warm orb pulses once before handing off to the capsule.
-                return el().children(layout.orb.map(|rect| orb(rect, OrbKind::Ready, t)));
+                return el().children([orb(rect, kind, t)]);
             }
             el().child(
-                capsule(layout.capsule, label, Some(Tone::Warm)).scale(entrance_scale(t - sweep)),
+                capsule(layout.capsule, label, Some(Tone::Warm)).scale(entrance_scale(t - pulse)),
             )
         }
         Mode::FadingCapsule(label, tone) => el().child(
@@ -1089,6 +1092,24 @@ fn orb_with_motion(rect: ScreenRect, kind: OrbKind, elapsed: f32, reduced_motion
     }))
 }
 
+/// The pixelated orb a frame draws, when the mode shows one: its slot and state.
+/// Frames that show only a capsule or a card (Applied, Rewritten, a completed
+/// Rewrite, a settled `Found`) return `None`.
+fn orb_frame(
+    mode: &Mode,
+    layout: &Layout,
+    elapsed: f32,
+    pulse: f32,
+) -> Option<(ScreenRect, OrbKind)> {
+    let slot = layout.orb?;
+    match mode {
+        Mode::Busy => Some((slot, OrbKind::Busy)),
+        Mode::Rewrite(_, true) => Some((slot, OrbKind::Streaming)),
+        Mode::Found(_) if elapsed < pulse => Some((slot, OrbKind::Ready)),
+        _ => None,
+    }
+}
+
 /// The orb's glow in `[0, 1]`. Busy and Ready breathe slowly; Streaming shimmers a touch
 /// quicker so it reads as active. Reduced motion collapses to a single calm pulse.
 fn orb_glow(kind: OrbKind, elapsed: f32, reduced_motion: bool) -> f32 {
@@ -1235,16 +1256,156 @@ mod tests {
         );
     }
 
-    /// A `Found` surface started `sweep_ago` (wall clock) whose last drawn frame was at
+    #[test]
+    fn the_orb_frame_state_machine_maps_modes_to_orb_states() {
+        use gram_core::{CardKind, RewriteCard};
+
+        let slot = rect(10.0, 10.0, 20.0, 20.0);
+        let capsule = rect(0.0, 0.0, 96.0, 22.0);
+        let with_orb = Layout {
+            capsule,
+            orb: Some(slot),
+            card: None,
+        };
+        let no_orb = Layout {
+            capsule,
+            orb: None,
+            card: None,
+        };
+        let flash = Flash {
+            label: String::new(),
+            card: None,
+            rows: Vec::new(),
+            more: 0,
+        };
+        let card = RewriteCard {
+            frame: SurfaceFrame::new(),
+            kind: CardKind::Preview,
+            rect: capsule,
+            text: String::new(),
+            page: 1,
+            pages: 1,
+            tone: gram_core::Tone::Concise,
+            capped: false,
+            catches_keys: true,
+        };
+
+        // Busy and streaming draw the orb, and a fresh Found draws the ready pulse.
+        assert_eq!(
+            orb_frame(&Mode::Busy, &with_orb, 0.0, PULSE),
+            Some((slot, OrbKind::Busy))
+        );
+        assert_eq!(
+            orb_frame(
+                &Mode::Rewrite(Box::new(card.clone()), true),
+                &with_orb,
+                0.0,
+                PULSE
+            ),
+            Some((slot, OrbKind::Streaming))
+        );
+        assert_eq!(
+            orb_frame(&Mode::Found(String::new()), &with_orb, PULSE - 0.1, PULSE),
+            Some((slot, OrbKind::Ready))
+        );
+        // A settled Found, Applied and Rewritten draw a capsule, not an orb.
+        assert_eq!(
+            orb_frame(&Mode::Found(String::new()), &with_orb, PULSE, PULSE),
+            None
+        );
+        assert_eq!(
+            orb_frame(
+                &Mode::Applied(Box::new(flash.clone())),
+                &with_orb,
+                0.0,
+                PULSE
+            ),
+            None
+        );
+        assert_eq!(
+            orb_frame(
+                &Mode::Capsule("Rewritten".into(), Tone::Notice),
+                &with_orb,
+                0.0,
+                PULSE
+            ),
+            None
+        );
+        // A field too narrow for the orb has no slot, so Busy draws nothing either.
+        assert_eq!(orb_frame(&Mode::Busy, &no_orb, 0.0, PULSE), None);
+    }
+
+    #[test]
+    fn the_rewritten_capsule_is_as_wide_as_its_undo_label() {
+        let area = rect(0.0, 0.0, 1000.0, 600.0);
+        let capsule = rect(800.0, 300.0, 96.0, 22.0);
+        let placement = SurfacePlacement {
+            work_area: area,
+            orb: None,
+            capsule,
+            card_slot: CardSlot {
+                right: 896.0,
+                left: 0.0,
+                above: false,
+                from_y: 322.0,
+                limit_y: 600.0,
+            },
+        };
+        let state = SurfaceState::Rewritten {
+            shown_at: std::time::Instant::now(),
+            placement,
+            undo_key: "Ctrl+Z".into(),
+        };
+        let label = state.capsule_label().unwrap().into_owned();
+        assert_eq!(label, "Rewritten · Ctrl+Z undo");
+        let wide = placement.with_capsule_width(label_width(&label));
+        assert!(wide.capsule.width >= label_width(&label) - 0.01);
+        assert!(wide.capsule.width > 96.0);
+    }
+
+    #[test]
+    fn a_capsule_at_the_work_area_edge_keeps_its_full_width() {
+        // A field at the work area's left edge has no room to widen leftward; the
+        // full label (the undo cue) must still fit instead of being cut.
+        let area = rect(0.0, 0.0, 600.0, 400.0);
+        let placement = SurfacePlacement {
+            work_area: area,
+            orb: None,
+            capsule: rect(0.0, 100.0, 96.0, 22.0),
+            card_slot: CardSlot {
+                right: 108.0,
+                left: 0.0,
+                above: false,
+                from_y: 122.0,
+                limit_y: 400.0,
+            },
+        };
+        let label = "2 fixed · Ctrl+Z undo";
+        let wide = placement.with_capsule_width(label_width(label));
+        assert!(
+            wide.capsule.width >= label_width(label) - 0.01,
+            "label is not cut"
+        );
+        assert!(
+            wide.capsule.width > 96.0,
+            "the capsule widens past the default"
+        );
+        assert!(
+            wide.capsule.x >= area.x,
+            "the capsule stays inside the work area"
+        );
+    }
+
+    /// A `Found` surface started `pulse_ago` (wall clock) whose last drawn frame was at
     /// `drawn` seconds.
-    fn found_drawn(sweep_ago: Duration, drawn: f32, orb: bool) -> Visual {
+    fn found_drawn(pulse_ago: Duration, drawn: f32, orb: bool) -> Visual {
         Visual {
             elapsed: drawn,
-            ..found(sweep_ago, orb)
+            ..found(pulse_ago, orb)
         }
     }
 
-    fn found(sweep_ago: Duration, orb: bool) -> Visual {
+    fn found(pulse_ago: Duration, orb: bool) -> Visual {
         let rect = ScreenRect {
             x: 0.0,
             y: 0.0,
@@ -1258,7 +1419,7 @@ mod tests {
                 card: None,
             }),
             mode: Mode::Found("1 to fix".into()),
-            started: Instant::now().checked_sub(sweep_ago),
+            started: Instant::now().checked_sub(pulse_ago),
             ..Visual::default()
         }
     }
@@ -1386,7 +1547,7 @@ mod tests {
     }
 
     #[test]
-    fn leaving_during_the_sweep_clears_without_showing_a_capsule() {
+    fn leaving_during_the_pulse_clears_without_showing_a_capsule() {
         let mut visual = found(Duration::from_millis(100), true);
         assert_eq!(visual.leave(), Some(KEEP_WARM));
         assert!(matches!(visual.mode, Mode::Blank));
@@ -1394,21 +1555,21 @@ mod tests {
 
     #[test]
     fn leaving_a_visible_capsule_fades_it() {
-        let mut visual = found_drawn(Duration::from_secs_f32(SWEEP + 0.1), SWEEP + 0.1, true);
+        let mut visual = found_drawn(Duration::from_secs_f32(PULSE + 0.1), PULSE + 0.1, true);
         assert_eq!(visual.leave(), Some(FRAME));
         assert!(matches!(visual.mode, Mode::FadingCapsule(..)));
     }
 
     #[test]
-    fn a_late_frame_that_still_showed_the_sweep_clears_without_a_capsule() {
-        // The wall clock is past the sweep, but the last frame drawn still showed it.
-        let mut visual = found_drawn(Duration::from_secs_f32(SWEEP + 0.3), SWEEP - 0.05, true);
+    fn a_late_frame_that_still_showed_the_pulse_clears_without_a_capsule() {
+        // The wall clock is past the pulse, but the last frame drawn still showed it.
+        let mut visual = found_drawn(Duration::from_secs_f32(PULSE + 0.3), PULSE - 0.05, true);
         assert_eq!(visual.leave(), Some(KEEP_WARM));
         assert!(matches!(visual.mode, Mode::Blank));
     }
 
     #[test]
-    fn a_field_too_narrow_for_the_orb_has_no_sweep_to_wait_for() {
+    fn a_field_too_narrow_for_the_orb_has_no_pulse_to_wait_for() {
         let mut visual = found(Duration::from_millis(10), false);
         assert_eq!(visual.leave(), Some(FRAME));
         assert!(matches!(visual.mode, Mode::FadingCapsule(..)));

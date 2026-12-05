@@ -96,7 +96,13 @@ fn previews_each_chunk_then_replaces_only_the_selection_and_can_undo() {
         Some("This is Too verbose!")
     );
     assert_eq!(
-        surfaces.lock().unwrap().last().unwrap().label().as_deref(),
+        surfaces
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .capsule_label()
+            .as_deref(),
         Some("Rewritten · Ctrl+Z undo")
     );
     clock.advance(Duration::from_millis(3999));
@@ -105,6 +111,44 @@ fn previews_each_chunk_then_replaces_only_the_selection_and_can_undo() {
     assert_eq!(
         adapter.field_text().as_deref(),
         Some("This is really long!")
+    );
+}
+
+#[test]
+fn the_rewritten_cue_uses_the_platform_undo_label() {
+    let mut field = placed("This is really long!");
+    field.selection = Some(8..19);
+    let adapter = FakePlatformAdapter::new(field);
+    adapter.set_undo_label("Cmd+Z");
+    let clock = FakeClock::default();
+    let mut core = Core::new(
+        adapter.clone(),
+        FakeCorrector::scripted(clock.clone(), []),
+        clock.clone(),
+    )
+    .with_rewriter(SelectedPassage);
+    let (send, receive) = mpsc::unbounded();
+    let surfaces = Mutex::new(Vec::new());
+    let mut run = pin!(core.run(receive, |state| surfaces.lock().unwrap().push(state)));
+
+    send.unbounded_send(Command::Trigger(Trigger::Rewrite))
+        .unwrap();
+    assert!(run.as_mut().now_or_never().is_none());
+    send.unbounded_send(Command::SurfaceDrawn(rewrite_frame(&surfaces)))
+        .unwrap();
+    assert!(run.as_mut().now_or_never().is_none());
+    assert!(adapter.press_key(CaughtKey::Enter));
+    assert!(run.as_mut().now_or_never().is_none());
+
+    assert_eq!(
+        surfaces
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .capsule_label()
+            .as_deref(),
+        Some("Rewritten · Cmd+Z undo")
     );
 }
 

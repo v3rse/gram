@@ -93,6 +93,8 @@ struct State {
     watchers: Vec<UnboundedSender<Invalidation>>,
     key_catch: Option<KeyCatch>,
     binds: HashMap<Trigger, String>,
+    /// The undo key label; `None` falls back to the platform default "Ctrl+Z".
+    undo_label: Option<String>,
     setup: Vec<ScriptedSetupStep>,
     keyring: bool,
     keyring_locked: bool,
@@ -259,6 +261,11 @@ impl FakePlatformAdapter {
 
     pub fn set_bind_label(&self, trigger: Trigger, label: impl Into<String>) {
         self.state().binds.insert(trigger, label.into());
+    }
+
+    /// Set the label [`PlatformAdapter::undo_label`] reports, e.g. "Cmd+Z" for macOS.
+    pub fn set_undo_label(&self, label: impl Into<String>) {
+        self.state().undo_label = Some(label.into());
     }
 
     /// Return whether gram caught this key.
@@ -537,6 +544,13 @@ impl PlatformAdapter for FakePlatformAdapter {
             .get(&trigger)
             .cloned()
             .ok_or(PlatformError::Unavailable)
+    }
+
+    fn undo_label(&self) -> String {
+        self.state()
+            .undo_label
+            .clone()
+            .unwrap_or_else(|| "Ctrl+Z".to_owned())
     }
 
     async fn can_catch_keys(&self, field: &FieldId) -> PlatformResult<bool> {

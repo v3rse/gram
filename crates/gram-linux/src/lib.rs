@@ -329,8 +329,17 @@ impl PlatformAdapter for LinuxPlatform {
             .filter(|_| !bounds_switched_off())
             .map(to_screen);
         // Firefox reports no field bounds. Its caret anchors the surfaces instead.
+        // A tall editor has bounds but may leave no room beside them, so the core
+        // wants its caret too. Short fields skip the extra calls.
         let caret = match bounds {
-            Some(_) => None,
+            Some(bounds) if bounds.height * 3.0 < window.height => None,
+            // The bounds can still place the surfaces if the caret query fails.
+            Some(_) => self
+                .atspi
+                .caret_rect(&target.field, scale)
+                .await
+                .unwrap_or_default()
+                .map(to_screen),
             None => self
                 .atspi
                 .caret_rect(&target.field, scale)
@@ -380,6 +389,10 @@ impl PlatformAdapter for LinuxPlatform {
 
     async fn bind_label(&self, trigger: Trigger) -> PlatformResult<String> {
         self.key_reader().label(trigger).await
+    }
+
+    fn undo_label(&self) -> String {
+        "Ctrl+Z".to_owned()
     }
 
     async fn can_catch_keys(&self, field: &FieldId) -> PlatformResult<bool> {

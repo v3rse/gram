@@ -80,7 +80,7 @@ fn a_field_longer_than_the_read_cap_is_corrected_only_where_gram_could_read() {
     let applied = surfaces.last().unwrap();
     assert!(matches!(applied, SurfaceState::Applied { .. }));
     assert_eq!(
-        applied.label().as_deref(),
+        applied.capsule_label().as_deref(),
         Some(format!("1 fixed · {PARTIAL} · Ctrl+Z undo").as_str())
     );
     assert_eq!(adapter.replace_count(), 1, "the core asks for one replace");
@@ -122,7 +122,7 @@ fn a_field_within_the_read_cap_gets_the_plain_labels() {
     field.read_limit = Some(4000);
     let (_, surfaces) = fix_and_undo(field.clone(), vec![Correction::new(0..3, "the")], false);
     assert_eq!(
-        surfaces.last().unwrap().label().as_deref(),
+        surfaces.last().unwrap().capsule_label().as_deref(),
         Some("1 fixed · Ctrl+Z undo")
     );
 
