@@ -24,8 +24,8 @@ use gram::{
 };
 use gram_core::{
     CORRECTION_INSTRUCTIONS, Clock, Command, Core, CorrectionEngine, CorrectionError,
-    CorrectionPipeline, CorrectionStream, Corrector, Dictionary, Notice, RewriteError, SetupMode,
-    SurfaceState, Trigger, UpdateReport, diff_llm_corrections,
+    CorrectionPipeline, CorrectionRequest, CorrectionStream, Corrector, Dictionary, Notice,
+    RewriteError, SetupMode, SurfaceState, Trigger, UpdateReport, diff_llm_corrections,
     logline::{DiagnosticLog, EventCode, Field, Flow, Kind, Level, Outcome, ProviderId, Step},
 };
 use gram_linux::{KeyReader, LinuxPlatform, OmarchySetup};
@@ -233,18 +233,22 @@ fn map_rewrite_error(error: RewriteError) -> CorrectionError {
 /// unbounded passage to a local or remote provider.
 const LLM_CORRECTION_INPUT_LIMIT: usize = 4_000;
 
+/// The engine, and for the Rewrite provider tier the Provider, model and endpoint.
+fn correction_source(config: &config::ValidatedConfig) -> String {
+    let engine = config.core.correction_engine;
+    if engine != CorrectionEngine::Provider {
+        return format!("{engine:?}");
+    }
+    let rewrite = &config.rewrite;
+    format!(
+        "{engine:?} {:?} {:?} {:?}",
+        rewrite.provider, rewrite.model, rewrite.endpoint
+    )
+}
+
 impl Corrector for RoutedCorrector {
-    /// Only the Rewrite provider tier can point somewhere else while its engine stays.
     fn source(&self) -> String {
-        let config = self.config.get();
-        if config.core.correction_engine != CorrectionEngine::Provider {
-            return String::new();
-        }
-        let rewrite = config.rewrite;
-        format!(
-            "{:?} {:?} {:?}",
-            rewrite.provider, rewrite.model, rewrite.endpoint
-        )
+        correction_source(&self.config.get())
     }
 
     fn correct<'a>(&'a self, text: &'a str) -> CorrectionStream<'a> {
@@ -252,7 +256,27 @@ impl Corrector for RoutedCorrector {
     }
 
     fn correct_for<'a>(&'a self, text: &'a str, flow: Flow) -> CorrectionStream<'a> {
-        let engine = self.config.get().core.correction_engine;
+        self.prepare(text, flow).corrections
+    }
+
+    fn prepare<'a>(&'a self, text: &'a str, flow: Flow) -> CorrectionRequest<'a> {
+        let config = self.config.get();
+        CorrectionRequest {
+            source: correction_source(&config),
+            corrections: self.answer(config, text, flow),
+        }
+    }
+}
+
+impl RoutedCorrector {
+    /// Corrections from the engine and Rewrite settings in this one reading of the config.
+    fn answer<'a>(
+        &'a self,
+        config: config::ValidatedConfig,
+        text: &'a str,
+        flow: Flow,
+    ) -> CorrectionStream<'a> {
+        let engine = config.core.correction_engine;
         match engine {
             CorrectionEngine::Fast => {
                 let level = if flow == Flow::AlwaysOn {
@@ -280,19 +304,13 @@ impl Corrector for RoutedCorrector {
                 let dictionary = self.fast.dictionary();
                 let input = text.to_owned();
                 let corrections = async_stream::stream! {
-                    let mut chunks = match engine {
-                        CorrectionEngine::LocalLlm => rewriter.complete_local_for(
-                            flow,
-                            input.clone(),
-                            CORRECTION_INSTRUCTIONS.into(),
-                        ),
-                        CorrectionEngine::Provider => rewriter.complete_configured_for(
-                            flow,
-                            input.clone(),
-                            CORRECTION_INSTRUCTIONS.into(),
-                        ),
-                        CorrectionEngine::Fast => unreachable!(),
-                    };
+                    let mut chunks = rewriter.correction(
+                        engine,
+                        config.rewrite,
+                        flow,
+                        input.clone(),
+                        CORRECTION_INSTRUCTIONS.into(),
+                    );
                     let mut output = String::new();
                     while let Some(chunk) = chunks.next().await {
                         match chunk {
@@ -1523,6 +1541,58 @@ mod tests {
             map_rewrite_error(RewriteError::RateLimited),
             CorrectionError::RateLimited
         );
+    }
+
+    #[tokio::test]
+    async fn a_prepared_correction_is_answered_by_the_settings_its_source_names() {
+        use futures::TryStreamExt;
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+        };
+
+        struct Unused;
+        impl Corrector for Unused {
+            fn correct<'a>(&'a self, _: &'a str) -> CorrectionStream<'a> {
+                panic!("the fast engine is not chosen");
+            }
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0_u8; 8192];
+            let _ = socket.read(&mut request).await.unwrap();
+            socket
+                .write_all(
+                    b"HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .unwrap();
+        });
+
+        let mut snap = config::ValidatedConfig::default();
+        snap.core.correction_engine = CorrectionEngine::Provider;
+        snap.rewrite.provider = gram_shell::RewriteChoice::LlamaCpp;
+        snap.rewrite.endpoint = format!("http://{addr}/v1");
+        snap.rewrite.model = "first-model".into();
+        let shared = SharedConfig::new(snap);
+        let rewriter = ConfiguredRewriter::from_snapshot(shared.clone(), None);
+        let fast = SharedCorrector::new(CorrectionPipeline::proofbird_only(Unused));
+        let routed = RoutedCorrector::new(fast, shared.clone(), rewriter);
+
+        let request = routed.prepare("teh dog", Flow::AlwaysOn);
+        assert_eq!(request.source, routed.source());
+
+        // The user picks another Provider before the request leaves.
+        let mut next = shared.get();
+        next.rewrite.provider = gram_shell::RewriteChoice::Local;
+        shared.set(next);
+        assert_ne!(request.source, routed.source());
+
+        let error = request.corrections.try_collect::<Vec<_>>().await;
+        assert_eq!(error, Err(CorrectionError::RateLimited));
     }
 
     #[tokio::test]

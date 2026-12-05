@@ -137,27 +137,33 @@ impl ConfiguredRewriter {
     }
 
     fn chosen(&self) -> Result<Chosen, RewriteError> {
-        let rewrite = self.snapshot()?.rewrite;
+        Ok(Self::choose(self.snapshot()?.rewrite))
+    }
+
+    fn choose(rewrite: RewriteFields) -> Chosen {
         match rewrite.provider {
-            RewriteChoice::Local => Ok(Chosen::Local {
+            RewriteChoice::Local => Chosen::Local {
                 idle: Self::idle_duration(rewrite.idle_minutes),
-            }),
-            provider => Ok(Chosen::Remote(provider, rewrite)),
+            },
+            provider => Chosen::Remote(provider, rewrite),
         }
     }
 
     fn request(&self, text: String, tone: Tone) -> Result<RewriteStream<'_>, RewriteError> {
-        self.request_with(text, super::openai::instructions(tone), Flow::Rewrite, None)
+        let rewrite = self.snapshot()?.rewrite;
+        let prompt = super::openai::instructions(tone);
+        self.request_with(rewrite, text, prompt, Flow::Rewrite, None)
     }
 
     fn request_with(
         &self,
+        rewrite: RewriteFields,
         text: String,
         prompt: String,
         flow: Flow,
         engine: Option<CorrectionEngine>,
     ) -> Result<RewriteStream<'_>, RewriteError> {
-        let chosen = self.chosen()?;
+        let chosen = Self::choose(rewrite);
         let provider_id = match &chosen {
             Chosen::Local { .. } => ProviderId::Local,
             Chosen::Remote(provider, _) => log_id(*provider),
@@ -256,20 +262,61 @@ impl ConfiguredRewriter {
     /// Run a greedy completion against the local `llama-server` regardless of the chosen Rewrite
     /// provider (used by the `Local LLM` Correction tier).
     pub fn complete_local(&self, text: String, prompt: String) -> RewriteStream<'_> {
-        self.complete_local_for(Flow::Fix, text, prompt)
-    }
-
-    /// Like [`complete_local`](Self::complete_local), recording the triggering [`Flow`].
-    pub fn complete_local_for(
-        &self,
-        flow: Flow,
-        text: String,
-        prompt: String,
-    ) -> RewriteStream<'_> {
         let idle = self
             .snapshot()
             .map(|snap| Self::idle_duration(snap.rewrite.idle_minutes))
             .unwrap_or(Some(super::local::DEFAULT_IDLE));
+        self.local_correction(idle, Flow::Fix, text, prompt)
+    }
+
+    /// Run a completion against whichever Provider is configured on Settings → Rewrite
+    /// (used by the `Rewrite provider` Correction tier). Sets greedy decoding (`temperature: 0.0`)
+    /// on local servers (`Local`, `Ollama`, `llama.cpp`) and omits `temperature` on remote APIs
+    /// so models that reject `temperature: 0` (such as OpenAI reasoning models) keep working.
+    pub fn complete_configured(&self, text: String, prompt: String) -> RewriteStream<'_> {
+        match self.snapshot() {
+            Ok(snap) => self.correction(
+                CorrectionEngine::Provider,
+                snap.rewrite,
+                Flow::Fix,
+                text,
+                prompt,
+            ),
+            Err(error) => stream::iter([Err(error)]).boxed(),
+        }
+    }
+
+    /// A Correction on an LLM `engine`, answered by the Rewrite settings the caller read, so
+    /// that a settings change cannot move the request to another Provider.
+    pub fn correction(
+        &self,
+        engine: CorrectionEngine,
+        rewrite: RewriteFields,
+        flow: Flow,
+        text: String,
+        prompt: String,
+    ) -> RewriteStream<'_> {
+        let request = match engine {
+            CorrectionEngine::LocalLlm => {
+                let idle = Self::idle_duration(rewrite.idle_minutes);
+                return self.local_correction(idle, flow, text, prompt);
+            }
+            CorrectionEngine::Provider => {
+                self.request_with(rewrite, text, prompt, flow, Some(engine))
+            }
+            // The fast engine is not a model gram can send a prompt to.
+            CorrectionEngine::Fast => Err(RewriteError::Unavailable),
+        };
+        request.unwrap_or_else(|error| stream::iter([Err(error)]).boxed())
+    }
+
+    fn local_correction(
+        &self,
+        idle: Option<Duration>,
+        flow: Flow,
+        text: String,
+        prompt: String,
+    ) -> RewriteStream<'_> {
         let Some(local) = self
             .inner
             .local
@@ -295,27 +342,6 @@ impl ConfiguredRewriter {
         );
         let limit = correction_token_limit(&text);
         local.complete_with_limit(idle, text, prompt, Some(limit))
-    }
-
-    /// Run a completion against whichever Provider is configured on Settings → Rewrite
-    /// (used by the `Rewrite provider` Correction tier). Sets greedy decoding (`temperature: 0.0`)
-    /// on local servers (`Local`, `Ollama`, `llama.cpp`) and omits `temperature` on remote APIs
-    /// so models that reject `temperature: 0` (such as OpenAI reasoning models) keep working.
-    pub fn complete_configured(&self, text: String, prompt: String) -> RewriteStream<'_> {
-        self.complete_configured_for(Flow::Fix, text, prompt)
-    }
-
-    /// Like [`complete_configured`](Self::complete_configured), recording the triggering [`Flow`].
-    pub fn complete_configured_for(
-        &self,
-        flow: Flow,
-        text: String,
-        prompt: String,
-    ) -> RewriteStream<'_> {
-        match self.request_with(text, prompt, flow, Some(CorrectionEngine::Provider)) {
-            Ok(stream) => stream,
-            Err(error) => stream::iter([Err(error)]).boxed(),
-        }
     }
 
     /// The local provider, when the settings choose it.

@@ -660,38 +660,104 @@ impl Corrector for RateLimited {
 }
 
 #[test]
-fn a_rate_limit_holds_back_only_the_source_that_returned_it() {
+fn each_rate_limited_source_waits_out_its_own_thirty_seconds() {
     let corrector = Switchable::default();
     let (rig, mut core, inbox) = Rig::with_corrector(FakeField::new("teh dog"), corrector.clone());
     let mut run = pin!(core.run(inbox, rig.emit()));
     rig.configure(true, Pause::Ms700);
     step!(run);
 
-    for (source, text, reads) in [
-        ("first model", "teh cat", 1),
-        ("first model", "teh cow", 1),
-        ("second model", "teh pig", 2),
+    for (source, text, asked) in [
+        ("A", "teh cat", &["A"][..]),
+        ("B", "teh cow", &["A", "B"]),
+        ("A", "teh pig", &["A", "B"]),
+        ("B", "teh hen", &["A", "B"]),
     ] {
-        *corrector.0.lock().unwrap() = source.into();
+        corrector.switch(source);
         rig.adapter.set_field_text(text);
         step!(run);
         rig.advance(700);
         step!(run);
-        assert_eq!(rig.adapter.read_count(), reads, "{source}: {text}");
+        assert_eq!(corrector.asked(), asked, "{source}: {text}");
+    }
+    assert_eq!(
+        rig.adapter.read_count(),
+        2,
+        "a waiting source reads nothing"
+    );
+
+    rig.advance(30_000);
+    step!(run);
+    corrector.switch("A");
+    rig.adapter.set_field_text("teh ox");
+    step!(run);
+    rig.advance(700);
+    step!(run);
+    assert_eq!(corrector.asked(), ["A", "B", "A"]);
+}
+
+#[test]
+fn a_source_switched_during_the_read_is_the_one_that_is_checked_and_held_back() {
+    let corrector = Switchable::default();
+    let (rig, mut core, inbox) = Rig::with_corrector(FakeField::new("teh dog"), corrector.clone());
+    let mut run = pin!(core.run(inbox, rig.emit()));
+    rig.configure(true, Pause::Ms700);
+    step!(run);
+
+    // The source before the read, the source after it, and what gets asked.
+    for (before, after, text, asked) in [
+        ("B", "B", "teh cat", &["B"][..]),
+        // Switching to a waiting source during the read sends nothing.
+        ("A", "B", "teh cow", &["B"]),
+        // The limit goes to the source that answered, not the one before the read.
+        ("A", "C", "teh pig", &["B", "C"]),
+        ("C", "C", "teh hen", &["B", "C"]),
+        ("A", "A", "teh ox", &["B", "C", "A"]),
+    ] {
+        corrector.switch(before);
+        let resume = rig.adapter.pause_next_read();
+        rig.adapter.set_field_text(text);
+        step!(run);
+        rig.advance(700);
+        step!(run);
+        corrector.switch(after);
+        // A held-back source never starts the read, so nothing may be waiting.
+        let _ = resume.send(());
+        step!(run);
+        assert_eq!(corrector.asked(), asked, "{before} then {after}: {text}");
     }
 }
 
 /// Always rate-limited, answering from whichever source the test names.
 #[derive(Clone, Default)]
-struct Switchable(Arc<Mutex<String>>);
+struct Switchable {
+    current: Arc<Mutex<String>>,
+    asked: Arc<Mutex<Vec<String>>>,
+}
+
+impl Switchable {
+    fn switch(&self, source: &str) {
+        *self.current.lock().unwrap() = source.into();
+    }
+
+    /// The sources that were really sent a request.
+    fn asked(&self) -> Vec<String> {
+        self.asked.lock().unwrap().clone()
+    }
+}
 
 impl Corrector for Switchable {
     fn correct<'a>(&'a self, _: &'a str) -> CorrectionStream<'a> {
-        stream::iter([Err(CorrectionError::RateLimited)]).boxed()
+        let source = self.source();
+        stream::once(async move {
+            self.asked.lock().unwrap().push(source);
+            Err(CorrectionError::RateLimited)
+        })
+        .boxed()
     }
 
     fn source(&self) -> String {
-        self.0.lock().unwrap().clone()
+        self.current.lock().unwrap().clone()
     }
 }
 

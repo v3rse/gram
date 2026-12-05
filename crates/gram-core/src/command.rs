@@ -15,10 +15,10 @@ use futures::{
 };
 
 use crate::{
-    AppliedCorrection, CaughtKey, Clock, Correction, CorrectionEngine, CorrectionError, Corrector,
-    DownloadError, DownloadProgress, Invalidation, Notice, PlatformAdapter, ReviewKeys,
-    RewriteError, RewriteStream, Rewriter, SurfaceError, SurfaceFrame, SurfacePlacement,
-    SurfaceState, Tone, Trigger, UpdateFeed, UpdateReport,
+    AppliedCorrection, CaughtKey, Clock, Correction, CorrectionEngine, CorrectionError,
+    CorrectionStream, Corrector, DownloadError, DownloadProgress, Invalidation, Notice,
+    PlatformAdapter, ReviewKeys, RewriteError, RewriteStream, Rewriter, SurfaceError, SurfaceFrame,
+    SurfacePlacement, SurfaceState, Tone, Trigger, UpdateFeed, UpdateReport,
     always_on::{AlwaysOn, AlwaysOnEvent, Checked, Pause},
     flow_log::FlowLog,
     focus::{Focused, focused_field},
@@ -803,7 +803,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                             emit(SurfaceState::Idle);
                         }
                     }
-                    Checked::Failed(_) => {}
+                    Checked::Failed(_) | Checked::RateLimited(_) | Checked::Held => {}
                 },
                 Event::Command(Command::CaughtKey(_) | Command::Invalidated(_)) => {}
                 Event::KeysEnded => {
@@ -1738,8 +1738,16 @@ pub(crate) async fn collect_corrections(
     passage: &str,
     flow: crate::logline::Flow,
 ) -> Result<Vec<Correction>, SurfaceError> {
+    collect_stream(corrector.correct_for(passage, flow), clock).await
+}
+
+/// Every Correction in the stream, or the error that ended it, within the deadline.
+pub(crate) async fn collect_stream(
+    corrections: CorrectionStream<'_>,
+    clock: &impl Clock,
+) -> Result<Vec<Correction>, SurfaceError> {
     let deadline = clock.now() + CORRECTION_DEADLINE;
-    let collect = pin!(corrector.correct_for(passage, flow).try_collect::<Vec<_>>());
+    let collect = pin!(corrections.try_collect::<Vec<_>>());
     let timeout = pin!(clock.sleep_until(deadline));
     match futures::future::select(collect, timeout).await {
         futures::future::Either::Left((result, _)) => result.map_err(SurfaceError::Correction),

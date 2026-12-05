@@ -30,8 +30,8 @@ pub use command::{
     Command, Config, Core, DEFAULT_BLOCKLIST, app_ids_match, friendly_app_name, known_app_name,
 };
 pub use correction::{
-    CORRECTION_INSTRUCTIONS, Correction, CorrectionEngine, CorrectionError, CorrectionStream,
-    Corrector,
+    CORRECTION_INSTRUCTIONS, Correction, CorrectionEngine, CorrectionError, CorrectionRequest,
+    CorrectionStream, Corrector,
 };
 pub use llm_correction::diff_llm_corrections;
 pub use pipeline::{CorrectionPipeline, Dictionary};

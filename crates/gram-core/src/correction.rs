@@ -108,6 +108,14 @@ pub(crate) fn normalize_edits(
     Ok(corrections)
 }
 
+/// A Correction request bound to what answers it.
+pub struct CorrectionRequest<'a> {
+    /// The [`Corrector::source`] that answers this request.
+    pub source: String,
+    /// Nothing is sent until this is polled.
+    pub corrections: CorrectionStream<'a>,
+}
+
 /// Produces independent Corrections against the original input. Dropping the
 /// stream must cancel the work for that request.
 pub trait Corrector: Send + Sync {
@@ -126,5 +134,14 @@ pub trait Corrector: Send + Sync {
     /// holds back Always-on only for the source that returned it.
     fn source(&self) -> String {
         String::new()
+    }
+
+    /// Bind a request to one reading of the settings, so that its `source` names what
+    /// really answers it. Override this if the source can change.
+    fn prepare<'a>(&'a self, text: &'a str, flow: crate::logline::Flow) -> CorrectionRequest<'a> {
+        CorrectionRequest {
+            source: self.source(),
+            corrections: self.correct_for(text, flow),
+        }
     }
 }

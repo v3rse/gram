@@ -82,6 +82,7 @@ struct State {
     read_count: usize,
     replace_count: usize,
     next_locate: Option<oneshot::Receiver<()>>,
+    next_read: Option<oneshot::Receiver<()>>,
     next_can_catch_keys: Option<oneshot::Receiver<()>>,
     next_replace_reply: Option<oneshot::Receiver<()>>,
     next_replace_limit: Option<usize>,
@@ -181,6 +182,13 @@ impl FakePlatformAdapter {
     /// Report `error` as a post-commit failure after `applied` edits on the next replace.
     pub fn fail_next_replace_after(&self, applied: usize, error: PlatformError) {
         self.state().next_replace_failure = Some((applied, error));
+    }
+
+    /// Pause the next field read until the sender fires or is dropped.
+    pub fn pause_next_read(&self) -> oneshot::Sender<()> {
+        let (resume, paused) = oneshot::channel();
+        self.state().next_read = Some(paused);
+        resume
     }
 
     /// Pause the next field bounds lookup until the sender fires or is dropped.
@@ -425,6 +433,10 @@ impl State {
 
 impl PlatformAdapter for FakePlatformAdapter {
     async fn read(&self, field: &FieldId) -> PlatformResult<TextSnapshot> {
+        let paused = self.state().next_read.take();
+        if let Some(paused) = paused {
+            let _ = paused.await;
+        }
         let mut state = self.state();
         state.read_count += 1;
         let field = state.field(field)?;
