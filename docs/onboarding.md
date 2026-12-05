@@ -40,6 +40,7 @@ sudo apt-get install -y --no-install-recommends \
 - **`uv`** — Needed by `scripts/prepare-proofbird.py` and `scripts/build-release.sh --fetch` to fetch/quantize Proofbird ONNX assets.
 - **`cargo-deny`** — Runs the license/advisory check (`cargo deny --locked --all-features check`). CI pins `0.22.2`.
 - **`labwc` + `Hyprland` + `wtype` + `grim`** — Needed for scripted private-session checks (`scripts/run-acceptance.sh` and `scripts/check-*.sh`).
+- **`7z` (7-Zip)** — Optional. Lets Setup recognize an unknown type-2 Electron AppImage from its SquashFS metadata without running it. Install `7zip` on Arch and Ubuntu 24.04. [Arch package](https://archlinux.org/packages/extra/x86_64/7zip/), [Ubuntu package](https://packages.ubuntu.com/noble/7zip).
 
 ## 3. Repository Layout
 
@@ -139,6 +140,7 @@ Before releasing, follow [`docs/acceptance-checklist.md`](acceptance-checklist.m
 - **Rune patches in root `Cargo.toml`:** `gram-shell` depends on a pinned revision of `anomalyco/rune`. The `[patch.crates-io]` table in the workspace `Cargo.toml` must stay aligned with that pinned revision.
 - **`sha2` dev optimization:** `[profile.dev.package.sha2] opt-level = 3` is intentional — hashing the ~530 MB local GGUF model in debug mode is otherwise unusably slow.
 - **Protected text & privacy invariants:** Never bypass `Protected text` filtering, password-field blocking, or `Blocklist` checks. Any LLM Correction path must stay diff-guarded ([ADR 0005](adr/0005-optional-diff-guarded-llm-corrections.md)).
+- **Dynamic app discovery:** Setup reads the XDG user application directory first, then `$XDG_DATA_DIRS`, and lets a user entry mask the system entry. It skips `Hidden=true` entries and Omarchy web apps, keeps `NoDisplay` aliases, and groups entries that launch the same executable (except apps that share a system `electron` runtime). Do not replace this with a blanket `.AppImage` match: that would edit unrelated launchers. Unknown AppImages need the optional `7z` read-only check.
 - **Live config reload:** `~/.config/gram/config.toml` is watched via `inotify` and applied immediately without restarting the daemon ([`docs/config.md`](config.md)).
 - **Disk hygiene:** Debug + release Rust builds plus seeded targets can exceed 15–20 GB. Run `cargo clean` (or clean `target/`) when wrapping up heavy workstreams.
 - **Git workflow:** Work on feature branches (never push directly to `main`, never force-push). Open a PR and ensure CI (`fmt`, `clippy`, `test`, `signature`, `cargo-deny`) is green before merging.
@@ -152,6 +154,7 @@ Before releasing, follow [`docs/acceptance-checklist.md`](acceptance-checklist.m
 | Review flow & dependent Corrections | [`docs/review.md`](review.md), [`docs/review-dependencies.md`](review-dependencies.md) |
 | Rewrite & Providers (local `llama-server`, OpenAI, Anthropic, OpenCode) | [`docs/rewrite.md`](rewrite.md) |
 | Linux Text access, AT-SPI writes, Chromium/Electron | [`docs/linux-writes.md`](linux-writes.md), [`docs/chromium-electron.md`](chromium-electron.md) |
+| Dynamic app discovery, first-use Text access, launcher drift | [`docs/chromium-electron.md`](chromium-electron.md), [ADR 0004](adr/0004-seamless-reversible-platform-setup.md), `crates/gram-linux/src/desktop.rs` and `setup.rs` |
 | fcitx5 C++ add-on & key catching | [`docs/addon-dbus.md`](addon-dbus.md) |
 | Settings, `config.toml`, hotkeys | [`docs/config.md`](config.md), [ADR 0004](adr/0004-seamless-reversible-platform-setup.md) |
 | Packaging, signing, self-updates | [`docs/updates.md`](updates.md), [ADR 0003](adr/0003-apache-2-licence.md) |

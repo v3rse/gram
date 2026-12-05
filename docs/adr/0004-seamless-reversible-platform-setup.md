@@ -20,9 +20,11 @@ Every platform backend (`gram-linux`, and future `gram-macos` and `gram-windows`
 
 ## Platform expectations
 
-- **Linux (`gram-linux`):** Enables AT-SPI, writes Chromium-family and Electron `*-flags.conf` files, manages bundled Electron `.desktop` overrides with atomic backups, installs and verifies the fcitx5 add-on, configures compositor binds, and detects apps that need one restart. Follow-up work (GRAM-66) extends this from a fixed list of bundled Electron apps to dynamic detection and one-click enable on first use.
+- **Linux (`gram-linux`):** Enables AT-SPI, writes browser and Electron flags files, and discovers installed app launchers. Settings offers to update one app's launchers when a trigger cannot reach its accessibility tree. Setup backs up the changes for reset and tells the user to quit and reopen the app. It also installs and verifies the fcitx5 add-on and configures compositor binds. See [Linux launcher setup](../chromium-electron.md#setup-finds-app-launchers).
 - **macOS (future `gram-macos`):** Checks Accessibility permission and deep-links to System Settings, enables runtime `AXManualAccessibility = true` on Chromium/Electron windows without modifying user files, and cleans up login items cleanly on reset.
 - **Windows (future `gram-windows`):** Verifies UI Automation Text access readiness, manages startup registration, and removes all gram state cleanly on reset.
+
+The Linux add-on uses surrounding text to verify edits planned through AT-SPI. The [fallback investigation](../chromium-electron.md#limits) found that surrounding text alone cannot provide the same field and privacy checks.
 
 ## Consequences
 

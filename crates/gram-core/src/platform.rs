@@ -88,6 +88,12 @@ pub struct AppIdentity {
     pub name: String,
 }
 
+/// An app whose launcher can turn on Text access at the next launch.
+pub struct TextAccessApp {
+    pub app: AppIdentity,
+    pub launcher_ready: bool,
+}
+
 /// Adapter-supplied log metadata for a field. The app ID and toolkit identify the host.
 pub struct FieldIdentity {
     pub app: AppIdentity,
@@ -366,6 +372,11 @@ pub trait PlatformAdapter: Send + Sync {
 
     /// Identify the focused app without inspecting its fields.
     fn focused_app(&self) -> impl Future<Output = PlatformResult<Option<AppIdentity>>> + Send;
+    /// Look up setup help for a focused app that has no accessibility tree.
+    /// On-request flows call this only after a trigger cannot find a field.
+    fn text_access_app(&self) -> impl Future<Output = Option<TextAccessApp>> + Send {
+        async { None }
+    }
     /// Identify the focused app and field together, using metadata only.
     fn focus(&self) -> impl Future<Output = PlatformResult<Option<Focus>>> + Send;
     /// The apps with an open window, each once, for the user to pick one for the Blocklist.
@@ -462,6 +473,9 @@ impl<P: PlatformAdapter> PlatformAdapter for std::sync::Arc<P> {
     }
     fn focused_app(&self) -> impl Future<Output = PlatformResult<Option<AppIdentity>>> + Send {
         (**self).focused_app()
+    }
+    fn text_access_app(&self) -> impl Future<Output = Option<TextAccessApp>> + Send {
+        (**self).text_access_app()
     }
     fn focus(&self) -> impl Future<Output = PlatformResult<Option<Focus>>> + Send {
         (**self).focus()

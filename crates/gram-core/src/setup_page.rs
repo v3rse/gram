@@ -19,6 +19,21 @@ pub struct AppRestart {
     pub readable: bool,
 }
 
+/// Launcher changes a user can approve for one app from the Setup page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DesktopSetupApp {
+    pub id: String,
+    pub name: String,
+    pub repair: bool,
+    pub changes: Vec<DesktopSetupChange>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DesktopSetupChange {
+    pub path: String,
+    pub preview: String,
+}
+
 /// First-run progress. `completed` is the status view; until then the page shows one step.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SetupGuide {

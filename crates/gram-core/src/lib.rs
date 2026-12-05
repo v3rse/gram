@@ -47,7 +47,10 @@ pub use secrets::{
     SecretError, prefer_env,
 };
 pub use setup::{SetupMode, SetupReport, StepReport, reset_setup, run_setup};
-pub use setup_page::{AppRestart, PRACTICE_FIXED, PRACTICE_TEXT, SetupGuide, SetupView, compose};
+pub use setup_page::{
+    AppRestart, DesktopSetupApp, DesktopSetupChange, PRACTICE_FIXED, PRACTICE_TEXT, SetupGuide,
+    SetupView, compose,
+};
 pub use sound::Sound;
 pub use surface::{
     AppliedCorrection, CARD_MAX_WIDTH, CardSlot, ChangeCard, Notice, SurfaceError, SurfaceFrame,

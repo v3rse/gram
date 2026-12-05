@@ -3,7 +3,7 @@
 //! `gram setup` runs. Tests pass their own host and a temporary directory.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashSet},
     env, fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -12,7 +12,8 @@ use std::{
 };
 
 use gram_core::{
-    AppRestart, CaughtKey, Invalidation, PlatformAdapter, Trigger,
+    AppRestart, CaughtKey, DesktopSetupApp, DesktopSetupChange, Invalidation, PlatformAdapter,
+    Trigger,
     platform::{
         AppIdentity, EventStream, FieldGeometry, FieldId, Focus, GuardedReplace, KeyringStatus,
         LocateTarget, PlatformError, PlatformResult, ReplaceOutcome, ScreenRect, SecretStore,
@@ -22,6 +23,9 @@ use gram_core::{
 use zbus::proxy::CacheProperties;
 
 use crate::{addon::Addon, expected_addon_version};
+
+#[path = "desktop.rs"]
+mod desktop;
 
 const FLAG: &str = "--force-renderer-accessibility";
 const REQUIRE: &str = "require(\"hypr.gram\") -- # gram";
@@ -154,6 +158,13 @@ pub trait SetupHost: Send + Sync {
     fn apply_session_environment(&self) -> impl Future<Output = Result<(), String>> + Send;
     fn clear_session_environment(&self) -> impl Future<Output = Result<(), String>> + Send;
     fn stop_daemon(&self) -> impl Future<Output = Result<(), String>> + Send;
+    /// Refresh MIME handler registration after a batch of launcher changes.
+    fn refresh_desktop_database(
+        &self,
+        _directory: &Path,
+    ) -> impl Future<Output = Result<(), String>> + Send {
+        async { Ok(()) }
+    }
     /// Open apps that can need a restart, with their current readability.
     fn restart_apps(&self) -> impl Future<Output = Result<Vec<AppRestart>, String>> + Send;
 }
@@ -226,6 +237,22 @@ impl SetupHost for SystemHost {
         run("systemctl", &["--user", "stop", "gram.service"]).await
     }
 
+    async fn refresh_desktop_database(&self, directory: &Path) -> Result<(), String> {
+        let result = tokio::process::Command::new("update-desktop-database")
+            .arg(directory)
+            .output()
+            .await;
+        match result {
+            Ok(output) if output.status.success() => Ok(()),
+            Ok(output) => Err(format!(
+                "update-desktop-database exited with {}",
+                output.status
+            )),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(format!("Cannot refresh desktop launchers: {error}")),
+        }
+    }
+
     async fn restart_apps(&self) -> Result<Vec<AppRestart>, String> {
         let json = command_output("hyprctl", &["clients", "-j"]).await?;
         let windows = parse_open_windows(&json)?;
@@ -258,6 +285,7 @@ pub struct OmarchySetup<H> {
     dirs: SetupDirs,
     host: H,
     assets: Option<Arc<dyn CorrectionAssetHandler>>,
+    application_dirs: Vec<PathBuf>,
     last_error: Mutex<Option<(String, String)>>,
     /// One window-list read, shared by the Restarts check and the list on the page.
     listed_restarts: Mutex<Option<Result<Vec<AppRestart>, String>>>,
@@ -276,7 +304,7 @@ impl OmarchySetup<SystemHost> {
         // Tests point GRAM_OMARCHY at a temporary directory. Unset, this is the real Omarchy tree.
         let omarchy = crate::absolute_env("GRAM_OMARCHY")
             .unwrap_or_else(|| PathBuf::from("/usr/share/omarchy"));
-        Ok(Self::new(
+        let mut engine = Self::new(
             SetupDirs {
                 home,
                 config,
@@ -285,13 +313,23 @@ impl OmarchySetup<SystemHost> {
                 omarchy,
             },
             SystemHost,
-        ))
+        );
+        let configured = env::var_os("XDG_DATA_DIRS").filter(|dirs| !dirs.is_empty());
+        let search = configured
+            .as_deref()
+            .unwrap_or_else(|| std::ffi::OsStr::new("/usr/local/share:/usr/share"));
+        engine.application_dirs = env::split_paths(search)
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join("applications"))
+            .collect();
+        Ok(engine)
     }
 }
 
 impl<H: SetupHost> OmarchySetup<H> {
     pub fn new(dirs: SetupDirs, host: H) -> Self {
         Self {
+            application_dirs: vec![dirs.system_applications.clone()],
             dirs,
             host,
             assets: None,
@@ -478,6 +516,12 @@ impl<H: SetupHost> OmarchySetup<H> {
                 push_step_error(&mut errors, id, error);
             }
         }
+        if !self.omarchy()
+            && id == "accessibility"
+            && let Err(error) = self.reset_desktops(consent).await
+        {
+            push_step_error(&mut errors, id, error);
+        }
         // The installer is not an Omarchy step. Clean it once, on the input-method
         // pass, including machines that are not Omarchy.
         if id == "input-method"
@@ -512,13 +556,17 @@ impl<H: SetupHost> OmarchySetup<H> {
         if let Some(message) = self.blocking_environment() {
             gaps.push(message);
         }
-        for app in BUNDLED_ELECTRON_APPS {
-            if self.desktop_app_present(app) && !self.desktop_app_ready(app) {
-                gaps.push(format!(
-                    "Add a {} desktop override ({}) with ACCESSIBILITY_ENABLED=1 and --force-renderer-accessibility",
-                    app.label, app.file
-                ));
-            }
+        let launchers = self.launchers();
+        for app in launchers.iter().filter(|app| !app.ready()) {
+            let action = if self.launcher_drifted(app) {
+                "Restore Text access for"
+            } else {
+                "Enable Text access for"
+            };
+            gaps.push(format!(
+                "{action} {} ({}) with ACCESSIBILITY_ENABLED=1 and {FLAG}",
+                app.name, app.id
+            ));
         }
         for pref in self.firefox_prefs() {
             if pref_disables_accessibility(&read(&pref).unwrap_or_default()) {
@@ -529,10 +577,7 @@ impl<H: SetupHost> OmarchySetup<H> {
             }
         }
         if gaps.is_empty() {
-            let any_desktop_app = BUNDLED_ELECTRON_APPS
-                .iter()
-                .any(|app| self.desktop_app_present(app) || self.desktop_app_ready(app));
-            let warning = (!any_desktop_app).then(|| {
+            let warning = launchers.is_empty().then(|| {
                 "No bundled Electron app (such as Slack or T3 Code) is installed, so there is no desktop entry to override.".to_owned()
             });
             Ok(SetupStatus::Ready { warning })
@@ -650,10 +695,11 @@ impl<H: SetupHost> OmarchySetup<H> {
         if !env_was_ready {
             self.write_own(consent, &self.env_path(), ENV_FILE, ENV_FILE)?;
         }
-        for app in BUNDLED_ELECTRON_APPS {
-            if self.desktop_app_present(app) && !self.desktop_app_ready(app) {
-                self.write_desktop_override(app, consent)?;
-            }
+        if let Err(error) = self
+            .fix_desktops(self.launchers().iter().filter(|app| !app.ready()), consent)
+            .await
+        {
+            failure.get_or_insert(error);
         }
         for pref in self.firefox_prefs() {
             let current = read(&pref)?;
@@ -805,9 +851,7 @@ impl<H: SetupHost> OmarchySetup<H> {
                 Err(error) => errors.push(error),
             }
         }
-        for app in BUNDLED_ELECTRON_APPS {
-            note(&mut errors, self.reset_desktop_override(app, consent));
-        }
+        note(&mut errors, self.reset_desktops(consent).await);
         for pref in self.firefox_prefs() {
             match backed_change(&pref) {
                 Ok(false) => continue,
@@ -1074,41 +1118,6 @@ impl<H: SetupHost> OmarchySetup<H> {
         Ok(true)
     }
 
-    fn write_desktop_override(
-        &self,
-        app: &DesktopApp,
-        consent: &mut impl Consent,
-    ) -> Result<bool, String> {
-        let path = self.user_desktop(app.file);
-        let existed = path.is_file();
-        let source = if existed {
-            read(&path)?
-        } else {
-            read(&self.system_desktop(app.file))?
-        };
-        let next = desktop_override(&source, app.label)?;
-        let exec = next
-            .lines()
-            .find(|line| line.trim_start().starts_with("Exec="))
-            .unwrap_or("Exec=");
-        let preview = format!("# gram\n{exec}");
-        if !consent.approve(user_change(&path, preview)) {
-            return Ok(false);
-        }
-        if existed {
-            if !text_has_gram_tag(&source)
-                && !source.contains("ACCESSIBILITY_ENABLED=1")
-                && !source.contains(FLAG)
-            {
-                refresh_backup(&path)?;
-            } else {
-                backup(&path)?;
-            }
-        }
-        write_atomic(&path, &next)?;
-        Ok(true)
-    }
-
     async fn addon_answers(&self) -> bool {
         self.host.addon_version().await.as_deref() == Some(expected_addon_version())
     }
@@ -1197,30 +1206,293 @@ impl<H: SetupHost> OmarchySetup<H> {
         self.dirs.config.join("environment.d/gram.conf")
     }
 
-    fn system_desktop(&self, file: &str) -> PathBuf {
-        self.dirs.system_applications.join(file)
+    fn applications(&self) -> PathBuf {
+        self.dirs.data.join("applications")
     }
 
-    fn user_desktop(&self, file: &str) -> PathBuf {
-        self.dirs.data.join("applications").join(file)
+    fn system_desktop(&self, id: &str) -> Option<PathBuf> {
+        self.application_dirs
+            .iter()
+            .map(|directory| directory.join(id))
+            .find(|path| path.is_file())
     }
 
     fn has_desktop_entry(&self, file: &str) -> bool {
-        let user = self.user_desktop(file);
-        if user.is_file() {
-            return !desktop_is_hidden(&read(&user).unwrap_or_default());
-        }
-        let system = self.system_desktop(file);
-        system.is_file() && !desktop_is_hidden(&read(&system).unwrap_or_default())
+        std::iter::once(self.applications())
+            .chain(self.application_dirs.iter().cloned())
+            .map(|dir| dir.join(file))
+            .find(|path| path.is_file())
+            .is_some_and(|path| !desktop::hidden(&read(&path).unwrap_or_default()))
     }
 
-    fn desktop_app_present(&self, app: &DesktopApp) -> bool {
-        let user = self.user_desktop(app.file);
-        if user.is_file() {
-            return desktop_entry_needs_override(&read(&user).unwrap_or_default());
+    fn launchers(&self) -> Vec<desktop::Launcher> {
+        let mut roots = vec![self.applications()];
+        roots.extend(self.application_dirs.iter().cloned());
+        desktop::discover(&roots)
+    }
+
+    fn launcher_target(&self, app: &desktop::Launcher) -> PathBuf {
+        if app.path.starts_with(self.applications()) {
+            app.path.clone()
+        } else {
+            self.applications().join(&app.id)
         }
-        let system = self.system_desktop(app.file);
-        system.is_file() && desktop_entry_needs_override(&read(&system).unwrap_or_default())
+    }
+
+    fn launcher_drifted(&self, app: &desktop::Launcher) -> bool {
+        let target = self.launcher_target(app);
+        app.managed() || backup_path(&target).exists() || desktop_source_path(&target).exists()
+    }
+
+    fn desktop_groups(launchers: &[desktop::Launcher]) -> BTreeMap<&str, Vec<&desktop::Launcher>> {
+        let mut groups = BTreeMap::<_, Vec<_>>::new();
+        for launcher in launchers {
+            groups
+                .entry(launcher.group.as_str())
+                .or_default()
+                .push(launcher);
+        }
+        for group in groups.values_mut() {
+            // Use the display name and ID from a visible launcher when there is one.
+            group.sort_by_key(|app| app.no_display);
+        }
+        groups
+    }
+
+    fn desktop_offer(&self, group: &[&desktop::Launcher]) -> Option<DesktopSetupApp> {
+        let first = group.first()?;
+        let missing: Vec<_> = group.iter().filter(|app| !app.ready()).collect();
+        if missing.is_empty() {
+            return None;
+        }
+        Some(DesktopSetupApp {
+            id: first.id.clone(),
+            name: first.name.clone(),
+            repair: missing.iter().any(|app| self.launcher_drifted(app)),
+            changes: missing
+                .iter()
+                .map(|app| DesktopSetupChange {
+                    path: self.launcher_target(app).display().to_string(),
+                    preview: desktop_preview(app),
+                })
+                .collect(),
+        })
+    }
+
+    /// The current per-app launcher changes shown in Settings.
+    pub fn desktop_offers(&self) -> Vec<DesktopSetupApp> {
+        let launchers = self.launchers();
+        let mut offers: Vec<_> = Self::desktop_groups(&launchers)
+            .values()
+            .filter_map(|group| self.desktop_offer(group))
+            .collect();
+        offers.sort_by(|a, b| {
+            a.name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        offers
+    }
+
+    pub(crate) fn desktop_for_class(&self, class: &str) -> Option<(String, bool)> {
+        let launchers = self.launchers();
+        let groups = Self::desktop_groups(&launchers);
+        let mut matching = groups
+            .values()
+            .filter(|group| group.iter().any(|app| app.matches_class(class)));
+        let group = matching.next()?;
+        if matching.next().is_some() {
+            return None;
+        }
+        Some((group[0].name.clone(), group.iter().all(|app| app.ready())))
+    }
+
+    /// The user approved precisely the launcher changes that Settings displayed.
+    pub async fn enable_desktop(&self, offer: &DesktopSetupApp) -> Result<(), String> {
+        let launchers = self.launchers();
+        let groups = Self::desktop_groups(&launchers);
+        let group = groups
+            .values()
+            .find(|group| group[0].id == offer.id)
+            .filter(|group| self.desktop_offer(group).as_ref() == Some(offer))
+            .ok_or("The app launcher changed. Review the current changes and try again.")?;
+        self.fix_desktops(
+            group.iter().copied().filter(|app| !app.ready()),
+            &mut Accept,
+        )
+        .await
+    }
+
+    async fn fix_desktops<'a>(
+        &self,
+        launchers: impl IntoIterator<Item = &'a desktop::Launcher>,
+        consent: &mut impl Consent,
+    ) -> Result<(), String> {
+        let mut errors = Vec::new();
+        let mut changed = false;
+        for app in launchers {
+            let path = self.launcher_target(app);
+            if consent.approve(user_change(&path, desktop_preview(app))) {
+                match self.write_desktop_override(app, &path) {
+                    Ok(()) => changed = true,
+                    Err(error) => errors.push(error),
+                }
+            }
+        }
+        if changed {
+            note(
+                &mut errors,
+                self.host
+                    .refresh_desktop_database(&self.applications())
+                    .await,
+            );
+        }
+        finish_errors(errors)
+    }
+
+    fn write_desktop_override(&self, app: &desktop::Launcher, path: &Path) -> Result<(), String> {
+        let _lock = desktop_lock(&self.applications())?;
+        let in_place = app.path == path;
+        if read(&app.path)? != app.source || (!in_place && path.symlink_metadata().is_ok()) {
+            return Err(format!(
+                "{} changed before gram could update it. Try again.",
+                app.path.display()
+            ));
+        }
+        let source = desktop_source_path(path);
+        let backup = backup_path(path);
+        let legacy_link =
+            path.is_symlink() && backup.is_file() && !backup.is_symlink() && !source.is_file();
+        if !in_place {
+            save_desktop(&app.path, &source, &app.source)?;
+            remove_desktop_file(&backup)?;
+        } else if !app.managed()
+            && !(desktop::has_launch_flags(&app.source) && (backup.is_file() || source.is_file()))
+        {
+            if let Ok(link) = fs::read_link(path) {
+                // Preserve both the existing symlink and its bytes at the time of approval.
+                save_desktop(path, &source, &app.source)?;
+                replace_desktop_link(&link, &backup)?;
+            } else {
+                save_desktop(path, &backup, &app.source)?;
+                remove_desktop_file(&source)?;
+            }
+        } else if !source.is_file()
+            && backup.symlink_metadata().is_err()
+            && let Some(system) = self.system_desktop(&app.id)
+        {
+            let original = read(&system)?;
+            // An older generated override can take a snapshot if it still matches this package.
+            if desktop::restore(&app.source, &original)
+                .lines()
+                .eq(original.lines())
+            {
+                save_desktop(&system, &source, &original)?;
+            }
+        }
+        let target = if legacy_link && !backup.is_symlink() {
+            write_target(path)
+        } else {
+            path.to_path_buf()
+        };
+        save_desktop(&app.path, &target, &app.override_text())
+    }
+
+    async fn reset_desktops(&self, consent: &mut impl Consent) -> Result<(), String> {
+        let directory = self.applications();
+        let mut errors = Vec::new();
+        let mut changed = false;
+        for path in desktop_reset_paths(&directory) {
+            match self.reset_desktop_override(&path, consent) {
+                Ok(updated) => changed |= updated,
+                Err(error) => errors.push(error),
+            }
+        }
+        if changed {
+            note(
+                &mut errors,
+                self.host.refresh_desktop_database(&directory).await,
+            );
+        }
+        finish_errors(errors)
+    }
+
+    fn reset_desktop_override(
+        &self,
+        path: &Path,
+        consent: &mut impl Consent,
+    ) -> Result<bool, String> {
+        let backup = backup_path(path);
+        let source = desktop_source_path(path);
+        if backup.symlink_metadata().is_err()
+            && !source.exists()
+            && !read(path).is_ok_and(|current| desktop::managed(&current))
+        {
+            return Ok(false);
+        }
+        if !consent.approve(user_change(
+            path,
+            "Remove gram's changes to this app launcher.",
+        )) {
+            return Ok(false);
+        }
+        let _lock = desktop_lock(&self.applications())?;
+        let current = read(path)?;
+        let changed = self.restore_desktop_content(path, &current, &backup, &source)?;
+        remove_desktop_file(&backup)?;
+        remove_desktop_file(&source)?;
+        Ok(changed)
+    }
+
+    fn restore_desktop_content(
+        &self,
+        path: &Path,
+        current: &str,
+        backup: &Path,
+        source: &Path,
+    ) -> Result<bool, String> {
+        let managed = desktop::managed(current);
+        if !managed && !desktop::has_launch_flags(current) {
+            // An updater already supplied a clean replacement.
+            return Ok(false);
+        }
+        if let Ok(link) = fs::read_link(backup) {
+            let original = read(source)?;
+            let restored = restored_desktop(current, &original);
+            if restored == original {
+                replace_desktop_link(&link, path)?;
+            } else {
+                save_desktop(path, path, &restored)?;
+            }
+        } else {
+            let saved = read(backup)?;
+            if !saved.is_empty() && !desktop::managed(&saved) {
+                // Older gram versions edited the target of an existing symlink in place.
+                let restored = restored_desktop(current, &saved);
+                if restored == current {
+                    return Ok(false);
+                }
+                save_desktop(backup, &write_target(path), &restored)?;
+            } else if source.is_file() {
+                let original = read(source)?;
+                let restored = restored_desktop(current, &original);
+                if restored == current {
+                    return Ok(false);
+                }
+                if managed && restored.lines().eq(original.lines()) {
+                    remove_desktop_file(path)?;
+                } else {
+                    save_desktop(path, path, &restored)?;
+                }
+            } else if managed {
+                // Older generated overrides had no snapshot of the system file.
+                remove_desktop_file(path)?;
+            } else {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     fn firefox_prefs(&self) -> Vec<PathBuf> {
@@ -1263,58 +1535,6 @@ impl<H: SetupHost> OmarchySetup<H> {
             }
         }
         None
-    }
-
-    fn desktop_app_ready(&self, app: &DesktopApp) -> bool {
-        let Ok(text) = read(&self.user_desktop(app.file)) else {
-            return false;
-        };
-        text_has_gram_tag(&text) && text.contains("ACCESSIBILITY_ENABLED=1") && text.contains(FLAG)
-    }
-
-    fn reset_desktop_override(
-        &self,
-        app: &DesktopApp,
-        consent: &mut impl Consent,
-    ) -> Result<(), String> {
-        let path = self.user_desktop(app.file);
-        if !backed_change(&path)? {
-            return Ok(());
-        }
-        if !consent.approve(user_change(
-            &path,
-            format!(
-                "Remove gram's {} override and restore the previous desktop entry.",
-                app.label
-            ),
-        )) {
-            return Ok(());
-        }
-        let backup = backup_path(&path);
-        if backup.is_file() {
-            if !path.is_file() {
-                return discard_backup(&path);
-            }
-            let original = read(&backup)?;
-            let current = read(&path).unwrap_or_default();
-            let produced = desktop_override(&original, app.label).ok();
-            if current == original || produced.as_deref() == Some(current.as_str()) {
-                write_atomic(&path, &original)?;
-                return discard_backup(&path);
-            }
-            let next = restore_desktop_from_backup(&current, &original);
-            if next.is_empty() {
-                fs::remove_file(&path).map_err(|error| write_error(&path, error))?;
-            } else if next != current {
-                write_atomic(&path, &next)?;
-            }
-            return discard_backup(&path);
-        }
-        // Gram created this override. There is no previous desktop entry to restore.
-        if path.is_file() && text_has_gram_tag(&read(&path).unwrap_or_default()) {
-            fs::remove_file(&path).map_err(|error| write_error(&path, error))?;
-        }
-        Ok(())
     }
 
     fn addon_conf(&self) -> PathBuf {
@@ -1803,11 +2023,6 @@ fn enable_firefox(text: &str) -> Option<String> {
     ))
 }
 
-struct DesktopApp {
-    label: &'static str,
-    file: &'static str,
-}
-
 /// Optional Chromium-family and Electron-wrapper flag files written only when the
 /// corresponding desktop entry is installed (or the flags file already exists).
 const OPTIONAL_FLAG_FILES: &[(&str, &[&str])] = &[
@@ -1831,189 +2046,105 @@ const OPTIONAL_FLAG_FILES: &[(&str, &[&str])] = &[
     ),
 ];
 
-/// Bundled-Electron apps whose launchers ignore `electron-flags.conf` and need a
-/// desktop entry override with `ACCESSIBILITY_ENABLED=1` and
-/// `--force-renderer-accessibility`.
-const BUNDLED_ELECTRON_APPS: &[DesktopApp] = &[
-    DesktopApp {
-        label: "Slack",
-        file: "slack.desktop",
-    },
-    DesktopApp {
-        label: "Discord",
-        file: "discord.desktop",
-    },
-    DesktopApp {
-        label: "T3 Code",
-        file: "t3code.desktop",
-    },
-    DesktopApp {
-        label: "T3 Code",
-        file: "com.t3tools.T3Code.desktop",
-    },
-    DesktopApp {
-        label: "Obsidian",
-        file: "obsidian.desktop",
-    },
-    DesktopApp {
-        label: "Cursor",
-        file: "cursor.desktop",
-    },
-    DesktopApp {
-        label: "Cursor",
-        file: "cursor-url-handler.desktop",
-    },
-    DesktopApp {
-        label: "Notion",
-        file: "notion-app.desktop",
-    },
-    DesktopApp {
-        label: "Notion",
-        file: "notion-app-enhanced.desktop",
-    },
-];
-
-fn desktop_is_hidden(source: &str) -> bool {
-    source
+fn desktop_preview(app: &desktop::Launcher) -> String {
+    app.override_text()
         .lines()
-        .any(|line| line.trim().eq_ignore_ascii_case("Hidden=true"))
+        .map(str::trim_start)
+        .filter(|line| line.starts_with("Exec=") || line.starts_with("DBusActivatable="))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
-fn desktop_entry_needs_override(source: &str) -> bool {
-    if desktop_is_hidden(source) {
-        return false;
-    }
-    let mut execs = source
-        .lines()
-        .filter_map(|line| line.trim_start().strip_prefix("Exec="))
-        .peekable();
-    execs.peek().is_some() && execs.all(|exec| !exec.contains("omarchy-launch-webapp"))
+fn desktop_source_path(path: &Path) -> PathBuf {
+    path.with_file_name(format!("{}.gram-source", file_name(path)))
 }
 
-fn desktop_override(source: &str, label: &str) -> Result<String, String> {
-    let mut found = false;
-    let mut lines = source
-        .lines()
-        .map(|line| {
-            let trimmed = line.trim_start();
-            if let Some(exec) = trimmed.strip_prefix("Exec=") {
-                found = true;
-                let indent_len = line.len() - trimmed.len();
-                format!(
-                    "{}Exec={}",
-                    &line[..indent_len],
-                    accessibility_exec(exec.trim())
-                )
-            } else {
-                line.to_owned()
+fn desktop_reset_paths(root: &Path) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    let mut directories = vec![root.to_path_buf()];
+    while let Some(dir) = directories.pop() {
+        let Ok(entries) = fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                directories.push(path);
+                continue;
             }
-        })
-        .collect::<Vec<_>>();
-    if !found {
-        return Err(format!("{label}'s desktop entry has no Exec line"));
+            let name = file_name(&path);
+            let name = name
+                .strip_suffix(".gram-backup")
+                .or_else(|| name.strip_suffix(".gram-source"))
+                .unwrap_or(&name);
+            if name.ends_with(".desktop") {
+                paths.push(path.with_file_name(name));
+            }
+        }
     }
-    if !lines.iter().any(|line| line.trim() == "# gram") {
-        lines.insert(0, "# gram".to_owned());
-    }
-    Ok(finish_lines(
-        &lines.iter().map(String::as_str).collect::<Vec<_>>(),
-        true,
+    paths.sort_unstable();
+    paths.dedup();
+    paths
+}
+
+fn desktop_lock(directory: &Path) -> Result<fs::File, String> {
+    fs::create_dir_all(directory).map_err(|error| write_error(directory, error))?;
+    let dir = fs::File::open(directory).map_err(|error| write_error(directory, error))?;
+    dir.lock().map_err(|error| write_error(directory, error))?;
+    Ok(dir)
+}
+
+fn desktop_temporary(path: &Path) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    path.with_extension(format!(
+        "gram-new-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
     ))
 }
 
-fn restore_desktop_from_backup(current: &str, original: &str) -> String {
-    let stripped = strip_tagged_lines(current);
-    let mut original_execs = HashMap::new();
-    let mut section = "";
-    for line in original.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with('[') && trimmed.ends_with(']') {
-            section = trimmed;
-        } else if let Some(exec) = line.trim_start().strip_prefix("Exec=") {
-            original_execs.insert((section, accessibility_exec(exec.trim())), line);
-        }
+fn replace_desktop_link(link: &Path, path: &Path) -> Result<(), String> {
+    let temporary = desktop_temporary(path);
+    std::os::unix::fs::symlink(link, &temporary).map_err(|error| write_error(&temporary, error))?;
+    if let Err(error) = fs::rename(&temporary, path) {
+        let _ = fs::remove_file(temporary);
+        return Err(write_error(path, error));
     }
-    let mut out = String::new();
-    section = "";
-    for (line, ending) in split_keep(&stripped) {
-        let trimmed = line.trim();
-        if trimmed.starts_with('[') && trimmed.ends_with(']') {
-            section = trimmed;
-        }
-        let restored = trimmed
-            .strip_prefix("Exec=")
-            .and_then(|exec| original_execs.remove(&(section, exec.to_owned())))
-            .unwrap_or(line);
-        out.push_str(restored);
-        out.push_str(ending);
-    }
-    out
+    Ok(())
 }
 
-fn split_exec_tokens(exec: &str) -> Vec<&str> {
-    let mut tokens = Vec::new();
-    let bytes = exec.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i >= bytes.len() {
-            break;
-        }
-        let start = i;
-        let mut in_quotes = false;
-        while i < bytes.len() {
-            if bytes[i] == b'\\' && in_quotes && i + 1 < bytes.len() {
-                i += 2;
-                continue;
-            }
-            if bytes[i] == b'"' {
-                in_quotes = !in_quotes;
-                i += 1;
-                continue;
-            }
-            if !in_quotes && bytes[i].is_ascii_whitespace() {
-                break;
-            }
-            i += 1;
-        }
-        tokens.push(&exec[start..i]);
+fn save_desktop(source: &Path, path: &Path, text: &str) -> Result<(), String> {
+    let permissions = fs::metadata(source)
+        .map_err(|error| write_error(source, error))?
+        .permissions();
+    let temporary = desktop_temporary(path);
+    let mut file =
+        fs::File::create_new(&temporary).map_err(|error| write_error(&temporary, error))?;
+    let result = (|| {
+        file.write_all(text.as_bytes())?;
+        file.set_permissions(permissions)?;
+        fs::rename(&temporary, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(temporary);
     }
-    tokens
+    result.map_err(|error| write_error(path, error))
 }
 
-fn accessibility_exec(exec: &str) -> String {
-    let parts = split_exec_tokens(exec);
-    let mut index = 0;
-    let mut assigned = Vec::new();
-    if parts.first() == Some(&"env") {
-        index = 1;
-        while index < parts.len() && parts[index].contains('=') && !parts[index].starts_with('%') {
-            assigned.push(parts[index]);
-            index += 1;
-        }
+fn remove_desktop_file(path: &Path) -> Result<(), String> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(write_error(path, error)),
     }
-    let mut command: Vec<&str> = parts[index..].to_vec();
-    if !assigned
-        .iter()
-        .any(|item| item.starts_with("ACCESSIBILITY_ENABLED="))
-    {
-        assigned.insert(0, "ACCESSIBILITY_ENABLED=1");
+}
+
+fn restored_desktop(current: &str, original: &str) -> String {
+    if desktop::patched_original(original).as_deref() == Some(current) {
+        return original.to_owned();
     }
-    if !command.contains(&FLAG) {
-        let at = command
-            .iter()
-            .position(|item| item.starts_with('%'))
-            .unwrap_or(command.len());
-        command.insert(at, FLAG);
-    }
-    let mut out = String::from("env");
-    for item in assigned.into_iter().chain(command) {
-        out.push(' ');
-        out.push_str(item);
-    }
-    out
+    desktop::restore(current, original)
 }
 
 fn ensure_require(text: &str) -> Option<String> {
@@ -2037,14 +2168,6 @@ fn strip_require(text: &str) -> String {
     let kept = split_keep(text)
         .into_iter()
         .filter(|(line, _)| line.trim() != REQUIRE)
-        .collect::<Vec<_>>();
-    join_keep(&kept)
-}
-
-fn strip_tagged_lines(text: &str) -> String {
-    let kept = split_keep(text)
-        .into_iter()
-        .filter(|(line, _)| !gram_tag(line))
         .collect::<Vec<_>>();
     join_keep(&kept)
 }
@@ -2116,16 +2239,6 @@ fn backup(path: &Path) -> Result<(), String> {
     if backup.exists() {
         return Ok(());
     }
-    write_backup(path, &backup)
-}
-
-/// Replace an existing backup when the user file was cleanly rewritten (e.g. by an app
-/// auto-updater) so a later reset restores that clean file instead of a stale version.
-fn refresh_backup(path: &Path) -> Result<(), String> {
-    if !path.is_file() {
-        return Ok(());
-    }
-    let backup = backup_path(path);
     write_backup(path, &backup)
 }
 

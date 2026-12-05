@@ -17,7 +17,7 @@ use crate::platform::{
     AppIdentity, CaughtKey, EventStream, FieldGeometry, FieldId, FieldIdentity, Focus,
     FocusedField, GuardedReplace, Invalidation, KeyringStatus, LocateTarget, PlatformAdapter,
     PlatformError, PlatformResult, ReplaceGuard, ReplaceOutcome, ScreenRect, SecretStore,
-    SetupError, SetupStatus, SetupStep, TextSnapshot, Trigger, VerifiedBuild,
+    SetupError, SetupStatus, SetupStep, TextAccessApp, TextSnapshot, Trigger, VerifiedBuild,
 };
 
 #[derive(Clone)]
@@ -36,6 +36,7 @@ pub struct FakeField {
     /// The field is focused, but the app has no accessibility tree until the user
     /// restarts it. `focus` reports [`PlatformError::NeedsRestart`].
     pub unreachable: bool,
+    pub launcher_ready: Option<bool>,
     /// `read` fails with this. A real refusal, such as a sensitive context, stays
     /// [`PlatformError::AccessDenied`] and is not a restart.
     pub read_error: Option<PlatformError>,
@@ -56,6 +57,7 @@ impl FakeField {
             can_catch_keys: true,
             read_limit: None,
             unreachable: false,
+            launcher_ready: None,
             read_error: None,
         }
     }
@@ -572,6 +574,15 @@ impl PlatformAdapter for FakePlatformAdapter {
             return Err(error);
         }
         Ok(state.field.as_ref().map(|field| field.fixture.app.clone()))
+    }
+
+    async fn text_access_app(&self) -> Option<TextAccessApp> {
+        let state = self.state();
+        let field = &state.field.as_ref()?.fixture;
+        Some(TextAccessApp {
+            app: field.app.clone(),
+            launcher_ready: field.launcher_ready?,
+        })
     }
 
     async fn focus(&self) -> PlatformResult<Option<Focus>> {

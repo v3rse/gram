@@ -16,7 +16,7 @@ use futures::{
     StreamExt,
     channel::mpsc::{UnboundedReceiver, UnboundedSender},
 };
-use gram_core::{SetupGuide, SetupMode, compose, run_setup};
+use gram_core::{DesktopSetupApp, SetupGuide, SetupMode, compose, run_setup};
 use gram_linux::{
     ChangeKind, Consent, Decline, OmarchySetup, PlannedChange, SetupAdapter, SetupHost,
 };
@@ -100,8 +100,13 @@ impl<H: SetupHost + 'static> Session<H> {
         let restarts = self.engine.restart_list().await;
         self.engine.clear_listed_restarts();
         let setup = compose(&self.guide, &report, restarts);
+        let engine = Arc::clone(&self.engine);
+        let offers = tokio::task::spawn_blocking(move || engine.desktop_offers())
+            .await
+            .unwrap_or_default();
         let mut info = self.view.lock().unwrap();
         info.setup = setup;
+        info.desktop_setup = offers;
         info.setup_changes.clear();
         Shell::publish_settings(info.clone());
     }
@@ -133,6 +138,20 @@ impl<H: SetupHost + 'static> Session<H> {
             handle.block_on(async move {
                 let _ = engine.fix(&id, &mut PageConsent { view, slot }).await;
             })
+        })
+    }
+    fn start_desktop_fix(&self, offer: DesktopSetupApp) -> JoinHandle<()> {
+        let engine = Arc::clone(&self.engine);
+        let view = Arc::clone(&self.view);
+        let runtime = tokio::runtime::Handle::current();
+        tokio::task::spawn_blocking(move || {
+            let result = runtime.block_on(engine.enable_desktop(&offer)).map(|()| {
+                format!(
+                    "Quit {} completely, then open it again from its launcher.",
+                    offer.name
+                )
+            });
+            view.lock().unwrap().desktop_setup_result = Some(result);
         })
     }
 }
@@ -198,11 +217,17 @@ pub async fn serve<H: SetupHost + 'static>(
                         session.open = true;
                         tick.reset();
                     }
-                    Request::Action(SetupAction::Visible(false)) => session.open = false,
+                    Request::Action(SetupAction::Visible(false)) => {
+                        session.open = false;
+                        session.view.lock().unwrap().desktop_setup_result = None;
+                    }
                     Request::Action(SetupAction::Advance) if fix.is_none() => session.advance().await,
                     Request::Action(SetupAction::Back) if fix.is_none() => session.back().await,
                     Request::Action(SetupAction::Fix(id)) if fix.is_none() => {
                         fix = Some(session.start_fix(id));
+                    }
+                    Request::Action(SetupAction::EnableTextAccess(offer)) if fix.is_none() => {
+                        fix = Some(session.start_desktop_fix(offer));
                     }
                     Request::Action(_) => {}
                 }

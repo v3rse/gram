@@ -41,7 +41,7 @@
 - **Text access:** Reads and writes focused text fields over AT-SPI2 (`atspi` / `write`), with dedicated handling for Chromium/Electron rich editors (`chromium`). See [`docs/linux-writes.md`](linux-writes.md) and [`docs/chromium-electron.md`](chromium-electron.md).
 - **Geometry:** Resolves field, caret, window, and display work-area bounds (`geometry`, `hyprland`) so surfaces attach cleanly to the focused field edge.
 - **Key catching & input context:** Talks to the fcitx5 add-on over session D-Bus (`addon`).
-- **Setup & secrets:** Implements consent-gated, reversible Omarchy/Hyprland setup (`OmarchySetup`), systemd user unit control (`autostart`), and host keyring storage (`secrets`).
+- **Setup & secrets:** Implements consent-gated, reversible Omarchy/Hyprland setup (`OmarchySetup`), dynamic Electron/Chromium app launcher discovery (`desktop`), systemd user unit control (`autostart`), and host keyring storage (`secrets`).
 
 ### 3. `crates/gram-shell` — Rune UI Surfaces & Settings
 - Runs the Rune UI thread (`crates/gram-shell/src/lib.rs`, `settings.rs`, `rewrite_card.rs`).
@@ -76,6 +76,20 @@
 2. **Rewrite**
    - `gram trigger rewrite` reads the active selection, checks `Blocklist` / password guards, streams a rewrite in the remembered **Tone** (`Concise`, `Friendly`, `Formal`) from `ConfiguredRewriter`, and previews it in the Rewrite card until the user accepts, changes tone, or cancels.
 
+## Text Access Setup on Linux
+
+`gram setup`, `gram doctor`, and **Settings → Setup** use the same discovery in `crates/gram-linux/src/setup.rs` and `crates/gram-linux/src/desktop.rs`.
+
+- **Where it looks.** It reads `$XDG_DATA_HOME/applications` (usually `~/.local/share/applications`) first, then each `applications` directory under `$XDG_DATA_DIRS` (default `/usr/local/share:/usr/share`). A user entry with the same desktop ID masks the system entry, even when the user entry is hidden.
+- **What it skips.** It skips `Hidden=true` entries and Omarchy web apps (`omarchy-launch-webapp`), Flatpak/Snap wrappers, and `sh`/`bash` wrappers. `NoDisplay=true` entries stay in the list, so URI aliases for the same app receive the same change. Entries that resolve to the same executable are handled as one app, except apps that share a system `electron` runtime.
+- **What it recognizes.** It keeps the legacy launcher IDs that gram supported before, and adds `X-Electron=true`, an `electron` or `electron<N>` runtime executable name, or installed Electron resources next to the executable (`resources/app.asar`, `app.asar`, or `resources/app/package.json` with `chrome_crashpad_handler`). It does not match every `.AppImage`.
+- **AppImage check.** For an unknown type-2 AppImage, `7z` lists file names from the embedded SquashFS archive. Setup checks for Electron app resources or Chromium runtime files. Known launcher IDs and `X-Electron` metadata work without `7z`.
+- **What it writes.** Each launcher becomes a user override in `$XDG_DATA_HOME/applications`. For a user entry, the original goes to a `.gram-backup` file. For a system entry, a `.gram-source` copy keeps the original. The override adds `ACCESSIBILITY_ENABLED=1`, `--force-renderer-accessibility`, and `DBusActivatable=false` when needed. Writes are atomic and keep the original permissions. After a batch, optional `update-desktop-database` refreshes MIME and `x-scheme-handler` aliases for the user application directory. A missing command is not an error.
+- **First trigger.** When a trigger finds no field and `LinuxPlatform` sees a recognized focused app with no AT-SPI application root, `text_access_app` maps the window class to the app. Core shows `Enable Text access for <app> in Settings → Setup`. If the launcher is already ready, it shows `Restart <app> so gram can reach it` instead. This happens only after a failed on-request trigger and does not inspect the field.
+- **Apply and restore.** Settings shows the app and only its pending launcher changes. Approval applies those changes alone, then shows `Quit <app> completely, then open it again from its launcher.` An app updater that drops the override shows `Restore Text access`. `gram setup` and `gram doctor` report the same discovery, and `gram reset` restores backups or removes gram-generated overrides, including for apps that are no longer installed.
+
+The fcitx5 add-on uses surrounding text to verify AT-SPI edits. See [the missing-tree limits](chromium-electron.md#limits) for the fallback investigation.
+
 ## Runtime Files on Disk (Linux)
 
 | Path | Purpose |
@@ -86,6 +100,9 @@
 | `~/.local/share/gram/corrections/` | Installed Proofbird int8 weights and ONNX Runtime library |
 | `~/.local/share/gram/rewrite/` | Downloaded local `llama-server` runtime and GGUF models |
 | `~/.local/share/fcitx5/addon/gram.conf` | User-level fcitx5 add-on descriptor |
+| `~/.local/share/applications/<app>.desktop` | User launcher override that enables Text access for a detected app |
+| `~/.local/share/applications/<app>.desktop.gram-backup` | Original user launcher restored by `gram reset` |
+| `~/.local/share/applications/<app>.desktop.gram-source` | Original system launcher snapshot used by `gram reset` |
 | `~/.cache/gram/proofbird/` | Build-time cache populated by `scripts/prepare-proofbird.py` |
 
 ## Architectural Decisions (ADRs)

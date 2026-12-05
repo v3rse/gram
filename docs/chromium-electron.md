@@ -1,6 +1,6 @@
 # Chromium, Electron, Slack and Discord
 
-gram works in Chromium-based browsers and in Electron apps such as Slack and Discord. This page says how, what limits apply, and the steps a tester does by hand until Setup (GRAM-41) does them.
+gram works in Chromium-based browsers and in Electron apps such as Slack and Discord. This page says how, what limits apply, and how Setup finds and prepares app launchers.
 
 ## How gram works here
 
@@ -11,9 +11,21 @@ gram works in Chromium-based browsers and in Electron apps such as Slack and Dis
 * **Undo.** Press `Ctrl+Z` within four seconds to undo the whole batch through gram, as long as the field still holds the expected text. After four seconds, the app handles `Ctrl+Z`. In rich editors, the app can give separate Corrections separate undo steps. [Chromium accessibility selection code](https://chromium.googlesource.com/chromium/src/+/9f771c84231a80894401b400f1a0d9ce34db6019/third_party/blink/renderer/modules/accessibility/ax_selection.cc#407)
 * **Which route.** gram-linux asks the app for its toolkit name. Chromium and Electron write through the add-on. Other apps use toolkit editing when available. The core asks for one guarded batch in either case.
 
+## Setup finds app launchers
+
+`gram setup`, `gram doctor`, and **Settings → Setup** scan `$XDG_DATA_HOME/applications` first, then each `applications` directory under `$XDG_DATA_DIRS`. A user entry wins over a system entry with the same ID. Setup skips `Hidden=true` entries and Omarchy web apps. It keeps `NoDisplay=true` entries, so a URI handler for the same app gets the same change. Entries that launch the same executable appear as one app, except apps that share a system `electron` runtime.
+
+Setup recognizes a short legacy list (Slack, Discord, Signal, Obsidian, Cursor, Notion, T3 Code), `X-Electron=true`, an `electron` or `electron<N>` runtime, or installed Electron resources. It does not match every `.AppImage`. For an unknown type-2 AppImage, optional `7z` reads the SquashFS listing read-only. gram never runs or extracts the image. Without `7z`, an unknown AppImage is skipped.
+
+Setup writes a user launcher override with `ACCESSIBILITY_ENABLED=1` and `--force-renderer-accessibility`. It keeps the original in a backup or source copy and refreshes the desktop database after a batch, so MIME and `x-scheme-handler` aliases update. The change takes effect at the next launch.
+
+On the first trigger in a recognized app that has no AT-SPI tree, gram shows **Enable Text access for … in Settings → Setup**. If the launcher already has the flags, it shows **Restart … so gram can reach it** instead. Click the button next to the named app to approve its launcher changes. Open **Technical details** to inspect the paths and flags before you click. Quit the app completely, including its tray process, and open it once from the launcher. If an app updater later drops the override, Settings shows **Restore Text access**.
+
+`gram reset` restores the saved launcher or removes the generated override when no backup exists. It also covers apps that are no longer installed.
+
 ## What you need
 
-1. gram's fcitx5 add-on, loaded: see "Install by hand" in [addon-dbus.md](addon-dbus.md). Restart fcitx5 once.
+1. gram's fcitx5 add-on, loaded: `gram setup` installs it, or see "Install by hand" in [addon-dbus.md](addon-dbus.md). Restart fcitx5 once.
 2. gram running **before** you start the app. gram turns the accessibility switch on while it listens.
 3. The app on Wayland with the input method working: type in a field with fcitx5 running. Chromium 138 and later does this by default. For an older bundled Electron, add `--enable-wayland-ime --wayland-text-input-version=3` next to the flag in the steps below.
 4. Accessibility on **at launch**. Chromium and Electron check once at start and never again. After you change a file below, quit the app fully and start it again.
@@ -38,7 +50,7 @@ ACCESSIBILITY_ENABLED=1 chromium
 
 ## Slack (bundled Electron)
 
-Slack ships its own Electron. It ignores `chromium-flags.conf` and every Electron flags file. Give it a launcher of your own:
+Slack ships its own Electron. Setup adds the launcher override for it. To do the same by hand:
 
 1. Copy the system entry:
 
@@ -57,11 +69,11 @@ Slack ships its own Electron. It ignores `chromium-flags.conf` and every Electro
 
 Slack needs both the flag and the variable. The flag alone gives no web tree.
 
-The same recipe fits any other bundled Electron app: copy its `.desktop` file, put `env ACCESSIBILITY_ENABLED=1` in front of the command and `--force-renderer-accessibility` after it.
+The same recipe fits an app that Setup does not recognize: copy its `.desktop` file, put `env ACCESSIBILITY_ENABLED=1` in front of the command and `--force-renderer-accessibility` after it.
 
 ## Electron from the system package
 
-Apps run with Arch's own `electron` packages read `~/.config/electron-flags.conf`, or `~/.config/electron<N>-flags.conf` for a numbered package. Put `--force-renderer-accessibility` on its own line there. Start the app with `ACCESSIBILITY_ENABLED=1` in front the first time.
+Apps run with Arch's own `electron` packages read `~/.config/electron-flags.conf`, or `~/.config/electron<N>-flags.conf` for a numbered package. Setup writes `~/.config/electron-flags.conf`. To do it by hand, put `--force-renderer-accessibility` on its own line there. Start the app with `ACCESSIBILITY_ENABLED=1` in front the first time.
 
 ## Check that it works
 
@@ -74,8 +86,15 @@ Apps run with Arch's own `electron` packages read `~/.config/electron-flags.conf
 
 If nothing happens, run `gram doctor`. It prints each check with a ✓ or a one-line fix. Also check that the add-on version answers (`gdbus call --session --dest org.gram.Addon --object-path /org/gram/Addon --method org.gram.Addon3.Version`), gram was running before the app started, and the app was fully restarted after the flag change.
 
+## Signal and T3 Code checks
+
+**Signal.** Run `gram doctor`. If Signal needs a change, the check lists its installed launcher (for example, `signal-desktop.desktop`). If it lists one, run `gram setup` and approve the Signal launcher change. Quit Signal fully, including its tray process, and start it from the launcher. If gram still finds no tree, check that the Signal override Setup created (for example `~/.local/share/applications/signal.desktop`) exists and its `Exec=` line has `ACCESSIBILITY_ENABLED=1` and `--force-renderer-accessibility`, then run `gram doctor` again.
+
+**T3 Code.** T3 Code can install `t3code.desktop` and `com.t3tools.T3Code.desktop` for the same AppImage. Setup groups them as one app and shows both pending changes under one Settings item. Approve once, quit every T3 Code process, and start it once from the launcher. Check both files for the flags and confirm `gram doctor` reports the app ready. The setup fixture checks both entries after one run. A restart check in a signed-in T3 Code session is pending.
+
 ## Limits
 
+* **Missing accessibility tree.** A Wayland client can send fcitx5 up to 4000 UTF-8 bytes and the cursor and selection offsets. It can omit the text and supplies the sensitive-field hint itself. Without AT-SPI, gram lacks independent field identity, password detection, and selection geometry. The add-on uses the surrounding text to verify edits that gram planned through AT-SPI. See the [Wayland text-input-v3 protocol](https://wayland.app/protocols/text-input-unstable-v3).
 * gram's undo is exact: it reverses only the Corrections it sent, as long as the field still holds the text gram left. If a batch is interrupted (you type, or focus moves), gram reports only the Corrections it sent and builds its undo for those. The notice says when an undo restores only part of a batch.
 * The app's own undo can need several steps. Chromium closes the current typing group when accessibility moves a rich-text selection, and gram selects each Correction's range before it sends the edit. So one `Ctrl+Z` in the app after the four-second window may undo only one of several separate Corrections. Within four seconds, gram's own undo reverses the whole batch.
 * A deletion-only Correction, and gram's undo of an insertion-only Correction, use a request to delete the characters before the caret, because Chromium ignores an empty commit. A live check that Chromium treats this as one undo step is still pending.
