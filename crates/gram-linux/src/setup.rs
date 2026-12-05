@@ -1478,7 +1478,13 @@ impl<H: SetupHost> OmarchySetup<H> {
                 "gram creates this file from the system launcher and discards its older saved copy."
             }
             WriteAction::FromSystem => "gram creates this file from the system launcher.",
-            WriteAction::Owned(..) => "gram keeps the copy it saved earlier.",
+            WriteAction::Owned(_, Some(_)) if recovery.backup.symlink_metadata().is_ok() => {
+                "gram saves the system launcher this file was generated from and discards its saved copy of its own override."
+            }
+            WriteAction::Owned(_, Some(_)) => {
+                "gram saves the system launcher this file was generated from."
+            }
+            WriteAction::Owned(_, None) => "gram keeps the copy it saved earlier.",
             WriteAction::SaveCurrent if recovery.exist() => {
                 "This launcher changed since gram wrote it. gram replaces its saved copy with the current file."
             }
@@ -1487,8 +1493,13 @@ impl<H: SetupHost> OmarchySetup<H> {
                 "This launcher changed and still has accessibility settings. gram edits it and leaves its saved files as they are; gram reset may leave it for you to clean up."
             }
         };
+        let link = if action == WriteAction::SaveCurrent && path.is_symlink() {
+            " The symlink here becomes a regular file; the file it points to is not changed."
+        } else {
+            ""
+        };
         Ok(Planned {
-            preview: format!("{}\n{note}", desktop_preview(&current)),
+            preview: format!("{}\n{note}{link}", desktop_preview(&current)),
             next: current.override_text(),
             source: current.source,
             action,

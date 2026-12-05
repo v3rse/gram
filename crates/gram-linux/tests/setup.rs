@@ -2694,6 +2694,10 @@ Exec=signal-desktop -- %u
         .into_iter()
         .find(|app| app.id == "signal.desktop")
         .unwrap();
+    assert!(
+        offer.changes[0].preview.contains("becomes a regular file"),
+        "{offer:?}"
+    );
     home.setup.enable_desktop(&offer).await.unwrap();
     assert!(!user.is_symlink());
     assert_eq!(fs::read_to_string(&system).unwrap(), contents);
@@ -2746,6 +2750,12 @@ async fn repairing_an_old_generated_override_does_not_back_up_grams_own_flags() 
         .find(|app| app.id == "slack.desktop")
         .unwrap();
     assert!(offer.repair);
+    assert!(
+        offer.changes[0]
+            .preview
+            .contains("system launcher this file was generated from"),
+        "{offer:?}"
+    );
     home.setup.enable_desktop(&offer).await.unwrap();
     assert!(
         fs::read_to_string(&override_path)
@@ -3812,6 +3822,24 @@ async fn the_notice_claims_a_dbus_change_only_from_grams_record() {
     ] {
         assert!(output.contains(expected), "{expected}: {output}");
     }
+}
+
+#[tokio::test]
+async fn reset_keeps_a_password_manager_override_without_a_gram_record() {
+    let home = home(true, true);
+    let original = "[Desktop Entry]\nName=1Password\nType=Application\nExec=1password %U\n";
+    // The shape gram writes, but no released version wrote this app.
+    let user = home.write_user_app(
+        "1password.desktop",
+        "# gram\n[Desktop Entry]\nName=1Password\nType=Application\nExec=env ACCESSIBILITY_ENABLED=1 1password --force-renderer-accessibility %U\n",
+    );
+    fs::write(
+        user.with_file_name("1password.desktop.gram-backup"),
+        original,
+    )
+    .unwrap();
+
+    assert_reset_keeps(&home, &user).await;
 }
 
 fn events_after(home: &Home) -> Vec<String> {
