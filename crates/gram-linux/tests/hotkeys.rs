@@ -114,7 +114,7 @@ impl SetupHost for Hyprland {
         Ok(())
     }
 
-    async fn restart_apps(&self) -> Result<Vec<AppRestart>, String> {
+    async fn restart_apps(&self, _: Vec<String>) -> Result<Vec<AppRestart>, String> {
         Ok(Vec::new())
     }
 }

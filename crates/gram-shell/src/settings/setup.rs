@@ -36,6 +36,9 @@ pub(super) fn page(model: &Model, p: Palette) -> El {
     if !model.info.setup_changes.is_empty() {
         column = column.child(setup_changes(model, p));
     }
+    if !model.info.desktop_setup.is_empty() || model.info.desktop_setup_result.is_some() {
+        column = column.child(desktop_setup(model, p));
+    }
     if view.steps.is_empty() {
         return column.child(
             text("Checking your setup…")
@@ -57,6 +60,99 @@ pub(super) fn page(model: &Model, p: Palette) -> El {
         );
     }
     column
+}
+
+fn desktop_setup(model: &Model, p: Palette) -> El {
+    let mut list = col()
+        .key("desktop-text-access")
+        .gap(10.0)
+        .padding(16.0)
+        .radius(10.0)
+        .fill(p.surface)
+        .child(text("Text access for apps").font(ITEM_TITLE).color(p.text));
+    if let Some(result) = &model.info.desktop_setup_result {
+        let (message, color) = match result {
+            Ok(message) => (message, p.success),
+            Err(message) => (message, p.danger),
+        };
+        list = list.child(text(message.clone()).font(UI).color(color).wrap_anywhere());
+    }
+    for offer in &model.info.desktop_setup {
+        let key = format!("desktop-{}", offer.id);
+        let expanded = model.expanded_details.contains(&key);
+        let details_key = key.clone();
+        let approve = offer.clone();
+        let (description, action) = if offer.repair {
+            (
+                "This launcher no longer has gram's Text access settings. Restoring edits it as it is now; Technical details shows what happens to gram's saved copy.",
+                "Restore Text access",
+            )
+        } else {
+            (
+                "Update this app's launcher so gram can reach its text fields.",
+                "Enable Text access",
+            )
+        };
+        let mut item = col()
+            .key(key.clone())
+            .gap(8.0)
+            .padding(10.0)
+            .radius(6.0)
+            .border(1.0, p.border)
+            .child(text(offer.name.clone()).font(ITEM_TITLE).color(p.text))
+            .child(
+                text(description)
+                    .font(DESCRIPTION)
+                    .color(p.muted)
+                    .wrap_anywhere(),
+            )
+            .child(
+                row()
+                    .gap(8.0)
+                    .items_center()
+                    .child(primary_button(
+                        p,
+                        format!("{key}-allow"),
+                        action,
+                        move |model, _| {
+                            model.setup_action(SetupAction::EnableTextAccess(approve.clone()));
+                        },
+                    ))
+                    .child(button(
+                        p,
+                        format!("{key}-details"),
+                        if expanded {
+                            "Hide details"
+                        } else {
+                            "Technical details"
+                        },
+                        move |model, _| {
+                            if !model.expanded_details.remove(&details_key) {
+                                model.expanded_details.insert(details_key.clone());
+                            }
+                        },
+                    )),
+            );
+        if expanded {
+            for change in &offer.changes {
+                item = item
+                    .child(
+                        text(change.path.clone())
+                            .font(DESCRIPTION)
+                            .color(p.faint)
+                            .wrap_anywhere(),
+                    )
+                    .child(
+                        text(change.preview.clone())
+                            .font(DESCRIPTION)
+                            .color(p.muted)
+                            .wrap_anywhere(),
+                    );
+            }
+        }
+        list = list.child(item);
+    }
+    list
 }
 
 fn progress_header(focus_index: usize, total: usize, p: Palette) -> El {

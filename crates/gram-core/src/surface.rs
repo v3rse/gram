@@ -149,6 +149,9 @@ impl SurfaceState {
                     format!("gram was updated. Press {hotkey} to finish").into()
                 }
                 Notice::UpdateFailed => "gram could not finish the update".into(),
+                Notice::EnableTextAccess(app) => {
+                    format!("Enable Text access for {app} in Settings → Setup").into()
+                }
                 Notice::RestartApp(app) => format!("Restart {app} so gram can reach it").into(),
             },
             Self::Error { error, .. } => match error {
@@ -231,6 +234,7 @@ pub enum Notice {
     UpdateFailed,
     /// The app is focused, but gram cannot read it until the user restarts that app.
     RestartApp(String),
+    EnableTextAccess(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
