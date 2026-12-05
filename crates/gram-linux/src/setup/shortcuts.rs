@@ -1,7 +1,11 @@
 //! gram's global shortcuts in Hyprland: the lines setup writes, what Hyprland has bound,
 //! and applying a changed shortcut. A child of `setup` so it shares its consented writes.
 
-use std::{path::Path, sync::Arc};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use gram_core::{
     Chord, Hotkeys, Trigger,
@@ -9,8 +13,8 @@ use gram_core::{
 };
 
 use super::{
-    ChangeKind, Consent, LiveBind, OmarchySetup, PlannedChange, SetupHost, has_require, read,
-    shell_quote,
+    ChangeKind, Consent, LiveBind, OmarchySetup, PlannedChange, SetupHost, has_require, own_change,
+    read, shell_quote, write_atomic, write_error,
 };
 
 /// Where setup reads the configured shortcuts. An error means they cannot be trusted, so
@@ -87,37 +91,27 @@ pub(super) fn conf_lines(hotkeys: &Hotkeys, gram_bin: &Path) -> Vec<String> {
 /// The last line of gram's Hyprland file.
 const LAYER_RULE: &str = "hl.layer_rule({ name = \"gram_status\", match = { namespace = \"gram-status\" }, no_anim = true })";
 
-/// Why gram will not rewrite or delete an edited `gram.lua`.
-pub(super) const HAND_EDITED: &str = "hypr/gram.lua has edits gram did not make. Move your own binds to hyprland.lua, then try again.";
+/// Why gram will not rewrite an edited `gram.lua`.
+pub(super) const HAND_EDITED: &str = "hypr/gram.lua has edits gram did not make, so gram will not change it. Move your own binds to hyprland.lua, delete hypr/gram.lua, then run Fix on Keys.";
 
-/// The action a line binds, if the line is exactly one gram writes for `gram_bin`.
-fn generated_bind(line: &str, gram_bin: &Path) -> Option<Trigger> {
-    let (written, _) = line.strip_prefix("hl.bind(\"")?.split_once('"')?;
-    let chord = hyprland_chord(&Chord::parse(written).ok()?);
-    Trigger::ALL
-        .into_iter()
-        .find(|trigger| line == super::lua_bind_line(&chord, *trigger, gram_bin))
-}
+/// Added to the `hyprland.lua` consent when an edited `gram.lua` will be left behind.
+pub(super) const KEPT_BINDS_STOP: &str = "hypr/gram.lua has edits gram did not make, so it stays. Without this require line, Hyprland stops loading the binds in it on the next reload.";
 
-/// Whether `text` holds only what gram writes: its layer rule and one bind for each
-/// action, with any shortcuts. Blank lines do not count. Anything else is the user's.
-pub(super) fn gram_generated(text: &str, gram_bin: &Path) -> bool {
-    let mut bound = Vec::new();
-    for line in text.lines().filter(|line| !line.trim().is_empty()) {
-        if line == LAYER_RULE {
-            continue;
-        }
-        match generated_bind(line, gram_bin) {
-            Some(trigger) if !bound.contains(&trigger) => bound.push(trigger),
-            _ => return false,
-        }
-    }
-    bound.len() == Trigger::ALL.len()
-}
+/// Why an Apply for an outdated set does nothing.
+const CHANGED_MEANWHILE: &str = "Your shortcuts changed in the meantime. Apply them again.";
 
-/// Whether gram may replace or delete a `gram.lua` holding `text`.
-pub(super) fn may_replace(text: &str, gram_bin: &Path) -> bool {
-    text.trim().is_empty() || gram_generated(text, gram_bin)
+/// gram's Hyprland file exactly as releases that kept no record of it wrote it, for the
+/// install at `gram_bin`. An existing install is recognised by these bytes.
+fn unrecorded_default(gram_bin: &Path) -> String {
+    let binds: String = [
+        ("SUPER + PERIOD", Trigger::Fix),
+        ("SUPER + SHIFT + PERIOD", Trigger::Review),
+        ("SUPER + ALT + PERIOD", Trigger::Rewrite),
+    ]
+    .into_iter()
+    .map(|(chord, trigger)| super::lua_bind_line(chord, trigger, gram_bin) + "\n")
+    .collect();
+    format!("{binds}{LAYER_RULE}\n")
 }
 
 /// gram's whole Hyprland file.
@@ -231,6 +225,100 @@ impl<C: Consent> Consent for ApplyOnly<'_, C> {
 }
 
 impl<H: SetupHost> OmarchySetup<H> {
+    /// The exact bytes of the `gram.lua` gram last wrote.
+    fn written_record(&self) -> PathBuf {
+        self.dirs.data.join("gram/hypr-gram.lua.written")
+    }
+
+    /// Whether `current` is, byte for byte, a file gram wrote. Only such a file may be
+    /// replaced or deleted.
+    fn wrote_gram_lua(&self, current: &str) -> bool {
+        fs::read_to_string(self.written_record()).is_ok_and(|written| written == current)
+            || current == unrecorded_default(&self.gram_bin())
+    }
+
+    fn record_gram_lua(&self, contents: &str) -> Result<(), String> {
+        let record = self.written_record();
+        if fs::read_to_string(&record).is_ok_and(|written| written == contents) {
+            return Ok(());
+        }
+        write_atomic(&record, contents)
+    }
+
+    /// An existing `gram.lua` that holds something other than gram's own bytes.
+    pub(super) fn keeps_gram_lua(&self) -> bool {
+        let path = self.gram_lua();
+        path.is_file() && read(&path).is_ok_and(|current| !self.wrote_gram_lua(&current))
+    }
+
+    /// The user edited `gram.lua`, and it is not already what gram would write.
+    pub(super) fn gram_lua_edited(&self) -> bool {
+        let Ok(hotkeys) = self.configured_hotkeys() else {
+            return false;
+        };
+        let wanted = gram_lua(&hotkeys, &self.gram_bin());
+        self.keeps_gram_lua() && read(&self.gram_lua()).is_ok_and(|current| current != wanted)
+    }
+
+    /// Make `gram.lua` hold `lua`, with consent. Returns whether it was written. A file
+    /// with the user's edits is refused and left as it is.
+    pub(super) fn write_gram_lua(
+        &self,
+        lua: &str,
+        consent: &mut impl Consent,
+    ) -> Result<bool, String> {
+        let path = self.gram_lua();
+        let exists = path.exists();
+        let current = read(&path)?;
+        if exists && current == lua {
+            self.record_gram_lua(lua)?;
+            return Ok(false);
+        }
+        if exists && !self.wrote_gram_lua(&current) {
+            return Err(HAND_EDITED.into());
+        }
+        if !self.write_own(consent, &path, lua, lua)? {
+            return Ok(false);
+        }
+        self.record_gram_lua(lua)?;
+        Ok(true)
+    }
+
+    /// Delete `gram.lua` and its record, with consent, if the file is gram's. Returns
+    /// whether the file was deleted. A file with the user's edits stays, and says why.
+    pub(super) fn remove_gram_lua(&self, consent: &mut impl Consent) -> Result<bool, String> {
+        let path = self.gram_lua();
+        let mut removed = false;
+        if path.is_file() {
+            if !self.wrote_gram_lua(&read(&path)?) {
+                consent.notify(&format!(
+                    "Left {} in place: it has edits gram did not make. Hyprland no longer loads it, so move your own binds to hyprland.lua.",
+                    path.display()
+                ));
+                return Ok(false);
+            }
+            if !consent.approve(own_change(&path, "Remove gram's Hyprland key file.")) {
+                return Ok(false);
+            }
+            fs::remove_file(&path).map_err(|error| write_error(&path, error))?;
+            removed = true;
+        }
+        let record = self.written_record();
+        if record.is_file() {
+            fs::remove_file(&record).map_err(|error| write_error(&record, error))?;
+        }
+        Ok(removed)
+    }
+
+    /// The configured shortcuts must still be the set the user approved.
+    fn still_configured(&self, shown: &Hotkeys) -> Result<(), String> {
+        if self.configured_hotkeys()? == *shown {
+            Ok(())
+        } else {
+            Err(CHANGED_MEANWHILE.into())
+        }
+    }
+
     /// Read the configured shortcuts from `source`. Without one, setup uses the defaults.
     pub fn with_hotkeys(mut self, source: HotkeySource) -> Self {
         self.hotkeys = Some(source);
@@ -240,7 +328,7 @@ impl<H: SetupHost> OmarchySetup<H> {
     pub(super) fn configured_hotkeys(&self) -> Result<Hotkeys, String> {
         match &self.hotkeys {
             Some(source) => source(),
-            None => Ok(Hotkeys::default()),
+            None => Ok(crate::hotkey_policy().defaults()),
         }
     }
 
@@ -273,10 +361,7 @@ impl<H: SetupHost> OmarchySetup<H> {
         shown: &Hotkeys,
         consent: &mut impl Consent,
     ) -> Result<(), String> {
-        let hotkeys = self.configured_hotkeys()?;
-        if hotkeys != *shown {
-            return Err("Your shortcuts changed in the meantime. Apply them again.".into());
-        }
+        self.still_configured(shown)?;
         if self.uses_hyprland_conf() {
             return Err(
                 "gram does not edit hyprland.conf. Copy the new bind lines from Setup.".into(),
@@ -285,13 +370,16 @@ impl<H: SetupHost> OmarchySetup<H> {
         if !self.omarchy() || !has_require(&read(&self.hyprland_lua())?) {
             return Err("gram's keys are not set up in Hyprland yet. Fix Keys on Setup.".into());
         }
-        let clashes = new_clashes(&self.host.live_binds().await?, &hotkeys);
+        let binds = self.host.live_binds().await?;
+        // Asking takes time: the settings may have changed under the user's approval.
+        self.still_configured(shown)?;
+        let clashes = new_clashes(&binds, shown);
         if !clashes.is_empty() {
             return Err(format!("{}. Choose another shortcut.", clashes.join(". ")));
         }
         self.clear_error("keys");
-        self.fix_keys(&mut ApplyOnly(consent)).await?;
-        match live_key_gap(&self.host.live_binds().await?, &hotkeys) {
+        self.bind_keys(shown, &mut ApplyOnly(consent)).await?;
+        match live_key_gap(&self.host.live_binds().await?, shown) {
             Some(gap) => Err(format!("Hyprland did not take the new shortcuts: {gap}")),
             None => Ok(()),
         }

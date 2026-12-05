@@ -339,7 +339,8 @@ async fn serve(
         .and_then(|path| config::load(&path).ok())
         .unwrap_or_default();
     let view = Arc::new(Mutex::new(SettingsInfo {
-        keys: key_rows(&key_reader, &configured.hotkeys).await,
+        keys: key_rows(&key_reader, &config::bound_hotkeys(&configured)).await,
+        hotkey_policy: Some(config::hotkey_policy()),
         ..SettingsInfo::default()
     }));
     let shared_corrector = corrector.clone();
@@ -594,7 +595,8 @@ async fn serve(
         let shared_config = &shared_config;
         let setup_actions = setup_actions.as_ref();
         async move {
-            let keys = key_rows(key_reader, &shared_config.get().core.hotkeys).await;
+            let bound = config::bound_hotkeys(&shared_config.get().core);
+            let keys = key_rows(key_reader, &bound).await;
             {
                 let mut view = view.lock().unwrap();
                 view.keys = keys;

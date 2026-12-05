@@ -10,9 +10,12 @@ use std::{
 };
 
 use gram_core::{AppRestart, Chord, Hotkeys, Trigger, platform::SetupStatus};
+use gram_linux::hotkey_policy;
 use gram_linux::{
     ChangeKind, Consent, LiveBind, OmarchySetup, PlannedChange, SetupDirs, SetupHost,
 };
+
+type DuringLookup = (u64, Box<dyn FnOnce() + Send>);
 
 #[derive(Default)]
 struct Session {
@@ -20,6 +23,9 @@ struct Session {
     reloads: AtomicU64,
     reload_fails: Mutex<bool>,
     binds_fail: Mutex<bool>,
+    lookups: AtomicU64,
+    /// Runs once, during the bind lookup with this number.
+    during_lookup: Mutex<Option<DuringLookup>>,
 }
 
 /// A Hyprland that loads gram's binds from `gram.lua` when it reloads.
@@ -80,6 +86,16 @@ impl SetupHost for Hyprland {
     }
 
     async fn live_binds(&self) -> Result<Vec<LiveBind>, String> {
+        let lookup = self.session.lookups.fetch_add(1, Ordering::Relaxed) + 1;
+        let due = self
+            .session
+            .during_lookup
+            .lock()
+            .unwrap()
+            .take_if(|(number, _)| *number == lookup);
+        if let Some((_, change)) = due {
+            change();
+        }
         if *self.session.binds_fail.lock().unwrap() {
             return Err("hyprctl failed".into());
         }
@@ -130,7 +146,7 @@ impl Home {
         fs::create_dir_all(root.join("omarchy")).unwrap();
         fs::write(root.join("config/hypr/hyprland.lua"), USER_LUA).unwrap();
         let session = Arc::new(Session::default());
-        let configured = Arc::new(Mutex::new(Ok(Hotkeys::default())));
+        let configured = Arc::new(Mutex::new(Ok(hotkey_policy().defaults())));
         let source = configured.clone();
         let setup = OmarchySetup::new(
             SetupDirs {
@@ -184,6 +200,28 @@ impl Home {
             .iter()
             .find(|bind| bind.description == description)
             .map(|bind| bind.label.clone())
+    }
+
+    /// Choose another shortcut while the `number`th bind lookup from now is in flight.
+    fn choose_during_lookup(&self, number: u64, trigger: Trigger, chord: &str) {
+        let configured = self.configured.clone();
+        let chord = Chord::parse(chord).unwrap();
+        let due = self.session.lookups.load(Ordering::Relaxed) + number;
+        *self.session.during_lookup.lock().unwrap() = Some((
+            due,
+            Box::new(move || {
+                configured
+                    .lock()
+                    .unwrap()
+                    .as_mut()
+                    .unwrap()
+                    .set(trigger, chord);
+            }),
+        ));
+    }
+
+    fn gram_lua_path(&self) -> PathBuf {
+        self.root.join("config/hypr/gram.lua")
     }
 
     fn reloads(&self) -> u64 {
@@ -407,45 +445,51 @@ async fn reset_removes_custom_binds() {
     assert_eq!(home.live("gram fix"), None);
 }
 
-const REFUSAL: &str = "hypr/gram.lua has edits gram did not make. Move your own binds to hyprland.lua, then try again.";
+const REFUSAL: &str = "hypr/gram.lua has edits gram did not make, so gram will not change it. Move your own binds to hyprland.lua, delete hypr/gram.lua, then run Fix on Keys.";
 
 /// Ways a user edits gram's file: their own bind, a changed command, a commented-out
-/// line, and a second copy of one of gram's binds.
-fn hand_edits(generated: &str) -> [String; 4] {
+/// line, a second copy of a bind, only a shortcut, and more or fewer layer rules.
+fn hand_edits(generated: &str) -> [String; 7] {
     let first = generated.lines().next().unwrap();
+    let rule = generated.lines().last().unwrap();
     [
         format!("{generated}hl.bind(\"SUPER + E\", hl.dsp.exec_cmd(\"nautilus\"))\n"),
         generated.replacen("trigger fix", "trigger fix && notify-send done", 1),
         generated.replacen("hl.bind", "-- hl.bind", 1),
         format!("{generated}{first}\n"),
+        generated.replacen("SUPER + PERIOD", "SUPER + ALT + E", 1),
+        format!("{generated}{rule}\n"),
+        generated.replacen(&format!("{rule}\n"), "", 1),
     ]
 }
 
 #[tokio::test]
 async fn a_hand_edited_gram_lua_is_never_overwritten() {
     let home = Home::set_up().await;
-    let path = home.root.join("config/hypr/gram.lua");
+    let path = home.gram_lua_path();
     let generated = home.gram_lua();
     let chosen = home.choose(Trigger::Fix, "Super+Alt+F");
 
     for edited in hand_edits(&generated) {
+        assert_ne!(edited, generated);
         fs::write(&path, &edited).unwrap();
 
+        // The check says so before anyone clicks Fix.
+        let refused = SetupStatus::Manual {
+            guidance: REFUSAL.into(),
+        };
+        assert_eq!(home.setup.check("keys").await.unwrap(), refused, "{edited}");
         let applied = home.setup.apply_hotkeys(&chosen, &mut |_| true).await;
         assert_eq!(applied, Err(REFUSAL.into()), "{edited}");
         let fixed = home.setup.fix("keys", &mut |_| true).await;
         assert_eq!(fixed, Err(REFUSAL.into()), "{edited}");
         assert_eq!(home.gram_lua(), edited);
-        assert_eq!(
-            home.setup.check("keys").await.unwrap(),
-            SetupStatus::NeedsFix {
-                guidance: REFUSAL.into()
-            }
-        );
+        // A failed Fix does not bring the button back.
+        assert_eq!(home.setup.check("keys").await.unwrap(), refused);
     }
 
-    // Putting gram's own lines back lets the change through, blank lines and all.
-    fs::write(&path, format!("\n{generated}\n")).unwrap();
+    // The bytes gram wrote, put back, are gram's again.
+    fs::write(&path, &generated).unwrap();
     home.setup
         .apply_hotkeys(&chosen, &mut |_| true)
         .await
@@ -454,11 +498,85 @@ async fn a_hand_edited_gram_lua_is_never_overwritten() {
 }
 
 #[tokio::test]
+async fn deleting_an_edited_gram_lua_lets_fix_write_a_new_one() {
+    let home = Home::set_up().await;
+    fs::write(home.gram_lua_path(), "-- mine now\n").unwrap();
+    assert!(home.setup.fix("keys", &mut |_| true).await.is_err());
+    fs::remove_file(home.gram_lua_path()).unwrap();
+
+    home.setup.fix("keys", &mut |_| true).await.unwrap();
+
+    assert!(matches!(
+        home.setup.check("keys").await.unwrap(),
+        SetupStatus::Ready { warning: None }
+    ));
+}
+
+#[tokio::test]
+async fn an_install_from_before_the_record_migrates_only_from_the_exact_default() {
+    // The default file, as an earlier gram left it with no record beside it.
+    let earlier = Home::set_up().await;
+    let default = earlier.gram_lua();
+    let record = earlier.root.join("data/gram/hypr-gram.lua.written");
+    assert_eq!(fs::read_to_string(&record).unwrap(), default);
+    fs::remove_file(&record).unwrap();
+    let chosen = earlier.choose(Trigger::Fix, "Super+Alt+F");
+
+    earlier
+        .setup
+        .apply_hotkeys(&chosen, &mut |_| true)
+        .await
+        .unwrap();
+
+    assert_eq!(fs::read_to_string(&record).unwrap(), earlier.gram_lua());
+    // Without a record, anything else is the user's.
+    fs::remove_file(&record).unwrap();
+    let before = earlier.gram_lua();
+    let again = earlier.choose(Trigger::Fix, "Super+Alt+G");
+    let applied = earlier.setup.apply_hotkeys(&again, &mut |_| true).await;
+    assert_eq!(applied, Err(REFUSAL.into()));
+    assert_eq!(earlier.gram_lua(), before);
+}
+
+#[tokio::test]
+async fn a_shortcut_changed_during_the_bind_lookup_is_not_applied() {
+    let home = Home::set_up().await;
+    let before = home.gram_lua();
+    let shown = home.choose(Trigger::Fix, "Super+Alt+F");
+    home.choose_during_lookup(1, Trigger::Fix, "Super+Alt+G");
+
+    let error = home
+        .setup
+        .apply_hotkeys(&shown, &mut |_| true)
+        .await
+        .unwrap_err();
+
+    assert!(error.contains("changed"), "{error}");
+    assert_eq!(home.gram_lua(), before);
+    assert_eq!(home.reloads(), 1, "only setup's own reload");
+}
+
+#[tokio::test]
+async fn what_the_user_approved_is_what_gets_bound_and_verified() {
+    let home = Home::set_up().await;
+    let shown = home.choose(Trigger::Fix, "Super+Alt+F");
+    // After the approval is confirmed, while setup checks whether a reload is needed.
+    home.choose_during_lookup(2, Trigger::Fix, "Super+Alt+G");
+
+    home.setup
+        .apply_hotkeys(&shown, &mut |_| true)
+        .await
+        .unwrap();
+
+    assert!(home.gram_lua().contains("SUPER + ALT + F"));
+    assert_eq!(home.live("gram fix").as_deref(), Some("Super+Alt+F"));
+}
+
+#[tokio::test]
 async fn reset_keeps_a_hand_edited_gram_lua_and_says_why() {
     let home = Home::set_up().await;
-    let path = home.root.join("config/hypr/gram.lua");
-    let edited = hand_edits(&home.gram_lua())[0].clone();
-    fs::write(&path, &edited).unwrap();
+    let edited = hand_edits(&home.gram_lua())[4].clone();
+    fs::write(home.gram_lua_path(), &edited).unwrap();
     let mut consent = Notes::default();
 
     home.setup.reset("keys", &mut consent).await.unwrap();
@@ -467,11 +585,19 @@ async fn reset_keeps_a_hand_edited_gram_lua_and_says_why() {
     assert_eq!(home.hyprland_lua(), USER_LUA);
     assert!(
         consent
-            .0
+            .asked
+            .iter()
+            .any(|preview| preview.contains("stops loading the binds in it on the next reload")),
+        "{:?}",
+        consent.asked
+    );
+    assert!(
+        consent
+            .told
             .iter()
             .any(|note| note.contains("gram.lua") && note.contains("edits gram did not make")),
         "{:?}",
-        consent.0
+        consent.told
     );
 }
 
@@ -487,14 +613,18 @@ async fn binds_that_cannot_be_read_are_not_reported_as_missing() {
 }
 
 #[derive(Default)]
-struct Notes(Vec<String>);
+struct Notes {
+    asked: Vec<String>,
+    told: Vec<String>,
+}
 
 impl Consent for Notes {
-    fn approve(&mut self, _: PlannedChange) -> bool {
+    fn approve(&mut self, change: PlannedChange) -> bool {
+        self.asked.push(change.preview);
         true
     }
 
     fn notify(&mut self, message: &str) {
-        self.0.push(message.to_owned());
+        self.told.push(message.to_owned());
     }
 }

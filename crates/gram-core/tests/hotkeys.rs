@@ -1,4 +1,11 @@
-use gram_core::{Chord, ChordError, HotkeyPlatform, Hotkeys, HotkeysError, Trigger};
+use gram_core::{Chord, ChordError, HotkeyOverrides, HotkeyPolicy, HotkeysError, Trigger};
+
+/// A desktop that reserves one chord.
+const POLICY: HotkeyPolicy = HotkeyPolicy {
+    backend: "test",
+    default_chords: ["Super+.", "Super+Shift+.", "Super+Alt+."],
+    reserved: |chord| (chord.to_string() == "Ctrl+C").then_some("copying"),
+};
 
 fn chord(text: &str) -> Chord {
     Chord::parse(text).unwrap()
@@ -35,128 +42,54 @@ fn modifiers_alone_and_unknown_keys_are_not_chords() {
 fn a_shortcut_needs_super_ctrl_or_alt_unless_it_is_a_function_key() {
     for text in ["A", "Shift+A", ".", "Shift+Return", "Space"] {
         assert_eq!(
-            chord(text).check(HotkeyPlatform::Hyprland),
+            POLICY.check(&chord(text)),
             Err(ChordError::NeedsModifier),
             "{text}"
         );
     }
-    for text in ["F13", "Shift+F12", "Super+F9", "Super+A", "Alt+Space"] {
-        assert_eq!(
-            chord(text).check(HotkeyPlatform::Hyprland),
-            Ok(()),
-            "{text}"
-        );
+    for text in ["F9", "Shift+F12", "Super+A", "Alt+Space"] {
+        assert_eq!(POLICY.check(&chord(text)), Ok(()), "{text}");
     }
+    assert_eq!(chord("Super+F24").function_number(), Some(24));
+    assert_eq!(chord("Super+F").function_number(), None);
 }
 
 #[test]
-fn shortcuts_apps_and_the_system_rely_on_are_reserved() {
-    let reserved = |text: &str, platform| {
-        assert!(
-            matches!(chord(text).check(platform), Err(ChordError::Reserved(_))),
-            "{text} on {platform:?}"
-        );
-    };
-    for text in [
-        "Super+Escape",
-        "Escape",
-        "Ctrl+C",
-        "Ctrl+V",
-        "Ctrl+X",
-        "Ctrl+Z",
-        "Ctrl+Shift+Z",
-        "Ctrl+A",
-        "Ctrl+Y",
-        "Ctrl+S",
-        "Ctrl+W",
-        "Ctrl+Q",
-        "Alt+Tab",
-        "Super+Tab",
-        "Alt+F4",
-        "Ctrl+Alt+Delete",
-        "Ctrl+Alt+F2",
-        "Ctrl+Tab",
-        "Ctrl+Shift+Tab",
-        "F1",
-        "F5",
-        "F12",
-    ] {
-        reserved(text, HotkeyPlatform::Hyprland);
-        reserved(text, HotkeyPlatform::Portal);
-    }
-    for text in [
-        "Cmd+.",
-        "Cmd+C",
-        "Cmd+Z",
-        "Cmd+Shift+Z",
-        "Cmd+Q",
-        "Cmd+W",
-        "Cmd+H",
-        "Cmd+M",
-        "Cmd+Space",
-        "Cmd+Tab",
-        "Ctrl+Tab",
-        "Ctrl+Shift+Tab",
-        "F1",
-        "F12",
-    ] {
-        reserved(text, HotkeyPlatform::MacOs);
-    }
-    // The primary modifier differs: Super is free for these on Linux, Ctrl on macOS.
-    assert_eq!(chord("Super+C").check(HotkeyPlatform::Hyprland), Ok(()));
-    assert_eq!(chord("Ctrl+C").check(HotkeyPlatform::MacOs), Ok(()));
-    assert_eq!(chord("Ctrl+Alt+C").check(HotkeyPlatform::Hyprland), Ok(()));
-}
-
-#[test]
-fn every_platform_has_valid_distinct_defaults() {
-    for platform in [
-        HotkeyPlatform::Hyprland,
-        HotkeyPlatform::Portal,
-        HotkeyPlatform::MacOs,
-    ] {
-        let defaults = Hotkeys::defaults(platform);
-        assert_eq!(defaults.validate(platform), Ok(()), "{platform:?}");
-    }
-}
-
-#[test]
-fn hyprland_keeps_super_period_and_the_others_avoid_the_emoji_picker_and_cancel() {
-    let labels = |platform| {
-        let keys = Hotkeys::defaults(platform);
-        [Trigger::Fix, Trigger::Review, Trigger::Rewrite].map(|t| keys.get(t).to_string())
-    };
+fn the_platforms_policy_says_what_is_reserved() {
     assert_eq!(
-        labels(HotkeyPlatform::Hyprland),
-        ["Super+.", "Super+Shift+.", "Super+Alt+."]
+        POLICY.check(&chord("Ctrl+C")),
+        Err(ChordError::Reserved("copying"))
     );
-    for platform in [HotkeyPlatform::Portal, HotkeyPlatform::MacOs] {
-        assert_eq!(
-            labels(platform),
-            ["Ctrl+Alt+.", "Ctrl+Alt+Shift+.", "Ctrl+Alt+,"]
-        );
-    }
+}
+
+#[test]
+fn the_users_choices_go_over_the_platforms_defaults() {
+    let mut chosen = HotkeyOverrides::default();
+    assert_eq!(POLICY.resolve(&chosen), POLICY.defaults());
+
+    chosen.set(Trigger::Review, chord("Super+Alt+R"));
+
+    let keys = POLICY.resolve(&chosen);
     assert_eq!(
-        Hotkeys::default(),
-        Hotkeys::defaults(HotkeyPlatform::current())
+        Trigger::ALL.map(|trigger| keys.get(trigger).to_string()),
+        ["Super+.", "Super+Alt+R", "Super+Alt+."]
     );
 }
 
 #[test]
 fn two_actions_cannot_share_a_shortcut() {
-    let mut keys = Hotkeys::defaults(HotkeyPlatform::Hyprland);
+    let mut keys = POLICY.defaults();
     keys.set(Trigger::Rewrite, chord("Super+."));
-    assert_eq!(
-        keys.validate(HotkeyPlatform::Hyprland),
-        Err(HotkeysError::Duplicate(Trigger::Fix, Trigger::Rewrite))
-    );
+    let duplicate = Err(HotkeysError::Duplicate(Trigger::Fix, Trigger::Rewrite));
+    assert_eq!(keys.distinct(), duplicate);
+    assert_eq!(POLICY.validate(&keys), duplicate);
 }
 
 #[test]
 fn a_bad_shortcut_names_its_action() {
-    let mut keys = Hotkeys::defaults(HotkeyPlatform::Hyprland);
+    let mut keys = POLICY.defaults();
     keys.set(Trigger::Review, chord("Shift+R"));
-    let error = keys.validate(HotkeyPlatform::Hyprland).unwrap_err();
+    let error = POLICY.validate(&keys).unwrap_err();
     assert_eq!(
         error,
         HotkeysError::Chord(Trigger::Review, ChordError::NeedsModifier)

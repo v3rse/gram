@@ -644,11 +644,25 @@ fn correction_engine_is_parsed_validated_and_saved() {
 
 mod hotkeys {
     use gram_core::{Chord, Hotkeys, Trigger};
+    use gram_linux::hotkey_policy;
 
     use super::*;
 
     fn chord(text: &str) -> Chord {
         Chord::parse(text).unwrap()
+    }
+
+    /// The shortcuts `text` binds.
+    fn bound(text: &str) -> Hotkeys {
+        config::bound_hotkeys(&config::parse(text).unwrap())
+    }
+
+    fn loaded(path: &std::path::Path) -> Hotkeys {
+        config::bound_hotkeys(&config::load(path).unwrap())
+    }
+
+    fn defaults() -> Hotkeys {
+        hotkey_policy().defaults()
     }
 
     fn error_of(text: &str) -> String {
@@ -657,36 +671,29 @@ mod hotkeys {
 
     #[test]
     fn missing_table_or_keys_mean_the_defaults() {
-        assert_eq!(config::parse("").unwrap().hotkeys, Hotkeys::default());
+        assert_eq!(bound(""), defaults());
+        assert_eq!(bound("[hotkeys]"), defaults());
         assert_eq!(
-            config::parse("[hotkeys]").unwrap().hotkeys,
-            Hotkeys::default()
-        );
-        assert_eq!(
-            config::parse("[hotkeys]\nfix = \"Super+Alt+f\"\n")
-                .unwrap()
-                .hotkeys
-                .get(Trigger::Review),
-            Hotkeys::default().get(Trigger::Review)
+            bound("[hotkeys]\nfix = \"Super+Alt+f\"\n").get(Trigger::Review),
+            defaults().get(Trigger::Review)
         );
     }
 
     #[test]
     fn custom_values_load_into_the_config() {
-        let config = config::parse(
+        let keys = bound(
             "[hotkeys]\nfix = \"Super+Alt+f\"\nreview = \"Super+Alt+r\"\nrewrite = \"Super+Alt+w\"\n",
-        )
-        .unwrap();
+        );
 
-        assert_eq!(config.hotkeys.get(Trigger::Fix), &chord("Super+Alt+F"));
-        assert_eq!(config.hotkeys.get(Trigger::Review), &chord("Super+Alt+R"));
-        assert_eq!(config.hotkeys.get(Trigger::Rewrite), &chord("Super+Alt+W"));
+        assert_eq!(keys.get(Trigger::Fix), &chord("Super+Alt+F"));
+        assert_eq!(keys.get(Trigger::Review), &chord("Super+Alt+R"));
+        assert_eq!(keys.get(Trigger::Rewrite), &chord("Super+Alt+W"));
     }
 
     #[test]
     fn loose_spelling_loads() {
-        let config = config::parse("[hotkeys]\nfix = \"super+ctrl+period\"\n").unwrap();
-        assert_eq!(config.hotkeys.get(Trigger::Fix).to_string(), "Super+Ctrl+.");
+        let keys = bound("[hotkeys]\nfix = \"super+ctrl+period\"\n");
+        assert_eq!(keys.get(Trigger::Fix).to_string(), "Super+Ctrl+.");
     }
 
     #[test]
@@ -763,10 +770,10 @@ mod hotkeys {
         )
         .unwrap();
 
-        let loaded = config::load(&path).unwrap();
-        assert_eq!(loaded.hotkeys.get(Trigger::Fix), &chord("Super+Alt+F"));
-        assert_eq!(loaded.hotkeys.get(Trigger::Review), &chord("Super+Alt+R"));
-        assert_eq!(loaded.hotkeys.get(Trigger::Rewrite), &chord("Super+Alt+W"));
+        let keys = loaded(&path);
+        assert_eq!(keys.get(Trigger::Fix), &chord("Super+Alt+F"));
+        assert_eq!(keys.get(Trigger::Review), &chord("Super+Alt+R"));
+        assert_eq!(keys.get(Trigger::Rewrite), &chord("Super+Alt+W"));
     }
 
     #[test]
@@ -816,7 +823,7 @@ mod hotkeys {
         assert!(written.contains("# keep me"), "{written}");
         assert!(written.contains("sounds = false"), "{written}");
         assert!(written.contains("model = \"x\""), "{written}");
-        assert_eq!(config::load(&path).unwrap().hotkeys, Hotkeys::default());
+        assert_eq!(loaded(&path), defaults());
     }
 
     #[test]
@@ -833,7 +840,7 @@ mod hotkeys {
         let written = fs::read_to_string(&path).unwrap();
         assert!(!written.contains("hotkeys"), "{written}");
         assert!(written.contains("sounds = false"), "{written}");
-        assert_eq!(config::load(&path).unwrap().hotkeys, Hotkeys::default());
+        assert_eq!(loaded(&path), defaults());
     }
 
     #[test]
@@ -850,7 +857,7 @@ mod hotkeys {
         assert_eq!(hotkeys.get(Trigger::Fix), &chord("Super+Alt+F"));
         assert_eq!(
             hotkeys.get(Trigger::Review),
-            Hotkeys::default().get(Trigger::Review)
+            defaults().get(Trigger::Review)
         );
     }
 }

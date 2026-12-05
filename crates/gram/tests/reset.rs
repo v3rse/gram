@@ -16,7 +16,7 @@ use std::{
 };
 
 use gram::keys::bind_line_with;
-use gram_core::{Hotkeys, Trigger};
+use gram_core::Trigger;
 use zbus::{
     Connection,
     connection::Builder,
@@ -234,14 +234,18 @@ async fn reset_without_yes_asks_before_deleting_gram_owned_files() {
     assert!(!log.contains("systemctl"), "{log}");
 }
 
-/// gram's Hyprland file as `gram setup` writes it for an install under `data`.
+/// gram's Hyprland file exactly as a release without the written record left it for an
+/// install under `data`, so this reset also covers migrating such an install.
 fn generated_gram_lua(data: &Path) -> String {
     let bin = gram_linux::installed_binary(data);
-    let hotkeys = Hotkeys::default();
-    Trigger::ALL
+    let hotkeys = gram_linux::hotkey_policy().defaults();
+    let binds: String = Trigger::ALL
         .into_iter()
         .map(|trigger| bind_line_with(trigger, hotkeys.get(trigger), &bin) + "\n")
-        .collect()
+        .collect();
+    format!(
+        "{binds}hl.layer_rule({{ name = \"gram_status\", match = {{ namespace = \"gram-status\" }}, no_anim = true }})\n"
+    )
 }
 
 async fn output(command: &mut tokio::process::Command) -> (bool, String) {

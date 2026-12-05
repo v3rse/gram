@@ -12,7 +12,7 @@ use std::{
 };
 
 use gram_core::{
-    AppRestart, CaughtKey, Hotkeys, Invalidation, PlatformAdapter, Trigger,
+    AppRestart, CaughtKey, HotkeyPolicy, Hotkeys, Invalidation, PlatformAdapter, Trigger,
     platform::{
         AppIdentity, EventStream, FieldGeometry, FieldId, Focus, GuardedReplace, KeyringStatus,
         LocateTarget, PlatformError, PlatformResult, ReplaceOutcome, ScreenRect, SecretStore,
@@ -26,7 +26,7 @@ use crate::{addon::Addon, expected_addon_version};
 mod shortcuts;
 
 pub use shortcuts::{BoundKey, HotkeySource, hyprland_chord};
-use shortcuts::{HAND_EDITED, bind_clashes, conf_lines, gram_lua, live_key_gap, may_replace};
+use shortcuts::{HAND_EDITED, KEPT_BINDS_STOP, bind_clashes, conf_lines, gram_lua, live_key_gap};
 
 const FLAG: &str = "--force-renderer-accessibility";
 const REQUIRE: &str = "require(\"hypr.gram\") -- # gram";
@@ -409,6 +409,12 @@ impl<H: SetupHost> OmarchySetup<H> {
         if id == "keys" && self.uses_hyprland_conf() {
             return self.check_manual_keys().await;
         }
+        // Said before any click, and ahead of a stale error: there is nothing Fix can do.
+        if id == "keys" && self.omarchy() && self.gram_lua_edited() {
+            return Ok(SetupStatus::Manual {
+                guidance: HAND_EDITED.into(),
+            });
+        }
         if let Some(error) = self.error_for(id) {
             return Ok(SetupStatus::NeedsFix { guidance: error });
         }
@@ -746,17 +752,17 @@ impl<H: SetupHost> OmarchySetup<H> {
             return Ok(());
         }
         let hotkeys = self.configured_hotkeys()?;
-        let lua = gram_lua(&hotkeys, &self.gram_bin());
+        self.bind_keys(&hotkeys, consent).await
+    }
+
+    /// Write gram's Hyprland file for `hotkeys`, reload and check they are live. It never
+    /// reads the configured shortcuts, so what the caller approved is what gets bound.
+    async fn bind_keys(&self, hotkeys: &Hotkeys, consent: &mut impl Consent) -> Result<(), String> {
+        let lua = gram_lua(hotkeys, &self.gram_bin());
         let mut changed = false;
-        let current = read(&self.gram_lua())?;
-        if current != lua {
-            // Checked before anything else, so a refused fix changes nothing.
-            if !may_replace(&current, &self.gram_bin()) {
-                return Err(HAND_EDITED.into());
-            }
-            if self.write_own(consent, &self.gram_lua(), &lua, &lua)? {
-                changed = true;
-            }
+        // Checked before anything else, so a refused fix changes nothing.
+        if self.write_gram_lua(&lua, consent)? {
+            changed = true;
         }
         if self.hyprland_lua().is_file() {
             let current = read(&self.hyprland_lua())?;
@@ -766,7 +772,7 @@ impl<H: SetupHost> OmarchySetup<H> {
                 changed = true;
             }
         }
-        let loaded = live_key_gap(&self.host.live_binds().await?, &hotkeys).is_none();
+        let loaded = live_key_gap(&self.host.live_binds().await?, hotkeys).is_none();
         if changed || !loaded {
             let approved = consent.approve(session_change("Reload Hyprland so gram's keys load."));
             if approved {
@@ -1005,7 +1011,11 @@ impl<H: SetupHost> OmarchySetup<H> {
                     match restored_text(&hyprland, &current, ensure_require, strip_require) {
                         Ok(next) if next != current => {
                             match hyprland_restore_preview(&hyprland, &next) {
-                                Ok(preview) => {
+                                Ok(mut preview) => {
+                                    if has_require(&current) && self.keeps_gram_lua() {
+                                        preview.push('\n');
+                                        preview.push_str(KEPT_BINDS_STOP);
+                                    }
                                     if consent.approve(user_change(&hyprland, preview)) {
                                         let write = if next.is_empty() {
                                             restore_when_result_is_empty(&hyprland)
@@ -1034,26 +1044,14 @@ impl<H: SetupHost> OmarchySetup<H> {
             note(&mut errors, discard_backup(&hyprland));
         }
         // gram.lua is what `require("hypr.gram")` loads. Remove it only after that line is gone.
-        let lua = self.gram_lua();
         let require_remains = hyprland.is_file()
             && match read(&hyprland) {
                 Ok(text) => has_require(&text),
                 Err(_) => true,
             };
-        if lua.is_file() && !require_remains {
-            match read(&lua) {
-                Ok(text) if may_replace(&text, &self.gram_bin()) => {
-                    if consent.approve(own_change(&lua, "Remove gram's Hyprland key file.")) {
-                        match fs::remove_file(&lua).map_err(|error| write_error(&lua, error)) {
-                            Ok(()) => removed = true,
-                            Err(error) => errors.push(error),
-                        }
-                    }
-                }
-                Ok(_) => consent.notify(&format!(
-                    "Left {} in place: it has edits gram did not make. Hyprland no longer loads it, so move your own binds to hyprland.lua.",
-                    lua.display()
-                )),
+        if !require_remains {
+            match self.remove_gram_lua(consent) {
+                Ok(gone) => removed |= gone,
                 Err(error) => errors.push(error),
             }
         }
@@ -1468,16 +1466,11 @@ impl<H: SetupHost> OmarchySetup<H> {
 
     fn keys_gap(&self, hotkeys: &Hotkeys) -> Option<String> {
         let mut gaps = Vec::new();
-        let current = read(&self.gram_lua()).unwrap_or_default();
-        if current != gram_lua(hotkeys, &self.gram_bin()) {
-            if may_replace(&current, &self.gram_bin()) {
-                let [fix, review, rewrite] = Trigger::ALL.map(|trigger| hotkeys.get(trigger));
-                gaps.push(format!(
-                    "Write gram's Hyprland file with {fix}, {review}, {rewrite} and the no_anim layer rule"
-                ));
-            } else {
-                gaps.push(HAND_EDITED.to_owned());
-            }
+        if read(&self.gram_lua()).unwrap_or_default() != gram_lua(hotkeys, &self.gram_bin()) {
+            let [fix, review, rewrite] = Trigger::ALL.map(|trigger| hotkeys.get(trigger));
+            gaps.push(format!(
+                "Write gram's Hyprland file with {fix}, {review}, {rewrite} and the no_anim layer rule"
+            ));
         }
         if !self.hyprland_lua().is_file() {
             gaps.push(
@@ -1575,6 +1568,10 @@ impl<H: SetupHost, C: Consent> PlatformAdapter for SetupAdapter<H, C> {
             .reset(id, &mut *consent)
             .await
             .map_err(SetupError::Failed)
+    }
+
+    fn hotkey_policy(&self) -> HotkeyPolicy {
+        crate::hotkey_policy()
     }
 
     async fn bind_label(&self, _: Trigger) -> PlatformResult<String> {

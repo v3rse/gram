@@ -4,7 +4,7 @@
 //! The recorder only sees keys that reach this window. A shortcut the desktop already holds,
 //! gram's own included, is taken before the window hears it.
 
-use gram_core::{Chord, HotkeyPlatform, Hotkeys, Trigger};
+use gram_core::{Chord, Hotkeys, Trigger};
 use rune::{El, Key, KeyEvent, Tx, col, row, text};
 
 use super::{
@@ -114,20 +114,23 @@ impl Model {
 
     /// Save a recorded shortcut. A chord gram will not bind keeps the recorder waiting.
     fn rebind(&mut self, trigger: Trigger, chord: Chord) {
-        let platform = HotkeyPlatform::current();
-        if let Err(error) = chord.check(platform) {
+        let Some(policy) = self.info.hotkey_policy else {
+            return;
+        };
+        if let Err(error) = policy.check(&chord) {
             self.list_error = Some(format!("{chord}: {error}."));
             return;
         }
-        let mut hotkeys = self.info.config.hotkeys.clone();
+        let before = policy.resolve(&self.info.config.hotkeys);
+        let mut hotkeys = before.clone();
         hotkeys.set(trigger, chord.clone());
-        if let Err(error) = hotkeys.validate(platform) {
+        if let Err(error) = policy.validate(&hotkeys) {
             self.list_error = Some(format!("{error}."));
             return;
         }
         self.list_error = None;
         self.recording = None;
-        if hotkeys != self.info.config.hotkeys {
+        if hotkeys != before {
             self.change(SettingsChange::Hotkey(trigger, chord));
         }
     }
@@ -140,7 +143,9 @@ impl Model {
 
     fn apply_hotkeys(&mut self) {
         self.info.hotkeys_error = None;
-        self.setup_action(SetupAction::ApplyHotkeys(self.info.config.hotkeys.clone()));
+        if let Some(hotkeys) = self.info.hotkeys() {
+            self.setup_action(SetupAction::ApplyHotkeys(hotkeys));
+        }
     }
 }
 
@@ -159,7 +164,7 @@ fn is_live(key: &KeyInfo, hotkeys: &Hotkeys) -> bool {
     })
 }
 
-fn status(model: &Model, trigger: Trigger, key: Option<&KeyInfo>) -> String {
+fn status(model: &Model, hotkeys: &Hotkeys, trigger: Trigger, key: Option<&KeyInfo>) -> String {
     if model.recording == Some(trigger) {
         return model
             .list_error
@@ -168,7 +173,7 @@ fn status(model: &Model, trigger: Trigger, key: Option<&KeyInfo>) -> String {
     }
     match key {
         Some(key) if key.unreadable => "Cannot check: your system did not answer.".into(),
-        Some(key) if is_live(key, &model.info.config.hotkeys) => "Active on your system.".into(),
+        Some(key) if is_live(key, hotkeys) => "Active on your system.".into(),
         Some(KeyInfo {
             label: Some(live), ..
         }) => format!("Your system still has {live} bound."),
@@ -176,14 +181,14 @@ fn status(model: &Model, trigger: Trigger, key: Option<&KeyInfo>) -> String {
     }
 }
 
-fn key_row(model: &Model, p: Palette, trigger: Trigger) -> El {
+fn key_row(model: &Model, p: Palette, hotkeys: &Hotkeys, trigger: Trigger) -> El {
     let name = trigger.name();
     let key = model.info.keys.iter().find(|key| key.trigger == trigger);
     let recording = model.recording == Some(trigger);
     let shown = if recording {
         "Press keys…".to_owned()
     } else {
-        model.info.config.hotkeys.get(trigger).to_string()
+        hotkeys.get(trigger).to_string()
     };
     let record = button(
         p,
@@ -216,7 +221,7 @@ fn key_row(model: &Model, p: Palette, trigger: Trigger) -> El {
         p,
         &format!("key-{name}"),
         &format!("{name} shortcut"),
-        &status(model, trigger, key),
+        &status(model, hotkeys, trigger, key),
         control,
     )
 }
@@ -231,15 +236,18 @@ fn note(key: &str, content: String, color: rune::Color) -> El {
 
 /// The shortcut rows, then whatever the user can do about them.
 pub(super) fn rows(model: &Model, p: Palette) -> Vec<El> {
-    let hotkeys = &model.info.config.hotkeys;
+    let (Some(policy), Some(hotkeys)) = (model.info.hotkey_policy, model.info.hotkeys()) else {
+        return Vec::new();
+    };
+    let hotkeys = &hotkeys;
     let mut rows: Vec<El> = Trigger::ALL
         .into_iter()
-        .map(|trigger| key_row(model, p, trigger))
+        .map(|trigger| key_row(model, p, hotkeys, trigger))
         .collect();
     let unreadable = model.info.keys.iter().any(|key| key.unreadable);
     // What cannot be read is not known to need applying.
     let pending = !unreadable && model.info.keys.iter().any(|key| !is_live(key, hotkeys));
-    let custom = *hotkeys != Hotkeys::default();
+    let custom = *hotkeys != policy.defaults();
     if !unreadable && !pending && !custom {
         return rows;
     }
@@ -288,7 +296,9 @@ mod tests {
 
     use rune::{Mods, Runtime};
 
-    use super::super::tests::{click, model, page_text, recording, runtime};
+    use gram_core::HotkeyOverrides;
+
+    use super::super::tests::{POLICY, click, model, page_text, recording, runtime};
     use super::*;
 
     fn press(rt: &mut Runtime<Model>, key: Key, mods: Mods) {
@@ -333,7 +343,7 @@ mod tests {
         assert_eq!(rt.state.recording, None);
         assert_eq!(
             rt.state.info.config.hotkeys.get(Trigger::Fix),
-            &chord("Ctrl+Alt+G")
+            Some(&chord("Ctrl+Alt+G"))
         );
     }
 
@@ -373,7 +383,7 @@ mod tests {
                     cmd: true,
                     ..Mods::default()
                 },
-                "Ctrl+C: that shortcut is reserved for editing text.",
+                "Ctrl+C: that shortcut is reserved for copying.",
             ),
             (
                 Key::Text(".".into()),
@@ -425,7 +435,7 @@ mod tests {
 
         click(&mut rt, "apply-hotkeys");
 
-        let mut expected = Hotkeys::default();
+        let mut expected = POLICY.defaults();
         expected.set(Trigger::Fix, chord("Ctrl+Alt+G"));
         assert_eq!(
             actions.lock().unwrap().as_slice(),
@@ -487,7 +497,31 @@ mod tests {
         click(&mut rt, "reset-hotkeys");
 
         assert_eq!(*saved.lock().unwrap(), [SettingsChange::ResetHotkeys]);
-        assert_eq!(rt.state.info.config.hotkeys, Hotkeys::default());
+        assert_eq!(rt.state.info.config.hotkeys, HotkeyOverrides::default());
+    }
+
+    #[test]
+    fn setup_says_why_an_edited_key_file_blocks_the_step_before_any_click() {
+        let mut model = model(None);
+        model.page = super::super::Page::Setup;
+        let refusal = "hypr/gram.lua has edits gram did not make.";
+        model.info.setup.steps = vec![gram_core::StepReport {
+            id: "keys".into(),
+            title: "Keys".into(),
+            needs_app_restart: false,
+            applied_fix: false,
+            state: gram_core::setup::StepState::Manual {
+                guidance: refusal.into(),
+            },
+        }];
+
+        let rt = runtime(model);
+
+        assert!(rt.find("fix-keys").is_none());
+        let text = page_text(&rt);
+        assert!(text.contains(refusal), "{text}");
+        assert!(!text.contains("Click Fix"), "{text}");
+        assert!(!text.contains("Add these lines"), "{text}");
     }
 
     #[test]

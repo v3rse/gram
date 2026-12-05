@@ -16,12 +16,13 @@ use futures::{
 
 use crate::{
     AppliedCorrection, CaughtKey, Clock, Correction, CorrectionEngine, CorrectionError, Corrector,
-    DownloadError, DownloadProgress, Hotkeys, Invalidation, Notice, PlatformAdapter, ReviewKeys,
-    RewriteError, RewriteStream, Rewriter, SurfaceError, SurfaceFrame, SurfacePlacement,
-    SurfaceState, Tone, Trigger, UpdateFeed, UpdateReport,
+    DownloadError, DownloadProgress, HotkeyOverrides, Invalidation, Notice, PlatformAdapter,
+    ReviewKeys, RewriteError, RewriteStream, Rewriter, SurfaceError, SurfaceFrame,
+    SurfacePlacement, SurfaceState, Tone, Trigger, UpdateFeed, UpdateReport,
     always_on::{AlwaysOn, AlwaysOnEvent, Checked, Pause},
     flow_log::FlowLog,
     focus::{Focused, focused_field},
+    hotkey::hotkey_label,
     logline::{DiagnosticLog, EventCode, Field, Flow as LogFlow, Kind, Level, Outcome, Step},
     platform::{
         EventStream, FieldId, GuardedReplace, LocateTarget, PlatformError, PlatformResult,
@@ -68,9 +69,9 @@ pub struct Config {
     pub pause: Pause,
     /// Which model tier runs Corrections (`Fast`, `LocalLlm`, or `Provider`).
     pub correction_engine: CorrectionEngine,
-    /// The global shortcuts. The platform binds them; surfaces fall back to these labels
-    /// when the platform cannot say what is bound.
-    pub hotkeys: Hotkeys,
+    /// The global shortcuts the user chose; the platform's policy fills in the rest. The
+    /// platform binds them. Surfaces name these when it cannot say what is bound.
+    pub hotkeys: HotkeyOverrides,
 }
 
 /// The apps on the default Blocklist, each under every ID it is known by. Settings groups
@@ -105,7 +106,7 @@ impl Default for Config {
             always_on: false,
             pause: Pause::default(),
             correction_engine: CorrectionEngine::default(),
-            hotkeys: Hotkeys::default(),
+            hotkeys: HotkeyOverrides::default(),
         }
     }
 }
@@ -1762,7 +1763,7 @@ async fn prepare_review(
     clock: &impl Clock,
     field: FieldId,
     rect: ScreenRect,
-    hotkeys: Hotkeys,
+    hotkeys: HotkeyOverrides,
     log: FlowLog<'_>,
 ) -> Result<JobResult, SurfaceError> {
     let (snapshot, selection) = read_passage(platform, &field, log).await?;
@@ -1867,18 +1868,6 @@ async fn arm_review_keys<'a>(
         }
     }
     true
-}
-
-/// The key the platform reports for `trigger`, or the configured one when it cannot say.
-async fn hotkey_label(
-    platform: &impl PlatformAdapter,
-    hotkeys: &Hotkeys,
-    trigger: Trigger,
-) -> String {
-    platform
-        .bind_label(trigger)
-        .await
-        .unwrap_or_else(|_| hotkeys.get(trigger).to_string())
 }
 
 async fn review_state(

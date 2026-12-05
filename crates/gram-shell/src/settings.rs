@@ -17,7 +17,10 @@ use std::{
     time::Duration,
 };
 
-use gram_core::{Chord, Config, CorrectionEngine, Hotkeys, Pause, SetupView, Trigger};
+use gram_core::{
+    Chord, Config, CorrectionEngine, HotkeyOverrides, HotkeyPolicy, Hotkeys, Pause, SetupView,
+    Trigger,
+};
 use rune::{
     AppSpec, Color, Cx, El, ScrollSpec, TextEdit, TextStyle, Tx, col, color::srgb_decode, el, row,
     text,
@@ -195,6 +198,8 @@ pub struct SettingsInfo {
     pub config_error: Option<String>,
     pub config: Config,
     pub keys: Vec<KeyInfo>,
+    /// The platform's shortcut rules. Without them the page offers no shortcuts to change.
+    pub hotkey_policy: Option<HotkeyPolicy>,
     /// Why the last "Apply to Hyprland" did not take.
     pub hotkeys_error: Option<String>,
     /// The open windows the user asked to see: `None` until they ask, then the list or why it
@@ -208,6 +213,14 @@ pub struct SettingsInfo {
     pub rewrite: RewriteView,
     /// A newer build passed the signature check. Nothing is installed until the user clicks.
     pub available_update: Option<AvailableUpdate>,
+}
+
+impl SettingsInfo {
+    /// The shortcuts in force: the platform's defaults with the user's choices over them.
+    pub(crate) fn hotkeys(&self) -> Option<Hotkeys> {
+        self.hotkey_policy
+            .map(|policy| policy.resolve(&self.config.hotkeys))
+    }
 }
 
 /// The offer Settings shows. The Install click carries both fields, so a click
@@ -543,7 +556,7 @@ impl Model {
                 self.info.hotkeys_error = None;
             }
             SettingsChange::ResetHotkeys => {
-                config.hotkeys = Hotkeys::default();
+                config.hotkeys = HotkeyOverrides::default();
                 self.info.hotkeys_error = None;
             }
             SettingsChange::AddDictionaryWord(word) => {
@@ -1461,6 +1474,13 @@ pub(super) mod tests {
 
     pub(super) type Saved = Arc<Mutex<Vec<SettingsChange>>>;
 
+    /// A desktop's shortcut rules, standing in for the platform adapter's.
+    pub(super) const POLICY: HotkeyPolicy = HotkeyPolicy {
+        backend: "test",
+        default_chords: ["Super+.", "Super+Shift+.", "Super+Alt+."],
+        reserved: |chord| (chord.to_string() == "Ctrl+C").then_some("copying"),
+    };
+
     pub(super) fn model(error: Option<&str>) -> Model {
         Model {
             page: Page::General,
@@ -1468,6 +1488,7 @@ pub(super) mod tests {
                 config_path: "/home/u/.config/gram/config.toml".into(),
                 config_error: error.map(String::from),
                 config: Config::default(),
+                hotkey_policy: Some(POLICY),
                 keys: vec![
                     KeyInfo {
                         trigger: Trigger::Fix,

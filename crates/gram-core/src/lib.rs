@@ -34,7 +34,7 @@ pub use correction::{
     CORRECTION_INSTRUCTIONS, Correction, CorrectionEngine, CorrectionError, CorrectionStream,
     Corrector,
 };
-pub use hotkey::{Chord, ChordError, HotkeyPlatform, Hotkeys, HotkeysError};
+pub use hotkey::{Chord, ChordError, HotkeyOverrides, HotkeyPolicy, Hotkeys, HotkeysError};
 pub use llm_correction::diff_llm_corrections;
 pub use pipeline::{CorrectionPipeline, Dictionary};
 pub use platform::{CaughtKey, Invalidation, PlatformAdapter, ReplaceOutcome, Trigger};

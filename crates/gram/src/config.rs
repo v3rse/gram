@@ -14,8 +14,8 @@ use std::{
 
 use futures::channel::mpsc;
 use gram_core::{
-    Chord, Config, CorrectionEngine, DEFAULT_BLOCKLIST, HotkeyPlatform, Hotkeys, Pause, Trigger,
-    app_ids_match, is_protectable_word,
+    Chord, Config, CorrectionEngine, DEFAULT_BLOCKLIST, HotkeyOverrides, HotkeyPolicy, Hotkeys,
+    Pause, Trigger, app_ids_match, is_protectable_word,
 };
 use gram_linux::HotkeySource;
 use gram_shell::{RewriteChoice, SettingsChange};
@@ -156,7 +156,7 @@ pub fn parse_snapshot(text: &str) -> Result<ValidatedConfig, ConfigError> {
         })?;
     }
     if let Some(hotkeys) = file.hotkeys {
-        config.hotkeys = hotkeys_from(hotkeys)?;
+        config.hotkeys = hotkeys_from(hotkeys, &hotkey_policy())?;
     }
     let rewrite = rewrite_from(text)?;
     Ok(ValidatedConfig {
@@ -174,8 +174,21 @@ fn hotkey_key(trigger: Trigger) -> &'static str {
     }
 }
 
-fn hotkeys_from(fields: HotkeyFields) -> Result<Hotkeys, ConfigError> {
-    let mut hotkeys = Hotkeys::default();
+/// The shortcut rules of the platform adapter this gram is built with.
+pub fn hotkey_policy() -> HotkeyPolicy {
+    gram_linux::hotkey_policy()
+}
+
+/// The shortcuts `config` binds: the platform's defaults with the user's choices over them.
+pub fn bound_hotkeys(config: &Config) -> Hotkeys {
+    hotkey_policy().resolve(&config.hotkeys)
+}
+
+fn hotkeys_from(
+    fields: HotkeyFields,
+    policy: &HotkeyPolicy,
+) -> Result<HotkeyOverrides, ConfigError> {
+    let mut chosen = HotkeyOverrides::default();
     for (trigger, text) in Trigger::ALL
         .into_iter()
         .zip([fields.fix, fields.review, fields.rewrite])
@@ -184,16 +197,16 @@ fn hotkeys_from(fields: HotkeyFields) -> Result<Hotkeys, ConfigError> {
             let chord = Chord::parse(&text).map_err(|error| {
                 ConfigError(format!("hotkeys.{}: {error}", hotkey_key(trigger)))
             })?;
-            hotkeys.set(trigger, chord);
+            chosen.set(trigger, chord);
         }
     }
-    check_hotkeys(&hotkeys)?;
-    Ok(hotkeys)
+    check_hotkeys(&chosen, policy)?;
+    Ok(chosen)
 }
 
-fn check_hotkeys(hotkeys: &Hotkeys) -> Result<(), ConfigError> {
-    hotkeys
-        .validate(HotkeyPlatform::current())
+fn check_hotkeys(chosen: &HotkeyOverrides, policy: &HotkeyPolicy) -> Result<(), ConfigError> {
+    policy
+        .validate(&policy.resolve(chosen))
         .map_err(|error| ConfigError(format!("hotkeys: {error}")))
 }
 
@@ -202,9 +215,9 @@ fn check_hotkeys(hotkeys: &Hotkeys) -> Result<(), ConfigError> {
 pub fn hotkey_source(path: Option<PathBuf>) -> HotkeySource {
     Arc::new(move || match &path {
         Some(path) => load(path)
-            .map(|config| config.hotkeys)
+            .map(|config| bound_hotkeys(&config))
             .map_err(|error| error.to_string()),
-        None => Ok(Hotkeys::default()),
+        None => Ok(hotkey_policy().defaults()),
     })
 }
 
@@ -373,9 +386,9 @@ fn save_locked(path: &Path, change: SettingsChange) -> Result<(), ConfigError> {
             i64::try_from(minutes).unwrap_or(i64::MAX).into(),
         )?,
         SettingsChange::Hotkey(trigger, chord) => {
-            let mut hotkeys = current.hotkeys;
-            hotkeys.set(trigger, chord.clone());
-            check_hotkeys(&hotkeys)?;
+            let mut chosen = current.hotkeys;
+            chosen.set(trigger, chord.clone());
+            check_hotkeys(&chosen, &hotkey_policy())?;
             set_in(
                 &mut document,
                 "hotkeys",

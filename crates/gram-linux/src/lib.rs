@@ -6,6 +6,7 @@ mod autostart;
 mod chromium;
 mod events;
 mod geometry;
+mod hotkeys;
 mod hyprland;
 mod secrets;
 mod setup;
@@ -24,7 +25,7 @@ use std::{
 
 use atspi_proxies::text::TextProxy;
 use gram_core::{
-    CaughtKey, Invalidation, PlatformAdapter, Trigger,
+    CaughtKey, HotkeyPolicy, Invalidation, PlatformAdapter, Trigger,
     platform::{
         AppIdentity, EventStream, FieldGeometry, FieldId, FieldIdentity, Focus, FocusedField,
         GuardedReplace, KeyringStatus, LocateTarget, PlatformError, PlatformResult, ReplaceOutcome,
@@ -39,6 +40,7 @@ use zbus::Connection;
 
 pub use crate::addon::expected_version as expected_addon_version;
 pub use crate::autostart::{set_user_unit, user_unit_enabled};
+pub use crate::hotkeys::{HYPRLAND_HOTKEYS, PORTAL_HOTKEYS, hotkey_policy};
 pub use crate::setup::{
     Accept, BoundKey, ChangeKind, Consent, CorrectionAssetHandler, Decline, HotkeySource, LiveBind,
     OmarchySetup, OpenWindow, PlannedChange, SetupAdapter, SetupDirs, SetupHost, SystemHost,
@@ -382,6 +384,10 @@ impl PlatformAdapter for LinuxPlatform {
 
     async fn reset_setup(&self, _: &str) -> Result<(), SetupError> {
         Err(SetupError::from(PlatformError::Unsupported))
+    }
+
+    fn hotkey_policy(&self) -> HotkeyPolicy {
+        hotkey_policy()
     }
 
     async fn bind_label(&self, trigger: Trigger) -> PlatformResult<String> {

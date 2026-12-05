@@ -60,27 +60,29 @@ Three global shortcuts start the actions: `fix` (Apply-and-undo), `review` and `
 - Modifiers: `Super`, `Ctrl`, `Alt`, `Shift`. Aliases such as `cmd`, `control` and `option` also work.
 - Key: a letter or digit, a function key from `F1` to `F24`, or a name such as `period`, `Space` or `PageDown`.
 - Case and spaces do not matter. `super+alt+period` reads as `Super+Alt+.`.
-- A chord needs `Super`, `Ctrl` or `Alt` with its key. Function keys are the only exception: `F13` to `F24` work alone, and `F1` to `F12` work with any modifier.
+- A chord needs `Super`, `Ctrl` or `Alt` with its key. Function keys are the only exception, within the reserved chords below.
 
-A missing key uses its default. Each platform has its own defaults:
+A missing key uses its default. Each shortcut backend has its own defaults and reserved chords, and its platform adapter supplies them. Hyprland is the only backend today:
 
-| Action | Hyprland (the only backend today) | XDG portal and macOS (backends not built yet) |
-| --- | --- | --- |
-| `fix` | `Super+.` | `Ctrl+Alt+.` |
-| `review` | `Super+Shift+.` | `Ctrl+Alt+Shift+.` |
-| `rewrite` | `Super+Alt+.` | `Ctrl+Alt+,` |
+| Action | Hyprland | XDG portal (backend not built yet) | macOS (adapter not built yet) |
+| --- | --- | --- | --- |
+| `fix` | `Super+.` | `Ctrl+Alt+.` | `Ctrl+Alt+.` |
+| `review` | `Super+Shift+.` | `Ctrl+Alt+Shift+.` | `Ctrl+Alt+Shift+.` |
+| `rewrite` | `Super+Alt+.` | `Ctrl+Alt+,` | `Ctrl+Alt+,` |
 
-gram refuses these chords:
+The Hyprland and portal rules are in `crates/gram-linux/src/hotkeys.rs`. The macOS column is the decision for that adapter when it is built. It should also reserve `Cmd` with `A`, `C`, `V`, `X`, `Y` or `Z`; `Cmd+S`, `Cmd+W`, `Cmd+Q`, `Cmd+H`, `Cmd+M`, `Cmd+.` (Cancel) and `Cmd+Space`; and the `Esc`, `Tab`, function-key and `Alt+F4` rules below.
+
+gram refuses these chords on Linux:
 
 - A chord gram cannot bind, such as one with no key or an unknown key name.
-- Chords that apps or the system rely on: `Esc`; `Tab` with `Alt`, `Super` or `Ctrl`; `F1` to `F12` alone; `Alt+F4`; on Linux, `Ctrl+Alt+Delete` and `Ctrl+Alt+F1` to `F12`; `Ctrl` with `A`, `C`, `V`, `X`, `Y` or `Z`; and `Ctrl+S`, `Ctrl+W` or `Ctrl+Q` without `Shift`.
+- Chords that apps or the system rely on: `Esc`; `Tab` with `Alt`, `Super` or `Ctrl`; `F1` to `F12` alone; `Alt+F4`; `Ctrl+Alt+Delete` and `Ctrl+Alt+F1` to `F12`; `Ctrl` with `A`, `C`, `V`, `X`, `Y` or `Z`; and `Ctrl+S`, `Ctrl+W` or `Ctrl+Q` without `Shift`.
 - Two actions with the same chord. This includes a value equal to another action's default, such as `fix = "Super+Shift+."`.
 
 An invalid value rejects the whole file, as any other invalid setting does. The daemon keeps the last good settings. Setup binds nothing, rather than falling back to the defaults.
 
 ### Changing a shortcut in Settings
 
-Settings → General shows one row for each action. Press **Change**, then press the new chord. Hold `Super`, `Ctrl` or `Alt` with the key. `Esc` cancels. A plain `Tab` leaves the recorder. A refused chord keeps the recorder open and says why.
+Settings → General shows one row for each action. Press **Change**, then press the new chord. Hold `Super`, `Ctrl` or `Alt` with the key. Function keys are the exception: `F13` to `F24` work alone, and `Shift` with a function key works. `F1` to `F12` alone are refused, and some modified function keys are reserved too, such as `Alt+F4` and `Ctrl+Alt+F1` to `F12`. `Esc` cancels. A plain `Tab` leaves the recorder. A refused chord keeps the recorder open and says why.
 
 The recorder only sees keys that reach the Settings window. It cannot see a chord the desktop already holds, including gram's own shortcut once it is bound. Use another chord in that case.
 
@@ -89,11 +91,20 @@ Each row says whether your system uses the shortcut: "Active on your system.", "
 **Apply to Hyprland** appears when a saved shortcut is not live yet. It rewrites gram's own `~/.config/hypr/gram.lua` and reloads Hyprland (`hyprctl reload`). The click is your consent. gram never edits your own files, such as `hyprland.lua`. Apply refuses, and changes nothing, when:
 
 - `hypr/gram.lua` has edits gram did not make.
+- The shortcuts in `config.toml` change while Apply is checking. Apply them again.
 - Another Hyprland bind already uses a chord you changed. The message names it. A clash on a shortcut that already works stays a Setup warning.
 - gram's keys were never set up. Run Fix Keys on the Setup page first.
 - Your Hyprland config is an unmanaged `hyprland.conf`. Copy the bind lines from Setup instead.
 
-**Your edits to `hypr/gram.lua` are kept.** Apply, Setup's Fix Keys and `gram reset` rewrite or delete that file only when it holds nothing but lines gram writes: its layer rule and one `hl.bind` line for each action, pointing at the installed `gram`. Blank lines are ignored. If you added your own bind, changed a command or commented a line out, Apply and Fix Keys refuse and leave the file as it is. `gram reset` keeps the file and says so; it still removes gram's `require` line from `hyprland.lua`, so Hyprland no longer loads the file. Move your own binds to `hyprland.lua`. Do not change a shortcut in `gram.lua`: a line you edit that stays in gram's form is replaced. Set shortcuts in Settings or in `[hotkeys]`.
+**Your edits to `hypr/gram.lua` are kept.** gram keeps a copy of the exact bytes it last wrote, in `~/.local/share/gram/hypr-gram.lua.written`. Apply, Setup's Fix Keys and `gram reset` rewrite or delete `gram.lua` only when it still matches that copy byte for byte. Any difference counts as your edit, including one changed shortcut or an added or removed line. An install from before this copy existed is recognised only if its `gram.lua` is exactly the default file gram wrote then.
+
+When the file has edits:
+
+- The Keys card on Setup says so and offers no Fix button.
+- Apply refuses and leaves the file as it is.
+- `gram reset` keeps the file. It says that removing gram's `require` line from `hyprland.lua` stops Hyprland loading your binds in that file on the next reload.
+
+To go back, move your own binds to `hyprland.lua`, delete `hypr/gram.lua`, then run Fix on Keys. Set gram's shortcuts in Settings or in `[hotkeys]`, not in `gram.lua`.
 
 **Copy bind line** appears on each row when gram's installed binary is found. It copies a Hyprland Lua bind for that shortcut. Use it if you keep your own binds. Keep the bind's description, because gram finds its binds by it.
 

@@ -1,31 +1,10 @@
-//! The global shortcuts that run Fix, Review and Rewrite: how they are written, what each
-//! platform starts with and which ones gram refuses to bind. Binding them is the platform's job.
+//! The global shortcuts that run Fix, Review and Rewrite: how they are written and compared.
+//! What a desktop starts with and refuses to bind is its platform adapter's
+//! [`HotkeyPolicy`]. Binding them is the adapter's job too.
 
 use std::fmt;
 
-use crate::Trigger;
-
-/// How a desktop delivers global shortcuts. It decides the defaults and the reserved chords.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HotkeyPlatform {
-    /// Binds in Hyprland's own config.
-    Hyprland,
-    /// The XDG GlobalShortcuts portal (GNOME, KDE).
-    Portal,
-    /// A macOS event tap.
-    MacOs,
-}
-
-impl HotkeyPlatform {
-    /// The platform this build binds shortcuts on. Linux support is Hyprland today.
-    pub const fn current() -> Self {
-        if cfg!(target_os = "macos") {
-            Self::MacOs
-        } else {
-            Self::Hyprland
-        }
-    }
-}
+use crate::{PlatformAdapter, Trigger};
 
 /// A key with the modifiers held for it. [`Display`](fmt::Display) writes `Super+Shift+.`.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
@@ -146,7 +125,7 @@ fn modifier(name: &str) -> Option<Modifier> {
 
 impl Chord {
     /// Reads `Super+Shift+.`, ignoring case and spaces. Key names such as `period` read too.
-    /// A chord that parses may still be one [`Chord::check`] refuses to bind.
+    /// A chord that parses may still be one [`HotkeyPolicy::check`] refuses to bind.
     pub fn parse(text: &str) -> Result<Self, ChordError> {
         if text.trim().is_empty() {
             return Err(ChordError::NoKey);
@@ -196,67 +175,9 @@ impl Chord {
         &self.key
     }
 
-    /// Whether gram may bind this chord on `platform`.
-    pub fn check(&self, platform: HotkeyPlatform) -> Result<(), ChordError> {
-        if let Some(use_) = self.reserved(platform) {
-            return Err(ChordError::Reserved(use_));
-        }
-        // Of the keys alone, only function keys do not type. F1 to F12 are reserved above.
-        let modified = self.super_key || self.ctrl || self.alt;
-        if !modified && function_key(&self.key).is_none() {
-            return Err(ChordError::NeedsModifier);
-        }
-        Ok(())
-    }
-
-    fn reserved(&self, platform: HotkeyPlatform) -> Option<&'static str> {
-        let key = self.key.as_str();
-        if key == "Escape" {
-            return Some("cancelling");
-        }
-        if key == "Tab" && (self.alt || self.super_key) {
-            return Some("switching windows");
-        }
-        if key == "Tab" && self.ctrl {
-            return Some("switching tabs");
-        }
-        let bare = !(self.super_key || self.ctrl || self.alt || self.shift);
-        if bare && function_key(key).is_some_and(|number| number <= 12) {
-            return Some("apps' own function keys");
-        }
-        if key == "F4" && self.alt && !self.ctrl && !self.super_key {
-            return Some("closing windows");
-        }
-        if platform != HotkeyPlatform::MacOs && self.ctrl && self.alt {
-            if key == "Delete" {
-                return Some("the system");
-            }
-            if function_key(key).is_some_and(|number| number <= 12) {
-                return Some("switching consoles");
-            }
-        }
-        let mac = platform == HotkeyPlatform::MacOs;
-        let (primary, other) = if mac {
-            (self.super_key, self.ctrl)
-        } else {
-            (self.ctrl, self.super_key)
-        };
-        if !primary || other || self.alt {
-            return None;
-        }
-        if matches!(key, "A" | "C" | "V" | "X" | "Y" | "Z") {
-            return Some("editing text");
-        }
-        if self.shift {
-            return None;
-        }
-        match key {
-            "S" | "W" | "Q" => Some("saving, closing and quitting"),
-            "H" | "M" if mac => Some("hiding and minimising windows"),
-            "." if mac => Some("Cancel"),
-            "Space" if mac => Some("Spotlight"),
-            _ => None,
-        }
+    /// The number of a function key, `None` for any other key.
+    pub fn function_number(&self) -> Option<u8> {
+        function_key(&self.key)
     }
 }
 
@@ -284,6 +205,110 @@ pub struct Hotkeys {
     rewrite: Chord,
 }
 
+/// The shortcuts the user chose. An action left out keeps the platform's default.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HotkeyOverrides {
+    fix: Option<Chord>,
+    review: Option<Chord>,
+    rewrite: Option<Chord>,
+}
+
+impl HotkeyOverrides {
+    pub fn get(&self, trigger: Trigger) -> Option<&Chord> {
+        match trigger {
+            Trigger::Fix => self.fix.as_ref(),
+            Trigger::Review => self.review.as_ref(),
+            Trigger::Rewrite => self.rewrite.as_ref(),
+        }
+    }
+
+    pub fn set(&mut self, trigger: Trigger, chord: Chord) {
+        match trigger {
+            Trigger::Fix => self.fix = Some(chord),
+            Trigger::Review => self.review = Some(chord),
+            Trigger::Rewrite => self.rewrite = Some(chord),
+        }
+    }
+}
+
+/// One shortcut backend's rules: what it binds until the user chooses, and the chords apps
+/// or the system rely on there. Each platform adapter supplies its own.
+#[derive(Clone, Copy, Debug)]
+pub struct HotkeyPolicy {
+    /// The backend's name, which tells policies apart.
+    pub backend: &'static str,
+    /// The default chords for Fix, Review and Rewrite.
+    pub default_chords: [&'static str; 3],
+    /// What a chord is reserved for, if gram must not bind it.
+    pub reserved: fn(&Chord) -> Option<&'static str>,
+}
+
+impl PartialEq for HotkeyPolicy {
+    fn eq(&self, other: &Self) -> bool {
+        self.backend == other.backend && self.default_chords == other.default_chords
+    }
+}
+
+impl Eq for HotkeyPolicy {}
+
+impl HotkeyPolicy {
+    /// What gram binds until the user chooses otherwise.
+    pub fn defaults(&self) -> Hotkeys {
+        let [fix, review, rewrite] = self
+            .default_chords
+            .map(|text| Chord::parse(text).expect("a default shortcut parses"));
+        Hotkeys::new(fix, review, rewrite)
+    }
+
+    /// The defaults with the user's choices over them.
+    pub fn resolve(&self, chosen: &HotkeyOverrides) -> Hotkeys {
+        let mut hotkeys = self.defaults();
+        for trigger in Trigger::ALL {
+            if let Some(chord) = chosen.get(trigger) {
+                hotkeys.set(trigger, chord.clone());
+            }
+        }
+        hotkeys
+    }
+
+    /// Whether gram may bind this chord.
+    pub fn check(&self, chord: &Chord) -> Result<(), ChordError> {
+        if let Some(use_) = (self.reserved)(chord) {
+            return Err(ChordError::Reserved(use_));
+        }
+        // Of the keys alone, only function keys do not type.
+        let modified = chord.super_key || chord.ctrl || chord.alt;
+        if !modified && chord.function_number().is_none() {
+            return Err(ChordError::NeedsModifier);
+        }
+        Ok(())
+    }
+
+    /// Every chord must be bindable, and no two actions may share one.
+    pub fn validate(&self, hotkeys: &Hotkeys) -> Result<(), HotkeysError> {
+        for trigger in Trigger::ALL {
+            self.check(hotkeys.get(trigger))
+                .map_err(|error| HotkeysError::Chord(trigger, error))?;
+        }
+        hotkeys.distinct()
+    }
+}
+
+/// The key the platform reports for `trigger`, or the configured one when it cannot say.
+pub(crate) async fn hotkey_label(
+    platform: &impl PlatformAdapter,
+    chosen: &HotkeyOverrides,
+    trigger: Trigger,
+) -> String {
+    platform.bind_label(trigger).await.unwrap_or_else(|_| {
+        platform
+            .hotkey_policy()
+            .resolve(chosen)
+            .get(trigger)
+            .to_string()
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HotkeysError {
     Chord(Trigger, ChordError),
@@ -307,18 +332,7 @@ impl fmt::Display for HotkeysError {
 impl std::error::Error for HotkeysError {}
 
 impl Hotkeys {
-    /// What gram binds until the user chooses otherwise.
-    ///
-    /// Hyprland leaves `Super+.` free. GNOME and KDE open the emoji picker with it, and
-    /// `Cmd+.` means Cancel on macOS, so those two start on `Ctrl+Alt`.
-    pub fn defaults(platform: HotkeyPlatform) -> Self {
-        let [fix, review, rewrite] = match platform {
-            HotkeyPlatform::Hyprland => ["Super+.", "Super+Shift+.", "Super+Alt+."],
-            HotkeyPlatform::Portal | HotkeyPlatform::MacOs => {
-                ["Ctrl+Alt+.", "Ctrl+Alt+Shift+.", "Ctrl+Alt+,"]
-            }
-        }
-        .map(|text| Chord::parse(text).expect("a default shortcut parses"));
+    pub fn new(fix: Chord, review: Chord, rewrite: Chord) -> Self {
         Self {
             fix,
             review,
@@ -334,7 +348,7 @@ impl Hotkeys {
         }
     }
 
-    /// Change one shortcut. [`Hotkeys::validate`] says whether the set can be bound.
+    /// Change one shortcut. [`HotkeyPolicy::validate`] says whether the set can be bound.
     pub fn set(&mut self, trigger: Trigger, chord: Chord) {
         match trigger {
             Trigger::Fix => self.fix = chord,
@@ -343,26 +357,16 @@ impl Hotkeys {
         }
     }
 
-    /// Every chord must be bindable on `platform`, and no two actions may share one.
-    pub fn validate(&self, platform: HotkeyPlatform) -> Result<(), HotkeysError> {
+    /// No two actions may share a shortcut.
+    pub fn distinct(&self) -> Result<(), HotkeysError> {
         for (index, trigger) in Trigger::ALL.into_iter().enumerate() {
-            let chord = self.get(trigger);
-            chord
-                .check(platform)
-                .map_err(|error| HotkeysError::Chord(trigger, error))?;
             if let Some(earlier) = Trigger::ALL[..index]
                 .iter()
-                .find(|earlier| self.get(**earlier) == chord)
+                .find(|earlier| self.get(**earlier) == self.get(trigger))
             {
                 return Err(HotkeysError::Duplicate(*earlier, trigger));
             }
         }
         Ok(())
-    }
-}
-
-impl Default for Hotkeys {
-    fn default() -> Self {
-        Self::defaults(HotkeyPlatform::current())
     }
 }

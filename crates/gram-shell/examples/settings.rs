@@ -31,6 +31,11 @@ fn main() {
         setup_changes: Vec::new(),
         rewrite: gram_shell::RewriteView::default(),
         available_update: None,
+        hotkey_policy: Some(gram_core::HotkeyPolicy {
+            backend: "preview",
+            default_chords: ["Super+.", "Super+Shift+.", "Super+Alt+."],
+            reserved: |_| None,
+        }),
         hotkeys_error: None,
     });
 }

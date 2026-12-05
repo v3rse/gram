@@ -13,6 +13,7 @@ use crate::{
     command::{EditBatch, Followed, collect_corrections, follow, subscribe},
     flow_log::FlowLog,
     focus::{Focused, focused_field},
+    hotkey::hotkey_label,
     logline::Flow,
     platform::{FieldId, LocateTarget, PlatformAdapter, PlatformError},
     surface::SurfacePlacement,
@@ -284,10 +285,7 @@ async fn check(
         .await
         .ok()
         .and_then(SurfacePlacement::for_field);
-    let hotkey = platform
-        .bind_label(Trigger::Fix)
-        .await
-        .unwrap_or_else(|_| config.hotkeys.get(Trigger::Fix).to_string());
+    let hotkey = hotkey_label(platform, &config.hotkeys, Trigger::Fix).await;
     Checked::ToFix(Shown {
         field,
         count,

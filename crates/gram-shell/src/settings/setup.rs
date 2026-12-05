@@ -5,12 +5,14 @@
 //! the page shows every step as a compact status card with the same practice box.
 
 use gram_core::{
-    Hotkeys, Trigger,
+    Trigger,
     setup::{StepReport, StepState},
 };
 use rune::{El, ScrollSpec, TextStyle, col, el, row, text, text_input};
 
-use super::{DESCRIPTION, ITEM_TITLE, Model, Palette, SetupAction, UI, button, primary_button};
+use super::{
+    DESCRIPTION, ITEM_TITLE, Model, Palette, SettingsInfo, SetupAction, UI, button, primary_button,
+};
 
 const STEP_TITLE: TextStyle = TextStyle::new(16.0, 600.0);
 
@@ -192,7 +194,7 @@ fn step_card(model: &Model, p: Palette, step: &StepReport, guided: bool) -> El {
         StepState::Manual { guidance } => {
             card = card
                 .child(
-                    text("Add these lines to your config so gram's shortcuts work:")
+                    text("gram leaves this step to you:")
                         .font(UI)
                         .color(p.muted),
                 )
@@ -213,7 +215,7 @@ fn step_card(model: &Model, p: Palette, step: &StepReport, guided: bool) -> El {
         }
         _ => {
             card = card.child(
-                text(friendly_summary(step, &model.info.config.hotkeys))
+                text(friendly_summary(step, &shortcut_names(&model.info)))
                     .key(format!("step-line-{}", step.id))
                     .font(UI)
                     .color(p.muted)
@@ -454,7 +456,7 @@ fn restarts_list(model: &Model, p: Palette) -> El {
 }
 
 fn practice_box(model: &Model, p: Palette) -> El {
-    let fix = model.info.config.hotkeys.get(Trigger::Fix).to_string();
+    let [fix, _, _] = shortcut_names(&model.info);
     let focused = model.practice.focused;
     let is_fixed = model.practice.text.trim() == gram_core::PRACTICE_FIXED;
     let border_color = if is_fixed {
@@ -545,8 +547,17 @@ fn practice_box(model: &Model, p: Palette) -> El {
         )
 }
 
-fn friendly_summary(step: &StepReport, hotkeys: &Hotkeys) -> String {
-    let [fix, review, rewrite] = Trigger::ALL.map(|trigger| hotkeys.get(trigger));
+/// Each shortcut as the page names it.
+fn shortcut_names(info: &SettingsInfo) -> [String; 3] {
+    let hotkeys = info.hotkeys();
+    Trigger::ALL.map(|trigger| match &hotkeys {
+        Some(hotkeys) => hotkeys.get(trigger).to_string(),
+        None => format!("the {} shortcut", trigger.name()),
+    })
+}
+
+fn friendly_summary(step: &StepReport, shortcuts: &[String; 3]) -> String {
+    let [fix, review, rewrite] = shortcuts;
     if let StepState::NeedsFix { guidance } = &step.state
         && is_unsupported_platform(step)
     {

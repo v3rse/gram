@@ -33,7 +33,7 @@
 ### 1. `crates/gram-core` — Domain & State Machine
 - Zero OS or UI toolkit dependencies.
 - Owns `Core`, `Command`, `SurfaceState`, `CorrectionPipeline`, `Protected text` filtering, `diff_llm_corrections`, `Review` step grouping (including `a`/`an` dependent steps), `Rewrite` streaming, `Always-on` pause detection, `Setup` planning, and `Update` manifest/signature verification.
-- Owns **`Chord`** and **`Hotkeys`** (`crates/gram-core/src/hotkey.rs`): parsing chords, the platform defaults, reserved chords, and the check that no two actions share one.
+- Owns **`Chord`**, **`Hotkeys`** and **`HotkeyOverrides`** (`crates/gram-core/src/hotkey.rs`): parsing chords, the user's choices, and the check that no two actions share one. It holds no desktop's rules: each adapter supplies a **`HotkeyPolicy`** (defaults and reserved chords) through `PlatformAdapter::hotkey_policy`, and the daemon passes it to config parsing and Settings.
 - Defines the **`PlatformAdapter`** seam (`crates/gram-core/src/platform/`) covering the four **Text access** jobs (read, locate, guarded replace, watch) plus focus/app identity, key catching, secrets, and setup.
 - Ships deterministic test doubles under the `testing` feature (`FakePlatformAdapter`, `FakeField`, `FakeCorrector`, `FakeClock`) so flow logic is exhaustively unit-tested without a desktop.
 
@@ -43,7 +43,7 @@
 - **Geometry:** Resolves field, caret, window, and display work-area bounds (`geometry`, `hyprland`) so surfaces attach cleanly to the focused field edge.
 - **Key catching & input context:** Talks to the fcitx5 add-on over session D-Bus (`addon`).
 - **Setup & secrets:** Implements consent-gated, reversible Omarchy/Hyprland setup (`OmarchySetup`), systemd user unit control (`autostart`), and host keyring storage (`secrets`).
-- **Shortcuts:** `setup/shortcuts.rs` writes gram's own `hypr/gram.lua` from the configured `Hotkeys`, compares them with Hyprland's live binds, and applies a change by rewriting that file and reloading Hyprland. It never edits the user's own files.
+- **Shortcuts:** `hotkeys.rs` holds the Hyprland (and future XDG portal) `HotkeyPolicy`. `setup/shortcuts.rs` writes gram's own `hypr/gram.lua` from the configured `Hotkeys`, compares them with Hyprland's live binds, and applies a change by rewriting that file and reloading Hyprland. It records the bytes it wrote and never rewrites or deletes a `gram.lua` that differs from them. It never edits the user's own files.
 
 ### 3. `crates/gram-shell` — Rune UI Surfaces & Settings
 - Runs the Rune UI thread (`crates/gram-shell/src/lib.rs`, `settings.rs`, `rewrite_card.rs`).
@@ -87,6 +87,7 @@
 | `~/.config/gram/config.toml` | Source of truth for user settings (hot-reloaded via `inotify`) |
 | `~/.local/bin/gram` | Symlink to `~/.local/share/gram/versions/current/gram` |
 | `~/.local/share/gram/versions/<ver>/` | Installed release bundles (`current` symlink points to active version; previous version kept for rollback) |
+| `~/.local/share/gram/hypr-gram.lua.written` | Exact copy of the `hypr/gram.lua` gram last wrote, to tell user edits apart |
 | `~/.local/share/gram/corrections/` | Installed Proofbird int8 weights and ONNX Runtime library |
 | `~/.local/share/gram/rewrite/` | Downloaded local `llama-server` runtime and GGUF models |
 | `~/.local/share/fcitx5/addon/gram.conf` | User-level fcitx5 add-on descriptor |
