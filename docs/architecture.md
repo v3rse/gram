@@ -32,7 +32,7 @@
 
 ### 1. `crates/gram-core` — Domain & State Machine
 - Zero OS or UI toolkit dependencies.
-- Owns `Core`, `Command`, `SurfaceState`, `CorrectionPipeline`, `Protected text` filtering (including hard-protected `U+FFFC` embedded-object placeholders), `diff_llm_corrections`, `Review` step grouping (including `a`/`an` dependent steps), `Rewrite` streaming, `Always-on` pause detection with a 30-second rate-limit cooldown, `Setup` planning, and `Update` manifest/signature verification.
+- Owns `Core`, `Command`, `SurfaceState`, `CorrectionPipeline`, `Protected text` filtering (including hard-protected `U+FFFC` embedded-object placeholders), `diff_llm_corrections`, `Review` step grouping (including `a`/`an` dependent steps), `Rewrite` streaming, `Always-on` pause detection with a 30-second rate-limit cooldown per Corrector source, `Setup` planning, and `Update` manifest/signature verification.
 - Defines the **`PlatformAdapter`** seam (`crates/gram-core/src/platform/`) covering the four **Text access** jobs (read, locate, guarded replace, watch) plus focus/app identity, key catching, secrets, and setup.
 - Ships deterministic test doubles under the `testing` feature (`FakePlatformAdapter`, `FakeField`, `FakeCorrector`, `FakeClock`) so flow logic is exhaustively unit-tested without a desktop.
 
@@ -71,7 +71,7 @@
    - `Core` checks `Blocklist` and password-field state before reading text.
    - Depending on the configured `CorrectionEngine`:
      - **Fast (default):** Runs `CorrectionPipeline` (Proofbird ONNX tagger + `gram-spelling` SymSpell + `Protected text` filter).
-     - **Local LLM / Rewrite provider (optional, [ADR 0005](adr/0005-optional-diff-guarded-llm-corrections.md)):** Sends bounded text with strict instructions and an output-token cap proportional to the input (`64 + ceil(input UTF-8 bytes / 2)`), then diffs the output through `diff_llm_corrections` and the same `Protected text` guard so only small, local edits survive. Providers that expose a request limit receive it as `max_completion_tokens` (OpenAI proper) or `max_tokens` (other compatible APIs, Anthropic, and local `llama-server`). OpenCode's stateless API has no request cap.
+     - **Local LLM / Rewrite provider (optional, [ADR 0005](adr/0005-optional-diff-guarded-llm-corrections.md)):** Sends bounded text with strict instructions and an output-token cap proportional to the input (`64 + ceil((input UTF-8 bytes + ASCII digits) / 2)`; every API other than local `llama-server` gets 8,192 more for thinking), then diffs the output through `diff_llm_corrections` and the same `Protected text` guard so only small, local edits survive. Providers that expose a request limit receive it as `max_completion_tokens` (OpenAI proper) or `max_tokens` (other compatible APIs, Anthropic, and local `llama-server`). OpenCode's stateless API has no request cap.
    - `Core` either applies Corrections via `PlatformAdapter::replace` (**Apply-and-undo**) or enters **Review** one step at a time.
 2. **Rewrite**
    - `gram trigger rewrite` reads the active selection, checks `Blocklist` / password guards, streams a rewrite in the remembered **Tone** (`Concise`, `Friendly`, `Formal`) from `ConfiguredRewriter`, and previews it in the Rewrite card until the user accepts, changes tone, or cancels.

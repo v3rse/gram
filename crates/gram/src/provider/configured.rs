@@ -23,10 +23,16 @@ use crate::{
 
 const DEADLINE: Duration = Duration::from_secs(30);
 
-/// Allow roughly twice the expected English output, with room for short passages.
+/// Allow roughly twice the expected English output, with room for short passages. A model
+/// can spend a whole token on one digit, so a digit counts as two bytes.
 fn correction_token_limit(text: &str) -> usize {
-    64 + text.len().div_ceil(2)
+    let digits = text.bytes().filter(u8::is_ascii_digit).count();
+    64 + (text.len() + digits).div_ceil(2)
 }
+
+/// Room for a remote model to think before it answers. Anthropic and OpenAI count thinking
+/// against the request's token cap, and some models cannot turn it off.
+const REASONING_HEADROOM: usize = 8_192;
 
 type Keys = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
@@ -168,6 +174,7 @@ impl ConfiguredRewriter {
                 local.complete_with_limit(idle, text, prompt, output_limit)
             }
             Chosen::Remote(provider, rewrite) => {
+                let output_limit = output_limit.map(|limit| limit + REASONING_HEADROOM);
                 let client = self.inner.client.clone()?;
                 // OpenCode may leave the model out to use its own default.
                 let model = rewrite.model;

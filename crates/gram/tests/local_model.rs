@@ -563,10 +563,12 @@ async fn local_correction_requests_cap_output_proportionally() {
 
     let short = "Café";
     let longer = "The café is on the other side of the street.";
+    let digits = "0123456789".repeat(40);
     for response in [
         rewriter.complete_local(short.into(), "Correct this".into()),
         rewriter.complete_configured(longer.into(), "Correct this".into()),
         rewriter.rewrite(longer.into(), Tone::Concise),
+        rewriter.complete_local(digits.clone(), "Correct this".into()),
     ] {
         let chunks: Vec<_> = response.collect().await;
         assert_eq!(chunks, [Ok("Hello".into()), Ok(" world".into())]);
@@ -576,6 +578,8 @@ async fn local_correction_requests_cap_output_proportionally() {
     assert_eq!(bodies[0]["max_tokens"], 64 + short.len().div_ceil(2));
     assert_eq!(bodies[1]["max_tokens"], 64 + longer.len().div_ceil(2));
     assert!(bodies[2].get("max_tokens").is_none());
+    // One token for each digit still fits.
+    assert_eq!(bodies[3]["max_tokens"], 64 + digits.len());
 }
 
 #[tokio::test]

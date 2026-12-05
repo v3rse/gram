@@ -1620,7 +1620,8 @@ mod tests {
         assert!(body.contains("\"temperature\":0.0"), "{body}");
         let (_, json) = body.split_once("\r\n\r\n").unwrap();
         let payload: serde_json::Value = serde_json::from_str(json).unwrap();
-        assert_eq!(payload["max_tokens"], 64 + input.len().div_ceil(2));
+        // A remote server also gets room for the model to think.
+        assert_eq!(payload["max_tokens"], 64 + input.len().div_ceil(2) + 8_192);
 
         // 4. Oversized input (> 4,000 bytes) is rejected before contacting the provider.
         let oversized = "a".repeat(LLM_CORRECTION_INPUT_LIMIT + 1);
