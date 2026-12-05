@@ -114,9 +114,19 @@ impl SharedConfig {
     }
 }
 
-/// Parse and validate both core settings and `[rewrite]` settings together.
-/// Any error rejects the whole file so core and Providers never split across configs.
+/// [`parse_snapshot_with`] the rules of the adapter this gram is built with, for callers
+/// that run without a platform.
 pub fn parse_snapshot(text: &str) -> Result<ValidatedConfig, ConfigError> {
+    parse_snapshot_with(text, &hotkey_policy())
+}
+
+/// Parse and validate both core settings and `[rewrite]` settings together, checking
+/// shortcuts against the platform's `policy`. Any error rejects the whole file so core and
+/// Providers never split across configs.
+pub fn parse_snapshot_with(
+    text: &str,
+    policy: &HotkeyPolicy,
+) -> Result<ValidatedConfig, ConfigError> {
     let file: File = toml::from_str(text).map_err(|error| {
         let line = error
             .span()
@@ -156,7 +166,7 @@ pub fn parse_snapshot(text: &str) -> Result<ValidatedConfig, ConfigError> {
         })?;
     }
     if let Some(hotkeys) = file.hotkeys {
-        config.hotkeys = hotkeys_from(hotkeys, &hotkey_policy())?;
+        config.hotkeys = hotkeys_from(hotkeys, policy)?;
     }
     let rewrite = rewrite_from(text)?;
     Ok(ValidatedConfig {
@@ -600,6 +610,7 @@ pub struct ConfigWatcher {
     seen: Option<Result<Option<String>, ConfigError>>,
     in_force: ValidatedConfig,
     invalid: bool,
+    hotkey_policy: HotkeyPolicy,
 }
 
 impl ConfigWatcher {
@@ -609,7 +620,14 @@ impl ConfigWatcher {
             seen: None,
             in_force: ValidatedConfig::default(),
             invalid: false,
+            hotkey_policy: hotkey_policy(),
         }
+    }
+
+    /// Check shortcuts against the running platform's rules.
+    pub fn with_hotkey_policy(mut self, policy: HotkeyPolicy) -> Self {
+        self.hotkey_policy = policy;
+        self
     }
 
     pub fn current(&self) -> &ValidatedConfig {
@@ -629,7 +647,7 @@ impl ConfigWatcher {
             return None;
         }
         let parsed = match &content {
-            Ok(Some(text)) => parse_snapshot(text),
+            Ok(Some(text)) => parse_snapshot_with(text, &self.hotkey_policy),
             Ok(None) => Ok(ValidatedConfig::default()),
             Err(error) => Err(error.clone()),
         };

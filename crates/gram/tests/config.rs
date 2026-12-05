@@ -844,6 +844,25 @@ mod hotkeys {
     }
 
     #[test]
+    fn the_watcher_checks_shortcuts_against_the_policy_it_is_given() {
+        let path = dir("hotkey-watcher-policy").join("config.toml");
+        fs::write(&path, "[hotkeys]\nfix = \"Super+Alt+f\"\n").unwrap();
+        let strict = gram_core::HotkeyPolicy {
+            reserved: |chord| (chord.to_string() == "Super+Alt+F").then_some("this test"),
+            ..hotkey_policy()
+        };
+
+        let update = config::ConfigWatcher::new(path)
+            .with_hotkey_policy(strict)
+            .poll();
+
+        assert!(
+            matches!(&update, Some(config::Update::Invalid(error)) if error.to_string().contains("reserved for this test")),
+            "{update:?}"
+        );
+    }
+
+    #[test]
     fn the_hotkey_source_reports_an_invalid_file_and_returns_the_configured_keys() {
         let path = dir("hotkey-source").join("config.toml");
 

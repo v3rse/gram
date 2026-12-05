@@ -220,6 +220,10 @@ impl Home {
         ));
     }
 
+    fn record_path(&self) -> PathBuf {
+        self.root.join("data/gram/hypr-gram.lua.written")
+    }
+
     fn gram_lua_path(&self) -> PathBuf {
         self.root.join("config/hypr/gram.lua")
     }
@@ -599,6 +603,117 @@ async fn reset_keeps_a_hand_edited_gram_lua_and_says_why() {
         "{:?}",
         consent.told
     );
+}
+
+/// Check, Apply, Fix Keys and reset all leave the file in `gram.lua` to the user.
+async fn assert_kept_as_the_users(home: &Home, shown: &Hotkeys) {
+    let theirs = home.gram_lua();
+    let record = fs::read_to_string(home.record_path()).ok();
+    assert_eq!(
+        home.setup.check("keys").await.unwrap(),
+        SetupStatus::Manual {
+            guidance: REFUSAL.into()
+        }
+    );
+    let applied = home.setup.apply_hotkeys(shown, &mut |_| true).await;
+    assert_eq!(applied, Err(REFUSAL.into()));
+    let fixed = home.setup.fix("keys", &mut |_| true).await;
+    assert_eq!(fixed, Err(REFUSAL.into()));
+
+    home.setup.reset("keys", &mut |_| true).await.unwrap();
+
+    assert_eq!(home.gram_lua(), theirs);
+    assert_eq!(fs::read_to_string(home.record_path()).ok(), record);
+}
+
+#[tokio::test]
+async fn a_file_identical_to_grams_output_without_a_record_is_the_users() {
+    let home = Home::set_up().await;
+    let chosen = home.choose(Trigger::Fix, "Super+Alt+F");
+    home.setup
+        .apply_hotkeys(&chosen, &mut |_| true)
+        .await
+        .unwrap();
+    // The same bytes gram would write, but nothing says gram wrote them.
+    fs::remove_file(home.record_path()).unwrap();
+
+    assert_kept_as_the_users(&home, &chosen).await;
+}
+
+#[tokio::test]
+async fn the_old_default_file_is_the_users_once_a_record_says_otherwise() {
+    let home = Home::set_up().await;
+    let default = home.gram_lua();
+    let chosen = home.choose(Trigger::Fix, "Super+Alt+F");
+    home.setup
+        .apply_hotkeys(&chosen, &mut |_| true)
+        .await
+        .unwrap();
+    fs::write(home.gram_lua_path(), &default).unwrap();
+
+    assert_kept_as_the_users(&home, &chosen).await;
+}
+
+/// Says yes to everything, and edits `path` while the question about it is open.
+struct EditsWhileAsked {
+    path: PathBuf,
+    edit: &'static str,
+    told: Vec<String>,
+}
+
+impl Consent for EditsWhileAsked {
+    fn approve(&mut self, change: PlannedChange) -> bool {
+        if change.path.as_deref() == Some(self.path.as_path()) {
+            fs::write(&self.path, self.edit).unwrap();
+        }
+        true
+    }
+
+    fn notify(&mut self, message: &str) {
+        self.told.push(message.to_owned());
+    }
+}
+
+const LATE_EDIT: &str = "-- written while gram was asking\n";
+
+#[tokio::test]
+async fn reset_keeps_a_gram_lua_edited_while_the_prompt_is_open() {
+    let home = Home::set_up().await;
+    let record = fs::read_to_string(home.record_path()).unwrap();
+    let mut consent = EditsWhileAsked {
+        path: home.gram_lua_path(),
+        edit: LATE_EDIT,
+        told: Vec::new(),
+    };
+
+    home.setup.reset("keys", &mut consent).await.unwrap();
+
+    assert_eq!(home.gram_lua(), LATE_EDIT);
+    assert_eq!(fs::read_to_string(home.record_path()).unwrap(), record);
+    assert!(
+        consent
+            .told
+            .iter()
+            .any(|note| note.contains("gram.lua") && note.contains("changed while gram was asking")),
+        "{:?}",
+        consent.told
+    );
+}
+
+#[tokio::test]
+async fn fix_keys_does_not_replace_a_gram_lua_edited_while_the_prompt_is_open() {
+    let home = Home::set_up().await;
+    home.choose(Trigger::Fix, "Super+Alt+F");
+    let mut consent = EditsWhileAsked {
+        path: home.gram_lua_path(),
+        edit: LATE_EDIT,
+        told: Vec::new(),
+    };
+
+    let error = home.setup.fix("keys", &mut consent).await.unwrap_err();
+
+    assert!(error.contains("changed while gram was asking"), "{error}");
+    assert_eq!(home.gram_lua(), LATE_EDIT);
 }
 
 #[tokio::test]

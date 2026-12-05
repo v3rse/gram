@@ -96,7 +96,7 @@ Each row says whether your system uses the shortcut: "Active on your system.", "
 - gram's keys were never set up. Run Fix Keys on the Setup page first.
 - Your Hyprland config is an unmanaged `hyprland.conf`. Copy the bind lines from Setup instead.
 
-**Your edits to `hypr/gram.lua` are kept.** gram keeps a copy of the exact bytes it last wrote, in `~/.local/share/gram/hypr-gram.lua.written`. Apply, Setup's Fix Keys and `gram reset` rewrite or delete `gram.lua` only when it still matches that copy byte for byte. Any difference counts as your edit, including one changed shortcut or an added or removed line. An install from before this copy existed is recognised only if its `gram.lua` is exactly the default file gram wrote then.
+**Your edits to `hypr/gram.lua` are kept.** gram keeps a copy of the exact bytes it last wrote, in `~/.local/share/gram/hypr-gram.lua.written`. Apply, Setup's Fix Keys and `gram reset` rewrite or delete `gram.lua` only when it still matches that copy byte for byte. Any difference counts as your edit, including one changed shortcut or an added or removed line. A file without a matching copy is yours, even if it reads exactly as gram would write it. The one exception is an install from before this copy existed: with no copy at all, a `gram.lua` that is exactly the default file gram wrote then is recognised. If you edit the file while gram is asking to replace or remove it, gram leaves it and says so.
 
 When the file has edits:
 

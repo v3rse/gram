@@ -410,7 +410,7 @@ impl<H: SetupHost> OmarchySetup<H> {
             return self.check_manual_keys().await;
         }
         // Said before any click, and ahead of a stale error: there is nothing Fix can do.
-        if id == "keys" && self.omarchy() && self.gram_lua_edited() {
+        if id == "keys" && self.omarchy() && self.keeps_gram_lua() {
             return Ok(SetupStatus::Manual {
                 guidance: HAND_EDITED.into(),
             });

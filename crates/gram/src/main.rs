@@ -24,8 +24,8 @@ use gram::{
 };
 use gram_core::{
     CORRECTION_INSTRUCTIONS, Clock, Command, Core, CorrectionEngine, CorrectionError,
-    CorrectionPipeline, CorrectionStream, Corrector, Dictionary, Hotkeys, Notice, RewriteError,
-    SetupMode, SurfaceState, Trigger, UpdateReport, diff_llm_corrections,
+    CorrectionPipeline, CorrectionStream, Corrector, Dictionary, Hotkeys, Notice, PlatformAdapter,
+    RewriteError, SetupMode, SurfaceState, Trigger, UpdateReport, diff_llm_corrections,
     logline::{DiagnosticLog, EventCode, Field, Flow, Kind, Level, Outcome, ProviderId, Step},
 };
 use gram_linux::{KeyReader, LinuxPlatform, OmarchySetup};
@@ -335,12 +335,13 @@ async fn serve(
     // The core owns one handle; the Privacy page's window picker uses the other.
     let platform = Arc::new(platform);
     // The key rows need the configured shortcuts before the watcher starts.
+    let policy = platform.hotkey_policy();
     let configured = config::default_path()
         .and_then(|path| config::load(&path).ok())
         .unwrap_or_default();
     let view = Arc::new(Mutex::new(SettingsInfo {
-        keys: key_rows(&key_reader, &config::bound_hotkeys(&configured)).await,
-        hotkey_policy: Some(config::hotkey_policy()),
+        keys: key_rows(&key_reader, &policy.resolve(&configured.hotkeys)).await,
+        hotkey_policy: Some(policy),
         ..SettingsInfo::default()
     }));
     let shared_corrector = corrector.clone();
@@ -774,9 +775,10 @@ fn config_updates(
             .map_or_else(|| "unavailable".into(), |path| path.display().to_string());
         shell.set_settings_info(view.clone());
     }
+    let policy = platform.hotkey_policy();
     let mut watcher = path.map(|path| {
         let wakes = config::file_events(&path);
-        (ConfigWatcher::new(path), wakes)
+        (ConfigWatcher::new(path).with_hotkey_policy(policy), wakes)
     });
     let initial = watcher
         .as_mut()

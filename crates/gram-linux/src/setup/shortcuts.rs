@@ -2,7 +2,7 @@
 //! and applying a changed shortcut. A child of `setup` so it shares its consented writes.
 
 use std::{
-    fs,
+    fs, io,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -96,6 +96,37 @@ pub(super) const HAND_EDITED: &str = "hypr/gram.lua has edits gram did not make,
 
 /// Added to the `hyprland.lua` consent when an edited `gram.lua` will be left behind.
 pub(super) const KEPT_BINDS_STOP: &str = "hypr/gram.lua has edits gram did not make, so it stays. Without this require line, Hyprland stops loading the binds in it on the next reload.";
+
+/// Why gram leaves a file alone after the user said yes to replacing or removing it.
+const CHANGED_WHILE_ASKING: &str =
+    "hypr/gram.lua changed while gram was asking, so gram left it as it is.";
+
+/// `gram.lua` and gram's record of it, as read at one moment. `None` is a missing file.
+#[derive(PartialEq, Eq)]
+struct Snapshot {
+    file: Option<Vec<u8>>,
+    record: Option<Vec<u8>>,
+}
+
+impl Snapshot {
+    /// Whether the file is gram's to replace or delete: byte for byte what the record says
+    /// gram wrote. With no record at all, only the old default file is.
+    fn is_grams(&self, gram_bin: &Path) -> bool {
+        match (&self.file, &self.record) {
+            (Some(file), Some(record)) => file == record,
+            (Some(file), None) => file == unrecorded_default(gram_bin).as_bytes(),
+            (None, _) => false,
+        }
+    }
+}
+
+fn read_bytes(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("Cannot read {}: {error}", path.display())),
+    }
+}
 
 /// Why an Apply for an outdated set does nothing.
 const CHANGED_MEANWHILE: &str = "Your shortcuts changed in the meantime. Apply them again.";
@@ -230,67 +261,58 @@ impl<H: SetupHost> OmarchySetup<H> {
         self.dirs.data.join("gram/hypr-gram.lua.written")
     }
 
-    /// Whether `current` is, byte for byte, a file gram wrote. Only such a file may be
-    /// replaced or deleted.
-    fn wrote_gram_lua(&self, current: &str) -> bool {
-        fs::read_to_string(self.written_record()).is_ok_and(|written| written == current)
-            || current == unrecorded_default(&self.gram_bin())
+    fn gram_lua_snapshot(&self) -> Result<Snapshot, String> {
+        Ok(Snapshot {
+            file: read_bytes(&self.gram_lua())?,
+            record: read_bytes(&self.written_record())?,
+        })
     }
 
     fn record_gram_lua(&self, contents: &str) -> Result<(), String> {
-        let record = self.written_record();
-        if fs::read_to_string(&record).is_ok_and(|written| written == contents) {
-            return Ok(());
-        }
-        write_atomic(&record, contents)
+        write_atomic(&self.written_record(), contents)
     }
 
-    /// An existing `gram.lua` that holds something other than gram's own bytes.
+    /// An existing `gram.lua` that is not gram's to change.
     pub(super) fn keeps_gram_lua(&self) -> bool {
-        let path = self.gram_lua();
-        path.is_file() && read(&path).is_ok_and(|current| !self.wrote_gram_lua(&current))
-    }
-
-    /// The user edited `gram.lua`, and it is not already what gram would write.
-    pub(super) fn gram_lua_edited(&self) -> bool {
-        let Ok(hotkeys) = self.configured_hotkeys() else {
-            return false;
-        };
-        let wanted = gram_lua(&hotkeys, &self.gram_bin());
-        self.keeps_gram_lua() && read(&self.gram_lua()).is_ok_and(|current| current != wanted)
+        self.gram_lua_snapshot()
+            .is_ok_and(|now| now.file.is_some() && !now.is_grams(&self.gram_bin()))
     }
 
     /// Make `gram.lua` hold `lua`, with consent. Returns whether it was written. A file
-    /// with the user's edits is refused and left as it is.
+    /// that is not gram's, even one holding `lua` already, is refused and left as it is.
     pub(super) fn write_gram_lua(
         &self,
         lua: &str,
         consent: &mut impl Consent,
     ) -> Result<bool, String> {
         let path = self.gram_lua();
-        let exists = path.exists();
-        let current = read(&path)?;
-        if exists && current == lua {
-            self.record_gram_lua(lua)?;
-            return Ok(false);
-        }
-        if exists && !self.wrote_gram_lua(&current) {
+        let before = self.gram_lua_snapshot()?;
+        if before.file.is_some() && !before.is_grams(&self.gram_bin()) {
             return Err(HAND_EDITED.into());
         }
-        if !self.write_own(consent, &path, lua, lua)? {
+        if before.file.as_deref() == Some(lua.as_bytes()) {
             return Ok(false);
         }
+        if !consent.approve(own_change(&path, lua)) {
+            return Ok(false);
+        }
+        // The question may have been open for a while.
+        if self.gram_lua_snapshot()? != before {
+            return Err(CHANGED_WHILE_ASKING.into());
+        }
+        write_atomic(&path, lua)?;
         self.record_gram_lua(lua)?;
         Ok(true)
     }
 
     /// Delete `gram.lua` and its record, with consent, if the file is gram's. Returns
-    /// whether the file was deleted. A file with the user's edits stays, and says why.
+    /// whether the file was deleted. A file that is not gram's stays, and says why.
     pub(super) fn remove_gram_lua(&self, consent: &mut impl Consent) -> Result<bool, String> {
         let path = self.gram_lua();
+        let before = self.gram_lua_snapshot()?;
         let mut removed = false;
-        if path.is_file() {
-            if !self.wrote_gram_lua(&read(&path)?) {
+        if before.file.is_some() {
+            if !before.is_grams(&self.gram_bin()) {
                 consent.notify(&format!(
                     "Left {} in place: it has edits gram did not make. Hyprland no longer loads it, so move your own binds to hyprland.lua.",
                     path.display()
@@ -298,6 +320,14 @@ impl<H: SetupHost> OmarchySetup<H> {
                 return Ok(false);
             }
             if !consent.approve(own_change(&path, "Remove gram's Hyprland key file.")) {
+                return Ok(false);
+            }
+            // The question may have been open for a while.
+            if self.gram_lua_snapshot()? != before {
+                consent.notify(&format!(
+                    "Left {} in place. {CHANGED_WHILE_ASKING}",
+                    path.display()
+                ));
                 return Ok(false);
             }
             fs::remove_file(&path).map_err(|error| write_error(&path, error))?;
