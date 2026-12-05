@@ -11,6 +11,17 @@ fn apply(original: &str, edits: &[Correction]) -> String {
 }
 
 #[test]
+fn keeps_embedded_objects_when_the_model_drops_them() {
+    let original = "We was waiting. Here is \u{fffc} for reference.";
+    let output = "We were waiting. Here is  for reference.";
+    let edits = diff_llm_corrections(original, output, &HashSet::new()).unwrap();
+    assert_eq!(
+        apply(original, &edits),
+        "We were waiting. Here is \u{fffc} for reference."
+    );
+}
+
+#[test]
 fn extracts_minimal_word_corrections_from_llm_output() {
     let original = "Teh people jumps eveytime their working";
     let corrected = "The people jump every time they're working";

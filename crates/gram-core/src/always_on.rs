@@ -2,6 +2,7 @@
 //! Corrections it holds. Nothing here writes to the field.
 
 use std::{
+    collections::HashMap,
     task::{Context, Poll},
     time::{Duration, Instant},
 };
@@ -9,8 +10,9 @@ use std::{
 use futures::{FutureExt, StreamExt, future::BoxFuture, stream::BoxStream};
 
 use crate::{
-    Clock, Config, Corrector, Invalidation, SurfaceError, Trigger,
-    command::{EditBatch, Followed, collect_corrections, follow, subscribe},
+    Clock, Config, CorrectionError, CorrectionRequest, Corrector, Invalidation, SurfaceError,
+    Trigger,
+    command::{EditBatch, Followed, collect_stream, follow, subscribe},
     flow_log::FlowLog,
     focus::{Focused, focused_field},
     hotkey::hotkey_label,
@@ -49,6 +51,8 @@ impl Pause {
     }
 }
 
+const RATE_LIMIT_COOLDOWN: Duration = Duration::from_secs(30);
+
 pub(crate) enum AlwaysOnEvent {
     Invalidated(Invalidation),
     PauseElapsed,
@@ -75,7 +79,15 @@ pub(crate) enum Checked {
     Clear,
     /// The check could not finish. Keep whatever is shown.
     Failed(SurfaceError),
+    /// This [`Corrector::source`] rate-limited the check. Keep whatever is shown.
+    RateLimited(String),
+    /// The source that would answer is still waiting out a rate limit, so nothing was
+    /// sent. Keep whatever is shown.
+    Held,
 }
+
+/// When each rate-limited [`Corrector::source`] may be asked again.
+type Cooling = HashMap<String, Instant>;
 
 /// Always-on state owned by `Core::run`: the watch subscription, the pause timer,
 /// the running check and whether the indicator is on screen.
@@ -84,6 +96,7 @@ pub(crate) struct AlwaysOn<'a> {
     watch: Option<BoxStream<'a, Invalidation>>,
     timer: Option<BoxFuture<'a, ()>>,
     check: Option<BoxFuture<'a, Checked>>,
+    cooling: Cooling,
     /// The error the last completed check failed with, so a failure that keeps
     /// repeating on every pause is logged once, not once per pause.
     last_failure: Option<SurfaceError>,
@@ -157,7 +170,23 @@ impl<'a> AlwaysOn<'a> {
         config: Config,
         log: FlowLog<'a>,
     ) {
-        self.check = Some(check(platform, corrector, clock, config, log).boxed());
+        let now = clock.now();
+        self.cooling.retain(|_, until| now < *until);
+        // Do not even read the field for a source that is waiting.
+        if self.cooling.contains_key(&corrector.source()) {
+            return;
+        }
+        self.check = Some(
+            check(
+                platform,
+                corrector,
+                clock,
+                config,
+                self.cooling.clone(),
+                log,
+            )
+            .boxed(),
+        );
     }
 
     /// Record a result. Returns false if the indicator already shows exactly this.
@@ -204,7 +233,12 @@ impl<'a> AlwaysOn<'a> {
         Some(shown.clone())
     }
 
-    pub(crate) fn poll(&mut self, cx: &mut Context<'_>, log: FlowLog<'_>) -> Poll<AlwaysOnEvent> {
+    pub(crate) fn poll(
+        &mut self,
+        cx: &mut Context<'_>,
+        clock: &impl Clock,
+        log: FlowLog<'_>,
+    ) -> Poll<AlwaysOnEvent> {
         if let Some(watch) = &mut self.watch
             && let Poll::Ready(Some(invalidation)) = watch.poll_next_unpin(cx)
         {
@@ -232,8 +266,15 @@ impl<'a> AlwaysOn<'a> {
             && let Poll::Ready(result) = check.poll_unpin(cx)
         {
             self.check = None;
-            let failure = match result {
-                Checked::Failed(error) => Some(error),
+            let failure = match &result {
+                Checked::Failed(error) => Some(*error),
+                Checked::RateLimited(source) => {
+                    self.cooling
+                        .insert(source.clone(), clock.now() + RATE_LIMIT_COOLDOWN);
+                    Some(SurfaceError::Correction(CorrectionError::RateLimited))
+                }
+                // Nothing was asked, so the story of the last failure goes on.
+                Checked::Held => return Poll::Ready(AlwaysOnEvent::Checked(result)),
                 Checked::Clear | Checked::ToFix(_) => None,
             };
             // Log a failure only when it is new. The same failure on the next
@@ -255,6 +296,7 @@ async fn check(
     corrector: &impl Corrector,
     clock: &impl Clock,
     config: Config,
+    cooling: Cooling,
     log: FlowLog<'_>,
 ) -> Checked {
     let field: FieldId = match focused_field(platform, &config).await {
@@ -270,11 +312,25 @@ async fn check(
         Err(PlatformError::Changed | PlatformError::NoField) => return Checked::Clear,
         Err(error) => return Checked::Failed(SurfaceError::Platform(error)),
     };
-    let corrections =
-        match collect_corrections(corrector, clock, &snapshot.text, Flow::AlwaysOn).await {
-            Ok(corrections) => corrections,
-            Err(error) => return Checked::Failed(error),
-        };
+    // The settings can change while the field is read. What the request names is what
+    // answers it, so that is what must not be waiting, and what a rate limit holds back.
+    let CorrectionRequest {
+        source,
+        corrections,
+    } = corrector.prepare(&snapshot.text, Flow::AlwaysOn);
+    if cooling
+        .get(&source)
+        .is_some_and(|until| clock.now() < *until)
+    {
+        return Checked::Held;
+    }
+    let corrections = match collect_stream(corrections, clock).await {
+        Ok(corrections) => corrections,
+        Err(SurfaceError::Correction(CorrectionError::RateLimited)) => {
+            return Checked::RateLimited(source);
+        }
+        Err(error) => return Checked::Failed(error),
+    };
     let count = match EditBatch::new(&snapshot.text, corrections) {
         Ok(Some(batch)) => batch.changes.len(),
         Ok(None) => return Checked::Clear,

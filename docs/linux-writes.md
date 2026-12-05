@@ -42,6 +42,15 @@ first edit commits through the add-on but fails to settle (for example, the
 field does not confirm the new text or caret in time), `replace` returns an
 error with no undo record even though the field text may have changed.
 
+When a Chromium or Electron editor exposes supported editable paragraph child
+blocks, gram joins those blocks for the bounded read and selects each
+Correction inside the block that owns it. Rust verifies the focused field and
+the whole bounded snapshot. The add-on compares the projected text of that
+block around the edit. A replacement whose range crosses a block boundary is
+refused because committing it would overwrite the paragraph break. The batch
+stops there and earlier Corrections stay applied. Corrections that each fit
+inside one block still apply to a cross-block selection.
+
 ## Live check
 
 `scripts/check-writes.sh` runs fixtures for GTK 3 and 4, Qt widgets and Qt Quick in a

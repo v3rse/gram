@@ -2590,6 +2590,31 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn opencode_says_its_default_model_is_optional() {
+        let mut info = model(None);
+        info.info.rewrite.provider = RewriteChoice::OpenCode;
+        let mut rt = runtime(info);
+        click(&mut rt, "nav-Rewrite");
+
+        let text = page_text(&rt);
+        assert!(
+            text.contains("OpenCode's default model"),
+            "the empty model field names OpenCode's default: {text}"
+        );
+        assert!(
+            text.contains("Optional. Leave this empty to use OpenCode's default model."),
+            "the hint says the model is optional: {text}"
+        );
+        assert!(rt.find("model-input").is_some());
+
+        type_into(&mut rt, "model-input-field", "opencode-go/deepseek-v4-pro");
+        rt.update(|model, _| model.save_model_name());
+        let text = page_text(&rt);
+        assert!(text.contains("opencode-go/deepseek-v4-pro"));
+        assert!(!text.contains("No model name yet"));
+    }
+
+    #[test]
     fn choosing_another_provider_clears_a_key_typed_for_the_previous_one() {
         let (model, saved) = recording(model(None));
         let mut rt = runtime(model);

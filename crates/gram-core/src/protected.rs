@@ -44,7 +44,8 @@ pub(crate) struct ProtectedText {
     /// All protected spans, including standalone sentence-initial TitleCase words.
     all: Vec<Range<usize>>,
     /// Hard-protected spans: URLs, emails, numbers, code, Markdown, user Dictionary,
-    /// mid-sentence capitalized tokens, CamelCase/ALLCAPS, and multi-word names.
+    /// embedded-object placeholders, mid-sentence capitalized tokens, CamelCase/ALLCAPS,
+    /// and multi-word names.
     hard: Vec<Range<usize>>,
 }
 
@@ -55,6 +56,10 @@ impl ProtectedText {
             .map(|item| item.range())
             .collect();
         hard.extend(MARKERS.find_iter(text).map(|marker| marker.range()));
+        hard.extend(
+            text.match_indices('\u{fffc}')
+                .map(|(start, placeholder)| start..start + placeholder.len()),
+        );
         hard.extend(
             Parser::new_ext(
                 text,
@@ -249,7 +254,7 @@ pub(crate) fn introduces_protected_syntax(
     // Reject newly introduced Markdown / wrapper / email / table syntax and Unicode full-stop
     // lookalikes that can spoof domain separators (`evil。com`, `evil．com`).
     for ch in [
-        '`', '*', '_', '~', '[', ']', '<', '>', '#', '|', '@', '。', '．', '｡',
+        '`', '*', '_', '~', '[', ']', '<', '>', '#', '|', '@', '。', '．', '｡', '\u{fffc}',
     ] {
         let orig_count = orig_ctx.chars().filter(|&c| c == ch).count();
         let repl_count = repl_ctx.chars().filter(|&c| c == ch).count();

@@ -32,14 +32,14 @@
 
 ### 1. `crates/gram-core` — Domain & State Machine
 - Zero OS or UI toolkit dependencies.
-- Owns `Core`, `Command`, `SurfaceState`, `CorrectionPipeline`, `Protected text` filtering, `diff_llm_corrections`, `Review` step grouping (including `a`/`an` dependent steps), `Rewrite` streaming, `Always-on` pause detection, `Setup` planning, and `Update` manifest/signature verification.
+- Owns `Core`, `Command`, `SurfaceState`, `CorrectionPipeline`, `Protected text` filtering (including hard-protected `U+FFFC` embedded-object placeholders), `diff_llm_corrections`, `Review` step grouping (including `a`/`an` dependent steps), `Rewrite` streaming, `Always-on` pause detection with a 30-second rate-limit cooldown per Corrector source, `Setup` planning, and `Update` manifest/signature verification.
 - Owns **`Chord`**, **`Hotkeys`** and **`HotkeyOverrides`** (`crates/gram-core/src/hotkey.rs`): parsing chords, the user's choices, and the check that no two actions share one. It holds no desktop's rules: each adapter supplies a **`HotkeyPolicy`** (defaults and reserved chords) through `PlatformAdapter::hotkey_policy`, and the daemon passes it to config parsing and Settings.
 - Defines the **`PlatformAdapter`** seam (`crates/gram-core/src/platform/`) covering the four **Text access** jobs (read, locate, guarded replace, watch) plus focus/app identity, key catching, secrets, and setup.
 - Ships deterministic test doubles under the `testing` feature (`FakePlatformAdapter`, `FakeField`, `FakeCorrector`, `FakeClock`) so flow logic is exhaustively unit-tested without a desktop.
 
 ### 2. `crates/gram-linux` — Linux Platform Adapter
 - Implements `PlatformAdapter` via `LinuxPlatform`.
-- **Text access:** Reads and writes focused text fields over AT-SPI2 (`atspi` / `write`), with dedicated handling for Chromium/Electron rich editors (`chromium`). See [`docs/linux-writes.md`](linux-writes.md) and [`docs/chromium-electron.md`](chromium-electron.md).
+- **Text access:** Reads and writes focused text fields over AT-SPI2 (`atspi` / `write`), with dedicated handling for Chromium/Electron rich editors (`chromium`): supported paragraph child blocks are joined for one bounded read with a projected selection, and each Correction is selected in its owning block. See [`docs/linux-writes.md`](linux-writes.md) and [`docs/chromium-electron.md`](chromium-electron.md).
 - **Geometry:** Resolves field, caret, window, and display work-area bounds (`geometry`, `hyprland`) so surfaces attach cleanly to the focused field edge.
 - **Key catching & input context:** Talks to the fcitx5 add-on over session D-Bus (`addon`).
 - **Setup & secrets:** Implements consent-gated, reversible Omarchy/Hyprland setup (`OmarchySetup`), dynamic Electron/Chromium app launcher discovery (`desktop`), systemd user unit control (`autostart`), and host keyring storage (`secrets`).
@@ -75,7 +75,7 @@
    - `Core` checks `Blocklist` and password-field state before reading text.
    - Depending on the configured `CorrectionEngine`:
      - **Fast (default):** Runs `CorrectionPipeline` (Proofbird ONNX tagger + `gram-spelling` SymSpell + `Protected text` filter).
-     - **Local LLM / Rewrite provider (optional, [ADR 0005](adr/0005-optional-diff-guarded-llm-corrections.md)):** Sends bounded text with strict instructions, then diffs the output through `diff_llm_corrections` and the same `Protected text` guard so only small, local edits survive.
+     - **Local LLM / Rewrite provider (optional, [ADR 0005](adr/0005-optional-diff-guarded-llm-corrections.md)):** Sends bounded text with strict instructions and an output-token cap proportional to the input (`64 + ceil((input UTF-8 bytes + ASCII digits) / 2)`; Anthropic and OpenAI-compatible requests, but not local `llama-server`, get 8,192 more for thinking), then diffs the output through `diff_llm_corrections` and the same `Protected text` guard so only small, local edits survive. Providers that expose a request limit receive it as `max_completion_tokens` (OpenAI proper) or `max_tokens` (other compatible APIs, Anthropic, and local `llama-server`). OpenCode's stateless API has no request cap.
    - `Core` either applies Corrections via `PlatformAdapter::replace` (**Apply-and-undo**) or enters **Review** one step at a time.
 2. **Rewrite**
    - `gram trigger rewrite` reads the active selection, checks `Blocklist` / password guards, streams a rewrite in the remembered **Tone** (`Concise`, `Friendly`, `Formal`) from `ConfiguredRewriter`, and previews it in the Rewrite card until the user accepts, changes tone, or cancels.

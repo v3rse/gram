@@ -2,7 +2,7 @@ use std::{env, time::Duration};
 
 use futures::{StreamExt, stream};
 use futures_timer::Delay;
-use gram_core::{CorrectionStream, Corrector, logline::Flow};
+use gram_core::{CorrectionRequest, CorrectionStream, Corrector, logline::Flow};
 
 /// Debug-build hook for the private GTK flow-guard check.
 pub(crate) struct DebugCorrector<C> {
@@ -22,20 +22,33 @@ impl<C> DebugCorrector<C> {
 }
 
 impl<C: Corrector> Corrector for DebugCorrector<C> {
+    fn source(&self) -> String {
+        self.inner.source()
+    }
+
     fn correct<'a>(&'a self, text: &'a str) -> CorrectionStream<'a> {
         self.correct_for(text, Flow::Fix)
     }
 
     fn correct_for<'a>(&'a self, text: &'a str, flow: Flow) -> CorrectionStream<'a> {
+        self.prepare(text, flow).corrections
+    }
+
+    fn prepare<'a>(&'a self, text: &'a str, flow: Flow) -> CorrectionRequest<'a> {
+        let request = self.inner.prepare(text, flow);
         let Some(delay) = self.delay else {
-            return self.inner.correct_for(text, flow);
+            return request;
         };
-        stream::once(async move {
+        let corrections = stream::once(async move {
             eprintln!("gram test: Fix snapshot ready");
             Delay::new(delay).await;
-            self.inner.correct_for(text, flow)
+            request.corrections
         })
         .flatten()
-        .boxed()
+        .boxed();
+        CorrectionRequest {
+            source: request.source,
+            corrections,
+        }
     }
 }

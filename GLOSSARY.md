@@ -62,7 +62,7 @@ _Avoid_: denylist, excluded apps, ignore list
 
 ## Protected text
 
-Text gram never changes, whatever an engine proposes: names, numbers, URLs, email addresses, code, Markdown marks, and words in the user's **Dictionary**. A Correction that touches protected text is dropped.
+Text gram never changes, whatever an engine proposes: names, numbers, URLs, email addresses, code, Markdown marks, inline embedded-object placeholders (`U+FFFC`), and words in the user's **Dictionary**. A Correction that touches protected text is dropped.
 
 _Avoid_: guarded text, safe text
 

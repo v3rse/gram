@@ -49,16 +49,29 @@ impl Rig {
         Core<FakePlatformAdapter, Typos, FakeClock>,
         mpsc::UnboundedReceiver<Command>,
     ) {
-        let adapter = FakePlatformAdapter::new(field);
-        let clock = FakeClock::default();
         let typos = Typos::default();
         let checks = typos.0.clone();
-        let core = Core::new(adapter.clone(), typos, clock.clone());
+        let (mut rig, core, inbox) = Self::with_corrector(field, typos);
+        rig.checks = checks;
+        (rig, core, inbox)
+    }
+
+    fn with_corrector<C: Corrector>(
+        field: FakeField,
+        corrector: C,
+    ) -> (
+        Self,
+        Core<FakePlatformAdapter, C, FakeClock>,
+        mpsc::UnboundedReceiver<Command>,
+    ) {
+        let adapter = FakePlatformAdapter::new(field);
+        let clock = FakeClock::default();
+        let core = Core::new(adapter.clone(), corrector, clock.clone());
         let (commands, inbox) = mpsc::unbounded();
         let rig = Self {
             adapter,
             clock,
-            checks,
+            checks: Arc::default(),
             surfaces: Surfaces::default(),
             commands,
         };
@@ -598,6 +611,154 @@ fn always_on_logs_one_correction_error_per_failure_streak() {
     clock.advance(Duration::from_millis(700));
     step!(run);
     assert_eq!(writes.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn rate_limited_always_on_waits_before_checking_again_and_fix_still_runs() {
+    let (rig, mut core, inbox) = Rig::with_corrector(FakeField::new("teh dog"), RateLimited);
+    let mut run = pin!(core.run(inbox, rig.emit()));
+    rig.configure(true, Pause::Ms700);
+    step!(run);
+
+    rig.adapter.set_field_text("teh cat");
+    step!(run);
+    rig.advance(700);
+    step!(run);
+    assert_eq!(rig.adapter.read_count(), 1);
+
+    rig.adapter.set_field_text("teh dog again");
+    step!(run);
+    rig.advance(700);
+    step!(run);
+    assert_eq!(rig.adapter.read_count(), 1);
+
+    rig.send(Command::Trigger(Trigger::Fix));
+    step!(run);
+    assert!(
+        rig.labels()
+            .iter()
+            .any(|label| label.as_deref() == Some("Correction rate-limited"))
+    );
+    assert_eq!(rig.adapter.read_count(), 2);
+
+    rig.advance(30_000);
+    step!(run);
+    assert_eq!(rig.adapter.read_count(), 2);
+    rig.adapter.set_field_text("teh cat again");
+    step!(run);
+    rig.advance(700);
+    step!(run);
+    assert_eq!(rig.adapter.read_count(), 3);
+}
+
+struct RateLimited;
+
+impl Corrector for RateLimited {
+    fn correct<'a>(&'a self, _: &'a str) -> CorrectionStream<'a> {
+        stream::iter([Err(CorrectionError::RateLimited)]).boxed()
+    }
+}
+
+#[test]
+fn each_rate_limited_source_waits_out_its_own_thirty_seconds() {
+    let corrector = Switchable::default();
+    let (rig, mut core, inbox) = Rig::with_corrector(FakeField::new("teh dog"), corrector.clone());
+    let mut run = pin!(core.run(inbox, rig.emit()));
+    rig.configure(true, Pause::Ms700);
+    step!(run);
+
+    for (source, text, asked) in [
+        ("A", "teh cat", &["A"][..]),
+        ("B", "teh cow", &["A", "B"]),
+        ("A", "teh pig", &["A", "B"]),
+        ("B", "teh hen", &["A", "B"]),
+    ] {
+        corrector.switch(source);
+        rig.adapter.set_field_text(text);
+        step!(run);
+        rig.advance(700);
+        step!(run);
+        assert_eq!(corrector.asked(), asked, "{source}: {text}");
+    }
+    assert_eq!(
+        rig.adapter.read_count(),
+        2,
+        "a waiting source reads nothing"
+    );
+
+    rig.advance(30_000);
+    step!(run);
+    corrector.switch("A");
+    rig.adapter.set_field_text("teh ox");
+    step!(run);
+    rig.advance(700);
+    step!(run);
+    assert_eq!(corrector.asked(), ["A", "B", "A"]);
+}
+
+#[test]
+fn a_source_switched_during_the_read_is_the_one_that_is_checked_and_held_back() {
+    let corrector = Switchable::default();
+    let (rig, mut core, inbox) = Rig::with_corrector(FakeField::new("teh dog"), corrector.clone());
+    let mut run = pin!(core.run(inbox, rig.emit()));
+    rig.configure(true, Pause::Ms700);
+    step!(run);
+
+    // The source before the read, the source after it, and what gets asked.
+    for (before, after, text, asked) in [
+        ("B", "B", "teh cat", &["B"][..]),
+        // Switching to a waiting source during the read sends nothing.
+        ("A", "B", "teh cow", &["B"]),
+        // The limit goes to the source that answered, not the one before the read.
+        ("A", "C", "teh pig", &["B", "C"]),
+        ("C", "C", "teh hen", &["B", "C"]),
+        ("A", "A", "teh ox", &["B", "C", "A"]),
+    ] {
+        corrector.switch(before);
+        let resume = rig.adapter.pause_next_read();
+        rig.adapter.set_field_text(text);
+        step!(run);
+        rig.advance(700);
+        step!(run);
+        corrector.switch(after);
+        // A held-back source never starts the read, so nothing may be waiting.
+        let _ = resume.send(());
+        step!(run);
+        assert_eq!(corrector.asked(), asked, "{before} then {after}: {text}");
+    }
+}
+
+/// Always rate-limited, answering from whichever source the test names.
+#[derive(Clone, Default)]
+struct Switchable {
+    current: Arc<Mutex<String>>,
+    asked: Arc<Mutex<Vec<String>>>,
+}
+
+impl Switchable {
+    fn switch(&self, source: &str) {
+        *self.current.lock().unwrap() = source.into();
+    }
+
+    /// The sources that were really sent a request.
+    fn asked(&self) -> Vec<String> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+impl Corrector for Switchable {
+    fn correct<'a>(&'a self, _: &'a str) -> CorrectionStream<'a> {
+        let source = self.source();
+        stream::once(async move {
+            self.asked.lock().unwrap().push(source);
+            Err(CorrectionError::RateLimited)
+        })
+        .boxed()
+    }
+
+    fn source(&self) -> String {
+        self.current.lock().unwrap().clone()
+    }
 }
 
 #[test]

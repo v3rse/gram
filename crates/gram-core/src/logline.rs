@@ -281,6 +281,7 @@ impl Kind {
             Self::Correction(error) => match error {
                 CorrectionError::Unavailable => "corrector_unavailable",
                 CorrectionError::InvalidOutput => "invalid_correction",
+                CorrectionError::RateLimited => "rate_limited",
                 CorrectionError::Timeout => "timeout",
             },
             Self::Rewrite(error) => match error {

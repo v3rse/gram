@@ -46,7 +46,8 @@ model accepts it. The models differ:
 A model that thinks anyway sends `thinking` blocks before its text. gram skips
 them and shows only the first `text` block. Thinking counts against
 `max_tokens` (16,000), so a model that thinks at length can still delay the
-first text. The `anthropic` Provider has not run against the live API yet: no
+first text. A Correction request sends a smaller cap; see
+[Correction requests](#correction-requests). The `anthropic` Provider has not run against the live API yet: no
 key was available. That check is pending.
 
 `opencode` sends the Rewrite to an OpenCode that is already running. gram never
@@ -89,6 +90,8 @@ cycles the Tone. If the preview takes multiple pages, Shift+Enter advances to
 the next page once the current page is visible. Enter replaces the text once
 the card shows the last page of the completed Rewrite. Esc closes the card.
 Ctrl+Z restores the original for four seconds after a replacement.
+In Chromium editors with separate paragraph blocks, accept a Rewrite within one
+paragraph at a time. gram refuses a replacement that would overwrite a block break or insert a newline.
 
 The first Rewrite ever uses Concise. Later ones start with the Tone you used
 last. gram stores it for all apps in `$XDG_STATE_HOME/gram/last-tone` (or
@@ -151,3 +154,28 @@ passages of 100 to 130 words, 30 runs: first text p95 0.57 s, done p95 3.3 s. Th
 and 6 s. The same run on 6 CPU threads missed the first-text budget (p95 about 2 s).
 `cargo test -p gram --test local_real -- --ignored --nocapture real_timing` repeats it (see the
 file's header for the data folder).
+
+## Correction requests
+
+The Local LLM and Rewrite provider tiers cap output. The base cap is
+`64 + ceil((input UTF-8 bytes + ASCII digits) / 2)` tokens. This allows roughly
+twice the expected English output and gives short passages extra room. A digit
+counts twice because a model can spend one token on each.
+
+* **Local `llama-server`** (the Local LLM tier, and the Rewrite provider tier
+  set to `local`) receives the base cap as `max_tokens`.
+* **Anthropic and OpenAI-compatible requests** (`anthropic`, `openai`,
+  `google`, `openrouter`, `ollama` and `llama_cpp`) receive the base cap plus
+  8,192 tokens. Anthropic and OpenAI count thinking against the cap, and some
+  models always think. Without this room, the answer is cut short. OpenAI
+  receives `max_completion_tokens`. The others receive `max_tokens`.
+* The [OpenCode stateless endpoint](https://opencode.ai/docs/api) has no request
+  token limit. Its existing timeout and response size limits apply.
+
+If the provider rate-limits Fix or Review, the capsule shows
+**"Correction rate-limited"**. After a rate-limited Always-on check, gram skips
+checks for 30 seconds and resumes on a later typing pause. The wait belongs to
+the Correction engine and, for the Rewrite provider tier, to the provider, model
+and endpoint. Each of them has its own 30 seconds. If you change to another one,
+it does not wait. If you change back before the 30 seconds end, gram still
+waits.

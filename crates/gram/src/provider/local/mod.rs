@@ -153,6 +153,16 @@ impl<C: Clock + Clone + Send + Sync + 'static> LocalProvider<C> {
         text: String,
         prompt: String,
     ) -> RewriteStream<'static> {
+        self.complete_with_limit(idle, text, prompt, None)
+    }
+
+    pub(super) fn complete_with_limit(
+        &self,
+        idle: Option<Duration>,
+        text: String,
+        prompt: String,
+        output_limit: Option<usize>,
+    ) -> RewriteStream<'static> {
         if !self.assets.installed() {
             return stream::iter([Err(RewriteError::Unavailable)]).boxed();
         }
@@ -169,7 +179,11 @@ impl<C: Clock + Clone + Send + Sync + 'static> LocalProvider<C> {
             let lease = Arc::new(lease);
             // A server that dies mid-answer ends the stream early. Say so, not "bad output".
             Ok(request
-                .request_with_instructions(text, prompt)
+                .request_with_instructions(
+                    text,
+                    prompt,
+                    output_limit.map(|limit| ("max_tokens", limit)),
+                )
                 .then(move |item| {
                     let lease = lease.clone();
                     async move {
