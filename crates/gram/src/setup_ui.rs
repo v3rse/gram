@@ -396,8 +396,11 @@ mod tests {
         tokio::task::yield_now().await;
         assert_eq!(calls.load(Ordering::Relaxed), 2);
 
+        // Wait for the whole refresh. It lists apps first and publishes last, and a
+        // refresh still running would leave the next tick pending behind it.
+        view.lock().unwrap().setup.attention = false;
         tokio::time::advance(Duration::from_secs(2)).await;
-        wait_until(|| calls.load(Ordering::Relaxed) >= 3).await;
+        wait_until(|| view.lock().unwrap().setup.attention).await;
         assert_eq!(calls.load(Ordering::Relaxed), 3);
 
         actions
@@ -498,11 +501,13 @@ mod tests {
     }
 
     async fn wait_until(mut ready: impl FnMut() -> bool) {
-        for _ in 0..50 {
+        for _ in 0..5000 {
             if ready() {
                 return;
             }
             tokio::task::yield_now().await;
+            // Launchers are read on another thread. This leaves a paused clock alone.
+            std::thread::sleep(Duration::from_millis(1));
         }
         panic!("the setup check did not finish");
     }
