@@ -161,6 +161,9 @@ impl SurfaceState {
                 SurfaceError::Correction(CorrectionError::Unavailable) => {
                     "Correction engine unavailable".into()
                 }
+                SurfaceError::Correction(CorrectionError::RateLimited) => {
+                    "Correction rate-limited".into()
+                }
                 SurfaceError::Correction(CorrectionError::InvalidOutput) => {
                     "Correction engine returned invalid edits".into()
                 }

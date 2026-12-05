@@ -71,13 +71,14 @@ impl OpenAiCompatible {
     }
 
     pub(super) fn request(&self, text: String, tone: Tone) -> RewriteStream<'static> {
-        self.request_with_instructions(text, instructions(tone))
+        self.request_with_instructions(text, instructions(tone), None)
     }
 
     pub(super) fn request_with_instructions(
         &self,
         text: String,
         prompt: String,
+        output_limit: Option<(&'static str, usize)>,
     ) -> RewriteStream<'static> {
         let mut body = serde_json::json!({
             "model": self.model,
@@ -89,6 +90,9 @@ impl OpenAiCompatible {
         });
         if let Some(temperature) = self.temperature {
             body["temperature"] = temperature.into();
+        }
+        if let Some((field, limit)) = output_limit {
+            body[field] = limit.into();
         }
         let mut request = self
             .client

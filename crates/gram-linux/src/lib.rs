@@ -51,7 +51,7 @@ pub use crate::setup::{
 pub use crate::update::{ARCHIVE_MARKER, UpdateTools, activate_verified_build, lock_path};
 use crate::{
     addon::Addon,
-    atspi::{Atspi, EditableField, Field, read_text, text_selection, unavailable},
+    atspi::{Atspi, ChromiumField, EditableField, Field, read_text, text_selection, unavailable},
     chromium::{CommitField, CommitRequest, FieldPosition, Route},
     hyprland::{Hyprland, Window},
     secrets::HostSecrets,
@@ -297,7 +297,13 @@ impl PlatformAdapter for LinuxPlatform {
         let target = self.target_for(field).await?;
         self.verify_focus(&target).await?;
         let snapshot = match self.route(&target).await? {
-            Route::Commit => self.atspi.chromium_snapshot(&target.field).await?,
+            Route::Commit => {
+                self.atspi
+                    .chromium_field(&target.field)
+                    .await?
+                    .snapshot()
+                    .await?
+            }
             Route::Toolkit => self.atspi.snapshot(&target.field).await?,
         };
         self.verify_focus(&target).await?;
@@ -316,10 +322,13 @@ impl PlatformAdapter for LinuxPlatform {
         let target = self.target_for(request.field).await?;
         if self.route(&target).await? == Route::Commit {
             let _write = self.write.lock().await;
+            self.verify_focus(&target).await?;
+            let field = self.atspi.chromium_field(&target.field).await?;
             return chromium::replace(
                 &Committed {
                     platform: self,
                     target: &target,
+                    field,
                 },
                 request,
             )
@@ -551,26 +560,25 @@ pub fn lock_parent(path: &Path) -> io::Result<ParentLock> {
 struct Committed<'a> {
     platform: &'a LinuxPlatform,
     target: &'a Target,
+    field: ChromiumField<'a>,
 }
 
 impl CommitField for Committed<'_> {
     async fn verify_focus(&self) -> PlatformResult<()> {
-        self.platform.verify_focus(self.target).await
+        self.platform.verify_focus(self.target).await?;
+        self.field.verify_structure().await
     }
 
-    async fn position(&self) -> PlatformResult<FieldPosition> {
-        self.platform.atspi.field_position(&self.target.field).await
+    async fn position(&self) -> PlatformResult<Option<FieldPosition>> {
+        self.field.position().await
     }
 
     async fn read_range(&self, range: Range<usize>) -> PlatformResult<String> {
-        self.platform
-            .atspi
-            .field_range(&self.target.field, range)
-            .await
+        self.field.read(range).await
     }
 
     async fn select(&self, range: Range<usize>) -> PlatformResult<()> {
-        self.platform.atspi.select(&self.target.field, range).await
+        self.field.select(range).await
     }
 
     async fn begin_write(&self) -> PlatformResult<u64> {
@@ -582,7 +590,8 @@ impl CommitField for Committed<'_> {
     }
 
     async fn try_commit(&self, request: &CommitRequest<'_>) -> PlatformResult<bool> {
-        self.platform.addon.try_commit(request).await
+        let request = self.field.commit_request(request).await?;
+        self.platform.addon.try_commit(&request).await
     }
 }
 

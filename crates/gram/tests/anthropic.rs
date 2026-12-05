@@ -427,6 +427,35 @@ async fn config_selects_anthropic_and_reads_the_key_from_gram_anthropic_api_key(
 }
 
 #[tokio::test]
+async fn a_correction_leaves_a_model_that_always_thinks_room_to_answer() {
+    let (listener, url) = stub().await;
+    let config = config(&url);
+    let text = std::fs::read_to_string(config.path()).unwrap();
+    std::fs::write(
+        config.path(),
+        text.replace("chosen-model", "claude-opus-5-5"),
+    )
+    .unwrap();
+    let server = tokio::spawn(async move {
+        let (mut conn, _, body) = request(listener).await;
+        assert_eq!(body["model"], "claude-opus-5-5");
+        assert!(body.get("thinking").is_none());
+        // 64 + half of the seven input bytes, rounded up, plus the thinking headroom.
+        assert_eq!(body["max_tokens"], 68 + 8_192);
+        conn.write_all(EVENT_HEADERS.as_bytes()).await.unwrap();
+        conn.write_all(START.as_bytes()).await.unwrap();
+        conn.write_all(HELLO.as_bytes()).await.unwrap();
+        conn.write_all(FINISH.as_bytes()).await.unwrap();
+    });
+    let rewriter = ConfiguredRewriter::new(Some(config.path().into()), None)
+        .with_keys(|name| (name == "GRAM_ANTHROPIC_API_KEY").then(|| "env-key".to_owned()));
+    let mut output = rewriter.complete_configured("teh dog".into(), "Correct this".into());
+    assert_eq!(output.next().await, Some(Ok("Hello".into())));
+    assert_eq!(output.next().await, None);
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn a_missing_key_is_an_auth_error_without_a_request() {
     let (listener, url) = stub().await;
     let config = config(&url);

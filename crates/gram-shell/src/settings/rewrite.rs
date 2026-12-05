@@ -259,16 +259,24 @@ fn endpoint(model: &Model, p: Palette) -> El {
 }
 
 fn model_name(model: &Model, p: Palette) -> El {
-    let current = if model.info.rewrite.model.is_empty() {
-        "No model name yet".to_owned()
-    } else {
+    let opencode = model.info.rewrite.provider == RewriteChoice::OpenCode;
+    let current = if !model.info.rewrite.model.is_empty() {
         model.info.rewrite.model.clone()
+    } else if opencode {
+        "OpenCode's default model".to_owned()
+    } else {
+        "No model name yet".to_owned()
+    };
+    let description = if opencode {
+        "Optional. Leave this empty to use OpenCode's default model."
+    } else {
+        "The name this provider expects."
     };
     super::setting_row(
         p,
         "model-name",
         "Model",
-        "The name this provider expects.",
+        description,
         col()
             .gap(6.0)
             .child(text(current).key("model-current").font(UI).color(p.muted))
