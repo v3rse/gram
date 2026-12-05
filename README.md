@@ -11,7 +11,7 @@
 - **Review** (`Super+Shift+.`) — Walks through proposed Corrections one step at a time while focus stays in your text field.
 - **Rewrite** (`Super+Alt+.`) — Rewrites a selected passage in a chosen **Tone** (`Concise`, `Friendly`, or `Formal`) using a local model (`llama-server`) or your configured AI **Provider**.
 - **Always-on** *(opt-in, off by default)* — Watches the focused field and flags Corrections when you pause typing without changing text until you trigger gram.
-- **Text access for apps** — Finds supported Electron and Chromium app launchers. If gram cannot reach one of these apps, it points you to **Settings → Setup** to enable or restore Text access. Setup skips launcher changes for known password managers, but [shared Electron settings can still apply](docs/chromium-electron.md#setup-finds-app-launchers).
+- **Text access for apps** — Finds supported Electron and Chromium app launchers. If gram cannot reach one of these apps, it points you to **Settings → Setup** to enable or restore Text access. Setup skips launcher changes for known password managers, but [shared Electron settings can still apply](docs/chromium-electron.md#setup-finds-app-launchers). `gram reset` restores a launcher only if nothing changed it since gram wrote it; after an app update it [may ask you to remove two settings by hand](docs/chromium-electron.md#what-reset-does-with-a-launcher).
 - **Privacy by default** — Password fields are never read in any app, apps on your **Blocklist** are never touched, **Protected text** (names, numbers, URLs, emails, code, Markdown marks, and your **Dictionary**) is never altered, and ONNX Runtime telemetry is hard-disabled at process startup.
 
 ## Quick Start

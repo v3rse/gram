@@ -21,13 +21,27 @@ Setup recognizes a short legacy list (Slack, Discord, Signal, Obsidian, Cursor, 
 
 The exclusion covers launchers only. The session variables and `electron-flags.conf` that Setup writes are not per app: a password manager that reads them (for example, one started with the system `electron` command) can still get them.
 
-Setup writes a user launcher override with `ACCESSIBILITY_ENABLED=1` and `--force-renderer-accessibility`. It keeps the original in a backup or source copy, records each line it changed in `<app>.desktop.gram-edits`, and refreshes the desktop database after a batch, so MIME and `x-scheme-handler` aliases update. The change takes effect at the next launch.
+Setup writes a user launcher override with `ACCESSIBILITY_ENABLED=1` and `--force-renderer-accessibility`. It keeps the original in a backup or source copy, keeps an exact copy of what it wrote in `<app>.desktop.gram-written`, and refreshes the desktop database after a batch, so MIME and `x-scheme-handler` aliases update. The change takes effect at the next launch.
 
 On the first trigger in a recognized app that has no AT-SPI tree, gram shows **Enable Text access for … in Settings → Setup**. If the launcher already has the flags, it shows **Restart … so gram can reach it** instead. Click the button next to the named app to approve its launcher changes. Open **Technical details** to inspect the paths and flags before you click. Quit the app completely, including its tray process, and open it once from the launcher. If a launcher that gram changed no longer has the settings (for example, after an app update), Settings shows **Restore Text access**. **Settings → Setup → Restarts** lists open apps whose window class matches a discovered launcher and that gram cannot read yet.
 
-`gram reset` reverses only the recorded changes. It also covers apps that are no longer installed. If an app updater or you changed the launcher in the meantime (a new program path, a new desktop action), reset keeps those changes. An override that gram generated is removed when nothing else changed it.
+### What reset does with a launcher
 
-Older gram versions kept no record. For those launchers, reset works from the saved original. With no saved original, it removes a launcher only when it matches what gram would have generated from the system launcher. Otherwise it keeps the file and, if the file has the `# gram` line and the variable or flag, tells you to check it by hand. A `# gram` comment alone never makes reset touch a launcher.
+Reset is exact or hands-off.
+
+* **The launcher is exactly what gram wrote** (every byte matches `<app>.desktop.gram-written`): reset puts the saved original back, or removes an override that gram generated, and deletes its saved files.
+* **Anything differs** (an app update, your own edit, a damaged or unreadable `.gram-written` file, a missing saved copy): reset changes nothing. The launcher and the saved files stay, and `gram reset` prints which file it left and what to remove.
+
+So after an app update, reset can ask you to clean up by hand:
+
+1. Open the file named in the message.
+2. On its `Exec=` lines, delete `ACCESSIBILITY_ENABLED=1` (and `env`, if nothing else follows it) and `--force-renderer-accessibility`.
+3. If the message mentions `DBusActivatable`, set it back to `true` when the app had it.
+4. The message also names gram's saved copy, so you can compare the two or copy it back yourself.
+
+**Restoring Text access after a change.** Setup shows the change first. If the changed launcher has none of gram's settings left, gram replaces its saved copy with the current file, so reset can later restore that file exactly. If some settings are left, gram edits the launcher and keeps the older saved copy; reset then leaves the launcher to you, unless it is again exactly what gram last recorded. **Technical details** says which case applies.
+
+**Launchers from older gram versions** have no `.gram-written` file. Reset restores or removes one only when it is byte-identical to what a released gram version would have written from the saved original or from the system launcher. Otherwise it keeps the file and, when the file looks like gram's, says so. A `# gram` comment alone never makes reset touch a launcher.
 
 ## What you need
 

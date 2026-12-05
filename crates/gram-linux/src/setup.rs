@@ -1293,7 +1293,7 @@ impl<H: SetupHost> OmarchySetup<H> {
                 .iter()
                 .map(|app| DesktopSetupChange {
                     path: self.launcher_target(app).display().to_string(),
-                    preview: desktop_preview(app),
+                    preview: self.desktop_change_preview(app),
                 })
                 .collect(),
         })
@@ -1358,7 +1358,7 @@ impl<H: SetupHost> OmarchySetup<H> {
         launchers.sort_by_cached_key(|app| std::cmp::Reverse(link_depth(&app.path)));
         for app in launchers {
             let path = self.launcher_target(app);
-            if consent.approve(user_change(&path, desktop_preview(app))) {
+            if consent.approve(user_change(&path, self.desktop_change_preview(app))) {
                 match self.write_desktop_override(app, &path) {
                     Ok(()) => changed = true,
                     Err(error) => errors.push(error),
@@ -1385,82 +1385,121 @@ impl<H: SetupHost> OmarchySetup<H> {
                 app.path.display()
             ));
         }
-        let source = desktop_source_path(path);
-        let backup = backup_path(path);
-        let record = desktop_edits_path(path);
-        let legacy_link =
-            path.is_symlink() && backup.is_file() && !backup.is_symlink() && !source.is_file();
-        let earlier = if in_place {
-            self.keep_original(app, &source, &backup, &record)?
-        } else {
-            save_desktop(&app.path, &source, &app.source)?;
-            remove_desktop_file(&backup)?;
-            None
-        };
-        let target = if legacy_link && !backup.is_symlink() {
+        let recovery = Recovery::of(path);
+        let plan = self.write_plan(app, path);
+        // An earlier gram edited the target of a symlinked launcher in place.
+        let target = if path.is_symlink()
+            && !recovery.backup.is_symlink()
+            && recovery.backup.is_file()
+            && matches!(plan, WritePlan::Owned(_) | WritePlan::Retain)
+        {
             write_target(path)
         } else {
             path.to_path_buf()
         };
         let next = app.override_text();
-        let edits = desktop::Edits::record(&app.source, &next, earlier.as_ref());
-        let edits = serde_json::to_string(&edits).map_err(|error| error.to_string())?;
-        save_desktop(&app.path, &record, &edits)?;
+        match plan {
+            WritePlan::FromSystem => {
+                save_desktop(&app.path, &recovery.source, &app.source)?;
+                remove_desktop_file(&recovery.backup)?;
+            }
+            WritePlan::Owned(Some((system_path, system))) => {
+                // An earlier gram generated this override without keeping its source.
+                save_desktop(&system_path, &recovery.source, &system)?;
+                remove_desktop_file(&recovery.backup)?;
+            }
+            WritePlan::Owned(None) => {}
+            WritePlan::SaveCurrent => {
+                if let Ok(link) = fs::read_link(path) {
+                    // Preserve both the existing symlink and its bytes at the time of approval.
+                    save_desktop(path, &recovery.source, &app.source)?;
+                    replace_desktop_link(&link, &recovery.backup)?;
+                } else {
+                    save_desktop(path, &recovery.backup, &app.source)?;
+                    remove_desktop_file(&recovery.source)?;
+                }
+            }
+            // The saved copy and the record stay as they are, so reset leaves this
+            // launcher alone unless it is once more exactly what gram last recorded.
+            WritePlan::Retain => return save_desktop(&app.path, &target, &next),
+        }
+        save_desktop(&app.path, &recovery.written, &next)?;
         save_desktop(&app.path, &target, &next)
     }
 
-    /// Before editing a user launcher, make sure its original is kept. Returns gram's
-    /// earlier edits when the file still carries them.
-    fn keep_original(
-        &self,
-        app: &desktop::Launcher,
-        source: &Path,
-        backup: &Path,
-        record: &Path,
-    ) -> Result<Option<desktop::Edits>, String> {
-        let path = &app.path;
-        let tracked = backup.symlink_metadata().is_ok() || source.is_file() || record.is_file();
-        let carried = app.managed() || desktop::has_launch_flags(&app.source);
-        if tracked && carried {
-            if let Some(edits) = load_edits(record)? {
-                return Ok(Some(edits));
+    /// What writing this launcher does with gram's saved copy.
+    fn write_plan(&self, app: &desktop::Launcher, path: &Path) -> WritePlan {
+        if app.path != path {
+            return WritePlan::FromSystem;
+        }
+        let recovery = Recovery::of(path);
+        match self.ownership(&app.id, path) {
+            Ok(Saved::Generated(system)) => WritePlan::Owned(system),
+            Ok(_) => WritePlan::Owned(None),
+            Err(_)
+                if recovery.exist()
+                    && desktop::carries_settings(&app.source, recovery.original().as_deref()) =>
+            {
+                WritePlan::Retain
             }
-            if let Some(original) = saved_original(backup, source)? {
-                return Ok(Some(desktop::Edits::legacy(&original)));
-            }
+            Err(_) => WritePlan::SaveCurrent,
         }
-        if (carried || !tracked)
-            && let Some((system_path, system)) = self.generator(&app.id, &app.source)?
-        {
-            // An earlier gram generated this override without keeping what it came from.
-            save_desktop(&system_path, source, &system)?;
-            remove_desktop_file(backup)?;
-            return Ok(Some(desktop::Edits::legacy(&system)));
-        }
-        if tracked && carried {
-            return Ok(None);
-        }
-        if let Ok(link) = fs::read_link(path) {
-            // Preserve both the existing symlink and its bytes at the time of approval.
-            save_desktop(path, source, &app.source)?;
-            replace_desktop_link(&link, backup)?;
-        } else {
-            save_desktop(path, backup, &app.source)?;
-            remove_desktop_file(source)?;
-        }
-        Ok(None)
     }
 
-    /// The system launcher that `current` was generated from, if it verifiably was.
-    fn generator(&self, id: &str, current: &str) -> Result<Option<(PathBuf, String)>, String> {
-        let Some(path) = self
-            .system_desktop(id)
-            .filter(|_| desktop::managed(current))
-        else {
-            return Ok(None);
+    fn desktop_change_preview(&self, app: &desktop::Launcher) -> String {
+        let path = self.launcher_target(app);
+        let recovery = Recovery::of(&path);
+        let note = match self.write_plan(app, &path) {
+            WritePlan::FromSystem if recovery.backup.symlink_metadata().is_ok() => {
+                Some("gram discards its older saved copy of this launcher.")
+            }
+            WritePlan::SaveCurrent if recovery.exist() => Some(
+                "This launcher changed since gram wrote it. gram replaces its saved copy with the current file.",
+            ),
+            WritePlan::Retain => Some(
+                "This launcher changed since gram wrote it. gram keeps its older saved copy, and gram reset may leave this launcher for you to clean up.",
+            ),
+            _ => None,
         };
-        let system = read(&path)?;
-        Ok(desktop::generated_from(current, &system).then_some((path, system)))
+        let preview = desktop_preview(app);
+        match note {
+            Some(note) => format!("{preview}\n{note}"),
+            None => preview,
+        }
+    }
+
+    /// What reset may restore, only when the launcher is exactly what gram wrote.
+    fn ownership(&self, id: &str, path: &Path) -> Result<Saved, NotOwned> {
+        let recovery = Recovery::of(path);
+        let current = fs::read(path).map_err(|_| NotOwned::Changed)?;
+        if recovery.written.symlink_metadata().is_ok() {
+            let written = fs::read(&recovery.written).map_err(|_| NotOwned::UnreadableRecord)?;
+            if written != current {
+                return Err(NotOwned::Changed);
+            }
+            return recovery.saved().ok_or(NotOwned::NoSavedCopy);
+        }
+        // No record: only an exact copy of a released writer's output counts.
+        let wrote = |original: &str| {
+            desktop::legacy_overrides(id, original)
+                .iter()
+                .any(|output| output.as_bytes() == current)
+        };
+        if let Some(original) = recovery.original() {
+            return match recovery.saved() {
+                Some(saved) if wrote(&original) => Ok(saved),
+                _ => Err(NotOwned::Changed),
+            };
+        }
+        let system = self
+            .system_desktop(id)
+            .and_then(|system| read(&system).ok().map(|text| (system, text)));
+        match system {
+            Some((system_path, text)) if wrote(&text) => {
+                Ok(Saved::Generated(Some((system_path, text))))
+            }
+            _ => Err(NotOwned::Changed),
+        }
     }
 
     fn desktop_id(&self, path: &Path) -> String {
@@ -1492,18 +1531,17 @@ impl<H: SetupHost> OmarchySetup<H> {
         path: &Path,
         consent: &mut impl Consent,
     ) -> Result<bool, String> {
-        let backup = backup_path(path);
-        let source = desktop_source_path(path);
-        let record = desktop_edits_path(path);
-        if backup.symlink_metadata().is_err() && !source.exists() && !record.exists() {
-            // Another app's file that cannot be read is not one of gram's.
-            let Ok(current) = read(path) else {
-                return Ok(false);
-            };
-            if self.generator(&self.desktop_id(path), &current)?.is_none() {
-                keep_unknown_launcher(path, &current, consent);
-                return Ok(false);
+        let id = self.desktop_id(path);
+        let recovery = Recovery::of(path);
+        if let Err(reason) = self.ownership(&id, path) {
+            let current = read(path).unwrap_or_default();
+            // Without saved files, only a launcher that looks like gram's is worth a word.
+            if recovery.exist()
+                || (desktop::managed(&current) && desktop::has_launch_flags(&current))
+            {
+                consent.notify(&kept_launcher(path, &recovery, reason));
             }
+            return Ok(false);
         }
         if !consent.approve(user_change(
             path,
@@ -1512,62 +1550,32 @@ impl<H: SetupHost> OmarchySetup<H> {
             return Ok(false);
         }
         let _lock = desktop_lock(&self.applications())?;
-        let current = read(path)?;
-        let changed = self.restore_desktop_content(path, &current, consent)?;
-        remove_desktop_file(&backup)?;
-        remove_desktop_file(&source)?;
-        remove_desktop_file(&record)?;
-        Ok(changed)
-    }
-
-    fn restore_desktop_content(
-        &self,
-        path: &Path,
-        current: &str,
-        consent: &mut impl Consent,
-    ) -> Result<bool, String> {
-        let managed = desktop::managed(current);
-        if !managed && !desktop::has_launch_flags(current) {
-            // An updater already supplied a clean replacement.
-            return Ok(false);
-        }
-        let backup = backup_path(path);
-        let source = desktop_source_path(path);
-        let original = saved_original(&backup, &source)?;
-        let edits = match (load_edits(&desktop_edits_path(path))?, &original) {
-            (Some(edits), _) => edits,
-            (None, Some(original)) => desktop::Edits::legacy(original),
-            (None, None) => {
-                if self.generator(&self.desktop_id(path), current)?.is_some() {
-                    remove_desktop_file(path)?;
-                    return Ok(true);
-                }
-                keep_unknown_launcher(path, current, consent);
+        // It can change while the question is open.
+        let saved = match self.ownership(&id, path) {
+            Ok(saved) => saved,
+            Err(reason) => {
+                consent.notify(&kept_launcher(path, &recovery, reason));
                 return Ok(false);
             }
         };
-        let restored = edits.reverse(current);
-        if let Ok(link) = fs::read_link(&backup) {
-            if restored == read(&source)? {
-                replace_desktop_link(&link, path)?;
-                return Ok(true);
+        match saved {
+            Saved::Link(link) => replace_desktop_link(&link, path)?,
+            Saved::File(original) => {
+                save_desktop(&recovery.backup, &write_target(path), &original)?;
+                if desktop::managed(&original) && desktop::has_launch_flags(&original) {
+                    // The file gram last saved already carried settings from before.
+                    consent.notify(&format!(
+                        "Restored {}. It already had accessibility settings when gram saved it. {}",
+                        path.display(),
+                        removal_steps(&original, None)
+                    ));
+                }
             }
-        } else if backup.is_file() {
-            if restored == current {
-                return Ok(false);
-            }
-            // Older gram versions edited the target of an existing symlink in place.
-            save_desktop(&backup, &write_target(path), &restored)?;
-            return Ok(true);
-        } else if source.is_file() && managed && restored.lines().eq(read(&source)?.lines()) {
-            // Gram generated this override and nothing else changed it.
-            remove_desktop_file(path)?;
-            return Ok(true);
+            Saved::Generated(_) => remove_desktop_file(path)?,
         }
-        if restored == current {
-            return Ok(false);
-        }
-        save_desktop(path, path, &restored)?;
+        remove_desktop_file(&recovery.backup)?;
+        remove_desktop_file(&recovery.source)?;
+        remove_desktop_file(&recovery.written)?;
         Ok(true)
     }
 
@@ -2135,39 +2143,128 @@ fn desktop_source_path(path: &Path) -> PathBuf {
     path.with_file_name(format!("{}.gram-source", file_name(path)))
 }
 
-/// The record of gram's edits to one launcher.
-fn desktop_edits_path(path: &Path) -> PathBuf {
-    path.with_file_name(format!("{}.gram-edits", file_name(path)))
+/// The files gram keeps next to a launcher it wrote.
+struct Recovery {
+    /// The user's own file, or their symlink, as it was.
+    backup: PathBuf,
+    /// What an override was generated from, or the contents behind a saved symlink.
+    source: PathBuf,
+    /// The exact bytes gram wrote.
+    written: PathBuf,
 }
 
-fn load_edits(path: &Path) -> Result<Option<desktop::Edits>, String> {
-    if !path.is_file() {
-        return Ok(None);
-    }
-    serde_json::from_str(&read(path)?)
-        .map(Some)
-        .map_err(|error| format!("Cannot read {}: {error}", path.display()))
-}
-
-/// The launcher as it was before gram, when a copy was kept.
-fn saved_original(backup: &Path, source: &Path) -> Result<Option<String>, String> {
-    if !backup.is_symlink() && backup.is_file() {
-        let saved = read(backup)?;
-        // Some earlier versions also backed up their own override.
-        if !desktop::managed(&saved) {
-            return Ok(Some(saved));
+impl Recovery {
+    fn of(path: &Path) -> Self {
+        Self {
+            backup: backup_path(path),
+            source: desktop_source_path(path),
+            written: path.with_file_name(format!("{}.gram-written", file_name(path))),
         }
     }
-    source.is_file().then(|| read(source)).transpose()
+
+    fn exist(&self) -> bool {
+        [&self.backup, &self.source, &self.written]
+            .iter()
+            .any(|path| path.symlink_metadata().is_ok())
+    }
+
+    /// What putting the launcher back means.
+    fn saved(&self) -> Option<Saved> {
+        if let Ok(link) = fs::read_link(&self.backup) {
+            return Some(Saved::Link(link));
+        }
+        if self.backup.is_file() {
+            return fs::read_to_string(&self.backup).ok().map(Saved::File);
+        }
+        // Gram generated the override: there was no user launcher.
+        self.source.is_file().then_some(Saved::Generated(None))
+    }
+
+    /// The text of the launcher as it was before gram.
+    fn original(&self) -> Option<String> {
+        if !self.backup.is_symlink()
+            && let Ok(saved) = fs::read_to_string(&self.backup)
+            // Some released versions also backed up their own override.
+            && !(desktop::managed(&saved) && desktop::has_launch_flags(&saved))
+        {
+            return Some(saved);
+        }
+        fs::read_to_string(&self.source).ok()
+    }
 }
 
-fn keep_unknown_launcher(path: &Path, current: &str, consent: &mut impl Consent) {
-    if desktop::managed(current) && desktop::has_launch_flags(current) {
-        consent.notify(&format!(
-            "Kept {}: gram cannot tell what it changed there. Check its Exec lines by hand.",
-            path.display()
-        ));
+enum Saved {
+    Link(PathBuf),
+    File(String),
+    /// With the system launcher, when no copy of the source was kept.
+    Generated(Option<(PathBuf, String)>),
+}
+
+enum NotOwned {
+    Changed,
+    UnreadableRecord,
+    NoSavedCopy,
+}
+
+enum WritePlan {
+    /// A new user override of a system launcher.
+    FromSystem,
+    /// The launcher is exactly what gram wrote.
+    Owned(Option<(PathBuf, String)>),
+    /// The current file becomes the saved copy.
+    SaveCurrent,
+    /// The launcher changed and still holds settings, so the saved copy stays.
+    Retain,
+}
+
+fn kept_launcher(path: &Path, recovery: &Recovery, reason: NotOwned) -> String {
+    if path.symlink_metadata().is_err()
+        && let Some(saved) = [&recovery.backup, &recovery.source]
+            .into_iter()
+            .find(|path| path.symlink_metadata().is_ok())
+    {
+        return format!(
+            "{} is gone, so gram restored nothing. gram's saved copy is {}.",
+            path.display(),
+            saved.display()
+        );
     }
+    let why = match reason {
+        _ if !recovery.exist() => "gram cannot tell that it wrote this file".to_owned(),
+        NotOwned::Changed => "it changed since gram wrote it".to_owned(),
+        NotOwned::NoSavedCopy => "gram's saved copy of the original is missing".to_owned(),
+        NotOwned::UnreadableRecord => format!(
+            "gram cannot read its record of what it wrote ({})",
+            recovery.written.display()
+        ),
+    };
+    let current = fs::read_to_string(path).unwrap_or_default();
+    let saved = [&recovery.backup, &recovery.source]
+        .into_iter()
+        .find(|path| path.symlink_metadata().is_ok());
+    let kept = saved.map_or(String::new(), |saved| {
+        format!(" gram's saved copy is {}.", saved.display())
+    });
+    format!(
+        "Left {} in place: {why}. {}{kept}",
+        path.display(),
+        removal_steps(&current, recovery.original().as_deref())
+    )
+}
+
+/// What to take out of a launcher by hand.
+fn removal_steps(current: &str, original: Option<&str>) -> String {
+    let mut steps = format!(
+        "To remove gram's settings, delete the ACCESSIBILITY_ENABLED=1 env assignment and {FLAG} from its Exec= lines, if they are there."
+    );
+    if original.is_some_and(|text| desktop::dbus_activatable(text) == Some(true)) {
+        steps.push_str(" Set DBusActivatable=true again: gram changed it to false.");
+    } else if desktop::dbus_activatable(current) == Some(false) {
+        steps.push_str(
+            " If DBusActivatable was true before gram or an app update, set it back: gram may have changed it to false.",
+        );
+    }
+    steps
 }
 
 /// How many symlinks lead from `path` to a file.
@@ -2202,7 +2299,7 @@ fn desktop_reset_paths(root: &Path) -> Vec<PathBuf> {
             let name = name
                 .strip_suffix(".gram-backup")
                 .or_else(|| name.strip_suffix(".gram-source"))
-                .or_else(|| name.strip_suffix(".gram-edits"))
+                .or_else(|| name.strip_suffix(".gram-written"))
                 .unwrap_or(&name);
             if name.ends_with(".desktop") {
                 paths.push(path.with_file_name(name));

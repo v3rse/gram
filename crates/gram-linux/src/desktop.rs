@@ -11,8 +11,6 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 
-use serde::{Deserialize, Serialize};
-
 use super::{FLAG, split_keep};
 
 const ENTRY: &str = "[Desktop Entry]";
@@ -509,34 +507,6 @@ impl<'a> Exec<'a> {
         let env = self.env.clone().unwrap_or_else(|| Token::plain("env"));
         Self::command(Some(&env), &assignments, &args)
     }
-
-    /// This command without what the edit from `before` to `after` added, or `None`
-    /// when none of it is here.
-    fn without_edit(&self, before: &Self, after: &Self) -> Option<String> {
-        let mut assignments = self.assignments.clone();
-        let mut args = self.args.clone();
-        if has_value(&after.assignments, ENABLED) && !has_value(&before.assignments, ENABLED) {
-            assignments.retain(|item| item.value != ENABLED);
-            if assignments.len() != self.assignments.len()
-                && !assignments.iter().any(sets_accessibility)
-            {
-                // The edit replaced another value of the variable.
-                let replaced = before.assignments.iter().filter(|a| sets_accessibility(a));
-                assignments.extend(replaced.cloned());
-            }
-        }
-        if after.has_flag() && !before.has_flag() {
-            args.retain(|item| item.value != FLAG);
-        }
-        let command = Self::command(self.env.as_ref(), &assignments, &args);
-        if command == Self::command(self.env.as_ref(), &self.assignments, &self.args) {
-            return None;
-        }
-        if before.env.is_none() && assignments.is_empty() {
-            return Some(Self::command(None, &assignments, &args));
-        }
-        Some(command)
-    }
 }
 
 /// Split an `Exec=` value into arguments, undoing the desktop entry's string escapes
@@ -661,130 +631,120 @@ fn sections(text: &str) -> impl Iterator<Item = (&str, &str, &str)> {
     })
 }
 
-/// The key of a line gram can edit.
-fn edited_key(section: &str, line: &str) -> Option<&'static str> {
-    let line = line.trim();
-    if value_for(line, "Exec").is_some() {
-        Some("Exec")
-    } else if section == ENTRY && value_for(line, "DBusActivatable").is_some() {
-        Some("DBusActivatable")
-    } else {
-        None
+/// `DBusActivatable` in the main entry, when it is set.
+pub(super) fn dbus_activatable(text: &str) -> Option<bool> {
+    properties(text)
+        .get("DBusActivatable")
+        .map(|value| value.eq_ignore_ascii_case("true"))
+}
+
+/// Whether `current` may still hold something gram wrote over `original`.
+pub(super) fn carries_settings(current: &str, original: Option<&str>) -> bool {
+    has_launch_flags(current)
+        || (dbus_activatable(current) == Some(false)
+            && original.is_none_or(|text| dbus_activatable(text) == Some(true)))
+}
+
+/// The exact files released versions of gram, which kept no copy of their output,
+/// could have written from `original`. Empty when they would have added nothing.
+pub(super) fn legacy_overrides(id: &str, original: &str) -> Vec<String> {
+    // The first release edited only Slack and split arguments at any space.
+    let first: Option<Splitter> =
+        (id == "slack.desktop").then_some(|exec| exec.split_whitespace().collect());
+    [Some(legacy_tokens as Splitter), first]
+        .into_iter()
+        .flatten()
+        .filter_map(|split| legacy_override(original, split))
+        .collect()
+}
+
+type Splitter = fn(&str) -> Vec<&str>;
+
+// The functions below repeat the released writers byte for byte. Do not tidy them.
+fn legacy_override(source: &str, split: Splitter) -> Option<String> {
+    let mut changed = false;
+    let mut lines: Vec<String> = source
+        .lines()
+        .map(|line| {
+            let trimmed = line.trim_start();
+            let Some(exec) = trimmed.strip_prefix("Exec=") else {
+                return line.to_owned();
+            };
+            let parts = split(exec.trim());
+            let next = legacy_exec(&parts);
+            changed |= !(parts.first() == Some(&"env")
+                && parts.contains(&FLAG)
+                && parts.iter().any(|part| part.starts_with(ENV_KEY)));
+            format!("{}Exec={next}", &line[..line.len() - trimmed.len()])
+        })
+        .collect();
+    if !changed {
+        return None;
     }
+    if !lines.iter().any(|line| line.trim() == TAG) {
+        lines.insert(0, TAG.to_owned());
+    }
+    Some(lines.join("\n") + "\n")
 }
 
-/// One line gram changed: where it is, and its text before and after.
-#[derive(Debug, Serialize, Deserialize)]
-struct Edit {
-    section: String,
-    key: String,
-    before: String,
-    after: String,
-}
-
-/// What gram changed in one launcher. Reset reverses this and nothing else.
-#[derive(Debug, Default, Serialize, Deserialize)]
-pub(super) struct Edits {
-    /// Gram added the `# gram` line.
-    tag: bool,
-    lines: Vec<Edit>,
-}
-
-impl Edits {
-    /// The record for writing `next` over `current`. `earlier` holds gram's previous
-    /// edits to this file, so a repair still remembers what was there without them.
-    pub fn record(current: &str, next: &str, earlier: Option<&Self>) -> Self {
-        let base = earlier.map_or_else(|| current.to_owned(), |edits| edits.reverse(current));
-        let mut before = HashMap::new();
-        for (section, line, _) in sections(&base) {
-            if let Some(key) = edited_key(section, line) {
-                before.insert((section, key), line);
-            }
+fn legacy_exec(parts: &[&str]) -> String {
+    let mut index = 0;
+    let mut assigned = Vec::new();
+    if parts.first() == Some(&"env") {
+        index = 1;
+        while index < parts.len() && parts[index].contains('=') && !parts[index].starts_with('%') {
+            assigned.push(parts[index]);
+            index += 1;
         }
-        let lines = sections(next)
-            .filter_map(|(section, line, _)| {
-                let key = edited_key(section, line)?;
-                let old = before.get(&(section, key)).filter(|old| **old != line)?;
-                Some(Edit {
-                    section: section.to_owned(),
-                    key: key.to_owned(),
-                    before: (*old).to_owned(),
-                    after: line.to_owned(),
-                })
-            })
-            .collect();
-        Self {
-            tag: earlier.is_some_and(|edits| edits.tag) || !managed(current),
-            lines,
+    }
+    let mut command: Vec<&str> = parts[index..].to_vec();
+    if !assigned.iter().any(|item| item.starts_with(ENV_KEY)) {
+        assigned.insert(0, ENABLED);
+    }
+    if !command.contains(&FLAG) {
+        let at = command
+            .iter()
+            .position(|item| item.starts_with('%'))
+            .unwrap_or(command.len());
+        command.insert(at, FLAG);
+    }
+    let mut out = String::from("env");
+    for item in assigned.into_iter().chain(command) {
+        out.push(' ');
+        out.push_str(item);
+    }
+    out
+}
+
+fn legacy_tokens(exec: &str) -> Vec<&str> {
+    let mut tokens = Vec::new();
+    let bytes = exec.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
         }
-    }
-
-    /// Versions of gram without a record changed commands found in `original`.
-    pub fn legacy(original: &str) -> Self {
-        Self::record(original, &override_text(original, None, true), None)
-    }
-
-    /// `current` with these edits taken out. Lines that changed since keep their changes.
-    pub fn reverse(&self, current: &str) -> String {
-        let mut tag = self.tag;
-        let mut result = String::new();
-        for (section, line, ending) in sections(current) {
-            if tag && line.trim() == TAG {
-                tag = false;
+        if i >= bytes.len() {
+            break;
+        }
+        let start = i;
+        let mut in_quotes = false;
+        while i < bytes.len() {
+            if bytes[i] == b'\\' && in_quotes && i + 1 < bytes.len() {
+                i += 2;
                 continue;
             }
-            let edit = edited_key(section, line).and_then(|key| {
-                self.lines
-                    .iter()
-                    .find(|edit| edit.section == section && edit.key == key)
-            });
-            match edit.and_then(|edit| edit.reverse(line)) {
-                Some(reversed) => result.push_str(&reversed),
-                None => result.push_str(line),
+            if bytes[i] == b'"' {
+                in_quotes = !in_quotes;
+                i += 1;
+                continue;
             }
-            result.push_str(ending);
+            if !in_quotes && bytes[i].is_ascii_whitespace() {
+                break;
+            }
+            i += 1;
         }
-        result
+        tokens.push(&exec[start..i]);
     }
-}
-
-impl Edit {
-    fn reverse(&self, line: &str) -> Option<String> {
-        if line == self.after {
-            return Some(self.before.clone());
-        }
-        let current = value_for(line.trim(), &self.key)?;
-        if self.key != "Exec" {
-            let written = value_for(self.after.trim(), &self.key)?;
-            return (current == written).then(|| self.before.clone());
-        }
-        let before = value_for(self.before.trim(), "Exec").and_then(Exec::parse)?;
-        let after = value_for(self.after.trim(), "Exec").and_then(Exec::parse)?;
-        let command = value_for(line.trim(), "Exec")
-            .and_then(Exec::parse)?
-            .without_edit(&before, &after)?;
-        let indent = &line[..line.len() - line.trim_start().len()];
-        Some(format!("{indent}Exec={command}"))
-    }
-}
-
-/// Whether `current` is what an earlier gram generated from the `system` launcher:
-/// it differs only by the tag and gram's additions.
-pub(super) fn generated_from(current: &str, system: &str) -> bool {
-    // Earlier versions rewrote spacing between arguments.
-    let normal = |text: &str| -> Vec<String> {
-        text.lines()
-            .filter(|line| line.trim() != TAG)
-            .map(
-                |line| match value_for(line.trim(), "Exec").and_then(Exec::parse) {
-                    Some(exec) => Exec::command(exec.env.as_ref(), &exec.assignments, &exec.args),
-                    None => line.to_owned(),
-                },
-            )
-            .collect()
-    };
-    managed(current)
-        && has_launch_flags(current)
-        && normal(current) != normal(system)
-        && normal(&Edits::legacy(system).reverse(current)) == normal(system)
+    tokens
 }

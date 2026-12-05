@@ -2184,7 +2184,7 @@ async fn hyprland_conf_is_detected_never_edited_and_shows_exact_paste_lines() {
 }
 
 #[tokio::test]
-async fn reset_slack_restores_original_exec_line_even_after_later_user_edit() {
+async fn reset_leaves_slack_with_a_later_user_edit() {
     let home = home(true, true);
     let slack = home.data.join("applications/slack.desktop");
     fs::create_dir_all(slack.parent().unwrap()).unwrap();
@@ -2206,23 +2206,7 @@ Exec=/usr/bin/slack --new-window
     edited.insert_str(0, action);
     fs::write(&slack, edited).unwrap();
 
-    home.setup
-        .reset("accessibility", &mut |_| true)
-        .await
-        .unwrap();
-    let restored = fs::read_to_string(&slack).unwrap();
-    assert!(!restored.contains("# gram"), "{restored}");
-    assert!(!restored.contains("ACCESSIBILITY_ENABLED=1"), "{restored}");
-    assert!(
-        !restored.contains("--force-renderer-accessibility"),
-        "{restored}"
-    );
-    assert!(
-        restored.contains("Exec=/usr/bin/slack --custom %U\n"),
-        "{restored}"
-    );
-    assert!(restored.contains("Comment=User note\n"), "{restored}");
-    assert!(restored.starts_with(action), "{restored}");
+    assert_reset_keeps(&home, &slack).await;
 }
 
 #[tokio::test]
@@ -2643,17 +2627,8 @@ async fn an_updater_replaced_user_launcher_is_reported_and_reset_keeps_its_bytes
     };
     assert!(guidance.contains("T3 Code"), "{guidance}");
 
-    home.setup
-        .reset("accessibility", &mut |_| true)
-        .await
-        .unwrap();
+    assert_reset_keeps(&home, &user).await;
     assert_eq!(fs::read(&user).unwrap(), updated.as_bytes());
-    assert!(
-        !home
-            .data
-            .join("applications/t3code.desktop.gram-backup")
-            .exists()
-    );
 }
 
 #[tokio::test]
@@ -2732,14 +2707,12 @@ Exec=signal-desktop -- %u
 }
 
 #[tokio::test]
-async fn reset_removes_grams_flags_from_a_generated_override_with_later_user_edits() {
+async fn reset_leaves_a_generated_override_that_the_user_edited() {
     let home = home(true, true);
-    let original = "[Desktop Entry]
-Name=Signal
-Type=Application
-Exec=signal-desktop -- %u
-";
-    home.write_system_app("signal.desktop", original);
+    home.write_system_app(
+        "signal.desktop",
+        "[Desktop Entry]\nName=Signal\nType=Application\nExec=signal-desktop -- %u\n",
+    );
     let offer = home
         .setup
         .desktop_offers()
@@ -2753,14 +2726,7 @@ Exec=signal-desktop -- %u
         .replace("signal-desktop ", "signal-desktop --custom ");
     fs::write(&path, later).unwrap();
 
-    home.setup
-        .reset("accessibility", &mut Accept)
-        .await
-        .unwrap();
-    assert_eq!(
-        fs::read_to_string(&path).unwrap(),
-        original.replace("signal-desktop ", "signal-desktop --custom ")
-    );
+    assert_reset_keeps(&home, &path).await;
 }
 
 #[tokio::test]
@@ -2808,15 +2774,15 @@ async fn reset_unwinds_old_desktop_actions_through_the_original_symlink() {
     let backup = path.with_file_name("slack.desktop.gram-backup");
     fs::write(&backup, original).unwrap();
 
+    // A changed file stays; the released writer's exact output is restored.
+    assert_reset_keeps(&home, &path).await;
+    fs::write(&target, old).unwrap();
     home.setup
         .reset("accessibility", &mut Accept)
         .await
         .unwrap();
     assert_eq!(fs::read_link(path).unwrap(), target);
-    assert_eq!(
-        fs::read_to_string(target).unwrap(),
-        original.replace("Name=Help", "Name=Support")
-    );
+    assert_eq!(fs::read_to_string(target).unwrap(), original);
     assert!(!backup.exists());
 }
 
@@ -2912,7 +2878,7 @@ async fn assert_reset_leaves(home: &Home, user: &Path, expected: &str) {
         .await
         .unwrap();
     assert_eq!(fs::read_to_string(user).unwrap(), expected);
-    for sidecar in ["gram-backup", "gram-source", "gram-edits"] {
+    for sidecar in ["gram-backup", "gram-source", "gram-written"] {
         assert!(
             !user
                 .with_file_name(format!("t3code.desktop.{sidecar}"))
@@ -2922,61 +2888,94 @@ async fn assert_reset_leaves(home: &Home, user: &Path, expected: &str) {
     }
 }
 
-#[tokio::test]
-async fn reset_removes_grams_flags_after_an_updater_changes_the_program() {
-    let home = home(true, true);
-    let (user, patched) = enabled_t3_launcher(&home).await;
-    fs::write(&user, patched.replace("T3-1", "T3-2")).unwrap();
+/// A launcher with every file gram keeps next to it, as bytes.
+fn launcher_files(path: &Path) -> Vec<Option<Vec<u8>>> {
+    let name = path.file_name().unwrap().to_str().unwrap();
+    ["", ".gram-backup", ".gram-source", ".gram-written"]
+        .iter()
+        .map(|suffix| fs::read(path.with_file_name(format!("{name}{suffix}"))).ok())
+        .collect()
+}
 
-    assert_reset_leaves(&home, &user, &T3_V1.replace("T3-1", "T3-2")).await;
+/// Reset must change neither the launcher nor gram's saved files, and must say so.
+async fn assert_reset_keeps(home: &Home, user: &Path) -> String {
+    let before = launcher_files(user);
+    let output = reset_output(home).await;
+    assert_eq!(launcher_files(user), before, "{output}");
+    for expected in [
+        format!("Left {} in place", user.display()),
+        "ACCESSIBILITY_ENABLED=1".into(),
+        "--force-renderer-accessibility".into(),
+    ] {
+        assert!(output.contains(&expected), "{expected}: {output}");
+    }
+    output
 }
 
 #[tokio::test]
-async fn reset_removes_grams_flags_after_an_updater_changes_the_program_and_drops_the_tag() {
-    let home = home(true, true);
-    let (user, patched) = enabled_t3_launcher(&home).await;
-    let updated = patched.replace("T3-1", "T3-2").replace("# gram\n", "");
-    fs::write(&user, updated).unwrap();
+async fn reset_leaves_a_launcher_whose_program_an_updater_changed() {
+    for drop_tag in [false, true] {
+        let home = home(true, true);
+        let (user, patched) = enabled_t3_launcher(&home).await;
+        let mut updated = patched.replace("T3-1", "T3-2");
+        if drop_tag {
+            updated = updated.replace("# gram\n", "");
+        }
+        fs::write(&user, updated).unwrap();
 
-    assert_reset_leaves(&home, &user, &T3_V1.replace("T3-1", "T3-2")).await;
+        assert_reset_keeps(&home, &user).await;
+    }
 }
 
 #[tokio::test]
-async fn reset_removes_grams_flags_after_a_repair_of_a_changed_program() {
+async fn reset_restores_the_update_that_a_repair_saved() {
     let home = home(true, true);
     let (user, _) = enabled_t3_launcher(&home).await;
-    let v2 = T3_V1.replace("T3-1", "T3-2");
     // The updater keeps the tag and writes a launcher without the flags.
-    fs::write(&user, format!("# gram\n{v2}")).unwrap();
-    home.setup.fix("accessibility", &mut Accept).await.unwrap();
+    let update = format!("# gram\n{}", T3_V1.replace("T3-1", "T3-2"));
+    fs::write(&user, &update).unwrap();
+    let offer = home
+        .setup
+        .desktop_offers()
+        .into_iter()
+        .find(|app| app.id == "t3code.desktop")
+        .unwrap();
     assert!(
-        fs::read_to_string(&user)
-            .unwrap()
-            .contains("--force-renderer-accessibility")
+        offer.changes[0].preview.contains("replaces its saved copy"),
+        "{offer:?}"
     );
+    // Without a yes, neither the launcher nor the saved copy changes.
+    let before = launcher_files(&user);
+    home.setup.fix("accessibility", &mut Decline).await.unwrap();
+    assert_eq!(launcher_files(&user), before);
 
-    assert_reset_leaves(&home, &user, &v2).await;
+    home.setup.enable_desktop(&offer).await.unwrap();
+    assert_reset_leaves(&home, &user, &update).await;
 }
 
 #[tokio::test]
-async fn reset_removes_grams_flags_from_an_action_added_before_a_repair() {
+async fn a_repair_of_a_launcher_that_kept_settings_leaves_the_saved_copy() {
     let home = home(true, true);
     let (user, patched) = enabled_t3_launcher(&home).await;
-    let actions = concat!(
-        "\n[Desktop Action New]\nName=New\nExec=/opt/T3-1.AppImage --new %U\n",
-        "\n[Desktop Action Safe]\nName=Safe\nExec=env SAFE=1 /opt/T3-1.AppImage %U\n",
-    );
-    fs::write(&user, format!("{patched}{actions}")).unwrap();
-    home.setup.fix("accessibility", &mut Accept).await.unwrap();
-    assert_eq!(
-        fs::read_to_string(&user)
-            .unwrap()
-            .matches("--force-renderer-accessibility")
-            .count(),
-        3
+    let action = "\n[Desktop Action New]\nName=New\nExec=/opt/T3-1.AppImage --new %U\n";
+    fs::write(&user, format!("{patched}{action}")).unwrap();
+    let saved = launcher_files(&user)[1..].to_vec();
+    let offer = home
+        .setup
+        .desktop_offers()
+        .into_iter()
+        .find(|app| app.id == "t3code.desktop")
+        .unwrap();
+    assert!(
+        offer.changes[0]
+            .preview
+            .contains("keeps its older saved copy"),
+        "{offer:?}"
     );
 
-    assert_reset_leaves(&home, &user, &format!("{T3_V1}{actions}")).await;
+    home.setup.enable_desktop(&offer).await.unwrap();
+    assert_eq!(launcher_files(&user)[1..], saved);
+    assert_reset_keeps(&home, &user).await;
 }
 
 #[tokio::test]
@@ -3216,18 +3215,17 @@ async fn reset_still_restores_a_password_manager_launcher_gram_changed_before() 
 }
 
 #[tokio::test]
-async fn reset_keeps_flags_on_a_later_action_gram_never_changed() {
+async fn reset_leaves_a_launcher_with_a_later_action_of_its_own() {
     let home = home(true, true);
     let (user, patched) = enabled_t3_launcher(&home).await;
-    // The updater's own action already carries both.
     let action = "\n[Desktop Action New]\nName=New\nExec=env ACCESSIBILITY_ENABLED=1 /opt/T3-1.AppImage --force-renderer-accessibility --new %U\n";
     fs::write(&user, format!("{patched}{action}")).unwrap();
 
-    assert_reset_leaves(&home, &user, &format!("{T3_V1}{action}")).await;
+    assert_reset_keeps(&home, &user).await;
 }
 
 #[tokio::test]
-async fn reset_restores_dbus_activation_an_updater_added_before_a_repair() {
+async fn reset_leaves_dbus_activation_that_an_updater_added_before_a_repair() {
     for drop_tag in [false, true] {
         let home = home(true, true);
         let (user, patched) = enabled_t3_launcher(&home).await;
@@ -3237,13 +3235,9 @@ async fn reset_restores_dbus_activation_an_updater_added_before_a_repair() {
         }
         fs::write(&user, updated).unwrap();
         home.setup.fix("accessibility", &mut Accept).await.unwrap();
-        assert!(
-            fs::read_to_string(&user)
-                .unwrap()
-                .contains("DBusActivatable=false")
-        );
 
-        assert_reset_leaves(&home, &user, &format!("{T3_V1}DBusActivatable=true\n")).await;
+        let output = assert_reset_keeps(&home, &user).await;
+        assert!(output.contains("DBusActivatable"), "{output}");
     }
 }
 
@@ -3392,7 +3386,7 @@ async fn reset_removes_an_old_generated_override_only_when_it_matches_the_system
             assert!(!user.exists(), "{system:?}");
         } else {
             assert_eq!(fs::read_to_string(&user).unwrap(), old, "{system:?}");
-            assert!(output.contains("Kept "), "{system:?}: {output}");
+            assert!(output.contains("Left "), "{system:?}: {output}");
         }
     }
 }
@@ -3443,6 +3437,169 @@ async fn chained_launcher_aliases_need_one_click_and_reset_restores_both_links()
         }
         assert_eq!(fs::read_to_string(&last).unwrap(), original, "{end}");
     }
+}
+
+const SLACK_DBUS: &str =
+    "[Desktop Entry]\nName=Slack\nType=Application\nExec=slack %U\nDBusActivatable=true\n";
+
+async fn enabled_slack(home: &Home, original: &str) -> (PathBuf, String) {
+    let path = home.write_user_app("slack.desktop", original);
+    let offer = home
+        .setup
+        .desktop_offers()
+        .into_iter()
+        .find(|app| app.id == "slack.desktop")
+        .unwrap();
+    home.setup.enable_desktop(&offer).await.unwrap();
+    let patched = fs::read_to_string(&path).unwrap();
+    (path, patched)
+}
+
+#[tokio::test]
+async fn reset_leaves_a_replaced_variable_after_a_path_update() {
+    let home = home(true, true);
+    let original = "[Desktop Entry]\nName=Slack\nType=Application\nExec=env ACCESSIBILITY_ENABLED=1 \"ACCESSIBILITY_ENABLED=0\" slack --force-renderer-accessibility %U\n";
+    let (path, patched) = enabled_slack(&home, original).await;
+    fs::write(&path, patched.replace(" slack ", " /opt/slack ")).unwrap();
+
+    assert_reset_keeps(&home, &path).await;
+}
+
+#[tokio::test]
+async fn reset_names_dbus_activation_left_off_after_exec_and_tag_drift() {
+    let home = home(true, true);
+    let (path, patched) = enabled_slack(&home, SLACK_DBUS).await;
+    let drifted = SLACK_DBUS.replace("DBusActivatable=true", "DBusActivatable=false");
+    fs::write(&path, &drifted).unwrap();
+
+    let output = assert_reset_keeps(&home, &path).await;
+    assert!(
+        output.contains("Set DBusActivatable=true again"),
+        "{output}"
+    );
+
+    // A repair must not take the drifted file for the original. It brings back what
+    // gram wrote, so reset can restore the real original.
+    home.setup.fix("accessibility", &mut Accept).await.unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), patched);
+    home.setup
+        .reset("accessibility", &mut Accept)
+        .await
+        .unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), SLACK_DBUS);
+}
+
+#[tokio::test]
+async fn reset_leaves_everything_when_the_written_record_is_damaged() {
+    for unreadable in [false, true] {
+        let home = home(true, true);
+        let (path, patched) = enabled_slack(&home, SLACK_DBUS).await;
+        let record = path.with_file_name("slack.desktop.gram-written");
+        assert_eq!(fs::read_to_string(&record).unwrap(), patched);
+        if unreadable {
+            fs::remove_file(&record).unwrap();
+            fs::create_dir(&record).unwrap();
+        } else {
+            let damaged = patched.replace("DBusActivatable=false", "DBusActivatable=unknown");
+            fs::write(&record, damaged).unwrap();
+        }
+
+        let output = assert_reset_keeps(&home, &path).await;
+        assert_eq!(
+            output.contains("cannot read its record"),
+            unreadable,
+            "{output}"
+        );
+        assert!(record.exists());
+    }
+}
+
+#[tokio::test]
+async fn reset_leaves_a_later_dbus_change_to_a_launcher_without_a_record() {
+    let home = home(true, true);
+    let path = home.write_user_app("slack.desktop", SLACK_DBUS);
+    fs::write(path.with_file_name("slack.desktop.gram-backup"), SLACK_DBUS).unwrap();
+    // Released versions left DBusActivatable alone, so this false is someone else's.
+    let current = "# gram\n[Desktop Entry]\nName=Slack\nType=Application\nExec=env ACCESSIBILITY_ENABLED=1 slack --force-renderer-accessibility %U\nDBusActivatable=false\n";
+    fs::write(&path, current).unwrap();
+
+    assert_reset_keeps(&home, &path).await;
+}
+
+#[tokio::test]
+async fn reset_leaves_an_ambiguous_override_with_an_extra_argument() {
+    let home = home(true, true);
+    home.write_system_app(
+        "slack.desktop",
+        "[Desktop Entry]\nName=Slack\nType=Application\nExec=slack -- %U\n",
+    );
+    let current = "# gram\n[Desktop Entry]\nName=Slack\nType=Application\nExec=env ACCESSIBILITY_ENABLED=1 slack --force-renderer-accessibility -- --force-renderer-accessibility %U\n";
+    let path = home.write_user_app("slack.desktop", current);
+
+    assert_reset_keeps(&home, &path).await;
+}
+
+#[tokio::test]
+async fn reset_restores_the_first_released_slack_override_exactly() {
+    let home = home(true, true);
+    let original =
+        "[Desktop Entry]\nName=Slack\nType=Application\nExec=slack \"--title=a  b\" %U\n";
+    let path = home.write_user_app("slack.desktop", original);
+    fs::write(path.with_file_name("slack.desktop.gram-backup"), original).unwrap();
+    // The first writer split at every space, also inside quotes.
+    fs::write(
+        &path,
+        "# gram\n[Desktop Entry]\nName=Slack\nType=Application\nExec=env ACCESSIBILITY_ENABLED=1 slack \"--title=a b\" --force-renderer-accessibility %U\n",
+    )
+    .unwrap();
+
+    home.setup
+        .reset("accessibility", &mut Accept)
+        .await
+        .unwrap();
+    assert_eq!(fs::read_to_string(path).unwrap(), original);
+}
+
+#[tokio::test]
+async fn reset_removes_a_released_override_that_was_backed_up_as_its_own_original() {
+    let home = home(true, true);
+    home.write_system_app("slack.desktop", SYSTEM_SLACK);
+    let old = "# gram\n[Desktop Entry]\nName=Slack\nType=Application\nExec=env ACCESSIBILITY_ENABLED=1 /usr/bin/slack --force-renderer-accessibility %U\n";
+    let path = home.write_user_app("slack.desktop", old);
+    let backup = path.with_file_name("slack.desktop.gram-backup");
+    fs::write(&backup, old).unwrap();
+
+    home.setup
+        .reset("accessibility", &mut Accept)
+        .await
+        .unwrap();
+    assert!(!path.exists());
+    assert!(!backup.exists());
+}
+
+#[tokio::test]
+async fn reset_leaves_a_launcher_whose_saved_original_is_missing() {
+    let home = home(true, true);
+    let (path, _) = enabled_slack(&home, SLACK_DBUS).await;
+    fs::remove_file(path.with_file_name("slack.desktop.gram-backup")).unwrap();
+
+    let output = assert_reset_keeps(&home, &path).await;
+    assert!(
+        output.contains("saved copy of the original is missing"),
+        "{output}"
+    );
+}
+
+#[tokio::test]
+async fn reset_keeps_the_saved_files_of_a_deleted_override() {
+    let home = home(true, true);
+    let (path, _) = enabled_slack(&home, SLACK_DBUS).await;
+    fs::remove_file(&path).unwrap();
+    let before = launcher_files(&path);
+
+    let output = reset_output(&home).await;
+    assert_eq!(launcher_files(&path), before);
+    assert!(output.contains("is gone"), "{output}");
 }
 
 fn events_after(home: &Home) -> Vec<String> {

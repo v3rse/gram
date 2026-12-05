@@ -13,6 +13,10 @@ Every platform backend (`gram-linux`, and future `gram-macos` and `gram-windows`
 3. **Consent before touching user files or session state.** No file owned by the user or another app is edited without showing the planned change and getting approval. Every edited user file is backed up atomically with its original permissions preserved (and refreshed when an app's own updater rewrites a clean file).
 4. **Clean, exact rollback (`gram reset`).** Everything setup adds or edits must be removable by `gram reset`, restoring prior user files and keeping later user edits intact.
 
+### Launcher reset is exact or hands-off (added 2026-12-05, GRAM-66)
+
+For app launchers (`.desktop` files), invariant 4 means this: gram keeps the original and an exact copy of what it wrote. `gram reset` restores the original only when the launcher still matches that copy byte for byte. Otherwise it changes nothing, keeps its saved files, and tells the user what to remove by hand. Other apps rewrite their own launchers, and guessing which parts of a changed file are gram's kept producing wrong results (deleted files, lost settings, settings left behind with a success report). The cost: after an app update, the user may have to remove `ACCESSIBILITY_ENABLED=1` and `--force-renderer-accessibility` themselves. Details: [launcher setup](../chromium-electron.md#what-reset-does-with-a-launcher).
+
 ## Why
 
 - **System-wide Text access always has OS-specific plumbing.** Even on macOS and Windows, Chromium and Electron keep their renderer accessibility trees off by default for performance. On macOS, writing assistants send a runtime `AXManualAccessibility = true` attribute and still fall back to paste/keystroke helpers in rich web editors; on Windows, Chromium enables UI Automation lazily when queried; on Linux/Wayland, Chromium/Electron has no per-app runtime AT-SPI toggle, so `*-flags.conf` and `.desktop` overrides (plus the fcitx5 add-on for `text-input-v3` writes) are the clean alternative to enabling global `ScreenReaderEnabled=true` everywhere.
