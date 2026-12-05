@@ -1353,8 +1353,9 @@ impl<H: SetupHost> OmarchySetup<H> {
         let mut errors = Vec::new();
         let mut changed = false;
         let mut launchers: Vec<_> = launchers.into_iter().collect();
-        // A symlinked alias must be replaced before its target changes under it.
-        launchers.sort_by_key(|app| !app.path.is_symlink());
+        // A symlink must be replaced before anything it points through changes under it,
+        // so the longest chains go first.
+        launchers.sort_by_cached_key(|app| std::cmp::Reverse(link_depth(&app.path)));
         for app in launchers {
             let path = self.launcher_target(app);
             if consent.approve(user_change(&path, desktop_preview(app))) {
@@ -1386,41 +1387,85 @@ impl<H: SetupHost> OmarchySetup<H> {
         }
         let source = desktop_source_path(path);
         let backup = backup_path(path);
+        let record = desktop_edits_path(path);
         let legacy_link =
             path.is_symlink() && backup.is_file() && !backup.is_symlink() && !source.is_file();
-        if !in_place {
+        let earlier = if in_place {
+            self.keep_original(app, &source, &backup, &record)?
+        } else {
             save_desktop(&app.path, &source, &app.source)?;
             remove_desktop_file(&backup)?;
-        } else if !app.managed()
-            && !(desktop::has_launch_flags(&app.source) && (backup.is_file() || source.is_file()))
-        {
-            if let Ok(link) = fs::read_link(path) {
-                // Preserve both the existing symlink and its bytes at the time of approval.
-                save_desktop(path, &source, &app.source)?;
-                replace_desktop_link(&link, &backup)?;
-            } else {
-                save_desktop(path, &backup, &app.source)?;
-                remove_desktop_file(&source)?;
-            }
-        } else if !source.is_file()
-            && backup.symlink_metadata().is_err()
-            && let Some(system) = self.system_desktop(&app.id)
-        {
-            let original = read(&system)?;
-            // An older generated override can take a snapshot if it still matches this package.
-            if desktop::restore(&app.source, &original)
-                .lines()
-                .eq(original.lines())
-            {
-                save_desktop(&system, &source, &original)?;
-            }
-        }
+            None
+        };
         let target = if legacy_link && !backup.is_symlink() {
             write_target(path)
         } else {
             path.to_path_buf()
         };
-        save_desktop(&app.path, &target, &app.override_text())
+        let next = app.override_text();
+        let edits = desktop::Edits::record(&app.source, &next, earlier.as_ref());
+        let edits = serde_json::to_string(&edits).map_err(|error| error.to_string())?;
+        save_desktop(&app.path, &record, &edits)?;
+        save_desktop(&app.path, &target, &next)
+    }
+
+    /// Before editing a user launcher, make sure its original is kept. Returns gram's
+    /// earlier edits when the file still carries them.
+    fn keep_original(
+        &self,
+        app: &desktop::Launcher,
+        source: &Path,
+        backup: &Path,
+        record: &Path,
+    ) -> Result<Option<desktop::Edits>, String> {
+        let path = &app.path;
+        let tracked = backup.symlink_metadata().is_ok() || source.is_file() || record.is_file();
+        let carried = app.managed() || desktop::has_launch_flags(&app.source);
+        if tracked && carried {
+            if let Some(edits) = load_edits(record)? {
+                return Ok(Some(edits));
+            }
+            if let Some(original) = saved_original(backup, source)? {
+                return Ok(Some(desktop::Edits::legacy(&original)));
+            }
+        }
+        if (carried || !tracked)
+            && let Some((system_path, system)) = self.generator(&app.id, &app.source)?
+        {
+            // An earlier gram generated this override without keeping what it came from.
+            save_desktop(&system_path, source, &system)?;
+            remove_desktop_file(backup)?;
+            return Ok(Some(desktop::Edits::legacy(&system)));
+        }
+        if tracked && carried {
+            return Ok(None);
+        }
+        if let Ok(link) = fs::read_link(path) {
+            // Preserve both the existing symlink and its bytes at the time of approval.
+            save_desktop(path, source, &app.source)?;
+            replace_desktop_link(&link, backup)?;
+        } else {
+            save_desktop(path, backup, &app.source)?;
+            remove_desktop_file(source)?;
+        }
+        Ok(None)
+    }
+
+    /// The system launcher that `current` was generated from, if it verifiably was.
+    fn generator(&self, id: &str, current: &str) -> Result<Option<(PathBuf, String)>, String> {
+        let Some(path) = self
+            .system_desktop(id)
+            .filter(|_| desktop::managed(current))
+        else {
+            return Ok(None);
+        };
+        let system = read(&path)?;
+        Ok(desktop::generated_from(current, &system).then_some((path, system)))
+    }
+
+    fn desktop_id(&self, path: &Path) -> String {
+        let relative = path.strip_prefix(self.applications()).unwrap_or(path);
+        relative.to_string_lossy().replace('/', "-")
     }
 
     async fn reset_desktops(&self, consent: &mut impl Consent) -> Result<(), String> {
@@ -1449,11 +1494,16 @@ impl<H: SetupHost> OmarchySetup<H> {
     ) -> Result<bool, String> {
         let backup = backup_path(path);
         let source = desktop_source_path(path);
-        if backup.symlink_metadata().is_err()
-            && !source.exists()
-            && !read(path).is_ok_and(|current| desktop::managed(&current))
-        {
-            return Ok(false);
+        let record = desktop_edits_path(path);
+        if backup.symlink_metadata().is_err() && !source.exists() && !record.exists() {
+            // Another app's file that cannot be read is not one of gram's.
+            let Ok(current) = read(path) else {
+                return Ok(false);
+            };
+            if self.generator(&self.desktop_id(path), &current)?.is_none() {
+                keep_unknown_launcher(path, &current, consent);
+                return Ok(false);
+            }
         }
         if !consent.approve(user_change(
             path,
@@ -1463,9 +1513,10 @@ impl<H: SetupHost> OmarchySetup<H> {
         }
         let _lock = desktop_lock(&self.applications())?;
         let current = read(path)?;
-        let changed = self.restore_desktop_content(path, &current, &backup, &source)?;
+        let changed = self.restore_desktop_content(path, &current, consent)?;
         remove_desktop_file(&backup)?;
         remove_desktop_file(&source)?;
+        remove_desktop_file(&record)?;
         Ok(changed)
     }
 
@@ -1473,49 +1524,50 @@ impl<H: SetupHost> OmarchySetup<H> {
         &self,
         path: &Path,
         current: &str,
-        backup: &Path,
-        source: &Path,
+        consent: &mut impl Consent,
     ) -> Result<bool, String> {
         let managed = desktop::managed(current);
         if !managed && !desktop::has_launch_flags(current) {
             // An updater already supplied a clean replacement.
             return Ok(false);
         }
-        if let Ok(link) = fs::read_link(backup) {
-            let original = read(source)?;
-            let restored = restored_desktop(current, &original);
-            if restored == original {
-                replace_desktop_link(&link, path)?;
-            } else {
-                save_desktop(path, path, &restored)?;
-            }
-        } else {
-            let saved = read(backup)?;
-            if !saved.is_empty() && !desktop::managed(&saved) {
-                // Older gram versions edited the target of an existing symlink in place.
-                let restored = restored_desktop(current, &saved);
-                if restored == current {
-                    return Ok(false);
-                }
-                save_desktop(backup, &write_target(path), &restored)?;
-            } else if source.is_file() {
-                let original = read(source)?;
-                let restored = restored_desktop(current, &original);
-                if restored == current {
-                    return Ok(false);
-                }
-                if managed && restored.lines().eq(original.lines()) {
+        let backup = backup_path(path);
+        let source = desktop_source_path(path);
+        let original = saved_original(&backup, &source)?;
+        let edits = match (load_edits(&desktop_edits_path(path))?, &original) {
+            (Some(edits), _) => edits,
+            (None, Some(original)) => desktop::Edits::legacy(original),
+            (None, None) => {
+                if self.generator(&self.desktop_id(path), current)?.is_some() {
                     remove_desktop_file(path)?;
-                } else {
-                    save_desktop(path, path, &restored)?;
+                    return Ok(true);
                 }
-            } else if managed {
-                // Older generated overrides had no snapshot of the system file.
-                remove_desktop_file(path)?;
-            } else {
+                keep_unknown_launcher(path, current, consent);
                 return Ok(false);
             }
+        };
+        let restored = edits.reverse(current);
+        if let Ok(link) = fs::read_link(&backup) {
+            if restored == read(&source)? {
+                replace_desktop_link(&link, path)?;
+                return Ok(true);
+            }
+        } else if backup.is_file() {
+            if restored == current {
+                return Ok(false);
+            }
+            // Older gram versions edited the target of an existing symlink in place.
+            save_desktop(&backup, &write_target(path), &restored)?;
+            return Ok(true);
+        } else if source.is_file() && managed && restored.lines().eq(read(&source)?.lines()) {
+            // Gram generated this override and nothing else changed it.
+            remove_desktop_file(path)?;
+            return Ok(true);
         }
+        if restored == current {
+            return Ok(false);
+        }
+        save_desktop(path, path, &restored)?;
         Ok(true)
     }
 
@@ -2083,6 +2135,56 @@ fn desktop_source_path(path: &Path) -> PathBuf {
     path.with_file_name(format!("{}.gram-source", file_name(path)))
 }
 
+/// The record of gram's edits to one launcher.
+fn desktop_edits_path(path: &Path) -> PathBuf {
+    path.with_file_name(format!("{}.gram-edits", file_name(path)))
+}
+
+fn load_edits(path: &Path) -> Result<Option<desktop::Edits>, String> {
+    if !path.is_file() {
+        return Ok(None);
+    }
+    serde_json::from_str(&read(path)?)
+        .map(Some)
+        .map_err(|error| format!("Cannot read {}: {error}", path.display()))
+}
+
+/// The launcher as it was before gram, when a copy was kept.
+fn saved_original(backup: &Path, source: &Path) -> Result<Option<String>, String> {
+    if !backup.is_symlink() && backup.is_file() {
+        let saved = read(backup)?;
+        // Some earlier versions also backed up their own override.
+        if !desktop::managed(&saved) {
+            return Ok(Some(saved));
+        }
+    }
+    source.is_file().then(|| read(source)).transpose()
+}
+
+fn keep_unknown_launcher(path: &Path, current: &str, consent: &mut impl Consent) {
+    if desktop::managed(current) && desktop::has_launch_flags(current) {
+        consent.notify(&format!(
+            "Kept {}: gram cannot tell what it changed there. Check its Exec lines by hand.",
+            path.display()
+        ));
+    }
+}
+
+/// How many symlinks lead from `path` to a file.
+fn link_depth(path: &Path) -> usize {
+    let mut current = path.to_path_buf();
+    // The kernel gives up on longer chains.
+    (0..40)
+        .take_while(|_| {
+            let Ok(target) = fs::read_link(&current) else {
+                return false;
+            };
+            current = current.parent().unwrap_or(Path::new(".")).join(target);
+            true
+        })
+        .count()
+}
+
 fn desktop_reset_paths(root: &Path) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     let mut directories = vec![root.to_path_buf()];
@@ -2100,6 +2202,7 @@ fn desktop_reset_paths(root: &Path) -> Vec<PathBuf> {
             let name = name
                 .strip_suffix(".gram-backup")
                 .or_else(|| name.strip_suffix(".gram-source"))
+                .or_else(|| name.strip_suffix(".gram-edits"))
                 .unwrap_or(&name);
             if name.ends_with(".desktop") {
                 paths.push(path.with_file_name(name));
@@ -2162,13 +2265,6 @@ fn remove_desktop_file(path: &Path) -> Result<(), String> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(write_error(path, error)),
     }
-}
-
-fn restored_desktop(current: &str, original: &str) -> String {
-    if desktop::patched_original(original).as_deref() == Some(current) {
-        return original.to_owned();
-    }
-    desktop::restore(current, original)
 }
 
 fn ensure_require(text: &str) -> Option<String> {

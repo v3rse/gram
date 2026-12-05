@@ -1,6 +1,7 @@
 //! Discover and edit Electron launchers without starting the app.
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashMap},
     fs::{self, File},
     io::Read,
@@ -9,6 +10,8 @@ use std::{
     process::{Command, Stdio},
     sync::{Mutex, OnceLock},
 };
+
+use serde::{Deserialize, Serialize};
 
 use super::{FLAG, split_keep};
 
@@ -128,11 +131,11 @@ impl Launcher {
     }
 
     pub fn ready(&self) -> bool {
-        override_text(&self.source, &self.program, false) == self.source
+        override_text(&self.source, Some(&self.program), false) == self.source
     }
 
     pub fn override_text(&self) -> String {
-        override_text(&self.source, &self.program, true)
+        override_text(&self.source, Some(&self.program), true)
     }
 
     pub fn managed(&self) -> bool {
@@ -235,7 +238,9 @@ pub(super) fn has_launch_flags(text: &str) -> bool {
     text.lines().any(|line| {
         value_for(line, "Exec")
             .and_then(Exec::parse)
-            .is_some_and(|exec| exec.assignments.contains(&ENABLED) || exec.args.contains(&FLAG))
+            .is_some_and(|exec| {
+                has_value(&exec.assignments, ENABLED) || has_value(&exec.args, FLAG)
+            })
     })
 }
 
@@ -399,33 +404,51 @@ fn image_listing_has_browser_runtime(inspector: &Path, path: &Path) -> bool {
                 || (contains("chrome_100_percent.pak") && contains("resources.pak"))))
 }
 
+/// One `Exec=` argument: the text as written, and what the launcher passes on.
+#[derive(Clone)]
+struct Token<'a> {
+    raw: &'a str,
+    value: Cow<'a, str>,
+}
+
+impl Token<'static> {
+    fn plain(text: &'static str) -> Self {
+        Self {
+            raw: text,
+            value: Cow::Borrowed(text),
+        }
+    }
+}
+
+fn has_value(tokens: &[Token<'_>], value: &str) -> bool {
+    tokens.iter().any(|token| token.value == value)
+}
+
+fn sets_accessibility(token: &Token<'_>) -> bool {
+    token.value.starts_with(ENV_KEY)
+}
+
 struct Exec<'a> {
-    env: Option<&'a str>,
-    assignments: Vec<&'a str>,
-    args: Vec<&'a str>,
+    env: Option<Token<'a>>,
+    assignments: Vec<Token<'a>>,
+    args: Vec<Token<'a>>,
 }
 
 impl<'a> Exec<'a> {
     fn parse(line: &'a str) -> Option<Self> {
-        let tokens = split_tokens(line)?;
-        let mut args = tokens.into_iter().peekable();
-        let env = args.next_if(|item| matches!(*item, "env" | "/usr/bin/env" | "/bin/env"));
+        let mut args = split_tokens(line)?.into_iter().peekable();
+        let env = args.next_if(|item| matches!(&*item.value, "env" | "/usr/bin/env" | "/bin/env"));
         let mut assignments = Vec::new();
         if env.is_some() {
+            // `env` reads every leading operand with a `=` as an assignment.
             while let Some(assignment) = args.next_if(|arg| {
-                arg.split_once('=').is_some_and(|(key, _)| {
-                    !key.is_empty()
-                        && key
-                            .bytes()
-                            .all(|ch| ch.is_ascii_alphanumeric() || ch == b'_')
-                })
+                !arg.value.starts_with('-') && arg.value.find('=').is_some_and(|at| at > 0)
             }) {
                 assignments.push(assignment);
             }
         }
         let args: Vec<_> = args.collect();
-        let program = args.first()?;
-        if program.starts_with(['-', '%']) {
+        if args.first()?.value.starts_with(['-', '%']) {
             return None;
         }
         Some(Self {
@@ -436,126 +459,154 @@ impl<'a> Exec<'a> {
     }
 
     fn program(&self) -> String {
-        let arg = self.args[0];
-        let mut out = String::new();
-        let mut chars = arg.trim_matches('"').chars();
-        while let Some(ch) = chars.next() {
-            if ch == '\\'
-                && let Some(escaped) = chars.next()
-            {
-                out.push(escaped);
-            } else {
-                out.push(ch);
-            }
-        }
-        out
+        self.args[0].value.clone().into_owned()
     }
 
+    /// Where the app's own arguments end and `--` or a field code begins.
     fn boundary(&self) -> usize {
         self.args
             .iter()
             .skip(1)
-            .position(|arg| *arg == "--" || arg.starts_with('%'))
+            .position(|arg| arg.value == "--" || arg.value.starts_with('%'))
             .map_or(self.args.len(), |index| index + 1)
+    }
+
+    fn has_flag(&self) -> bool {
+        has_value(&self.args[1..self.boundary()], FLAG)
     }
 
     fn ready(&self) -> bool {
         self.assignments
             .iter()
-            .rfind(|item| item.starts_with(ENV_KEY))
-            .copied()
-            == Some(ENABLED)
-            && self.args[1..self.boundary()].contains(&FLAG)
+            .rfind(|item| sets_accessibility(item))
+            .is_some_and(|item| item.value == ENABLED)
+            && self.has_flag()
     }
 
-    fn command(&self, env: Option<&str>, assignments: Vec<&str>, args: Vec<&str>) -> String {
+    fn command(env: Option<&Token<'_>>, assignments: &[Token<'_>], args: &[Token<'_>]) -> String {
         env.into_iter()
             .chain(assignments)
             .chain(args)
+            .map(|token| token.raw)
             .collect::<Vec<_>>()
             .join(" ")
     }
 
     fn enabled(&self) -> String {
         let mut assignments = self.assignments.clone();
-        assignments.retain(|assignment| !assignment.starts_with(ENV_KEY));
-        assignments.insert(0, ENABLED);
+        assignments.retain(|assignment| !sets_accessibility(assignment));
+        assignments.insert(0, Token::plain(ENABLED));
         let mut args = self.args.clone();
-        if !args[1..self.boundary()].contains(&FLAG) {
-            args.retain(|arg| *arg != FLAG);
-            args.insert(
-                args.iter()
-                    .skip(1)
-                    .position(|arg| *arg == "--" || arg.starts_with('%'))
-                    .map_or(args.len(), |index| index + 1),
-                FLAG,
-            );
+        if !self.has_flag() {
+            args.retain(|arg| arg.value != FLAG);
+            let at = args
+                .iter()
+                .skip(1)
+                .position(|arg| arg.value == "--" || arg.value.starts_with('%'))
+                .map_or(args.len(), |index| index + 1);
+            args.insert(at, Token::plain(FLAG));
         }
-        self.command(self.env.or(Some("env")), assignments, args)
+        let env = self.env.clone().unwrap_or_else(|| Token::plain("env"));
+        Self::command(Some(&env), &assignments, &args)
     }
 
-    fn restored(&self, original: &Self) -> String {
+    /// This command without what the edit from `before` to `after` added, or `None`
+    /// when none of it is here.
+    fn without_edit(&self, before: &Self, after: &Self) -> Option<String> {
         let mut assignments = self.assignments.clone();
-        if !original.assignments.contains(&ENABLED) {
-            assignments.retain(|item| *item != ENABLED);
-            if !assignments.iter().any(|item| item.starts_with(ENV_KEY)) {
-                assignments.extend(
-                    original
-                        .assignments
-                        .iter()
-                        .copied()
-                        .filter(|item| item.starts_with(ENV_KEY)),
-                );
+        let mut args = self.args.clone();
+        if has_value(&after.assignments, ENABLED) && !has_value(&before.assignments, ENABLED) {
+            assignments.retain(|item| item.value != ENABLED);
+            if assignments.len() != self.assignments.len()
+                && !assignments.iter().any(sets_accessibility)
+            {
+                // The edit replaced another value of the variable.
+                let replaced = before.assignments.iter().filter(|a| sets_accessibility(a));
+                assignments.extend(replaced.cloned());
             }
         }
-        let mut args = self.args.clone();
-        if !original.args[1..original.boundary()].contains(&FLAG) {
-            args.retain(|item| *item != FLAG);
+        if after.has_flag() && !before.has_flag() {
+            args.retain(|item| item.value != FLAG);
         }
-        let env = if original.env.is_none() && assignments.is_empty() {
-            None
-        } else {
-            self.env
-        };
-        self.command(env, assignments, args)
-    }
-
-    /// This command without the variable and flag gram adds.
-    fn without_additions(&self) -> String {
-        self.restored(&Self {
-            env: None,
-            assignments: Vec::new(),
-            args: vec![self.args[0]],
-        })
+        let command = Self::command(self.env.as_ref(), &assignments, &args);
+        if command == Self::command(self.env.as_ref(), &self.assignments, &self.args) {
+            return None;
+        }
+        if before.env.is_none() && assignments.is_empty() {
+            return Some(Self::command(None, &assignments, &args));
+        }
+        Some(command)
     }
 }
 
-fn split_tokens(exec: &str) -> Option<Vec<&str>> {
+/// Split an `Exec=` value into arguments, undoing the desktop entry's string escapes
+/// and then its quoting. `None` when a quote or escape is left open.
+fn split_tokens(exec: &str) -> Option<Vec<Token<'_>>> {
+    // String escapes apply to the whole value, before quoting.
+    let mut characters = Vec::new();
+    let mut rest = exec.char_indices().peekable();
+    while let Some((start, ch)) = rest.next() {
+        let escape = (ch == '\\')
+            .then(|| rest.peek())
+            .flatten()
+            .and_then(|(_, next)| match next {
+                's' => Some(' '),
+                'n' => Some('\n'),
+                't' => Some('\t'),
+                'r' => Some('\r'),
+                '\\' => Some('\\'),
+                _ => None,
+            });
+        let ch = match escape {
+            Some(decoded) => {
+                rest.next();
+                decoded
+            }
+            None => ch,
+        };
+        let end = rest.peek().map_or(exec.len(), |(index, _)| *index);
+        characters.push((start, end, ch));
+    }
     let mut tokens = Vec::new();
-    let mut start = None;
-    let mut quoted = false;
+    let mut span: Option<(usize, usize)> = None;
+    let mut value = String::new();
+    let mut quote = None;
     let mut escaped = false;
-    for (index, ch) in exec.char_indices() {
-        if ch.is_ascii_whitespace() && !quoted && !escaped {
-            if let Some(begin) = start.take() {
-                tokens.push(&exec[begin..index]);
+    for (start, end, ch) in characters {
+        if ch.is_ascii_whitespace() && quote.is_none() && !escaped {
+            if let Some((begin, stop)) = span.take() {
+                tokens.push(Token {
+                    raw: &exec[begin..stop],
+                    value: Cow::Owned(std::mem::take(&mut value)),
+                });
             }
             continue;
         }
-        start.get_or_insert(index);
+        span = Some((span.map_or(start, |(begin, _)| begin), end));
         if escaped {
+            if quote == Some('"') && !matches!(ch, '"' | '`' | '$' | '\\') {
+                value.push('\\');
+            }
+            value.push(ch);
             escaped = false;
-        } else if ch == '\\' {
+        } else if ch == '\\' && quote != Some('\'') {
             escaped = true;
-        } else if ch == '"' {
-            quoted = !quoted;
+        } else if quote == Some(ch) {
+            quote = None;
+        } else if quote.is_none() && matches!(ch, '"' | '\'') {
+            quote = Some(ch);
+        } else {
+            value.push(ch);
         }
     }
-    if quoted || escaped {
+    if quote.is_some() || escaped {
         return None;
     }
-    if let Some(start) = start {
-        tokens.push(&exec[start..]);
+    if let Some((begin, stop)) = span {
+        tokens.push(Token {
+            raw: &exec[begin..stop],
+            value: Cow::Owned(value),
+        });
     }
     Some(tokens)
 }
@@ -564,9 +615,10 @@ pub(super) fn managed(text: &str) -> bool {
     text.lines().any(|line| line.trim() == TAG)
 }
 
-fn override_text(text: &str, program: &str, tag: bool) -> String {
+/// `text` with accessibility turned on for every command that runs `program`, or
+/// for every command when `program` is `None`.
+fn override_text(text: &str, program: Option<&str>, tag: bool) -> String {
     let mut result = String::new();
-    let mut section = "";
     if tag && !managed(text) {
         result.push_str(if text.contains("\r\n") {
             "# gram\r\n"
@@ -574,11 +626,8 @@ fn override_text(text: &str, program: &str, tag: bool) -> String {
             "# gram\n"
         });
     }
-    for (line, ending) in split_keep(text) {
+    for (section, line, ending) in sections(text) {
         let trimmed = line.trim();
-        if trimmed.starts_with('[') && trimmed.ends_with(']') {
-            section = trimmed;
-        }
         if section == ENTRY
             && value_for(trimmed, "DBusActivatable")
                 .is_some_and(|value| value.eq_ignore_ascii_case("true"))
@@ -586,7 +635,7 @@ fn override_text(text: &str, program: &str, tag: bool) -> String {
             result.push_str("DBusActivatable=false");
         } else if (section == ENTRY || section.starts_with("[Desktop Action "))
             && let Some(exec) = value_for(trimmed, "Exec").and_then(Exec::parse)
-            && exec.program() == program
+            && program.is_none_or(|program| exec.program() == program)
             && !exec.ready()
         {
             result.push_str(&line[..line.len() - line.trim_start().len()]);
@@ -600,73 +649,142 @@ fn override_text(text: &str, program: &str, tag: bool) -> String {
     result
 }
 
-pub(super) fn patched_original(original: &str) -> Option<String> {
-    let properties = properties(original);
-    let program = Exec::parse(properties.get("Exec")?)?.program();
-    Some(override_text(original, &program, true))
+/// Each line with the section it is in and its ending.
+fn sections(text: &str) -> impl Iterator<Item = (&str, &str, &str)> {
+    let mut section = "";
+    split_keep(text).into_iter().map(move |(line, ending)| {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            section = trimmed;
+        }
+        (section, line, ending)
+    })
 }
 
-/// Unwind gram's changes by section while keeping unrelated lines and later edits.
-/// An app updater can change the program or add an action after gram saved the
-/// original, so neither has to match it.
-pub(super) fn restore(current: &str, original: &str) -> String {
-    let mut section = "";
-    let mut original_lines = HashMap::new();
-    for line in original.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with('[') && trimmed.ends_with(']') {
-            section = trimmed;
-        } else if value_for(trimmed, "Exec").is_some() {
-            original_lines.insert((section, "Exec"), line);
-        } else if section == ENTRY && value_for(trimmed, "DBusActivatable").is_some() {
-            original_lines.insert((section, "DBusActivatable"), line);
-        }
+/// The key of a line gram can edit.
+fn edited_key(section: &str, line: &str) -> Option<&'static str> {
+    let line = line.trim();
+    if value_for(line, "Exec").is_some() {
+        Some("Exec")
+    } else if section == ENTRY && value_for(line, "DBusActivatable").is_some() {
+        Some("DBusActivatable")
+    } else {
+        None
     }
-    let mut result = String::new();
-    section = "";
-    for (line, ending) in split_keep(current) {
-        let trimmed = line.trim();
-        if trimmed == TAG {
-            continue;
-        }
-        if trimmed.starts_with('[') && trimmed.ends_with(']') {
-            section = trimmed;
-        }
-        if let Some(original_line) = original_lines.get(&(section, "Exec"))
-            && line != *original_line
-            && let Some(before) = value_for(original_line, "Exec").and_then(Exec::parse)
-            && let Some(after) = value_for(trimmed, "Exec").and_then(Exec::parse)
-            && !before.ready()
-            && (after.assignments.contains(&ENABLED) || after.args.contains(&FLAG))
-        {
-            if after.command(after.env, after.assignments.clone(), after.args.clone())
-                == before.enabled()
-            {
-                result.push_str(original_line);
-            } else {
-                result.push_str(&line[..line.len() - line.trim_start().len()]);
-                result.push_str("Exec=");
-                result.push_str(&after.restored(&before));
+}
+
+/// One line gram changed: where it is, and its text before and after.
+#[derive(Debug, Serialize, Deserialize)]
+struct Edit {
+    section: String,
+    key: String,
+    before: String,
+    after: String,
+}
+
+/// What gram changed in one launcher. Reset reverses this and nothing else.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub(super) struct Edits {
+    /// Gram added the `# gram` line.
+    tag: bool,
+    lines: Vec<Edit>,
+}
+
+impl Edits {
+    /// The record for writing `next` over `current`. `earlier` holds gram's previous
+    /// edits to this file, so a repair still remembers what was there without them.
+    pub fn record(current: &str, next: &str, earlier: Option<&Self>) -> Self {
+        let base = earlier.map_or_else(|| current.to_owned(), |edits| edits.reverse(current));
+        let mut before = HashMap::new();
+        for (section, line, _) in sections(&base) {
+            if let Some(key) = edited_key(section, line) {
+                before.insert((section, key), line);
             }
-        } else if managed(current)
-            && !original_lines.contains_key(&(section, "Exec"))
-            && (section == ENTRY || section.starts_with("[Desktop Action "))
-            && let Some(added) = value_for(trimmed, "Exec").and_then(Exec::parse)
-            && added.ready()
-        {
-            // An action that appeared later has no saved line. Repair gave it both additions.
-            result.push_str(&line[..line.len() - line.trim_start().len()]);
-            result.push_str("Exec=");
-            result.push_str(&added.without_additions());
-        } else if section == ENTRY
-            && value_for(trimmed, "DBusActivatable") == Some("false")
-            && let Some(original_line) = original_lines.get(&(section, "DBusActivatable"))
-        {
-            result.push_str(original_line);
-        } else {
-            result.push_str(line);
         }
-        result.push_str(ending);
+        let lines = sections(next)
+            .filter_map(|(section, line, _)| {
+                let key = edited_key(section, line)?;
+                let old = before.get(&(section, key)).filter(|old| **old != line)?;
+                Some(Edit {
+                    section: section.to_owned(),
+                    key: key.to_owned(),
+                    before: (*old).to_owned(),
+                    after: line.to_owned(),
+                })
+            })
+            .collect();
+        Self {
+            tag: earlier.is_some_and(|edits| edits.tag) || !managed(current),
+            lines,
+        }
     }
-    result
+
+    /// Versions of gram without a record changed commands found in `original`.
+    pub fn legacy(original: &str) -> Self {
+        Self::record(original, &override_text(original, None, true), None)
+    }
+
+    /// `current` with these edits taken out. Lines that changed since keep their changes.
+    pub fn reverse(&self, current: &str) -> String {
+        let mut tag = self.tag;
+        let mut result = String::new();
+        for (section, line, ending) in sections(current) {
+            if tag && line.trim() == TAG {
+                tag = false;
+                continue;
+            }
+            let edit = edited_key(section, line).and_then(|key| {
+                self.lines
+                    .iter()
+                    .find(|edit| edit.section == section && edit.key == key)
+            });
+            match edit.and_then(|edit| edit.reverse(line)) {
+                Some(reversed) => result.push_str(&reversed),
+                None => result.push_str(line),
+            }
+            result.push_str(ending);
+        }
+        result
+    }
+}
+
+impl Edit {
+    fn reverse(&self, line: &str) -> Option<String> {
+        if line == self.after {
+            return Some(self.before.clone());
+        }
+        let current = value_for(line.trim(), &self.key)?;
+        if self.key != "Exec" {
+            let written = value_for(self.after.trim(), &self.key)?;
+            return (current == written).then(|| self.before.clone());
+        }
+        let before = value_for(self.before.trim(), "Exec").and_then(Exec::parse)?;
+        let after = value_for(self.after.trim(), "Exec").and_then(Exec::parse)?;
+        let command = value_for(line.trim(), "Exec")
+            .and_then(Exec::parse)?
+            .without_edit(&before, &after)?;
+        let indent = &line[..line.len() - line.trim_start().len()];
+        Some(format!("{indent}Exec={command}"))
+    }
+}
+
+/// Whether `current` is what an earlier gram generated from the `system` launcher:
+/// it differs only by the tag and gram's additions.
+pub(super) fn generated_from(current: &str, system: &str) -> bool {
+    // Earlier versions rewrote spacing between arguments.
+    let normal = |text: &str| -> Vec<String> {
+        text.lines()
+            .filter(|line| line.trim() != TAG)
+            .map(
+                |line| match value_for(line.trim(), "Exec").and_then(Exec::parse) {
+                    Some(exec) => Exec::command(exec.env.as_ref(), &exec.assignments, &exec.args),
+                    None => line.to_owned(),
+                },
+            )
+            .collect()
+    };
+    managed(current)
+        && has_launch_flags(current)
+        && normal(current) != normal(system)
+        && normal(&Edits::legacy(system).reverse(current)) == normal(system)
 }

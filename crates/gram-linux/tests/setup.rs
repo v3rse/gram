@@ -2912,7 +2912,14 @@ async fn assert_reset_leaves(home: &Home, user: &Path, expected: &str) {
         .await
         .unwrap();
     assert_eq!(fs::read_to_string(user).unwrap(), expected);
-    assert!(!user.with_file_name("t3code.desktop.gram-backup").exists());
+    for sidecar in ["gram-backup", "gram-source", "gram-edits"] {
+        assert!(
+            !user
+                .with_file_name(format!("t3code.desktop.{sidecar}"))
+                .exists(),
+            "{sidecar}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -3206,6 +3213,236 @@ async fn reset_still_restores_a_password_manager_launcher_gram_changed_before() 
         .await
         .unwrap();
     assert_eq!(fs::read_to_string(user).unwrap(), original);
+}
+
+#[tokio::test]
+async fn reset_keeps_flags_on_a_later_action_gram_never_changed() {
+    let home = home(true, true);
+    let (user, patched) = enabled_t3_launcher(&home).await;
+    // The updater's own action already carries both.
+    let action = "\n[Desktop Action New]\nName=New\nExec=env ACCESSIBILITY_ENABLED=1 /opt/T3-1.AppImage --force-renderer-accessibility --new %U\n";
+    fs::write(&user, format!("{patched}{action}")).unwrap();
+
+    assert_reset_leaves(&home, &user, &format!("{T3_V1}{action}")).await;
+}
+
+#[tokio::test]
+async fn reset_restores_dbus_activation_an_updater_added_before_a_repair() {
+    for drop_tag in [false, true] {
+        let home = home(true, true);
+        let (user, patched) = enabled_t3_launcher(&home).await;
+        let mut updated = format!("{patched}DBusActivatable=true\n");
+        if drop_tag {
+            updated = updated.replace("# gram\n", "");
+        }
+        fs::write(&user, updated).unwrap();
+        home.setup.fix("accessibility", &mut Accept).await.unwrap();
+        assert!(
+            fs::read_to_string(&user)
+                .unwrap()
+                .contains("DBusActivatable=false")
+        );
+
+        assert_reset_leaves(&home, &user, &format!("{T3_V1}DBusActivatable=true\n")).await;
+    }
+}
+
+#[tokio::test]
+async fn reset_remembers_the_first_edit_through_a_partial_repair() {
+    let home = home(true, true);
+    let (user, patched) = enabled_t3_launcher(&home).await;
+    // The variable goes, gram's flag stays.
+    fs::write(&user, patched.replace("env ACCESSIBILITY_ENABLED=1 ", "")).unwrap();
+    home.setup.fix("accessibility", &mut Accept).await.unwrap();
+
+    assert_reset_leaves(&home, &user, T3_V1).await;
+}
+
+#[tokio::test]
+async fn a_quoted_env_assignment_does_not_hide_a_password_manager() {
+    let home = home(true, true);
+    home.write_system_app(
+        "vault.desktop",
+        "[Desktop Entry]\nName=Vault\nType=Application\nExec=env \"FOO=two words\" /opt/1password %U\nX-Electron=true\n",
+    );
+    assert!(
+        home.setup
+            .desktop_offers()
+            .iter()
+            .all(|app| app.id != "vault.desktop")
+    );
+    assert_eq!(home.setup.desktop_for_class("1password"), None);
+    home.setup.fix("accessibility", &mut Accept).await.unwrap();
+    assert!(!home.user_app_path("vault.desktop").exists());
+}
+
+#[tokio::test]
+async fn a_quoted_disabled_variable_is_not_ready_and_other_quoting_is_kept() {
+    for quoted in [
+        "\"ACCESSIBILITY_ENABLED=0\"",
+        "'ACCESSIBILITY_ENABLED=0'",
+        "ACCESSIBILITY_ENABLED=\"0\"",
+    ] {
+        let home = home(true, true);
+        let original = format!(
+            "[Desktop Entry]\nName=Acme\nType=Application\nExec=env ACCESSIBILITY_ENABLED=1 \"FOO=two words\" {quoted} \"/opt/Acme App/acme\" \"--title=a \\\\$b\" --force-renderer-accessibility %U\nX-Electron=true\n"
+        );
+        let user = home.write_user_app("acme.desktop", &original);
+        assert_eq!(
+            home.setup.desktop_for_class("acme"),
+            Some(("Acme".into(), false)),
+            "{quoted}"
+        );
+
+        home.setup.fix("accessibility", &mut Accept).await.unwrap();
+        let patched = fs::read_to_string(&user).unwrap();
+        assert!(
+            patched.contains("Exec=env ACCESSIBILITY_ENABLED=1 \"FOO=two words\" \"/opt/Acme App/acme\" \"--title=a \\\\$b\" --force-renderer-accessibility %U\n"),
+            "{patched}"
+        );
+        assert_eq!(
+            home.setup.desktop_for_class("acme"),
+            Some(("Acme".into(), true))
+        );
+
+        home.setup
+            .reset("accessibility", &mut Accept)
+            .await
+            .unwrap();
+        assert_eq!(fs::read_to_string(&user).unwrap(), original);
+    }
+}
+
+/// Run `gram reset` and return what it printed.
+async fn reset_output(home: &Home) -> String {
+    let mut consent = TerminalConsent {
+        yes: true,
+        ask_own: true,
+        input: Cursor::new(Vec::new()),
+        output: Vec::new(),
+    };
+    home.setup
+        .reset("accessibility", &mut consent)
+        .await
+        .unwrap();
+    String::from_utf8(consent.output).unwrap()
+}
+
+const SYSTEM_SLACK: &str =
+    "[Desktop Entry]\nName=Slack\nType=Application\nExec=/usr/bin/slack %U\n";
+
+#[tokio::test]
+async fn reset_leaves_a_launcher_that_only_has_a_gram_comment() {
+    // With and without a system launcher of the same name.
+    for system in [false, true] {
+        let home = home(true, true);
+        if system {
+            home.write_system_app("mine.desktop", SYSTEM_SLACK);
+        }
+        let comment = format!("# gram\n{SYSTEM_SLACK}");
+        let user = home.write_user_app("mine.desktop", &comment);
+
+        let output = reset_output(&home).await;
+        assert_eq!(fs::read_to_string(&user).unwrap(), comment);
+        assert!(!output.contains("mine.desktop"), "{output}");
+    }
+}
+
+#[tokio::test]
+async fn reset_skips_an_unreadable_launcher_that_is_not_grams() {
+    let home = home(true, true);
+    let other = home.write_user_app("other.desktop", "");
+    fs::write(&other, b"[Desktop Entry]\nName=\xff\n").unwrap();
+
+    reset_output(&home).await;
+    assert!(other.exists());
+}
+
+#[tokio::test]
+async fn reset_restores_a_launcher_that_had_its_own_gram_comment_before_setup() {
+    let home = home(true, true);
+    let original = format!("# gram\n{SYSTEM_SLACK}");
+    let user = home.write_user_app("slack.desktop", &original);
+    home.setup.fix("accessibility", &mut Accept).await.unwrap();
+
+    reset_output(&home).await;
+    assert_eq!(fs::read_to_string(&user).unwrap(), original);
+}
+
+#[tokio::test]
+async fn reset_removes_an_old_generated_override_only_when_it_matches_the_system_launcher() {
+    // What gram wrote before it kept any copy or record.
+    let old = "# gram\n[Desktop Entry]\nName=Slack\nType=Application\nExec=env ACCESSIBILITY_ENABLED=1 /usr/bin/slack --force-renderer-accessibility %U\n";
+    for (system, removed) in [
+        (Some(SYSTEM_SLACK.to_owned()), true),
+        (Some(SYSTEM_SLACK.replace("%U", "--new %U")), false),
+        (None, false),
+        // Nothing but the comment would be gram's.
+        (Some(old.trim_start_matches("# gram\n").to_owned()), false),
+    ] {
+        let home = home(true, true);
+        fs::remove_file(home._root.0.join("applications/slack.desktop")).unwrap();
+        if let Some(system) = &system {
+            home.write_system_app("slack.desktop", system);
+        }
+        let user = home.write_user_app("slack.desktop", old);
+
+        let output = reset_output(&home).await;
+        if removed {
+            assert!(!user.exists(), "{system:?}");
+        } else {
+            assert_eq!(fs::read_to_string(&user).unwrap(), old, "{system:?}");
+            assert!(output.contains("Kept "), "{system:?}: {output}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn chained_launcher_aliases_need_one_click_and_reset_restores_both_links() {
+    // The chain ends outside the launcher directory, or at another launcher in it.
+    for end in ["../../elsewhere/t3.desktop", "z-t3.desktop"] {
+        let home = home(true, true);
+        let original = format!("{T3_V1}X-Electron=true\n");
+        let last = home.user_app_path(end);
+        fs::create_dir_all(home.user_app_path("")).unwrap();
+        fs::create_dir_all(last.parent().unwrap()).unwrap();
+        fs::write(&last, &original).unwrap();
+        let links = [
+            ("t3code.desktop", "com.t3tools.T3Code.desktop"),
+            ("com.t3tools.T3Code.desktop", end),
+        ];
+        for (link, target) in links {
+            std::os::unix::fs::symlink(target, home.user_app_path(link)).unwrap();
+        }
+        let offer = home
+            .setup
+            .desktop_offers()
+            .into_iter()
+            .find(|app| app.name == "T3 Code")
+            .unwrap();
+
+        home.setup.enable_desktop(&offer).await.unwrap();
+        assert!(
+            home.setup
+                .desktop_offers()
+                .iter()
+                .all(|app| app.name != "T3 Code"),
+            "{end}"
+        );
+
+        home.setup
+            .reset("accessibility", &mut Accept)
+            .await
+            .unwrap();
+        for (link, target) in links {
+            assert_eq!(
+                fs::read_link(home.user_app_path(link)).unwrap(),
+                Path::new(target),
+                "{end}"
+            );
+        }
+        assert_eq!(fs::read_to_string(&last).unwrap(), original, "{end}");
+    }
 }
 
 fn events_after(home: &Home) -> Vec<String> {
