@@ -1538,6 +1538,8 @@ fn surfaces_leave_when_the_field_scrolls_out_of_view_and_return_when_it_is_back(
 
 /// Run a Fix whose undo key capture is held back, then hand the script what it needs.
 fn with_delayed_capture(
+    // Whether the add-on already intercepts while its reply is held back.
+    intercepting: bool,
     script: impl FnOnce(
         &FakePlatformAdapter,
         &FakeClock,
@@ -1565,7 +1567,11 @@ fn with_delayed_capture(
         .unwrap();
     settle();
     // Esc is already caught under the orb, so the pause lands on the undo keys.
-    let resume = adapter.pause_next_catch_keys();
+    let resume = if intercepting {
+        adapter.pause_next_catch_reply()
+    } else {
+        adapter.pause_next_catch_keys()
+    };
     clock.advance(Duration::from_secs(1));
     settle();
     script(&adapter, &clock, resume, &mut settle, &|| {
@@ -1582,7 +1588,7 @@ fn cue_of(surfaces: &[SurfaceState]) -> Option<String> {
 
 #[test]
 fn a_slow_key_capture_never_delays_the_capsule_and_adds_the_cue_when_held() {
-    with_delayed_capture(|adapter, clock, resume, settle, surfaces| {
+    with_delayed_capture(false, |adapter, clock, resume, settle, surfaces| {
         assert_eq!(cue_of(&surfaces()).as_deref(), Some("1 fixed"));
         assert!(adapter.key_lease().is_none(), "nothing is held yet");
 
@@ -1609,7 +1615,7 @@ fn a_slow_key_capture_never_delays_the_capsule_and_adds_the_cue_when_held() {
 fn a_key_capture_slower_than_the_undo_window_leaves_nothing_behind() {
     // Answering exactly at the deadline, and never answering before it.
     for answers_at_the_deadline in [true, false] {
-        with_delayed_capture(|adapter, clock, resume, settle, surfaces| {
+        with_delayed_capture(false, |adapter, clock, resume, settle, surfaces| {
             clock.advance(Duration::from_secs(4));
             if answers_at_the_deadline {
                 resume.send(()).unwrap();
@@ -1631,14 +1637,57 @@ fn a_key_capture_slower_than_the_undo_window_leaves_nothing_behind() {
                 )),
                 "{surfaces:?}"
             );
+            // A reply that came after the window is heard out briefly, then dropped.
+            clock.advance(Duration::from_secs(1));
+            settle();
             assert!(adapter.key_lease().is_none());
         });
     }
 }
 
 #[test]
+fn a_key_kept_before_the_capture_replies_still_undoes() {
+    // The reply arrives inside the window, then only after it.
+    for reply_after in [Duration::from_secs(1), Duration::from_secs(5)] {
+        with_delayed_capture(true, |adapter, clock, resume, settle, surfaces| {
+            assert_eq!(cue_of(&surfaces()).as_deref(), Some("1 fixed"));
+            assert!(adapter.press_key(CaughtKey::Undo), "already intercepted");
+            settle();
+            assert_eq!(adapter.field_text().as_deref(), Some("the dog"));
+
+            clock.advance(reply_after);
+            settle();
+            resume.send(()).unwrap();
+            settle();
+
+            assert_eq!(
+                adapter.field_text().as_deref(),
+                Some("teh dog"),
+                "reply after {reply_after:?}"
+            );
+            assert_eq!(surfaces().last(), Some(&SurfaceState::Idle));
+        });
+    }
+}
+
+#[test]
+fn a_key_kept_inside_the_window_undoes_even_when_gram_gets_to_it_late() {
+    with_delayed_capture(false, |adapter, clock, resume, settle, surfaces| {
+        resume.send(()).unwrap();
+        settle();
+        assert!(adapter.press_key(CaughtKey::Undo));
+        // The window is over before the loop runs again.
+        clock.advance(Duration::from_secs(4));
+        settle();
+
+        assert_eq!(adapter.field_text().as_deref(), Some("teh dog"));
+        assert_eq!(surfaces().last(), Some(&SurfaceState::Idle));
+    });
+}
+
+#[test]
 fn the_cue_is_gone_while_ended_capture_is_being_re_armed() {
-    with_delayed_capture(|adapter, _, resume, settle, surfaces| {
+    with_delayed_capture(false, |adapter, _, resume, settle, surfaces| {
         resume.send(()).unwrap();
         settle();
         let again = adapter.pause_next_catch_keys();

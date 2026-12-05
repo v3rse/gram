@@ -84,6 +84,7 @@ struct State {
     next_locate: Option<oneshot::Receiver<()>>,
     next_can_catch_keys: Option<oneshot::Receiver<()>>,
     next_catch_keys: Option<oneshot::Receiver<()>>,
+    next_catch_reply: Option<oneshot::Receiver<()>>,
     next_replace_reply: Option<oneshot::Receiver<()>>,
     next_replace_limit: Option<usize>,
     next_replace_failure: Option<(usize, PlatformError)>,
@@ -206,6 +207,14 @@ impl FakePlatformAdapter {
     pub fn pause_next_catch_keys(&self) -> oneshot::Sender<()> {
         let (resume, paused) = oneshot::channel();
         self.state().next_catch_keys = Some(paused);
+        resume
+    }
+
+    /// Hold back the reply of the next key capture after it has started to intercept, so
+    /// [`Self::press_key`] catches keys the caller cannot see yet.
+    pub fn pause_next_catch_reply(&self) -> oneshot::Sender<()> {
+        let (resume, paused) = oneshot::channel();
+        self.state().next_catch_reply = Some(paused);
         resume
     }
 
@@ -580,16 +589,22 @@ impl PlatformAdapter for FakePlatformAdapter {
         if let Some(paused) = paused {
             let _ = paused.await;
         }
-        let mut state = self.state();
-        if !state.field(field)?.can_catch_keys {
-            return Err(PlatformError::Unsupported);
+        let (receiver, reply) = {
+            let mut state = self.state();
+            if !state.field(field)?.can_catch_keys {
+                return Err(PlatformError::Unsupported);
+            }
+            let (sender, receiver) = mpsc::unbounded();
+            state.key_catch = Some(KeyCatch {
+                keys: keys.to_vec(),
+                deadline,
+                sender,
+            });
+            (receiver, state.next_catch_reply.take())
+        };
+        if let Some(reply) = reply {
+            let _ = reply.await;
         }
-        let (sender, receiver) = mpsc::unbounded();
-        state.key_catch = Some(KeyCatch {
-            keys: keys.to_vec(),
-            deadline,
-            sender,
-        });
         Ok(receiver.boxed())
     }
 
