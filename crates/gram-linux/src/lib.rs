@@ -514,7 +514,7 @@ impl CommitField for Committed<'_> {
         self.field.verify_structure().await
     }
 
-    async fn position(&self) -> PlatformResult<FieldPosition> {
+    async fn position(&self) -> PlatformResult<Option<FieldPosition>> {
         self.field.position().await
     }
 

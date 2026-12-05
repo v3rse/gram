@@ -15,6 +15,7 @@ use std::{ops::Range, time::Duration};
 use gram_core::platform::{
     GuardedReplace, PlatformError, PlatformResult, ReplaceGuard, ReplaceOutcome, TextSnapshot,
 };
+use tokio::time::Instant;
 
 /// The most bytes of a field gram reads in Chromium and Electron.
 pub(crate) const READ_CAP: usize = 4000;
@@ -23,9 +24,12 @@ pub(crate) const READ_CAP: usize = 4000;
 /// sees half a word.
 const BREAK_REACH: usize = 200;
 
-/// How long gram waits for the app to show a commit, and how often it looks.
-const SETTLE_ATTEMPTS: u32 = 50;
+/// How long gram waits for the app to show its selection and then the edit, its reads of
+/// the field included, and how long it pauses between looks.
+const SETTLE_BUDGET: Duration = Duration::from_secs(1);
 const SETTLE_STEP: Duration = Duration::from_millis(20);
+/// A field with hundreds of paragraphs is slow to read. Each wait still gets this many looks.
+const SETTLE_LOOKS: u32 = 3;
 
 /// How gram writes to a field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,7 +56,8 @@ impl Route {
 /// What the replace steps need from a field.
 pub(crate) trait CommitField {
     async fn verify_focus(&self) -> PlatformResult<()>;
-    async fn position(&self) -> PlatformResult<FieldPosition>;
+    /// `None` while the selection cannot be placed in the field's text.
+    async fn position(&self) -> PlatformResult<Option<FieldPosition>>;
     async fn read_range(&self, range: Range<usize>) -> PlatformResult<String>;
     async fn select(&self, range: Range<usize>) -> PlatformResult<()>;
     async fn begin_write(&self) -> PlatformResult<u64>;
@@ -84,10 +89,19 @@ impl FieldPosition {
 }
 
 /// Read at most `READ_CAP` bytes from AT-SPI, around the selection or caret.
-pub(crate) async fn snapshot<F: Future<Output = PlatformResult<String>>>(
-    position: FieldPosition,
+///
+/// The position is asked for once. gram has changed nothing yet, so a selection that
+/// cannot be placed refuses the field: asking again could show only a caret where the
+/// user had selected something.
+pub(crate) async fn snapshot<P, F>(
+    position: impl FnOnce() -> P,
     mut read: impl FnMut(Range<usize>) -> F,
-) -> PlatformResult<TextSnapshot> {
+) -> PlatformResult<TextSnapshot>
+where
+    P: Future<Output = PlatformResult<Option<FieldPosition>>>,
+    F: Future<Output = PlatformResult<String>>,
+{
+    let position = position().await?.ok_or(PlatformError::Changed)?;
     let anchor = position.range().start;
     if position.range().end > position.count || position.caret > position.count {
         return Err(PlatformError::Changed);
@@ -250,7 +264,7 @@ pub(crate) async fn replace(
             let from = guard.start + char_offset(&window, first);
             let to = from + edit.removed.chars().count();
             let inserted = edit.inserted.chars().count();
-            guard
+            let deadline = guard
                 .apply_edit(
                     field,
                     &current,
@@ -271,7 +285,7 @@ pub(crate) async fn replace(
             window.replace_range(first..last, edit.inserted);
             caret = shifted(caret, from..to, inserted);
             current = guard
-                .settled(field, token, &window, count, collapsed..collapsed)
+                .settled(field, token, &window, count, collapsed..collapsed, deadline)
                 .await?;
             applied += 1;
         }
@@ -330,13 +344,29 @@ impl SnapshotGuard<'_> {
         Ok(state)
     }
 
+    /// The field as it is now, if it still holds `expected`. A selection that cannot be
+    /// placed counts as a change.
     async fn check(
         self,
         field: &impl CommitField,
         expected: &str,
     ) -> PlatformResult<FieldPosition> {
+        self.look(field, expected)
+            .await?
+            .ok_or(PlatformError::Changed)
+    }
+
+    /// Like [`check`](Self::check), but `None` while the selection cannot be placed, for
+    /// waiting on a selection gram itself is moving.
+    async fn look(
+        self,
+        field: &impl CommitField,
+        expected: &str,
+    ) -> PlatformResult<Option<FieldPosition>> {
         field.verify_focus().await?;
-        let state = field.position().await?;
+        let Some(state) = field.position().await? else {
+            return Ok(None);
+        };
         let end = self
             .start
             .checked_add(expected.chars().count())
@@ -350,15 +380,16 @@ impl SnapshotGuard<'_> {
             return Err(PlatformError::Changed);
         }
         field.verify_focus().await?;
-        Ok(state)
+        Ok(Some(state))
     }
 
+    /// Send one edit. Returns when to stop waiting for the app to show it.
     async fn apply_edit(
         self,
         field: &impl CommitField,
         before: &FieldPosition,
         mut request: CommitRequest<'_>,
-    ) -> PlatformResult<()> {
+    ) -> PlatformResult<Instant> {
         let picked = if request.replacement.is_empty() {
             request.range.end..request.range.end
         } else {
@@ -399,19 +430,21 @@ impl SnapshotGuard<'_> {
         before: &FieldPosition,
         picked: &Range<usize>,
         request: &CommitRequest<'_>,
-    ) -> PlatformResult<()> {
-        for attempt in 0..SETTLE_ATTEMPTS {
-            if attempt > 0 {
-                tokio::time::sleep(SETTLE_STEP).await;
-            }
+    ) -> PlatformResult<Instant> {
+        let deadline = Instant::now() + SETTLE_BUDGET;
+        let mut wait = Settle::until(deadline);
+        while wait.look_again().await {
             field.write_revision(request.token).await?;
-            let state = self.check(field, request.expected).await?;
+            // The selection gram just set can show in only part of the field at first.
+            let Some(state) = self.look(field, request.expected).await? else {
+                continue;
+            };
             if state.count != before.count {
                 return Err(PlatformError::Changed);
             }
             if &state.range() == picked {
                 if field.try_commit(request).await? {
-                    return Ok(());
+                    return Ok(deadline);
                 }
             } else if state.range() != before.range() {
                 return Err(PlatformError::Changed);
@@ -427,11 +460,10 @@ impl SnapshotGuard<'_> {
         expected: &str,
         count: usize,
         range: Range<usize>,
+        deadline: Instant,
     ) -> PlatformResult<FieldPosition> {
-        for attempt in 0..SETTLE_ATTEMPTS {
-            if attempt > 0 {
-                tokio::time::sleep(SETTLE_STEP).await;
-            }
+        let mut wait = Settle::until(deadline);
+        while wait.look_again().await {
             field.write_revision(token).await?;
             match self.check(field, expected).await {
                 Ok(state) if state.count == count && state.range() == range => return Ok(state),
@@ -440,6 +472,29 @@ impl SnapshotGuard<'_> {
             }
         }
         Err(PlatformError::Changed)
+    }
+}
+
+/// One wait for the app: look, pause, and look again until the time is up.
+struct Settle {
+    deadline: Instant,
+    looks: u32,
+}
+
+impl Settle {
+    fn until(deadline: Instant) -> Self {
+        Self { deadline, looks: 0 }
+    }
+
+    async fn look_again(&mut self) -> bool {
+        if self.looks >= SETTLE_LOOKS && Instant::now() >= self.deadline {
+            return false;
+        }
+        if self.looks > 0 {
+            tokio::time::sleep(SETTLE_STEP).await;
+        }
+        self.looks += 1;
+        true
     }
 }
 
@@ -547,12 +602,13 @@ mod tests {
 
     async fn capped(text: &str, caret: usize, selection: Option<Range<usize>>) -> TextSnapshot {
         let mut bytes_read = 0;
+        let position = FieldPosition {
+            count: text.chars().count(),
+            caret,
+            selection,
+        };
         let result = snapshot(
-            FieldPosition {
-                count: text.chars().count(),
-                caret,
-                selection,
-            },
+            || std::future::ready(Ok(Some(position))),
             |range| {
                 let read = &text[byte_offset(text, range.start)..byte_offset(text, range.end)];
                 bytes_read += read.len();
@@ -566,7 +622,7 @@ mod tests {
     }
 
     async fn fake_snapshot(fake: &Fake) -> TextSnapshot {
-        let position = fake.position().await.unwrap();
+        let position = fake.position().await.unwrap().unwrap();
         capped(&fake.text(), position.caret, position.selection).await
     }
 
@@ -717,6 +773,11 @@ mod tests {
         unfocus_on_select_after: Option<usize>,
         writes: usize,
         caret_after_commit: Option<usize>,
+        /// This many of the next position reads cannot place the selection.
+        unplaced_reads: usize,
+        /// After this many calls of this kind, the next reads cannot place the selection.
+        unplaced_after: Option<(&'static str, usize)>,
+        position_takes: Duration,
     }
 
     impl Fake {
@@ -739,6 +800,9 @@ mod tests {
                     unfocus_on_select_after: None,
                     writes: 0,
                     caret_after_commit: None,
+                    unplaced_reads: 0,
+                    unplaced_after: None,
+                    position_takes: Duration::ZERO,
                 }),
             }
         }
@@ -749,6 +813,19 @@ mod tests {
 
         fn calls(&self) -> Vec<String> {
             self.state.lock().unwrap().calls.clone()
+        }
+
+        /// Lose the selection if the last call was the one the test waits for.
+        fn unplace_after(state: &mut State) {
+            if let Some((kind, reads)) = state.unplaced_after
+                && state
+                    .calls
+                    .last()
+                    .is_some_and(|call| call.starts_with(kind))
+            {
+                state.unplaced_reads = reads;
+                state.unplaced_after = None;
+            }
         }
     }
 
@@ -761,8 +838,16 @@ mod tests {
             }
         }
 
-        async fn position(&self) -> PlatformResult<FieldPosition> {
+        async fn position(&self) -> PlatformResult<Option<FieldPosition>> {
+            let takes = self.state.lock().unwrap().position_takes;
+            if !takes.is_zero() {
+                tokio::time::sleep(takes).await;
+            }
             let mut state = self.state.lock().unwrap();
+            if state.unplaced_reads > 0 {
+                state.unplaced_reads -= 1;
+                return Ok(None);
+            }
             if let Some((text, remaining)) = state.pending.take() {
                 if remaining == 0 {
                     state.text = text;
@@ -780,11 +865,11 @@ mod tests {
             } else {
                 state.selection.clone()
             };
-            Ok(FieldPosition {
+            Ok(Some(FieldPosition {
                 count: state.text.chars().count(),
                 caret: state.caret,
                 selection,
-            })
+            }))
         }
 
         async fn read_range(&self, range: Range<usize>) -> PlatformResult<String> {
@@ -804,6 +889,7 @@ mod tests {
             if state.unfocus_on_select_after == Some(state.writes) {
                 state.focused = false;
             }
+            Self::unplace_after(&mut state);
             if std::mem::take(&mut state.type_after_select) {
                 state.text.push('!');
                 state.caret = state.text.chars().count();
@@ -854,6 +940,7 @@ mod tests {
                 state.selection = None;
             }
             state.writes += 1;
+            Self::unplace_after(&mut state);
             state.pending = Some((text, state.show_after_reads));
             if state.show_after_reads == 0 {
                 state.text = state.pending.take().unwrap().0;
@@ -895,6 +982,75 @@ mod tests {
             },
         )
         .await
+    }
+
+    #[tokio::test]
+    async fn a_selection_unplaced_on_the_first_read_refuses_the_field_even_if_a_caret_follows() {
+        let fake = Fake::new("teh dog", 7);
+        let expected = fake_snapshot(&fake).await;
+
+        // The Fix snapshot: only the break between paragraphs is selected, then it
+        // collapses to a caret.
+        fake.state.lock().unwrap().unplaced_reads = 1;
+        let read = snapshot(|| fake.position(), |range| fake.read_range(range)).await;
+        assert_eq!(read.err(), Some(PlatformError::Changed));
+
+        // The last look before writing is a first read too.
+        fake.state.lock().unwrap().unplaced_reads = 1;
+        assert_eq!(
+            replace_one(&fake, &expected, 0..3, "the").await,
+            Err(PlatformError::Changed)
+        );
+        assert!(fake.calls().is_empty(), "{:?}", fake.calls());
+        assert_eq!(fake.text(), "teh dog");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn gram_waits_for_its_own_selection_and_edit_to_be_placed() {
+        for kind in ["select", "commit"] {
+            let fake = Fake::new("teh dog", 7);
+            let expected = fake_snapshot(&fake).await;
+            fake.state.lock().unwrap().unplaced_after = Some((kind, 4));
+
+            assert_eq!(
+                replace_one(&fake, &expected, 0..3, "the").await,
+                Ok(ReplaceOutcome::complete(1)),
+                "{kind}"
+            );
+            assert_eq!(fake.text(), "the dog", "{kind}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_selection_that_stays_unplaced_ends_the_write_within_the_budget() {
+        // A read as slow as a large composer's, and a quick one.
+        for takes in [Duration::from_millis(180), Duration::ZERO] {
+            for kind in ["select", "commit"] {
+                let fake = Fake::new("teh dog", 7);
+                let expected = fake_snapshot(&fake).await;
+                {
+                    let mut state = fake.state.lock().unwrap();
+                    state.unplaced_after = Some((kind, usize::MAX));
+                    state.position_takes = takes;
+                }
+                let started = Instant::now();
+
+                assert_eq!(
+                    replace_one(&fake, &expected, 0..3, "the").await,
+                    Err(PlatformError::Changed)
+                );
+
+                // The budget, plus two reads before the wait, the one that overran it
+                // and the one that looks whether to give the selection back.
+                let limit = SETTLE_BUDGET + 4 * takes + SETTLE_STEP;
+                assert!(
+                    started.elapsed() <= limit,
+                    "{kind}: {:?}",
+                    started.elapsed()
+                );
+                assert!(started.elapsed() >= SETTLE_BUDGET, "{kind}");
+            }
+        }
     }
 
     #[tokio::test]

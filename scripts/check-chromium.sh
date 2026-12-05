@@ -24,6 +24,7 @@
 #   * Corrections in a rich editor keep the formatting between them
 #   * Fix and undo cover multiple paragraphs with a caret or a selection across blocks
 #   * Fix changes nothing when only the break between two paragraphs is selected
+#   * Fix gives up quickly when that selection appears after its first edit
 #   * a field of more than 4000 bytes: only the text near the caret is corrected, and the
 #     capsule says "Only part of this field was checked"
 # With GRAM_CHECK_ELECTRON=<electron binary> it also runs an Electron window (the stand-in
@@ -176,6 +177,15 @@ cat >"$scratch/page.html" <<'HTML'
       positionCaret();
     }
   });
+  if (selection === 'latebreak') {
+    // Select only the paragraph break as soon as gram's first Correction arrives.
+    field.addEventListener('input', () => {
+      const [first, second] = field.querySelectorAll('p');
+      if (!first.textContent.includes('receive')) return;
+      getSelection().setBaseAndExtent(first.lastChild, first.lastChild.length,
+        second.firstChild, 0);
+    });
+  }
   function focusField() {
     field.focus();
     positionCaret();
@@ -403,6 +413,28 @@ check_break() {
     pass "$kind: Fix changed nothing while only a paragraph break was selected."
 }
 
+# The same selection appears right after Fix's first edit. gram waits for its own edit to
+# show, so it must give up within its one-second budget, and send nothing more.
+check_late_break() {
+    local kind=$1
+    local original_blocks="T:I can recieve it. teh first cargo check and recieve it.|$original here.|code=cargo check|link=https://example.test/"
+    launch_page "$kind" blocks:latebreak
+    wait_for_title "$original_blocks"
+    local before after started elapsed reply
+    before=$(rg -c 'member=GuardedCommit' "$scratch/addon-bus" || true)
+    started=$(date +%s%N)
+    reply=$(gdbus call --session --timeout=40 --dest org.gram.Gram --object-path /org/gram/Gram \
+        --method org.gram.Gram.Fix) || fail "$kind: the daemon request did not complete."
+    elapsed=$(( ($(date +%s%N) - started) / 1000000 ))
+    sleep 1
+    after=$(rg -c 'member=GuardedCommit' "$scratch/addon-bus" || true)
+    [[ $reply == *'Text changed'* ]] || fail "$kind: unexpected reply for a late paragraph break: $reply"
+    (( ${after:-0} - ${before:-0} == 1 )) ||
+        fail "$kind: expected one edit before the late paragraph break, saw $(( ${after:-0} - ${before:-0} ))."
+    (( elapsed < 4000 )) || fail "$kind: Fix took $elapsed ms to give up on a late paragraph break."
+    pass "$kind: Fix gave up after one edit when a paragraph break was selected ($elapsed ms)."
+}
+
 check_bigdom() {
     local kind=$1
     launch_page "$kind" bigdom
@@ -440,6 +472,7 @@ run_kind() {
     check_blocks "$1" caret
     check_blocks "$1" across
     check_break "$1"
+    check_late_break "$1"
     check_bigdom "$1"
     check_long "$1"
     stop_app

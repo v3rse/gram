@@ -5,7 +5,6 @@ use std::{
     future::Future,
     ops::Range,
     sync::{Arc, Mutex},
-    time::Duration,
 };
 
 use atspi_proxies::{Interface, common::object_ref::ObjectRefOwned, text::TextProxy};
@@ -31,30 +30,6 @@ where
         results.extend(try_join_all(chunk.iter().map(&mut query)).await?);
     }
     Ok(results)
-}
-
-/// How often, and how far apart, gram reads again while the editor reports a selection
-/// that no block holds.
-const SELECTION_ATTEMPTS: u32 = 10;
-const SELECTION_STEP: Duration = Duration::from_millis(20);
-
-/// Read the position until the editor and its blocks agree about the selection. They are
-/// read one after another, so a selection that is moving can show in only one of them. One
-/// that stays that way, such as only the break between two paragraphs, is refused: reading
-/// it as a bare caret would let Fix change text the user did not select.
-async fn agreed_position<F>(mut read: impl FnMut() -> F) -> PlatformResult<FieldPosition>
-where
-    F: Future<Output = PlatformResult<Option<FieldPosition>>>,
-{
-    for attempt in 0..SELECTION_ATTEMPTS {
-        if attempt > 0 {
-            tokio::time::sleep(SELECTION_STEP).await;
-        }
-        if let Some(position) = read().await? {
-            return Ok(position);
-        }
-    }
-    Err(PlatformError::Changed)
 }
 
 impl Atspi {
@@ -163,7 +138,7 @@ impl ChromiumField<'_> {
 
     pub(crate) async fn snapshot(&self) -> PlatformResult<TextSnapshot> {
         self.verify_structure().await?;
-        let snapshot = chromium::snapshot(self.position().await?, |range| self.read(range)).await?;
+        let snapshot = chromium::snapshot(|| self.position(), |range| self.read(range)).await?;
         self.verify_structure().await?;
         Ok(snapshot)
     }
@@ -186,15 +161,12 @@ impl ChromiumField<'_> {
             .unwrap_or_else(|error| error.into_inner())
     }
 
-    pub(crate) async fn position(&self) -> PlatformResult<FieldPosition> {
+    /// One reading of the caret and selection. `None` when the editor around the blocks
+    /// reports a selection that no block holds.
+    pub(crate) async fn position(&self) -> PlatformResult<Option<FieldPosition>> {
         if self.blocks.is_empty() {
-            return field_position(&self.editor).await;
+            return field_position(&self.editor).await.map(Some);
         }
-        agreed_position(|| self.block_position()).await
-    }
-
-    /// One reading of the blocks and the editor around them.
-    async fn block_position(&self) -> PlatformResult<Option<FieldPosition>> {
         let layout = self.measure().await?;
         let positions = query_blocks(&self.blocks, |block| async {
             let (caret, selection) =
@@ -525,38 +497,6 @@ mod tests {
             let caret = layout.position(positions, false).unwrap().unwrap();
             assert_eq!((caret.caret, caret.selection), (7, None));
         }
-    }
-
-    /// A reading of a three block field, with the editor's selection held by a block
-    /// or by none.
-    fn reading(held: bool) -> PlatformResult<Option<FieldPosition>> {
-        let selected = held.then_some((0, 3));
-        three_blocks().position(vec![(3, selected), (-1, None), (-1, None)], true)
-    }
-
-    #[tokio::test]
-    async fn a_selection_that_stays_in_no_block_refuses_the_field() {
-        let mut reads = 0;
-        let position = agreed_position(|| {
-            reads += 1;
-            std::future::ready(reading(false))
-        })
-        .await;
-        assert_eq!(position.err(), Some(PlatformError::Changed));
-        assert_eq!(reads, SELECTION_ATTEMPTS);
-    }
-
-    #[tokio::test]
-    async fn a_selection_that_is_still_moving_is_read_again() {
-        let mut reads = 0;
-        let position = agreed_position(|| {
-            reads += 1;
-            std::future::ready(reading(reads == 3))
-        })
-        .await
-        .unwrap();
-        assert_eq!(position.selection, Some(0..3));
-        assert_eq!(reads, 3);
     }
 
     #[test]
