@@ -330,16 +330,14 @@ impl PlatformAdapter for LinuxPlatform {
             .map(to_screen);
         // Firefox reports no field bounds. Its caret anchors the surfaces instead.
         // A tall editor has bounds but may leave no room beside them, so the core
-        // wants its caret too. Short fields skip the extra calls.
+        // wants its caret too.
         let caret = match bounds {
-            Some(bounds) if bounds.height * 3.0 < window.height => None,
-            // The bounds can still place the surfaces if the caret query fails.
-            Some(_) => self
-                .atspi
-                .caret_rect(&target.field, scale)
-                .await
-                .unwrap_or_default()
-                .map(to_screen),
+            Some(bounds) if wants_caret(target.field.is_chromium(), bounds, window) => {
+                optional_caret(self.atspi.caret_rect(&target.field, scale))
+                    .await
+                    .map(to_screen)
+            }
+            Some(_) => None,
             None => self
                 .atspi
                 .caret_rect(&target.field, scale)
@@ -639,9 +637,69 @@ impl GuardedField for LiveField<'_> {
     }
 }
 
+/// The longest gram waits for the caret of a tall field before it places the surfaces from
+/// the field's bounds alone. Fix, Review and Rewrite wait for this before they read.
+const CARET_DEADLINE: Duration = Duration::from_millis(300);
+
+/// Whether to ask for the caret of a field that has bounds. Short fields skip the extra
+/// calls. Chromium and Electron measure character extents from another origin than field
+/// bounds, so their fields keep the bounds until GRAM-89 normalises the two.
+fn wants_caret(chromium: bool, bounds: ScreenRect, window: ScreenRect) -> bool {
+    !chromium && bounds.height * 3.0 >= window.height
+}
+
+/// A caret lookup that only refines the placement: a failure or a slow app means none.
+async fn optional_caret(
+    lookup: impl Future<Output = PlatformResult<Option<ScreenRect>>>,
+) -> Option<ScreenRect> {
+    tokio::time::timeout(CARET_DEADLINE, lookup)
+        .await
+        .ok()?
+        .ok()?
+}
+
 #[cfg(test)]
 mod tests {
-    use super::ReportFocus;
+    use super::*;
+
+    fn rect(height: f64) -> ScreenRect {
+        ScreenRect {
+            x: 0.0,
+            y: 0.0,
+            width: 400.0,
+            height,
+        }
+    }
+
+    #[test]
+    fn only_a_field_a_third_of_the_window_high_asks_for_the_caret() {
+        assert!(!wants_caret(false, rect(199.0), rect(600.0)));
+        assert!(wants_caret(false, rect(200.0), rect(600.0)));
+    }
+
+    #[test]
+    fn a_tall_chromium_field_keeps_its_bounds() {
+        assert!(!wants_caret(true, rect(600.0), rect(600.0)));
+    }
+
+    #[tokio::test]
+    async fn a_caret_that_answers_is_used() {
+        let caret = optional_caret(async { Ok(Some(rect(18.0))) }).await;
+        assert_eq!(caret, Some(rect(18.0)));
+    }
+
+    #[tokio::test]
+    async fn a_failed_caret_query_means_no_caret() {
+        let caret = optional_caret(async { Err(PlatformError::Unavailable) }).await;
+        assert_eq!(caret, None);
+    }
+
+    #[tokio::test]
+    async fn a_caret_query_that_never_returns_is_given_up() {
+        let started = Instant::now();
+        assert_eq!(optional_caret(std::future::pending()).await, None);
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
 
     #[test]
     fn debug_hides_the_window_title() {
