@@ -383,7 +383,7 @@ impl SnapshotGuard<'_> {
         Ok(Some(state))
     }
 
-    /// Send one edit. Returns when to stop waiting for the app to show it.
+    /// Send one edit. Returns the deadline of its wait, which [`settled`](Self::settled) shares.
     async fn apply_edit(
         self,
         field: &impl CommitField,
@@ -775,7 +775,8 @@ mod tests {
         caret_after_commit: Option<usize>,
         /// This many of the next position reads cannot place the selection.
         unplaced_reads: usize,
-        /// After this many calls of this kind, the next reads cannot place the selection.
+        /// Once a call starting with this word is made, this many of the next position reads
+        /// cannot place the selection.
         unplaced_after: Option<(&'static str, usize)>,
         position_takes: Duration,
     }
