@@ -17,7 +17,7 @@
 # private parent (sway 1.12) offers xdg_wm_base v5 and Hyprland's nested backend needs v6,
 # so the private Hyprland did not start. The stub and the Rust tests cover the same
 # flow; run this once a working parent compositor is available.
-# GRAM_CHECK_SHOT_DIR=<dir> keeps screenshots of the streaming strip and the card.
+# GRAM_CHECK_SHOT_DIR=<dir> keeps screenshots of the streaming orb and the card.
 set -euo pipefail
 source "$(dirname "$(realpath -- "${BASH_SOURCE[0]}")")/lib/private-session.sh"
 : "${PS_PARENT_CMD:=env WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 sway -c /dev/null}"

@@ -187,7 +187,7 @@ if entry and geom['bounds']:
     want = [window['at'][0] + entry[0], window['at'][1] + entry[1], entry[2], entry[3]]
     if not close(geom['bounds'], want): problems.append(f"bounds {geom['bounds']} != fixture {want}")
 work = geom['work_area']
-cap, strip, vis = geom['capsule'], geom['strip'], geom['visible']
+cap, orb, vis = geom['capsule'], geom['orb'], geom['visible']
 # Chromium and the clipping cases must report the field's bounds. Without them the
 # checks below would pass without comparing anything.
 if ('chromium' in expect or 'clipped' in expect) and expect != 'hidden' and geom['bounds'] is None:
@@ -203,7 +203,7 @@ else:
     if cap is None: problems.append('no capsule placed')
     else:
         anchor = vis or geom['caret'] or None
-        for label, r in (('capsule', cap), ('strip', strip)):
+        for label, r in (('capsule', cap), ('orb', orb)):
             if r is None: continue
             if inter(r, work) is None or abs(inter(r, work)[2] - r[2]) > .01 or abs(inter(r, work)[3] - r[3]) > .01:
                 problems.append(f'{label} {r} leaves the work area {work}')
@@ -229,8 +229,8 @@ else:
         else:
             import math
             def canvas(card):
-                # The layer covers every surface of the shown state: strip, capsule, card.
-                rects = [r for r in (cap, strip, card) if r]
+                # The layer covers every surface of the shown state: orb, capsule, card.
+                rects = [r for r in (cap, orb, card) if r]
                 x = math.floor(min(r[0] for r in rects)); y = math.floor(min(r[1] for r in rects))
                 right = math.ceil(max(r[0] + r[2] for r in rects)); bottom = math.ceil(max(r[1] + r[3] for r in rects))
                 return [x, y, right - x, bottom - y]
@@ -345,7 +345,7 @@ case_browser() {
     if [[ $expect != hidden ]]; then
         ps_spawn "${force[@]}" "$bin/examples/place_check" > /dev/null 2>&1
         shower=$PS_PID
-        # The first layer to appear is the Busy one (strip + capsule, no card).
+        # The first layer to appear is the Busy one (orb + capsule, no card).
         # Waiting for it only proves place_check is drawing: place_check holds
         # it for 3 s and then shows the Apply layer, whose canvas carries the
         # one-change card the verifier compares. Read the layer after the swap.

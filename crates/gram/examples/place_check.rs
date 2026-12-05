@@ -1,6 +1,6 @@
 //! Live check: where would gram's surfaces land for the focused field?
 //!
-//! Prints rectangles only, never field text, then shows the busy strip and the
+//! Prints rectangles only, never field text, then shows the busy orb and the
 //! capsule, with its change card, at the placement gram computed so a screenshot
 //! can confirm them. `cards` holds the card for 1, 2 and 3 changes, the sizes a
 //! real Fix on a fixture with a few typos can produce.
@@ -49,7 +49,7 @@ async fn main() -> Result<(), String> {
     let placement = SurfacePlacement::for_field(geometry);
     println!(
         "{{\"bounds\":{},\"visible\":{},\"caret\":{},\"window\":{},\"work_area\":{},\
-         \"capsule\":{},\"strip\":{},\"cards\":[{}]}}",
+         \"capsule\":{},\"orb\":{},\"cards\":[{}]}}",
         json(geometry.bounds),
         json(geometry.visible_bounds),
         json(geometry.caret),
@@ -78,7 +78,7 @@ async fn main() -> Result<(), String> {
                 placement: Some(placement),
             });
             tokio::time::sleep(Duration::from_secs(3)).await;
-            // The strip is drawn; swap to the capsule and hold it for the screenshot.
+            // The orb is drawn; swap to the capsule and hold it for the screenshot.
             // The state a real one-change Fix shows, card included.
             shell.present(&SurfaceState::Applied {
                 changes: vec![AppliedCorrection {
