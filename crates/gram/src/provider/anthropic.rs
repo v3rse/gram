@@ -10,7 +10,7 @@ use super::openai::{Events, check_response, client, endpoint_url, instructions, 
 const VERSION: &str = "2023-06-01";
 // Room for the longest Rewrite gram accepts (16,000 bytes, about 4,000 tokens)
 // plus the thinking some models do before they write.
-const MAX_TOKENS: u32 = 16_000;
+const MAX_TOKENS: usize = 16_000;
 
 /// Anthropic's native Messages API, with an API key.
 pub struct Anthropic {
@@ -60,17 +60,18 @@ impl Anthropic {
     }
 
     pub(super) fn request(&self, text: String, tone: Tone) -> RewriteStream<'static> {
-        self.request_with_instructions(text, instructions(tone))
+        self.request_with_instructions(text, instructions(tone), None)
     }
 
     pub(super) fn request_with_instructions(
         &self,
         text: String,
         prompt: String,
+        output_limit: Option<usize>,
     ) -> RewriteStream<'static> {
         let mut body = serde_json::json!({
             "model": self.model,
-            "max_tokens": MAX_TOKENS,
+            "max_tokens": output_limit.unwrap_or(MAX_TOKENS),
             "stream": true,
             "system": prompt,
             "messages": [{ "role": "user", "content": text }],

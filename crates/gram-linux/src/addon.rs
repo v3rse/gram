@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use futures::StreamExt;
+use futures::{StreamExt, stream::PollNext};
 use gram_core::{
     CaughtKey,
     platform::{EventStream, PlatformError, PlatformResult},
@@ -19,6 +19,10 @@ use tokio::sync::oneshot;
 use zbus::{Connection, proxy::CacheProperties};
 
 use crate::{atspi::unavailable, chromium::CommitRequest};
+
+/// How much sooner than its window the add-on lets go of Ctrl+Z, so that a key it keeps
+/// from the app still reaches gram in time to undo. Later presses go to the app.
+const UNDO_LEASE_MARGIN: Duration = Duration::from_millis(250);
 
 /// The add-on version this build of gram expects. One file feeds both sides.
 pub fn expected_version() -> &'static str {
@@ -33,7 +37,13 @@ pub fn expected_version() -> &'static str {
 trait AddonBus {
     fn version(&self) -> zbus::Result<String>;
     fn focused_context(&self) -> zbus::Result<(bool, String, bool, bool, u32, u32)>;
-    fn arm(&self, keys: Vec<&str>, deadline_us: u64) -> zbus::Result<(bool, String)>;
+    fn focused_id(&self) -> zbus::Result<String>;
+    fn arm_in(
+        &self,
+        context: &str,
+        keys: Vec<&str>,
+        deadline_us: u64,
+    ) -> zbus::Result<(bool, String)>;
     fn begin_write(&self) -> zbus::Result<(u64, String)>;
     fn write_revision(&self, token: u64) -> zbus::Result<(u64, String)>;
     fn disarm(&self) -> zbus::Result<()>;
@@ -115,6 +125,15 @@ impl Addon {
         matches!(self.proxy.focused_context().await, Ok((true, ..)))
     }
 
+    /// The input context focused now, to arm with [`Addon::catch`] once the field in it
+    /// has been checked.
+    pub(crate) async fn focused_id(&self) -> PlatformResult<String> {
+        match self.proxy.focused_id().await {
+            Ok(context) if !context.is_empty() => Ok(context),
+            _ => Err(PlatformError::Unsupported),
+        }
+    }
+
     pub(crate) async fn begin_write(&self) -> PlatformResult<u64> {
         write_value(self.proxy.begin_write().await)
     }
@@ -151,10 +170,13 @@ impl Addon {
         }
     }
 
-    /// Catch these keys in the focused input context until the stream is dropped,
-    /// the context loses focus, the deadline passes, or the add-on goes away.
+    /// Catch these keys in `context`, while it has the focus, until the stream is dropped,
+    /// it loses focus, the deadline passes, or the add-on goes away. Arming is the last
+    /// thing this does: once it succeeds, every key the add-on keeps comes out of the
+    /// stream.
     pub(crate) async fn catch(
         &self,
+        context: &str,
         keys: &[CaughtKey],
         deadline: Option<Instant>,
     ) -> PlatformResult<EventStream<CaughtKey>> {
@@ -170,10 +192,18 @@ impl Addon {
             .await
             .map_err(unavailable)?;
         let owner = dbus
-            .get_name_owner(addon_name.clone())
+            .get_name_owner(addon_name)
             .await
             .map_err(|_| PlatformError::Unsupported)?;
         let names = keys.iter().map(|key| wire_name(*key)).collect();
+        let deadline = match deadline {
+            Some(deadline) if keys.contains(&CaughtKey::Undo) => {
+                deadline.checked_sub(UNDO_LEASE_MARGIN)
+            }
+            deadline => deadline,
+        };
+        // A restarted add-on does not know this context and refuses it.
+        let context = context.to_owned();
 
         let serial = self.serial.clone().lock_owned().await;
         let guard = Release {
@@ -189,7 +219,11 @@ impl Addon {
             let _serial = serial;
             if !ready.is_closed() {
                 let result = async {
-                    match guard.proxy.arm(names, deadline_us(deadline)?).await {
+                    match guard
+                        .proxy
+                        .arm_in(&context, names, deadline_us(deadline)?)
+                        .await
+                    {
                         Ok((true, _)) => Ok(guard),
                         Ok((false, _)) | Err(_) => Err(PlatformError::Unsupported),
                     }
@@ -199,13 +233,6 @@ impl Addon {
             }
         });
         let guard = result.await.map_err(|_| PlatformError::Unavailable)??;
-        let current_owner = dbus
-            .get_name_owner(addon_name)
-            .await
-            .map_err(|_| PlatformError::Unsupported)?;
-        if current_owner != owner {
-            return Err(PlatformError::Unsupported);
-        }
         let lost_owner = owner_changed
             .filter_map(move |signal| {
                 let owner = owner.clone();
@@ -218,19 +245,23 @@ impl Addon {
                 }
             })
             .boxed();
-        let ended = futures::stream::select(disarmed.map(|_| ()), lost_owner).into_future();
-        Ok(caught
-            .filter_map(|signal| async move {
-                let args = signal.args().ok()?;
-                parse(args.key())
-            })
-            .take_until(ended)
-            .map(move |key| {
-                // The stream owns the arming and drops it with the stream.
-                let _armed = &guard;
-                key
-            })
-            .boxed())
+        let caught = caught.filter_map(|signal| async move {
+            let args = signal.args().ok()?;
+            parse(args.key()).map(Some)
+        });
+        let ended = futures::stream::select(disarmed.map(|_| ()), lost_owner).map(|()| None);
+        // A key the add-on kept before it let go comes out first, never lost to the end.
+        Ok(
+            futures::stream::select_with_strategy(caught, ended, |_: &mut ()| PollNext::Left)
+                .take_while(|key| futures::future::ready(key.is_some()))
+                .filter_map(futures::future::ready)
+                .map(move |key| {
+                    // The stream owns the arming and drops it with the stream.
+                    let _armed = &guard;
+                    key
+                })
+                .boxed(),
+        )
     }
 }
 
@@ -367,6 +398,8 @@ mod tests {
         disarms: usize,
         refuse: bool,
         arm_reply: Option<tokio::sync::oneshot::Receiver<()>>,
+        context: String,
+        lease_us: u64,
     }
 
     struct FakeAddon(Arc<Mutex<FakeState>>);
@@ -382,12 +415,29 @@ mod tests {
             (focused, "fake".into(), focused, false, 0, 0)
         }
 
-        async fn arm(&self, keys: Vec<String>, _deadline_us: u64) -> (bool, String) {
+        fn focused_id(&self) -> String {
+            let state = self.0.lock().unwrap();
+            match state.refuse {
+                true => String::new(),
+                false => format!("context{}", state.context),
+            }
+        }
+
+        async fn arm_in(
+            &self,
+            context: String,
+            keys: Vec<String>,
+            deadline_us: u64,
+        ) -> (bool, String) {
             let reply = {
                 let mut state = self.0.lock().unwrap();
                 if state.refuse {
                     return (false, "no focused input context".into());
                 }
+                if context != format!("context{}", state.context) {
+                    return (false, "focus changed".into());
+                }
+                state.lease_us = deadline_us;
                 state.arms += 1;
                 state.armed = Some(keys);
                 state.arm_reply.take()
@@ -450,7 +500,7 @@ mod tests {
         assert!(addon.can_catch().await);
 
         let mut keys = addon
-            .catch(&[CaughtKey::Undo, CaughtKey::Escape], None)
+            .catch("context", &[CaughtKey::Undo, CaughtKey::Escape], None)
             .await
             .unwrap();
         assert_eq!(
@@ -473,7 +523,10 @@ mod tests {
         let (_server, state) = serve(&bus).await;
         let addon = Addon::connect(&bus.connection().await).await.unwrap();
 
-        let keys = addon.catch(&[CaughtKey::Undo], None).await.unwrap();
+        let keys = addon
+            .catch("context", &[CaughtKey::Undo], None)
+            .await
+            .unwrap();
         drop(keys);
         until(|| state.lock().unwrap().armed.is_none()).await;
         assert_eq!(state.lock().unwrap().disarms, 1);
@@ -488,7 +541,8 @@ mod tests {
         let addon = Addon::connect(&bus.connection().await).await.unwrap();
         let (reply, held) = tokio::sync::oneshot::channel();
         state.lock().unwrap().arm_reply = Some(held);
-        let catching = tokio::spawn(async move { addon.catch(&[CaughtKey::Undo], None).await });
+        let catching =
+            tokio::spawn(async move { addon.catch("context", &[CaughtKey::Undo], None).await });
         until(|| state.lock().unwrap().armed.is_some()).await;
 
         catching.abort();
@@ -505,8 +559,14 @@ mod tests {
         let (_server, state) = serve(&bus).await;
         let addon = Addon::connect(&bus.connection().await).await.unwrap();
 
-        let old = addon.catch(&[CaughtKey::Escape], None).await.unwrap();
-        let _new = addon.catch(&[CaughtKey::Undo], None).await.unwrap();
+        let old = addon
+            .catch("context", &[CaughtKey::Escape], None)
+            .await
+            .unwrap();
+        let _new = addon
+            .catch("context", &[CaughtKey::Undo], None)
+            .await
+            .unwrap();
         drop(old);
         tokio::time::sleep(Duration::from_millis(100)).await;
         let state = state.lock().unwrap();
@@ -522,7 +582,10 @@ mod tests {
         let (server, _state) = serve(&bus).await;
         let addon = Addon::connect(&bus.connection().await).await.unwrap();
 
-        let mut keys = addon.catch(&[CaughtKey::Undo], None).await.unwrap();
+        let mut keys = addon
+            .catch("context", &[CaughtKey::Undo], None)
+            .await
+            .unwrap();
         let emitter = SignalEmitter::new(&server, "/org/gram/Addon").unwrap();
         FakeAddon::disarmed(&emitter).await.unwrap();
         assert_eq!(keys.next().await, None);
@@ -536,7 +599,10 @@ mod tests {
         let (server, _state) = serve(&bus).await;
         let addon = Addon::connect(&bus.connection().await).await.unwrap();
 
-        let mut keys = addon.catch(&[CaughtKey::Enter], None).await.unwrap();
+        let mut keys = addon
+            .catch("context", &[CaughtKey::Enter], None)
+            .await
+            .unwrap();
         drop(server);
         let (_server2, _state2) = serve(&bus).await;
         let ended = tokio::time::timeout(Duration::from_secs(2), keys.next())
@@ -556,7 +622,7 @@ mod tests {
 
         assert!(!addon.can_catch().await);
         assert!(matches!(
-            addon.catch(&[CaughtKey::Undo], None).await,
+            addon.catch("context", &[CaughtKey::Undo], None).await,
             Err(PlatformError::Unsupported)
         ));
     }
@@ -571,9 +637,82 @@ mod tests {
         assert_eq!(addon.version().await, None);
         assert!(!addon.can_catch().await);
         assert!(matches!(
-            addon.catch(&[CaughtKey::Undo], None).await,
+            addon.catch("context", &[CaughtKey::Undo], None).await,
             Err(PlatformError::Unsupported)
         ));
+    }
+
+    #[tokio::test]
+    async fn a_context_that_lost_the_focus_is_not_armed() {
+        let Some(bus) = PrivateBus::start() else {
+            return;
+        };
+        let (_server, state) = serve(&bus).await;
+        let addon = Addon::connect(&bus.connection().await).await.unwrap();
+        let checked = addon.focused_id().await.unwrap();
+
+        state.lock().unwrap().context = "moved".into();
+
+        assert!(matches!(
+            addon.catch(&checked, &[CaughtKey::Undo], None).await,
+            Err(PlatformError::Unsupported)
+        ));
+        assert_eq!(state.lock().unwrap().arms, 0);
+    }
+
+    #[tokio::test]
+    async fn a_key_kept_while_the_arm_reply_is_late_still_comes_out_before_the_end() {
+        let Some(bus) = PrivateBus::start() else {
+            return;
+        };
+        let (server, state) = serve(&bus).await;
+        let addon = Addon::connect(&bus.connection().await).await.unwrap();
+        let (reply, held) = tokio::sync::oneshot::channel();
+        state.lock().unwrap().arm_reply = Some(held);
+        let catching =
+            tokio::spawn(async move { addon.catch("context", &[CaughtKey::Undo], None).await });
+        until(|| state.lock().unwrap().armed.is_some()).await;
+
+        // The add-on intercepts already: it keeps a key and lets go, then answers.
+        emit_key(&server, "undo").await;
+        let emitter = SignalEmitter::new(&server, "/org/gram/Addon").unwrap();
+        FakeAddon::disarmed(&emitter).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        reply.send(()).unwrap();
+
+        let mut keys = catching.await.unwrap().unwrap();
+        assert_eq!(keys.next().await, Some(CaughtKey::Undo));
+        assert_eq!(keys.next().await, None);
+    }
+
+    #[tokio::test]
+    async fn the_add_on_lets_go_of_undo_before_its_window_closes() {
+        let Some(bus) = PrivateBus::start() else {
+            return;
+        };
+        let (_server, state) = serve(&bus).await;
+        let addon = Addon::connect(&bus.connection().await).await.unwrap();
+        let deadline = Instant::now() + Duration::from_secs(4);
+
+        let mut leases = Vec::new();
+        for keys in [CaughtKey::Escape, CaughtKey::Undo] {
+            let _held = addon
+                .catch("context", &[keys], Some(deadline))
+                .await
+                .unwrap();
+            leases.push(state.lock().unwrap().lease_us);
+        }
+
+        // The two arm calls sample the clocks at different times, so allow some drift.
+        let earlier = Duration::from_micros(leases[0] - leases[1]);
+        assert!(
+            earlier > UNDO_LEASE_MARGIN - Duration::from_millis(50),
+            "{earlier:?}"
+        );
+        assert!(
+            earlier < UNDO_LEASE_MARGIN + Duration::from_millis(50),
+            "{earlier:?}"
+        );
     }
 
     #[test]

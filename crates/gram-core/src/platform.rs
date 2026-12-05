@@ -4,7 +4,7 @@ use std::{fmt, future::Future, ops::Range, path::PathBuf, time::Instant};
 
 use futures::stream::BoxStream;
 
-use crate::Correction;
+use crate::{Correction, HotkeyPolicy};
 
 pub type PlatformResult<T> = Result<T, PlatformError>;
 pub type EventStream<T> = BoxStream<'static, T>;
@@ -86,6 +86,12 @@ pub struct FieldId(pub String);
 pub struct AppIdentity {
     pub id: String,
     pub name: String,
+}
+
+/// An app whose launcher can turn on Text access at the next launch.
+pub struct TextAccessApp {
+    pub app: AppIdentity,
+    pub launcher_ready: bool,
 }
 
 /// Adapter-supplied log metadata for a field. The app ID and toolkit identify the host.
@@ -250,6 +256,19 @@ pub enum Trigger {
     Rewrite,
 }
 
+impl Trigger {
+    pub const ALL: [Self; 3] = [Self::Fix, Self::Review, Self::Rewrite];
+
+    /// The name Settings shows.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Fix => "Fix",
+            Self::Review => "Review",
+            Self::Rewrite => "Rewrite",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CaughtKey {
     Enter,
@@ -351,7 +370,12 @@ pub trait PlatformAdapter: Send + Sync {
 
     // Keys
 
+    /// This desktop's default shortcuts and the chords gram must not bind on it.
+    fn hotkey_policy(&self) -> HotkeyPolicy;
     fn bind_label(&self, trigger: Trigger) -> impl Future<Output = PlatformResult<String>> + Send;
+    /// The key chord that undoes the last Apply, as the platform labels it: `Ctrl+Z` on
+    /// Linux, `Cmd+Z` on macOS. The add-on catches the same key as [`CaughtKey::Undo`].
+    fn undo_label(&self) -> String;
     fn can_catch_keys(&self, field: &FieldId) -> impl Future<Output = PlatformResult<bool>> + Send;
     /// Catch only these keys while the stream is open, the field has focus,
     /// and the optional deadline has not passed.
@@ -366,6 +390,11 @@ pub trait PlatformAdapter: Send + Sync {
 
     /// Identify the focused app without inspecting its fields.
     fn focused_app(&self) -> impl Future<Output = PlatformResult<Option<AppIdentity>>> + Send;
+    /// Look up setup help for a focused app that has no accessibility tree.
+    /// On-request flows call this only after a trigger cannot find a field.
+    fn text_access_app(&self) -> impl Future<Output = Option<TextAccessApp>> + Send {
+        async { None }
+    }
     /// Identify the focused app and field together, using metadata only.
     fn focus(&self) -> impl Future<Output = PlatformResult<Option<Focus>>> + Send;
     /// The apps with an open window, each once, for the user to pick one for the Blocklist.
@@ -446,8 +475,14 @@ impl<P: PlatformAdapter> PlatformAdapter for std::sync::Arc<P> {
     fn reset_setup(&self, id: &str) -> impl Future<Output = Result<(), SetupError>> + Send {
         (**self).reset_setup(id)
     }
+    fn hotkey_policy(&self) -> HotkeyPolicy {
+        (**self).hotkey_policy()
+    }
     fn bind_label(&self, trigger: Trigger) -> impl Future<Output = PlatformResult<String>> + Send {
         (**self).bind_label(trigger)
+    }
+    fn undo_label(&self) -> String {
+        (**self).undo_label()
     }
     fn can_catch_keys(&self, field: &FieldId) -> impl Future<Output = PlatformResult<bool>> + Send {
         (**self).can_catch_keys(field)
@@ -462,6 +497,9 @@ impl<P: PlatformAdapter> PlatformAdapter for std::sync::Arc<P> {
     }
     fn focused_app(&self) -> impl Future<Output = PlatformResult<Option<AppIdentity>>> + Send {
         (**self).focused_app()
+    }
+    fn text_access_app(&self) -> impl Future<Output = Option<TextAccessApp>> + Send {
+        (**self).text_access_app()
     }
     fn focus(&self) -> impl Future<Output = PlatformResult<Option<Focus>>> + Send {
         (**self).focus()

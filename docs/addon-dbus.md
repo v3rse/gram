@@ -7,7 +7,7 @@ Source: `addon/gram.cpp`. Client: `crates/gram-linux/src/addon.rs`.
 ## What it does
 
 * **Reports** whether gram's keys can be caught in the focused field. The daemon can also ask for the frontend and selection range.
-* **Catches** the armed keys in the input context that was focused when the daemon armed them, and only there. Each caught key goes to the daemon as a signal. The app never sees it.
+* **Catches** the armed keys in the input context the daemon armed, and only there. Each caught key goes to the daemon as a signal. The app never sees it.
 * **Writes text** the daemon sends, one edit at a time, after the focused context's surrounding text matches the expected window.
 * **Passes everything else through.** With nothing armed, the add-on touches no key. A key that is not armed, or a key in another input context, goes to the app as usual.
 * **Refuses password and sensitive fields.** An input context flagged `PasswordOrSensitive` is never armed.
@@ -31,17 +31,19 @@ The selection report carries no field text. Reading goes through AT-SPI. Replaci
 | `Version` | – | `s` | The add-on version, for example `0.2.0`. It is the text of `addon/VERSION`. |
 | `CanCatch` | – | `b` | Whether the add-on can catch keys in the focused input context. |
 | `FocusedContext` | – | `(bsbbuu)` | Whether keys can be caught, frontend name or refusal reason, whether a context is present, whether selection offsets are available, and the start and end offsets. |
+| `FocusedId` | – | `s` | A name for the focused input context, for `ArmIn`. Empty when keys cannot be caught in it or the caller is not the daemon. |
+| `ArmIn` | `s` context, `as` key names, `t` deadline | `(bs)` | As `Arm`, but only if that context still has the focus; otherwise `false` and `focus changed`. The daemon uses this one. |
 | `Arm` | `as` key names, `t` deadline | `(bs)` | Replace the daemon's capture with these keys in the focused input context. Returns `true` and the frontend name on success, or `false` and a refusal reason. An empty list clears capture and checks the context. |
 | `BeginWrite` | – | `(ts)` | Bind a write token to the focused safe context. Returns the token and an empty reason, or zero and a refusal reason. |
 | `WriteRevision` | `t` token | `(ts)` | Return the latest revision of the surrounding text for the token. Zero means the write was interrupted or the context is unsafe. |
 | `GuardedCommit` | `ttuuuuss` | `(bs)` | Token, minimum revision, field character count, window start, edit start and end, expected text window, and replacement. Returns whether the add-on sent the edit and, if it did not, the reason. |
 | `Disarm` | – | – | Release the caller's keys. Ignored if another caller armed them. |
 
-Only the current owner of `org.gram.Gram` can use `Arm`, `BeginWrite`, `WriteRevision` and `GuardedCommit`, and read `FocusedContext` metadata. The add-on checks the owner with `GetNameOwner` and watches for `NameOwnerChanged`.
+Only the current owner of `org.gram.Gram` can use `Arm`, `ArmIn`, `FocusedId`, `BeginWrite`, `WriteRevision` and `GuardedCommit`, and read `FocusedContext` metadata. The add-on checks the owner with `GetNameOwner` and watches for `NameOwnerChanged`.
 
 Selection offsets count Unicode characters from the start of the surrounding text that the frontend last sent to fcitx5. Equal offsets mark the caret, though GTK3 reports only the caret via fcitx5 (so equal offsets there do not distinguish a selection from a caret). If the context lacks valid surrounding text, the availability flag is false and both offsets are zero. Password and sensitive contexts report presence and a refusal reason only.
 
-The add-on cancels a write token on a key press, focus loss, a new write, or loss of the daemon bus name. Before selection, gram checks that the context has neither inline nor input-panel composition. If gram moves the selection, the add-on waits for a new surrounding-text revision. It compares the confirmed selection and overlapping field text before sending the edit; when AT-SPI represents inline rich-text child elements as `U+FFFC`, the add-on compares the contiguous non-`U+FFFC` segment around the edit aligned at the selection and refuses to overwrite `U+FFFC`. When AT-SPI exposes one block child (`<p>` or `<div>`) of a multi-block `contenteditable` editor while `SurroundingText` sends the whole editor separated by `\n`, the add-on matches the block aligned at the selection only when the block's unclipped edges sit on `\n` boundaries (an edge clipped by the ~4 KiB surrounding-text window or a truncated AT-SPI window is exempt). For a deletion, gram puts the caret at the end of the range and the add-on sends one request to delete the characters before it.
+The add-on cancels a write token on a key press, focus loss, a new write, or loss of the daemon bus name. Before selection, gram checks that the context has neither inline nor input-panel composition. If gram moves the selection, the add-on waits for a new surrounding-text revision. It compares the confirmed selection and overlapping field text before sending the edit. When AT-SPI represents inline rich-text child elements as `U+FFFC`, the add-on compares the contiguous non-`U+FFFC` segment around the edit aligned at the selection and refuses to overwrite `U+FFFC`. When Rust joins supported paragraph child blocks (`<p>` or `<div>`) of a `contenteditable` editor into one bounded read while `SurroundingText` sends the whole editor separated by `\n`, the commit carries the projected text of the block that owns the edit. The add-on matches that block aligned at the selection only when the block's unclipped edges sit on `\n` boundaries (an edge clipped by the ~4 KiB surrounding-text window or a truncated AT-SPI window is exempt). For a deletion, gram puts the caret at the end of the range and the add-on sends one request to delete the characters before it.
 
 The deadline is an absolute `CLOCK_MONOTONIC` timestamp in microseconds. Zero means no time limit. If the deadline has passed, `Arm` refuses the request. The add-on checks the deadline before handling each key, so it passes keys through even if the daemon stalls.
 
@@ -51,7 +53,9 @@ The deadline is an absolute `CLOCK_MONOTONIC` timestamp in microseconds. Zero me
 
 `WriteRevision` returns the latest surrounding-text revision for that token. A key press in the context, focus loss, another `BeginWrite`, a different caller, or loss of the daemon bus name cancels the token. The reason is then `write interrupted`, or one of the context reasons above.
 
-`GuardedCommit` sends one edit. An empty replacement is a deletion: the caret must sit at the end of the range, and the add-on calls `deleteSurroundingText` once. Any other replacement is one `commitString`. The expected window and the replacement are each at most 64 KiB. A longer string, or an edit whose start is past its end, is `invalid edit`. The add-on sends the edit only when the token is still valid, the surrounding-text revision is at least the minimum and newer than the last commit on this token, and the overlapping field text matches (or, when `expected` contains `U+FFFC` placeholders for rich-text child elements, the edit does not touch `U+FFFC` and the contiguous non-`U+FFFC` segment around the edit matches the surrounding text around the selection; or, when `expected` is a single block child of a multi-block `contenteditable` editor, the block matches the surrounding text around the selection on `\n` boundaries for unclipped edges). Otherwise the reason is `surrounding text pending`. Neither the expected text nor the replacement is logged.
+`GuardedCommit` sends one edit. For a deletion with an empty replacement, the caret sits at the end of the range and the add-on calls `deleteSurroundingText` once. Any other replacement is one `commitString`. The expected window and the replacement are each at most 64 KiB. A longer string or a reversed range returns `invalid edit`.
+
+To send the edit, the add-on needs a valid write token and a surrounding-text revision at least as recent as the minimum and newer than its last commit. The overlapping text must match. With `U+FFFC` placeholders, the add-on compares the contiguous text around the edit and refuses to overwrite a placeholder. With a projected paragraph block, the add-on compares that block against the surrounding text at the selection and checks unclipped edges for newline boundaries. gram refuses edits across block boundaries before calling `GuardedCommit`. If the selection and surrounding text do not match, the add-on returns `surrounding text pending`. The add-on logs neither the expected text nor the replacement.
 
 The daemon selects through AT-SPI first. It retries `surrounding text pending` for about one second, while the frontend confirms the new selection, and then reports "Text changed".
 
@@ -79,15 +83,15 @@ Modifiers must match exactly: `Ctrl+Enter` is not `enter`.
 ### Order of events
 
 1. The daemon subscribes to `KeyCaught` and `Disarmed`.
-2. The daemon calls `Arm` while a surface is open. It checks that the same window and field are still focused before and after the call.
+2. While a surface is open, the daemon reads `FocusedId`, checks that the same window and field are still focused, and then calls `ArmIn` with that context. Arming is its last step: nothing that can fail or stall comes after it, so every key the add-on keeps reaches gram, even one sent before the daemon has read the reply.
 3. The user presses an armed key. The add-on sends `KeyCaught` and, only if the send reached the bus, keeps the key from the app.
 4. The daemon calls `Disarm` when the surface closes or when an in-flight `Arm` call is canceled.
 
-For Apply-and-undo, the daemon sets the deadline to four seconds after showing the flash. For Review, it arms `enter`, `shift-enter` and `escape` for 60 seconds and arms them again after every accept or skip. See `docs/review.md`. The change card lists as many Corrections as fit. If space runs out, the last available row shows `+N more`.
+For Apply-and-undo, the undo window is four seconds from the end of the write, and the daemon arms `undo` with a deadline 250 ms before that window closes. A key the add-on keeps therefore reaches gram in time, and gram undoes any `undo` key it receives while it still has the Undo. Later presses go to the app. If the reply to `ArmIn` itself arrives after the window, gram takes the capsule away and still listens for 500 ms for a key kept earlier. For Review, it arms `enter`, `shift-enter` and `escape` for 60 seconds and arms them again after every accept or skip. See `docs/review.md`. The change card lists as many Corrections as fit. If space runs out, the last available row shows `+N more`.
 
 ## Versions
 
-`Version` is the single source of the add-on version. `addon/VERSION` feeds both the C++ build and `gram_linux::expected_addon_version()`. The daemon reads the running add-on with `LinuxPlatform::addon_version()` and compares the two at startup. A missing add-on answers `None` and does not show the update notice. When a version is present and it differs, gram shows "gram was updated. Press Super+. to finish". Raise the version whenever the add-on's behaviour changes: an installed add-on with the same version is taken for current.
+`Version` is the single source of the add-on version. `addon/VERSION` feeds both the C++ build and `gram_linux::expected_addon_version()`. The daemon reads the running add-on with `LinuxPlatform::addon_version()` and compares the two at startup. A missing add-on answers `None` and does not show the update notice. When a version is present and it differs, gram shows "gram was updated. Press <Fix shortcut> to finish", naming the user's configured Fix shortcut (`Super+.` by default). Raise the version whenever the add-on's behaviour changes: an installed add-on with the same version is taken for current.
 
 Change the number when the D-Bus interface or its meaning changes. A breaking interface change also needs a new interface name.
 
@@ -119,5 +123,5 @@ Do not install the add-on into `/usr/lib/fcitx5`.
 ## Testing
 
 * `cargo test -p gram-linux` runs the client against a fake add-on on a private bus. With the built add-on and fcitx5 installed, it also tests the real add-on on a private bus. The two composition cases use fcitx5 Pinyin.
-* `cargo test -p gram-linux` also runs the real add-on in a private fcitx5 (no compositor, no desktop) when the add-on is built under `target/addon` or `GRAM_ADDON_BUILD`. It checks `BeginWrite`, `WriteRevision` and `GuardedCommit` against fcitx5's own D-Bus input-context API: a replacement, a deletion, an insertion at the caret, a pending surrounding-text window, a late selection, password fields and unauthorized callers.
+* `cargo test -p gram-linux` also runs the real add-on in a private fcitx5 (no compositor, no desktop) when the add-on is built under `target/addon` or `GRAM_ADDON_BUILD`. It checks that `ArmIn` arms only the context `FocusedId` named, and only for the daemon. It checks `BeginWrite`, `WriteRevision` and `GuardedCommit` against fcitx5's own D-Bus input-context API: a replacement, a deletion, an insertion at the caret, a pending surrounding-text window, a late selection, password fields and unauthorized callers.
 * `scripts/check-addon.sh target/debug/gram` loads the add-on in a private nested session. It checks that an unauthorized caller cannot arm keys. It also checks that Ctrl+Z reaches the app after the deadline, even when the daemon is paused.

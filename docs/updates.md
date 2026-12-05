@@ -91,8 +91,10 @@ The Rewrite runtime is separate. It stays in `rewrite/runtime/llama-b12867-vulka
 On start, gram reads the loaded add-on's version. When that version is present and is not the one this gram was built with, gram shows:
 
 ```
-gram was updated. Press Super+. to finish
+gram was updated. Press <Fix shortcut> to finish
 ```
+
+`<Fix shortcut>` is the user's configured Fix shortcut (`Super+.` by default).
 
 A missing add-on does not show that notice. Setup reports a missing add-on on its own.
 

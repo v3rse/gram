@@ -10,8 +10,8 @@ use futures::{FutureExt, channel::mpsc};
 use gram_core::platform::{FieldGeometry, ScreenRect};
 use gram_core::testing::{FakeClock, FakeCorrector, FakeField, FakePlatformAdapter};
 use gram_core::{
-    CaughtKey, Clock, Command, Config, Core, Correction, CorrectionError, Notice, ReviewCard,
-    ReviewMark, SurfaceError, SurfaceFrame, SurfaceState, Trigger, review_steps,
+    CaughtKey, Chord, Clock, Command, Config, Core, Correction, CorrectionError, Notice,
+    ReviewCard, ReviewMark, SurfaceError, SurfaceFrame, SurfaceState, Trigger, review_steps,
 };
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -292,7 +292,10 @@ fn the_final_card_lists_only_accepted_changes_and_counts_skipped() {
         ctl.press(CaughtKey::Enter);
         ctl.press(CaughtKey::ShiftEnter);
         ctl.press(CaughtKey::Enter);
-        assert_eq!(ctl.last().label().as_deref(), Some("2 fixed · 1 skipped"));
+        assert_eq!(
+            ctl.last().capsule_label().as_deref(),
+            Some("2 fixed · 1 skipped · Ctrl+Z undo")
+        );
     });
     let Some(SurfaceState::Applied {
         changes,
@@ -313,13 +316,32 @@ fn the_final_card_lists_only_accepted_changes_and_counts_skipped() {
 }
 
 #[test]
+fn a_finished_review_uses_the_platform_undo_label() {
+    let adapter = FakePlatformAdapter::new(field(TEXT));
+    adapter.set_undo_label("Cmd+Z");
+    session_on(adapter, three(), |ctl| {
+        ctl.trigger(Trigger::Review);
+        ctl.press(CaughtKey::Enter);
+        ctl.press(CaughtKey::ShiftEnter);
+        ctl.press(CaughtKey::Enter);
+        assert_eq!(
+            ctl.last().capsule_label().as_deref(),
+            Some("2 fixed · 1 skipped · Cmd+Z undo")
+        );
+    });
+}
+
+#[test]
 fn accepting_everything_reads_like_apply() {
     session(field(TEXT), three(), |ctl| {
         ctl.trigger(Trigger::Review);
         for _ in 0..3 {
             ctl.press(CaughtKey::Enter);
         }
-        assert_eq!(ctl.last().label().as_deref(), Some("3 fixed"));
+        assert_eq!(
+            ctl.last().capsule_label().as_deref(),
+            Some("3 fixed · Ctrl+Z undo")
+        );
         assert_eq!(ctl.text(), "the dog is running and the cat sleep");
     });
 }
@@ -496,7 +518,7 @@ fn review_ends_when_the_user_leaves_it_alone_past_the_lease() {
 }
 
 #[test]
-fn the_busy_strip_keeps_esc_on_a_lease_too() {
+fn the_busy_orb_keeps_esc_on_a_lease_too() {
     use gram_core::testing::TimedCorrection;
     let clock = FakeClock::default();
     let adapter = FakePlatformAdapter::new(field(TEXT));
@@ -514,9 +536,54 @@ fn the_busy_strip_keeps_esc_on_a_lease_too() {
         .unbounded_send(Command::Trigger(Trigger::Review))
         .unwrap();
     assert!(run.as_mut().now_or_never().is_none());
-    let (keys, deadline) = adapter.key_lease().expect("Esc is caught under the strip");
+    let (keys, deadline) = adapter.key_lease().expect("Esc is caught under the orb");
     assert_eq!(keys, [CaughtKey::Escape]);
     assert!(deadline.is_some());
+}
+
+#[test]
+fn the_undo_cue_leaves_when_key_capture_cannot_be_restored() {
+    session(field(TEXT), three(), |ctl| {
+        ctl.trigger(Trigger::Review);
+        for _ in 0..3 {
+            ctl.press(CaughtKey::Enter);
+        }
+        assert_eq!(
+            ctl.last().capsule_label().as_deref(),
+            Some("3 fixed · Ctrl+Z undo")
+        );
+
+        ctl.adapter.set_can_catch_keys(false);
+        ctl.adapter.drop_key_capture();
+        ctl.advance(Duration::ZERO);
+
+        assert_eq!(ctl.last().capsule_label().as_deref(), Some("3 fixed"));
+        ctl.advance(4 * SECOND);
+        assert_eq!(ctl.last(), SurfaceState::Idle);
+    });
+}
+
+#[test]
+fn the_undo_cue_returns_when_key_capture_is_restored() {
+    let surfaces = session(field(TEXT), three(), |ctl| {
+        ctl.trigger(Trigger::Review);
+        for _ in 0..3 {
+            ctl.press(CaughtKey::Enter);
+        }
+        ctl.adapter.drop_key_capture();
+        ctl.advance(Duration::ZERO);
+
+        assert!(ctl.adapter.key_lease().is_some(), "caught again");
+    });
+    let cues: Vec<_> = surfaces
+        .iter()
+        .filter_map(|surface| match surface {
+            SurfaceState::Applied { undo_key, .. } => Some(undo_key.is_some()),
+            _ => None,
+        })
+        .collect();
+    // Shown, held, lost, held again.
+    assert_eq!(cues, [false, true, false, true]);
 }
 
 #[test]
@@ -542,7 +609,11 @@ fn without_key_catching_the_trigger_keys_accept_and_skip() {
 
         ctl.trigger(Trigger::Fix);
         assert_eq!(ctl.text(), "the dog is runing and the cat sleep");
-        assert_eq!(ctl.last().label().as_deref(), Some("2 fixed · 1 skipped"));
+        // gram holds no undo key here, so the capsule offers none.
+        assert_eq!(
+            ctl.last().capsule_label().as_deref(),
+            Some("2 fixed · 1 skipped")
+        );
     });
 }
 
@@ -564,6 +635,22 @@ fn the_fallback_card_shows_the_keys_the_platform_reports() {
 }
 
 #[test]
+fn the_fallback_card_shows_the_configured_keys_when_the_platform_reports_none() {
+    let mut no_catch = field(TEXT);
+    no_catch.can_catch_keys = false;
+    session(no_catch, three(), |ctl| {
+        let mut config = Config::default();
+        config
+            .hotkeys
+            .set(Trigger::Fix, Chord::parse("Super+Alt+G").unwrap());
+        ctl.send(Command::ConfigChanged(config));
+        ctl.trigger(Trigger::Review);
+        assert_eq!(ctl.card().keys.accept, "Super+Alt+G");
+        assert_eq!(ctl.card().keys.skip, "Super+Shift+.");
+    });
+}
+
+#[test]
 fn the_fallback_still_ends_by_itself_and_leaves_the_text_alone() {
     let mut no_catch = field(TEXT);
     no_catch.can_catch_keys = false;
@@ -580,7 +667,10 @@ fn a_new_trigger_key_still_starts_a_fix_where_keys_are_caught() {
     session(field(TEXT), three(), |ctl| {
         ctl.trigger(Trigger::Review);
         ctl.trigger(Trigger::Fix);
-        assert_eq!(ctl.last().label().as_deref(), Some("3 fixed"));
+        assert_eq!(
+            ctl.last().capsule_label().as_deref(),
+            Some("3 fixed · Ctrl+Z undo")
+        );
         assert_eq!(ctl.text(), "the dog is running and the cat sleep");
     });
 }
@@ -901,7 +991,10 @@ fn review_asks_once_about_an_article_and_its_word_and_writes_them_together() {
             "one guarded replace for the pair"
         );
         ctl.press(CaughtKey::ShiftEnter);
-        assert_eq!(ctl.last().label().as_deref(), Some("1 fixed · 1 skipped"));
+        assert_eq!(
+            ctl.last().capsule_label().as_deref(),
+            Some("1 fixed · 1 skipped · Ctrl+Z undo")
+        );
         ctl.press(CaughtKey::Undo);
         assert_eq!(ctl.text(), "I saw a aple today and teh end");
     });
@@ -1019,7 +1112,7 @@ fn review_catches_enter_only_after_its_card_is_shown() {
         Some(&[CaughtKey::Enter, CaughtKey::ShiftEnter, CaughtKey::Escape][..]),
         "the card's keys are caught once it shows"
     );
-    // The strip's keys never include the answers.
+    // The orb's keys never include the answers.
     for (surface, keys) in &log {
         if matches!(surface, SurfaceState::Busy { .. }) {
             assert_eq!(
@@ -1055,7 +1148,7 @@ fn a_fix_trigger_after_the_lease_is_a_fresh_fix_not_an_answer() {
         ctl.trigger(Trigger::Review);
         ctl.clock.advance(60 * SECOND);
         ctl.trigger(Trigger::Fix);
-        assert_eq!(ctl.last().label().as_deref(), Some("3 fixed"));
+        assert_eq!(ctl.last().capsule_label().as_deref(), Some("3 fixed"));
         assert_eq!(ctl.text(), "the dog is running and the cat sleep");
     });
 }
@@ -1174,7 +1267,14 @@ fn a_fix_at_the_lease_deadline_is_not_answered_by_the_old_cards_dismissal() {
                 "catches_keys={catches_keys}: {after:?}"
             );
             assert_eq!(after.first(), Some(&SurfaceState::Busy { placement: None }));
-            assert_eq!(ctl.last().label().as_deref(), Some("3 fixed"));
+            assert_eq!(
+                ctl.last().capsule_label().as_deref(),
+                Some(if catches_keys {
+                    "3 fixed · Ctrl+Z undo"
+                } else {
+                    "3 fixed"
+                })
+            );
         });
     }
 }
@@ -1184,8 +1284,8 @@ fn enter_goes_to_the_app_until_the_shell_has_drawn_the_card() {
     session(field(TEXT), three(), |ctl| {
         ctl.trigger(Trigger::Review);
         let card = ctl.card();
-        // Only the busy strip's Esc is held while the card is queued.
-        let (keys, _) = ctl.adapter.key_lease().expect("Esc under the strip");
+        // Only the busy orb's Esc is held while the card is queued.
+        let (keys, _) = ctl.adapter.key_lease().expect("Esc under the orb");
         assert_eq!(keys, [CaughtKey::Escape]);
         assert!(!ctl.adapter.press_key(CaughtKey::Enter));
         assert!(!ctl.adapter.press_key(CaughtKey::ShiftEnter));
@@ -1240,7 +1340,10 @@ fn focus_moving_during_the_key_check_leaves_no_fallback_card() {
         assert_eq!(ctl.last(), SurfaceState::Idle);
         // The next Fix belongs to the new field, not to a card for the old one.
         ctl.trigger(Trigger::Fix);
-        assert_eq!(ctl.last().label().as_deref(), Some("3 fixed"));
+        assert_eq!(
+            ctl.last().capsule_label().as_deref(),
+            Some("3 fixed · Ctrl+Z undo")
+        );
         assert_eq!(ctl.text(), "the dog is running and the cat sleep");
     });
     assert!(
@@ -1265,7 +1368,7 @@ fn a_fix_queued_ahead_of_the_focus_event_does_not_answer_the_old_card() {
         ctl.trigger(Trigger::Fix);
         let after = ctl.surfaces.lock().unwrap()[before..].to_vec();
         assert!(!after.contains(&SurfaceState::Idle), "{after:?}");
-        assert_eq!(ctl.last().label().as_deref(), Some("3 fixed"));
+        assert_eq!(ctl.last().capsule_label().as_deref(), Some("3 fixed"));
         assert_eq!(ctl.text(), "the dog is running and the cat sleep");
     });
 }

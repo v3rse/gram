@@ -26,12 +26,13 @@ The reviewer is always from a different model family than the implementer.
 When a run fails because a provider is out of quota or rate-limited:
 
 1. Retry the same ticket on the next provider in its chain:
-   * Implementer and fixer: `codex` → `claudeAgent` `claude-sonnet-5-5` → `cursor` `claude-sonnet-5-5`.
-   * Reviewer, explorer and merger: `claudeAgent` → `muse` → `cursor` (`gemini-4-neon` for review).
-2. Keep the reviewer in a different family from that ticket's implementer. If a Claude model implemented the ticket, review it with `codex` or `muse`.
-3. `cursor` is billed per use. Use it only when the subscription providers are out.
-4. If every provider in a chain is out, stop starting new work. Let running subagents finish, post a status comment on the spec (GRAM-23) listing done, in-flight and waiting tickets, and schedule a resume with `schedule_task` a few hours later.
-5. Never fall back to a model the user hasn't listed, and never lower reasoning effort to save quota.
+   * Implementer and fixer: `codex` → `claudeAgent` `claude-sonnet-5-5` → `opencode` Go models (`opencode-go/deepseek-v4-pro`, `opencode-go/glm-5.4`).
+   * Reviewer, explorer and merger: `claudeAgent` → `opencode` `opencode-go/deepseek-v4-pro` or `opencode-go/glm-5.4` → `codex`.
+2. Keep the reviewer in a different family from that ticket's implementer. If a Claude model implemented the ticket, review it with `codex` or an OpenCode Go model.
+3. Never use `cursor` (Grok Build) or Grok models, even as a fallback. `muse` stays out of the chains while its billing is broken. OpenCode Go's limit is account-wide, so don't run more than two OpenCode jobs at once.
+4. A run that dies at a quota limit may be resumed by T3 on its own after the reset. Before starting a replacement on another provider, cancel the dead run with `task_cancel`, so one check doesn't produce two verdicts.
+5. If every provider in a chain is out, stop starting new work. Let running subagents finish, post a status comment on the spec (GRAM-23) listing done, in-flight and waiting tickets, and schedule a resume with `schedule_task` a few hours later.
+6. Never fall back to a model the user hasn't listed, and never lower reasoning effort to save quota.
 
 ## The desktop
 

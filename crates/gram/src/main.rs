@@ -24,8 +24,9 @@ use gram::{
 };
 use gram_core::{
     CORRECTION_INSTRUCTIONS, Clock, Command, Core, CorrectionEngine, CorrectionError,
-    CorrectionPipeline, CorrectionStream, Corrector, Dictionary, Notice, RewriteError, SetupMode,
-    SurfaceState, Trigger, UpdateReport, diff_llm_corrections,
+    CorrectionPipeline, CorrectionRequest, CorrectionStream, Corrector, Dictionary, Hotkeys,
+    Notice, PlatformAdapter, RewriteError, SetupMode, SurfaceState, Trigger, UpdateReport,
+    diff_llm_corrections,
     logline::{DiagnosticLog, EventCode, Field, Flow, Kind, Level, Outcome, ProviderId, Step},
 };
 use gram_linux::{KeyReader, LinuxPlatform, OmarchySetup};
@@ -224,9 +225,8 @@ fn map_rewrite_error(error: RewriteError) -> CorrectionError {
     match error {
         RewriteError::Timeout => CorrectionError::Timeout,
         RewriteError::BadOutput => CorrectionError::InvalidOutput,
-        RewriteError::Unavailable | RewriteError::Auth | RewriteError::RateLimited => {
-            CorrectionError::Unavailable
-        }
+        RewriteError::RateLimited => CorrectionError::RateLimited,
+        RewriteError::Unavailable | RewriteError::Auth => CorrectionError::Unavailable,
     }
 }
 
@@ -234,13 +234,50 @@ fn map_rewrite_error(error: RewriteError) -> CorrectionError {
 /// unbounded passage to a local or remote provider.
 const LLM_CORRECTION_INPUT_LIMIT: usize = 4_000;
 
+/// The engine, and for the Rewrite provider tier the Provider, model and endpoint.
+fn correction_source(config: &config::ValidatedConfig) -> String {
+    let engine = config.core.correction_engine;
+    if engine != CorrectionEngine::Provider {
+        return format!("{engine:?}");
+    }
+    let rewrite = &config.rewrite;
+    format!(
+        "{engine:?} {:?} {:?} {:?}",
+        rewrite.provider, rewrite.model, rewrite.endpoint
+    )
+}
+
 impl Corrector for RoutedCorrector {
+    fn source(&self) -> String {
+        correction_source(&self.config.get())
+    }
+
     fn correct<'a>(&'a self, text: &'a str) -> CorrectionStream<'a> {
         self.correct_for(text, Flow::Fix)
     }
 
     fn correct_for<'a>(&'a self, text: &'a str, flow: Flow) -> CorrectionStream<'a> {
-        let engine = self.config.get().core.correction_engine;
+        self.prepare(text, flow).corrections
+    }
+
+    fn prepare<'a>(&'a self, text: &'a str, flow: Flow) -> CorrectionRequest<'a> {
+        let config = self.config.get();
+        CorrectionRequest {
+            source: correction_source(&config),
+            corrections: self.answer(config, text, flow),
+        }
+    }
+}
+
+impl RoutedCorrector {
+    /// Corrections from the engine and Rewrite settings in this one reading of the config.
+    fn answer<'a>(
+        &'a self,
+        config: config::ValidatedConfig,
+        text: &'a str,
+        flow: Flow,
+    ) -> CorrectionStream<'a> {
+        let engine = config.core.correction_engine;
         match engine {
             CorrectionEngine::Fast => {
                 let level = if flow == Flow::AlwaysOn {
@@ -268,19 +305,13 @@ impl Corrector for RoutedCorrector {
                 let dictionary = self.fast.dictionary();
                 let input = text.to_owned();
                 let corrections = async_stream::stream! {
-                    let mut chunks = match engine {
-                        CorrectionEngine::LocalLlm => rewriter.complete_local_for(
-                            flow,
-                            input.clone(),
-                            CORRECTION_INSTRUCTIONS.into(),
-                        ),
-                        CorrectionEngine::Provider => rewriter.complete_configured_for(
-                            flow,
-                            input.clone(),
-                            CORRECTION_INSTRUCTIONS.into(),
-                        ),
-                        CorrectionEngine::Fast => unreachable!(),
-                    };
+                    let mut chunks = rewriter.correction(
+                        engine,
+                        config.rewrite,
+                        flow,
+                        input.clone(),
+                        CORRECTION_INSTRUCTIONS.into(),
+                    );
                     let mut output = String::new();
                     while let Some(chunk) = chunks.next().await {
                         match chunk {
@@ -334,8 +365,14 @@ async fn serve(
     let key_reader = platform.key_reader();
     // The core owns one handle; the Privacy page's window picker uses the other.
     let platform = Arc::new(platform);
+    // The key rows need the configured shortcuts before the watcher starts.
+    let policy = platform.hotkey_policy();
+    let configured = config::default_path()
+        .and_then(|path| config::load(&path).ok())
+        .unwrap_or_default();
     let view = Arc::new(Mutex::new(SettingsInfo {
-        keys: key_rows(&key_reader).await,
+        keys: key_rows(&key_reader, &policy.resolve(&configured.hotkeys)).await,
+        hotkey_policy: Some(policy),
         ..SettingsInfo::default()
     }));
     let shared_corrector = corrector.clone();
@@ -344,6 +381,9 @@ async fn serve(
         let status_corrector = shared_corrector.clone();
         let reload_corrector = shared_corrector.clone();
         let reload_log = log.clone();
+        // Read from the file, not the last good config: with a broken file at startup
+        // that would be the defaults, and Fix would replace the user's shortcuts.
+        let engine = engine.with_hotkeys(config::hotkey_source(config::default_path()));
         let engine = engine.with_assets(setup::AssetsStep::with_reload(
             move || status_corrector.current().is_available(),
             move || {
@@ -587,7 +627,8 @@ async fn serve(
         let shared_config = &shared_config;
         let setup_actions = setup_actions.as_ref();
         async move {
-            let keys = key_rows(key_reader).await;
+            let bound = config::bound_hotkeys(&shared_config.get().core);
+            let keys = key_rows(key_reader, &bound).await;
             {
                 let mut view = view.lock().unwrap();
                 view.keys = keys;
@@ -765,9 +806,10 @@ fn config_updates(
             .map_or_else(|| "unavailable".into(), |path| path.display().to_string());
         shell.set_settings_info(view.clone());
     }
+    let policy = platform.hotkey_policy();
     let mut watcher = path.map(|path| {
         let wakes = config::file_events(&path);
-        (ConfigWatcher::new(path), wakes)
+        (ConfigWatcher::new(path).with_hotkey_policy(policy), wakes)
     });
     let initial = watcher
         .as_mut()
@@ -866,6 +908,9 @@ fn publish_config_update(
     let command = match update {
         Update::Changed(config) => {
             view.config_error = None;
+            if view.config.hotkeys != config.hotkeys {
+                view.hotkeys_error = None;
+            }
             view.config = config.clone();
             dictionary.replace(config.dictionary.iter().cloned());
             Some(Command::ConfigChanged(config))
@@ -883,20 +928,20 @@ fn publish_config_update(
     command
 }
 
-/// Each gram key as the platform reports it. A key the platform cannot read shows as not set up.
-async fn key_rows(reader: &KeyReader) -> Vec<KeyInfo> {
-    let mut rows = Vec::new();
-    for trigger in [Trigger::Fix, Trigger::Review, Trigger::Rewrite] {
-        let label = reader.label(trigger).await.ok();
-        rows.push(KeyInfo {
-            name: keys::trigger_name(trigger).into(),
-            bind_line: label
-                .as_deref()
-                .and_then(|label| keys::bind_line(trigger, label)),
-            label,
-        });
-    }
-    rows
+/// Each gram key as the platform reports it.
+async fn key_rows(reader: &KeyReader, hotkeys: &Hotkeys) -> Vec<KeyInfo> {
+    let live = reader.labels().await;
+    Trigger::ALL
+        .into_iter()
+        .enumerate()
+        .map(|(index, trigger)| {
+            let live = live
+                .as_ref()
+                .map(|labels| labels[index].clone())
+                .map_err(|error| *error);
+            keys::info(trigger, hotkeys.get(trigger), live)
+        })
+        .collect()
 }
 
 async fn daemon() -> Result<(), String> {
@@ -1281,7 +1326,7 @@ mod tests {
         };
         let placement = SurfacePlacement {
             work_area: rect,
-            strip: None,
+            orb: None,
             capsule: rect,
             card_slot: gram_core::CardSlot {
                 right: 100.0,
@@ -1321,6 +1366,7 @@ mod tests {
             shown_at: std::time::Instant::now(),
             placement: None,
             card: None,
+            undo_key: Some("Ctrl+Z".into()),
         };
         assert_eq!(
             fix_outcome(&applied),
@@ -1505,6 +1551,66 @@ mod tests {
         assert_eq!(collect_daemon_result(&mut rx_err, &log), Err("boom".into()));
     }
 
+    #[test]
+    fn provider_rate_limit_remains_distinct_for_corrections() {
+        assert_eq!(
+            map_rewrite_error(RewriteError::RateLimited),
+            CorrectionError::RateLimited
+        );
+    }
+
+    #[tokio::test]
+    async fn a_prepared_correction_is_answered_by_the_settings_its_source_names() {
+        use futures::TryStreamExt;
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+        };
+
+        struct Unused;
+        impl Corrector for Unused {
+            fn correct<'a>(&'a self, _: &'a str) -> CorrectionStream<'a> {
+                panic!("the fast engine is not chosen");
+            }
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0_u8; 8192];
+            let _ = socket.read(&mut request).await.unwrap();
+            socket
+                .write_all(
+                    b"HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .unwrap();
+        });
+
+        let mut snap = config::ValidatedConfig::default();
+        snap.core.correction_engine = CorrectionEngine::Provider;
+        snap.rewrite.provider = gram_shell::RewriteChoice::LlamaCpp;
+        snap.rewrite.endpoint = format!("http://{addr}/v1");
+        snap.rewrite.model = "first-model".into();
+        let shared = SharedConfig::new(snap);
+        let rewriter = ConfiguredRewriter::from_snapshot(shared.clone(), None);
+        let fast = SharedCorrector::new(CorrectionPipeline::proofbird_only(Unused));
+        let routed = RoutedCorrector::new(fast, shared.clone(), rewriter);
+
+        let request = routed.prepare("teh dog", Flow::AlwaysOn);
+        assert_eq!(request.source, routed.source());
+
+        // The user picks another Provider before the request leaves.
+        let mut next = shared.get();
+        next.rewrite.provider = gram_shell::RewriteChoice::Local;
+        shared.set(next);
+        assert_ne!(request.source, routed.source());
+
+        let error = request.corrections.try_collect::<Vec<_>>().await;
+        assert_eq!(error, Err(CorrectionError::RateLimited));
+    }
+
     #[tokio::test]
     async fn routed_corrector_switches_between_fast_local_llm_and_provider() {
         use futures::TryStreamExt;
@@ -1611,6 +1717,10 @@ mod tests {
         let body = seen_body.lock().unwrap().clone();
         assert!(body.contains("strict copy editor"), "{body}");
         assert!(body.contains("\"temperature\":0.0"), "{body}");
+        let (_, json) = body.split_once("\r\n\r\n").unwrap();
+        let payload: serde_json::Value = serde_json::from_str(json).unwrap();
+        // A remote server also gets room for the model to think.
+        assert_eq!(payload["max_tokens"], 64 + input.len().div_ceil(2) + 8_192);
 
         // 4. Oversized input (> 4,000 bytes) is rejected before contacting the provider.
         let oversized = "a".repeat(LLM_CORRECTION_INPUT_LIMIT + 1);

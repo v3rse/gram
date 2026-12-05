@@ -20,8 +20,12 @@ use atspi_proxies::{
 };
 use gram_core::platform::{PlatformError, PlatformResult, ScreenRect, TextSnapshot};
 
-use crate::chromium::{self, FieldPosition};
+use crate::chromium::FieldPosition;
+
 use zbus::{Connection, connection::Builder, fdo::DBusProxy, proxy::CacheProperties};
+
+mod chromium_field;
+pub(crate) use chromium_field::ChromiumField;
 
 const MAX_TREE_NODES: usize = 1024;
 const MAX_DESCEND_NODES: usize = 512;
@@ -57,10 +61,18 @@ pub(crate) struct Field {
     /// fields, or the enclosing editable container when `find_field` descended into an
     /// active editable block child (such as a `<p>` inside a `contenteditable` editor).
     focus_owner: ObjectRefOwned,
+    blocks: Vec<ObjectRefOwned>,
     pub(crate) root: ObjectRefOwned,
     window: ObjectRefOwned,
     pub(crate) is_password: bool,
     toolkit: Toolkit,
+}
+
+impl Field {
+    /// Chromium and Electron fields.
+    pub(crate) fn is_chromium(&self) -> bool {
+        self.toolkit == Toolkit::Chromium
+    }
 }
 
 /// The focused field of one process, and whether that process has an accessibility root.
@@ -243,14 +255,12 @@ impl Atspi {
                 };
                 if let Some(toolkit) = toolkit {
                     let focus_owner = object.clone();
-                    let active = if is_password {
-                        object
-                    } else {
-                        self.descend_active_block(root, object).await?
-                    };
+                    let (active, blocks) =
+                        self.field_nodes(root, object, toolkit, is_password).await?;
                     return Ok(Some(Field {
                         object: active,
                         focus_owner,
+                        blocks,
                         root: root.clone(),
                         window,
                         is_password,
@@ -346,14 +356,11 @@ impl Atspi {
             };
             if let Some(toolkit) = toolkit {
                 let focus_owner = object.clone();
-                let active = if is_password {
-                    object
-                } else {
-                    self.descend_active_block(root, object).await?
-                };
+                let (active, blocks) = self.field_nodes(root, object, toolkit, is_password).await?;
                 return Ok(Some(Some(Field {
                     object: active,
                     focus_owner,
+                    blocks,
                     root: root.clone(),
                     window: window.clone(),
                     is_password,
@@ -418,6 +425,25 @@ impl Atspi {
         let toolkit = self.toolkit(root).await.unwrap_or(Toolkit::Other);
         // Qt Quick can expose EditableText without the Editable state.
         Ok((editable || toolkit == Toolkit::Qt6).then_some(toolkit))
+    }
+
+    async fn field_nodes(
+        &self,
+        root: &ObjectRefOwned,
+        object: ObjectRefOwned,
+        toolkit: Toolkit,
+        is_password: bool,
+    ) -> PlatformResult<(ObjectRefOwned, Vec<ObjectRefOwned>)> {
+        if is_password {
+            return Ok((object, Vec::new()));
+        }
+        if toolkit == Toolkit::Chromium {
+            let blocks = self.chromium_blocks(root, &object).await?;
+            if !blocks.is_empty() {
+                return Ok((object, blocks));
+            }
+        }
+        Ok((self.descend_active_block(root, object).await?, Vec::new()))
     }
 
     /// Rich `contenteditable` editors (ProseMirror, Lexical, TipTap, Slate) put `State::Focused`
@@ -841,40 +867,6 @@ impl Atspi {
             .map_err(unavailable)
     }
 
-    pub(crate) async fn chromium_snapshot(&self, field: &Field) -> PlatformResult<TextSnapshot> {
-        let proxy = self.text(field).await?;
-        chromium::snapshot(field_position(&proxy).await?, |range| {
-            read_range(&proxy, range)
-        })
-        .await
-    }
-
-    pub(crate) async fn field_position(&self, field: &Field) -> PlatformResult<FieldPosition> {
-        field_position(&self.text(field).await?).await
-    }
-
-    pub(crate) async fn field_range(
-        &self,
-        field: &Field,
-        range: Range<usize>,
-    ) -> PlatformResult<String> {
-        read_range(&self.text(field).await?, range).await
-    }
-
-    /// Select a range of characters, or put the caret there when the range is empty.
-    pub(crate) async fn select(&self, field: &Field, range: Range<usize>) -> PlatformResult<()> {
-        let proxy = self.text(field).await?;
-        let offset = |value: usize| i32::try_from(value).map_err(|_| PlatformError::InvalidRange);
-        let (start, end) = (offset(range.start)?, offset(range.end)?);
-        let done = if range.is_empty() {
-            proxy.set_caret_offset(start).await
-        } else {
-            proxy.set_selection(0, start, end).await
-        }
-        .map_err(unavailable)?;
-        done.then_some(()).ok_or(PlatformError::Unsupported)
-    }
-
     pub(crate) async fn editable_field(&self, field: &Field) -> PlatformResult<EditableField<'_>> {
         let accessible = self.accessible(&field.object).await?;
         let states = accessible.get_state().await.map_err(unavailable)?;
@@ -988,6 +980,19 @@ async fn field_position(proxy: &TextProxy<'_>) -> PlatformResult<FieldPosition> 
         caret: usize::try_from(caret).map_err(|_| PlatformError::InvalidRange)?,
         selection,
     })
+}
+
+/// Select a range of characters, or put the caret there when the range is empty.
+async fn select(proxy: &TextProxy<'_>, range: Range<usize>) -> PlatformResult<()> {
+    let offset = |value: usize| i32::try_from(value).map_err(|_| PlatformError::InvalidRange);
+    let (start, end) = (offset(range.start)?, offset(range.end)?);
+    let done = if range.is_empty() {
+        proxy.set_caret_offset(start).await
+    } else {
+        proxy.set_selection(0, start, end).await
+    }
+    .map_err(unavailable)?;
+    done.then_some(()).ok_or(PlatformError::Unsupported)
 }
 
 async fn read_range(proxy: &TextProxy<'_>, range: Range<usize>) -> PlatformResult<String> {

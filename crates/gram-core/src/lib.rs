@@ -7,6 +7,7 @@ mod correction;
 pub mod engines;
 mod flow_log;
 mod focus;
+mod hotkey;
 mod llm_correction;
 pub mod logline;
 mod pipeline;
@@ -30,9 +31,10 @@ pub use command::{
     Command, Config, Core, DEFAULT_BLOCKLIST, app_ids_match, friendly_app_name, known_app_name,
 };
 pub use correction::{
-    CORRECTION_INSTRUCTIONS, Correction, CorrectionEngine, CorrectionError, CorrectionStream,
-    Corrector,
+    CORRECTION_INSTRUCTIONS, Correction, CorrectionEngine, CorrectionError, CorrectionRequest,
+    CorrectionStream, Corrector,
 };
+pub use hotkey::{Chord, ChordError, HotkeyOverrides, HotkeyPolicy, Hotkeys, HotkeysError};
 pub use llm_correction::diff_llm_corrections;
 pub use pipeline::{CorrectionPipeline, Dictionary};
 pub use platform::{CaughtKey, Invalidation, PlatformAdapter, ReplaceOutcome, Trigger};
@@ -47,7 +49,10 @@ pub use secrets::{
     SecretError, prefer_env,
 };
 pub use setup::{SetupMode, SetupReport, StepReport, reset_setup, run_setup};
-pub use setup_page::{AppRestart, PRACTICE_FIXED, PRACTICE_TEXT, SetupGuide, SetupView, compose};
+pub use setup_page::{
+    AppRestart, DesktopSetupApp, DesktopSetupChange, PRACTICE_FIXED, PRACTICE_TEXT, SetupGuide,
+    SetupView, compose,
+};
 pub use sound::Sound;
 pub use surface::{
     AppliedCorrection, CARD_MAX_WIDTH, CardSlot, ChangeCard, Notice, SurfaceError, SurfaceFrame,

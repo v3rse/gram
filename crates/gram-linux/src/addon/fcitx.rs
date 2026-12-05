@@ -16,7 +16,7 @@ use std::{
 };
 
 use futures::StreamExt;
-use gram_core::platform::PlatformError;
+use gram_core::{CaughtKey, platform::PlatformError};
 use zbus::{Connection, Proxy};
 
 use super::{Addon, tests::PrivateBus};
@@ -542,6 +542,40 @@ async fn only_the_daemon_may_commit() {
         try_commit(&stranger, token, 1, "teh dog", 0..3, "the").await,
         Err(PlatformError::Unsupported)
     );
+}
+
+#[tokio::test]
+async fn only_the_context_the_daemon_checked_is_armed() {
+    const CTRL: u32 = 1 << 2;
+    let Some(session) = session().await else {
+        return;
+    };
+    let first = Context::open(&session.app).await;
+    let addon = Addon::connect(&session.daemon).await.unwrap();
+    let checked = addon.focused_id().await.unwrap();
+    first.proxy.call::<_, _, ()>("FocusOut", &()).await.unwrap();
+    let second = Context::open(&session.app).await;
+
+    assert!(matches!(
+        addon.catch(&checked, &[CaughtKey::Undo], None).await,
+        Err(PlatformError::Unsupported)
+    ));
+    let stranger = Addon::connect(&session.app).await.unwrap();
+    assert_eq!(stranger.focused_id().await, Err(PlatformError::Unsupported));
+
+    let now = addon.focused_id().await.unwrap();
+    assert_ne!(now, checked);
+    let mut keys = addon.catch(&now, &[CaughtKey::Undo], None).await.unwrap();
+    let kept: bool = second
+        .proxy
+        .call(
+            "ProcessKeyEvent",
+            &(u32::from('z'), 0_u32, CTRL, false, 0_u32),
+        )
+        .await
+        .unwrap();
+    assert!(kept, "the add-on keeps Ctrl+Z from the app");
+    assert_eq!(keys.next().await, Some(CaughtKey::Undo));
 }
 
 #[tokio::test]

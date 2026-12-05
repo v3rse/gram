@@ -13,11 +13,12 @@ use futures::{
     },
 };
 
+use crate::HotkeyPolicy;
 use crate::platform::{
     AppIdentity, CaughtKey, EventStream, FieldGeometry, FieldId, FieldIdentity, Focus,
     FocusedField, GuardedReplace, Invalidation, KeyringStatus, LocateTarget, PlatformAdapter,
     PlatformError, PlatformResult, ReplaceGuard, ReplaceOutcome, ScreenRect, SecretStore,
-    SetupError, SetupStatus, SetupStep, TextSnapshot, Trigger, VerifiedBuild,
+    SetupError, SetupStatus, SetupStep, TextAccessApp, TextSnapshot, Trigger, VerifiedBuild,
 };
 
 #[derive(Clone)]
@@ -36,6 +37,7 @@ pub struct FakeField {
     /// The field is focused, but the app has no accessibility tree until the user
     /// restarts it. `focus` reports [`PlatformError::NeedsRestart`].
     pub unreachable: bool,
+    pub launcher_ready: Option<bool>,
     /// `read` fails with this. A real refusal, such as a sensitive context, stays
     /// [`PlatformError::AccessDenied`] and is not a restart.
     pub read_error: Option<PlatformError>,
@@ -56,6 +58,7 @@ impl FakeField {
             can_catch_keys: true,
             read_limit: None,
             unreachable: false,
+            launcher_ready: None,
             read_error: None,
         }
     }
@@ -82,7 +85,10 @@ struct State {
     read_count: usize,
     replace_count: usize,
     next_locate: Option<oneshot::Receiver<()>>,
+    next_read: Option<oneshot::Receiver<()>>,
     next_can_catch_keys: Option<oneshot::Receiver<()>>,
+    next_catch_keys: Option<oneshot::Receiver<()>>,
+    next_catch_reply: Option<oneshot::Receiver<()>>,
     next_replace_reply: Option<oneshot::Receiver<()>>,
     next_replace_limit: Option<usize>,
     next_replace_failure: Option<(usize, PlatformError)>,
@@ -93,6 +99,8 @@ struct State {
     watchers: Vec<UnboundedSender<Invalidation>>,
     key_catch: Option<KeyCatch>,
     binds: HashMap<Trigger, String>,
+    /// The undo key label; `None` falls back to the platform default "Ctrl+Z".
+    undo_label: Option<String>,
     setup: Vec<ScriptedSetupStep>,
     keyring: bool,
     keyring_locked: bool,
@@ -183,6 +191,13 @@ impl FakePlatformAdapter {
         self.state().next_replace_failure = Some((applied, error));
     }
 
+    /// Pause the next field read until the sender fires or is dropped.
+    pub fn pause_next_read(&self) -> oneshot::Sender<()> {
+        let (resume, paused) = oneshot::channel();
+        self.state().next_read = Some(paused);
+        resume
+    }
+
     /// Pause the next field bounds lookup until the sender fires or is dropped.
     pub fn pause_next_locate(&self) -> oneshot::Sender<()> {
         let (resume, paused) = oneshot::channel();
@@ -195,6 +210,22 @@ impl FakePlatformAdapter {
     pub fn pause_next_can_catch_keys(&self) -> oneshot::Sender<()> {
         let (resume, paused) = oneshot::channel();
         self.state().next_can_catch_keys = Some(paused);
+        resume
+    }
+
+    /// Pause the next key capture until the sender fires or is dropped, as when the add-on
+    /// answers slowly.
+    pub fn pause_next_catch_keys(&self) -> oneshot::Sender<()> {
+        let (resume, paused) = oneshot::channel();
+        self.state().next_catch_keys = Some(paused);
+        resume
+    }
+
+    /// Hold back the reply of the next key capture after it has started to intercept, so
+    /// [`Self::press_key`] catches keys the caller cannot see yet.
+    pub fn pause_next_catch_reply(&self) -> oneshot::Sender<()> {
+        let (resume, paused) = oneshot::channel();
+        self.state().next_catch_reply = Some(paused);
         resume
     }
 
@@ -259,6 +290,11 @@ impl FakePlatformAdapter {
 
     pub fn set_bind_label(&self, trigger: Trigger, label: impl Into<String>) {
         self.state().binds.insert(trigger, label.into());
+    }
+
+    /// Set the label [`PlatformAdapter::undo_label`] reports, e.g. "Cmd+Z" for macOS.
+    pub fn set_undo_label(&self, label: impl Into<String>) {
+        self.state().undo_label = Some(label.into());
     }
 
     /// Return whether gram caught this key.
@@ -423,8 +459,19 @@ impl State {
     }
 }
 
+/// The fake desktop's shortcut rules. It reserves nothing.
+pub const FAKE_HOTKEYS: HotkeyPolicy = HotkeyPolicy {
+    backend: "fake",
+    default_chords: ["Super+.", "Super+Shift+.", "Super+Alt+."],
+    reserved: |_| None,
+};
+
 impl PlatformAdapter for FakePlatformAdapter {
     async fn read(&self, field: &FieldId) -> PlatformResult<TextSnapshot> {
+        let paused = self.state().next_read.take();
+        if let Some(paused) = paused {
+            let _ = paused.await;
+        }
         let mut state = self.state();
         state.read_count += 1;
         let field = state.field(field)?;
@@ -531,12 +578,23 @@ impl PlatformAdapter for FakePlatformAdapter {
         Ok(())
     }
 
+    fn hotkey_policy(&self) -> HotkeyPolicy {
+        FAKE_HOTKEYS
+    }
+
     async fn bind_label(&self, trigger: Trigger) -> PlatformResult<String> {
         self.state()
             .binds
             .get(&trigger)
             .cloned()
             .ok_or(PlatformError::Unavailable)
+    }
+
+    fn undo_label(&self) -> String {
+        self.state()
+            .undo_label
+            .clone()
+            .unwrap_or_else(|| "Ctrl+Z".to_owned())
     }
 
     async fn can_catch_keys(&self, field: &FieldId) -> PlatformResult<bool> {
@@ -553,16 +611,26 @@ impl PlatformAdapter for FakePlatformAdapter {
         keys: &[CaughtKey],
         deadline: Option<Instant>,
     ) -> PlatformResult<EventStream<CaughtKey>> {
-        let mut state = self.state();
-        if !state.field(field)?.can_catch_keys {
-            return Err(PlatformError::Unsupported);
+        let paused = self.state().next_catch_keys.take();
+        if let Some(paused) = paused {
+            let _ = paused.await;
         }
-        let (sender, receiver) = mpsc::unbounded();
-        state.key_catch = Some(KeyCatch {
-            keys: keys.to_vec(),
-            deadline,
-            sender,
-        });
+        let (receiver, reply) = {
+            let mut state = self.state();
+            if !state.field(field)?.can_catch_keys {
+                return Err(PlatformError::Unsupported);
+            }
+            let (sender, receiver) = mpsc::unbounded();
+            state.key_catch = Some(KeyCatch {
+                keys: keys.to_vec(),
+                deadline,
+                sender,
+            });
+            (receiver, state.next_catch_reply.take())
+        };
+        if let Some(reply) = reply {
+            let _ = reply.await;
+        }
         Ok(receiver.boxed())
     }
 
@@ -572,6 +640,15 @@ impl PlatformAdapter for FakePlatformAdapter {
             return Err(error);
         }
         Ok(state.field.as_ref().map(|field| field.fixture.app.clone()))
+    }
+
+    async fn text_access_app(&self) -> Option<TextAccessApp> {
+        let state = self.state();
+        let field = &state.field.as_ref()?.fixture;
+        Some(TextAccessApp {
+            app: field.app.clone(),
+            launcher_ready: field.launcher_ready?,
+        })
     }
 
     async fn focus(&self) -> PlatformResult<Option<Focus>> {

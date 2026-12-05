@@ -42,6 +42,12 @@ The flow where gram shows the proposed Corrections and the user accepts or rejec
 
 _Avoid_: popup, suggestion mode
 
+## Shortcut
+
+The chord that starts Fix, Review or Rewrite from any app, such as `Super+.`. gram has one for each action. The user sets them in Settings → General. They are stored in the `[hotkeys]` table of `config.toml`.
+
+_Avoid_: hotkey, keybinding, bind (for the chord itself)
+
 ## Dictionary
 
 The user's own list of words that gram treats as correct and never changes. Its words are **Protected text**.
@@ -56,7 +62,7 @@ _Avoid_: denylist, excluded apps, ignore list
 
 ## Protected text
 
-Text gram never changes, whatever an engine proposes: names, numbers, URLs, email addresses, code, Markdown marks, and words in the user's **Dictionary**. A Correction that touches protected text is dropped.
+Text gram never changes, whatever an engine proposes: names, numbers, URLs, email addresses, code, Markdown marks, inline embedded-object placeholders (`U+FFFC`), and words in the user's **Dictionary**. A Correction that touches protected text is dropped.
 
 _Avoid_: guarded text, safe text
 

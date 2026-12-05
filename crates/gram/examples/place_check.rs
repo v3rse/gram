@@ -1,6 +1,6 @@
 //! Live check: where would gram's surfaces land for the focused field?
 //!
-//! Prints rectangles only, never field text, then shows the busy strip and the
+//! Prints rectangles only, never field text, then shows the busy orb and the
 //! capsule, with its change card, at the placement gram computed so a screenshot
 //! can confirm them. `cards` holds the card for 1, 2 and 3 changes, the sizes a
 //! real Fix on a fixture with a few typos can produce.
@@ -42,6 +42,23 @@ async fn locate() -> Result<FieldGeometry, String> {
         .map_err(|e| e.to_string())
 }
 
+/// The state a real one-change Fix shows, card included.
+fn applied(placement: SurfacePlacement) -> SurfaceState {
+    SurfaceState::Applied {
+        changes: vec![AppliedCorrection {
+            before: String::new(),
+            after: String::new(),
+        }],
+        skipped: 0,
+        shown_at: std::time::Instant::now(),
+        placement: Some(placement),
+        card: placement.card_slot.card_for(1),
+        partial: false,
+        interrupted: false,
+        undo_key: Some("Ctrl+Z".into()),
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<(), String> {
     let show = env::args().all(|arg| arg != "--no-show");
@@ -49,14 +66,20 @@ async fn main() -> Result<(), String> {
     let placement = SurfacePlacement::for_field(geometry);
     println!(
         "{{\"bounds\":{},\"visible\":{},\"caret\":{},\"window\":{},\"work_area\":{},\
-         \"capsule\":{},\"strip\":{},\"cards\":[{}]}}",
+         \"capsule\":{},\"apply\":{},\"orb\":{},\"cards\":[{}]}}",
         json(geometry.bounds),
         json(geometry.visible_bounds),
         json(geometry.caret),
         json(Some(geometry.window)),
         json(Some(geometry.work_area)),
         json(placement.map(|p| p.capsule)),
-        json(placement.and_then(|p| p.strip)),
+        // The Apply capsule is wider than the one placed, so its layer is too.
+        json(
+            placement
+                .and_then(|p| gram_shell::outcome_placement(&applied(p)))
+                .map(|p| p.capsule)
+        ),
+        json(placement.and_then(|p| p.orb)),
         (1..=3)
             .map(|changes| {
                 json(
@@ -78,20 +101,8 @@ async fn main() -> Result<(), String> {
                 placement: Some(placement),
             });
             tokio::time::sleep(Duration::from_secs(3)).await;
-            // The strip is drawn; swap to the capsule and hold it for the screenshot.
-            // The state a real one-change Fix shows, card included.
-            shell.present(&SurfaceState::Applied {
-                changes: vec![AppliedCorrection {
-                    before: String::new(),
-                    after: String::new(),
-                }],
-                skipped: 0,
-                shown_at: std::time::Instant::now(),
-                placement: Some(placement),
-                card: placement.card_slot.card_for(1),
-                partial: false,
-                interrupted: false,
-            });
+            // The orb is drawn; swap to the capsule and hold it for the screenshot.
+            shell.present(&applied(placement));
             tokio::time::sleep(Duration::from_secs(6)).await;
             shell.quit();
         });

@@ -107,6 +107,17 @@ std::optional<GramKey> classify(const fcitx::Key &key) {
     return std::nullopt;
 }
 
+// The name the daemon uses for an input context, so it can arm the one it checked.
+std::string contextName(const fcitx::ICUUID &uuid) {
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string name;
+    for (const auto byte : uuid) {
+        name += kHex[byte >> 4];
+        name += kHex[byte & 0xf];
+    }
+    return name;
+}
+
 // An input context gram may catch keys in: focused, and not a password or
 // sensitive field.
 fcitx::InputContext *safeFocusedContext(fcitx::Instance *instance,
@@ -372,9 +383,33 @@ private:
         return {true, context->frontend(), true, true, start, end};
     }
 
+    // The context focused now, for ArmIn. Empty when keys cannot be caught in it.
+    std::string focusedId() {
+        if (!authorized(currentMessage()->sender())) {
+            return "";
+        }
+        std::string reason;
+        auto *context = safeFocusedContext(instance_, reason);
+        return context ? contextName(context->uuid()) : "";
+    }
+
     // Arm the given keys for the calling daemon, in the context focused now.
-    // Replaces any earlier arming.
+    // Replaces any earlier arming. The daemon now calls ArmIn; Arm stays for
+    // older daemons.
     Result arm(const std::vector<std::string> &names, uint64_t deadline) {
+        return armFocused(nullptr, names, deadline);
+    }
+
+    // As Arm, but only if `context` still has the focus. The daemon checks the
+    // field between FocusedId and this call, so interception starts as its last
+    // step and never in a context it did not check.
+    Result armIn(const std::string &context,
+                 const std::vector<std::string> &names, uint64_t deadline) {
+        return armFocused(&context, names, deadline);
+    }
+
+    Result armFocused(const std::string *required,
+                      const std::vector<std::string> &names, uint64_t deadline) {
         const auto owner = currentMessage()->sender();
         if (!authorized(owner)) {
             return {false, "unauthorized caller"};
@@ -395,6 +430,9 @@ private:
         auto *context = safeFocusedContext(instance_, reason);
         if (!context) {
             return Result{false, reason};
+        }
+        if (required && contextName(context->uuid()) != *required) {
+            return Result{false, "focus changed"};
         }
         if (keys == 0) {
             return Result{true, context->frontend()};
@@ -555,6 +593,8 @@ private:
     FCITX_OBJECT_VTABLE_METHOD(canCatch, "CanCatch", "", "b");
     FCITX_OBJECT_VTABLE_METHOD(focusedContext, "FocusedContext", "", "(bsbbuu)");
     FCITX_OBJECT_VTABLE_METHOD(arm, "Arm", "ast", "(bs)");
+    FCITX_OBJECT_VTABLE_METHOD(focusedId, "FocusedId", "", "s");
+    FCITX_OBJECT_VTABLE_METHOD(armIn, "ArmIn", "sast", "(bs)");
     FCITX_OBJECT_VTABLE_METHOD(beginWrite, "BeginWrite", "", "(ts)");
     FCITX_OBJECT_VTABLE_METHOD(writeRevision, "WriteRevision", "t", "(ts)");
     FCITX_OBJECT_VTABLE_METHOD(guardedCommit, "GuardedCommit", "ttuuuuss", "(bs)");

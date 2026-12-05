@@ -6,6 +6,7 @@ mod autostart;
 mod chromium;
 mod events;
 mod geometry;
+mod hotkeys;
 mod hyprland;
 mod secrets;
 mod setup;
@@ -24,11 +25,12 @@ use std::{
 
 use atspi_proxies::text::TextProxy;
 use gram_core::{
-    CaughtKey, Invalidation, PlatformAdapter, Trigger,
+    CaughtKey, HotkeyPolicy, Invalidation, PlatformAdapter, Trigger,
     platform::{
         AppIdentity, EventStream, FieldGeometry, FieldId, FieldIdentity, Focus, FocusedField,
         GuardedReplace, KeyringStatus, LocateTarget, PlatformError, PlatformResult, ReplaceOutcome,
-        ScreenRect, SecretStore, SetupError, SetupStatus, SetupStep, TextSnapshot, VerifiedBuild,
+        ScreenRect, SecretStore, SetupError, SetupStatus, SetupStep, TextAccessApp, TextSnapshot,
+        VerifiedBuild,
     },
 };
 use tokio::{
@@ -39,16 +41,17 @@ use zbus::Connection;
 
 pub use crate::addon::expected_version as expected_addon_version;
 pub use crate::autostart::{set_user_unit, user_unit_enabled};
+pub use crate::hotkeys::{HYPRLAND_HOTKEYS, PORTAL_HOTKEYS, hotkey_policy};
 pub use crate::setup::{
-    Accept, ChangeKind, Consent, CorrectionAssetHandler, Decline, LiveBind, OmarchySetup,
-    OpenWindow, PlannedChange, SetupAdapter, SetupDirs, SetupHost, SystemHost, TerminalConsent,
-    apps_needing_restart, default_installed_binary, focus_needs_restart, installed_binary,
-    lua_bind_line, purge_kept_data,
+    Accept, BoundKey, ChangeKind, Consent, CorrectionAssetHandler, Decline, HotkeySource, LiveBind,
+    OmarchySetup, OpenWindow, PlannedChange, SetupAdapter, SetupDirs, SetupHost, SystemHost,
+    TerminalConsent, apps_needing_restart, default_installed_binary, focus_needs_restart,
+    hyprland_chord, installed_binary, lua_bind_line, purge_kept_data,
 };
 pub use crate::update::{ARCHIVE_MARKER, UpdateTools, activate_verified_build, lock_path};
 use crate::{
     addon::Addon,
-    atspi::{Atspi, EditableField, Field, read_text, text_selection, unavailable},
+    atspi::{Atspi, ChromiumField, EditableField, Field, read_text, text_selection, unavailable},
     chromium::{CommitField, CommitRequest, FieldPosition, Route},
     hyprland::{Hyprland, Window},
     secrets::HostSecrets,
@@ -137,6 +140,12 @@ impl KeyReader {
     pub async fn label(&self, trigger: Trigger) -> PlatformResult<String> {
         self.0.bind_label(bind_description(trigger)).await
     }
+
+    /// Each key in [`Trigger::ALL`] order, `None` where Hyprland has no bind for it. An
+    /// error means Hyprland could not be asked.
+    pub async fn labels(&self) -> PlatformResult<[Option<String>; 3]> {
+        self.0.bind_labels(Trigger::ALL.map(bind_description)).await
+    }
 }
 
 pub struct LinuxPlatform {
@@ -217,6 +226,34 @@ impl PlatformAdapter for LinuxPlatform {
             .transpose()
     }
 
+    async fn text_access_app(&self) -> Option<TextAccessApp> {
+        let window = self.hyprland.active_window().await.ok()??;
+        if self
+            .atspi
+            .applications_present(&[window.pid].into())
+            .await
+            .ok()?
+            .contains(&window.pid)
+        {
+            return None;
+        }
+        let mut app = window.app_identity().ok()?;
+        let class = window.class.clone();
+        let (name, launcher_ready) = tokio::task::spawn_blocking(move || {
+            OmarchySetup::from_env().ok()?.desktop_for_class(&class)
+        })
+        .await
+        .ok()??;
+        if self.hyprland.active_window().await.ok()?.as_ref() != Some(&window) {
+            return None;
+        }
+        app.name = name;
+        Some(TextAccessApp {
+            app,
+            launcher_ready,
+        })
+    }
+
     async fn focus(&self) -> PlatformResult<Option<Focus>> {
         let mut last_target = self.target.lock().await;
         *last_target = None;
@@ -260,7 +297,13 @@ impl PlatformAdapter for LinuxPlatform {
         let target = self.target_for(field).await?;
         self.verify_focus(&target).await?;
         let snapshot = match self.route(&target).await? {
-            Route::Commit => self.atspi.chromium_snapshot(&target.field).await?,
+            Route::Commit => {
+                self.atspi
+                    .chromium_field(&target.field)
+                    .await?
+                    .snapshot()
+                    .await?
+            }
             Route::Toolkit => self.atspi.snapshot(&target.field).await?,
         };
         self.verify_focus(&target).await?;
@@ -279,10 +322,13 @@ impl PlatformAdapter for LinuxPlatform {
         let target = self.target_for(request.field).await?;
         if self.route(&target).await? == Route::Commit {
             let _write = self.write.lock().await;
+            self.verify_focus(&target).await?;
+            let field = self.atspi.chromium_field(&target.field).await?;
             return chromium::replace(
                 &Committed {
                     platform: self,
                     target: &target,
+                    field,
                 },
                 request,
             )
@@ -329,7 +375,14 @@ impl PlatformAdapter for LinuxPlatform {
             .filter(|_| !bounds_switched_off())
             .map(to_screen);
         // Firefox reports no field bounds. Its caret anchors the surfaces instead.
+        // A tall editor has bounds but may leave no room beside them, so the core
+        // wants its caret too.
         let caret = match bounds {
+            Some(bounds) if wants_caret(target.field.is_chromium(), bounds, window) => {
+                optional_caret(self.atspi.caret_rect(&target.field, scale))
+                    .await
+                    .map(to_screen)
+            }
             Some(_) => None,
             None => self
                 .atspi
@@ -378,8 +431,16 @@ impl PlatformAdapter for LinuxPlatform {
         Err(SetupError::from(PlatformError::Unsupported))
     }
 
+    fn hotkey_policy(&self) -> HotkeyPolicy {
+        hotkey_policy()
+    }
+
     async fn bind_label(&self, trigger: Trigger) -> PlatformResult<String> {
         self.key_reader().label(trigger).await
+    }
+
+    fn undo_label(&self) -> String {
+        "Ctrl+Z".to_owned()
     }
 
     async fn can_catch_keys(&self, field: &FieldId) -> PlatformResult<bool> {
@@ -395,10 +456,13 @@ impl PlatformAdapter for LinuxPlatform {
         deadline: Option<Instant>,
     ) -> PlatformResult<EventStream<CaughtKey>> {
         let target = self.target_for(field).await?;
+        // Every check comes before the add-on starts to intercept: once it does, a key it
+        // keeps must reach gram. The context is read first and the field checked after,
+        // and the add-on arms only that context.
+        let context = self.addon.focused_id().await?;
         self.verify_focus(&target).await?;
-        let stream = self.addon.catch(keys, deadline).await?;
-        // Focus may have moved while arming. Dropping the stream disarms.
-        self.verify_focus(&target).await?;
+        let stream = self.addon.catch(&context, keys, deadline).await?;
+        trace_capture(keys);
         Ok(stream)
     }
 
@@ -496,26 +560,25 @@ pub fn lock_parent(path: &Path) -> io::Result<ParentLock> {
 struct Committed<'a> {
     platform: &'a LinuxPlatform,
     target: &'a Target,
+    field: ChromiumField<'a>,
 }
 
 impl CommitField for Committed<'_> {
     async fn verify_focus(&self) -> PlatformResult<()> {
-        self.platform.verify_focus(self.target).await
+        self.platform.verify_focus(self.target).await?;
+        self.field.verify_structure().await
     }
 
-    async fn position(&self) -> PlatformResult<FieldPosition> {
-        self.platform.atspi.field_position(&self.target.field).await
+    async fn position(&self) -> PlatformResult<Option<FieldPosition>> {
+        self.field.position().await
     }
 
     async fn read_range(&self, range: Range<usize>) -> PlatformResult<String> {
-        self.platform
-            .atspi
-            .field_range(&self.target.field, range)
-            .await
+        self.field.read(range).await
     }
 
     async fn select(&self, range: Range<usize>) -> PlatformResult<()> {
-        self.platform.atspi.select(&self.target.field, range).await
+        self.field.select(range).await
     }
 
     async fn begin_write(&self) -> PlatformResult<u64> {
@@ -527,7 +590,8 @@ impl CommitField for Committed<'_> {
     }
 
     async fn try_commit(&self, request: &CommitRequest<'_>) -> PlatformResult<bool> {
-        self.platform.addon.try_commit(request).await
+        let request = self.field.commit_request(request).await?;
+        self.platform.addon.try_commit(&request).await
     }
 }
 
@@ -626,9 +690,82 @@ impl GuardedField for LiveField<'_> {
     }
 }
 
+/// The private desktop fixtures wait for this line: the add-on holds these keys now.
+fn trace_capture(keys: &[CaughtKey]) {
+    if env::var_os("GRAM_TRACE_SURFACES").is_some() {
+        eprintln!("capture: held {keys:?}");
+    }
+}
+
+/// The longest gram waits for the caret of a tall field before it places the surfaces from
+/// the field's bounds alone. Fix, Review and Rewrite wait for this before they read.
+const CARET_DEADLINE: Duration = Duration::from_millis(300);
+
+/// Whether to ask for the caret of a field that has bounds. Short fields skip the extra
+/// calls. Chromium and Electron measure character extents from another origin than field
+/// bounds, so their fields keep the bounds until GRAM-89 normalises the two.
+fn wants_caret(chromium: bool, bounds: ScreenRect, window: ScreenRect) -> bool {
+    !chromium && bounds.height * 3.0 >= window.height
+}
+
+/// A caret lookup that only refines the placement: a failure or a slow app means none.
+async fn optional_caret(
+    lookup: impl Future<Output = PlatformResult<Option<ScreenRect>>>,
+) -> Option<ScreenRect> {
+    tokio::time::timeout(CARET_DEADLINE, lookup)
+        .await
+        .ok()?
+        .ok()?
+}
+
 #[cfg(test)]
 mod tests {
-    use super::ReportFocus;
+    use super::*;
+
+    fn rect(height: f64) -> ScreenRect {
+        ScreenRect {
+            x: 0.0,
+            y: 0.0,
+            width: 400.0,
+            height,
+        }
+    }
+
+    #[test]
+    fn only_a_field_a_third_of_the_window_high_asks_for_the_caret() {
+        assert!(!wants_caret(false, rect(199.0), rect(600.0)));
+        assert!(wants_caret(false, rect(200.0), rect(600.0)));
+    }
+
+    #[test]
+    fn a_tall_chromium_field_keeps_its_bounds() {
+        assert!(!wants_caret(true, rect(600.0), rect(600.0)));
+    }
+
+    #[tokio::test]
+    async fn a_caret_that_answers_is_used() {
+        let caret = optional_caret(async { Ok(Some(rect(18.0))) }).await;
+        assert_eq!(caret, Some(rect(18.0)));
+    }
+
+    #[tokio::test]
+    async fn a_failed_caret_query_means_no_caret() {
+        let caret = optional_caret(async { Err(PlatformError::Unavailable) }).await;
+        assert_eq!(caret, None);
+    }
+
+    // The paused clock jumps to the next timer, so the wait is measured exactly.
+    #[tokio::test(start_paused = true)]
+    async fn a_caret_query_that_never_returns_is_given_up() {
+        let started = tokio::time::Instant::now();
+        assert_eq!(optional_caret(std::future::pending()).await, None);
+        let waited = started.elapsed();
+        assert!(waited >= CARET_DEADLINE, "{waited:?}");
+        assert!(
+            waited < CARET_DEADLINE + Duration::from_millis(10),
+            "{waited:?}"
+        );
+    }
 
     #[test]
     fn debug_hides_the_window_title() {

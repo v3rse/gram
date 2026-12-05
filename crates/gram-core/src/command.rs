@@ -15,13 +15,14 @@ use futures::{
 };
 
 use crate::{
-    AppliedCorrection, CaughtKey, Clock, Correction, CorrectionEngine, CorrectionError, Corrector,
-    DownloadError, DownloadProgress, Invalidation, Notice, PlatformAdapter, ReviewKeys,
-    RewriteError, RewriteStream, Rewriter, SurfaceError, SurfaceFrame, SurfacePlacement,
-    SurfaceState, Tone, Trigger, UpdateFeed, UpdateReport,
+    AppliedCorrection, CaughtKey, Clock, Correction, CorrectionEngine, CorrectionError,
+    CorrectionStream, Corrector, DownloadError, DownloadProgress, HotkeyOverrides, Invalidation,
+    Notice, PlatformAdapter, ReviewKeys, RewriteError, RewriteStream, Rewriter, SurfaceError,
+    SurfaceFrame, SurfacePlacement, SurfaceState, Tone, Trigger, UpdateFeed, UpdateReport,
     always_on::{AlwaysOn, AlwaysOnEvent, Checked, Pause},
     flow_log::FlowLog,
     focus::{Focused, focused_field},
+    hotkey::hotkey_label,
     logline::{DiagnosticLog, EventCode, Field, Flow as LogFlow, Kind, Level, Outcome, Step},
     platform::{
         EventStream, FieldId, GuardedReplace, LocateTarget, PlatformError, PlatformResult,
@@ -41,6 +42,9 @@ const CORRECTION_DEADLINE: Duration = Duration::from_secs(30);
 /// How long Esc stays caught before gram renews the lease. A download can outlast any one lease,
 /// but the lease must expire if the daemon hangs.
 const DOWNLOAD_LEASE: Duration = Duration::from_secs(2 * 60);
+/// How long gram still listens for a key kept inside an undo window whose capture
+/// answered only after it.
+const LATE_KEY_WAIT: Duration = Duration::from_millis(500);
 /// How long the undo-skipped notice stays before it fades.
 const UNDO_NOTICE_DURATION: Duration = Duration::from_secs(2);
 /// How often a visible surface re-reads where its field is. With the lookup's own
@@ -68,6 +72,9 @@ pub struct Config {
     pub pause: Pause,
     /// Which model tier runs Corrections (`Fast`, `LocalLlm`, or `Provider`).
     pub correction_engine: CorrectionEngine,
+    /// The global shortcuts the user chose; the platform's policy fills in the rest. The
+    /// platform binds them. Surfaces name these when it cannot say what is bound.
+    pub hotkeys: HotkeyOverrides,
 }
 
 /// The apps on the default Blocklist, each under every ID it is known by. Settings groups
@@ -102,6 +109,7 @@ impl Default for Config {
             always_on: false,
             pause: Pause::default(),
             correction_engine: CorrectionEngine::default(),
+            hotkeys: HotkeyOverrides::default(),
         }
     }
 }
@@ -286,7 +294,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
             if let Poll::Ready(result) = updates.poll(&self.clock, cx) {
                 return Poll::Ready(Some(Event::Checked(result)));
             }
-            if let Poll::Ready(event) = always_on.poll(cx, always_on_log) {
+            if let Poll::Ready(event) = always_on.poll(cx, &self.clock, always_on_log) {
                 return Poll::Ready(Some(Event::AlwaysOn(event)));
             }
             let Some(flow) = &mut active else {
@@ -304,6 +312,13 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                     Some(key) => Event::Command(Command::CaughtKey(key)),
                     None => Event::KeysEnded,
                 }));
+            }
+            if let Some(arming) = &mut flow.arming
+                && let Poll::Ready(captured) = arming.capture.as_mut().poll(cx)
+            {
+                let retry = arming.retry;
+                flow.arming = None;
+                return Poll::Ready(Some(Event::Armed { captured, retry }));
             }
             if let Some(follow) = &mut flow.follow
                 && let Poll::Ready(placement) = follow.as_mut().poll(cx)
@@ -415,6 +430,8 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                 },
                 Event::Command(Command::ShowUpdateNotice) => {
                     if active.is_none() {
+                        let fix =
+                            hotkey_label(&self.platform, &self.config.hotkeys, Trigger::Fix).await;
                         active = Some(resting_flow(
                             Trigger::Fix,
                             FlowLog::new(log, Trigger::Fix.into(), &now),
@@ -423,7 +440,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                             &mut active,
                             &self.platform,
                             &self.clock,
-                            notice_state(Notice::Updated),
+                            notice_state(Notice::Updated(fix)),
                             &mut emit,
                             &mut self.sounds,
                         )
@@ -527,6 +544,8 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                             field_hidden: false,
                             follow: None,
                             shown: None,
+                            arming: None,
+                            closing: false,
                         });
                     } else if indicator || previous.is_some() {
                         emit(SurfaceState::Idle);
@@ -582,10 +601,13 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                         Ok(undo) => {
                             let shown_at = self.clock.now();
                             start_undo(flow, &self.platform, &self.clock, undo, shown_at);
-                            emit(SurfaceState::Rewritten {
+                            let state = SurfaceState::Rewritten {
                                 shown_at,
                                 placement,
-                            });
+                                undo_key: None,
+                            };
+                            flow.shown = Some(state.clone());
+                            emit(state);
                             self.sounds.play(Sound::Done);
                         }
                         Err(error) => {
@@ -609,46 +631,44 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                     }
                 }
                 Event::Command(Command::CaughtKey(CaughtKey::Undo)) => {
+                    // The add-on kept this key from the app, and it keeps keys only inside
+                    // the window, so the Undo is owed however late gram gets to it.
                     if let Some(flow) = &mut active
                         && let Some(placement) = flow.placement
-                        && let Some((undo, deadline)) = flow.undo.take()
+                        && let Some((undo, _)) = flow.undo.take()
                     {
-                        if self.clock.now() < deadline {
-                            flow.keys = None;
-                            flow.follow = None;
-                            let state = match undo.apply(&self.platform, flow.log).await {
-                                Ok(true) => SurfaceState::Idle,
-                                Ok(false) => SurfaceState::Notice {
-                                    notice: Notice::UndoPartlyApplied,
-                                    placement: Some(placement.for_undo_notice()),
-                                },
-                                Err(PlatformError::Changed) => SurfaceState::Notice {
-                                    notice: Notice::UndoSkipped,
-                                    placement: Some(placement.for_undo_notice()),
-                                },
-                                Err(error) => {
-                                    failure_state(
-                                        &self.platform,
-                                        flow.log,
-                                        flow.trigger,
-                                        SurfaceError::Platform(error),
-                                    )
-                                    .await
-                                }
-                            };
-                            finish(
-                                &mut active,
-                                &self.platform,
-                                &self.clock,
-                                state,
-                                &mut emit,
-                                &mut self.sounds,
-                            )
-                            .await;
-                        } else {
-                            active = None;
-                            emit(SurfaceState::Idle);
-                        }
+                        flow.keys = None;
+                        flow.follow = None;
+                        flow.arming = None;
+                        let state = match undo.apply(&self.platform, flow.log).await {
+                            Ok(true) => SurfaceState::Idle,
+                            Ok(false) => SurfaceState::Notice {
+                                notice: Notice::UndoPartlyApplied,
+                                placement: Some(placement.for_undo_notice()),
+                            },
+                            Err(PlatformError::Changed) => SurfaceState::Notice {
+                                notice: Notice::UndoSkipped,
+                                placement: Some(placement.for_undo_notice()),
+                            },
+                            Err(error) => {
+                                failure_state(
+                                    &self.platform,
+                                    flow.log,
+                                    flow.trigger,
+                                    SurfaceError::Platform(error),
+                                )
+                                .await
+                            }
+                        };
+                        finish(
+                            &mut active,
+                            &self.platform,
+                            &self.clock,
+                            state,
+                            &mut emit,
+                            &mut self.sounds,
+                        )
+                        .await;
                     }
                 }
                 // Focus events can come from unrelated windows or objects, so check
@@ -803,7 +823,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                             emit(SurfaceState::Idle);
                         }
                     }
-                    Checked::Failed(_) => {}
+                    Checked::Failed(_) | Checked::RateLimited(_) | Checked::Held => {}
                 },
                 Event::Command(Command::CaughtKey(_) | Command::Invalidated(_)) => {}
                 Event::KeysEnded => {
@@ -817,6 +837,36 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                     )
                     .await;
                 }
+                Event::Armed { captured, retry } => {
+                    let Some(flow) = &mut active else { continue };
+                    let Some((_, deadline)) = &flow.undo else {
+                        continue;
+                    };
+                    let late = self.clock.now() >= *deadline;
+                    match captured {
+                        // The add-on may have kept a key before this late answer.
+                        Ok(keys) if late => {
+                            if !flow.closing {
+                                close_undo(flow, &mut emit);
+                            }
+                            flow.keys = Some(keys.boxed());
+                            flow.job =
+                                let_go(&self.clock, self.clock.now() + LATE_KEY_WAIT).boxed();
+                        }
+                        Ok(keys) if flow.placement.is_some() => {
+                            flow.keys = Some(keys.boxed());
+                            set_undo_cue(flow, Some(self.platform.undo_label()), &mut emit);
+                        }
+                        // Nothing is held and the capsule is already gone.
+                        Err(_) if flow.closing => active = None,
+                        // An ended key stream has the loop check focus and try once more.
+                        Err(_) if !late && flow.placement.is_some() && retry => {
+                            flow.keys = Some(stream::empty().boxed());
+                        }
+                        // Nobody wants it: dropping a stream releases the keys.
+                        _ => {}
+                    }
+                }
                 Event::LeaseRenew => {
                     if let Some(flow) = &mut active {
                         if flow.busy_lease.is_some()
@@ -827,10 +877,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                             let deadline = self.clock.now() + BUSY_ESCAPE_LEASE;
                             flow.busy_lease = Some(deadline);
                             flow.lease_renew = Some(self.clock.sleep_until(deadline).boxed());
-                            if flow
-                                .placement
-                                .and_then(|placement| placement.strip)
-                                .is_some()
+                            if flow.placement.and_then(|placement| placement.orb).is_some()
                                 && let Some(field) = flow.field.clone()
                             {
                                 flow.keys = Some(renew_escape_key(
@@ -861,13 +908,14 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                     {
                         let was_hidden = flow.placement.is_none();
                         flow.placement = placement;
-                        let moved = match shown {
+                        let mut moved = match shown {
                             SurfaceState::Applied {
                                 changes,
                                 skipped,
                                 shown_at,
                                 partial,
                                 interrupted,
+                                undo_key,
                                 ..
                             } => SurfaceState::Applied {
                                 card: placement.and_then(|placement| {
@@ -879,14 +927,23 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                                 placement,
                                 partial,
                                 interrupted,
+                                undo_key,
                             },
                             _ => SurfaceState::Busy { placement },
                         };
                         if placement.is_none() {
                             // Nothing is on screen, so no key is caught.
                             flow.keys = None;
+                            flow.arming = None;
+                            if let SurfaceState::Applied { undo_key, .. } = &mut moved {
+                                *undo_key = None;
+                            }
                         } else if was_hidden {
-                            flow.keys = regain_keys(&self.platform, flow, placement);
+                            if flow.undo.is_some() {
+                                arm_undo(flow, &self.platform, true);
+                            } else {
+                                flow.keys = regain_keys(&self.platform, flow, placement);
+                            }
                         }
                         flow.shown = Some(moved.clone());
                         emit(moved);
@@ -1014,7 +1071,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                                 continue;
                             };
                             flow.watch = Some(subscribe(self.platform.watch()));
-                            flow.keys = placement.strip.map(|_| {
+                            flow.keys = placement.orb.map(|_| {
                                 catch_keys(
                                     &self.platform,
                                     field.clone(),
@@ -1031,6 +1088,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                                 &self.clock,
                                 field,
                                 rect,
+                                self.config.hotkeys.clone(),
                                 flow.log,
                             )
                             .boxed();
@@ -1084,9 +1142,9 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                             flow.field_hidden = field_hidden;
                             flow.watch = Some(subscribe(self.platform.watch()));
                             // Decision (GRAM-29 over GRAM-30): Esc is caught only while a gram
-                            // surface is on screen. Before the strip is placed, or when the
+                            // surface is on screen. Before the orb is placed, or when the
                             // field has none, Esc goes to the app. A new trigger still cancels.
-                            if placement.and_then(|placement| placement.strip).is_some() {
+                            if placement.and_then(|placement| placement.orb).is_some() {
                                 let deadline = self.clock.now() + BUSY_ESCAPE_LEASE;
                                 flow.busy_lease = Some(deadline);
                                 flow.lease_renew = Some(self.clock.sleep_until(deadline).boxed());
@@ -1228,11 +1286,23 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                                 card,
                                 partial,
                                 interrupted,
+                                undo_key: None,
                             };
                             flow.shown = Some(state.clone());
                             emit(state);
                             self.sounds.play(Sound::Done);
                         }
+                        Ok(JobResult::UndoExpired) => {
+                            if flow.arming.is_some() {
+                                // The add-on may be intercepting while its answer is on
+                                // the way, so hear it out.
+                                close_undo(flow, &mut emit);
+                            } else {
+                                active = None;
+                                emit(SurfaceState::Idle);
+                            }
+                        }
+                        Ok(JobResult::LetGo) => active = None,
                         Ok(JobResult::Done(state)) => {
                             finish(
                                 &mut active,
@@ -1291,11 +1361,21 @@ struct Flow<'a> {
     /// A notice or error is on screen and the flow only waits for it to fade.
     lingering: bool,
     field_hidden: bool,
-    /// Re-reads the field's position while the strip or capsule is visible, so
+    /// Re-reads the field's position while the orb or capsule is visible, so
     /// they follow a dragged window and leave when the field scrolls out of sight.
     follow: Option<BoxFuture<'a, Followed>>,
-    /// The strip or capsule on screen, redrawn when the field moves.
+    /// The orb or capsule on screen, redrawn when the field moves.
     shown: Option<SurfaceState>,
+    /// The undo keys being captured, while the capsule is already on screen.
+    arming: Option<Arming<'a>>,
+    /// The undo window closed and the capsule left, but a kept key may still arrive.
+    closing: bool,
+}
+
+struct Arming<'a> {
+    capture: BoxFuture<'a, PlatformResult<EventStream<CaughtKey>>>,
+    /// A failed first try is followed by a focus check and one more.
+    retry: bool,
 }
 
 enum Event {
@@ -1304,6 +1384,11 @@ enum Event {
     AlwaysOn(AlwaysOnEvent),
     Job(Result<JobResult, SurfaceError>),
     KeysEnded,
+    /// The capture of the undo keys finished.
+    Armed {
+        captured: PlatformResult<EventStream<CaughtKey>>,
+        retry: bool,
+    },
     LeaseRenew,
     Moved(Followed),
     Rewrite(Option<Result<String, RewriteError>>),
@@ -1326,6 +1411,10 @@ enum JobResult {
     },
     /// The Esc lease of a running download is about to run out.
     DownloadLease,
+    /// The undo window of the outcome on screen is over.
+    UndoExpired,
+    /// The wait for a late key is over.
+    LetGo,
     Done(SurfaceState),
 }
 
@@ -1349,6 +1438,8 @@ fn resting_flow<'a>(trigger: Trigger, log: FlowLog<'a>) -> Flow<'a> {
         field_hidden: false,
         follow: None,
         shown: None,
+        arming: None,
+        closing: false,
     }
 }
 
@@ -1425,6 +1516,8 @@ async fn finish<'a>(
         flow.busy_lease = None;
         flow.lease_renew = None;
         flow.undo = None;
+        flow.arming = None;
+        flow.closing = false;
         flow.review = None;
         flow.follow = None;
         flow.rewrite = None;
@@ -1490,7 +1583,19 @@ async fn handle_keys_ended<'a>(
     let Some(flow) = active.as_mut() else {
         return;
     };
+    if flow.closing {
+        *active = None;
+        return;
+    }
     flow.keys = None;
+    // The cue goes the moment capture ends, before anything slow.
+    if flow
+        .undo
+        .as_ref()
+        .is_some_and(|(_, deadline)| clock.now() < *deadline)
+    {
+        set_undo_cue(flow, None, emit);
+    }
     let Some(field) = flow.field.clone() else {
         return;
     };
@@ -1564,19 +1669,9 @@ async fn handle_keys_ended<'a>(
         }
         return;
     }
-    if let Some((undo, deadline)) = &flow.undo {
+    if let Some((_, deadline)) = &flow.undo {
         if now < *deadline && flow.placement.is_some() {
-            let keys: &[_] = if flow.trigger == Trigger::Rewrite {
-                &[CaughtKey::Undo]
-            } else {
-                &[CaughtKey::Undo, CaughtKey::Escape]
-            };
-            if let Ok(stream) = platform
-                .catch_keys(&undo.field, keys, Some(*deadline))
-                .await
-            {
-                flow.keys = Some(stream.boxed());
-            }
+            arm_undo(flow, platform, false);
         }
         return;
     }
@@ -1584,7 +1679,7 @@ async fn handle_keys_ended<'a>(
         .busy_lease
         .or((flow.trigger == Trigger::Review && !flow.lingering).then(|| now + REVIEW_LEASE));
     if let Some(deadline) = escape_deadline
-        && flow.placement.and_then(|p| p.strip).is_some()
+        && flow.placement.and_then(|p| p.orb).is_some()
         && now < deadline
         && let Ok(stream) = platform
             .catch_keys(&field, &[CaughtKey::Escape], Some(deadline))
@@ -1610,25 +1705,16 @@ fn renew_escape_key<'a>(
     })
 }
 
-/// Catch the keys a surface needs once its field is back in sight.
+/// Catch Esc again once a field under a running check is back in sight.
 fn regain_keys<'a>(
     platform: &'a impl PlatformAdapter,
     flow: &Flow<'a>,
     placement: Option<SurfacePlacement>,
 ) -> Option<BoxStream<'a, CaughtKey>> {
-    if let Some((undo, deadline)) = &flow.undo {
-        let keys: &[_] = &[CaughtKey::Undo, CaughtKey::Escape];
-        return Some(catch_keys(
-            platform,
-            undo.field.clone(),
-            keys,
-            Some(*deadline),
-        ));
-    }
     let field = flow.field.clone()?;
     let deadline = flow.busy_lease?;
     placement?
-        .strip
+        .orb
         .map(|_| catch_keys(platform, field, &[CaughtKey::Escape], Some(deadline)))
 }
 
@@ -1653,7 +1739,26 @@ async fn prepare_field(
     config: Config,
     log: FlowLog<'_>,
 ) -> Result<JobResult, SurfaceError> {
-    match focused_field(platform, &config).await? {
+    let focused = focused_field(platform, &config).await;
+    if matches!(
+        focused,
+        Ok(Focused::NoField) | Err(SurfaceError::Platform(PlatformError::NeedsRestart))
+    ) && let Some(support) = platform.text_access_app().await
+    {
+        let notice = if config.blocks(&support.app.id) {
+            log.refused(Kind::BlockedApp);
+            Notice::OffIn(friendly_app_name(&support.app.name))
+        } else {
+            log.refused(Kind::Platform(PlatformError::NoField));
+            if support.launcher_ready {
+                Notice::RestartApp(support.app.name)
+            } else {
+                Notice::EnableTextAccess(support.app.name)
+            }
+        };
+        return Ok(JobResult::Done(notice_state(notice)));
+    }
+    match focused? {
         Focused::Field(field) => Ok(JobResult::FieldFound(field)),
         Focused::Blocked(app) => {
             log.refused(Kind::BlockedApp);
@@ -1738,8 +1843,16 @@ pub(crate) async fn collect_corrections(
     passage: &str,
     flow: crate::logline::Flow,
 ) -> Result<Vec<Correction>, SurfaceError> {
+    collect_stream(corrector.correct_for(passage, flow), clock).await
+}
+
+/// Every Correction in the stream, or the error that ended it, within the deadline.
+pub(crate) async fn collect_stream(
+    corrections: CorrectionStream<'_>,
+    clock: &impl Clock,
+) -> Result<Vec<Correction>, SurfaceError> {
     let deadline = clock.now() + CORRECTION_DEADLINE;
-    let collect = pin!(corrector.correct_for(passage, flow).try_collect::<Vec<_>>());
+    let collect = pin!(corrections.try_collect::<Vec<_>>());
     let timeout = pin!(clock.sleep_until(deadline));
     match futures::future::select(collect, timeout).await {
         futures::future::Either::Left((result, _)) => result.map_err(SurfaceError::Correction),
@@ -1755,6 +1868,7 @@ async fn prepare_review(
     clock: &impl Clock,
     field: FieldId,
     rect: ScreenRect,
+    hotkeys: HotkeyOverrides,
     log: FlowLog<'_>,
 ) -> Result<JobResult, SurfaceError> {
     let (snapshot, selection) = read_passage(platform, &field, log).await?;
@@ -1776,7 +1890,10 @@ async fn prepare_review(
     )
     .map_err(SurfaceError::Correction)?;
     Ok(match session {
-        Some(session) => JobResult::ReviewReady(session),
+        Some(mut session) => {
+            *session.hotkeys = hotkeys;
+            JobResult::ReviewReady(session)
+        }
         None => JobResult::Done(notice_state(if truncated {
             Notice::PartialCheck
         } else {
@@ -1871,14 +1988,8 @@ async fn review_state(
         }
     } else {
         ReviewKeys {
-            accept: platform
-                .bind_label(Trigger::Fix)
-                .await
-                .unwrap_or_else(|_| "Super+.".into()),
-            skip: platform
-                .bind_label(Trigger::Review)
-                .await
-                .unwrap_or_else(|_| "Super+Shift+.".into()),
+            accept: hotkey_label(platform, &review.hotkeys, Trigger::Fix).await,
+            skip: hotkey_label(platform, &review.hotkeys, Trigger::Review).await,
             stop: None,
         }
     };
@@ -1943,7 +2054,7 @@ async fn review_step<'a>(
     let card = flow
         .placement
         .and_then(|placement| placement.card_slot.card_for(outcome.changes.len()));
-    emit(SurfaceState::Applied {
+    let state = SurfaceState::Applied {
         changes: outcome.changes,
         skipped: outcome.skipped,
         partial: outcome.partial,
@@ -1951,7 +2062,10 @@ async fn review_step<'a>(
         shown_at,
         placement: flow.placement,
         card,
-    });
+        undo_key: None,
+    };
+    flow.shown = Some(state.clone());
+    emit(state);
     sounds.play(Sound::Done);
 }
 
@@ -2101,7 +2215,8 @@ async fn accept_rewrite(
     Ok(Undo::after_replace(field, snapshot, range, &replacement))
 }
 
-/// Catch Ctrl+Z and Esc for four seconds, and keep the inverse ready.
+/// Keep the inverse ready for four seconds from `shown_at`, and start capturing Ctrl+Z
+/// and Esc beside the loop, so a slow adapter never holds back the outcome.
 fn start_undo<'a>(
     flow: &mut Flow<'a>,
     platform: &'a impl PlatformAdapter,
@@ -2110,16 +2225,57 @@ fn start_undo<'a>(
     shown_at: Instant,
 ) {
     let deadline = shown_at + UNDO_WINDOW;
-    flow.keys = flow.placement.map(|_| {
-        let keys: &[_] = if flow.trigger == Trigger::Rewrite {
-            &[CaughtKey::Undo]
-        } else {
-            &[CaughtKey::Undo, CaughtKey::Escape]
-        };
-        catch_keys(platform, undo.field.clone(), keys, Some(deadline))
-    });
+    flow.keys = None;
     flow.undo = flow.placement.map(|_| (undo, deadline));
-    flow.job = dismiss_at(clock, deadline).boxed();
+    flow.job = undo_window(clock, deadline).boxed();
+    arm_undo(flow, platform, true);
+}
+
+async fn undo_window(clock: &impl Clock, deadline: Instant) -> Result<JobResult, SurfaceError> {
+    clock.sleep_until(deadline).await;
+    Ok(JobResult::UndoExpired)
+}
+
+async fn let_go(clock: &impl Clock, at: Instant) -> Result<JobResult, SurfaceError> {
+    clock.sleep_until(at).await;
+    Ok(JobResult::LetGo)
+}
+
+/// Take the capsule away but keep the pending Undo until the capture has answered.
+fn close_undo(flow: &mut Flow<'_>, emit: &mut impl FnMut(SurfaceState)) {
+    flow.closing = true;
+    flow.follow = None;
+    flow.shown = None;
+    flow.job = futures::future::pending().boxed();
+    emit(SurfaceState::Idle);
+}
+
+/// Capture the keys of the pending Undo, if there is one. The capsule gets its undo cue
+/// only when they are held.
+fn arm_undo<'a>(flow: &mut Flow<'a>, platform: &'a impl PlatformAdapter, retry: bool) {
+    let keys: &'static [CaughtKey] = if flow.trigger == Trigger::Rewrite {
+        &[CaughtKey::Undo]
+    } else {
+        &[CaughtKey::Undo, CaughtKey::Escape]
+    };
+    flow.arming = flow.undo.as_ref().map(|(undo, deadline)| {
+        let (field, deadline) = (undo.field.clone(), *deadline);
+        Arming {
+            capture: async move { platform.catch_keys(&field, keys, Some(deadline)).await }.boxed(),
+            retry,
+        }
+    });
+}
+
+/// Add or remove the undo cue on the capsule on screen.
+fn set_undo_cue(flow: &mut Flow<'_>, cue: Option<String>, emit: &mut impl FnMut(SurfaceState)) {
+    if let Some(SurfaceState::Applied { undo_key, .. } | SurfaceState::Rewritten { undo_key, .. }) =
+        &mut flow.shown
+        && *undo_key != cue
+    {
+        *undo_key = cue;
+        emit(flow.shown.clone().expect("the capsule just changed"));
+    }
 }
 
 async fn prepare_edits(

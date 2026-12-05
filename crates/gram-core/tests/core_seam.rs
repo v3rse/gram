@@ -1,6 +1,7 @@
 use std::{pin::pin, time::Duration};
 
 use futures::{FutureExt, channel::mpsc, executor::block_on};
+use gram_core::Clock as _;
 use gram_core::testing::{
     FakeClock, FakeCorrector, FakeField, FakePlatformAdapter, TimedCorrection,
 };
@@ -8,7 +9,7 @@ use gram_core::{CaughtKey, Command, Core, Correction, SurfaceState, Trigger};
 
 #[test]
 fn fix_applies_two_corrections_in_one_undo_step() {
-    let mut field = FakeField::new("Keep teh dog runing today.");
+    let mut field = wide_field(100.0, "Keep teh dog runing today.");
     field.selection = Some(5..19);
     let adapter = FakePlatformAdapter::new(field);
     let corrector = FakeCorrector::new([
@@ -31,7 +32,10 @@ fn fix_applies_two_corrections_in_one_undo_step() {
         surfaces.last(),
         Some(SurfaceState::Applied { .. })
     ));
-    assert_eq!(surfaces.last().unwrap().label().as_deref(), Some("2 fixed"));
+    assert_eq!(
+        surfaces.last().unwrap().capsule_label().as_deref(),
+        Some("2 fixed · Ctrl+Z undo")
+    );
     assert_eq!(
         adapter.field_text().as_deref(),
         Some("Keep the dog running today.")
@@ -41,6 +45,36 @@ fn fix_applies_two_corrections_in_one_undo_step() {
     assert_eq!(
         adapter.field_text().as_deref(),
         Some("Keep teh dog runing today.")
+    );
+}
+
+#[test]
+fn the_undo_cue_uses_the_platform_undo_label_and_keeps_label_plain() {
+    let mut field = wide_field(100.0, "Keep teh dog runing today.");
+    field.selection = Some(5..19);
+    let adapter = FakePlatformAdapter::new(field);
+    adapter.set_undo_label("Cmd+Z");
+    let corrector = FakeCorrector::new([
+        Correction::new(0..3, "the"),
+        Correction::new(8..14, "running"),
+    ]);
+    let mut core = Core::new(adapter.clone(), corrector, FakeClock::default());
+    let mut surfaces = Vec::new();
+
+    let (commands, inbox) = mpsc::unbounded();
+    commands
+        .unbounded_send(Command::Trigger(Trigger::Fix))
+        .unwrap();
+    {
+        let mut run = pin!(core.run(inbox, |surface| surfaces.push(surface)));
+        assert!(run.as_mut().now_or_never().is_none());
+    }
+
+    // `label()` stays cue-free (the CLI reply and log line); only the capsule adds it.
+    assert_eq!(surfaces.last().unwrap().label().as_deref(), Some("2 fixed"));
+    assert_eq!(
+        surfaces.last().unwrap().capsule_label().as_deref(),
+        Some("2 fixed · Cmd+Z undo")
     );
 }
 
@@ -75,9 +109,10 @@ fn an_interrupted_fix_reports_and_undoes_only_the_applied_corrections() {
         );
     }
 
+    let surfaces = settled(surfaces);
     assert_eq!(
-        surfaces[1].label().as_deref(),
-        Some("1 fixed · Stopped early")
+        surfaces[1].capsule_label().as_deref(),
+        Some("1 fixed · Stopped early · Ctrl+Z undo")
     );
     assert_eq!(adapter.replace_count(), 2);
 }
@@ -103,8 +138,14 @@ fn a_post_commit_failure_on_a_single_edit_is_never_treated_as_a_clean_success() 
             .unwrap();
         assert!(run.as_mut().now_or_never().is_none());
         assert_eq!(
-            surfaces.lock().unwrap().last().unwrap().label().as_deref(),
-            Some("1 fixed · Stopped early")
+            surfaces
+                .lock()
+                .unwrap()
+                .last()
+                .unwrap()
+                .capsule_label()
+                .as_deref(),
+            Some("1 fixed · Stopped early · Ctrl+Z undo")
         );
 
         // Post-commit failure on a 1-edit Undo reports UndoPartlyApplied, never Idle.
@@ -348,6 +389,7 @@ fn apply_catches_undo_before_four_seconds_and_releases_it_at_the_deadline() {
         assert!(!adapter.press_key(CaughtKey::Undo));
     }
 
+    let surfaces = settled(surfaces);
     assert!(matches!(
         surfaces.as_slice(),
         [
@@ -401,6 +443,7 @@ fn applied_capsule_is_gone_by_its_deadline_during_a_new_field_lookup() {
         assert_eq!(adapter.read_count(), 1);
     }
 
+    let surfaces = settled(surfaces);
     assert!(matches!(
         surfaces.as_slice(),
         [
@@ -485,7 +528,7 @@ fn fix_places_both_surfaces_on_the_roomier_side_inside_the_work_area() {
         width,
         height,
     };
-    for (field_y, strip_y, capsule_y) in [(65.0, 89.0, 87.0), (89.0, 79.0, 65.0)] {
+    for (field_y, orb_y, capsule_y) in [(65.0, 88.0, 87.0), (89.0, 66.0, 65.0)] {
         let bounds = rect(140.0, field_y, 220.0, 20.0);
         let mut field = FakeField::new("teh dog");
         field.geometry = Some(FieldGeometry {
@@ -518,6 +561,7 @@ fn fix_places_both_surfaces_on_the_roomier_side_inside_the_work_area() {
             assert!(run.as_mut().now_or_never().is_none());
         }
 
+        let surfaces = settled(surfaces);
         let [
             SurfaceState::Busy {
                 placement: Some(busy),
@@ -529,9 +573,9 @@ fn fix_places_both_surfaces_on_the_roomier_side_inside_the_work_area() {
             SurfaceState::Idle,
         ] = surfaces.as_slice()
         else {
-            panic!("expected strip, capsule, then idle: {surfaces:?}");
+            panic!("expected orb, capsule, then idle: {surfaces:?}");
         };
-        assert_eq!(busy.strip, Some(rect(150.0, strip_y, 200.0, 6.0)));
+        assert_eq!(busy.orb, Some(rect(328.0, orb_y, 20.0, 20.0)));
         assert_eq!(applied.capsule, rect(252.0, capsule_y, 96.0, 22.0));
     }
 }
@@ -543,6 +587,35 @@ fn rect(x: f64, y: f64, width: f64, height: f64) -> gram_core::platform::ScreenR
         width,
         height,
     }
+}
+
+/// What was shown once the keys answered: a capsule without its undo cue that the same
+/// capsule with it replaces counts once.
+fn settled(surfaces: Vec<SurfaceState>) -> Vec<SurfaceState> {
+    let mut settled: Vec<SurfaceState> = Vec::new();
+    for surface in surfaces {
+        if let (
+            Some(SurfaceState::Applied {
+                undo_key: None,
+                shown_at: before,
+                placement: was,
+                ..
+            }),
+            SurfaceState::Applied {
+                undo_key: Some(_),
+                shown_at,
+                placement,
+                ..
+            },
+        ) = (settled.last(), &surface)
+            && before == shown_at
+            && was == placement
+        {
+            settled.pop();
+        }
+        settled.push(surface);
+    }
+    settled
 }
 
 /// Run one Fix on a field with the given geometry and return what surfaces showed.
@@ -571,7 +644,7 @@ fn surfaces_for_fix_at(geometry: gram_core::platform::FieldGeometry) -> Vec<Surf
         clock.advance(Duration::from_secs(4));
         assert!(run.as_mut().now_or_never().is_none());
     }
-    surfaces
+    settled(surfaces)
 }
 
 #[test]
@@ -597,10 +670,10 @@ fn surfaces_follow_only_the_visible_part_of_a_clipped_field() {
         SurfaceState::Idle,
     ] = surfaces.as_slice()
     else {
-        panic!("expected strip, capsule, then idle: {surfaces:?}");
+        panic!("expected orb, capsule, then idle: {surfaces:?}");
     };
     // 90 px above the visible part, 270 px below: both go below its lower edge.
-    assert_eq!(busy.strip, Some(rect(150.0, 134.0, 200.0, 6.0)));
+    assert_eq!(busy.orb, Some(rect(328.0, 133.0, 20.0, 20.0)));
     assert_eq!(applied.capsule, rect(252.0, 132.0, 96.0, 22.0));
 }
 
@@ -630,10 +703,11 @@ fn a_fully_clipped_field_shows_no_surfaces_but_still_gets_fixed() {
 }
 
 #[test]
-fn a_field_without_room_for_a_capsule_shows_no_surfaces() {
+fn a_field_filling_its_window_falls_back_to_the_window_bottom() {
     use gram_core::platform::FieldGeometry;
 
-    // The field fills its window: no room above or below inside it.
+    // The field fills its window: no room above or below inside it, so the
+    // surfaces land at the window's bottom centre instead of nothing at all.
     let bounds = rect(100.0, 0.0, 300.0, 400.0);
     let surfaces = surfaces_for_fix_at(FieldGeometry {
         bounds: Some(bounds),
@@ -643,10 +717,137 @@ fn a_field_without_room_for_a_capsule_shows_no_surfaces() {
         work_area: rect(0.0, 0.0, 600.0, 400.0),
     });
 
-    assert!(matches!(
-        surfaces.first(),
-        Some(SurfaceState::Busy { placement: None })
-    ));
+    let [
+        SurfaceState::Busy {
+            placement: Some(busy),
+        },
+        SurfaceState::Applied {
+            placement: Some(_), ..
+        },
+        SurfaceState::Idle,
+    ] = surfaces.as_slice()
+    else {
+        panic!("expected a window-bottom fallback: {surfaces:?}");
+    };
+    assert_eq!(busy.capsule, rect(202.0, 376.0, 96.0, 22.0));
+}
+
+#[test]
+fn a_tall_field_with_a_known_caret_anchors_to_the_caret() {
+    use gram_core::platform::FieldGeometry;
+
+    // A tall editor fills its window, but the adapter also reports the caret at
+    // the bottom, so the surfaces anchor to it (room above) instead of nowhere.
+    let bounds = rect(100.0, 0.0, 300.0, 400.0);
+    let surfaces = surfaces_for_fix_at(FieldGeometry {
+        bounds: Some(bounds),
+        visible_bounds: Some(bounds),
+        caret: Some(rect(200.0, 370.0, 2.0, 18.0)),
+        window: bounds,
+        work_area: rect(0.0, 0.0, 600.0, 400.0),
+    });
+
+    let Some(SurfaceState::Busy {
+        placement: Some(busy),
+    }) = surfaces.first()
+    else {
+        panic!("expected a caret anchor: {surfaces:?}");
+    };
+    assert_eq!(busy.capsule, rect(153.0, 346.0, 96.0, 22.0));
+}
+
+#[test]
+fn a_tall_field_with_slightly_more_room_above_still_anchors_to_a_bottom_caret() {
+    use gram_core::platform::FieldGeometry;
+
+    // 30 px above the editor and 10 px below: placing beside the field would put
+    // the capsule at the top, far from the text being typed at the bottom.
+    let bounds = rect(100.0, 30.0, 500.0, 760.0);
+    let placement = busy_placement(FieldGeometry {
+        bounds: Some(bounds),
+        visible_bounds: Some(bounds),
+        caret: Some(rect(100.0, 760.0, 2.0, 18.0)),
+        window: rect(100.0, 0.0, 500.0, 800.0),
+        work_area: rect(0.0, 0.0, 800.0, 800.0),
+    })
+    .unwrap();
+
+    assert_eq!(placement.capsule, rect(100.0, 736.0, 96.0, 22.0));
+    // A caret at the start of a line does not squeeze the card to the capsule.
+    assert!(placement.card_slot.above);
+    assert_eq!(placement.card_slot.right, 480.0);
+}
+
+#[test]
+fn a_short_field_with_a_known_caret_stays_anchored_to_the_field() {
+    use gram_core::platform::FieldGeometry;
+
+    let bounds = rect(140.0, 100.0, 220.0, 40.0);
+    let placement = busy_placement(FieldGeometry {
+        bounds: Some(bounds),
+        visible_bounds: Some(bounds),
+        caret: Some(rect(150.0, 110.0, 2.0, 18.0)),
+        window: rect(100.0, 0.0, 300.0, 400.0),
+        work_area: rect(0.0, 0.0, 600.0, 400.0),
+    })
+    .unwrap();
+
+    assert_eq!(placement.capsule, rect(252.0, 142.0, 96.0, 22.0));
+}
+
+#[test]
+fn a_tall_field_with_its_caret_scrolled_away_falls_back_to_the_window_bottom() {
+    use gram_core::platform::FieldGeometry;
+
+    let bounds = rect(100.0, 0.0, 300.0, 400.0);
+    let placement = busy_placement(FieldGeometry {
+        bounds: Some(bounds),
+        visible_bounds: Some(bounds),
+        caret: Some(rect(200.0, 500.0, 2.0, 18.0)),
+        window: bounds,
+        work_area: rect(0.0, 0.0, 600.0, 400.0),
+    })
+    .unwrap();
+
+    assert_eq!(placement.capsule, rect(202.0, 376.0, 96.0, 22.0));
+}
+
+#[test]
+fn the_window_bottom_fallback_keeps_the_fields_room_for_cards() {
+    use gram_core::platform::FieldGeometry;
+
+    // A 260 px editor filling its window: a card as narrow as the centred capsule's
+    // right edge (178 px) would be below the 188 px a Review or Rewrite card needs.
+    let bounds = rect(0.0, 0.0, 260.0, 400.0);
+    let placement = busy_placement(FieldGeometry {
+        bounds: Some(bounds),
+        visible_bounds: Some(bounds),
+        caret: None,
+        window: bounds,
+        work_area: rect(0.0, 0.0, 600.0, 400.0),
+    })
+    .unwrap();
+
+    assert_eq!(placement.card_slot.left, 0.0);
+    assert_eq!(placement.card_slot.right, 260.0);
+}
+
+#[test]
+fn a_window_sliver_narrower_than_the_orb_gets_no_orb() {
+    use gram_core::platform::FieldGeometry;
+
+    for (width, has_orb) in [(19.0, false), (20.0, true)] {
+        let bounds = rect(0.0, 0.0, width, 400.0);
+        let placement = busy_placement(FieldGeometry {
+            bounds: Some(bounds),
+            visible_bounds: Some(bounds),
+            caret: None,
+            window: bounds,
+            work_area: rect(0.0, 0.0, 600.0, 400.0),
+        })
+        .unwrap();
+        assert_eq!(placement.orb.is_some(), has_orb, "{width} px window");
+    }
 }
 
 #[test]
@@ -668,13 +869,13 @@ fn the_reserved_top_bar_decides_which_side_has_more_room() {
         placement: Some(placement),
     }) = surfaces.first()
     else {
-        panic!("expected a strip: {surfaces:?}");
+        panic!("expected an orb: {surfaces:?}");
     };
-    assert_eq!(placement.strip, Some(rect(150.0, 84.0, 200.0, 6.0)));
+    assert_eq!(placement.orb, Some(rect(328.0, 83.0, 20.0, 20.0)));
 }
 
 #[test]
-fn a_narrow_field_gets_a_capsule_but_no_strip() {
+fn a_narrow_field_gets_a_capsule_but_no_orb() {
     use gram_core::platform::FieldGeometry;
 
     let bounds = rect(140.0, 100.0, 20.0, 20.0);
@@ -690,15 +891,39 @@ fn a_narrow_field_gets_a_capsule_but_no_strip() {
         surfaces.as_slice(),
         [
             SurfaceState::Busy {
-                placement: Some(strip_less)
+                placement: Some(orb_less)
             },
             SurfaceState::Applied {
                 placement: Some(_),
                 ..
             },
             SurfaceState::Idle
-        ] if strip_less.strip.is_none()
+        ] if orb_less.orb.is_none()
     ));
+}
+
+#[test]
+fn a_field_needs_32_px_for_the_orb() {
+    use gram_core::platform::FieldGeometry;
+
+    // 31 px is too narrow to fit the orb beside the field; 32 px is just enough.
+    for (width, has_orb) in [(31.0, false), (32.0, true)] {
+        let bounds = rect(140.0, 100.0, width, 20.0);
+        let surfaces = surfaces_for_fix_at(FieldGeometry {
+            bounds: Some(bounds),
+            visible_bounds: Some(bounds),
+            caret: None,
+            window: rect(100.0, 0.0, 300.0, 400.0),
+            work_area: rect(0.0, 0.0, 600.0, 400.0),
+        });
+        let Some(SurfaceState::Busy {
+            placement: Some(placement),
+        }) = surfaces.first()
+        else {
+            panic!("expected a busy surface for a {width} px field: {surfaces:?}");
+        };
+        assert_eq!(placement.orb.is_some(), has_orb, "{width} px field");
+    }
 }
 
 /// The placement a Fix on this geometry shows while busy (`None`: no surfaces).
@@ -728,9 +953,9 @@ fn unbounded(caret: Option<gram_core::platform::ScreenRect>) -> gram_core::platf
 fn a_field_without_bounds_anchors_to_the_caret() {
     let placement = busy_placement(unbounded(Some(rect(200.0, 100.0, 2.0, 18.0)))).unwrap();
 
-    // Roomier below. The capsule and strip are centred on the caret and stay clear of its line.
+    // Roomier below. The capsule and orb are centred on the caret and stay clear of its line.
     assert_eq!(placement.capsule, rect(153.0, 120.0, 96.0, 22.0));
-    assert_eq!(placement.strip, Some(rect(121.0, 122.0, 160.0, 6.0)));
+    assert_eq!(placement.orb, Some(rect(191.0, 121.0, 20.0, 20.0)));
 }
 
 #[test]
@@ -738,7 +963,7 @@ fn a_caret_near_the_bottom_puts_the_surfaces_above_its_line() {
     let placement = busy_placement(unbounded(Some(rect(200.0, 370.0, 2.0, 18.0)))).unwrap();
 
     assert_eq!(placement.capsule, rect(153.0, 346.0, 96.0, 22.0));
-    assert_eq!(placement.strip, Some(rect(121.0, 360.0, 160.0, 6.0)));
+    assert_eq!(placement.orb, Some(rect(191.0, 347.0, 20.0, 20.0)));
 }
 
 #[test]
@@ -746,7 +971,7 @@ fn a_caret_at_the_window_edge_keeps_the_surfaces_inside_it() {
     let placement = busy_placement(unbounded(Some(rect(395.0, 100.0, 2.0, 18.0)))).unwrap();
 
     assert_eq!(placement.capsule.right(), 400.0);
-    assert_eq!(placement.strip.unwrap().right(), 400.0);
+    assert_eq!(placement.orb.unwrap().right(), 400.0);
 }
 
 #[test]
@@ -787,7 +1012,7 @@ fn without_bounds_or_caret_the_surfaces_sit_at_the_windows_bottom_centre() {
     let placement = busy_placement(unbounded(None)).unwrap();
 
     assert_eq!(placement.capsule, rect(202.0, 376.0, 96.0, 22.0));
-    assert_eq!(placement.strip, Some(rect(170.0, 390.0, 160.0, 6.0)));
+    assert_eq!(placement.orb, Some(rect(240.0, 377.0, 20.0, 20.0)));
 }
 
 #[test]
@@ -834,7 +1059,7 @@ fn fractional_scale_keeps_logical_coordinates_exact() {
     .unwrap();
 
     assert_eq!(placement.capsule, rect(1648.0, 142.0, 96.0, 22.0));
-    assert_eq!(placement.strip, Some(rect(1547.5, 144.0, 198.5, 6.0)));
+    assert_eq!(placement.orb, Some(rect(1724.0, 143.0, 20.0, 20.0)));
 }
 
 #[test]
@@ -876,7 +1101,7 @@ fn a_field_cut_off_by_its_display_edge_stays_clear_of_the_other_display() {
     .unwrap();
 
     assert!(placement.capsule.x >= 1536.0);
-    assert!(placement.strip.unwrap().x >= 1536.0);
+    assert!(placement.orb.unwrap().x >= 1536.0);
 }
 
 fn field_with(geometry: gram_core::platform::FieldGeometry, text: &str) -> FakeField {
@@ -1078,10 +1303,7 @@ fn a_fix_without_a_visible_surface_leaves_keys_to_the_app() {
         .unbounded_send(Command::Trigger(Trigger::Fix))
         .unwrap();
     assert!(run.as_mut().now_or_never().is_none());
-    assert!(
-        !adapter.press_key(CaughtKey::Escape),
-        "busy without a strip"
-    );
+    assert!(!adapter.press_key(CaughtKey::Escape), "busy without an orb");
 
     clock.advance(Duration::from_secs(1));
     assert!(run.as_mut().now_or_never().is_none());
@@ -1165,6 +1387,7 @@ fn surfaces_follow_a_field_dragged_to_another_display_within_200_ms() {
         assert!(run.as_mut().now_or_never().is_none());
     }
 
+    let surfaces = settled(surfaces);
     let work_areas: Vec<_> = surfaces
         .iter()
         .map(|surface| match surface {
@@ -1221,6 +1444,7 @@ fn surfaces_do_not_follow_after_undo_is_skipped_or_the_field_is_gone() {
         clock.advance(Duration::from_secs(4));
         assert!(run.as_mut().now_or_never().is_none());
     }
+    let surfaces = settled(surfaces);
     assert!(matches!(
         surfaces.as_slice(),
         [
@@ -1290,6 +1514,7 @@ fn surfaces_leave_when_the_field_scrolls_out_of_view_and_return_when_it_is_back(
         assert!(run.as_mut().now_or_never().is_none());
     }
 
+    let surfaces = settled(surfaces);
     let shapes: Vec<_> = surfaces
         .iter()
         .map(|surface| match surface {
@@ -1309,6 +1534,174 @@ fn surfaces_leave_when_the_field_scrolls_out_of_view_and_return_when_it_is_back(
             ("applied", true),
         ]
     );
+}
+
+/// Run a Fix whose undo key capture is held back, then hand the script what it needs.
+fn with_delayed_capture(
+    // Whether the add-on already intercepts while its reply is held back.
+    intercepting: bool,
+    script: impl FnOnce(
+        &FakePlatformAdapter,
+        &FakeClock,
+        futures::channel::oneshot::Sender<()>,
+        &mut dyn FnMut(),
+        &dyn Fn() -> Vec<SurfaceState>,
+    ),
+) {
+    let adapter = FakePlatformAdapter::new(wide_field(100.0, "teh dog"));
+    let clock = FakeClock::default();
+    let corrector = FakeCorrector::scripted(
+        clock.clone(),
+        [TimedCorrection {
+            after: Duration::from_secs(1),
+            result: Ok(Correction::new(0..3, "the")),
+        }],
+    );
+    let mut core = Core::new(adapter.clone(), corrector, clock.clone());
+    let (commands, inbox) = mpsc::unbounded();
+    let surfaces = std::sync::Mutex::new(Vec::new());
+    let mut run = pin!(core.run(inbox, |surface| surfaces.lock().unwrap().push(surface)));
+    let mut settle = || assert!(run.as_mut().now_or_never().is_none());
+    commands
+        .unbounded_send(Command::Trigger(Trigger::Fix))
+        .unwrap();
+    settle();
+    // Esc is already caught under the orb, so the pause lands on the undo keys.
+    let resume = if intercepting {
+        adapter.pause_next_catch_reply()
+    } else {
+        adapter.pause_next_catch_keys()
+    };
+    clock.advance(Duration::from_secs(1));
+    settle();
+    script(&adapter, &clock, resume, &mut settle, &|| {
+        surfaces.lock().unwrap().clone()
+    });
+}
+
+fn cue_of(surfaces: &[SurfaceState]) -> Option<String> {
+    surfaces
+        .last()
+        .and_then(|surface| surface.capsule_label())
+        .map(|label| label.into_owned())
+}
+
+#[test]
+fn a_slow_key_capture_never_delays_the_capsule_and_adds_the_cue_when_held() {
+    with_delayed_capture(false, |adapter, clock, resume, settle, surfaces| {
+        assert_eq!(cue_of(&surfaces()).as_deref(), Some("1 fixed"));
+        assert!(adapter.key_lease().is_none(), "nothing is held yet");
+
+        clock.advance(Duration::from_secs(1));
+        settle();
+        resume.send(()).unwrap();
+        settle();
+        assert_eq!(
+            cue_of(&surfaces()).as_deref(),
+            Some("1 fixed · Ctrl+Z undo")
+        );
+        let (keys, deadline) = adapter.key_lease().expect("the undo keys are held");
+        assert_eq!(keys, [CaughtKey::Undo, CaughtKey::Escape]);
+        // Four seconds from when the capsule appeared, not from when the keys were held.
+        assert_eq!(deadline, Some(clock.now() + Duration::from_secs(3)));
+
+        clock.advance(Duration::from_secs(3));
+        settle();
+        assert_eq!(surfaces().last(), Some(&SurfaceState::Idle));
+    });
+}
+
+#[test]
+fn a_key_capture_slower_than_the_undo_window_leaves_nothing_behind() {
+    // Answering exactly at the deadline, and never answering before it.
+    for answers_at_the_deadline in [true, false] {
+        with_delayed_capture(false, |adapter, clock, resume, settle, surfaces| {
+            clock.advance(Duration::from_secs(4));
+            if answers_at_the_deadline {
+                resume.send(()).unwrap();
+                settle();
+            } else {
+                settle();
+                let _ = resume.send(());
+                settle();
+            }
+            let surfaces = surfaces();
+            assert_eq!(surfaces.last(), Some(&SurfaceState::Idle));
+            assert!(
+                surfaces.iter().all(|surface| !matches!(
+                    surface,
+                    SurfaceState::Applied {
+                        undo_key: Some(_),
+                        ..
+                    }
+                )),
+                "{surfaces:?}"
+            );
+            // A reply that came after the window is heard out briefly, then dropped.
+            clock.advance(Duration::from_secs(1));
+            settle();
+            assert!(adapter.key_lease().is_none());
+        });
+    }
+}
+
+#[test]
+fn a_key_kept_before_the_capture_replies_still_undoes() {
+    // The reply arrives inside the window, then only after it.
+    for reply_after in [Duration::from_secs(1), Duration::from_secs(5)] {
+        with_delayed_capture(true, |adapter, clock, resume, settle, surfaces| {
+            assert_eq!(cue_of(&surfaces()).as_deref(), Some("1 fixed"));
+            assert!(adapter.press_key(CaughtKey::Undo), "already intercepted");
+            settle();
+            assert_eq!(adapter.field_text().as_deref(), Some("the dog"));
+
+            clock.advance(reply_after);
+            settle();
+            resume.send(()).unwrap();
+            settle();
+
+            assert_eq!(
+                adapter.field_text().as_deref(),
+                Some("teh dog"),
+                "reply after {reply_after:?}"
+            );
+            assert_eq!(surfaces().last(), Some(&SurfaceState::Idle));
+        });
+    }
+}
+
+#[test]
+fn a_key_kept_inside_the_window_undoes_even_when_gram_gets_to_it_late() {
+    with_delayed_capture(false, |adapter, clock, resume, settle, surfaces| {
+        resume.send(()).unwrap();
+        settle();
+        assert!(adapter.press_key(CaughtKey::Undo));
+        // The window is over before the loop runs again.
+        clock.advance(Duration::from_secs(4));
+        settle();
+
+        assert_eq!(adapter.field_text().as_deref(), Some("teh dog"));
+        assert_eq!(surfaces().last(), Some(&SurfaceState::Idle));
+    });
+}
+
+#[test]
+fn the_cue_is_gone_while_ended_capture_is_being_re_armed() {
+    with_delayed_capture(false, |adapter, _, resume, settle, surfaces| {
+        resume.send(()).unwrap();
+        settle();
+        let again = adapter.pause_next_catch_keys();
+        adapter.drop_key_capture();
+        settle();
+        assert_eq!(cue_of(&surfaces()).as_deref(), Some("1 fixed"));
+
+        again.send(()).unwrap();
+        settle();
+        assert_eq!(
+            cue_of(&surfaces()).as_deref(),
+            Some("1 fixed · Ctrl+Z undo")
+        );
+    });
 }
 
 #[test]
@@ -1352,15 +1745,31 @@ fn keys_ended_during_fix_undo_re_arms_keys_while_available() {
         clock.advance(Duration::from_secs(4));
         assert!(run.as_mut().now_or_never().is_none());
     }
-    assert!(matches!(
-        surfaces.as_slice(),
+    // `Some(true)` is a capsule with its cue, `Some(false)` one without.
+    let cues: Vec<_> = surfaces
+        .iter()
+        .map(|surface| match surface {
+            SurfaceState::Applied { undo_key, .. } => Some(undo_key.is_some()),
+            SurfaceState::Busy { .. } | SurfaceState::Idle => None,
+            other => panic!("unexpected surface {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        cues,
         [
-            SurfaceState::Busy { placement: Some(_) },
-            SurfaceState::Applied { .. },
-            SurfaceState::Idle,
-            SurfaceState::Busy { placement: Some(_) },
-            SurfaceState::Applied { .. },
-            SurfaceState::Idle,
+            // Held, dropped and held again, then used.
+            None,
+            Some(false),
+            Some(true),
+            Some(false),
+            Some(true),
+            None,
+            // Held, then gone for good.
+            None,
+            Some(false),
+            Some(true),
+            Some(false),
+            None,
         ]
-    ));
+    );
 }

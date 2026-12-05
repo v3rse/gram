@@ -1,21 +1,48 @@
-//! Manual demo: show the strip for 2 s, the capsule for 4.5 s, the error capsule for 6 s,
-//! then the Always-on sweep and capsule for 3 s, then Review's three steps for 2 s each, then idle.
-//! Args: area x y w h, strip x y w h, capsule x y w h, card x y w h (screen coordinates).
+//! Manual demo: show the orb for 2 s, the capsule for 4.5 s, the error capsule for 6 s,
+//! then the Always-on orb and capsule for 3 s, then Review's three steps for 2 s each, then idle.
+//! Args: area x y w h, orb x y w h, capsule x y w h, card x y w h (screen coordinates).
+//!
+//! `fixtures [x y w h]` instead shows the status states for the live visual check on a
+//! pure white, then a pure black backdrop: idle, busy, streaming, ready and error. The
+//! numbers are the display's work area; the default suits any display of 900x600 or more.
+//! Set `GRAM_REDUCED_MOTION=1` to check the still version.
 use std::{
     thread,
     time::{Duration, Instant},
 };
 
 use gram_core::{
-    AppliedCorrection, CardSlot, ChangeCard, CorrectionError, ReviewCard, ReviewContext,
-    ReviewKeys, ReviewMark, SurfaceError, SurfacePlacement, SurfaceState, platform::ScreenRect,
+    AppliedCorrection, CardKind, CardSlot, ChangeCard, CorrectionError, ReviewCard, ReviewContext,
+    ReviewKeys, ReviewMark, RewriteCard, SurfaceError, SurfaceFrame, SurfacePlacement,
+    SurfaceState, Tone,
+    platform::{FieldGeometry, ScreenRect},
 };
 
 fn main() {
-    let v: Vec<f64> = std::env::args()
-        .skip(1)
-        .map(|a| a.parse().unwrap())
-        .collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let fixed = args.first().is_some_and(|arg| arg == "fixtures");
+    if fixed {
+        args.remove(0);
+    }
+    let v: Vec<f64> = args.iter().map(|a| a.parse().unwrap()).collect();
+    if fixed {
+        let area = match v[..] {
+            [x, y, width, height] => ScreenRect {
+                x,
+                y,
+                width,
+                height,
+            },
+            [] => ScreenRect {
+                x: 0.0,
+                y: 0.0,
+                width: 900.0,
+                height: 600.0,
+            },
+            _ => panic!("fixtures takes no numbers, or the work area: x y w h"),
+        };
+        return fixtures(area);
+    }
     let rect = |i: usize| ScreenRect {
         x: v[i],
         y: v[i + 1],
@@ -24,7 +51,7 @@ fn main() {
     };
     let placement = SurfacePlacement {
         work_area: rect(0),
-        strip: Some(rect(4)),
+        orb: Some(rect(4)),
         capsule: rect(8),
         card_slot: CardSlot {
             right: rect(8).right() + 12.0,
@@ -64,6 +91,7 @@ fn main() {
                 card: Some(card),
                 partial: false,
                 interrupted: false,
+                undo_key: Some("Ctrl+Z".into()),
             });
             thread::sleep(Duration::from_millis(4500));
             shell.present(&SurfaceState::Error {
@@ -117,6 +145,89 @@ fn main() {
             }
             shell.present(&SurfaceState::Idle);
             thread::sleep(Duration::from_secs(1));
+            shell.quit();
+        });
+    });
+}
+
+/// Idle, busy, streaming, ready and error on a pure white, then a pure black backdrop.
+fn fixtures(area: ScreenRect) {
+    let backdrop = ScreenRect {
+        x: area.x + 40.0,
+        y: area.y + 40.0,
+        width: 520.0,
+        height: 320.0,
+    };
+    // An imagined one-line field near the top of the backdrop.
+    let field = ScreenRect {
+        x: backdrop.x + 60.0,
+        y: backdrop.y + 60.0,
+        width: 400.0,
+        height: 32.0,
+    };
+    let placement = SurfacePlacement::for_field(FieldGeometry {
+        bounds: Some(field),
+        visible_bounds: Some(field),
+        caret: None,
+        window: backdrop,
+        work_area: area,
+    })
+    .expect("the work area must hold the 520x320 backdrop at 40,40");
+    let slot = placement.card_slot;
+    let streaming = SurfaceState::Rewrite {
+        placement,
+        card: RewriteCard {
+            frame: SurfaceFrame::new(),
+            kind: CardKind::Preview,
+            rect: ScreenRect {
+                x: slot.right - 380.0,
+                y: slot.from_y + 4.0,
+                width: 380.0,
+                height: 140.0,
+            },
+            text: "A shorter sentence is".into(),
+            page: 1,
+            pages: 1,
+            tone: Tone::Concise,
+            capped: false,
+            catches_keys: true,
+        },
+        streaming: true,
+    };
+    gram_shell::run(move |shell| {
+        thread::spawn(move || {
+            thread::sleep(Duration::from_secs(1));
+            for (name, white) in [("white", true), ("black", false)] {
+                let show = |state: &str, surface: Option<&SurfaceState>, seconds| {
+                    println!("{name}: {state}");
+                    if let Some(surface) = surface {
+                        shell.present(surface);
+                    }
+                    thread::sleep(Duration::from_secs(seconds));
+                };
+                shell.show_backdrop(area, backdrop, white);
+                show("idle", None, 3);
+                let busy = SurfaceState::Busy {
+                    placement: Some(placement),
+                };
+                show("busy", Some(&busy), 5);
+                show("streaming", Some(&streaming), 5);
+                show("idle", Some(&SurfaceState::Idle), 2);
+                let ready = SurfaceState::ToFix {
+                    count: 2,
+                    hotkey: "Super+.".into(),
+                    shown_at: Instant::now(),
+                    placement: Some(placement),
+                };
+                show("ready", Some(&ready), 4);
+                let error = SurfaceState::Error {
+                    error: SurfaceError::Correction(CorrectionError::Unavailable),
+                    hotkey: Some("Super+.".into()),
+                    placement: Some(placement),
+                };
+                show("error", Some(&error), 5);
+                show("idle", Some(&SurfaceState::Idle), 2);
+            }
             shell.quit();
         });
     });

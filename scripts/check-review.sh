@@ -404,28 +404,30 @@ focus_stays() {
         [[ $(page_title) == *'|F:1|T:'* ]] || fail 'Focus left the Chromium textarea.'
     fi
 }
-# Count the times gram armed Enter on the add-on, from the D-Bus log.
-arm_count() {
-    awk '/member=Arm$/ { arm=1; next }
-        /^(method call|signal)/ { arm=0 }
-        arm && /string "enter"/ { count++ }
-        END { print count+0 }' "$scratch/addon-bus"
+# The daemon prints "capture: held [..]" only once the add-on has armed those keys.
+held() { # held KEY: how often gram has armed a set that holds KEY
+    local count
+    count=$(rg -c "^capture: held .*\b$1\b" "$scratch/gram.log" || true)
+    echo "${count:-0}"
+}
+wait_held() { # wait_held KEY BEFORE: gram armed KEY again since BEFORE
+    for _ in {1..200}; do
+        (( $(held "$1") > $2 )) && return
+        sleep 0.02
+    done
+    fail "gram never held $1."
 }
 # await LABEL card|result CMD...: run CMD, wait until gram shows LABEL. For a Review card, also
 # wait until the add-on holds its keys: the card comes first, then the keys.
 await() {
-    local label=$1 kind_of=$2 shown arms attempt
+    local label=$1 kind_of=$2 shown arms
     shift 2
     shown=$(surface_count "$label")
-    arms=$(arm_count)
+    arms=$(held Enter)
     "$@"
     wait_for_surface "$label" "$shown"
     [[ $kind_of == card ]] || return 0
-    for attempt in {1..100}; do
-        (( $(arm_count) > arms )) && return
-        sleep 0.05
-    done
-    fail "The add-on never held Review's keys for '$label'."
+    wait_held Enter "$arms"
 }
 # ---- cases ---------------------------------------------------------------------------------
 
@@ -438,7 +440,10 @@ caught_case() { # caught_case KIND: Review with the add-on catching keys
     await 'Review 1/2' card review
     await 'Review 2/2' card enter
     wait_for_text "$accepted_first"
+    local undo
+    undo=$(held Undo)
     await '1 fixed · 1 skipped' result shift_enter
+    wait_held Undo "$undo"
     [[ $(field_text) == "$accepted_first" ]] || fail "Skipping changed the $kind field."
     ! app_got_key 'Return' || fail "Enter reached the $kind app while Review was open."
     focus_stays
@@ -453,8 +458,10 @@ caught_case() { # caught_case KIND: Review with the add-on catching keys
     # 3. Accept everything: the field reads like Apply.
     await 'Review 1/2' card review
     await 'Review 2/2' card enter
+    undo=$(held Undo)
     await '2 fixed' result enter
     wait_for_text "$accepted_both"
+    wait_held Undo "$undo"
     ctrl_z
     wait_for_text "$original"
     ok "$kind: accepting every Correction, then Ctrl+Z, round-trips the text"

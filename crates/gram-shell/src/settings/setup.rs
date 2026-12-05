@@ -4,10 +4,15 @@
 //! and an optional "Technical details" toggle for exact flags and paths. Once completed,
 //! the page shows every step as a compact status card with the same practice box.
 
-use gram_core::setup::{StepReport, StepState};
+use gram_core::{
+    Trigger,
+    setup::{StepReport, StepState},
+};
 use rune::{El, ScrollSpec, TextStyle, col, el, row, text, text_input};
 
-use super::{DESCRIPTION, ITEM_TITLE, Model, Palette, SetupAction, UI, button, primary_button};
+use super::{
+    DESCRIPTION, ITEM_TITLE, Model, Palette, SettingsInfo, SetupAction, UI, button, primary_button,
+};
 
 const STEP_TITLE: TextStyle = TextStyle::new(16.0, 600.0);
 
@@ -31,6 +36,9 @@ pub(super) fn page(model: &Model, p: Palette) -> El {
     if !model.info.setup_changes.is_empty() {
         column = column.child(setup_changes(model, p));
     }
+    if !model.info.desktop_setup.is_empty() || model.info.desktop_setup_result.is_some() {
+        column = column.child(desktop_setup(model, p));
+    }
     if view.steps.is_empty() {
         return column.child(
             text("Checking your setup…")
@@ -52,6 +60,99 @@ pub(super) fn page(model: &Model, p: Palette) -> El {
         );
     }
     column
+}
+
+fn desktop_setup(model: &Model, p: Palette) -> El {
+    let mut list = col()
+        .key("desktop-text-access")
+        .gap(10.0)
+        .padding(16.0)
+        .radius(10.0)
+        .fill(p.surface)
+        .child(text("Text access for apps").font(ITEM_TITLE).color(p.text));
+    if let Some(result) = &model.info.desktop_setup_result {
+        let (message, color) = match result {
+            Ok(message) => (message, p.success),
+            Err(message) => (message, p.danger),
+        };
+        list = list.child(text(message.clone()).font(UI).color(color).wrap_anywhere());
+    }
+    for offer in &model.info.desktop_setup {
+        let key = format!("desktop-{}", offer.id);
+        let expanded = model.expanded_details.contains(&key);
+        let details_key = key.clone();
+        let approve = offer.clone();
+        let (description, action) = if offer.repair {
+            (
+                "This launcher no longer has gram's Text access settings. Restoring edits it as it is now; Technical details shows what happens to gram's saved copy.",
+                "Restore Text access",
+            )
+        } else {
+            (
+                "Update this app's launcher so gram can reach its text fields.",
+                "Enable Text access",
+            )
+        };
+        let mut item = col()
+            .key(key.clone())
+            .gap(8.0)
+            .padding(10.0)
+            .radius(6.0)
+            .border(1.0, p.border)
+            .child(text(offer.name.clone()).font(ITEM_TITLE).color(p.text))
+            .child(
+                text(description)
+                    .font(DESCRIPTION)
+                    .color(p.muted)
+                    .wrap_anywhere(),
+            )
+            .child(
+                row()
+                    .gap(8.0)
+                    .items_center()
+                    .child(primary_button(
+                        p,
+                        format!("{key}-allow"),
+                        action,
+                        move |model, _| {
+                            model.setup_action(SetupAction::EnableTextAccess(approve.clone()));
+                        },
+                    ))
+                    .child(button(
+                        p,
+                        format!("{key}-details"),
+                        if expanded {
+                            "Hide details"
+                        } else {
+                            "Technical details"
+                        },
+                        move |model, _| {
+                            if !model.expanded_details.remove(&details_key) {
+                                model.expanded_details.insert(details_key.clone());
+                            }
+                        },
+                    )),
+            );
+        if expanded {
+            for change in &offer.changes {
+                item = item
+                    .child(
+                        text(change.path.clone())
+                            .font(DESCRIPTION)
+                            .color(p.faint)
+                            .wrap_anywhere(),
+                    )
+                    .child(
+                        text(change.preview.clone())
+                            .font(DESCRIPTION)
+                            .color(p.muted)
+                            .wrap_anywhere(),
+                    );
+            }
+        }
+        list = list.child(item);
+    }
+    list
 }
 
 fn progress_header(focus_index: usize, total: usize, p: Palette) -> El {
@@ -189,7 +290,7 @@ fn step_card(model: &Model, p: Palette, step: &StepReport, guided: bool) -> El {
         StepState::Manual { guidance } => {
             card = card
                 .child(
-                    text("Add these lines to your config so gram's shortcuts work:")
+                    text("gram leaves this step to you:")
                         .font(UI)
                         .color(p.muted),
                 )
@@ -210,7 +311,7 @@ fn step_card(model: &Model, p: Palette, step: &StepReport, guided: bool) -> El {
         }
         _ => {
             card = card.child(
-                text(friendly_summary(step))
+                text(friendly_summary(step, &shortcut_names(&model.info)))
                     .key(format!("step-line-{}", step.id))
                     .font(UI)
                     .color(p.muted)
@@ -451,6 +552,7 @@ fn restarts_list(model: &Model, p: Palette) -> El {
 }
 
 fn practice_box(model: &Model, p: Palette) -> El {
+    let [fix, _, _] = shortcut_names(&model.info);
     let focused = model.practice.focused;
     let is_fixed = model.practice.text.trim() == gram_core::PRACTICE_FIXED;
     let border_color = if is_fixed {
@@ -478,15 +580,17 @@ fn practice_box(model: &Model, p: Palette) -> El {
                         .radius(5.0)
                         .fill(p.input_bg)
                         .border(1.0, p.border)
-                        .child(text("Super+.").font(DESCRIPTION).color(p.text)),
+                        .child(text(fix.clone()).font(DESCRIPTION).color(p.text)),
                 ),
         )
         .child(
-            text("Click inside the text box below, then press Super+. to fix the mistakes.")
-                .key("practice-hint")
-                .font(DESCRIPTION)
-                .color(p.muted)
-                .wrap_anywhere(),
+            text(format!(
+                "Click inside the text box below, then press {fix} to fix the mistakes."
+            ))
+            .key("practice-hint")
+            .font(DESCRIPTION)
+            .color(p.muted)
+            .wrap_anywhere(),
         )
         .child(
             row()
@@ -526,7 +630,7 @@ fn practice_box(model: &Model, p: Palette) -> El {
                         .font(DESCRIPTION)
                         .color(p.faint)
                 } else {
-                    text("Press Super+. anytime to check this text")
+                    text(format!("Press {fix} anytime to check this text"))
                         .font(DESCRIPTION)
                         .color(p.faint)
                 })
@@ -539,7 +643,17 @@ fn practice_box(model: &Model, p: Palette) -> El {
         )
 }
 
-fn friendly_summary(step: &StepReport) -> String {
+/// Each shortcut as the page names it.
+fn shortcut_names(info: &SettingsInfo) -> [String; 3] {
+    let hotkeys = info.hotkeys();
+    Trigger::ALL.map(|trigger| match &hotkeys {
+        Some(hotkeys) => hotkeys.get(trigger).to_string(),
+        None => format!("the {} shortcut", trigger.name()),
+    })
+}
+
+fn friendly_summary(step: &StepReport, shortcuts: &[String; 3]) -> String {
+    let [fix, review, rewrite] = shortcuts;
     if let StepState::NeedsFix { guidance } = &step.state
         && is_unsupported_platform(step)
     {
@@ -568,13 +682,13 @@ fn friendly_summary(step: &StepReport) -> String {
             "Browsers and apps like Slack or Discord need gram's small input helper so fixes apply cleanly. Click Fix to install it.".into()
         }
         (StepState::Ready { warning: None }, "keys") => {
-            "Your shortcuts are ready: Super+. to fix, Super+Shift+. to review, and Super+Alt+. to rewrite.".into()
+            format!("Your shortcuts are ready: {fix} to fix, {review} to review, and {rewrite} to rewrite.")
         }
         (StepState::Ready { warning: Some(_) }, "keys") => {
             "Your shortcuts are set up, with a note you can inspect below.".into()
         }
         (StepState::NeedsFix { .. }, "keys") => {
-            "Add gram's keyboard shortcuts (Super+., Super+Shift+., Super+Alt+.) so you can trigger gram from any app. Click Fix to set them up.".into()
+            format!("Add gram's keyboard shortcuts ({fix}, {review}, {rewrite}) so you can trigger gram from any app. Click Fix to set them up.")
         }
         (StepState::Ready { warning: None }, "correction-assets") => {
             "The offline grammar and spelling model is installed and ready.".into()
@@ -596,7 +710,7 @@ fn friendly_summary(step: &StepReport) -> String {
         }
         (StepState::Blocked { waiting_on }, "try-it") => {
             format!(
-                "Finish {} first, then test Super+. in the practice box below.",
+                "Finish {} first, then test {fix} in the practice box below.",
                 friendly_step_name(waiting_on)
             )
         }

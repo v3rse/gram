@@ -21,7 +21,10 @@
 #   * Fix corrects the field; the reply counts the changes
 #   * gram's Ctrl+Z inside four seconds restores the original in one step
 #   * a deletion-only Correction is one native undo step after the four-second window
-#   * two Corrections in a rich editor keep the formatting between them
+#   * Corrections in a rich editor keep the formatting between them
+#   * Fix and undo cover multiple paragraphs with a caret or a selection across blocks
+#   * Fix changes nothing when only the break between two paragraphs is selected
+#   * Fix gives up quickly when that selection appears after its first edit
 #   * a field of more than 4000 bytes: only the text near the caret is corrected, and the
 #     capsule says "Only part of this field was checked"
 # With GRAM_CHECK_ELECTRON=<electron binary> it also runs an Electron window (the stand-in
@@ -110,10 +113,12 @@ cat >"$scratch/page.html" <<'HTML'
 <textarea id="short" rows="4" cols="60"></textarea>
 <textarea id="long" rows="8" cols="60"></textarea>
 <div id="rich" contenteditable="true" role="textbox">teh <strong>dog</strong> and recieve it</div>
-<div id="blocks" contenteditable="true" role="textbox"><p>First line stays fine.</p><p>teh dog and recieve it</p></div>
+<div id="blocks" contenteditable="true" role="textbox" aria-multiline="true"
+  ><p>I can recieve it. teh first <code>cargo check</code> and recieve it.</p
+  ><p>teh dog and recieve it <a href="https://example.test/">here</a>.</p></div>
 <div id="bigdom" style="display:none"><div id="msgs"></div><div id="biged" contenteditable="true" role="textbox" aria-multiline="true"><p dir="ltr"><span>teh dog and recieve it</span></p></div></div>
 <script>
-  const which = location.hash.slice(1) || 'short';
+  const [which = 'short', selection] = (location.hash.slice(1) || 'short').split(':');
   let field = document.getElementById(which);
   if (which === 'bigdom') {
     field.style.display = 'block';
@@ -133,33 +138,66 @@ cat >"$scratch/page.html" <<'HTML'
       document.title = 'near=' + v.slice(3500, 3515) + '|far=' + v.slice(-15) + '|len=' + v.length;
     } else if (which === 'blocks') {
       const ps = [...field.querySelectorAll('p')].map(p => p.textContent);
-      document.title = 'T:' + ps.join('|');
+      const code = field.querySelector('code')?.textContent ?? '';
+      const link = field.querySelector('a')?.getAttribute('href') ?? '';
+      document.title = 'T:' + ps.join('|') + '|code=' + code + '|link=' + link;
     } else {
       const bold = field.querySelector('strong')?.textContent ?? '';
       document.title = which === 'rich' ? 'T:' + v + '|bold=' + bold : 'T:' + v;
     }
   }
+  function positionCaret() {
+    if (which === 'long') {
+      field.setSelectionRange(3508, 3508);
+    } else if (which === 'rich') {
+      getSelection().collapse(field, field.childNodes.length);
+    } else if (which === 'blocks') {
+      const [first, second] = field.querySelectorAll('p');
+      if (selection === 'across') {
+        getSelection().setBaseAndExtent(first.firstChild, first.firstChild.data.indexOf("teh"),
+          second.firstChild, second.firstChild.length);
+      } else if (selection === 'break') {
+        getSelection().setBaseAndExtent(first.lastChild, first.lastChild.length,
+          second.firstChild, 0);
+      } else {
+        getSelection().collapse(second.firstChild, second.firstChild.length);
+      }
+    } else if (which === 'bigdom') {
+      const span = field.querySelector('span');
+      getSelection().collapse(span.firstChild, span.firstChild.length);
+    }
+  }
   if (which === 'long') {
     field.value = filler + 'teh dog ' + filler + 'and recieve it';
-    field.setSelectionRange(3508, 3508);
   }
   field.addEventListener('input', report);
+  field.addEventListener('keydown', (event) => {
+    if (event.key === 'F8') {
+      event.preventDefault();
+      positionCaret();
+    }
+  });
+  if (selection === 'latebreak') {
+    // Select only the paragraph break as soon as gram's first Correction arrives.
+    field.addEventListener('input', () => {
+      const [first, second] = field.querySelectorAll('p');
+      if (!first.textContent.includes('receive')) return;
+      getSelection().setBaseAndExtent(first.lastChild, first.lastChild.length,
+        second.firstChild, 0);
+    });
+  }
+  function focusField() {
+    field.focus();
+    positionCaret();
+    report();
+  }
   if (which === 'bigdom') {
     setTimeout(() => {
       field.scrollIntoView();
-      field.focus();
-      const span = field.querySelector('span');
-      getSelection().collapse(span.firstChild, span.firstChild.length);
-      report();
+      focusField();
     }, 100);
   } else {
-    field.focus();
-    if (which === 'rich') getSelection().collapse(field, field.childNodes.length);
-    if (which === 'blocks') {
-      const second = field.querySelectorAll('p')[1];
-      getSelection().collapse(second.firstChild, second.firstChild.length);
-    }
-    report();
+    focusField();
   }
 </script>
 HTML
@@ -206,7 +244,8 @@ launch_page() {
     case $kind in
         chromium) ps_spawn env ACCESSIBILITY_ENABLED=1 chromium "${flags[@]}" "$url" >"$scratch/chromium.log" 2>&1 ;;
         app) ps_spawn env ACCESSIBILITY_ENABLED=1 chromium "${flags[@]}" --app="$url" >"$scratch/chromium.log" 2>&1 ;;
-        electron) ps_spawn env ACCESSIBILITY_ENABLED=1 "$electron" --user-data-dir="$profile" --ozone-platform=wayland \
+        electron) ps_spawn env -u ELECTRON_RUN_AS_NODE ACCESSIBILITY_ENABLED=1 "$electron" \
+            --user-data-dir="$profile" --password-store=basic --ozone-platform=wayland \
             --enable-wayland-ime --wayland-text-input-version=3 --force-renderer-accessibility \
             "$scratch/electron-main.js" "$url" >"$scratch/chromium.log" 2>&1 ;;
     esac
@@ -265,6 +304,13 @@ while time.monotonic() < deadline:
     time.sleep(0.1)
 sys.exit(1)
 PY
+    if [[ $kind == electron && $field != short ]]; then
+        # A prefilled Electron field can omit surrounding text until keyboard input.
+        # Type and remove one character, then restore the fixture's caret or selection.
+        keys -M ctrl -k End -m ctrl
+        type_text x
+        keys -k BackSpace -k F8
+    fi
     return
 }
 
@@ -273,7 +319,21 @@ PY
 keys() { wtype -k Shift_L -s 150 "$@"; sleep 0.4; }
 type_text() { wtype -k Shift_L -s 150 -s 150 "$1"; sleep 0.4; }
 ctrl_z() { keys -M ctrl -k z -m ctrl; }
+# The daemon prints "capture: held [..]" only once the add-on has armed those keys.
+held() { # held KEY: how often gram has armed a set that holds KEY
+    local count
+    count=$(rg -c "^capture: held .*\b$1\b" "$scratch/gram.log" || true)
+    echo "${count:-0}"
+}
+wait_held() { # wait_held KEY BEFORE: gram armed KEY again since BEFORE
+    for _ in {1..200}; do
+        (( $(held "$1") > $2 )) && return
+        sleep 0.02
+    done
+    fail "gram never held $1."
+}
 fix() {
+    undo_before=$(held Undo)
     "$gram" trigger fix >"$scratch/reply" 2>&1 || fail "Fix failed: $(<"$scratch/reply")"
 }
 
@@ -293,6 +353,7 @@ check_short() {
     pass "$kind: Fix corrected the field."
 
     # 2. gram's own Ctrl+Z inside four seconds puts the original back.
+    wait_held Undo "$undo_before"
     ctrl_z
     wait_for_title "T:$original"
     pass "$kind: Ctrl+Z inside 4 s restored the original."
@@ -320,6 +381,7 @@ check_rich() {
     wait_for_title "T:$original|bold=dog"
     fix
     wait_for_title "T:$fixed|bold=dog"
+    wait_held Undo "$undo_before"
     ctrl_z
     wait_for_title "T:$original|bold=dog"
     pass "$kind: Fix and gram undo kept the formatting between Corrections."
@@ -327,14 +389,67 @@ check_rich() {
 
 check_blocks() {
     local kind=$1
-    launch_page "$kind" blocks
-    wait_for_title "T:First line stays fine.|$original"
+    local mode=$2
+    local suffix='|code=cargo check|link=https://example.test/'
+    local original_blocks="T:I can recieve it. teh first cargo check and recieve it.|$original here.$suffix"
+    local prefix='I can receive it. the' count=5 description='a caret in the last paragraph'
+    if [[ $mode == across ]]; then
+        prefix='I can recieve it. The'
+        count=4
+        description='a cross-paragraph selection'
+    fi
+    local fixed_blocks="T:$prefix first cargo check and receive it.|$fixed here.$suffix"
+    launch_page "$kind" "blocks:$mode"
+    wait_for_title "$original_blocks"
     fix
-    rg -q '2 fixed' "$scratch/reply" || fail "$kind: unexpected multi-block Fix reply: $(<"$scratch/reply")"
-    wait_for_title "T:First line stays fine.|$fixed"
+    rg -q "$count fixed" "$scratch/reply" || fail "$kind: unexpected multi-block Fix reply: $(<"$scratch/reply")"
+    wait_for_title "$fixed_blocks"
+    wait_held Undo "$undo_before"
     ctrl_z
-    wait_for_title "T:First line stays fine.|$original"
-    pass "$kind: Fix and gram undo worked inside a multi-paragraph contenteditable editor."
+    wait_for_title "$original_blocks"
+    pass "$kind: Fix and gram undo worked across paragraphs with $description."
+}
+
+# Only the break between two paragraphs is selected: no block holds any of the selection,
+# so Fix must not treat it as a caret and correct text around it.
+check_break() {
+    local kind=$1
+    local original_blocks="T:I can recieve it. teh first cargo check and recieve it.|$original here.|code=cargo check|link=https://example.test/"
+    launch_page "$kind" blocks:break
+    wait_for_title "$original_blocks"
+    local commits status=0
+    commits=$(rg -c 'member=GuardedCommit' "$scratch/addon-bus" || true)
+    "$gram" trigger fix >"$scratch/reply" 2>&1 || status=$?
+    sleep 1
+    [[ $(window_title) == "$original_blocks" ]] ||
+        fail "$kind: Fix edited text outside a selected paragraph break: $(window_title)"
+    [[ $(rg -c 'member=GuardedCommit' "$scratch/addon-bus" || true) == "$commits" ]] ||
+        fail "$kind: Fix sent an edit while only a paragraph break was selected."
+    ((status != 0)) && rg -q 'Text changed' "$scratch/reply" ||
+        fail "$kind: unexpected reply for a selected paragraph break: $(<"$scratch/reply")"
+    pass "$kind: Fix changed nothing while only a paragraph break was selected."
+}
+
+# The same selection appears right after Fix's first edit. gram waits for its own edit to
+# show, so it must give up within its one-second budget, and send nothing more.
+check_late_break() {
+    local kind=$1
+    local original_blocks="T:I can recieve it. teh first cargo check and recieve it.|$original here.|code=cargo check|link=https://example.test/"
+    launch_page "$kind" blocks:latebreak
+    wait_for_title "$original_blocks"
+    local before after started elapsed reply
+    before=$(rg -c 'member=GuardedCommit' "$scratch/addon-bus" || true)
+    started=$(date +%s%N)
+    reply=$(gdbus call --session --timeout=40 --dest org.gram.Gram --object-path /org/gram/Gram \
+        --method org.gram.Gram.Fix) || fail "$kind: the daemon request did not complete."
+    elapsed=$(( ($(date +%s%N) - started) / 1000000 ))
+    sleep 1
+    after=$(rg -c 'member=GuardedCommit' "$scratch/addon-bus" || true)
+    [[ $reply == *'Text changed'* ]] || fail "$kind: unexpected reply for a late paragraph break: $reply"
+    (( ${after:-0} - ${before:-0} == 1 )) ||
+        fail "$kind: expected one edit before the late paragraph break, saw $(( ${after:-0} - ${before:-0} ))."
+    (( elapsed < 4000 )) || fail "$kind: Fix took $elapsed ms to give up on a late paragraph break."
+    pass "$kind: Fix gave up after one edit when a paragraph break was selected ($elapsed ms)."
 }
 
 check_bigdom() {
@@ -352,7 +467,12 @@ check_long() {
     launch_page "$kind" long
     local before
     before=$(rg -c 'Only part of this field was checked' "$scratch/gram.log" || true)
-    fix
+    # A debug build can take longer than the CLI's five-second wait on this passage.
+    # Ask the same daemon method and give it time to reach its own Correction deadline.
+    local reply
+    reply=$(gdbus call --session --timeout=40 --dest org.gram.Gram --object-path /org/gram/Gram \
+        --method org.gram.Gram.Fix) || fail "$kind: long-field daemon request did not complete."
+    [[ $reply == "(true,"* ]] || fail "$kind: the long-field daemon request was refused: $reply"
     # The typo at the caret is fixed; the typo at the far end is not, and the field is
     # otherwise untouched ("teh" -> "the" keeps the length).
     wait_for_title 'near=the dog*|far= and recieve it|len=7022'
@@ -366,7 +486,10 @@ run_kind() {
     check_short "$1"
     check_deletion "$1"
     check_rich "$1"
-    check_blocks "$1"
+    check_blocks "$1" caret
+    check_blocks "$1" across
+    check_break "$1"
+    check_late_break "$1"
     check_bigdom "$1"
     check_long "$1"
     stop_app

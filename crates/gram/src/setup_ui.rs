@@ -16,12 +16,14 @@ use futures::{
     StreamExt,
     channel::mpsc::{UnboundedReceiver, UnboundedSender},
 };
-use gram_core::{SetupGuide, SetupMode, compose, run_setup};
+use gram_core::{DesktopSetupApp, Hotkeys, SetupGuide, SetupMode, compose, run_setup};
 use gram_linux::{
-    ChangeKind, Consent, Decline, OmarchySetup, PlannedChange, SetupAdapter, SetupHost,
+    Accept, ChangeKind, Consent, Decline, OmarchySetup, PlannedChange, SetupAdapter, SetupHost,
 };
 use gram_shell::{SettingsInfo, SetupAction, Shell, ShownChange};
 use tokio::{sync::oneshot, task::JoinHandle};
+
+use crate::keys;
 
 type PromptReply = Option<(u64, SyncSender<bool>)>;
 type ConsentSlot = Arc<Mutex<PromptReply>>;
@@ -100,8 +102,20 @@ impl<H: SetupHost + 'static> Session<H> {
         let restarts = self.engine.restart_list().await;
         self.engine.clear_listed_restarts();
         let setup = compose(&self.guide, &report, restarts);
+        let engine = Arc::clone(&self.engine);
+        let offers = tokio::task::spawn_blocking(move || engine.desktop_offers())
+            .await
+            .unwrap_or_default();
+        let bound = self.engine.bound_keys().await;
         let mut info = self.view.lock().unwrap();
+        if let Ok(bound) = bound {
+            info.keys = bound
+                .into_iter()
+                .map(|key| keys::info(key.trigger, &key.configured, key.live))
+                .collect();
+        }
         info.setup = setup;
+        info.desktop_setup = offers;
         info.setup_changes.clear();
         Shell::publish_settings(info.clone());
     }
@@ -124,6 +138,22 @@ impl<H: SetupHost + 'static> Session<H> {
         self.refresh().await;
     }
 
+    /// Rebind the shortcuts the General page showed. The click is the consent for gram's
+    /// own key file and the Hyprland reload; nothing of the user's is edited.
+    fn start_apply(&self, shown: Hotkeys) -> JoinHandle<()> {
+        let engine = Arc::clone(&self.engine);
+        let view = Arc::clone(&self.view);
+        let handle = tokio::runtime::Handle::current();
+        tokio::task::spawn_blocking(move || {
+            handle.block_on(async move {
+                let result = engine.apply_hotkeys(&shown, &mut Accept).await;
+                let mut info = view.lock().unwrap();
+                info.hotkeys_error = result.err();
+                Shell::publish_settings(info.clone());
+            })
+        })
+    }
+
     fn start_fix(&self, id: String) -> JoinHandle<()> {
         let engine = Arc::clone(&self.engine);
         let view = Arc::clone(&self.view);
@@ -133,6 +163,20 @@ impl<H: SetupHost + 'static> Session<H> {
             handle.block_on(async move {
                 let _ = engine.fix(&id, &mut PageConsent { view, slot }).await;
             })
+        })
+    }
+    fn start_desktop_fix(&self, offer: DesktopSetupApp) -> JoinHandle<()> {
+        let engine = Arc::clone(&self.engine);
+        let view = Arc::clone(&self.view);
+        let runtime = tokio::runtime::Handle::current();
+        tokio::task::spawn_blocking(move || {
+            let result = runtime.block_on(engine.enable_desktop(&offer)).map(|()| {
+                format!(
+                    "Quit {} completely, then open it again from its launcher.",
+                    offer.name
+                )
+            });
+            view.lock().unwrap().desktop_setup_result = Some(result);
         })
     }
 }
@@ -198,11 +242,20 @@ pub async fn serve<H: SetupHost + 'static>(
                         session.open = true;
                         tick.reset();
                     }
-                    Request::Action(SetupAction::Visible(false)) => session.open = false,
+                    Request::Action(SetupAction::Visible(false)) => {
+                        session.open = false;
+                        session.view.lock().unwrap().desktop_setup_result = None;
+                    }
                     Request::Action(SetupAction::Advance) if fix.is_none() => session.advance().await,
                     Request::Action(SetupAction::Back) if fix.is_none() => session.back().await,
                     Request::Action(SetupAction::Fix(id)) if fix.is_none() => {
                         fix = Some(session.start_fix(id));
+                    }
+                    Request::Action(SetupAction::EnableTextAccess(offer)) if fix.is_none() => {
+                        fix = Some(session.start_desktop_fix(offer));
+                    }
+                    Request::Action(SetupAction::ApplyHotkeys(shown)) if fix.is_none() => {
+                        fix = Some(session.start_apply(shown));
                     }
                     Request::Action(_) => {}
                 }
@@ -274,7 +327,7 @@ mod tests {
         async fn stop_daemon(&self) -> Result<(), String> {
             Ok(())
         }
-        async fn restart_apps(&self) -> Result<Vec<AppRestart>, String> {
+        async fn restart_apps(&self, _: Vec<String>) -> Result<Vec<AppRestart>, String> {
             if !self.delay.is_zero() {
                 tokio::time::sleep(self.delay).await;
             }
@@ -371,8 +424,11 @@ mod tests {
         tokio::task::yield_now().await;
         assert_eq!(calls.load(Ordering::Relaxed), 2);
 
+        // Wait for the whole refresh. It lists apps first and publishes last, and a
+        // refresh still running would leave the next tick pending behind it.
+        view.lock().unwrap().setup.attention = false;
         tokio::time::advance(Duration::from_secs(2)).await;
-        wait_until(|| calls.load(Ordering::Relaxed) >= 3).await;
+        wait_until(|| view.lock().unwrap().setup.attention).await;
         assert_eq!(calls.load(Ordering::Relaxed), 3);
 
         actions
@@ -408,12 +464,78 @@ mod tests {
         task.abort();
     }
 
+    #[tokio::test]
+    async fn enabling_text_access_changes_the_launcher_and_asks_for_a_restart() {
+        let root = tempfile::tempdir().unwrap();
+        let applications = root.path().join("applications");
+        std::fs::create_dir_all(&applications).unwrap();
+        std::fs::write(
+            applications.join("signal.desktop"),
+            "[Desktop Entry]\nName=Signal\nType=Application\nExec=signal-desktop -- %u\n",
+        )
+        .unwrap();
+        let engine = Arc::new(OmarchySetup::new(
+            SetupDirs {
+                home: root.path().join("home"),
+                config: root.path().join("config"),
+                data: root.path().join("data"),
+                system_applications: applications,
+                omarchy: root.path().join("missing-omarchy"),
+            },
+            QuietHost {
+                calls: Arc::new(AtomicUsize::new(0)),
+                delay: Duration::ZERO,
+            },
+        ));
+        let offer = engine.desktop_offers().remove(0);
+        let (actions, inbox) = mpsc::unbounded();
+        let view = Arc::new(Mutex::new(SettingsInfo::default()));
+        let task = tokio::spawn(serve(
+            engine,
+            inbox,
+            Arc::clone(&view),
+            Arc::new(Mutex::new(None)),
+        ));
+
+        actions
+            .unbounded_send(Request::Action(SetupAction::EnableTextAccess(offer)))
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            // The result is shown first, then a refresh drops the offer.
+            while {
+                let info = view.lock().unwrap();
+                info.desktop_setup_result.is_none() || !info.desktop_setup.is_empty()
+            } {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            view.lock().unwrap().desktop_setup_result,
+            Some(Ok(
+                "Quit Signal completely, then open it again from its launcher.".into()
+            ))
+        );
+        let launcher =
+            std::fs::read_to_string(root.path().join("data/applications/signal.desktop")).unwrap();
+        assert!(
+            launcher.contains("--force-renderer-accessibility"),
+            "{launcher}"
+        );
+
+        drop(actions);
+        task.await.unwrap();
+    }
+
     async fn wait_until(mut ready: impl FnMut() -> bool) {
-        for _ in 0..50 {
+        for _ in 0..5000 {
             if ready() {
                 return;
             }
             tokio::task::yield_now().await;
+            // Launchers are read on another thread. This leaves a paused clock alone.
+            std::thread::sleep(Duration::from_millis(1));
         }
         panic!("the setup check did not finish");
     }

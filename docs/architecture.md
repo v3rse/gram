@@ -14,7 +14,7 @@
 ├───────────────────────────────────┬─────────────────────────────────────┤
 │         crates/gram-core          │          crates/gram-shell          │
 │  Core state machine · Always-on   │  Rune UI thread:                    │
-│  Review · Rewrite · Protected     │  • Field-edge status indicator      │
+│  Review · Rewrite · Protected     │  • Pixelated status orb             │
 │  text · CorrectionPipeline ·      │  • Change / Review / Rewrite cards  │
 │  diff_llm_corrections ·           │  • Settings window                  │
 │  PlatformAdapter trait · fakes    │                                     │
@@ -32,21 +32,24 @@
 
 ### 1. `crates/gram-core` — Domain & State Machine
 - Zero OS or UI toolkit dependencies.
-- Owns `Core`, `Command`, `SurfaceState`, `CorrectionPipeline`, `Protected text` filtering, `diff_llm_corrections`, `Review` step grouping (including `a`/`an` dependent steps), `Rewrite` streaming, `Always-on` pause detection, `Setup` planning, and `Update` manifest/signature verification.
+- Owns `Core`, `Command`, `SurfaceState`, `CorrectionPipeline`, `Protected text` filtering (including hard-protected `U+FFFC` embedded-object placeholders), `diff_llm_corrections`, `Review` step grouping (including `a`/`an` dependent steps), `Rewrite` streaming, `Always-on` pause detection with a 30-second rate-limit cooldown per Corrector source, `Setup` planning, and `Update` manifest/signature verification.
+- Owns **`Chord`**, **`Hotkeys`** and **`HotkeyOverrides`** (`crates/gram-core/src/hotkey.rs`): parsing chords, the user's choices, and the check that no two actions share one. It holds no desktop's rules: each adapter supplies a **`HotkeyPolicy`** (defaults and reserved chords) through `PlatformAdapter::hotkey_policy`, and the daemon passes it to config parsing and Settings.
 - Defines the **`PlatformAdapter`** seam (`crates/gram-core/src/platform/`) covering the four **Text access** jobs (read, locate, guarded replace, watch) plus focus/app identity, key catching, secrets, and setup.
 - Ships deterministic test doubles under the `testing` feature (`FakePlatformAdapter`, `FakeField`, `FakeCorrector`, `FakeClock`) so flow logic is exhaustively unit-tested without a desktop.
 
 ### 2. `crates/gram-linux` — Linux Platform Adapter
 - Implements `PlatformAdapter` via `LinuxPlatform`.
-- **Text access:** Reads and writes focused text fields over AT-SPI2 (`atspi` / `write`), with dedicated handling for Chromium/Electron rich editors (`chromium`). See [`docs/linux-writes.md`](linux-writes.md) and [`docs/chromium-electron.md`](chromium-electron.md).
-- **Geometry:** Resolves field, caret, window, and display work-area bounds (`geometry`, `hyprland`) so surfaces attach cleanly to the focused field edge.
+- **Text access:** Reads and writes focused text fields over AT-SPI2 (`atspi` / `write`), with dedicated handling for Chromium/Electron rich editors (`chromium`): supported paragraph child blocks are joined for one bounded read with a projected selection, and each Correction is selected in its owning block. See [`docs/linux-writes.md`](linux-writes.md) and [`docs/chromium-electron.md`](chromium-electron.md).
+- **Geometry:** Resolves field, caret, window, and display work-area bounds (`geometry`, `hyprland`) so surfaces attach cleanly to the focused field edge. A field whose visible height is more than half the usable window height (the window clipped to the work area) anchors the surfaces to the caret instead. The Linux adapter asks for the caret when a field is at least a third of the window high, and gives up after 300 ms. It does not ask for a Chromium or Electron field that has bounds, because their character extents use another origin than field bounds; GRAM-89 tracks normalising them, and until then those editors use the field bounds. A field with no room beside it and no usable caret gets the window's bottom centre. Both fallbacks may cover some of the field's own lines.
 - **Key catching & input context:** Talks to the fcitx5 add-on over session D-Bus (`addon`).
-- **Setup & secrets:** Implements consent-gated, reversible Omarchy/Hyprland setup (`OmarchySetup`), systemd user unit control (`autostart`), and host keyring storage (`secrets`).
+- **Setup & secrets:** Implements consent-gated, reversible Omarchy/Hyprland setup (`OmarchySetup`), dynamic Electron/Chromium app launcher discovery (`desktop`), systemd user unit control (`autostart`), and host keyring storage (`secrets`).
+- **Shortcuts:** `hotkeys.rs` holds the Hyprland (and future XDG portal) `HotkeyPolicy`. `setup/shortcuts.rs` writes gram's own `hypr/gram.lua` from the configured `Hotkeys`, compares them with Hyprland's live binds, and applies a change by rewriting that file and reloading Hyprland. It records the bytes it wrote and never rewrites or deletes a `gram.lua` that differs from them. It never edits the user's own files.
 
 ### 3. `crates/gram-shell` — Rune UI Surfaces & Settings
 - Runs the Rune UI thread (`crates/gram-shell/src/lib.rs`, `settings.rs`, `rewrite_card.rs`).
-- Renders layer-shell field-edge overlays (status indicator, Apply-and-undo change card, Review step card, Rewrite streaming/tone card, notices) without stealing focus from the active text field.
+- Renders layer-shell field-edge overlays (the pixelated status orb, Apply-and-undo change card, Review step card, Rewrite streaming/tone card, notices) without stealing focus from the active text field. After an Apply or a Rewrite, the capsule appears as soon as the text is written and its 4 s undo window starts. gram captures the undo key beside the command loop; the capsule shows the undo cue only while gram holds that key. A `Ctrl+Z` the add-on keeps from the app is always owed an Undo: Linux does its focus checks before arming, the add-on lets go of the key shortly before the window closes, and gram waits for a capture reply that is still in flight (see [`docs/addon-dbus.md`](addon-dbus.md)). With reduced motion (`GRAM_REDUCED_MOTION=1`, or GTK animations off), the orb holds still, and capsules and cards open at full size and close without a fade.
 - Renders the Settings window (`crates/gram-shell/src/settings.rs`) and exposes `publish_settings` for live daemon updates (API key state, download progress, setup status, update availability).
+- The General page's shortcut recorder and Apply button live in `settings/hotkeys.rs`.
 
 ### 4. `crates/gram-spelling` — Local Spelling Engine
 - Wraps SymSpell with bundled frequency and word lists (MIT / CC BY 3.0 / SCOWL; attributions in [`NOTICE`](../NOTICE)) to catch regular spelling errors cleanly inside `CorrectionPipeline`.
@@ -54,7 +57,8 @@
 ### 5. `crates/gram` — CLI & Daemon Orchestrator
 - Single binary supporting both long-running `gram daemon` and short-lived CLI commands (`trigger`, `settings`, `mute`, `setup`, `doctor`, `report`, `reset`, `verify-signature`, etc.) that talk to the daemon over `org.gram.Gram` on session D-Bus.
 - Owns runtime integrations:
-  - `config.rs`: `inotify`-watched `~/.config/gram/config.toml` hot reload.
+  - `config.rs`: `inotify`-watched `~/.config/gram/config.toml` hot reload, and the `[hotkeys]` table.
+  - `reset.rs`: `gram reset`, which removes `[hotkeys]` after consent.
   - `provider/`: `ConfiguredRewriter` supporting **local** (`llama-server` over Unix socket + daemon-owned persistent `DownloadHub` for GGUF downloads), **OpenAI-compatible**, **Anthropic**, and installed **OpenCode**.
   - `correction_assets.rs`: Loads int8 Proofbird ONNX weights and pinned ONNX Runtime (`1.32.0`, telemetry disabled).
   - `daemon_log.rs` & `report.rs`: Structured, privacy-safe diagnostics (never logs user text).
@@ -71,10 +75,24 @@
    - `Core` checks `Blocklist` and password-field state before reading text.
    - Depending on the configured `CorrectionEngine`:
      - **Fast (default):** Runs `CorrectionPipeline` (Proofbird ONNX tagger + `gram-spelling` SymSpell + `Protected text` filter).
-     - **Local LLM / Rewrite provider (optional, [ADR 0005](adr/0005-optional-diff-guarded-llm-corrections.md)):** Sends bounded text with strict instructions, then diffs the output through `diff_llm_corrections` and the same `Protected text` guard so only small, local edits survive.
+     - **Local LLM / Rewrite provider (optional, [ADR 0005](adr/0005-optional-diff-guarded-llm-corrections.md)):** Sends bounded text with strict instructions and an output-token cap proportional to the input (`64 + ceil((input UTF-8 bytes + ASCII digits) / 2)`; Anthropic and OpenAI-compatible requests, but not local `llama-server`, get 8,192 more for thinking), then diffs the output through `diff_llm_corrections` and the same `Protected text` guard so only small, local edits survive. Providers that expose a request limit receive it as `max_completion_tokens` (OpenAI proper) or `max_tokens` (other compatible APIs, Anthropic, and local `llama-server`). OpenCode's stateless API has no request cap.
    - `Core` either applies Corrections via `PlatformAdapter::replace` (**Apply-and-undo**) or enters **Review** one step at a time.
 2. **Rewrite**
    - `gram trigger rewrite` reads the active selection, checks `Blocklist` / password guards, streams a rewrite in the remembered **Tone** (`Concise`, `Friendly`, `Formal`) from `ConfiguredRewriter`, and previews it in the Rewrite card until the user accepts, changes tone, or cancels.
+
+## Text Access Setup on Linux
+
+`gram setup`, `gram doctor`, and **Settings → Setup** use the same discovery in `crates/gram-linux/src/setup.rs` and `crates/gram-linux/src/desktop.rs`.
+
+- **Where it looks.** It reads `$XDG_DATA_HOME/applications` (usually `~/.local/share/applications`) first, then each `applications` directory under `$XDG_DATA_DIRS` (default `/usr/local/share:/usr/share`). A user entry with the same desktop ID masks the system entry, even when the user entry is hidden.
+- **What it skips.** It skips `Hidden=true` entries and Omarchy web apps (`omarchy-launch-webapp`), Flatpak/Snap wrappers, and `sh`/`bash` wrappers. `NoDisplay=true` entries stay in the list, so URI aliases for the same app receive the same change. Entries that resolve to the same executable are handled as one app, except apps that share a system `electron` runtime. Password managers (1Password, Bitwarden, KeePassXC, Proton Pass, Enpass, Dashlane) are skipped too; see [launcher setup](chromium-electron.md#setup-finds-app-launchers).
+- **What it recognizes.** It keeps the legacy launcher IDs that gram supported before, and adds `X-Electron=true`, an `electron` or `electron<N>` runtime executable name, or installed Electron resources next to the executable (`resources/app.asar`, `app.asar`, or `resources/app/package.json` with `chrome_crashpad_handler`). It does not match every `.AppImage`.
+- **AppImage check.** For an unknown type-2 AppImage, `7z` lists file names from the embedded SquashFS archive. Setup checks for Electron app resources or Chromium runtime files. Known launcher IDs and `X-Electron` metadata work without `7z`. `OmarchySetup::with_appimage_inspector` replaces the inspector in tests.
+- **What it writes.** Each launcher becomes a user override in `$XDG_DATA_HOME/applications`. For a user entry, the original goes to a `.gram-backup` file. For a system entry, a `.gram-source` copy keeps the original. The override adds `ACCESSIBILITY_ENABLED=1`, `--force-renderer-accessibility`, and `DBusActivatable=false` when needed. Writes are atomic and keep the original permissions. Symlinked launchers are written before anything they point through, longest chain first. After a batch, optional `update-desktop-database` refreshes MIME and `x-scheme-handler` aliases for the user application directory. A missing command is not an error.
+- **First trigger.** When a trigger finds no field and `LinuxPlatform` sees a recognized focused app with no AT-SPI application root, `text_access_app` maps the window class to the app. Core shows `Enable Text access for <app> in Settings → Setup`. If the launcher is already ready, it shows `Restart <app> so gram can reach it` instead. This happens only after a failed on-request trigger and does not inspect the field.
+- **Apply and restore.** Settings shows the app and only its pending launcher changes. Approval applies those changes alone, then shows `Quit <app> completely, then open it again from its launcher.` A launcher that gram changed and that lacks the settings shows `Restore Text access`. The Restarts step also covers the window classes of discovered launchers. `gram setup` and `gram doctor` report the same discovery, and `gram reset` restores backups or removes gram-generated overrides, including for apps that are no longer installed. Reset is exact or hands-off: it restores the saved original only when the launcher is a regular file that matches `.gram-written` byte for byte and the copy its `.gram-kind` needs is there (or, for older versions, it matches a released writer's output); otherwise it keeps the launcher and the saved files and prints what to inspect. Setup plans each write before it asks, rechecks the plan under the lock, and never writes through a symlink. See [ADR 0004](adr/0004-seamless-reversible-platform-setup.md).
+
+The fcitx5 add-on uses surrounding text to verify AT-SPI edits. See [the missing-tree limits](chromium-electron.md#limits) for the fallback investigation.
 
 ## Runtime Files on Disk (Linux)
 
@@ -83,9 +101,15 @@
 | `~/.config/gram/config.toml` | Source of truth for user settings (hot-reloaded via `inotify`) |
 | `~/.local/bin/gram` | Symlink to `~/.local/share/gram/versions/current/gram` |
 | `~/.local/share/gram/versions/<ver>/` | Installed release bundles (`current` symlink points to active version; previous version kept for rollback) |
+| `~/.local/share/gram/hypr-gram.lua.written` | Exact copy of the `hypr/gram.lua` gram last wrote, to tell user edits apart |
 | `~/.local/share/gram/corrections/` | Installed Proofbird int8 weights and ONNX Runtime library |
 | `~/.local/share/gram/rewrite/` | Downloaded local `llama-server` runtime and GGUF models |
 | `~/.local/share/fcitx5/addon/gram.conf` | User-level fcitx5 add-on descriptor |
+| `~/.local/share/applications/<app>.desktop` | User launcher override that enables Text access for a detected app |
+| `~/.local/share/applications/<app>.desktop.gram-backup` | Original user launcher restored by `gram reset` |
+| `~/.local/share/applications/<app>.desktop.gram-source` | System launcher a generated override came from, or the contents behind a saved symlink |
+| `~/.local/share/applications/<app>.desktop.gram-written` | Exact copy of the launcher as gram wrote it; reset acts only on a byte-for-byte match |
+| `~/.local/share/applications/<app>.desktop.gram-kind` | What the launcher was before gram (`file`, `symlink`, `generated`); reset requires the matching saved copy |
 | `~/.cache/gram/proofbird/` | Build-time cache populated by `scripts/prepare-proofbird.py` |
 
 ## Architectural Decisions (ADRs)

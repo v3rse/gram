@@ -3,7 +3,7 @@ use crate::SurfaceState;
 /// A sound gram plays at a moment of a flow. The core names the sound; the daemon plays it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sound {
-    /// A Fix began and its busy strip opened.
+    /// A Fix began and its busy orb opened.
     Start,
     /// Corrections were applied, or a Rewrite was accepted.
     Done,
@@ -13,7 +13,7 @@ pub enum Sound {
 
 impl Sound {
     /// The sound that goes with a surface when it appears. Notices stay silent: they are
-    /// information, not a failure. `Start` goes with the busy strip of a new Fix, which
+    /// information, not a failure. `Start` goes with the busy orb of a new Fix, which
     /// the state alone cannot tell from a dismissal, so the core plays it at that moment.
     pub fn for_state(state: &SurfaceState) -> Option<Sound> {
         match state {
@@ -77,7 +77,7 @@ mod tests {
         };
         let placement = SurfacePlacement {
             work_area: rect,
-            strip: None,
+            orb: None,
             capsule: rect,
             card_slot: CardSlot {
                 right: 100.0,
@@ -90,6 +90,7 @@ mod tests {
         let rewritten = SurfaceState::Rewritten {
             shown_at: std::time::Instant::now(),
             placement,
+            undo_key: Some("Ctrl+Z".into()),
         };
         assert_eq!(Sound::for_state(&rewritten), Some(Sound::Done));
         assert_eq!(Sound::for_state(&SurfaceState::Idle), None);
