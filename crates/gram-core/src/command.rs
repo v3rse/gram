@@ -585,6 +585,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                             emit(SurfaceState::Rewritten {
                                 shown_at,
                                 placement,
+                                undo_key: self.platform.undo_label(),
                             });
                             self.sounds.play(Sound::Done);
                         }
@@ -827,10 +828,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                             let deadline = self.clock.now() + BUSY_ESCAPE_LEASE;
                             flow.busy_lease = Some(deadline);
                             flow.lease_renew = Some(self.clock.sleep_until(deadline).boxed());
-                            if flow
-                                .placement
-                                .and_then(|placement| placement.strip)
-                                .is_some()
+                            if flow.placement.and_then(|placement| placement.orb).is_some()
                                 && let Some(field) = flow.field.clone()
                             {
                                 flow.keys = Some(renew_escape_key(
@@ -868,6 +866,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                                 shown_at,
                                 partial,
                                 interrupted,
+                                undo_key,
                                 ..
                             } => SurfaceState::Applied {
                                 card: placement.and_then(|placement| {
@@ -879,6 +878,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                                 placement,
                                 partial,
                                 interrupted,
+                                undo_key,
                             },
                             _ => SurfaceState::Busy { placement },
                         };
@@ -1014,7 +1014,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                                 continue;
                             };
                             flow.watch = Some(subscribe(self.platform.watch()));
-                            flow.keys = placement.strip.map(|_| {
+                            flow.keys = placement.orb.map(|_| {
                                 catch_keys(
                                     &self.platform,
                                     field.clone(),
@@ -1084,9 +1084,9 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                             flow.field_hidden = field_hidden;
                             flow.watch = Some(subscribe(self.platform.watch()));
                             // Decision (GRAM-29 over GRAM-30): Esc is caught only while a gram
-                            // surface is on screen. Before the strip is placed, or when the
+                            // surface is on screen. Before the orb is placed, or when the
                             // field has none, Esc goes to the app. A new trigger still cancels.
-                            if placement.and_then(|placement| placement.strip).is_some() {
+                            if placement.and_then(|placement| placement.orb).is_some() {
                                 let deadline = self.clock.now() + BUSY_ESCAPE_LEASE;
                                 flow.busy_lease = Some(deadline);
                                 flow.lease_renew = Some(self.clock.sleep_until(deadline).boxed());
@@ -1228,6 +1228,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                                 card,
                                 partial,
                                 interrupted,
+                                undo_key: self.platform.undo_label(),
                             };
                             flow.shown = Some(state.clone());
                             emit(state);
@@ -1291,10 +1292,10 @@ struct Flow<'a> {
     /// A notice or error is on screen and the flow only waits for it to fade.
     lingering: bool,
     field_hidden: bool,
-    /// Re-reads the field's position while the strip or capsule is visible, so
+    /// Re-reads the field's position while the orb or capsule is visible, so
     /// they follow a dragged window and leave when the field scrolls out of sight.
     follow: Option<BoxFuture<'a, Followed>>,
-    /// The strip or capsule on screen, redrawn when the field moves.
+    /// The orb or capsule on screen, redrawn when the field moves.
     shown: Option<SurfaceState>,
 }
 
@@ -1584,7 +1585,7 @@ async fn handle_keys_ended<'a>(
         .busy_lease
         .or((flow.trigger == Trigger::Review && !flow.lingering).then(|| now + REVIEW_LEASE));
     if let Some(deadline) = escape_deadline
-        && flow.placement.and_then(|p| p.strip).is_some()
+        && flow.placement.and_then(|p| p.orb).is_some()
         && now < deadline
         && let Ok(stream) = platform
             .catch_keys(&field, &[CaughtKey::Escape], Some(deadline))
@@ -1628,7 +1629,7 @@ fn regain_keys<'a>(
     let field = flow.field.clone()?;
     let deadline = flow.busy_lease?;
     placement?
-        .strip
+        .orb
         .map(|_| catch_keys(platform, field, &[CaughtKey::Escape], Some(deadline)))
 }
 
@@ -1951,6 +1952,7 @@ async fn review_step<'a>(
         shown_at,
         placement: flow.placement,
         card,
+        undo_key: platform.undo_label(),
     });
     sounds.play(Sound::Done);
 }

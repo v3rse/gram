@@ -97,7 +97,7 @@ fn previews_each_chunk_then_replaces_only_the_selection_and_can_undo() {
     );
     assert_eq!(
         surfaces.lock().unwrap().last().unwrap().label().as_deref(),
-        Some("Rewritten")
+        Some("Rewritten · Ctrl+Z undo")
     );
     clock.advance(Duration::from_millis(3999));
     assert!(adapter.press_key(CaughtKey::Undo));

@@ -56,7 +56,7 @@ async fn main() -> Result<(), String> {
         json(Some(geometry.window)),
         json(Some(geometry.work_area)),
         json(placement.map(|p| p.capsule)),
-        json(placement.and_then(|p| p.strip)),
+        json(placement.and_then(|p| p.orb)),
         (1..=3)
             .map(|changes| {
                 json(
@@ -91,6 +91,7 @@ async fn main() -> Result<(), String> {
                 card: placement.card_slot.card_for(1),
                 partial: false,
                 interrupted: false,
+                undo_key: "Ctrl+Z".into(),
             });
             tokio::time::sleep(Duration::from_secs(6)).await;
             shell.quit();

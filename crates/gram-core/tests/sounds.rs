@@ -171,7 +171,7 @@ fn no_sound(heard: &[Heard]) -> bool {
 
 #[test]
 fn blocked_fields_are_silent() {
-    // A password field never reaches the strip: no sound at all.
+    // A password field never reaches the orb: no sound at all.
     let mut password = FakeField::new("secret");
     password.is_password = true;
     assert!(no_sound(&run(a_typo(), password, [fix()])));

@@ -31,7 +31,10 @@ fn fix_applies_two_corrections_in_one_undo_step() {
         surfaces.last(),
         Some(SurfaceState::Applied { .. })
     ));
-    assert_eq!(surfaces.last().unwrap().label().as_deref(), Some("2 fixed"));
+    assert_eq!(
+        surfaces.last().unwrap().label().as_deref(),
+        Some("2 fixed · Ctrl+Z undo")
+    );
     assert_eq!(
         adapter.field_text().as_deref(),
         Some("Keep the dog running today.")
@@ -77,7 +80,7 @@ fn an_interrupted_fix_reports_and_undoes_only_the_applied_corrections() {
 
     assert_eq!(
         surfaces[1].label().as_deref(),
-        Some("1 fixed · Stopped early")
+        Some("1 fixed · Stopped early · Ctrl+Z undo")
     );
     assert_eq!(adapter.replace_count(), 2);
 }
@@ -104,7 +107,7 @@ fn a_post_commit_failure_on_a_single_edit_is_never_treated_as_a_clean_success() 
         assert!(run.as_mut().now_or_never().is_none());
         assert_eq!(
             surfaces.lock().unwrap().last().unwrap().label().as_deref(),
-            Some("1 fixed · Stopped early")
+            Some("1 fixed · Stopped early · Ctrl+Z undo")
         );
 
         // Post-commit failure on a 1-edit Undo reports UndoPartlyApplied, never Idle.
@@ -485,7 +488,7 @@ fn fix_places_both_surfaces_on_the_roomier_side_inside_the_work_area() {
         width,
         height,
     };
-    for (field_y, strip_y, capsule_y) in [(65.0, 89.0, 87.0), (89.0, 79.0, 65.0)] {
+    for (field_y, orb_y, capsule_y) in [(65.0, 88.0, 87.0), (89.0, 66.0, 65.0)] {
         let bounds = rect(140.0, field_y, 220.0, 20.0);
         let mut field = FakeField::new("teh dog");
         field.geometry = Some(FieldGeometry {
@@ -529,9 +532,9 @@ fn fix_places_both_surfaces_on_the_roomier_side_inside_the_work_area() {
             SurfaceState::Idle,
         ] = surfaces.as_slice()
         else {
-            panic!("expected strip, capsule, then idle: {surfaces:?}");
+            panic!("expected orb, capsule, then idle: {surfaces:?}");
         };
-        assert_eq!(busy.strip, Some(rect(150.0, strip_y, 200.0, 6.0)));
+        assert_eq!(busy.orb, Some(rect(328.0, orb_y, 20.0, 20.0)));
         assert_eq!(applied.capsule, rect(252.0, capsule_y, 96.0, 22.0));
     }
 }
@@ -600,7 +603,7 @@ fn surfaces_follow_only_the_visible_part_of_a_clipped_field() {
         panic!("expected strip, capsule, then idle: {surfaces:?}");
     };
     // 90 px above the visible part, 270 px below: both go below its lower edge.
-    assert_eq!(busy.strip, Some(rect(150.0, 134.0, 200.0, 6.0)));
+    assert_eq!(busy.orb, Some(rect(328.0, 133.0, 20.0, 20.0)));
     assert_eq!(applied.capsule, rect(252.0, 132.0, 96.0, 22.0));
 }
 
@@ -668,13 +671,13 @@ fn the_reserved_top_bar_decides_which_side_has_more_room() {
         placement: Some(placement),
     }) = surfaces.first()
     else {
-        panic!("expected a strip: {surfaces:?}");
+        panic!("expected an orb: {surfaces:?}");
     };
-    assert_eq!(placement.strip, Some(rect(150.0, 84.0, 200.0, 6.0)));
+    assert_eq!(placement.orb, Some(rect(328.0, 83.0, 20.0, 20.0)));
 }
 
 #[test]
-fn a_narrow_field_gets_a_capsule_but_no_strip() {
+fn a_narrow_field_gets_a_capsule_but_no_orb() {
     use gram_core::platform::FieldGeometry;
 
     let bounds = rect(140.0, 100.0, 20.0, 20.0);
@@ -690,14 +693,14 @@ fn a_narrow_field_gets_a_capsule_but_no_strip() {
         surfaces.as_slice(),
         [
             SurfaceState::Busy {
-                placement: Some(strip_less)
+                placement: Some(orb_less)
             },
             SurfaceState::Applied {
                 placement: Some(_),
                 ..
             },
             SurfaceState::Idle
-        ] if strip_less.strip.is_none()
+        ] if orb_less.orb.is_none()
     ));
 }
 
@@ -728,9 +731,9 @@ fn unbounded(caret: Option<gram_core::platform::ScreenRect>) -> gram_core::platf
 fn a_field_without_bounds_anchors_to_the_caret() {
     let placement = busy_placement(unbounded(Some(rect(200.0, 100.0, 2.0, 18.0)))).unwrap();
 
-    // Roomier below. The capsule and strip are centred on the caret and stay clear of its line.
+    // Roomier below. The capsule and orb are centred on the caret and stay clear of its line.
     assert_eq!(placement.capsule, rect(153.0, 120.0, 96.0, 22.0));
-    assert_eq!(placement.strip, Some(rect(121.0, 122.0, 160.0, 6.0)));
+    assert_eq!(placement.orb, Some(rect(191.0, 121.0, 20.0, 20.0)));
 }
 
 #[test]
@@ -738,7 +741,7 @@ fn a_caret_near_the_bottom_puts_the_surfaces_above_its_line() {
     let placement = busy_placement(unbounded(Some(rect(200.0, 370.0, 2.0, 18.0)))).unwrap();
 
     assert_eq!(placement.capsule, rect(153.0, 346.0, 96.0, 22.0));
-    assert_eq!(placement.strip, Some(rect(121.0, 360.0, 160.0, 6.0)));
+    assert_eq!(placement.orb, Some(rect(191.0, 347.0, 20.0, 20.0)));
 }
 
 #[test]
@@ -746,7 +749,7 @@ fn a_caret_at_the_window_edge_keeps_the_surfaces_inside_it() {
     let placement = busy_placement(unbounded(Some(rect(395.0, 100.0, 2.0, 18.0)))).unwrap();
 
     assert_eq!(placement.capsule.right(), 400.0);
-    assert_eq!(placement.strip.unwrap().right(), 400.0);
+    assert_eq!(placement.orb.unwrap().right(), 400.0);
 }
 
 #[test]
@@ -787,7 +790,7 @@ fn without_bounds_or_caret_the_surfaces_sit_at_the_windows_bottom_centre() {
     let placement = busy_placement(unbounded(None)).unwrap();
 
     assert_eq!(placement.capsule, rect(202.0, 376.0, 96.0, 22.0));
-    assert_eq!(placement.strip, Some(rect(170.0, 390.0, 160.0, 6.0)));
+    assert_eq!(placement.orb, Some(rect(240.0, 377.0, 20.0, 20.0)));
 }
 
 #[test]
@@ -834,7 +837,7 @@ fn fractional_scale_keeps_logical_coordinates_exact() {
     .unwrap();
 
     assert_eq!(placement.capsule, rect(1648.0, 142.0, 96.0, 22.0));
-    assert_eq!(placement.strip, Some(rect(1547.5, 144.0, 198.5, 6.0)));
+    assert_eq!(placement.orb, Some(rect(1724.0, 143.0, 20.0, 20.0)));
 }
 
 #[test]
@@ -876,7 +879,7 @@ fn a_field_cut_off_by_its_display_edge_stays_clear_of_the_other_display() {
     .unwrap();
 
     assert!(placement.capsule.x >= 1536.0);
-    assert!(placement.strip.unwrap().x >= 1536.0);
+    assert!(placement.orb.unwrap().x >= 1536.0);
 }
 
 fn field_with(geometry: gram_core::platform::FieldGeometry, text: &str) -> FakeField {

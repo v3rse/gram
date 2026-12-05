@@ -56,6 +56,8 @@ pub enum SurfaceState {
         partial: bool,
         /// The app applied a prefix of the guarded batch.
         interrupted: bool,
+        /// The key that undoes these changes, as the platform labels it (`Ctrl+Z` / `Cmd+Z`).
+        undo_key: String,
     },
     /// Review shows one Correction at a time. The text changes only when the user accepts.
     Review {
@@ -70,6 +72,8 @@ pub enum SurfaceState {
     Rewritten {
         shown_at: Instant,
         placement: SurfacePlacement,
+        /// The key that undoes the rewrite, as the platform labels it (`Ctrl+Z` / `Cmd+Z`).
+        undo_key: String,
     },
     Notice {
         notice: Notice,
@@ -102,6 +106,7 @@ impl SurfaceState {
                 partial,
                 interrupted,
                 skipped,
+                undo_key,
                 ..
             } => {
                 let mut label = format!("{} fixed", changes.len());
@@ -115,11 +120,14 @@ impl SurfaceState {
                     label.push_str(" · ");
                     label.push_str(PARTIAL_CHECK);
                 }
+                label.push_str(" · ");
+                label.push_str(undo_key);
+                label.push_str(" undo");
                 label.into()
             }
             Self::Review { card, .. } => format!("Review {}/{}", card.index + 1, card.total).into(),
             Self::Rewrite { .. } => "Rewrite".into(),
-            Self::Rewritten { .. } => "Rewritten".into(),
+            Self::Rewritten { undo_key, .. } => format!("Rewritten · {undo_key} undo").into(),
             Self::ToFix { count, hotkey, .. } => format!("{count} to fix · {hotkey}").into(),
             Self::Notice { notice, .. } => match notice {
                 Notice::TextChanged => PlatformError::Changed.message().into(),
@@ -235,7 +243,9 @@ const REVIEW_CARD_MIN_WIDTH: f64 = 188.0;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SurfacePlacement {
     pub work_area: ScreenRect,
-    pub strip: Option<ScreenRect>,
+    /// The pixelated status orb's square, shown while busy or streaming. `None` when the
+    /// field is too narrow to hold one without overlapping its text.
+    pub orb: Option<ScreenRect>,
     pub capsule: ScreenRect,
     /// Where a card may open, from the capsule's side of the field.
     pub card_slot: CardSlot,
@@ -348,7 +358,7 @@ impl SurfacePlacement {
         let right = self.capsule.right();
         self.capsule.width = 176.0_f64.min(right - self.card_slot.left);
         self.capsule.x = right - self.capsule.width;
-        self.strip = None;
+        self.orb = None;
         self
     }
 
@@ -383,7 +393,7 @@ impl SurfacePlacement {
         };
         Some(Self {
             work_area,
-            strip: None,
+            orb: None,
             capsule,
             // Notices carry no change list, so the slot has no room.
             card_slot: CardSlot {
@@ -417,10 +427,8 @@ impl SurfacePlacement {
 
     fn beside(target: Target, usable: ScreenRect, work_area: ScreenRect) -> Option<Self> {
         const CAPSULE_INSET: f64 = 12.0;
-        const STRIP_HEIGHT: f64 = 6.0;
-        const STRIP_GAP: f64 = 4.0;
-        const STRIP_INSET: f64 = 10.0;
-        const ANCHOR_STRIP_WIDTH: f64 = 160.0;
+        /// The orb is a compact square; its side is a multiple of the 4 px pixels it draws.
+        const ORB_SIZE: f64 = 20.0;
 
         // The rectangle the surfaces stay outside of. At the window's bottom
         // centre it is the window's bottom edge, so they land just inside it.
@@ -464,24 +472,29 @@ impl SurfacePlacement {
             width: capsule_width,
             height: CAPSULE_HEIGHT,
         };
-        let strip_span = match anchor_x {
-            Some(x) => {
-                let strip = centred(x, ANCHOR_STRIP_WIDTH.min(usable.width));
-                Some((strip.x, strip.width))
-            }
-            None => (anchor.width >= 2.0 * STRIP_INSET + STRIP_HEIGHT)
-                .then_some((anchor.x + STRIP_INSET, anchor.width - 2.0 * STRIP_INSET)),
+        // The orb hands off to the capsule, so centre it on the capsule's centre line
+        // beside the field.
+        let orb_y = if top {
+            anchor.y - CAPSULE_GAP - CAPSULE_HEIGHT / 2.0 - ORB_SIZE / 2.0
+        } else {
+            anchor.bottom() + CAPSULE_GAP + CAPSULE_HEIGHT / 2.0 - ORB_SIZE / 2.0
         };
-        let strip = strip_span.map(|(x, width)| ScreenRect {
-            x,
-            y: if top {
-                anchor.y - STRIP_GAP - STRIP_HEIGHT
-            } else {
-                anchor.bottom() + STRIP_GAP
-            },
-            width,
-            height: STRIP_HEIGHT,
-        });
+        let orb = match anchor_x {
+            Some(x) => Some(ScreenRect {
+                x: centred(x, ORB_SIZE).x,
+                y: orb_y,
+                width: ORB_SIZE,
+                height: ORB_SIZE,
+            }),
+            // A field too narrow for the orb gets the capsule only.
+            None if anchor.width >= CAPSULE_INSET + ORB_SIZE => Some(ScreenRect {
+                x: (anchor.right() - CAPSULE_INSET - ORB_SIZE).max(usable.x),
+                y: orb_y,
+                width: ORB_SIZE,
+                height: ORB_SIZE,
+            }),
+            None => None,
+        };
         let card_slot = CardSlot {
             // A field's card lines up with the field; with no field edge it
             // lines up with the capsule.
@@ -496,7 +509,7 @@ impl SurfacePlacement {
         };
         Some(Self {
             work_area,
-            strip,
+            orb,
             capsule,
             card_slot,
         })

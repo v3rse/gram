@@ -201,7 +201,7 @@ impl Shell {
         let (placement, mode) = match state {
             SurfaceState::Busy {
                 placement: Some(placement),
-            } if placement.strip.is_some() => (*placement, Mode::Busy),
+            } if placement.orb.is_some() => (*placement, Mode::Busy),
             SurfaceState::Applied {
                 placement: Some(placement),
                 changes,
@@ -229,14 +229,15 @@ impl Shell {
             } => {
                 let mut placement = *placement;
                 if !streaming {
-                    placement.strip = None;
+                    placement.orb = None;
                 }
                 (placement, Mode::Rewrite(Box::new(card.clone()), *streaming))
             }
             SurfaceState::Rewritten { placement, .. } => {
                 let mut placement = *placement;
-                placement.strip = None;
-                (placement, Mode::Capsule("Rewritten".into(), Tone::Notice))
+                placement.orb = None;
+                let label = state.label().unwrap().into_owned();
+                (placement, Mode::Capsule(label, Tone::Notice))
             }
             SurfaceState::Error { .. } | SurfaceState::Notice { .. } => {
                 let label = state.capsule_label().unwrap().into_owned();
@@ -387,7 +388,7 @@ fn label_width(label: &str) -> f64 {
 
 struct Layout {
     capsule: ScreenRect,
-    strip: Option<ScreenRect>,
+    orb: Option<ScreenRect>,
     card: Option<ScreenRect>,
 }
 
@@ -397,20 +398,20 @@ impl Layout {
         card: Option<ScreenRect>,
     ) -> (OverlayPlacement, Self) {
         let capsule = placement.capsule;
-        let strip = placement.strip.unwrap_or(capsule);
+        let orb = placement.orb.unwrap_or(capsule);
         let card_bounds = card.unwrap_or(capsule);
         // Layer-shell margins are whole logical pixels, and at fractional scale
         // placements are not. Round the canvas outwards so it always covers them.
-        let x = capsule.x.min(strip.x).min(card_bounds.x).floor();
-        let y = capsule.y.min(strip.y).min(card_bounds.y).floor();
+        let x = capsule.x.min(orb.x).min(card_bounds.x).floor();
+        let y = capsule.y.min(orb.y).min(card_bounds.y).floor();
         let right = capsule
             .right()
-            .max(strip.right())
+            .max(orb.right())
             .max(card_bounds.right())
             .ceil();
         let bottom = capsule
             .bottom()
-            .max(strip.bottom())
+            .max(orb.bottom())
             .max(card_bounds.bottom())
             .ceil();
         let canvas = OverlayPlacement::Rect {
@@ -428,7 +429,7 @@ impl Layout {
             canvas,
             Self {
                 capsule: local(capsule),
-                strip: placement.strip.map(local),
+                orb: placement.orb.map(local),
                 card: card.map(local),
             },
         )
@@ -600,7 +601,7 @@ impl Compositor<Visual> for DrawRenderer {
 }
 
 impl Visual {
-    /// When the capsule has finished its entrance. A field too narrow for the strip
+    /// When the capsule has finished its entrance. A field too narrow for the orb
     /// skips the sweep.
     fn found_settled(&self) -> f32 {
         self.sweep() + ENTRANCE
@@ -610,7 +611,7 @@ impl Visual {
         if self
             .layout
             .as_ref()
-            .is_some_and(|layout| layout.strip.is_some())
+            .is_some_and(|layout| layout.orb.is_some())
         {
             SWEEP
         } else {
@@ -665,7 +666,7 @@ impl Visual {
                 self.set_mode(Mode::FadingCapsule(label, Tone::Warm));
                 FRAME
             }
-            // No capsule has appeared during the sweep, so clear the strip directly
+            // No capsule has appeared during the sweep, so clear the orb directly
             // instead of fading in a capsule that was never seen.
             Mode::Busy | Mode::Found(_) | Mode::Rewrite(..) => {
                 self.set_mode(Mode::Blank);
@@ -726,13 +727,13 @@ fn view(visual: &Visual, _: &mut Cx<Visual>) -> El {
         Mode::Blank => el(),
         Mode::Busy => el().children(
             layout
-                .strip
-                .map(|rect| strip(rect, visual.elapsed, scanner_blue(), true)),
+                .orb
+                .map(|rect| orb(rect, OrbKind::Busy, visual.elapsed)),
         ),
         Mode::Applied(flash) => flash_view(layout, flash, entrance_scale(visual.elapsed), 1.0),
         Mode::Rewrite(card, streaming) => {
-            let status = match (streaming, layout.strip) {
-                (true, Some(rect)) => strip(rect, visual.elapsed, scanner_blue(), true),
+            let status = match (streaming, layout.orb) {
+                (true, Some(rect)) => orb(rect, OrbKind::Streaming, visual.elapsed),
                 _ => capsule(layout.capsule, "Rewrite", Some(Tone::Blue)),
             };
             let opens_upward = layout.card.is_some_and(|rect| rect.y < layout.capsule.y);
@@ -749,8 +750,8 @@ fn view(visual: &Visual, _: &mut Cx<Visual>) -> El {
             let sweep = visual.sweep();
             let t = visual.elapsed;
             if t < sweep {
-                // The leading glow crosses the strip once, left to right.
-                return el().children(layout.strip.map(|rect| strip(rect, t, warm(), false)));
+                // The warm orb pulses once before handing off to the capsule.
+                return el().children(layout.orb.map(|rect| orb(rect, OrbKind::Ready, t)));
             }
             el().child(
                 capsule(layout.capsule, label, Some(Tone::Warm)).scale(entrance_scale(t - sweep)),
@@ -1024,58 +1025,82 @@ fn card(rect: ScreenRect, flash: &Flash) -> El {
     }))
 }
 
-/// Pixelated Larson ("Knight Rider") scanner strip along the field edge (GRAM-22).
-/// When `bidirectional` is true (Busy / Rewrite streaming), a bright pixel head sweeps back
-/// and forth with a smooth phosphor-persistence trail. When false (Always-on announcement),
-/// it sweeps once left-to-right before handing off to the capsule. Under reduced motion,
-/// renders a calm slowly pulsing bar without sweeping movement.
-fn strip(rect: ScreenRect, elapsed: f32, color: Color, bidirectional: bool) -> El {
-    strip_with_motion(
-        rect,
-        elapsed,
-        color,
-        bidirectional,
-        prefers_reduced_motion(),
-    )
+/// The pixelated status orb's state. It replaces the wide Knight Rider scanner strip
+/// (GRAM-22) with a compact, calm indicator that reads on both white and black fields.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OrbKind {
+    /// A Fix or Review check is running: a slow breathing glow.
+    Busy,
+    /// A Rewrite is streaming: the same orb shimmers a touch quicker.
+    Streaming,
+    /// Always-on announced a result: a warm pulse before the capsule.
+    Ready,
 }
 
-fn strip_with_motion(
-    rect: ScreenRect,
-    elapsed: f32,
-    color: Color,
-    bidirectional: bool,
-    reduced_motion: bool,
-) -> El {
-    const PIXEL: f32 = 4.0;
-    const PITCH: f32 = 5.0;
-    let height = rect.height as f32;
-    let inset = ((height - PIXEL) / 2.0).max(1.0);
-    let travel = (rect.width as f32 - 2.0 * inset - PIXEL).max(0.0);
-    let count = (travel / PITCH).floor() as usize + 1;
+/// A 5×5 grid of square pixels forming the orb's silhouette. `2` marks the brighter core.
+const ORB_GRID: [[u8; 5]; 5] = [
+    [0, 0, 1, 0, 0],
+    [0, 1, 1, 1, 0],
+    [1, 1, 2, 1, 1],
+    [0, 1, 1, 1, 0],
+    [0, 0, 1, 0, 0],
+];
+
+fn orb(rect: ScreenRect, kind: OrbKind, elapsed: f32) -> El {
+    orb_with_motion(rect, kind, elapsed, prefers_reduced_motion())
+}
+
+fn orb_with_motion(rect: ScreenRect, kind: OrbKind, elapsed: f32, reduced_motion: bool) -> El {
+    let size = rect.width as f32;
+    let cell = size / ORB_GRID.len() as f32;
+    let color = match kind {
+        OrbKind::Ready => warm(),
+        OrbKind::Busy | OrbKind::Streaming => orb_blue(),
+    };
+    let glow = orb_glow(kind, elapsed, reduced_motion);
     el().child(
-        // Soft translucent dark slate track with a hairline border stays crisp on both
-        // white/light fields and dark editors without looking like a heavy black pill.
+        // A soft dark disc keeps the bright pixels crisp on white fields, while the
+        // pixels themselves read on dark editors, without a heavy black pill.
         el().absolute(rect.x as f32, rect.y as f32)
-            .size(rect.width as f32, height)
-            .radius(2.0)
+            .size(size, size)
+            .radius(size / 2.0)
             .fill(rgb(24, 26, 32, 0.78))
             .border(1.0, rgb(17, 17, 20, 0.22)),
     )
-    .children((0..count).map(|index| {
-        let x = index as f32 * PITCH;
-        let glow = if reduced_motion {
-            reduced_motion_glow(elapsed)
-        } else {
-            scanner_pixel_glow(x, elapsed, travel, bidirectional)
-        };
-        el().absolute(rect.x as f32 + inset + x, rect.y as f32 + inset)
-            .size(PIXEL, PIXEL)
-            .radius(0.5)
-            .fill(Color {
-                a: 0.14 + 0.86 * glow,
-                ..color
-            })
+    .children(ORB_GRID.iter().enumerate().flat_map(|(row, cells)| {
+        cells.iter().enumerate().filter_map(move |(col, &mark)| {
+            if mark == 0 {
+                return None;
+            }
+            let a = if mark == 2 {
+                0.5 + 0.5 * glow
+            } else {
+                0.2 + 0.8 * glow
+            };
+            Some(
+                el().absolute(
+                    rect.x as f32 + col as f32 * cell,
+                    rect.y as f32 + row as f32 * cell,
+                )
+                .size(cell, cell)
+                .fill(Color { a, ..color }),
+            )
+        })
     }))
+}
+
+/// The orb's glow in `[0, 1]`. Busy and Ready breathe slowly; Streaming shimmers a touch
+/// quicker so it reads as active. Reduced motion collapses to a single calm pulse.
+fn orb_glow(kind: OrbKind, elapsed: f32, reduced_motion: bool) -> f32 {
+    if reduced_motion {
+        return reduced_motion_glow(elapsed);
+    }
+    let period = match kind {
+        OrbKind::Busy | OrbKind::Ready => 2.2,
+        OrbKind::Streaming => 1.1,
+    };
+    let angle = (elapsed / period) * std::f32::consts::TAU;
+    0.7 + 0.25 * angle.sin()
 }
 
 /// Checks `GRAM_REDUCED_MOTION=1` or GTK's `gtk-enable-animations=0` setting once per process.
@@ -1119,77 +1144,6 @@ fn reduced_motion_glow(elapsed: f32) -> f32 {
     0.5 + 0.25 * angle.cos()
 }
 
-/// Position of the scanner head in `[0, travel]` (or slightly past edges on a one-way sweep).
-fn scanner_head(elapsed: f32, travel: f32, bidirectional: bool) -> f32 {
-    if bidirectional {
-        const PERIOD: f32 = 1.5;
-        let phase = (elapsed / PERIOD).rem_euclid(1.0);
-        if phase < 0.5 {
-            phase * 2.0 * travel
-        } else {
-            (1.0 - (phase - 0.5) * 2.0) * travel
-        }
-    } else {
-        // Cross the full strip and clear the trailing glow before the sweep hands off to the capsule.
-        let t = (elapsed / SWEEP).clamp(0.0, 1.0);
-        t * (travel + 72.0) - 24.0
-    }
-}
-
-/// Phosphor-persistence glow at pixel `x`: evaluates the continuous path swept over the
-/// recent trail window (capped to `MAX_TRAIL_PX` so wide fields keep a crisp, unbroken
-/// Knight Rider comet without splitting into separate dots or stretching across the screen).
-fn scanner_pixel_glow(x: f32, elapsed: f32, travel: f32, bidirectional: bool) -> f32 {
-    const SEGMENTS: usize = 8;
-    const TRAIL_SECS: f32 = 0.22;
-    const MAX_TRAIL_PX: f32 = 64.0;
-    const HEAD_RADIUS: f32 = 9.0;
-
-    let speed = if bidirectional {
-        travel / 0.75
-    } else {
-        (travel + 72.0) / SWEEP
-    };
-    let trail_dur = TRAIL_SECS.min(MAX_TRAIL_PX / speed.max(1.0));
-    let dt = trail_dur / SEGMENTS as f32;
-
-    let mut best = 0.0f32;
-    for seg in 0..SEGMENTS {
-        let t0 = elapsed - seg as f32 * dt;
-        let t1 = elapsed - (seg + 1) as f32 * dt;
-        if !bidirectional && t0 < 0.0 {
-            break;
-        }
-        let t1 = if !bidirectional { t1.max(0.0) } else { t1 };
-        let p0 = scanner_head(t0, travel, bidirectional);
-        let p1 = scanner_head(t1, travel, bidirectional);
-        let lo = p0.min(p1);
-        let hi = p0.max(p1);
-        let seg_len = (p1 - p0).abs();
-
-        let contrib = if x >= lo && x <= hi {
-            let u = if seg_len < 1e-4 {
-                0.0
-            } else {
-                ((x - p0) / (p1 - p0)).clamp(0.0, 1.0)
-            };
-            let age_frac = (seg as f32 + u) / SEGMENTS as f32;
-            (1.0 - age_frac).max(0.0).powf(1.5)
-        } else {
-            let (dist, age_frac) = if (x - p0).abs() <= (x - p1).abs() {
-                ((x - p0).abs(), seg as f32 / SEGMENTS as f32)
-            } else {
-                ((x - p1).abs(), (seg + 1) as f32 / SEGMENTS as f32)
-            };
-            let proximity = (1.0 - dist / HEAD_RADIUS).max(0.0);
-            let decay = (1.0 - age_frac).max(0.0).powf(1.5);
-            proximity * decay
-        };
-        best = best.max(contrib);
-    }
-    best
-}
-
 fn warm() -> Color {
     rgb(240, 184, 96, 1.0)
 }
@@ -1202,8 +1156,8 @@ fn blue() -> Color {
     rgb(179, 199, 230, 1.0)
 }
 
-/// Crisp ice-blue scanner accent tuned to stay legible on both white and dark backgrounds.
-fn scanner_blue() -> Color {
+/// Crisp ice-blue orb accent tuned to stay legible on both white and dark backgrounds.
+fn orb_blue() -> Color {
     rgb(122, 178, 255, 1.0)
 }
 
@@ -1250,72 +1204,47 @@ mod tests {
             "status light"
         );
         assert_eq!(shown(rgb(250, 245, 235, 1.0)), [250, 245, 235], "label");
-        assert_eq!(shown(rgb(179, 199, 230, 1.0)), [179, 199, 230], "strip dot");
+        assert_eq!(
+            shown(rgb(179, 199, 230, 1.0)),
+            [179, 199, 230],
+            "blue accent"
+        );
+        assert_eq!(shown(orb_blue()), [122, 178, 255], "orb accent");
     }
 
     #[test]
-    fn scanner_strip_oscillates_back_and_forth_with_smooth_trail_and_reduced_motion() {
-        let travel = 100.0;
-        let h1 = scanner_head(0.25, travel, true);
-        let h2 = scanner_head(0.50, travel, true);
-        let h3 = scanner_head(1.00, travel, true);
-        let h4 = scanner_head(1.25, travel, true);
-        assert!(h2 > h1, "moves right in the first half");
-        assert!(h4 < h3, "reverses left in the second half");
-
-        // Moving right: trailing pixels behind the head stay brighter than pixels ahead.
-        assert!(
-            scanner_pixel_glow(h2 - 16.0, 0.50, travel, true)
-                > scanner_pixel_glow(h2 + 16.0, 0.50, travel, true)
-        );
-        // Moving left: trailing pixels to the right of the head stay brighter than pixels ahead.
-        assert!(
-            scanner_pixel_glow(h3 + 16.0, 1.00, travel, true)
-                > scanner_pixel_glow(h3 - 16.0, 1.00, travel, true)
-        );
-        // Immediately after the right turnaround (t = 0.78 > 0.75), the edge pixel still glows smoothly.
-        assert!(
-            scanner_pixel_glow(travel, 0.78, travel, true) > 0.4,
-            "trail persists smoothly across turnaround"
-        );
-        // One-way warm sweep clears completely by the end of SWEEP.
-        assert_eq!(scanner_pixel_glow(travel, SWEEP, travel, false), 0.0);
-        // Wide fields (800 px and 1200 px) must keep a single contiguous lit comet with no gaps
-        // for both bidirectional and one-way sweeps.
-        for wide in [800.0f32, 1200.0] {
-            for (t, bidir) in [(0.35, true), (1.10, true), (SWEEP * 0.5, false)] {
-                let mut runs = 0usize;
-                let mut in_run = false;
-                let mut x = 0.0;
-                while x <= wide {
-                    let lit = scanner_pixel_glow(x, t, wide, bidir) > 0.02;
-                    if lit && !in_run {
-                        runs += 1;
-                    }
-                    in_run = lit;
-                    x += 5.0;
-                }
-                assert_eq!(
-                    runs, 1,
-                    "expected 1 contiguous lit segment for travel={wide}, t={t}, bidir={bidir}"
-                );
+    fn the_orb_breathes_within_bounds_and_reduced_motion_is_calm() {
+        // Every state stays within a calm, bounded glow range.
+        for kind in [OrbKind::Busy, OrbKind::Streaming, OrbKind::Ready] {
+            for t in [0.0, 0.4, 1.1, 2.5] {
+                let glow = orb_glow(kind, t, false);
+                assert!((0.0..=1.0).contains(&glow), "{kind:?} at {t}: {glow}");
             }
         }
-        // Reduced motion produces a calm bounded pulse without spatial sweep.
-        let pulse = reduced_motion_glow(0.6);
+        // Streaming shimmers quicker than Busy, so the two read as different states.
+        assert_ne!(
+            orb_glow(OrbKind::Busy, 0.3, false),
+            orb_glow(OrbKind::Streaming, 0.3, false)
+        );
+        // Reduced motion collapses every state to the same calm bounded pulse.
+        let pulse = orb_glow(OrbKind::Busy, 0.6, true);
         assert!((0.25..=0.75).contains(&pulse), "{pulse}");
+        assert_eq!(
+            orb_glow(OrbKind::Busy, 0.6, true),
+            orb_glow(OrbKind::Streaming, 0.6, true)
+        );
     }
 
     /// A `Found` surface started `sweep_ago` (wall clock) whose last drawn frame was at
     /// `drawn` seconds.
-    fn found_drawn(sweep_ago: Duration, drawn: f32, strip: bool) -> Visual {
+    fn found_drawn(sweep_ago: Duration, drawn: f32, orb: bool) -> Visual {
         Visual {
             elapsed: drawn,
-            ..found(sweep_ago, strip)
+            ..found(sweep_ago, orb)
         }
     }
 
-    fn found(sweep_ago: Duration, strip: bool) -> Visual {
+    fn found(sweep_ago: Duration, orb: bool) -> Visual {
         let rect = ScreenRect {
             x: 0.0,
             y: 0.0,
@@ -1325,7 +1254,7 @@ mod tests {
         Visual {
             layout: Some(Layout {
                 capsule: rect,
-                strip: strip.then_some(rect),
+                orb: orb.then_some(rect),
                 card: None,
             }),
             mode: Mode::Found("1 to fix".into()),
@@ -1350,7 +1279,7 @@ mod tests {
         };
         let placement = SurfacePlacement {
             work_area: area,
-            strip: None,
+            orb: None,
             capsule,
             card_slot: gram_core::CardSlot {
                 right: 896.0,
@@ -1428,7 +1357,7 @@ mod tests {
     fn the_canvas_covers_fractional_placements_on_whole_pixels() {
         let placement = SurfacePlacement {
             work_area: rect(1536.0, 26.0, 1706.0, 934.0),
-            strip: Some(rect(1547.5, 144.0, 198.5, 6.0)),
+            orb: Some(rect(1707.5, 141.25, 20.0, 20.0)),
             capsule: rect(1648.0, 142.25, 96.0, 22.0),
             card_slot: CardSlot {
                 right: 1744.0,
@@ -1451,9 +1380,9 @@ mod tests {
             panic!("expected a rectangle");
         };
         // Offsets from the work area's corner, rounded out to whole pixels.
-        assert_eq!((x, y, width, height), (11.0, 116.0, 199.0, 23.0));
-        assert_eq!(layout.capsule, rect(101.0, 0.25, 96.0, 22.0));
-        assert_eq!(layout.strip, Some(rect(0.5, 2.0, 198.5, 6.0)));
+        assert_eq!((x, y, width, height), (112.0, 115.0, 96.0, 24.0));
+        assert_eq!(layout.capsule, rect(0.0, 1.25, 96.0, 22.0));
+        assert_eq!(layout.orb, Some(rect(59.5, 0.25, 20.0, 20.0)));
     }
 
     #[test]
@@ -1479,7 +1408,7 @@ mod tests {
     }
 
     #[test]
-    fn a_field_too_narrow_for_the_strip_has_no_sweep_to_wait_for() {
+    fn a_field_too_narrow_for_the_orb_has_no_sweep_to_wait_for() {
         let mut visual = found(Duration::from_millis(10), false);
         assert_eq!(visual.leave(), Some(FRAME));
         assert!(matches!(visual.mode, Mode::FadingCapsule(..)));

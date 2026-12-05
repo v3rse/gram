@@ -1,6 +1,6 @@
-//! Manual demo: show the strip for 2 s, the capsule for 4.5 s, the error capsule for 6 s,
-//! then the Always-on sweep and capsule for 3 s, then Review's three steps for 2 s each, then idle.
-//! Args: area x y w h, strip x y w h, capsule x y w h, card x y w h (screen coordinates).
+//! Manual demo: show the orb for 2 s, the capsule for 4.5 s, the error capsule for 6 s,
+//! then the Always-on orb and capsule for 3 s, then Review's three steps for 2 s each, then idle.
+//! Args: area x y w h, orb x y w h, capsule x y w h, card x y w h (screen coordinates).
 use std::{
     thread,
     time::{Duration, Instant},
@@ -24,7 +24,7 @@ fn main() {
     };
     let placement = SurfacePlacement {
         work_area: rect(0),
-        strip: Some(rect(4)),
+        orb: Some(rect(4)),
         capsule: rect(8),
         card_slot: CardSlot {
             right: rect(8).right() + 12.0,
@@ -64,6 +64,7 @@ fn main() {
                 card: Some(card),
                 partial: false,
                 interrupted: false,
+                undo_key: "Ctrl+Z".into(),
             });
             thread::sleep(Duration::from_millis(4500));
             shell.present(&SurfaceState::Error {
