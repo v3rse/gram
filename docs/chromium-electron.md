@@ -66,10 +66,10 @@ Apps run with Arch's own `electron` packages read `~/.config/electron-flags.conf
 ## Check that it works
 
 1. Focus a text field in the app. Type `teh dog and recieve it`.
-2. Press `Super+.`. The field should read `the dog and receive it` and the capsule should say `2 fixed`.
+2. Press `Super+.`. The field should read `the dog and receive it` and the capsule should say `2 fixed · Ctrl+Z undo`.
 3. Press `Ctrl+Z` within four seconds. The field should read `teh dog and recieve it` again.
 4. Type `I saw the the movie last night.` in a fresh field and press `Super+.`. Wait five seconds, then press `Ctrl+Z` once. The repeated `the` should return.
-5. Paste a field of more than 4000 bytes and press `Super+.`. Only the text near your caret changes. The capsule should end with `Only part of this field was checked`.
+5. Paste a field of more than 4000 bytes and press `Super+.`. Only the text near your caret changes. The capsule should include `Only part of this field was checked`, before the `Ctrl+Z undo` cue.
 
 
 If nothing happens, run `gram doctor`. It prints each check with a ✓ or a one-line fix. Also check that the add-on version answers (`gdbus call --session --dest org.gram.Addon --object-path /org/gram/Addon --method org.gram.Addon3.Version`), gram was running before the app started, and the app was fully restarted after the flag change.
