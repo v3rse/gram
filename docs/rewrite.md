@@ -164,16 +164,18 @@ counts twice because a model can spend one token on each.
 
 * **Local `llama-server`** (the Local LLM tier, and the Rewrite provider tier
   set to `local`) receives the base cap as `max_tokens`.
-* **Every other API** receives the base cap plus 8,192 tokens. Anthropic and
-  OpenAI count thinking against the cap, and some models always think. Without
-  this room, the answer is cut short. OpenAI receives `max_completion_tokens`.
-  Anthropic and the other OpenAI-compatible APIs, which include `ollama` and
-  `llama_cpp`, receive `max_tokens`.
+* **Anthropic and OpenAI-compatible requests** (`anthropic`, `openai`,
+  `google`, `openrouter`, `ollama` and `llama_cpp`) receive the base cap plus
+  8,192 tokens. Anthropic and OpenAI count thinking against the cap, and some
+  models always think. Without this room, the answer is cut short. OpenAI
+  receives `max_completion_tokens`. The others receive `max_tokens`.
 * The [OpenCode stateless endpoint](https://opencode.ai/docs/api) has no request
   token limit. Its existing timeout and response size limits apply.
 
 If the provider rate-limits Fix or Review, the capsule shows
 **"Correction rate-limited"**. After a rate-limited Always-on check, gram skips
-checks for 30 seconds and resumes on a later typing pause. If you change the
-Correction engine, or the Rewrite provider, model or endpoint that it uses, the
-wait does not apply to the new choice.
+checks for 30 seconds and resumes on a later typing pause. The wait belongs to
+the Correction engine and, for the Rewrite provider tier, to the provider, model
+and endpoint. Each of them has its own 30 seconds. If you change to another one,
+it does not wait. If you change back before the 30 seconds end, gram still
+waits.
