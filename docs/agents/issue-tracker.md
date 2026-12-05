@@ -1,40 +1,48 @@
-# Issue tracker: Linear
+# Issue tracker: GitHub Issues
 
-Issues and specs for this repo live in Linear, team `GRAM`. Agents reach Linear through T3 Code's issue tools (the T3 project is linked to Linear), not a CLI or a separate Linear MCP. These tools cannot edit an issue body, set a parent, or add native blocking links, so this file uses body lines and comments for those.
+Issues for this repo live in GitHub Issues on `v3rse/gram`. Use the `gh` CLI, or your tool's GitHub issue tools if it has them.
+
+## Milestones
+
+- **MVP**: the Linux / Wayland release.
+- **v1.0**: broader desktop support and macOS. Issue #22 is the release gate.
+
+Put every issue in a milestone, unless it is only an idea. Label ideas `idea`.
 
 ## Conventions
 
-- **Create an issue**: `create_issue` (title, body, labels, assignees). Triage label names come from `triage-labels.md`. Then `link_issue` it to the thread.
-- **Read an issue**: `read_issue` with the key (`GRAM-12`) or URL. It returns body, state, labels, assignees, comments and the valid states.
-- **List issues**: `list_issues` with `query` and `state` (`open`, `closed`, `all`).
-- **Sub-issue of a parent**: put `Part of GRAM-<n>` as the first line of the child body, and comment the child's key on the parent. You can convert it to a native Linear sub-issue in the Linear UI later.
-- **Blocking**: put `Blocked by: GRAM-<n>, GRAM-<n>` near the top of the child body. A ticket is unblocked when every listed blocker is in a completed or cancelled state.
-- **Comment**: `comment_on_issue`.
-- **Change state**: `set_issue_state`. Use a state name that `read_issue` lists.
-- **Close**: post the explanation with `comment_on_issue`, then `set_issue_state` to the team's completed state (`Done`), or `Canceled` for won't-do.
-- **Edit a body**: not possible with these tools. Add a comment that states the change instead.
+- **Create an issue**: `gh issue create --title … --body-file … --label … --milestone …`. Triage label names come from `triage-labels.md`.
+- **Read an issue**: `gh issue view <n> --comments`.
+- **List issues**: `gh issue list --milestone MVP --state open`.
+- **Sub-issue of a parent**: put `Part of #<n>` as the first line of the child body, and add the child to the parent's task list.
+- **Blocking**: put `Blocked by: #<n>, #<n>` near the top of the child body. An issue is unblocked when every listed blocker is closed.
+- **Comment**: `gh issue comment <n> --body-file …`.
+- **Edit a body**: `gh issue edit <n> --body-file …`.
+- **Close**: a merged PR that says `Closes #<n>` closes the issue. To close without a PR, comment the reason, then `gh issue close <n>` (add `--reason "not planned"` for won't-do).
 
-File issues only into team `GRAM`.
+Break a large issue into sub-issues before coding, so each PR stays small.
 
-## Pull requests as a triage surface
+## Pull requests
+
+One issue, one short-lived branch, one small PR to `main`. The PR body says `Closes #<n>`. Don't collect several issues on a long-lived integration branch.
 
 **PRs as a request surface: no.** _(Set to `yes` if this repo treats external PRs as feature requests; `/triage` reads this flag.)_
 
 ## When a skill says "publish to the issue tracker"
 
-Create a Linear issue in team `GRAM` with `create_issue`, then `link_issue` it.
+Create a GitHub issue with `gh issue create`, in the right milestone.
 
 ## When a skill says "fetch the relevant ticket"
 
-Read it with `read_issue`, as above.
+Read it with `gh issue view <n> --comments`.
 
 ## Wayfinding operations
 
 Used by `/wayfinder`. The **map** is a single issue with **child** issues as tickets.
 
 - **Map**: a single issue labelled `wayfinder:map`. Its body holds the Notes / Decisions-so-far / Fog sections.
-- **Child ticket**: an issue with `Part of GRAM-<map>` as the first body line, labelled `wayfinder:<type>` (`research`/`prototype`/`grilling`/`task`). Comment the child's key on the map so the map lists its children in order.
+- **Child ticket**: an issue with `Part of #<map>` as the first body line, labelled `wayfinder:<type>` (`research`/`prototype`/`grilling`/`task`). Add it to the map's task list in order.
 - **Blocking**: see **Blocking** under Conventions.
-- **Frontier query**: read the map and its comments to get the children in map order. Pick the first child that is not started, not claimed, and has no open blocker.
-- **Claim**: `set_issue_state` to `In Progress`. This is the session's first write.
-- **Resolve**: `comment_on_issue` with the answer, then `set_issue_state` to `Done`, then comment a context pointer (gist + key) on the map under the heading "Decision". Comments on the map hold the Decisions-so-far after the body is created.
+- **Frontier query**: read the map's task list. Pick the first open child that has no assignee and no open blocker.
+- **Claim**: assign yourself (`gh issue edit <n> --add-assignee @me`). This is the session's first write.
+- **Resolve**: comment the answer, close the child, then comment a short pointer (gist + issue number) on the map under the heading "Decision".
