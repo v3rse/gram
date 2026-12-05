@@ -33,6 +33,7 @@
 ### 1. `crates/gram-core` — Domain & State Machine
 - Zero OS or UI toolkit dependencies.
 - Owns `Core`, `Command`, `SurfaceState`, `CorrectionPipeline`, `Protected text` filtering, `diff_llm_corrections`, `Review` step grouping (including `a`/`an` dependent steps), `Rewrite` streaming, `Always-on` pause detection, `Setup` planning, and `Update` manifest/signature verification.
+- Owns **`Chord`**, **`Hotkeys`** and **`HotkeyOverrides`** (`crates/gram-core/src/hotkey.rs`): parsing chords, the user's choices, and the check that no two actions share one. It holds no desktop's rules: each adapter supplies a **`HotkeyPolicy`** (defaults and reserved chords) through `PlatformAdapter::hotkey_policy`, and the daemon passes it to config parsing and Settings.
 - Defines the **`PlatformAdapter`** seam (`crates/gram-core/src/platform/`) covering the four **Text access** jobs (read, locate, guarded replace, watch) plus focus/app identity, key catching, secrets, and setup.
 - Ships deterministic test doubles under the `testing` feature (`FakePlatformAdapter`, `FakeField`, `FakeCorrector`, `FakeClock`) so flow logic is exhaustively unit-tested without a desktop.
 
@@ -42,11 +43,13 @@
 - **Geometry:** Resolves field, caret, window, and display work-area bounds (`geometry`, `hyprland`) so surfaces attach cleanly to the focused field edge.
 - **Key catching & input context:** Talks to the fcitx5 add-on over session D-Bus (`addon`).
 - **Setup & secrets:** Implements consent-gated, reversible Omarchy/Hyprland setup (`OmarchySetup`), dynamic Electron/Chromium app launcher discovery (`desktop`), systemd user unit control (`autostart`), and host keyring storage (`secrets`).
+- **Shortcuts:** `hotkeys.rs` holds the Hyprland (and future XDG portal) `HotkeyPolicy`. `setup/shortcuts.rs` writes gram's own `hypr/gram.lua` from the configured `Hotkeys`, compares them with Hyprland's live binds, and applies a change by rewriting that file and reloading Hyprland. It records the bytes it wrote and never rewrites or deletes a `gram.lua` that differs from them. It never edits the user's own files.
 
 ### 3. `crates/gram-shell` — Rune UI Surfaces & Settings
 - Runs the Rune UI thread (`crates/gram-shell/src/lib.rs`, `settings.rs`, `rewrite_card.rs`).
 - Renders layer-shell field-edge overlays (status indicator, Apply-and-undo change card, Review step card, Rewrite streaming/tone card, notices) without stealing focus from the active text field.
 - Renders the Settings window (`crates/gram-shell/src/settings.rs`) and exposes `publish_settings` for live daemon updates (API key state, download progress, setup status, update availability).
+- The General page's shortcut recorder and Apply button live in `settings/hotkeys.rs`.
 
 ### 4. `crates/gram-spelling` — Local Spelling Engine
 - Wraps SymSpell with bundled frequency and word lists (MIT / CC BY 3.0 / SCOWL; attributions in [`NOTICE`](../NOTICE)) to catch regular spelling errors cleanly inside `CorrectionPipeline`.
@@ -54,7 +57,8 @@
 ### 5. `crates/gram` — CLI & Daemon Orchestrator
 - Single binary supporting both long-running `gram daemon` and short-lived CLI commands (`trigger`, `settings`, `mute`, `setup`, `doctor`, `report`, `reset`, `verify-signature`, etc.) that talk to the daemon over `org.gram.Gram` on session D-Bus.
 - Owns runtime integrations:
-  - `config.rs`: `inotify`-watched `~/.config/gram/config.toml` hot reload.
+  - `config.rs`: `inotify`-watched `~/.config/gram/config.toml` hot reload, and the `[hotkeys]` table.
+  - `reset.rs`: `gram reset`, which removes `[hotkeys]` after consent.
   - `provider/`: `ConfiguredRewriter` supporting **local** (`llama-server` over Unix socket + daemon-owned persistent `DownloadHub` for GGUF downloads), **OpenAI-compatible**, **Anthropic**, and installed **OpenCode**.
   - `correction_assets.rs`: Loads int8 Proofbird ONNX weights and pinned ONNX Runtime (`1.32.0`, telemetry disabled).
   - `daemon_log.rs` & `report.rs`: Structured, privacy-safe diagnostics (never logs user text).
@@ -97,6 +101,7 @@ The fcitx5 add-on uses surrounding text to verify AT-SPI edits. See [the missing
 | `~/.config/gram/config.toml` | Source of truth for user settings (hot-reloaded via `inotify`) |
 | `~/.local/bin/gram` | Symlink to `~/.local/share/gram/versions/current/gram` |
 | `~/.local/share/gram/versions/<ver>/` | Installed release bundles (`current` symlink points to active version; previous version kept for rollback) |
+| `~/.local/share/gram/hypr-gram.lua.written` | Exact copy of the `hypr/gram.lua` gram last wrote, to tell user edits apart |
 | `~/.local/share/gram/corrections/` | Installed Proofbird int8 weights and ONNX Runtime library |
 | `~/.local/share/gram/rewrite/` | Downloaded local `llama-server` runtime and GGUF models |
 | `~/.local/share/fcitx5/addon/gram.conf` | User-level fcitx5 add-on descriptor |

@@ -51,9 +51,9 @@ Useful options:
 Install a local release bundle (`scripts/build-release.sh --fetch --out target/release-bundle`) or run `gram setup` on the release build, then test each app below on your real desktop.
 
 For every app, verify:
-1. **Read & locate:** `Super+.` reads the focused field and places the capsule cleanly outside the field.
+1. **Read & locate:** the Fix shortcut (`Super+.` by default) reads the focused field and places the capsule cleanly outside the field.
 2. **Replace + one undo:** Fix applies cleanly; `Ctrl+Z` within 4 s restores the original text in one step (known v1 limit on Chromium/Electron after 4 s: native multi-step undo, documented in [linux-writes.md](linux-writes.md)).
-3. **Review with focus kept:** `Super+Shift+.` steps through Corrections with `Enter` / `Tab` / `Esc` while the cursor stays in the app.
+3. **Review with focus kept:** the Review shortcut (`Super+Shift+.` by default) steps through Corrections with `Enter` / `Tab` / `Esc` while the cursor stays in the app.
 4. **Always-on events:** pausing after typing a mistake shows the indicator without writing, and clears when fixed or unfocused.
 
 | App / toolkit | Read & locate | Replace + 1 undo | Review (focus kept) | Always-on | Pass | Notes |
@@ -82,6 +82,7 @@ For every app, verify:
 - [x] **Spelling suggestion confidence (GRAM-51):** Apply-and-undo does not silently replace low-confidence / unknown proper nouns or technical terms with wrong guesses. *(Harder homophone benchmark & stronger local models tracked in GRAM-70.)*
 - [x] **Daemon log & `gram report` (GRAM-52):** daemon log file uses the fixed line format, contains zero typed text or secrets, Always-on stays quiet on blocked/password/`NoField`/`Changed`, and `gram report` includes the recent logs and `recent backends:` cleanly.
 - [ ] **Real KeePassXC (GRAM-28 / GRAM-50):** password/unlock fields and KeePassXC windows are refused before read; Secret Service unlock prompt works without falling back to plaintext silently. *(Covered by Section 2 `check-privacy.sh` and keyring unit tests; KeePassXC not tested manually.)*
+- [ ] **Rebind and reset shortcuts (GRAM-78):** On the live desktop, change Fix in Settings → General to a free chord such as `Super+Alt+f`. Press Apply to Hyprland. The row should read "Active on your system." and the new chord should start Fix while `Super+.` stops working. Then try a chord Hyprland already uses: Apply must refuse and name the other bind. Finally, use Restore default shortcuts, or run `gram reset` and answer yes, then run `gram setup`. `Super+.` should start Fix again and `config.toml` should keep its other settings. *(Covered by unit tests, and by a private headless Hyprland run of record, Apply, restore and the new chord firing. Live desktop run and `gram reset` on a real install are pending.)*
 - [ ] **Clean `gram reset` and reinstall:** `gram reset` restores Slack/Firefox/Hyprland/fcitx5 overrides cleanly; reinstalling afterwards re-enables the user service and creates `first-run`. *(Covered by automated `reset` & `install.sh` tests; full live reset round-trip deferred.)*
 
 ---

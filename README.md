@@ -7,12 +7,14 @@
 ## What it does
 
 - **Correction** — Fixes spelling, grammar, punctuation, and clarity in the focused text field. Defaults to a fast local tagger (Proofbird + SymSpell) with optional diff-guarded local LLM (`Qwen3.5-0.8B`) or Rewrite **Provider** tiers.
-- **Apply-and-undo** (`Super+.`) — Applies Corrections in place, briefly shows what changed, and lets one undo revert them.
-- **Review** (`Super+Shift+.`) — Walks through proposed Corrections one step at a time while focus stays in your text field.
-- **Rewrite** (`Super+Alt+.`) — Rewrites a selected passage in a chosen **Tone** (`Concise`, `Friendly`, or `Formal`) using a local model (`llama-server`) or your configured AI **Provider**.
+- **Apply-and-undo** (`Super+.` by default) — Applies Corrections in place, briefly shows what changed, and lets one undo revert them.
+- **Review** (`Super+Shift+.` by default) — Walks through proposed Corrections one step at a time while focus stays in your text field.
+- **Rewrite** (`Super+Alt+.` by default) — Rewrites a selected passage in a chosen **Tone** (`Concise`, `Friendly`, or `Formal`) using a local model (`llama-server`) or your configured AI **Provider**.
 - **Always-on** *(opt-in, off by default)* — Watches the focused field and flags Corrections when you pause typing without changing text until you trigger gram.
 - **Text access for apps** — Finds supported Electron and Chromium app launchers. If gram cannot reach one of these apps, it points you to **Settings → Setup** to enable or restore Text access. Setup skips launcher changes for known password managers, but [shared Electron settings can still apply](docs/chromium-electron.md#setup-finds-app-launchers). `gram reset` restores a launcher only if nothing changed it since gram wrote it; after an app update it [may ask you to remove two settings by hand](docs/chromium-electron.md#what-reset-does-with-a-launcher).
 - **Privacy by default** — Password fields are never read in any app, apps on your **Blocklist** are never touched, **Protected text** (names, numbers, URLs, emails, code, Markdown marks, and your **Dictionary**) is never altered, and ONNX Runtime telemetry is hard-disabled at process startup.
+
+The three global shortcuts (Fix, Review and Rewrite) default to the keys shown above. Change them in Settings → General. Restore the defaults there, or with `gram reset`, which removes your custom shortcuts after it asks. Custom shortcuts are written to the `[hotkeys]` table of `config.toml`. See [`docs/config.md`](docs/config.md#shortcuts-hotkeys).
 
 ## Quick Start
 
@@ -63,7 +65,7 @@ See [`docs/onboarding.md`](docs/onboarding.md) for full prerequisites (Arch/Omar
 | `gram setup [--yes]` | Run consent-gated platform setup (hotkeys, fcitx5 add-on, Text access, app launchers) |
 | `gram doctor` | Check setup status without modifying anything, including detected app launchers |
 | `gram report` | Print a privacy-safe diagnostic report (config summary, recent backends/logs) |
-| `gram reset [--purge] [--yes]` | Undo platform setup changes (and optionally purge local data) |
+| `gram reset [--purge] [--yes]` | Undo platform setup changes, remove custom shortcuts (and optionally purge local data) |
 | `gram version` / `gram licenses` | Print version or third-party license notices |
 
 ### Development & CI
