@@ -15,6 +15,7 @@ use gram_core::{
 use gram_linux::{CorrectionAssetHandler, OmarchySetup, SetupAdapter, TerminalConsent};
 
 use crate::{
+    config,
     correction_assets::{AssetStamp, CorrectionAssets},
     daemon_log::DaemonLog,
 };
@@ -153,7 +154,9 @@ async fn capture_with(
     output: impl io::Write + Send,
 ) -> Result<CheckText, String> {
     let adapter = SetupAdapter::with_consent(
-        OmarchySetup::from_env()?.with_assets(AssetsStep::check_only()),
+        OmarchySetup::from_env()?
+            .with_assets(AssetsStep::check_only())
+            .with_hotkeys(config::hotkey_source(config::default_path())),
         TerminalConsent {
             yes,
             ask_own: false,

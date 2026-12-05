@@ -145,7 +145,9 @@ impl SurfaceState {
                 Notice::PartialCheck => PARTIAL_CHECK.into(),
                 Notice::NoTextField => PlatformError::NoField.message().into(),
                 Notice::OffIn(app) => format!("off in {app}").into(),
-                Notice::Updated => "gram was updated. Press Super+. to finish".into(),
+                Notice::Updated(hotkey) => {
+                    format!("gram was updated. Press {hotkey} to finish").into()
+                }
                 Notice::UpdateFailed => "gram could not finish the update".into(),
                 Notice::RestartApp(app) => format!("Restart {app} so gram can reach it").into(),
             },
@@ -222,8 +224,9 @@ pub enum Notice {
     PartialCheck,
     NoTextField,
     OffIn(String),
-    /// The running add-on is not the version this gram was built with.
-    Updated,
+    /// The running add-on is not the version this gram was built with. Holds the key
+    /// that runs Fix.
+    Updated(String),
     /// The update could not be installed or gram could not restart. The old version is still active.
     UpdateFailed,
     /// The app is focused, but gram cannot read it until the user restarts that app.

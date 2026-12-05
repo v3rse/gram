@@ -7,6 +7,7 @@ mod correction;
 pub mod engines;
 mod flow_log;
 mod focus;
+mod hotkey;
 mod llm_correction;
 pub mod logline;
 mod pipeline;
@@ -33,6 +34,7 @@ pub use correction::{
     CORRECTION_INSTRUCTIONS, Correction, CorrectionEngine, CorrectionError, CorrectionStream,
     Corrector,
 };
+pub use hotkey::{Chord, ChordError, HotkeyOverrides, HotkeyPolicy, Hotkeys, HotkeysError};
 pub use llm_correction::diff_llm_corrections;
 pub use pipeline::{CorrectionPipeline, Dictionary};
 pub use platform::{CaughtKey, Invalidation, PlatformAdapter, ReplaceOutcome, Trigger};

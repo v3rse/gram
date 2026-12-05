@@ -394,7 +394,8 @@ private:
     }
 
     // Arm the given keys for the calling daemon, in the context focused now.
-    // Replaces any earlier arming.
+    // Replaces any earlier arming. The daemon now calls ArmIn; Arm stays for
+    // older daemons.
     Result arm(const std::vector<std::string> &names, uint64_t deadline) {
         return armFocused(nullptr, names, deadline);
     }

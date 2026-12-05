@@ -2,7 +2,7 @@
 
 Review shows one Correction at a time. The user accepts or skips each one, and focus never leaves the field.
 
-Start it with `Super+Shift+.`, which runs `gram trigger review`. The daemon runs the same Correction pipeline as Fix on the selection, or on the whole field. Review changes nothing until the user accepts a step.
+Start it with the Review shortcut (`Super+Shift+.` by default, see [config.md](config.md#shortcuts-hotkeys)), which runs `gram trigger review`. The daemon runs the same Correction pipeline as Fix on the selection, or on the whole field. Review changes nothing until the user accepts a step.
 
 ## What the user sees
 
@@ -17,14 +17,14 @@ Start it with `Super+Shift+.`, which runs `gram trigger review`. The daemon runs
 | Yes (GTK, Chromium, Electron, Firefox, Qt6) | `Enter` | Accept. The Correction lands in the field at once. |
 | | `Shift+Enter` | Skip. |
 | | `Esc` | Stop. What was accepted stays and nothing else changes. |
-| No (for example a Qt5 field) | `Super+.` | Accept. |
-| | `Super+Shift+.` | Skip. The card shows these keys. |
+| No (for example a Qt5 field) | The Fix shortcut (`Super+.` by default) | Accept. |
+| | The Review shortcut (`Super+Shift+.` by default) | Skip. The card shows these keys. |
 
 Where gram cannot catch keys, `Esc` goes to the app. Review ends by itself after a minute of no answer, or when focus leaves the field.
 
 The core asks the platform whether keys can be caught in this field (`can_catch_keys`) and then arms them. If arming fails, Review uses the trigger keys. The card always shows the keys that work.
 
-Other presses of the trigger keys follow the usual rule: where keys are caught, `Super+.` starts a Fix and `Super+Shift+.` starts Review again, and either cancels the Review that is open.
+Other presses of the trigger keys follow the usual rule: where keys are caught, the Fix shortcut starts a Fix and the Review shortcut starts Review again, and either cancels the Review that is open.
 
 ## Key lease
 

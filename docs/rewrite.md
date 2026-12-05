@@ -75,7 +75,7 @@ If that keyring has no password, the page says so in one line. If no keyring
 is available, gram says so and stores the key in a file of mode `0600` in
 gram's config folder. Keys are never written to a log.
 
-Run `gram trigger rewrite` from your Rewrite shortcut. In Hyprland's Lua config:
+The Rewrite shortcut runs `gram trigger rewrite`. Setup writes its bind to gram's own `hypr/gram.lua` (default `Super+Alt+.`, see [config.md](config.md#shortcuts-hotkeys)). A bind written by hand looks like this:
 
 ```lua
 hl.bind("SUPER + ALT + PERIOD", hl.dsp.exec_cmd("gram trigger rewrite"), { description = "gram rewrite" })

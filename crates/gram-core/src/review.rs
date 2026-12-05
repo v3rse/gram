@@ -3,7 +3,7 @@
 use std::{fmt, ops::Range, time::Duration};
 
 use crate::{
-    AppliedCorrection, Correction, CorrectionError, SurfaceFrame,
+    AppliedCorrection, Correction, CorrectionError, HotkeyOverrides, SurfaceFrame,
     command::Undo,
     flow_log::FlowLog,
     platform::{
@@ -110,6 +110,8 @@ pub(crate) struct ReviewSession {
     rect: ScreenRect,
     /// Whether gram holds Review's keys. Without them `Super+.` and `Super+Shift+.` answer.
     pub(crate) catches_keys: bool,
+    /// The configured shortcuts, for a card whose platform cannot say what is bound.
+    pub(crate) hotkeys: Box<HotkeyOverrides>,
     /// The card now showing, and whether the shell has drawn it.
     frame: SurfaceFrame,
     drawn: bool,
@@ -146,6 +148,7 @@ impl ReviewSession {
             covered: None,
             rect,
             catches_keys: false,
+            hotkeys: Box::default(),
             frame: SurfaceFrame::new(),
             drawn: false,
         }))
