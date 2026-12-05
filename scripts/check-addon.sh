@@ -122,7 +122,7 @@ int main(int argc, char **argv) {
 C
 
 export RUST_LOG=trace
-ps_spawn "$gram" daemon >"$scratch/gram.log" 2>&1
+ps_spawn env GRAM_TRACE_SURFACES=1 "$gram" daemon >"$scratch/gram.log" 2>&1
 daemon_pid=$PS_PID
 gdbus wait --session --timeout=60 org.gram.Gram
 
@@ -157,6 +157,7 @@ text_count() { wc -l < "$scratch/texts"; }
 keys() { wtype -k Shift_L -s 150 "$@"; sleep 0.4; }
 ctrl_z() { keys -M ctrl -k z -m ctrl; }
 fix() {
+    undo_before=$(held Undo)
     "$gram" trigger fix >"$scratch/reply" 2>&1 || fail "Fix failed: $(<"$scratch/reply")"
 }
 wait_for_text() {
@@ -166,19 +167,20 @@ wait_for_text() {
     done
     fail "Expected the field to read '$1', found '$(last_text)'."
 }
-undo_arm_count() {
-    awk '/member=Arm$/ { arm=1; next }
-        /^(method call|signal)/ { arm=0 }
-        arm && /string "undo"/ { count++ }
-        END { print count+0 }' "$scratch/addon-bus"
+# The daemon prints "capture: held [..]" only once the add-on has armed those keys.
+held() { # held KEY: how often gram has armed a set that holds KEY
+    local count
+    count=$(rg -c "^capture: held .*\b$1\b" "$scratch/gram.log" || true)
+    echo "${count:-0}"
 }
-wait_for_undo_arm() {
-    for attempt in {1..100}; do
-        (( $(undo_arm_count) > arms_before )) && return
+wait_held() { # wait_held KEY BEFORE: gram armed KEY again since BEFORE
+    for _ in {1..200}; do
+        (( $(held "$1") > $2 )) && return
         sleep 0.02
     done
-    fail 'The daemon did not arm undo.'
+    fail "gram never held $1."
 }
+wait_for_undo_arm() { wait_held Undo "$undo_before"; }
 
 fixed='The dog and receive it'
 original='teh dog and recieve it'
@@ -202,7 +204,6 @@ if [[ -n ${GRAM_CHECK_SHOT:-} ]]; then
 fi
 
 # 1. Another bus client cannot clear or replace the daemon's key capture.
-arms_before=$(undo_arm_count)
 fix
 wait_for_text "$fixed"
 wait_for_undo_arm
@@ -225,7 +226,6 @@ echo 'Ctrl+Z inside 4 s restored the original in one step and stayed out of the 
 
 # 3. After the deadline, Ctrl+Z reaches the app even if the daemon cannot disarm.
 new_fixture
-arms_before=$(undo_arm_count)
 fix
 wait_for_text "$fixed"
 wait_for_undo_arm
@@ -245,6 +245,7 @@ echo 'Ctrl+Z after 4 s reached the app with the daemon paused.'
 new_fixture
 fix
 wait_for_text "$fixed"
+wait_for_undo_arm
 keys -k Escape
 ! rg -q 'Escape' "$scratch/keys" || fail 'Esc reached the app while the flash was open.'
 [[ $(last_text) == "$fixed" ]] || fail 'Esc changed the text.'
@@ -265,6 +266,7 @@ echo 'With no surface open, Ctrl+Z and Esc reached the app.'
 new_fixture
 fix
 wait_for_text "$fixed"
+wait_for_undo_arm
 keys -k End -k x
 typed=$(last_text)
 [[ $typed == "${fixed}x" ]] || fail "The fixture did not take typing ('$typed')."

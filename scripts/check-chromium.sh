@@ -273,7 +273,21 @@ PY
 keys() { wtype -k Shift_L -s 150 "$@"; sleep 0.4; }
 type_text() { wtype -k Shift_L -s 150 -s 150 "$1"; sleep 0.4; }
 ctrl_z() { keys -M ctrl -k z -m ctrl; }
+# The daemon prints "capture: held [..]" only once the add-on has armed those keys.
+held() { # held KEY: how often gram has armed a set that holds KEY
+    local count
+    count=$(rg -c "^capture: held .*\b$1\b" "$scratch/gram.log" || true)
+    echo "${count:-0}"
+}
+wait_held() { # wait_held KEY BEFORE: gram armed KEY again since BEFORE
+    for _ in {1..200}; do
+        (( $(held "$1") > $2 )) && return
+        sleep 0.02
+    done
+    fail "gram never held $1."
+}
 fix() {
+    undo_before=$(held Undo)
     "$gram" trigger fix >"$scratch/reply" 2>&1 || fail "Fix failed: $(<"$scratch/reply")"
 }
 
@@ -293,6 +307,7 @@ check_short() {
     pass "$kind: Fix corrected the field."
 
     # 2. gram's own Ctrl+Z inside four seconds puts the original back.
+    wait_held Undo "$undo_before"
     ctrl_z
     wait_for_title "T:$original"
     pass "$kind: Ctrl+Z inside 4 s restored the original."
@@ -320,6 +335,7 @@ check_rich() {
     wait_for_title "T:$original|bold=dog"
     fix
     wait_for_title "T:$fixed|bold=dog"
+    wait_held Undo "$undo_before"
     ctrl_z
     wait_for_title "T:$original|bold=dog"
     pass "$kind: Fix and gram undo kept the formatting between Corrections."
@@ -332,6 +348,7 @@ check_blocks() {
     fix
     rg -q '2 fixed' "$scratch/reply" || fail "$kind: unexpected multi-block Fix reply: $(<"$scratch/reply")"
     wait_for_title "T:First line stays fine.|$fixed"
+    wait_held Undo "$undo_before"
     ctrl_z
     wait_for_title "T:First line stays fine.|$original"
     pass "$kind: Fix and gram undo worked inside a multi-paragraph contenteditable editor."

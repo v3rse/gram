@@ -52,7 +52,7 @@ Install a local release bundle (`scripts/build-release.sh --fetch --out target/r
 
 For every app, verify:
 1. **Read & locate:** `Super+.` reads the focused field and places the capsule cleanly outside the field.
-2. **Replace + one undo:** Fix applies cleanly; `Ctrl+Z` within 4 s restores the original text in one step (known v1 limit on Chromium/Electron after 4 s: native multi-step undo, documented in [linux-writes.md](linux-writes.md)).
+2. **Replace + one undo:** Fix applies cleanly. The 4 s undo window starts when the write finishes; wait until the capsule says `Ctrl+Z undo`, then press `Ctrl+Z` inside that window. It restores the original text in one step (known v1 limit on Chromium/Electron after 4 s: native multi-step undo, documented in [linux-writes.md](linux-writes.md)).
 3. **Review with focus kept:** `Super+Shift+.` steps through Corrections with `Enter` / `Tab` / `Esc` while the cursor stays in the app.
 4. **Always-on events:** pausing after typing a mistake shows the indicator without writing, and clears when fixed or unfocused.
 
