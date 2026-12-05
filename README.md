@@ -7,7 +7,7 @@
 ## What it does
 
 - **Correction** — Fixes spelling, grammar, punctuation, and clarity in the focused text field. Defaults to a fast local tagger (Proofbird + SymSpell) with optional diff-guarded local LLM (`Qwen3.5-0.8B`) or Rewrite **Provider** tiers.
-- **Apply-and-undo** (`Super+.`) — Applies Corrections in place, briefly shows what changed, and lets one undo revert them.
+- **Apply-and-undo** (`Super+.`) — Applies Corrections in place, briefly shows what changed, and lets one undo revert them. When gram catches the undo key, the capsule says `Ctrl+Z undo` for the 4 s that key is held.
 - **Review** (`Super+Shift+.`) — Walks through proposed Corrections one step at a time while focus stays in your text field.
 - **Rewrite** (`Super+Alt+.`) — Rewrites a selected passage in a chosen **Tone** (`Concise`, `Friendly`, or `Formal`) using a local model (`llama-server`) or your configured AI **Provider**.
 - **Always-on** *(opt-in, off by default)* — Watches the focused field and flags Corrections when you pause typing without changing text until you trigger gram.

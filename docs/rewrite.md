@@ -89,7 +89,8 @@ cycles the Tone. If the preview takes multiple pages, Shift+Enter advances to
 the next page once the current page is visible. Enter replaces the text once
 the card shows the last page of the completed Rewrite. Esc closes the card.
 Ctrl+Z restores the original for four seconds after a replacement; the capsule
-says `Rewritten · Ctrl+Z undo` while it does.
+says `Rewritten · Ctrl+Z undo` while gram holds that key. If gram cannot
+catch it, the capsule says only `Rewritten`.
 
 The first Rewrite ever uses Concise. Later ones start with the Tone you used
 last. gram stores it for all apps in `$XDG_STATE_HOME/gram/last-tone` (or

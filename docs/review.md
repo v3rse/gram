@@ -42,7 +42,7 @@ After the last step the keys become `Ctrl+Z` and `Esc` for 4 s, as for Apply-and
 
 * Each accepted step is its own guarded replace. gram checks that the field still holds the text it last wrote, writes, then moves later ranges by the length change.
 * If the field changed meanwhile, gram writes nothing, shows "Text changed. Press again." and ends Review. What was accepted before stays.
-* At the end the Apply card lists only the accepted changes, as "N fixed · M skipped", with the capsule adding "· Ctrl+Z undo". If every step was skipped, gram says "No changes · M skipped".
+* At the end the Apply card lists only the accepted changes, as "N fixed · M skipped", with the capsule adding "· Ctrl+Z undo" while gram holds that key. Where gram cannot catch keys, the capsule shows only the outcome. If every step was skipped, gram says "No changes · M skipped".
 * `Ctrl+Z` within 4 s puts the original text back over the span the accepted steps cover, in one guarded replace, and leaves everything outside it alone.
 * `Esc` stops at once and shows no Apply card. What was accepted stays; the app's own undo applies.
 

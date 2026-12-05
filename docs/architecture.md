@@ -39,13 +39,13 @@
 ### 2. `crates/gram-linux` — Linux Platform Adapter
 - Implements `PlatformAdapter` via `LinuxPlatform`.
 - **Text access:** Reads and writes focused text fields over AT-SPI2 (`atspi` / `write`), with dedicated handling for Chromium/Electron rich editors (`chromium`). See [`docs/linux-writes.md`](linux-writes.md) and [`docs/chromium-electron.md`](chromium-electron.md).
-- **Geometry:** Resolves field, caret, window, and display work-area bounds (`geometry`, `hyprland`) so surfaces attach cleanly to the focused field edge. A field taller than half its window anchors the surfaces to the caret instead (the Linux adapter measures the caret for fields at least a third of the window high). A field with no room beside it and no usable caret gets the window's bottom centre. Both fallbacks may cover some of the field's own lines.
+- **Geometry:** Resolves field, caret, window, and display work-area bounds (`geometry`, `hyprland`) so surfaces attach cleanly to the focused field edge. A field whose visible height is more than half the usable window height (the window clipped to the work area) anchors the surfaces to the caret instead. The Linux adapter asks for the caret when a field is at least a third of the window high, and gives up after 300 ms. It does not ask for a Chromium or Electron field that has bounds, because their character extents use another origin than field bounds; GRAM-89 tracks normalising them, and until then those editors use the field bounds. A field with no room beside it and no usable caret gets the window's bottom centre. Both fallbacks may cover some of the field's own lines.
 - **Key catching & input context:** Talks to the fcitx5 add-on over session D-Bus (`addon`).
 - **Setup & secrets:** Implements consent-gated, reversible Omarchy/Hyprland setup (`OmarchySetup`), systemd user unit control (`autostart`), and host keyring storage (`secrets`).
 
 ### 3. `crates/gram-shell` — Rune UI Surfaces & Settings
 - Runs the Rune UI thread (`crates/gram-shell/src/lib.rs`, `settings.rs`, `rewrite_card.rs`).
-- Renders layer-shell field-edge overlays (the pixelated status orb, Apply-and-undo change card, Review step card, Rewrite streaming/tone card, notices) without stealing focus from the active text field.
+- Renders layer-shell field-edge overlays (the pixelated status orb, Apply-and-undo change card, Review step card, Rewrite streaming/tone card, notices) without stealing focus from the active text field. After an Apply or a Rewrite, the capsule shows the undo cue only while gram holds the undo key. With reduced motion (`GRAM_REDUCED_MOTION=1`, or GTK animations off), the orb holds still and capsules and cards open at full size.
 - Renders the Settings window (`crates/gram-shell/src/settings.rs`) and exposes `publish_settings` for live daemon updates (API key state, download progress, setup status, update availability).
 
 ### 4. `crates/gram-spelling` — Local Spelling Engine
