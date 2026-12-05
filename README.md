@@ -2,7 +2,7 @@
 
 **gram** is a free, Apache-2.0 desktop writing assistant that replaces Grammarly. It improves what you type in any text field without getting in your way — bring your own AI subscription (OpenAI-compatible API, Anthropic, or installed OpenCode) or download a local model and run completely offline.
 
-> **Status:** Linux / Wayland MVP (`v0.1.0`, targeting Omarchy / Hyprland). Broader Wayland desktop support and macOS support are tracked on the [v1.0 roadmap](https://linear.app/wonder-works/issue/GRAM-82).
+> **Status:** Linux / Wayland MVP (`v0.1.0`, targeting Omarchy / Hyprland). macOS support is tracked in the [MVP milestone](https://github.com/v3rse/gram/milestone/1), and broader Wayland desktop support in the [v1.0 milestone](https://github.com/v3rse/gram/milestone/2).
 
 ## What it does
 
