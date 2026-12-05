@@ -40,10 +40,10 @@ use zbus::Connection;
 pub use crate::addon::expected_version as expected_addon_version;
 pub use crate::autostart::{set_user_unit, user_unit_enabled};
 pub use crate::setup::{
-    Accept, ChangeKind, Consent, CorrectionAssetHandler, Decline, LiveBind, OmarchySetup,
-    OpenWindow, PlannedChange, SetupAdapter, SetupDirs, SetupHost, SystemHost, TerminalConsent,
-    apps_needing_restart, default_installed_binary, focus_needs_restart, installed_binary,
-    lua_bind_line, purge_kept_data,
+    Accept, BoundKey, ChangeKind, Consent, CorrectionAssetHandler, Decline, HotkeySource, LiveBind,
+    OmarchySetup, OpenWindow, PlannedChange, SetupAdapter, SetupDirs, SetupHost, SystemHost,
+    TerminalConsent, apps_needing_restart, default_installed_binary, focus_needs_restart,
+    hyprland_chord, installed_binary, lua_bind_line, purge_kept_data,
 };
 pub use crate::update::{ARCHIVE_MARKER, UpdateTools, activate_verified_build, lock_path};
 use crate::{

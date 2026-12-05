@@ -12,7 +12,7 @@ use std::{
 };
 
 use gram_core::{
-    AppRestart, CaughtKey, Invalidation, PlatformAdapter, Trigger,
+    AppRestart, CaughtKey, Hotkeys, Invalidation, PlatformAdapter, Trigger,
     platform::{
         AppIdentity, EventStream, FieldGeometry, FieldId, Focus, GuardedReplace, KeyringStatus,
         LocateTarget, PlatformError, PlatformResult, ReplaceOutcome, ScreenRect, SecretStore,
@@ -22,6 +22,11 @@ use gram_core::{
 use zbus::proxy::CacheProperties;
 
 use crate::{addon::Addon, expected_addon_version};
+
+mod shortcuts;
+
+pub use shortcuts::{BoundKey, HotkeySource, hyprland_chord};
+use shortcuts::{bind_clashes, conf_lines, gram_lua, live_key_gap};
 
 const FLAG: &str = "--force-renderer-accessibility";
 const REQUIRE: &str = "require(\"hypr.gram\") -- # gram";
@@ -135,12 +140,6 @@ pub struct LiveBind {
     pub description: String,
     pub label: String,
 }
-
-const GRAM_BINDS: &[(&str, &str)] = &[
-    ("gram fix", "Super+."),
-    ("gram review", "Super+Shift+."),
-    ("gram rewrite", "Super+Alt+."),
-];
 
 /// Live session actions. The default host is [`SystemHost`]. Tests supply a stand-in.
 pub trait SetupHost: Send + Sync {
@@ -258,6 +257,7 @@ pub struct OmarchySetup<H> {
     dirs: SetupDirs,
     host: H,
     assets: Option<Arc<dyn CorrectionAssetHandler>>,
+    hotkeys: Option<HotkeySource>,
     last_error: Mutex<Option<(String, String)>>,
     /// One window-list read, shared by the Restarts check and the list on the page.
     listed_restarts: Mutex<Option<Result<Vec<AppRestart>, String>>>,
@@ -295,6 +295,7 @@ impl<H: SetupHost> OmarchySetup<H> {
             dirs,
             host,
             assets: None,
+            hotkeys: None,
             last_error: Mutex::new(None),
             listed_restarts: Mutex::new(None),
             seen_unreadable: Mutex::new(HashSet::new()),
@@ -568,23 +569,27 @@ impl<H: SetupHost> OmarchySetup<H> {
     }
 
     async fn check_manual_keys(&self) -> PlatformResult<SetupStatus> {
+        let hotkeys = match self.configured_hotkeys() {
+            Ok(hotkeys) => hotkeys,
+            Err(guidance) => return Ok(SetupStatus::NeedsFix { guidance }),
+        };
         let binds = match self.host.live_binds().await {
             Ok(binds) => binds,
             Err(error) => {
                 return Ok(SetupStatus::Manual {
                     guidance: format!(
                         "Cannot read Hyprland's binds: {error}\n{}",
-                        self.hyprland_conf_guidance()
+                        self.hyprland_conf_guidance(&hotkeys)
                     ),
                 });
             }
         };
-        let clashes = bind_clashes(&binds);
+        let clashes = bind_clashes(&binds, &hotkeys);
         let warning = (!clashes.is_empty()).then(|| clashes.join("; "));
-        if live_key_gap(&binds).is_none() {
+        if live_key_gap(&binds, &hotkeys).is_none() {
             Ok(SetupStatus::Ready { warning })
         } else {
-            let manual = self.hyprland_conf_guidance();
+            let manual = self.hyprland_conf_guidance(&hotkeys);
             Ok(SetupStatus::Manual {
                 guidance: match warning {
                     Some(warning) => format!("{warning}\n{manual}"),
@@ -595,7 +600,11 @@ impl<H: SetupHost> OmarchySetup<H> {
     }
 
     async fn check_keys(&self) -> PlatformResult<SetupStatus> {
-        let file_gap = self.keys_gap();
+        let hotkeys = match self.configured_hotkeys() {
+            Ok(hotkeys) => hotkeys,
+            Err(guidance) => return Ok(SetupStatus::NeedsFix { guidance }),
+        };
+        let file_gap = self.keys_gap(&hotkeys);
         let binds = match self.host.live_binds().await {
             Ok(binds) => binds,
             Err(error) => {
@@ -607,11 +616,11 @@ impl<H: SetupHost> OmarchySetup<H> {
                 return finish(gaps, None);
             }
         };
-        let clashes = bind_clashes(&binds);
+        let clashes = bind_clashes(&binds, &hotkeys);
         let mut gaps = Vec::new();
         if let Some(gap) = &file_gap {
             gaps.push(gap.clone());
-        } else if let Some(gap) = live_key_gap(&binds) {
+        } else if let Some(gap) = live_key_gap(&binds, &hotkeys) {
             gaps.push(gap);
         }
         if gaps.is_empty() {
@@ -736,7 +745,8 @@ impl<H: SetupHost> OmarchySetup<H> {
         if self.uses_hyprland_conf() {
             return Ok(());
         }
-        let lua = gram_lua(&self.gram_bin());
+        let hotkeys = self.configured_hotkeys()?;
+        let lua = gram_lua(&hotkeys, &self.gram_bin());
         let mut changed = false;
         if read(&self.gram_lua())? != lua
             && self.write_own(consent, &self.gram_lua(), &lua, &lua)?
@@ -751,7 +761,7 @@ impl<H: SetupHost> OmarchySetup<H> {
                 changed = true;
             }
         }
-        let loaded = live_key_gap(&self.host.live_binds().await?).is_none();
+        let loaded = live_key_gap(&self.host.live_binds().await?, &hotkeys).is_none();
         if changed || !loaded {
             let approved = consent.approve(session_change("Reload Hyprland so gram's keys load."));
             if approved {
@@ -1393,27 +1403,13 @@ impl<H: SetupHost> OmarchySetup<H> {
         !self.hyprland_lua().is_file() && self.hyprland_conf().is_file()
     }
 
-    fn hyprland_conf_guidance(&self) -> String {
-        let cmd = shell_quote(&self.gram_bin());
+    fn hyprland_conf_guidance(&self, hotkeys: &Hotkeys) -> String {
+        let mut lines = conf_lines(hotkeys, &self.gram_bin());
+        lines.push("layerrule = no_anim on, match:namespace gram-status".to_owned());
         format!(
             "Hyprland's hyprland.conf is not configured automatically. Add these lines to {} and reload Hyprland:\n{}",
             self.hyprland_conf().display(),
-            [
-                format!(
-                    "bindd = SUPER, period, {}, exec, {cmd} trigger fix",
-                    crate::bind_description(Trigger::Fix)
-                ),
-                format!(
-                    "bindd = SUPER SHIFT, period, {}, exec, {cmd} trigger review",
-                    crate::bind_description(Trigger::Review)
-                ),
-                format!(
-                    "bindd = SUPER ALT, period, {}, exec, {cmd} trigger rewrite",
-                    crate::bind_description(Trigger::Rewrite)
-                ),
-                "layerrule = no_anim on, match:namespace gram-status".to_owned(),
-            ]
-            .join("\n")
+            lines.join("\n")
         )
     }
 
@@ -1457,13 +1453,13 @@ impl<H: SetupHost> OmarchySetup<H> {
         reasons
     }
 
-    fn keys_gap(&self) -> Option<String> {
+    fn keys_gap(&self, hotkeys: &Hotkeys) -> Option<String> {
         let mut gaps = Vec::new();
-        if read(&self.gram_lua()).unwrap_or_default() != gram_lua(&self.gram_bin()) {
-            gaps.push(
-                "Write gram's Hyprland file with Super+., Super+Shift+., Super+Alt+. and the no_anim layer rule"
-                    .to_owned(),
-            );
+        if read(&self.gram_lua()).unwrap_or_default() != gram_lua(hotkeys, &self.gram_bin()) {
+            let [fix, review, rewrite] = Trigger::ALL.map(|trigger| hotkeys.get(trigger));
+            gaps.push(format!(
+                "Write gram's Hyprland file with {fix}, {review}, {rewrite} and the no_anim layer rule"
+            ));
         }
         if !self.hyprland_lua().is_file() {
             gaps.push(
@@ -1709,15 +1705,6 @@ pub fn lua_bind_line(chord: &str, trigger: Trigger, gram_bin: &Path) -> String {
         "hl.bind(\"{chord}\", hl.dsp.exec_cmd(\"{}\"), {{ description = \"{}\" }})",
         lua_escape(&cmd),
         crate::bind_description(trigger)
-    )
-}
-
-fn gram_lua(gram_bin: &Path) -> String {
-    format!(
-        "{}\n{}\n{}\nhl.layer_rule({{ name = \"gram_status\", match = {{ namespace = \"gram-status\" }}, no_anim = true }})\n",
-        lua_bind_line("SUPER + PERIOD", Trigger::Fix, gram_bin),
-        lua_bind_line("SUPER + SHIFT + PERIOD", Trigger::Review, gram_bin),
-        lua_bind_line("SUPER + ALT + PERIOD", Trigger::Rewrite, gram_bin),
     )
 }
 
@@ -2373,47 +2360,6 @@ fn read_answer(input: &mut impl Read) -> String {
 
 fn answer_is_yes(answer: &str) -> bool {
     answer.eq_ignore_ascii_case("y") || answer.eq_ignore_ascii_case("yes")
-}
-
-fn live_key_gap(binds: &[LiveBind]) -> Option<String> {
-    let mut missing = Vec::new();
-    let mut wrong = Vec::new();
-    for (description, label) in GRAM_BINDS {
-        match binds.iter().find(|bind| bind.description == *description) {
-            Some(bind) if bind.label == *label => {}
-            Some(bind) => wrong.push(format!(
-                "{description} is bound to {}, not {label}",
-                bind.label
-            )),
-            None => missing.push(*description),
-        }
-    }
-    if !missing.is_empty() {
-        return Some(format!(
-            "{} is not loaded in Hyprland. gram.lua did not load",
-            missing.join(", ")
-        ));
-    }
-    (!wrong.is_empty()).then(|| wrong.join(". "))
-}
-
-fn bind_clashes(binds: &[LiveBind]) -> Vec<String> {
-    binds
-        .iter()
-        .filter(|bind| {
-            GRAM_BINDS
-                .iter()
-                .all(|(description, _)| *description != bind.description)
-                && GRAM_BINDS.iter().any(|(_, label)| *label == bind.label)
-        })
-        .map(|bind| {
-            if bind.description.is_empty() {
-                format!("{} is already bound in Hyprland", bind.label)
-            } else {
-                format!("{} is already bound to {}", bind.label, bind.description)
-            }
-        })
-        .collect()
 }
 
 /// `--purge` removes settings, the fallback secrets file, keyring items and models.

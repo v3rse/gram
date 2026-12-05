@@ -1,5 +1,6 @@
 use std::{env, path::PathBuf, time::Duration};
 
+use gram_core::Chord;
 use gram_core::platform::{AppIdentity, PlatformError, PlatformResult, ScreenRect};
 use serde::Deserialize;
 use tokio::{
@@ -199,7 +200,8 @@ fn label_of(bind: &Bind) -> String {
         }
         key => key.to_uppercase(),
     });
-    label
+    // `hyprland.conf` binds keep the case the user typed, so write every label one way.
+    Chord::parse(&label).map_or(label, |chord| chord.to_string())
 }
 
 /// `(description, label)` for every bind in `hyprctl binds -j`.
