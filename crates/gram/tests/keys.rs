@@ -1,65 +1,68 @@
 use std::path::Path;
 
-use gram::keys::{bind_line, bind_line_with, trigger_name};
-use gram_core::Trigger;
+use gram::keys::{bind_line, bind_line_with};
+use gram_core::{Chord, Trigger};
+
+fn line(trigger: Trigger, chord: &str, gram: &str) -> String {
+    bind_line_with(trigger, &Chord::parse(chord).unwrap(), Path::new(gram))
+}
+
+const GRAM: &str = "/opt/gram/versions/current/gram";
 
 #[test]
 fn fix_becomes_a_hyprland_lua_bind() {
-    let gram = Path::new("/opt/gram/versions/current/gram");
     assert_eq!(
-        bind_line_with(Trigger::Fix, "Super+.", gram).as_deref(),
-        Some(
-            r#"hl.bind("SUPER + PERIOD", hl.dsp.exec_cmd("/opt/gram/versions/current/gram trigger fix"), { description = "gram fix" })"#
-        )
+        line(Trigger::Fix, "Super+.", GRAM),
+        r#"hl.bind("SUPER + PERIOD", hl.dsp.exec_cmd("/opt/gram/versions/current/gram trigger fix"), { description = "gram fix" })"#
     );
 }
 
 #[test]
 fn review_becomes_a_hyprland_lua_bind() {
-    let gram = Path::new("/opt/gram/versions/current/gram");
     assert_eq!(
-        bind_line_with(Trigger::Review, "Super+Shift+.", gram).as_deref(),
-        Some(
-            r#"hl.bind("SUPER + SHIFT + PERIOD", hl.dsp.exec_cmd("/opt/gram/versions/current/gram trigger review"), { description = "gram review" })"#
-        )
+        line(Trigger::Review, "Super+Shift+.", GRAM),
+        r#"hl.bind("SUPER + SHIFT + PERIOD", hl.dsp.exec_cmd("/opt/gram/versions/current/gram trigger review"), { description = "gram review" })"#
     );
 }
 
 #[test]
 fn rewrite_becomes_a_hyprland_lua_bind() {
-    let gram = Path::new("/opt/gram/versions/current/gram");
     assert_eq!(
-        bind_line_with(Trigger::Rewrite, "Super+Alt+.", gram).as_deref(),
-        Some(
-            r#"hl.bind("SUPER + ALT + PERIOD", hl.dsp.exec_cmd("/opt/gram/versions/current/gram trigger rewrite"), { description = "gram rewrite" })"#
-        )
+        line(Trigger::Rewrite, "Super+Alt+.", GRAM),
+        r#"hl.bind("SUPER + ALT + PERIOD", hl.dsp.exec_cmd("/opt/gram/versions/current/gram trigger rewrite"), { description = "gram rewrite" })"#
     );
 }
 
 #[test]
-fn letters_and_spaced_labels_and_spaced_paths_make_safe_binds() {
-    let gram = Path::new("/opt/gram/versions/current/gram");
+fn custom_chords_use_hyprlands_key_names() {
+    for (chord, written) in [
+        ("super+alt+r", "SUPER + ALT + R"),
+        ("Ctrl+Alt+Shift+[", "CTRL + ALT + SHIFT + BRACKETLEFT"),
+        ("Super+PageDown", "SUPER + PAGE_DOWN"),
+        ("Super+Return", "SUPER + RETURN"),
+        ("F9", "F9"),
+    ] {
+        let line = line(Trigger::Fix, chord, GRAM);
+        assert!(
+            line.starts_with(&format!("hl.bind(\"{written}\", ")),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn spaced_paths_make_safe_binds() {
     assert_eq!(
-        bind_line_with(Trigger::Fix, "super + alt + r", gram).as_deref(),
-        Some(
-            r#"hl.bind("SUPER + ALT + R", hl.dsp.exec_cmd("/opt/gram/versions/current/gram trigger fix"), { description = "gram fix" })"#
-        )
+        line(
+            Trigger::Fix,
+            "Super+.",
+            "/home/my user/.local/share/gram/versions/current/gram"
+        ),
+        r#"hl.bind("SUPER + PERIOD", hl.dsp.exec_cmd("'/home/my user/.local/share/gram/versions/current/gram' trigger fix"), { description = "gram fix" })"#
     );
-    let spaced = Path::new("/home/my user/.local/share/gram/versions/current/gram");
-    assert_eq!(
-        bind_line_with(Trigger::Fix, "Super+.", spaced).as_deref(),
-        Some(
-            r#"hl.bind("SUPER + PERIOD", hl.dsp.exec_cmd("'/home/my user/.local/share/gram/versions/current/gram' trigger fix"), { description = "gram fix" })"#
-        )
-    );
-    let default_line = bind_line(Trigger::Fix, "Super+.").unwrap();
+    let default_line = bind_line(Trigger::Fix, &Chord::parse("Super+.").unwrap()).unwrap();
     assert!(
         default_line.contains("exec_cmd(\"/") || default_line.contains("exec_cmd(\"'/"),
         "{default_line}"
     );
-}
-
-#[test]
-fn keys_have_the_names_settings_shows() {
-    assert_eq!(trigger_name(Trigger::Review), "Review");
 }

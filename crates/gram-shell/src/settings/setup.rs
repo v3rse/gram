@@ -4,7 +4,10 @@
 //! and an optional "Technical details" toggle for exact flags and paths. Once completed,
 //! the page shows every step as a compact status card with the same practice box.
 
-use gram_core::setup::{StepReport, StepState};
+use gram_core::{
+    Hotkeys, Trigger,
+    setup::{StepReport, StepState},
+};
 use rune::{El, ScrollSpec, TextStyle, col, el, row, text, text_input};
 
 use super::{DESCRIPTION, ITEM_TITLE, Model, Palette, SetupAction, UI, button, primary_button};
@@ -210,7 +213,7 @@ fn step_card(model: &Model, p: Palette, step: &StepReport, guided: bool) -> El {
         }
         _ => {
             card = card.child(
-                text(friendly_summary(step))
+                text(friendly_summary(step, &model.info.config.hotkeys))
                     .key(format!("step-line-{}", step.id))
                     .font(UI)
                     .color(p.muted)
@@ -451,6 +454,7 @@ fn restarts_list(model: &Model, p: Palette) -> El {
 }
 
 fn practice_box(model: &Model, p: Palette) -> El {
+    let fix = model.info.config.hotkeys.get(Trigger::Fix).to_string();
     let focused = model.practice.focused;
     let is_fixed = model.practice.text.trim() == gram_core::PRACTICE_FIXED;
     let border_color = if is_fixed {
@@ -478,15 +482,17 @@ fn practice_box(model: &Model, p: Palette) -> El {
                         .radius(5.0)
                         .fill(p.input_bg)
                         .border(1.0, p.border)
-                        .child(text("Super+.").font(DESCRIPTION).color(p.text)),
+                        .child(text(fix.clone()).font(DESCRIPTION).color(p.text)),
                 ),
         )
         .child(
-            text("Click inside the text box below, then press Super+. to fix the mistakes.")
-                .key("practice-hint")
-                .font(DESCRIPTION)
-                .color(p.muted)
-                .wrap_anywhere(),
+            text(format!(
+                "Click inside the text box below, then press {fix} to fix the mistakes."
+            ))
+            .key("practice-hint")
+            .font(DESCRIPTION)
+            .color(p.muted)
+            .wrap_anywhere(),
         )
         .child(
             row()
@@ -526,7 +532,7 @@ fn practice_box(model: &Model, p: Palette) -> El {
                         .font(DESCRIPTION)
                         .color(p.faint)
                 } else {
-                    text("Press Super+. anytime to check this text")
+                    text(format!("Press {fix} anytime to check this text"))
                         .font(DESCRIPTION)
                         .color(p.faint)
                 })
@@ -539,7 +545,8 @@ fn practice_box(model: &Model, p: Palette) -> El {
         )
 }
 
-fn friendly_summary(step: &StepReport) -> String {
+fn friendly_summary(step: &StepReport, hotkeys: &Hotkeys) -> String {
+    let [fix, review, rewrite] = Trigger::ALL.map(|trigger| hotkeys.get(trigger));
     if let StepState::NeedsFix { guidance } = &step.state
         && is_unsupported_platform(step)
     {
@@ -568,13 +575,13 @@ fn friendly_summary(step: &StepReport) -> String {
             "Browsers and apps like Slack or Discord need gram's small input helper so fixes apply cleanly. Click Fix to install it.".into()
         }
         (StepState::Ready { warning: None }, "keys") => {
-            "Your shortcuts are ready: Super+. to fix, Super+Shift+. to review, and Super+Alt+. to rewrite.".into()
+            format!("Your shortcuts are ready: {fix} to fix, {review} to review, and {rewrite} to rewrite.")
         }
         (StepState::Ready { warning: Some(_) }, "keys") => {
             "Your shortcuts are set up, with a note you can inspect below.".into()
         }
         (StepState::NeedsFix { .. }, "keys") => {
-            "Add gram's keyboard shortcuts (Super+., Super+Shift+., Super+Alt+.) so you can trigger gram from any app. Click Fix to set them up.".into()
+            format!("Add gram's keyboard shortcuts ({fix}, {review}, {rewrite}) so you can trigger gram from any app. Click Fix to set them up.")
         }
         (StepState::Ready { warning: None }, "correction-assets") => {
             "The offline grammar and spelling model is installed and ready.".into()
@@ -596,7 +603,7 @@ fn friendly_summary(step: &StepReport) -> String {
         }
         (StepState::Blocked { waiting_on }, "try-it") => {
             format!(
-                "Finish {} first, then test Super+. in the practice box below.",
+                "Finish {} first, then test {fix} in the practice box below.",
                 friendly_step_name(waiting_on)
             )
         }
