@@ -10,7 +10,7 @@ The third-party licence file needs no entry for them: nothing in them is third-p
 
 | File | Moment | Sound |
 |---|---|---|
-| `start.wav` | The busy strip opens on a Fix | A short rising blip (90 ms) |
+| `start.wav` | The busy orb opens on a Fix | A short rising blip (90 ms) |
 | `done.wav` | Corrections are applied | Two bright notes, the second higher (295 ms) |
 | `error.wav` | A Fix fails (the error capsule) | A short low drop (200 ms) |
 

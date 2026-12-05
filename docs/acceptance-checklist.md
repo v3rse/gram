@@ -65,7 +65,7 @@ For every app, verify:
 | GTK 3 | [ ] | [ ] | [ ] | [ ] | [ ] | Covered by Section 2 (`check-writes.sh`, `check-review.sh`); deferred for manual desktop check |
 | GTK 4 | [ ] | [ ] | [ ] | [ ] | [ ] | Covered by Section 2 (`check-writes.sh`, `check-review.sh`); deferred for manual desktop check |
 | Qt 6 widget | [ ] | [ ] | [ ] | [ ] | [ ] | Covered by Section 2 (`check-writes.sh`, `check-review.sh`); deferred for manual desktop check |
-| Qt Quick | [x] | [x] | [ ] | [ ] | [x] | Verified live in Omarchy Write (`omawrite`); field-edge strip bounds omitted on Wayland Qt Quick, Fix works |
+| Qt Quick | [x] | [x] | [ ] | [ ] | [x] | Verified live in Omarchy Write (`omawrite`); field-edge orb bounds omitted on Wayland Qt Quick, Fix works |
 | Qt 5 (no input context — Review fallback keys) | [ ] | [ ] | [ ] | N/A | [ ] | Covered by Section 2 (`check-review.sh`); deferred for manual desktop check |
 
 ---

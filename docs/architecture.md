@@ -14,7 +14,7 @@
 ├───────────────────────────────────┬─────────────────────────────────────┤
 │         crates/gram-core          │          crates/gram-shell          │
 │  Core state machine · Always-on   │  Rune UI thread:                    │
-│  Review · Rewrite · Protected     │  • Field-edge status indicator      │
+│  Review · Rewrite · Protected     │  • Pixelated status orb             │
 │  text · CorrectionPipeline ·      │  • Change / Review / Rewrite cards  │
 │  diff_llm_corrections ·           │  • Settings window                  │
 │  PlatformAdapter trait · fakes    │                                     │
@@ -45,7 +45,7 @@
 
 ### 3. `crates/gram-shell` — Rune UI Surfaces & Settings
 - Runs the Rune UI thread (`crates/gram-shell/src/lib.rs`, `settings.rs`, `rewrite_card.rs`).
-- Renders layer-shell field-edge overlays (status indicator, Apply-and-undo change card, Review step card, Rewrite streaming/tone card, notices) without stealing focus from the active text field.
+- Renders layer-shell field-edge overlays (the pixelated status orb, Apply-and-undo change card, Review step card, Rewrite streaming/tone card, notices) without stealing focus from the active text field. The orb replaces the old wide Knight Rider scanner bar with a compact indicator (busy / streaming / ready states) that reads on both white and black fields and respects reduced motion.
 - Renders the Settings window (`crates/gram-shell/src/settings.rs`) and exposes `publish_settings` for live daemon updates (API key state, download progress, setup status, update availability).
 
 ### 4. `crates/gram-spelling` — Local Spelling Engine

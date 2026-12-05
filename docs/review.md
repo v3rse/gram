@@ -28,7 +28,7 @@ Other presses of the trigger keys follow the usual rule: where keys are caught, 
 
 ## Key lease
 
-The add-on catches keys only while a gram surface is open, and only with a deadline. Review arms `Enter`, `Shift+Enter` and `Esc` for 60 s and arms them again, for a fresh 60 s, after every accept or skip. If the daemon stalls, the add-on lets the keys go to the app when the deadline passes. While the busy strip shows, Review arms `Esc` alone on the same lease.
+The add-on catches keys only while a gram surface is open, and only with a deadline. Review arms `Enter`, `Shift+Enter` and `Esc` for 60 s and arms them again, for a fresh 60 s, after every accept or skip. If the daemon stalls, the add-on lets the keys go to the app when the deadline passes. While the busy orb shows, Review arms `Esc` alone on the same lease.
 
 gram shows each card first. It catches `Enter` and `Shift+Enter` only after the shell reports that card drawn and presented (`Command::ReviewDrawn`), so no key answers a card that is not on screen yet. A card that replaces another waits for its own report; until then `Enter` and `Shift+Enter` do nothing. (GRAM-36's Rewrite pages use the same idea with `RewriteDrawn`; the two should share one type once both are merged.) The 60 s lease is the life of the card. A key or trigger that arrives at or after the deadline is handled as if the timer had fired first: the card is gone, so the key answers nothing. A `Super+.` that arrives then starts a fresh Fix: the old card is cleared without an Idle surface, so the waiting `gram trigger fix` is answered by the new Fix and not by the old card's dismissal.
 
