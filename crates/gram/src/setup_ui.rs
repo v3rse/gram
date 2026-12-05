@@ -299,7 +299,7 @@ mod tests {
         async fn stop_daemon(&self) -> Result<(), String> {
             Ok(())
         }
-        async fn restart_apps(&self) -> Result<Vec<AppRestart>, String> {
+        async fn restart_apps(&self, _: Vec<String>) -> Result<Vec<AppRestart>, String> {
             if !self.delay.is_zero() {
                 tokio::time::sleep(self.delay).await;
             }
@@ -431,6 +431,70 @@ mod tests {
             start.elapsed()
         );
         task.abort();
+    }
+
+    #[tokio::test]
+    async fn enabling_text_access_changes_the_launcher_and_asks_for_a_restart() {
+        let root = tempfile::tempdir().unwrap();
+        let applications = root.path().join("applications");
+        std::fs::create_dir_all(&applications).unwrap();
+        std::fs::write(
+            applications.join("signal.desktop"),
+            "[Desktop Entry]\nName=Signal\nType=Application\nExec=signal-desktop -- %u\n",
+        )
+        .unwrap();
+        let engine = Arc::new(OmarchySetup::new(
+            SetupDirs {
+                home: root.path().join("home"),
+                config: root.path().join("config"),
+                data: root.path().join("data"),
+                system_applications: applications,
+                omarchy: root.path().join("missing-omarchy"),
+            },
+            QuietHost {
+                calls: Arc::new(AtomicUsize::new(0)),
+                delay: Duration::ZERO,
+            },
+        ));
+        let offer = engine.desktop_offers().remove(0);
+        let (actions, inbox) = mpsc::unbounded();
+        let view = Arc::new(Mutex::new(SettingsInfo::default()));
+        let task = tokio::spawn(serve(
+            engine,
+            inbox,
+            Arc::clone(&view),
+            Arc::new(Mutex::new(None)),
+        ));
+
+        actions
+            .unbounded_send(Request::Action(SetupAction::EnableTextAccess(offer)))
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            // The result is shown first, then a refresh drops the offer.
+            while {
+                let info = view.lock().unwrap();
+                info.desktop_setup_result.is_none() || !info.desktop_setup.is_empty()
+            } {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            view.lock().unwrap().desktop_setup_result,
+            Some(Ok(
+                "Quit Signal completely, then open it again from its launcher.".into()
+            ))
+        );
+        let launcher =
+            std::fs::read_to_string(root.path().join("data/applications/signal.desktop")).unwrap();
+        assert!(
+            launcher.contains("--force-renderer-accessibility"),
+            "{launcher}"
+        );
+
+        drop(actions);
+        task.await.unwrap();
     }
 
     async fn wait_until(mut ready: impl FnMut() -> bool) {

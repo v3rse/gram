@@ -79,7 +79,7 @@ fn desktop_setup(model: &Model, p: Palette) -> El {
         let approve = offer.clone();
         let (description, action) = if offer.repair {
             (
-                "The launcher lost its Text access settings.",
+                "This launcher is missing gram's Text access settings.",
                 "Restore Text access",
             )
         } else {

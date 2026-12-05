@@ -166,7 +166,11 @@ pub trait SetupHost: Send + Sync {
         async { Ok(()) }
     }
     /// Open apps that can need a restart, with their current readability.
-    fn restart_apps(&self) -> impl Future<Output = Result<Vec<AppRestart>, String>> + Send;
+    /// `launcher_classes` are the window classes of the discovered app launchers.
+    fn restart_apps(
+        &self,
+        launcher_classes: Vec<String>,
+    ) -> impl Future<Output = Result<Vec<AppRestart>, String>> + Send;
 }
 
 /// Talks to the signed-in session. Constructed only from [`OmarchySetup::from_env`].
@@ -253,10 +257,12 @@ impl SetupHost for SystemHost {
         }
     }
 
-    async fn restart_apps(&self) -> Result<Vec<AppRestart>, String> {
+    async fn restart_apps(&self, launcher_classes: Vec<String>) -> Result<Vec<AppRestart>, String> {
         let json = command_output("hyprctl", &["clients", "-j"]).await?;
         let windows = parse_open_windows(&json)?;
-        let pids: HashSet<_> = restart_windows(&windows).map(|window| window.pid).collect();
+        let pids: HashSet<_> = restart_windows(&windows, &launcher_classes)
+            .map(|window| window.pid)
+            .collect();
         if pids.is_empty() {
             return Ok(Vec::new());
         }
@@ -270,7 +276,7 @@ impl SetupHost for SystemHost {
             .applications_present(&pids)
             .await
             .map_err(|error| error.to_string())?;
-        Ok(apps_needing_restart(&windows, &readable))
+        Ok(apps_needing_restart(&windows, &readable, &launcher_classes))
     }
 }
 
@@ -286,6 +292,8 @@ pub struct OmarchySetup<H> {
     host: H,
     assets: Option<Arc<dyn CorrectionAssetHandler>>,
     application_dirs: Vec<PathBuf>,
+    /// Lists the files inside an AppImage. A bare name is looked up on `PATH`.
+    appimage_inspector: PathBuf,
     last_error: Mutex<Option<(String, String)>>,
     /// One window-list read, shared by the Restarts check and the list on the page.
     listed_restarts: Mutex<Option<Result<Vec<AppRestart>, String>>>,
@@ -330,6 +338,7 @@ impl<H: SetupHost> OmarchySetup<H> {
     pub fn new(dirs: SetupDirs, host: H) -> Self {
         Self {
             application_dirs: vec![dirs.system_applications.clone()],
+            appimage_inspector: PathBuf::from("7z"),
             dirs,
             host,
             assets: None,
@@ -341,6 +350,12 @@ impl<H: SetupHost> OmarchySetup<H> {
 
     pub fn with_assets(mut self, assets: Arc<dyn CorrectionAssetHandler>) -> Self {
         self.assets = Some(assets);
+        self
+    }
+
+    /// Replace `7z` as the program that lists an unknown AppImage.
+    pub fn with_appimage_inspector(mut self, inspector: impl Into<PathBuf>) -> Self {
+        self.appimage_inspector = inspector.into();
         self
     }
 
@@ -426,7 +441,12 @@ impl<H: SetupHost> OmarchySetup<H> {
     }
 
     async fn read_restarts(&self) -> Result<Vec<AppRestart>, String> {
-        let mut apps = self.host.restart_apps().await?;
+        let launcher_classes = self
+            .launchers()
+            .iter()
+            .flat_map(|app| app.class_names().map(str::to_owned))
+            .collect();
+        let mut apps = self.host.restart_apps(launcher_classes).await?;
         let mut seen_unreadable = self.seen_unreadable.lock().unwrap();
         // Keep showing a tick if an app we asked the user to restart becomes readable.
         // Its old process can disappear from the list before the new one opens.
@@ -1228,7 +1248,7 @@ impl<H: SetupHost> OmarchySetup<H> {
     fn launchers(&self) -> Vec<desktop::Launcher> {
         let mut roots = vec![self.applications()];
         roots.extend(self.application_dirs.iter().cloned());
-        desktop::discover(&roots)
+        desktop::discover(&roots, &self.appimage_inspector)
     }
 
     fn launcher_target(&self, app: &desktop::Launcher) -> PathBuf {
@@ -1295,7 +1315,8 @@ impl<H: SetupHost> OmarchySetup<H> {
         offers
     }
 
-    pub(crate) fn desktop_for_class(&self, class: &str) -> Option<(String, bool)> {
+    /// The one app whose windows carry this class, and whether its launchers are ready.
+    pub fn desktop_for_class(&self, class: &str) -> Option<(String, bool)> {
         let launchers = self.launchers();
         let groups = Self::desktop_groups(&launchers);
         let mut matching = groups
@@ -1331,6 +1352,9 @@ impl<H: SetupHost> OmarchySetup<H> {
     ) -> Result<(), String> {
         let mut errors = Vec::new();
         let mut changed = false;
+        let mut launchers: Vec<_> = launchers.into_iter().collect();
+        // A symlinked alias must be replaced before its target changes under it.
+        launchers.sort_by_key(|app| !app.path.is_symlink());
         for app in launchers {
             let path = self.launcher_target(app);
             if consent.approve(user_change(&path, desktop_preview(app))) {
@@ -2335,20 +2359,30 @@ pub struct OpenWindow {
     pub mapped: bool,
 }
 
-fn restart_windows(windows: &[OpenWindow]) -> impl Iterator<Item = &OpenWindow> {
-    windows
-        .iter()
-        .filter(|window| window.mapped && needs_one_restart(&window.class))
+fn restart_windows<'a>(
+    windows: &'a [OpenWindow],
+    launcher_classes: &'a [String],
+) -> impl Iterator<Item = &'a OpenWindow> {
+    windows.iter().filter(|window| {
+        let class = window.class.trim();
+        window.mapped
+            && (needs_one_restart(class)
+                || launcher_classes
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(class)))
+    })
 }
 
-/// Group open Chromium and Electron windows by class. A class is readable only
-/// when each open instance has an accessibility tree.
+/// Group open Chromium and Electron windows by class, including the classes of
+/// discovered app launchers. A class is readable only when each open instance
+/// has an accessibility tree.
 pub fn apps_needing_restart(
     windows: &[OpenWindow],
     readable_pids: &HashSet<u32>,
+    launcher_classes: &[String],
 ) -> Vec<AppRestart> {
     let mut apps: Vec<AppRestart> = Vec::new();
-    for window in restart_windows(windows) {
+    for window in restart_windows(windows, launcher_classes) {
         let name = window.class.trim();
         let readable = readable_pids.contains(&window.pid);
         if let Some(app) = apps

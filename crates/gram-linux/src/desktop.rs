@@ -17,6 +17,17 @@ const ENABLED: &str = "ACCESSIBILITY_ENABLED=1";
 const ENV_KEY: &str = "ACCESSIBILITY_ENABLED=";
 const TAG: &str = "# gram";
 
+/// Password managers gram never offers to change. Renderer accessibility would
+/// expose their windows to every client on the accessibility bus.
+const PASSWORD_MANAGERS: [&str; 6] = [
+    "1password",
+    "bitwarden",
+    "keepassxc",
+    "protonpass",
+    "enpass",
+    "dashlane",
+];
+
 #[derive(Clone, Debug)]
 pub(super) struct Launcher {
     pub id: String,
@@ -30,7 +41,7 @@ pub(super) struct Launcher {
 }
 
 impl Launcher {
-    fn from_file(id: String, path: PathBuf) -> Option<Self> {
+    fn from_file(id: String, path: PathBuf, inspector: &Path) -> Option<Self> {
         let source = fs::read_to_string(&path).ok()?;
         let entry = properties(&source);
         if entry.get("Type") != Some(&"Application") || truth(&entry, "Hidden") {
@@ -47,19 +58,32 @@ impl Launcher {
             return None;
         }
         let installed = resolve_program(executable);
-        if !known_launcher(&id, basename)
-            && !truth(&entry, "X-Electron")
-            && !electron_runtime(basename)
-            && !installed.as_deref().is_some_and(contains_browser_runtime)
-        {
-            return None;
-        }
         let name = entry.get("Name").copied().unwrap_or(&id).to_owned();
         let class = entry
             .get("StartupWMClass")
             .copied()
             .unwrap_or("")
             .to_owned();
+        let installed_name = installed
+            .as_deref()
+            .and_then(Path::file_name)
+            .and_then(|name| name.to_str());
+        if [id.trim_end_matches(".desktop"), &name, &class, basename]
+            .into_iter()
+            .chain(installed_name)
+            .any(password_manager)
+        {
+            return None;
+        }
+        if !known_launcher(&id, basename)
+            && !truth(&entry, "X-Electron")
+            && !electron_runtime(basename)
+            && !installed
+                .as_deref()
+                .is_some_and(|program| contains_browser_runtime(program, inspector))
+        {
+            return None;
+        }
         let no_display = truth(&entry, "NoDisplay");
         let group = if electron_runtime(basename) {
             // Different applications share a system Electron binary.
@@ -83,18 +107,24 @@ impl Launcher {
         })
     }
 
+    /// The window classes this app's windows can carry.
+    pub fn class_names(&self) -> impl Iterator<Item = &str> {
+        [
+            Some(self.class.as_str()),
+            Some(self.name.as_str()),
+            self.id.strip_suffix(".desktop"),
+            // A shared runtime's name does not identify one app.
+            program_stem(&self.program).filter(|name| !electron_runtime(name)),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|name| !name.is_empty())
+    }
+
     pub fn matches_class(&self, class: &str) -> bool {
         let class = class.trim();
-        !class.is_empty()
-            && (self.class.eq_ignore_ascii_case(class)
-                || self.name.eq_ignore_ascii_case(class)
-                || self
-                    .id
-                    .strip_suffix(".desktop")
-                    .is_some_and(|id| id.eq_ignore_ascii_case(class))
-                || program_stem(&self.program).is_some_and(|name| {
-                    !electron_runtime(name) && name.eq_ignore_ascii_case(class)
-                }))
+        self.class_names()
+            .any(|name| name.eq_ignore_ascii_case(class))
     }
 
     pub fn ready(&self) -> bool {
@@ -123,7 +153,21 @@ fn program_stem(program: &str) -> Option<&str> {
     }
 }
 
-pub(super) fn discover(roots: &[PathBuf]) -> Vec<Launcher> {
+/// Whether a desktop ID, name, window class or program names a password manager.
+/// A name must start on a word boundary, so `OpenPass` is not Enpass.
+fn password_manager(text: &str) -> bool {
+    let words: Vec<_> = text
+        .split(|ch: char| !ch.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    (0..words.len()).any(|start| {
+        let rest = words[start..].concat();
+        PASSWORD_MANAGERS.iter().any(|name| rest.starts_with(name))
+    })
+}
+
+pub(super) fn discover(roots: &[PathBuf], inspector: &Path) -> Vec<Launcher> {
     let mut entries = BTreeMap::new();
     for root in roots {
         for (id, path) in desktop_files(root) {
@@ -133,7 +177,7 @@ pub(super) fn discover(roots: &[PathBuf]) -> Vec<Launcher> {
     }
     entries
         .into_iter()
-        .filter_map(|(id, path)| Launcher::from_file(id, path))
+        .filter_map(|(id, path)| Launcher::from_file(id, path, inspector))
         .collect()
 }
 
@@ -241,12 +285,12 @@ fn resolve_program(path: &Path) -> Option<PathBuf> {
         })
 }
 
-fn contains_browser_runtime(program: &Path) -> bool {
+fn contains_browser_runtime(program: &Path, inspector: &Path) -> bool {
     if program
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("AppImage"))
     {
-        return appimage_has_browser_runtime(program);
+        return appimage_has_browser_runtime(program, inspector);
     }
     let Some(name) = program.file_name() else {
         return false;
@@ -277,9 +321,10 @@ struct ImageStamp {
     changed: (i64, i64),
 }
 
-type ImageCache = Mutex<HashMap<PathBuf, (ImageStamp, bool)>>;
+/// Answers by inspector and image path.
+type ImageCache = Mutex<HashMap<(PathBuf, PathBuf), (ImageStamp, bool)>>;
 
-fn appimage_has_browser_runtime(path: &Path) -> bool {
+fn appimage_has_browser_runtime(path: &Path, inspector: &Path) -> bool {
     static CACHE: OnceLock<ImageCache> = OnceLock::new();
     let cache = CACHE.get_or_init(Mutex::default);
     let Ok(meta) = path.metadata() else {
@@ -295,15 +340,16 @@ fn appimage_has_browser_runtime(path: &Path) -> bool {
         modified: (meta.mtime(), meta.mtime_nsec()),
         changed: (meta.ctime(), meta.ctime_nsec()),
     };
-    if let Some((previous, result)) = cache.lock().unwrap().get(path)
+    let Some(inspector) = resolve_program(inspector) else {
+        return false;
+    };
+    let key = (inspector.clone(), path.to_path_buf());
+    if let Some((previous, result)) = cache.lock().unwrap().get(&key)
         && *previous == stamp
     {
         return *result;
     }
     let mut header = [0; 11];
-    let Some(inspector) = resolve_program(Path::new("7z")) else {
-        return false;
-    };
     let found = File::open(path)
         .and_then(|mut file| file.read_exact(&mut header))
         .is_ok()
@@ -314,7 +360,7 @@ fn appimage_has_browser_runtime(path: &Path) -> bool {
     if cache.len() >= 128 {
         cache.clear();
     }
-    cache.insert(path.to_path_buf(), (stamp, found));
+    cache.insert(key, (stamp, found));
     found
 }
 
@@ -473,6 +519,15 @@ impl<'a> Exec<'a> {
         };
         self.command(env, assignments, args)
     }
+
+    /// This command without the variable and flag gram adds.
+    fn without_additions(&self) -> String {
+        self.restored(&Self {
+            env: None,
+            assignments: Vec::new(),
+            args: vec![self.args[0]],
+        })
+    }
 }
 
 fn split_tokens(exec: &str) -> Option<Vec<&str>> {
@@ -552,6 +607,8 @@ pub(super) fn patched_original(original: &str) -> Option<String> {
 }
 
 /// Unwind gram's changes by section while keeping unrelated lines and later edits.
+/// An app updater can change the program or add an action after gram saved the
+/// original, so neither has to match it.
 pub(super) fn restore(current: &str, original: &str) -> String {
     let mut section = "";
     let mut original_lines = HashMap::new();
@@ -579,7 +636,6 @@ pub(super) fn restore(current: &str, original: &str) -> String {
             && line != *original_line
             && let Some(before) = value_for(original_line, "Exec").and_then(Exec::parse)
             && let Some(after) = value_for(trimmed, "Exec").and_then(Exec::parse)
-            && before.program() == after.program()
             && !before.ready()
             && (after.assignments.contains(&ENABLED) || after.args.contains(&FLAG))
         {
@@ -592,6 +648,16 @@ pub(super) fn restore(current: &str, original: &str) -> String {
                 result.push_str("Exec=");
                 result.push_str(&after.restored(&before));
             }
+        } else if managed(current)
+            && !original_lines.contains_key(&(section, "Exec"))
+            && (section == ENTRY || section.starts_with("[Desktop Action "))
+            && let Some(added) = value_for(trimmed, "Exec").and_then(Exec::parse)
+            && added.ready()
+        {
+            // An action that appeared later has no saved line. Repair gave it both additions.
+            result.push_str(&line[..line.len() - line.trim_start().len()]);
+            result.push_str("Exec=");
+            result.push_str(&added.without_additions());
         } else if section == ENTRY
             && value_for(trimmed, "DBusActivatable") == Some("false")
             && let Some(original_line) = original_lines.get(&(section, "DBusActivatable"))

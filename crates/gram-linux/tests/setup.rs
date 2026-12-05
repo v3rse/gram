@@ -55,6 +55,7 @@ struct HostState {
     restart_list: Mutex<Vec<AppRestart>>,
     restart_error: Mutex<Option<String>>,
     restart_calls: AtomicU64,
+    restart_classes: Mutex<Vec<String>>,
     desktop_refreshes: AtomicU64,
 }
 
@@ -159,7 +160,8 @@ impl SetupHost for Recorder {
         self.rejected("refresh-desktop-database")
     }
 
-    async fn restart_apps(&self) -> Result<Vec<AppRestart>, String> {
+    async fn restart_apps(&self, classes: Vec<String>) -> Result<Vec<AppRestart>, String> {
+        *self.0.restart_classes.lock().unwrap() = classes;
         self.0.restart_calls.fetch_add(1, Ordering::Relaxed);
         if let Some(error) = self.0.restart_error.lock().unwrap().clone() {
             return Err(error);
@@ -246,6 +248,7 @@ fn home_with(options: HostOptions) -> Home {
         restart_list: Mutex::new(Vec::new()),
         restart_error: Mutex::new(None),
         restart_calls: AtomicU64::new(0),
+        restart_classes: Mutex::new(Vec::new()),
         desktop_refreshes: AtomicU64::new(0),
     });
     let setup = OmarchySetup::new(
@@ -1120,7 +1123,7 @@ fn restarts_lists_only_open_apps_that_need_one() {
         },
     ];
     assert_eq!(
-        apps_needing_restart(&windows, &[1, 3].into()),
+        apps_needing_restart(&windows, &[1, 3].into(), &[]),
         [
             AppRestart {
                 name: "Slack".into(),
@@ -1132,7 +1135,31 @@ fn restarts_lists_only_open_apps_that_need_one() {
             },
         ]
     );
-    assert!(apps_needing_restart(&windows, &[1, 3, 4].into())[1].readable);
+    assert!(apps_needing_restart(&windows, &[1, 3, 4].into(), &[])[1].readable);
+    // A discovered launcher adds its window class.
+    let names: Vec<_> = apps_needing_restart(&windows, &[].into(), &["Kitty".into()])
+        .into_iter()
+        .map(|app| app.name)
+        .collect();
+    assert_eq!(names, ["Slack", "chromium", "kitty"]);
+}
+
+#[tokio::test]
+async fn the_restarts_list_is_asked_about_discovered_launcher_classes() {
+    let home = home(true, true);
+    home.write_system_app(
+        "signal-desktop.desktop",
+        "[Desktop Entry]\nName=Signal\nType=Application\nExec=signal-desktop -- %u\nStartupWMClass=signal\n",
+    );
+    home.write_system_app(
+        "acme.desktop",
+        "[Desktop Entry]\nName=Acme Mail\nType=Application\nExec=/opt/acme/acmemail %U\nStartupWMClass=acme-window\nX-Electron=true\n",
+    );
+    home.setup.load_restarts().await.unwrap();
+    let classes = home.state.restart_classes.lock().unwrap().clone();
+    for expected in ["signal", "signal-desktop", "acme-window", "acmemail"] {
+        assert!(classes.iter().any(|class| class == expected), "{classes:?}");
+    }
 }
 
 #[test]
@@ -2865,6 +2892,320 @@ async fn desktop_database_failure_does_not_skip_other_accessibility_changes() {
             .iter()
             .any(|event| event == "apply-session")
     );
+}
+
+const T3_V1: &str = "[Desktop Entry]\nName=T3 Code\nExec=/opt/T3-1.AppImage %U\nType=Application\n";
+
+/// A user launcher that setup has enabled, with the text setup wrote.
+async fn enabled_t3_launcher(home: &Home) -> (PathBuf, String) {
+    let user = home.write_user_app("t3code.desktop", T3_V1);
+    home.setup.fix("accessibility", &mut Accept).await.unwrap();
+    let patched = fs::read_to_string(&user).unwrap();
+    assert!(patched.starts_with("# gram\n"), "{patched}");
+    assert!(patched.contains("ACCESSIBILITY_ENABLED=1"), "{patched}");
+    (user, patched)
+}
+
+async fn assert_reset_leaves(home: &Home, user: &Path, expected: &str) {
+    home.setup
+        .reset("accessibility", &mut Accept)
+        .await
+        .unwrap();
+    assert_eq!(fs::read_to_string(user).unwrap(), expected);
+    assert!(!user.with_file_name("t3code.desktop.gram-backup").exists());
+}
+
+#[tokio::test]
+async fn reset_removes_grams_flags_after_an_updater_changes_the_program() {
+    let home = home(true, true);
+    let (user, patched) = enabled_t3_launcher(&home).await;
+    fs::write(&user, patched.replace("T3-1", "T3-2")).unwrap();
+
+    assert_reset_leaves(&home, &user, &T3_V1.replace("T3-1", "T3-2")).await;
+}
+
+#[tokio::test]
+async fn reset_removes_grams_flags_after_an_updater_changes_the_program_and_drops_the_tag() {
+    let home = home(true, true);
+    let (user, patched) = enabled_t3_launcher(&home).await;
+    let updated = patched.replace("T3-1", "T3-2").replace("# gram\n", "");
+    fs::write(&user, updated).unwrap();
+
+    assert_reset_leaves(&home, &user, &T3_V1.replace("T3-1", "T3-2")).await;
+}
+
+#[tokio::test]
+async fn reset_removes_grams_flags_after_a_repair_of_a_changed_program() {
+    let home = home(true, true);
+    let (user, _) = enabled_t3_launcher(&home).await;
+    let v2 = T3_V1.replace("T3-1", "T3-2");
+    // The updater keeps the tag and writes a launcher without the flags.
+    fs::write(&user, format!("# gram\n{v2}")).unwrap();
+    home.setup.fix("accessibility", &mut Accept).await.unwrap();
+    assert!(
+        fs::read_to_string(&user)
+            .unwrap()
+            .contains("--force-renderer-accessibility")
+    );
+
+    assert_reset_leaves(&home, &user, &v2).await;
+}
+
+#[tokio::test]
+async fn reset_removes_grams_flags_from_an_action_added_before_a_repair() {
+    let home = home(true, true);
+    let (user, patched) = enabled_t3_launcher(&home).await;
+    let actions = concat!(
+        "\n[Desktop Action New]\nName=New\nExec=/opt/T3-1.AppImage --new %U\n",
+        "\n[Desktop Action Safe]\nName=Safe\nExec=env SAFE=1 /opt/T3-1.AppImage %U\n",
+    );
+    fs::write(&user, format!("{patched}{actions}")).unwrap();
+    home.setup.fix("accessibility", &mut Accept).await.unwrap();
+    assert_eq!(
+        fs::read_to_string(&user)
+            .unwrap()
+            .matches("--force-renderer-accessibility")
+            .count(),
+        3
+    );
+
+    assert_reset_leaves(&home, &user, &format!("{T3_V1}{actions}")).await;
+}
+
+#[tokio::test]
+async fn a_symlinked_launcher_alias_needs_one_pass_in_either_direction() {
+    for (alias, target) in [
+        ("t3code.desktop", "com.t3tools.T3Code.desktop"),
+        ("com.t3tools.T3Code.desktop", "t3code.desktop"),
+    ] {
+        let home = home(true, true);
+        let target_path = home.write_user_app(target, T3_V1);
+        let alias_path = home.user_app_path(alias);
+        std::os::unix::fs::symlink(target, &alias_path).unwrap();
+
+        home.setup.fix("accessibility", &mut Accept).await.unwrap();
+        for path in [&alias_path, &target_path] {
+            let patched = fs::read_to_string(path).unwrap();
+            assert!(
+                patched.contains("--force-renderer-accessibility"),
+                "{alias}"
+            );
+        }
+        assert_eq!(
+            home.setup.check("accessibility").await.unwrap(),
+            SetupStatus::Ready { warning: None }
+        );
+
+        home.setup
+            .reset("accessibility", &mut Accept)
+            .await
+            .unwrap();
+        assert_eq!(fs::read_link(&alias_path).unwrap(), Path::new(target));
+        assert!(!target_path.is_symlink());
+        assert_eq!(fs::read_to_string(&target_path).unwrap(), T3_V1);
+    }
+}
+
+#[test]
+fn a_window_class_matches_a_launcher_by_each_of_its_names() {
+    let home = home(true, true);
+    home.write_system_app(
+        "org.acme.Mail.desktop",
+        "[Desktop Entry]\nName=Acme Mail\nType=Application\nExec=/opt/acme/acmemail-bin %U\nStartupWMClass=acme-window\nX-Electron=true\n",
+    );
+    for class in ["ACME-window", "acme mail", "org.acme.mail", "acmemail-bin"] {
+        assert_eq!(
+            home.setup.desktop_for_class(class),
+            Some(("Acme Mail".into(), false)),
+            "{class}"
+        );
+    }
+    for class in ["", "acme", "firefox"] {
+        assert_eq!(home.setup.desktop_for_class(class), None, "{class}");
+    }
+}
+
+#[tokio::test]
+async fn two_launcher_aliases_are_one_app_that_is_ready_after_one_pass() {
+    let home = home(true, true);
+    for file in ["t3code.desktop", "com.t3tools.T3Code.desktop"] {
+        home.write_system_app(
+            file,
+            "[Desktop Entry]\nName=T3 Code\nType=Application\nExec=/opt/T3-1.AppImage %U\nStartupWMClass=t3code\n",
+        );
+    }
+    assert_eq!(
+        home.setup.desktop_for_class("t3code"),
+        Some(("T3 Code".into(), false))
+    );
+    home.setup.fix("accessibility", &mut Accept).await.unwrap();
+    assert_eq!(
+        home.setup.desktop_for_class("t3code"),
+        Some(("T3 Code".into(), true))
+    );
+}
+
+#[test]
+fn an_ambiguous_or_shared_runtime_class_matches_no_app() {
+    let home = home(true, true);
+    for (file, name, program) in [
+        ("one.desktop", "One", "/opt/one/one"),
+        ("two.desktop", "Two", "/opt/two/two"),
+    ] {
+        home.write_system_app(
+            file,
+            &format!(
+                "[Desktop Entry]\nName={name}\nType=Application\nExec={program} %U\nStartupWMClass=shared\nX-Electron=true\n"
+            ),
+        );
+    }
+    home.write_system_app(
+        "notes.desktop",
+        "[Desktop Entry]\nName=Notes\nType=Application\nExec=/usr/bin/electron39 /usr/lib/notes/app.asar\n",
+    );
+    assert_eq!(home.setup.desktop_for_class("shared"), None);
+    assert_eq!(home.setup.desktop_for_class("electron39"), None);
+    assert_eq!(
+        home.setup.desktop_for_class("notes"),
+        Some(("Notes".into(), false))
+    );
+}
+
+/// A home with one system launcher for an unknown type-2 AppImage.
+fn home_with_unknown_appimage(inspector: impl Into<PathBuf>) -> Home {
+    let mut home = home(true, true);
+    home.setup = home.setup.with_appimage_inspector(inspector);
+    let image = home.fake_appimage("AcmeMail.AppImage", b"\x7fELF\x02\x01\x01\x00AI\x02\x00");
+    home.write_system_app(
+        "acme.desktop",
+        &format!(
+            "[Desktop Entry]\nName=Acme Mail\nType=Application\nExec=\"{}\" %U\n",
+            image.display()
+        ),
+    );
+    home
+}
+
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name)
+}
+
+#[tokio::test]
+async fn an_unknown_appimage_with_electron_files_is_offered() {
+    let home = home_with_unknown_appimage(fixture("inspector-electron.sh"));
+    assert!(
+        home.setup
+            .desktop_offers()
+            .iter()
+            .any(|app| app.id == "acme.desktop")
+    );
+}
+
+#[tokio::test]
+async fn an_unknown_appimage_is_skipped_when_it_cannot_be_inspected() {
+    for inspector in [fixture("no-such-inspector"), fixture("inspector-fails.sh")] {
+        let home = home_with_unknown_appimage(&inspector);
+        assert!(
+            home.setup
+                .desktop_offers()
+                .iter()
+                .all(|app| app.id != "acme.desktop"),
+            "{inspector:?}"
+        );
+        let SetupStatus::NeedsFix { guidance } = home.setup.check("accessibility").await.unwrap()
+        else {
+            panic!("Slack still needs its change");
+        };
+        assert!(!guidance.contains("Acme Mail"), "{guidance}");
+        home.setup.fix("accessibility", &mut Accept).await.unwrap();
+        assert!(home.user_app_path("slack.desktop").exists());
+        assert!(!home.user_app_path("acme.desktop").exists());
+        assert_eq!(
+            home.setup.check("accessibility").await.unwrap(),
+            SetupStatus::Ready { warning: None }
+        );
+    }
+}
+
+#[tokio::test]
+async fn password_managers_are_never_offered_or_changed() {
+    let home = home(true, true);
+    // Each entry is recognizable by one of its desktop ID, name, window class or program.
+    let managers = [
+        ("1password.desktop", "Vault A", "", "/opt/a/vault-a"),
+        ("vault-b.desktop", "Vault B", "Bitwarden", "/opt/b/vault-b"),
+        ("vault-c.desktop", "Vault C", "", "/opt/c/proton-pass"),
+        (
+            "vault-d.desktop",
+            "Vault D",
+            "",
+            "\"/opt/d/Enpass-6.9.AppImage\"",
+        ),
+        (
+            "com.dashlane.Dashlane.desktop",
+            "Vault E",
+            "",
+            "/opt/e/vault-e",
+        ),
+        ("vault-f.desktop", "KeePassXC", "", "/opt/f/vault-f"),
+        (
+            "org.keepassxc.KeePassXC.desktop",
+            "Vault G",
+            "",
+            "/opt/g/vault-g",
+        ),
+    ];
+    for (file, name, class, program) in managers {
+        home.write_system_app(
+            file,
+            &format!(
+                "[Desktop Entry]\nName={name}\nType=Application\nExec={program} %U\nStartupWMClass={class}\nX-Electron=true\n"
+            ),
+        );
+    }
+    // A name that only contains a manager's name inside a word is another app.
+    home.write_system_app(
+        "openpass.desktop",
+        "[Desktop Entry]\nName=OpenPass\nType=Application\nExec=/opt/openpass/openpass %U\nX-Electron=true\n",
+    );
+
+    let offered: Vec<_> = home
+        .setup
+        .desktop_offers()
+        .into_iter()
+        .map(|app| app.id)
+        .collect();
+    assert_eq!(offered, ["openpass.desktop", "slack.desktop"]);
+    assert_eq!(home.setup.desktop_for_class("Bitwarden"), None);
+    // `Accept` is what `gram setup --yes` answers with.
+    home.setup.fix("accessibility", &mut Accept).await.unwrap();
+    for (file, ..) in managers {
+        assert!(!home.user_app_path(file).exists(), "{file}");
+    }
+    assert!(home.user_app_path("openpass.desktop").exists());
+}
+
+#[tokio::test]
+async fn reset_still_restores_a_password_manager_launcher_gram_changed_before() {
+    let home = home(true, true);
+    let original = "[Desktop Entry]\nName=1Password\nType=Application\nExec=1password %U\n";
+    let user = home.write_user_app(
+        "1password.desktop",
+        "# gram\n[Desktop Entry]\nName=1Password\nType=Application\nExec=env ACCESSIBILITY_ENABLED=1 1password --force-renderer-accessibility %U\n",
+    );
+    fs::write(
+        user.with_file_name("1password.desktop.gram-backup"),
+        original,
+    )
+    .unwrap();
+
+    home.setup
+        .reset("accessibility", &mut Accept)
+        .await
+        .unwrap();
+    assert_eq!(fs::read_to_string(user).unwrap(), original);
 }
 
 fn events_after(home: &Home) -> Vec<String> {
