@@ -29,6 +29,8 @@ fn main() {
         open_apps: None,
         setup: gram_core::SetupView::default(),
         setup_changes: Vec::new(),
+        desktop_setup: Vec::new(),
+        desktop_setup_result: None,
         rewrite: gram_shell::RewriteView::default(),
         available_update: None,
         hotkey_policy: Some(gram_core::HotkeyPolicy {

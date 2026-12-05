@@ -55,6 +55,8 @@ struct HostState {
     restart_list: Mutex<Vec<AppRestart>>,
     restart_error: Mutex<Option<String>>,
     restart_calls: AtomicU64,
+    restart_classes: Mutex<Vec<String>>,
+    desktop_refreshes: AtomicU64,
 }
 
 struct Recorder(Arc<HostState>);
@@ -153,7 +155,13 @@ impl SetupHost for Recorder {
         Ok(())
     }
 
-    async fn restart_apps(&self) -> Result<Vec<AppRestart>, String> {
+    async fn refresh_desktop_database(&self, _: &Path) -> Result<(), String> {
+        self.0.desktop_refreshes.fetch_add(1, Ordering::Relaxed);
+        self.rejected("refresh-desktop-database")
+    }
+
+    async fn restart_apps(&self, classes: Vec<String>) -> Result<Vec<AppRestart>, String> {
+        *self.0.restart_classes.lock().unwrap() = classes;
         self.0.restart_calls.fetch_add(1, Ordering::Relaxed);
         if let Some(error) = self.0.restart_error.lock().unwrap().clone() {
             return Err(error);
@@ -240,6 +248,8 @@ fn home_with(options: HostOptions) -> Home {
         restart_list: Mutex::new(Vec::new()),
         restart_error: Mutex::new(None),
         restart_calls: AtomicU64::new(0),
+        restart_classes: Mutex::new(Vec::new()),
+        desktop_refreshes: AtomicU64::new(0),
     });
     let setup = OmarchySetup::new(
         SetupDirs {
@@ -257,6 +267,32 @@ fn home_with(options: HostOptions) -> Home {
         data,
         state,
         setup,
+    }
+}
+
+impl Home {
+    fn write_system_app(&self, file: &str, contents: &str) -> PathBuf {
+        let path = self._root.0.join("applications").join(file);
+        fs::write(&path, contents).unwrap();
+        path
+    }
+
+    fn user_app_path(&self, file: &str) -> PathBuf {
+        self.data.join("applications").join(file)
+    }
+
+    fn write_user_app(&self, file: &str, contents: &str) -> PathBuf {
+        let path = self.user_app_path(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, contents).unwrap();
+        path
+    }
+
+    fn fake_appimage(&self, name: &str, bytes: &[u8]) -> PathBuf {
+        let path = self._root.0.join("apps").join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, bytes).unwrap();
+        path
     }
 }
 
@@ -1087,7 +1123,7 @@ fn restarts_lists_only_open_apps_that_need_one() {
         },
     ];
     assert_eq!(
-        apps_needing_restart(&windows, &[1, 3].into()),
+        apps_needing_restart(&windows, &[1, 3].into(), &[]),
         [
             AppRestart {
                 name: "Slack".into(),
@@ -1099,7 +1135,31 @@ fn restarts_lists_only_open_apps_that_need_one() {
             },
         ]
     );
-    assert!(apps_needing_restart(&windows, &[1, 3, 4].into())[1].readable);
+    assert!(apps_needing_restart(&windows, &[1, 3, 4].into(), &[])[1].readable);
+    // A discovered launcher adds its window class.
+    let names: Vec<_> = apps_needing_restart(&windows, &[].into(), &["Kitty".into()])
+        .into_iter()
+        .map(|app| app.name)
+        .collect();
+    assert_eq!(names, ["Slack", "chromium", "kitty"]);
+}
+
+#[tokio::test]
+async fn the_restarts_list_is_asked_about_discovered_launcher_classes() {
+    let home = home(true, true);
+    home.write_system_app(
+        "signal-desktop.desktop",
+        "[Desktop Entry]\nName=Signal\nType=Application\nExec=signal-desktop -- %u\nStartupWMClass=signal\n",
+    );
+    home.write_system_app(
+        "acme.desktop",
+        "[Desktop Entry]\nName=Acme Mail\nType=Application\nExec=/opt/acme/acmemail %U\nStartupWMClass=acme-window\nX-Electron=true\n",
+    );
+    home.setup.load_restarts().await.unwrap();
+    let classes = home.state.restart_classes.lock().unwrap().clone();
+    for expected in ["signal", "signal-desktop", "acme-window", "acmemail"] {
+        assert!(classes.iter().any(|class| class == expected), "{classes:?}");
+    }
 }
 
 #[test]
@@ -2124,7 +2184,7 @@ async fn hyprland_conf_is_detected_never_edited_and_shows_exact_paste_lines() {
 }
 
 #[tokio::test]
-async fn reset_slack_restores_original_exec_line_even_after_later_user_edit() {
+async fn reset_leaves_slack_with_a_later_user_edit() {
     let home = home(true, true);
     let slack = home.data.join("applications/slack.desktop");
     fs::create_dir_all(slack.parent().unwrap()).unwrap();
@@ -2146,23 +2206,7 @@ Exec=/usr/bin/slack --new-window
     edited.insert_str(0, action);
     fs::write(&slack, edited).unwrap();
 
-    home.setup
-        .reset("accessibility", &mut |_| true)
-        .await
-        .unwrap();
-    let restored = fs::read_to_string(&slack).unwrap();
-    assert!(!restored.contains("# gram"), "{restored}");
-    assert!(!restored.contains("ACCESSIBILITY_ENABLED=1"), "{restored}");
-    assert!(
-        !restored.contains("--force-renderer-accessibility"),
-        "{restored}"
-    );
-    assert!(
-        restored.contains("Exec=/usr/bin/slack --custom %U\n"),
-        "{restored}"
-    );
-    assert!(restored.contains("Comment=User note\n"), "{restored}");
-    assert!(restored.starts_with(action), "{restored}");
+    assert_reset_keeps(&home, &slack).await;
 }
 
 #[tokio::test]
@@ -2369,6 +2413,1433 @@ async fn reset_cleans_override_after_an_app_rewrites_its_desktop_entry_between_f
         .unwrap();
     assert_eq!(fs::read_to_string(&t3).unwrap(), v2);
     assert!(!user_apps.join("t3code.desktop.gram-backup").exists());
+}
+
+#[tokio::test]
+async fn an_unlisted_signal_system_launcher_is_discovered_fixed_and_restored() {
+    let home = home(true, true);
+    let original = concat!(
+        "[Desktop Entry]\n",
+        "Name=Signal\n",
+        "GenericName=Signal\n",
+        "Comment=Private messaging\n",
+        "Exec=signal-desktop -- %u\n",
+        "TryExec=signal-desktop\n",
+        "Icon=signal-desktop\n",
+        "Type=Application\n",
+        "Categories=Network;InstantMessaging;\n",
+        "Keywords=chat;messaging;\n",
+        "StartupWMClass=Signal\n",
+    );
+    let system = home.write_system_app("signal-desktop.desktop", original);
+    let user = home.user_app_path("signal-desktop.desktop");
+
+    let SetupStatus::NeedsFix { guidance } = home.setup.check("accessibility").await.unwrap()
+    else {
+        panic!("expected the unlisted Signal launcher to need a desktop override");
+    };
+    assert!(guidance.contains("signal-desktop.desktop"), "{guidance}");
+
+    home.setup
+        .fix("accessibility", &mut |_| true)
+        .await
+        .unwrap();
+    let patched = fs::read_to_string(&user).unwrap();
+    assert!(patched.lines().next().unwrap().contains("# gram"));
+    assert_eq!(
+        patched
+            .lines()
+            .find(|line| line.starts_with("Exec="))
+            .unwrap(),
+        "Exec=env ACCESSIBILITY_ENABLED=1 signal-desktop --force-renderer-accessibility -- %u"
+    );
+    assert!(patched.contains("Icon=signal-desktop\n"), "{patched}");
+    assert_eq!(fs::read_to_string(&system).unwrap(), original);
+    assert_eq!(
+        home.setup.check("accessibility").await.unwrap(),
+        SetupStatus::Ready { warning: None }
+    );
+
+    home.setup
+        .reset("accessibility", &mut |_| true)
+        .await
+        .unwrap();
+    assert!(!user.exists());
+    assert!(
+        !home
+            .data
+            .join("applications/signal-desktop.desktop.gram-backup")
+            .exists()
+    );
+    assert_eq!(fs::read_to_string(&system).unwrap(), original);
+}
+
+#[tokio::test]
+async fn an_unlisted_non_electron_appimage_is_ignored() {
+    let home = home(true, true);
+    let image = home.fake_appimage(
+        "KeePassXC.AppImage",
+        b"ELF fake appimage without Electron resources\n",
+    );
+    let original = format!(
+        "[Desktop Entry]\nName=KeePassXC\nExec=\"{}\" %U\nIcon=keepassxc\nType=Application\n",
+        image.display()
+    );
+    let system = home.write_system_app("org.keepassxc.KeePassXC.desktop", &original);
+
+    let status = home.setup.check("accessibility").await.unwrap();
+    if let SetupStatus::NeedsFix { guidance } = &status {
+        assert!(
+            !guidance.contains("org.keepassxc.KeePassXC.desktop"),
+            "{guidance}"
+        );
+        assert!(!guidance.contains("KeePassXC"), "{guidance}");
+    }
+
+    home.setup
+        .fix("accessibility", &mut |_| true)
+        .await
+        .unwrap();
+    assert!(
+        !home
+            .user_app_path("org.keepassxc.KeePassXC.desktop")
+            .exists()
+    );
+    assert_eq!(fs::read_to_string(&system).unwrap(), original);
+}
+
+#[tokio::test]
+async fn an_unlisted_electron_appimage_is_discovered_from_launcher_metadata() {
+    let home = home(true, true);
+    let image = home.fake_appimage("AcmeMail.AppImage", b"ELF fake appimage\n");
+    let original = format!(
+        "[Desktop Entry]\nName=Acme Mail\nExec=\"{}\" %U\nIcon=acme-mail\nType=Application\nX-Electron=true\n",
+        image.display()
+    );
+    let system = home.write_system_app("acme-mail.desktop", &original);
+    let user = home.user_app_path("acme-mail.desktop");
+
+    let SetupStatus::NeedsFix { guidance } = home.setup.check("accessibility").await.unwrap()
+    else {
+        panic!("expected the Electron AppImage to need a desktop override");
+    };
+    assert!(guidance.contains("acme-mail.desktop"), "{guidance}");
+
+    home.setup
+        .fix("accessibility", &mut |_| true)
+        .await
+        .unwrap();
+    let patched = fs::read_to_string(&user).unwrap();
+    assert_eq!(
+        patched
+            .lines()
+            .find(|line| line.starts_with("Exec="))
+            .unwrap(),
+        format!(
+            "Exec=env ACCESSIBILITY_ENABLED=1 \"{}\" --force-renderer-accessibility %U",
+            image.display()
+        )
+    );
+    assert_eq!(
+        home.setup.check("accessibility").await.unwrap(),
+        SetupStatus::Ready { warning: None }
+    );
+
+    home.setup
+        .reset("accessibility", &mut |_| true)
+        .await
+        .unwrap();
+    assert!(!user.exists());
+    assert_eq!(fs::read_to_string(&system).unwrap(), original);
+}
+
+#[tokio::test]
+async fn visible_and_nodisplay_launchers_for_one_appimage_both_get_flags_in_one_pass() {
+    let home = home(true, true);
+    let image = home.fake_appimage("T3-Code.AppImage", b"ELF fake appimage\n");
+    let exec = format!("Exec=\"{}\" -- %U\n", image.display());
+    let visible =
+        format!("[Desktop Entry]\nName=T3 Code\n{exec}Type=Application\nStartupWMClass=t3code\n");
+    let nodisplay = format!(
+        "[Desktop Entry]\nName=T3 Code\n{exec}Type=Application\nNoDisplay=true\nStartupWMClass=t3code\n"
+    );
+    let visible_system = home.write_system_app("t3code.desktop", &visible);
+    let nodisplay_system = home.write_system_app("com.t3tools.T3Code.desktop", &nodisplay);
+
+    home.setup
+        .fix("accessibility", &mut |_| true)
+        .await
+        .unwrap();
+
+    assert_eq!(home.state.desktop_refreshes.load(Ordering::Relaxed), 1);
+
+    let expected = format!(
+        "Exec=env ACCESSIBILITY_ENABLED=1 \"{}\" --force-renderer-accessibility -- %U",
+        image.display()
+    );
+    for file in ["t3code.desktop", "com.t3tools.T3Code.desktop"] {
+        let patched = fs::read_to_string(home.user_app_path(file)).unwrap();
+        assert_eq!(
+            patched
+                .lines()
+                .find(|line| line.starts_with("Exec="))
+                .unwrap(),
+            expected,
+            "{file}"
+        );
+    }
+    assert_eq!(
+        home.setup.check("accessibility").await.unwrap(),
+        SetupStatus::Ready { warning: None }
+    );
+    assert_eq!(fs::read_to_string(&visible_system).unwrap(), visible);
+    assert_eq!(fs::read_to_string(&nodisplay_system).unwrap(), nodisplay);
+
+    home.setup
+        .reset("accessibility", &mut |_| true)
+        .await
+        .unwrap();
+    for file in ["t3code.desktop", "com.t3tools.T3Code.desktop"] {
+        assert!(!home.user_app_path(file).exists(), "{file}");
+    }
+    assert_eq!(home.state.desktop_refreshes.load(Ordering::Relaxed), 2);
+}
+
+#[tokio::test]
+async fn an_updater_replaced_user_launcher_is_reported_and_reset_keeps_its_bytes() {
+    let home = home(true, true);
+    let first = "[Desktop Entry]\nName=T3 Code\nExec=\"/opt/T3-Code-1.AppImage\" -- %U\nType=Application\nStartupWMClass=t3code\n";
+    let updated = "[Desktop Entry]\nName=T3 Code\nComment=Updated by the app\nExec=\"/opt/T3-Code-2.AppImage\" -- %U\nType=Application\nStartupWMClass=t3code\n";
+    let user = home.write_user_app("t3code.desktop", first);
+
+    home.setup
+        .fix("accessibility", &mut |_| true)
+        .await
+        .unwrap();
+    assert!(fs::read_to_string(&user).unwrap().contains("# gram"));
+
+    // The app's own updater drops gram's override and writes a fresh entry.
+    fs::write(&user, updated).unwrap();
+
+    let SetupStatus::NeedsFix { guidance } = home.setup.check("accessibility").await.unwrap()
+    else {
+        panic!("expected the updater's clean launcher to fail the check");
+    };
+    assert!(guidance.contains("T3 Code"), "{guidance}");
+
+    assert_reset_keeps(&home, &user).await;
+    assert_eq!(fs::read(&user).unwrap(), updated.as_bytes());
+}
+
+#[tokio::test]
+async fn one_click_changes_only_the_displayed_app_and_rejects_a_stale_offer() {
+    let home = home(true, true);
+    let launcher = "[Desktop Entry]
+Name=Signal
+Type=Application
+Exec=signal-desktop -- %u
+DBusActivatable=true
+";
+    let system = home.write_system_app("signal.desktop", launcher);
+    let offer = home
+        .setup
+        .desktop_offers()
+        .into_iter()
+        .find(|app| app.id == "signal.desktop")
+        .unwrap();
+    let user = home.user_app_path("signal.desktop");
+    assert!(!user.exists());
+    fs::write(&system, launcher.replace(" -- ", " --new -- ")).unwrap();
+    assert!(home.setup.enable_desktop(&offer).await.is_err());
+    assert!(!user.exists());
+
+    let offer = home
+        .setup
+        .desktop_offers()
+        .into_iter()
+        .find(|app| app.id == "signal.desktop")
+        .unwrap();
+    assert!(offer.changes[0].preview.contains("DBusActivatable=false"));
+    home.setup.enable_desktop(&offer).await.unwrap();
+    let patched = fs::read_to_string(user).unwrap();
+    assert!(patched.contains("signal-desktop --new --force-renderer-accessibility -- %u"));
+    assert!(patched.contains("DBusActivatable=false"));
+    assert!(!home.user_app_path("slack.desktop").exists());
+    assert!(!home.config.join("chromium-flags.conf").exists());
+    assert_eq!(home.state.desktop_refreshes.load(Ordering::Relaxed), 1);
+    assert!(
+        home.setup
+            .desktop_offers()
+            .iter()
+            .all(|app| app.id != "signal.desktop")
+    );
+}
+
+#[tokio::test]
+async fn reset_restores_a_user_launcher_symlink_without_editing_its_target() {
+    let home = home(true, true);
+    let contents = "[Desktop Entry]
+Name=Signal
+Type=Application
+Exec=signal-desktop -- %u
+";
+    let system = home.write_system_app("signal.desktop", contents);
+    let user = home.user_app_path("signal.desktop");
+    fs::create_dir_all(user.parent().unwrap()).unwrap();
+    let target = Path::new("../../applications/signal.desktop");
+    std::os::unix::fs::symlink(target, &user).unwrap();
+    let offer = home
+        .setup
+        .desktop_offers()
+        .into_iter()
+        .find(|app| app.id == "signal.desktop")
+        .unwrap();
+    assert!(
+        offer.changes[0].preview.contains("becomes a regular file"),
+        "{offer:?}"
+    );
+    home.setup.enable_desktop(&offer).await.unwrap();
+    assert!(!user.is_symlink());
+    assert_eq!(fs::read_to_string(&system).unwrap(), contents);
+
+    home.setup
+        .reset("accessibility", &mut Accept)
+        .await
+        .unwrap();
+    assert_eq!(fs::read_link(&user).unwrap(), target);
+    assert_eq!(fs::read_to_string(&user).unwrap(), contents);
+}
+
+#[tokio::test]
+async fn reset_leaves_a_generated_override_that_the_user_edited() {
+    let home = home(true, true);
+    home.write_system_app(
+        "signal.desktop",
+        "[Desktop Entry]\nName=Signal\nType=Application\nExec=signal-desktop -- %u\n",
+    );
+    let offer = home
+        .setup
+        .desktop_offers()
+        .into_iter()
+        .find(|app| app.id == "signal.desktop")
+        .unwrap();
+    home.setup.enable_desktop(&offer).await.unwrap();
+    let path = home.user_app_path("signal.desktop");
+    let later = fs::read_to_string(&path)
+        .unwrap()
+        .replace("signal-desktop ", "signal-desktop --custom ");
+    fs::write(&path, later).unwrap();
+
+    assert_reset_keeps(&home, &path).await;
+}
+
+#[tokio::test]
+async fn repairing_an_old_generated_override_does_not_back_up_grams_own_flags() {
+    let home = home(true, true);
+    let system = home.write_system_app(
+        "slack.desktop",
+        "[Desktop Entry]\nName=Slack\nType=Application\nExec=slack -- %u\n",
+    );
+    let old = "# gram\n[Desktop Entry]\nName=Slack\nType=Application\nExec=env ACCESSIBILITY_ENABLED=1 slack -- --force-renderer-accessibility %u\n";
+    let override_path = home.write_user_app("slack.desktop", old);
+    let original = fs::read_to_string(&system).unwrap();
+    let offer = home
+        .setup
+        .desktop_offers()
+        .into_iter()
+        .find(|app| app.id == "slack.desktop")
+        .unwrap();
+    assert!(offer.repair);
+    assert!(
+        offer.changes[0]
+            .preview
+            .contains("system launcher this file was generated from"),
+        "{offer:?}"
+    );
+    home.setup.enable_desktop(&offer).await.unwrap();
+    assert!(
+        fs::read_to_string(&override_path)
+            .unwrap()
+            .contains("slack --force-renderer-accessibility -- %u")
+    );
+
+    home.setup
+        .reset("accessibility", &mut Accept)
+        .await
+        .unwrap();
+    assert!(!override_path.exists());
+    assert_eq!(fs::read_to_string(&system).unwrap(), original);
+}
+
+/// A user Slack launcher with an action, and what the released writer made of it.
+fn released_slack_with_action() -> (String, String) {
+    let original = "[Desktop Entry]\nName=Slack\nType=Application\nExec=slack %U\nActions=Help;\n\n[Desktop Action Help]\nName=Help\nExec=xdg-open https://example.org\n";
+    let written = "# gram\n[Desktop Entry]\nName=Slack\nType=Application\nExec=env ACCESSIBILITY_ENABLED=1 slack --force-renderer-accessibility %U\nActions=Help;\n\n[Desktop Action Help]\nName=Help\nExec=env ACCESSIBILITY_ENABLED=1 xdg-open https://example.org --force-renderer-accessibility\n";
+    (original.into(), written.into())
+}
+
+#[tokio::test]
+async fn reset_restores_a_released_override_with_desktop_actions() {
+    let home = home(true, true);
+    let (original, written) = released_slack_with_action();
+    let path = home.write_user_app("slack.desktop", &written);
+    let backup = path.with_file_name("slack.desktop.gram-backup");
+    fs::write(&backup, &original).unwrap();
+
+    home.setup
+        .reset("accessibility", &mut Accept)
+        .await
+        .unwrap();
+    assert_eq!(fs::read_to_string(path).unwrap(), original);
+    assert!(!backup.exists());
+}
+
+#[tokio::test]
+async fn a_released_override_written_through_a_symlink_is_left_alone() {
+    let home = home(true, true);
+    let (original, written) = released_slack_with_action();
+    let path = home.user_app_path("slack.desktop");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    // The released writer edited the target and kept no note of which file it was.
+    let target = home._root.0.join("original.desktop");
+    fs::write(&target, &written).unwrap();
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+    fs::write(path.with_file_name("slack.desktop.gram-backup"), &original).unwrap();
+
+    assert_reset_keeps(&home, &path).await;
+    assert_eq!(fs::read_link(&path).unwrap(), target);
+    assert_eq!(fs::read_to_string(&target).unwrap(), written);
+
+    // Setup does not write through it either.
+    let drifted = written.replace(" --force-renderer-accessibility %U", " %U");
+    fs::write(&target, &drifted).unwrap();
+    let before = launcher_files(&path);
+    let error = home
+        .setup
+        .fix("accessibility", &mut Accept)
+        .await
+        .unwrap_err();
+    assert!(error.contains("symlink"), "{error}");
+    assert_eq!(launcher_files(&path), before);
+    assert_eq!(fs::read_link(&path).unwrap(), target);
+    assert_eq!(fs::read_to_string(&target).unwrap(), drifted);
+}
+
+#[tokio::test]
+async fn resetting_a_regenerated_system_override_does_not_restore_a_deleted_user_launcher() {
+    let home = home(true, true);
+    let user = home.write_user_app(
+        "slack.desktop",
+        "[Desktop Entry]\nName=Slack\nType=Application\nExec=slack --custom %U\n",
+    );
+    home.setup.fix("accessibility", &mut Accept).await.unwrap();
+    fs::remove_file(&user).unwrap();
+    home.setup.fix("accessibility", &mut Accept).await.unwrap();
+    assert!(!fs::read_to_string(&user).unwrap().contains("--custom"));
+
+    home.setup
+        .reset("accessibility", &mut Accept)
+        .await
+        .unwrap();
+    assert!(!user.exists());
+}
+
+#[tokio::test]
+async fn a_launcher_with_grams_flags_but_no_tag_keeps_its_original_backup() {
+    let home = home(true, true);
+    let original =
+        "[Desktop Entry]\nName=Slack\nType=Application\nExec = slack %U\nDBusActivatable=true\n";
+    let user = home.write_user_app("slack.desktop", original);
+    home.setup.fix("accessibility", &mut Accept).await.unwrap();
+    let changed = fs::read_to_string(&user).unwrap();
+    assert!(changed.contains("slack --force-renderer-accessibility %U"));
+    fs::write(
+        &user,
+        changed
+            .replace("# gram\n", "")
+            .replace("DBusActivatable=false", "DBusActivatable=true"),
+    )
+    .unwrap();
+    home.setup.fix("accessibility", &mut Accept).await.unwrap();
+
+    home.setup
+        .reset("accessibility", &mut Accept)
+        .await
+        .unwrap();
+    assert_eq!(fs::read_to_string(user).unwrap(), original);
+}
+
+#[tokio::test]
+async fn desktop_database_failure_does_not_skip_other_accessibility_changes() {
+    let home = home(true, true);
+    let prefs = home._root.0.join("home/.mozilla/firefox/profile/user.js");
+    fs::create_dir_all(prefs.parent().unwrap()).unwrap();
+    fs::write(&prefs, "user_pref(\"accessibility.force_disabled\", 1);\n").unwrap();
+    home.state
+        .fail
+        .lock()
+        .unwrap()
+        .push("refresh-desktop-database".into());
+
+    let error = home
+        .setup
+        .fix("accessibility", &mut Accept)
+        .await
+        .unwrap_err();
+    assert!(error.contains("refresh-desktop-database"));
+    assert!(
+        fs::read_to_string(prefs)
+            .unwrap()
+            .contains("accessibility.force_disabled\", 0")
+    );
+    assert!(
+        events_after(&home)
+            .iter()
+            .any(|event| event == "apply-session")
+    );
+}
+
+const T3_V1: &str = "[Desktop Entry]\nName=T3 Code\nExec=/opt/T3-1.AppImage %U\nType=Application\n";
+
+/// A user launcher that setup has enabled, with the text setup wrote.
+async fn enabled_t3_launcher(home: &Home) -> (PathBuf, String) {
+    let user = home.write_user_app("t3code.desktop", T3_V1);
+    home.setup.fix("accessibility", &mut Accept).await.unwrap();
+    let patched = fs::read_to_string(&user).unwrap();
+    assert!(patched.starts_with("# gram\n"), "{patched}");
+    assert!(patched.contains("ACCESSIBILITY_ENABLED=1"), "{patched}");
+    (user, patched)
+}
+
+async fn assert_reset_leaves(home: &Home, user: &Path, expected: &str) {
+    home.setup
+        .reset("accessibility", &mut Accept)
+        .await
+        .unwrap();
+    assert_eq!(fs::read_to_string(user).unwrap(), expected);
+    for sidecar in ["gram-backup", "gram-source", "gram-written", "gram-kind"] {
+        assert!(
+            !user
+                .with_file_name(format!("t3code.desktop.{sidecar}"))
+                .exists(),
+            "{sidecar}"
+        );
+    }
+}
+
+/// A launcher with every file gram keeps next to it, as bytes.
+fn launcher_files(path: &Path) -> Vec<Option<Vec<u8>>> {
+    let name = path.file_name().unwrap().to_str().unwrap();
+    [
+        "",
+        ".gram-backup",
+        ".gram-source",
+        ".gram-written",
+        ".gram-kind",
+    ]
+    .iter()
+    .map(|suffix| fs::read(path.with_file_name(format!("{name}{suffix}"))).ok())
+    .collect()
+}
+
+/// Reset must change neither the launcher nor gram's saved files, and must say so.
+async fn assert_reset_keeps(home: &Home, user: &Path) -> String {
+    let before = launcher_files(user);
+    let output = reset_output(home).await;
+    assert_eq!(launcher_files(user), before, "{output}");
+    for expected in [
+        format!("Left {} in place", user.display()),
+        "ACCESSIBILITY_ENABLED=1".into(),
+        "--force-renderer-accessibility".into(),
+    ] {
+        assert!(output.contains(&expected), "{expected}: {output}");
+    }
+    output
+}
+
+#[tokio::test]
+async fn reset_leaves_a_launcher_whose_program_an_updater_changed() {
+    for drop_tag in [false, true] {
+        let home = home(true, true);
+        let (user, patched) = enabled_t3_launcher(&home).await;
+        let mut updated = patched.replace("T3-1", "T3-2");
+        if drop_tag {
+            updated = updated.replace("# gram\n", "");
+        }
+        fs::write(&user, updated).unwrap();
+
+        assert_reset_keeps(&home, &user).await;
+    }
+}
+
+#[tokio::test]
+async fn reset_restores_the_update_that_a_repair_saved() {
+    let home = home(true, true);
+    let (user, _) = enabled_t3_launcher(&home).await;
+    // The updater keeps the tag and writes a launcher without the flags.
+    let update = format!("# gram\n{}", T3_V1.replace("T3-1", "T3-2"));
+    fs::write(&user, &update).unwrap();
+    let offer = home
+        .setup
+        .desktop_offers()
+        .into_iter()
+        .find(|app| app.id == "t3code.desktop")
+        .unwrap();
+    assert!(
+        offer.changes[0].preview.contains("replaces its saved copy"),
+        "{offer:?}"
+    );
+    // Without a yes, neither the launcher nor the saved copy changes.
+    let before = launcher_files(&user);
+    home.setup.fix("accessibility", &mut Decline).await.unwrap();
+    assert_eq!(launcher_files(&user), before);
+
+    home.setup.enable_desktop(&offer).await.unwrap();
+    assert_reset_leaves(&home, &user, &update).await;
+}
+
+#[tokio::test]
+async fn a_repair_of_a_launcher_that_kept_settings_leaves_the_saved_copy() {
+    let home = home(true, true);
+    let (user, patched) = enabled_t3_launcher(&home).await;
+    let action = "\n[Desktop Action New]\nName=New\nExec=/opt/T3-1.AppImage --new %U\n";
+    fs::write(&user, format!("{patched}{action}")).unwrap();
+    let saved = launcher_files(&user)[1..].to_vec();
+    let offer = home
+        .setup
+        .desktop_offers()
+        .into_iter()
+        .find(|app| app.id == "t3code.desktop")
+        .unwrap();
+    assert!(
+        offer.changes[0].preview.contains("leaves its saved files"),
+        "{offer:?}"
+    );
+
+    home.setup.enable_desktop(&offer).await.unwrap();
+    assert_eq!(launcher_files(&user)[1..], saved);
+    assert_reset_keeps(&home, &user).await;
+}
+
+#[tokio::test]
+async fn a_symlinked_launcher_alias_needs_one_pass_in_either_direction() {
+    for (alias, target) in [
+        ("t3code.desktop", "com.t3tools.T3Code.desktop"),
+        ("com.t3tools.T3Code.desktop", "t3code.desktop"),
+    ] {
+        let home = home(true, true);
+        let target_path = home.write_user_app(target, T3_V1);
+        let alias_path = home.user_app_path(alias);
+        std::os::unix::fs::symlink(target, &alias_path).unwrap();
+
+        home.setup.fix("accessibility", &mut Accept).await.unwrap();
+        for path in [&alias_path, &target_path] {
+            let patched = fs::read_to_string(path).unwrap();
+            assert!(
+                patched.contains("--force-renderer-accessibility"),
+                "{alias}"
+            );
+        }
+        assert_eq!(
+            home.setup.check("accessibility").await.unwrap(),
+            SetupStatus::Ready { warning: None }
+        );
+
+        home.setup
+            .reset("accessibility", &mut Accept)
+            .await
+            .unwrap();
+        assert_eq!(fs::read_link(&alias_path).unwrap(), Path::new(target));
+        assert!(!target_path.is_symlink());
+        assert_eq!(fs::read_to_string(&target_path).unwrap(), T3_V1);
+    }
+}
+
+#[test]
+fn a_window_class_matches_a_launcher_by_each_of_its_names() {
+    let home = home(true, true);
+    home.write_system_app(
+        "org.acme.Mail.desktop",
+        "[Desktop Entry]\nName=Acme Mail\nType=Application\nExec=/opt/acme/acmemail-bin %U\nStartupWMClass=acme-window\nX-Electron=true\n",
+    );
+    for class in ["ACME-window", "acme mail", "org.acme.mail", "acmemail-bin"] {
+        assert_eq!(
+            home.setup.desktop_for_class(class),
+            Some(("Acme Mail".into(), false)),
+            "{class}"
+        );
+    }
+    for class in ["", "acme", "firefox"] {
+        assert_eq!(home.setup.desktop_for_class(class), None, "{class}");
+    }
+}
+
+#[tokio::test]
+async fn two_launcher_aliases_are_one_app_that_is_ready_after_one_pass() {
+    let home = home(true, true);
+    for file in ["t3code.desktop", "com.t3tools.T3Code.desktop"] {
+        home.write_system_app(
+            file,
+            "[Desktop Entry]\nName=T3 Code\nType=Application\nExec=/opt/T3-1.AppImage %U\nStartupWMClass=t3code\n",
+        );
+    }
+    assert_eq!(
+        home.setup.desktop_for_class("t3code"),
+        Some(("T3 Code".into(), false))
+    );
+    home.setup.fix("accessibility", &mut Accept).await.unwrap();
+    assert_eq!(
+        home.setup.desktop_for_class("t3code"),
+        Some(("T3 Code".into(), true))
+    );
+}
+
+#[test]
+fn an_ambiguous_or_shared_runtime_class_matches_no_app() {
+    let home = home(true, true);
+    for (file, name, program) in [
+        ("one.desktop", "One", "/opt/one/one"),
+        ("two.desktop", "Two", "/opt/two/two"),
+    ] {
+        home.write_system_app(
+            file,
+            &format!(
+                "[Desktop Entry]\nName={name}\nType=Application\nExec={program} %U\nStartupWMClass=shared\nX-Electron=true\n"
+            ),
+        );
+    }
+    home.write_system_app(
+        "notes.desktop",
+        "[Desktop Entry]\nName=Notes\nType=Application\nExec=/usr/bin/electron39 /usr/lib/notes/app.asar\n",
+    );
+    assert_eq!(home.setup.desktop_for_class("shared"), None);
+    assert_eq!(home.setup.desktop_for_class("electron39"), None);
+    assert_eq!(
+        home.setup.desktop_for_class("notes"),
+        Some(("Notes".into(), false))
+    );
+}
+
+/// A home with one system launcher for an unknown type-2 AppImage.
+fn home_with_unknown_appimage(inspector: impl Into<PathBuf>) -> Home {
+    let mut home = home(true, true);
+    home.setup = home.setup.with_appimage_inspector(inspector);
+    let image = home.fake_appimage("AcmeMail.AppImage", b"\x7fELF\x02\x01\x01\x00AI\x02\x00");
+    home.write_system_app(
+        "acme.desktop",
+        &format!(
+            "[Desktop Entry]\nName=Acme Mail\nType=Application\nExec=\"{}\" %U\n",
+            image.display()
+        ),
+    );
+    home
+}
+
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name)
+}
+
+#[tokio::test]
+async fn an_unknown_appimage_with_electron_files_is_offered() {
+    let home = home_with_unknown_appimage(fixture("inspector-electron.sh"));
+    assert!(
+        home.setup
+            .desktop_offers()
+            .iter()
+            .any(|app| app.id == "acme.desktop")
+    );
+}
+
+#[tokio::test]
+async fn an_unknown_appimage_is_skipped_when_it_cannot_be_inspected() {
+    for inspector in [fixture("no-such-inspector"), fixture("inspector-fails.sh")] {
+        let home = home_with_unknown_appimage(&inspector);
+        assert!(
+            home.setup
+                .desktop_offers()
+                .iter()
+                .all(|app| app.id != "acme.desktop"),
+            "{inspector:?}"
+        );
+        let SetupStatus::NeedsFix { guidance } = home.setup.check("accessibility").await.unwrap()
+        else {
+            panic!("Slack still needs its change");
+        };
+        assert!(!guidance.contains("Acme Mail"), "{guidance}");
+        home.setup.fix("accessibility", &mut Accept).await.unwrap();
+        assert!(home.user_app_path("slack.desktop").exists());
+        assert!(!home.user_app_path("acme.desktop").exists());
+        assert_eq!(
+            home.setup.check("accessibility").await.unwrap(),
+            SetupStatus::Ready { warning: None }
+        );
+    }
+}
+
+#[tokio::test]
+async fn password_managers_are_never_offered_or_changed() {
+    let home = home(true, true);
+    // Each entry is recognizable by one of its desktop ID, name, window class or program.
+    let managers = [
+        ("1password.desktop", "Vault A", "", "/opt/a/vault-a"),
+        ("vault-b.desktop", "Vault B", "Bitwarden", "/opt/b/vault-b"),
+        ("vault-c.desktop", "Vault C", "", "/opt/c/proton-pass"),
+        (
+            "vault-d.desktop",
+            "Vault D",
+            "",
+            "\"/opt/d/Enpass-6.9.AppImage\"",
+        ),
+        (
+            "com.dashlane.Dashlane.desktop",
+            "Vault E",
+            "",
+            "/opt/e/vault-e",
+        ),
+        ("vault-f.desktop", "KeePassXC", "", "/opt/f/vault-f"),
+        (
+            "org.keepassxc.KeePassXC.desktop",
+            "Vault G",
+            "",
+            "/opt/g/vault-g",
+        ),
+    ];
+    for (file, name, class, program) in managers {
+        home.write_system_app(
+            file,
+            &format!(
+                "[Desktop Entry]\nName={name}\nType=Application\nExec={program} %U\nStartupWMClass={class}\nX-Electron=true\n"
+            ),
+        );
+    }
+    // A name that only contains a manager's name inside a word is another app.
+    home.write_system_app(
+        "openpass.desktop",
+        "[Desktop Entry]\nName=OpenPass\nType=Application\nExec=/opt/openpass/openpass %U\nX-Electron=true\n",
+    );
+
+    let offered: Vec<_> = home
+        .setup
+        .desktop_offers()
+        .into_iter()
+        .map(|app| app.id)
+        .collect();
+    assert_eq!(offered, ["openpass.desktop", "slack.desktop"]);
+    assert_eq!(home.setup.desktop_for_class("Bitwarden"), None);
+    // `Accept` is what `gram setup --yes` answers with.
+    home.setup.fix("accessibility", &mut Accept).await.unwrap();
+    for (file, ..) in managers {
+        assert!(!home.user_app_path(file).exists(), "{file}");
+    }
+    assert!(home.user_app_path("openpass.desktop").exists());
+}
+
+#[tokio::test]
+async fn reset_still_restores_a_password_manager_launcher_gram_recorded() {
+    let home = home(true, true);
+    let original = "[Desktop Entry]\nName=1Password\nType=Application\nExec=1password %U\n";
+    let written = "# gram\n[Desktop Entry]\nName=1Password\nType=Application\nExec=env ACCESSIBILITY_ENABLED=1 1password --force-renderer-accessibility %U\n";
+    let user = home.write_user_app("1password.desktop", written);
+    for (suffix, contents) in [
+        ("gram-backup", original),
+        ("gram-written", written),
+        ("gram-kind", "file"),
+    ] {
+        fs::write(
+            user.with_file_name(format!("1password.desktop.{suffix}")),
+            contents,
+        )
+        .unwrap();
+    }
+
+    home.setup
+        .reset("accessibility", &mut Accept)
+        .await
+        .unwrap();
+    assert_eq!(fs::read_to_string(user).unwrap(), original);
+}
+
+#[tokio::test]
+async fn reset_leaves_a_launcher_with_a_later_action_of_its_own() {
+    let home = home(true, true);
+    let (user, patched) = enabled_t3_launcher(&home).await;
+    let action = "\n[Desktop Action New]\nName=New\nExec=env ACCESSIBILITY_ENABLED=1 /opt/T3-1.AppImage --force-renderer-accessibility --new %U\n";
+    fs::write(&user, format!("{patched}{action}")).unwrap();
+
+    assert_reset_keeps(&home, &user).await;
+}
+
+#[tokio::test]
+async fn reset_leaves_dbus_activation_that_an_updater_added_before_a_repair() {
+    for drop_tag in [false, true] {
+        let home = home(true, true);
+        let (user, patched) = enabled_t3_launcher(&home).await;
+        let mut updated = format!("{patched}DBusActivatable=true\n");
+        if drop_tag {
+            updated = updated.replace("# gram\n", "");
+        }
+        fs::write(&user, updated).unwrap();
+        home.setup.fix("accessibility", &mut Accept).await.unwrap();
+
+        let output = assert_reset_keeps(&home, &user).await;
+        assert!(output.contains("DBusActivatable"), "{output}");
+    }
+}
+
+#[tokio::test]
+async fn reset_remembers_the_first_edit_through_a_partial_repair() {
+    let home = home(true, true);
+    let (user, patched) = enabled_t3_launcher(&home).await;
+    // The variable goes, gram's flag stays.
+    fs::write(&user, patched.replace("env ACCESSIBILITY_ENABLED=1 ", "")).unwrap();
+    home.setup.fix("accessibility", &mut Accept).await.unwrap();
+
+    assert_reset_leaves(&home, &user, T3_V1).await;
+}
+
+#[tokio::test]
+async fn a_quoted_env_assignment_does_not_hide_a_password_manager() {
+    let home = home(true, true);
+    home.write_system_app(
+        "vault.desktop",
+        "[Desktop Entry]\nName=Vault\nType=Application\nExec=env \"FOO=two words\" /opt/1password %U\nX-Electron=true\n",
+    );
+    assert!(
+        home.setup
+            .desktop_offers()
+            .iter()
+            .all(|app| app.id != "vault.desktop")
+    );
+    assert_eq!(home.setup.desktop_for_class("1password"), None);
+    home.setup.fix("accessibility", &mut Accept).await.unwrap();
+    assert!(!home.user_app_path("vault.desktop").exists());
+}
+
+#[tokio::test]
+async fn a_quoted_disabled_variable_is_not_ready_and_other_quoting_is_kept() {
+    for quoted in [
+        "\"ACCESSIBILITY_ENABLED=0\"",
+        "'ACCESSIBILITY_ENABLED=0'",
+        "ACCESSIBILITY_ENABLED=\"0\"",
+    ] {
+        let home = home(true, true);
+        let original = format!(
+            "[Desktop Entry]\nName=Acme\nType=Application\nExec=env ACCESSIBILITY_ENABLED=1 \"FOO=two words\" {quoted} \"/opt/Acme App/acme\" \"--title=a \\\\$b\" --force-renderer-accessibility %U\nX-Electron=true\n"
+        );
+        let user = home.write_user_app("acme.desktop", &original);
+        assert_eq!(
+            home.setup.desktop_for_class("acme"),
+            Some(("Acme".into(), false)),
+            "{quoted}"
+        );
+
+        home.setup.fix("accessibility", &mut Accept).await.unwrap();
+        let patched = fs::read_to_string(&user).unwrap();
+        assert!(
+            patched.contains("Exec=env ACCESSIBILITY_ENABLED=1 \"FOO=two words\" \"/opt/Acme App/acme\" \"--title=a \\\\$b\" --force-renderer-accessibility %U\n"),
+            "{patched}"
+        );
+        assert_eq!(
+            home.setup.desktop_for_class("acme"),
+            Some(("Acme".into(), true))
+        );
+
+        home.setup
+            .reset("accessibility", &mut Accept)
+            .await
+            .unwrap();
+        assert_eq!(fs::read_to_string(&user).unwrap(), original);
+    }
+}
+
+/// Run `gram reset` and return what it printed.
+async fn reset_output(home: &Home) -> String {
+    let mut consent = TerminalConsent {
+        yes: true,
+        ask_own: true,
+        input: Cursor::new(Vec::new()),
+        output: Vec::new(),
+    };
+    home.setup
+        .reset("accessibility", &mut consent)
+        .await
+        .unwrap();
+    String::from_utf8(consent.output).unwrap()
+}
+
+const SYSTEM_SLACK: &str =
+    "[Desktop Entry]\nName=Slack\nType=Application\nExec=/usr/bin/slack %U\n";
+
+#[tokio::test]
+async fn reset_leaves_a_launcher_that_only_has_a_gram_comment() {
+    // With and without a system launcher of the same name.
+    for system in [false, true] {
+        let home = home(true, true);
+        if system {
+            home.write_system_app("mine.desktop", SYSTEM_SLACK);
+        }
+        let comment = format!("# gram\n{SYSTEM_SLACK}");
+        let user = home.write_user_app("mine.desktop", &comment);
+
+        let output = reset_output(&home).await;
+        assert_eq!(fs::read_to_string(&user).unwrap(), comment);
+        assert!(!output.contains("mine.desktop"), "{output}");
+    }
+}
+
+#[tokio::test]
+async fn reset_skips_an_unreadable_launcher_that_is_not_grams() {
+    let home = home(true, true);
+    let other = home.write_user_app("other.desktop", "");
+    fs::write(&other, b"[Desktop Entry]\nName=\xff\n").unwrap();
+
+    reset_output(&home).await;
+    assert!(other.exists());
+}
+
+#[tokio::test]
+async fn reset_restores_a_launcher_that_had_its_own_gram_comment_before_setup() {
+    let home = home(true, true);
+    let original = format!("# gram\n{SYSTEM_SLACK}");
+    let user = home.write_user_app("slack.desktop", &original);
+    home.setup.fix("accessibility", &mut Accept).await.unwrap();
+
+    reset_output(&home).await;
+    assert_eq!(fs::read_to_string(&user).unwrap(), original);
+}
+
+#[tokio::test]
+async fn reset_removes_an_old_generated_override_only_when_it_matches_the_system_launcher() {
+    // What gram wrote before it kept any copy or record.
+    let old = "# gram\n[Desktop Entry]\nName=Slack\nType=Application\nExec=env ACCESSIBILITY_ENABLED=1 /usr/bin/slack --force-renderer-accessibility %U\n";
+    for (system, removed) in [
+        (Some(SYSTEM_SLACK.to_owned()), true),
+        (Some(SYSTEM_SLACK.replace("%U", "--new %U")), false),
+        (None, false),
+        // The released writer also copied a system launcher that already had them.
+        (Some(old.trim_start_matches("# gram\n").to_owned()), true),
+    ] {
+        let home = home(true, true);
+        fs::remove_file(home._root.0.join("applications/slack.desktop")).unwrap();
+        if let Some(system) = &system {
+            home.write_system_app("slack.desktop", system);
+        }
+        let user = home.write_user_app("slack.desktop", old);
+
+        let output = reset_output(&home).await;
+        if removed {
+            assert!(!user.exists(), "{system:?}");
+        } else {
+            assert_eq!(fs::read_to_string(&user).unwrap(), old, "{system:?}");
+            assert!(output.contains("Left "), "{system:?}: {output}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn chained_launcher_aliases_need_one_click_and_reset_restores_both_links() {
+    // The chain ends outside the launcher directory, or at another launcher in it.
+    for end in ["../../elsewhere/t3.desktop", "z-t3.desktop"] {
+        let home = home(true, true);
+        let original = format!("{T3_V1}X-Electron=true\n");
+        let last = home.user_app_path(end);
+        fs::create_dir_all(home.user_app_path("")).unwrap();
+        fs::create_dir_all(last.parent().unwrap()).unwrap();
+        fs::write(&last, &original).unwrap();
+        let links = [
+            ("t3code.desktop", "com.t3tools.T3Code.desktop"),
+            ("com.t3tools.T3Code.desktop", end),
+        ];
+        for (link, target) in links {
+            std::os::unix::fs::symlink(target, home.user_app_path(link)).unwrap();
+        }
+        let offer = home
+            .setup
+            .desktop_offers()
+            .into_iter()
+            .find(|app| app.name == "T3 Code")
+            .unwrap();
+
+        home.setup.enable_desktop(&offer).await.unwrap();
+        assert!(
+            home.setup
+                .desktop_offers()
+                .iter()
+                .all(|app| app.name != "T3 Code"),
+            "{end}"
+        );
+
+        home.setup
+            .reset("accessibility", &mut Accept)
+            .await
+            .unwrap();
+        for (link, target) in links {
+            assert_eq!(
+                fs::read_link(home.user_app_path(link)).unwrap(),
+                Path::new(target),
+                "{end}"
+            );
+        }
+        assert_eq!(fs::read_to_string(&last).unwrap(), original, "{end}");
+    }
+}
+
+const SLACK_DBUS: &str =
+    "[Desktop Entry]\nName=Slack\nType=Application\nExec=slack %U\nDBusActivatable=true\n";
+
+async fn enabled_slack(home: &Home, original: &str) -> (PathBuf, String) {
+    let path = home.write_user_app("slack.desktop", original);
+    let offer = home
+        .setup
+        .desktop_offers()
+        .into_iter()
+        .find(|app| app.id == "slack.desktop")
+        .unwrap();
+    home.setup.enable_desktop(&offer).await.unwrap();
+    let patched = fs::read_to_string(&path).unwrap();
+    (path, patched)
+}
+
+#[tokio::test]
+async fn reset_leaves_a_replaced_variable_after_a_path_update() {
+    let home = home(true, true);
+    let original = "[Desktop Entry]\nName=Slack\nType=Application\nExec=env ACCESSIBILITY_ENABLED=1 \"ACCESSIBILITY_ENABLED=0\" slack --force-renderer-accessibility %U\n";
+    let (path, patched) = enabled_slack(&home, original).await;
+    fs::write(&path, patched.replace(" slack ", " /opt/slack ")).unwrap();
+
+    assert_reset_keeps(&home, &path).await;
+}
+
+#[tokio::test]
+async fn reset_names_dbus_activation_left_off_after_exec_and_tag_drift() {
+    let home = home(true, true);
+    let (path, patched) = enabled_slack(&home, SLACK_DBUS).await;
+    let drifted = SLACK_DBUS.replace("DBusActivatable=true", "DBusActivatable=false");
+    fs::write(&path, &drifted).unwrap();
+
+    let output = assert_reset_keeps(&home, &path).await;
+    assert!(
+        output.contains("gram's record shows it changed true to false"),
+        "{output}"
+    );
+
+    // A repair must not take the drifted file for the original. It brings back what
+    // gram wrote, so reset can restore the real original.
+    home.setup.fix("accessibility", &mut Accept).await.unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), patched);
+    home.setup
+        .reset("accessibility", &mut Accept)
+        .await
+        .unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), SLACK_DBUS);
+}
+
+#[tokio::test]
+async fn reset_leaves_everything_when_the_written_record_is_damaged() {
+    for unreadable in [false, true] {
+        let home = home(true, true);
+        let (path, patched) = enabled_slack(&home, SLACK_DBUS).await;
+        let record = path.with_file_name("slack.desktop.gram-written");
+        assert_eq!(fs::read_to_string(&record).unwrap(), patched);
+        if unreadable {
+            fs::remove_file(&record).unwrap();
+            fs::create_dir(&record).unwrap();
+        } else {
+            let damaged = patched.replace("DBusActivatable=false", "DBusActivatable=unknown");
+            fs::write(&record, damaged).unwrap();
+        }
+
+        let output = assert_reset_keeps(&home, &path).await;
+        assert_eq!(
+            output.contains("cannot read its record"),
+            unreadable,
+            "{output}"
+        );
+        assert!(record.exists());
+    }
+}
+
+#[tokio::test]
+async fn reset_leaves_a_later_dbus_change_to_a_launcher_without_a_record() {
+    let home = home(true, true);
+    let path = home.write_user_app("slack.desktop", SLACK_DBUS);
+    fs::write(path.with_file_name("slack.desktop.gram-backup"), SLACK_DBUS).unwrap();
+    // Released versions left DBusActivatable alone, so this false is someone else's.
+    let current = "# gram\n[Desktop Entry]\nName=Slack\nType=Application\nExec=env ACCESSIBILITY_ENABLED=1 slack --force-renderer-accessibility %U\nDBusActivatable=false\n";
+    fs::write(&path, current).unwrap();
+
+    assert_reset_keeps(&home, &path).await;
+}
+
+#[tokio::test]
+async fn reset_leaves_an_ambiguous_override_with_an_extra_argument() {
+    let home = home(true, true);
+    home.write_system_app(
+        "slack.desktop",
+        "[Desktop Entry]\nName=Slack\nType=Application\nExec=slack -- %U\n",
+    );
+    let current = "# gram\n[Desktop Entry]\nName=Slack\nType=Application\nExec=env ACCESSIBILITY_ENABLED=1 slack --force-renderer-accessibility -- --force-renderer-accessibility %U\n";
+    let path = home.write_user_app("slack.desktop", current);
+
+    assert_reset_keeps(&home, &path).await;
+}
+
+#[tokio::test]
+async fn reset_restores_the_first_released_slack_override_exactly() {
+    let home = home(true, true);
+    let original =
+        "[Desktop Entry]\nName=Slack\nType=Application\nExec=slack \"--title=a  b\" %U\n";
+    let path = home.write_user_app("slack.desktop", original);
+    fs::write(path.with_file_name("slack.desktop.gram-backup"), original).unwrap();
+    // The first writer split at every space, also inside quotes.
+    fs::write(
+        &path,
+        "# gram\n[Desktop Entry]\nName=Slack\nType=Application\nExec=env ACCESSIBILITY_ENABLED=1 slack \"--title=a b\" --force-renderer-accessibility %U\n",
+    )
+    .unwrap();
+
+    home.setup
+        .reset("accessibility", &mut Accept)
+        .await
+        .unwrap();
+    assert_eq!(fs::read_to_string(path).unwrap(), original);
+}
+
+#[tokio::test]
+async fn reset_removes_a_released_override_that_was_backed_up_as_its_own_original() {
+    let home = home(true, true);
+    home.write_system_app("slack.desktop", SYSTEM_SLACK);
+    let old = "# gram\n[Desktop Entry]\nName=Slack\nType=Application\nExec=env ACCESSIBILITY_ENABLED=1 /usr/bin/slack --force-renderer-accessibility %U\n";
+    let path = home.write_user_app("slack.desktop", old);
+    let backup = path.with_file_name("slack.desktop.gram-backup");
+    fs::write(&backup, old).unwrap();
+
+    home.setup
+        .reset("accessibility", &mut Accept)
+        .await
+        .unwrap();
+    assert!(!path.exists());
+    assert!(!backup.exists());
+}
+
+#[tokio::test]
+async fn reset_leaves_a_launcher_whose_saved_original_is_missing() {
+    let home = home(true, true);
+    let (path, _) = enabled_slack(&home, SLACK_DBUS).await;
+    fs::remove_file(path.with_file_name("slack.desktop.gram-backup")).unwrap();
+
+    let output = assert_reset_keeps(&home, &path).await;
+    assert!(
+        output.contains("saved copy of the original is missing"),
+        "{output}"
+    );
+}
+
+#[tokio::test]
+async fn reset_keeps_the_saved_files_of_a_deleted_override() {
+    let home = home(true, true);
+    let (path, _) = enabled_slack(&home, SLACK_DBUS).await;
+    fs::remove_file(&path).unwrap();
+    let before = launcher_files(&path);
+
+    let output = reset_output(&home).await;
+    assert_eq!(launcher_files(&path), before);
+    assert!(output.contains("is gone"), "{output}");
+}
+
+#[tokio::test]
+async fn a_symlink_swapped_in_after_setup_is_neither_followed_nor_written_through() {
+    let home = home(true, true);
+    let (path, patched) = enabled_slack(&home, SLACK_DBUS).await;
+    // Another file with exactly the bytes gram wrote.
+    let other = home._root.0.join("other.desktop");
+    fs::write(&other, &patched).unwrap();
+    fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink(&other, &path).unwrap();
+
+    let output = assert_reset_keeps(&home, &path).await;
+    assert!(output.contains("symlink"), "{output}");
+    assert_eq!(fs::read_link(&path).unwrap(), other);
+    assert_eq!(fs::read_to_string(&other).unwrap(), patched);
+
+    // A repair of a link to a file that still has settings refuses.
+    let partial = patched.replace(" --force-renderer-accessibility", "");
+    fs::write(&other, &partial).unwrap();
+    let before = launcher_files(&path);
+    let error = home
+        .setup
+        .fix("accessibility", &mut Accept)
+        .await
+        .unwrap_err();
+    assert!(error.contains("symlink"), "{error}");
+    assert_eq!(launcher_files(&path), before);
+    assert_eq!(fs::read_to_string(&other).unwrap(), partial);
+
+    // A link to a clean file becomes the saved original, and reset puts the link back.
+    fs::write(&other, SLACK_DBUS).unwrap();
+    home.setup.fix("accessibility", &mut Accept).await.unwrap();
+    assert!(!path.is_symlink());
+    assert_eq!(fs::read_to_string(&other).unwrap(), SLACK_DBUS);
+    home.setup
+        .reset("accessibility", &mut Accept)
+        .await
+        .unwrap();
+    assert_eq!(fs::read_link(&path).unwrap(), other);
+    assert_eq!(fs::read_to_string(&other).unwrap(), SLACK_DBUS);
+}
+
+#[tokio::test]
+async fn reset_never_deletes_a_launcher_whose_saved_symlink_or_kind_is_lost() {
+    for lost in ["gram-backup", "gram-kind"] {
+        let home = home(true, true);
+        let target = home._root.0.join("mine.desktop");
+        fs::write(&target, SLACK_DBUS).unwrap();
+        let path = home.user_app_path("slack.desktop");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        home.setup.fix("accessibility", &mut Accept).await.unwrap();
+        let kind = path.with_file_name("slack.desktop.gram-kind");
+        assert_eq!(fs::read_to_string(kind).unwrap(), "symlink");
+        fs::remove_file(path.with_file_name(format!("slack.desktop.{lost}"))).unwrap();
+
+        assert_reset_keeps(&home, &path).await;
+        assert!(path.is_file(), "{lost}");
+        assert!(path.with_file_name("slack.desktop.gram-source").is_file());
+    }
+}
+
+#[tokio::test]
+async fn the_released_writers_are_matched_by_their_own_output_and_launchers() {
+    // Already disabled variable and present flag: the writer added only its tag.
+    let original = "[Desktop Entry]\nName=Slack\nType=Application\nExec=env ACCESSIBILITY_ENABLED=0 slack --force-renderer-accessibility %U\n";
+    let written = format!("# gram\n{original}");
+    // A launcher outside the released list gets no match for the same shape.
+    for (file, restored) in [("slack.desktop", true), ("acme-electron.desktop", false)] {
+        let home = home(true, true);
+        let path = home.write_user_app(file, &written);
+        fs::write(path.with_file_name(format!("{file}.gram-backup")), original).unwrap();
+        if restored {
+            home.setup
+                .reset("accessibility", &mut Accept)
+                .await
+                .unwrap();
+            assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        } else {
+            assert_reset_keeps(&home, &path).await;
+        }
+    }
+    // Nor does a hidden launcher, which the second released writer never touched.
+    let home = home(true, true);
+    let hidden = SYSTEM_SLACK.replace("Name=Slack", "Name=Slack\nHidden=true");
+    home.write_system_app("discord.desktop", &hidden);
+    let current = format!("# gram\n{hidden}").replace(
+        "Exec=/usr/bin/slack %U",
+        "Exec=env ACCESSIBILITY_ENABLED=1 /usr/bin/slack --force-renderer-accessibility %U",
+    );
+    let path = home.write_user_app("discord.desktop", &current);
+    assert_reset_keeps(&home, &path).await;
+}
+
+#[tokio::test]
+async fn repairing_a_changed_launcher_without_saved_files_creates_no_original() {
+    let home = home(true, true);
+    // An older override that was edited since, with the flag gone.
+    let changed = "# gram\n[Desktop Entry]\nName=Slack\nType=Application\nExec=env ACCESSIBILITY_ENABLED=1 slack --mine %U\n";
+    let path = home.write_user_app("slack.desktop", changed);
+    let offer = home
+        .setup
+        .desktop_offers()
+        .into_iter()
+        .find(|app| app.id == "slack.desktop")
+        .unwrap();
+    assert!(
+        offer.changes[0].preview.contains("leaves its saved files"),
+        "{offer:?}"
+    );
+
+    home.setup.enable_desktop(&offer).await.unwrap();
+    assert!(
+        fs::read_to_string(&path)
+            .unwrap()
+            .contains("--force-renderer-accessibility")
+    );
+    assert_eq!(launcher_files(&path)[1..], [None, None, None, None]);
+    assert_reset_keeps(&home, &path).await;
+}
+
+#[tokio::test]
+async fn a_plan_that_changes_while_it_is_shown_is_asked_again() {
+    let home = home(true, true);
+    let (path, patched) = enabled_slack(&home, SLACK_DBUS).await;
+    // A clean update: the plan is to save it as the new original.
+    let update = SLACK_DBUS.replace("Name=Slack", "Name=Slack 2");
+    fs::write(&path, &update).unwrap();
+    let saved = launcher_files(&path)[1..].to_vec();
+    let drifted = patched.replace(" --force-renderer-accessibility", "");
+
+    let asked = Mutex::new(Vec::new());
+    let mut consent = |change: PlannedChange| {
+        if change.path.as_deref() != Some(path.as_path()) {
+            return true;
+        }
+        let mut asked = asked.lock().unwrap();
+        asked.push(change.preview);
+        if asked.len() == 1 {
+            // The launcher changes while the first question is open.
+            fs::write(&path, &drifted).unwrap();
+            true
+        } else {
+            false
+        }
+    };
+    home.setup.fix("accessibility", &mut consent).await.unwrap();
+
+    let asked = asked.into_inner().unwrap();
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert!(asked[0].contains("replaces its saved copy"), "{asked:?}");
+    assert!(asked[1].contains("leaves its saved files"), "{asked:?}");
+    assert_eq!(fs::read_to_string(&path).unwrap(), drifted);
+    assert_eq!(launcher_files(&path)[1..], saved);
+}
+
+#[tokio::test]
+async fn the_notice_claims_a_dbus_change_only_from_grams_record() {
+    let home = home(true, true);
+    let path = home.write_user_app("slack.desktop", SLACK_DBUS);
+    fs::write(path.with_file_name("slack.desktop.gram-backup"), SLACK_DBUS).unwrap();
+    // No record, so nothing shows that gram wrote this false.
+    let current = "# gram\n[Desktop Entry]\nName=Slack\nType=Application\nExec=env ACCESSIBILITY_ENABLED=1 slack --force-renderer-accessibility %U\nDBusActivatable=false\n";
+    fs::write(&path, current).unwrap();
+
+    let output = assert_reset_keeps(&home, &path).await;
+    assert!(!output.contains("changed true to false"), "{output}");
+    for expected in [
+        "DBusActivatable",
+        "compare before you edit",
+        "slack.desktop.gram-backup",
+    ] {
+        assert!(output.contains(expected), "{expected}: {output}");
+    }
+}
+
+#[tokio::test]
+async fn reset_keeps_a_password_manager_override_without_a_gram_record() {
+    let home = home(true, true);
+    let original = "[Desktop Entry]\nName=1Password\nType=Application\nExec=1password %U\n";
+    // The shape gram writes, but no released version wrote this app.
+    let user = home.write_user_app(
+        "1password.desktop",
+        "# gram\n[Desktop Entry]\nName=1Password\nType=Application\nExec=env ACCESSIBILITY_ENABLED=1 1password --force-renderer-accessibility %U\n",
+    );
+    fs::write(
+        user.with_file_name("1password.desktop.gram-backup"),
+        original,
+    )
+    .unwrap();
+
+    assert_reset_keeps(&home, &user).await;
 }
 
 fn events_after(home: &Home) -> Vec<String> {

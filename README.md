@@ -11,6 +11,7 @@
 - **Review** (`Super+Shift+.` by default) — Walks through proposed Corrections one step at a time while focus stays in your text field.
 - **Rewrite** (`Super+Alt+.` by default) — Rewrites a selected passage in a chosen **Tone** (`Concise`, `Friendly`, or `Formal`) using a local model (`llama-server`) or your configured AI **Provider**.
 - **Always-on** *(opt-in, off by default)* — Watches the focused field and flags Corrections when you pause typing without changing text until you trigger gram.
+- **Text access for apps** — Finds supported Electron and Chromium app launchers. If gram cannot reach one of these apps, it points you to **Settings → Setup** to enable or restore Text access. Setup skips launcher changes for known password managers, but [shared Electron settings can still apply](docs/chromium-electron.md#setup-finds-app-launchers). `gram reset` restores a launcher only if nothing changed it since gram wrote it; after an app update it [may ask you to remove two settings by hand](docs/chromium-electron.md#what-reset-does-with-a-launcher).
 - **Privacy by default** — Password fields are never read in any app, apps on your **Blocklist** are never touched, **Protected text** (names, numbers, URLs, emails, code, Markdown marks, and your **Dictionary**) is never altered, and ONNX Runtime telemetry is hard-disabled at process startup.
 
 The three global shortcuts (Fix, Review and Rewrite) default to the keys shown above. Change them in Settings → General. Restore the defaults there, or with `gram reset`, which removes your custom shortcuts after it asks. Custom shortcuts are written to the `[hotkeys]` table of `config.toml`. See [`docs/config.md`](docs/config.md#shortcuts-hotkeys).
@@ -61,8 +62,8 @@ See [`docs/onboarding.md`](docs/onboarding.md) for full prerequisites (Arch/Omar
 | `gram trigger rewrite` | Trigger **Rewrite** on the current selection |
 | `gram settings` | Open the Settings window |
 | `gram mute` | Toggle feedback sounds in `config.toml` |
-| `gram setup [--yes]` | Run consent-gated platform setup (hotkeys, fcitx5 add-on, Text access) |
-| `gram doctor` | Check setup status without modifying anything |
+| `gram setup [--yes]` | Run consent-gated platform setup (hotkeys, fcitx5 add-on, Text access, app launchers) |
+| `gram doctor` | Check setup status without modifying anything, including detected app launchers |
 | `gram report` | Print a privacy-safe diagnostic report (config summary, recent backends/logs) |
 | `gram reset [--purge] [--yes]` | Undo platform setup changes, remove custom shortcuts (and optionally purge local data) |
 | `gram version` / `gram licenses` | Print version or third-party license notices |
@@ -86,7 +87,7 @@ See [`docs/onboarding.md`](docs/onboarding.md) for full prerequisites (Arch/Omar
 crates/
 ├── gram/           # CLI entry point, daemon loop, config watcher, providers (local llama-server, OpenAI, Anthropic, OpenCode), setup & report
 ├── gram-core/      # Platform-free state machine, CorrectionPipeline, Protected text guards, Review/Rewrite/Always-on logic, PlatformAdapter trait
-├── gram-linux/     # Linux PlatformAdapter: AT-SPI2 Text access, Chromium/Electron support, Hyprland geometry, fcitx5 D-Bus bridge, keyring, setup
+├── gram-linux/     # Linux PlatformAdapter: AT-SPI2 Text access, Chromium/Electron support, dynamic app launcher setup, Hyprland geometry, fcitx5 D-Bus bridge, keyring, setup
 ├── gram-shell/     # Rune field-edge surfaces (status indicator, Review/Rewrite/change cards) and Settings window
 └── gram-spelling/  # Fast local SymSpell dictionary engine and bundled frequency/word data
 addon/              # Thin C++17 fcitx5 module that reports focused input context and catches requested keys over D-Bus

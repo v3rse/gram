@@ -210,6 +210,9 @@ pub struct SettingsInfo {
     /// File and session changes the Setup page is showing. The last one with `needs_yes`
     /// waits for Allow or Not now.
     pub setup_changes: Vec<ShownChange>,
+    /// App launcher changes the user can approve independently of the full setup.
+    pub desktop_setup: Vec<gram_core::DesktopSetupApp>,
+    pub desktop_setup_result: Option<Result<String, String>>,
     pub rewrite: RewriteView,
     /// A newer build passed the signature check. Nothing is installed until the user clicks.
     pub available_update: Option<AvailableUpdate>,
@@ -245,6 +248,7 @@ pub struct ShownChange {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SetupAction {
     Fix(String),
+    EnableTextAccess(gram_core::DesktopSetupApp),
     Advance,
     Back,
     /// `seq` is the prompt that was on screen when the button was drawn.
@@ -1512,6 +1516,8 @@ pub(super) mod tests {
                 open_apps: None,
                 setup: SetupView::default(),
                 setup_changes: Vec::new(),
+                desktop_setup: Vec::new(),
+                desktop_setup_result: None,
                 rewrite: RewriteView::default(),
                 available_update: None,
                 hotkeys_error: None,

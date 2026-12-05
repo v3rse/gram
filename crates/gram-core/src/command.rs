@@ -1661,7 +1661,26 @@ async fn prepare_field(
     config: Config,
     log: FlowLog<'_>,
 ) -> Result<JobResult, SurfaceError> {
-    match focused_field(platform, &config).await? {
+    let focused = focused_field(platform, &config).await;
+    if matches!(
+        focused,
+        Ok(Focused::NoField) | Err(SurfaceError::Platform(PlatformError::NeedsRestart))
+    ) && let Some(support) = platform.text_access_app().await
+    {
+        let notice = if config.blocks(&support.app.id) {
+            log.refused(Kind::BlockedApp);
+            Notice::OffIn(friendly_app_name(&support.app.name))
+        } else {
+            log.refused(Kind::Platform(PlatformError::NoField));
+            if support.launcher_ready {
+                Notice::RestartApp(support.app.name)
+            } else {
+                Notice::EnableTextAccess(support.app.name)
+            }
+        };
+        return Ok(JobResult::Done(notice_state(notice)));
+    }
+    match focused? {
         Focused::Field(field) => Ok(JobResult::FieldFound(field)),
         Focused::Blocked(app) => {
             log.refused(Kind::BlockedApp);
