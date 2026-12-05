@@ -10,7 +10,7 @@
 - **Apply-and-undo** (`Super+.`) — Applies Corrections in place, including across paragraphs in supported Chromium and Electron editors. One undo reverts the batch.
 - **Review** (`Super+Shift+.`) — Walks through proposed Corrections one step at a time while focus stays in your text field.
 - **Rewrite** (`Super+Alt+.`) — Rewrites a selected passage in a chosen **Tone** (`Concise`, `Friendly`, or `Formal`) using a local model (`llama-server`) or your configured AI **Provider**.
-- **Always-on** *(opt-in, off by default)* — Watches the focused field and flags Corrections when you pause typing without changing text until you trigger gram. After a provider rate-limits an Always-on check, gram skips checks for 30 seconds.
+- **Always-on** *(opt-in, off by default)* — Watches the focused field and flags Corrections when you pause typing without changing text until you trigger gram. After a rate-limited Always-on check, gram skips checks for 30 seconds for the source that returned the rate limit (the Correction engine, or its Rewrite provider, model and endpoint).
 - **Privacy by default** — Password fields are never read in any app, apps on your **Blocklist** are never touched, **Protected text** (names, numbers, URLs, emails, code, Markdown marks, embedded-object placeholders (`U+FFFC`), and your **Dictionary**) is never altered, and ONNX Runtime telemetry is hard-disabled at process startup.
 
 ## Quick Start

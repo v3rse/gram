@@ -28,7 +28,7 @@ pause_ms = 700       # 500, 700 or 1200; anything else is an error
 
 Settings → Dictionary adds and removes `dictionary` words (one word each, stored lowercase). Settings → Privacy edits `blocklist`: type an app's class, or pick an open window (gram reads the window list only when you press the button). The first Blocklist edit writes the built-in list into the file with your change. Both take effect as soon as the file is saved.
 
-The Local LLM and Rewrite provider tiers cap Correction output on providers that accept a request limit. When a provider rate-limits Fix or Review, gram shows **"Correction rate-limited"**. After a rate-limited Always-on check, gram skips checks for 30 seconds and resumes on a later typing pause. See [Correction requests](rewrite.md#correction-requests).
+The Local LLM and Rewrite provider tiers cap Correction output on providers that accept a request limit. When a provider rate-limits Fix or Review, gram shows **"Correction rate-limited"**. After a rate-limited Always-on check, gram skips checks for 30 seconds for the source that returned the rate limit (the Correction engine, or its Rewrite provider, model and endpoint) and resumes on a later typing pause. See [Correction requests](rewrite.md#correction-requests).
 
 ```toml
 [rewrite]            # Settings → Rewrite; see rewrite.md
