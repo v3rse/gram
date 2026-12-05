@@ -81,14 +81,17 @@ pub(crate) enum Checked {
     Failed(SurfaceError),
 }
 
+/// The engine and [`Corrector::source`] a check asks.
+type Source = (CorrectionEngine, String);
+
 /// Always-on state owned by `Core::run`: the watch subscription, the pause timer,
 /// the running check and whether the indicator is on screen.
 #[derive(Default)]
 pub(crate) struct AlwaysOn<'a> {
     watch: Option<BoxStream<'a, Invalidation>>,
     timer: Option<BoxFuture<'a, ()>>,
-    check: Option<(CorrectionEngine, BoxFuture<'a, Checked>)>,
-    rate_limited_until: Option<(CorrectionEngine, Instant)>,
+    check: Option<(Source, BoxFuture<'a, Checked>)>,
+    rate_limited_until: Option<(Source, Instant)>,
     /// The error the last completed check failed with, so a failure that keeps
     /// repeating on every pause is logged once, not once per pause.
     last_failure: Option<SurfaceError>,
@@ -162,15 +165,16 @@ impl<'a> AlwaysOn<'a> {
         config: Config,
         log: FlowLog<'a>,
     ) {
-        let engine = config.correction_engine;
+        let source = (config.correction_engine, corrector.source());
         if self
             .rate_limited_until
-            .is_some_and(|(limited, until)| limited == engine && clock.now() < until)
+            .as_ref()
+            .is_some_and(|(limited, until)| *limited == source && clock.now() < *until)
         {
             return;
         }
         self.check = Some((
-            engine,
+            source,
             check(platform, corrector, clock, config, log).boxed(),
         ));
     }
@@ -248,14 +252,14 @@ impl<'a> AlwaysOn<'a> {
             self.timer = None;
             return Poll::Ready(AlwaysOnEvent::PauseElapsed);
         }
-        if let Some((engine, check)) = &mut self.check
+        if let Some((source, check)) = &mut self.check
             && let Poll::Ready(result) = check.poll_unpin(cx)
         {
             if matches!(
                 result,
                 Checked::Failed(SurfaceError::Correction(CorrectionError::RateLimited))
             ) {
-                self.rate_limited_until = Some((*engine, clock.now() + RATE_LIMIT_COOLDOWN));
+                self.rate_limited_until = Some((source.clone(), clock.now() + RATE_LIMIT_COOLDOWN));
             }
             self.check = None;
             let failure = match result {

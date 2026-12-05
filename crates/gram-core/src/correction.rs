@@ -121,4 +121,10 @@ pub trait Corrector: Send + Sync {
     ) -> CorrectionStream<'a> {
         self.correct(text)
     }
+
+    /// Names what answers Corrections now, such as a Provider and its model. A rate limit
+    /// holds back Always-on only for the source that returned it.
+    fn source(&self) -> String {
+        String::new()
+    }
 }

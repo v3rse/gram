@@ -234,6 +234,19 @@ fn map_rewrite_error(error: RewriteError) -> CorrectionError {
 const LLM_CORRECTION_INPUT_LIMIT: usize = 4_000;
 
 impl Corrector for RoutedCorrector {
+    /// Only the Rewrite provider tier can point somewhere else while its engine stays.
+    fn source(&self) -> String {
+        let config = self.config.get();
+        if config.core.correction_engine != CorrectionEngine::Provider {
+            return String::new();
+        }
+        let rewrite = config.rewrite;
+        format!(
+            "{:?} {:?} {:?}",
+            rewrite.provider, rewrite.model, rewrite.endpoint
+        )
+    }
+
     fn correct<'a>(&'a self, text: &'a str) -> CorrectionStream<'a> {
         self.correct_for(text, Flow::Fix)
     }

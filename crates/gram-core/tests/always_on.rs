@@ -660,6 +660,42 @@ impl Corrector for RateLimited {
 }
 
 #[test]
+fn a_rate_limit_holds_back_only_the_source_that_returned_it() {
+    let corrector = Switchable::default();
+    let (rig, mut core, inbox) = Rig::with_corrector(FakeField::new("teh dog"), corrector.clone());
+    let mut run = pin!(core.run(inbox, rig.emit()));
+    rig.configure(true, Pause::Ms700);
+    step!(run);
+
+    for (source, text, reads) in [
+        ("first model", "teh cat", 1),
+        ("first model", "teh cow", 1),
+        ("second model", "teh pig", 2),
+    ] {
+        *corrector.0.lock().unwrap() = source.into();
+        rig.adapter.set_field_text(text);
+        step!(run);
+        rig.advance(700);
+        step!(run);
+        assert_eq!(rig.adapter.read_count(), reads, "{source}: {text}");
+    }
+}
+
+/// Always rate-limited, answering from whichever source the test names.
+#[derive(Clone, Default)]
+struct Switchable(Arc<Mutex<String>>);
+
+impl Corrector for Switchable {
+    fn correct<'a>(&'a self, _: &'a str) -> CorrectionStream<'a> {
+        stream::iter([Err(CorrectionError::RateLimited)]).boxed()
+    }
+
+    fn source(&self) -> String {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+#[test]
 fn a_configured_blocklist_entry_stops_checks_and_clears_the_indicator() {
     let (rig, mut core, inbox) = Rig::new(FakeField::new("a dog"));
     let mut run = pin!(core.run(inbox, rig.emit()));

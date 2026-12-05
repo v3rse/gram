@@ -22,6 +22,10 @@ impl<C> DebugCorrector<C> {
 }
 
 impl<C: Corrector> Corrector for DebugCorrector<C> {
+    fn source(&self) -> String {
+        self.inner.source()
+    }
+
     fn correct<'a>(&'a self, text: &'a str) -> CorrectionStream<'a> {
         self.correct_for(text, Flow::Fix)
     }
