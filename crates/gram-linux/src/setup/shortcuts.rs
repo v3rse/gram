@@ -325,7 +325,7 @@ impl<H: SetupHost> OmarchySetup<H> {
             // The question may have been open for a while.
             if self.gram_lua_snapshot()? != before {
                 consent.notify(&format!(
-                    "Left {} in place. {CHANGED_WHILE_ASKING}",
+                    "Left {} in place: {CHANGED_WHILE_ASKING}",
                     path.display()
                 ));
                 return Ok(false);

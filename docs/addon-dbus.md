@@ -91,7 +91,7 @@ For Apply-and-undo, the undo window is four seconds from the end of the write, a
 
 ## Versions
 
-`Version` is the single source of the add-on version. `addon/VERSION` feeds both the C++ build and `gram_linux::expected_addon_version()`. The daemon reads the running add-on with `LinuxPlatform::addon_version()` and compares the two at startup. A missing add-on answers `None` and does not show the update notice. When a version is present and it differs, gram shows "gram was updated. Press Super+. to finish". Raise the version whenever the add-on's behaviour changes: an installed add-on with the same version is taken for current.
+`Version` is the single source of the add-on version. `addon/VERSION` feeds both the C++ build and `gram_linux::expected_addon_version()`. The daemon reads the running add-on with `LinuxPlatform::addon_version()` and compares the two at startup. A missing add-on answers `None` and does not show the update notice. When a version is present and it differs, gram shows "gram was updated. Press <Fix shortcut> to finish", naming the user's configured Fix shortcut (`Super+.` by default). Raise the version whenever the add-on's behaviour changes: an installed add-on with the same version is taken for current.
 
 Change the number when the D-Bus interface or its meaning changes. A breaking interface change also needs a new interface name.
 
