@@ -14,8 +14,10 @@ use std::{
 
 use futures::channel::mpsc;
 use gram_core::{
-    Config, CorrectionEngine, DEFAULT_BLOCKLIST, Pause, app_ids_match, is_protectable_word,
+    Chord, Config, CorrectionEngine, DEFAULT_BLOCKLIST, HotkeyOverrides, HotkeyPolicy, Hotkeys,
+    Pause, Trigger, app_ids_match, is_protectable_word,
 };
+use gram_linux::HotkeySource;
 use gram_shell::{RewriteChoice, SettingsChange};
 use inotify::{Inotify, WatchMask};
 use serde::Deserialize;
@@ -39,6 +41,14 @@ struct File {
     general: Option<General>,
     always_on: Option<AlwaysOn>,
     corrections: Option<Corrections>,
+    hotkeys: Option<HotkeyFields>,
+}
+
+#[derive(Deserialize)]
+struct HotkeyFields {
+    fix: Option<String>,
+    review: Option<String>,
+    rewrite: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -104,9 +114,19 @@ impl SharedConfig {
     }
 }
 
-/// Parse and validate both core settings and `[rewrite]` settings together.
-/// Any error rejects the whole file so core and Providers never split across configs.
+/// [`parse_snapshot_with`] the rules of the adapter this gram is built with, for callers
+/// that run without a platform.
 pub fn parse_snapshot(text: &str) -> Result<ValidatedConfig, ConfigError> {
+    parse_snapshot_with(text, &hotkey_policy())
+}
+
+/// Parse and validate both core settings and `[rewrite]` settings together, checking
+/// shortcuts against the platform's `policy`. Any error rejects the whole file so core and
+/// Providers never split across configs.
+pub fn parse_snapshot_with(
+    text: &str,
+    policy: &HotkeyPolicy,
+) -> Result<ValidatedConfig, ConfigError> {
     let file: File = toml::from_str(text).map_err(|error| {
         let line = error
             .span()
@@ -145,11 +165,79 @@ pub fn parse_snapshot(text: &str) -> Result<ValidatedConfig, ConfigError> {
             ConfigError("corrections.engine must be fast, local_llm or provider".into())
         })?;
     }
+    if let Some(hotkeys) = file.hotkeys {
+        config.hotkeys = hotkeys_from(hotkeys, policy)?;
+    }
     let rewrite = rewrite_from(text)?;
     Ok(ValidatedConfig {
         core: config,
         rewrite,
     })
+}
+
+/// The `[hotkeys]` key for `trigger`.
+fn hotkey_key(trigger: Trigger) -> &'static str {
+    match trigger {
+        Trigger::Fix => "fix",
+        Trigger::Review => "review",
+        Trigger::Rewrite => "rewrite",
+    }
+}
+
+/// The shortcut rules of the platform adapter this gram is built with.
+pub fn hotkey_policy() -> HotkeyPolicy {
+    gram_linux::hotkey_policy()
+}
+
+/// The shortcuts `config` binds: the platform's defaults with the user's choices over them.
+pub fn bound_hotkeys(config: &Config) -> Hotkeys {
+    hotkey_policy().resolve(&config.hotkeys)
+}
+
+fn hotkeys_from(
+    fields: HotkeyFields,
+    policy: &HotkeyPolicy,
+) -> Result<HotkeyOverrides, ConfigError> {
+    let mut chosen = HotkeyOverrides::default();
+    for (trigger, text) in Trigger::ALL
+        .into_iter()
+        .zip([fields.fix, fields.review, fields.rewrite])
+    {
+        if let Some(text) = text {
+            let chord = Chord::parse(&text).map_err(|error| {
+                ConfigError(format!("hotkeys.{}: {error}", hotkey_key(trigger)))
+            })?;
+            chosen.set(trigger, chord);
+        }
+    }
+    check_hotkeys(&chosen, policy)?;
+    Ok(chosen)
+}
+
+fn check_hotkeys(chosen: &HotkeyOverrides, policy: &HotkeyPolicy) -> Result<(), ConfigError> {
+    policy
+        .validate(&policy.resolve(chosen))
+        .map_err(|error| ConfigError(format!("hotkeys: {error}")))
+}
+
+/// The shortcuts setup binds, read from the file each time it asks. A file gram cannot
+/// use is an error, so setup never replaces the user's shortcuts with the defaults.
+pub fn hotkey_source(path: Option<PathBuf>) -> HotkeySource {
+    Arc::new(move || match &path {
+        Some(path) => load(path)
+            .map(|config| bound_hotkeys(&config))
+            .map_err(|error| error.to_string()),
+        None => Ok(hotkey_policy().defaults()),
+    })
+}
+
+/// Whether the file overrides any shortcut. A missing or unreadable file does not.
+pub fn has_custom_hotkeys(path: &Path) -> bool {
+    read(path)
+        .ok()
+        .flatten()
+        .and_then(|text| text.parse::<DocumentMut>().ok())
+        .is_some_and(|document| document.contains_key("hotkeys"))
 }
 
 /// Load the full validated snapshot; a missing file is the default snapshot.
@@ -244,7 +332,11 @@ pub fn save(path: &Path, change: SettingsChange) -> Result<(), ConfigError> {
 fn save_locked(path: &Path, change: SettingsChange) -> Result<(), ConfigError> {
     let original = read(path)?;
     let text = original.as_deref().unwrap_or_default();
-    parse(text)?;
+    // Restoring the default shortcuts must work when a bad shortcut is what is wrong.
+    let current = match change {
+        SettingsChange::ResetHotkeys => Config::default(),
+        _ => parse(text)?,
+    };
     let mut document = text
         .parse::<DocumentMut>()
         .map_err(|_| ConfigError("config.toml is not valid".into()))?;
@@ -303,6 +395,18 @@ fn save_locked(path: &Path, change: SettingsChange) -> Result<(), ConfigError> {
             "idle_minutes",
             i64::try_from(minutes).unwrap_or(i64::MAX).into(),
         )?,
+        SettingsChange::Hotkey(trigger, chord) => {
+            let mut chosen = current.hotkeys;
+            chosen.set(trigger, chord.clone());
+            check_hotkeys(&chosen, &hotkey_policy())?;
+            set_in(
+                &mut document,
+                "hotkeys",
+                hotkey_key(trigger),
+                chord.to_string().into(),
+            )?
+        }
+        SettingsChange::ResetHotkeys => document.remove("hotkeys").is_some(),
         // The key never goes into this file. The caller stores it elsewhere.
         SettingsChange::StoreApiKey(_, _) | SettingsChange::StoreApiKeyInFile(_, _) => {
             return Err(ConfigError("An API key is not saved in config.toml".into()));
@@ -506,6 +610,7 @@ pub struct ConfigWatcher {
     seen: Option<Result<Option<String>, ConfigError>>,
     in_force: ValidatedConfig,
     invalid: bool,
+    hotkey_policy: HotkeyPolicy,
 }
 
 impl ConfigWatcher {
@@ -515,7 +620,14 @@ impl ConfigWatcher {
             seen: None,
             in_force: ValidatedConfig::default(),
             invalid: false,
+            hotkey_policy: hotkey_policy(),
         }
+    }
+
+    /// Check shortcuts against the running platform's rules.
+    pub fn with_hotkey_policy(mut self, policy: HotkeyPolicy) -> Self {
+        self.hotkey_policy = policy;
+        self
     }
 
     pub fn current(&self) -> &ValidatedConfig {
@@ -535,7 +647,7 @@ impl ConfigWatcher {
             return None;
         }
         let parsed = match &content {
-            Ok(Some(text)) => parse_snapshot(text),
+            Ok(Some(text)) => parse_snapshot_with(text, &self.hotkey_policy),
             Ok(None) => Ok(ValidatedConfig::default()),
             Err(error) => Err(error.clone()),
         };

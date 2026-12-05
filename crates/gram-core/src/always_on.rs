@@ -13,6 +13,7 @@ use crate::{
     command::{EditBatch, Followed, collect_corrections, follow, subscribe},
     flow_log::FlowLog,
     focus::{Focused, focused_field},
+    hotkey::hotkey_label,
     logline::Flow,
     platform::{FieldId, LocateTarget, PlatformAdapter, PlatformError},
     surface::SurfacePlacement,
@@ -47,9 +48,6 @@ impl Pause {
         Self::ALL.into_iter().find(|pause| pause.millis() == millis)
     }
 }
-
-/// Shown when the adapter cannot report the key that runs Fix. gram installs this one.
-const DEFAULT_FIX_LABEL: &str = "Super+.";
 
 pub(crate) enum AlwaysOnEvent {
     Invalidated(Invalidation),
@@ -287,10 +285,7 @@ async fn check(
         .await
         .ok()
         .and_then(SurfacePlacement::for_field);
-    let hotkey = platform
-        .bind_label(Trigger::Fix)
-        .await
-        .unwrap_or_else(|_| DEFAULT_FIX_LABEL.into());
+    let hotkey = hotkey_label(platform, &config.hotkeys, Trigger::Fix).await;
     Checked::ToFix(Shown {
         field,
         count,

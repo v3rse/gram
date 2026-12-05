@@ -5,6 +5,7 @@
 //! the daemon's file watcher then applies it like any hand edit. General, Always-on, Privacy,
 //! Dictionary, Setup, About and Rewrite work.
 
+mod hotkeys;
 mod pages;
 mod rewrite;
 mod setup;
@@ -16,7 +17,10 @@ use std::{
     time::Duration,
 };
 
-use gram_core::{Config, CorrectionEngine, Pause, SetupView};
+use gram_core::{
+    Chord, Config, CorrectionEngine, HotkeyOverrides, HotkeyPolicy, Hotkeys, Pause, SetupView,
+    Trigger,
+};
 use rune::{
     AppSpec, Color, Cx, El, ScrollSpec, TextEdit, TextStyle, Tx, col, color::srgb_decode, el, row,
     text,
@@ -25,10 +29,12 @@ use rune::{
 /// One gram key as read back from the system, for the General page.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyInfo {
-    pub name: String,
+    pub trigger: Trigger,
     /// The key as the system reports it, or `None` when it is not set up.
     pub label: Option<String>,
-    /// A line the user can paste into their Hyprland config to bind this key.
+    /// The system could not be asked, so `label` says nothing.
+    pub unreadable: bool,
+    /// A line the user can paste into their Hyprland config to bind the configured shortcut.
     pub bind_line: Option<String>,
 }
 
@@ -192,6 +198,10 @@ pub struct SettingsInfo {
     pub config_error: Option<String>,
     pub config: Config,
     pub keys: Vec<KeyInfo>,
+    /// The platform's shortcut rules. Without them the page offers no shortcuts to change.
+    pub hotkey_policy: Option<HotkeyPolicy>,
+    /// Why the last "Apply to Hyprland" did not take.
+    pub hotkeys_error: Option<String>,
     /// The open windows the user asked to see: `None` until they ask, then the list or why it
     /// could not be read.
     pub open_apps: Option<Result<Vec<OpenApp>, String>>,
@@ -203,6 +213,14 @@ pub struct SettingsInfo {
     pub rewrite: RewriteView,
     /// A newer build passed the signature check. Nothing is installed until the user clicks.
     pub available_update: Option<AvailableUpdate>,
+}
+
+impl SettingsInfo {
+    /// The shortcuts in force: the platform's defaults with the user's choices over them.
+    pub(crate) fn hotkeys(&self) -> Option<Hotkeys> {
+        self.hotkey_policy
+            .map(|policy| policy.resolve(&self.config.hotkeys))
+    }
 }
 
 /// The offer Settings shows. The Install click carries both fields, so a click
@@ -234,6 +252,8 @@ pub enum SetupAction {
     Decline(u64),
     /// The Settings window opened (`true`) or closed (`false`).
     Visible(bool),
+    /// Bind the changed shortcuts. Carries the set the page showed.
+    ApplyHotkeys(Hotkeys),
 }
 
 /// Hands a Setup action to the daemon. Consent answers go here too.
@@ -248,6 +268,10 @@ pub enum SettingsChange {
     AlwaysOn(bool),
     Pause(Pause),
     CorrectionEngine(CorrectionEngine),
+    /// A new shortcut for one action.
+    Hotkey(Trigger, Chord),
+    /// Back to the platform's default shortcuts.
+    ResetHotkeys,
     /// Words are one word each; the daemon stores them in lowercase.
     AddDictionaryWord(String),
     RemoveDictionaryWord(String),
@@ -286,6 +310,8 @@ impl fmt::Debug for SettingsChange {
                 .debug_tuple("CorrectionEngine")
                 .field(engine)
                 .finish(),
+            Self::Hotkey(trigger, chord) => write!(formatter, "Hotkey({trigger:?}, {chord})"),
+            Self::ResetHotkeys => formatter.write_str("ResetHotkeys"),
             Self::AddDictionaryWord(word) => formatter
                 .debug_tuple("AddDictionaryWord")
                 .field(word)
@@ -457,6 +483,8 @@ pub(crate) struct Model {
     pub(crate) expanded_details: HashSet<String>,
     /// Setup step IDs where the user clicked Fix, so a failed or declined fix shows why.
     pub(crate) attempted_fix: HashSet<String>,
+    /// The shortcut the General page is waiting for the user to press.
+    pub(crate) recording: Option<Trigger>,
 }
 
 impl Model {
@@ -482,6 +510,7 @@ impl Model {
             confirm_file_key: false,
             expanded_details: HashSet::new(),
             attempted_fix: HashSet::new(),
+            recording: None,
         }
     }
 
@@ -522,6 +551,14 @@ impl Model {
             SettingsChange::AlwaysOn(on) => config.always_on = on,
             SettingsChange::Pause(pause) => config.pause = pause,
             SettingsChange::CorrectionEngine(engine) => config.correction_engine = engine,
+            SettingsChange::Hotkey(trigger, chord) => {
+                config.hotkeys.set(trigger, chord);
+                self.info.hotkeys_error = None;
+            }
+            SettingsChange::ResetHotkeys => {
+                config.hotkeys = HotkeyOverrides::default();
+                self.info.hotkeys_error = None;
+            }
             SettingsChange::AddDictionaryWord(word) => {
                 config.dictionary.insert(word.trim().to_lowercase());
             }
@@ -891,6 +928,7 @@ fn sidebar(current: Page, attention: bool, p: Palette) -> El {
                     model.list_error = None;
                     model.picking = false;
                     model.confirm_file_key = false;
+                    model.recording = None;
                 })
                 .child(
                     text(page.title())
@@ -1008,9 +1046,7 @@ fn general(model: &Model, p: Palette) -> El {
             }),
         ));
     }
-    for key in &info.keys {
-        page = page.child(key_row(p, key));
-    }
+    page = page.children(hotkeys::rows(model, p));
     page.child(setting_row(
         p,
         "config-path",
@@ -1021,7 +1057,11 @@ fn general(model: &Model, p: Palette) -> El {
     .child(pages::error_line(
         p,
         "general-error",
-        model.list_error.as_deref(),
+        // While recording, the shortcut's own row shows why a key was refused.
+        model
+            .list_error
+            .as_deref()
+            .filter(|_| model.recording.is_none()),
     ))
     .scroll(ScrollSpec {
         stick_bottom: false,
@@ -1203,41 +1243,6 @@ fn local_download_banner(p: Palette, download: &LocalDownloadState) -> El {
                 |model: &mut Model, _: &mut Tx| model.download_local_model(),
             )),
     }
-}
-
-fn key_row(p: Palette, key: &KeyInfo) -> El {
-    let control = match (&key.label, &key.bind_line) {
-        (Some(label), line) => {
-            let mut control = row().gap(12.0).items_center().child(
-                text(label.clone())
-                    .key(format!("key-label-{}", key.name))
-                    .font(UI)
-                    .color(p.text),
-            );
-            if let Some(line) = line.clone() {
-                control = control.child(button(
-                    p,
-                    format!("copy-{}", key.name),
-                    "Copy bind line",
-                    move |_: &mut Model, tx: &mut Tx| tx.copy(line.clone()),
-                ));
-            }
-            control
-        }
-        (None, _) => row().child(
-            text("Not set up")
-                .key(format!("key-label-{}", key.name))
-                .font(UI)
-                .color(p.faint),
-        ),
-    };
-    setting_row(
-        p,
-        &format!("key-{}", key.name),
-        &format!("{} key", key.name),
-        "Read back from your system.",
-        control,
-    )
 }
 
 fn always_on(info: &SettingsInfo, p: Palette) -> El {
@@ -1452,7 +1457,7 @@ pub(crate) fn spec(first_run: bool) -> AppSpec<Model> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::sync::Mutex;
 
     use std::sync::MutexGuard;
@@ -1467,29 +1472,40 @@ mod tests {
         LOCK.lock().unwrap()
     }
 
-    type Saved = Arc<Mutex<Vec<SettingsChange>>>;
+    pub(super) type Saved = Arc<Mutex<Vec<SettingsChange>>>;
 
-    fn model(error: Option<&str>) -> Model {
+    /// A desktop's shortcut rules, standing in for the platform adapter's.
+    pub(super) const POLICY: HotkeyPolicy = HotkeyPolicy {
+        backend: "test",
+        default_chords: ["Super+.", "Super+Shift+.", "Super+Alt+."],
+        reserved: |chord| (chord.to_string() == "Ctrl+C").then_some("copying"),
+    };
+
+    pub(super) fn model(error: Option<&str>) -> Model {
         Model {
             page: Page::General,
             info: SettingsInfo {
                 config_path: "/home/u/.config/gram/config.toml".into(),
                 config_error: error.map(String::from),
                 config: Config::default(),
+                hotkey_policy: Some(POLICY),
                 keys: vec![
                     KeyInfo {
-                        name: "Fix".into(),
+                        trigger: Trigger::Fix,
                         label: Some("Super+.".into()),
+                        unreadable: false,
                         bind_line: Some("bind".into()),
                     },
                     KeyInfo {
-                        name: "Review".into(),
+                        trigger: Trigger::Review,
                         label: Some("Super+Shift+.".into()),
+                        unreadable: false,
                         bind_line: None,
                     },
                     KeyInfo {
-                        name: "Rewrite".into(),
+                        trigger: Trigger::Rewrite,
                         label: Some("Super+Alt+.".into()),
+                        unreadable: false,
                         bind_line: None,
                     },
                 ],
@@ -1498,6 +1514,7 @@ mod tests {
                 setup_changes: Vec::new(),
                 rewrite: RewriteView::default(),
                 available_update: None,
+                hotkeys_error: None,
             },
             on_change: None,
             on_list_apps: None,
@@ -1515,10 +1532,11 @@ mod tests {
             confirm_file_key: false,
             expanded_details: HashSet::new(),
             attempted_fix: HashSet::new(),
+            recording: None,
         }
     }
 
-    fn recording(mut model: Model) -> (Model, Saved) {
+    pub(super) fn recording(mut model: Model) -> (Model, Saved) {
         let saved = Saved::default();
         let sink = saved.clone();
         model.on_change = Some(Arc::new(move |config| {
@@ -1528,13 +1546,13 @@ mod tests {
         (model, saved)
     }
 
-    fn runtime(model: Model) -> Runtime<Model> {
+    pub(super) fn runtime(model: Model) -> Runtime<Model> {
         let mut rt = Runtime::new(model, view, SIZE, Env::new(true, 1.0));
         rt.frame(0.0);
         rt
     }
 
-    fn click(rt: &mut Runtime<Model>, key: &str) {
+    pub(super) fn click(rt: &mut Runtime<Model>, key: &str) {
         let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no {key}"));
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
@@ -2510,7 +2528,7 @@ mod tests {
         assert_eq!(saved.lock().unwrap().as_slice(), &[SetupAction::Allow(4)]);
     }
 
-    fn page_text(rt: &Runtime<Model>) -> String {
+    pub(super) fn page_text(rt: &Runtime<Model>) -> String {
         rt.elements()
             .into_iter()
             .filter_map(|element| element.text)

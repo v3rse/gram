@@ -11,16 +11,18 @@ fn main() {
         config: gram_core::Config::default(),
         keys: vec![
             gram_shell::KeyInfo {
-                name: "Fix".into(),
+                trigger: gram_core::Trigger::Fix,
                 label: Some("Super+.".into()),
+                unreadable: false,
                 bind_line: Some(
                     "hl.bind(\"SUPER + PERIOD\", hl.dsp.exec_cmd(\"gram trigger fix\"), { description = \"gram fix\" })"
                         .into(),
                 ),
             },
             gram_shell::KeyInfo {
-                name: "Review".into(),
+                trigger: gram_core::Trigger::Review,
                 label: None,
+                unreadable: false,
                 bind_line: None,
             },
         ],
@@ -29,5 +31,11 @@ fn main() {
         setup_changes: Vec::new(),
         rewrite: gram_shell::RewriteView::default(),
         available_update: None,
+        hotkey_policy: Some(gram_core::HotkeyPolicy {
+            backend: "preview",
+            default_chords: ["Super+.", "Super+Shift+.", "Super+Alt+."],
+            reserved: |_| None,
+        }),
+        hotkeys_error: None,
     });
 }

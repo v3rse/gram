@@ -6,6 +6,7 @@ mod autostart;
 mod chromium;
 mod events;
 mod geometry;
+mod hotkeys;
 mod hyprland;
 mod secrets;
 mod setup;
@@ -24,7 +25,7 @@ use std::{
 
 use atspi_proxies::text::TextProxy;
 use gram_core::{
-    CaughtKey, Invalidation, PlatformAdapter, Trigger,
+    CaughtKey, HotkeyPolicy, Invalidation, PlatformAdapter, Trigger,
     platform::{
         AppIdentity, EventStream, FieldGeometry, FieldId, FieldIdentity, Focus, FocusedField,
         GuardedReplace, KeyringStatus, LocateTarget, PlatformError, PlatformResult, ReplaceOutcome,
@@ -39,11 +40,12 @@ use zbus::Connection;
 
 pub use crate::addon::expected_version as expected_addon_version;
 pub use crate::autostart::{set_user_unit, user_unit_enabled};
+pub use crate::hotkeys::{HYPRLAND_HOTKEYS, PORTAL_HOTKEYS, hotkey_policy};
 pub use crate::setup::{
-    Accept, ChangeKind, Consent, CorrectionAssetHandler, Decline, LiveBind, OmarchySetup,
-    OpenWindow, PlannedChange, SetupAdapter, SetupDirs, SetupHost, SystemHost, TerminalConsent,
-    apps_needing_restart, default_installed_binary, focus_needs_restart, installed_binary,
-    lua_bind_line, purge_kept_data,
+    Accept, BoundKey, ChangeKind, Consent, CorrectionAssetHandler, Decline, HotkeySource, LiveBind,
+    OmarchySetup, OpenWindow, PlannedChange, SetupAdapter, SetupDirs, SetupHost, SystemHost,
+    TerminalConsent, apps_needing_restart, default_installed_binary, focus_needs_restart,
+    hyprland_chord, installed_binary, lua_bind_line, purge_kept_data,
 };
 pub use crate::update::{ARCHIVE_MARKER, UpdateTools, activate_verified_build, lock_path};
 use crate::{
@@ -136,6 +138,12 @@ pub struct KeyReader(Hyprland);
 impl KeyReader {
     pub async fn label(&self, trigger: Trigger) -> PlatformResult<String> {
         self.0.bind_label(bind_description(trigger)).await
+    }
+
+    /// Each key in [`Trigger::ALL`] order, `None` where Hyprland has no bind for it. An
+    /// error means Hyprland could not be asked.
+    pub async fn labels(&self) -> PlatformResult<[Option<String>; 3]> {
+        self.0.bind_labels(Trigger::ALL.map(bind_description)).await
     }
 }
 
@@ -376,6 +384,10 @@ impl PlatformAdapter for LinuxPlatform {
 
     async fn reset_setup(&self, _: &str) -> Result<(), SetupError> {
         Err(SetupError::from(PlatformError::Unsupported))
+    }
+
+    fn hotkey_policy(&self) -> HotkeyPolicy {
+        hotkey_policy()
     }
 
     async fn bind_label(&self, trigger: Trigger) -> PlatformResult<String> {
