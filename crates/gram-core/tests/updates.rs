@@ -16,8 +16,8 @@ use std::pin::Pin;
 
 use futures::{FutureExt, future::BoxFuture};
 use gram_core::{
-    AnnouncedRelease, Clock, Command, Config, Core, UpdateFeed, UpdateReport, file_sha256,
-    manifest_bytes,
+    AnnouncedRelease, Chord, Clock, Command, Config, Core, Trigger, UpdateFeed, UpdateReport,
+    file_sha256, manifest_bytes,
     platform::PlatformError,
     testing::{FakeClock, FakeCorrector, FakeField, FakePlatformAdapter},
     verify_manifest,
@@ -506,6 +506,39 @@ fn a_mismatch_with_the_add_on_shows_the_update_notice() {
     assert_eq!(
         seen.lock().unwrap().as_slice(),
         ["gram was updated. Press Super+. to finish"]
+    );
+}
+
+#[test]
+fn the_update_notice_names_the_configured_fix_key() {
+    let mut core = Core::new(
+        FakePlatformAdapter::new(FakeField::new("")),
+        FakeCorrector::new([]),
+        FakeClock::default(),
+    );
+    let (commands, inbox) = futures::channel::mpsc::unbounded();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let record = seen.clone();
+    let mut run = std::pin::pin!(core.run(inbox, move |state| {
+        if let Some(label) = state.label() {
+            record.lock().unwrap().push(label.into_owned());
+        }
+    }));
+    let mut config = Config {
+        update_check: false,
+        ..Config::default()
+    };
+    config
+        .hotkeys
+        .set(Trigger::Fix, Chord::parse("Ctrl+Alt+F").unwrap());
+    commands
+        .unbounded_send(Command::ConfigChanged(config))
+        .unwrap();
+    commands.unbounded_send(Command::ShowUpdateNotice).unwrap();
+    step(&mut run);
+    assert_eq!(
+        seen.lock().unwrap().as_slice(),
+        ["gram was updated. Press Ctrl+Alt+F to finish"]
     );
 }
 

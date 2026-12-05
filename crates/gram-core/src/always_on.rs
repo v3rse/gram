@@ -48,9 +48,6 @@ impl Pause {
     }
 }
 
-/// Shown when the adapter cannot report the key that runs Fix. gram installs this one.
-const DEFAULT_FIX_LABEL: &str = "Super+.";
-
 pub(crate) enum AlwaysOnEvent {
     Invalidated(Invalidation),
     PauseElapsed,
@@ -290,7 +287,7 @@ async fn check(
     let hotkey = platform
         .bind_label(Trigger::Fix)
         .await
-        .unwrap_or_else(|_| DEFAULT_FIX_LABEL.into());
+        .unwrap_or_else(|_| config.hotkeys.get(Trigger::Fix).to_string());
     Checked::ToFix(Shown {
         field,
         count,

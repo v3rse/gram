@@ -250,6 +250,19 @@ pub enum Trigger {
     Rewrite,
 }
 
+impl Trigger {
+    pub const ALL: [Self; 3] = [Self::Fix, Self::Review, Self::Rewrite];
+
+    /// The name Settings shows.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Fix => "Fix",
+            Self::Review => "Review",
+            Self::Rewrite => "Rewrite",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CaughtKey {
     Enter,

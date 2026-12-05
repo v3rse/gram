@@ -10,8 +10,8 @@ use futures::{FutureExt, channel::mpsc};
 use gram_core::platform::{FieldGeometry, ScreenRect};
 use gram_core::testing::{FakeClock, FakeCorrector, FakeField, FakePlatformAdapter};
 use gram_core::{
-    CaughtKey, Clock, Command, Config, Core, Correction, CorrectionError, Notice, ReviewCard,
-    ReviewMark, SurfaceError, SurfaceFrame, SurfaceState, Trigger, review_steps,
+    CaughtKey, Chord, Clock, Command, Config, Core, Correction, CorrectionError, Notice,
+    ReviewCard, ReviewMark, SurfaceError, SurfaceFrame, SurfaceState, Trigger, review_steps,
 };
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -560,6 +560,22 @@ fn the_fallback_card_shows_the_keys_the_platform_reports() {
             (keys.accept.as_str(), keys.skip.as_str()),
             ("Super+,", "Super+Shift+,")
         );
+    });
+}
+
+#[test]
+fn the_fallback_card_shows_the_configured_keys_when_the_platform_reports_none() {
+    let mut no_catch = field(TEXT);
+    no_catch.can_catch_keys = false;
+    session(no_catch, three(), |ctl| {
+        let mut config = Config::default();
+        config
+            .hotkeys
+            .set(Trigger::Fix, Chord::parse("Super+Alt+G").unwrap());
+        ctl.send(Command::ConfigChanged(config));
+        ctl.trigger(Trigger::Review);
+        assert_eq!(ctl.card().keys.accept, "Super+Alt+G");
+        assert_eq!(ctl.card().keys.skip, "Super+Shift+.");
     });
 }
 
