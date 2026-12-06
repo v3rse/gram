@@ -26,7 +26,7 @@
 #include <dbus_public.h>
 #include <fcitx-utils/dbus/objectvtable.h>
 #include <fcitx-utils/dbus/servicewatcher.h>
-#include <fcitx-utils/eventloopinterface.h>
+#include <fcitx-utils/event.h>
 #include <fcitx-utils/key.h>
 #include <fcitx-utils/log.h>
 #include <fcitx-utils/utf8.h>
@@ -297,21 +297,24 @@ public:
                     write_.reset();
                 }
             });
-        keyWatch_ = instance_->watchEvent<fcitx::EventType::InputContextKeyEvent>(
-            fcitx::EventWatcherPhase::PreInputMethod,
-            [this](fcitx::KeyEvent &event) { onKey(event); });
-        focusWatch_ =
-            instance_->watchEvent<fcitx::EventType::InputContextFocusOut>(
-                fcitx::EventWatcherPhase::PreInputMethod,
-                [this](fcitx::FocusOutEvent &event) { onFocusOut(event); });
-        surroundingWatch_ =
-            instance_->watchEvent<fcitx::EventType::InputContextSurroundingTextUpdated>(
-                fcitx::EventWatcherPhase::PreInputMethod,
-                [this](fcitx::SurroundingTextUpdatedEvent &event) {
-                    if (write_ && event.inputContext()->uuid() == write_->target) {
-                        ++write_->revision;
-                    }
-                });
+        keyWatch_ = instance_->watchEvent(
+            fcitx::EventType::InputContextKeyEvent,
+            fcitx::EventWatcherPhase::PreInputMethod, [this](fcitx::Event &event) {
+                onKey(static_cast<fcitx::KeyEvent &>(event));
+            });
+        focusWatch_ = instance_->watchEvent(
+            fcitx::EventType::InputContextFocusOut,
+            fcitx::EventWatcherPhase::PreInputMethod, [this](fcitx::Event &event) {
+                onFocusOut(static_cast<fcitx::FocusOutEvent &>(event));
+            });
+        surroundingWatch_ = instance_->watchEvent(
+            fcitx::EventType::InputContextSurroundingTextUpdated,
+            fcitx::EventWatcherPhase::PreInputMethod, [this](fcitx::Event &event) {
+                auto &update = static_cast<fcitx::SurroundingTextUpdatedEvent &>(event);
+                if (write_ && update.inputContext()->uuid() == write_->target) {
+                    ++write_->revision;
+                }
+            });
     }
 
 private:
