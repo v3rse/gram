@@ -72,13 +72,14 @@ echo 'no signal goes to an exited child or a reused PID: yes'
 # where shell variables do not survive.
 ps_spawn bash -c 'sleep 60 & sleep 60'
 tree_root=$PS_PID
-victim=
 for _ in {1..50}; do
-    victim=$(pgrep -P "$tree_root" | head -n 1) || victim=
-    [[ -n $victim ]] && break
+    mapfile -t tree_children < <(pgrep -P "$tree_root")
+    [[ ${#tree_children[@]} -eq 2 ]] && break
     sleep 0.02
 done
-[[ -n $victim ]] || ps_fail 'the fixture child never started.'
+[[ ${#tree_children[@]} -eq 2 ]] || ps_fail 'the fixture children never started.'
+victim=${tree_children[0]}
+victim_start=$(ps_start_time "$victim")
 eval "$(declare -f ps_start_time | sed 's/ps_start_time/ps_real_start_time/')"
 reads=$scratch/start-time-reads
 echo 0 > "$reads"
@@ -89,10 +90,25 @@ ps_start_time() {
         ps_real_start_time "$@"
     fi
 }
+signals=$scratch/tree-signals
+kill() {
+    printf '%s\n' "${@: -1}" >> "$signals"
+    builtin kill "$@"
+}
+started=$SECONDS
 ps_kill_tree "$tree_root"
-ps_alive "$victim" || ps_fail 'a tree member whose start time moved was signalled.'
+unset -f kill
+eval "$(declare -f ps_real_start_time | sed 's/ps_real_start_time/ps_start_time/')"
+unset -f ps_real_start_time
+[[ $(ps_start_time "$victim" || true) == "$victim_start" ]] && ps_alive "$victim" ||
+    ps_fail 'a tree member whose start time moved was signalled.'
 kill "$victim" 2>/dev/null || true
 wait "$tree_root" 2>/dev/null || true
+read -r first_signal < "$signals"
+[[ $first_signal == "$tree_root" ]] || ps_fail 'the root was not signalled first.'
+grep -Fxq "${tree_children[1]}" "$signals" || ps_fail 'a surviving child was not signalled.'
+(( SECONDS - started < 5 )) || ps_fail 'stopping the process tree took too long.'
+echo 'ps_kill_tree signals the root first and keeps the wait bounded: yes'
 echo 'ps_kill_tree checks the start time of every tree member, not only the root: yes'
 
 cat > "$scratch/hyprland.lua" <<'LUA'
