@@ -5,6 +5,9 @@
 # Needs GTK3 headers, Chromium, Hyprland, a private headless parent compositor (see
 # scripts/lib/private-session.sh), wtype, grim, at-spi2-core, dbus, busctl, jq, rg,
 # python3 with PIL and cc. Chromium runs with a disposable profile (--password-store=basic).
+# The Correction assets must be staged: set GRAM_PROOFBIRD_DIR to the Proofbird directory
+# (see docs/correction-assets.md) when they are not in the default data dir; the private
+# session links it in. Without them the daemon cannot correct and the first step fails.
 # It takes the shared desktop lock itself and runs a private session that cannot reach
 # yours, so nothing opens on your desktop and no window of yours is touched.
 # It never changes the power profile; it records it so you can read the numbers in context.
@@ -123,6 +126,11 @@ gram_senders() {
     fail 'Cannot identify gram on the private accessibility bus.'
 ps_spawn stdbuf -oL dbus-monitor --profile --address "$AT_SPI_BUS_ADDRESS" \
     "type='method_call'" >"$scratch/calls" 2>"$scratch/monitor.log"
+# The profile format has no arguments, so property reads are recorded a second time in
+# full: one record per call, with the interface and property it names.
+ps_spawn stdbuf -oL dbus-monitor --address "$AT_SPI_BUS_ADDRESS" \
+    "type='method_call',interface='org.freedesktop.DBus.Properties'" \
+    >"$scratch/properties" 2>>"$scratch/monitor.log"
 # gram's method calls after line $1 of the recording.
 gram_calls() {
     local senders
@@ -134,6 +142,29 @@ ps_spawn stdbuf -oL dbus-monitor --profile --address "$AT_SPI_BUS_ADDRESS" \
     "type='signal',member='StateChanged'" "type='signal',member='TextChanged'" \
     >"$scratch/signals" 2>&1
 sleep 0.5
+
+# gram's property reads after line $1 of the property recording, as
+# "<member> <interface> <property>" lines (the property is empty for GetAll).
+gram_property_reads() {
+    local senders
+    senders=$(gram_senders)
+    [[ -n $senders ]] || fail 'gram left the private accessibility bus.'
+    tail -n "+$(($1 + 1))" "$scratch/properties" | senders=$senders awk '
+        BEGIN { n = split(ENVIRON["senders"], list, "\n"); for (i = 1; i <= n; i++) mine[list[i]] = 1 }
+        function flush() { if (member != "") print member, args[1], args[2] }
+        /^method call / {
+            flush(); member = ""; args[1] = args[2] = ""; seen = 0
+            sender = member_name = ""
+            for (i = 1; i <= NF; i++) {
+                if ($i ~ /^sender=/) sender = substr($i, 8)
+                if ($i ~ /^member=/) member_name = substr($i, 8)
+            }
+            if (sender in mine) member = member_name
+            next
+        }
+        member != "" && /^ *string "/ { seen++; if (seen <= 2) { v = $0; sub(/^ *string "/, "", v); sub(/"$/, "", v); args[seen] = v } }
+        END { flush() }'
+}
 
 wait_for_window() {
     for attempt in {1..150}; do
@@ -274,6 +305,7 @@ functional() {
         fail 'gram wrote through AT-SPI while only Always-on was on.'
     fi
     echo 'No write or clipboard call reached the field.'
+    [[ -n $(gram_property_reads 0) ]] || fail 'No gram property read was recorded; the property filter is broken.'
     if rg -Fq -e 'teh dog' -e 'teh cat' "$scratch/gram.log"; then
         fail 'Field text appeared in gram output.'
     fi
@@ -282,9 +314,10 @@ functional() {
 }
 
 privacy() {
-    local mode=$1 first_line mark
+    local mode=$1 first_line first_property mark
     launch_gtk "$mode"
     first_line=$(wc -l <"$scratch/calls")
+    first_property=$(wc -l <"$scratch/properties")
     mark=$(lines)
     type_text 'teh dog'
     sleep 2.5
@@ -292,10 +325,19 @@ privacy() {
         fail "Always-on showed a result in the $mode fixture."
     fi
     if gram_calls "$first_line" |
-        rg 'org\.a11y\.atspi\.(Text|EditableText|Value)|org\.freedesktop\.DBus\.Properties' >/dev/null; then
-        fail "gram read text or properties while the $mode fixture was focused."
+        rg 'org\.a11y\.atspi\.(Text|EditableText|Value)' >/dev/null; then
+        fail "gram read text through AT-SPI while the $mode fixture was focused."
     fi
-    echo "Always-on never read the $mode field."
+    # The one property gram may read is Accessible.Parent: it walks up from the focused
+    # node to the window to learn whether a password field is an ancestor. That is tree
+    # structure, not content. Any other property (Text.CharacterCount, Accessible.Name,
+    # a GetAll, a Set) is a read of the field or a write, and fails.
+    reads=$(gram_property_reads "$first_property" | sort -u)
+    if [[ -n $reads && $reads != 'Get org.a11y.atspi.Accessible Parent' ]]; then
+        printf '%s\n' "$reads" >&2
+        fail "gram read properties other than Accessible.Parent while the $mode fixture was focused."
+    fi
+    echo "Always-on never read the $mode field's text or properties; only Accessible.Parent."
     close_fixture
 }
 
