@@ -125,75 +125,54 @@ gram_senders() {
 }
 [[ $(gram_senders | head -1) =~ ^:[0-9]+\.[0-9]+$ ]] ||
     fail 'Cannot identify gram on the private accessibility bus.'
-ps_spawn stdbuf -oL dbus-monitor --profile --address "$AT_SPI_BUS_ADDRESS" \
+# One monitor, in full format, records every method call with its arguments. Every check
+# below reads this one ordered file from a mark taken at the start of its step.
+ps_spawn stdbuf -oL dbus-monitor --address "$AT_SPI_BUS_ADDRESS" \
     "type='method_call'" >"$scratch/calls" 2>"$scratch/monitor.log"
 calls_pid=$PS_PID
-# The profile format has no arguments, so property reads are recorded a second time in
-# full: one record per call, with the interface and property it names.
-ps_spawn stdbuf -oL dbus-monitor --address "$AT_SPI_BUS_ADDRESS" \
-    "type='method_call',interface='org.freedesktop.DBus.Properties'" \
-    >"$scratch/properties" 2>>"$scratch/monitor.log"
-properties_pid=$PS_PID
-# A dead monitor records nothing, and an empty recording looks like a clean run. Call this
-# at the top level (a fail inside $(...) or a pipe only ends that subshell) before trusting
-# what either recording says.
-monitors_alive() {
-    kill -0 "$calls_pid" 2>/dev/null || fail 'The call monitor died; its recording cannot be trusted.'
-    kill -0 "$properties_pid" 2>/dev/null || fail 'The property monitor died; its recording cannot be trusted.'
-}
-# gram's method calls after line $1 of the recording.
-gram_calls() {
-    local senders
-    monitors_alive
-    senders=$(gram_senders)
-    [[ -n $senders ]] || fail 'gram left the private accessibility bus.'
-    tail -n "+$(($1 + 1))" "$scratch/calls" | grep -wF -f <(printf '%s\n' "$senders") || true
-}
 ps_spawn stdbuf -oL dbus-monitor --profile --address "$AT_SPI_BUS_ADDRESS" \
     "type='signal',member='StateChanged'" "type='signal',member='TextChanged'" \
     >"$scratch/signals" 2>&1
 sleep 0.5
 
-# gram's property reads after line $1 of the property recording, as
-# "<member> <interface> <property>" lines (the property is empty for GetAll).
-gram_property_reads() {
-    local senders
-    monitors_alive
-    senders=$(gram_senders)
-    [[ -n $senders ]] || fail 'gram left the private accessibility bus.'
-    tail -n "+$(($1 + 1))" "$scratch/properties" | senders=$senders awk '
-        BEGIN { n = split(ENVIRON["senders"], list, "\n"); for (i = 1; i <= n; i++) mine[list[i]] = 1 }
-        function flush() { if (member != "") print member, args[1], args[2] }
-        /^(method call|method return|error|signal) / {
-            flush(); member = ""; args[1] = args[2] = ""; seen = 0
-            sender = member_name = ""
-            if ($0 !~ /^method call /) next
-            for (i = 1; i <= NF; i++) {
-                if ($i ~ /^sender=/) sender = substr($i, 8)
-                if ($i ~ /^member=/) member_name = substr($i, 8)
-            }
-            if (sender in mine) member = member_name
-            next
-        }
-        member != "" && /^ *string "/ { seen++; if (seen <= 2) { v = $0; sub(/^ *string "/, "", v); sub(/"$/, "", v); args[seen] = v } }
-        END { flush() }'
+# The number of calls recorded so far: the mark for gram_calls. It counts records, not
+# lines, so a mark can never fall inside a call's arguments.
+call_mark() {
+    awk '/^method call / { n++ } END { print n + 0 }' "$scratch/calls"
 }
 
-# Every Properties call gram made after the two marks (lines of the call recording and of
-# the property recording) must also be in the full property recording, so a property read
-# cannot slip past the allowlist by being missed there. Call it at the top level.
-check_properties_recorded() {
-    local seen recorded attempt
-    monitors_alive
-    seen=$(gram_calls "$1" | grep -c 'org\.freedesktop\.DBus\.Properties' || true)
-    # The two monitors are separate connections, so the property recording can trail by a
-    # moment. Give it a few seconds to catch up before calling a call missed.
-    for attempt in {1..30}; do
-        recorded=$(gram_property_reads "$2" | wc -l)
-        ((recorded >= seen)) && return 0
-        sleep 0.1
-    done
-    fail "gram made $seen property calls but the property recording holds only $recorded."
+# gram's method calls after the first $1 records, one per line, as
+# "<interface> <member> <first string argument> <second string argument>". The sender
+# field picks gram's calls. Every failure in here must stop the script, so call it only
+# as a plain assignment (calls=$(gram_calls "$mark")), never inside an if or a pipe.
+gram_calls() {
+    local senders
+    kill -0 "$calls_pid" 2>/dev/null ||
+        fail 'The call monitor died; its recording cannot be trusted.'
+    senders=$(gram_senders) || fail 'Cannot list gram on the private accessibility bus.'
+    [[ -n $senders ]] || fail 'gram left the private accessibility bus.'
+    SENDERS=$senders awk -v skip="$1" '
+        function flush() { if (keep) print iface, member, arg[1], arg[2]; keep = 0 }
+        BEGIN { n = split(ENVIRON["SENDERS"], list, "\n"); for (i = 1; i <= n; i++) mine[list[i]] = 1 }
+        /^(method call|method return|error|signal) / {
+            flush(); arg[1] = arg[2] = ""; nargs = 0
+            if ($0 !~ /^method call /) next
+            if (++total <= skip) next
+            sender = iface = member = ""
+            for (i = 1; i <= NF; i++) {
+                field = $i; sub(/;$/, "", field)
+                if (field ~ /^sender=/) sender = substr(field, 8)
+                if (field ~ /^interface=/) iface = substr(field, 11)
+                if (field ~ /^member=/) member = substr(field, 8)
+            }
+            keep = (sender in mine)
+            next
+        }
+        # Top-level string arguments only; nested ones are indented further.
+        keep && /^   string "/ {
+            if (++nargs <= 2) { v = $0; sub(/^   string "/, "", v); sub(/"$/, "", v); arg[nargs] = v }
+        }
+        END { flush() }' "$scratch/calls"
 }
 
 wait_for_window() {
@@ -285,14 +264,13 @@ press() {
 type_text() { wtype -d "${2:-90}" "$1"; }
 
 functional() {
-    local kind=$1 mark first_call first_property warm main_pid=$fixture_pid
+    local kind=$1 mark first_call calls warm main_pid=$fixture_pid
     printf '== %s ==\n' "$kind"
     launch_gtk label
     other_pid=$fixture_pid
     focus_pid "$main_pid"
     mark=$(lines)
-    first_property=$(wc -l <"$scratch/properties")
-    first_call=$(wc -l <"$scratch/calls")
+    first_call=$(call_mark)
     type_text 'teh dog'
     expect_surface '1 to fix · Super+.' "$mark" 4
     echo 'Typing then pausing shows "1 to fix · Super+."'
@@ -330,15 +308,12 @@ functional() {
     echo 'Switching to another window clears it.'
     focus_pid "$main_pid"
 
-    [[ -n $(gram_calls "$first_call") ]] || fail 'No gram call was recorded; the call filter is broken.'
-    if gram_calls "$first_call" |
-        rg -q 'SetTextContents|InsertText|DeleteText|SetSelection|CopyText|PasteText'; then
+    calls=$(gram_calls "$first_call")
+    [[ -n $calls ]] || fail 'No gram call was recorded; the call filter is broken.'
+    if grep -Eq '^[^ ]+ (SetTextContents|InsertText|DeleteText|SetSelection|CopyText|PasteText) ' <<<"$calls"; then
         fail 'gram wrote through AT-SPI while only Always-on was on.'
     fi
     echo 'No write or clipboard call reached the field.'
-    check_properties_recorded "$first_call" "$first_property"
-    [[ -n $(gram_property_reads "$first_property") ]] ||
-        fail 'No gram property read was recorded; the property filter is broken.'
     if rg -Fq -e 'teh dog' -e 'teh cat' "$scratch/gram.log"; then
         fail 'Field text appeared in gram output.'
     fi
@@ -347,35 +322,30 @@ functional() {
 }
 
 privacy() {
-    local mode=$1 first_line first_property mark reads
+    local mode=$1 first_call mark calls other
     launch_gtk "$mode"
-    # The property mark goes first, so a call that lands between the two marks is still
-    # in the property recording.
-    first_property=$(wc -l <"$scratch/properties")
-    first_line=$(wc -l <"$scratch/calls")
+    first_call=$(call_mark)
     mark=$(lines)
     type_text 'teh dog'
     sleep 2.5
     if grep '^surface: ' "$scratch/gram.log" | tail -n "+$((mark + 1))" | rg -q 'to fix'; then
         fail "Always-on showed a result in the $mode fixture."
     fi
-    if gram_calls "$first_line" |
-        rg 'org\.a11y\.atspi\.(Text|EditableText|Value)' >/dev/null; then
+    calls=$(gram_calls "$first_call")
+    if grep -Eq '^org\.a11y\.atspi\.(Text|EditableText|Value) ' <<<"$calls"; then
         fail "gram read text through AT-SPI while the $mode fixture was focused."
     fi
     # The one property gram may read is Accessible.Parent: it walks up from the focused
     # node to the window to learn whether a password field is an ancestor. That is tree
-    # structure, not content. Any other property (Text.CharacterCount, Accessible.Name,
-    # a GetAll, a Set) is a read of the field or a write, and fails.
-    # Neither monitor may have died, and every Properties call in the call recording must
-    # be in the property recording: an empty list then means gram read no property.
-    check_properties_recorded "$first_line" "$first_property"
-    reads=$(gram_property_reads "$first_property" | sort -u)
-    if [[ -n $reads && $reads != 'Get org.a11y.atspi.Accessible Parent' ]]; then
-        printf '%s\n' "$reads" >&2
-        fail "gram read properties other than Accessible.Parent while the $mode fixture was focused."
+    # structure, not content. Any other property call (Text.CharacterCount,
+    # Accessible.Name, a GetAll, a Set) reads the field or writes, and fails.
+    other=$(awk '$1 == "org.freedesktop.DBus.Properties" &&
+        !($2 == "Get" && $3 == "org.a11y.atspi.Accessible" && $4 == "Parent")' <<<"$calls")
+    if [[ -n $other ]]; then
+        printf '%s\n' "$other" >&2
+        fail "gram made a property call other than Accessible.Parent while the $mode fixture was focused."
     fi
-    if [[ -n $reads ]]; then
+    if grep -q '^org\.freedesktop\.DBus\.Properties ' <<<"$calls"; then
         echo "Always-on never read the $mode field's text; its only property read was Accessible.Parent."
     else
         echo "Always-on never read the $mode field's text or any property."
