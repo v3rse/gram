@@ -6,8 +6,9 @@
 # scripts/lib/private-session.sh), wtype, grim, at-spi2-core, dbus, busctl, jq, rg,
 # python3 with PIL and cc. Chromium runs with a disposable profile (--password-store=basic).
 # The Correction assets must be staged: set GRAM_PROOFBIRD_DIR to the Proofbird directory
-# (see docs/correction-assets.md) when they are not in the default data dir; the private
-# session links it in. Without them the daemon cannot correct and the first step fails.
+# (see docs/correction-assets.md). It is required, because the private session has its own
+# XDG_DATA_HOME and links this directory in. Without it the daemon cannot correct and the
+# first step fails.
 # It takes the shared desktop lock itself and runs a private session that cannot reach
 # yours, so nothing opens on your desktop and no window of yours is touched.
 # It never changes the power profile; it records it so you can read the numbers in context.
@@ -126,14 +127,24 @@ gram_senders() {
     fail 'Cannot identify gram on the private accessibility bus.'
 ps_spawn stdbuf -oL dbus-monitor --profile --address "$AT_SPI_BUS_ADDRESS" \
     "type='method_call'" >"$scratch/calls" 2>"$scratch/monitor.log"
+calls_pid=$PS_PID
 # The profile format has no arguments, so property reads are recorded a second time in
 # full: one record per call, with the interface and property it names.
 ps_spawn stdbuf -oL dbus-monitor --address "$AT_SPI_BUS_ADDRESS" \
     "type='method_call',interface='org.freedesktop.DBus.Properties'" \
     >"$scratch/properties" 2>>"$scratch/monitor.log"
+properties_pid=$PS_PID
+# A dead monitor records nothing, and an empty recording looks like a clean run. Call this
+# at the top level (a fail inside $(...) or a pipe only ends that subshell) before trusting
+# what either recording says.
+monitors_alive() {
+    kill -0 "$calls_pid" 2>/dev/null || fail 'The call monitor died; its recording cannot be trusted.'
+    kill -0 "$properties_pid" 2>/dev/null || fail 'The property monitor died; its recording cannot be trusted.'
+}
 # gram's method calls after line $1 of the recording.
 gram_calls() {
     local senders
+    monitors_alive
     senders=$(gram_senders)
     [[ -n $senders ]] || fail 'gram left the private accessibility bus.'
     tail -n "+$(($1 + 1))" "$scratch/calls" | grep -wF -f <(printf '%s\n' "$senders") || true
@@ -147,14 +158,16 @@ sleep 0.5
 # "<member> <interface> <property>" lines (the property is empty for GetAll).
 gram_property_reads() {
     local senders
+    monitors_alive
     senders=$(gram_senders)
     [[ -n $senders ]] || fail 'gram left the private accessibility bus.'
     tail -n "+$(($1 + 1))" "$scratch/properties" | senders=$senders awk '
         BEGIN { n = split(ENVIRON["senders"], list, "\n"); for (i = 1; i <= n; i++) mine[list[i]] = 1 }
         function flush() { if (member != "") print member, args[1], args[2] }
-        /^method call / {
+        /^(method call|method return|error|signal) / {
             flush(); member = ""; args[1] = args[2] = ""; seen = 0
             sender = member_name = ""
+            if ($0 !~ /^method call /) next
             for (i = 1; i <= NF; i++) {
                 if ($i ~ /^sender=/) sender = substr($i, 8)
                 if ($i ~ /^member=/) member_name = substr($i, 8)
@@ -164,6 +177,18 @@ gram_property_reads() {
         }
         member != "" && /^ *string "/ { seen++; if (seen <= 2) { v = $0; sub(/^ *string "/, "", v); sub(/"$/, "", v); args[seen] = v } }
         END { flush() }'
+}
+
+# Every Properties call gram made after the two marks (lines of the call recording and of
+# the property recording) must also be in the full property recording, so a property read
+# cannot slip past the allowlist by being missed there. Call it at the top level.
+check_properties_recorded() {
+    local seen recorded
+    monitors_alive
+    seen=$(gram_calls "$1" | grep -c 'org\.freedesktop\.DBus\.Properties' || true)
+    recorded=$(gram_property_reads "$2" | wc -l)
+    ((recorded >= seen)) ||
+        fail "gram made $seen property calls but the property recording holds only $recorded."
 }
 
 wait_for_window() {
@@ -255,12 +280,13 @@ press() {
 type_text() { wtype -d "${2:-90}" "$1"; }
 
 functional() {
-    local kind=$1 mark first_call warm main_pid=$fixture_pid
+    local kind=$1 mark first_call first_property warm main_pid=$fixture_pid
     printf '== %s ==\n' "$kind"
     launch_gtk label
     other_pid=$fixture_pid
     focus_pid "$main_pid"
     mark=$(lines)
+    first_property=$(wc -l <"$scratch/properties")
     first_call=$(wc -l <"$scratch/calls")
     type_text 'teh dog'
     expect_surface '1 to fix · Super+.' "$mark" 4
@@ -305,7 +331,9 @@ functional() {
         fail 'gram wrote through AT-SPI while only Always-on was on.'
     fi
     echo 'No write or clipboard call reached the field.'
-    [[ -n $(gram_property_reads 0) ]] || fail 'No gram property read was recorded; the property filter is broken.'
+    check_properties_recorded "$first_call" "$first_property"
+    [[ -n $(gram_property_reads "$first_property") ]] ||
+        fail 'No gram property read was recorded; the property filter is broken.'
     if rg -Fq -e 'teh dog' -e 'teh cat' "$scratch/gram.log"; then
         fail 'Field text appeared in gram output.'
     fi
@@ -314,10 +342,12 @@ functional() {
 }
 
 privacy() {
-    local mode=$1 first_line first_property mark
+    local mode=$1 first_line first_property mark reads
     launch_gtk "$mode"
-    first_line=$(wc -l <"$scratch/calls")
+    # The property mark goes first, so a call that lands between the two marks is still
+    # in the property recording.
     first_property=$(wc -l <"$scratch/properties")
+    first_line=$(wc -l <"$scratch/calls")
     mark=$(lines)
     type_text 'teh dog'
     sleep 2.5
@@ -332,12 +362,19 @@ privacy() {
     # node to the window to learn whether a password field is an ancestor. That is tree
     # structure, not content. Any other property (Text.CharacterCount, Accessible.Name,
     # a GetAll, a Set) is a read of the field or a write, and fails.
+    # Neither monitor may have died, and every Properties call in the call recording must
+    # be in the property recording: an empty list then means gram read no property.
+    check_properties_recorded "$first_line" "$first_property"
     reads=$(gram_property_reads "$first_property" | sort -u)
     if [[ -n $reads && $reads != 'Get org.a11y.atspi.Accessible Parent' ]]; then
         printf '%s\n' "$reads" >&2
         fail "gram read properties other than Accessible.Parent while the $mode fixture was focused."
     fi
-    echo "Always-on never read the $mode field's text or properties; only Accessible.Parent."
+    if [[ -n $reads ]]; then
+        echo "Always-on never read the $mode field's text; its only property read was Accessible.Parent."
+    else
+        echo "Always-on never read the $mode field's text or any property."
+    fi
     close_fixture
 }
 
