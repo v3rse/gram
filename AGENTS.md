@@ -6,7 +6,7 @@ A desktop app that replaces Grammarly. It helps you improve what you type in any
 
 ### Issue tracker
 
-Issues live in GitHub Issues on `v3rse/gram`, grouped by milestone (`MVP`, `v1.0`). See `docs/agents/issue-tracker.md`.
+Issues live in GitHub Issues on `v3rse/gram`, grouped by milestone (`MVP`, `macOS`, `v1.0`). See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 

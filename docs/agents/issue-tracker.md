@@ -4,8 +4,9 @@ Issues for this repo live in GitHub Issues on `v3rse/gram`. Use the `gh` CLI, or
 
 ## Milestones
 
-- **MVP**: the Linux / Wayland release.
-- **v1.0**: broader desktop support and macOS. Issue #22 is the release gate.
+- **MVP**: the Linux / Wayland tester release.
+- **macOS**: the macOS tester release. Issue #2 holds the plan and its sub-issues.
+- **v1.0**: the public launch, with broader desktop support. Issue #22 is the release gate.
 
 Put every issue in a milestone, unless it is only an idea. Label ideas `idea`.
 
