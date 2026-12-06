@@ -51,6 +51,11 @@ refused because committing it would overwrite the paragraph break. The batch
 stops there and earlier Corrections stay applied. Corrections that each fit
 inside one block still apply to a cross-block selection.
 
+Chromium reports a selection's offsets wrongly after a character outside the
+Basic Multilingual Plane, such as an emoji. `chromium_field::selection` corrects
+them from the text before the selection. See the limits in
+[chromium-electron.md](chromium-electron.md#limits).
+
 ## Live check
 
 `scripts/check-writes.sh` runs fixtures for GTK 3 and 4, Qt widgets and Qt Quick in a
