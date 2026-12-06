@@ -25,7 +25,7 @@
 #   * Fix and undo cover multiple paragraphs with a caret or a selection across blocks
 #   * Fix and undo work after emoji and other characters outside the Basic Multilingual
 #     Plane, in one paragraph and across paragraphs
-#   * Fix changes nothing when only the break between two paragraphs is selected
+#   * Fix changes nothing when only the break between two paragraphs is selected, with or without a list
 #   * Fix gives up quickly when that selection appears after its first edit
 #   * a field of more than 4000 bytes: only the text near the caret is corrected, and the
 #     capsule says "Only part of this field was checked"
@@ -126,6 +126,9 @@ cat >"$scratch/page.html" <<'HTML'
 <script>
   const [which = 'short', selection] = (location.hash.slice(1) || 'short').split(':');
   let field = document.getElementById(which);
+  if (which === 'blocks' && selection === 'listbreak') {
+    field.insertAdjacentHTML('beforeend', '<ul><li>teh list item</li></ul>');
+  }
   if (which === 'bigdom') {
     field.style.display = 'block';
     const msgs = document.getElementById('msgs');
@@ -149,6 +152,7 @@ cat >"$scratch/page.html" <<'HTML'
       document.title = which === 'blocks'
         ? 'T:' + ps.join('|') + '|code=' + code + '|link=' + link
         : 'T:' + ps.join('|');
+      if (selection === 'listbreak') document.title += '|list=' + field.querySelector('ul').textContent;
     } else {
       const bold = field.querySelector('strong')?.textContent ?? '';
       document.title = which === 'rich' ? 'T:' + v + '|bold=' + bold : 'T:' + v;
@@ -167,7 +171,7 @@ cat >"$scratch/page.html" <<'HTML'
       if (selection === 'across') {
         getSelection().setBaseAndExtent(first.firstChild, first.firstChild.data.indexOf("teh"),
           second.firstChild, second.firstChild.length);
-      } else if (selection === 'break') {
+      } else if (selection === 'break' || selection === 'listbreak') {
         getSelection().setBaseAndExtent(first.lastChild, first.lastChild.length,
           second.firstChild, 0);
       } else {
@@ -424,21 +428,26 @@ check_blocks() {
 # Only the break between two paragraphs is selected: no block holds any of the selection,
 # so Fix must not treat it as a caret and correct text around it.
 check_break() {
-    local kind=$1
+    local kind=$1 mode=$2
     local original_blocks="T:I can recieve it. teh first cargo check and recieve it.|$original here.|code=cargo check|link=https://example.test/"
-    launch_page "$kind" blocks:break
+    local fixture='paragraphs'
+    if [[ $mode == listbreak ]]; then
+        original_blocks+='|list=teh list item'
+        fixture='paragraphs and a list'
+    fi
+    launch_page "$kind" "blocks:$mode"
     wait_for_title "$original_blocks"
     local commits status=0
     commits=$(rg -c 'member=GuardedCommit' "$scratch/addon-bus" || true)
     "$gram" trigger fix >"$scratch/reply" 2>&1 || status=$?
     sleep 1
     [[ $(window_title) == "$original_blocks" ]] ||
-        fail "$kind: Fix edited text outside a selected paragraph break: $(window_title)"
+        fail "$kind: Fix edited text outside a selected paragraph break in $fixture: $(window_title)"
     [[ $(rg -c 'member=GuardedCommit' "$scratch/addon-bus" || true) == "$commits" ]] ||
         fail "$kind: Fix sent an edit while only a paragraph break was selected."
     ((status != 0)) && rg -q 'Text changed' "$scratch/reply" ||
         fail "$kind: unexpected reply for a selected paragraph break: $(<"$scratch/reply")"
-    pass "$kind: Fix changed nothing while only a paragraph break was selected."
+    pass "$kind: Fix changed nothing while only a paragraph break was selected in $fixture."
 }
 
 # The same selection appears right after Fix's first edit. gram waits for its own edit to
@@ -532,7 +541,8 @@ run_kind() {
     check_rich "$1"
     check_blocks "$1" caret
     check_blocks "$1" across
-    check_break "$1"
+    check_break "$1" break
+    check_break "$1" listbreak
     check_late_break "$1"
     check_emoji "$1"
     check_emoji_blocks "$1"

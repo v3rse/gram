@@ -172,8 +172,8 @@ impl ChromiumField<'_> {
             .unwrap_or_else(|error| error.into_inner())
     }
 
-    /// One reading of the caret and selection. `None` when the editor around the blocks
-    /// reports a selection that no block holds.
+    /// One reading of the caret and selection. `None` when Chromium reports a
+    /// selection that cannot be placed in the field.
     pub(crate) async fn position(&self) -> PlatformResult<Option<FieldPosition>> {
         let requested = self.requested().clone();
         let own = |index: usize| {
@@ -185,14 +185,23 @@ impl ChromiumField<'_> {
         if self.blocks.is_empty() {
             let selected = selection::read(&self.editor).await?;
             let caret = self.editor.caret_offset().await.map_err(unavailable)?;
-            let count = self.editor.character_count().await.map_err(unavailable)?;
             let Some(selection) = selection::resolve(selected, caret, own(0)) else {
                 return Ok(None);
             };
+            let selection = selection.filter(|range| !range.is_empty());
+            // In an ungrouped editor, a child can report only a caret even
+            // though the focused outer editor still holds a selection.
+            if selection.is_none() && self.field.object != self.field.focus_owner {
+                let outer = self.atspi.text_for(&self.field.focus_owner).await?;
+                if text_selection(&outer).await?.is_some() {
+                    return Ok(None);
+                }
+            }
+            let count = self.editor.character_count().await.map_err(unavailable)?;
             return Ok(Some(FieldPosition {
                 count: usize::try_from(count).map_err(|_| PlatformError::InvalidRange)?,
                 caret: usize::try_from(caret).map_err(|_| PlatformError::InvalidRange)?,
-                selection: selection.filter(|range| !range.is_empty()),
+                selection,
             }));
         }
         let layout = self.measure().await?;

@@ -150,6 +150,9 @@ scripts/run-acceptance.sh
 scripts/run-acceptance.sh --no-build --no-stage-assets --only check-settings
 ```
 
+The Chromium check verifies zero edits when Fix runs with only a paragraph break
+selected. It runs this case in editors with and without a list.
+
 To look at the status orb and capsules on pure white and pure black, run `cargo run -p gram-shell --example surfaces -- fixtures`.
 
 Before releasing, follow [`docs/acceptance-checklist.md`](acceptance-checklist.md) for the scripted + manual live desktop matrix.

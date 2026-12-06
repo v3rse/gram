@@ -51,6 +51,9 @@ refused because committing it would overwrite the paragraph break. The batch
 stops there and earlier Corrections stay applied. Corrections that each fit
 inside one block still apply to a cross-block selection.
 
+If only the outer editor reports a selection, Fix refuses the edit. This also
+applies when gram reads one active child because the editor contains a list.
+
 Chromium reports a selection's offsets wrongly after a character outside the
 Basic Multilingual Plane, such as an emoji. `chromium_field::selection` corrects
 them from the text before the selection. See the limits in
