@@ -1,0 +1,12 @@
+[package]
+name = "gram-macos"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gram-core.workspace = true
+
+[dev-dependencies]
+futures = { version = "0.3.32", default-features = false, features = ["executor"] }

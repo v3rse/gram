@@ -1,0 +1,24 @@
+//! CLI requests the running daemon handles, independent of the transport.
+
+use std::future::Future;
+
+#[cfg(target_os = "linux")]
+mod dbus;
+#[cfg(target_os = "linux")]
+pub use dbus::{fix, mute, open_session, open_settings, register, review, rewrite};
+
+pub trait ControlHandler: Send + Sync + 'static {
+    fn fix(&self) -> impl Future<Output = (bool, String)> + Send;
+    fn review(&self) -> impl Future<Output = bool> + Send;
+    fn rewrite(&self) -> impl Future<Output = bool> + Send;
+    fn open_settings(&self) -> impl Future<Output = bool> + Send;
+    fn mute(&self) -> impl Future<Output = (bool, String)> + Send;
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ControlError {
+    /// There is no daemon to handle the call. A local fallback may safely run.
+    NoDaemon,
+    /// A reply did not arrive. The daemon might have handled the call.
+    NoReply,
+}

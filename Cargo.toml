@@ -3,6 +3,7 @@ members = [
     "crates/gram",
     "crates/gram-core",
     "crates/gram-linux",
+    "crates/gram-macos",
     "crates/gram-shell",
     "crates/gram-spelling",
 ]
@@ -17,6 +18,7 @@ publish = false
 [workspace.dependencies]
 gram-core = { path = "crates/gram-core" }
 gram-linux = { path = "crates/gram-linux" }
+gram-macos = { path = "crates/gram-macos" }
 gram-shell = { path = "crates/gram-shell" }
 
 # Match the patches in Rune at the revision pinned by gram-shell.

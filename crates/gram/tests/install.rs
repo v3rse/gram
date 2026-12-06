@@ -3,6 +3,8 @@
 //! Every install runs under a temporary home with a fake systemctl. The real
 //! home, the real user unit and fcitx5 are not touched.
 
+#![cfg(target_os = "linux")]
+
 use std::{
     fs,
     os::unix::fs::{PermissionsExt, symlink},

@@ -1,3 +1,5 @@
+#![cfg(target_os = "linux")]
+
 use std::{fs, path::PathBuf, process::Command};
 
 fn run_mute(config_home: &PathBuf) -> (bool, String) {

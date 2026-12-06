@@ -2,6 +2,8 @@
 //! stub on the loopback; the server is an in-process stand-in on a Unix socket, so nothing here
 //! needs the real 530 MB model.
 
+#![cfg(target_os = "linux")]
+
 use std::{
     fs, io,
     path::{Path, PathBuf},

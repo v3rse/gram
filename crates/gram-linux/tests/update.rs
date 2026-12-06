@@ -2,6 +2,8 @@
 //! The real home directory, the real gram unit and fcitx5 are not used. The
 //! production code path runs; only the programs it starts are stand-ins.
 
+#![cfg(target_os = "linux")]
+
 use std::{
     fs,
     os::unix::fs::PermissionsExt,

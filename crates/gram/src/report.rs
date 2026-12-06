@@ -192,7 +192,7 @@ async fn gather() -> Report {
             .unwrap_or_default(),
         toolkit: focus.and_then(|focus| focus.toolkit).unwrap_or_default(),
         config,
-        home: gram_linux::absolute_env("HOME")
+        home: crate::host::paths::home()
             .map(|h| h.to_string_lossy().into_owned())
             .unwrap_or_default(),
         logs,

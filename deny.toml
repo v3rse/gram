@@ -35,8 +35,8 @@ ignore = [
 
 [bans]
 # Only the `gram` daemon crate (the Rewrite Provider adapter) may reach the network.
-# gram-core, gram-spelling, gram-linux and gram-shell must stay offline: Corrections
-# and Always-on never leave the machine.
+# gram-core, gram-spelling, gram-linux, gram-macos and gram-shell must stay offline:
+# Corrections and Always-on never leave the machine.
 deny = [
     { name = "reqwest", wrappers = ["gram"] },
     # Allow reqwest's transport chain, but no direct use by another workspace crate.

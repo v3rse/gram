@@ -1,9 +1,14 @@
+#[cfg(target_os = "linux")]
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "linux")]
 use futures::StreamExt;
+#[cfg(target_os = "linux")]
 use gram::provider::OpenAiCompatible;
+#[cfg(target_os = "linux")]
 use gram_core::{Rewriter, Tone};
 
+#[cfg(target_os = "linux")]
 #[tokio::main]
 async fn main() {
     let endpoint = std::env::args().nth(1).unwrap();
@@ -49,4 +54,9 @@ async fn main() {
         "warm samples={} measured p95 first={first:.3}s complete={total:.3}s",
         warm.len()
     );
+}
+
+#[cfg(target_os = "macos")]
+fn main() -> Result<(), &'static str> {
+    Err("This example uses the Linux host.")
 }

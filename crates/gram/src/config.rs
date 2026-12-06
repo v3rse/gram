@@ -71,15 +71,11 @@ struct AlwaysOn {
 
 /// The config path for the given `XDG_CONFIG_HOME` and `HOME` values.
 pub fn path_from(xdg_config_home: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
-    gram_linux::xdg_dir_from(xdg_config_home, home, ".config")
-        .map(|base| base.join("gram").join("config.toml"))
+    crate::host::paths::config_path_from(xdg_config_home, home)
 }
 
 pub fn default_path() -> Option<PathBuf> {
-    path_from(
-        std::env::var_os("XDG_CONFIG_HOME"),
-        std::env::var_os("HOME"),
-    )
+    crate::host::paths::config_path()
 }
 
 pub fn parse(text: &str) -> Result<Config, ConfigError> {

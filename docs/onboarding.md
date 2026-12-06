@@ -36,6 +36,15 @@ sudo apt-get install -y --no-install-recommends \
   libxkbcommon-dev dbus-daemon libfcitx5core-dev fcitx5-modules-dev curl unzip
 ```
 
+### macOS (Apple Silicon)
+Use Apple Silicon with macOS 14 or later. Install Xcode Command Line Tools and `rustup`.
+
+```sh
+xcode-select --install
+```
+
+CI builds and tests on the arm64 `macos-15` runner. Intel Macs and universal builds are not supported in this slice ([ADR 0006](adr/0006-macos-platform-adapter.md)).
+
 ### Optional tools
 - **`uv`** — Needed by `scripts/prepare-proofbird.py` and `scripts/build-release.sh --fetch` to fetch/quantize Proofbird ONNX assets.
 - **`cargo-deny`** — Runs the license/advisory check (`cargo deny --locked --all-features check`). CI pins `0.22.2`.
@@ -56,6 +65,7 @@ gram/
 │   ├── gram/                  # Main binary: CLI, daemon, config, providers, setup, report, reset
 │   ├── gram-core/             # Platform-free state machine, pipelines, guards, traits, test fakes
 │   ├── gram-linux/            # Linux PlatformAdapter (AT-SPI2, Hyprland, Chromium/Electron, fcitx5, secrets)
+│   ├── gram-macos/            # macOS PlatformAdapter stub (macOS 14+ arm64; offline, native operations Unsupported)
 │   ├── gram-shell/            # Rune UI: floating field-edge surfaces + Settings window
 │   └── gram-spelling/         # SymSpell engine + bundled dictionary/frequency data
 ├── addon/                     # C++17 fcitx5 module (CMake + Ninja)
@@ -93,6 +103,19 @@ cargo deny --locked --all-features check
 > **Why isolate D-Bus for `cargo test`?**
 > Several tests verify daemon/AT-SPI/keyring failure paths and D-Bus registration. Running without an isolated `DBUS_SESSION_BUS_ADDRESS` and `XDG_RUNTIME_DIR` can collide with a running `gram daemon` or your desktop keyring.
 
+### macOS checks
+
+The manifest signature test uses the OpenSSL 3 command-line tool. Install it with Homebrew or put an existing OpenSSL 3 installation on `PATH`.
+
+```sh
+brew install openssl@3
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+PATH="$(brew --prefix openssl@3)/bin:$PATH" cargo test --workspace --locked
+```
+
+Run these commands directly on macOS. The tests cover the workspace and stub CLI. The fcitx5 add-on and release signature fixture script are Linux checks.
+
 ### Build the fcitx5 C++ add-on
 
 ```sh
@@ -117,7 +140,7 @@ scripts/build-release.sh --fetch --out target/release-bundle
 
 ## 5. Live & Headless Desktop Checks
 
-Scripted desktop checks live in `scripts/check-*.sh` and run inside [`scripts/lib/private-session.sh`](../scripts/lib/private-session.sh) (headless `labwc` + nested Hyprland + private D-Bus/AT-SPI/fcitx5) so they never open windows in your active session:
+Scripted desktop checks live in `scripts/check-*.sh` and run inside [`scripts/lib/private-session.sh`](../scripts/lib/private-session.sh) (headless `labwc` + nested Hyprland + private D-Bus/AT-SPI/fcitx5) so they never open windows in your active session. On Linux, run them with:
 
 ```sh
 # Run the full scripted acceptance suite
@@ -141,16 +164,17 @@ Before releasing, follow [`docs/acceptance-checklist.md`](acceptance-checklist.m
 
 ## 6. Key Gotchas & Invariants
 
-- **ONNX Runtime telemetry:** `.cargo/config.toml` sets `ORT_DISABLE_TELEMETRY=1`, and `crates/gram/src/main.rs` sets it at process entry before spawning threads. `gram` refuses to load ONNX Runtime without it.
+- **ONNX Runtime telemetry:** `.cargo/config.toml` sets `ORT_DISABLE_TELEMETRY=1`, and `crates/gram/src/bin/gram.rs` sets it at process entry before spawning threads. `gram` refuses to load ONNX Runtime without it.
 - **Rune patches in root `Cargo.toml`:** `gram-shell` depends on a pinned revision of `anomalyco/rune`. The `[patch.crates-io]` table in the workspace `Cargo.toml` must stay aligned with that pinned revision.
 - **`sha2` dev optimization:** `[profile.dev.package.sha2] opt-level = 3` is intentional — hashing the ~530 MB local GGUF model in debug mode is otherwise unusably slow.
 - **Protected text & privacy invariants:** Never bypass `Protected text` filtering, password-field blocking, or `Blocklist` checks. Any LLM Correction path must stay diff-guarded ([ADR 0005](adr/0005-optional-diff-guarded-llm-corrections.md)).
 - **Dynamic app discovery:** Setup reads the XDG user application directory first, then `$XDG_DATA_DIRS`, and lets a user entry mask the system entry. It skips `Hidden=true` entries and Omarchy web apps, keeps `NoDisplay` aliases, and groups entries that launch the same executable (except apps that share a system `electron` runtime). Do not replace this with a blanket `.AppImage` match: that would edit unrelated launchers. Unknown AppImages need the optional `7z` read-only check. Keep password managers out of discovery (`PASSWORD_MANAGERS` in `desktop.rs`). Tests stand in for `7z` with the scripts in `crates/gram-linux/tests/fixtures/`.
 - **Launcher reset is exact or hands-off:** `gram reset` acts on a launcher only when it is a regular file that matches `<app>.desktop.gram-written` byte for byte and the saved copy named by `.gram-kind` is there. The one exception is a launcher from a released version that kept no record: reset acts on it only when it is byte-identical to that release's output for that app. Otherwise reset keeps everything and prints a notice ([ADR 0004](adr/0004-seamless-reversible-platform-setup.md)). After an app update, you may have to remove `ACCESSIBILITY_ENABLED=1` and `--force-renderer-accessibility` by hand. Do not add logic that unpicks a changed file, and do not change `legacy_overrides` in `desktop.rs`: it repeats released writers byte for byte.
 - **Shortcuts are user settings:** The Fix, Review and Rewrite chords are the platform adapter's `HotkeyPolicy` defaults with the user's `[hotkeys]` over them (`HotkeyPolicy::resolve`). Never hardcode `Super+.` or any other chord in a hint, error, notice, or label a user sees. Use the label the platform reports, or the resolved chord. Keep desktop-specific defaults and reserved chords out of `gram-core`. Test fixtures may use the defaults.
-- **Live config reload:** `~/.config/gram/config.toml` is watched via `inotify` and applied immediately without restarting the daemon ([`docs/config.md`](config.md)).
+- **Live config reload:** On Linux, `~/.config/gram/config.toml` is watched via `inotify` and applied immediately without restarting the daemon ([`docs/config.md`](config.md)). macOS has no live watcher yet; a portable watcher is a follow-up.
+- **macOS stub:** The adapter fails native calls with `PlatformError::Unsupported`. Linux-specific crates and tests use target conditions. See the [macOS design](adr/0006-macos-platform-adapter.md) for the planned native services and privacy rules.
 - **Disk hygiene:** Debug + release Rust builds plus seeded targets can exceed 15–20 GB. Run `cargo clean` (or clean `target/`) when wrapping up heavy workstreams.
-- **Git workflow:** One issue, one short-lived branch, one small PR to `main` that says `Closes #N`. Never push directly to `main`, never force-push. CI (`fmt`, `clippy`, `test`, `signature`, `cargo-deny`, `hygiene`) must be green before merging.
+- **Git workflow:** One issue, one short-lived branch, one small PR to `main` that says `Closes #N`. Never push directly to `main`, never force-push. CI (`fmt`, `clippy`, `test` on Ubuntu and macOS, `signature`, `cargo-deny`, `hygiene`) must be green before merging.
 - **Public repository:** Run `scripts/check-public-hygiene.sh` before you push. It scans for secrets with gitleaks and rejects home paths and AI attribution trailers.
 
 ## 7. Subsystem Reading Map
@@ -162,6 +186,7 @@ Before releasing, follow [`docs/acceptance-checklist.md`](acceptance-checklist.m
 | Review flow & dependent Corrections | [`docs/review.md`](review.md), [`docs/review-dependencies.md`](review-dependencies.md) |
 | Rewrite & Providers (local `llama-server`, OpenAI, Anthropic, OpenCode) | [`docs/rewrite.md`](rewrite.md) |
 | Linux Text access, AT-SPI writes, Chromium/Electron | [`docs/linux-writes.md`](linux-writes.md), [`docs/chromium-electron.md`](chromium-electron.md) |
+| macOS platform adapter, native design, fail-closed writes | [ADR 0006](adr/0006-macos-platform-adapter.md), [`docs/architecture.md`](architecture.md) |
 | Dynamic app discovery, first-use Text access, launcher drift | [`docs/chromium-electron.md`](chromium-electron.md), [ADR 0004](adr/0004-seamless-reversible-platform-setup.md), `crates/gram-linux/src/desktop.rs` and `setup.rs` |
 | fcitx5 C++ add-on & key catching | [`docs/addon-dbus.md`](addon-dbus.md) |
 | Settings, `config.toml`, hotkeys | [`docs/config.md`](config.md), [ADR 0004](adr/0004-seamless-reversible-platform-setup.md) |

@@ -1,6 +1,8 @@
 //! The signing scripts, with throwaway keys in scratch directories. No real
 //! key exists here. Nothing under `data/` is read or written.
 
+#![cfg(target_os = "linux")]
+
 use std::{
     fs,
     os::unix::fs::PermissionsExt,

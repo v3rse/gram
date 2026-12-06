@@ -1,6 +1,6 @@
 # Architecture
 
-`gram` is a Rust daemon paired with a [Rune](https://github.com/anomalyco/rune) UI shell behind two narrow seams ([ADR 0001](adr/0001-rust-daemon-with-rune-shell.md)). All product logic stays platform-independent so new OS backends (such as macOS) plug into the same core without duplicating flows or UI.
+`gram` is a Rust daemon paired with a [Rune](https://github.com/anomalyco/rune) UI shell behind two narrow seams ([ADR 0001](adr/0001-rust-daemon-with-rune-shell.md)). All product logic stays platform-independent so new OS backends plug into the same core without duplicating flows or UI. Linux is the shipping target. The workspace also builds the macOS adapter stub on Apple Silicon. [ADR 0006](adr/0006-macos-platform-adapter.md)
 
 > **Interactive diagrams:** Open [`docs/diagrams/app-stack-processes.html`](diagrams/app-stack-processes.html), [`docs/diagrams/port-seam.html`](diagrams/port-seam.html), [`docs/diagrams/text-access-routes.html`](diagrams/text-access-routes.html), and [`docs/diagrams/map-frontier.html`](diagrams/map-frontier.html) in a browser.
 
@@ -9,8 +9,8 @@
 ```
 ┌─────────────────────────────────────────────────────────────────────────┐
 │                           crates/gram (binary)                          │
-│  CLI · D-Bus service (org.gram.Gram) · ConfigWatcher · Providers ·      │
-│  DownloadHub · Setup / Doctor / Report / Reset · PipeWire sounds        │
+│  CLI · cfg-selected host · D-Bus (Linux) · ConfigWatcher · Providers    │
+│  DownloadHub · Setup / Doctor / Report / Reset · sounds (Linux)         │
 ├───────────────────────────────────┬─────────────────────────────────────┤
 │         crates/gram-core          │          crates/gram-shell          │
 │  Core state machine · Always-on   │  Rune UI thread:                    │
@@ -19,12 +19,14 @@
 │  diff_llm_corrections ·           │  • Settings window                  │
 │  PlatformAdapter trait · fakes    │                                     │
 ├─────────────────┬─────────────────┴─────────────────────────────────────┤
-│ gram-spelling   │                 crates/gram-linux                     │
-│ SymSpell engine │  LinuxPlatform (AT-SPI2 Text access, Chromium/Electron│
-│ + word/freq data│  block handling, Hyprland geometry, keyring secrets,  │
-│                 │  OmarchySetup, update verification, fcitx5 bridge)    │
+│ gram-spelling   │  Platform adapters (one per OS, selected by cfg)      │
+│ SymSpell engine │  gram-linux: AT-SPI2 Text access, Chromium/Electron   │
+│ + word/freq data│  blocks, Hyprland geometry, keyring, OmarchySetup,    │
+│                 │  fcitx5 bridge                                        │
+│                 │  gram-macos: offline PlatformAdapter stub; native     │
+│                 │  operations return Unsupported (macOS 14+ arm64)      │
 └─────────────────┴──────────────────────────┬────────────────────────────┘
-                                             │ Session D-Bus
+                                             │ Session D-Bus (Linux)
                                              ▼
                                    addon/ (C++17 fcitx5)
                            Reports focused IC & catches keys
@@ -45,26 +47,32 @@
 - **Setup & secrets:** Implements consent-gated, reversible Omarchy/Hyprland setup (`OmarchySetup`), dynamic Electron/Chromium app launcher discovery (`desktop`), systemd user unit control (`autostart`), and host keyring storage (`secrets`).
 - **Shortcuts:** `hotkeys.rs` holds the Hyprland (and future XDG portal) `HotkeyPolicy`. `setup/shortcuts.rs` writes gram's own `hypr/gram.lua` from the configured `Hotkeys`, compares them with Hyprland's live binds, and applies a change by rewriting that file and reloading Hyprland. It records the bytes it wrote and never rewrites or deletes a `gram.lua` that differs from them. It never edits the user's own files.
 
-### 3. `crates/gram-shell` — Rune UI Surfaces & Settings
+### 3. `crates/gram-macos` — macOS Platform Adapter
+- The offline stub implements `PlatformAdapter` and returns `PlatformError::Unsupported` for native operations. The developer binary can print the version and license notices and verify signatures. Desktop commands fail before starting the shell.
+- The target is macOS 14+ on Apple Silicon. CI lints and tests on `macos-15`. [ADR 0006](adr/0006-macos-platform-adapter.md)
+
+### 4. `crates/gram-shell` — Rune UI Surfaces & Settings
 - Runs the Rune UI thread (`crates/gram-shell/src/lib.rs`, `settings.rs`, `rewrite_card.rs`).
 - Renders layer-shell field-edge overlays (the pixelated status orb, Apply-and-undo change card, Review step card, Rewrite streaming/tone card, notices) without stealing focus from the active text field. After an Apply or a Rewrite, the capsule appears as soon as the text is written and its 4 s undo window starts. gram captures the undo key beside the command loop; the capsule shows the undo cue only while gram holds that key. A `Ctrl+Z` the add-on keeps from the app is always owed an Undo: Linux does its focus checks before arming, the add-on lets go of the key shortly before the window closes, and gram waits for a capture reply that is still in flight (see [`docs/addon-dbus.md`](addon-dbus.md)). With reduced motion (`GRAM_REDUCED_MOTION=1`, or GTK animations off), the orb holds still, and capsules and cards open at full size and close without a fade.
 - Renders the Settings window (`crates/gram-shell/src/settings.rs`) and exposes `publish_settings` for live daemon updates (API key state, download progress, setup status, update availability).
 - The General page's shortcut recorder and Apply button live in `settings/hotkeys.rs`.
 
-### 4. `crates/gram-spelling` — Local Spelling Engine
+### 5. `crates/gram-spelling` — Local Spelling Engine
 - Wraps SymSpell with bundled frequency and word lists (MIT / CC BY 3.0 / SCOWL; attributions in [`NOTICE`](../NOTICE)) to catch regular spelling errors cleanly inside `CorrectionPipeline`.
 
-### 5. `crates/gram` — CLI & Daemon Orchestrator
-- Single binary supporting both long-running `gram daemon` and short-lived CLI commands (`trigger`, `settings`, `mute`, `setup`, `doctor`, `report`, `reset`, `verify-signature`, etc.) that talk to the daemon over `org.gram.Gram` on session D-Bus.
+### 6. `crates/gram` — CLI & Daemon Orchestrator
+- The Linux daemon accepts `trigger`, `settings`, and `mute` over `org.gram.Gram` on session D-Bus. Commands such as `setup` and `report` run directly.
+- `src/host/` selects the adapter at compile time. `src/host/control.rs` defines the request handler, and `src/host/control/dbus.rs` serves and sends requests on Linux.
+- The macOS build compiles the stub and the shared crates. Its desktop daemon and private Unix socket are follow-up work. [ADR 0006](adr/0006-macos-platform-adapter.md)
 - Owns runtime integrations:
-  - `config.rs`: `inotify`-watched `~/.config/gram/config.toml` hot reload, and the `[hotkeys]` table.
+  - `config.rs`: Linux `inotify` watches `config.toml` for changes, including changes to `[hotkeys]`.
   - `reset.rs`: `gram reset`, which removes `[hotkeys]` after consent.
   - `provider/`: `ConfiguredRewriter` supporting **local** (`llama-server` over Unix socket + daemon-owned persistent `DownloadHub` for GGUF downloads), **OpenAI-compatible**, **Anthropic**, and installed **OpenCode**.
   - `correction_assets.rs`: Loads int8 Proofbird ONNX weights and pinned ONNX Runtime (`1.32.0`, telemetry disabled).
   - `daemon_log.rs` & `report.rs`: Structured, privacy-safe diagnostics (never logs user text).
-  - `sounds.rs`: Non-blocking PipeWire audio feedback.
+  - `sounds.rs`: Non-blocking PipeWire audio feedback on Linux. macOS sounds and `llama-server` supervision are follow-ups.
 
-### 6. `addon/` — Thin C++17 fcitx5 Add-on
+### 7. `addon/` — Thin C++17 fcitx5 Add-on
 - Loaded inside `fcitx5` (`libgramaddon.so`). Holds **no** gram domain logic.
 - Reports focused input-context changes and catches only the specific keys the daemon asks for (e.g., Review accept/skip, undo, Rewrite tone/accept) while focus stays in the app. See [`docs/addon-dbus.md`](addon-dbus.md).
 
@@ -95,7 +103,9 @@
 
 The fcitx5 add-on uses surrounding text to verify AT-SPI edits. See [the missing-tree limits](chromium-electron.md#limits) for the fallback investigation.
 
-## Runtime Files on Disk (Linux)
+## Runtime Files on Disk
+
+### Linux
 
 | Path | Purpose |
 | --- | --- |
@@ -113,6 +123,17 @@ The fcitx5 add-on uses surrounding text to verify AT-SPI edits. See [the missing
 | `~/.local/share/applications/<app>.desktop.gram-kind` | What the launcher was before gram (`file`, `symlink`, `generated`); reset requires the matching saved copy |
 | `~/.cache/gram/proofbird/` | Build-time cache populated by `scripts/prepare-proofbird.py` |
 
+### macOS
+
+The host module resolves these paths for the future native daemon.
+
+| Path | Purpose |
+| --- | --- |
+| `~/.config/gram/config.toml` | User settings |
+| `~/Library/Application Support/gram/` | Application data; planned location for versions, Correction assets, and models |
+| `~/Library/Logs/gram/` | Daemon and diagnostic logs |
+| `$TMPDIR` | Absolute runtime base for sockets and ephemeral files |
+
 ## Architectural Decisions (ADRs)
 
 All major, hard-to-reverse decisions live in [`docs/adr/`](adr/):
@@ -121,3 +142,4 @@ All major, hard-to-reverse decisions live in [`docs/adr/`](adr/):
 - [0003 — Apache-2.0 license](adr/0003-apache-2-licence.md)
 - [0004 — Seamless, reversible platform setup](adr/0004-seamless-reversible-platform-setup.md)
 - [0005 — Optional diff-guarded LLM tiers for Corrections](adr/0005-optional-diff-guarded-llm-corrections.md)
+- [0006 — macOS platform adapter](adr/0006-macos-platform-adapter.md)
