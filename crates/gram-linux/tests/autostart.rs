@@ -1,5 +1,7 @@
 //! The launch-at-login toggle talks to systemd's user instance, never root.
 
+#![cfg(target_os = "linux")]
+
 use std::{
     fs,
     os::unix::fs::PermissionsExt,

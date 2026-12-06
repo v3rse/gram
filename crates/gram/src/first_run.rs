@@ -4,7 +4,7 @@ use std::{fs, path::Path};
 
 /// `$XDG_DATA_HOME/gram/first-run`, or `~/.local/share/gram/first-run`.
 pub fn marker_path() -> Option<std::path::PathBuf> {
-    gram_linux::xdg_dir("XDG_DATA_HOME", ".local/share").map(|data| data.join("gram/first-run"))
+    crate::host::paths::data_home().map(|data| data.join("gram/first-run"))
 }
 
 /// True while the installer marker is still on disk.

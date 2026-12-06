@@ -54,8 +54,7 @@ struct Service {
 impl OpenCode {
     /// `$XDG_STATE_HOME/opencode/service.json`, or under `~/.local/state`.
     pub fn default_service_path() -> Option<PathBuf> {
-        gram_linux::xdg_dir("XDG_STATE_HOME", ".local/state")
-            .map(|state| state.join("opencode").join("service.json"))
+        crate::host::paths::state_home().map(|state| state.join("opencode").join("service.json"))
     }
 
     /// `model` is `provider/model` (for example `opencode-go/deepseek-v4-pro`).

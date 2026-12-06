@@ -1,5 +1,7 @@
 //! The Linux shortcut rules: defaults and reserved chords.
 
+#![cfg(target_os = "linux")]
+
 use gram_core::{Chord, ChordError, HotkeyPolicy, Trigger};
 use gram_linux::{HYPRLAND_HOTKEYS, PORTAL_HOTKEYS, hotkey_policy};
 

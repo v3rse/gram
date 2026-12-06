@@ -1,5 +1,7 @@
 //! Editing `config.toml` changes what the running core does, without a restart.
 
+#![cfg(target_os = "linux")]
+
 use std::{fs, path::PathBuf, pin::pin, time::Duration};
 
 use futures::{FutureExt, channel::mpsc};

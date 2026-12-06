@@ -8,7 +8,7 @@ use gram_core::Tone;
 
 /// Last-used Tone is per user and independent of the editable settings file.
 pub fn path() -> Option<PathBuf> {
-    gram_linux::xdg_dir("XDG_STATE_HOME", ".local/state").map(|dir| dir.join("gram/last-tone"))
+    gram::host::paths::state_home().map(|dir| dir.join("gram/last-tone"))
 }
 
 pub fn load(path: &Path) -> Tone {

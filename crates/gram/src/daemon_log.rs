@@ -15,7 +15,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 const MAX_BYTES: u64 = 1024 * 1024;
 
 pub(crate) fn log_path() -> Option<PathBuf> {
-    gram_linux::xdg_dir("XDG_STATE_HOME", ".local/state").map(|base| base.join("gram/gram.log"))
+    crate::host::paths::log_directory().map(|directory| directory.join("gram.log"))
 }
 
 pub struct DaemonLog {

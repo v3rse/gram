@@ -4,6 +4,8 @@
 //! fails only where the danger is real: a reachable bus inside a logged-in
 //! desktop session. CI runners have no display, so they stay green either way.
 
+#![cfg(target_os = "linux")]
+
 use std::{env, path::Path};
 
 fn reachable_session_bus() -> Option<String> {

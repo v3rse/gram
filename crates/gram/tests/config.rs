@@ -1,3 +1,5 @@
+#![cfg(target_os = "linux")]
+
 use std::{fs, path::PathBuf};
 
 use gram::config::{self, ConfigWatcher, Update};
