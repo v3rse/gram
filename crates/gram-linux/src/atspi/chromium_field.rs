@@ -12,10 +12,11 @@ use futures::future::try_join_all;
 use gram_core::platform::{PlatformError, PlatformResult, TextSnapshot};
 
 use super::{
-    Atspi, Field, MAX_DESCEND_NODES, Role, State, field_position, read_range, select,
-    text_selection, unavailable,
+    Atspi, Field, MAX_DESCEND_NODES, Role, State, read_range, select, text_selection, unavailable,
 };
 use crate::chromium::{self, CommitRequest, FieldPosition};
+
+mod selection;
 
 /// Keep large composers below the accessibility bus's outstanding request limit.
 async fn query_blocks<'a, T, U, F>(
@@ -104,6 +105,7 @@ impl Atspi {
             editor,
             blocks,
             layout: Mutex::default(),
+            requested: Mutex::default(),
         })
     }
 }
@@ -117,6 +119,9 @@ pub(crate) struct ChromiumField<'a> {
     /// Measuring asks every block for its length, so `position` measures and the
     /// reads of that snapshot or check share the result.
     layout: Mutex<Option<Arc<BlockLayout>>>,
+    /// The block and the range in it that gram last selected, for a selection that
+    /// Chromium cannot report (see [`selection`]).
+    requested: Mutex<Option<(usize, Range<usize>)>>,
 }
 
 impl ChromiumField<'_> {
@@ -161,19 +166,53 @@ impl ChromiumField<'_> {
             .unwrap_or_else(|error| error.into_inner())
     }
 
+    fn requested(&self) -> std::sync::MutexGuard<'_, Option<(usize, Range<usize>)>> {
+        self.requested
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
     /// One reading of the caret and selection. `None` when the editor around the blocks
     /// reports a selection that no block holds.
     pub(crate) async fn position(&self) -> PlatformResult<Option<FieldPosition>> {
+        let requested = self.requested().clone();
+        let own = |index: usize| {
+            requested
+                .as_ref()
+                .filter(|(block, _)| *block == index)
+                .map(|(_, range)| range)
+        };
         if self.blocks.is_empty() {
-            return field_position(&self.editor).await.map(Some);
+            let selected = selection::read(&self.editor).await?;
+            let caret = self.editor.caret_offset().await.map_err(unavailable)?;
+            let count = self.editor.character_count().await.map_err(unavailable)?;
+            let Some(selection) = selection::resolve(selected, caret, own(0)) else {
+                return Ok(None);
+            };
+            return Ok(Some(FieldPosition {
+                count: usize::try_from(count).map_err(|_| PlatformError::InvalidRange)?,
+                caret: usize::try_from(caret).map_err(|_| PlatformError::InvalidRange)?,
+                selection: selection.filter(|range| !range.is_empty()),
+            }));
         }
         let layout = self.measure().await?;
-        let positions = query_blocks(&self.blocks, |block| async {
-            let (caret, selection) =
-                futures::future::join(block.caret_offset(), text_selection(block)).await;
-            Ok((caret.map_err(unavailable)?, selection?))
+        let read = query_blocks(&self.blocks, |block| async {
+            let (caret, selected) =
+                futures::future::join(block.caret_offset(), selection::read(block)).await;
+            Ok((caret.map_err(unavailable)?, selected?))
         })
         .await?;
+        let offset = |value: usize| i32::try_from(value).map_err(|_| PlatformError::InvalidRange);
+        let mut positions = Vec::with_capacity(read.len());
+        for (index, (caret, selected)) in read.into_iter().enumerate() {
+            let Some(selection) = selection::resolve(selected, caret, own(index)) else {
+                return Ok(None);
+            };
+            let selection = selection
+                .map(|range| Ok((offset(range.start)?, offset(range.end)?)))
+                .transpose()?;
+            positions.push((caret, selection));
+        }
         let editor_selected = text_selection(&self.editor)
             .await?
             .is_some_and(|(start, end)| start != end);
@@ -212,8 +251,11 @@ impl ChromiumField<'_> {
     }
 
     pub(crate) async fn select(&self, range: Range<usize>) -> PlatformResult<()> {
+        *self.requested() = None;
         if self.blocks.is_empty() {
-            return select(&self.editor, range).await;
+            select(&self.editor, range.clone()).await?;
+            self.remember(0, range);
+            return Ok(());
         }
         let layout = self.measure().await?;
         let (index, block) = layout.owner(&range)?;
@@ -225,11 +267,14 @@ impl ChromiumField<'_> {
         {
             return Err(PlatformError::Changed);
         }
-        select(
-            &self.blocks[index],
-            range.start - block.start..range.end - block.start,
-        )
-        .await
+        let local = range.start - block.start..range.end - block.start;
+        select(&self.blocks[index], local.clone()).await?;
+        self.remember(index, local);
+        Ok(())
+    }
+
+    fn remember(&self, block: usize, range: Range<usize>) {
+        *self.requested() = (!range.is_empty()).then_some((block, range));
     }
 
     /// The add-on can match one block against the input method's surrounding text,

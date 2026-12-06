@@ -20,8 +20,6 @@ use atspi_proxies::{
 };
 use gram_core::platform::{PlatformError, PlatformResult, ScreenRect, TextSnapshot};
 
-use crate::chromium::FieldPosition;
-
 use zbus::{Connection, connection::Builder, fdo::DBusProxy, proxy::CacheProperties};
 
 mod chromium_field;
@@ -963,23 +961,6 @@ impl Atspi {
             .await
             .map_err(unavailable)
     }
-}
-
-async fn field_position(proxy: &TextProxy<'_>) -> PlatformResult<FieldPosition> {
-    let selection = if let Some((start, end)) = text_selection(proxy).await? {
-        let start = usize::try_from(start).map_err(|_| PlatformError::InvalidRange)?;
-        let end = usize::try_from(end).map_err(|_| PlatformError::InvalidRange)?;
-        (start != end).then(|| start.min(end)..start.max(end))
-    } else {
-        None
-    };
-    let caret = proxy.caret_offset().await.map_err(unavailable)?;
-    let count = proxy.character_count().await.map_err(unavailable)?;
-    Ok(FieldPosition {
-        count: usize::try_from(count).map_err(|_| PlatformError::InvalidRange)?,
-        caret: usize::try_from(caret).map_err(|_| PlatformError::InvalidRange)?,
-        selection,
-    })
 }
 
 /// Select a range of characters, or put the caret there when the range is empty.

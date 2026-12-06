@@ -23,6 +23,8 @@
 #   * a deletion-only Correction is one native undo step after the four-second window
 #   * Corrections in a rich editor keep the formatting between them
 #   * Fix and undo cover multiple paragraphs with a caret or a selection across blocks
+#   * Fix and undo work after emoji and other characters outside the Basic Multilingual
+#     Plane, in one paragraph and across paragraphs
 #   * Fix changes nothing when only the break between two paragraphs is selected
 #   * Fix gives up quickly when that selection appears after its first edit
 #   * a field of more than 4000 bytes: only the text near the caret is corrected, and the
@@ -116,6 +118,10 @@ cat >"$scratch/page.html" <<'HTML'
 <div id="blocks" contenteditable="true" role="textbox" aria-multiline="true"
   ><p>I can recieve it. teh first <code>cargo check</code> and recieve it.</p
   ><p>teh dog and recieve it <a href="https://example.test/">here</a>.</p></div>
+<div id="emoji" contenteditable="true" role="textbox">I love it 😂😂😂 teh 👩‍💻 dog 🇩🇪 and recieve it</div>
+<div id="emojiblocks" contenteditable="true" role="textbox" aria-multiline="true"
+  ><p>I love it 😀 teh end 👋🏽 and recieve it.</p
+  ><p>teh dog and recieve it.</p></div>
 <div id="bigdom" style="display:none"><div id="msgs"></div><div id="biged" contenteditable="true" role="textbox" aria-multiline="true"><p dir="ltr"><span>teh dog and recieve it</span></p></div></div>
 <script>
   const [which = 'short', selection] = (location.hash.slice(1) || 'short').split(':');
@@ -136,11 +142,13 @@ cat >"$scratch/page.html" <<'HTML'
     const v = field.value ?? field.textContent;
     if (which === 'long') {
       document.title = 'near=' + v.slice(3500, 3515) + '|far=' + v.slice(-15) + '|len=' + v.length;
-    } else if (which === 'blocks') {
+    } else if (which === 'blocks' || which === 'emojiblocks') {
       const ps = [...field.querySelectorAll('p')].map(p => p.textContent);
       const code = field.querySelector('code')?.textContent ?? '';
       const link = field.querySelector('a')?.getAttribute('href') ?? '';
-      document.title = 'T:' + ps.join('|') + '|code=' + code + '|link=' + link;
+      document.title = which === 'blocks'
+        ? 'T:' + ps.join('|') + '|code=' + code + '|link=' + link
+        : 'T:' + ps.join('|');
     } else {
       const bold = field.querySelector('strong')?.textContent ?? '';
       document.title = which === 'rich' ? 'T:' + v + '|bold=' + bold : 'T:' + v;
@@ -149,8 +157,11 @@ cat >"$scratch/page.html" <<'HTML'
   function positionCaret() {
     if (which === 'long') {
       field.setSelectionRange(3508, 3508);
-    } else if (which === 'rich') {
+    } else if (which === 'rich' || which === 'emoji') {
       getSelection().collapse(field, field.childNodes.length);
+    } else if (which === 'emojiblocks') {
+      const last = field.querySelectorAll('p')[1];
+      getSelection().collapse(last.firstChild, last.firstChild.length);
     } else if (which === 'blocks') {
       const [first, second] = field.querySelectorAll('p');
       if (selection === 'across') {
@@ -452,6 +463,39 @@ check_late_break() {
     pass "$kind: Fix gave up after one edit when a paragraph break was selected ($elapsed ms)."
 }
 
+# Emoji, a ZWJ sequence, a skin-tone modifier and a flag are each more than one UTF-16
+# unit and some are several characters. Corrections after them must still apply, and
+# a typo after an emoji in one paragraph must not stop Corrections in another.
+check_emoji() {
+    local kind=$1
+    local before='I love it 😂😂😂 teh 👩‍💻 dog 🇩🇪 and recieve it'
+    local after='I love it 😂😂😂 the 👩‍💻 dog 🇩🇪 and receive it'
+    launch_page "$kind" emoji
+    wait_for_title "T:$before"
+    fix
+    rg -q '2 fixed' "$scratch/reply" || fail "$kind: unexpected emoji Fix reply: $(<"$scratch/reply")"
+    wait_for_title "T:$after"
+    wait_held Undo "$undo_before"
+    ctrl_z
+    wait_for_title "T:$before"
+    pass "$kind: Fix and gram undo worked after emoji, a ZWJ sequence and a flag."
+}
+
+check_emoji_blocks() {
+    local kind=$1
+    local before='T:I love it 😀 teh end 👋🏽 and recieve it.|teh dog and recieve it.'
+    local after='T:I love it 😀 the end 👋🏽 and receive it.|The dog and receive it.'
+    launch_page "$kind" emojiblocks
+    wait_for_title "$before"
+    fix
+    rg -q '4 fixed' "$scratch/reply" || fail "$kind: unexpected emoji paragraphs Fix reply: $(<"$scratch/reply")"
+    wait_for_title "$after"
+    wait_held Undo "$undo_before"
+    ctrl_z
+    wait_for_title "$before"
+    pass "$kind: Fix and gram undo worked across paragraphs when one has emoji."
+}
+
 check_bigdom() {
     local kind=$1
     launch_page "$kind" bigdom
@@ -490,6 +534,8 @@ run_kind() {
     check_blocks "$1" across
     check_break "$1"
     check_late_break "$1"
+    check_emoji "$1"
+    check_emoji_blocks "$1"
     check_bigdom "$1"
     check_long "$1"
     stop_app
