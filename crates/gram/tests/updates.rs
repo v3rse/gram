@@ -1,5 +1,7 @@
 //! The release client talks only to a loopback stub. The real GitHub host is not contacted.
 
+#![cfg(target_os = "linux")]
+
 use std::{
     fs, os::unix::fs::PermissionsExt, path::PathBuf, process::Command, sync::Arc, time::Duration,
 };

@@ -1,3 +1,5 @@
+#![cfg(target_os = "linux")]
+
 use std::path::Path;
 
 use gram::keys::{bind_line, bind_line_with};

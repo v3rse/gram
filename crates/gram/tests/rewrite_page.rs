@@ -1,5 +1,7 @@
 //! The Rewrite page's view of a key. The fake adapter stands in for the keyring.
 
+#![cfg(target_os = "linux")]
+
 use gram::provider::ConfiguredRewriter;
 use gram::rewrite_page;
 use gram_core::platform::SecretStore;

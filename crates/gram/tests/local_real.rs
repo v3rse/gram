@@ -6,6 +6,8 @@
 //! GRAM_LOCAL_DATA=<that dir> cargo test --release -p gram --test local_real -- --ignored --nocapture real_timing
 //! ```
 
+#![cfg(target_os = "linux")]
+
 use std::{path::PathBuf, time::Instant};
 
 use futures::StreamExt;

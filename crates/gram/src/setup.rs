@@ -207,8 +207,7 @@ pub async fn run(mode: SetupMode, yes: bool) -> Result<(), String> {
 
 /// `~/.local/share/gram/setup-complete`. Present after the user finishes first-run Setup.
 pub fn complete_marker() -> Option<PathBuf> {
-    gram_linux::xdg_dir("XDG_DATA_HOME", ".local/share")
-        .map(|base| base.join("gram/setup-complete"))
+    crate::host::paths::data_home().map(|base| base.join("gram/setup-complete"))
 }
 
 pub fn setup_is_complete(path: &Path) -> bool {

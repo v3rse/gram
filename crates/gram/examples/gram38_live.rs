@@ -4,15 +4,21 @@
 //! `gram38_live anthropic <model>` reads `GRAM_ANTHROPIC_API_KEY`.
 //! The passage is a fixed sentence; nothing the user typed is sent.
 
+#[cfg(target_os = "linux")]
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "linux")]
 use futures::StreamExt;
+#[cfg(target_os = "linux")]
 use gram::provider::{Anthropic, OpenCode};
+#[cfg(target_os = "linux")]
 use gram_core::{RewriteStream, Rewriter, Tone};
 
+#[cfg(target_os = "linux")]
 const PASSAGE: &str = "We was hoping to meet on tuesday, but the room are booked so can \
     we maybe do it another day if thats ok with everyone";
 
+#[cfg(target_os = "linux")]
 #[tokio::main]
 async fn main() {
     let mut args = std::env::args().skip(1);
@@ -57,4 +63,9 @@ async fn main() {
         started.elapsed().as_secs_f64()
     );
     println!("{text}");
+}
+
+#[cfg(target_os = "macos")]
+fn main() -> Result<(), &'static str> {
+    Err("This example uses the Linux host.")
 }

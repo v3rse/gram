@@ -3,9 +3,8 @@ use std::{
     ffi::OsString,
     panic::AssertUnwindSafe,
     path::{Path, PathBuf},
-    process::ExitCode,
     sync::{Arc, Mutex, RwLock},
-    time::{Duration, SystemTime},
+    time::SystemTime,
 };
 
 use futures::{StreamExt, channel::mpsc, stream};
@@ -14,7 +13,13 @@ use gram::{
     config::{self, ConfigWatcher, SharedConfig, Update, WatchUpdate},
     correction_assets::CorrectionAssets,
     daemon_log::DaemonLog,
-    first_run, keys,
+    first_run,
+    host::{
+        Platform,
+        control::{self, ControlError, ControlHandler},
+        paths,
+    },
+    keys,
     provider::{
         ConfiguredRewriter,
         local::{DownloadSnapshot, LocalProvider},
@@ -29,17 +34,15 @@ use gram_core::{
     diff_llm_corrections,
     logline::{DiagnosticLog, EventCode, Field, Flow, Kind, Level, Outcome, ProviderId, Step},
 };
-use gram_linux::{KeyReader, LinuxPlatform, OmarchySetup};
+use gram_linux::{KeyReader, OmarchySetup};
 use gram_shell::{KeyInfo, SettingsInfo, SetupAction};
 use tokio::sync::oneshot;
-use zbus::{connection::Builder, proxy::CacheProperties};
 
 #[cfg(debug_assertions)]
+#[path = "debug_corrector.rs"]
 mod debug_corrector;
+#[path = "tone_memory.rs"]
 mod tone_memory;
-
-const BUS_NAME: &str = "org.gram.Gram";
-const OBJECT_PATH: &str = "/org/gram/Gram";
 
 type FixReply = oneshot::Sender<(bool, String)>;
 
@@ -55,8 +58,7 @@ struct Gram {
     config_path: Option<PathBuf>,
 }
 
-#[zbus::interface(name = "org.gram.Gram")]
-impl Gram {
+impl ControlHandler for Gram {
     async fn fix(&self) -> (bool, String) {
         let (reply, result) = oneshot::channel();
         if self.requests.unbounded_send(Request::Fix(reply)).is_err() {
@@ -120,19 +122,6 @@ fn fix_outcome(state: &SurfaceState) -> Option<(bool, String)> {
             state.label().unwrap_or("Fix failed".into()).into_owned(),
         ),
     })
-}
-
-#[zbus::proxy(
-    interface = "org.gram.Gram",
-    default_service = "org.gram.Gram",
-    default_path = "/org/gram/Gram"
-)]
-trait GramControl {
-    fn fix(&self) -> zbus::Result<(bool, String)>;
-    fn review(&self) -> zbus::Result<bool>;
-    fn rewrite(&self) -> zbus::Result<bool>;
-    fn open_settings(&self) -> zbus::Result<bool>;
-    fn mute(&self) -> zbus::Result<(bool, String)>;
 }
 
 /// Hot-swappable handle to the Correction pipeline so Setup can repair and reload
@@ -353,13 +342,8 @@ async fn serve(
     corrector: SharedCorrector,
     log: &DiagnosticLog,
 ) -> Result<(), &'static str> {
-    let session = Builder::session()
-        .map_err(|_| "Cannot connect to the session bus")?
-        .method_timeout(Duration::from_secs(2))
-        .build()
-        .await
-        .map_err(|_| "Cannot connect to the session bus")?;
-    let platform = LinuxPlatform::connect(&session)
+    let session = control::open_session().await?;
+    let platform = Platform::connect(&session)
         .await
         .map_err(|_| "Cannot connect to Hyprland and the accessibility bus")?;
     let key_reader = platform.key_reader();
@@ -425,13 +409,8 @@ async fn serve(
     } else {
         None
     };
-    let local = LocalProvider::<SystemClock>::default_data_dir().map(|data| {
-        LocalProvider::installed_under(
-            data,
-            gram_linux::absolute_env("XDG_RUNTIME_DIR"),
-            SystemClock,
-        )
-    });
+    let local = LocalProvider::<SystemClock>::default_data_dir()
+        .map(|data| LocalProvider::installed_under(data, paths::runtime_home(), SystemClock));
     let cache = rewrite_page::KeyCache::default();
     let shared_config = SharedConfig::default();
     // Keys are read when a Rewrite needs one, not at login. A locked keyring is
@@ -596,15 +575,7 @@ async fn serve(
         settings,
         config_path: config::default_path(),
     };
-    session
-        .object_server()
-        .at(OBJECT_PATH, service)
-        .await
-        .map_err(|_| "Cannot register gram's D-Bus interface")?;
-    session
-        .request_name(BUS_NAME)
-        .await
-        .map_err(|_| "Cannot claim gram's D-Bus name")?;
+    control::register(&session, service).await?;
     log.record(
         Level::Info,
         EventCode::Setup,
@@ -752,7 +723,7 @@ fn config_updates(
     shell: &gram_shell::Shell,
     view: Arc<Mutex<SettingsInfo>>,
     dictionary: Dictionary,
-    platform: Arc<LinuxPlatform>,
+    platform: Arc<Platform>,
     rewriter: ConfiguredRewriter,
     shared_config: SharedConfig,
     cache: rewrite_page::KeyCache,
@@ -878,7 +849,7 @@ fn apply_watch_update(watcher: &mut ConfigWatcher, shared: &SharedConfig) -> Opt
 /// The page never receives a key.
 async fn refresh_rewrite(
     view: &Mutex<SettingsInfo>,
-    platform: &Arc<LinuxPlatform>,
+    platform: &Arc<Platform>,
     rewriter: &ConfiguredRewriter,
     shared_config: &SharedConfig,
 ) -> Result<(), String> {
@@ -1015,54 +986,22 @@ fn collect_daemon_result(
 }
 
 async fn open_settings() -> Result<(), String> {
-    let result = async { control().await?.open_settings().await }.await;
-    match result {
+    match control::open_settings().await {
         Ok(true) => Ok(()),
         _ => Err("Cannot contact the gram daemon".into()),
     }
 }
 
-/// Check a signature file against the release key compiled into this binary.
-fn verify_signature(message: &OsString, signature: &OsString) -> Result<(), String> {
-    let read = |path: &OsString| {
-        std::fs::read(path)
-            .map_err(|error| format!("Could not read {}: {error}", path.to_string_lossy()))
-    };
-    gram::updates::check_signature(
-        gram::updates::public_key(),
-        &read(message)?,
-        &read(signature)?,
-    )?;
-    println!("The signature matches the release key compiled into gram.");
-    Ok(())
-}
-
 /// Flips sounds. The running daemon does it, under the lock Settings saves take. With no daemon
 /// running, `gram mute` does the same locked edit of config.toml itself.
 async fn mute() -> Result<(), String> {
-    let asked = async {
-        // No session bus, so no daemon either.
-        let session = Builder::session()
-            .map_err(|_| zbus::Error::Unsupported)?
-            .method_timeout(Duration::from_secs(5))
-            .build()
-            .await
-            .map_err(|_| zbus::Error::Unsupported)?;
-        GramControlProxy::builder(&session)
-            .cache_properties(CacheProperties::No)
-            .build()
-            .await?
-            .mute()
-            .await
-    }
-    .await;
-    match asked {
+    match control::mute().await {
         Ok((true, message)) => {
             println!("{message}");
             Ok(())
         }
         Ok((false, reason)) => Err(reason),
-        Err(error) if no_daemon(&error) => {
+        Err(ControlError::NoDaemon) => {
             let path = config::default_path().ok_or("Cannot find config.toml")?;
             let on = config::toggle_sounds(&path).map_err(|error| error.to_string())?;
             println!("{}", mute_message(on));
@@ -1073,26 +1012,8 @@ async fn mute() -> Result<(), String> {
     }
 }
 
-/// The call never reached a daemon: there is no session bus, or nothing owns gram's name.
-fn no_daemon(error: &zbus::Error) -> bool {
-    use zbus::fdo::Error as Fdo;
-    match error {
-        zbus::Error::Unsupported => true,
-        zbus::Error::FDO(error) => {
-            matches!(**error, Fdo::ServiceUnknown(_) | Fdo::NameHasNoOwner(_))
-        }
-        zbus::Error::MethodError(name, ..) => matches!(
-            name.as_str(),
-            "org.freedesktop.DBus.Error.ServiceUnknown"
-                | "org.freedesktop.DBus.Error.NameHasNoOwner"
-        ),
-        _ => false,
-    }
-}
-
 async fn trigger_fix() -> Result<(), String> {
-    let result = async { control().await?.fix().await }.await;
-    match result {
+    match control::fix().await {
         Ok((true, summary)) => {
             println!("{summary}");
             Ok(())
@@ -1102,19 +1023,8 @@ async fn trigger_fix() -> Result<(), String> {
     }
 }
 
-async fn control() -> zbus::Result<GramControlProxy<'static>> {
-    let session = Builder::session()?
-        .method_timeout(Duration::from_secs(5))
-        .build()
-        .await?;
-    GramControlProxy::builder(&session)
-        .cache_properties(CacheProperties::No)
-        .build()
-        .await
-}
-
 async fn trigger_review() -> Result<(), String> {
-    match async { control().await?.review().await }.await {
+    match control::review().await {
         Ok(true) => Ok(()),
         Ok(false) => Err("Review failed".into()),
         Err(_) => Err("Cannot contact the gram daemon".into()),
@@ -1122,24 +1032,15 @@ async fn trigger_review() -> Result<(), String> {
 }
 
 async fn trigger_rewrite() -> Result<(), String> {
-    match async { control().await?.rewrite().await }.await {
+    match control::rewrite().await {
         Ok(true) => Ok(()),
         Ok(false) => Err("Rewrite failed".into()),
         Err(_) => Err("Cannot contact the gram daemon".into()),
     }
 }
 
-fn main() -> ExitCode {
-    // The pinned runtime reads this before its environment API can disable telemetry.
-    // SAFETY: This runs at process entry, before Tokio or ONNX starts any threads.
-    unsafe { env::set_var("ORT_DISABLE_TELEMETRY", "1") };
-    run()
-}
-
-#[tokio::main]
-async fn run() -> ExitCode {
-    let args: Vec<_> = env::args_os().skip(1).collect();
-    let result = match args.as_slice() {
+pub(super) async fn run(args: &[OsString]) -> Result<(), String> {
+    match args {
         [command] if command == "daemon" => daemon().await,
         [command, kind] if command == "trigger" && kind == keys::FIX_COMMAND => trigger_fix().await,
         [command, kind] if command == "trigger" && kind == keys::REVIEW_COMMAND => {
@@ -1159,17 +1060,6 @@ async fn run() -> ExitCode {
             Ok((yes, purge)) => gram::reset::run(yes, purge).await,
             Err(message) => Err(message),
         },
-        [command] if command == "licenses" => {
-            print!("{}", gram_shell::THIRD_PARTY_LICENSES);
-            Ok(())
-        }
-        [command] if command == "version" => {
-            println!("{}", env!("CARGO_PKG_VERSION"));
-            Ok(())
-        }
-        [command, message, signature] if command == "verify-signature" => {
-            verify_signature(message, signature)
-        }
         [command] if command == "mute" => mute().await,
         [command, weights] if command == "install-correction-assets" => {
             CorrectionAssets::for_installation()
@@ -1179,13 +1069,6 @@ async fn run() -> ExitCode {
             "Usage: gram daemon | gram trigger fix | gram trigger review | gram trigger rewrite | gram settings | gram mute | gram setup [--yes] | gram doctor | gram report | gram version | gram verify-signature <message> <signature> | gram reset [--purge] [--yes] | gram licenses | gram install-correction-assets <int8-model>"
                 .into(),
         ),
-    };
-    match result {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(message) => {
-            eprintln!("{message}");
-            ExitCode::FAILURE
-        }
     }
 }
 
@@ -1405,26 +1288,6 @@ mod tests {
         said.sort();
         assert_eq!(said, ["Sounds muted", "Sounds on"]);
         assert!(config::load(&path).unwrap().sounds);
-    }
-
-    #[test]
-    fn only_a_missing_daemon_falls_back_to_editing_the_file() {
-        let missing = zbus::Error::MethodError(
-            "org.freedesktop.DBus.Error.ServiceUnknown"
-                .try_into()
-                .unwrap(),
-            None,
-            zbus::message::Message::method_call("/", "Ping")
-                .unwrap()
-                .build(&())
-                .unwrap(),
-        );
-        assert!(no_daemon(&missing));
-        assert!(no_daemon(&zbus::Error::Unsupported));
-        assert!(!no_daemon(&zbus::Error::InvalidReply));
-        assert!(!no_daemon(&zbus::Error::InputOutput(
-            std::io::Error::other("lost").into()
-        )));
     }
 
     #[tokio::test]

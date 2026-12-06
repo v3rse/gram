@@ -4,6 +4,8 @@
 //! Service on a private bus. Nothing here touches the real home, keyring, Hyprland
 //! or fcitx5.
 
+#![cfg(target_os = "linux")]
+
 use std::{
     collections::HashMap,
     fs,

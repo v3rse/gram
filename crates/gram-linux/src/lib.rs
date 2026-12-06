@@ -1,5 +1,7 @@
 //! Linux implementation of gram's platform adapter.
 
+#![cfg(target_os = "linux")]
+
 mod addon;
 mod atspi;
 mod autostart;

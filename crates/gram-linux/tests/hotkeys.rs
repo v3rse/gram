@@ -1,5 +1,7 @@
 //! Custom shortcuts through setup: what gets written, applied, refused and reset.
 
+#![cfg(target_os = "linux")]
+
 use std::{
     fs,
     path::PathBuf,

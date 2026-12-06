@@ -51,7 +51,7 @@ pub struct CorrectionAssets {
 
 impl CorrectionAssets {
     pub fn for_installation() -> Result<Self, String> {
-        let data = gram_linux::xdg_dir("XDG_DATA_HOME", ".local/share")
+        let data = crate::host::paths::data_home()
             .ok_or("Cannot locate Correction assets: set HOME or XDG_DATA_HOME")?;
         let binary = env::current_exe()
             .map_err(|error| format!("Cannot locate the gram executable: {error}"))?;

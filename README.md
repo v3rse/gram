@@ -16,6 +16,13 @@
 
 The three global shortcuts (Fix, Review and Rewrite) default to the keys shown above. Change them in Settings → General. Restore the defaults there, or with `gram reset`, which removes your custom shortcuts after it asks. Custom shortcuts are written to the `[hotkeys]` table of `config.toml`. See [`docs/config.md`](docs/config.md#shortcuts-hotkeys).
 
+## Platform support
+
+| Platform | Status | What works |
+| --- | --- | --- |
+| Linux x86-64, Wayland (Omarchy / Hyprland) | Supported | AT-SPI2 Text access, Chromium/Electron handling, fcitx5 key capture, D-Bus control, PipeWire sounds |
+| macOS 14+ on Apple Silicon | Build and test only | `gram version`, `gram licenses`, and `gram verify-signature`. Desktop commands exit with an unsupported-operation error. |
+
 ## Quick Start
 
 ### Install a release bundle (Linux x86-64, no root)
@@ -34,7 +41,7 @@ gram setup
 
 ### Build from source
 
-Requires Linux x86-64, `rustup` (uses pinned toolchain `1.99.1` from [`rust-toolchain.toml`](rust-toolchain.toml)), `libxkbcommon`, `dbus-daemon`, and for the fcitx5 add-on: `cmake`, `ninja`, `extra-cmake-modules`, `pkg-config`, and `fcitx5` development headers.
+**Linux x86-64.** Requires `rustup` (uses pinned toolchain `1.99.1` from [`rust-toolchain.toml`](rust-toolchain.toml)), `libxkbcommon`, `dbus-daemon`, and for the fcitx5 add-on: `cmake`, `ninja`, `extra-cmake-modules`, `pkg-config`, and `fcitx5` development headers.
 
 ```sh
 git clone https://github.com/v3rse/gram.git
@@ -46,6 +53,14 @@ cargo build --workspace --locked
 # Build the C++ fcitx5 add-on
 cmake -S addon -B target/addon -G Ninja
 cmake --build target/addon
+```
+
+**macOS 14+ on Apple Silicon.** Install Xcode Command Line Tools and `rustup`, then build and test from the repository root.
+
+```sh
+xcode-select --install
+cargo build --workspace --locked
+cargo test --workspace --locked
 ```
 
 See [`docs/onboarding.md`](docs/onboarding.md) for full prerequisites (Arch/Omarchy and Ubuntu/Debian), Correction asset setup, isolated testing, and desktop safety rules.
@@ -68,6 +83,8 @@ See [`docs/onboarding.md`](docs/onboarding.md) for full prerequisites (Arch/Omar
 | `gram reset [--purge] [--yes]` | Undo platform setup changes, remove custom shortcuts (and optionally purge local data) |
 | `gram version` / `gram licenses` | Print version or third-party license notices |
 
+The table above lists Linux commands. The macOS build supports the three commands in [Platform support](#platform-support).
+
 ### Development & CI
 
 | Command | Description |
@@ -75,19 +92,23 @@ See [`docs/onboarding.md`](docs/onboarding.md) for full prerequisites (Arch/Omar
 | `cargo fmt --all --check` | Check Rust formatting |
 | `cargo clippy --workspace --all-targets --locked -- -D warnings` | Lint all workspace targets |
 | `DBUS_SESSION_BUS_ADDRESS="unix:path=/tmp/gram-nobus" XDG_RUNTIME_DIR="/tmp/gram-run" cargo test --workspace --locked` | Run workspace unit & integration tests isolated from your desktop D-Bus |
+| `cargo test --workspace --locked` | Run workspace tests on macOS (no session D-Bus to isolate) |
 | `cargo deny --locked --all-features check` | Audit crate licenses, advisories, and bans |
 | `scripts/build-release.sh --fetch --out target/release-bundle` | Package the Linux x86-64 release bundle |
 | `scripts/run-acceptance.sh` | Run scripted acceptance checks inside a headless private session |
 
+CI lints and tests the workspace on Ubuntu 24.04 and Apple Silicon `macos-15`.
+
 ## Architecture Overview
 
-`gram` is a Rust daemon paired with a [Rune](https://github.com/anomalyco/rune) UI shell behind two platform seams ([ADR 0001](docs/adr/0001-rust-daemon-with-rune-shell.md)):
+`gram` pairs a Rust daemon with a Rune UI shell. Both targets build from one workspace, and the `gram` binary selects its host adapter at compile time. [Rune](https://github.com/anomalyco/rune) · [ADR 0001](docs/adr/0001-rust-daemon-with-rune-shell.md) · [ADR 0006](docs/adr/0006-macos-platform-adapter.md)
 
 ```
 crates/
-├── gram/           # CLI entry point, daemon loop, config watcher, providers (local llama-server, OpenAI, Anthropic, OpenCode), setup & report
+├── gram/           # CLI entry point, cfg-selected host, daemon loop & request handler, config watcher, providers (local llama-server, OpenAI, Anthropic, OpenCode), setup & report
 ├── gram-core/      # Platform-free state machine, CorrectionPipeline, Protected text guards, Review/Rewrite/Always-on logic, PlatformAdapter trait
 ├── gram-linux/     # Linux PlatformAdapter: AT-SPI2 Text access, Chromium/Electron support, dynamic app launcher setup, Hyprland geometry, fcitx5 D-Bus bridge, keyring, setup
+├── gram-macos/     # Offline macOS PlatformAdapter stub
 ├── gram-shell/     # Rune field-edge surfaces (status orb, Review/Rewrite/change cards) and Settings window
 └── gram-spelling/  # Fast local SymSpell dictionary engine and bundled frequency/word data
 addon/              # Thin C++17 fcitx5 module that reports focused input context and catches requested keys over D-Bus
@@ -105,6 +126,7 @@ See [`docs/architecture.md`](docs/architecture.md) for module boundaries, data f
   - [0003 — Apache-2.0 license](docs/adr/0003-apache-2-licence.md)
   - [0004 — Seamless, reversible platform setup](docs/adr/0004-seamless-reversible-platform-setup.md)
   - [0005 — Optional diff-guarded LLM tiers for Corrections](docs/adr/0005-optional-diff-guarded-llm-corrections.md)
+  - [0006 — macOS platform adapter](docs/adr/0006-macos-platform-adapter.md)
 - **Subsystem guides:** [`docs/config.md`](docs/config.md) · [`docs/linux-writes.md`](docs/linux-writes.md) · [`docs/chromium-electron.md`](docs/chromium-electron.md) · [`docs/addon-dbus.md`](docs/addon-dbus.md) · [`docs/review.md`](docs/review.md) · [`docs/rewrite.md`](docs/rewrite.md) · [`docs/correction-assets.md`](docs/correction-assets.md) · [`docs/updates.md`](docs/updates.md) · [`docs/acceptance-checklist.md`](docs/acceptance-checklist.md)
 
 ## License

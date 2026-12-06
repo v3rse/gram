@@ -169,6 +169,7 @@ fn muting_drops_the_sounds_that_are_still_queued() {
 }
 
 /// A player that does not read its input, and records its process id so the test can see it end.
+#[cfg(target_os = "linux")]
 fn silent_player(name: &str, limit: Duration) -> (sounds::PipeWire, std::path::PathBuf) {
     let pid_file = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
     let _ = std::fs::remove_file(&pid_file);
@@ -183,6 +184,7 @@ fn silent_player(name: &str, limit: Duration) -> (sounds::PipeWire, std::path::P
     (output, pid_file)
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_player_that_never_reads_its_input_is_cut_off_and_reaped() {
     let (mut output, pid_file) = silent_player("silent-player.pid", Duration::from_millis(300));
@@ -213,6 +215,7 @@ fn a_missing_player_is_not_an_error() {
 
 /// Plays each sound once through the real output. Manual check, so it is ignored by default:
 /// `cargo test -p gram --test sounds -- --ignored`. It is audible, so do not loop it.
+#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "plays through the speakers"]
 fn plays_through_pipewire() {

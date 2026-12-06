@@ -9,15 +9,20 @@
 //! * `newline`: a multi-line field accepts a replacement that ends in a line break.
 //! * `refused`: the focused field is read-only or a password field and is never read.
 
+#[cfg(target_os = "linux")]
 use atspi_proxies::text::TextProxy;
+#[cfg(target_os = "linux")]
 use gram_core::{
     Correction, PlatformAdapter,
     platform::{FieldId, GuardedReplace, ReplaceGuard},
 };
+#[cfg(target_os = "linux")]
 use gram_linux::LinuxPlatform;
+#[cfg(target_os = "linux")]
 use zbus::proxy::CacheProperties;
 
 /// The caret offset, read straight from the fixture over the accessibility bus.
+#[cfg(target_os = "linux")]
 async fn caret(id: &FieldId) -> i32 {
     // Field ids look like `<window>:<pid>:<bus name>:<object path>`.
     let (destination, path) =
@@ -46,6 +51,7 @@ async fn caret(id: &FieldId) -> i32 {
         .unwrap()
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     let mode = std::env::args().nth(1).expect("mode");
@@ -116,4 +122,9 @@ async fn main() {
         }
         _ => panic!("unknown mode"),
     }
+}
+
+#[cfg(target_os = "macos")]
+fn main() -> Result<(), &'static str> {
+    Err("This example uses the Linux host.")
 }

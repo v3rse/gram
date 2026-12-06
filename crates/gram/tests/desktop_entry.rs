@@ -1,5 +1,7 @@
 //! The launcher entry opens Settings through the CLI.
 
+#![cfg(target_os = "linux")]
+
 const ENTRY: &str = include_str!("../../../data/gram.desktop");
 
 fn value(key: &str) -> Option<&'static str> {

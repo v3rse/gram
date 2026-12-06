@@ -1,0 +1,151 @@
+use std::time::Duration;
+
+use zbus::{Connection, Error, connection::Builder, proxy::CacheProperties};
+
+use super::{ControlError, ControlHandler};
+
+const BUS_NAME: &str = "org.gram.Gram";
+const OBJECT_PATH: &str = "/org/gram/Gram";
+
+struct Service<H>(H);
+
+#[zbus::interface(name = "org.gram.Gram")]
+impl<H: ControlHandler> Service<H> {
+    async fn fix(&self) -> (bool, String) {
+        self.0.fix().await
+    }
+
+    async fn review(&self) -> bool {
+        self.0.review().await
+    }
+
+    async fn rewrite(&self) -> bool {
+        self.0.rewrite().await
+    }
+
+    async fn open_settings(&self) -> bool {
+        self.0.open_settings().await
+    }
+
+    async fn mute(&self) -> (bool, String) {
+        self.0.mute().await
+    }
+}
+
+#[zbus::proxy(
+    interface = "org.gram.Gram",
+    default_service = "org.gram.Gram",
+    default_path = "/org/gram/Gram"
+)]
+trait GramControl {
+    fn fix(&self) -> zbus::Result<(bool, String)>;
+    fn review(&self) -> zbus::Result<bool>;
+    fn rewrite(&self) -> zbus::Result<bool>;
+    fn open_settings(&self) -> zbus::Result<bool>;
+    fn mute(&self) -> zbus::Result<(bool, String)>;
+}
+
+pub async fn open_session() -> Result<Connection, &'static str> {
+    Builder::session()
+        .map_err(|_| "Cannot connect to the session bus")?
+        .method_timeout(Duration::from_secs(2))
+        .build()
+        .await
+        .map_err(|_| "Cannot connect to the session bus")
+}
+
+pub async fn register(
+    session: &Connection,
+    handler: impl ControlHandler,
+) -> Result<(), &'static str> {
+    session
+        .object_server()
+        .at(OBJECT_PATH, Service(handler))
+        .await
+        .map_err(|_| "Cannot register gram's D-Bus interface")?;
+    session
+        .request_name(BUS_NAME)
+        .await
+        .map_err(|_| "Cannot claim gram's D-Bus name")
+}
+
+async fn client() -> Result<GramControlProxy<'static>, ControlError> {
+    let session = Builder::session()
+        .map_err(|_| ControlError::NoDaemon)?
+        .method_timeout(Duration::from_secs(5))
+        .build()
+        .await
+        .map_err(|_| ControlError::NoDaemon)?;
+    GramControlProxy::builder(&session)
+        .cache_properties(CacheProperties::No)
+        .build()
+        .await
+        .map_err(classify)
+}
+
+pub async fn fix() -> Result<(bool, String), ControlError> {
+    client().await?.fix().await.map_err(classify)
+}
+
+pub async fn review() -> Result<bool, ControlError> {
+    client().await?.review().await.map_err(classify)
+}
+
+pub async fn rewrite() -> Result<bool, ControlError> {
+    client().await?.rewrite().await.map_err(classify)
+}
+
+pub async fn open_settings() -> Result<bool, ControlError> {
+    client().await?.open_settings().await.map_err(classify)
+}
+
+pub async fn mute() -> Result<(bool, String), ControlError> {
+    client().await?.mute().await.map_err(classify)
+}
+
+fn classify(error: Error) -> ControlError {
+    use zbus::fdo::Error as Fdo;
+    let no_daemon = match error {
+        Error::Unsupported => true,
+        Error::FDO(error) => {
+            matches!(*error, Fdo::ServiceUnknown(_) | Fdo::NameHasNoOwner(_))
+        }
+        Error::MethodError(name, ..) => matches!(
+            name.as_str(),
+            "org.freedesktop.DBus.Error.ServiceUnknown"
+                | "org.freedesktop.DBus.Error.NameHasNoOwner"
+        ),
+        _ => false,
+    };
+    if no_daemon {
+        ControlError::NoDaemon
+    } else {
+        ControlError::NoReply
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_missing_daemon_falls_back_to_editing_the_file() {
+        let missing = Error::MethodError(
+            "org.freedesktop.DBus.Error.ServiceUnknown"
+                .try_into()
+                .unwrap(),
+            None,
+            zbus::message::Message::method_call("/", "Ping")
+                .unwrap()
+                .build(&())
+                .unwrap(),
+        );
+        assert_eq!(classify(missing), ControlError::NoDaemon);
+        assert_eq!(classify(Error::Unsupported), ControlError::NoDaemon);
+        assert_eq!(classify(Error::InvalidReply), ControlError::NoReply);
+        assert_eq!(
+            classify(Error::InputOutput(std::io::Error::other("lost").into())),
+            ControlError::NoReply
+        );
+    }
+}

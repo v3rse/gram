@@ -6,21 +6,27 @@
 //! real Fix on a fixture with a few typos can produce.
 //! Run it from a session whose focused window holds the field; see
 //! `scripts/check-placement.sh`. Pass `--no-show` to print the rectangles only.
+#[cfg(target_os = "linux")]
 use std::{env, time::Duration};
 
+#[cfg(target_os = "linux")]
 use gram_core::{
     AppliedCorrection, PlatformAdapter, SurfacePlacement, SurfaceState,
     platform::{FieldGeometry, LocateTarget, ScreenRect},
 };
+#[cfg(target_os = "linux")]
 use gram_linux::LinuxPlatform;
+#[cfg(target_os = "linux")]
 use zbus::connection::Builder;
 
+#[cfg(target_os = "linux")]
 fn json(rect: Option<ScreenRect>) -> String {
     rect.map_or("null".into(), |r| {
         format!("[{},{},{},{}]", r.x, r.y, r.width, r.height)
     })
 }
 
+#[cfg(target_os = "linux")]
 async fn locate() -> Result<FieldGeometry, String> {
     let session = Builder::session()
         .map_err(|e| e.to_string())?
@@ -43,6 +49,7 @@ async fn locate() -> Result<FieldGeometry, String> {
 }
 
 /// The state a real one-change Fix shows, card included.
+#[cfg(target_os = "linux")]
 fn applied(placement: SurfacePlacement) -> SurfaceState {
     SurfaceState::Applied {
         changes: vec![AppliedCorrection {
@@ -59,6 +66,7 @@ fn applied(placement: SurfacePlacement) -> SurfaceState {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::main]
 async fn main() -> Result<(), String> {
     let show = env::args().all(|arg| arg != "--no-show");
@@ -108,4 +116,9 @@ async fn main() -> Result<(), String> {
         });
     });
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn main() -> Result<(), &'static str> {
+    Err("This example uses the Linux host.")
 }

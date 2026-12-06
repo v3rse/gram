@@ -1,3 +1,5 @@
+#![cfg(target_os = "linux")]
+
 use std::{fs, path::Path, process::Command};
 
 const MODEL: &str = "gram/corrections/proofbird/1b999f25dd798388efa517dd0ab7c8746b90b75c";

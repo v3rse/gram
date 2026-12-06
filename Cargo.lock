@@ -3068,6 +3068,7 @@ dependencies = [
  "futures-timer",
  "gram-core",
  "gram-linux",
+ "gram-macos",
  "gram-shell",
  "gram-spelling",
  "inotify",
@@ -3114,6 +3115,14 @@ dependencies = [
  "serde_json",
  "tokio",
  "zbus",
+]
+
+[[package]]
+name = "gram-macos"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "gram-core",
 ]
 
 [[package]]

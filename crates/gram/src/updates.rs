@@ -41,27 +41,7 @@ struct Budget {
     time: Duration,
 }
 
-include!(concat!(env!("OUT_DIR"), "/update_public_key.rs"));
-
-/// The key compiled in from `data/update-public-key`, if that file holds one.
-pub fn public_key() -> Option<[u8; 32]> {
-    UPDATE_PUBLIC_KEY
-}
-
-/// Check `signature` over `message` against `key`, which is the compiled-in
-/// release key in production. `gram verify-signature` runs this so CI can prove
-/// the packaged binary holds the key a release is about to be signed with.
-pub fn check_signature(
-    key: Option<[u8; 32]>,
-    message: &[u8],
-    signature: &[u8],
-) -> Result<(), String> {
-    let Some(key) = key else {
-        return Err("No release key is compiled into this gram, so it verifies nothing.".into());
-    };
-    gram_core::verify_signature(&key, message, signature)
-        .map_err(|_| "The signature does not match the release key compiled into gram.".to_owned())
-}
+pub use crate::release_key::{UPDATE_PUBLIC_KEY, check_signature, public_key};
 
 /// The running add-on is present and is not the version this gram was built with.
 pub fn addon_mismatch(running: Option<&str>, expected: &str) -> bool {
@@ -70,7 +50,7 @@ pub fn addon_mismatch(running: Option<&str>, expected: &str) -> bool {
 
 /// `$XDG_DATA_HOME`, or `~/.local/share`, when resolved to an absolute path.
 pub fn data_home() -> Option<PathBuf> {
-    gram_linux::xdg_dir("XDG_DATA_HOME", ".local/share")
+    crate::host::paths::data_home()
 }
 
 /// Reads the latest release's signed manifest and, when the core asks, streams its
