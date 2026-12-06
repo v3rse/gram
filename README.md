@@ -60,7 +60,8 @@ cmake --build target/addon
 ```sh
 xcode-select --install
 cargo build --workspace --locked
-cargo test --workspace --locked
+brew install openssl@3
+PATH="$(brew --prefix openssl@3)/bin:$PATH" cargo test --workspace --locked
 ```
 
 See [`docs/onboarding.md`](docs/onboarding.md) for full prerequisites (Arch/Omarchy and Ubuntu/Debian), Correction asset setup, isolated testing, and desktop safety rules.
@@ -92,7 +93,7 @@ The table above lists Linux commands. The macOS build supports the three command
 | `cargo fmt --all --check` | Check Rust formatting |
 | `cargo clippy --workspace --all-targets --locked -- -D warnings` | Lint all workspace targets |
 | `DBUS_SESSION_BUS_ADDRESS="unix:path=/tmp/gram-nobus" XDG_RUNTIME_DIR="/tmp/gram-run" cargo test --workspace --locked` | Run workspace unit & integration tests isolated from your desktop D-Bus |
-| `cargo test --workspace --locked` | Run workspace tests on macOS (no session D-Bus to isolate) |
+| `cargo test --workspace --locked` | Run workspace tests on macOS with OpenSSL 3 on `PATH` |
 | `cargo deny --locked --all-features check` | Audit crate licenses, advisories, and bans |
 | `scripts/build-release.sh --fetch --out target/release-bundle` | Package the Linux x86-64 release bundle |
 | `scripts/run-acceptance.sh` | Run scripted acceptance checks inside a headless private session |

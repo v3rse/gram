@@ -80,6 +80,10 @@ jobs:
         run: rustup toolchain install --no-self-update
       - name: Lint
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Install OpenSSL 3 for the signature test
+        run: |
+          brew install openssl@3
+          printf '%s\n' "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
       - name: Test
         run: cargo test --workspace --locked
 

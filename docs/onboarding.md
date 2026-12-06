@@ -105,10 +105,13 @@ cargo deny --locked --all-features check
 
 ### macOS checks
 
+The manifest signature test uses the OpenSSL 3 command-line tool. Install it with Homebrew or put an existing OpenSSL 3 installation on `PATH`.
+
 ```sh
+brew install openssl@3
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
+PATH="$(brew --prefix openssl@3)/bin:$PATH" cargo test --workspace --locked
 ```
 
 Run these commands directly on macOS. The tests cover the workspace and stub CLI. The fcitx5 add-on and release signature fixture script are Linux checks.
