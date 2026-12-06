@@ -183,12 +183,17 @@ gram_property_reads() {
 # the property recording) must also be in the full property recording, so a property read
 # cannot slip past the allowlist by being missed there. Call it at the top level.
 check_properties_recorded() {
-    local seen recorded
+    local seen recorded attempt
     monitors_alive
     seen=$(gram_calls "$1" | grep -c 'org\.freedesktop\.DBus\.Properties' || true)
-    recorded=$(gram_property_reads "$2" | wc -l)
-    ((recorded >= seen)) ||
-        fail "gram made $seen property calls but the property recording holds only $recorded."
+    # The two monitors are separate connections, so the property recording can trail by a
+    # moment. Give it a few seconds to catch up before calling a call missed.
+    for attempt in {1..30}; do
+        recorded=$(gram_property_reads "$2" | wc -l)
+        ((recorded >= seen)) && return 0
+        sleep 0.1
+    done
+    fail "gram made $seen property calls but the property recording holds only $recorded."
 }
 
 wait_for_window() {
