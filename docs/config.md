@@ -2,6 +2,8 @@
 
 `~/.config/gram/config.toml` (or `$XDG_CONFIG_HOME/gram/config.toml`) is the source of truth for gram's settings. The daemon reads it at start and applies every edit as soon as it is saved. No restart. It watches the folder with inotify, so it uses no CPU while the file is quiet; an editor that saves by replacing the file works too.
 
+For every user-visible default, timer, timeout, and whether each setting tunes live here or needs a rebuild, see [defaults-inventory.md](defaults-inventory.md).
+
 ```toml
 # Apps gram never reads (the Blocklist). Match the app's platform ID, ignoring case.
 # Leave the key out to use the built-in list. An empty list blocks nothing
