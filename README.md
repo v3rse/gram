@@ -30,9 +30,9 @@ The three global shortcuts (Fix, Review and Rewrite) default to the keys shown a
 Release bundles contain the `gram` binary, the fcitx5 add-on, int8 Proofbird weights, ONNX Runtime, systemd user unit, and launcher entry:
 
 ```sh
-# From a local release bundle built with scripts/build-release.sh:
+# From a local release bundle built with scripts/build-release.sh.
+# install.sh reads the checksum from the .sha256 file next to the bundle.
 GRAM_BUNDLE=target/release-bundle/gram-0.1.0-x86_64-unknown-linux-gnu.tar.gz \
-  GRAM_SHA256=target/release-bundle/gram-0.1.0-x86_64-unknown-linux-gnu.tar.gz.sha256 \
   sh scripts/install.sh
 
 # Configure hotkeys, Text access, and fcitx5 integration interactively:
@@ -98,7 +98,7 @@ The table above lists Linux commands. The macOS build supports the three command
 | `cargo test --workspace --locked` | Run workspace tests on macOS with OpenSSL 3 on `PATH` |
 | `cargo deny --locked --all-features check` | Audit crate licenses, advisories, and bans |
 | `scripts/build-release.sh --fetch --out target/release-bundle` | Package the Linux x86-64 release bundle |
-| `scripts/run-acceptance.sh` | Run scripted acceptance checks inside a headless private session |
+| `scripts/run-acceptance.sh` | Run scripted acceptance checks inside a headless private session. The manual release checks are in [`docs/acceptance-checklist.md`](docs/acceptance-checklist.md). |
 
 CI lints and tests the workspace on Ubuntu 24.04 and Apple Silicon `macos-15`.
 
