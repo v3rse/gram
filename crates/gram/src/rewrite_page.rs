@@ -39,31 +39,33 @@ impl KeyCache {
         &self,
         platform: P,
         env: F,
-    ) -> impl Fn(&str) -> Option<String> + Send + Sync + 'static
+    ) -> impl Fn(&str) -> Result<Option<String>, PlatformError> + Send + Sync + 'static
     where
         P: PlatformAdapter + Clone + Send + Sync + 'static,
         F: Fn(&str) -> Option<String> + Send + Sync + 'static,
     {
         let keys = Arc::clone(&self.keys);
         move |variable| {
-            let provider = KeyedProvider::from_env_var(variable)?;
+            let Some(provider) = KeyedProvider::from_env_var(variable) else {
+                return Ok(None);
+            };
             if let Some(from_env) = env(variable)
                 .as_deref()
                 .map(str::trim)
                 .filter(|key| !key.is_empty())
             {
-                return Some(from_env.to_owned());
+                return Ok(Some(from_env.to_owned()));
             }
             if let Some(cached) = keys.lock().unwrap().get(&provider).cloned() {
-                return Some(cached);
+                return Ok(Some(cached));
             }
             let platform = platform.clone();
             let found =
-                wait(async move { ApiKeys::new(platform).stored(provider).await.ok().flatten() });
+                wait(async move { ApiKeys::new(platform).stored_for_rewrite(provider).await })?;
             if let Some(key) = found.clone() {
                 keys.lock().unwrap().insert(provider, key);
             }
-            found
+            Ok(found)
         }
     }
 }

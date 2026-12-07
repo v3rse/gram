@@ -104,6 +104,12 @@ authentication failed, rate-limited, or invalid output. gram never tries another
 Provider. Provider output skips the Protected-text guard; you see all of it
 before Enter writes it.
 
+If the keyring is locked, the capsule asks you to unlock it and try again. A
+key storage error is reported separately from a missing key, including for
+Ollama and llama.cpp, where the key is optional.
+If the keyring is unavailable and no file fallback key exists, the capsule
+reports that the keyring is unavailable.
+
 gram holds the Enter, Tab and Esc keys only while the card is on screen: for
 30 seconds of streaming, then 60 seconds for you to decide. After that the keys
 go back to the app, even if the daemon hangs.

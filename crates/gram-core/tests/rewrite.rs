@@ -385,6 +385,10 @@ fn shows_the_selected_providers_error_and_never_tries_another_request() {
         (RewriteError::Unavailable, "Rewrite provider unavailable"),
         (RewriteError::Timeout, "Rewrite timed out"),
         (RewriteError::Auth, "Rewrite authentication failed"),
+        (
+            RewriteError::KeyStore(gram_core::platform::PlatformError::KeyringLocked),
+            "Your keyring is locked. Unlock it and try again.",
+        ),
         (RewriteError::RateLimited, "Rewrite rate-limited"),
         (RewriteError::BadOutput, "Rewrite returned invalid text"),
     ] {
