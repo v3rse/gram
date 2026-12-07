@@ -241,6 +241,7 @@ pub(crate) async fn replace(
 
     let token = field.begin_write().await?;
     let mut applied = 0;
+    let mut sent = false;
     let mut caret = current.caret;
     let mut old_end = 0;
     let mut new_end = 0;
@@ -279,6 +280,7 @@ pub(crate) async fn replace(
                     },
                 )
                 .await?;
+            sent = true;
 
             let count = current.count - (to - from) + inserted;
             let collapsed = from + inserted;
@@ -307,7 +309,7 @@ pub(crate) async fn replace(
             None
         }
         Err(error) => {
-            if applied == 0 {
+            if applied == 0 && !sent {
                 return Err(error);
             }
             Some(error)
@@ -1083,11 +1085,16 @@ mod tests {
                     state.position_takes = takes;
                 }
                 let started = Instant::now();
-
-                assert_eq!(
-                    replace_one(&fake, &expected, 0..3, "the").await,
+                let refused = if kind == "select" {
                     Err(PlatformError::Changed)
-                );
+                } else {
+                    Ok(ReplaceOutcome {
+                        applied: 0,
+                        error: Some(PlatformError::Changed),
+                    })
+                };
+
+                assert_eq!(replace_one(&fake, &expected, 0..3, "the").await, refused);
 
                 // The budget, plus two reads before the wait, the one that overran it
                 // and the one that looks whether to give the selection back.
@@ -1356,13 +1363,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_single_edit_that_fails_to_settle_or_lands_at_wrong_caret_is_an_error() {
+    async fn a_single_edit_that_fails_to_settle_or_lands_at_wrong_caret_is_sent_but_not_applied() {
+        let unconfirmed = Ok(ReplaceOutcome {
+            applied: 0,
+            error: Some(PlatformError::Changed),
+        });
         let fake = Fake::new("teh dog", 7);
         let expected = fake_snapshot(&fake).await;
         fake.state.lock().unwrap().interrupt_after = Some(1);
         assert_eq!(
             replace_one(&fake, &expected, 0..3, "the").await,
-            Err(PlatformError::Changed)
+            unconfirmed
         );
 
         let fake = Fake::new("teh dog", 7);
@@ -1370,7 +1381,7 @@ mod tests {
         fake.state.lock().unwrap().caret_after_commit = Some(0);
         assert_eq!(
             replace_one(&fake, &expected, 0..3, "the").await,
-            Err(PlatformError::Changed)
+            unconfirmed
         );
     }
 

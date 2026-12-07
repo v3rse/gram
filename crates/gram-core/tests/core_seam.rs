@@ -163,6 +163,36 @@ fn a_post_commit_failure_on_a_single_edit_is_never_treated_as_a_clean_success() 
 }
 
 #[test]
+fn an_undo_that_sent_an_edit_but_confirmed_none_is_not_called_skipped() {
+    use std::sync::Mutex;
+
+    use gram_core::Notice;
+    use gram_core::platform::PlatformError;
+
+    let adapter = FakePlatformAdapter::new(wide_field(100.0, "teh dog"));
+    let corrector = FakeCorrector::new([Correction::new(0..3, "the")]);
+    let mut core = Core::new(adapter.clone(), corrector, FakeClock::default());
+    let surfaces = Mutex::new(Vec::new());
+    let (commands, inbox) = mpsc::unbounded();
+    let mut run = pin!(core.run(inbox, |surface| surfaces.lock().unwrap().push(surface)));
+    commands
+        .unbounded_send(Command::Trigger(Trigger::Fix))
+        .unwrap();
+    assert!(run.as_mut().now_or_never().is_none());
+
+    adapter.fail_next_replace_after(0, PlatformError::Changed);
+    assert!(adapter.press_key(CaughtKey::Undo));
+    assert!(run.as_mut().now_or_never().is_none());
+    assert!(matches!(
+        surfaces.lock().unwrap().last(),
+        Some(SurfaceState::Notice {
+            notice: Notice::UndoPartlyApplied,
+            ..
+        })
+    ));
+}
+
+#[test]
 fn fix_refuses_to_replace_after_the_field_changes() {
     let adapter = FakePlatformAdapter::new(FakeField::new("teh dog"));
     let clock = FakeClock::default();

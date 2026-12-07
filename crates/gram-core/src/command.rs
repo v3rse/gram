@@ -2417,6 +2417,8 @@ impl Undo {
         }
     }
 
+    /// `false` when the field may hold only part of the undo. An error means that
+    /// nothing was sent to the field.
     async fn apply(
         self,
         platform: &impl PlatformAdapter,
@@ -2433,9 +2435,6 @@ impl Undo {
                 },
             )
             .await?;
-        if outcome.applied == 0 {
-            return Err(outcome.error.unwrap_or(PlatformError::Changed));
-        }
         Ok(outcome.is_complete(self.inverse.len()))
     }
 }

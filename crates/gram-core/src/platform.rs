@@ -165,10 +165,11 @@ pub enum ReplaceGuard {
 /// Outcome of a [`PlatformAdapter::replace`] batch.
 ///
 /// Toolkits that commit edits separately may confirm a prefix before failing on
-/// a later edit or post-commit check. When `applied == 0`, `replace` returns
-/// `Err` directly; when `applied > 0`, `error` records any post-commit failure
+/// a later edit or post-commit check. `replace` returns `Err` when it sent no
+/// edit, so the field is as it was. Once it sent one, `error` records any failure
 /// so single-edit callers cannot mistake a partial or unconfirmed batch for a
-/// clean success.
+/// clean success. `applied` counts only confirmed edits, so it is 0 when the first
+/// edit was sent but never confirmed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReplaceOutcome {
     pub applied: usize,
