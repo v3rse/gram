@@ -237,6 +237,7 @@ labels!(Step {
     ToneMemory => "tone_memory",
     Autostart => "autostart",
     Sounds => "sounds",
+    Tray => "tray",
     Accessibility => "accessibility",
     InputMethod => "input-method",
     Keys => "keys",

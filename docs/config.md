@@ -132,6 +132,29 @@ Turn them off with the Sounds switch in Settings → General, by setting `sounds
 
 Sounds play through PipeWire's `pw-play` (the `pipewire-audio` package). If it is not installed, gram prints one line to the daemon's log and stays silent. Playback runs on its own thread, so a slow or stuck audio server never delays the capsule.
 
+## Tray icon
+
+On Linux, the daemon shows an icon in panels that support StatusNotifierItem, such as Waybar's `tray` module. It has no key in `config.toml`.
+
+The icon has three states:
+
+- **Needs setup:** a check on the Setup page is failing. gram runs the checks when it starts and while Settings is open, so the icon can be out of date in between.
+- **Muted:** sounds are off.
+- **Active:** neither of these.
+
+Click the icon to open Settings. Its menu has these items:
+
+- **Open Settings**, or **Open Settings (setup needed)** while a check is failing.
+- **Always-on** flips `[always_on] enabled`. If checks would go to a remote Provider, the item names it, for example **Always-on (sends text to Anthropic)**.
+- **Mute sounds** or **Unmute sounds** does the same as `gram mute`.
+- **Quit gram** stops the daemon until you next log in. To start it sooner, run `systemctl --user start gram`.
+
+As with any StatusNotifierItem, other programs in your desktop session can read this menu and choose its items over D-Bus. It holds settings only, never your text.
+
+If gram cannot save a change because `config.toml` is not valid, it leaves the file alone and opens Settings, which shows the error.
+
+## The Settings window
+
 `gram settings` (and the launcher entry, `data/gram.desktop`) opens the Settings window through the running daemon. Closing the window destroys it.
 
 Settings → About shows the version, the licence (Apache-2.0) and the credits. `gram licenses` prints the third-party licence file, which the build generates from `cargo metadata` (every package gram is built from, with Proofbird's NOTICE, Rune's MIT notice and the Wikipedia CC BY-SA 4.0 credit). The release bundle (GRAM-44) ships that output as `THIRD_PARTY_LICENSES.txt`, plus ONNX Runtime's own `LICENSE` and `ThirdPartyNotices.txt`.

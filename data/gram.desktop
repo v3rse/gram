@@ -5,6 +5,7 @@ GenericName=Writing assistant
 Comment=Open gram's settings
 Exec=@GRAM@ settings
 Icon=gram
+StartupWMClass=gram
 Terminal=false
 Categories=Utility;TextTools;
 Keywords=grammar;spelling;writing;

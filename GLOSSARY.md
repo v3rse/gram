@@ -78,6 +78,12 @@ A newer gram build that has passed the signature check. gram looks for one once 
 
 _Avoid_: silent upgrade, auto-update
 
+## Tray
+
+gram's icon in the desktop's panel, with a short menu. It shows whether gram is active, muted or needs setup. It shows settings only, never text.
+
+_Avoid_: systray, indicator (Always-on has its own indicator)
+
 ## Tone
 
 The style a Rewrite aims for, picked from a fixed set: Concise, Friendly or Formal. gram starts with the tone the user picked last.

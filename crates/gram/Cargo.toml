@@ -17,6 +17,7 @@ async-stream = "0.3.6"
 gram-linux.workspace = true
 gram-spelling = { path = "../gram-spelling" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+ksni = { version = "0.3.8", default-features = false, features = ["tokio"] }
 inotify = { version = "0.11.5", default-features = false }
 zbus = { version = "5.19.0", default-features = false, features = ["tokio"] }
 bytes = "1"
