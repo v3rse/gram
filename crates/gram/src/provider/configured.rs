@@ -122,7 +122,13 @@ impl ConfiguredRewriter {
     }
 
     fn key(&self, variable: &str, required: bool) -> Result<Option<String>, RewriteError> {
-        match (self.keys)(variable).map_err(RewriteError::KeyStore)? {
+        let key = match (self.keys)(variable) {
+            Err(PlatformError::KeyringLocked | PlatformError::KeyringUnavailable) if !required => {
+                None
+            }
+            result => result.map_err(RewriteError::KeyStore)?,
+        };
+        match key {
             Some(key) if !key.trim().is_empty() => Ok(Some(key)),
             _ if !required => Ok(None),
             _ => Err(RewriteError::Auth),
