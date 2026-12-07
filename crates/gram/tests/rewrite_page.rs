@@ -2,6 +2,8 @@
 
 #![cfg(target_os = "linux")]
 
+mod common;
+
 use futures::StreamExt;
 use gram::provider::ConfiguredRewriter;
 use gram::rewrite_page;
@@ -10,6 +12,7 @@ use gram_core::testing::FakePlatformAdapter;
 use gram_core::{FILE_WARNING, KEYRING_STORED, NO_PASSWORD_NOTE};
 use gram_core::{PlatformAdapter, Rewriter, Tone};
 use gram_shell::{RewriteChoice, SettingsChange};
+use tokio::io::AsyncWriteExt;
 
 const KEY: &str = "sk-page-test-key";
 
@@ -61,33 +64,56 @@ async fn rewrite_distinguishes_a_locked_keyring_from_a_missing_key() {
         .unwrap()
         .unwrap_err();
     assert_eq!(error, gram_core::RewriteError::Auth);
+
+    adapter.set_keyring_available(false);
+    let error = rewriter
+        .rewrite("private text".into(), Tone::Concise)
+        .next()
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(
+        error,
+        gram_core::RewriteError::KeyStore(gram_core::platform::PlatformError::KeyringUnavailable)
+    );
 }
 
 #[tokio::test]
-async fn key_optional_rewrite_providers_report_a_locked_keyring() {
+async fn key_optional_rewrite_providers_run_without_an_accessible_keyring() {
     for provider in ["ollama", "llama_cpp"] {
-        let adapter = FakePlatformAdapter::default();
-        adapter.set_keyring_available(true);
-        adapter.set_keyring_locked(true);
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
-        std::fs::write(
+        for locked in [true, false] {
+            let adapter = FakePlatformAdapter::default();
+            adapter.set_keyring_available(locked);
+            adapter.set_keyring_locked(locked);
+            let (listener, endpoint) = common::stub().await;
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("config.toml");
+            std::fs::write(
             &path,
-            format!("[rewrite]\nprovider = \"{provider}\"\nmodel = \"test\"\n"),
+            format!("[rewrite]\nprovider = \"{provider}\"\nmodel = \"test\"\nendpoint = \"{endpoint}/v1\"\n"),
         )
         .unwrap();
-        let rewriter = ConfiguredRewriter::new(Some(path), None)
-            .with_key_lookup(rewrite_page::KeyCache::default().lookup(adapter, |_| None));
-        let error = rewriter
-            .rewrite("private text".into(), Tone::Concise)
-            .next()
-            .await
-            .unwrap()
-            .unwrap_err();
-        assert_eq!(
-            error,
-            gram_core::RewriteError::KeyStore(gram_core::platform::PlatformError::KeyringLocked)
-        );
+            let rewriter = ConfiguredRewriter::new(Some(path), None)
+                .with_key_lookup(rewrite_page::KeyCache::default().lookup(adapter, |_| None));
+            let server = tokio::spawn(async move {
+                let (mut conn, headers, _) = common::request(listener).await;
+                assert!(!headers.to_ascii_lowercase().contains("authorization:"));
+                conn.write_all(common::EVENT_HEADERS.as_bytes())
+                    .await
+                    .unwrap();
+                conn.write_all(b"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Done\"}}]}\r\n\r\ndata: [DONE]\r\n\r\n").await.unwrap();
+            });
+            let result = rewriter
+                .rewrite("private text".into(), Tone::Concise)
+                .next()
+                .await;
+            assert_eq!(
+                result,
+                Some(Ok("Done".into())),
+                "{provider}, locked={locked}"
+            );
+            server.await.unwrap();
+        }
     }
 }
 
