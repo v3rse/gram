@@ -91,22 +91,16 @@ package() {
 
   # Freedesktop hicolor icon theme entries packed by scripts/build-release.sh
   # (from assets/icon/gram.svg, assets/icon/gram-symbolic.svg, and
-  # assets/icon/hicolor/{16x16..512x512}/apps/gram.png once #3 merges).
+  # assets/icon/hicolor/{16x16..512x512}/apps/gram.png).
   # Matches `Icon=gram` in gram.desktop; `conflicts=('gram')` avoids overlap with extra/gram.
-  if [[ -f "${bundle}/share/icons/hicolor/scalable/apps/gram.svg" ]]; then
-    install -Dm644 "${bundle}/share/icons/hicolor/scalable/apps/gram.svg" \
-      "${pkgdir}/usr/share/icons/hicolor/scalable/apps/gram.svg"
-  fi
-  if [[ -f "${bundle}/share/icons/hicolor/symbolic/apps/gram-symbolic.svg" ]]; then
-    install -Dm644 "${bundle}/share/icons/hicolor/symbolic/apps/gram-symbolic.svg" \
-      "${pkgdir}/usr/share/icons/hicolor/symbolic/apps/gram-symbolic.svg"
-  fi
+  install -Dm644 "${bundle}/share/icons/hicolor/scalable/apps/gram.svg" \
+    "${pkgdir}/usr/share/icons/hicolor/scalable/apps/gram.svg"
+  install -Dm644 "${bundle}/share/icons/hicolor/symbolic/apps/gram-symbolic.svg" \
+    "${pkgdir}/usr/share/icons/hicolor/symbolic/apps/gram-symbolic.svg"
   local size
   for size in 16 22 24 32 48 64 128 256 512; do
-    if [[ -f "${bundle}/share/icons/hicolor/${size}x${size}/apps/gram.png" ]]; then
-      install -Dm644 "${bundle}/share/icons/hicolor/${size}x${size}/apps/gram.png" \
-        "${pkgdir}/usr/share/icons/hicolor/${size}x${size}/apps/gram.png"
-    fi
+    install -Dm644 "${bundle}/share/icons/hicolor/${size}x${size}/apps/gram.png" \
+      "${pkgdir}/usr/share/icons/hicolor/${size}x${size}/apps/gram.png"
   done
 
   install -Dm644 "${bundle}/share/LICENSE" \
