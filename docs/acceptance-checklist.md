@@ -18,8 +18,8 @@ Type these exactly. They hold known typos.
 
 | Name | Text | After Fix |
 | --- | --- | --- |
-| **S1** | `teh dog and recieve it` | `the dog and receive it` (`2 fixed`) |
-| **S2** | `teh cat and recieve it` | `the cat and receive it` (`2 fixed`) |
+| **S1** | `teh dog and recieve it` | `The dog and receive it` (`2 fixed`) |
+| **S2** | `teh cat and recieve it` | `The cat and receive it` (`2 fixed`) |
 
 ## What to look for
 
@@ -33,7 +33,7 @@ These are the words gram shows. They come from the code, so a different text is 
 | Review | A card at the field with `from → to`, one dot per step, and the keys. The capsule says `Review 1/2` |
 | Always-on, after a typing pause | A capsule: `2 to fix · Super+.`. The text does not change |
 | Fix in a blocked app (KeePassXC) | `off in KeePassXC` |
-| Fix in a password field | Nothing. The log gets a `refused kind=password` line |
+| Fix in a password field | Nothing. The log gets a `refused flow=fix kind=password` line |
 
 The undo window is 4 seconds and starts when the write finishes. Wait until the capsule says `Ctrl+Z undo`, then tap `Ctrl+Z` once. Do not hold it. Without the cue, gram does not hold the undo key, and `Ctrl+Z` goes to the app.
 
@@ -104,7 +104,7 @@ gram setup
 
 - [ ] **0.2 Install and setup**
   1. Run `gram version`. It prints `0.1.0`.
-  2. Run `gram doctor`. Every line shows `✓`. `Input method: ✓` means the fcitx5 add-on is loaded.
+  2. Run `gram doctor`. Every check line shows `✓`. The last line, `Install path: …`, has no mark. `Input method: ✓` means the fcitx5 add-on is loaded.
   3. Run `systemctl --user is-active gram.service`. It prints `active`.
 
   **Result:** ______ **Notes:** ______
@@ -141,7 +141,7 @@ Do the steps below in each app. Start each app after gram is running. Use a fres
 3. Pass: the busy orb and the capsule appear beside the field and do not cover the line you typed. In a field taller than half the window (all the editors here), the surfaces sit next to the caret line, not at the top or bottom edge of the editor.
 
 **B. Replace and one undo.**
-1. After A, the field reads `the dog and receive it`. The capsule says `2 fixed · Ctrl+Z undo`.
+1. After A, the field reads `The dog and receive it`. The capsule says `2 fixed · Ctrl+Z undo`.
 2. When you see `Ctrl+Z undo`, tap `Ctrl+Z` once.
 3. Pass: the field reads `teh dog and recieve it` again, in one step.
 
@@ -195,7 +195,7 @@ env -u QT_IM_MODULE QT_QPA_PLATFORM=wayland designer-qt5
 
 Close the **New Form** dialog. Use the **Filter** field at the top of the **Widget Box**. It is a one-line field.
 
-1. **A.** Type **S1** and press `Super+.`. Pass: the capsule sits outside the field and the field reads `the dog and receive it`.
+1. **A.** Type **S1** and press `Super+.`. Pass: the capsule sits outside the field and the field reads `The dog and receive it`.
 2. **B.** Pass: the capsule shows the outcome (`2 fixed`) **without** `Ctrl+Z undo`, because gram cannot hold the key here. Note what the app's own `Ctrl+Z` does. This is for information only.
 3. **C (fallback keys).** Clear the field, type **S1**, press `Super+Shift+.`. Pass: the card shows `Super+.` and `Super+Shift+.` as its keys. Press `Super+.` to accept the first step and `Super+Shift+.` to skip the second. The field gets only the first change. The capsule says `1 fixed · 1 skipped`. `Esc` goes to the app, not to gram.
 4. **D.** Always-on: do step D above and note what happens. It is not required here.
@@ -245,7 +245,7 @@ Fail: any round where undo restores only some paragraphs, or the capsule says `U
 ### 2.2 Long field, 300 paragraphs (#11)
 
 1. Open `#lines`. Do the prefilled-field key press. Leave the caret at the very end of the last paragraph.
-2. Press `Super+.`. This can take several seconds on a field this long ([#19](https://github.com/v3rse/gram/issues/19)). Pass: the capsule says `3 fixed · Ctrl+Z undo`. Paragraphs 299 and 300 read `I will receive it.` and `I can receive one and receive two.`.
+2. Press `Super+.`. This can take several seconds on a field this long ([#19](https://github.com/v3rse/gram/issues/19)). Pass: the capsule says `3 fixed · Only part of this field was checked · Ctrl+Z undo`. The field is longer than the 4000-byte read cap, so gram checks only the text near the caret (see [chromium-electron.md](chromium-electron.md#how-gram-works-here)). Paragraphs 299 and 300 read `I will receive it.` and `I can receive one and receive two.`.
 3. Tap `Ctrl+Z` once at the cue. Do not hold it, and do not type while the undo runs: a key press stops it. Undo also takes several seconds here.
 4. Pass: both paragraphs read `recieve` again.
 5. Do three rounds (reload between rounds).
@@ -386,10 +386,14 @@ cp "$(uv run scripts/prepare-proofbird.py --runtime)" target/release/lib/
 export GRAM_PROOFBIRD_DIR="$(uv run scripts/prepare-proofbird.py)"
 export GRAM_SCRATCH="$HOME/.cache/gram-scratch"
 mkdir -p "$GRAM_SCRATCH"
-scripts/check-always-on.sh target/release/gram cpu
+labwc_dir=$(mktemp -d target/cpu-labwc-XXXXXX)
+printf '<labwc_config><core><xwayland>false</xwayland></core></labwc_config>\n' > "$labwc_dir/rc.xml"
+PS_PARENT_CMD="env WLR_BACKENDS=headless WLR_RENDERER=gles2 WLR_LIBINPUT_NO_DEVICES=1 labwc --config-dir $labwc_dir" \
+  scripts/check-always-on.sh target/release/gram cpu
+rm -rf "$labwc_dir"
 ```
 
-`GRAM_SCRATCH` holds the throwaway browser profiles. The script removes them at the end.
+`GRAM_SCRATCH` holds the throwaway browser profiles. The script removes them at the end. `PS_PARENT_CMD` names the private headless `labwc` that the check runs inside, as `scripts/run-acceptance.sh` does. Without it the script stops at once.
 
 Each sample prints a line such as `CPU Chromium editor, typing (60 s) gram 1.23% of one core (…); whole system …% busy`. The first line names the power profile. The power-saver profile makes the numbers higher.
 
@@ -427,14 +431,14 @@ Use a **new test database** with a throwaway password. Do not use your real pass
 1. Start `keepassxc`. Create a test database (`Database → New Database`) and give it a throwaway password. Lock it (`Ctrl+L`).
 2. Click in the unlock password field and type `teh dog`. Press `Super+.`. Pass: the capsule says `off in KeePassXC`. Nothing in the field changes.
 3. Unlock the database. Open a new entry and type **S1** in its **Notes**. Press `Super+.`. Pass: `off in KeePassXC` again.
-4. Run `grep refused ~/.local/state/gram/gram.log | tail -n 3`. Pass: the newest lines say `refused kind=blocked_app`.
+4. Run `grep refused ~/.local/state/gram/gram.log | tail -n 3`. Pass: the newest lines say `refused flow=fix kind=blocked_app`.
 5. With Always-on on, type in the Notes and pause. Pass: no `to fix` capsule.
 
 KeePassXC is on the built-in Blocklist, so gram stops before it reads anything in it. To check the password-field guard on its own, without the Blocklist:
 
 1. In Chromium, open the test page with `#password` (see [section 2](#2-browsers-with-the-local-test-page)) and click in the password field.
 2. Type `teh dog` and press `Super+.`. Pass: no capsule appears and the field does not change.
-3. Run `grep refused ~/.local/state/gram/gram.log | tail -n 1`. Pass: it says `refused kind=password`.
+3. Run `grep refused ~/.local/state/gram/gram.log | tail -n 1`. Pass: it says `refused flow=fix kind=password`.
 4. With Always-on on, type in that field and pause. Pass: no `to fix` capsule.
 
 - [ ] **7.1a** KeePassXC refused (`blocked_app`).  - [ ] **7.1b** Password field refused (`password`).
@@ -446,8 +450,8 @@ KeePassXC is on the built-in Blocklist, so gram stops before it reads anything i
 gram stores API keys in the system keyring through the Secret Service. If the keyring is locked, gram asks it to unlock, and does not write the key to a file instead.
 
 1. Lock your keyring with your keyring tool (for example Seahorse: right-click **Login** → **Lock**).
-2. Run `gram settings`. On **Rewrite**, note the current Provider so you can put it back. Choose `openai`. Type the fake key `gram-test-not-a-key` and press **Save key**.
-3. Pass: your keyring asks you to unlock it. Unlock it. The page then says `A key is saved.`.
+2. Run `gram settings`. On **Rewrite**, note the current Provider so you can put it back. Choose **OpenAI**. Type the fake key `gram-test-not-a-key` and press **Save key**.
+3. Pass: your keyring asks you to unlock it. Unlock it. The page then says `stored in your system keyring`.
 4. Run `ls ~/.config/gram/`. Pass: there is **no** `secrets` file.
 5. Lock the keyring again. Type the fake key again and press **Save key**. When the keyring asks to unlock, cancel it.
 6. Pass: the page says `Your keyring is locked. Unlock it and try again.`, and `ls ~/.config/gram/` still shows no `secrets` file.
@@ -526,13 +530,14 @@ This section changes your shortcuts, then removes gram and installs it again.
 
 5. Pass, after the install:
    - `systemctl --user is-enabled gram.service` prints `enabled`, and `systemctl --user is-active gram.service` prints `active`.
-   - `~/.local/share/gram/first-run` exists, and the Setup window opens once.
+   - The Setup window opens by itself, once. The installer writes `~/.local/share/gram/first-run`, and the daemon opens Setup and deletes the marker when it starts. So the file is gone now; that is correct.
+   - Close Setup and run `systemctl --user restart gram.service`. Setup does not open again.
 6. Run `gram setup` and answer `y` to each change.
-7. Pass: `gram doctor` shows `✓` on every line. In Mousepad, **S1** with `Super+.` gives `2 fixed · Ctrl+Z undo`. `Super+Alt+F9` does nothing.
+7. Pass: `gram doctor` shows `✓` on every check line. In Mousepad, **S1** with `Super+.` gives `2 fixed · Ctrl+Z undo`. `Super+Alt+F9` does nothing.
 8. Restart Signal and T3 Code once from the launcher, and check one Fix in each.
 
 - [ ] **9.2a** Reset removed everything it should, kept other settings.
-- [ ] **9.2b** Reinstall enabled the service and created `first-run`.
+- [ ] **9.2b** Reinstall enabled the service and opened first-run Setup once.
 - [ ] **9.2c** Setup brought back `Super+.` and Text access.
 
   **Result:** ______ **Notes:** ______
