@@ -65,10 +65,14 @@ fn fixture_key(dir: &Path, name: &str) -> (String, PathBuf) {
     (pem, public)
 }
 
-fn archive(dir: &Path, version: &str) -> PathBuf {
+fn archive_with_target(dir: &Path, version: &str, target: Option<&str>) -> PathBuf {
     let tree = dir.join("pack").join(format!("gram-{version}"));
+    let _ = fs::remove_dir_all(dir.join("pack"));
     fs::create_dir_all(&tree).unwrap();
     fs::write(tree.join("VERSION"), format!("{version}\n")).unwrap();
+    if let Some(target) = target {
+        fs::write(tree.join("TARGET"), format!("{target}\n")).unwrap();
+    }
     fs::write(tree.join("payload"), b"fixture\n").unwrap();
     let path = dir.join(format!("gram-{version}.tar.gz"));
     assert!(
@@ -83,6 +87,10 @@ fn archive(dir: &Path, version: &str) -> PathBuf {
             .success()
     );
     path
+}
+
+fn archive(dir: &Path, version: &str) -> PathBuf {
+    archive_with_target(dir, version, Some("x86_64-unknown-linux-gnu"))
 }
 
 fn openssl_verifies(public: &Path, message: &Path, signature: &Path) -> bool {
@@ -137,11 +145,15 @@ fn the_signer_writes_a_manifest_and_a_signature_and_never_the_key() {
     let signature = PathBuf::from(format!("{}.manifest.sig", bundle.display()));
     assert_eq!(
         fs::read_to_string(&manifest).unwrap(),
-        format!("gram-release-v1\n0.7.1\n{sha}\n")
+        format!("gram-release-v2\n0.7.1\nx86_64-unknown-linux-gnu\n{sha}\n")
     );
     assert_eq!(fs::read(&signature).unwrap().len(), 64);
     assert!(openssl_verifies(&public, &manifest, &signature));
-    fs::write(&manifest, "gram-release-v1\n9.9.9\nabc\n").unwrap();
+    fs::write(
+        &manifest,
+        "gram-release-v2\n9.9.9\nx86_64-unknown-linux-gnu\nabc\n",
+    )
+    .unwrap();
     assert!(!openssl_verifies(&public, &manifest, &signature));
 
     for entry in fs::read_dir(&dir).unwrap().flatten() {
@@ -151,6 +163,33 @@ fn the_signer_writes_a_manifest_and_a_signature_and_never_the_key() {
             "the signer left the private key in {:?}",
             entry.path()
         );
+    }
+}
+
+#[test]
+fn the_signer_refuses_an_archive_without_a_valid_target() {
+    for (name, target) in [
+        ("missing", None),
+        ("empty", Some("")),
+        ("uppercase", Some("X86_64-UNKNOWN-LINUX-GNU")),
+        ("traversal", Some("../evil")),
+    ] {
+        let dir = scratch(&format!("bad-target-{name}"));
+        let (pem, _) = fixture_key(&dir, "release");
+        let bundle = archive_with_target(&dir, "0.7.1", target);
+        let output = Command::new("sh")
+            .arg(script("sign-release.sh"))
+            .arg(&bundle)
+            .env("GRAM_SIGNING_KEY", &pem)
+            .output()
+            .unwrap();
+        assert!(
+            !output.status.success(),
+            "target {target:?} must be refused: {}",
+            text(&output)
+        );
+        assert!(!PathBuf::from(format!("{}.manifest", bundle.display())).exists());
+        assert!(!PathBuf::from(format!("{}.manifest.sig", bundle.display())).exists());
     }
 }
 

@@ -107,6 +107,7 @@ fn bundle_mut(dir: &Path, version: &str, mutate: impl FnOnce(&Path)) -> PathBuf 
     fs::create_dir_all(tree.join("lib")).unwrap();
     fs::create_dir_all(tree.join("share")).unwrap();
     fs::write(tree.join("VERSION"), format!("{version}\n")).unwrap();
+    fs::write(tree.join("TARGET"), "x86_64-unknown-linux-gnu\n").unwrap();
     exe(
         &tree.join("gram"),
         "#!/bin/sh\nprintf '%s %s\\n' \"$0\" \"$*\" >> \"$HOME/gram-commands\"\nexit 0\n",
@@ -726,6 +727,7 @@ fn release_build_packs_the_bundle_and_its_sha256() {
     for path in [
         "gram",
         "VERSION",
+        "TARGET",
         "lib/libgramaddon.so",
         "lib/libonnxruntime.so.1.32.0",
         "model.per-tensor.onnx",
@@ -1616,6 +1618,105 @@ fn remote_signed_install_verifies_manifest_before_fetching_archive() {
                 && !line.contains(".manifest"))),
         "must not fetch the archive after manifest verification fails:\n{calls}"
     );
+}
+
+#[test]
+fn remote_signed_install_refuses_old_v1_and_wrong_target_manifests_before_fetch() {
+    let dir = scratch("signed-platform-and-v1");
+    let key = dir.join("key.pem");
+    assert!(
+        Command::new("openssl")
+            .args(["genpkey", "-algorithm", "Ed25519", "-out"])
+            .arg(&key)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let public = String::from_utf8(
+        Command::new("openssl")
+            .args(["pkey", "-in"])
+            .arg(&key)
+            .arg("-pubout")
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    let sign_raw = |name: &str, content: &str| -> (PathBuf, PathBuf) {
+        let m = dir.join(format!("{name}.manifest"));
+        let s = dir.join(format!("{name}.manifest.sig"));
+        fs::write(&m, content).unwrap();
+        assert!(
+            Command::new("openssl")
+                .args(["pkeyutl", "-sign", "-inkey"])
+                .arg(&key)
+                .args(["-rawin", "-in"])
+                .arg(&m)
+                .arg("-out")
+                .arg(&s)
+                .status()
+                .unwrap()
+                .success()
+        );
+        (m, s)
+    };
+
+    let archive = bundle(&dir, "0.2.0");
+    let sha = sha256(&archive);
+    let cases = [
+        ("v1", format!("gram-release-v1\n0.2.0\n{sha}\n")),
+        (
+            "wrong-target",
+            format!("gram-release-v2\n0.2.0\naarch64-apple-darwin\n{sha}\n"),
+        ),
+    ];
+
+    for (label, manifest_text) in cases {
+        let trial = Trial::new(&format!("signed-refuse-{label}"));
+        let (m, s) = sign_raw(label, &manifest_text);
+        let curl_dir = trial.home.join("curl-bin");
+        fs::create_dir_all(&curl_dir).unwrap();
+        exe(&curl_dir.join("curl"), CURL_LOG);
+
+        let mut command = trial.command(&install_script(), Some(&curl_dir));
+        command
+            .env(
+                "GRAM_URL",
+                "https://example.invalid/gram-0.2.0-x86_64-unknown-linux-gnu.tar.gz",
+            )
+            .env("GRAM_UPDATE_PUBLIC_KEY", &public)
+            .env("GRAM_FIXTURE_BUNDLE", &archive)
+            .env("GRAM_FIXTURE_MANIFEST", &m)
+            .env("GRAM_FIXTURE_MANIFEST_SIG", &s)
+            .env_remove("GRAM_BUNDLE")
+            .env_remove("GRAM_SHA256");
+        let output = command.output().unwrap();
+        assert!(
+            !output.status.success(),
+            "{label} manifest must be refused: {}",
+            output_text(&output)
+        );
+        let calls = fs::read_to_string(trial.home.join("curl-args")).unwrap();
+        assert!(
+            !calls.lines().any(|line| line.ends_with("/gram.tar.gz")
+                || (line.contains("gram-0.2.0-x86_64-unknown-linux-gnu.tar.gz")
+                    && !line.contains(".manifest"))),
+            "{label}: must not fetch the archive after manifest refusal:\n{calls}"
+        );
+    }
+
+    // A local bundle whose TARGET file names another platform is also refused.
+    let trial = Trial::new("wrong-bundle-target");
+    let wrong_archive = bundle_mut(&trial.home, "0.2.0", |tree| {
+        fs::write(tree.join("TARGET"), "aarch64-unknown-linux-gnu\n").unwrap();
+    });
+    let output = trial.run(&wrong_archive, &sha256(&wrong_archive));
+    assert!(
+        !output.status.success(),
+        "wrong-target bundle must be refused: {}",
+        output_text(&output)
+    );
+    let _ = fs::remove_file(&key);
 }
 
 fn tar_entry(archive: &Path, name: &str) -> String {

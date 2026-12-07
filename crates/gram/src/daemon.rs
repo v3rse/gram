@@ -439,7 +439,12 @@ async fn serve(
             let restored =
                 gram::updates::restored_check(&last_check, SystemTime::now(), SystemClock.now());
             core = core
-                .with_updates(env!("CARGO_PKG_VERSION"), key, feed)
+                .with_updates(
+                    env!("CARGO_PKG_VERSION"),
+                    gram::updates::CURRENT_TARGET,
+                    key,
+                    feed,
+                )
                 .restore_update_check(restored);
             let record = last_check.clone();
             core.on_update_checked(move || {

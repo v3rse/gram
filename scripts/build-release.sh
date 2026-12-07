@@ -31,6 +31,7 @@ hash_of() {
 }
 
 version=
+target=x86_64-unknown-linux-gnu
 binary=
 addon=
 runtime=
@@ -51,6 +52,10 @@ while [ $# -gt 0 ]; do
     case $1 in
         --version)
             version=$2
+            shift 2
+            ;;
+        --target)
+            target=$2
             shift 2
             ;;
         --binary)
@@ -153,6 +158,10 @@ fi
 case $version in
     *[!0-9A-Za-z._+-]*) die "The bundle version is not safe to use in a file name or a URL." ;;
 esac
+case $target in
+    ''|[!a-z0-9]*|*[!a-z0-9_-]*) die "The bundle target is not valid: $target" ;;
+esac
+[ "${#target}" -le 64 ] || die "The bundle target is too long: $target"
 
 for need in "$binary" "$addon" "$runtime" "$weights" "$onnx_license" "$onnx_notices" "$notice" "$desktop" "$unit" "$license" "$addon_descriptor"; do
     if [ -z "$need" ] || [ ! -f "$need" ]; then
@@ -174,7 +183,7 @@ else
     runtime_hash=$(hash_of "$runtime")
 fi
 
-name=gram-$version-x86_64-unknown-linux-gnu
+name=gram-$version-$target
 work=$out/work
 rm -rf "$work"
 stage=$work/$name
@@ -192,6 +201,7 @@ cp "$addon_descriptor" "$stage/share/gram-addon.conf.in"
 cp "$onnx_license" "$stage/share/onnxruntime/LICENSE"
 cp "$onnx_notices" "$stage/share/onnxruntime/ThirdPartyNotices.txt"
 printf '%s\n' "$version" > "$stage/VERSION"
+printf '%s\n' "$target" > "$stage/TARGET"
 if [ -n "$licenses" ]; then
     cp "$licenses" "$stage/share/THIRD_PARTY_LICENSES.txt"
 else

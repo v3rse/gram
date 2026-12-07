@@ -10,6 +10,8 @@ fn main() {
     println!("cargo:rerun-if-changed=../../data/update-public-key");
     println!("cargo:rerun-if-changed=src/public_key.rs");
     println!("cargo:rerun-if-env-changed=GRAM_UPDATE_PUBLIC_KEY");
+    let target = env::var("TARGET").expect("Cargo sets TARGET");
+    println!("cargo:rustc-env=GRAM_BUILD_TARGET={target}");
     let text = env::var("GRAM_UPDATE_PUBLIC_KEY")
         .unwrap_or_else(|_| fs::read_to_string("../../data/update-public-key").unwrap_or_default());
     let dest = PathBuf::from(env::var("OUT_DIR").unwrap()).join("update_public_key.rs");

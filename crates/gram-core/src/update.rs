@@ -21,7 +21,8 @@ use sha2::{Digest, Sha256};
 use crate::{Clock, platform::VerifiedBuild};
 
 /// Separates a gram release signature from a signature over any other file.
-pub const SIGNING_DOMAIN: &str = "gram-release-v1";
+/// v2 binds the target platform triple into the signed manifest.
+pub const SIGNING_DOMAIN: &str = "gram-release-v2";
 
 /// How long gram waits between update checks.
 pub const CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
@@ -39,10 +40,12 @@ pub struct AnnouncedRelease {
     pub archive: String,
 }
 
-/// The version and SHA-256 a verified manifest names.
+/// The version, target platform, and SHA-256 a verified manifest names.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Manifest {
     pub version: String,
+    /// Target triple the archive was built for (for example `x86_64-unknown-linux-gnu`).
+    pub target: String,
     /// Lowercase hex SHA-256 of the archive.
     pub sha256_hex: String,
 }
@@ -77,34 +80,46 @@ pub enum ReleaseError {
     Unsigned,
     /// The signature was not made by the compiled-in key over this manifest.
     BadSignature,
-    /// The manifest is signed but is not a version and a SHA-256 in the expected form.
+    /// The manifest is signed but is not in the expected canonical form.
     BadManifest,
+    /// The manifest is signed for a different target platform.
+    WrongTarget,
     /// The file could not be read.
     Unreadable,
 }
 
-/// The signed manifest: the domain, the version, the hex SHA-256 of the archive, and a newline after each.
+/// The signed manifest: the domain, the version, the target triple, the hex
+/// SHA-256 of the archive, and a newline after each.
 ///
-/// The version is part of the signature, so a GitHub tag cannot rename an older archive.
-pub fn manifest_bytes(version: &str, sha256_hex: &str) -> Vec<u8> {
+/// The version and target are part of the signature, so a GitHub tag cannot
+/// rename an older archive or substitute a build for another platform.
+pub fn manifest_bytes(version: &str, target: &str, sha256_hex: &str) -> Vec<u8> {
     let version = version.trim().strip_prefix('v').unwrap_or(version.trim());
+    let target = target.trim().to_ascii_lowercase();
     format!(
-        "{SIGNING_DOMAIN}\n{version}\n{}\n",
+        "{SIGNING_DOMAIN}\n{version}\n{target}\n{}\n",
         sha256_hex.trim().to_ascii_lowercase()
     )
     .into_bytes()
 }
 
 /// Accept `manifest` only when `signature` is a strict ed25519 signature over
-/// exactly those bytes by `public_key`, and the bytes are the canonical manifest
-/// for one safe version and one SHA-256. Nothing is read from the archive.
+/// exactly those bytes by `public_key`, the bytes are the canonical v2 manifest
+/// for one safe version, one target triple, and one SHA-256, and the signed
+/// target equals `expected_target`. The signature is checked before anything in
+/// `manifest` is parsed or used. Nothing is read from the archive.
 pub fn verify_manifest(
     public_key: &[u8; 32],
+    expected_target: &str,
     manifest: &[u8],
     signature: &[u8],
 ) -> Result<Manifest, ReleaseError> {
     verify_signature(public_key, manifest, signature)?;
-    parse_manifest(manifest)
+    let parsed = parse_manifest(manifest)?;
+    if parsed.target != expected_target {
+        return Err(ReleaseError::WrongTarget);
+    }
+    Ok(parsed)
 }
 
 /// A strict ed25519 signature over `message` by `public_key`. This is the one
@@ -127,7 +142,8 @@ pub fn verify_signature(
 fn parse_manifest(manifest: &[u8]) -> Result<Manifest, ReleaseError> {
     let text = std::str::from_utf8(manifest).map_err(|_| ReleaseError::BadManifest)?;
     let mut lines = text.split('\n');
-    let (Some(domain), Some(version), Some(sha), Some(""), None) = (
+    let (Some(domain), Some(version), Some(target), Some(sha), Some(""), None) = (
+        lines.next(),
         lines.next(),
         lines.next(),
         lines.next(),
@@ -136,14 +152,16 @@ fn parse_manifest(manifest: &[u8]) -> Result<Manifest, ReleaseError> {
     ) else {
         return Err(ReleaseError::BadManifest);
     };
-    let safe = version_name(version).filter(|name| name == version);
+    let safe_version = version_name(version).filter(|name| name == version);
+    let safe_target = target_name(target).filter(|name| name == target);
     let digest = sha.len() == 64
         && sha
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
-    match safe {
-        Some(version) if domain == SIGNING_DOMAIN && digest => Ok(Manifest {
+    match (safe_version, safe_target) {
+        (Some(version), Some(target)) if domain == SIGNING_DOMAIN && digest => Ok(Manifest {
             version,
+            target,
             sha256_hex: sha.to_owned(),
         }),
         _ => Err(ReleaseError::BadManifest),
@@ -221,6 +239,22 @@ pub fn version_name(version: &str) -> Option<String> {
     Some(version.to_owned())
 }
 
+/// A target platform triple that is safe and canonical in a release manifest
+/// (for example `x86_64-unknown-linux-gnu` or `aarch64-apple-darwin`).
+pub fn target_name(target: &str) -> Option<String> {
+    let target = target.trim();
+    let first = *target.as_bytes().first()?;
+    if target.len() > 64
+        || !(first.is_ascii_lowercase() || first.is_ascii_digit())
+        || !target
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
+    {
+        return None;
+    }
+    Some(target.to_owned())
+}
+
 pub(crate) enum CheckResult {
     Available(VerifiedBuild),
     /// The offer is the one already held. Nothing to download.
@@ -234,6 +268,7 @@ pub(crate) enum CheckResult {
 
 pub(crate) struct UpdateRun {
     current: String,
+    target: String,
     key: [u8; 32],
     feed: Option<Arc<dyn UpdateFeed>>,
     report: Option<Box<dyn FnMut(UpdateReport) + Send>>,
@@ -246,8 +281,10 @@ pub(crate) struct UpdateRun {
 }
 
 impl UpdateRun {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         current: impl Into<String>,
+        target: impl Into<String>,
         key: [u8; 32],
         feed: Arc<dyn UpdateFeed>,
         report: Option<Box<dyn FnMut(UpdateReport) + Send>>,
@@ -257,6 +294,7 @@ impl UpdateRun {
     ) -> Self {
         Self {
             current: current.into(),
+            target: target.into(),
             key,
             feed: Some(feed),
             report,
@@ -272,6 +310,7 @@ impl UpdateRun {
     pub(crate) fn disabled() -> Self {
         Self {
             current: String::new(),
+            target: String::new(),
             key: [0; 32],
             feed: None,
             report: None,
@@ -418,6 +457,7 @@ impl UpdateRun {
         let feed = self.feed.clone().expect("spawn only runs with a feed");
         let key = self.key;
         let current = self.current.clone();
+        let target = self.target.clone();
         let held = self
             .offered
             .as_ref()
@@ -426,9 +466,12 @@ impl UpdateRun {
             let Some(release) = feed.latest().await else {
                 return CheckResult::Failed;
             };
-            // The manifest is checked before anything large is fetched. The version
-            // and the SHA-256 come from it and from nowhere else.
-            let Ok(manifest) = verify_manifest(&key, &release.manifest, &release.signature) else {
+            // The manifest signature and target platform are checked before anything
+            // large is fetched. The version, target, and SHA-256 come from it and
+            // from nowhere else.
+            let Ok(manifest) =
+                verify_manifest(&key, &target, &release.manifest, &release.signature)
+            else {
                 return CheckResult::Rejected;
             };
             if !is_newer(&manifest.version, &current) {
@@ -442,6 +485,7 @@ impl UpdateRun {
             match feed.download(&release.archive, &manifest.sha256_hex).await {
                 Some(artifact) => CheckResult::Available(VerifiedBuild {
                     version: manifest.version,
+                    target: manifest.target,
                     artifact,
                     sha256_hex: manifest.sha256_hex,
                 }),

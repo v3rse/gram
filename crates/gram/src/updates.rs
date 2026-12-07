@@ -24,7 +24,26 @@ use crate::provider::secure_transport;
 /// The latest public release. Override with `GRAM_RELEASES_URL` in tests.
 pub const GITHUB_LATEST: &str = "https://api.github.com/repos/v3rse/gram/releases/latest";
 
-const BUNDLE_SUFFIX: &str = "x86_64-unknown-linux-gnu.tar.gz";
+/// The target triple this binary was compiled for (from Cargo's `TARGET`).
+pub const CURRENT_TARGET: &str = env!("GRAM_BUILD_TARGET");
+
+/// The release archive suffix for `target`, e.g. `-<target>.tar.gz`.
+/// Returns `None` when `target` is not a valid canonical manifest target.
+pub fn bundle_suffix(target: &str) -> Option<String> {
+    let valid = gram_core::target_name(target).filter(|name| name == target)?;
+    Some(format!("-{valid}.tar.gz"))
+}
+
+fn is_bundle_for_target(asset_name: &str, suffix: &str) -> bool {
+    let Some(version) = asset_name
+        .strip_prefix("gram-")
+        .and_then(|rest| rest.strip_suffix(suffix))
+    else {
+        return false;
+    };
+    gram_core::version_name(version).as_deref() == Some(version)
+}
+
 const METADATA_BYTES: usize = 1024 * 1024;
 const METADATA_TIME: Duration = Duration::from_secs(15);
 const SMALL_ASSET_BYTES: usize = 64 * 1024;
@@ -53,8 +72,8 @@ pub fn data_home() -> Option<PathBuf> {
     crate::host::paths::data_home()
 }
 
-/// Reads the latest release's signed manifest and, when the core asks, streams its
-/// Linux bundle into a private file in `download_dir`.
+/// Reads the latest release's signed manifest and, when the core asks, streams the
+/// bundle for this build's target into a private file in `download_dir`.
 ///
 /// Every hop of a production client is HTTPS. Each download is its own file, so
 /// a later check cannot replace the bytes an earlier offer still points at. A
@@ -62,6 +81,7 @@ pub fn data_home() -> Option<PathBuf> {
 #[derive(Clone)]
 pub struct ReleaseClient {
     latest_url: String,
+    bundle_suffix: String,
     download_dir: PathBuf,
     client: Client,
     loopback: bool,
@@ -71,14 +91,24 @@ pub struct ReleaseClient {
 }
 
 impl ReleaseClient {
-    /// `None` when `latest_url` is not HTTPS, or the client cannot be built.
+    /// `None` when `latest_url` is not HTTPS, the target is invalid, or the client cannot be built.
     pub fn open(latest_url: impl Into<String>, download_dir: PathBuf) -> Option<Self> {
-        Self::build(latest_url, download_dir, false, None)
+        Self::build(latest_url, download_dir, CURRENT_TARGET, false, None)
     }
 
     /// Loopback HTTP is allowed. The daemon does not use this; tests do.
     pub fn open_loopback(latest_url: impl Into<String>, download_dir: PathBuf) -> Option<Self> {
-        Self::build(latest_url, download_dir, true, None)
+        Self::build(latest_url, download_dir, CURRENT_TARGET, true, None)
+    }
+
+    /// Loopback HTTP for a caller-specified target triple. Tests use this to verify
+    /// multi-platform release asset selection.
+    pub fn open_loopback_for_target(
+        latest_url: impl Into<String>,
+        download_dir: PathBuf,
+        target: &str,
+    ) -> Option<Self> {
+        Self::build(latest_url, download_dir, target, true, None)
     }
 
     /// A loopback client with the caller's limits, so a test can prove a bound
@@ -94,6 +124,7 @@ impl ReleaseClient {
         Self::build(
             latest_url,
             download_dir,
+            CURRENT_TARGET,
             true,
             Some((
                 Budget {
@@ -111,9 +142,11 @@ impl ReleaseClient {
     fn build(
         latest_url: impl Into<String>,
         download_dir: PathBuf,
+        target: &str,
         loopback: bool,
         limits: Option<(Budget, Budget)>,
     ) -> Option<Self> {
+        let bundle_suffix = bundle_suffix(target)?;
         let latest_url = latest_url.into();
         let url = Url::parse(&latest_url).ok()?;
         if !hop_allowed(&url, loopback) {
@@ -145,6 +178,7 @@ impl ReleaseClient {
         ));
         Some(Self {
             latest_url,
+            bundle_suffix,
             download_dir,
             client,
             loopback,
@@ -217,7 +251,7 @@ impl ReleaseClient {
         let bundle = release
             .assets
             .iter()
-            .find(|asset| asset.name.ends_with(BUNDLE_SUFFIX))
+            .find(|asset| is_bundle_for_target(&asset.name, &self.bundle_suffix))
             .ok_or(())?;
         let find = |name: String| {
             release
