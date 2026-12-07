@@ -31,6 +31,21 @@ ARCHIVE_MAX_SECONDS=600
 SMALL_MAX_BYTES=65536
 SMALL_MAX_SECONDS=30
 
+# Freedesktop hicolor icon theme entries installed under $XDG_DATA_HOME/icons/hicolor.
+ICON_REL_PATHS='
+    scalable/apps/gram.svg
+    symbolic/apps/gram-symbolic.svg
+    16x16/apps/gram.png
+    22x22/apps/gram.png
+    24x24/apps/gram.png
+    32x32/apps/gram.png
+    48x48/apps/gram.png
+    64x64/apps/gram.png
+    128x128/apps/gram.png
+    256x256/apps/gram.png
+    512x512/apps/gram.png
+'
+
 # Fetch one file over HTTPS only, including every redirect, within a size and time limit.
 fetch() {
     # $1 url, $2 output, $3 max bytes, $4 max seconds
@@ -121,6 +136,7 @@ config_launch_at_login() {
 
 save_target() {
     # $1 target path, $2 backup base path
+    mkdir -p "$(dirname "$2")"
     if [ -L "$1" ]; then
         printf 'L\n' > "$2.kind"
         readlink "$1" > "$2.val"
@@ -208,6 +224,12 @@ rollback() {
         restore_target "$descriptor" "$backup/descriptor"
         restore_target "$desktop_dest" "$backup/desktop"
         restore_target "$unit_dest" "$backup/service"
+        for rel in $ICON_REL_PATHS; do
+            restore_target "$data/icons/hicolor/$rel" "$backup/icons/$rel"
+        done
+        if command -v gtk-update-icon-cache >/dev/null 2>&1 && [ -f "$data/icons/hicolor/index.theme" ]; then
+            gtk-update-icon-cache -f -t "$data/icons/hicolor" >/dev/null 2>&1 || true
+        fi
     fi
     if [ "${created_first_run:-0}" -eq 1 ]; then
         rm -f "$data/gram/first-run"
@@ -404,6 +426,12 @@ main() {
             die "The bundle is missing ${need#"$root"/}."
         fi
     done
+    for rel in $ICON_REL_PATHS; do
+        need=$root/share/icons/hicolor/$rel
+        if [ ! -e "$need" ]; then
+            die "The bundle is missing share/icons/hicolor/$rel."
+        fi
+    done
 
     rollback_needed=0
     had_current=0
@@ -499,6 +527,9 @@ main() {
     save_target "$descriptor" "$backup/descriptor"
     save_target "$desktop_dest" "$backup/desktop"
     save_target "$unit_dest" "$backup/service"
+    for rel in $ICON_REL_PATHS; do
+        save_target "$data/icons/hicolor/$rel" "$backup/icons/$rel"
+    done
     rollback_needed=1
 
     if [ "$tree" = "$partial" ]; then
@@ -550,6 +581,16 @@ main() {
     esac
     render_exec_template "$dest/share/gram.desktop" "$desktop_dest.tmp" "$gram_exec"
     mv -f "$desktop_dest.tmp" "$desktop_dest"
+
+    for rel in $ICON_REL_PATHS; do
+        icon_dest=$data/icons/hicolor/$rel
+        mkdir -p "$(dirname "$icon_dest")"
+        cp "$dest/share/icons/hicolor/$rel" "$icon_dest.tmp"
+        mv -f "$icon_dest.tmp" "$icon_dest"
+    done
+    if command -v gtk-update-icon-cache >/dev/null 2>&1 && [ -f "$data/icons/hicolor/index.theme" ]; then
+        gtk-update-icon-cache -f -t "$data/icons/hicolor" >/dev/null 2>&1 || true
+    fi
 
     mkdir -p "$config/systemd/user"
     # @GRAM@ is the active binary. The path goes through current, so an upgrade

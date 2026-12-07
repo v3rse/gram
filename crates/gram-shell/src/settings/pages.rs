@@ -4,7 +4,8 @@ use gram_core::{Config, app_ids_match, friendly_app_name, is_protectable_word, k
 use rune::{El, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input};
 
 use super::{
-    DESCRIPTION, ITEM_TITLE, Model, OpenApp, Palette, THIRD_PARTY_LICENSES, UI, button, setting_row,
+    DESCRIPTION, DISPLAY, ITEM_TITLE, Model, OpenApp, Palette, THIRD_PARTY_LICENSES, UI, button,
+    setting_row,
 };
 
 pub(super) const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -443,6 +444,20 @@ pub(super) fn about(p: Palette) -> El {
     col()
         .key("about")
         .gap(16.0)
+        .child(
+            row()
+                .key("about-brand")
+                .gap(14.0)
+                .items_center()
+                .pb(4.0)
+                .child(crate::icon::brand_mark(48.0))
+                .child(
+                    col()
+                        .gap(2.0)
+                        .child(text("gram").font(DISPLAY).color(p.text))
+                        .child(text("Writing assistant").font(UI).color(p.muted)),
+                ),
+        )
         .child(
             col()
                 .child(setting_row(

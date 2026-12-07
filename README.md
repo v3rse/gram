@@ -27,7 +27,7 @@ The three global shortcuts (Fix, Review and Rewrite) default to the keys shown a
 
 ### Install a release bundle (Linux x86-64, no root)
 
-Release bundles contain the `gram` binary, the fcitx5 add-on, int8 Proofbird weights, ONNX Runtime, systemd user unit, and launcher entry:
+Release bundles contain the `gram` binary, the fcitx5 add-on, int8 Proofbird weights, ONNX Runtime, systemd user unit, launcher entry, and hicolor icons:
 
 ```sh
 # From a local release bundle built with scripts/build-release.sh.
