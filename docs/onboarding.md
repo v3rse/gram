@@ -50,6 +50,7 @@ CI builds and tests on the arm64 `macos-15` runner. Intel Macs and universal bui
 - **`cargo-deny`** — Runs the license/advisory check (`cargo deny --locked --all-features check`). CI pins `0.22.2`.
 - **`labwc` + `Hyprland` + `wtype` + `grim`** — Needed for scripted private-session checks (`scripts/run-acceptance.sh` and `scripts/check-*.sh`).
 - **`7z` (7-Zip)** — Optional. Lets Setup recognize an unknown type-2 Electron AppImage from its SquashFS metadata without running it. Install `7zip` on Arch and Ubuntu 24.04. [Arch package](https://archlinux.org/packages/extra/x86_64/7zip/), [Ubuntu package](https://packages.ubuntu.com/noble/7zip).
+- **`rsvg-convert` (`librsvg`) + `python3`** — Optional. Needed by `scripts/render-icons.sh` when regenerating the hicolor PNGs (`16`–`512` px) and `assets/icon/gram.icns` after editing `assets/icon/gram.svg`.
 
 ## 3. Repository Layout
 
@@ -69,7 +70,9 @@ gram/
 │   ├── gram-shell/            # Rune UI: floating field-edge surfaces + Settings window
 │   └── gram-spelling/         # SymSpell engine + bundled dictionary/frequency data
 ├── addon/                     # C++17 fcitx5 module (CMake + Ninja)
+├── assets/                    # App and tray SVGs, hicolor PNGs, and gram.icns
 ├── data/                      # systemd user unit, .desktop file, fcitx5 addon descriptor template
+├── packaging/                 # Distro packaging recipes (Arch Linux PKGBUILD)
 ├── scripts/                   # Release bundler, installer, signing, and private-session check scripts
 └── docs/                      # Architecture, ADRs, subsystem specs, diagrams, acceptance checklist
 ```
@@ -138,6 +141,17 @@ scripts/build-release.sh --fetch --out target/release-bundle
 
 `scripts/prepare-proofbird.py` caches downloaded weights in `~/.cache/gram/proofbird/<revision>/`. See [`docs/correction-assets.md`](correction-assets.md) for pinned SHA-256 checksums and [`docs/correction-benchmark.md`](correction-benchmark.md) for accuracy/latency benchmarks.
 
+### Cut a Linux release
+
+Tag-triggered releases run in [`.github/workflows/release.yml`](../.github/workflows/release.yml) (never on pull requests). The workflow builds the Linux x86-64 tarball, signs the `gram-release-v2` platform-bound manifest in the protected `release` GitHub environment using `GRAM_SIGNING_KEY`, writes checksums, and creates a **draft** GitHub Release.
+
+Maintainer manual steps (full guide in [`docs/updates.md`](updates.md#cutting-a-linux-release)):
+1. One-time: generate the Ed25519 key offline, commit only `data/update-public-key`, and store the private key in the `release` environment's `GRAM_SIGNING_KEY` secret.
+2. Push tag `v<version>` on `main` matching `gram version`, approve the `release` environment jobs, and smoke-test the draft release (install, upgrade, and `gram reset` on a clean Linux machine) before publishing.
+3. For Arch / AUR (`packaging/arch/PKGBUILD`, `pkgname=gram-writing-bin` because Arch's `extra/gram` is an unrelated code editor; confirm the final AUR name before upload), run `updpkgsums`, `makepkg --printsrcinfo > .SRCINFO`, verify `makepkg -si`, and push to AUR. Pacman manages updates (`.package-managed` disables the in-app self-updater; source distro builds can set `GRAM_DISABLE_SELF_UPDATE=1`), and `gram-writing-bin.install` prints the post-install (`systemctl --user enable --now gram.service` and `gram setup`), post-upgrade, and pre-remove (`gram reset`) steps.
+
+AppImage and Nix flake evaluation for non-Arch Linux distributions is deferred (non-trivial because of bundled ONNX Runtime, Proofbird weights, and the host-loaded fcitx5 add-on).
+
 ## 5. Live & Headless Desktop Checks
 
 Scripted desktop checks live in `scripts/check-*.sh` and run inside [`scripts/lib/private-session.sh`](../scripts/lib/private-session.sh) (headless `labwc` + nested Hyprland + private D-Bus/AT-SPI/fcitx5) so they never open windows in your active session. On Linux, run them with:
@@ -163,7 +177,7 @@ field is unchanged and asks again, up to five times in all.
 
 To look at the status orb and capsules on pure white and pure black, run `cargo run -p gram-shell --example surfaces -- fixtures`.
 
-Before releasing, follow [`docs/acceptance-checklist.md`](acceptance-checklist.md) for the scripted + manual live desktop matrix.
+Before releasing, a person runs [`docs/acceptance-checklist.md`](acceptance-checklist.md) on a live Omarchy desktop. It starts with this scripted suite, then walks through the manual checks in order, with the build commands, the test apps to install, sample text with known typos, and what to record. Its browser checks use the local test page [`scripts/fixtures/acceptance-fields.html`](../scripts/fixtures/acceptance-fields.html). Agents do not run the manual part.
 
 **Desktop safety rules (especially for agents):**
 - Never screenshot, query over AT-SPI, or send synthetic input to windows you did not launch.
@@ -182,11 +196,12 @@ Before releasing, follow [`docs/acceptance-checklist.md`](acceptance-checklist.m
 - **Dynamic app discovery:** Setup reads the XDG user application directory first, then `$XDG_DATA_DIRS`, and lets a user entry mask the system entry. It skips `Hidden=true` entries and Omarchy web apps, keeps `NoDisplay` aliases, and groups entries that launch the same executable (except apps that share a system `electron` runtime). Do not replace this with a blanket `.AppImage` match: that would edit unrelated launchers. Unknown AppImages need the optional `7z` read-only check. Keep password managers out of discovery (`PASSWORD_MANAGERS` in `desktop.rs`). Tests stand in for `7z` with the scripts in `crates/gram-linux/tests/fixtures/`.
 - **Launcher reset is exact or hands-off:** `gram reset` acts on a launcher only when it is a regular file that matches `<app>.desktop.gram-written` byte for byte and the saved copy named by `.gram-kind` is there. The one exception is a launcher from a released version that kept no record: reset acts on it only when it is byte-identical to that release's output for that app. Otherwise reset keeps everything and prints a notice ([ADR 0004](adr/0004-seamless-reversible-platform-setup.md)). After an app update, you may have to remove `ACCESSIBILITY_ENABLED=1` and `--force-renderer-accessibility` by hand. Do not add logic that unpicks a changed file, and do not change `legacy_overrides` in `desktop.rs`: it repeats released writers byte for byte.
 - **Shortcuts are user settings:** The Fix, Review and Rewrite chords are the platform adapter's `HotkeyPolicy` defaults with the user's `[hotkeys]` over them (`HotkeyPolicy::resolve`). Never hardcode `Super+.` or any other chord in a hint, error, notice, or label a user sees. Use the label the platform reports, or the resolved chord. Keep desktop-specific defaults and reserved chords out of `gram-core`. Test fixtures may use the defaults.
+- **Tray tests need their own process:** `ksni` finds its bus in the environment. Each D-Bus check in `crates/gram/tests/tray.rs` starts a private `dbus-daemon` and runs in a child process that knows only that bus. The ignored `*_child` tests are those children and do nothing when run by hand.
 - **Live config reload:** On Linux, `~/.config/gram/config.toml` is watched via `inotify` and applied immediately without restarting the daemon ([`docs/config.md`](config.md)). macOS has no live watcher yet; a portable watcher is a follow-up.
 - **macOS stub:** The adapter fails native calls with `PlatformError::Unsupported`. Linux-specific crates and tests use target conditions. See the [macOS design](adr/0006-macos-platform-adapter.md) for the planned native services and privacy rules.
 - **Disk hygiene:** Debug + release Rust builds plus seeded targets can exceed 15–20 GB. Run `cargo clean` (or clean `target/`) when wrapping up heavy workstreams.
 - **Git workflow:** One issue, one short-lived branch, one small PR to `main` that says `Closes #N`. Never push directly to `main`, never force-push. CI (`fmt`, `clippy`, `test` on Ubuntu and macOS, `signature`, `cargo-deny`, `hygiene`) must be green before merging.
-- **Public repository:** Run `scripts/check-public-hygiene.sh` before you push. It scans for secrets with gitleaks and rejects home paths and AI attribution trailers.
+- **Public repository:** Run `scripts/check-public-hygiene.sh origin/main` before you push. It runs gitleaks on the commits after the base, on the staged changes, and on tracked files plus untracked files that git does not ignore. It skips ignored build output such as `target/`, so it also passes after a build. It also rejects home paths and AI attribution trailers.
 
 ## 7. Subsystem Reading Map
 
@@ -201,5 +216,6 @@ Before releasing, follow [`docs/acceptance-checklist.md`](acceptance-checklist.m
 | Dynamic app discovery, first-use Text access, launcher drift | [`docs/chromium-electron.md`](chromium-electron.md), [ADR 0004](adr/0004-seamless-reversible-platform-setup.md), `crates/gram-linux/src/desktop.rs` and `setup.rs` |
 | fcitx5 C++ add-on & key catching | [`docs/addon-dbus.md`](addon-dbus.md) |
 | Settings, `config.toml`, hotkeys | [`docs/config.md`](config.md), [ADR 0004](adr/0004-seamless-reversible-platform-setup.md) |
+| Tray icon and menu | [`docs/architecture.md`](architecture.md), [`docs/config.md`](config.md#tray-icon), `crates/gram/src/host/tray.rs` and `tray/sni.rs` |
 | Shortcuts (`[hotkeys]`, chord rules, Hyprland binds) | [`docs/config.md`](config.md#shortcuts-hotkeys), `crates/gram-core/src/hotkey.rs`, `crates/gram-linux/src/hotkeys.rs`, `crates/gram-linux/src/setup/shortcuts.rs` |
 | Packaging, signing, self-updates | [`docs/updates.md`](updates.md), [ADR 0003](adr/0003-apache-2-licence.md) |

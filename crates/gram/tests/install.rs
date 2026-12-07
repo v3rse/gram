@@ -97,6 +97,22 @@ fn install_script() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/install.sh")
 }
 
+const ICON_REL_PATHS: &[&str] = &[
+    "scalable/apps/gram.svg",
+    "symbolic/apps/gram-symbolic.svg",
+    "symbolic/apps/gram-muted-symbolic.svg",
+    "symbolic/apps/gram-needs-setup-symbolic.svg",
+    "16x16/apps/gram.png",
+    "22x22/apps/gram.png",
+    "24x24/apps/gram.png",
+    "32x32/apps/gram.png",
+    "48x48/apps/gram.png",
+    "64x64/apps/gram.png",
+    "128x128/apps/gram.png",
+    "256x256/apps/gram.png",
+    "512x512/apps/gram.png",
+];
+
 fn bundle(dir: &Path, version: &str) -> PathBuf {
     bundle_mut(dir, version, |_| {})
 }
@@ -107,6 +123,7 @@ fn bundle_mut(dir: &Path, version: &str, mutate: impl FnOnce(&Path)) -> PathBuf 
     fs::create_dir_all(tree.join("lib")).unwrap();
     fs::create_dir_all(tree.join("share")).unwrap();
     fs::write(tree.join("VERSION"), format!("{version}\n")).unwrap();
+    fs::write(tree.join("TARGET"), "x86_64-unknown-linux-gnu\n").unwrap();
     exe(
         &tree.join("gram"),
         "#!/bin/sh\nprintf '%s %s\\n' \"$0\" \"$*\" >> \"$HOME/gram-commands\"\nexit 0\n",
@@ -129,6 +146,17 @@ fn bundle_mut(dir: &Path, version: &str, mutate: impl FnOnce(&Path)) -> PathBuf 
         include_str!("../../../data/gram-addon.conf.in"),
     )
     .unwrap();
+    let repo_icons = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/icon");
+    for rel in ICON_REL_PATHS {
+        let src = if rel.ends_with(".svg") {
+            repo_icons.join(Path::new(rel).file_name().unwrap())
+        } else {
+            repo_icons.join("hicolor").join(rel)
+        };
+        let dst = tree.join("share/icons/hicolor").join(rel);
+        fs::create_dir_all(dst.parent().unwrap()).unwrap();
+        fs::copy(&src, &dst).unwrap();
+    }
     mutate(&tree);
     let archive = dir.join(format!("gram-{version}.tar.gz"));
     let status = Command::new("tar")
@@ -302,6 +330,15 @@ fn assert_installed(trial: &Trial, version: &str) {
         )),
         "{desktop}"
     );
+    assert!(desktop.contains("Icon=gram\n"), "{desktop}");
+    for rel in ICON_REL_PATHS {
+        let installed = trial.data().join("icons/hicolor").join(rel);
+        assert!(
+            installed.is_file(),
+            "missing installed icon {}",
+            installed.display()
+        );
+    }
     assert!(
         trial
             .config()
@@ -580,6 +617,23 @@ fn a_bundle_missing_a_file_leaves_no_stage() {
 }
 
 #[test]
+fn a_bundle_missing_an_icon_is_rejected() {
+    let trial = Trial::new("missing-icon");
+    let archive = bundle_mut(&trial.home, "0.1.0", |tree| {
+        fs::remove_file(tree.join("share/icons/hicolor/symbolic/apps/gram-symbolic.svg")).unwrap();
+    });
+    let output = trial.run(&archive, &sha256(&archive));
+
+    assert!(!output.status.success(), "{}", output_text(&output));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("missing share/icons/hicolor/symbolic/apps/gram-symbolic.svg"),
+        "{stderr}"
+    );
+    assert!(!trial.data().join("gram/versions/current").exists());
+}
+
+#[test]
 fn install_rejects_a_bundle_that_contains_a_symlink() {
     let trial = Trial::new("symlink-entry");
     let archive = bundle_mut(&trial.home, "0.1.0", |tree| {
@@ -726,6 +780,7 @@ fn release_build_packs_the_bundle_and_its_sha256() {
     for path in [
         "gram",
         "VERSION",
+        "TARGET",
         "lib/libgramaddon.so",
         "lib/libonnxruntime.so.1.32.0",
         "model.per-tensor.onnx",
@@ -743,6 +798,10 @@ fn release_build_packs_the_bundle_and_its_sha256() {
             names.contains(&format!("{prefix}/{path}")),
             "missing {prefix}/{path}\n{names}"
         );
+    }
+    for path in ICON_REL_PATHS {
+        let entry = format!("{prefix}/share/icons/hicolor/{path}");
+        assert!(names.lines().any(|name| name == entry), "missing {entry}");
     }
 
     let notice = tar_entry(&archive, &format!("{prefix}/share/NOTICE"));
@@ -1307,6 +1366,12 @@ fn a_failed_first_install_rolls_back_and_recovers_on_rerun() {
             !trial.data().join("applications/gram.desktop").exists(),
             "desktop entry must be rolled back after {fail_cmd} failure"
         );
+        for rel in ICON_REL_PATHS {
+            assert!(
+                !trial.data().join("icons/hicolor").join(rel).exists(),
+                "icon {rel} must be rolled back after {fail_cmd} failure"
+            );
+        }
         assert!(
             !trial.config().join("systemd/user/gram.service").exists(),
             "unit must be rolled back after {fail_cmd} failure"
@@ -1551,6 +1616,60 @@ fn sign_release_rejects_v_prefixed_version() {
         .unwrap();
     assert!(!output.status.success(), "{}", output_text(&output));
     assert!(!manifest_path(&archive).exists());
+    let _ = fs::remove_file(&key);
+}
+
+#[test]
+fn release_build_refuses_a_target_that_disagrees_with_the_binary() {
+    let dir = scratch("target-mismatch");
+    let weights = dir.join("model.per-tensor.onnx");
+    fs::write(&weights, b"weights").unwrap();
+    let binary = dir.join("gram");
+    exe(
+        &binary,
+        "#!/bin/sh\ncase \"$1\" in\n  version) echo 0.1.0 ;;\n  target) echo x86_64-unknown-linux-gnu ;;\n  licenses) echo lic ;;\nesac\n",
+    );
+    let addon = dir.join("libgramaddon.so");
+    fs::write(&addon, b"addon").unwrap();
+    let runtime = dir.join("libonnxruntime.so.1.32.0");
+    fs::write(&runtime, b"runtime").unwrap();
+    fs::write(dir.join("LICENSE"), "onnx license\n").unwrap();
+    fs::write(dir.join("ThirdPartyNotices.txt"), "onnx notices\n").unwrap();
+    fs::write(dir.join("LICENSES"), "third-party licences\n").unwrap();
+
+    let output = Command::new("sh")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/build-release.sh"))
+        .args([
+            "--version",
+            "0.1.0",
+            "--target",
+            "aarch64-unknown-linux-gnu",
+        ])
+        .arg("--binary")
+        .arg(&binary)
+        .arg("--addon")
+        .arg(&addon)
+        .arg("--runtime")
+        .arg(&runtime)
+        .arg("--weights")
+        .arg(&weights)
+        .arg("--onnx-license")
+        .arg(dir.join("LICENSE"))
+        .arg("--onnx-notices")
+        .arg(dir.join("ThirdPartyNotices.txt"))
+        .arg("--licenses")
+        .arg(dir.join("LICENSES"))
+        .arg("--out")
+        .arg(dir.join("out"))
+        .arg("--fixture")
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "{}", output_text(&output));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("does not match the binary's target"),
+        "{stderr}"
+    );
 }
 
 #[test]
@@ -1616,6 +1735,105 @@ fn remote_signed_install_verifies_manifest_before_fetching_archive() {
                 && !line.contains(".manifest"))),
         "must not fetch the archive after manifest verification fails:\n{calls}"
     );
+}
+
+#[test]
+fn remote_signed_install_refuses_old_v1_and_wrong_target_manifests_before_fetch() {
+    let dir = scratch("signed-platform-and-v1");
+    let key = dir.join("key.pem");
+    assert!(
+        Command::new("openssl")
+            .args(["genpkey", "-algorithm", "Ed25519", "-out"])
+            .arg(&key)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let public = String::from_utf8(
+        Command::new("openssl")
+            .args(["pkey", "-in"])
+            .arg(&key)
+            .arg("-pubout")
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    let sign_raw = |name: &str, content: &str| -> (PathBuf, PathBuf) {
+        let m = dir.join(format!("{name}.manifest"));
+        let s = dir.join(format!("{name}.manifest.sig"));
+        fs::write(&m, content).unwrap();
+        assert!(
+            Command::new("openssl")
+                .args(["pkeyutl", "-sign", "-inkey"])
+                .arg(&key)
+                .args(["-rawin", "-in"])
+                .arg(&m)
+                .arg("-out")
+                .arg(&s)
+                .status()
+                .unwrap()
+                .success()
+        );
+        (m, s)
+    };
+
+    let archive = bundle(&dir, "0.2.0");
+    let sha = sha256(&archive);
+    let cases = [
+        ("v1", format!("gram-release-v1\n0.2.0\n{sha}\n")),
+        (
+            "wrong-target",
+            format!("gram-release-v2\n0.2.0\naarch64-apple-darwin\n{sha}\n"),
+        ),
+    ];
+
+    for (label, manifest_text) in cases {
+        let trial = Trial::new(&format!("signed-refuse-{label}"));
+        let (m, s) = sign_raw(label, &manifest_text);
+        let curl_dir = trial.home.join("curl-bin");
+        fs::create_dir_all(&curl_dir).unwrap();
+        exe(&curl_dir.join("curl"), CURL_LOG);
+
+        let mut command = trial.command(&install_script(), Some(&curl_dir));
+        command
+            .env(
+                "GRAM_URL",
+                "https://example.invalid/gram-0.2.0-x86_64-unknown-linux-gnu.tar.gz",
+            )
+            .env("GRAM_UPDATE_PUBLIC_KEY", &public)
+            .env("GRAM_FIXTURE_BUNDLE", &archive)
+            .env("GRAM_FIXTURE_MANIFEST", &m)
+            .env("GRAM_FIXTURE_MANIFEST_SIG", &s)
+            .env_remove("GRAM_BUNDLE")
+            .env_remove("GRAM_SHA256");
+        let output = command.output().unwrap();
+        assert!(
+            !output.status.success(),
+            "{label} manifest must be refused: {}",
+            output_text(&output)
+        );
+        let calls = fs::read_to_string(trial.home.join("curl-args")).unwrap();
+        assert!(
+            !calls.lines().any(|line| line.ends_with("/gram.tar.gz")
+                || (line.contains("gram-0.2.0-x86_64-unknown-linux-gnu.tar.gz")
+                    && !line.contains(".manifest"))),
+            "{label}: must not fetch the archive after manifest refusal:\n{calls}"
+        );
+    }
+
+    // A local bundle whose TARGET file names another platform is also refused.
+    let trial = Trial::new("wrong-bundle-target");
+    let wrong_archive = bundle_mut(&trial.home, "0.2.0", |tree| {
+        fs::write(tree.join("TARGET"), "aarch64-unknown-linux-gnu\n").unwrap();
+    });
+    let output = trial.run(&wrong_archive, &sha256(&wrong_archive));
+    assert!(
+        !output.status.success(),
+        "wrong-target bundle must be refused: {}",
+        output_text(&output)
+    );
+    let _ = fs::remove_file(&key);
 }
 
 fn tar_entry(archive: &Path, name: &str) -> String {

@@ -285,6 +285,57 @@ pub trait CorrectionAssetHandler: Send + Sync {
     fn repair(&self) -> Result<(), String>;
 }
 
+/// Paths for a package-managed system install (for example under `/usr/lib/gram`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SystemInstall {
+    /// Install directory holding the payload (for example `/usr/lib/gram`).
+    pub root: PathBuf,
+    /// Executable path for shortcut bindings (for example `/usr/bin/gram`).
+    pub binary: PathBuf,
+    /// Add-on library path without `.so` (for example `/usr/lib/fcitx5/libgramaddon`).
+    pub addon_library: PathBuf,
+    /// System fcitx5 add-on descriptor (for example `/usr/share/fcitx5/addon/gram.conf`).
+    pub addon_conf: PathBuf,
+}
+
+fn detect_system_install() -> Option<SystemInstall> {
+    let root = if let Some(override_root) = env::var_os("GRAM_SYSTEM_ROOT") {
+        if override_root.is_empty() {
+            return None;
+        }
+        let dir = PathBuf::from(override_root);
+        (dir.is_absolute() && dir.join(".package-managed").exists()).then_some(dir)?
+    } else {
+        let exe_dir = env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(Path::to_path_buf))
+            .filter(|dir| dir.join(".package-managed").exists());
+        exe_dir.or_else(|| {
+            let dir = PathBuf::from("/usr/lib/gram");
+            dir.join(".package-managed").exists().then_some(dir)
+        })?
+    };
+    if !root.join("gram").is_file() {
+        return None;
+    }
+    let binary = if Path::new("/usr/bin/gram").exists() {
+        PathBuf::from("/usr/bin/gram")
+    } else {
+        root.join("gram")
+    };
+    let addon_library = if Path::new("/usr/lib/fcitx5/libgramaddon.so").exists() {
+        PathBuf::from("/usr/lib/fcitx5/libgramaddon")
+    } else {
+        root.join("lib/libgramaddon")
+    };
+    Some(SystemInstall {
+        root,
+        binary,
+        addon_library,
+        addon_conf: PathBuf::from("/usr/share/fcitx5/addon/gram.conf"),
+    })
+}
+
 pub struct OmarchySetup<H> {
     dirs: SetupDirs,
     host: H,
@@ -292,6 +343,7 @@ pub struct OmarchySetup<H> {
     application_dirs: Vec<PathBuf>,
     /// Lists the files inside an AppImage. A bare name is looked up on `PATH`.
     appimage_inspector: PathBuf,
+    system_install: Option<SystemInstall>,
     hotkeys: Option<HotkeySource>,
     last_error: Mutex<Option<(String, String)>>,
     /// One window-list read, shared by the Restarts check and the list on the page.
@@ -329,6 +381,7 @@ impl OmarchySetup<SystemHost> {
             .filter(|dir| dir.is_absolute())
             .map(|dir| dir.join("applications"))
             .collect();
+        engine.system_install = detect_system_install();
         Ok(engine)
     }
 }
@@ -338,6 +391,7 @@ impl<H: SetupHost> OmarchySetup<H> {
         Self {
             application_dirs: vec![dirs.system_applications.clone()],
             appimage_inspector: PathBuf::from("7z"),
+            system_install: None,
             dirs,
             host,
             assets: None,
@@ -346,6 +400,13 @@ impl<H: SetupHost> OmarchySetup<H> {
             listed_restarts: Mutex::new(None),
             seen_unreadable: Mutex::new(HashSet::new()),
         }
+    }
+
+    /// Configure a package-managed system install fallback when no per-user
+    /// `versions/current` install exists.
+    pub fn with_system_install(mut self, install: SystemInstall) -> Self {
+        self.system_install = Some(install);
+        self
     }
 
     pub fn with_assets(mut self, assets: Arc<dyn CorrectionAssetHandler>) -> Self {
@@ -365,6 +426,16 @@ impl<H: SetupHost> OmarchySetup<H> {
 
     pub fn data_home(&self) -> &Path {
         &self.dirs.data
+    }
+
+    /// Display path for `gram doctor`: the system package directory when a
+    /// package-managed install is active, otherwise the ADR 0001 per-user path.
+    pub fn install_path_display(&self) -> String {
+        if let Some(system) = self.using_system_install() {
+            system.root.display().to_string()
+        } else {
+            "~/.local/share/gram/versions/current".to_owned()
+        }
     }
 
     pub fn steps(&self) -> Vec<SetupStep> {
@@ -764,9 +835,14 @@ impl<H: SetupHost> OmarchySetup<H> {
     }
 
     async fn fix_input(&self, consent: &mut impl Consent) -> Result<(), String> {
-        let conf = self.addon_conf_text();
-        if read(&self.addon_conf())? != conf {
-            self.write_own(consent, &self.addon_conf(), &conf, &conf)?;
+        let system_conf_ready = self.using_system_install().is_some()
+            && !self.addon_conf().exists()
+            && self.library_line().is_ok();
+        if !system_conf_ready {
+            let conf = self.addon_conf_text();
+            if read(&self.addon_conf())? != conf {
+                self.write_own(consent, &self.addon_conf(), &conf, &conf)?;
+            }
         }
         if !self.restart_input(consent).await? {
             return Ok(());
@@ -991,9 +1067,10 @@ impl<H: SetupHost> OmarchySetup<H> {
     /// Ask before stopping a running daemon. A decline or a failed stop leaves it
     /// running until logout, and the rest of the cleanup still runs.
     async fn stop_running_daemon(&self, consent: &mut impl Consent) -> Result<(), String> {
-        // `systemctl stop` fails with "not loaded" when the unit was never installed.
-        // A versions directory is not a unit.
-        if !present(&self.unit_path()) {
+        // `systemctl stop` fails with "not loaded" when no user or system unit was installed.
+        // A versions directory alone is not a unit, whereas a system install ships
+        // `/usr/lib/systemd/user/gram.service`.
+        if !present(&self.unit_path()) && self.using_system_install().is_none() {
             return Ok(());
         }
         if !consent.approve(session_change(
@@ -1018,6 +1095,34 @@ impl<H: SetupHost> OmarchySetup<H> {
                 &mut errors,
                 fs::remove_file(&desktop).map_err(|error| write_error(&desktop, error)),
             );
+        }
+        let hicolor = self.dirs.data.join("icons/hicolor");
+        let icons: Vec<PathBuf> = [
+            "scalable/apps/gram.svg",
+            "symbolic/apps/gram-symbolic.svg",
+            "symbolic/apps/gram-muted-symbolic.svg",
+            "symbolic/apps/gram-needs-setup-symbolic.svg",
+            "16x16/apps/gram.png",
+            "22x22/apps/gram.png",
+            "24x24/apps/gram.png",
+            "32x32/apps/gram.png",
+            "48x48/apps/gram.png",
+            "64x64/apps/gram.png",
+            "128x128/apps/gram.png",
+            "256x256/apps/gram.png",
+            "512x512/apps/gram.png",
+        ]
+        .into_iter()
+        .map(|rel| hicolor.join(rel))
+        .filter(|path| present(path))
+        .collect();
+        if !icons.is_empty() && consent.approve(own_change(&hicolor, "Remove gram's icons.")) {
+            for icon in icons {
+                note(
+                    &mut errors,
+                    fs::remove_file(&icon).map_err(|error| write_error(&icon, error)),
+                );
+            }
         }
         for name in ["first-run", "install-complete", "setup-complete"] {
             let marker = self.dirs.data.join("gram").join(name);
@@ -1728,17 +1833,34 @@ impl<H: SetupHost> OmarchySetup<H> {
         None
     }
 
+    fn using_system_install(&self) -> Option<&SystemInstall> {
+        let user_bin = installed_binary(&self.dirs.data);
+        let user_addon = self
+            .dirs
+            .data
+            .join("gram/versions/current/lib/libgramaddon.so");
+        (!user_bin.exists() && !user_addon.exists())
+            .then_some(self.system_install.as_ref())
+            .flatten()
+    }
+
     fn addon_conf(&self) -> PathBuf {
         self.dirs.data.join("fcitx5/addon/gram.conf")
     }
 
     fn library(&self) -> PathBuf {
+        if let Some(system) = self.using_system_install() {
+            return system.addon_library.clone();
+        }
         self.dirs
             .data
             .join("gram/versions/current/lib/libgramaddon")
     }
 
     fn gram_bin(&self) -> PathBuf {
+        if let Some(system) = self.using_system_install() {
+            return system.binary.clone();
+        }
         installed_binary(&self.dirs.data)
     }
 
@@ -1767,6 +1889,21 @@ impl<H: SetupHost> OmarchySetup<H> {
     }
 
     fn library_line(&self) -> Result<(), String> {
+        if let Some(system) = self.using_system_install()
+            && !self.addon_conf().exists()
+        {
+            let text = read(&system.addon_conf).unwrap_or_default();
+            if let Some(line) = text.lines().find(|line| line.starts_with("Library=")) {
+                let path = line.trim_start_matches("Library=");
+                if path == "libgramaddon"
+                    || (Path::new(path).is_absolute()
+                        && !path.ends_with(".so")
+                        && Path::new(path) == system.addon_library)
+                {
+                    return Ok(());
+                }
+            }
+        }
         let text = read(&self.addon_conf()).unwrap_or_default();
         let Some(line) = text.lines().find(|line| line.starts_with("Library=")) else {
             return Err(
@@ -2066,10 +2203,18 @@ pub fn installed_binary(data: &Path) -> PathBuf {
     data.join("gram/versions/current/gram")
 }
 
-/// Resolve an absolute path to the `gram` binary from the user data dir or running exe.
+/// Resolve an absolute path to the `gram` binary from the user data dir, a
+/// package-managed system install, or the running exe.
 pub fn default_installed_binary() -> Option<PathBuf> {
     if let Some(data) = crate::xdg_dir("XDG_DATA_HOME", ".local/share") {
-        return Some(installed_binary(&data));
+        let user = installed_binary(&data);
+        if user.exists() {
+            return Some(user);
+        }
+        if let Some(system) = detect_system_install() {
+            return Some(system.binary);
+        }
+        return Some(user);
     }
     env::current_exe().ok()
 }

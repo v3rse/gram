@@ -60,6 +60,6 @@ pub use surface::{
 };
 pub use update::{
     AnnouncedRelease, CHECK_INTERVAL, Manifest, ReleaseError, SIGNING_DOMAIN, UpdateFeed,
-    UpdateReport, file_sha256, is_newer, manifest_bytes, reader_sha256, verify_manifest,
-    verify_signature, version_name,
+    UpdateReport, file_sha256, is_newer, manifest_bytes, reader_sha256, target_name,
+    verify_manifest, verify_signature, version_name,
 };

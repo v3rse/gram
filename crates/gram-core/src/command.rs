@@ -167,6 +167,7 @@ pub struct Core<P, C, T> {
     sounds: Sounds,
     update_feed: Option<Arc<dyn UpdateFeed>>,
     update_version: String,
+    update_target: String,
     update_key: [u8; 32],
     update_report: Option<Box<dyn FnMut(UpdateReport) + Send>>,
     /// A check restored from the last run. `None` means gram has not checked yet.
@@ -188,6 +189,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
             sounds: Sounds::default(),
             update_feed: None,
             update_version: String::new(),
+            update_target: String::new(),
             update_key: [0; 32],
             update_report: None,
             update_checked_at: None,
@@ -196,15 +198,18 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
         }
     }
 
-    /// Check `feed` for a build newer than `current_version`, and accept one only when
-    /// `public_key` verifies its signature. Nothing is installed until [`Command::InstallUpdate`].
+    /// Check `feed` for a build newer than `current_version` for `target`, and accept
+    /// one only when `public_key` verifies its signature and target platform. Nothing is
+    /// installed until [`Command::InstallUpdate`].
     pub fn with_updates(
         mut self,
         current_version: impl Into<String>,
+        target: impl Into<String>,
         public_key: [u8; 32],
         feed: impl UpdateFeed + 'static,
     ) -> Self {
         self.update_version = current_version.into();
+        self.update_target = target.into();
         self.update_key = public_key;
         self.update_feed = Some(Arc::new(feed));
         self
@@ -277,6 +282,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
         let mut updates = match self.update_feed.clone() {
             Some(feed) => UpdateRun::new(
                 self.update_version.clone(),
+                self.update_target.clone(),
                 self.update_key,
                 feed,
                 self.update_report.take(),

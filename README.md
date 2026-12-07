@@ -12,6 +12,7 @@
 - **Rewrite** (`Super+Alt+.` by default) — Rewrites a selected passage in a chosen **Tone** (`Concise`, `Friendly`, or `Formal`) using a local model (`llama-server`) or your configured AI **Provider**.
 - **Always-on** *(opt-in, off by default)* — Watches the focused field and flags Corrections when you pause typing without changing text until you trigger gram. After a rate-limited Always-on check, gram skips checks for 30 seconds for the source that returned the rate limit (the Correction engine, or its Rewrite provider, model and endpoint).
 - **Text access for apps** — Finds supported Electron and Chromium app launchers. If gram cannot reach one of these apps, it points you to **Settings → Setup** to enable or restore Text access. Setup skips launcher changes for known password managers, but [shared Electron settings can still apply](docs/chromium-electron.md#setup-finds-app-launchers). `gram reset` restores a launcher only if nothing changed it since gram wrote it; after an app update it [may ask you to remove two settings by hand](docs/chromium-electron.md#what-reset-does-with-a-launcher).
+- **Tray icon** *(Linux)* — Shows whether gram is active, muted or needs setup. Its menu opens Settings, turns **Always-on** on or off, mutes sounds and quits gram. It needs a panel that shows StatusNotifierItem icons, such as Waybar. gram works the same without one.
 - **Privacy by default** — Password fields are never read in any app, apps on your **Blocklist** are never touched, **Protected text** (names, numbers, URLs, emails, code, Markdown marks, embedded-object placeholders (`U+FFFC`), and your **Dictionary**) is never altered, and ONNX Runtime telemetry is hard-disabled at process startup.
 
 The three global shortcuts (Fix, Review and Rewrite) default to the keys shown above. Change them in Settings → General. Restore the defaults there, or with `gram reset`, which removes your custom shortcuts after it asks. Custom shortcuts are written to the `[hotkeys]` table of `config.toml`. See [`docs/config.md`](docs/config.md#shortcuts-hotkeys).
@@ -20,24 +21,35 @@ The three global shortcuts (Fix, Review and Rewrite) default to the keys shown a
 
 | Platform | Status | What works |
 | --- | --- | --- |
-| Linux x86-64, Wayland (Omarchy / Hyprland) | Supported | AT-SPI2 Text access, Chromium/Electron handling, fcitx5 key capture, D-Bus control, PipeWire sounds |
+| Linux x86-64, Wayland (Omarchy / Hyprland) | Supported | AT-SPI2 Text access, Chromium/Electron handling, fcitx5 key capture, D-Bus control, tray icon, PipeWire sounds |
 | macOS 14+ on Apple Silicon | Build and test only | `gram version`, `gram licenses`, and `gram verify-signature`. Desktop commands exit with an unsupported-operation error. |
+
+On Linux, the tray shows a filled Pixel Orb when active, a hollow orb when sounds are muted, and an exclamation point beside the orb when gram needs setup.
 
 ## Quick Start
 
 ### Install a release bundle (Linux x86-64, no root)
 
-Release bundles contain the `gram` binary, the fcitx5 add-on, int8 Proofbird weights, ONNX Runtime, systemd user unit, and launcher entry:
+Release bundles contain the `gram` binary, the fcitx5 add-on, int8 Proofbird weights, ONNX Runtime, systemd user unit, launcher entry, and hicolor icons:
 
 ```sh
-# From a local release bundle built with scripts/build-release.sh:
+# From a local release bundle built with scripts/build-release.sh.
+# install.sh reads the checksum from the .sha256 file next to the bundle.
 GRAM_BUNDLE=target/release-bundle/gram-0.1.0-x86_64-unknown-linux-gnu.tar.gz \
-  GRAM_SHA256=target/release-bundle/gram-0.1.0-x86_64-unknown-linux-gnu.tar.gz.sha256 \
   sh scripts/install.sh
 
 # Configure hotkeys, Text access, and fcitx5 integration interactively:
 gram setup
 ```
+
+For Arch Linux packaging (installs the Linux x86-64 release bundle as `gram-writing-bin`; pacman handles updates), see [`packaging/arch/PKGBUILD`](packaging/arch/PKGBUILD) and [`docs/updates.md`](docs/updates.md#cutting-a-linux-release). After installing via pacman, enable and start the user daemon, then run Setup:
+
+```sh
+systemctl --user enable --now gram.service
+gram setup
+```
+
+After a pacman upgrade, restart `gram.service` and `omarchy-fcitx5.service`. Run `gram reset` before removing the package with `pacman -R`.
 
 ### Build from source
 
@@ -82,7 +94,7 @@ See [`docs/onboarding.md`](docs/onboarding.md) for full prerequisites (Arch/Omar
 | `gram doctor` | Check setup status without modifying anything, including detected app launchers |
 | `gram report` | Print a privacy-safe diagnostic report (config summary, recent backends/logs) |
 | `gram reset [--purge] [--yes]` | Undo platform setup changes, remove custom shortcuts (and optionally purge local data) |
-| `gram version` / `gram licenses` | Print version or third-party license notices |
+| `gram version` / `gram target` / `gram licenses` | Print version, build target triple, or third-party license notices |
 
 The table above lists Linux commands. The macOS build supports the three commands in [Platform support](#platform-support).
 
@@ -96,7 +108,7 @@ The table above lists Linux commands. The macOS build supports the three command
 | `cargo test --workspace --locked` | Run workspace tests on macOS with OpenSSL 3 on `PATH` |
 | `cargo deny --locked --all-features check` | Audit crate licenses, advisories, and bans |
 | `scripts/build-release.sh --fetch --out target/release-bundle` | Package the Linux x86-64 release bundle |
-| `scripts/run-acceptance.sh` | Run scripted acceptance checks inside a headless private session |
+| `scripts/run-acceptance.sh` | Run scripted acceptance checks inside a headless private session. The manual release checks are in [`docs/acceptance-checklist.md`](docs/acceptance-checklist.md). |
 
 CI lints and tests the workspace on Ubuntu 24.04 and Apple Silicon `macos-15`.
 

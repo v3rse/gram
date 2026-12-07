@@ -10,10 +10,19 @@ fn main() {
     println!("cargo:rerun-if-changed=../../data/update-public-key");
     println!("cargo:rerun-if-changed=src/public_key.rs");
     println!("cargo:rerun-if-env-changed=GRAM_UPDATE_PUBLIC_KEY");
+    println!("cargo:rerun-if-env-changed=GRAM_DISABLE_SELF_UPDATE");
+    let target = env::var("TARGET").expect("Cargo sets TARGET");
+    println!("cargo:rustc-env=GRAM_BUILD_TARGET={target}");
+    let self_update_enabled = !env::var("GRAM_DISABLE_SELF_UPDATE").is_ok_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes"
+        )
+    });
     let text = env::var("GRAM_UPDATE_PUBLIC_KEY")
         .unwrap_or_else(|_| fs::read_to_string("../../data/update-public-key").unwrap_or_default());
     let dest = PathBuf::from(env::var("OUT_DIR").unwrap()).join("update_public_key.rs");
-    let body = match public_key::parse_public_key(&text) {
+    let key_decl = match public_key::parse_public_key(&text) {
         Some(bytes) => {
             let list = bytes
                 .iter()
@@ -24,5 +33,6 @@ fn main() {
         }
         None => "pub static UPDATE_PUBLIC_KEY: Option<[u8; 32]> = None;\n".to_owned(),
     };
+    let body = format!("{key_decl}pub const SELF_UPDATE_ENABLED: bool = {self_update_enabled};\n");
     fs::write(dest, body).unwrap();
 }

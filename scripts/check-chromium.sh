@@ -70,7 +70,10 @@ fail() {
         { echo "-- $log (tail)"; tail -20 "$scratch/$log"; } >&2 2>/dev/null || true
     done
     { echo "-- state/gram.log (tail)"; tail -30 "$XDG_STATE_HOME/gram/gram.log"; } >&2 2>/dev/null || true
-    { echo "-- addon-bus (tail)"; tail -60 "$scratch/addon-bus"; } >&2 2>/dev/null || true
+    { echo "-- addon-bus (tail)"; tail -80 "$scratch/addon-bus"; } >&2 2>/dev/null || true
+    if [[ -f $scratch/reply ]]; then
+        { echo "-- reply"; cat "$scratch/reply"; } >&2 2>/dev/null || true
+    fi
     { echo "-- window_title"; window_title; } >&2 2>/dev/null || true
     exit 1
 }
@@ -99,10 +102,14 @@ mkdir -p "$XDG_DATA_HOME/fcitx5/addon"
 cp "$addon/gram.conf" "$XDG_DATA_HOME/fcitx5/addon/gram.conf"
 ps_spawn fcitx5 --disable clipboard,notificationitem,superwhisper >"$scratch/fcitx5.log" 2>&1
 gdbus wait --session --timeout=15 org.gram.Addon || fail 'fcitx5 did not load the gram add-on.'
-ps_spawn stdbuf -oL dbus-monitor --session "destination='org.gram.Addon'" "interface='org.gram.Addon3'" \
+ps_spawn stdbuf -oL dbus-monitor --session \
+    "destination='org.gram.Addon'" \
+    "type='method_return',sender='org.gram.Addon'" \
+    "type='error',sender='org.gram.Addon'" \
+    "interface='org.gram.Addon3'" \
     >"$scratch/addon-bus" 2>&1
 
-ps_spawn env GRAM_TRACE_SURFACES=1 RUST_LOG=trace "$gram" daemon >"$scratch/gram.log" 2>&1
+ps_spawn env GRAM_TRACE_SURFACES=1 GRAM_LOG=trace "$gram" daemon >"$scratch/gram.log" 2>&1
 gram_pid=$PS_PID
 gdbus wait --session --timeout=60 org.gram.Gram || fail 'The gram daemon did not start.'
 
@@ -284,6 +291,7 @@ wait_for_title() {
 launch_page() {
     local kind=$1 field=$2 url="file://$scratch/page.html#$2"
     stop_app
+    rm -f "$scratch/reply"
     local profile
     profile=$(mktemp -d "$scratch/profile.XXXXXX")
     local flags=(--user-data-dir="$profile" --password-store=basic --no-first-run
@@ -438,7 +446,8 @@ check_short() {
     wait_for_title "T:$original"
     pass "$kind: Ctrl+Z inside 4 s restored the original."
 
-    ! rg -q 'recieve|teh dog' "$scratch/gram.log" || fail "$kind: field text appeared in gram's log."
+    [[ -f $XDG_STATE_HOME/gram/gram.log ]] || fail "$kind: gram state log was not created."
+    ! rg -q 'recieve|teh dog' "$scratch/gram.log" "$XDG_STATE_HOME/gram/gram.log" || fail "$kind: field text appeared in gram's log."
 }
 
 check_deletion() {

@@ -18,6 +18,7 @@ use gram::{
         Platform,
         control::{self, ControlError, ControlHandler},
         paths,
+        tray::{self, TrayState},
     },
     keys,
     provider::{
@@ -36,7 +37,7 @@ use gram_core::{
 };
 use gram_linux::{KeyReader, OmarchySetup};
 use gram_shell::{KeyInfo, SettingsInfo, SetupAction};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 
 #[cfg(debug_assertions)]
 #[path = "debug_corrector.rs"]
@@ -52,9 +53,11 @@ enum Request {
     Rewrite,
 }
 
+#[derive(Clone)]
 struct Gram {
     requests: mpsc::UnboundedSender<Request>,
     settings: mpsc::UnboundedSender<()>,
+    quit: mpsc::UnboundedSender<()>,
     config_path: Option<PathBuf>,
 }
 
@@ -86,11 +89,33 @@ impl ControlHandler for Gram {
     /// Flip sounds, as `gram mute` asks. The flip is one locked read and write of config.toml,
     /// the same lock Settings saves take, so no change is lost. The watcher then applies it.
     async fn mute(&self) -> (bool, String) {
+        self.toggle(config::toggle_sounds, mute_message).await
+    }
+
+    /// Flip Always-on the same way, as the switch in Settings does.
+    async fn toggle_always_on(&self) -> (bool, String) {
+        self.toggle(config::toggle_always_on, |on| {
+            if on { "Always-on on" } else { "Always-on off" }
+        })
+        .await
+    }
+
+    async fn quit(&self) -> bool {
+        self.quit.unbounded_send(()).is_ok()
+    }
+}
+
+impl Gram {
+    async fn toggle(
+        &self,
+        flip: fn(&Path) -> Result<bool, config::ConfigError>,
+        message: fn(bool) -> &'static str,
+    ) -> (bool, String) {
         let Some(path) = self.config_path.clone() else {
             return (false, "Cannot find config.toml".into());
         };
-        match tokio::task::spawn_blocking(move || config::toggle_sounds(&path)).await {
-            Ok(Ok(on)) => (true, mute_message(on).into()),
+        match tokio::task::spawn_blocking(move || flip(&path)).await {
+            Ok(Ok(on)) => (true, message(on).into()),
             Ok(Err(error)) => (false, error.to_string()),
             Err(_) => (false, "Cannot change config.toml".into()),
         }
@@ -215,7 +240,9 @@ fn map_rewrite_error(error: RewriteError) -> CorrectionError {
         RewriteError::Timeout => CorrectionError::Timeout,
         RewriteError::BadOutput => CorrectionError::InvalidOutput,
         RewriteError::RateLimited => CorrectionError::RateLimited,
-        RewriteError::Unavailable | RewriteError::Auth => CorrectionError::Unavailable,
+        RewriteError::Unavailable | RewriteError::Auth | RewriteError::KeyStore(_) => {
+            CorrectionError::Unavailable
+        }
     }
 }
 
@@ -359,6 +386,15 @@ async fn serve(
         hotkey_policy: Some(policy),
         ..SettingsInfo::default()
     }));
+    let (tray_state, tray_states) = watch::channel(TrayState::default());
+    shell.on_publish(Arc::new(move |info| {
+        let next = TrayState::from(info);
+        tray_state.send_if_modified(|shown| {
+            let changed = *shown != next;
+            *shown = next;
+            changed
+        });
+    }));
     let shared_corrector = corrector.clone();
     let dictionary = corrector.dictionary();
     let setup_actions = if let Ok(engine) = OmarchySetup::from_env() {
@@ -417,7 +453,7 @@ async fn serve(
     // tried again on the next Rewrite, and the local provider never touches it.
     let rewriter = ConfiguredRewriter::from_snapshot(shared_config.clone(), local)
         .with_log(log.clone())
-        .with_keys(cache.lookup(Arc::clone(&platform), |name| env::var(name).ok()));
+        .with_key_lookup(cache.lookup(Arc::clone(&platform), |name| env::var(name).ok()));
     let routed_corrector =
         RoutedCorrector::new(shared_corrector, shared_config.clone(), rewriter.clone())
             .with_log(log.clone());
@@ -428,7 +464,8 @@ async fn serve(
     let mut core = Core::new(platform.clone(), corrector, SystemClock)
         .with_rewriter(rewriter.clone())
         .with_log(log.clone());
-    if let Some(key) = gram::updates::public_key()
+    if gram::updates::self_update_allowed(env::current_exe().ok().as_deref())
+        && let Some(key) = gram::updates::public_key()
         && let Some(data_dir) = gram::updates::data_home()
     {
         let url = env::var("GRAM_RELEASES_URL")
@@ -439,7 +476,12 @@ async fn serve(
             let restored =
                 gram::updates::restored_check(&last_check, SystemTime::now(), SystemClock.now());
             core = core
-                .with_updates(env!("CARGO_PKG_VERSION"), key, feed)
+                .with_updates(
+                    env!("CARGO_PKG_VERSION"),
+                    gram::updates::CURRENT_TARGET,
+                    key,
+                    feed,
+                )
                 .restore_update_check(restored);
             let record = last_check.clone();
             core.on_update_checked(move || {
@@ -570,12 +612,27 @@ async fn serve(
     shell.on_list_open_apps(Arc::new(move || {
         let _ = list_apps.unbounded_send(());
     }));
+    let (quit, quit_requests) = mpsc::unbounded();
     let service = Gram {
         requests: send,
         settings,
+        quit,
         config_path: config::default_path(),
     };
-    control::register(&session, service).await?;
+    control::register(&session, service.clone()).await?;
+    // In its own task: a desktop with no tray, or a stuck one, must not hold up the daemon.
+    tokio::spawn({
+        let log = log.clone();
+        async move {
+            if tray::serve(tray_states, service).await.is_err() {
+                log.record(
+                    Level::Warn,
+                    EventCode::Error,
+                    &[Field::step(Step::Tray), Field::result(Outcome::Failed)],
+                );
+            }
+        }
+    });
     log.record(
         Level::Info,
         EventCode::Setup,
@@ -649,12 +706,15 @@ async fn serve(
         platform.addon_version().await.as_deref(),
         gram_linux::expected_addon_version(),
     );
-    let commands = daemon_commands(
-        initial_config,
-        requests,
-        other_commands,
-        &pending,
-        addon_notice,
+    let commands = until_quit(
+        daemon_commands(
+            initial_config,
+            requests,
+            other_commands,
+            &pending,
+            addon_notice,
+        ),
+        quit_requests,
     );
     // The private desktop fixtures use stderr to assert what the shell drew.
     let trace = env::var_os("GRAM_TRACE_SURFACES").is_some();
@@ -686,6 +746,19 @@ async fn serve(
     })
     .await;
     Ok(())
+}
+
+/// Quit ends the command loop, so the daemon exits with success and systemd leaves it stopped
+/// until the next login. Losing every sender is not a Quit.
+fn until_quit(
+    commands: impl stream::Stream<Item = Command>,
+    mut quit: mpsc::UnboundedReceiver<()>,
+) -> impl stream::Stream<Item = Command> {
+    commands.take_until(async move {
+        if quit.next().await.is_none() {
+            std::future::pending::<()>().await;
+        }
+    })
 }
 
 fn daemon_commands(
@@ -1066,7 +1139,7 @@ pub(super) async fn run(args: &[OsString]) -> Result<(), String> {
                 .and_then(|assets| assets.install(Path::new(weights)))
         }
         _ => Err(
-            "Usage: gram daemon | gram trigger fix | gram trigger review | gram trigger rewrite | gram settings | gram mute | gram setup [--yes] | gram doctor | gram report | gram version | gram verify-signature <message> <signature> | gram reset [--purge] [--yes] | gram licenses | gram install-correction-assets <int8-model>"
+            "Usage: gram daemon | gram trigger fix | gram trigger review | gram trigger rewrite | gram settings | gram mute | gram setup [--yes] | gram doctor | gram report | gram version | gram target | gram verify-signature <message> <signature> | gram reset [--purge] [--yes] | gram licenses | gram install-correction-assets <int8-model>"
                 .into(),
         ),
     }
@@ -1139,6 +1212,7 @@ mod tests {
         let service = Gram {
             requests: send,
             settings,
+            quit: mpsc::unbounded().0,
             config_path: None,
         };
         assert!(service.rewrite().await);
@@ -1176,6 +1250,7 @@ mod tests {
         let service = Gram {
             requests: send,
             settings,
+            quit: mpsc::unbounded().0,
             config_path: None,
         };
         let mut first = pin!(service.fix());
@@ -1264,6 +1339,7 @@ mod tests {
         let service = Gram {
             requests,
             settings,
+            quit: mpsc::unbounded().0,
             config_path: None,
         };
         assert!(service.review().await);
@@ -1279,6 +1355,7 @@ mod tests {
         let service = Gram {
             requests,
             settings,
+            quit: mpsc::unbounded().0,
             config_path: Some(path.clone()),
         };
 
@@ -1288,6 +1365,63 @@ mod tests {
         said.sort();
         assert_eq!(said, ["Sounds muted", "Sounds on"]);
         assert!(config::load(&path).unwrap().sounds);
+    }
+
+    #[tokio::test]
+    async fn quit_ends_the_command_loop_and_a_lost_sender_does_not() {
+        let gram = |quit| Gram {
+            requests: mpsc::unbounded().0,
+            settings: mpsc::unbounded().0,
+            quit,
+            config_path: None,
+        };
+        let run = async |quit| {
+            let mut core = Core::new(
+                FakePlatformAdapter::new(FakeField::new("")),
+                FakeCorrector::new([]),
+                FakeClock::default(),
+            );
+            core.run(until_quit(stream::pending(), quit), |_| {})
+                .now_or_never()
+                .is_some()
+        };
+
+        let (quit, requests) = mpsc::unbounded();
+        assert!(gram(quit).quit().await);
+        assert!(run(requests).await, "Quit ends the loop");
+
+        let (quit, requests) = mpsc::unbounded();
+        drop(gram(quit));
+        assert!(!run(requests).await, "the loop goes on without a Quit");
+    }
+
+    #[tokio::test]
+    async fn the_tray_flips_always_on_in_config_toml_and_keeps_a_broken_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("gram/config.toml");
+        let (requests, _inbox) = mpsc::unbounded();
+        let (settings, _settings_requests) = mpsc::unbounded();
+        let service = Gram {
+            requests,
+            settings,
+            quit: mpsc::unbounded().0,
+            config_path: Some(path.clone()),
+        };
+
+        assert_eq!(
+            service.toggle_always_on().await,
+            (true, "Always-on on".into())
+        );
+        assert!(config::load(&path).unwrap().always_on);
+        assert_eq!(
+            service.toggle_always_on().await,
+            (true, "Always-on off".into())
+        );
+        assert!(!config::load(&path).unwrap().always_on);
+
+        fs::write(&path, "dictionary = 3").unwrap();
+        assert!(!service.toggle_always_on().await.0);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "dictionary = 3");
     }
 
     #[tokio::test]

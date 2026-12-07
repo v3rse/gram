@@ -59,6 +59,7 @@ pub enum RewriteError {
     Unavailable,
     Timeout,
     Auth,
+    KeyStore(PlatformError),
     RateLimited,
     BadOutput,
 }
@@ -69,6 +70,7 @@ impl RewriteError {
             Self::Unavailable => "Rewrite provider unavailable",
             Self::Timeout => "Rewrite timed out",
             Self::Auth => "Rewrite authentication failed",
+            Self::KeyStore(error) => error.message(),
             Self::RateLimited => "Rewrite rate-limited",
             Self::BadOutput => "Rewrite returned invalid text",
         }

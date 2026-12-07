@@ -81,6 +81,20 @@ async fn reset_keeps_settings_keys_and_models_until_purge() {
     let desktop = data.join("applications/gram.desktop");
     fs::create_dir_all(desktop.parent().unwrap()).unwrap();
     fs::write(&desktop, "[Desktop Entry]\nName=gram\n").unwrap();
+    let icons = data.join("icons/hicolor");
+    let gram_icons = [
+        "scalable/apps/gram.svg",
+        "symbolic/apps/gram-symbolic.svg",
+        "symbolic/apps/gram-muted-symbolic.svg",
+        "symbolic/apps/gram-needs-setup-symbolic.svg",
+        "48x48/apps/gram.png",
+    ]
+    .map(|path| icons.join(path));
+    let other_icon = data.join("icons/hicolor/48x48/apps/other.png");
+    for path in gram_icons.iter().chain([&other_icon]) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "icon").unwrap();
+    }
     fs::write(data.join("gram/first-run"), "").unwrap();
     for marker in ["install-complete", "setup-complete"] {
         fs::write(data.join("gram").join(marker), "complete").unwrap();
@@ -116,6 +130,10 @@ async fn reset_keeps_settings_keys_and_models_until_purge() {
     assert!(model.is_file());
     assert!(correction.is_file());
     assert!(!desktop.exists());
+    for path in gram_icons {
+        assert!(!path.exists(), "{} survived reset", path.display());
+    }
+    assert!(other_icon.is_file(), "other apps' icons must be left alone");
     assert!(!data.join("gram/first-run").exists());
     for marker in ["install-complete", "setup-complete"] {
         let path = data.join("gram").join(marker);
