@@ -43,13 +43,17 @@ else
   scan_dir=$(mktemp -d)
   trap 'rm -rf "$scan_dir"' EXIT
   while IFS= read -r -d '' path; do
-    if [[ -e "$path" || -L "$path" ]]; then
+    # Regular files and symlinks only. A directory here is a submodule or a
+    # nested repository; copying it would pull in its ignored files and .git.
+    if [[ -f "$path" || -L "$path" ]]; then
       printf '%s\0' "$path"
     fi
   done < <(git ls-files -z --cached --others --exclude-standard) |
     tar --null -T - -cf - | tar -xf - -C "$scan_dir"
-  gitleaks dir --no-banner --redact --config .gitleaks.toml "$scan_dir" ||
-    fail "gitleaks found a secret in the working tree (reported paths point into a temporary copy)"
+  # Scan from inside the copy so that paths stay repo-relative and gitleaks
+  # loads the copied .gitleaks.toml and .gitleaksignore, as the git scans do.
+  (cd "$scan_dir" && gitleaks dir --no-banner --redact .) ||
+    fail "gitleaks found a secret in the working tree"
 fi
 
 # 2. Home paths. Placeholder users in tests are allowed.
