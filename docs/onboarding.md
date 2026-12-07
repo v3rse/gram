@@ -157,7 +157,7 @@ selected. It runs this case in editors with and without a list.
 
 To look at the status orb and capsules on pure white and pure black, run `cargo run -p gram-shell --example surfaces -- fixtures`.
 
-Before releasing, follow [`docs/acceptance-checklist.md`](acceptance-checklist.md) for the scripted + manual live desktop matrix.
+Before releasing, a person runs [`docs/acceptance-checklist.md`](acceptance-checklist.md) on a live Omarchy desktop. It starts with this scripted suite, then walks through the manual checks in order, with the build commands, the test apps to install, sample text with known typos, and what to record. Its browser checks use the local test page [`scripts/fixtures/acceptance-fields.html`](../scripts/fixtures/acceptance-fields.html). Agents do not run the manual part.
 
 **Desktop safety rules (especially for agents):**
 - Never screenshot, query over AT-SPI, or send synthetic input to windows you did not launch.

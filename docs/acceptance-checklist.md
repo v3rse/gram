@@ -1,97 +1,554 @@
-# Live acceptance checklist (GRAM-48)
+# Live acceptance checklist
 
-Repeatable pre-release acceptance check on a live Omarchy desktop. Run the scripted checks first, then walk through the manual desktop matrix on a staged or installed build of `gram`. Record the run in [Recorded runs](#recorded-runs) below and file a Linear ticket (`GRAM`) for every failure.
+This is the release check on a live Omarchy desktop. It covers every open item of [issue #7](https://github.com/v3rse/gram/issues/7). One person can run it in one sitting, in the order below. Plan about three hours.
+
+How to use it:
+
+- Do the sections in order. Each setup serves the checks that follow it. The checks that remove gram (`gram reset`) come last.
+- Tick the box when a check passes. Fill in **Result** with `pass`, `fail` or `skip`, and add a short note.
+- Items marked **[HW]** need hardware you may not have (a second display). Mark them `skip` if you don't have it.
+- When a check fails, collect the [failure capture](#when-a-check-fails) and file a GitHub issue. Put the issue number in the notes.
+- At the end, add a line to [Recorded runs](#recorded-runs).
+
+Default shortcuts used below: **Fix** `Super+.`, **Review** `Super+Shift+.`, **Rewrite** `Super+Alt+.`. They come from [`config.md`](config.md#shortcuts-hotkeys).
+
+## Sample texts
+
+Type these exactly. They hold known typos.
+
+| Name | Text | After Fix |
+| --- | --- | --- |
+| **S1** | `teh dog and recieve it` | `The dog and receive it` (`2 fixed`) |
+| **S2** | `teh cat and recieve it` | `The cat and receive it` (`2 fixed`) |
+
+## What to look for
+
+These are the words gram shows. They come from the code, so a different text is worth a note.
+
+| You did | gram shows |
+| --- | --- |
+| Fix, with typos | The busy orb, then a capsule: `2 fixed · Ctrl+Z undo` |
+| Fix, no typos | `Nothing to fix` |
+| `Ctrl+Z` while the capsule says `Ctrl+Z undo` | The original text is back in one step |
+| Review | A card at the field with `from → to`, one dot per step, and the keys. The capsule says `Review 1/2` |
+| Always-on, after a typing pause | A capsule: `2 to fix · Super+.`. The text does not change |
+| Fix in a blocked app (KeePassXC) | `off in KeePassXC` |
+| Fix in a password field | Nothing. The log gets a `refused flow=fix kind=password` line |
+
+The undo window is 4 seconds and starts when the write finishes. Wait until the capsule says `Ctrl+Z undo`, then tap `Ctrl+Z` once. Do not hold it. Without the cue, gram does not hold the undo key, and `Ctrl+Z` goes to the app.
+
+## When a check fails
+
+Collect these before you change anything else:
+
+1. Run `gram doctor` and copy the output.
+2. Run `tail -n 60 ~/.local/state/gram/gram.log`. The log has no typed text, so you can paste it into an issue.
+3. Run `gram report` in a terminal. It prints gram's version, the add-on version, the `gram doctor` output, the focused app and toolkit (the terminal, in this case), and recent log lines. It never includes typed text, keys, the config file or window titles. It then asks whether to open a pre-filled GitHub issue. Nothing is sent unless you submit that issue in the browser. Say in the issue which app failed.
+4. Take a screenshot if the problem is visual (placement, contrast, motion).
+5. File the issue on `v3rse/gram` and write its number in the notes.
 
 ---
 
-## 1. Prerequisites
+## 0. Before you start
 
-For the scripted headless checks (private nested Hyprland inside headless `labwc`, never touching your real desktop):
+### 0.1 Packages
 
-```bash
-yay -S labwc wlrctl
+Install the tools for the build, the scripted checks and the test apps. `wlrctl` is in the AUR, so use `yay` for it.
+
+```sh
+sudo pacman -S --needed libxkbcommon dbus cmake ninja extra-cmake-modules pkgconf fcitx5 curl unzip gcc \
+  uv labwc wtype grim jq ripgrep at-spi2-core quickshell imagemagick tesseract tesseract-data-eng \
+  python-pillow python-gobject gtk3 gtk4 qt6-base qt6-declarative \
+  mousepad gnome-text-editor featherpad qt5-tools qt5-wayland \
+  chromium firefox signal-desktop keepassxc
+yay -S wlrctl
 ```
 
-Optional apps for the manual matrix: Chromium, Firefox (or Zen if testing Gecko), Slack, Discord, KeePassXC.
+The first three lines are for the build and the scripted checks. Each `scripts/check-*.sh` lists what it needs in its header comment.
 
----
+| Package | Used for |
+| --- | --- |
+| `mousepad` | GTK 3 app |
+| `gnome-text-editor` | GTK 4 app |
+| `featherpad` | Qt 6 widgets app |
+| `qt5-tools`, `qt5-wayland` | Qt 5 app (`designer-qt5`) |
+| `omawrite` | Qt Quick app. Omarchy ships it as Omarchy Write. |
+| `chromium`, `firefox` | Browser checks with the local test page |
+| `signal-desktop` | Signal restart check |
+| `keepassxc` | KeePassXC check |
+| T3 Code | Lexical composer and restart checks. Use your normal T3 Code install. |
 
-## 2. Scripted live checks (one command)
+### 0.2 Build and install the release bundle
 
-Runs all 12 private-session live scripts against a local build and writes per-script logs to `target/acceptance-logs/`:
+Run this from the root of a clean checkout of the commit you want to release:
 
-```bash
+```sh
+git status --short          # must print nothing
+git rev-parse --short HEAD  # write this in Recorded runs
+
+cargo build --locked --release -p gram
+cmake -S addon -B target/addon -G Ninja
+cmake --build target/addon
+scripts/build-release.sh --fetch --out target/release-bundle
+
+GRAM_BUNDLE=target/release-bundle/gram-0.1.0-x86_64-unknown-linux-gnu.tar.gz sh scripts/install.sh
+```
+
+The installer reads the checksum from the `.sha256` file next to the bundle. It prints `Installed gram 0.1.0` and two paths. It enables and starts `gram.service`, and links `~/.local/bin/gram`.
+
+Then run Setup and answer `y` to each change:
+
+```sh
+gram setup
+```
+
+- [ ] **0.2 Install and setup**
+  1. Run `gram version`. It prints `0.1.0`.
+  2. Run `gram doctor`. Every check line shows `✓`. The last line, `Install path: …`, has no mark. `Input method: ✓` means the fcitx5 add-on is loaded.
+  3. Run `systemctl --user is-active gram.service`. It prints `active`.
+
+  **Result:** ______ **Notes:** ______
+
+### 0.3 Scripted checks
+
+These run in a private, headless session. Nothing opens on your desktop. They use a debug build, separate from the installed one.
+
+```sh
 scripts/run-acceptance.sh
 ```
 
-Useful options:
-- `scripts/run-acceptance.sh --only <regex>` — run only matching checks (e.g. `--only 'writes|chromium'`).
-- `scripts/run-acceptance.sh --no-build` — reuse existing `target/debug` and `target/addon` builds.
-- `scripts/run-acceptance.sh --no-stage-assets` — skip staging ONNX Runtime and Proofbird via `uv` if they are already staged.
+Logs go to `target/acceptance-logs/<check>.log`. The run covers `check-placement.sh` (issue #7, GRAM-75 item): two virtual displays at `1.25×` and `1.5×` (rotated), a top bar, caret fallback and layer placement.
 
-| Script | What it verifies | Pass | Notes |
-|---|---|---|---|
-| `check-private-session.sh` | Private Hyprland isolation, no session/fd-9 leaks | [x] | |
-| `check-writes.sh` | GTK3, GTK4, Qt6 widget, Qt Quick writes, selection, caret, rich-text formatting & native undo | [x] | |
-| `check-addon.sh` | fcitx5 add-on, Apply-and-undo, change-list card | [x] | |
-| `check-chromium.sh` | Chromium & Chromium app window Fix, 4 s undo, rich editor formatting, 4000-byte window truncation | [x] | Set `GRAM_CHECK_ELECTRON=<bin>` to include Electron |
-| `check-flow-guards.sh` | Rendered notices, repeat-Fix cancel, typing during slow Fix | [x] | |
-| `check-placement.sh` | Two displays (`1.25×`, `1.5×` rotated), top bar, caret-fallback bounds, Apply layer placement | [x] | |
-| `check-always-on.sh` | Always-on events, indicator lifetime, zero writes, privacy refusals (`functional` mode; CPU budget checked separately via `scripts/check-always-on.sh target/debug/gram cpu`) | [x] | |
-| `check-rewrite.sh` | Streaming Rewrite flow against stub OpenAI server, accept/cancel | [x] | |
-| `check-settings.sh` | Settings window controls, live config reload, layout & visual checks (requires `wlrctl`) | [x] | |
-| `check-privacy.sh` | Full Correction pipeline (grammar + spelling), missing-model handling, privacy refusals | [x] | Needs staged Correction assets |
-| `check-review.sh` | Review accept/skip/stop with focus kept + Qt5 no-key-catch fallback | [x] | Needs staged Correction assets |
-| `check-setup-practice.sh` | First-run Setup practice field with real `Super+.` fix | [x] | Needs staged Correction assets |
+- [ ] **0.3 Scripted suite.** Every check prints `PASS`. A `SKIP (exit 77)` means a tool is missing; the log names it. Write the pass count in Recorded runs.
+
+  **Result:** ______ **Notes:** ______
+
+### 0.4 Turn on Always-on
+
+Run `gram settings`. On the **Always-on** page, turn Always-on on. Keep the pause at `700` ms. This writes `enabled = true` under `[always_on]` in `~/.config/gram/config.toml`, and gram applies it at once.
 
 ---
 
-## 3. Must-work app matrix (live Omarchy desktop)
+## 1. GTK and Qt apps
 
-Install a local release bundle (`scripts/build-release.sh --fetch --out target/release-bundle`) or run `gram setup` on the release build, then test each app below on your real desktop.
+Covers the issue #7 app matrix and the GRAM-75 tall-editor item for GTK and Qt.
 
-For every app, verify:
-1. **Read & locate:** the Fix shortcut (`Super+.` by default) reads the focused field and places the capsule cleanly outside the field.
-2. **Replace + one undo:** Fix applies cleanly. The 4 s undo window starts when the write finishes; wait until the capsule says `Ctrl+Z undo`, then press `Ctrl+Z` inside that window. It restores the original text in one step (known v1 limit on Chromium/Electron after 4 s: native multi-step undo, documented in [linux-writes.md](linux-writes.md)).
-3. **Review with focus kept:** the Review shortcut (`Super+Shift+.` by default) steps through Corrections with `Enter` / `Tab` / `Esc` while the cursor stays in the app.
-4. **Always-on events:** pausing after typing a mistake shows the indicator without writing, and clears when fixed or unfocused.
+Do the steps below in each app. Start each app after gram is running. Use a fresh empty document or field each time.
 
-| App / toolkit | Read & locate | Replace + 1 undo | Review (focus kept) | Always-on | Pass | Notes |
-|---|---|---|---|---|---|---|
-| Chromium | [x] | [x] | [x] | [x] | [x] | Verified live (plus WhatsApp web app) |
-| Firefox | [x] | [x] | [x] | [x] | [x] | Verified live in Zen (Gecko) |
-| Slack (Electron) | [x] | [x] | [x] | [x] | [x] | Verified live after setup + restart |
-| Discord (Electron / Chromium app) | [x] | [x] | [x] | [x] | [x] | Verified live via `chrome-flags.conf`; other Electron apps verified live: T3 Code, Cursor, OpenCode (Signal tracked in GRAM-66; multi-paragraph Lexical writes tracked in GRAM-71) |
-| GTK 3 | [ ] | [ ] | [ ] | [ ] | [ ] | Covered by Section 2 (`check-writes.sh`, `check-review.sh`); deferred for manual desktop check |
-| GTK 4 | [ ] | [ ] | [ ] | [ ] | [ ] | Covered by Section 2 (`check-writes.sh`, `check-review.sh`); deferred for manual desktop check |
-| Qt 6 widget | [ ] | [ ] | [ ] | [ ] | [ ] | Covered by Section 2 (`check-writes.sh`, `check-review.sh`); deferred for manual desktop check |
-| Qt Quick | [x] | [x] | [ ] | [ ] | [x] | Verified live in Omarchy Write (`omawrite`); field-edge orb bounds omitted on Wayland Qt Quick, Fix works |
-| Qt 5 (no input context — Review fallback keys) | [ ] | [ ] | [ ] | N/A | [ ] | Covered by Section 2 (`check-review.sh`); deferred for manual desktop check |
+**A. Read, locate and caret anchoring.**
+1. Type **S1** and leave the caret at the end.
+2. Press `Super+.`.
+3. Pass: the busy orb and the capsule appear beside the field and do not cover the line you typed. In a field taller than half the window (all the editors here), the surfaces sit next to the caret line, not at the top or bottom edge of the editor.
+
+**B. Replace and one undo.**
+1. After A, the field reads `The dog and receive it`. The capsule says `2 fixed · Ctrl+Z undo`.
+2. When you see `Ctrl+Z undo`, tap `Ctrl+Z` once.
+3. Pass: the field reads `teh dog and recieve it` again, in one step.
+
+**C. Review keeps focus.**
+1. Clear the field. Type **S1**.
+2. Press `Super+Shift+.`. A card opens with the first change. The capsule says `Review 1/2`.
+3. Press `Enter` to accept the first change. Press `Shift+Enter` to skip the second.
+4. Pass: the first change is in the field and the second is not. The capsule says `1 fixed · 1 skipped · Ctrl+Z undo`. Type a letter: it goes into the field, so focus never left the app.
+5. Do it once more and press `Esc` at the first step. Pass: the card closes and nothing changes.
+
+**D. Always-on.**
+1. Clear the field. Type **S2** and stop typing.
+2. Pass: within about a second, the capsule says `2 to fix · Super+.`. The text does not change.
+3. Fix the two typos by hand. Pass: the indicator goes away.
+4. Type **S2** again, wait for the indicator, then switch to another window. Pass: the indicator goes away.
+5. Switch back, add a word, pause. Pass: the indicator comes back (it re-checks after an edit and a re-focus).
+
+### 1.1 GTK 3: Mousepad
+
+Start it with `mousepad`. Use the main text area.
+
+- [ ] A Read, locate, caret anchoring  - [ ] B Replace + undo  - [ ] C Review keeps focus  - [ ] D Always-on
+
+  **Result:** ______ **Notes:** ______
+
+### 1.2 GTK 4: GNOME Text Editor
+
+Start it with `gnome-text-editor`. Use the main text area.
+
+- [ ] A Read, locate, caret anchoring  - [ ] B Replace + undo  - [ ] C Review keeps focus  - [ ] D Always-on
+
+  **Result:** ______ **Notes:** ______
+
+### 1.3 Qt 6 widgets: FeatherPad
+
+Start it with `featherpad`. Use the main text area. This is a Qt text edit. The scripted Qt text-edit cases cannot focus their field yet ([#69](https://github.com/v3rse/gram/issues/69)), so this live run is the only check of a Qt 6 text edit. Note any difference from a GTK app.
+
+- [ ] A Read, locate, caret anchoring  - [ ] B Replace + undo  - [ ] C Review keeps focus  - [ ] D Always-on
+
+  **Result:** ______ **Notes:** ______
+
+### 1.4 Qt 5 with no input context: Qt Designer
+
+This app has no fcitx5 input context, so gram cannot catch keys in it. Review then uses the shortcuts as its keys (see [review.md](review.md#keys)).
+
+Start it without an input method module, on Wayland:
+
+```sh
+env -u QT_IM_MODULE QT_QPA_PLATFORM=wayland designer-qt5
+```
+
+Close the **New Form** dialog. Use the **Filter** field at the top of the **Widget Box**. It is a one-line field.
+
+1. **A.** Type **S1** and press `Super+.`. Pass: the capsule sits outside the field and the field reads `The dog and receive it`.
+2. **B.** Pass: the capsule shows the outcome (`2 fixed`) **without** `Ctrl+Z undo`, because gram cannot hold the key here. Note what the app's own `Ctrl+Z` does. This is for information only.
+3. **C (fallback keys).** Clear the field, type **S1**, press `Super+Shift+.`. Pass: the card shows `Super+.` and `Super+Shift+.` as its keys. Press `Super+.` to accept the first step and `Super+Shift+.` to skip the second. The field gets only the first change. The capsule says `1 fixed · 1 skipped`. `Esc` goes to the app, not to gram.
+4. **D.** Always-on: do step D above and note what happens. It is not required here.
+
+- [ ] A Read and locate  - [ ] B Replace (no undo cue)  - [ ] C Review fallback keys
+
+  **Result:** ______ **Notes:** ______
+
+### 1.5 Qt Quick: Omarchy Write
+
+Start it with `omawrite`. Read, locate, replace and undo already passed here in the 2026-12-04 run. On Wayland Qt Quick, the field-edge orb bounds are not reported, so the orb uses the fallback position. Fix still works.
+
+- [ ] C Review keeps focus  - [ ] D Always-on
+
+  **Result:** ______ **Notes:** ______
 
 ---
 
-## 4. Desktop & release leftovers
+## 2. Browsers with the local test page
 
-- [ ] **Two displays & fractional scaling (`1.25×` and `1.5×`):** Fix, Review, Rewrite, and Always-on capsules land on the focused field's display, stay inside the work area, and do not clip at display edges. *(Covered by Section 2 `check-placement.sh`; not tested manually on two displays.)*
-- [x] **Re-check after typing and re-focus:** Always-on re-checks cleanly after editing text and after switching away and back to the window.
-- [x] **Discord Always-on:** typing in Discord triggers Always-on reliably without spurious clears or missed events.
-- [x] **Bundled Electron `.desktop` overrides:** `gram setup` writes user `.desktop` overrides (Slack/Electron); after **one** app restart, the app becomes readable via AT-SPI. *(Dynamic Electron detection for Signal & single-pass setup tracked in GRAM-66.)*
-- [ ] **Chromium accessibility CPU while typing:** sustained typing in Chromium with Always-on enabled stays within acceptable CPU overhead and never stutters input. *(No stutter observed in live use; formal CPU profile deferred to `scripts/check-always-on.sh ... cpu`.)*
-- [ ] **fcitx5 add-on absolute `Library=` across restart & fresh login:** `gram doctor` reports the add-on loaded after `systemctl --user restart omarchy-fcitx5.service` **and** after logging out and back in. *(Verified across service restarts; fresh-login check deferred.)*
-- [x] **Full Correction pipeline in live daemon (GRAM-50):** both Proofbird grammar and Harper spelling run in the live daemon; `$XDG_CACHE_HOME/Microsoft/DeveloperTools/.onnxruntime` was not created or modified by today's runs (existing file timestamp stayed at `2026-12-02` pre-fix).
-- [x] **Spelling suggestion confidence (GRAM-51):** Apply-and-undo does not silently replace low-confidence / unknown proper nouns or technical terms with wrong guesses. *(Harder homophone benchmark & stronger local models tracked in GRAM-70 (now #17).)*
-- [x] **Daemon log & `gram report` (GRAM-52):** daemon log file uses the fixed line format, contains zero typed text or secrets, Always-on stays quiet on blocked/password/`NoField`/`Changed`, and `gram report` includes the recent logs and `recent backends:` cleanly.
-- [ ] **Real KeePassXC (GRAM-28 / GRAM-50):** password/unlock fields and KeePassXC windows are refused before read; Secret Service unlock prompt works without falling back to plaintext silently. *(Covered by Section 2 `check-privacy.sh` and keyring unit tests; KeePassXC not tested manually.)*
-- [ ] **End of the undo window (GRAM-75):** the add-on lets go of `Ctrl+Z` 250 ms before the 4 s window closes. In that last band the capsule still shows `Ctrl+Z undo`, but the press goes to the app. That is expected.
-- [ ] **Status orb on white and black (GRAM-75):** run `cargo run -p gram-shell --example surfaces -- fixtures`; idle, busy, streaming, ready and error read clearly on both backdrops. Run it again with `GRAM_REDUCED_MOTION=1`: the orb holds still, and capsules and cards neither spring open nor fade out.
-- [ ] **Rebind and reset shortcuts (GRAM-78):** On the live desktop, change Fix in Settings → General to a free chord such as `Super+Alt+f`. Press Apply to Hyprland. The row should read "Active on your system." and the new chord should start Fix while `Super+.` stops working. Then try a chord Hyprland already uses: Apply must refuse and name the other bind. Finally, use Restore default shortcuts, or run `gram reset` and answer yes, then run `gram setup`. `Super+.` should start Fix again and `config.toml` should keep its other settings. *(Covered by unit tests, and by a private headless Hyprland run of record, Apply, restore and the new chord firing. Live desktop run and `gram reset` on a real install are pending.)*
-- [ ] **Clean `gram reset` and reinstall:** `gram reset` restores Slack/Firefox/Hyprland/fcitx5 overrides cleanly; reinstalling afterwards re-enables the user service and creates `first-run`. *(Covered by automated `reset` & `install.sh` tests; full live reset round-trip deferred.)*
+Covers the [#11](https://github.com/v3rse/gram/issues/11) retest (fixed by PR #70), the GRAM-75 orb contrast and Firefox tall-editor items, and the live part of the Chromium CPU item.
+
+The test page is [`scripts/fixtures/acceptance-fields.html`](../scripts/fixtures/acceptance-fields.html). It loads nothing from the network. Open it from the repository root:
+
+```sh
+chromium --new-window "file://$PWD/scripts/fixtures/acceptance-fields.html#three"
+```
+
+Change the ending (`#white`, `#black`, `#three`, `#lines`, `#tall`, `#password`) in the address bar to switch fields.
+
+**Prefilled fields.** Before a Fix in `#three` or `#lines`, click in the field, press `Ctrl+End`, type `x` and press `Backspace`. Chromium may not share the text of a field nobody has typed in yet, and gram then says `Text changed. Press again.`. The scripted check does the same key press (see PR #70).
+
+### 2.1 Partial undo, three paragraphs (#11)
+
+1. Open `#three`. Do the prefilled-field key press.
+2. Click at the end of the **first** paragraph.
+3. Press `Super+.`. Pass: the capsule says `3 fixed · Ctrl+Z undo` and all three paragraphs read `receive`.
+4. Tap `Ctrl+Z` once at the cue. Pass: all three paragraphs read `recieve` again.
+5. Reload the page and repeat steps 1–4 until you have done **five rounds**.
+
+Fail: any round where undo restores only some paragraphs, or the capsule says `Undo partly applied.`, `Undo could not be verified.` or `Undo skipped. Text changed.` In a fail, note which round and what the capsule said. Those notices are honest reports, not crashes, but undo should be complete here.
+
+- [ ] **2.1** Five rounds, all restored.
+
+  **Result:** ______ **Notes:** ______
+
+### 2.2 Long field, 300 paragraphs (#11)
+
+1. Open `#lines`. Do the prefilled-field key press. Leave the caret at the very end of the last paragraph.
+2. Press `Super+.`. This can take several seconds on a field this long ([#19](https://github.com/v3rse/gram/issues/19)). Pass: the capsule says `3 fixed · Only part of this field was checked · Ctrl+Z undo`. The field is longer than the 4000-byte read cap, so gram checks only the text near the caret (see [chromium-electron.md](chromium-electron.md#how-gram-works-here)). Paragraphs 299 and 300 read `I will receive it.` and `I can receive one and receive two.`.
+3. Tap `Ctrl+Z` once at the cue. Do not hold it, and do not type while the undo runs: a key press stops it. Undo also takes several seconds here.
+4. Pass: both paragraphs read `recieve` again.
+5. Do three rounds (reload between rounds).
+
+Fail: text left partly restored, or a capsule other than the expected one. If it fails, also note how long the Fix took. The cause of the original report is still open in [#68](https://github.com/v3rse/gram/issues/68); link your issue there.
+
+- [ ] **2.2** Three rounds, all restored.
+
+  **Result:** ______ **Notes:** ______
+
+### 2.3 Orb and capsule on real white and black fields (GRAM-75)
+
+1. Open `#white`. Type **S1** and press `Super+.`.
+2. Watch the busy orb and the capsule. Pass: the orb's disc is clearly visible on white, and the capsule edge is clearly visible.
+3. Open `#black` and do the same. Pass: the disc does **not** vanish on black, and the capsule edges are not faint.
+4. On both pages, with Always-on on, type **S2** and pause. Pass: the `2 to fix` capsule is easy to read on both.
+
+- [ ] **2.3** Readable on white and on black.
+
+  **Result:** ______ **Notes:** ______
+
+### 2.4 Chromium typing feel with Always-on (CPU item, live part)
+
+1. Open `#white`. With Always-on on, type normal text for about a minute, with short pauses.
+2. Pass: typing never stutters or lags, and keys never drop.
+
+The CPU numbers come from the scripted run in [section 5](#5-chromium-accessibility-cpu-scripted).
+
+- [ ] **2.4** No stutter in Chromium.
+
+  **Result:** ______ **Notes:** ______
+
+### 2.5 Firefox tall editor anchors to the caret (GRAM-75)
+
+```sh
+firefox --new-window "file://$PWD/scripts/fixtures/acceptance-fields.html#tall"
+```
+
+Wait a few seconds after the page opens: Firefox reports field bounds late.
+
+1. Click in the middle of the tall field (around line 40). Press `End`, then type a space and **S1**.
+2. Press `Super+.`. Pass: the orb and capsule appear next to the line you typed, not at the top or bottom of the field. The line is not covered.
+3. Scroll so the caret line is near the bottom of the window. Repeat. Pass: the surfaces stay inside the window and the display.
+
+Chromium and Electron tall editors use the field bounds for now, not the caret ([#20](https://github.com/v3rse/gram/issues/20)). Do not mark Chromium as a fail for that.
+
+- [ ] **2.5** Firefox anchors to the caret.
+
+  **Result:** ______ **Notes:** ______
 
 ---
 
-## 5. Recorded runs
+## 3. Electron apps: T3 Code and Signal
 
-| Date | `gram` version / commit | Omarchy version | Scripted suite | Manual matrix & leftovers | Open tickets |
+Covers the GRAM-71 and GRAM-66 items.
+
+### 3.1 Signal and T3 Code: one setup pass, restart while signed in (GRAM-66)
+
+Sign in to both apps first.
+
+1. Run `gram doctor`. Note whether it lists a launcher change for Signal (for example `signal-desktop.desktop`) or T3 Code.
+2. If it lists one, run `gram setup` **once** and answer `y` to the changes. For T3 Code, Setup can show two launchers for the same app (`t3code.desktop` and `com.t3tools.T3Code.desktop`). They must both be handled in this one run.
+3. Quit Signal fully, including its tray icon. Quit every T3 Code window and process. Start both again from the app launcher.
+4. Run `gram doctor` again. Pass: no change is listed for either app, and no second `gram setup` run is needed.
+5. Pass: both apps are still signed in after the restart.
+6. In Signal, open **Note to Self** and type **S1** in the message box. Do not send it. Press `Super+.`. Pass: `2 fixed · Ctrl+Z undo`, and `Ctrl+Z` at the cue restores the text. Clear the box.
+
+If a Fix shows `Enable Text access for … in Settings → Setup` or `Restart … so gram can reach it`, follow it, and note that the single pass did not work.
+
+- [ ] **3.1 Signal** restart while signed in, Fix works.
+- [ ] **3.1 T3 Code** needs only one setup pass, restart while signed in.
+
+  **Result:** ______ **Notes:** ______
+
+### 3.2 Fix and undo in T3 Code's Lexical composer (GRAM-71)
+
+Use the composer of an empty or scratch thread. **Do not send the message.**
+
+1. Type **S1**. Press `Shift+Enter` for a new paragraph. Type **S2**.
+2. Press `Super+.`. Pass: the capsule says `4 fixed · Ctrl+Z undo`. Both paragraphs are corrected, and the paragraph break is still there.
+3. Tap `Ctrl+Z` at the cue. Pass: both paragraphs read as typed, in one step.
+4. Clear the composer.
+
+- [ ] **3.2** Fix and undo across two paragraphs.
+
+  **Result:** ______ **Notes:** ______
+
+---
+
+## 4. Status orb fixtures and reduced motion (GRAM-75)
+
+Run this from the repository root. It shows the status states on a pure white, then a pure black backdrop: idle, busy, streaming, ready and error.
+
+```sh
+cargo run -p gram-shell --example surfaces -- fixtures
+```
+
+- [ ] **4.1 Fixtures.** Each state reads clearly on both backdrops. The dark disc is visible on black.
+
+Run it again with reduced motion:
+
+```sh
+GRAM_REDUCED_MOTION=1 cargo run -p gram-shell --example surfaces -- fixtures
+```
+
+- [ ] **4.2 Reduced motion, fixtures.** The orb holds still. Capsules and cards open at full size and close without a fade.
+
+Now check the installed daemon with reduced motion. This sets the variable for your user services until you remove it:
+
+```sh
+systemctl --user set-environment GRAM_REDUCED_MOTION=1
+systemctl --user restart gram.service
+```
+
+Do one Fix with **S1** in Mousepad, and one Review.
+
+- [ ] **4.3 Reduced motion, live.** Same as 4.2, on a real Fix and Review.
+
+Put it back:
+
+```sh
+systemctl --user unset-environment GRAM_REDUCED_MOTION
+systemctl --user restart gram.service
+```
+
+**Result:** ______ **Notes:** ______
+
+---
+
+## 5. Chromium accessibility CPU (scripted)
+
+This runs in a private, headless session with its own Chromium and GTK fixture. It types about 60 words a minute and prints gram's CPU use. Run it with a release build:
+
+```sh
+cargo build --locked --release -p gram
+mkdir -p target/release/lib
+cp "$(uv run scripts/prepare-proofbird.py --runtime)" target/release/lib/
+export GRAM_PROOFBIRD_DIR="$(uv run scripts/prepare-proofbird.py)"
+export GRAM_SCRATCH="$HOME/.cache/gram-scratch"
+mkdir -p "$GRAM_SCRATCH"
+labwc_dir=$(mktemp -d target/cpu-labwc-XXXXXX)
+printf '<labwc_config><core><xwayland>false</xwayland></core></labwc_config>\n' > "$labwc_dir/rc.xml"
+PS_PARENT_CMD="env WLR_BACKENDS=headless WLR_RENDERER=gles2 WLR_LIBINPUT_NO_DEVICES=1 labwc --config-dir $labwc_dir" \
+  scripts/check-always-on.sh target/release/gram cpu
+rm -rf "$labwc_dir"
+```
+
+`GRAM_SCRATCH` holds the throwaway browser profiles. The script removes them at the end. `PS_PARENT_CMD` names the private headless `labwc` that the check runs inside, as `scripts/run-acceptance.sh` does. Without it the script stops at once.
+
+Each sample prints a line such as `CPU Chromium editor, typing (60 s) gram 1.23% of one core (…); whole system …% busy`. The first line names the power profile. The power-saver profile makes the numbers higher.
+
+There is no fixed CPU limit yet. Copy the six `CPU …` lines into the notes. Mark a fail if `Chromium editor, typing` is many times higher than `GTK3 entry, typing`, or if the script prints `Warning: the system stayed busy`; in that case, close other apps and run it again.
+
+- [ ] **5.1** CPU numbers recorded and reasonable.
+
+  **Result:** ______ **Notes (paste the `CPU` lines):** ______
+
+---
+
+## 6. Two displays and fractional scaling [HW]
+
+Needs a second display. Skip this section if you have only one. The scripted `check-placement.sh` in 0.3 already covers this on virtual displays.
+
+1. Connect the second display. Set one display to scale `1.25` and the other to `1.5` in your Hyprland monitor settings. Run `hyprctl monitors` and check the `scale:` lines.
+2. On each display, open Mousepad and a Chromium window with `#white`.
+3. In each window: Fix with **S1**, then Review with **S1**, then pause after **S2** with Always-on on. Select a word and press `Super+Alt+.` for the Rewrite card.
+4. Put a window near the right edge, then near the bottom edge of a display, and repeat Fix.
+
+Pass: every surface appears on the display that holds the focused field, stays inside the work area (not under the top bar), and is never cut off at a display edge.
+
+- [ ] **6.1** Display at `1.25×`.  - [ ] **6.2** Display at `1.5×`.  - [ ] **6.3** Near edges.
+
+  **Result:** ______ **Notes:** ______
+
+---
+
+## 7. KeePassXC and the keyring
+
+Use a **new test database** with a throwaway password. Do not use your real password database.
+
+### 7.1 KeePassXC is refused before any read
+
+1. Start `keepassxc`. Create a test database (`Database → New Database`) and give it a throwaway password. Lock it (`Ctrl+L`).
+2. Click in the unlock password field and type `teh dog`. Press `Super+.`. Pass: the capsule says `off in KeePassXC`. Nothing in the field changes.
+3. Unlock the database. Open a new entry and type **S1** in its **Notes**. Press `Super+.`. Pass: `off in KeePassXC` again.
+4. Run `grep refused ~/.local/state/gram/gram.log | tail -n 3`. Pass: the newest lines say `refused flow=fix kind=blocked_app`.
+5. With Always-on on, type in the Notes and pause. Pass: no `to fix` capsule.
+
+KeePassXC is on the built-in Blocklist, so gram stops before it reads anything in it. To check the password-field guard on its own, without the Blocklist:
+
+1. In Chromium, open the test page with `#password` (see [section 2](#2-browsers-with-the-local-test-page)) and click in the password field.
+2. Type `teh dog` and press `Super+.`. Pass: no capsule appears and the field does not change.
+3. Run `grep refused ~/.local/state/gram/gram.log | tail -n 1`. Pass: it says `refused flow=fix kind=password`.
+4. With Always-on on, type in that field and pause. Pass: no `to fix` capsule.
+
+- [ ] **7.1a** KeePassXC refused (`blocked_app`).  - [ ] **7.1b** Password field refused (`password`).
+
+  **Result:** ______ **Notes:** ______
+
+### 7.2 Secret Service unlock works and never falls back to a plain file
+
+gram stores API keys in the system keyring through the Secret Service. If the keyring is locked, gram asks it to unlock, and does not write the key to a file instead.
+
+1. Lock your keyring with your keyring tool (for example Seahorse: right-click **Login** → **Lock**).
+2. Run `gram settings`. On **Rewrite**, note the current Provider so you can put it back. Choose **OpenAI**. Type the fake key `gram-test-not-a-key` and press **Save key**.
+3. Pass: your keyring asks you to unlock it. Unlock it. The page shows no error and says `stored in your system keyring`. That line can show before you save, too; step 7 is the proof that the key is in the keyring.
+4. Run `ls ~/.config/gram/`. Pass: there is **no** `secrets` file.
+5. Lock the keyring again. Type the fake key again and press **Save key**. When the keyring asks to unlock, cancel it.
+6. Pass: the page says `Your keyring is locked. Unlock it and try again.`, and `ls ~/.config/gram/` still shows no `secrets` file.
+7. Close Settings and run `gram settings` again with the keyring still locked. Pass: the **Rewrite** page shows the same locked message.
+8. Unlock the keyring. Set the Provider back to what it was. The fake key stays in the keyring until `gram reset --purge`. It does no harm, or you can delete it in your keyring tool.
+
+If no keyring is available at all, Settings asks before it saves to a file (`No system keyring is available. Save this key in a file only you can read?`). That is the only time a `secrets` file is correct.
+
+- [ ] **7.2** Unlock prompt works, no plain-file fallback.
+
+  **Result:** ______ **Notes:** ______
+
+---
+
+## 8. fcitx5 add-on after a fresh login
+
+1. Save your work. Log out of your desktop session and log back in, or reboot.
+2. Do not run `gram setup`. Run `gram doctor`. Pass: `Input method: ✓`.
+3. Run:
+
+   ```sh
+   gdbus call --session --dest org.gram.Addon --object-path /org/gram/Addon --method org.gram.Addon3.Version
+   ```
+
+   Pass: it prints a version, not an error.
+4. In Mousepad, type **S1** and press `Super+.`. Pass: `2 fixed · Ctrl+Z undo`.
+
+- [ ] **8.1** Add-on loaded after a fresh login.
+
+  **Result:** ______ **Notes:** ______
+
+---
+
+## 9. Shortcuts, then reset and reinstall (destructive, do last)
+
+This section changes your shortcuts, then removes gram and installs it again.
+
+### 9.1 Rebind Fix, Review and Rewrite, and Apply to Hyprland (GRAM-78)
+
+1. Run `gram settings`. Open **General**.
+2. On the Fix row, press **Change**, then press `Super+Alt+F9`. Do the same for Review with `Super+Alt+F10` and Rewrite with `Super+Alt+F11`. If one of these is already bound on your system, pick another free chord and note it.
+3. Press **Apply to Hyprland**. Pass: each row says `Active on your system.`.
+4. In Mousepad, type **S1**:
+   - Press `Super+Alt+F9`. Pass: Fix runs.
+   - Press `Super+.`. Pass: gram does nothing.
+   - Type **S1** again and press `Super+Alt+F10`. Pass: Review opens. Press `Esc`.
+   - Select a word and press `Super+Alt+F11`. Pass: the Rewrite card opens. Press `Esc`.
+5. **A chord Hyprland already uses.** The recorder cannot see a chord your desktop already holds, so set this one in the file. Run `hyprctl binds` and pick a chord you see there, for example `Super+Return` if it opens your terminal. In `~/.config/gram/config.toml`, under `[hotkeys]`, set `fix = "Super+Return"` and save.
+6. In Settings → General, press **Apply to Hyprland**. Pass: Apply refuses, names the other bind, and changes nothing. Your terminal bind still works.
+7. Put `fix = "Super+Alt+F9"` back and save.
+
+- [ ] **9.1** Rebind, Apply, new chords work, the clash is refused.
+
+  **Result:** ______ **Notes:** ______
+
+### 9.2 `gram reset` and reinstall round trip
+
+1. Write down what gram changed, so you can check it comes back:
+
+   ```sh
+   gram doctor
+   ls ~/.config/hypr/gram.lua ~/.local/share/applications/
+   ```
+
+2. Run `gram reset` (not `--purge`). It lists each change and asks. Answer `y` to each one.
+3. Pass, after reset:
+   - The `[hotkeys]` table is gone from `~/.config/gram/config.toml`. Your other settings (for example `[always_on]`) are still there.
+   - `~/.config/hypr/gram.lua` is gone, and `Super+Alt+F9` and `Super+.` do nothing.
+   - The Slack, Signal, T3 Code and other launcher overrides that Setup wrote are restored or removed. If reset says it left a launcher because it changed, follow [What reset does with a launcher](chromium-electron.md#what-reset-does-with-a-launcher) and note which one.
+   - `gram.service` is stopped, and `~/.local/bin/gram` is gone.
+4. Install again, from the repository root:
+
+   ```sh
+   GRAM_BUNDLE=target/release-bundle/gram-0.1.0-x86_64-unknown-linux-gnu.tar.gz sh scripts/install.sh
+   ```
+
+5. Pass, after the install:
+   - `systemctl --user is-enabled gram.service` prints `enabled`, and `systemctl --user is-active gram.service` prints `active`.
+   - The Setup window opens by itself, once. The installer writes `~/.local/share/gram/first-run`, and the daemon opens Setup and deletes the marker when it starts. So the file is gone now; that is correct.
+   - Close Setup and run `systemctl --user restart gram.service`. Setup does not open again.
+6. Run `gram setup` and answer `y` to each change.
+7. Pass: `gram doctor` shows `✓` on every check line. In Mousepad, **S1** with `Super+.` gives `2 fixed · Ctrl+Z undo`. `Super+Alt+F9` does nothing.
+8. Restart Signal and T3 Code once from the launcher, and check one Fix in each.
+
+- [ ] **9.2a** Reset removed everything it should, kept other settings.
+- [ ] **9.2b** Reinstall enabled the service and opened first-run Setup once.
+- [ ] **9.2c** Setup brought back `Super+.` and Text access.
+
+  **Result:** ______ **Notes:** ______
+
+---
+
+## Recorded runs
+
+Add one line per run. Get the Hyprland version with `hyprctl version | head -n 1`.
+
+| Date | gram version / commit | Omarchy / Hyprland | Scripted suite | Manual sections | Issues filed |
 |---|---|---|---|---|---|
 | 2026-12-04 | 0.1.0 (`gram-48-acceptance`) | Omarchy (Hyprland 0.57.2) | PASS (12/12 scripts; `check-always-on` in `functional` mode, Electron unset) | Pending manual desktop run | Fixed on branch: GRAM-54, GRAM-55, GRAM-56, GRAM-57, GRAM-58 |
-| 2026-12-04 | 0.1.0 (`3139821`) | Omarchy `4.0.0.alpha` (Hyprland 0.57.2) | PASS (12/12 scripts from `ee5a955`) | MVP live run PASS across Chromium, Zen/Firefox, Slack, Discord, T3 Code, Cursor, OpenCode, WhatsApp, and Write (`omawrite`); GTK3/GTK4/Qt6/Qt5 & multi-display/KeePassXC/reset covered by Section 2 scripts & unit tests | Filed from live run: GRAM-66, GRAM-70 (now #17), GRAM-71 (fixed during run: GRAM-22, GRAM-63, GRAM-64, GRAM-65, GRAM-67, GRAM-68, GRAM-69) |
+| 2026-12-04 | 0.1.0 (`3139821`) | Omarchy `4.0.0.alpha` (Hyprland 0.57.2) | PASS (12/12 scripts from `ee5a955`) | MVP live run PASS across Chromium, Zen/Firefox, Slack, Discord, T3 Code, Cursor, OpenCode, WhatsApp, and Write (`omawrite`). GTK 3, GTK 4, Qt 6, Qt 5, two displays, KeePassXC and reset were covered only by scripts and unit tests; they are the open items in #7 and this checklist. | Filed from live run: GRAM-66, GRAM-70 (now #17), GRAM-71 (fixed during run: GRAM-22, GRAM-63, GRAM-64, GRAM-65, GRAM-67, GRAM-68, GRAM-69) |
