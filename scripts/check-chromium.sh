@@ -170,7 +170,9 @@ cat >"$scratch/page.html" <<'HTML'
         : 'T:' + ps.join('|');
       if (selection === 'listbreak') document.title += '|list=' + field.querySelector('ul').textContent;
     } else if (which === 'three') {
-      document.title = 'T:' + [...field.querySelectorAll('p')].map(p => p.textContent).join('|');
+      const ps = [...field.querySelectorAll('p')];
+      const caret = ps.findIndex(p => p.contains(getSelection().focusNode)) + 1;
+      document.title = 'T:' + ps.map(p => p.textContent).join('|') + '|caret=' + caret;
     } else if (which === 'lines') {
       const ps = [...field.querySelectorAll('p')].map(p => p.textContent);
       const rest = ps.slice(0, -2).every((text, i) => text === `This is line ${i + 1}.`);
@@ -221,6 +223,7 @@ cat >"$scratch/page.html" <<'HTML'
       positionCaret();
     }
   });
+  if (which === 'three') document.addEventListener('selectionchange', report);
   if (selection === 'latebreak') {
     // Select only the paragraph break as soon as gram's first Correction arrives.
     field.addEventListener('input', () => {
@@ -350,7 +353,9 @@ sys.exit(1)
 PY
     if [[ $field != short ]]; then
         # A prefilled field can omit surrounding text until keyboard input: always in some
-        # Electron fields, and now and then in Chromium on a busy machine.
+        # Electron fields, and now and then in Chromium on a busy machine. gram refuses a Fix
+        # there ("Text changed"). So this key press hides that first-use refusal: these
+        # checks do not cover a Fix in a prefilled field that nobody has typed in.
         # Type and remove one character, then restore the fixture's caret or selection.
         keys -M ctrl -k End -m ctrl
         type_text x
@@ -539,12 +544,13 @@ check_emoji_blocks() {
 # paragraph to the next for every Correction it takes back.
 check_three() {
     local kind=$1 round
-    local before='T:I will recieve the first one.|I will recieve the second one.|I will recieve the third one.'
-    local after='T:I will receive the first one.|I will receive the second one.|I will receive the third one.'
+    local before='T:I will recieve the first one.|I will recieve the second one.|I will recieve the third one.|caret=1'
+    local after='T:I will receive the first one.|I will receive the second one.|I will receive the third one.|caret=1'
     launch_page "$kind" three
-    wait_for_title "$before"
-    # The partial undo was a race, seen in 1 of 8 runs.
+    # The partial undo was a race, seen in 1 of 8 runs. Every round has to start with the
+    # caret in the first paragraph, which the title shows.
     for round in {1..8}; do
+        wait_for_title "$before"
         fix
         rg -q '3 fixed' "$scratch/reply" || fail "$kind: unexpected three-paragraph Fix reply in round $round: $(<"$scratch/reply")"
         wait_for_title "$after"
