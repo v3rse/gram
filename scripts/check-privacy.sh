@@ -9,6 +9,7 @@
 # It runs a private session that cannot reach yours, so nothing opens on your desktop.
 set -euo pipefail
 source "$(dirname "$(realpath -- "${BASH_SOURCE[0]}")")/lib/private-session.sh"
+source "$(dirname "$(realpath -- "${BASH_SOURCE[0]}")")/lib/atspi-calls.sh"
 
 model_path=gram/corrections/proofbird/1b999f25dd798388efa517dd0ab7c8746b90b75c
 
@@ -85,35 +86,7 @@ export RUST_LOG=trace
 ps_spawn "$gram" daemon >"$scratch/gram.log" 2>&1
 gram_pid=$PS_PID
 gdbus wait --session --timeout=30 org.gram.Gram || fail 'The daemon did not start.'
-
-sender=$(busctl --address="$AT_SPI_BUS_ADDRESS" --no-pager --no-legend list |
-    awk -v pid="$gram_pid" '$1 ~ /^:/ && $2 == pid { print $1 }')
-[[ $sender =~ ^:[0-9]+\.[0-9]+$ ]] || fail 'Cannot identify gram on the private accessibility bus.'
-ps_spawn stdbuf -oL dbus-monitor --profile --address "$AT_SPI_BUS_ADDRESS" \
-    "type='method_call',sender='$sender'" \
-    "type='method_call',interface='org.freedesktop.DBus',member='GetId'" \
-    >"$scratch/calls" 2>"$scratch/monitor.log"
-monitor_pid=$PS_PID
-for attempt in {1..50}; do
-    [[ -s $scratch/calls ]] && break
-    kill -0 "$monitor_pid" || fail 'Accessibility monitor exited.'
-    sleep 0.1
-done
-
-# The marker comes after the trigger's calls. Wait until the monitor has consumed
-# it before treating an absence of recorded calls as evidence.
-flush_monitor() {
-    local previous seen
-    previous=$(awk -F '\t' '$1 == "mc" && $8 == "GetId" { n++ } END { print n+0 }' "$scratch/calls")
-    gdbus call --address "$AT_SPI_BUS_ADDRESS" --dest org.freedesktop.DBus \
-        --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.GetId >/dev/null
-    for attempt in {1..50}; do
-        seen=$(awk -F '\t' '$1 == "mc" && $8 == "GetId" { n++ } END { print n+0 }' "$scratch/calls")
-        (( seen > previous )) && return 0
-        sleep 0.1
-    done
-    fail 'The accessibility monitor missed the marker call.'
-}
+ac_start "$scratch/calls" "$gram_pid"
 
 wait_for_window() {
     for attempt in {1..100}; do
@@ -129,21 +102,26 @@ trigger() {
     wait_for_window "$1"
     local status=0
     "$gram" trigger fix >"$scratch/reply" 2>&1 || status=$?
-    flush_monitor
     if rg -Fq -e 'teh' -e 'quick fox' "$scratch/gram.log" "$scratch/reply"; then
         fail 'Fixture text appeared in gram output.'
     fi
     return "$status"
 }
 
+# Each step takes its first mark before it launches its fixture, so a call made when
+# the fixture first gets focus is checked too. See scripts/lib/atspi-calls.sh.
 check_normal_entry() {
-    local plain_pid
+    local plain_pid first_call calls
     rm -f -- "$XDG_RUNTIME_DIR/fixed"
+    first_call=$(ac_mark)
     ps_spawn "$scratch/gram-privacy-gtk"
     plain_pid=$PS_PID
     trigger "$plain_pid" || fail 'The normal GTK entry could not be corrected.'
     [[ $(<"$scratch/reply") == '2 fixed' && -f $XDG_RUNTIME_DIR/fixed ]] ||
         fail 'The normal GTK entry did not get both the grammar and spelling Corrections.'
+    calls=$(ac_calls "$first_call" "$plain_pid")
+    awk -F '\t' '$2 == "GetText" { found = 1 } END { exit !found }' <<<"$calls" ||
+        fail 'The monitor missed the normal GTK read.'
 }
 
 check_normal_entry
@@ -151,23 +129,31 @@ rm -- "$XDG_DATA_HOME/$model_path"
 check_normal_entry
 [[ ! -e $XDG_CACHE_HOME/Microsoft/DeveloperTools/.onnxruntime ]] ||
     fail 'ONNX Runtime created a telemetry cache.'
-rg -q $'\tGetText$' "$scratch/calls" || fail 'The monitor missed the normal GTK read.'
 
+first_call=$(ac_mark)
 ps_spawn "$scratch/gram-privacy-gtk" password
 password_pid=$PS_PID
-first_line=$(wc -l <"$scratch/calls")
+wait_for_window "$password_pid"
+focused=$(ac_mark)
 if trigger "$password_pid" || [[ $(<"$scratch/reply") != 'Cannot access this field' ]]; then
     fail 'gram did not refuse the GTK password entry.'
 fi
-# Only metadata calls (role, state and children) are expected for the password entry.
-tail -n "+$((first_line + 1))" "$scratch/calls" | rg $'\tGetRole$' >/dev/null ||
+# Only metadata calls (role, state, children and the Accessible.Parent property) may
+# reach the password entry.
+calls=$(ac_calls "$first_call" "$password_pid")
+awk -F '\t' '$2 == "GetRole" { found = 1 } END { exit !found }' <<<"$calls" ||
     fail 'gram did not inspect the GTK password fixture.'
-if tail -n "+$((first_line + 1))" "$scratch/calls" |
-    rg 'org\.a11y\.atspi\.(Text|EditableText|Value)|org\.freedesktop\.DBus\.Properties' >/dev/null; then
-    fail 'gram requested text or properties while the password entry was focused.'
+ac_check_private "$calls" 'the GTK password entry'
+calls=$(ac_calls "$focused")
+ac_check_private "$calls" 'the GTK password entry'
+if awk -F '\t' '$1 == "org.freedesktop.DBus.Properties" { found = 1 } END { exit !found }' <<<"$calls"; then
+    printf '%s\n' 'GTK password entry refused without text reads; its only property read was Accessible.Parent.'
+else
+    printf '%s\n' 'GTK password entry refused without text reads or property reads.'
 fi
+printf '%s\n' 'Grammar and spelling passed twice with the same loaded engines.'
 
-printf '%s\n' 'GTK password entry refused without text reads. Grammar and spelling passed twice with the same loaded engines.'
+first_call=$(ac_mark)
 if command -v keepassxc >/dev/null; then
     blocked_label=KeePassXC
     ps_spawn env QT_QPA_PLATFORM=wayland keepassxc >"$scratch/keepassxc.log" 2>&1
@@ -178,13 +164,18 @@ fi
 keepass_pid=$PS_PID
 wait_for_window "$keepass_pid"
 class=$(ps_hyprctl -j activewindow | jq -er --argjson pid "$keepass_pid" 'select(.pid == $pid) | .class')
-first_line=$(wc -l <"$scratch/calls")
+focused=$(ac_mark)
 if trigger "$keepass_pid" || [[ $(<"$scratch/reply") != "off in ${class##*.}" ]]; then
     fail 'KeePassXC did not produce its Blocklist notice.'
 fi
-if tail -n "+$((first_line + 1))" "$scratch/calls" |
-    awk -F '\t' -v sender="$sender" '$1 == "mc" && $4 == sender { found=1 } END { exit !found }'; then
-    fail 'gram made an accessibility call while KeePassXC was focused.'
+# A Blocklisted app stops before any node is read, so this is stricter than
+# ac_check_private: gram may make no call to the app at all. Once it has focus, gram may
+# only set up the event watch that dismisses its notice, and call no application.
+calls=$(ac_calls "$first_call" "$keepass_pid")
+if [[ -n $calls ]]; then
+    printf '%s\n' "$calls" >&2
+    fail 'gram made an accessibility call to KeePassXC.'
 fi
-kill -0 "$monitor_pid" || fail 'The accessibility monitor stopped during the run.'
-printf '%s\n' "$blocked_label refused with its Blocklist notice and no accessibility calls."
+calls=$(ac_calls "$focused")
+ac_check_setup_only "$calls" 'KeePassXC'
+printf '%s\n' "$blocked_label refused with its Blocklist notice; gram made no call to it."
