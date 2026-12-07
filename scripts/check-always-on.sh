@@ -14,6 +14,7 @@
 # It never changes the power profile; it records it so you can read the numbers in context.
 set -euo pipefail
 source "$(dirname "$(realpath -- "${BASH_SOURCE[0]}")")/lib/private-session.sh"
+source "$(dirname "$(realpath -- "${BASH_SOURCE[0]}")")/lib/atspi-calls.sh"
 [[ -n ${GRAM_XTRACE:-} ]] && set -x
 
 fail() {
@@ -117,63 +118,12 @@ ps_spawn "$gram" daemon >"$scratch/gram.log" 2>&1
 gram_pid=$PS_PID
 gdbus wait --session --timeout=60 org.gram.Gram
 
-# gram has one accessibility connection for lookups and one per event watch, so every
-# method call is recorded and filtered to gram's connections when it is read.
-gram_senders() {
-    busctl --address="$AT_SPI_BUS_ADDRESS" --no-pager --no-legend list |
-        awk -v pid="$gram_pid" '$1 ~ /^:/ && $2 == pid { print $1 }'
-}
-[[ $(gram_senders | head -1) =~ ^:[0-9]+\.[0-9]+$ ]] ||
-    fail 'Cannot identify gram on the private accessibility bus.'
 # One monitor, in full format, records every method call with its arguments. Every check
-# below reads this one ordered file from a mark taken at the start of its step.
-ps_spawn stdbuf -oL dbus-monitor --address "$AT_SPI_BUS_ADDRESS" \
-    "type='method_call'" >"$scratch/calls" 2>"$scratch/monitor.log"
-calls_pid=$PS_PID
+# below reads it from a mark taken before its step launches a fixture.
+ac_start "$scratch/calls" "$gram_pid"
 ps_spawn stdbuf -oL dbus-monitor --profile --address "$AT_SPI_BUS_ADDRESS" \
     "type='signal',member='StateChanged'" "type='signal',member='TextChanged'" \
     >"$scratch/signals" 2>&1
-sleep 0.5
-
-# The number of calls recorded so far: the mark for gram_calls. It counts records, not
-# lines, so a mark can never fall inside a call's arguments.
-call_mark() {
-    awk '/^method call / { n++ } END { print n + 0 }' "$scratch/calls"
-}
-
-# gram's method calls after the first $1 records, one per line, as
-# "<interface> <member> <first string argument> <second string argument>". The sender
-# field picks gram's calls. Every failure in here must stop the script, so call it only
-# as a plain assignment (calls=$(gram_calls "$mark")), never inside an if or a pipe.
-gram_calls() {
-    local senders
-    kill -0 "$calls_pid" 2>/dev/null ||
-        fail 'The call monitor died; its recording cannot be trusted.'
-    senders=$(gram_senders) || fail 'Cannot list gram on the private accessibility bus.'
-    [[ -n $senders ]] || fail 'gram left the private accessibility bus.'
-    SENDERS=$senders awk -v skip="$1" '
-        function flush() { if (keep) print iface, member, arg[1], arg[2]; keep = 0 }
-        BEGIN { n = split(ENVIRON["SENDERS"], list, "\n"); for (i = 1; i <= n; i++) mine[list[i]] = 1 }
-        /^(method call|method return|error|signal) / {
-            flush(); arg[1] = arg[2] = ""; nargs = 0
-            if ($0 !~ /^method call /) next
-            if (++total <= skip) next
-            sender = iface = member = ""
-            for (i = 1; i <= NF; i++) {
-                field = $i; sub(/;$/, "", field)
-                if (field ~ /^sender=/) sender = substr(field, 8)
-                if (field ~ /^interface=/) iface = substr(field, 11)
-                if (field ~ /^member=/) member = substr(field, 8)
-            }
-            keep = (sender in mine)
-            next
-        }
-        # Top-level string arguments only; nested ones are indented further.
-        keep && /^   string "/ {
-            if (++nargs <= 2) { v = $0; sub(/^   string "/, "", v); sub(/"$/, "", v); arg[nargs] = v }
-        }
-        END { flush() }' "$scratch/calls"
-}
 
 wait_for_window() {
     for attempt in {1..150}; do
@@ -263,14 +213,17 @@ press() {
 
 type_text() { wtype -d "${2:-90}" "$1"; }
 
+# functional KIND LAUNCHER...: run LAUNCHER to open the main fixture, then check it.
 functional() {
-    local kind=$1 mark first_call calls warm main_pid=$fixture_pid
+    local kind=$1 mark first_call calls warm main_pid
     printf '== %s ==\n' "$kind"
+    first_call=$(ac_mark)
+    "${@:2}"
+    main_pid=$fixture_pid
     launch_gtk label
     other_pid=$fixture_pid
     focus_pid "$main_pid"
     mark=$(lines)
-    first_call=$(call_mark)
     type_text 'teh dog'
     expect_surface '1 to fix · Super+.' "$mark" 4
     echo 'Typing then pausing shows "1 to fix · Super+."'
@@ -308,9 +261,10 @@ functional() {
     echo 'Switching to another window clears it.'
     focus_pid "$main_pid"
 
-    calls=$(gram_calls "$first_call")
+    calls=$(ac_calls "$first_call")
     [[ -n $calls ]] || fail 'No gram call was recorded; the call filter is broken.'
-    if grep -Eq '^[^ ]+ (SetTextContents|InsertText|DeleteText|SetSelection|CopyText|PasteText) ' <<<"$calls"; then
+    if awk -F '\t' '$2 ~ /^(SetTextContents|InsertText|DeleteText|SetSelection|CopyText|PasteText)$/ { found = 1 }
+        END { exit !found }' <<<"$calls"; then
         fail 'gram wrote through AT-SPI while only Always-on was on.'
     fi
     echo 'No write or clipboard call reached the field.'
@@ -322,30 +276,24 @@ functional() {
 }
 
 privacy() {
-    local mode=$1 first_call mark calls other
+    local mode=$1 first_call focused mark calls
+    first_call=$(ac_mark)
     launch_gtk "$mode"
-    first_call=$(call_mark)
+    focused=$(ac_mark)
     mark=$(lines)
     type_text 'teh dog'
     sleep 2.5
     if grep '^surface: ' "$scratch/gram.log" | tail -n "+$((mark + 1))" | rg -q 'to fix'; then
         fail "Always-on showed a result in the $mode fixture."
     fi
-    calls=$(gram_calls "$first_call")
-    if grep -Eq '^org\.a11y\.atspi\.(Text|EditableText|Value) ' <<<"$calls"; then
-        fail "gram read text through AT-SPI while the $mode fixture was focused."
-    fi
-    # The one property gram may read is Accessible.Parent: it walks up from the focused
-    # node to the window to learn whether a password field is an ancestor. That is tree
-    # structure, not content. Any other property call (Text.CharacterCount,
-    # Accessible.Name, a GetAll, a Set) reads the field or writes, and fails.
-    other=$(awk '$1 == "org.freedesktop.DBus.Properties" &&
-        !($2 == "Get" && $3 == "org.a11y.atspi.Accessible" && $4 == "Parent")' <<<"$calls")
-    if [[ -n $other ]]; then
-        printf '%s\n' "$other" >&2
-        fail "gram made a property call other than Accessible.Parent while the $mode fixture was focused."
-    fi
-    if grep -q '^org\.freedesktop\.DBus\.Properties ' <<<"$calls"; then
+    # See scripts/lib/atspi-calls.sh for the rule: no text reads, and no property call
+    # except Get(Accessible, Parent). The first read covers the fixture from its launch,
+    # the second every call once it has focus.
+    calls=$(ac_calls "$first_call" "$fixture_pid")
+    ac_check_private "$calls" "the $mode fixture"
+    calls=$(ac_calls "$focused")
+    ac_check_private "$calls" "the $mode fixture"
+    if awk -F '\t' '$1 == "org.freedesktop.DBus.Properties" { found = 1 } END { exit !found }' <<<"$calls"; then
         echo "Always-on never read the $mode field's text; its only property read was Accessible.Parent."
     else
         echo "Always-on never read the $mode field's text or any property."
@@ -439,13 +387,11 @@ cpu() {
 
 case $stage in
     functional | all)
-        launch_gtk plain
-        functional GTK3
+        functional GTK3 launch_gtk plain
         close_fixture
         privacy password
         privacy blocked
-        launch_chromium
-        functional Chromium
+        functional Chromium launch_chromium
         close_fixture
         ;;
 esac
