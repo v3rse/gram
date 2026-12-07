@@ -1072,7 +1072,7 @@ pub(super) async fn run(args: &[OsString]) -> Result<(), String> {
                 .and_then(|assets| assets.install(Path::new(weights)))
         }
         _ => Err(
-            "Usage: gram daemon | gram trigger fix | gram trigger review | gram trigger rewrite | gram settings | gram mute | gram setup [--yes] | gram doctor | gram report | gram version | gram verify-signature <message> <signature> | gram reset [--purge] [--yes] | gram licenses | gram install-correction-assets <int8-model>"
+            "Usage: gram daemon | gram trigger fix | gram trigger review | gram trigger rewrite | gram settings | gram mute | gram setup [--yes] | gram doctor | gram report | gram version | gram target | gram verify-signature <message> <signature> | gram reset [--purge] [--yes] | gram licenses | gram install-correction-assets <int8-model>"
                 .into(),
         ),
     }

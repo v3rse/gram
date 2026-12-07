@@ -3868,10 +3868,15 @@ async fn system_install_satisfies_input_method_and_binds_keys_to_system_binary()
     .unwrap();
 
     home.setup = home.setup.with_system_install(SystemInstall {
+        root: sys_root.join("lib/gram"),
         binary: sys_bin.clone(),
         addon_library: sys_addon_so.with_extension(""),
         addon_conf: sys_addon_conf,
     });
+    assert_eq!(
+        home.setup.install_path_display(),
+        sys_root.join("lib/gram").display().to_string()
+    );
 
     // Fix input-method: system gram.conf is already valid, so no user override is written.
     home.setup
@@ -3905,6 +3910,40 @@ async fn system_install_satisfies_input_method_and_binds_keys_to_system_binary()
         home.setup.check("keys").await.unwrap(),
         SetupStatus::Ready { warning: None }
     );
+}
+
+#[tokio::test]
+async fn reset_stops_daemon_on_system_install_without_user_unit() {
+    let mut home = home_with(HostOptions {
+        omarchy: true,
+        library: false,
+        release_addon: true,
+        release_after_reload: false,
+    });
+    let sys_root = home._root.0.join("usr");
+    home.setup = home.setup.with_system_install(SystemInstall {
+        root: sys_root.join("lib/gram"),
+        binary: sys_root.join("bin/gram"),
+        addon_library: sys_root.join("lib/fcitx5/libgramaddon"),
+        addon_conf: sys_root.join("share/fcitx5/addon/gram.conf"),
+    });
+    // System install has no user `~/.config/systemd/user/gram.service`, only the enabled wants link.
+    let wants = home
+        .config
+        .join("systemd/user/graphical-session.target.wants/gram.service");
+    fs::create_dir_all(wants.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink("/usr/lib/systemd/user/gram.service", &wants).unwrap();
+
+    home.setup
+        .reset("input-method", &mut Accept)
+        .await
+        .expect("reset succeeds on system install");
+    let log = events_after(&home);
+    assert!(
+        log.iter().any(|event| event == "stop-daemon"),
+        "reset must stop gram.service on a system install: {log:?}"
+    );
+    assert!(!wants.exists(), "wants link should be removed");
 }
 
 fn events_after(home: &Home) -> Vec<String> {
