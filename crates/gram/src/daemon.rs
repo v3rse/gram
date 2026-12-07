@@ -215,7 +215,9 @@ fn map_rewrite_error(error: RewriteError) -> CorrectionError {
         RewriteError::Timeout => CorrectionError::Timeout,
         RewriteError::BadOutput => CorrectionError::InvalidOutput,
         RewriteError::RateLimited => CorrectionError::RateLimited,
-        RewriteError::Unavailable | RewriteError::Auth => CorrectionError::Unavailable,
+        RewriteError::Unavailable | RewriteError::Auth | RewriteError::KeyStore(_) => {
+            CorrectionError::Unavailable
+        }
     }
 }
 
@@ -417,7 +419,7 @@ async fn serve(
     // tried again on the next Rewrite, and the local provider never touches it.
     let rewriter = ConfiguredRewriter::from_snapshot(shared_config.clone(), local)
         .with_log(log.clone())
-        .with_keys(cache.lookup(Arc::clone(&platform), |name| env::var(name).ok()));
+        .with_key_lookup(cache.lookup(Arc::clone(&platform), |name| env::var(name).ok()));
     let routed_corrector =
         RoutedCorrector::new(shared_corrector, shared_config.clone(), rewriter.clone())
             .with_log(log.clone());

@@ -289,6 +289,7 @@ impl Kind {
                 RewriteError::Unavailable => "unavailable",
                 RewriteError::Timeout => "timeout",
                 RewriteError::Auth => "auth",
+                RewriteError::KeyStore(error) => Self::Platform(error).as_str(),
                 RewriteError::RateLimited => "rate_limited",
                 RewriteError::BadOutput => "bad_output",
             },

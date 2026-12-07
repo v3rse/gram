@@ -2,14 +2,48 @@
 
 #![cfg(target_os = "linux")]
 
+use futures::StreamExt;
 use gram::provider::ConfiguredRewriter;
 use gram::rewrite_page;
 use gram_core::platform::SecretStore;
 use gram_core::testing::FakePlatformAdapter;
 use gram_core::{FILE_WARNING, KEYRING_STORED, NO_PASSWORD_NOTE};
+use gram_core::{Rewriter, Tone};
 use gram_shell::{RewriteChoice, SettingsChange};
 
 const KEY: &str = "sk-page-test-key";
+
+#[tokio::test]
+async fn rewrite_distinguishes_a_locked_keyring_from_a_missing_key() {
+    let adapter = FakePlatformAdapter::default();
+    adapter.set_keyring_available(true);
+    adapter.set_keyring_locked(true);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(
+        &path,
+        "[rewrite]\nprovider = \"openai\"\nmodel = \"test\"\n",
+    )
+    .unwrap();
+    let rewriter = ConfiguredRewriter::new(Some(path), None)
+        .with_key_lookup(rewrite_page::KeyCache::default().lookup(adapter.clone(), |_| None));
+    let error = rewriter
+        .rewrite("private text".into(), Tone::Concise)
+        .next()
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert!(format!("{error:?}").contains("KeyringLocked"), "{error:?}");
+
+    adapter.set_keyring_locked(false);
+    let error = rewriter
+        .rewrite("private text".into(), Tone::Concise)
+        .next()
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(error, gram_core::RewriteError::Auth);
+}
 
 fn fields(provider: RewriteChoice) -> gram::config::RewriteFields {
     gram::config::RewriteFields {
@@ -98,25 +132,28 @@ async fn a_key_is_read_when_a_rewrite_needs_it_and_a_miss_is_tried_again() {
     adapter.set_keyring_available(true);
     let cache = rewrite_page::KeyCache::default();
     let lookup = cache.lookup(adapter.clone(), |_| None);
-    assert_eq!(lookup("GRAM_OPENAI_API_KEY"), None);
-    assert_eq!(lookup("NOT_A_KEY"), None);
+    assert_eq!(lookup("GRAM_OPENAI_API_KEY").unwrap(), None);
+    assert_eq!(lookup("NOT_A_KEY").unwrap(), None);
 
     gram_core::ApiKeys::new(adapter.clone())
         .store(gram_core::KeyedProvider::OpenAi, KEY)
         .await
         .unwrap();
-    assert_eq!(lookup("GRAM_OPENAI_API_KEY").as_deref(), Some(KEY));
+    assert_eq!(lookup("GRAM_OPENAI_API_KEY").unwrap().as_deref(), Some(KEY));
     // A found key stays cached, so a later change in the keyring is not read again.
     gram_core::ApiKeys::new(adapter.clone())
         .store(gram_core::KeyedProvider::OpenAi, "sk-replaced")
         .await
         .unwrap();
-    assert_eq!(lookup("GRAM_OPENAI_API_KEY").as_deref(), Some(KEY));
+    assert_eq!(lookup("GRAM_OPENAI_API_KEY").unwrap().as_deref(), Some(KEY));
 
     let from_env = cache.lookup(adapter, |name| {
         (name == "GRAM_OPENAI_API_KEY").then(|| "env-key".to_owned())
     });
-    assert_eq!(from_env("GRAM_OPENAI_API_KEY").as_deref(), Some("env-key"));
+    assert_eq!(
+        from_env("GRAM_OPENAI_API_KEY").unwrap().as_deref(),
+        Some("env-key")
+    );
 }
 
 #[tokio::test]
@@ -149,7 +186,9 @@ async fn saving_a_key_uses_the_provider_in_the_change() {
     );
     assert!(!std::fs::read_to_string(&path).unwrap().contains(KEY));
     assert_eq!(
-        cache.lookup(adapter, |_| None)("GRAM_OPENAI_API_KEY").as_deref(),
+        cache.lookup(adapter, |_| None)("GRAM_OPENAI_API_KEY")
+            .unwrap()
+            .as_deref(),
         Some(KEY)
     );
 }
