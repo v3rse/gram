@@ -147,18 +147,27 @@ ps_owns() {
     [[ $now == "${PS_STARTED[$pid]}" ]]
 }
 
-# ps_kill_tree PID: signal PID and what it started, only if PID is still ours
-# and every tree member still holds the start time recorded during ps_tree.
-# Collecting the tree before the first signal prevents a member that exits
-# mid-walk from handing its PID to a stranger before signalling.
+# ps_kill_tree PID: let the root stop its own children first. Snapshot the tree
+# before signalling so we can still find children that outlive the root.
 ps_kill_tree() {
-    ps_owns "$1" || return 0
-    local entry pid start
-    for entry in $(ps_tree "$1"); do
+    local root=$1 entry pid start _
+    local -a snapshot
+    ps_owns "$root" || return 0
+    mapfile -t snapshot < <(ps_tree "$root")
+    ps_owns "$root" || return 0
+    kill -TERM "$root" 2>/dev/null || true
+
+    # A shell waiting on a foreground child can defer SIGTERM. Give the
+    # root up to one second before signalling the rest of the snapshot.
+    for _ in {1..20}; do
+        ps_owns "$root" || break
+        sleep 0.05
+    done
+    for entry in "${snapshot[@]}"; do
         pid=${entry%%:*}
         start=${entry#*:}
         [[ -n $start && $(ps_start_time "$pid" || true) == "$start" ]] || continue
-        kill "$pid" 2>/dev/null || true
+        kill -TERM "$pid" 2>/dev/null || true
     done
 }
 

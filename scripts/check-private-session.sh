@@ -72,13 +72,14 @@ echo 'no signal goes to an exited child or a reused PID: yes'
 # where shell variables do not survive.
 ps_spawn bash -c 'sleep 60 & sleep 60'
 tree_root=$PS_PID
-victim=
 for _ in {1..50}; do
-    victim=$(pgrep -P "$tree_root" | head -n 1) || victim=
-    [[ -n $victim ]] && break
+    mapfile -t tree_children < <(pgrep -P "$tree_root")
+    [[ ${#tree_children[@]} -eq 2 ]] && break
     sleep 0.02
 done
-[[ -n $victim ]] || ps_fail 'the fixture child never started.'
+[[ ${#tree_children[@]} -eq 2 ]] || ps_fail 'the fixture children never started.'
+victim=${tree_children[0]}
+victim_start=$(ps_start_time "$victim")
 eval "$(declare -f ps_start_time | sed 's/ps_start_time/ps_real_start_time/')"
 reads=$scratch/start-time-reads
 echo 0 > "$reads"
@@ -89,11 +90,44 @@ ps_start_time() {
         ps_real_start_time "$@"
     fi
 }
+signals=$scratch/tree-signals
+kill() {
+    printf '%s\n' "${@: -1}" >> "$signals"
+    builtin kill "$@"
+}
+started=$SECONDS
 ps_kill_tree "$tree_root"
-ps_alive "$victim" || ps_fail 'a tree member whose start time moved was signalled.'
+unset -f kill
+eval "$(declare -f ps_real_start_time | sed 's/ps_real_start_time/ps_start_time/')"
+unset -f ps_real_start_time
+[[ $(ps_start_time "$victim" || true) == "$victim_start" ]] && ps_alive "$victim" ||
+    ps_fail 'a tree member whose start time moved was signalled.'
 kill "$victim" 2>/dev/null || true
 wait "$tree_root" 2>/dev/null || true
+read -r first_signal < "$signals"
+[[ $first_signal == "$tree_root" ]] || ps_fail 'the root was not signalled first.'
+grep -Fxq "${tree_children[1]}" "$signals" || ps_fail 'a surviving child was not signalled.'
+(( SECONDS - started < 5 )) || ps_fail 'stopping the process tree took too long.'
+echo 'ps_kill_tree signals the root first: yes'
 echo 'ps_kill_tree checks the start time of every tree member, not only the root: yes'
+
+# A root that traps SIGTERM defers it until its foreground child exits, so it
+# outlives the root-first wait. ps_kill_tree must give up waiting and signal
+# the child; an unbounded wait would stall here for 60 s.
+ps_spawn bash -c 'trap "exit 0" TERM; sleep 60'
+deferred_root=$PS_PID
+deferred_child=
+for _ in {1..50}; do
+    deferred_child=$(pgrep -P "$deferred_root" || true)
+    [[ -n $deferred_child ]] && break
+    sleep 0.02
+done
+[[ -n $deferred_child ]] || ps_fail 'the deferring fixture child never started.'
+started=$SECONDS
+ps_stop "$deferred_root"
+(( SECONDS - started < 5 )) || ps_fail 'a root that defers SIGTERM stalled the stop.'
+! ps_alive "$deferred_child" || ps_fail 'the child of a deferring root survived.'
+echo 'ps_kill_tree keeps the wait bounded when the root defers SIGTERM: yes'
 
 cat > "$scratch/hyprland.lua" <<'LUA'
 hl.monitor({ output = "", mode = "preferred", position = "auto", scale = 1 })
