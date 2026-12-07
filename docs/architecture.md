@@ -10,7 +10,7 @@
 ┌─────────────────────────────────────────────────────────────────────────┐
 │                           crates/gram (binary)                          │
 │  CLI · cfg-selected host · D-Bus (Linux) · ConfigWatcher · Providers    │
-│  DownloadHub · Setup / Doctor / Report / Reset · sounds (Linux)         │
+│  DownloadHub · Setup / Doctor / Report / Reset · sounds, tray (Linux)   │
 ├───────────────────────────────────┬─────────────────────────────────────┤
 │         crates/gram-core          │          crates/gram-shell          │
 │  Core state machine · Always-on   │  Rune UI thread:                    │
@@ -63,6 +63,13 @@
 ### 6. `crates/gram` — CLI & Daemon Orchestrator
 - The Linux daemon accepts `trigger`, `settings`, and `mute` over `org.gram.Gram` on session D-Bus. Commands such as `setup` and `report` run directly.
 - `src/host/` selects the adapter at compile time. `src/host/control.rs` defines the request handler, and `src/host/control/dbus.rs` serves and sends requests on Linux.
+- `src/host/tray.rs` decides what the **Tray** shows: the icon, the tooltip and the menu for a `TrayState`. It knows no tray protocol, so a macOS menu bar item can reuse it. `src/host/tray/sni.rs` serves it on Linux as a StatusNotifierItem, with the `ksni` crate.
+  - **State in.** The daemon derives `TrayState` from the same `SettingsInfo` that Settings draws, each time it is published (`Shell::on_publish`). It holds settings and setup status only, never text or app names.
+  - **Clicks out.** A click calls the same request handler as the CLI (`ControlHandler`). The sounds and Always-on items flip `config.toml` under the lock Settings saves take, and the config watcher applies the edit. If the save fails, Settings opens and shows the error. `toggle_always_on` and `quit` are not on the `org.gram.Gram` D-Bus interface.
+  - **Always-on warning.** When Always-on would send text to a remote Provider, the menu item names it, as the note in Settings does (`SettingsInfo::always_on_sends_to`).
+  - **No panel.** The tray runs in its own task and D-Bus connection. With no panel it waits for one, and it registers again after a panel restarts. If it cannot start, the daemon logs `step=tray result=failed` and carries on.
+  - **Quit** ends the command loop, so the daemon exits with success. `gram.service` uses `Restart=on-failure`, so gram stays stopped until the next login or `systemctl --user start gram`.
+  - **Icons** are placeholder names from the desktop's icon theme, all in `TrayIcon::name`.
 - The macOS build compiles the stub and the shared crates. Its desktop daemon and private Unix socket are follow-up work. [ADR 0006](adr/0006-macos-platform-adapter.md)
 - Owns runtime integrations:
   - `config.rs`: Linux `inotify` watches `config.toml` for changes, including changes to `[hotkeys]`.

@@ -39,7 +39,7 @@ Useful options:
 | `check-placement.sh` | Two displays (`1.25×`, `1.5×` rotated), top bar, caret-fallback bounds, Apply layer placement | [x] | |
 | `check-always-on.sh` | Always-on events, indicator lifetime, zero writes, privacy refusals (`functional` mode; CPU budget checked separately via `scripts/check-always-on.sh target/debug/gram cpu`) | [x] | |
 | `check-rewrite.sh` | Streaming Rewrite flow against stub OpenAI server, accept/cancel | [x] | |
-| `check-settings.sh` | Settings window controls, live config reload, layout & visual checks (requires `wlrctl`) | [x] | |
+| `check-settings.sh` | Settings window controls, live config reload, layout & visual checks, tray menu and Quit (requires `wlrctl`) | [x] | |
 | `check-privacy.sh` | Full Correction pipeline (grammar + spelling), missing-model handling, privacy refusals | [x] | Needs staged Correction assets |
 | `check-review.sh` | Review accept/skip/stop with focus kept + Qt5 no-key-catch fallback | [x] | Needs staged Correction assets |
 | `check-setup-practice.sh` | First-run Setup practice field with real `Super+.` fix | [x] | Needs staged Correction assets |
@@ -85,6 +85,7 @@ For every app, verify:
 - [ ] **End of the undo window (GRAM-75):** the add-on lets go of `Ctrl+Z` 250 ms before the 4 s window closes. In that last band the capsule still shows `Ctrl+Z undo`, but the press goes to the app. That is expected.
 - [ ] **Status orb on white and black (GRAM-75):** run `cargo run -p gram-shell --example surfaces -- fixtures`; idle, busy, streaming, ready and error read clearly on both backdrops. Run it again with `GRAM_REDUCED_MOTION=1`: the orb holds still, and capsules and cards neither spring open nor fade out.
 - [ ] **Rebind and reset shortcuts (GRAM-78):** On the live desktop, change Fix in Settings → General to a free chord such as `Super+Alt+f`. Press Apply to Hyprland. The row should read "Active on your system." and the new chord should start Fix while `Super+.` stops working. Then try a chord Hyprland already uses: Apply must refuse and name the other bind. Finally, use Restore default shortcuts, or run `gram reset` and answer yes, then run `gram setup`. `Super+.` should start Fix again and `config.toml` should keep its other settings. *(Covered by unit tests, and by a private headless Hyprland run of record, Apply, restore and the new chord firing. Live desktop run and `gram reset` on a real install are pending.)*
+- [ ] **Tray icon in the panel (#4):** the icon shows in the Omarchy bar and is readable in light and dark themes. Mute it, unmute it, and open Settings with a click. Restart the bar: the icon comes back. Quit from the menu: gram stays stopped (`systemctl --user status gram`).
 - [ ] **Clean `gram reset` and reinstall:** `gram reset` restores Slack/Firefox/Hyprland/fcitx5 overrides cleanly; reinstalling afterwards re-enables the user service and creates `first-run`. *(Covered by automated `reset` & `install.sh` tests; full live reset round-trip deferred.)*
 
 ---
