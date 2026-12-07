@@ -39,7 +39,14 @@ GRAM_BUNDLE=target/release-bundle/gram-0.1.0-x86_64-unknown-linux-gnu.tar.gz \
 gram setup
 ```
 
-For Arch Linux packaging (installs the Linux x86-64 release bundle as `gram-writing-bin`; pacman handles updates), see [`packaging/arch/PKGBUILD`](packaging/arch/PKGBUILD) and [`docs/updates.md`](docs/updates.md#cutting-a-linux-release).
+For Arch Linux packaging (installs the Linux x86-64 release bundle as `gram-writing-bin`; pacman handles updates), see [`packaging/arch/PKGBUILD`](packaging/arch/PKGBUILD) and [`docs/updates.md`](docs/updates.md#cutting-a-linux-release). After installing via pacman, enable and start the user daemon, then run Setup:
+
+```sh
+systemctl --user enable --now gram.service
+gram setup
+```
+
+After a pacman upgrade, restart `gram.service` and `omarchy-fcitx5.service`. Run `gram reset` before removing the package with `pacman -R`.
 
 ### Build from source
 

@@ -101,7 +101,14 @@ GRAM_SIGNING_KEY="$(cat gram-release-key.pem)" scripts/sign-release.sh target/re
    makepkg --printsrcinfo > .SRCINFO
    makepkg -si
    ```
-   The icon install path in `packaging/arch/PKGBUILD` (`share/icons/gram-writing.svg`) is a placeholder until issue #3 lands; use a non-clashing icon name since `extra/gram` already owns `gram.svg`.
+   After a fresh pacman install, start the user service and run Setup (`packaging/arch/gram-writing-bin.install` prints the same steps):
+   ```sh
+   systemctl --user enable --now gram.service
+   gram setup
+   ```
+   After a pacman upgrade, restart `gram.service` and `omarchy-fcitx5.service` (`systemctl --user restart gram.service omarchy-fcitx5.service`). Before removing the package with `pacman -R`, run `gram reset` to undo per-user setup changes.
+
+   The PKGBUILD installs the hicolor scalable, symbolic, and PNG icon paths packed into the release bundle (`share/icons/hicolor/{scalable,symbolic,16x16..512x512}/apps/`, matching `Icon=gram` in `gram.desktop` once #3 merges).
 
 ### Other Linux formats (deferred)
 
