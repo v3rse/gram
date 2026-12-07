@@ -5,7 +5,8 @@
 #
 # Docs only means: docs/, the top-level *.md files, the issue templates
 # and the PR template. Markdown under crates/ is test input, so it counts
-# as code.
+# as code. Renames list both paths, so moving code into docs/ still counts
+# as a code change.
 set -euo pipefail
 
 base="${1:-}"
@@ -15,7 +16,7 @@ if [[ -z "$base" || "$base" =~ ^0+$ ]] || ! git cat-file -e "$base^{commit}" 2>/
   exit 0
 fi
 
-if ! files=$(git diff --name-only "$base" HEAD); then
+if ! files=$(git diff --name-only --no-renames "$base" HEAD); then
   echo "ci-changes: git diff failed; running every job" >&2
   echo "code=true"
   exit 0
