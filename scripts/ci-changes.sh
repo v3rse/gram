@@ -15,8 +15,15 @@ if [[ -z "$base" || "$base" =~ ^0+$ ]] || ! git cat-file -e "$base^{commit}" 2>/
   exit 0
 fi
 
+if ! files=$(git diff --name-only "$base" HEAD); then
+  echo "ci-changes: git diff failed; running every job" >&2
+  echo "code=true"
+  exit 0
+fi
+
 code=false
 while IFS= read -r file; do
+  [[ -z "$file" ]] && continue
   case "$file" in
     docs/*|.github/ISSUE_TEMPLATE/*|.github/pull_request_template.md) ;;
     */*) code=true ;;
@@ -27,6 +34,6 @@ while IFS= read -r file; do
     echo "ci-changes: $file needs the build jobs" >&2
     break
   fi
-done < <(git diff --name-only "$base" HEAD)
+done <<< "$files"
 
 echo "code=$code"
