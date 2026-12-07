@@ -7,10 +7,11 @@
 # this script prints a note and does not sign.
 #
 # It writes two files beside the archive:
-#   <archive>.manifest      "gram-release-v1\n<version>\n<sha256 of the archive>\n"
+#   <archive>.manifest      "gram-release-v2\n<version>\n<target>\n<sha256 of the archive>\n"
 #   <archive>.manifest.sig  the raw 64-byte ed25519 signature over those exact bytes
-# The version is the archive's VERSION file. gram and install.sh check the
-# signature on the manifest first, and take the version and digest from it.
+# The version and target are read from the archive's VERSION and TARGET files.
+# gram and install.sh check the signature on the manifest first, and take the
+# version, target, and digest from it.
 #
 # PEM text is passed to openssl on stdin. This script does not write the
 # private key to a file. An optional second argument is a copy of install.sh.
@@ -19,6 +20,8 @@
 set -eu
 # A caller that traces the shell would print the key. Turn tracing off.
 set +x
+LC_ALL=C
+export LC_ALL
 
 die() {
     printf '%s\n' "$1" >&2
@@ -52,7 +55,13 @@ version=$(tar -xOzf "$archive" --wildcards '*/VERSION' 2>/dev/null | awk 'NR==1 
 case $version in
     ''|v*|V*|*[!0-9A-Za-z._+-]*) die "The bundle has no valid VERSION file, so it cannot be signed." ;;
 esac
-printf 'gram-release-v1\n%s\n%s\n' "$version" "$sha" > "$message"
+[ "${#version}" -le 64 ] || die "The bundle has no valid VERSION file, so it cannot be signed."
+target=$(tar -xOzf "$archive" --wildcards '*/TARGET' 2>/dev/null | awk 'NR==1 { gsub(/[[:space:]]/, ""); print }' || true)
+case $target in
+    ''|[!a-z0-9]*|*[!a-z0-9_-]*) die "The bundle has no valid TARGET file, so it cannot be signed." ;;
+esac
+[ "${#target}" -le 64 ] || die "The bundle has no valid TARGET file, so it cannot be signed."
+printf 'gram-release-v2\n%s\n%s\n%s\n' "$version" "$target" "$sha" > "$message"
 if [ -f "$key_text" ]; then
     openssl pkeyutl -sign -inkey "$key_text" -rawin -in "$message" -out "$archive.manifest.sig"
     openssl pkey -in "$key_text" -pubout -out "$public"

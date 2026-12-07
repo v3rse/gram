@@ -462,7 +462,8 @@ async fn serve(
     let mut core = Core::new(platform.clone(), corrector, SystemClock)
         .with_rewriter(rewriter.clone())
         .with_log(log.clone());
-    if let Some(key) = gram::updates::public_key()
+    if gram::updates::self_update_allowed(env::current_exe().ok().as_deref())
+        && let Some(key) = gram::updates::public_key()
         && let Some(data_dir) = gram::updates::data_home()
     {
         let url = env::var("GRAM_RELEASES_URL")
@@ -473,7 +474,12 @@ async fn serve(
             let restored =
                 gram::updates::restored_check(&last_check, SystemTime::now(), SystemClock.now());
             core = core
-                .with_updates(env!("CARGO_PKG_VERSION"), key, feed)
+                .with_updates(
+                    env!("CARGO_PKG_VERSION"),
+                    gram::updates::CURRENT_TARGET,
+                    key,
+                    feed,
+                )
                 .restore_update_check(restored);
             let record = last_check.clone();
             core.on_update_checked(move || {
@@ -1131,7 +1137,7 @@ pub(super) async fn run(args: &[OsString]) -> Result<(), String> {
                 .and_then(|assets| assets.install(Path::new(weights)))
         }
         _ => Err(
-            "Usage: gram daemon | gram trigger fix | gram trigger review | gram trigger rewrite | gram settings | gram mute | gram setup [--yes] | gram doctor | gram report | gram version | gram verify-signature <message> <signature> | gram reset [--purge] [--yes] | gram licenses | gram install-correction-assets <int8-model>"
+            "Usage: gram daemon | gram trigger fix | gram trigger review | gram trigger rewrite | gram settings | gram mute | gram setup [--yes] | gram doctor | gram report | gram version | gram target | gram verify-signature <message> <signature> | gram reset [--purge] [--yes] | gram licenses | gram install-correction-assets <int8-model>"
                 .into(),
         ),
     }

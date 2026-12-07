@@ -132,6 +132,16 @@ The fcitx5 add-on uses surrounding text to verify AT-SPI edits. See [the missing
 | `~/.local/share/applications/<app>.desktop.gram-kind` | What the launcher was before gram (`file`, `symlink`, `generated`); reset requires the matching saved copy |
 | `~/.cache/gram/proofbird/` | Build-time cache populated by `scripts/prepare-proofbird.py` |
 
+When gram is installed via a system package (such as `packaging/arch/PKGBUILD`), it uses the system paths below. A per-user install under `~/.local/share/gram/versions/current` always takes priority over a system install when both exist.
+
+| Path | Purpose |
+| --- | --- |
+| `/usr/lib/gram/` | Package-managed payload (`gram`, `lib/libonnxruntime.so.1.32.0`, `lib/libgramaddon.so`, `model.per-tensor.onnx`, `VERSION`, `TARGET`, and `.package-managed` which disables the in-app self-updater) |
+| `/usr/bin/gram` | Symlink to `/usr/lib/gram/gram` |
+| `/usr/lib/fcitx5/libgramaddon.so` | Symlink to `/usr/lib/gram/lib/libgramaddon.so` |
+| `/usr/share/fcitx5/addon/gram.conf` | System fcitx5 add-on descriptor |
+| `/usr/lib/systemd/user/gram.service` | System-installed systemd user unit |
+
 ### macOS
 
 The host module resolves these paths for the future native daemon.

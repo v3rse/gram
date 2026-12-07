@@ -1,0 +1,116 @@
+# Maintainer: v3rse <v3rse@users.noreply.github.com>
+#
+# Note on pkgname: Arch's official `extra/gram` is an unrelated code editor that
+# owns the `gram` package name, `/usr/bin/gram`, and `gram.svg`. The maintainer
+# should confirm the final AUR pkgname (e.g. `gram-writing-bin`) before upload.
+#
+# Installs the verified Linux x86-64 release bundle under `/usr/lib/gram` with
+# `/usr/bin/gram` symlinked there so `gram` finds its pinned ONNX Runtime
+# (`lib/libonnxruntime.so.1.32.0`) and bundled Proofbird weights
+# (`model.per-tensor.onnx`). A `.package-managed` marker disables the in-app
+# self-updater so pacman owns upgrades.
+
+pkgname=gram-writing-bin
+_pkgname=gram
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Desktop writing assistant with local corrections and bring-your-own-AI rewrites'
+arch=('x86_64')
+url='https://github.com/v3rse/gram'
+license=('Apache-2.0')
+depends=(
+  'dbus'
+  'fcitx5'
+  'fontconfig'
+  'gcc-libs'
+  'glibc'
+  'hicolor-icon-theme'
+  'libxkbcommon'
+  'vulkan-icd-loader'
+  'wayland'
+)
+optdepends=(
+  '7zip: detect unknown Electron AppImages during setup'
+  'hyprland: native Wayland shortcut and window-geometry integration'
+  'pipewire: audio feedback for corrections'
+)
+# Shares `/usr/bin/gram` and icon paths with Arch's unrelated `extra/gram` editor.
+# Do not set `provides=('gram')`: this is a different application.
+conflicts=('gram')
+install="${pkgname}.install"
+# Prebuilt bundle includes pinned ONNX Runtime (`libonnxruntime.so.1.32.0`) whose
+# SHA-256 is verified at startup; stripping it would break integrity checks, and
+# `!debug` prevents makepkg from emitting an empty debug package directory.
+options=('!strip' '!debug')
+source=(
+  "${_pkgname}-${pkgver}-x86_64-unknown-linux-gnu.tar.gz::${url}/releases/download/v${pkgver}/${_pkgname}-${pkgver}-x86_64-unknown-linux-gnu.tar.gz"
+)
+# Placeholder checksum until the first tagged release is published.
+# Run `updpkgsums` and `makepkg --printsrcinfo > .SRCINFO` before uploading to AUR.
+sha256sums=('0000000000000000000000000000000000000000000000000000000000000000')
+
+package() {
+  local bundle="${srcdir}/${_pkgname}-${pkgver}-x86_64-unknown-linux-gnu"
+
+  # Install the release bundle payload under /usr/lib/gram so resolving
+  # /usr/bin/gram locates lib/libonnxruntime.so.1.32.0 and model.per-tensor.onnx.
+  install -Dm755 "${bundle}/gram" "${pkgdir}/usr/lib/gram/gram"
+  install -Dm755 "${bundle}/lib/libgramaddon.so" \
+    "${pkgdir}/usr/lib/gram/lib/libgramaddon.so"
+  install -Dm755 "${bundle}/lib/libonnxruntime.so.1.32.0" \
+    "${pkgdir}/usr/lib/gram/lib/libonnxruntime.so.1.32.0"
+  install -Dm644 "${bundle}/model.per-tensor.onnx" \
+    "${pkgdir}/usr/lib/gram/model.per-tensor.onnx"
+  install -Dm644 "${bundle}/VERSION" "${pkgdir}/usr/lib/gram/VERSION"
+  install -Dm644 "${bundle}/TARGET" "${pkgdir}/usr/lib/gram/TARGET"
+
+  # Disable the in-app self-updater and let Setup detect the system install;
+  # pacman owns upgrades for this package.
+  printf 'pacman\n' > "${pkgdir}/usr/lib/gram/.package-managed"
+  chmod 644 "${pkgdir}/usr/lib/gram/.package-managed"
+
+  install -dm755 "${pkgdir}/usr/bin"
+  ln -s /usr/lib/gram/gram "${pkgdir}/usr/bin/gram"
+
+  # System fcitx5 add-on library and descriptor.
+  install -dm755 "${pkgdir}/usr/lib/fcitx5" "${pkgdir}/usr/share/fcitx5/addon"
+  ln -s /usr/lib/gram/lib/libgramaddon.so "${pkgdir}/usr/lib/fcitx5/libgramaddon.so"
+  sed 's|@LIBRARY@|libgramaddon|g' "${bundle}/share/gram-addon.conf.in" \
+    > "${pkgdir}/usr/share/fcitx5/addon/gram.conf"
+  chmod 644 "${pkgdir}/usr/share/fcitx5/addon/gram.conf"
+
+  # Desktop entry and systemd user unit (substitute @GRAM@ with /usr/bin/gram).
+  install -dm755 "${pkgdir}/usr/share/applications" "${pkgdir}/usr/lib/systemd/user"
+  sed 's|@GRAM@|/usr/bin/gram|g' "${bundle}/share/gram.desktop" \
+    > "${pkgdir}/usr/share/applications/gram.desktop"
+  chmod 644 "${pkgdir}/usr/share/applications/gram.desktop"
+
+  sed 's|@GRAM@|/usr/bin/gram|g' "${bundle}/share/gram.service" \
+    > "${pkgdir}/usr/lib/systemd/user/gram.service"
+  chmod 644 "${pkgdir}/usr/lib/systemd/user/gram.service"
+
+  # Freedesktop hicolor icon theme entries packed by scripts/build-release.sh
+  # (from assets/icon/gram.svg, assets/icon/gram-symbolic.svg, and
+  # assets/icon/hicolor/{16x16..512x512}/apps/gram.png).
+  # Matches `Icon=gram` in gram.desktop; `conflicts=('gram')` avoids overlap with extra/gram.
+  install -Dm644 "${bundle}/share/icons/hicolor/scalable/apps/gram.svg" \
+    "${pkgdir}/usr/share/icons/hicolor/scalable/apps/gram.svg"
+  install -Dm644 "${bundle}/share/icons/hicolor/symbolic/apps/gram-symbolic.svg" \
+    "${pkgdir}/usr/share/icons/hicolor/symbolic/apps/gram-symbolic.svg"
+  local size
+  for size in 16 22 24 32 48 64 128 256 512; do
+    install -Dm644 "${bundle}/share/icons/hicolor/${size}x${size}/apps/gram.png" \
+      "${pkgdir}/usr/share/icons/hicolor/${size}x${size}/apps/gram.png"
+  done
+
+  install -Dm644 "${bundle}/share/LICENSE" \
+    "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  install -Dm644 "${bundle}/share/NOTICE" \
+    "${pkgdir}/usr/share/licenses/${pkgname}/NOTICE"
+  install -Dm644 "${bundle}/share/THIRD_PARTY_LICENSES.txt" \
+    "${pkgdir}/usr/share/licenses/${pkgname}/THIRD_PARTY_LICENSES.txt"
+  install -Dm644 "${bundle}/share/onnxruntime/LICENSE" \
+    "${pkgdir}/usr/share/licenses/${pkgname}/onnxruntime/LICENSE"
+  install -Dm644 "${bundle}/share/onnxruntime/ThirdPartyNotices.txt" \
+    "${pkgdir}/usr/share/licenses/${pkgname}/onnxruntime/ThirdPartyNotices.txt"
+}

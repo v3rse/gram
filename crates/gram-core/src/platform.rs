@@ -337,6 +337,7 @@ pub struct KeyringStatus {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VerifiedBuild {
     pub version: String,
+    pub target: String,
     pub artifact: PathBuf,
     pub sha256_hex: String,
 }

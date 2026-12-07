@@ -72,6 +72,7 @@ gram/
 ├── addon/                     # C++17 fcitx5 module (CMake + Ninja)
 ├── assets/                    # Application icon sources (gram.svg, gram-symbolic.svg), hicolor PNGs, and gram.icns
 ├── data/                      # systemd user unit, .desktop file, fcitx5 addon descriptor template
+├── packaging/                 # Distro packaging recipes (Arch Linux PKGBUILD)
 ├── scripts/                   # Release bundler, installer, signing, and private-session check scripts
 └── docs/                      # Architecture, ADRs, subsystem specs, diagrams, acceptance checklist
 ```
@@ -139,6 +140,17 @@ scripts/build-release.sh --fetch --out target/release-bundle
 ```
 
 `scripts/prepare-proofbird.py` caches downloaded weights in `~/.cache/gram/proofbird/<revision>/`. See [`docs/correction-assets.md`](correction-assets.md) for pinned SHA-256 checksums and [`docs/correction-benchmark.md`](correction-benchmark.md) for accuracy/latency benchmarks.
+
+### Cut a Linux release
+
+Tag-triggered releases run in [`.github/workflows/release.yml`](../.github/workflows/release.yml) (never on pull requests). The workflow builds the Linux x86-64 tarball, signs the `gram-release-v2` platform-bound manifest in the protected `release` GitHub environment using `GRAM_SIGNING_KEY`, writes checksums, and creates a **draft** GitHub Release.
+
+Maintainer manual steps (full guide in [`docs/updates.md`](updates.md#cutting-a-linux-release)):
+1. One-time: generate the Ed25519 key offline, commit only `data/update-public-key`, and store the private key in the `release` environment's `GRAM_SIGNING_KEY` secret.
+2. Push tag `v<version>` on `main` matching `gram version`, approve the `release` environment jobs, and smoke-test the draft release (install, upgrade, and `gram reset` on a clean Linux machine) before publishing.
+3. For Arch / AUR (`packaging/arch/PKGBUILD`, `pkgname=gram-writing-bin` because Arch's `extra/gram` is an unrelated code editor; confirm the final AUR name before upload), run `updpkgsums`, `makepkg --printsrcinfo > .SRCINFO`, verify `makepkg -si`, and push to AUR. Pacman manages updates (`.package-managed` disables the in-app self-updater; source distro builds can set `GRAM_DISABLE_SELF_UPDATE=1`), and `gram-writing-bin.install` prints the post-install (`systemctl --user enable --now gram.service` and `gram setup`), post-upgrade, and pre-remove (`gram reset`) steps.
+
+AppImage and Nix flake evaluation for non-Arch Linux distributions is deferred (non-trivial because of bundled ONNX Runtime, Proofbird weights, and the host-loaded fcitx5 add-on).
 
 ## 5. Live & Headless Desktop Checks
 

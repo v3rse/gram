@@ -1,0 +1,230 @@
+name: Release
+
+# Tag-triggered only. Never runs on pull requests.
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  # Builds the Linux x86-64 release tarball without access to the signing key
+  # or release write permissions.
+  build-linux:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check tag is on main
+        run: |
+          set -eu
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor HEAD FETCH_HEAD; then
+            printf 'Tag commit is not an ancestor of origin/main.\n' >&2
+            exit 1
+          fi
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ca-certificates cmake ninja-build extra-cmake-modules pkg-config \
+            libxkbcommon-dev libfcitx5core-dev fcitx5-modules-dev curl unzip
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install --no-self-update
+      - name: Install uv
+        run: |
+          cd "$RUNNER_TEMP"
+          archive=uv-x86_64-unknown-linux-musl
+          curl --fail --silent --show-error --location \
+            "https://github.com/astral-sh/uv/releases/download/0.13.12/$archive.tar.gz" \
+            --output "$archive.tar.gz"
+          sha256sum --check <<< "0161ae6528adaf5e9d4520bdbe8d55f88de35a3ee6e1ec2db6da9b0358e859f1  $archive.tar.gz"
+          tar -xzf "$archive.tar.gz"
+          mkdir -p "$HOME/.local/bin"
+          install -m 755 "$archive/uv" "$HOME/.local/bin/uv"
+      - name: Fetch locked packages
+        run: cargo fetch --locked
+      - name: Build gram
+        run: cargo build --locked --release -p gram
+        env:
+          CARGO_BUILD_JOBS: "4"
+      - name: Check tag matches binary version
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -eu
+          expected="${RELEASE_TAG#v}"
+          actual="$(target/release/gram version | awk 'NR==1 { print $1 }')"
+          if [ "$actual" != "$expected" ]; then
+            printf 'Tag %s does not match gram version %s.\n' "$RELEASE_TAG" "$actual" >&2
+            exit 1
+          fi
+      - name: Build the add-on
+        run: cmake -S addon -B target/addon -G Ninja && cmake --build target/addon -j 4
+      - name: Pack the release bundle
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          scripts/build-release.sh --fetch --out target/release-bundle
+      - name: Check the release signature script
+        run: scripts/check-release-signature.sh target/signature-check
+      - name: Upload the unsigned bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: gram-linux-bundle
+          path: |
+            target/release-bundle/*.tar.gz
+            target/release-bundle/*.sha256
+            target/release-bundle/install.sh
+          if-no-files-found: error
+
+  # Signs a non-manifest key-check fixture in the protected `release`
+  # environment. Never executes the packaged binary in this job.
+  prepare-key-check:
+    needs: build-linux
+    if: github.event_name == 'push' && github.repository == 'v3rse/gram' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Sign a key-check fixture
+        env:
+          GRAM_SIGNING_KEY: ${{ secrets.GRAM_SIGNING_KEY }}
+        run: scripts/check-signing-key.sh sign target/key-check
+      - name: Upload the key-check fixture
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: gram-key-check
+          path: |
+            target/key-check/message
+            target/key-check/message.sig
+          if-no-files-found: error
+
+  # Runs the packaged binary in an isolated unprivileged job (no `release`
+  # environment, no signing secret) to prove it holds the matching public key.
+  verify-binary-key:
+    needs: [build-linux, prepare-key-check]
+    if: github.event_name == 'push' && github.repository == 'v3rse/gram' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Download the unsigned bundle
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: gram-linux-bundle
+          path: target/release-bundle
+      - name: Download the key-check fixture
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: gram-key-check
+          path: target/key-check
+      - name: Verify the fixture with the packaged gram
+        run: |
+          set -eu
+          set -- target/release-bundle/*.tar.gz
+          [ "$#" -eq 1 ]
+          scripts/check-signing-key.sh verify "$1" target/key-check
+
+  # Signs the verified bundle in the protected `release` environment after
+  # `verify-binary-key` succeeds. Never executes the packaged binary here.
+  sign-linux:
+    needs: [build-linux, verify-binary-key]
+    if: github.event_name == 'push' && github.repository == 'v3rse/gram' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Download the unsigned bundle
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: gram-linux-bundle
+          path: target/release-bundle
+      - name: Sign the bundle
+        env:
+          GRAM_SIGNING_KEY: ${{ secrets.GRAM_SIGNING_KEY }}
+        run: |
+          set -eu
+          set +x
+          set -- target/release-bundle/*.tar.gz
+          [ "$#" -eq 1 ]
+          scripts/sign-release.sh "$1" target/release-bundle/install.sh
+      - name: Write release checksums and verify artifacts
+        run: |
+          set -eu
+          set -- target/release-bundle/*.tar.gz
+          [ "$#" -eq 1 ]
+          archive="$1"
+          test -s "$archive.sha256"
+          test -s "$archive.manifest"
+          test -s "$archive.manifest.sig"
+          test -s target/release-bundle/install.sh
+          (
+            cd target/release-bundle
+            base="$(basename "$archive")"
+            sha256sum "$base" "$base.manifest" "$base.manifest.sig" install.sh > SHA256SUMS
+          )
+      - name: Upload signed release assets
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: gram-linux-release-assets
+          path: |
+            target/release-bundle/*.tar.gz
+            target/release-bundle/*.sha256
+            target/release-bundle/*.manifest
+            target/release-bundle/*.manifest.sig
+            target/release-bundle/install.sh
+            target/release-bundle/SHA256SUMS
+          if-no-files-found: error
+
+  # Creates a draft GitHub Release with the signed assets. Has no access to
+  # GRAM_SIGNING_KEY. The maintainer inspects and publishes the draft manually.
+  draft-release:
+    needs: sign-linux
+    if: github.event_name == 'push' && github.repository == 'v3rse/gram' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download signed release assets
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: gram-linux-release-assets
+          path: target/release-bundle
+      - name: Draft GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -eu
+          if gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft > target/is-draft 2>/dev/null; then
+            if [ "$(cat target/is-draft)" != "true" ]; then
+              printf 'Release %s is already published; refusing to overwrite assets.\n' "$RELEASE_TAG" >&2
+              exit 1
+            fi
+            gh release upload "$RELEASE_TAG" --clobber target/release-bundle/*
+          else
+            gh release create "$RELEASE_TAG" \
+              --draft \
+              --verify-tag \
+              --title "gram $RELEASE_TAG" \
+              --generate-notes \
+              target/release-bundle/*
+          fi

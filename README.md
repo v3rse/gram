@@ -40,6 +40,15 @@ GRAM_BUNDLE=target/release-bundle/gram-0.1.0-x86_64-unknown-linux-gnu.tar.gz \
 gram setup
 ```
 
+For Arch Linux packaging (installs the Linux x86-64 release bundle as `gram-writing-bin`; pacman handles updates), see [`packaging/arch/PKGBUILD`](packaging/arch/PKGBUILD) and [`docs/updates.md`](docs/updates.md#cutting-a-linux-release). After installing via pacman, enable and start the user daemon, then run Setup:
+
+```sh
+systemctl --user enable --now gram.service
+gram setup
+```
+
+After a pacman upgrade, restart `gram.service` and `omarchy-fcitx5.service`. Run `gram reset` before removing the package with `pacman -R`.
+
 ### Build from source
 
 **Linux x86-64.** Requires `rustup` (uses pinned toolchain `1.99.1` from [`rust-toolchain.toml`](rust-toolchain.toml)), `libxkbcommon`, `dbus-daemon`, and for the fcitx5 add-on: `cmake`, `ninja`, `extra-cmake-modules`, `pkg-config`, and `fcitx5` development headers.
@@ -83,7 +92,7 @@ See [`docs/onboarding.md`](docs/onboarding.md) for full prerequisites (Arch/Omar
 | `gram doctor` | Check setup status without modifying anything, including detected app launchers |
 | `gram report` | Print a privacy-safe diagnostic report (config summary, recent backends/logs) |
 | `gram reset [--purge] [--yes]` | Undo platform setup changes, remove custom shortcuts (and optionally purge local data) |
-| `gram version` / `gram licenses` | Print version or third-party license notices |
+| `gram version` / `gram target` / `gram licenses` | Print version, build target triple, or third-party license notices |
 
 The table above lists Linux commands. The macOS build supports the three commands in [Platform support](#platform-support).
 

@@ -31,6 +31,7 @@ hash_of() {
 }
 
 version=
+target=
 binary=
 addon=
 runtime=
@@ -55,6 +56,10 @@ while [ $# -gt 0 ]; do
     case $1 in
         --version)
             version=$2
+            shift 2
+            ;;
+        --target)
+            target=$2
             shift 2
             ;;
         --binary)
@@ -144,8 +149,13 @@ if [ -n "$binary" ] && [ -f "$binary" ]; then
     case $reported in
         ''|*[!0-9A-Za-z._+-]*) reported= ;;
     esac
+    reported_target=$("$binary" target 2>/dev/null | awk 'NR==1 { print $1 }' || true)
+    case $reported_target in
+        ''|[!a-z0-9]*|*[!a-z0-9_-]*) reported_target= ;;
+    esac
 else
     reported=
+    reported_target=
 fi
 if [ -n "$version" ] && [ -n "$reported" ] && [ "$version" != "$reported" ]; then
     die "The bundle version $version does not match the binary's version $reported."
@@ -154,9 +164,17 @@ version=${version:-$reported}
 if [ -z "$version" ]; then
     die "Pass --version, or a gram binary that prints its version. The bundle does not assume 0.1.0."
 fi
+if [ -n "$target" ] && [ -n "$reported_target" ] && [ "$target" != "$reported_target" ]; then
+    die "The bundle target $target does not match the binary's target $reported_target."
+fi
+target=${target:-${reported_target:-x86_64-unknown-linux-gnu}}
 case $version in
     *[!0-9A-Za-z._+-]*) die "The bundle version is not safe to use in a file name or a URL." ;;
 esac
+case $target in
+    ''|[!a-z0-9]*|*[!a-z0-9_-]*) die "The bundle target is not valid: $target" ;;
+esac
+[ "${#target}" -le 64 ] || die "The bundle target is too long: $target"
 
 for need in "$binary" "$addon" "$runtime" "$weights" "$onnx_license" "$onnx_notices" "$notice" "$desktop" "$unit" "$license" "$addon_descriptor" "$icon_svg" "$icon_symbolic"; do
     if [ -z "$need" ] || [ ! -f "$need" ]; then
@@ -184,7 +202,7 @@ else
     runtime_hash=$(hash_of "$runtime")
 fi
 
-name=gram-$version-x86_64-unknown-linux-gnu
+name=gram-$version-$target
 work=$out/work
 rm -rf "$work"
 stage=$work/$name
@@ -211,6 +229,7 @@ done
 cp "$onnx_license" "$stage/share/onnxruntime/LICENSE"
 cp "$onnx_notices" "$stage/share/onnxruntime/ThirdPartyNotices.txt"
 printf '%s\n' "$version" > "$stage/VERSION"
+printf '%s\n' "$target" > "$stage/TARGET"
 if [ -n "$licenses" ]; then
     cp "$licenses" "$stage/share/THIRD_PARTY_LICENSES.txt"
 else

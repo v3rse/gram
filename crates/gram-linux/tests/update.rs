@@ -39,14 +39,17 @@ fn exe(path: &Path, text: &str) {
     fs::set_permissions(path, permissions).unwrap();
 }
 
-fn bundle(dir: &Path, version: &str) -> PathBuf {
-    let root = dir.join(format!("pack-{version}"));
+const TEST_TARGET: &str = "x86_64-unknown-linux-gnu";
+
+fn bundle_for_target(dir: &Path, version: &str, target: &str) -> PathBuf {
+    let root = dir.join(format!("pack-{version}-{target}"));
     let tree = root.join(format!("gram-{version}"));
     fs::create_dir_all(tree.join("lib")).unwrap();
     fs::write(tree.join("VERSION"), format!("{version}\n")).unwrap();
+    fs::write(tree.join("TARGET"), format!("{target}\n")).unwrap();
     exe(&tree.join("gram"), "#!/bin/sh\nexit 0\n");
     fs::write(tree.join("lib/libgramaddon.so"), b"addon").unwrap();
-    let archive = dir.join(format!("gram-{version}.tar.gz"));
+    let archive = dir.join(format!("gram-{version}-{target}.tar.gz"));
     let status = Command::new("tar")
         .args(["-czf"])
         .arg(&archive)
@@ -59,11 +62,16 @@ fn bundle(dir: &Path, version: &str) -> PathBuf {
     archive
 }
 
+fn bundle(dir: &Path, version: &str) -> PathBuf {
+    bundle_for_target(dir, version, TEST_TARGET)
+}
+
 fn build(dir: &Path, version: &str) -> VerifiedBuild {
     let artifact = bundle(dir, version);
     let sha256_hex = file_sha256(&artifact).unwrap();
     VerifiedBuild {
         version: version.into(),
+        target: TEST_TARGET.into(),
         artifact,
         sha256_hex,
     }
@@ -260,6 +268,7 @@ fn a_bundle_with_a_parent_path_is_not_installed() {
     assert!(
         rig.activate(&VerifiedBuild {
             version: "0.2.0".into(),
+            target: TEST_TARGET.into(),
             artifact: archive,
             sha256_hex: sha,
         })
@@ -356,6 +365,7 @@ fn a_protected_tree_is_reused_only_for_the_digest_it_came_from() {
     let other = rig.versions().join("0.2.0");
     fs::create_dir_all(other.join("lib")).unwrap();
     fs::write(other.join("VERSION"), "0.2.0\n").unwrap();
+    fs::write(other.join("TARGET"), format!("{TEST_TARGET}\n")).unwrap();
     fs::write(other.join("gram"), b"not the signed gram").unwrap();
     fs::write(other.join("lib/libgramaddon.so"), b"addon").unwrap();
     fs::write(other.join("live"), b"live").unwrap();
@@ -448,6 +458,7 @@ fn a_bundle_with_parent_path_and_spaces_is_not_installed() {
     assert!(
         rig.activate(&VerifiedBuild {
             version: "0.2.0".into(),
+            target: TEST_TARGET.into(),
             artifact: archive,
             sha256_hex: sha,
         })
@@ -473,4 +484,21 @@ fn a_failed_systemd_run_rolls_current_back() {
 
     assert!(activate_verified_build(&rig.data, &tools, &next).is_err());
     assert_eq!(rig.current(), PathBuf::from("0.1.0"));
+}
+
+#[test]
+fn activate_refuses_a_bundle_whose_target_does_not_match_the_verified_build() {
+    let rig = Rig::new("wrong-target");
+    rig.install("0.1.0");
+    let wrong_archive = bundle_for_target(&rig.dir, "0.2.0", "aarch64-unknown-linux-gnu");
+    let sha = file_sha256(&wrong_archive).unwrap();
+    let mismatched = VerifiedBuild {
+        version: "0.2.0".into(),
+        target: TEST_TARGET.into(),
+        artifact: wrong_archive,
+        sha256_hex: sha,
+    };
+    assert!(rig.activate(&mismatched).is_err());
+    assert_eq!(rig.current(), PathBuf::from("0.1.0"));
+    assert!(!rig.versions().join("0.2.0").exists());
 }

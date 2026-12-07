@@ -244,12 +244,25 @@ rollback() {
     "$systemctl" --user daemon-reload >/dev/null 2>&1 || true
 }
 
+detect_target() {
+    os=$(uname -s)
+    arch=$(uname -m)
+    case "$os:$arch" in
+        Linux:x86_64) printf '%s\n' "x86_64-unknown-linux-gnu" ;;
+        *) die "Unsupported platform ($os $arch). Only Linux x86-64 release bundles are published." ;;
+    esac
+}
+
 main() {
     set -eu
+    LC_ALL=C
+    export LC_ALL
 
     if [ "$(id -u)" -eq 0 ]; then
         die "gram installs into your home directory. Run it as your user, not as root."
     fi
+
+    host_target=$(detect_target)
 
     home=${HOME:?Set HOME}
     case $home in
@@ -275,7 +288,7 @@ main() {
     if [ -n "${GRAM_URL:-}" ]; then
         release_url=$GRAM_URL
     elif [ -n "$EMBEDDED_RELEASE_VERSION" ]; then
-        release_url=https://github.com/v3rse/gram/releases/download/v$EMBEDDED_RELEASE_VERSION/gram-$EMBEDDED_RELEASE_VERSION-x86_64-unknown-linux-gnu.tar.gz
+        release_url=https://github.com/v3rse/gram/releases/download/v$EMBEDDED_RELEASE_VERSION/gram-$EMBEDDED_RELEASE_VERSION-$host_target.tar.gz
     else
         release_url=
     fi
@@ -320,31 +333,41 @@ main() {
 
     if [ -n "$public_key" ]; then
         # The signature covers the manifest file byte for byte. Only a manifest in
-        # the exact form "gram-release-v1\n<version>\n<sha256>\n" is accepted. The
-        # version and the SHA-256 come from it, never from the archive.
+        # the exact form "gram-release-v2\n<version>\n<target>\n<sha256>\n" is
+        # accepted, and its target must match this host. The signature is checked
+        # before any field is read or the archive is fetched.
         printf '%s\n' "$public_key" > "$work/public.pem"
         if ! openssl pkeyutl -verify -pubin -inkey "$work/public.pem" -rawin \
             -in "$work/manifest" -sigfile "$work/manifest.sig" >/dev/null 2>&1; then
             die "The bundle signature does not match. gram was not installed."
         fi
         signed_version=$(awk 'NR==2' "$work/manifest")
-        signed_sha=$(awk 'NR==3' "$work/manifest")
+        signed_target=$(awk 'NR==3' "$work/manifest")
+        signed_sha=$(awk 'NR==4' "$work/manifest")
         case $signed_version in
             ''|v*|V*|*[!0-9A-Za-z._+-]*) die "The signed manifest has no usable version. gram was not installed." ;;
         esac
+        case $signed_target in
+            ''|[!a-z0-9]*|*[!a-z0-9_-]*) die "The signed manifest has no usable target platform. gram was not installed." ;;
+        esac
+        [ "${#signed_target}" -le 64 ] || die "The signed manifest has no usable target platform. gram was not installed."
         case $signed_sha in
             *[!0-9a-f]*) die "The signed manifest has no SHA-256. gram was not installed." ;;
         esac
         [ "${#signed_sha}" -eq 64 ] || die "The signed manifest has no SHA-256. gram was not installed."
-        printf 'gram-release-v1\n%s\n%s\n' "$signed_version" "$signed_sha" > "$work/manifest.expected"
+        printf 'gram-release-v2\n%s\n%s\n%s\n' "$signed_version" "$signed_target" "$signed_sha" > "$work/manifest.expected"
         cmp -s "$work/manifest" "$work/manifest.expected" \
             || die "The signed manifest is not in the expected form. gram was not installed."
+        if [ "$signed_target" != "$host_target" ]; then
+            die "The signed manifest is for $signed_target, not this platform ($host_target). gram was not installed."
+        fi
         expected=$signed_sha
         if [ -n "${GRAM_SHA256:-}" ] && [ "$(printf '%s' "$GRAM_SHA256" | tr 'A-F' 'a-f')" != "$expected" ]; then
             die "The bundle checksum does not match the signed manifest. gram was not installed."
         fi
     else
         signed_version=
+        signed_target=
         if [ -n "${GRAM_SHA256:-}" ]; then
             expected=$GRAM_SHA256
         elif [ -f "$bundle.sha256" ]; then
@@ -411,6 +434,18 @@ main() {
     esac
     if [ -n "$signed_version" ] && [ "$version" != "$signed_version" ]; then
         die "The bundle version does not match the signature. gram was not installed."
+    fi
+
+    [ -f "$root/TARGET" ] || die "The bundle is missing TARGET."
+    bundle_target=$(tr -d '[:space:]' < "$root/TARGET")
+    case $bundle_target in
+        ''|[!a-z0-9]*|*[!a-z0-9_-]*) die "The bundle target is not valid." ;;
+    esac
+    if [ "$bundle_target" != "$host_target" ]; then
+        die "The bundle is for $bundle_target, not this platform ($host_target). gram was not installed."
+    fi
+    if [ -n "$signed_target" ] && [ "$bundle_target" != "$signed_target" ]; then
+        die "The bundle target does not match the signature. gram was not installed."
     fi
 
     for need in \

@@ -33,6 +33,10 @@ fn main() -> ExitCode {
             println!("{}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
+        [command] if command == "target" => {
+            println!("{}", gram::release_key::BUILD_TARGET);
+            Ok(())
+        }
         [command, message, signature] if command == "verify-signature" => {
             verify_signature(message, signature)
         }

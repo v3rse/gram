@@ -88,7 +88,7 @@ jobs:
         run: cargo test --workspace --locked
 
   release-bundle:
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -135,48 +135,5 @@ jobs:
           path: |
             target/release-bundle/*.tar.gz
             target/release-bundle/*.sha256
-            target/release-bundle/install.sh
-          if-no-files-found: error
-
-  # The only job that sees the signing key. It runs on a tag of this repository,
-  # in the protected `release` environment, and never on a pull request. It
-  # signs what the unprivileged job built, after proving that the packaged gram
-  # holds the public key that matches the signing key.
-  sign-release:
-    needs: release-bundle
-    if: github.event_name == 'push' && github.repository == 'v3rse/gram' && startsWith(github.ref, 'refs/tags/')
-    runs-on: ubuntu-24.04
-    environment: release
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          persist-credentials: false
-      - name: Download the bundle
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: gram-linux-bundle
-          path: target/release-bundle
-      - name: Sign a key-check fixture
-        env:
-          GRAM_SIGNING_KEY: ${{ secrets.GRAM_SIGNING_KEY }}
-        run: scripts/check-signing-key.sh sign target/key-check
-      # The packaged binary runs here without the key in its environment.
-      - name: Verify the fixture with the packaged gram
-        run: |
-          archive=$(echo target/release-bundle/*.tar.gz)
-          scripts/check-signing-key.sh verify "$archive" target/key-check
-      - name: Sign the bundle
-        env:
-          GRAM_SIGNING_KEY: ${{ secrets.GRAM_SIGNING_KEY }}
-        run: |
-          archive=$(echo target/release-bundle/*.tar.gz)
-          scripts/sign-release.sh "$archive" target/release-bundle/install.sh
-      - name: Upload the signed manifest and the installer
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: gram-linux-bundle-signed
-          path: |
-            target/release-bundle/*.manifest
-            target/release-bundle/*.manifest.sig
             target/release-bundle/install.sh
           if-no-files-found: error

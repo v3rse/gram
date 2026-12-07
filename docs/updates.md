@@ -4,32 +4,37 @@ gram looks for a newer build once a day. It never installs one on its own. Setti
 
 ## What a release contains
 
-A release on GitHub has these files for Linux x86-64:
+A release on GitHub has these files for each supported target (Linux x86-64 ships `x86_64-unknown-linux-gnu`):
 
-- `gram-<version>-x86_64-unknown-linux-gnu.tar.gz`, the bundle
+- `gram-<version>-<target>.tar.gz`, the bundle
 - the same name with `.sha256`, the SHA-256 of the bundle (for the unsigned first install)
 - the same name with `.manifest`, the signed manifest
 - the same name with `.manifest.sig`, a 64-byte ed25519 signature over the manifest file
 - `install.sh`, stamped with the release's version, and with the public key once signed
+- `SHA256SUMS`, checksums for the release assets
 
 The manifest is exactly these bytes, including the newlines:
 
 ```
-gram-release-v1
+gram-release-v2
 <version>
+<target>
 <lowercase hex SHA-256 of the bundle>
 ```
 
-`<version>` is the text of the bundle's `VERSION` file, without a leading `v`. The version and the SHA-256 come from the manifest and from nowhere else. The GitHub tag is not signed and is not used. A manifest that is signed but not in this exact form is refused.
+`<version>` is the text of the bundle's `VERSION` file, without a leading `v`. `<target>` is the canonical Rust target triple from the bundle's `TARGET` file (for example `x86_64-unknown-linux-gnu`). The version, target platform, and SHA-256 come from the signed manifest and from nowhere else. The GitHub tag is not signed and is not used. `ReleaseClient` matches release assets using the compiled-in Cargo target (`GRAM_BUILD_TARGET`) rather than a hardcoded Linux suffix.
+
+A manifest that is signed but not in this exact `gram-release-v2` form — including an older `gram-release-v1` manifest without a target line — or whose `<target>` does not match the running build's target is refused rather than guessed.
 
 The order is always the same:
 
-1. Verify the manifest signature under the public key compiled into gram (or configured for `install.sh`). A missing signature, a wrong key or a changed byte stops here. Nothing large is downloaded.
-2. Compare the manifest's version with the running one. An older or equal version is not offered.
-3. Stream the bundle into a private file and hash it as it arrives. The file is kept only when the hash is the manifest's SHA-256.
-4. Give `tar` exactly those bytes, and only after step 3.
+1. Verify the manifest signature under the public key compiled into gram (or configured for `install.sh`). A missing signature, a wrong key, or a changed byte stops here before any field is parsed or anything large is downloaded.
+2. Parse the canonical `gram-release-v2` fields and require `<target>` to match this build's target platform. An old `gram-release-v1` manifest or another platform's manifest stops here.
+3. Compare the manifest's version with the running one. An older or equal version is not offered.
+4. Stream the bundle into a private file and hash it as it arrives. The file is kept only when the hash is the manifest's SHA-256.
+5. Give `tar` exactly those bytes, and only after step 4.
 
-`scripts/build-release.sh` writes `VERSION` from `gram version` (the version compiled into the binary). It does not assume `0.1.0`.
+`scripts/build-release.sh` writes `VERSION` from `gram version` (the version compiled into the binary) and `TARGET` from `gram target` / `--target` (refusing a `--target` that disagrees with the binary). It does not assume `0.1.0`.
 
 The check uses `ed25519-dalek` 2.2 (`verify_strict`) and `curve25519-dalek` 4.1.3. That curve crate has an AVX-512 bug (RUSTSEC-2026-0620) that is compiled only on nightly. gram's toolchain is stable, so that backend is not in the build. A wrong answer from it would reject a signature, not accept a forged one.
 
@@ -46,12 +51,17 @@ openssl pkey -in gram-release-key.pem -pubout -out data/update-public-key
 
 Commit `data/update-public-key` (the public key only). Lines that start with `#` in that file are comments. Keep `gram-release-key.pem` off the repo, off CI logs, and off any machine you do not trust with releases.
 
-Put the same private key in the secret `GRAM_SIGNING_KEY` of the GitHub environment `release`, and protect that environment (required reviewers, tags only). The workflow has three kinds of job:
+Put the same private key in the secret `GRAM_SIGNING_KEY` of the GitHub environment `release`, and protect that environment (required reviewers, tags `v*` only). Release work is split across two workflows with strict privilege separation:
 
-- `checks` runs on every push and pull request. `release-bundle` runs on pushes to `main` and pushes of tags. It builds the unsigned bundle and stamped `install.sh`. Both jobs run without the signing key.
-- `sign-release` is the only job with the secret. It runs only on a tag of `v3rse/gram`, in the `release` environment, and never on a pull request. It signs what `release-bundle` built.
+- `.github/workflows/ci.yml` runs on pushes and pull requests without access to the signing key (`checks`, `macos`, `hygiene`, and an unsigned `release-bundle` build on pushes to `main`).
+- `.github/workflows/release.yml` runs **only** on pushes of `v*` tags (never on pull requests) in five isolated jobs:
+  1. `build-linux` (`contents: read`, no secrets): verifies the tag is on `origin/main` and matches `gram version`, builds the Linux x86-64 release tarball, and uploads the unsigned bundle.
+  2. `prepare-key-check` (`contents: read`, `environment: release`): signs a non-manifest key-check fixture with `GRAM_SIGNING_KEY` without running the packaged binary.
+  3. `verify-binary-key` (`contents: read`, no secrets, no `release` environment): runs the packaged `gram` binary in isolation to prove it holds the matching public key.
+  4. `sign-linux` (`contents: read`, `environment: release`): after `verify-binary-key` passes, signs the `gram-release-v2` manifest, embeds the public key in `install.sh`, and writes `SHA256SUMS` — never executing the packaged binary in the signing job.
+  5. `draft-release` (`contents: write`, no signing secret): creates or updates a **draft** GitHub Release with the signed assets. It refuses to overwrite an already-published release.
 
-Before it signs the bundle, `sign-release` proves the key matches the one in the binary it is about to release:
+Before the bundle is signed, `prepare-key-check` and `verify-binary-key` prove the key matches the one in the binary:
 
 1. `scripts/check-signing-key.sh sign` signs a fixture message with the secret key.
 2. `scripts/check-signing-key.sh verify` unpacks `gram` from the bundle, exactly as it ships, and runs `gram verify-signature` on that fixture. gram checks it with the public key compiled into it. This step has no secret in its environment.
@@ -65,6 +75,44 @@ GRAM_SIGNING_KEY="$(cat gram-release-key.pem)" scripts/sign-release.sh target/re
 ```
 
 `scripts/check-release-signature.sh` signs a throwaway file with a throwaway key it deletes. It checks the signing script, not the release.
+
+## Cutting a Linux release
+
+### One-time repository setup (maintainer)
+
+1. Generate the Ed25519 signing key pair offline on a trusted machine (`openssl genpkey` / `openssl pkey -pubout` above). Commit only `data/update-public-key`. Never commit the private key.
+2. In GitHub repository settings, create an environment named `release`, require maintainer review, and restrict deployment branches/tags to `v*` tags.
+3. Add the PEM private key as the `GRAM_SIGNING_KEY` secret inside the `release` environment.
+
+### Release procedure
+
+1. Bump `version` in workspace `Cargo.toml` (and `addon/VERSION` if the fcitx5 add-on changed), update `pkgver` in `packaging/arch/PKGBUILD`, and merge to `main`.
+2. Tag `main` with `v<version>` (matching `gram version`) and push the tag:
+   ```sh
+   git tag -a "v<version>" -m "Release v<version>"
+   git push origin "v<version>"
+   ```
+3. Approve the `release` environment jobs in `.github/workflows/release.yml` (`prepare-key-check`, then `sign-linux` after `verify-binary-key` passes). When `draft-release` finishes, inspect the **draft** GitHub Release (tarball, `.sha256`, `.manifest`, `.manifest.sig`, stamped `install.sh`, `SHA256SUMS`).
+4. Run the manual install / upgrade / `gram reset` smoke test on a clean Linux machine (see [`docs/acceptance-checklist.md`](acceptance-checklist.md)), then publish the GitHub Release.
+5. **AUR package (`packaging/arch/PKGBUILD`):** Arch's official `extra/gram` is an unrelated code editor that owns the `gram` package name, `/usr/bin/gram`, and `gram.svg`, so the PKGBUILD uses `pkgname=gram-writing-bin` (`conflicts=('gram')`, no `provides=('gram')`; confirm the final AUR name before first upload). It installs the published Linux x86-64 release bundle under `/usr/lib/gram` (with `/usr/bin/gram` symlinked there so Corrections find `lib/libonnxruntime.so.1.32.0` and `model.per-tensor.onnx`, and `/usr/lib/gram/.package-managed` disables the in-app self-updater so pacman owns upgrades; source distro builds can also pass `GRAM_DISABLE_SELF_UPDATE=1`). Once the GitHub Release is published, update checksums, regenerate `.SRCINFO`, test locally, and push to AUR:
+   ```sh
+   cd packaging/arch
+   updpkgsums
+   makepkg --printsrcinfo > .SRCINFO
+   makepkg -si
+   ```
+   After a fresh pacman install, start the user service and run Setup (`packaging/arch/gram-writing-bin.install` prints the same steps):
+   ```sh
+   systemctl --user enable --now gram.service
+   gram setup
+   ```
+   After a pacman upgrade, restart `gram.service` and `omarchy-fcitx5.service` (`systemctl --user restart gram.service omarchy-fcitx5.service`). Before removing the package with `pacman -R`, run `gram reset` to undo per-user setup changes.
+
+   The PKGBUILD installs the hicolor scalable, symbolic, and PNG icon paths packed into the release bundle (`share/icons/hicolor/{scalable,symbolic,16x16..512x512}/apps/`, matching `Icon=gram` in `gram.desktop`).
+
+### Other Linux formats (deferred)
+
+Evaluating an AppImage or Nix flake for non-Arch distributions is deferred until after the MVP Linux release. Bundling the pinned ONNX Runtime, Proofbird weights, and the host-loaded fcitx5 C++ add-on makes both non-trivial to package and verify cleanly.
 
 ## Install on click
 
