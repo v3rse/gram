@@ -39,8 +39,8 @@ The Local LLM and Rewrite provider tiers cap Correction output on providers that
 ```toml
 [rewrite]            # Settings → Rewrite; see rewrite.md
 provider = "local"   # the default; "openai", "google", "openrouter", "ollama", "llama_cpp", "anthropic" or "opencode"
-endpoint = ""        # empty (the default) uses the Provider's default endpoint
-model = ""           # empty by default; set the model name your Provider accepts
+endpoint = ""        # empty (the default) uses the Provider's default endpoint; "local" and "opencode" ignore it
+model = ""           # empty by default; set the model name your Provider accepts; "local" ignores it
 idle_minutes = 15    # local model only: unload it after this long unused; 0 never unloads
 ```
 
@@ -51,7 +51,7 @@ review = "Super+Shift+."
 rewrite = "Super+Alt+."
 ```
 
-`idle_minutes` applies to the local model that gram runs on your machine. It covers both the local Rewrite Provider (`provider = "local"`) and the Local LLM Correction engine (`[corrections] engine = "local_llm"`), whichever Rewrite Provider is chosen. Remote Providers ignore it.
+`idle_minutes` applies to the local model that gram runs on your machine. It covers both the local Rewrite Provider (`provider = "local"`) and the Local LLM Correction engine (`[corrections] engine = "local_llm"`), whichever Rewrite Provider is chosen. It does not unload a model on another server, such as a remote API or an Ollama or llama.cpp server you run yourself.
 
 Settings → Rewrite chooses the Provider, the endpoint and model name, and the idle-unload time. It also takes an API key for a Provider that needs one. The key is not written here. gram stores it in the system keyring, or, when no keyring is available, in a file only your user can read (`secrets`, mode `0600`, next to this file). `GRAM_<PROVIDER>_API_KEY` overrides that stored key. A key typed into this file is ignored.
 
