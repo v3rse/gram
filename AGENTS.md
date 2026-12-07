@@ -22,6 +22,7 @@ If `AGENTS.local.md` exists next to this file, read it too. It holds a maintaine
 
 - One issue, one short-lived branch, one small PR to `main`. The PR body says `Closes #N`.
 - Never push to `main` and never force-push a shared branch. CI must be green before merge.
+- Open the PR as a draft. Mark it ready and turn on auto-merge only after a review approves its latest commit; CI then decides the merge. Before marking it ready, post one comment on the PR that sums up the review: reviewer, rounds, verdict, blocking findings and their fixes, and deferred items. If the last fix was never reviewed, leave the PR as a draft for the maintainer.
 - Commits and PR titles carry no AI attribution: no `Co-Authored-By` trailers for agents and no "Generated with" lines. A squash merge takes its message from the PR title and the commit messages, never the PR description.
 - Every PR description ends with a **Who did the work** section. Name each role that happened (written, reviewed, fixed, proof, merged), the model, and the tool that ran it. Say so when a person did a step. Name only models and tools, never quotas, fallbacks or machine details. See `.github/pull_request_template.md`.
 
