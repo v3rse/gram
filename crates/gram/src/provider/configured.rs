@@ -5,6 +5,7 @@ use gram_core::{
     CorrectionEngine, DownloadOffer, DownloadProgress, DownloadStream, RewriteError, RewriteStream,
     Rewriter, Tone,
     logline::{DiagnosticLog, EventCode, Field, Flow, Level, Outcome, ProviderId},
+    platform::PlatformError,
 };
 use gram_shell::RewriteChoice;
 use reqwest::Client;
@@ -34,7 +35,7 @@ fn correction_token_limit(text: &str) -> usize {
 /// against the request's token cap, and some models cannot turn it off.
 const REASONING_HEADROOM: usize = 8_192;
 
-type Keys = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+type Keys = Arc<dyn Fn(&str) -> Result<Option<String>, PlatformError> + Send + Sync>;
 
 /// Reads the chosen Provider and model from the validated config snapshot for each new request.
 /// With no `[rewrite]` settings, the local Provider is the choice.
@@ -85,7 +86,7 @@ impl ConfiguredRewriter {
                 client: client(DEADLINE),
                 local,
             }),
-            keys: Arc::new(|variable| env::var(variable).ok()),
+            keys: Arc::new(|variable| Ok(env::var(variable).ok())),
             opencode_service: OpenCode::default_service_path(),
             log: DiagnosticLog::default(),
         }
@@ -101,6 +102,15 @@ impl ConfiguredRewriter {
         mut self,
         keys: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
     ) -> Self {
+        self.keys = Arc::new(move |variable| Ok(keys(variable)));
+        self
+    }
+
+    /// Reads keys through a fallible storage lookup.
+    pub fn with_key_lookup(
+        mut self,
+        keys: impl Fn(&str) -> Result<Option<String>, PlatformError> + Send + Sync + 'static,
+    ) -> Self {
         self.keys = Arc::new(keys);
         self
     }
@@ -112,7 +122,7 @@ impl ConfiguredRewriter {
     }
 
     fn key(&self, variable: &str, required: bool) -> Result<Option<String>, RewriteError> {
-        match (self.keys)(variable) {
+        match (self.keys)(variable).map_err(RewriteError::KeyStore)? {
             Some(key) if !key.trim().is_empty() => Ok(Some(key)),
             _ if !required => Ok(None),
             _ => Err(RewriteError::Auth),

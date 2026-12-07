@@ -164,7 +164,7 @@ fn place(
     digest: &str,
 ) -> PlatformResult<()> {
     let root = unpack(&tools.tar, archive, stage)?;
-    if !tree_matches(&root, &build.version) {
+    if !tree_matches(&root, &build.version, &build.target) {
         return Err(PlatformError::Unavailable);
     }
     fs::write(root.join(ARCHIVE_MARKER), format!("{digest}\n"))
@@ -172,7 +172,9 @@ fn place(
 
     let dest = versions.join(&build.version);
     if fs::symlink_metadata(&dest).is_ok() {
-        if tree_matches(&dest, &build.version) && marker(&dest).as_deref() == Some(digest) {
+        if tree_matches(&dest, &build.version, &build.target)
+            && marker(&dest).as_deref() == Some(digest)
+        {
             return Ok(());
         }
         if protected(versions, &build.version) {
@@ -228,11 +230,16 @@ fn marker(tree: &Path) -> Option<String> {
     )
 }
 
-fn tree_matches(root: &Path, version: &str) -> bool {
+fn tree_matches(root: &Path, version: &str, target: &str) -> bool {
     let installed = fs::read_to_string(root.join("VERSION"))
         .map(|text| text.trim().to_owned())
         .unwrap_or_default();
+    let installed_target = fs::read_to_string(root.join("TARGET"))
+        .map(|text| text.trim().to_owned())
+        .unwrap_or_default();
     installed == version
+        && installed_target == target
+        && gram_core::target_name(&installed_target).as_deref() == Some(target)
         && root.join("gram").is_file()
         && root.join("lib/libgramaddon.so").is_file()
 }

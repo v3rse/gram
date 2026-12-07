@@ -127,6 +127,21 @@ Logs go to `target/acceptance-logs/<check>.log`. The run covers `check-placement
 
 Run `gram settings`. On the **Always-on** page, turn Always-on on. Keep the pause at `700` ms. This writes `enabled = true` under `[always_on]` in `~/.config/gram/config.toml`, and gram applies it at once.
 
+### 0.5 Tray icon (#4, #80)
+
+`check-settings.sh` tests the menu with no panel. This step checks the icon in your own bar.
+
+- [ ] **0.5 Tray icon**
+  1. Look for a filled Pixel Orb in the bar's foreground colour. Point at it. The tooltip says `gram is active`. If sounds start muted, choose **Unmute sounds** first.
+  2. Choose **Mute sounds**. The orb becomes hollow and keeps the bar's foreground colour. The tooltip says `gram is active, sounds muted`. Choose **Unmute sounds** and make sure that the filled orb returns.
+  3. Click the icon. Pass: Settings opens. Close it.
+  4. Restart the bar. Pass: the icon comes back.
+  5. Choose **Quit gram**. Wait 5 seconds and run `systemctl --user is-active gram.service`. Pass: it prints `inactive`.
+  6. Run `systemctl --user start gram` before you go on.
+  7. If you see a failing Setup check during this run, look for an exclamation point beside the orb in the same foreground colour. The tooltip says `gram needs setup`, even with sounds muted. Record whether you saw this state.
+
+  **Result:** ______ **Notes:** ______
+
 ---
 
 ## 1. GTK and Qt apps

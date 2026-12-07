@@ -31,6 +31,7 @@ hash_of() {
 }
 
 version=
+target=
 binary=
 addon=
 runtime=
@@ -43,9 +44,8 @@ desktop=$repo/data/gram.desktop
 unit=$repo/data/gram.service
 license=$repo/LICENSE
 addon_descriptor=$repo/data/gram-addon.conf.in
-icon_svg=$repo/assets/icon/gram.svg
-icon_symbolic=$repo/assets/icon/gram-symbolic.svg
-icon_hicolor=$repo/assets/icon/hicolor
+icon_dir=$repo/assets/icon
+SYMBOLIC_ICONS='gram-symbolic gram-muted-symbolic gram-needs-setup-symbolic'
 ICON_SIZES='16 22 24 32 48 64 128 256 512'
 out=
 fixture=0
@@ -55,6 +55,10 @@ while [ $# -gt 0 ]; do
     case $1 in
         --version)
             version=$2
+            shift 2
+            ;;
+        --target)
+            target=$2
             shift 2
             ;;
         --binary)
@@ -144,8 +148,13 @@ if [ -n "$binary" ] && [ -f "$binary" ]; then
     case $reported in
         ''|*[!0-9A-Za-z._+-]*) reported= ;;
     esac
+    reported_target=$("$binary" target 2>/dev/null | awk 'NR==1 { print $1 }' || true)
+    case $reported_target in
+        ''|[!a-z0-9]*|*[!a-z0-9_-]*) reported_target= ;;
+    esac
 else
     reported=
+    reported_target=
 fi
 if [ -n "$version" ] && [ -n "$reported" ] && [ "$version" != "$reported" ]; then
     die "The bundle version $version does not match the binary's version $reported."
@@ -154,17 +163,29 @@ version=${version:-$reported}
 if [ -z "$version" ]; then
     die "Pass --version, or a gram binary that prints its version. The bundle does not assume 0.1.0."
 fi
+if [ -n "$target" ] && [ -n "$reported_target" ] && [ "$target" != "$reported_target" ]; then
+    die "The bundle target $target does not match the binary's target $reported_target."
+fi
+target=${target:-${reported_target:-x86_64-unknown-linux-gnu}}
 case $version in
     *[!0-9A-Za-z._+-]*) die "The bundle version is not safe to use in a file name or a URL." ;;
 esac
+case $target in
+    ''|[!a-z0-9]*|*[!a-z0-9_-]*) die "The bundle target is not valid: $target" ;;
+esac
+[ "${#target}" -le 64 ] || die "The bundle target is too long: $target"
 
-for need in "$binary" "$addon" "$runtime" "$weights" "$onnx_license" "$onnx_notices" "$notice" "$desktop" "$unit" "$license" "$addon_descriptor" "$icon_svg" "$icon_symbolic"; do
+for need in "$binary" "$addon" "$runtime" "$weights" "$onnx_license" "$onnx_notices" "$notice" "$desktop" "$unit" "$license" "$addon_descriptor" "$icon_dir/gram.svg"; do
     if [ -z "$need" ] || [ ! -f "$need" ]; then
         die "Release input is missing: ${need:-"(not set)"}"
     fi
 done
+for icon in $SYMBOLIC_ICONS; do
+    need=$icon_dir/$icon.svg
+    [ -f "$need" ] || die "Release input is missing: $need"
+done
 for size in $ICON_SIZES; do
-    need=$icon_hicolor/${size}x${size}/apps/gram.png
+    need=$icon_dir/hicolor/${size}x${size}/apps/gram.png
     if [ ! -f "$need" ]; then
         die "Release input is missing: $need"
     fi
@@ -184,7 +205,7 @@ else
     runtime_hash=$(hash_of "$runtime")
 fi
 
-name=gram-$version-x86_64-unknown-linux-gnu
+name=gram-$version-$target
 work=$out/work
 rm -rf "$work"
 stage=$work/$name
@@ -201,16 +222,19 @@ cp "$unit" "$stage/share/gram.service"
 cp "$notice" "$stage/share/NOTICE"
 cp "$license" "$stage/share/LICENSE"
 cp "$addon_descriptor" "$stage/share/gram-addon.conf.in"
-cp "$icon_svg" "$stage/share/icons/hicolor/scalable/apps/gram.svg"
-cp "$icon_symbolic" "$stage/share/icons/hicolor/symbolic/apps/gram-symbolic.svg"
+cp "$icon_dir/gram.svg" "$stage/share/icons/hicolor/scalable/apps/gram.svg"
+for icon in $SYMBOLIC_ICONS; do
+    cp "$icon_dir/$icon.svg" "$stage/share/icons/hicolor/symbolic/apps/"
+done
 for size in $ICON_SIZES; do
     mkdir -p "$stage/share/icons/hicolor/${size}x${size}/apps"
-    cp "$icon_hicolor/${size}x${size}/apps/gram.png" \
+    cp "$icon_dir/hicolor/${size}x${size}/apps/gram.png" \
         "$stage/share/icons/hicolor/${size}x${size}/apps/gram.png"
 done
 cp "$onnx_license" "$stage/share/onnxruntime/LICENSE"
 cp "$onnx_notices" "$stage/share/onnxruntime/ThirdPartyNotices.txt"
 printf '%s\n' "$version" > "$stage/VERSION"
+printf '%s\n' "$target" > "$stage/TARGET"
 if [ -n "$licenses" ]; then
     cp "$licenses" "$stage/share/THIRD_PARTY_LICENSES.txt"
 else

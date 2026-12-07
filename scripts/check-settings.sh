@@ -452,4 +452,37 @@ wait_until 'the launcher entry to open Settings' windows_are 1
 pass 'The launcher entry (private XDG_DATA_HOME) opens Settings'
 
 kill -0 "$gram_pid" || fail 'The daemon stopped.'
+
+# 8. The tray. This session has no panel, so the item waits on the private bus and this script
+# reads and clicks its menu as a panel would. Item IDs are positions in the menu.
+tray=org.kde.StatusNotifierItem-$gram_pid-1
+tray_label() {
+    gdbus call --session --dest "$tray" --object-path /MenuBar \
+        --method com.canonical.dbusmenu.GetProperty "$1" label
+}
+tray_is() { [[ $(tray_label "$1") == *"'$2"*"'"* ]]; }
+tray_click() {
+    gdbus call --session --dest "$tray" --object-path /MenuBar \
+        --method com.canonical.dbusmenu.Event "$1" clicked '<0>' 0 >/dev/null
+}
+ps_hyprctl dispatch "hl.dsp.window.close({ window = \"address:$(window_address)\" })" >/dev/null
+wait_until 'the window to close' windows_are 0
+tray_is 1 'Open Settings' || fail "The first tray item is $(tray_label 1)."
+tray_click 1
+wait_until 'the tray to open Settings' windows_are 1
+tray_is 3 'Mute sounds' || fail "The sounds item is $(tray_label 3)."
+tray_click 3
+wait_until 'the tray to mute sounds' config_has '^sounds = false$'
+wait_until 'the tray to offer Unmute' tray_is 3 'Unmute sounds'
+tray_is 2 'Always-on' || fail "The Always-on item is $(tray_label 2)."
+tray_click 2
+wait_until 'the tray to turn Always-on on' config_has '^enabled = true$'
+pass 'With no panel running, the tray menu opens Settings, mutes sounds and turns Always-on on'
+tray_is 5 'Quit gram' || fail "The last tray item is $(tray_label 5)."
+tray_click 5
+status=0
+timeout 10 tail --pid="$gram_pid" -f /dev/null || fail 'Quit did not stop the daemon within 10 s.'
+wait "$gram_pid" || status=$?
+((status == 0)) || fail "Quit ended the daemon with status $status, so systemd would restart it."
+pass 'Quit in the tray ends the daemon with success'
 printf 'All Settings checks passed.\n'

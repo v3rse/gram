@@ -16,8 +16,8 @@ use std::pin::Pin;
 
 use futures::{FutureExt, future::BoxFuture};
 use gram_core::{
-    AnnouncedRelease, Chord, Clock, Command, Config, Core, Trigger, UpdateFeed, UpdateReport,
-    file_sha256, manifest_bytes,
+    AnnouncedRelease, Chord, Clock, Command, Config, Core, ReleaseError, Trigger, UpdateFeed,
+    UpdateReport, file_sha256, manifest_bytes,
     platform::PlatformError,
     testing::{FakeClock, FakeCorrector, FakeField, FakePlatformAdapter},
     verify_manifest,
@@ -25,6 +25,8 @@ use gram_core::{
 use sha2::{Digest, Sha256};
 
 const SECRET: [u8; 32] = [7; 32];
+const TARGET: &str = "x86_64-unknown-linux-gnu";
+const OTHER_TARGET: &str = "aarch64-apple-darwin";
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 fn public_key() -> [u8; 32] {
@@ -54,14 +56,19 @@ fn sign(manifest: &[u8]) -> Vec<u8> {
         .to_vec()
 }
 
-/// A signed manifest for `version` and `sha`, pointing at `archive` on the feed.
-fn announce(version: &str, sha: &str, archive: &Path) -> AnnouncedRelease {
-    let manifest = manifest_bytes(version, sha);
+/// A signed manifest for `version`, `target`, and `sha`, pointing at `archive` on the feed.
+fn announce_for(version: &str, target: &str, sha: &str, archive: &Path) -> AnnouncedRelease {
+    let manifest = manifest_bytes(version, target, sha);
     AnnouncedRelease {
         signature: sign(&manifest),
         manifest,
         archive: archive.display().to_string(),
     }
+}
+
+/// A signed manifest for `version` and `sha` on the default test target.
+fn announce(version: &str, sha: &str, archive: &Path) -> AnnouncedRelease {
+    announce_for(version, TARGET, sha, archive)
 }
 
 /// The stub plays the daemon's feed: it hands out the announcement, and its
@@ -157,7 +164,7 @@ fn open_as(
     let feed = Feed::new(release);
     let reports = Arc::new(Mutex::new(Vec::new()));
     let mut core = Core::new(adapter.clone(), FakeCorrector::new([]), clock.clone())
-        .with_updates(current, public_key(), feed.clone())
+        .with_updates(current, TARGET, public_key(), feed.clone())
         .restore_update_check(restored);
     let heard = reports.clone();
     core.on_update(move |report| heard.lock().unwrap().push(report));
@@ -335,11 +342,134 @@ fn the_version_comes_from_the_signed_manifest_and_nothing_else() {
 
     // The signature covers the manifest bytes. Editing the version breaks it.
     let mut relabelled = announce("0.1.0", &old_sha, &old);
-    relabelled.manifest = manifest_bytes("9.9.9", &old_sha);
+    relabelled.manifest = manifest_bytes("9.9.9", TARGET, &old_sha);
     let (rig, mut core, inbox) = open(Some(relabelled));
     let mut run = std::pin::pin!(core.run(inbox, |_| {}));
     step(&mut run);
     assert_eq!(*rig.reports.lock().unwrap(), [UpdateReport::Rejected]);
+}
+
+#[test]
+fn a_manifest_for_another_platform_is_rejected_before_anything_is_downloaded() {
+    let dir = scratch("wrong-target");
+    let (path, sha) = archive(&dir, "0.2.0");
+    let other_platform = announce_for("0.2.0", OTHER_TARGET, &sha, &path);
+
+    assert_eq!(
+        verify_manifest(
+            &public_key(),
+            TARGET,
+            &other_platform.manifest,
+            &other_platform.signature,
+        ),
+        Err(ReleaseError::WrongTarget)
+    );
+
+    let (rig, mut core, inbox) = open(Some(other_platform));
+    let mut run = std::pin::pin!(core.run(inbox, |_| {}));
+    step(&mut run);
+    assert_eq!(*rig.reports.lock().unwrap(), [UpdateReport::Rejected]);
+    assert_eq!(
+        rig.feed.downloads(),
+        0,
+        "a manifest for another platform fetches nothing"
+    );
+
+    // Editing the target line in a validly signed manifest breaks the signature.
+    let mut relabelled = announce_for("0.2.0", OTHER_TARGET, &sha, &path);
+    relabelled.manifest = manifest_bytes("0.2.0", TARGET, &sha);
+    assert_eq!(
+        verify_manifest(
+            &public_key(),
+            TARGET,
+            &relabelled.manifest,
+            &relabelled.signature,
+        ),
+        Err(ReleaseError::BadSignature)
+    );
+    let (rig, mut core, inbox) = open(Some(relabelled));
+    let mut run = std::pin::pin!(core.run(inbox, |_| {}));
+    step(&mut run);
+    assert_eq!(*rig.reports.lock().unwrap(), [UpdateReport::Rejected]);
+    assert_eq!(rig.feed.downloads(), 0);
+}
+
+#[test]
+fn an_old_v1_manifest_is_refused_even_when_validly_signed() {
+    let dir = scratch("old-v1");
+    let (path, sha) = archive(&dir, "0.2.0");
+    let v1_manifest = format!("gram-release-v1\n0.2.0\n{sha}\n").into_bytes();
+    let v1_release = AnnouncedRelease {
+        signature: sign(&v1_manifest),
+        manifest: v1_manifest.clone(),
+        archive: path.display().to_string(),
+    };
+
+    assert_eq!(
+        verify_manifest(&public_key(), TARGET, &v1_manifest, &v1_release.signature),
+        Err(ReleaseError::BadManifest)
+    );
+
+    let (rig, mut core, inbox) = open(Some(v1_release));
+    let mut run = std::pin::pin!(core.run(inbox, |_| {}));
+    step(&mut run);
+    assert_eq!(*rig.reports.lock().unwrap(), [UpdateReport::Rejected]);
+    assert_eq!(
+        rig.feed.downloads(),
+        0,
+        "an old v1 manifest without a target is refused without downloading"
+    );
+}
+
+#[test]
+fn signature_is_checked_before_manifest_parsing_or_target_check() {
+    let sha = "ab".repeat(32);
+    let wrong_target = manifest_bytes("0.2.0", OTHER_TARGET, &sha);
+    let v1_manifest = format!("gram-release-v1\n0.2.0\n{sha}\n").into_bytes();
+    let bad_sig = vec![0_u8; 64];
+
+    assert_eq!(
+        verify_manifest(&public_key(), TARGET, &wrong_target, &bad_sig),
+        Err(ReleaseError::BadSignature)
+    );
+    assert_eq!(
+        verify_manifest(&public_key(), TARGET, &v1_manifest, &bad_sig),
+        Err(ReleaseError::BadSignature)
+    );
+    assert_eq!(
+        verify_manifest(&public_key(), TARGET, b"garbage", &[1, 2, 3]),
+        Err(ReleaseError::Unsigned)
+    );
+
+    // Fail closed if expected_target is empty or malformed.
+    let valid = manifest_bytes("0.2.0", TARGET, &sha);
+    let sig = sign(&valid);
+    assert_eq!(
+        verify_manifest(&public_key(), "", &valid, &sig),
+        Err(ReleaseError::WrongTarget)
+    );
+    assert_eq!(
+        verify_manifest(&public_key(), "../evil", &valid, &sig),
+        Err(ReleaseError::WrongTarget)
+    );
+}
+
+#[test]
+fn downgrade_manifests_for_the_matching_target_are_not_offered() {
+    let dir = scratch("downgrade");
+    for candidate in ["0.0.9", "0.1.0", "0.1.0-rc1"] {
+        let (path, sha) = archive(&dir, candidate);
+        let (rig, mut core, inbox) =
+            open_as("0.1.0", Some(announce(candidate, &sha, &path)), false);
+        let mut run = std::pin::pin!(core.run(inbox, |_| {}));
+        step(&mut run);
+        assert_eq!(
+            *rig.reports.lock().unwrap(),
+            [UpdateReport::None],
+            "downgrade or equal version {candidate} must not be offered"
+        );
+        assert_eq!(rig.feed.downloads(), 0);
+    }
 }
 
 #[test]
@@ -586,33 +716,47 @@ fn a_manifest_signed_by_openssl_verifies_and_only_the_canonical_form_is_accepted
         assert!(status.success());
         fs::read(&sig_path).unwrap()
     };
-    let manifest = manifest_bytes("0.2.0", &sha);
+    let manifest = manifest_bytes("0.2.0", TARGET, &sha);
     assert_eq!(
         manifest,
-        format!("gram-release-v1\n0.2.0\n{sha}\n").into_bytes()
+        format!("gram-release-v2\n0.2.0\n{TARGET}\n{sha}\n").into_bytes()
     );
     let signature = sign_with_openssl(&manifest);
     assert_eq!(signature.len(), 64);
-    let verified = verify_manifest(&public, &manifest, &signature).unwrap();
+    let verified = verify_manifest(&public, TARGET, &manifest, &signature).unwrap();
     assert_eq!(verified.version, "0.2.0");
+    assert_eq!(verified.target, TARGET);
     assert_eq!(verified.sha256_hex, sha);
+    assert_eq!(
+        verify_manifest(&public, OTHER_TARGET, &manifest, &signature),
+        Err(ReleaseError::WrongTarget)
+    );
     let mut bad = signature.clone();
     bad[1] ^= 0xff;
-    assert!(verify_manifest(&public, &manifest, &bad).is_err());
+    assert_eq!(
+        verify_manifest(&public, TARGET, &manifest, &bad),
+        Err(ReleaseError::BadSignature)
+    );
 
-    // A validly signed message that is not a manifest is still refused.
+    // A validly signed message that is not a canonical v2 manifest is still refused.
     for text in [
-        format!("gram-release-v1\n0.2.0\n{sha}\nextra\n"),
-        format!("gram-release-v1\n0.2.0\n{sha}"),
-        format!("other-domain\n0.2.0\n{sha}\n"),
-        format!("gram-release-v1\n../0.2.0\n{sha}\n"),
-        format!("gram-release-v1\nv0.2.0\n{sha}\n"),
-        format!("gram-release-v1\n0.2.0\n{}\n", sha.to_uppercase()),
-        "gram-release-v1\n0.2.0\nabc\n".to_owned(),
+        format!("gram-release-v1\n0.2.0\n{sha}\n"),
+        format!("gram-release-v2\n0.2.0\n{sha}\n"),
+        format!("gram-release-v2\n0.2.0\n{TARGET}\n{sha}\nextra\n"),
+        format!("gram-release-v2\n0.2.0\n{TARGET}\n{sha}"),
+        format!("other-domain\n0.2.0\n{TARGET}\n{sha}\n"),
+        format!("gram-release-v2\n../0.2.0\n{TARGET}\n{sha}\n"),
+        format!("gram-release-v2\nv0.2.0\n{TARGET}\n{sha}\n"),
+        format!("gram-release-v2\n0.2.0\n../{TARGET}\n{sha}\n"),
+        format!("gram-release-v2\n0.2.0\n{}\n{sha}\n", TARGET.to_uppercase()),
+        format!("gram-release-v2\n0.2.0\n\n{sha}\n"),
+        format!("gram-release-v2\n0.2.0\n{TARGET}\n{}\n", sha.to_uppercase()),
+        format!("gram-release-v2\n0.2.0\n{TARGET}\nabc\n"),
     ] {
         let signed = sign_with_openssl(text.as_bytes());
-        assert!(
-            verify_manifest(&public, text.as_bytes(), &signed).is_err(),
+        assert_eq!(
+            verify_manifest(&public, TARGET, text.as_bytes(), &signed),
+            Err(ReleaseError::BadManifest),
             "{text:?}"
         );
     }

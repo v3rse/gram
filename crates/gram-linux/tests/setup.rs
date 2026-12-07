@@ -13,7 +13,7 @@ use std::{
 use gram_core::{AppRestart, SetupMode, platform::SetupStatus, run_setup, setup::StepState};
 use gram_linux::{
     Accept, ChangeKind, Consent, CorrectionAssetHandler, Decline, LiveBind, OmarchySetup,
-    OpenWindow, PlannedChange, SetupAdapter, SetupDirs, SetupHost, TerminalConsent,
+    OpenWindow, PlannedChange, SetupAdapter, SetupDirs, SetupHost, SystemInstall, TerminalConsent,
     apps_needing_restart, expected_addon_version, focus_needs_restart, purge_kept_data,
 };
 
@@ -3842,6 +3842,108 @@ async fn reset_keeps_a_password_manager_override_without_a_gram_record() {
     .unwrap();
 
     assert_reset_keeps(&home, &user).await;
+}
+
+#[tokio::test]
+async fn system_install_satisfies_input_method_and_binds_keys_to_system_binary() {
+    let mut home = home_with(HostOptions {
+        omarchy: true,
+        library: false,
+        release_addon: true,
+        release_after_reload: false,
+    });
+    let sys_root = home._root.0.join("usr");
+    let sys_bin = sys_root.join("bin/gram");
+    let sys_addon_so = sys_root.join("lib/fcitx5/libgramaddon.so");
+    let sys_addon_conf = sys_root.join("share/fcitx5/addon/gram.conf");
+    fs::create_dir_all(sys_bin.parent().unwrap()).unwrap();
+    fs::create_dir_all(sys_addon_so.parent().unwrap()).unwrap();
+    fs::create_dir_all(sys_addon_conf.parent().unwrap()).unwrap();
+    fs::write(&sys_bin, b"bin").unwrap();
+    fs::write(&sys_addon_so, b"addon").unwrap();
+    fs::write(
+        &sys_addon_conf,
+        include_str!("../../../data/gram-addon.conf.in").replace("@LIBRARY@", "libgramaddon"),
+    )
+    .unwrap();
+
+    home.setup = home.setup.with_system_install(SystemInstall {
+        root: sys_root.join("lib/gram"),
+        binary: sys_bin.clone(),
+        addon_library: sys_addon_so.with_extension(""),
+        addon_conf: sys_addon_conf,
+    });
+    assert_eq!(
+        home.setup.install_path_display(),
+        sys_root.join("lib/gram").display().to_string()
+    );
+
+    // Fix input-method: system gram.conf is already valid, so no user override is written.
+    home.setup
+        .fix("input-method", &mut Accept)
+        .await
+        .expect("input-method fix succeeds for system install");
+    assert!(
+        !home.data.join("fcitx5/addon/gram.conf").exists(),
+        "system descriptor already satisfies fcitx5; Setup must not shadow it"
+    );
+    assert_eq!(
+        home.setup.check("input-method").await.unwrap(),
+        SetupStatus::Ready { warning: None }
+    );
+
+    // Fix keys: Hyprland gram.lua binds shortcuts to the system binary, not missing versions/current.
+    home.setup
+        .fix("keys", &mut Accept)
+        .await
+        .expect("keys fix succeeds for system install");
+    let lua = fs::read_to_string(home.config.join("hypr/gram.lua")).unwrap();
+    assert!(
+        lua.contains(&sys_bin.display().to_string()),
+        "hypr/gram.lua must point at the system binary:\n{lua}"
+    );
+    assert!(
+        !lua.contains("versions/current"),
+        "hypr/gram.lua must not point at a missing per-user versions/current path:\n{lua}"
+    );
+    assert_eq!(
+        home.setup.check("keys").await.unwrap(),
+        SetupStatus::Ready { warning: None }
+    );
+}
+
+#[tokio::test]
+async fn reset_stops_daemon_on_system_install_without_user_unit() {
+    let mut home = home_with(HostOptions {
+        omarchy: true,
+        library: false,
+        release_addon: true,
+        release_after_reload: false,
+    });
+    let sys_root = home._root.0.join("usr");
+    home.setup = home.setup.with_system_install(SystemInstall {
+        root: sys_root.join("lib/gram"),
+        binary: sys_root.join("bin/gram"),
+        addon_library: sys_root.join("lib/fcitx5/libgramaddon"),
+        addon_conf: sys_root.join("share/fcitx5/addon/gram.conf"),
+    });
+    // System install has no user `~/.config/systemd/user/gram.service`, only the enabled wants link.
+    let wants = home
+        .config
+        .join("systemd/user/graphical-session.target.wants/gram.service");
+    fs::create_dir_all(wants.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink("/usr/lib/systemd/user/gram.service", &wants).unwrap();
+
+    home.setup
+        .reset("input-method", &mut Accept)
+        .await
+        .expect("reset succeeds on system install");
+    let log = events_after(&home);
+    assert!(
+        log.iter().any(|event| event == "stop-daemon"),
+        "reset must stop gram.service on a system install: {log:?}"
+    );
+    assert!(!wants.exists(), "wants link should be removed");
 }
 
 fn events_after(home: &Home) -> Vec<String> {

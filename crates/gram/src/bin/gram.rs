@@ -33,6 +33,10 @@ fn main() -> ExitCode {
             println!("{}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
+        [command] if command == "target" => {
+            println!("{}", gram::release_key::BUILD_TARGET);
+            Ok(())
+        }
         [command, message, signature] if command == "verify-signature" => {
             verify_signature(message, signature)
         }
@@ -48,9 +52,13 @@ fn main() -> ExitCode {
 }
 
 #[cfg(target_os = "linux")]
-#[tokio::main]
-async fn run_desktop(args: &[OsString]) -> Result<(), String> {
-    daemon::run(args).await
+fn run_desktop(args: &[OsString]) -> Result<(), String> {
+    let runtime =
+        tokio::runtime::Runtime::new().map_err(|error| format!("Cannot start gram: {error}"))?;
+    let result = runtime.block_on(daemon::run(args));
+    // A Setup prompt holds a blocking thread for up to five minutes. Quit does not wait for it.
+    runtime.shutdown_timeout(std::time::Duration::from_secs(2));
+    result
 }
 
 #[cfg(target_os = "macos")]

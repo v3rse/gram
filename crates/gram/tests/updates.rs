@@ -6,8 +6,11 @@ use std::{
     fs, os::unix::fs::PermissionsExt, path::PathBuf, process::Command, sync::Arc, time::Duration,
 };
 
-use gram::updates::{ReleaseClient, addon_mismatch, public_key};
-use gram_core::{UpdateFeed, manifest_bytes, verify_manifest};
+use gram::updates::{
+    CURRENT_TARGET, PACKAGE_MANAGED_MARKER, ReleaseClient, addon_mismatch, bundle_suffix,
+    public_key, self_update_allowed,
+};
+use gram_core::{ReleaseError, UpdateFeed, manifest_bytes, verify_manifest};
 use sha2::{Digest, Sha256};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -121,7 +124,7 @@ async fn a_stub_release_server_offers_a_signed_manifest_and_streams_the_archive(
             .unwrap()
             .success()
     );
-    let manifest = manifest_bytes("0.2.0", &sha);
+    let manifest = manifest_bytes("0.2.0", CURRENT_TARGET, &sha);
     let message = dir.join("manifest");
     fs::write(&message, &manifest).unwrap();
     let sig = dir.join("manifest.sig");
@@ -156,9 +159,9 @@ async fn a_stub_release_server_offers_a_signed_manifest_and_streams_the_archive(
     let (url, port) = serve(files.clone()).await;
     let index = format!(
         r#"{{"tag_name":"v9.9.9","assets":[
-            {{"name":"gram-0.2.0-x86_64-unknown-linux-gnu.tar.gz","browser_download_url":"http://127.0.0.1:{port}/bundle"}},
-            {{"name":"gram-0.2.0-x86_64-unknown-linux-gnu.tar.gz.manifest","browser_download_url":"http://127.0.0.1:{port}/bundle.manifest"}},
-            {{"name":"gram-0.2.0-x86_64-unknown-linux-gnu.tar.gz.manifest.sig","browser_download_url":"http://127.0.0.1:{port}/bundle.manifest.sig"}}
+            {{"name":"gram-0.2.0-{CURRENT_TARGET}.tar.gz","browser_download_url":"http://127.0.0.1:{port}/bundle"}},
+            {{"name":"gram-0.2.0-{CURRENT_TARGET}.tar.gz.manifest","browser_download_url":"http://127.0.0.1:{port}/bundle.manifest"}},
+            {{"name":"gram-0.2.0-{CURRENT_TARGET}.tar.gz.manifest.sig","browser_download_url":"http://127.0.0.1:{port}/bundle.manifest.sig"}}
         ]}}"#
     );
     files
@@ -178,10 +181,25 @@ async fn a_stub_release_server_offers_a_signed_manifest_and_streams_the_archive(
     assert!(download.join("unrelated").exists());
 
     let release = client.latest().await.expect("the stub release");
-    let verified = verify_manifest(&public, &release.manifest, &release.signature)
-        .expect("the stub signature");
+    let verified = verify_manifest(
+        &public,
+        CURRENT_TARGET,
+        &release.manifest,
+        &release.signature,
+    )
+    .expect("the stub signature");
     assert_eq!(verified.version, "0.2.0");
+    assert_eq!(verified.target, CURRENT_TARGET);
     assert_eq!(verified.sha256_hex, sha);
+    assert_eq!(
+        verify_manifest(
+            &public,
+            "aarch64-apple-darwin",
+            &release.manifest,
+            &release.signature
+        ),
+        Err(ReleaseError::WrongTarget)
+    );
     assert!(
         fs::read_dir(&download)
             .unwrap()
@@ -433,6 +451,81 @@ async fn a_release_hop_must_succeed_stay_small_and_finish_in_time() {
     );
 }
 
+#[tokio::test]
+async fn release_client_selects_the_bundle_for_its_target_from_multi_platform_assets() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("updates-targets-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+
+    assert!(bundle_suffix(CURRENT_TARGET).is_some());
+    assert!(bundle_suffix("").is_none());
+    assert!(bundle_suffix("../evil").is_none());
+    assert!(bundle_suffix("X86_64-UNKNOWN-LINUX-GNU").is_none());
+    assert!(
+        ReleaseClient::open_loopback_for_target(
+            "http://127.0.0.1:9/releases/latest",
+            dir.join("bad-target"),
+            "../evil",
+        )
+        .is_none()
+    );
+
+    let linux_x64_sha = "11".repeat(32);
+    let linux_arm64_sha = "22".repeat(32);
+    let linux_x64_manifest = manifest_bytes("0.3.0", "x86_64-unknown-linux-gnu", &linux_x64_sha);
+    let linux_arm64_manifest =
+        manifest_bytes("0.3.0", "aarch64-unknown-linux-gnu", &linux_arm64_sha);
+    let sig = vec![0xaa; 64];
+
+    let files: Files = Arc::new(Mutex::new(vec![
+        ("/x64.manifest".to_owned(), linux_x64_manifest.clone()),
+        ("/x64.manifest.sig".to_owned(), sig.clone()),
+        ("/arm64.manifest".to_owned(), linux_arm64_manifest.clone()),
+        ("/arm64.manifest.sig".to_owned(), sig),
+    ]));
+    let (url, port) = serve(files.clone()).await;
+    let index = format!(
+        r#"{{"tag_name":"v0.3.0","assets":[
+            {{"name":"gram-0.3.0-x86_64-unknown-linux-gnu.tar.gz","browser_download_url":"http://127.0.0.1:{port}/x64.tar.gz"}},
+            {{"name":"gram-0.3.0-x86_64-unknown-linux-gnu.tar.gz.manifest","browser_download_url":"http://127.0.0.1:{port}/x64.manifest"}},
+            {{"name":"gram-0.3.0-x86_64-unknown-linux-gnu.tar.gz.manifest.sig","browser_download_url":"http://127.0.0.1:{port}/x64.manifest.sig"}},
+            {{"name":"gram-0.3.0-aarch64-unknown-linux-gnu.tar.gz","browser_download_url":"http://127.0.0.1:{port}/arm64.tar.gz"}},
+            {{"name":"gram-0.3.0-aarch64-unknown-linux-gnu.tar.gz.manifest","browser_download_url":"http://127.0.0.1:{port}/arm64.manifest"}},
+            {{"name":"gram-0.3.0-aarch64-unknown-linux-gnu.tar.gz.manifest.sig","browser_download_url":"http://127.0.0.1:{port}/arm64.manifest.sig"}}
+        ]}}"#
+    );
+    files
+        .lock()
+        .await
+        .insert(0, ("/releases/latest".into(), index.into_bytes()));
+
+    let x64_client =
+        ReleaseClient::open_loopback_for_target(&url, dir.join("x64"), "x86_64-unknown-linux-gnu")
+            .unwrap();
+    let x64_release = x64_client.latest().await.unwrap();
+    assert_eq!(x64_release.manifest, linux_x64_manifest);
+    assert!(x64_release.archive.ends_with("/x64.tar.gz"));
+
+    let arm64_client = ReleaseClient::open_loopback_for_target(
+        &url,
+        dir.join("arm64"),
+        "aarch64-unknown-linux-gnu",
+    )
+    .unwrap();
+    let arm64_release = arm64_client.latest().await.unwrap();
+    assert_eq!(arm64_release.manifest, linux_arm64_manifest);
+    assert!(arm64_release.archive.ends_with("/arm64.tar.gz"));
+
+    let macos_client =
+        ReleaseClient::open_loopback_for_target(&url, dir.join("macos"), "aarch64-apple-darwin")
+            .unwrap();
+    assert!(
+        macos_client.latest().await.is_none(),
+        "a release without an asset for this target must not fall back to another target"
+    );
+}
+
 #[test]
 fn a_recorded_check_is_not_due_again_until_a_day_has_passed() {
     use std::time::{Duration, SystemTime};
@@ -453,4 +546,39 @@ fn a_recorded_check_is_not_due_again_until_a_day_has_passed() {
             .is_none()
     );
     assert!(gram::updates::restored_check(&dir.join("missing"), earlier, mono).is_none());
+}
+
+#[test]
+fn self_update_is_disabled_when_package_managed_marker_sits_beside_binary() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("updates-pkg-managed-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let user_dir = dir.join("user");
+    let sys_dir = dir.join("sys");
+    fs::create_dir_all(&user_dir).unwrap();
+    fs::create_dir_all(&sys_dir).unwrap();
+    let user_bin = user_dir.join("gram");
+    let sys_bin = sys_dir.join("gram");
+    fs::write(&user_bin, b"bin").unwrap();
+    fs::write(&sys_bin, b"bin").unwrap();
+    fs::write(sys_dir.join(PACKAGE_MANAGED_MARKER), b"pacman\n").unwrap();
+
+    assert!(self_update_allowed(Some(&user_bin)));
+    assert!(
+        !self_update_allowed(Some(&sys_bin)),
+        "package-managed install must disable the in-app self-updater"
+    );
+}
+
+#[test]
+fn gram_target_prints_the_compiled_build_target() {
+    let output = Command::new(env!("CARGO_BIN_EXE_gram"))
+        .arg("target")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap().trim(),
+        CURRENT_TARGET
+    );
 }

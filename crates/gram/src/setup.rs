@@ -121,9 +121,14 @@ where
 
 /// The terminal report. A failed check makes `ok` false.
 pub fn present(report: &SetupReport) -> (String, bool) {
-    let mut text = report.render();
     // ADR 0001. The spec text says ~/.local/share/gram/current; the ADR wins.
-    text.push_str("Install path: ~/.local/share/gram/versions/current\n");
+    present_with_path(report, "~/.local/share/gram/versions/current")
+}
+
+/// The terminal report with an explicit install path (per-user or package-managed).
+pub fn present_with_path(report: &SetupReport, install_path: &str) -> (String, bool) {
+    let mut text = report.render();
+    text.push_str(&format!("Install path: {install_path}\n"));
     (text, report.ok())
 }
 
@@ -153,10 +158,12 @@ async fn capture_with(
     yes: bool,
     output: impl io::Write + Send,
 ) -> Result<CheckText, String> {
+    let setup = OmarchySetup::from_env()?
+        .with_assets(AssetsStep::check_only())
+        .with_hotkeys(config::hotkey_source(config::default_path()));
+    let install_path = setup.install_path_display();
     let adapter = SetupAdapter::with_consent(
-        OmarchySetup::from_env()?
-            .with_assets(AssetsStep::check_only())
-            .with_hotkeys(config::hotkey_source(config::default_path())),
+        setup,
         TerminalConsent {
             yes,
             ask_own: false,
@@ -191,7 +198,7 @@ async fn capture_with(
             );
         }
     }
-    let (text, ok) = present(&report);
+    let (text, ok) = present_with_path(&report, &install_path);
     Ok(CheckText { text, ok })
 }
 

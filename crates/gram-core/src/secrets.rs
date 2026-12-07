@@ -201,6 +201,18 @@ impl<P: PlatformAdapter> ApiKeys<P> {
         Ok(self.located(provider).await?.0)
     }
 
+    /// Read a key for Rewrite, reporting an unavailable keyring when no fallback exists.
+    pub async fn stored_for_rewrite(
+        &self,
+        provider: KeyedProvider,
+    ) -> Result<Option<String>, PlatformError> {
+        let (key, _, unavailable) = self.located(provider).await?;
+        if key.is_none() && unavailable {
+            return Err(PlatformError::KeyringUnavailable);
+        }
+        Ok(key)
+    }
+
     /// What the Rewrite page can show. `from_env` means the environment variable is set
     /// to a non-empty value. The value itself is not passed in, so it cannot leak here.
     pub async fn report(
@@ -212,7 +224,7 @@ impl<P: PlatformAdapter> ApiKeys<P> {
         if from_env {
             return Ok(self.report_for(status, true, true, KeyPlace::Environment));
         }
-        let (key, place) = self.located(provider).await?;
+        let (key, place, _) = self.located(provider).await?;
         let present = key.is_some();
         let place = if present { place } else { KeyPlace::Missing };
         Ok(self.report_for(status, false, present, place))
@@ -222,8 +234,9 @@ impl<P: PlatformAdapter> ApiKeys<P> {
     async fn located(
         &self,
         provider: KeyedProvider,
-    ) -> Result<(Option<String>, KeyPlace), PlatformError> {
+    ) -> Result<(Option<String>, KeyPlace, bool), PlatformError> {
         let status = self.status().await?;
+        let mut unavailable = !status.available;
         if status.available {
             match self
                 .platform
@@ -232,10 +245,10 @@ impl<P: PlatformAdapter> ApiKeys<P> {
             {
                 Ok(value) => {
                     if let Some(key) = non_empty(value) {
-                        return Ok((Some(key), KeyPlace::Keyring));
+                        return Ok((Some(key), KeyPlace::Keyring, false));
                     }
                 }
-                Err(PlatformError::KeyringUnavailable) => {}
+                Err(PlatformError::KeyringUnavailable) => unavailable = true,
                 Err(error) => return Err(error),
             }
         }
@@ -249,7 +262,7 @@ impl<P: PlatformAdapter> ApiKeys<P> {
         } else {
             KeyPlace::Missing
         };
-        Ok((file, place))
+        Ok((file, place, unavailable))
     }
 
     async fn status(&self) -> Result<KeyringStatus, PlatformError> {
