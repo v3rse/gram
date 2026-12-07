@@ -1,7 +1,9 @@
 //! Draw gram's field-edge surfaces and Settings window with Rune.
 
+mod icon;
 mod settings;
 
+pub use icon::{APP_ICON_NAME, APP_ICON_PNG, SYMBOLIC_ICON_NAME, SYMBOLIC_ICON_SVG};
 pub use settings::{
     AvailableUpdate, KeyInfo, LocalDownloadState, OnChange, OnListApps, OnSetup, OpenApp,
     RewriteChoice, RewriteView, SettingsChange, SettingsInfo, SetupAction, ShownChange,
@@ -93,6 +95,7 @@ fn host_poll(_: &mut (), _: f64, _: &mut Tx) -> bool {
 /// Rune's own flags apply, such as `--snap out.png` for a headless picture.
 pub fn run_settings_preview(info: SettingsInfo) {
     rune::set_app_id(APP_ID);
+    icon::apply_app_icon();
     // The preview has no platform to ask, so the picker lists sample windows.
     let sample = SettingsInfo {
         open_apps: Some(Ok(["firefox", "kitty", "org.example.Vault"]
@@ -112,6 +115,7 @@ pub fn run_settings_preview(info: SettingsInfo) {
 /// Run Rune's event loop on the main thread.
 pub fn run(start: impl FnOnce(Shell) + 'static) {
     rune::set_app_id(APP_ID);
+    icon::apply_app_icon();
     rune::run_windows_with_args(RunOptions { accessory: true }, [], move |displays| {
         let spec = AppSpec {
             poll: Some(host_poll),

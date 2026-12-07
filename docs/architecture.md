@@ -54,7 +54,7 @@
 ### 4. `crates/gram-shell` — Rune UI Surfaces & Settings
 - Runs the Rune UI thread (`crates/gram-shell/src/lib.rs`, `settings.rs`, `rewrite_card.rs`).
 - Renders layer-shell field-edge overlays (the pixelated status orb, Apply-and-undo change card, Review step card, Rewrite streaming/tone card, notices) without stealing focus from the active text field. After an Apply or a Rewrite, the capsule appears as soon as the text is written and its 4 s undo window starts. gram captures the undo key beside the command loop; the capsule shows the undo cue only while gram holds that key. A `Ctrl+Z` the add-on keeps from the app is always owed an Undo: Linux does its focus checks before arming, the add-on lets go of the key shortly before the window closes, and gram waits for a capture reply that is still in flight (see [`docs/addon-dbus.md`](addon-dbus.md)). With reduced motion (`GRAM_REDUCED_MOTION=1`, or GTK animations off), the orb holds still, and capsules and cards open at full size and close without a fade.
-- Renders the Settings window (`crates/gram-shell/src/settings.rs`) and exposes `publish_settings` for live daemon updates (API key state, download progress, setup status, update availability).
+- Renders the Settings window (`crates/gram-shell/src/settings.rs`) with gram's Pixel Orb brand mark in the sidebar and About page (`crates/gram-shell/src/icon.rs`), and exposes `publish_settings` for live daemon updates (API key state, download progress, setup status, update availability). On startup it sets `APP_ID` (`gram`, matching `gram.desktop` and the installed hicolor icon theme on Wayland) and registers the embedded icon via `rune::set_app_icon` (Dock/app-switcher on macOS, window/taskbar on Windows).
 - The General page's shortcut recorder and Apply button live in `settings/hotkeys.rs`.
 
 ### 5. `crates/gram-spelling` — Local Spelling Engine
@@ -116,6 +116,8 @@ The fcitx5 add-on uses surrounding text to verify AT-SPI edits. See [the missing
 | `~/.local/share/gram/corrections/` | Installed Proofbird int8 weights and ONNX Runtime library |
 | `~/.local/share/gram/rewrite/` | Downloaded local `llama-server` runtime and GGUF models |
 | `~/.local/share/fcitx5/addon/gram.conf` | User-level fcitx5 add-on descriptor |
+| `~/.local/share/applications/gram.desktop` | User launcher entry (`Icon=gram`, `StartupWMClass=gram`) opening Settings |
+| `~/.local/share/icons/hicolor/*/apps/gram*` | Freedesktop hicolor app icons (`scalable/apps/gram.svg`, `16x16`–`512x512` `gram.png`) and symbolic tray icon (`symbolic/apps/gram-symbolic.svg`) |
 | `~/.local/share/applications/<app>.desktop` | User launcher override that enables Text access for a detected app |
 | `~/.local/share/applications/<app>.desktop.gram-backup` | Original user launcher restored by `gram reset` |
 | `~/.local/share/applications/<app>.desktop.gram-source` | System launcher a generated override came from, or the contents behind a saved symlink |

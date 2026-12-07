@@ -908,6 +908,18 @@ fn sidebar(current: Page, attention: bool, p: Palette) -> El {
         .fill(p.sidebar)
         .padding(12.0)
         .gap(2.0)
+        .child(
+            row()
+                .key("sidebar-brand")
+                .px(12.0)
+                .pt(4.0)
+                .pb(12.0)
+                .gap(8.0)
+                .items_center()
+                .a11y_hidden()
+                .child(crate::icon::brand_mark(20.0))
+                .child(text("gram").font(ITEM_TITLE).color(p.text).a11y_hidden()),
+        )
         .children(Page::ALL.map(|page| {
             let selected = page == current;
             row()
@@ -1948,8 +1960,10 @@ pub(super) mod tests {
     #[test]
     fn about_shows_the_version_the_licence_and_the_credits() {
         let mut rt = runtime(model(None));
+        assert!(rt.find("sidebar-brand").is_some());
         click(&mut rt, "nav-About");
 
+        assert!(rt.find("about-brand").is_some());
         assert!(rt.find("version").is_some());
         assert!(rt.find("licence").is_some());
         for credit in ["credit-proofbird", "credit-wikipedia", "credit-spelling"] {

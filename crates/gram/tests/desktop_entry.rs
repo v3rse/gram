@@ -15,6 +15,8 @@ fn the_launcher_entry_runs_gram_settings() {
     assert!(ENTRY.starts_with("[Desktop Entry]"));
     assert_eq!(value("Type"), Some("Application"));
     assert_eq!(value("Exec"), Some("@GRAM@ settings"));
+    assert_eq!(value("Icon"), Some("gram"));
+    assert_eq!(value("StartupWMClass"), Some("gram"));
     assert_eq!(value("Terminal"), Some("false"));
 }
 
