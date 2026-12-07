@@ -70,6 +70,7 @@ gram/
 │   └── gram-spelling/         # SymSpell engine + bundled dictionary/frequency data
 ├── addon/                     # C++17 fcitx5 module (CMake + Ninja)
 ├── data/                      # systemd user unit, .desktop file, fcitx5 addon descriptor template
+├── packaging/                 # Distro packaging recipes (Arch Linux PKGBUILD)
 ├── scripts/                   # Release bundler, installer, signing, and private-session check scripts
 └── docs/                      # Architecture, ADRs, subsystem specs, diagrams, acceptance checklist
 ```
@@ -137,6 +138,17 @@ scripts/build-release.sh --fetch --out target/release-bundle
 ```
 
 `scripts/prepare-proofbird.py` caches downloaded weights in `~/.cache/gram/proofbird/<revision>/`. See [`docs/correction-assets.md`](correction-assets.md) for pinned SHA-256 checksums and [`docs/correction-benchmark.md`](correction-benchmark.md) for accuracy/latency benchmarks.
+
+### Cut a Linux release
+
+Tag-triggered releases run in [`.github/workflows/release.yml`](../.github/workflows/release.yml) (never on pull requests). The workflow builds the Linux x86-64 tarball, signs the `gram-release-v2` platform-bound manifest in the protected `release` GitHub environment using `GRAM_SIGNING_KEY`, writes checksums, and creates a **draft** GitHub Release.
+
+Maintainer manual steps (full guide in [`docs/updates.md`](updates.md#cutting-a-linux-release)):
+1. One-time: generate the Ed25519 key offline, commit only `data/update-public-key`, and store the private key in the `release` environment's `GRAM_SIGNING_KEY` secret.
+2. Push tag `v<version>` matching `gram version`, approve the `release` environment job, and smoke-test the draft release (install, upgrade, and `gram reset` on a clean Linux machine) before publishing.
+3. For Arch / AUR (`packaging/arch/PKGBUILD`), run `updpkgsums`, `makepkg --printsrcinfo > .SRCINFO`, verify `makepkg -si`, and push to AUR (note the placeholder icon path until #3 lands).
+
+AppImage and Nix flake evaluation for non-Arch Linux distributions is deferred (non-trivial because of bundled ONNX Runtime, Proofbird weights, and the host-loaded fcitx5 add-on).
 
 ## 5. Live & Headless Desktop Checks
 
