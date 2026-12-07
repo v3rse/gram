@@ -174,6 +174,14 @@ monitor stops or misses a marker call. See
 The Chromium check verifies zero edits when Fix runs with only a paragraph break
 selected. It runs this case in editors with and without a list.
 
+Its 300-line case waits until gram says that its undo is over, and not for a fixed time.
+An undo there takes about 5 s on an idle machine and can take over 20 s on a busy one
+([#19](https://github.com/v3rse/gram/issues/19)), and the field looks half restored until
+it ends. So a check of an undo waits for gram to hold `Ctrl+Z`, presses it, waits for
+gram's next surface (`gram_undo` in `scripts/check-chromium.sh`), and only then looks at
+the field. If the Correction engine misses its own 30 s limit, the case checks that the
+field is unchanged and asks again, up to five times in all.
+
 To look at the status orb and capsules on pure white and pure black, run `cargo run -p gram-shell --example surfaces -- fixtures`.
 
 Before releasing, a person runs [`docs/acceptance-checklist.md`](acceptance-checklist.md) on a live Omarchy desktop. It starts with this scripted suite, then walks through the manual checks in order, with the build commands, the test apps to install, sample text with known typos, and what to record. Its browser checks use the local test page [`scripts/fixtures/acceptance-fields.html`](../scripts/fixtures/acceptance-fields.html). Agents do not run the manual part.

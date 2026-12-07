@@ -806,6 +806,46 @@ fn a_field_filling_its_window_falls_back_to_the_window_bottom() {
     assert_eq!(busy.capsule, rect(202.0, 376.0, 96.0, 22.0));
 }
 
+/// gram keeps an undo only for a Fix it can show. When such a field had no placement, Ctrl+Z
+/// went to the app, and Chromium's own undo took back only the last Correction (#68).
+#[test]
+fn a_field_filling_its_window_gets_its_undo() {
+    use gram_core::platform::FieldGeometry;
+
+    let bounds = rect(100.0, 0.0, 300.0, 400.0);
+    let mut field = FakeField::new("teh dog and recieve it");
+    field.geometry = Some(FieldGeometry {
+        bounds: Some(bounds),
+        visible_bounds: Some(bounds),
+        caret: None,
+        window: bounds,
+        work_area: rect(0.0, 0.0, 600.0, 400.0),
+    });
+    let adapter = FakePlatformAdapter::new(field);
+    let corrector = FakeCorrector::new([
+        Correction::new(0..3, "the"),
+        Correction::new(12..19, "receive"),
+    ]);
+    let mut core = Core::new(adapter.clone(), corrector, FakeClock::default());
+    let (commands, inbox) = mpsc::unbounded();
+    let mut run = pin!(core.run(inbox, |_| {}));
+    commands
+        .unbounded_send(Command::Trigger(Trigger::Fix))
+        .unwrap();
+    assert!(run.as_mut().now_or_never().is_none());
+    assert_eq!(
+        adapter.field_text().as_deref(),
+        Some("the dog and receive it")
+    );
+
+    assert!(adapter.press_key(CaughtKey::Undo), "gram holds Ctrl+Z");
+    assert!(run.as_mut().now_or_never().is_none());
+    assert_eq!(
+        adapter.field_text().as_deref(),
+        Some("teh dog and recieve it")
+    );
+}
+
 #[test]
 fn a_tall_field_with_a_known_caret_anchors_to_the_caret() {
     use gram_core::platform::FieldGeometry;
