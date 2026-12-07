@@ -60,7 +60,8 @@ impl KeyCache {
                 return Ok(Some(cached));
             }
             let platform = platform.clone();
-            let found = wait(async move { ApiKeys::new(platform).stored(provider).await })?;
+            let found =
+                wait(async move { ApiKeys::new(platform).stored_for_rewrite(provider).await })?;
             if let Some(key) = found.clone() {
                 keys.lock().unwrap().insert(provider, key);
             }

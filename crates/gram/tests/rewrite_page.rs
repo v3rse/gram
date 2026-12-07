@@ -8,10 +8,25 @@ use gram::rewrite_page;
 use gram_core::platform::SecretStore;
 use gram_core::testing::FakePlatformAdapter;
 use gram_core::{FILE_WARNING, KEYRING_STORED, NO_PASSWORD_NOTE};
-use gram_core::{Rewriter, Tone};
+use gram_core::{PlatformAdapter, Rewriter, Tone};
 use gram_shell::{RewriteChoice, SettingsChange};
 
 const KEY: &str = "sk-page-test-key";
+
+#[tokio::test]
+async fn unavailable_keyring_is_reported_when_no_fallback_key_exists() {
+    let adapter = FakePlatformAdapter::default();
+    let lookup = rewrite_page::KeyCache::default().lookup(adapter.clone(), |_| None);
+    assert_eq!(
+        lookup("GRAM_OPENAI_API_KEY"),
+        Err(gram_core::platform::PlatformError::KeyringUnavailable)
+    );
+    adapter
+        .store_secret(SecretStore::File, "openai", KEY)
+        .await
+        .unwrap();
+    assert_eq!(lookup("GRAM_OPENAI_API_KEY").unwrap().as_deref(), Some(KEY));
+}
 
 #[tokio::test]
 async fn rewrite_distinguishes_a_locked_keyring_from_a_missing_key() {
