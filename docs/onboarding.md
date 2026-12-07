@@ -150,6 +150,13 @@ scripts/run-acceptance.sh
 scripts/run-acceptance.sh --no-build --no-stage-assets --only check-settings
 ```
 
+`check-privacy.sh` and `check-always-on.sh` share one privacy rule for password
+fields and Blocklisted apps, in `scripts/lib/atspi-calls.sh`. gram may make no
+`Text`, `EditableText` or `Value` call. The only property it may read is
+`Get("org.a11y.atspi.Accessible", "Parent")`. Both checks fail if their call
+monitor stops or misses a marker call. See
+[linux-writes.md](linux-writes.md#privacy-rule-for-reads).
+
 The Chromium check verifies zero edits when Fix runs with only a paragraph break
 selected. It runs this case in editors with and without a list.
 

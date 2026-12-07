@@ -84,3 +84,38 @@ them from the text before the selection. See the limits in
 `scripts/check-writes.sh` runs fixtures for GTK 3 and 4, Qt widgets and Qt Quick in a
 private desktop. The `rich` GTK fixtures check that bold text outside the word and the
 user's earlier edit in native undo (GTK 4) survive a fix.
+
+### Privacy rule for reads
+
+`scripts/check-privacy.sh` and `scripts/check-always-on.sh` check that gram reads no
+text from a password field or a Blocklisted app. They share one rule, in
+[`scripts/lib/atspi-calls.sh`](../scripts/lib/atspi-calls.sh):
+
+- No call on the `org.a11y.atspi.Text`, `EditableText` or `Value` interfaces.
+- No `org.freedesktop.DBus.Properties` call, except
+  `Get("org.a11y.atspi.Accessible", "Parent")`. gram reads `Parent` to walk from
+  the focused node up to its window and learn whether a password field is an
+  ancestor. That is tree structure, not content. A `GetAll`, a `Set`, or a `Get` of
+  any other interface or property fails the check.
+- No call without an interface, because the check cannot classify it.
+
+For a Blocklisted app, `check-privacy.sh` is stricter. gram may make no call at all
+to the app's process. Once the app has focus, gram may only set up the event watch
+that dismisses its notice: `Hello`, `AddMatch` and `RemoveMatch` to the bus daemon,
+`RegisterEvent` and `DeregisterEvent` to the registry, and `Socket.Embed`. Any other
+call, to any application, fails.
+
+One `dbus-monitor` records every method call on the private accessibility bus,
+with its arguments, from all of gram's connections. Each step reads the recording
+twice:
+
+- From a mark taken before the step launches its fixture, it reads the calls gram
+  sent to the fixture's own process. So a read made when the field first gets focus
+  is checked too. This window can also hold gram's last calls to the fixture of the
+  step before, which is not private, so it is limited to the fixture.
+- From a mark taken once the fixture has focus, it reads every call gram made, to
+  any destination.
+
+Before each read, the helper checks that the monitor is still running. Then it sends
+a marker call with a unique name and waits until the monitor has written it. A dead
+or stalled monitor, or an empty recording, therefore fails the check.
