@@ -33,7 +33,10 @@ async fn rewrite_distinguishes_a_locked_keyring_from_a_missing_key() {
         .await
         .unwrap()
         .unwrap_err();
-    assert!(format!("{error:?}").contains("KeyringLocked"), "{error:?}");
+    assert_eq!(
+        error,
+        gram_core::RewriteError::KeyStore(gram_core::platform::PlatformError::KeyringLocked)
+    );
 
     adapter.set_keyring_locked(false);
     let error = rewriter
@@ -43,6 +46,34 @@ async fn rewrite_distinguishes_a_locked_keyring_from_a_missing_key() {
         .unwrap()
         .unwrap_err();
     assert_eq!(error, gram_core::RewriteError::Auth);
+}
+
+#[tokio::test]
+async fn key_optional_rewrite_providers_report_a_locked_keyring() {
+    for provider in ["ollama", "llama_cpp"] {
+        let adapter = FakePlatformAdapter::default();
+        adapter.set_keyring_available(true);
+        adapter.set_keyring_locked(true);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            format!("[rewrite]\nprovider = \"{provider}\"\nmodel = \"test\"\n"),
+        )
+        .unwrap();
+        let rewriter = ConfiguredRewriter::new(Some(path), None)
+            .with_key_lookup(rewrite_page::KeyCache::default().lookup(adapter, |_| None));
+        let error = rewriter
+            .rewrite("private text".into(), Tone::Concise)
+            .next()
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(
+            error,
+            gram_core::RewriteError::KeyStore(gram_core::platform::PlatformError::KeyringLocked)
+        );
+    }
 }
 
 fn fields(provider: RewriteChoice) -> gram::config::RewriteFields {
