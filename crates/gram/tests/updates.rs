@@ -6,7 +6,10 @@ use std::{
     fs, os::unix::fs::PermissionsExt, path::PathBuf, process::Command, sync::Arc, time::Duration,
 };
 
-use gram::updates::{CURRENT_TARGET, ReleaseClient, addon_mismatch, bundle_suffix, public_key};
+use gram::updates::{
+    CURRENT_TARGET, PACKAGE_MANAGED_MARKER, ReleaseClient, addon_mismatch, bundle_suffix,
+    public_key, self_update_allowed,
+};
 use gram_core::{ReleaseError, UpdateFeed, manifest_bytes, verify_manifest};
 use sha2::{Digest, Sha256};
 use tokio::{
@@ -543,4 +546,39 @@ fn a_recorded_check_is_not_due_again_until_a_day_has_passed() {
             .is_none()
     );
     assert!(gram::updates::restored_check(&dir.join("missing"), earlier, mono).is_none());
+}
+
+#[test]
+fn self_update_is_disabled_when_package_managed_marker_sits_beside_binary() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("updates-pkg-managed-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let user_dir = dir.join("user");
+    let sys_dir = dir.join("sys");
+    fs::create_dir_all(&user_dir).unwrap();
+    fs::create_dir_all(&sys_dir).unwrap();
+    let user_bin = user_dir.join("gram");
+    let sys_bin = sys_dir.join("gram");
+    fs::write(&user_bin, b"bin").unwrap();
+    fs::write(&sys_bin, b"bin").unwrap();
+    fs::write(sys_dir.join(PACKAGE_MANAGED_MARKER), b"pacman\n").unwrap();
+
+    assert!(self_update_allowed(Some(&user_bin)));
+    assert!(
+        !self_update_allowed(Some(&sys_bin)),
+        "package-managed install must disable the in-app self-updater"
+    );
+}
+
+#[test]
+fn gram_target_prints_the_compiled_build_target() {
+    let output = Command::new(env!("CARGO_BIN_EXE_gram"))
+        .arg("target")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap().trim(),
+        CURRENT_TARGET
+    );
 }

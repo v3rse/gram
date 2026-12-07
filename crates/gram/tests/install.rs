@@ -1553,6 +1553,60 @@ fn sign_release_rejects_v_prefixed_version() {
         .unwrap();
     assert!(!output.status.success(), "{}", output_text(&output));
     assert!(!manifest_path(&archive).exists());
+    let _ = fs::remove_file(&key);
+}
+
+#[test]
+fn release_build_refuses_a_target_that_disagrees_with_the_binary() {
+    let dir = scratch("target-mismatch");
+    let weights = dir.join("model.per-tensor.onnx");
+    fs::write(&weights, b"weights").unwrap();
+    let binary = dir.join("gram");
+    exe(
+        &binary,
+        "#!/bin/sh\ncase \"$1\" in\n  version) echo 0.1.0 ;;\n  target) echo x86_64-unknown-linux-gnu ;;\n  licenses) echo lic ;;\nesac\n",
+    );
+    let addon = dir.join("libgramaddon.so");
+    fs::write(&addon, b"addon").unwrap();
+    let runtime = dir.join("libonnxruntime.so.1.32.0");
+    fs::write(&runtime, b"runtime").unwrap();
+    fs::write(dir.join("LICENSE"), "onnx license\n").unwrap();
+    fs::write(dir.join("ThirdPartyNotices.txt"), "onnx notices\n").unwrap();
+    fs::write(dir.join("LICENSES"), "third-party licences\n").unwrap();
+
+    let output = Command::new("sh")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/build-release.sh"))
+        .args([
+            "--version",
+            "0.1.0",
+            "--target",
+            "aarch64-unknown-linux-gnu",
+        ])
+        .arg("--binary")
+        .arg(&binary)
+        .arg("--addon")
+        .arg(&addon)
+        .arg("--runtime")
+        .arg(&runtime)
+        .arg("--weights")
+        .arg(&weights)
+        .arg("--onnx-license")
+        .arg(dir.join("LICENSE"))
+        .arg("--onnx-notices")
+        .arg(dir.join("ThirdPartyNotices.txt"))
+        .arg("--licenses")
+        .arg(dir.join("LICENSES"))
+        .arg("--out")
+        .arg(dir.join("out"))
+        .arg("--fixture")
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "{}", output_text(&output));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("does not match the binary's target"),
+        "{stderr}"
+    );
 }
 
 #[test]

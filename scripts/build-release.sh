@@ -31,7 +31,7 @@ hash_of() {
 }
 
 version=
-target=x86_64-unknown-linux-gnu
+target=
 binary=
 addon=
 runtime=
@@ -145,8 +145,13 @@ if [ -n "$binary" ] && [ -f "$binary" ]; then
     case $reported in
         ''|*[!0-9A-Za-z._+-]*) reported= ;;
     esac
+    reported_target=$("$binary" target 2>/dev/null | awk 'NR==1 { print $1 }' || true)
+    case $reported_target in
+        ''|[!a-z0-9]*|*[!a-z0-9_-]*) reported_target= ;;
+    esac
 else
     reported=
+    reported_target=
 fi
 if [ -n "$version" ] && [ -n "$reported" ] && [ "$version" != "$reported" ]; then
     die "The bundle version $version does not match the binary's version $reported."
@@ -155,6 +160,10 @@ version=${version:-$reported}
 if [ -z "$version" ]; then
     die "Pass --version, or a gram binary that prints its version. The bundle does not assume 0.1.0."
 fi
+if [ -n "$target" ] && [ -n "$reported_target" ] && [ "$target" != "$reported_target" ]; then
+    die "The bundle target $target does not match the binary's target $reported_target."
+fi
+target=${target:-${reported_target:-x86_64-unknown-linux-gnu}}
 case $version in
     *[!0-9A-Za-z._+-]*) die "The bundle version is not safe to use in a file name or a URL." ;;
 esac

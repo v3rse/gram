@@ -428,7 +428,8 @@ async fn serve(
     let mut core = Core::new(platform.clone(), corrector, SystemClock)
         .with_rewriter(rewriter.clone())
         .with_log(log.clone());
-    if let Some(key) = gram::updates::public_key()
+    if gram::updates::self_update_allowed(env::current_exe().ok().as_deref())
+        && let Some(key) = gram::updates::public_key()
         && let Some(data_dir) = gram::updates::data_home()
     {
         let url = env::var("GRAM_RELEASES_URL")

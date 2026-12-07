@@ -227,8 +227,7 @@ detect_target() {
     arch=$(uname -m)
     case "$os:$arch" in
         Linux:x86_64) printf '%s\n' "x86_64-unknown-linux-gnu" ;;
-        Linux:aarch64) printf '%s\n' "aarch64-unknown-linux-gnu" ;;
-        *) die "Unsupported platform ($os $arch). gram was not installed." ;;
+        *) die "Unsupported platform ($os $arch). Only Linux x86-64 release bundles are published." ;;
     esac
 }
 

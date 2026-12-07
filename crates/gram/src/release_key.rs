@@ -1,5 +1,8 @@
 include!(concat!(env!("OUT_DIR"), "/update_public_key.rs"));
 
+/// The Cargo target triple this binary was compiled for.
+pub const BUILD_TARGET: &str = env!("GRAM_BUILD_TARGET");
+
 /// The key compiled in from `data/update-public-key`, if that file holds one.
 pub fn public_key() -> Option<[u8; 32]> {
     UPDATE_PUBLIC_KEY

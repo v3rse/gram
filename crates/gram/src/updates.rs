@@ -25,7 +25,23 @@ use crate::provider::secure_transport;
 pub const GITHUB_LATEST: &str = "https://api.github.com/repos/v3rse/gram/releases/latest";
 
 /// The target triple this binary was compiled for (from Cargo's `TARGET`).
-pub const CURRENT_TARGET: &str = env!("GRAM_BUILD_TARGET");
+pub const CURRENT_TARGET: &str = crate::release_key::BUILD_TARGET;
+
+/// Marker file placed beside the `gram` binary by distro packages (such as the
+/// Arch PKGBUILD) so the daemon defers updates to the system package manager.
+pub const PACKAGE_MANAGED_MARKER: &str = ".package-managed";
+
+/// Whether the running binary may run the in-app self-updater.
+/// Disabled at compile time by `GRAM_DISABLE_SELF_UPDATE=1`, or at runtime when
+/// `.package-managed` sits beside the resolved executable.
+pub fn self_update_allowed(exe_path: Option<&Path>) -> bool {
+    if !crate::release_key::SELF_UPDATE_ENABLED {
+        return false;
+    }
+    !exe_path
+        .and_then(Path::parent)
+        .is_some_and(|dir| dir.join(PACKAGE_MANAGED_MARKER).exists())
+}
 
 /// The release archive suffix for `target`, e.g. `-<target>.tar.gz`.
 /// Returns `None` when `target` is not a valid canonical manifest target.
@@ -60,7 +76,7 @@ struct Budget {
     time: Duration,
 }
 
-pub use crate::release_key::{UPDATE_PUBLIC_KEY, check_signature, public_key};
+pub use crate::release_key::{SELF_UPDATE_ENABLED, UPDATE_PUBLIC_KEY, check_signature, public_key};
 
 /// The running add-on is present and is not the version this gram was built with.
 pub fn addon_mismatch(running: Option<&str>, expected: &str) -> bool {
