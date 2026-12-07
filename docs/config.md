@@ -2,11 +2,17 @@
 
 `~/.config/gram/config.toml` (or `$XDG_CONFIG_HOME/gram/config.toml`) is the source of truth for gram's settings. The daemon reads it at start and applies every edit as soon as it is saved. No restart. It watches the folder with inotify, so it uses no CPU while the file is quiet; an editor that saves by replacing the file works too.
 
+For every user-visible default, timer, timeout, and whether each setting tunes live here or needs a rebuild, see [defaults-inventory.md](defaults-inventory.md).
+
 ```toml
 # Apps gram never reads (the Blocklist). Match the app's platform ID, ignoring case.
-# Leave the key out to use the built-in list. An empty list blocks nothing
-# (password fields are still never read).
-blocklist = ["keepassxc", "org.keepassxc.keepassxc"]
+# Leave the key out to use the built-in list below (KeePassXC, 1Password and Bitwarden).
+# An empty list blocks nothing (password fields are still never read).
+blocklist = [
+  "keepassxc", "org.keepassxc.keepassxc",
+  "1password", "com.onepassword.onepassword",
+  "bitwarden", "com.bitwarden.desktop",
+]
 
 # Words gram treats as correct and never changes (the Dictionary). Stored lowercase.
 dictionary = ["gram", "hyprland"]
@@ -33,7 +39,9 @@ The Local LLM and Rewrite provider tiers cap Correction output on providers that
 ```toml
 [rewrite]            # Settings → Rewrite; see rewrite.md
 provider = "local"   # the default; "openai", "google", "openrouter", "ollama", "llama_cpp", "anthropic" or "opencode"
-idle_minutes = 15    # local Provider only: unload the model after this long unused; 0 never unloads
+endpoint = ""        # empty (the default) uses the Provider's default endpoint; "local" and "opencode" ignore it
+model = ""           # empty by default; set the model name your Provider accepts; "local" ignores it
+idle_minutes = 15    # local model only: unload it after this long unused; 0 never unloads
 ```
 
 ```toml
@@ -42,6 +50,8 @@ fix = "Super+."
 review = "Super+Shift+."
 rewrite = "Super+Alt+."
 ```
+
+`idle_minutes` applies to the local model that gram runs on your machine. It covers both the local Rewrite Provider (`provider = "local"`) and the Local LLM Correction engine (`[corrections] engine = "local_llm"`), whichever Rewrite Provider is chosen. It does not unload a model on another server, such as a remote API or an Ollama or llama.cpp server you run yourself.
 
 Settings → Rewrite chooses the Provider, the endpoint and model name, and the idle-unload time. It also takes an API key for a Provider that needs one. The key is not written here. gram stores it in the system keyring, or, when no keyring is available, in a file only your user can read (`secrets`, mode `0600`, next to this file). `GRAM_<PROVIDER>_API_KEY` overrides that stored key. A key typed into this file is ignored.
 
