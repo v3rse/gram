@@ -442,11 +442,15 @@ impl SnapshotGuard<'_> {
             if state.count != before.count {
                 return Err(PlatformError::Changed);
             }
-            if &state.range() == picked {
+            // The caret and the selection are separate reads, so one look can have the caret
+            // from after the move and the selection from before it.
+            let half_moved = picked.end..picked.end;
+            let range = state.range();
+            if &range == picked {
                 if field.try_commit(request).await? {
                     return Ok(deadline);
                 }
-            } else if state.range() != before.range() {
+            } else if range != before.range() && range != half_moved {
                 return Err(PlatformError::Changed);
             }
         }
@@ -779,6 +783,10 @@ mod tests {
         /// cannot place the selection.
         unplaced_after: Option<(&'static str, usize)>,
         position_takes: Duration,
+        /// After each select, this many position reads show the new caret but not the
+        /// selection yet.
+        caret_shows_first: usize,
+        caret_only_reads: usize,
     }
 
     impl Fake {
@@ -804,6 +812,8 @@ mod tests {
                     unplaced_reads: 0,
                     unplaced_after: None,
                     position_takes: Duration::ZERO,
+                    caret_shows_first: 0,
+                    caret_only_reads: 0,
                 }),
             }
         }
@@ -856,7 +866,10 @@ mod tests {
                     state.pending = Some((text, remaining - 1));
                 }
             }
-            let selection = if state.pending_selection_clears > 0 {
+            let selection = if state.caret_only_reads > 0 {
+                state.caret_only_reads -= 1;
+                None
+            } else if state.pending_selection_clears > 0 {
                 state.pending_selection_clears -= 1;
                 let current = state.selection.clone();
                 if state.pending_selection_clears == 0 {
@@ -887,6 +900,7 @@ mod tests {
                 .push(format!("select {}..{}", range.start, range.end));
             state.caret = range.end;
             state.selection = (!range.is_empty()).then_some(range);
+            state.caret_only_reads = state.caret_shows_first;
             if state.unfocus_on_select_after == Some(state.writes) {
                 state.focused = false;
             }
@@ -1020,6 +1034,40 @@ mod tests {
             );
             assert_eq!(fake.text(), "the dog", "{kind}");
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_undo_restores_every_edit_when_the_caret_shows_before_the_selection() {
+        let fake = Fake::new("The dog and receive it and receive two", 5);
+        let mut expected = fake_snapshot(&fake).await;
+        expected.selection = None;
+        fake.state.lock().unwrap().caret_shows_first = 2;
+        let inverse = [
+            Correction::new(0..3, "teh"),
+            Correction::new(12..19, "recieve"),
+            Correction::new(27..34, "recieve"),
+        ];
+
+        assert_eq!(
+            replace_with_guard(&fake, &expected, ReplaceGuard::TextOnly, &inverse).await,
+            Ok(ReplaceOutcome::complete(3))
+        );
+        assert_eq!(fake.text(), "teh dog and recieve it and recieve two");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_caret_that_stays_at_the_end_of_grams_selection_gets_no_edit() {
+        let fake = Fake::new("teh dog", 7);
+        let expected = fake_snapshot(&fake).await;
+        fake.state.lock().unwrap().caret_shows_first = usize::MAX;
+
+        assert_eq!(
+            replace_one(&fake, &expected, 0..3, "the").await,
+            Err(PlatformError::Changed)
+        );
+        assert_eq!(fake.text(), "teh dog");
+        // gram does not move a caret that it cannot tell from the user's.
+        assert_eq!(fake.calls(), ["select 1..3"]);
     }
 
     #[tokio::test(start_paused = true)]

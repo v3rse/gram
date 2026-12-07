@@ -397,13 +397,15 @@ impl BlockLayout {
 
     /// The field's caret and selection from each block's own. `editor_selected` says that
     /// the editor around the blocks reports a selection. `None` means it does but no
-    /// block holds any of it.
+    /// block holds any of it, or that the caret is not in exactly one block: it moved from
+    /// one block to another while the blocks were read.
     fn position(
         &self,
         positions: Vec<(i32, Option<(i32, i32)>)>,
         editor_selected: bool,
     ) -> PlatformResult<Option<FieldPosition>> {
         let mut caret = None;
+        let mut carets = 0;
         let mut selection: Option<Range<usize>> = None;
         for (block, (offset, selected)) in self.blocks.iter().zip(positions) {
             let global = |offset| {
@@ -413,8 +415,9 @@ impl BlockLayout {
                     .map(|local| block.start + local)
                     .ok_or(PlatformError::Changed)
             };
-            if offset >= 0 && caret.replace(global(offset)?).is_some() {
-                return Err(PlatformError::Changed);
+            if offset >= 0 {
+                caret = Some(global(offset)?);
+                carets += 1;
             }
             if let Some((a, b)) = selected {
                 let start = global(a.min(b))?;
@@ -426,12 +429,12 @@ impl BlockLayout {
             }
         }
         let selection = selection.filter(|span| !span.is_empty());
-        if editor_selected && selection.is_none() {
+        if carets > 1 || (editor_selected && selection.is_none()) {
             return Ok(None);
         }
-        Ok(Some(FieldPosition {
+        Ok(caret.map(|caret| FieldPosition {
             count: self.count,
-            caret: caret.ok_or(PlatformError::Changed)?,
+            caret,
             selection,
         }))
     }
@@ -531,9 +534,24 @@ mod tests {
     }
 
     #[test]
-    fn two_blocks_reporting_a_caret_mean_the_field_is_changing() {
-        let position = three_blocks().position(vec![(2, None), (-1, None), (5, None)], false);
-        assert_eq!(position.err(), Some(PlatformError::Changed));
+    fn a_read_that_spans_a_caret_move_between_blocks_is_not_placed() {
+        // The blocks are read one after another. The move can put the caret in two of them,
+        // as when gram selects "ei" in the last block, or in none.
+        for positions in [
+            vec![(2, None), (-1, None), (9, Some((7, 9)))],
+            vec![(2, None), (-1, None), (5, None)],
+            vec![(-1, None), (-1, None), (-1, None)],
+        ] {
+            for editor_selected in [false, true] {
+                assert!(
+                    matches!(
+                        three_blocks().position(positions.clone(), editor_selected),
+                        Ok(None)
+                    ),
+                    "{positions:?}"
+                );
+            }
+        }
     }
 
     #[test]
