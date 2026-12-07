@@ -97,6 +97,20 @@ fn install_script() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/install.sh")
 }
 
+const ICON_REL_PATHS: &[&str] = &[
+    "scalable/apps/gram.svg",
+    "symbolic/apps/gram-symbolic.svg",
+    "16x16/apps/gram.png",
+    "22x22/apps/gram.png",
+    "24x24/apps/gram.png",
+    "32x32/apps/gram.png",
+    "48x48/apps/gram.png",
+    "64x64/apps/gram.png",
+    "128x128/apps/gram.png",
+    "256x256/apps/gram.png",
+    "512x512/apps/gram.png",
+];
+
 fn bundle(dir: &Path, version: &str) -> PathBuf {
     bundle_mut(dir, version, |_| {})
 }
@@ -129,6 +143,17 @@ fn bundle_mut(dir: &Path, version: &str, mutate: impl FnOnce(&Path)) -> PathBuf 
         include_str!("../../../data/gram-addon.conf.in"),
     )
     .unwrap();
+    let repo_icons = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/icon");
+    for rel in ICON_REL_PATHS {
+        let src = match *rel {
+            "scalable/apps/gram.svg" => repo_icons.join("gram.svg"),
+            "symbolic/apps/gram-symbolic.svg" => repo_icons.join("gram-symbolic.svg"),
+            other => repo_icons.join("hicolor").join(other),
+        };
+        let dst = tree.join("share/icons/hicolor").join(rel);
+        fs::create_dir_all(dst.parent().unwrap()).unwrap();
+        fs::copy(&src, &dst).unwrap();
+    }
     mutate(&tree);
     let archive = dir.join(format!("gram-{version}.tar.gz"));
     let status = Command::new("tar")
@@ -302,6 +327,15 @@ fn assert_installed(trial: &Trial, version: &str) {
         )),
         "{desktop}"
     );
+    assert!(desktop.contains("Icon=gram\n"), "{desktop}");
+    for rel in ICON_REL_PATHS {
+        let installed = trial.data().join("icons/hicolor").join(rel);
+        assert!(
+            installed.is_file(),
+            "missing installed icon {}",
+            installed.display()
+        );
+    }
     assert!(
         trial
             .config()
@@ -580,6 +614,23 @@ fn a_bundle_missing_a_file_leaves_no_stage() {
 }
 
 #[test]
+fn a_bundle_missing_an_icon_is_rejected() {
+    let trial = Trial::new("missing-icon");
+    let archive = bundle_mut(&trial.home, "0.1.0", |tree| {
+        fs::remove_file(tree.join("share/icons/hicolor/symbolic/apps/gram-symbolic.svg")).unwrap();
+    });
+    let output = trial.run(&archive, &sha256(&archive));
+
+    assert!(!output.status.success(), "{}", output_text(&output));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("missing share/icons/hicolor/symbolic/apps/gram-symbolic.svg"),
+        "{stderr}"
+    );
+    assert!(!trial.data().join("gram/versions/current").exists());
+}
+
+#[test]
 fn install_rejects_a_bundle_that_contains_a_symlink() {
     let trial = Trial::new("symlink-entry");
     let archive = bundle_mut(&trial.home, "0.1.0", |tree| {
@@ -735,6 +786,17 @@ fn release_build_packs_the_bundle_and_its_sha256() {
         "share/NOTICE",
         "share/LICENSE",
         "share/gram-addon.conf.in",
+        "share/icons/hicolor/scalable/apps/gram.svg",
+        "share/icons/hicolor/symbolic/apps/gram-symbolic.svg",
+        "share/icons/hicolor/16x16/apps/gram.png",
+        "share/icons/hicolor/22x22/apps/gram.png",
+        "share/icons/hicolor/24x24/apps/gram.png",
+        "share/icons/hicolor/32x32/apps/gram.png",
+        "share/icons/hicolor/48x48/apps/gram.png",
+        "share/icons/hicolor/64x64/apps/gram.png",
+        "share/icons/hicolor/128x128/apps/gram.png",
+        "share/icons/hicolor/256x256/apps/gram.png",
+        "share/icons/hicolor/512x512/apps/gram.png",
         "share/SHA256SUMS",
         "share/onnxruntime/LICENSE",
         "share/onnxruntime/ThirdPartyNotices.txt",
@@ -1307,6 +1369,12 @@ fn a_failed_first_install_rolls_back_and_recovers_on_rerun() {
             !trial.data().join("applications/gram.desktop").exists(),
             "desktop entry must be rolled back after {fail_cmd} failure"
         );
+        for rel in ICON_REL_PATHS {
+            assert!(
+                !trial.data().join("icons/hicolor").join(rel).exists(),
+                "icon {rel} must be rolled back after {fail_cmd} failure"
+            );
+        }
         assert!(
             !trial.config().join("systemd/user/gram.service").exists(),
             "unit must be rolled back after {fail_cmd} failure"
