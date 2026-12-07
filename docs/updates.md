@@ -34,7 +34,7 @@ The order is always the same:
 4. Stream the bundle into a private file and hash it as it arrives. The file is kept only when the hash is the manifest's SHA-256.
 5. Give `tar` exactly those bytes, and only after step 4.
 
-`scripts/build-release.sh` writes `VERSION` from `gram version` (the version compiled into the binary) and `TARGET` from `--target` (default `x86_64-unknown-linux-gnu`). It does not assume `0.1.0`.
+`scripts/build-release.sh` writes `VERSION` from `gram version` (the version compiled into the binary) and `TARGET` from `gram target` / `--target` (refusing a `--target` that disagrees with the binary). It does not assume `0.1.0`.
 
 The check uses `ed25519-dalek` 2.2 (`verify_strict`) and `curve25519-dalek` 4.1.3. That curve crate has an AVX-512 bug (RUSTSEC-2026-0620) that is compiled only on nightly. gram's toolchain is stable, so that backend is not in the build. A wrong answer from it would reject a signature, not accept a forged one.
 
@@ -54,12 +54,14 @@ Commit `data/update-public-key` (the public key only). Lines that start with `#`
 Put the same private key in the secret `GRAM_SIGNING_KEY` of the GitHub environment `release`, and protect that environment (required reviewers, tags `v*` only). Release work is split across two workflows with strict privilege separation:
 
 - `.github/workflows/ci.yml` runs on pushes and pull requests without access to the signing key (`checks`, `macos`, `hygiene`, and an unsigned `release-bundle` build on pushes to `main`).
-- `.github/workflows/release.yml` runs **only** on pushes of `v*` tags (never on pull requests) in three isolated jobs:
-  1. `build-linux` (`contents: read`, no secrets): builds the Linux x86-64 release tarball, verifies the tag matches `gram version`, and uploads the unsigned bundle.
-  2. `sign-linux` (`contents: read`, `environment: release`): the only job with `GRAM_SIGNING_KEY`. Proves the packaged binary holds the matching public key, signs the `gram-release-v2` manifest, embeds the public key in `install.sh`, and writes `SHA256SUMS`.
-  3. `draft-release` (`contents: write`, no signing secret): creates or updates a **draft** GitHub Release with the signed assets. It refuses to overwrite an already-published release.
+- `.github/workflows/release.yml` runs **only** on pushes of `v*` tags (never on pull requests) in five isolated jobs:
+  1. `build-linux` (`contents: read`, no secrets): verifies the tag is on `origin/main` and matches `gram version`, builds the Linux x86-64 release tarball, and uploads the unsigned bundle.
+  2. `prepare-key-check` (`contents: read`, `environment: release`): signs a non-manifest key-check fixture with `GRAM_SIGNING_KEY` without running the packaged binary.
+  3. `verify-binary-key` (`contents: read`, no secrets, no `release` environment): runs the packaged `gram` binary in isolation to prove it holds the matching public key.
+  4. `sign-linux` (`contents: read`, `environment: release`): after `verify-binary-key` passes, signs the `gram-release-v2` manifest, embeds the public key in `install.sh`, and writes `SHA256SUMS` — never executing the packaged binary in the signing job.
+  5. `draft-release` (`contents: write`, no signing secret): creates or updates a **draft** GitHub Release with the signed assets. It refuses to overwrite an already-published release.
 
-Before it signs the bundle, `sign-linux` proves the key matches the one in the binary it is about to release:
+Before the bundle is signed, `prepare-key-check` and `verify-binary-key` prove the key matches the one in the binary:
 
 1. `scripts/check-signing-key.sh sign` signs a fixture message with the secret key.
 2. `scripts/check-signing-key.sh verify` unpacks `gram` from the bundle, exactly as it ships, and runs `gram verify-signature` on that fixture. gram checks it with the public key compiled into it. This step has no secret in its environment.
@@ -90,16 +92,16 @@ GRAM_SIGNING_KEY="$(cat gram-release-key.pem)" scripts/sign-release.sh target/re
    git tag -a "v<version>" -m "Release v<version>"
    git push origin "v<version>"
    ```
-3. Approve the `release` environment job in `.github/workflows/release.yml`. When it finishes, inspect the **draft** GitHub Release (tarball, `.sha256`, `.manifest`, `.manifest.sig`, stamped `install.sh`, `SHA256SUMS`).
+3. Approve the `release` environment jobs in `.github/workflows/release.yml` (`prepare-key-check`, then `sign-linux` after `verify-binary-key` passes). When `draft-release` finishes, inspect the **draft** GitHub Release (tarball, `.sha256`, `.manifest`, `.manifest.sig`, stamped `install.sh`, `SHA256SUMS`).
 4. Run the manual install / upgrade / `gram reset` smoke test on a clean Linux machine (see [`docs/acceptance-checklist.md`](acceptance-checklist.md)), then publish the GitHub Release.
-5. **AUR package (`packaging/arch/PKGBUILD`):** once the tag is published, update the source tarball checksum, regenerate `.SRCINFO`, test-build locally, and push to AUR:
+5. **AUR package (`packaging/arch/PKGBUILD`):** Arch's official `extra/gram` is an unrelated code editor that owns the `gram` package name, `/usr/bin/gram`, and `gram.svg`, so the PKGBUILD uses `pkgname=gram-writing-bin` (`conflicts=('gram')`, no `provides=('gram')`; confirm the final AUR name before first upload). It installs the published Linux x86-64 release bundle under `/usr/lib/gram` (with `/usr/bin/gram` symlinked there so Corrections find `lib/libonnxruntime.so.1.32.0` and `model.per-tensor.onnx`, and `/usr/lib/gram/.package-managed` disables the in-app self-updater so pacman owns upgrades; source distro builds can also pass `GRAM_DISABLE_SELF_UPDATE=1`). Once the GitHub Release is published, update checksums, regenerate `.SRCINFO`, test locally, and push to AUR:
    ```sh
    cd packaging/arch
    updpkgsums
    makepkg --printsrcinfo > .SRCINFO
    makepkg -si
    ```
-   The icon install path in `packaging/arch/PKGBUILD` (`data/icons/gram.svg`) is a placeholder until issue #3 lands; update it once the final icon assets are committed.
+   The icon install path in `packaging/arch/PKGBUILD` (`share/icons/gram-writing.svg`) is a placeholder until issue #3 lands; use a non-clashing icon name since `extra/gram` already owns `gram.svg`.
 
 ### Other Linux formats (deferred)
 
