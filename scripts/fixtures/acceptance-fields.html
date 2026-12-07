@@ -1,0 +1,87 @@
+<!doctype html>
+<!--
+  Test fields for the manual checks in docs/acceptance-checklist.md.
+  Open it in Chromium or Firefox with one of these endings:
+    acceptance-fields.html#white   empty field on a white page
+    acceptance-fields.html#black   empty field on a black page
+    acceptance-fields.html#three   three paragraphs, one typo each (issue #11)
+    acceptance-fields.html#lines   300 paragraphs, typos in the last two (issue #11)
+    acceptance-fields.html#tall    a field taller than the window (caret anchoring)
+    acceptance-fields.html#password a password field (gram must not read it)
+  The page loads nothing from the network.
+-->
+<meta charset="utf-8">
+<title>gram acceptance fields</title>
+<style>
+  body { margin: 0; padding: 24px; font: 16px/1.5 sans-serif; background: #fff; color: #000; }
+  body.black { background: #000; color: #fff; }
+  .field { display: block; width: min(640px, 90vw); min-height: 120px; padding: 8px;
+           border: 1px solid #888; background: inherit; color: inherit; font: inherit; }
+  textarea.field { resize: vertical; }
+  #tall textarea { height: 150vh; }
+  p.hint { max-width: 640px; }
+  nav a { display: block; margin: 4px 0; }
+</style>
+<body>
+<nav id="menu" hidden>
+  <p class="hint">Pick a field:</p>
+  <a href="#white">#white: empty field on a white page</a>
+  <a href="#black">#black: empty field on a black page</a>
+  <a href="#three">#three: three paragraphs (issue #11)</a>
+  <a href="#lines">#lines: 300 paragraphs (issue #11)</a>
+  <a href="#tall">#tall: a field taller than the window</a>
+  <a href="#password">#password: a password field</a>
+</nav>
+<section id="white" hidden>
+  <p class="hint">Click the field and type the sample text.</p>
+  <textarea class="field" aria-label="white field"></textarea>
+</section>
+<section id="black" hidden>
+  <p class="hint">Click the field and type the sample text.</p>
+  <textarea class="field" aria-label="black field"></textarea>
+</section>
+<section id="three" hidden>
+  <p class="hint">Three paragraphs. Each has one typo.</p>
+  <div class="field" contenteditable="true" role="textbox" aria-multiline="true"
+    ><p>I will recieve the first one.</p
+    ><p>I will recieve the second one.</p
+    ><p>I will recieve the third one.</p></div>
+</section>
+<section id="lines" hidden>
+  <p class="hint">300 paragraphs. Paragraphs 299 and 300 hold three typos.</p>
+  <div id="lines-field" class="field" contenteditable="true" role="textbox" aria-multiline="true"></div>
+</section>
+<section id="tall" hidden>
+  <p class="hint">This field is taller than the window. Scroll inside it and type near the middle.</p>
+  <textarea class="field" aria-label="tall field"></textarea>
+</section>
+<section id="password" hidden>
+  <p class="hint">A password field. gram must not read it.</p>
+  <input class="field" style="min-height: 0" type="password" aria-label="password field">
+</section>
+<script>
+  const which = location.hash.slice(1);
+  const section = document.getElementById(which);
+  if (!section || section.tagName !== 'SECTION') {
+    document.getElementById('menu').hidden = false;
+  } else {
+    section.hidden = false;
+    if (which === 'black') document.body.classList.add('black');
+    if (which === 'lines') {
+      const field = document.getElementById('lines-field');
+      for (let i = 1; i <= 300; i++) {
+        const line = document.createElement('p');
+        line.textContent = i === 299 ? 'I will recieve it.'
+          : i === 300 ? 'I can recieve one and recieve two.' : `This is line ${i}.`;
+        field.appendChild(line);
+      }
+    }
+    if (which === 'tall') {
+      const lines = [];
+      for (let i = 1; i <= 120; i++) lines.push(`This is line ${i}.`);
+      section.querySelector('textarea').value = lines.join('\n');
+    }
+  }
+  addEventListener('hashchange', () => location.reload());
+</script>
+</body>
