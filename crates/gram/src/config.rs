@@ -576,9 +576,22 @@ fn remove_entries(entries: &mut Array, wanted: &[String]) -> bool {
 /// The read and the write happen under one lock, so two flips at once end where they began.
 /// The daemon's watcher applies the edit like any other.
 pub fn toggle_sounds(path: &Path) -> Result<bool, ConfigError> {
+    toggle(path, |config| config.sounds, SettingsChange::Sounds)
+}
+
+/// Flip `[always_on] enabled` in the file, the same way. Returns whether Always-on is now on.
+pub fn toggle_always_on(path: &Path) -> Result<bool, ConfigError> {
+    toggle(path, |config| config.always_on, SettingsChange::AlwaysOn)
+}
+
+fn toggle(
+    path: &Path,
+    current: impl FnOnce(&Config) -> bool,
+    change: impl FnOnce(bool) -> SettingsChange,
+) -> Result<bool, ConfigError> {
     let _lock = lock_folder(path)?;
-    let on = !load(path)?.sounds;
-    save_locked(path, SettingsChange::Sounds(on))?;
+    let on = !current(&load(path)?);
+    save_locked(path, change(on))?;
     Ok(on)
 }
 

@@ -3,8 +3,8 @@
 mod settings;
 
 pub use settings::{
-    AvailableUpdate, KeyInfo, LocalDownloadState, OnChange, OnListApps, OnSetup, OpenApp,
-    RewriteChoice, RewriteView, SettingsChange, SettingsInfo, SetupAction, ShownChange,
+    AvailableUpdate, KeyInfo, LocalDownloadState, OnChange, OnListApps, OnPublish, OnSetup,
+    OpenApp, RewriteChoice, RewriteView, SettingsChange, SettingsInfo, SetupAction, ShownChange,
     THIRD_PARTY_LICENSES,
 };
 
@@ -197,6 +197,11 @@ impl Shell {
     /// Set what the Setup page calls for a fix, a step change, or a consent answer.
     pub fn on_setup(&self, on_setup: OnSetup) {
         settings::set_on_setup(on_setup);
+    }
+
+    /// Set what sees the info now and after each change, with or without a Settings window.
+    pub fn on_publish(&self, on_publish: OnPublish) {
+        settings::set_on_publish(on_publish);
     }
 
     /// Publish settings for an open or future window. The setup task uses this from

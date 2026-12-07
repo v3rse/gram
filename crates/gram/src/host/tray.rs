@@ -1,0 +1,154 @@
+//! The tray icon: what it shows and what its menu does, whatever protocol the desktop's tray
+//! speaks. Clicks go to the [`ControlHandler`], so the menu runs the same code as the CLI.
+
+use gram_shell::SettingsInfo;
+
+use super::control::ControlHandler;
+
+#[cfg(target_os = "linux")]
+mod sni;
+#[cfg(target_os = "linux")]
+pub use sni::serve;
+
+/// The settings the tray shows. It holds nothing about fields or their text.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TrayState {
+    /// A Setup check is failing, as the dot in the Settings sidebar shows.
+    pub needs_setup: bool,
+    pub sounds: bool,
+    pub always_on: bool,
+    /// See [`SettingsInfo::always_on_sends_to`].
+    pub always_on_sends_to: Option<&'static str>,
+}
+
+impl From<&SettingsInfo> for TrayState {
+    fn from(info: &SettingsInfo) -> Self {
+        Self {
+            needs_setup: info.setup.attention,
+            sounds: info.config.sounds,
+            always_on: info.config.always_on,
+            always_on_sends_to: info.always_on_sends_to(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrayIcon {
+    Active,
+    Muted,
+    NeedsSetup,
+}
+
+impl TrayIcon {
+    /// The icon's name in the desktop's icon theme. These are placeholders that icon themes
+    /// already ship; gram's own symbolic icons replace them here and nowhere else.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Active => "tools-check-spelling-symbolic",
+            Self::Muted => "audio-volume-muted-symbolic",
+            Self::NeedsSetup => "dialog-warning-symbolic",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrayAction {
+    OpenSettings,
+    ToggleAlwaysOn,
+    ToggleSounds,
+    Quit,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MenuEntry {
+    Item {
+        label: String,
+        action: TrayAction,
+    },
+    Check {
+        label: String,
+        checked: bool,
+        action: TrayAction,
+    },
+    Separator,
+}
+
+impl TrayState {
+    /// Setup comes first: until it is done, gram may not work at all.
+    pub fn icon(&self) -> TrayIcon {
+        if self.needs_setup {
+            TrayIcon::NeedsSetup
+        } else if self.sounds {
+            TrayIcon::Active
+        } else {
+            TrayIcon::Muted
+        }
+    }
+
+    /// One line for the tooltip.
+    pub fn summary(&self) -> &'static str {
+        match self.icon() {
+            TrayIcon::NeedsSetup => "gram needs setup",
+            TrayIcon::Muted => "gram is active, sounds muted",
+            TrayIcon::Active => "gram is active",
+        }
+    }
+
+    /// The entries never move. A panel drops a click on an open menu whose layout has changed,
+    /// so a new state only changes labels and check marks.
+    pub fn menu(&self) -> [MenuEntry; 5] {
+        let item = |label: &str, action| MenuEntry::Item {
+            label: label.into(),
+            action,
+        };
+        [
+            item(
+                // Settings opens on the Setup page while a check is failing.
+                if self.needs_setup {
+                    "Open Settings (setup needed)"
+                } else {
+                    "Open Settings"
+                },
+                TrayAction::OpenSettings,
+            ),
+            MenuEntry::Check {
+                label: match self.always_on_sends_to {
+                    Some(service) => format!("Always-on (sends text to {service})"),
+                    None => "Always-on".into(),
+                },
+                checked: self.always_on,
+                action: TrayAction::ToggleAlwaysOn,
+            },
+            item(
+                if self.sounds {
+                    "Mute sounds"
+                } else {
+                    "Unmute sounds"
+                },
+                TrayAction::ToggleSounds,
+            ),
+            MenuEntry::Separator,
+            item("Quit gram", TrayAction::Quit),
+        ]
+    }
+}
+
+/// Do what a click asked. A tray has nowhere to print an error, so a change that could not be
+/// saved opens Settings, which says what is wrong with the file.
+pub async fn perform(action: TrayAction, handler: &impl ControlHandler) {
+    let (saved, _) = match action {
+        TrayAction::ToggleAlwaysOn => handler.toggle_always_on().await,
+        TrayAction::ToggleSounds => handler.mute().await,
+        TrayAction::OpenSettings => {
+            handler.open_settings().await;
+            return;
+        }
+        TrayAction::Quit => {
+            handler.quit().await;
+            return;
+        }
+    };
+    if !saved {
+        handler.open_settings().await;
+    }
+}
