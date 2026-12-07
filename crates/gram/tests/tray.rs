@@ -45,8 +45,9 @@ fn the_icon_says_active_muted_or_needs_setup() {
     assert_eq!(muted.summary(), "gram is active, sounds muted");
     assert_eq!(broken.icon(), TrayIcon::NeedsSetup, "setup outranks muted");
     assert_eq!(broken.summary(), "gram needs setup");
-    let names = [TrayIcon::Active, TrayIcon::Muted, TrayIcon::NeedsSetup].map(TrayIcon::name);
-    assert!(names[0] != names[1] && names[1] != names[2] && names[0] != names[2]);
+    assert_eq!(working().icon().name(), "gram-symbolic");
+    assert_eq!(muted.icon().name(), "gram-muted-symbolic");
+    assert_eq!(broken.icon().name(), "gram-needs-setup-symbolic");
 }
 
 #[test]
@@ -401,6 +402,7 @@ mod sni {
         state.send_modify(|state| state.needs_setup = true);
         timeout(LIMIT, icons.next()).await.unwrap().unwrap();
         assert_eq!(read("IconName").await, TrayIcon::NeedsSetup.name());
+        assert_eq!(read("AttentionIconName").await, TrayIcon::NeedsSetup.name());
         assert_eq!(read("Status").await, "NeedsAttention");
 
         choose(&menu, "Unmute sounds").await;

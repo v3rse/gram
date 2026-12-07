@@ -44,9 +44,8 @@ desktop=$repo/data/gram.desktop
 unit=$repo/data/gram.service
 license=$repo/LICENSE
 addon_descriptor=$repo/data/gram-addon.conf.in
-icon_svg=$repo/assets/icon/gram.svg
-icon_symbolic=$repo/assets/icon/gram-symbolic.svg
-icon_hicolor=$repo/assets/icon/hicolor
+icon_dir=$repo/assets/icon
+SYMBOLIC_ICONS='gram-symbolic gram-muted-symbolic gram-needs-setup-symbolic'
 ICON_SIZES='16 22 24 32 48 64 128 256 512'
 out=
 fixture=0
@@ -176,13 +175,17 @@ case $target in
 esac
 [ "${#target}" -le 64 ] || die "The bundle target is too long: $target"
 
-for need in "$binary" "$addon" "$runtime" "$weights" "$onnx_license" "$onnx_notices" "$notice" "$desktop" "$unit" "$license" "$addon_descriptor" "$icon_svg" "$icon_symbolic"; do
+for need in "$binary" "$addon" "$runtime" "$weights" "$onnx_license" "$onnx_notices" "$notice" "$desktop" "$unit" "$license" "$addon_descriptor" "$icon_dir/gram.svg"; do
     if [ -z "$need" ] || [ ! -f "$need" ]; then
         die "Release input is missing: ${need:-"(not set)"}"
     fi
 done
+for icon in $SYMBOLIC_ICONS; do
+    need=$icon_dir/$icon.svg
+    [ -f "$need" ] || die "Release input is missing: $need"
+done
 for size in $ICON_SIZES; do
-    need=$icon_hicolor/${size}x${size}/apps/gram.png
+    need=$icon_dir/hicolor/${size}x${size}/apps/gram.png
     if [ ! -f "$need" ]; then
         die "Release input is missing: $need"
     fi
@@ -219,11 +222,13 @@ cp "$unit" "$stage/share/gram.service"
 cp "$notice" "$stage/share/NOTICE"
 cp "$license" "$stage/share/LICENSE"
 cp "$addon_descriptor" "$stage/share/gram-addon.conf.in"
-cp "$icon_svg" "$stage/share/icons/hicolor/scalable/apps/gram.svg"
-cp "$icon_symbolic" "$stage/share/icons/hicolor/symbolic/apps/gram-symbolic.svg"
+cp "$icon_dir/gram.svg" "$stage/share/icons/hicolor/scalable/apps/gram.svg"
+for icon in $SYMBOLIC_ICONS; do
+    cp "$icon_dir/$icon.svg" "$stage/share/icons/hicolor/symbolic/apps/"
+done
 for size in $ICON_SIZES; do
     mkdir -p "$stage/share/icons/hicolor/${size}x${size}/apps"
-    cp "$icon_hicolor/${size}x${size}/apps/gram.png" \
+    cp "$icon_dir/hicolor/${size}x${size}/apps/gram.png" \
         "$stage/share/icons/hicolor/${size}x${size}/apps/gram.png"
 done
 cp "$onnx_license" "$stage/share/onnxruntime/LICENSE"

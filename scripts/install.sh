@@ -35,6 +35,8 @@ SMALL_MAX_SECONDS=30
 ICON_REL_PATHS='
     scalable/apps/gram.svg
     symbolic/apps/gram-symbolic.svg
+    symbolic/apps/gram-muted-symbolic.svg
+    symbolic/apps/gram-needs-setup-symbolic.svg
     16x16/apps/gram.png
     22x22/apps/gram.png
     24x24/apps/gram.png

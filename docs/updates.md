@@ -108,7 +108,7 @@ GRAM_SIGNING_KEY="$(cat gram-release-key.pem)" scripts/sign-release.sh target/re
    ```
    After a pacman upgrade, restart `gram.service` and `omarchy-fcitx5.service` (`systemctl --user restart gram.service omarchy-fcitx5.service`). Before removing the package with `pacman -R`, run `gram reset` to undo per-user setup changes.
 
-   The PKGBUILD installs the hicolor scalable, symbolic, and PNG icon paths packed into the release bundle (`share/icons/hicolor/{scalable,symbolic,16x16..512x512}/apps/`, matching `Icon=gram` in `gram.desktop`).
+   The PKGBUILD installs the app SVG, PNG sizes, and all three [symbolic tray icons](../assets/icon/README.md) under `/usr/share/icons/hicolor/`.
 
 ### Other Linux formats (deferred)
 
@@ -131,6 +131,8 @@ Clicking Install asks the platform to do this, holding the lock `gram/install.lo
 5. Start a transient systemd unit that restarts `gram.service` and `omarchy-fcitx5.service`. Both restarts always run. If either fails, the unit points `current` back at the old version (both directories stay on disk), restarts both again, and writes the outcome to `gram/update-outcome`. gram then shows "gram could not finish the update" and keeps the offer.
 
 `~/.local/bin/gram` and the fcitx5 descriptor already go through `current`, so they do not need a new path. The add-on `.so` and the ONNX Runtime library live inside the version directory and change with the symlink.
+
+The tray advertises the new bundle's `share/icons` directory so panels such as Waybar can load the updated symbolic icons.
 
 The Rewrite runtime is separate. It stays in `rewrite/runtime/llama-b12867-vulkan` (and the model beside it, under its own revision directory). A gram update does not replace those files. A later runtime is a new directory next to the old one.
 

@@ -11,6 +11,7 @@ use crate::host::control::ControlHandler;
 
 struct Item {
     state: TrayState,
+    icon_theme_path: String,
     /// ksni calls back while it holds the item, so a click is only queued.
     clicks: mpsc::UnboundedSender<TrayAction>,
 }
@@ -39,6 +40,10 @@ impl ksni::Tray for Item {
 
     fn icon_name(&self) -> String {
         self.state.icon().name().into()
+    }
+
+    fn icon_theme_path(&self) -> String {
+        self.icon_theme_path.clone()
     }
 
     /// Panels that swap icons on [`Status::NeedsAttention`] read this one.
@@ -93,10 +98,22 @@ pub async fn serve(
 ) -> Result<(), ksni::Error> {
     let (clicks, mut clicked) = mpsc::unbounded_channel();
     let state = states.borrow_and_update().clone();
-    let handle = Item { state, clicks }
-        .assume_sni_available(true)
-        .spawn()
-        .await?;
+    // An in-app update swaps the version directory. Panels can find the new
+    // icons in that bundle before install.sh has copied them to the user theme.
+    let icon_theme_path = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join("share/icons")))
+        .filter(|dir| dir.join("hicolor/symbolic/apps").is_dir())
+        .and_then(|dir| dir.into_os_string().into_string().ok())
+        .unwrap_or_default();
+    let handle = Item {
+        state,
+        icon_theme_path,
+        clicks,
+    }
+    .assume_sni_available(true)
+    .spawn()
+    .await?;
     loop {
         tokio::select! {
             changed = states.changed() => {
