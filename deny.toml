@@ -7,6 +7,8 @@ exceptions = [
     { allow = ["MPL-2.0"], name = "cssparser" },
     { allow = ["MPL-2.0"], name = "dtoa-short" },
     { allow = ["MPL-2.0"], name = "spellbook" },
+    # Unlicense only: a public-domain dedication with no conditions.
+    { allow = ["Unlicense"], name = "ksni" },
 ]
 
 [sources]

@@ -44,6 +44,10 @@ desktop=$repo/data/gram.desktop
 unit=$repo/data/gram.service
 license=$repo/LICENSE
 addon_descriptor=$repo/data/gram-addon.conf.in
+icon_svg=$repo/assets/icon/gram.svg
+icon_symbolic=$repo/assets/icon/gram-symbolic.svg
+icon_hicolor=$repo/assets/icon/hicolor
+ICON_SIZES='16 22 24 32 48 64 128 256 512'
 out=
 fixture=0
 fetch=0
@@ -172,9 +176,15 @@ case $target in
 esac
 [ "${#target}" -le 64 ] || die "The bundle target is too long: $target"
 
-for need in "$binary" "$addon" "$runtime" "$weights" "$onnx_license" "$onnx_notices" "$notice" "$desktop" "$unit" "$license" "$addon_descriptor"; do
+for need in "$binary" "$addon" "$runtime" "$weights" "$onnx_license" "$onnx_notices" "$notice" "$desktop" "$unit" "$license" "$addon_descriptor" "$icon_svg" "$icon_symbolic"; do
     if [ -z "$need" ] || [ ! -f "$need" ]; then
         die "Release input is missing: ${need:-"(not set)"}"
+    fi
+done
+for size in $ICON_SIZES; do
+    need=$icon_hicolor/${size}x${size}/apps/gram.png
+    if [ ! -f "$need" ]; then
+        die "Release input is missing: $need"
     fi
 done
 
@@ -196,7 +206,9 @@ name=gram-$version-$target
 work=$out/work
 rm -rf "$work"
 stage=$work/$name
-mkdir -p "$stage/lib" "$stage/share/onnxruntime"
+mkdir -p "$stage/lib" "$stage/share/onnxruntime" \
+    "$stage/share/icons/hicolor/scalable/apps" \
+    "$stage/share/icons/hicolor/symbolic/apps"
 cp "$binary" "$stage/gram"
 chmod 755 "$stage/gram"
 cp "$addon" "$stage/lib/libgramaddon.so"
@@ -207,6 +219,13 @@ cp "$unit" "$stage/share/gram.service"
 cp "$notice" "$stage/share/NOTICE"
 cp "$license" "$stage/share/LICENSE"
 cp "$addon_descriptor" "$stage/share/gram-addon.conf.in"
+cp "$icon_svg" "$stage/share/icons/hicolor/scalable/apps/gram.svg"
+cp "$icon_symbolic" "$stage/share/icons/hicolor/symbolic/apps/gram-symbolic.svg"
+for size in $ICON_SIZES; do
+    mkdir -p "$stage/share/icons/hicolor/${size}x${size}/apps"
+    cp "$icon_hicolor/${size}x${size}/apps/gram.png" \
+        "$stage/share/icons/hicolor/${size}x${size}/apps/gram.png"
+done
 cp "$onnx_license" "$stage/share/onnxruntime/LICENSE"
 cp "$onnx_notices" "$stage/share/onnxruntime/ThirdPartyNotices.txt"
 printf '%s\n' "$version" > "$stage/VERSION"

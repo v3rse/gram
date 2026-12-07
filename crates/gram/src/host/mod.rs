@@ -2,6 +2,7 @@
 
 pub mod control;
 pub mod paths;
+pub mod tray;
 #[cfg(target_os = "linux")]
 pub use gram_linux::LinuxPlatform as Platform;
 #[cfg(target_os = "macos")]

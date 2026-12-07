@@ -1096,6 +1096,32 @@ impl<H: SetupHost> OmarchySetup<H> {
                 fs::remove_file(&desktop).map_err(|error| write_error(&desktop, error)),
             );
         }
+        let hicolor = self.dirs.data.join("icons/hicolor");
+        let icons: Vec<PathBuf> = [
+            "scalable/apps/gram.svg",
+            "symbolic/apps/gram-symbolic.svg",
+            "16x16/apps/gram.png",
+            "22x22/apps/gram.png",
+            "24x24/apps/gram.png",
+            "32x32/apps/gram.png",
+            "48x48/apps/gram.png",
+            "64x64/apps/gram.png",
+            "128x128/apps/gram.png",
+            "256x256/apps/gram.png",
+            "512x512/apps/gram.png",
+        ]
+        .into_iter()
+        .map(|rel| hicolor.join(rel))
+        .filter(|path| present(path))
+        .collect();
+        if !icons.is_empty() && consent.approve(own_change(&hicolor, "Remove gram's icons.")) {
+            for icon in icons {
+                note(
+                    &mut errors,
+                    fs::remove_file(&icon).map_err(|error| write_error(&icon, error)),
+                );
+            }
+        }
         for name in ["first-run", "install-complete", "setup-complete"] {
             let marker = self.dirs.data.join("gram").join(name);
             if present(&marker)

@@ -12,6 +12,7 @@
 - **Rewrite** (`Super+Alt+.` by default) — Rewrites a selected passage in a chosen **Tone** (`Concise`, `Friendly`, or `Formal`) using a local model (`llama-server`) or your configured AI **Provider**.
 - **Always-on** *(opt-in, off by default)* — Watches the focused field and flags Corrections when you pause typing without changing text until you trigger gram. After a rate-limited Always-on check, gram skips checks for 30 seconds for the source that returned the rate limit (the Correction engine, or its Rewrite provider, model and endpoint).
 - **Text access for apps** — Finds supported Electron and Chromium app launchers. If gram cannot reach one of these apps, it points you to **Settings → Setup** to enable or restore Text access. Setup skips launcher changes for known password managers, but [shared Electron settings can still apply](docs/chromium-electron.md#setup-finds-app-launchers). `gram reset` restores a launcher only if nothing changed it since gram wrote it; after an app update it [may ask you to remove two settings by hand](docs/chromium-electron.md#what-reset-does-with-a-launcher).
+- **Tray icon** *(Linux)* — Shows whether gram is active, muted or needs setup. Its menu opens Settings, turns **Always-on** on or off, mutes sounds and quits gram. It needs a panel that shows StatusNotifierItem icons, such as Waybar. gram works the same without one.
 - **Privacy by default** — Password fields are never read in any app, apps on your **Blocklist** are never touched, **Protected text** (names, numbers, URLs, emails, code, Markdown marks, embedded-object placeholders (`U+FFFC`), and your **Dictionary**) is never altered, and ONNX Runtime telemetry is hard-disabled at process startup.
 
 The three global shortcuts (Fix, Review and Rewrite) default to the keys shown above. Change them in Settings → General. Restore the defaults there, or with `gram reset`, which removes your custom shortcuts after it asks. Custom shortcuts are written to the `[hotkeys]` table of `config.toml`. See [`docs/config.md`](docs/config.md#shortcuts-hotkeys).
@@ -20,14 +21,14 @@ The three global shortcuts (Fix, Review and Rewrite) default to the keys shown a
 
 | Platform | Status | What works |
 | --- | --- | --- |
-| Linux x86-64, Wayland (Omarchy / Hyprland) | Supported | AT-SPI2 Text access, Chromium/Electron handling, fcitx5 key capture, D-Bus control, PipeWire sounds |
+| Linux x86-64, Wayland (Omarchy / Hyprland) | Supported | AT-SPI2 Text access, Chromium/Electron handling, fcitx5 key capture, D-Bus control, tray icon, PipeWire sounds |
 | macOS 14+ on Apple Silicon | Build and test only | `gram version`, `gram licenses`, and `gram verify-signature`. Desktop commands exit with an unsupported-operation error. |
 
 ## Quick Start
 
 ### Install a release bundle (Linux x86-64, no root)
 
-Release bundles contain the `gram` binary, the fcitx5 add-on, int8 Proofbird weights, ONNX Runtime, systemd user unit, and launcher entry:
+Release bundles contain the `gram` binary, the fcitx5 add-on, int8 Proofbird weights, ONNX Runtime, systemd user unit, launcher entry, and hicolor icons:
 
 ```sh
 # From a local release bundle built with scripts/build-release.sh.

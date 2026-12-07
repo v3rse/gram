@@ -1,10 +1,12 @@
 //! Draw gram's field-edge surfaces and Settings window with Rune.
 
+mod icon;
 mod settings;
 
+pub use icon::{APP_ICON_NAME, APP_ICON_PNG, SYMBOLIC_ICON_NAME, SYMBOLIC_ICON_SVG};
 pub use settings::{
-    AvailableUpdate, KeyInfo, LocalDownloadState, OnChange, OnListApps, OnSetup, OpenApp,
-    RewriteChoice, RewriteView, SettingsChange, SettingsInfo, SetupAction, ShownChange,
+    AvailableUpdate, KeyInfo, LocalDownloadState, OnChange, OnListApps, OnPublish, OnSetup,
+    OpenApp, RewriteChoice, RewriteView, SettingsChange, SettingsInfo, SetupAction, ShownChange,
     THIRD_PARTY_LICENSES,
 };
 
@@ -93,6 +95,7 @@ fn host_poll(_: &mut (), _: f64, _: &mut Tx) -> bool {
 /// Rune's own flags apply, such as `--snap out.png` for a headless picture.
 pub fn run_settings_preview(info: SettingsInfo) {
     rune::set_app_id(APP_ID);
+    icon::apply_app_icon();
     // The preview has no platform to ask, so the picker lists sample windows.
     let sample = SettingsInfo {
         open_apps: Some(Ok(["firefox", "kitty", "org.example.Vault"]
@@ -112,6 +115,7 @@ pub fn run_settings_preview(info: SettingsInfo) {
 /// Run Rune's event loop on the main thread.
 pub fn run(start: impl FnOnce(Shell) + 'static) {
     rune::set_app_id(APP_ID);
+    icon::apply_app_icon();
     rune::run_windows_with_args(RunOptions { accessory: true }, [], move |displays| {
         let spec = AppSpec {
             poll: Some(host_poll),
@@ -197,6 +201,11 @@ impl Shell {
     /// Set what the Setup page calls for a fix, a step change, or a consent answer.
     pub fn on_setup(&self, on_setup: OnSetup) {
         settings::set_on_setup(on_setup);
+    }
+
+    /// Set what sees the info now and after each change, with or without a Settings window.
+    pub fn on_publish(&self, on_publish: OnPublish) {
+        settings::set_on_publish(on_publish);
     }
 
     /// Publish settings for an open or future window. The setup task uses this from
