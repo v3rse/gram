@@ -7,7 +7,7 @@ exceptions = [
     { allow = ["MPL-2.0"], name = "cssparser" },
     { allow = ["MPL-2.0"], name = "dtoa-short" },
     { allow = ["MPL-2.0"], name = "spellbook" },
-    # Public-domain dedication with an MIT-style fallback and no conditions.
+    # Unlicense only: a public-domain dedication with no conditions.
     { allow = ["Unlicense"], name = "ksni" },
 ]
 

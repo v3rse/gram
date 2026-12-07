@@ -141,6 +141,8 @@ Click the icon to open Settings. Its menu has these items:
 - **Mute sounds** or **Unmute sounds** does the same as `gram mute`.
 - **Quit gram** stops the daemon until you next log in. To start it sooner, run `systemctl --user start gram`.
 
+As with any StatusNotifierItem, other programs in your desktop session can read this menu and choose its items over D-Bus. It holds settings only, never your text.
+
 If gram cannot save a change because `config.toml` is not valid, it leaves the file alone and opens Settings, which shows the error.
 
 ## The Settings window

@@ -604,7 +604,7 @@ async fn serve(
     shell.on_list_open_apps(Arc::new(move || {
         let _ = list_apps.unbounded_send(());
     }));
-    let (quit, mut quit_requests) = mpsc::unbounded();
+    let (quit, quit_requests) = mpsc::unbounded();
     let service = Gram {
         requests: send,
         settings,
@@ -698,20 +698,16 @@ async fn serve(
         platform.addon_version().await.as_deref(),
         gram_linux::expected_addon_version(),
     );
-    let commands = daemon_commands(
-        initial_config,
-        requests,
-        other_commands,
-        &pending,
-        addon_notice,
-    )
-    // Quit ends the command loop, so the daemon exits with success and systemd leaves it
-    // stopped until the next login.
-    .take_until(async move {
-        if quit_requests.next().await.is_none() {
-            std::future::pending::<()>().await;
-        }
-    });
+    let commands = until_quit(
+        daemon_commands(
+            initial_config,
+            requests,
+            other_commands,
+            &pending,
+            addon_notice,
+        ),
+        quit_requests,
+    );
     // The private desktop fixtures use stderr to assert what the shell drew.
     let trace = env::var_os("GRAM_TRACE_SURFACES").is_some();
     core.run(commands, |state| {
@@ -742,6 +738,19 @@ async fn serve(
     })
     .await;
     Ok(())
+}
+
+/// Quit ends the command loop, so the daemon exits with success and systemd leaves it stopped
+/// until the next login. Losing every sender is not a Quit.
+fn until_quit(
+    commands: impl stream::Stream<Item = Command>,
+    mut quit: mpsc::UnboundedReceiver<()>,
+) -> impl stream::Stream<Item = Command> {
+    commands.take_until(async move {
+        if quit.next().await.is_none() {
+            std::future::pending::<()>().await;
+        }
+    })
 }
 
 fn daemon_commands(
@@ -1348,6 +1357,34 @@ mod tests {
         said.sort();
         assert_eq!(said, ["Sounds muted", "Sounds on"]);
         assert!(config::load(&path).unwrap().sounds);
+    }
+
+    #[tokio::test]
+    async fn quit_ends_the_command_loop_and_a_lost_sender_does_not() {
+        let gram = |quit| Gram {
+            requests: mpsc::unbounded().0,
+            settings: mpsc::unbounded().0,
+            quit,
+            config_path: None,
+        };
+        let run = async |quit| {
+            let mut core = Core::new(
+                FakePlatformAdapter::new(FakeField::new("")),
+                FakeCorrector::new([]),
+                FakeClock::default(),
+            );
+            core.run(until_quit(stream::pending(), quit), |_| {})
+                .now_or_never()
+                .is_some()
+        };
+
+        let (quit, requests) = mpsc::unbounded();
+        assert!(gram(quit).quit().await);
+        assert!(run(requests).await, "Quit ends the loop");
+
+        let (quit, requests) = mpsc::unbounded();
+        drop(gram(quit));
+        assert!(!run(requests).await, "the loop goes on without a Quit");
     }
 
     #[tokio::test]
