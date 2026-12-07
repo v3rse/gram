@@ -106,7 +106,7 @@ that dismisses its notice: `Hello`, `AddMatch` and `RemoveMatch` to the bus daem
 call, to any application, fails.
 
 One `dbus-monitor` records every method call on the private accessibility bus,
-with its arguments, from all of gram's connections. Each step reads the recording
+with its arguments, from all of gram's connections. Each privacy step reads the recording
 twice:
 
 - From a mark taken before the step launches its fixture, it reads the calls gram

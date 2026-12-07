@@ -276,7 +276,7 @@ functional() {
 }
 
 privacy() {
-    local mode=$1 first_call focused mark calls
+    local mode=$1 first_call focused mark calls own
     first_call=$(ac_mark)
     launch_gtk "$mode"
     focused=$(ac_mark)
@@ -291,9 +291,16 @@ privacy() {
     # the second every call once it has focus.
     calls=$(ac_calls "$first_call" "$fixture_pid")
     ac_check_private "$calls" "the $mode fixture"
+    own=$calls
+    # gram must have looked at the password field, so a pass is not an empty recording.
+    # A Blocklisted app stops before any node is read, so the blocked fixture gets none.
+    if [[ $mode == password ]]; then
+        awk -F '\t' '$2 == "GetRole" { found = 1 } END { exit !found }' <<<"$own" ||
+            fail 'gram did not inspect the password fixture.'
+    fi
     calls=$(ac_calls "$focused")
     ac_check_private "$calls" "the $mode fixture"
-    if awk -F '\t' '$1 == "org.freedesktop.DBus.Properties" { found = 1 } END { exit !found }' <<<"$calls"; then
+    if awk -F '\t' '$1 == "org.freedesktop.DBus.Properties" { found = 1 } END { exit !found }' <<<"$own"$'\n'"$calls"; then
         echo "Always-on never read the $mode field's text; its only property read was Accessible.Parent."
     else
         echo "Always-on never read the $mode field's text or any property."

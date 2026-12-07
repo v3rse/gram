@@ -37,7 +37,10 @@ AC_GRAM_PID=
 
 # gram's connections to the private accessibility bus, one unique name per line. gram
 # has one connection for lookups and one per event watch. Every name seen is kept in a
-# file, so a connection that closed before a read still counts as gram's.
+# file, so a connection that closed before a read still counts as gram's. Names are
+# sampled at each read, so this assumes gram keeps a connection open at least until the
+# next read. Its lookup connection lives as long as the daemon, and a watch's connection
+# as long as the watch.
 ac_senders() {
     local now
     now=$(busctl --address="$AT_SPI_BUS_ADDRESS" --no-pager --no-legend list |
@@ -62,7 +65,7 @@ ac_recorded() { grep -qxF "   string \"$1\"" "$AC_CALLS"; }
 # Wait until the monitor has written a new marker. Fails the script if it has not.
 ac_flush() {
     local name attempt
-    kill -0 "$AC_MONITOR_PID" 2>/dev/null ||
+    ps_owns "$AC_MONITOR_PID" ||
         fail 'The call monitor died; its recording cannot be trusted.'
     name=$(ac_send_marker) || fail 'Cannot send the marker call on the accessibility bus.'
     for attempt in {1..50}; do
@@ -86,7 +89,7 @@ ac_start() {
     AC_MONITOR_PID=$PS_PID
     # The monitor needs a moment to register; until then markers go unrecorded.
     for attempt in {1..50}; do
-        kill -0 "$AC_MONITOR_PID" 2>/dev/null || fail 'The call monitor exited at start.'
+        ps_owns "$AC_MONITOR_PID" || fail 'The call monitor exited at start.'
         name=$(ac_send_marker) || fail 'Cannot send the marker call on the accessibility bus.'
         sleep 0.1
         ac_recorded "$name" && return 0
@@ -101,7 +104,8 @@ ac_mark() {
     awk '/^method call / { n++ } END { print n + 0 }' "$AC_CALLS"
 }
 
-# ac_names PID: the unique names that PID and its descendants own on the bus.
+# ac_names PID: the unique names that PID and its descendants own on the bus. AT-SPI
+# addresses applications by unique name, so a call to the fixture uses one of these.
 ac_names() {
     local pids
     pids=$(ps_tree "$1" | cut -d: -f1) || return 1

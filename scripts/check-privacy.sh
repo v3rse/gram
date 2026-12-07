@@ -144,9 +144,10 @@ calls=$(ac_calls "$first_call" "$password_pid")
 awk -F '\t' '$2 == "GetRole" { found = 1 } END { exit !found }' <<<"$calls" ||
     fail 'gram did not inspect the GTK password fixture.'
 ac_check_private "$calls" 'the GTK password entry'
+own=$calls
 calls=$(ac_calls "$focused")
 ac_check_private "$calls" 'the GTK password entry'
-if awk -F '\t' '$1 == "org.freedesktop.DBus.Properties" { found = 1 } END { exit !found }' <<<"$calls"; then
+if awk -F '\t' '$1 == "org.freedesktop.DBus.Properties" { found = 1 } END { exit !found }' <<<"$own"$'\n'"$calls"; then
     printf '%s\n' 'GTK password entry refused without text reads; its only property read was Accessible.Parent.'
 else
     printf '%s\n' 'GTK password entry refused without text reads or property reads.'
@@ -169,8 +170,9 @@ if trigger "$keepass_pid" || [[ $(<"$scratch/reply") != "off in ${class##*.}" ]]
     fail 'KeePassXC did not produce its Blocklist notice.'
 fi
 # A Blocklisted app stops before any node is read, so this is stricter than
-# ac_check_private: gram may make no call to the app at all. Once it has focus, gram may
-# only set up the event watch that dismisses its notice, and call no application.
+# ac_check_private. The first read runs from before the launch to now, so gram may make
+# no call to the app at any time in this step. Once it has focus, gram may only set up
+# the event watch that dismisses its notice, and call no application.
 calls=$(ac_calls "$first_call" "$keepass_pid")
 if [[ -n $calls ]]; then
     printf '%s\n' "$calls" >&2
