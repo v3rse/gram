@@ -69,7 +69,7 @@
   - **Always-on warning.** When Always-on would send text to a remote Provider, the menu item names it, as the note in Settings does (`SettingsInfo::always_on_sends_to`).
   - **No panel.** The tray runs in its own task and D-Bus connection. With no panel it waits for one, and it registers again after a panel restarts. If it cannot start, the daemon logs `step=tray result=failed` and carries on.
   - **Quit** ends the command loop, so the daemon exits with success. `gram.service` uses `Restart=on-failure`, so gram stays stopped until the next login or `systemctl --user start gram`.
-  - **Icons** are placeholder names from the desktop's icon theme, all in `TrayIcon::name`.
+  - **Icons.** `TrayIcon::name` picks the active, muted or needs-setup Pixel Orb. Waybar loads the symbolic SVG and paints it in the bar's foreground colour. The tray also advertises the release bundle's icon directory so panels that use it can find new icons after an in-app update.
 - The macOS build compiles the stub and the shared crates. Its desktop daemon and private Unix socket are follow-up work. [ADR 0006](adr/0006-macos-platform-adapter.md)
 - Owns runtime integrations:
   - `config.rs`: Linux `inotify` watches `config.toml` for changes, including changes to `[hotkeys]`.
@@ -124,7 +124,7 @@ The fcitx5 add-on uses surrounding text to verify AT-SPI edits. See [the missing
 | `~/.local/share/gram/rewrite/` | Downloaded local `llama-server` runtime and GGUF models |
 | `~/.local/share/fcitx5/addon/gram.conf` | User-level fcitx5 add-on descriptor |
 | `~/.local/share/applications/gram.desktop` | User launcher entry (`Icon=gram`, `StartupWMClass=gram`) opening Settings |
-| `~/.local/share/icons/hicolor/*/apps/gram*` | Freedesktop hicolor app icons (`scalable/apps/gram.svg`, `16x16`–`512x512` `gram.png`) and symbolic tray icon (`symbolic/apps/gram-symbolic.svg`) |
+| `~/.local/share/icons/hicolor/*/apps/gram*` | Freedesktop hicolor app icons (`scalable/apps/gram.svg`, `16x16`–`512x512` `gram.png`) and [three symbolic tray icons](../assets/icon/README.md) under `symbolic/apps/` |
 | `~/.local/share/applications/<app>.desktop` | User launcher override that enables Text access for a detected app |
 | `~/.local/share/applications/<app>.desktop.gram-backup` | Original user launcher restored by `gram reset` |
 | `~/.local/share/applications/<app>.desktop.gram-source` | System launcher a generated override came from, or the contents behind a saved symlink |

@@ -70,7 +70,7 @@ gram/
 │   ├── gram-shell/            # Rune UI: floating field-edge surfaces + Settings window
 │   └── gram-spelling/         # SymSpell engine + bundled dictionary/frequency data
 ├── addon/                     # C++17 fcitx5 module (CMake + Ninja)
-├── assets/                    # Application icon sources (gram.svg, gram-symbolic.svg), hicolor PNGs, and gram.icns
+├── assets/                    # App and tray SVGs, hicolor PNGs, and gram.icns
 ├── data/                      # systemd user unit, .desktop file, fcitx5 addon descriptor template
 ├── packaging/                 # Distro packaging recipes (Arch Linux PKGBUILD)
 ├── scripts/                   # Release bundler, installer, signing, and private-session check scripts

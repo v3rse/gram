@@ -100,6 +100,8 @@ fn install_script() -> PathBuf {
 const ICON_REL_PATHS: &[&str] = &[
     "scalable/apps/gram.svg",
     "symbolic/apps/gram-symbolic.svg",
+    "symbolic/apps/gram-muted-symbolic.svg",
+    "symbolic/apps/gram-needs-setup-symbolic.svg",
     "16x16/apps/gram.png",
     "22x22/apps/gram.png",
     "24x24/apps/gram.png",
@@ -146,10 +148,10 @@ fn bundle_mut(dir: &Path, version: &str, mutate: impl FnOnce(&Path)) -> PathBuf 
     .unwrap();
     let repo_icons = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/icon");
     for rel in ICON_REL_PATHS {
-        let src = match *rel {
-            "scalable/apps/gram.svg" => repo_icons.join("gram.svg"),
-            "symbolic/apps/gram-symbolic.svg" => repo_icons.join("gram-symbolic.svg"),
-            other => repo_icons.join("hicolor").join(other),
+        let src = if rel.ends_with(".svg") {
+            repo_icons.join(Path::new(rel).file_name().unwrap())
+        } else {
+            repo_icons.join("hicolor").join(rel)
         };
         let dst = tree.join("share/icons/hicolor").join(rel);
         fs::create_dir_all(dst.parent().unwrap()).unwrap();
@@ -788,17 +790,6 @@ fn release_build_packs_the_bundle_and_its_sha256() {
         "share/NOTICE",
         "share/LICENSE",
         "share/gram-addon.conf.in",
-        "share/icons/hicolor/scalable/apps/gram.svg",
-        "share/icons/hicolor/symbolic/apps/gram-symbolic.svg",
-        "share/icons/hicolor/16x16/apps/gram.png",
-        "share/icons/hicolor/22x22/apps/gram.png",
-        "share/icons/hicolor/24x24/apps/gram.png",
-        "share/icons/hicolor/32x32/apps/gram.png",
-        "share/icons/hicolor/48x48/apps/gram.png",
-        "share/icons/hicolor/64x64/apps/gram.png",
-        "share/icons/hicolor/128x128/apps/gram.png",
-        "share/icons/hicolor/256x256/apps/gram.png",
-        "share/icons/hicolor/512x512/apps/gram.png",
         "share/SHA256SUMS",
         "share/onnxruntime/LICENSE",
         "share/onnxruntime/ThirdPartyNotices.txt",
@@ -807,6 +798,10 @@ fn release_build_packs_the_bundle_and_its_sha256() {
             names.contains(&format!("{prefix}/{path}")),
             "missing {prefix}/{path}\n{names}"
         );
+    }
+    for path in ICON_REL_PATHS {
+        let entry = format!("{prefix}/share/icons/hicolor/{path}");
+        assert!(names.lines().any(|name| name == entry), "missing {entry}");
     }
 
     let notice = tar_entry(&archive, &format!("{prefix}/share/NOTICE"));

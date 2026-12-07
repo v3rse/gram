@@ -89,15 +89,15 @@ package() {
     > "${pkgdir}/usr/lib/systemd/user/gram.service"
   chmod 644 "${pkgdir}/usr/lib/systemd/user/gram.service"
 
-  # Freedesktop hicolor icon theme entries packed by scripts/build-release.sh
-  # (from assets/icon/gram.svg, assets/icon/gram-symbolic.svg, and
-  # assets/icon/hicolor/{16x16..512x512}/apps/gram.png).
+  # Freedesktop hicolor app and tray icons packed by scripts/build-release.sh.
   # Matches `Icon=gram` in gram.desktop; `conflicts=('gram')` avoids overlap with extra/gram.
   install -Dm644 "${bundle}/share/icons/hicolor/scalable/apps/gram.svg" \
     "${pkgdir}/usr/share/icons/hicolor/scalable/apps/gram.svg"
-  install -Dm644 "${bundle}/share/icons/hicolor/symbolic/apps/gram-symbolic.svg" \
-    "${pkgdir}/usr/share/icons/hicolor/symbolic/apps/gram-symbolic.svg"
-  local size
+  local icon size
+  for icon in gram-symbolic gram-muted-symbolic gram-needs-setup-symbolic; do
+    install -Dm644 "${bundle}/share/icons/hicolor/symbolic/apps/${icon}.svg" \
+      "${pkgdir}/usr/share/icons/hicolor/symbolic/apps/${icon}.svg"
+  done
   for size in 16 22 24 32 48 64 128 256 512; do
     install -Dm644 "${bundle}/share/icons/hicolor/${size}x${size}/apps/gram.png" \
       "${pkgdir}/usr/share/icons/hicolor/${size}x${size}/apps/gram.png"

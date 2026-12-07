@@ -1,7 +1,7 @@
 //! The tray icon: what it shows and what its menu does, whatever protocol the desktop's tray
 //! speaks. Clicks go to the [`ControlHandler`], so the menu runs the same code as the CLI.
 
-use gram_shell::SettingsInfo;
+use gram_shell::{SYMBOLIC_ICON_NAME, SettingsInfo};
 
 use super::control::ControlHandler;
 
@@ -40,13 +40,12 @@ pub enum TrayIcon {
 }
 
 impl TrayIcon {
-    /// The icon's name in the desktop's icon theme. These are placeholders that icon themes
-    /// already ship; gram's own symbolic icons replace them here and nowhere else.
+    /// The name of gram's symbolic icon for this state.
     pub fn name(self) -> &'static str {
         match self {
-            Self::Active => "tools-check-spelling-symbolic",
-            Self::Muted => "audio-volume-muted-symbolic",
-            Self::NeedsSetup => "dialog-warning-symbolic",
+            Self::Active => SYMBOLIC_ICON_NAME,
+            Self::Muted => "gram-muted-symbolic",
+            Self::NeedsSetup => "gram-needs-setup-symbolic",
         }
     }
 }

@@ -138,9 +138,9 @@ On Linux, the daemon shows an icon in panels that support StatusNotifierItem, su
 
 The icon has three states:
 
-- **Needs setup:** a check on the Setup page is failing. gram runs the checks when it starts and while Settings is open, so the icon can be out of date in between.
-- **Muted:** sounds are off.
-- **Active:** neither of these.
+- **Needs setup.** The orb has an exclamation point. A check on the Setup page failed the last time gram ran it. gram runs the checks when it starts and while Settings is open.
+- **Muted.** The orb is hollow. Sounds are off and Setup checks pass.
+- **Active.** The orb is filled. Sounds are on and Setup checks pass.
 
 Click the icon to open Settings. Its menu has these items:
 
