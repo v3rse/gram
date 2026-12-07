@@ -131,6 +131,7 @@ impl SurfaceState {
                 Notice::TextChanged => PlatformError::Changed.message().into(),
                 Notice::UndoSkipped => "Undo skipped. Text changed.".into(),
                 Notice::UndoPartlyApplied => "Undo partly applied.".into(),
+                Notice::UndoUnverified => "Undo could not be verified.".into(),
                 Notice::NothingToFix => "Nothing to fix".into(),
                 Notice::NoReviewCard => "No room for the Review card".into(),
                 Notice::ReviewKept { skipped, partial } => {
@@ -215,6 +216,8 @@ pub enum Notice {
     TextChanged,
     UndoSkipped,
     UndoPartlyApplied,
+    /// An undo edit was sent, or may have been, and gram did not see the result.
+    UndoUnverified,
     NothingToFix,
     /// The field has no room for the Review card, so Review does not start.
     NoReviewCard,

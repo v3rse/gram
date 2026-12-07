@@ -641,9 +641,9 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                         flow.follow = None;
                         flow.arming = None;
                         let state = match undo.apply(&self.platform, flow.log).await {
-                            Ok(true) => SurfaceState::Idle,
-                            Ok(false) => SurfaceState::Notice {
-                                notice: Notice::UndoPartlyApplied,
+                            Ok(None) => SurfaceState::Idle,
+                            Ok(Some(notice)) => SurfaceState::Notice {
+                                notice,
                                 placement: Some(placement.for_undo_notice()),
                             },
                             Err(PlatformError::Changed) => SurfaceState::Notice {
@@ -1506,7 +1506,7 @@ async fn finish<'a>(
             .get_or_insert_with(|| subscribe(platform.watch()));
         let duration = match state {
             SurfaceState::Notice {
-                notice: Notice::UndoSkipped | Notice::UndoPartlyApplied,
+                notice: Notice::UndoSkipped | Notice::UndoPartlyApplied | Notice::UndoUnverified,
                 ..
             } => UNDO_NOTICE_DURATION,
             _ => NOTICE_DURATION,
@@ -2417,13 +2417,13 @@ impl Undo {
         }
     }
 
-    /// `false` when the field may hold only part of the undo. An error means that
-    /// nothing was sent to the field.
+    /// What to tell the user when the field does not hold the whole undo, or may not.
+    /// An error means that the field holds none of it.
     async fn apply(
         self,
         platform: &impl PlatformAdapter,
         log: FlowLog<'_>,
-    ) -> PlatformResult<bool> {
+    ) -> PlatformResult<Option<Notice>> {
         let outcome = log
             .replace(
                 platform,
@@ -2435,7 +2435,13 @@ impl Undo {
                 },
             )
             .await?;
-        Ok(outcome.is_complete(self.inverse.len()))
+        Ok(if outcome.is_complete(self.inverse.len()) {
+            None
+        } else if outcome.unconfirmed {
+            Some(Notice::UndoUnverified)
+        } else {
+            Some(Notice::UndoPartlyApplied)
+        })
     }
 }
 

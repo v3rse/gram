@@ -148,14 +148,14 @@ fn a_post_commit_failure_on_a_single_edit_is_never_treated_as_a_clean_success() 
             Some("1 fixed · Stopped early · Ctrl+Z undo")
         );
 
-        // Post-commit failure on a 1-edit Undo reports UndoPartlyApplied, never Idle.
+        // Post-commit failure on a 1-edit Undo reports UndoUnverified, never Idle.
         adapter.fail_next_replace_after(1, PlatformError::Changed);
         assert!(adapter.press_key(CaughtKey::Undo));
         assert!(run.as_mut().now_or_never().is_none());
         assert!(matches!(
             surfaces.lock().unwrap().last(),
             Some(SurfaceState::Notice {
-                notice: Notice::UndoPartlyApplied,
+                notice: Notice::UndoUnverified,
                 ..
             })
         ));
@@ -163,33 +163,77 @@ fn a_post_commit_failure_on_a_single_edit_is_never_treated_as_a_clean_success() 
 }
 
 #[test]
-fn an_undo_that_sent_an_edit_but_confirmed_none_is_not_called_skipped() {
-    use std::sync::Mutex;
+fn the_undo_notice_says_no_more_than_gram_saw() {
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
 
-    use gram_core::Notice;
-    use gram_core::platform::PlatformError;
+    use gram_core::{
+        logline::{DiagnosticLog, EventCode, Level},
+        platform::PlatformError,
+    };
 
-    let adapter = FakePlatformAdapter::new(wide_field(100.0, "teh dog"));
-    let corrector = FakeCorrector::new([Correction::new(0..3, "the")]);
-    let mut core = Core::new(adapter.clone(), corrector, FakeClock::default());
-    let surfaces = Mutex::new(Vec::new());
-    let (commands, inbox) = mpsc::unbounded();
-    let mut run = pin!(core.run(inbox, |surface| surfaces.lock().unwrap().push(surface)));
-    commands
-        .unbounded_send(Command::Trigger(Trigger::Fix))
-        .unwrap();
-    assert!(run.as_mut().now_or_never().is_none());
+    type Stop = fn(&FakePlatformAdapter);
+    let cases: [(Stop, &str); 4] = [
+        // The second edit was never sent.
+        (
+            |adapter| adapter.limit_next_replace(1),
+            "Undo partly applied.",
+        ),
+        // The first or the last edit was sent, so the undo may even be complete.
+        (
+            |adapter| adapter.fail_next_replace_after(0, PlatformError::Changed),
+            "Undo could not be verified.",
+        ),
+        (
+            |adapter| adapter.fail_next_replace_after(1, PlatformError::Unavailable),
+            "Undo could not be verified.",
+        ),
+        (
+            |adapter| adapter.set_field_text("something else"),
+            "Undo skipped. Text changed.",
+        ),
+    ];
+    for (stop, label) in cases {
+        let adapter = FakePlatformAdapter::new(wide_field(100.0, "teh dog runing"));
+        let corrector = FakeCorrector::new([
+            Correction::new(0..3, "the"),
+            Correction::new(8..14, "running"),
+        ]);
+        let written = Arc::new(AtomicUsize::new(0));
+        let count = written.clone();
+        let log = DiagnosticLog::filtered(Level::Info, move |_, code, _| {
+            if code == EventCode::Replace {
+                count.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        let mut core = Core::new(adapter.clone(), corrector, FakeClock::default()).with_log(log);
+        let surfaces = Mutex::new(Vec::new());
+        let (commands, inbox) = mpsc::unbounded();
+        let mut run = pin!(core.run(inbox, |surface| surfaces.lock().unwrap().push(surface)));
+        commands
+            .unbounded_send(Command::Trigger(Trigger::Fix))
+            .unwrap();
+        assert!(run.as_mut().now_or_never().is_none());
 
-    adapter.fail_next_replace_after(0, PlatformError::Changed);
-    assert!(adapter.press_key(CaughtKey::Undo));
-    assert!(run.as_mut().now_or_never().is_none());
-    assert!(matches!(
-        surfaces.lock().unwrap().last(),
-        Some(SurfaceState::Notice {
-            notice: Notice::UndoPartlyApplied,
-            ..
-        })
-    ));
+        stop(&adapter);
+        assert!(adapter.press_key(CaughtKey::Undo));
+        assert!(run.as_mut().now_or_never().is_none());
+        assert_eq!(
+            surfaces
+                .lock()
+                .unwrap()
+                .last()
+                .unwrap()
+                .capsule_label()
+                .as_deref(),
+            Some(label)
+        );
+        // The log tells an undo that may have written from one that did not.
+        let undo_wrote = !label.starts_with("Undo skipped");
+        assert_eq!(written.load(Ordering::SeqCst), 1 + usize::from(undo_wrote));
+    }
 }
 
 #[test]

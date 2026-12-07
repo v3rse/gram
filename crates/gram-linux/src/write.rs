@@ -20,7 +20,7 @@
 use std::ops::Range;
 
 use gram_core::platform::{
-    GuardedReplace, PlatformError, PlatformResult, ReplaceGuard, TextSnapshot,
+    GuardedReplace, PlatformError, PlatformResult, ReplaceGuard, ReplaceOutcome, TextSnapshot,
 };
 
 /// What a toolkit counts when AT-SPI talks about offsets.
@@ -152,6 +152,22 @@ impl Cursor {
 pub(crate) async fn replace_range(
     field: &impl GuardedField,
     request: GuardedReplace<'_>,
+) -> PlatformResult<ReplaceOutcome> {
+    let count = request.edits.len();
+    let mut in_doubt = false;
+    match write_range(field, request, &mut in_doubt).await {
+        Ok(()) => Ok(ReplaceOutcome::complete(count)),
+        Err(error) if in_doubt => Ok(ReplaceOutcome::unconfirmed(0, error)),
+        Err(error) => Err(error),
+    }
+}
+
+/// `in_doubt` is set from the first write on, and cleared when gram has seen that the
+/// field holds the original text again and no write is on its way.
+async fn write_range(
+    field: &impl GuardedField,
+    request: GuardedReplace<'_>,
+    in_doubt: &mut bool,
 ) -> PlatformResult<()> {
     let (range, replacement_text) = collapsed(&request)?;
     let replacement = replacement_text.as_str();
@@ -213,7 +229,7 @@ pub(crate) async fn replace_range(
             old: start..end,
             inserted,
         };
-        edit.commit(field).await?;
+        edit.commit(field, in_doubt).await?;
         field.verify().await?;
         cursor
             .after_replace(start..end, inserted)
@@ -225,6 +241,7 @@ pub(crate) async fn replace_range(
     if !replacement.is_empty() && text.contains('\u{fffc}') {
         return Err(PlatformError::Unsupported);
     }
+    *in_doubt = true;
     let write = if replacement.is_empty() {
         field.delete(start, end).await
     } else {
@@ -253,13 +270,17 @@ pub(crate) async fn replace_range(
             if field.text_after_write(&actual).await? != *text {
                 return Err(PlatformError::Changed);
             }
+            *in_doubt = false;
             field.verify().await?;
             cursor.restore(field).await;
             return Err(PlatformError::Unsupported);
         }
         return match write {
             Ok(true) => Err(PlatformError::Changed),
-            Ok(false) => Err(PlatformError::Unsupported),
+            Ok(false) => {
+                *in_doubt = actual != *text;
+                Err(PlatformError::Unsupported)
+            }
             Err(error) => Err(error),
         };
     }
@@ -352,19 +373,23 @@ impl InPlace<'_> {
     /// After the first call the write finishes or is undone, whatever happens
     /// to focus. Text the user types is never deleted: if the field is not
     /// what gram expects, gram stops and leaves both words in place.
-    async fn commit(&self, field: &impl GuardedField) -> PlatformResult<()> {
+    async fn commit(&self, field: &impl GuardedField, in_doubt: &mut bool) -> PlatformResult<()> {
         let mut grown = self.text.to_owned();
         // The replacement goes after the old word, in the grown text.
         let byte_at = field.offsets().byte(self.text, self.at)?;
         grown.insert_str(byte_at, self.replacement);
 
+        *in_doubt = true;
         let write = field.insert(self.at, self.replacement).await;
         let actual = field.snapshot().await?.text;
         if actual != grown {
             return match write {
                 _ if actual != self.text => Err(PlatformError::Changed),
                 Ok(true) => Err(PlatformError::Changed),
-                Ok(false) => Err(PlatformError::Unsupported),
+                Ok(false) => {
+                    *in_doubt = false;
+                    Err(PlatformError::Unsupported)
+                }
                 Err(error) => Err(error),
             };
         }
@@ -381,7 +406,10 @@ impl InPlace<'_> {
             return match write {
                 _ if restored != self.text => Err(PlatformError::Changed),
                 Err(error) => Err(error),
-                Ok(_) => Err(PlatformError::Unsupported),
+                Ok(_) => {
+                    *in_doubt = false;
+                    Err(PlatformError::Unsupported)
+                }
             };
         }
         Err(PlatformError::Changed)
@@ -631,6 +659,26 @@ mod tests {
         range: Range<usize>,
         replacement: &str,
     ) -> PlatformResult<()> {
+        let before = field.text();
+        let outcome = replace_outcome(field, expected, range, replacement).await;
+        match outcome {
+            Ok(ReplaceOutcome { error: None, .. }) => Ok(()),
+            Ok(ReplaceOutcome {
+                error: Some(error), ..
+            }) => Err(error),
+            Err(error) => {
+                assert_eq!(field.text(), before, "an error means nothing was written");
+                Err(error)
+            }
+        }
+    }
+
+    async fn replace_outcome(
+        field: &Fake,
+        expected: &TextSnapshot,
+        range: Range<usize>,
+        replacement: &str,
+    ) -> PlatformResult<ReplaceOutcome> {
         let edits = [Correction::new(range, replacement)];
         super::replace_range(
             field,
@@ -799,6 +847,25 @@ mod tests {
 
         assert_eq!(result, Err(PlatformError::Changed));
         assert_eq!(field.text(), "the fox!");
+    }
+
+    #[tokio::test]
+    async fn a_write_is_refused_or_unconfirmed_by_what_gram_saw_in_the_field() {
+        // The user typed right after the write, so the text is not what gram expects.
+        let field = Fake::new("teh fox", TextOffsets::Characters, false);
+        let expected = field.snapshot_now();
+        field.state.borrow_mut().after_write = Some(Box::new(|state| state.text.push('!')));
+        assert_eq!(
+            replace_outcome(&field, &expected, 0..3, "the").await,
+            Ok(ReplaceOutcome::unconfirmed(0, PlatformError::Changed))
+        );
+
+        // The text changed before the write, so there was none.
+        let field = Fake::new("teh fox!", TextOffsets::Characters, false);
+        assert_eq!(
+            replace_outcome(&field, &expected, 0..3, "the").await,
+            Err(PlatformError::Changed)
+        );
     }
 
     #[tokio::test]

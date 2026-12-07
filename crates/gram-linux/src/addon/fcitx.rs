@@ -20,7 +20,7 @@ use gram_core::{CaughtKey, platform::PlatformError};
 use zbus::{Connection, Proxy};
 
 use super::{Addon, tests::PrivateBus};
-use crate::chromium::CommitRequest;
+use crate::chromium::{CommitRequest, Delivery};
 
 const PREEDIT: u64 = 1 << 1;
 const PASSWORD: u64 = 1 << 3;
@@ -232,6 +232,15 @@ async fn session() -> Option<Session> {
     })
 }
 
+/// Whether the add-on says that it sent the edit.
+async fn send(addon: &Addon, request: &CommitRequest<'_>) -> Result<bool, PlatformError> {
+    match addon.try_commit(request).await? {
+        Delivery::Sent => Ok(true),
+        Delivery::Pending => Ok(false),
+        Delivery::Unknown(error) => panic!("the add-on did not reply: {error}"),
+    }
+}
+
 async fn try_commit(
     addon: &Addon,
     token: u64,
@@ -240,8 +249,9 @@ async fn try_commit(
     range: Range<usize>,
     replacement: &str,
 ) -> Result<bool, PlatformError> {
-    addon
-        .try_commit(&CommitRequest {
+    send(
+        addon,
+        &CommitRequest {
             token,
             min_revision,
             count: text.chars().count(),
@@ -249,8 +259,9 @@ async fn try_commit(
             range,
             expected: text,
             replacement,
-        })
-        .await
+        },
+    )
+    .await
 }
 
 async fn no_commit(commits: &mut zbus::proxy::SignalStream<'_>) {
@@ -358,8 +369,9 @@ async fn a_clipped_surrounding_window_can_confirm_a_deletion() {
     let token = addon.begin_write().await.unwrap();
 
     assert!(
-        addon
-            .try_commit(&CommitRequest {
+        send(
+            &addon,
+            &CommitRequest {
                 token,
                 min_revision: 1,
                 count: 15,
@@ -367,9 +379,10 @@ async fn a_clipped_surrounding_window_can_confirm_a_deletion() {
                 range: 9..11,
                 expected: " é🐶 yyy",
                 replacement: "",
-            })
-            .await
-            .unwrap()
+            }
+        )
+        .await
+        .unwrap()
     );
 
     let signal = tokio::time::timeout(Duration::from_secs(1), deletions.next())
@@ -810,8 +823,9 @@ async fn multi_block_rich_contenteditable_matches_active_paragraph_on_newline_bo
         .show(SURROUNDING_TEXT, long_block_whole, 24, 21)
         .await;
     assert!(
-        addon
-            .try_commit(&CommitRequest {
+        send(
+            &addon,
+            &CommitRequest {
                 token,
                 min_revision: rev + 1,
                 count: 31,
@@ -819,9 +833,10 @@ async fn multi_block_rich_contenteditable_matches_active_paragraph_on_newline_bo
                 range: 14..17,
                 expected: "We was waiting here.",
                 replacement: "were",
-            })
-            .await
-            .unwrap()
+            }
+        )
+        .await
+        .unwrap()
     );
     let signal = commits.next().await.unwrap();
     assert_eq!(signal.body().deserialize::<String>().unwrap(), "were");

@@ -84,7 +84,7 @@ impl<'a> FlowLog<'a> {
     ) -> PlatformResult<ReplaceOutcome> {
         let count = request.edits.len();
         let outcome = platform.replace(request).await?;
-        if self.log.enabled(Level::Info) && outcome.applied > 0 {
+        if self.log.enabled(Level::Info) && (outcome.applied > 0 || outcome.unconfirmed) {
             self.log.record(
                 Level::Info,
                 EventCode::Replace,
@@ -93,6 +93,8 @@ impl<'a> FlowLog<'a> {
                     Field::count(outcome.applied),
                     Field::result(if outcome.is_complete(count) {
                         Outcome::Ok
+                    } else if outcome.unconfirmed {
+                        Outcome::Unconfirmed
                     } else {
                         Outcome::Partial
                     }),

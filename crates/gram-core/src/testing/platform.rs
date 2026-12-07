@@ -186,7 +186,8 @@ impl FakePlatformAdapter {
         self.state().next_replace_limit = Some(edits);
     }
 
-    /// Report `error` as a post-commit failure after `applied` edits on the next replace.
+    /// On the next replace, report `applied` edits and then one that was sent and not
+    /// confirmed, with `error`.
     pub fn fail_next_replace_after(&self, applied: usize, error: PlatformError) {
         self.state().next_replace_failure = Some((applied, error));
     }
@@ -365,10 +366,7 @@ impl FakePlatformAdapter {
         state.replace_count += 1;
         if let Some((applied, error)) = state.next_replace_failure.take() {
             return Ok((
-                ReplaceOutcome {
-                    applied,
-                    error: Some(error),
-                },
+                ReplaceOutcome::unconfirmed(applied, error),
                 state.next_replace_reply.take(),
             ));
         }
@@ -414,6 +412,7 @@ impl FakePlatformAdapter {
             ReplaceOutcome {
                 applied: request.edits.len(),
                 error: stopped,
+                unconfirmed: false,
             },
             state.next_replace_reply.take(),
         ))

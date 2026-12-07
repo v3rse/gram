@@ -62,7 +62,17 @@ pub(crate) trait CommitField {
     async fn select(&self, range: Range<usize>) -> PlatformResult<()>;
     async fn begin_write(&self) -> PlatformResult<u64>;
     async fn write_revision(&self, token: u64) -> PlatformResult<u64>;
-    async fn try_commit(&self, request: &CommitRequest<'_>) -> PlatformResult<bool>;
+    /// An error means that the edit was not sent.
+    async fn try_commit(&self, request: &CommitRequest<'_>) -> PlatformResult<Delivery>;
+}
+
+/// What became of an edit handed to the add-on.
+pub(crate) enum Delivery {
+    Sent,
+    /// Not sent: the add-on has not seen gram's selection yet.
+    Pending,
+    /// The add-on's reply was lost, so the edit may or may not have been sent.
+    Unknown(PlatformError),
 }
 
 pub(crate) struct CommitRequest<'a> {
@@ -85,6 +95,11 @@ pub(crate) struct FieldPosition {
 impl FieldPosition {
     pub(crate) fn range(&self) -> Range<usize> {
         self.selection.clone().unwrap_or(self.caret..self.caret)
+    }
+
+    /// The same selection with the caret at the same end of it.
+    fn is_at(&self, other: &Self) -> bool {
+        self.count == other.count && self.caret == other.caret && self.range() == other.range()
     }
 }
 
@@ -241,7 +256,7 @@ pub(crate) async fn replace(
 
     let token = field.begin_write().await?;
     let mut applied = 0;
-    let mut sent = false;
+    let mut in_doubt = false;
     let mut caret = current.caret;
     let mut old_end = 0;
     let mut new_end = 0;
@@ -278,9 +293,9 @@ pub(crate) async fn replace(
                         expected: &window,
                         replacement: edit.inserted,
                     },
+                    &mut in_doubt,
                 )
                 .await?;
-            sent = true;
 
             let count = current.count - (to - from) + inserted;
             let collapsed = from + inserted;
@@ -289,6 +304,7 @@ pub(crate) async fn replace(
             current = guard
                 .settled(field, token, &window, count, collapsed..collapsed, deadline)
                 .await?;
+            in_doubt = false;
             applied += 1;
         }
         Ok(())
@@ -309,13 +325,17 @@ pub(crate) async fn replace(
             None
         }
         Err(error) => {
-            if applied == 0 && !sent {
+            if applied == 0 && !in_doubt {
                 return Err(error);
             }
             Some(error)
         }
     };
-    Ok(ReplaceOutcome { applied, error })
+    Ok(ReplaceOutcome {
+        applied,
+        error,
+        unconfirmed: in_doubt,
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -386,11 +406,13 @@ impl SnapshotGuard<'_> {
     }
 
     /// Send one edit. Returns the deadline of its wait, which [`settled`](Self::settled) shares.
+    /// Sets `in_doubt` once the edit may be on its way.
     async fn apply_edit(
         self,
         field: &impl CommitField,
         before: &FieldPosition,
         mut request: CommitRequest<'_>,
+        in_doubt: &mut bool,
     ) -> PlatformResult<Instant> {
         let picked = if request.replacement.is_empty() {
             request.range.end..request.range.end
@@ -408,18 +430,27 @@ impl SnapshotGuard<'_> {
             field.select(picked.clone()).await?;
         }
 
-        let result = self.commit(field, before, &picked, &request).await;
+        let picked = FieldPosition {
+            count: before.count,
+            // gram's selection has its caret at the end. One that gram did not have to move
+            // is the user's, and can run backwards.
+            caret: if moved { picked.end } else { current.caret },
+            selection: Some(picked),
+        };
+        let result = self
+            .commit(field, &current, &picked, &request, in_doubt)
+            .await;
         // Restore only if our selection is still there and no user input or
         // focus change interrupted the write.
-        // A transport failure can leave a commit in flight. Moving the
-        // selection in that case could redirect it.
-        if result.is_err_and(|error| error != PlatformError::Unavailable)
+        // Moving the selection while a commit is in flight could redirect it.
+        if result.is_err()
+            && !*in_doubt
             && moved
             && field.write_revision(request.token).await.is_ok()
             && self
                 .check(field, request.expected)
                 .await
-                .is_ok_and(|state| state.count == before.count && state.range() == picked)
+                .is_ok_and(|state| state.is_at(&picked))
         {
             let _ = field.select(before.range()).await;
         }
@@ -430,8 +461,9 @@ impl SnapshotGuard<'_> {
         self,
         field: &impl CommitField,
         before: &FieldPosition,
-        picked: &Range<usize>,
+        picked: &FieldPosition,
         request: &CommitRequest<'_>,
+        in_doubt: &mut bool,
     ) -> PlatformResult<Instant> {
         let deadline = Instant::now() + SETTLE_BUDGET;
         let mut wait = Settle::until(deadline);
@@ -444,15 +476,27 @@ impl SnapshotGuard<'_> {
             if state.count != before.count {
                 return Err(PlatformError::Changed);
             }
-            // The caret and the selection are separate reads, so one look can have the caret
-            // from after the move and the selection from before it.
-            let half_moved = picked.end..picked.end;
-            let range = state.range();
-            if &range == picked {
-                if field.try_commit(request).await? {
-                    return Ok(deadline);
+            if state.is_at(picked) {
+                match field.try_commit(request).await? {
+                    Delivery::Sent => {
+                        *in_doubt = true;
+                        return Ok(deadline);
+                    }
+                    Delivery::Pending => {}
+                    Delivery::Unknown(error) => {
+                        *in_doubt = true;
+                        return Err(error);
+                    }
                 }
-            } else if range != before.range() && range != half_moved {
+                continue;
+            }
+            // The caret and the selection are separate reads, so one look can have either
+            // from before gram's move and the other from after it. Anything else is the
+            // user's: a caret elsewhere means that gram's selection is already gone, even
+            // if the look still shows it.
+            let carets = [before.caret, picked.caret];
+            let ranges = [before.range(), picked.range(), picked.caret..picked.caret];
+            if !carets.contains(&state.caret) || !ranges.contains(&state.range()) {
                 return Err(PlatformError::Changed);
             }
         }
@@ -773,6 +817,8 @@ mod tests {
         pending: Option<(String, usize)>,
         pending_selection_clears: usize,
         refuse_commit: Option<PlatformError>,
+        /// The commit that follows this many others is made, but its reply is lost.
+        lose_reply_after: Option<usize>,
         type_after_select: bool,
         styled: Option<Range<usize>>,
         interrupt_after: Option<usize>,
@@ -789,6 +835,8 @@ mod tests {
         /// selection yet.
         caret_shows_first: usize,
         caret_only_reads: usize,
+        /// After each select, the reads show this caret with gram's selection.
+        caret_after_select: Option<usize>,
     }
 
     impl Fake {
@@ -805,6 +853,7 @@ mod tests {
                     pending: None,
                     pending_selection_clears: 0,
                     refuse_commit: None,
+                    lose_reply_after: None,
                     type_after_select: false,
                     styled: None,
                     interrupt_after: None,
@@ -816,6 +865,7 @@ mod tests {
                     position_takes: Duration::ZERO,
                     caret_shows_first: 0,
                     caret_only_reads: 0,
+                    caret_after_select: None,
                 }),
             }
         }
@@ -900,7 +950,7 @@ mod tests {
             state
                 .calls
                 .push(format!("select {}..{}", range.start, range.end));
-            state.caret = range.end;
+            state.caret = state.caret_after_select.unwrap_or(range.end);
             state.selection = (!range.is_empty()).then_some(range);
             state.caret_only_reads = state.caret_shows_first;
             if state.unfocus_on_select_after == Some(state.writes) {
@@ -929,7 +979,7 @@ mod tests {
             Ok(2)
         }
 
-        async fn try_commit(&self, request: &CommitRequest<'_>) -> PlatformResult<bool> {
+        async fn try_commit(&self, request: &CommitRequest<'_>) -> PlatformResult<Delivery> {
             let mut state = self.state.lock().unwrap();
             let from = byte_offset(&state.text, request.range.start);
             let to = byte_offset(&state.text, request.range.end);
@@ -962,7 +1012,10 @@ mod tests {
             if state.show_after_reads == 0 {
                 state.text = state.pending.take().unwrap().0;
             }
-            Ok(true)
+            if state.lose_reply_after == Some(state.writes - 1) {
+                return Ok(Delivery::Unknown(PlatformError::Unavailable));
+            }
+            Ok(Delivery::Sent)
         }
     }
 
@@ -1062,14 +1115,53 @@ mod tests {
         let fake = Fake::new("teh dog", 7);
         let expected = fake_snapshot(&fake).await;
         fake.state.lock().unwrap().caret_shows_first = usize::MAX;
+        let started = Instant::now();
 
         assert_eq!(
             replace_one(&fake, &expected, 0..3, "the").await,
             Err(PlatformError::Changed)
         );
+        // It can still be gram's own selection arriving late, so gram waits before it refuses.
+        assert!(started.elapsed() >= SETTLE_BUDGET);
         assert_eq!(fake.text(), "teh dog");
         // gram does not move a caret that it cannot tell from the user's.
         assert_eq!(fake.calls(), ["select 1..3"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stale_selection_with_the_users_caret_in_another_paragraph_gets_no_edit() {
+        // Two equal paragraphs: the add-on cannot tell one from the other by its text.
+        // The user's caret is where gram's own was, or somewhere new.
+        for users_caret in [15, 12] {
+            let fake = Fake::new("teh dog\nteh dog", 15);
+            let expected = fake_snapshot(&fake).await;
+            {
+                let mut state = fake.state.lock().unwrap();
+                state.unplaced_after = Some(("select", 1));
+                state.caret_after_select = Some(users_caret);
+            }
+
+            assert_eq!(
+                replace_one(&fake, &expected, 0..3, "the").await,
+                Err(PlatformError::Changed)
+            );
+            assert_eq!(fake.text(), "teh dog\nteh dog");
+            // Neither an edit nor a move of the user's caret.
+            assert_eq!(fake.calls(), ["select 1..3"], "{users_caret}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_backwards_selection_that_is_exactly_the_edit_is_corrected() {
+        let fake = Fake::new("teh dog", 1);
+        fake.state.lock().unwrap().selection = Some(1..3);
+        let expected = fake_snapshot(&fake).await;
+
+        assert_eq!(
+            replace_one(&fake, &expected, 1..3, "he").await,
+            Ok(ReplaceOutcome::complete(1))
+        );
+        assert_eq!(fake.text(), "the dog");
     }
 
     #[tokio::test(start_paused = true)]
@@ -1088,10 +1180,7 @@ mod tests {
                 let refused = if kind == "select" {
                     Err(PlatformError::Changed)
                 } else {
-                    Ok(ReplaceOutcome {
-                        applied: 0,
-                        error: Some(PlatformError::Changed),
-                    })
+                    Ok(ReplaceOutcome::unconfirmed(0, PlatformError::Changed))
                 };
 
                 assert_eq!(replace_one(&fake, &expected, 0..3, "the").await, refused);
@@ -1150,6 +1239,7 @@ mod tests {
             Ok(ReplaceOutcome {
                 applied: 1,
                 error: Some(PlatformError::Changed),
+                unconfirmed: false,
             }),
         );
         assert_eq!(fake.text(), "the dog and recieve it");
@@ -1279,6 +1369,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_commit_whose_reply_is_lost_is_unconfirmed_and_not_touched_again() {
+        for lost in [0, 1] {
+            let fake = Fake::new("teh dog and recieve it", 22);
+            let expected = fake_snapshot(&fake).await;
+            fake.state.lock().unwrap().lose_reply_after = Some(lost);
+            let edits = [
+                Correction::new(0..3, "the"),
+                Correction::new(12..19, "receive"),
+            ];
+
+            assert_eq!(
+                replace_edits(&fake, &expected, &edits).await,
+                Ok(ReplaceOutcome::unconfirmed(
+                    lost,
+                    PlatformError::Unavailable
+                ))
+            );
+            assert!(fake.calls().last().unwrap().starts_with("commit"));
+        }
+    }
+
+    #[tokio::test]
     async fn a_user_selection_comes_back_after_a_refused_commit() {
         let fake = Fake::new("teh dog", 3);
         fake.state.lock().unwrap().selection = Some(0..3);
@@ -1364,10 +1476,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_single_edit_that_fails_to_settle_or_lands_at_wrong_caret_is_sent_but_not_applied() {
-        let unconfirmed = Ok(ReplaceOutcome {
-            applied: 0,
-            error: Some(PlatformError::Changed),
-        });
+        let unconfirmed = Ok(ReplaceOutcome::unconfirmed(0, PlatformError::Changed));
         let fake = Fake::new("teh dog", 7);
         let expected = fake_snapshot(&fake).await;
         fake.state.lock().unwrap().interrupt_after = Some(1);
@@ -1406,6 +1515,7 @@ mod tests {
             Ok(ReplaceOutcome {
                 applied: 1,
                 error: Some(PlatformError::Changed),
+                unconfirmed: true,
             })
         );
     }

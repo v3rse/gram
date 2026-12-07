@@ -54,7 +54,7 @@ pub use crate::update::{ARCHIVE_MARKER, UpdateTools, activate_verified_build, lo
 use crate::{
     addon::Addon,
     atspi::{Atspi, ChromiumField, EditableField, Field, read_text, text_selection, unavailable},
-    chromium::{CommitField, CommitRequest, FieldPosition, Route},
+    chromium::{CommitField, CommitRequest, Delivery, FieldPosition, Route},
     hyprland::{Hyprland, Window},
     secrets::HostSecrets,
     write::{GuardedField, TextOffsets},
@@ -336,7 +336,6 @@ impl PlatformAdapter for LinuxPlatform {
             )
             .await;
         }
-        let count = request.edits.len();
         let _write = self.write.lock().await;
         let target = self.target_for(request.field).await?;
         self.verify_focus(&target).await?;
@@ -346,8 +345,7 @@ impl PlatformAdapter for LinuxPlatform {
             text: self.atspi.text(&target.field).await?,
             target: &target,
         };
-        write::replace_range(&live, request).await?;
-        Ok(ReplaceOutcome::complete(count))
+        write::replace_range(&live, request).await
     }
 
     async fn locate(
@@ -591,7 +589,7 @@ impl CommitField for Committed<'_> {
         self.platform.addon.write_revision(token).await
     }
 
-    async fn try_commit(&self, request: &CommitRequest<'_>) -> PlatformResult<bool> {
+    async fn try_commit(&self, request: &CommitRequest<'_>) -> PlatformResult<Delivery> {
         let request = self.field.commit_request(request).await?;
         self.platform.addon.try_commit(&request).await
     }

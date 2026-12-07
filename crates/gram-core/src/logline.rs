@@ -247,6 +247,7 @@ labels!(Outcome {
     Ok => "ok",
     Failed => "failed",
     Partial => "partial",
+    Unconfirmed => "unconfirmed",
     Blocked => "blocked",
     NeedsFix => "needs_fix",
 });

@@ -260,7 +260,8 @@ impl Shell {
                 let tone = match state {
                     SurfaceState::Error { .. } => Tone::Error,
                     SurfaceState::Notice {
-                        notice: Notice::UndoSkipped | Notice::UndoPartlyApplied,
+                        notice:
+                            Notice::UndoSkipped | Notice::UndoPartlyApplied | Notice::UndoUnverified,
                         ..
                     } => Tone::Plain,
                     _ => Tone::Notice,

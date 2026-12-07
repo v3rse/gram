@@ -164,16 +164,18 @@ pub enum ReplaceGuard {
 
 /// Outcome of a [`PlatformAdapter::replace`] batch.
 ///
-/// Toolkits that commit edits separately may confirm a prefix before failing on
-/// a later edit or post-commit check. `replace` returns `Err` when it sent no
-/// edit, so the field is as it was. Once it sent one, `error` records any failure
-/// so single-edit callers cannot mistake a partial or unconfirmed batch for a
-/// clean success. `applied` counts only confirmed edits, so it is 0 when the first
-/// edit was sent but never confirmed.
+/// `replace` returns `Err` only when none of its edits is in the field or on its way
+/// there: it sent none, the app refused, or gram took the edit back and saw that. In
+/// every other case `error` records the failure, so single-edit callers cannot mistake
+/// a partial or unconfirmed batch for a clean success.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReplaceOutcome {
+    /// The edits gram saw in the field, counted from the first.
     pub applied: usize,
     pub error: Option<PlatformError>,
+    /// The edit after those may or may not be in the field: it was sent, or may have
+    /// been, and gram did not see the result.
+    pub unconfirmed: bool,
 }
 
 impl ReplaceOutcome {
@@ -181,6 +183,16 @@ impl ReplaceOutcome {
         Self {
             applied,
             error: None,
+            unconfirmed: false,
+        }
+    }
+
+    /// `applied` edits are in the field and the next one may be.
+    pub fn unconfirmed(applied: usize, error: PlatformError) -> Self {
+        Self {
+            applied,
+            error: Some(error),
+            unconfirmed: true,
         }
     }
 
