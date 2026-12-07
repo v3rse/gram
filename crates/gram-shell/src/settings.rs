@@ -224,6 +224,14 @@ impl SettingsInfo {
         self.hotkey_policy
             .map(|policy| policy.resolve(&self.config.hotkeys))
     }
+
+    /// The service Always-on sends text to after each pause, or `None` when checks stay on
+    /// this machine. Anything that offers Always-on must name it.
+    pub fn always_on_sends_to(&self) -> Option<&'static str> {
+        (self.config.correction_engine == CorrectionEngine::Provider
+            && self.rewrite.provider != RewriteChoice::Local)
+            .then(|| self.rewrite.provider.label())
+    }
 }
 
 /// The offer Settings shows. The Install click carries both fields, so a click
@@ -262,6 +270,8 @@ pub enum SetupAction {
 
 /// Hands a Setup action to the daemon. Consent answers go here too.
 pub type OnSetup = Arc<dyn Fn(SetupAction) + Send + Sync>;
+/// Called with the info each time it changes, while it is locked. It must not block or publish.
+pub type OnPublish = Arc<dyn Fn(&SettingsInfo) + Send + Sync>;
 
 /// The value selected in one Settings control.
 #[derive(Clone, PartialEq, Eq)]
@@ -374,6 +384,7 @@ struct Shared {
     on_change: Option<OnChange>,
     on_list_apps: Option<OnListApps>,
     on_setup: Option<OnSetup>,
+    on_publish: Option<OnPublish>,
     version: u64,
 }
 
@@ -385,7 +396,16 @@ pub(crate) fn publish(info: SettingsInfo) {
     if shared.info != info {
         shared.info = info;
         shared.version += 1;
+        if let Some(observe) = &shared.on_publish {
+            observe(&shared.info);
+        }
     }
+}
+
+pub(crate) fn set_on_publish(on_publish: OnPublish) {
+    let mut shared = SHARED.lock().unwrap();
+    on_publish(&shared.info);
+    shared.on_publish = Some(on_publish);
 }
 
 pub(crate) fn set_on_change(on_change: OnChange) {
@@ -1280,14 +1300,11 @@ fn always_on(info: &SettingsInfo, p: Palette) -> El {
             "How long you stop typing before gram looks.",
             pause_control(p, config),
         ));
-    if config.correction_engine == CorrectionEngine::Provider
-        && info.rewrite.provider != RewriteChoice::Local
-    {
+    if let Some(service) = info.always_on_sends_to() {
         page = page.child(
             col().pt(12.0).child(
                 text(format!(
-                    "Always-on sends text to {} after each pause while Correction engine is Rewrite provider.",
-                    info.rewrite.provider.label()
+                    "Always-on sends text to {service} after each pause while Correction engine is Rewrite provider.",
                 ))
                 .key("always-on-remote-note")
                 .font(DESCRIPTION)

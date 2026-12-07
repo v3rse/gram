@@ -1,4 +1,4 @@
-//! CLI requests the running daemon handles, independent of the transport.
+//! Requests the running daemon handles for the CLI and the tray, independent of the transport.
 
 use std::future::Future;
 
@@ -13,6 +13,9 @@ pub trait ControlHandler: Send + Sync + 'static {
     fn rewrite(&self) -> impl Future<Output = bool> + Send;
     fn open_settings(&self) -> impl Future<Output = bool> + Send;
     fn mute(&self) -> impl Future<Output = (bool, String)> + Send;
+    /// Only the tray asks for this and for `quit`; neither is on the D-Bus interface.
+    fn toggle_always_on(&self) -> impl Future<Output = (bool, String)> + Send;
+    fn quit(&self) -> impl Future<Output = bool> + Send;
 }
 
 #[derive(Debug, PartialEq, Eq)]

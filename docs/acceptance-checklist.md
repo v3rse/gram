@@ -127,6 +127,20 @@ Logs go to `target/acceptance-logs/<check>.log`. The run covers `check-placement
 
 Run `gram settings`. On the **Always-on** page, turn Always-on on. Keep the pause at `700` ms. This writes `enabled = true` under `[always_on]` in `~/.config/gram/config.toml`, and gram applies it at once.
 
+### 0.5 Tray icon (#4)
+
+`check-settings.sh` tests the menu with no panel. This step checks the icon in your own bar.
+
+- [ ] **0.5 Tray icon**
+  1. Look at the bar's tray. Pass: gram's icon is there and you can read it. Point at it: the tooltip says `gram is active`.
+  2. Open its menu and choose **Mute sounds**. Pass: the icon changes, and the menu now offers **Unmute sounds**. Choose that.
+  3. Click the icon. Pass: Settings opens. Close it.
+  4. Restart the bar. Pass: the icon comes back.
+  5. Choose **Quit gram**. Wait 5 seconds and run `systemctl --user is-active gram.service`. Pass: it prints `inactive`.
+  6. Run `systemctl --user start gram` before you go on.
+
+  **Result:** ______ **Notes:** ______
+
 ---
 
 ## 1. GTK and Qt apps
