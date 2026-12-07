@@ -26,7 +26,7 @@
 #   * Fix and undo work after emoji and other characters outside the Basic Multilingual
 #     Plane, in one paragraph and across paragraphs
 #   * gram's undo restores all of three paragraphs with the caret in the first, and every
-#     Correction in a field of 300 lines
+#     Correction in a field of 300 lines, however long a busy machine takes
 #   * Fix changes nothing when only the break between two paragraphs is selected, with or without a list
 #   * Fix gives up quickly when that selection appears after its first edit
 #   * a field of more than 4000 bytes: only the text near the caret is corrected, and the
@@ -103,6 +103,7 @@ ps_spawn stdbuf -oL dbus-monitor --session "destination='org.gram.Addon'" "inter
     >"$scratch/addon-bus" 2>&1
 
 ps_spawn env GRAM_TRACE_SURFACES=1 RUST_LOG=trace "$gram" daemon >"$scratch/gram.log" 2>&1
+gram_pid=$PS_PID
 gdbus wait --session --timeout=60 org.gram.Gram || fail 'The gram daemon did not start.'
 
 # One page, with plain and rich fields. The page copies the field into its title, so the check reads
@@ -387,6 +388,35 @@ fix() {
     "$gram" trigger fix >"$scratch/reply" 2>&1 || fail "Fix failed: $(<"$scratch/reply")"
 }
 
+# The daemon answers a Fix and ends an undo when it is done, however slow a busy machine
+# makes that. Only a daemon that hangs gets as far as this many seconds.
+hang_guard=300
+
+# gram_undo KIND COUNT: press Ctrl+Z, wait until gram says that its undo is over, and fail
+# unless gram undid COUNT Corrections. The field can look half restored until then, so a
+# look at it after a fixed time cannot tell a slow undo from a partial one.
+gram_undo() {
+    local kind=$1 count=$2 traced logged over deadline
+    traced=$(wc -l <"$scratch/gram.log")
+    logged=$(wc -l <"$XDG_STATE_HOME/gram/gram.log")
+    deadline=$((SECONDS + hang_guard))
+    ctrl_z
+    # While the undo runs, gram can only redraw the Fix capsule. The next surface is the end:
+    # "idle" after a whole undo, or the notice or error that says what went wrong.
+    while over=$(tail -n "+$((traced + 1))" "$scratch/gram.log" |
+        awk '/^surface: / && !/^surface: [0-9]+ fixed/ && !seen++') && [[ -z $over ]]; do
+        ps_owns "$gram_pid" || fail "$kind: the gram daemon stopped during its undo."
+        (( SECONDS < deadline )) || fail "$kind: gram never said that its undo was over."
+        sleep 0.1
+    done
+    [[ $over == 'surface: idle' ]] || fail "$kind: gram did not undo all $count Corrections: $over"
+    # The capsule also goes idle when nobody pressed Ctrl+Z in time. gram writes this line
+    # before the surface changes, and only if it undid something.
+    tail -n "+$((logged + 1))" "$XDG_STATE_HOME/gram/gram.log" |
+        rg "replace flow=fix count=$count result=ok\$" >/dev/null ||
+        fail "$kind: gram went idle without undoing $count Corrections. Did Ctrl+Z reach the app instead?"
+}
+
 original='teh dog and recieve it'
 fixed='The dog and receive it'
 
@@ -570,12 +600,20 @@ check_lines() {
     wait_for_title "$before"
     # A Fix here can take longer than the CLI's five-second wait, so ask the daemon.
     undo_before=$(held Undo)
-    reply=$(gdbus call --session --timeout=40 --dest org.gram.Gram --object-path /org/gram/Gram \
-        --method org.gram.Gram.Fix) || fail "$kind: the 300-line daemon request did not complete."
+    # On a busy machine the Correction engine can miss gram's 30 s limit. gram has then edited
+    # nothing, and this case is about the undo, so ask again a few times.
+    for _ in {1..5}; do
+        reply=$(gdbus call --session --timeout="$hang_guard" --dest org.gram.Gram --object-path /org/gram/Gram \
+            --method org.gram.Gram.Fix) || fail "$kind: the 300-line daemon request did not complete."
+        [[ $reply == *'Correction timed out'* ]] || break
+        [[ $(window_title) == "$before" ]] || fail "$kind: a Fix that timed out changed the field: $(window_title)"
+        echo "note: $kind: the Correction engine timed out; asking again."
+    done
     [[ $reply == *'3 fixed'* ]] || fail "$kind: unexpected 300-line Fix reply: $reply"
     wait_for_title "$after"
     wait_held Undo "$undo_before"
-    ctrl_z
+    gram_undo "$kind" 3
+    # gram's word is not enough: the field has to show it too.
     wait_for_title "$before"
     pass "$kind: gram undo restored every Correction in a 300-line field."
 }
