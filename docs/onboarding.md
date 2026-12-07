@@ -155,7 +155,7 @@ selected. It runs this case in editors with and without a list.
 
 To look at the status orb and capsules on pure white and pure black, run `cargo run -p gram-shell --example surfaces -- fixtures`.
 
-Before releasing, follow [`docs/acceptance-checklist.md`](acceptance-checklist.md) for the scripted + manual live desktop matrix.
+Before releasing, a person runs [`docs/acceptance-checklist.md`](acceptance-checklist.md) on a live Omarchy desktop. It starts with this scripted suite, then walks through the manual checks in order, with the build commands, the test apps to install, sample text with known typos, and what to record. Its browser checks use the local test page [`scripts/fixtures/acceptance-fields.html`](../scripts/fixtures/acceptance-fields.html). Agents do not run the manual part.
 
 **Desktop safety rules (especially for agents):**
 - Never screenshot, query over AT-SPI, or send synthetic input to windows you did not launch.
@@ -178,7 +178,7 @@ Before releasing, follow [`docs/acceptance-checklist.md`](acceptance-checklist.m
 - **macOS stub:** The adapter fails native calls with `PlatformError::Unsupported`. Linux-specific crates and tests use target conditions. See the [macOS design](adr/0006-macos-platform-adapter.md) for the planned native services and privacy rules.
 - **Disk hygiene:** Debug + release Rust builds plus seeded targets can exceed 15–20 GB. Run `cargo clean` (or clean `target/`) when wrapping up heavy workstreams.
 - **Git workflow:** One issue, one short-lived branch, one small PR to `main` that says `Closes #N`. Never push directly to `main`, never force-push. CI (`fmt`, `clippy`, `test` on Ubuntu and macOS, `signature`, `cargo-deny`, `hygiene`) must be green before merging.
-- **Public repository:** Run `scripts/check-public-hygiene.sh` before you push. It scans for secrets with gitleaks and rejects home paths and AI attribution trailers.
+- **Public repository:** Run `scripts/check-public-hygiene.sh origin/main` before you push. It runs gitleaks on the commits after the base, on the staged changes, and on tracked files plus untracked files that git does not ignore. It skips ignored build output such as `target/`, so it also passes after a build. It also rejects home paths and AI attribution trailers.
 
 ## 7. Subsystem Reading Map
 
