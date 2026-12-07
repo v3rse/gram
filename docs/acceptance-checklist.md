@@ -451,7 +451,7 @@ gram stores API keys in the system keyring through the Secret Service. If the ke
 
 1. Lock your keyring with your keyring tool (for example Seahorse: right-click **Login** → **Lock**).
 2. Run `gram settings`. On **Rewrite**, note the current Provider so you can put it back. Choose **OpenAI**. Type the fake key `gram-test-not-a-key` and press **Save key**.
-3. Pass: your keyring asks you to unlock it. Unlock it. The page then says `stored in your system keyring`.
+3. Pass: your keyring asks you to unlock it. Unlock it. The page shows no error and says `stored in your system keyring`. That line can show before you save, too; step 7 is the proof that the key is in the keyring.
 4. Run `ls ~/.config/gram/`. Pass: there is **no** `secrets` file.
 5. Lock the keyring again. Type the fake key again and press **Save key**. When the keyring asks to unlock, cancel it.
 6. Pass: the page says `Your keyring is locked. Unlock it and try again.`, and `ls ~/.config/gram/` still shows no `secrets` file.
