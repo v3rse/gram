@@ -37,10 +37,30 @@ the write atomic. The check after the write still sees a changed field, so gram
 reports "Text changed". gram does not route these toolkits through the
 input-method add-on to close that gap.
 
-On Chromium, edits go through the fcitx5 add-on (`chromium::replace`). If the
-first edit commits through the add-on but fails to settle (for example, the
-field does not confirm the new text or caret in time), `replace` returns an
-error with no undo record even though the field text may have changed.
+## What a write reports
+
+`replace` returns one of these, on every toolkit:
+
+| Result | Meaning |
+| --- | --- |
+| `Err(..)` | None of the edits is in the field: gram sent nothing, the app refused, or gram took the edit back and saw that. |
+| `Ok(ReplaceOutcome { error: None, .. })` | gram saw every edit in the field. |
+| `Ok(ReplaceOutcome { applied, error: Some(..), unconfirmed: false })` | gram saw the first `applied` edits, stopped, and sent no more. |
+| `Ok(ReplaceOutcome { applied, error: Some(..), unconfirmed: true })` | The next edit after the first `applied` was sent, or may have been, and gram did not see the result. With `applied: 0`, gram sent the first edit and confirmed none. |
+
+An edit is unconfirmed when the field does not show the new text or caret in time,
+when the field changes or loses focus right after the write, or when the reply to
+the write is lost. On Chromium, edits go through the fcitx5 add-on
+(`chromium::replace`). A refusal from the add-on is definite. A lost reply is not.
+
+Undo turns this into the capsule's notice: "Undo skipped. Text changed." for `Err(Changed)`,
+"Undo partly applied." for a known part, and "Undo could not be verified." for an
+unconfirmed edit. A Fix builds its undo from the confirmed edits only. If it
+confirmed none, it reports the error and has no undo, even though the field text
+may have changed. The log says `result=unconfirmed` with the number of confirmed
+edits.
+
+## Chromium paragraphs
 
 When a Chromium or Electron editor exposes supported editable paragraph child
 blocks, gram joins those blocks for the bounded read and selects each

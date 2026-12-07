@@ -18,7 +18,10 @@ use rustix::time::{ClockId, clock_gettime};
 use tokio::sync::oneshot;
 use zbus::{Connection, proxy::CacheProperties};
 
-use crate::{atspi::unavailable, chromium::CommitRequest};
+use crate::{
+    atspi::unavailable,
+    chromium::{CommitRequest, Delivery},
+};
 
 /// How much sooner than its window the add-on lets go of Ctrl+Z, so that a key it keeps
 /// from the app still reaches gram in time to undo. Later presses go to the app.
@@ -143,9 +146,9 @@ impl Addon {
     }
 
     /// Returns false while the frontend has yet to confirm the selection.
-    pub(crate) async fn try_commit(&self, request: &CommitRequest<'_>) -> PlatformResult<bool> {
+    pub(crate) async fn try_commit(&self, request: &CommitRequest<'_>) -> PlatformResult<Delivery> {
         let offset = |value| u32::try_from(value).map_err(|_| PlatformError::InvalidRange);
-        let (written, reason): (bool, String) = self
+        let reply: zbus::Result<(bool, String)> = self
             .proxy
             .inner()
             .call(
@@ -161,11 +164,14 @@ impl Addon {
                     request.replacement,
                 ),
             )
-            .await
-            .map_err(unavailable)?;
+            .await;
+        let (written, reason) = match reply {
+            Ok(reply) => reply,
+            Err(error) => return Ok(Delivery::Unknown(unavailable(error))),
+        };
         match reason.as_str() {
-            _ if written => Ok(true),
-            "surrounding text pending" => Ok(false),
+            _ if written => Ok(Delivery::Sent),
+            "surrounding text pending" => Ok(Delivery::Pending),
             reason => Err(write_error(reason)),
         }
     }
