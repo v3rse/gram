@@ -536,7 +536,7 @@ mod tests {
     #[test]
     fn a_read_that_spans_a_caret_move_between_blocks_is_not_placed() {
         // The blocks are read one after another. The move can put the caret in two of them,
-        // as when gram selects "ei" in the last block, or in none.
+        // as when gram selects "ie" in the last block, or in none.
         for positions in [
             vec![(2, None), (-1, None), (9, Some((7, 9)))],
             vec![(2, None), (-1, None), (5, None)],
