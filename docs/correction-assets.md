@@ -26,6 +26,9 @@ file. Keep the pinned [Proofbird NOTICE](https://huggingface.co/proofbird/gector
 and the ONNX Runtime wheel's `onnxruntime/LICENSE` (MIT) and
 `onnxruntime/ThirdPartyNotices.txt`. ADR 0002 limits Proofbird to tester builds.
 
+The [Hex spike](hex-correction-spike.md#reproduce) prepares its own pinned model
+in a developer cache.
+
 ## Install
 
 The installer unpacks into `~/.local/share/gram/versions/<version>` and points

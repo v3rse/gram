@@ -322,6 +322,8 @@ impl ConfiguredRewriter {
             }
             // The fast engine is not a model gram can send a prompt to.
             CorrectionEngine::Fast => Err(RewriteError::Unavailable),
+            #[cfg(feature = "hex-spike")]
+            CorrectionEngine::Hex => Err(RewriteError::Unavailable),
         };
         request.unwrap_or_else(|error| stream::iter([Err(error)]).boxed())
     }

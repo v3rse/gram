@@ -1108,6 +1108,8 @@ fn correction_engine_row(p: Palette, info: &SettingsInfo) -> El {
     let selected = info.config.correction_engine;
     let download = &info.rewrite.download;
     let description = match selected {
+        #[cfg(feature = "hex-spike")]
+        CorrectionEngine::Hex => selected.label().to_owned(),
         CorrectionEngine::Fast => "Built-in offline grammar and spelling (~60–250 ms).".to_owned(),
         CorrectionEngine::LocalLlm if info.rewrite.model_installed => {
             "Qwen3.5-0.8B on this computer, diff-guarded.".to_owned()

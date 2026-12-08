@@ -141,6 +141,8 @@ scripts/build-release.sh --fetch --out target/release-bundle
 
 `scripts/prepare-proofbird.py` caches downloaded weights in `~/.cache/gram/proofbird/<revision>/`. See [`docs/correction-assets.md`](correction-assets.md) for pinned SHA-256 checksums and [`docs/correction-benchmark.md`](correction-benchmark.md) for accuracy/latency benchmarks.
 
+The [Hex spike](hex-correction-spike.md#reproduce) uses `uv` and `gh` to prepare pinned assets for a headless Linux benchmark.
+
 ### Cut a Linux release
 
 Tag-triggered releases run in [`.github/workflows/release.yml`](../.github/workflows/release.yml) (never on pull requests). The workflow builds the Linux x86-64 tarball, signs the `gram-release-v2` platform-bound manifest in the protected `release` GitHub environment using `GRAM_SIGNING_KEY`, writes checksums, and creates a **draft** GitHub Release.

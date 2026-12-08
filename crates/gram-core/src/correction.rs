@@ -37,9 +37,13 @@ pub enum CorrectionEngine {
     LocalLlm,
     /// Uses the Provider configured on Settings → Rewrite, diff-guarded.
     Provider,
+    /// Spike-only guard on Fast word substitutions using the Hex typing model.
+    #[cfg(feature = "hex-spike")]
+    Hex,
 }
 
 impl CorrectionEngine {
+    /// Choices shown in Settings.
     pub const ALL: [Self; 3] = [Self::Fast, Self::LocalLlm, Self::Provider];
 
     pub fn id(self) -> &'static str {
@@ -47,6 +51,8 @@ impl CorrectionEngine {
             Self::Fast => "fast",
             Self::LocalLlm => "local_llm",
             Self::Provider => "provider",
+            #[cfg(feature = "hex-spike")]
+            Self::Hex => "hex",
         }
     }
 
@@ -55,10 +61,16 @@ impl CorrectionEngine {
             Self::Fast => "Fast",
             Self::LocalLlm => "Local LLM",
             Self::Provider => "Rewrite provider",
+            #[cfg(feature = "hex-spike")]
+            Self::Hex => "Hex spike",
         }
     }
 
     pub fn parse(text: &str) -> Option<Self> {
+        #[cfg(feature = "hex-spike")]
+        if text == Self::Hex.id() {
+            return Some(Self::Hex);
+        }
         Self::ALL.into_iter().find(|engine| engine.id() == text)
     }
 }

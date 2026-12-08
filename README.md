@@ -6,7 +6,7 @@
 
 ## What it does
 
-- **Correction** — Fixes spelling, grammar, punctuation, and clarity in the focused text field. Defaults to a fast local tagger (Proofbird + SymSpell) with optional diff-guarded local LLM (`Qwen3.5-0.8B`) or Rewrite **Provider** tiers.
+- **Correction** — Fixes spelling, grammar, punctuation, and clarity in the focused text field. Defaults to Proofbird and Harper spelling, with optional diff-guarded local LLM (`Qwen3.5-0.8B`) or Rewrite **Provider** tiers.
 - **Apply-and-undo** (`Super+.` by default) — Applies Corrections in place, including across paragraphs in supported Chromium and Electron editors, briefly shows what changed, and lets one undo revert the batch. The 4 s undo window starts when the write finishes. Once gram catches the undo key, the capsule says `Ctrl+Z undo`; wait for that cue before you press it.
 - **Review** (`Super+Shift+.` by default) — Walks through proposed Corrections one step at a time while focus stays in your text field.
 - **Rewrite** (`Super+Alt+.` by default) — Rewrites a selected passage in a chosen **Tone** (`Concise`, `Friendly`, or `Formal`) using a local model (`llama-server`) or your configured AI **Provider**.
@@ -133,6 +133,7 @@ See [`docs/architecture.md`](docs/architecture.md) for module boundaries, data f
 
 - **Start here (contributors & agents):** [`docs/onboarding.md`](docs/onboarding.md) · [`docs/architecture.md`](docs/architecture.md) · [`AGENTS.md`](AGENTS.md)
 - **Domain language:** [`GLOSSARY.md`](GLOSSARY.md)
+- **Correction benchmarks:** [Corpus, latency, and model spikes](docs/correction-benchmark.md)
 - **Architecture Decision Records:** [`docs/adr/`](docs/adr/)
   - [0001 — Rust daemon with Rune shell behind two seams](docs/adr/0001-rust-daemon-with-rune-shell.md)
   - [0002 — Guarded taggers for Corrections](docs/adr/0002-guarded-taggers-for-corrections.md)

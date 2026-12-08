@@ -644,6 +644,21 @@ fn correction_engine_is_parsed_validated_and_saved() {
     );
 }
 
+#[test]
+fn hex_correction_engine_requires_the_spike_feature() {
+    let result = config::parse("[corrections]\nengine = \"hex\"\n");
+    if cfg!(feature = "hex-spike") {
+        assert_eq!(result.unwrap().correction_engine.id(), "hex");
+    } else {
+        assert!(result.is_err());
+    }
+    assert!(
+        !gram_core::CorrectionEngine::ALL
+            .iter()
+            .any(|engine| engine.id() == "hex")
+    );
+}
+
 mod hotkeys {
     use gram_core::{Chord, Hotkeys, Trigger};
     use gram_linux::hotkey_policy;
