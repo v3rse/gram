@@ -5,9 +5,10 @@ as a veto on Fast and checked whether its dictation tagger could make
 Corrections. Both models ran on Linux CPU. The Rust benchmark runs headlessly
 through gram's Correction router.
 
-Recommendation: drop both models for Correction. The typing guard prevented
-one trap edit and kept the same catch counts, at 2.3 to 2.4 times Fast's warm p95.
-The cleanup tagger lacks labels for spelling and grammatical replacements.
+Drop the cleanup tagger and the tested typing guard. The cleanup tagger
+lacks spelling and grammar replacement labels. Keep the typing model as a
+candidate for a re-ranking experiment. The guard prevented one trap edit
+at 2.3 to 2.4 times Fast's warm p95 and could only remove existing edits.
 
 ## What Hex ships
 
@@ -92,6 +93,10 @@ the original leads by at least 3 natural log units, a ratio of about 20
 to 1. The guard can remove a proposed edit and has no way to add one. The
 threshold is fixed for this run.
 
+The Rust benchmark measures a veto over edits Fast already accepted.
+It leaves open whether the typing model can choose a better edit from
+several candidates, including candidates Fast currently declines.
+
 All three paths run the same 15 corpus samples, 42 probes and 30 traps.
 The [existing scorer](../crates/gram-spelling/tests/support/correction_score.rs)
 counts correct and wrong changes in the 38 seeded edits. Probe scoring
@@ -140,10 +145,31 @@ In a second run with Hex first, both engines scored the same as before.
 Warm p95 was 625 ms for Hex at a load of 8.34 to 9.50. It was 273 ms for
 Fast at a load of 9.50 to 8.75. The power profile and AC state were the same.
 
-The typing guard added about 275 MiB and 338 ms at p95 for one avoided
-trap edit. It stayed under the 1 s paragraph budget in this run.
+This FP32 conversion added about 275 MiB and 338 ms at p95 for one avoided
+trap edit, `lol` → `Lol`. The conversion stores the tied embedding and
+output weights separately. The memory and latency figures apply to this
+export. Hex also ships an INT8 variant.
+
+The avoided edit scores 3.98 natural log units in favor of keeping the
+original. The review found no other scored Fast edit that favored keeping
+the original. Margins from 0 to about 3.9 therefore give the same edit set
+on this corpus. The guard stayed under the 1 s paragraph budget.
 Local LLM fixed one more seeded error and matched seven fewer probes.
 Its warm p95 exceeded the paragraph budget.
+
+## Follow-up for candidate re-ranking
+
+The reviewer supplied the reference word for 27 single-word errors that
+Fast missed. The typing model preferred all 27 reference words. This is
+an upper bound for that candidate set, since a real engine must find those
+words. A separate Python trial with simple inflections and one-edit spelling
+variants found seven more seeded errors and four more probes. It also made
+two wrong edits, one on a trap. The trial tuned its cutoff on this corpus,
+and scoring every word took 55 seconds across the corpus.
+
+A follow-up can rank the spelling candidates that Harper already returns,
+including the ones Fast declines. Measure new catches and wrong edits on
+held-out text, and compare the warm p95 and memory of an INT8 export.
 
 ## What this means for #12
 
@@ -159,7 +185,7 @@ labels.
 Use the pinned Proofbird preparation script and the Hex preparation script.
 The Hex script checks the released archives and the converted ONNX file.
 It takes a cache directory outside the checkout. The model weights stay
-there.
+there. The feature is for this spike. Default CI does not compile or test it.
 
 ```sh
 scratch=$(mktemp -d)

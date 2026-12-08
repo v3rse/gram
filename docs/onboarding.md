@@ -68,7 +68,7 @@ gram/
 │   ├── gram-linux/            # Linux PlatformAdapter (AT-SPI2, Hyprland, Chromium/Electron, fcitx5, secrets)
 │   ├── gram-macos/            # macOS PlatformAdapter stub (macOS 14+ arm64; offline, native operations Unsupported)
 │   ├── gram-shell/            # Rune UI: floating field-edge surfaces + Settings window
-│   └── gram-spelling/         # SymSpell engine + bundled dictionary/frequency data
+│   └── gram-spelling/         # Harper spelling + bundled word-frequency data
 ├── addon/                     # C++17 fcitx5 module (CMake + Ninja)
 ├── assets/                    # App and tray SVGs, hicolor PNGs, and gram.icns
 ├── data/                      # systemd user unit, .desktop file, fcitx5 addon descriptor template

@@ -20,7 +20,7 @@
 │  PlatformAdapter trait · fakes    │                                     │
 ├─────────────────┬─────────────────┴─────────────────────────────────────┤
 │ gram-spelling   │  Platform adapters (one per OS, selected by cfg)      │
-│ SymSpell engine │  gram-linux: AT-SPI2 Text access, Chromium/Electron   │
+│ Harper spelling │  gram-linux: AT-SPI2 Text access, Chromium/Electron   │
 │ + word/freq data│  blocks, Hyprland geometry, keyring, OmarchySetup,    │
 │                 │  fcitx5 bridge                                        │
 │                 │  gram-macos: offline PlatformAdapter stub; native     │
@@ -58,7 +58,7 @@
 - The General page's shortcut recorder and Apply button live in `settings/hotkeys.rs`.
 
 ### 5. `crates/gram-spelling` — Local Spelling Engine
-- Wraps SymSpell with bundled frequency and word lists (MIT / CC BY 3.0 / SCOWL; attributions in [`NOTICE`](../NOTICE)) to catch regular spelling errors cleanly inside `CorrectionPipeline`.
+- Ranks Harper's spelling candidates with bundled frequency data inside `CorrectionPipeline`. See [third-party notices](../crates/gram-spelling/data/THIRD-PARTY.md).
 
 ### 6. `crates/gram` — CLI & Daemon Orchestrator
 - The Linux daemon accepts `trigger`, `settings`, and `mute` over `org.gram.Gram` on session D-Bus. Commands such as `setup` and `report` run directly.

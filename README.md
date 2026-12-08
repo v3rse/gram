@@ -123,7 +123,7 @@ crates/
 ├── gram-linux/     # Linux PlatformAdapter: AT-SPI2 Text access, Chromium/Electron support, dynamic app launcher setup, Hyprland geometry, fcitx5 D-Bus bridge, keyring, setup
 ├── gram-macos/     # Offline macOS PlatformAdapter stub
 ├── gram-shell/     # Rune field-edge surfaces (status orb, Review/Rewrite/change cards) and Settings window
-└── gram-spelling/  # Fast local SymSpell dictionary engine and bundled frequency/word data
+└── gram-spelling/  # Harper spelling and bundled word-frequency data
 addon/              # Thin C++17 fcitx5 module that reports focused input context and catches requested keys over D-Bus
 ```
 
