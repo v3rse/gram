@@ -42,6 +42,9 @@ use tokio::sync::{oneshot, watch};
 #[cfg(debug_assertions)]
 #[path = "debug_corrector.rs"]
 mod debug_corrector;
+#[cfg(all(test, feature = "hex-spike"))]
+#[path = "daemon/hex_benchmark.rs"]
+mod hex_benchmark;
 #[path = "tone_memory.rs"]
 mod tone_memory;
 
@@ -217,6 +220,8 @@ struct RoutedCorrector {
     config: SharedConfig,
     rewriter: ConfiguredRewriter,
     log: DiagnosticLog,
+    #[cfg(feature = "hex-spike")]
+    hex: Arc<tokio::sync::OnceCell<gram_core::engines::hex_typing::TypingLm>>,
 }
 
 impl RoutedCorrector {
@@ -226,6 +231,8 @@ impl RoutedCorrector {
             config,
             rewriter,
             log: DiagnosticLog::default(),
+            #[cfg(feature = "hex-spike")]
+            hex: Arc::default(),
         }
     }
 
@@ -286,6 +293,26 @@ impl Corrector for RoutedCorrector {
 }
 
 impl RoutedCorrector {
+    #[cfg(feature = "hex-spike")]
+    async fn hex(&self) -> Result<&gram_core::engines::hex_typing::TypingLm, CorrectionError> {
+        self.hex
+            .get_or_try_init(|| async {
+                tokio::task::spawn_blocking(|| {
+                    use gram_core::engines::hex_typing::TypingLm;
+                    let folder =
+                        env::var_os("GRAM_HEX_SPIKE_DIR").ok_or(CorrectionError::Unavailable)?;
+                    let runtime =
+                        env::var_os("GRAM_ONNX_RUNTIME").ok_or(CorrectionError::Unavailable)?;
+                    let threads =
+                        std::thread::available_parallelism().map_or(2, |count| count.get().min(6));
+                    TypingLm::load(Path::new(&folder), Path::new(&runtime), threads)
+                })
+                .await
+                .map_err(|_| CorrectionError::Unavailable)?
+            })
+            .await
+    }
+
     /// Corrections from the engine and Rewrite settings in this one reading of the config.
     fn answer<'a>(
         &'a self,
@@ -295,6 +322,17 @@ impl RoutedCorrector {
     ) -> CorrectionStream<'a> {
         let engine = config.core.correction_engine;
         match engine {
+            #[cfg(feature = "hex-spike")]
+            CorrectionEngine::Hex => Box::pin(async_stream::try_stream! {
+                let hex = self.hex().await?;
+                let mut corrections = self.fast.correct(text);
+                while let Some(edit) = corrections.next().await {
+                    let edit = edit?;
+                    if hex.keeps(text, &edit).await? {
+                        yield edit;
+                    }
+                }
+            }),
             CorrectionEngine::Fast => {
                 let level = if flow == Flow::AlwaysOn {
                     Level::Debug

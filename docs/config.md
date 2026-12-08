@@ -36,6 +36,8 @@ Settings → Dictionary adds and removes `dictionary` words (one word each, stor
 
 The Local LLM and Rewrite provider tiers cap Correction output on providers that accept a request limit. When a provider rate-limits Fix or Review, gram shows **"Correction rate-limited"**. After a rate-limited Always-on check, gram skips checks for 30 seconds for the source that returned the rate limit (the Correction engine, or its Rewrite provider, model and endpoint) and resumes on a later typing pause. See [Correction requests](rewrite.md#correction-requests).
 
+On Linux, developer builds with the `hex-spike` Cargo feature also accept `[corrections] engine = "hex"` in the configuration file. Set `GRAM_HEX_SPIKE_DIR` to the prepared typing model directory and `GRAM_ONNX_RUNTIME` to the same runtime library that Fast uses. See the [Hex benchmark](hex-correction-spike.md).
+
 ```toml
 [rewrite]            # Settings → Rewrite; see rewrite.md
 provider = "local"   # the default; "openai", "google", "openrouter", "ollama", "llama_cpp", "anthropic" or "opencode"

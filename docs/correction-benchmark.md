@@ -37,6 +37,10 @@ ONNX intra-op threads. Run on the benchmark laptop on AC, record the power
 profile and host load, and compare the warm full-paragraph latency against the
 1 s budget. Trigger-to-display latency requires the live desktop run.
 
+## Model spikes
+
+- [Hex on-device models (#104)](hex-correction-spike.md) tests a typing-model guard on Fast and documents why the cleanup tagger does not fit Correction.
+
 ## Spelling confidence (GRAM-51)
 
 The spelling engine no longer takes Harper's first suggestion. It ranks

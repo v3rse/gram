@@ -227,13 +227,13 @@ impl Corrector for Proofbird {
     }
 }
 
-fn require_telemetry_opt_out(value: Option<&OsStr>) -> Result<(), CorrectionError> {
+pub(super) fn require_telemetry_opt_out(value: Option<&OsStr>) -> Result<(), CorrectionError> {
     (value == Some(OsStr::new("1")))
         .then_some(())
         .ok_or(CorrectionError::Unavailable)
 }
 
-fn runtime_environment(library: &Path) -> Result<Environment, CorrectionError> {
+pub(super) fn runtime_environment(library: &Path) -> Result<Environment, CorrectionError> {
     let path = library.canonicalize().map_err(unavailable)?;
     // ort permits one environment per process. Keep that environment alive so
     // sessions can be dropped and reloaded without reinitializing the runtime.

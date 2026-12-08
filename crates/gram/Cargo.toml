@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+hex-spike = ["dep:regex", "gram-shell/hex-spike"]
+
 [dependencies]
 futures-timer = "3.0.4"
 gram-core.workspace = true
@@ -23,6 +26,7 @@ zbus = { version = "5.19.0", default-features = false, features = ["tokio"] }
 bytes = "1"
 rustix = { version = "1.1", features = ["fs", "process"] }
 reqwest = { version = "0.12.28", default-features = false, features = ["json", "rustls-tls-native-roots"] }
+regex = { version = "1.13", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10.9"

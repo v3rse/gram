@@ -68,7 +68,7 @@ gram/
 │   ├── gram-linux/            # Linux PlatformAdapter (AT-SPI2, Hyprland, Chromium/Electron, fcitx5, secrets)
 │   ├── gram-macos/            # macOS PlatformAdapter stub (macOS 14+ arm64; offline, native operations Unsupported)
 │   ├── gram-shell/            # Rune UI: floating field-edge surfaces + Settings window
-│   └── gram-spelling/         # SymSpell engine + bundled dictionary/frequency data
+│   └── gram-spelling/         # Harper spelling + bundled word-frequency data
 ├── addon/                     # C++17 fcitx5 module (CMake + Ninja)
 ├── assets/                    # App and tray SVGs, hicolor PNGs, and gram.icns
 ├── data/                      # systemd user unit, .desktop file, fcitx5 addon descriptor template
@@ -140,6 +140,8 @@ scripts/build-release.sh --fetch --out target/release-bundle
 ```
 
 `scripts/prepare-proofbird.py` caches downloaded weights in `~/.cache/gram/proofbird/<revision>/`. See [`docs/correction-assets.md`](correction-assets.md) for pinned SHA-256 checksums and [`docs/correction-benchmark.md`](correction-benchmark.md) for accuracy/latency benchmarks.
+
+The [Hex spike](hex-correction-spike.md#reproduce) uses `uv` and `gh` to prepare pinned assets for a headless Linux benchmark.
 
 ### Cut a Linux release
 

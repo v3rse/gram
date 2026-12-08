@@ -158,7 +158,11 @@ pub fn parse_snapshot_with(
         && let Some(engine) = corrections.engine
     {
         config.correction_engine = CorrectionEngine::parse(&engine).ok_or_else(|| {
-            ConfigError("corrections.engine must be fast, local_llm or provider".into())
+            #[cfg(feature = "hex-spike")]
+            let choices = "fast, local_llm, provider or hex";
+            #[cfg(not(feature = "hex-spike"))]
+            let choices = "fast, local_llm or provider";
+            ConfigError(format!("corrections.engine must be {choices}"))
         })?;
     }
     if let Some(hotkeys) = file.hotkeys {
