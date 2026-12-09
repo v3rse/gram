@@ -1096,11 +1096,38 @@ fn collect_daemon_result(
     }
 }
 
+const DAEMON_START_WAIT: std::time::Duration = std::time::Duration::from_secs(45);
+const DAEMON_UNREACHABLE: &str =
+    "Cannot contact the gram daemon. Start it with systemctl --user start gram.";
+const SETTINGS_START_FAILED: &str =
+    "Could not start the gram daemon. Run systemctl --user start gram and gram doctor.";
+
 async fn open_settings() -> Result<(), String> {
     match control::open_settings().await {
-        Ok(true) => Ok(()),
-        _ => Err("Cannot contact the gram daemon".into()),
+        Ok(true) => return Ok(()),
+        Ok(false) | Err(ControlError::NoReply) => return Err(SETTINGS_START_FAILED.into()),
+        Err(ControlError::NoDaemon) => {}
     }
+    start_daemon_for_settings().await?;
+    match control::open_settings().await {
+        Ok(true) => Ok(()),
+        _ => Err(SETTINGS_START_FAILED.into()),
+    }
+}
+
+async fn start_daemon_for_settings() -> Result<(), String> {
+    let program = gram_linux::systemctl_program();
+    let started = tokio::task::spawn_blocking(move || gram_linux::start_user_unit(&program))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .is_some();
+    if !started {
+        return Err(SETTINGS_START_FAILED.into());
+    }
+    control::wait_for_daemon(DAEMON_START_WAIT)
+        .await
+        .map_err(|_| SETTINGS_START_FAILED.into())
 }
 
 /// Flips sounds. The running daemon does it, under the lock Settings saves take. With no daemon
@@ -1119,7 +1146,7 @@ async fn mute() -> Result<(), String> {
             Ok(())
         }
         // The daemon may have flipped it; flipping again here could undo that.
-        Err(_) => Err("Cannot contact the gram daemon".into()),
+        Err(_) => Err(DAEMON_UNREACHABLE.into()),
     }
 }
 
@@ -1130,7 +1157,7 @@ async fn trigger_fix() -> Result<(), String> {
             Ok(())
         }
         Ok((false, reason)) => Err(reason),
-        Err(_) => Err("Cannot contact the gram daemon".into()),
+        Err(_) => Err(DAEMON_UNREACHABLE.into()),
     }
 }
 
@@ -1138,7 +1165,7 @@ async fn trigger_review() -> Result<(), String> {
     match control::review().await {
         Ok(true) => Ok(()),
         Ok(false) => Err("Review failed".into()),
-        Err(_) => Err("Cannot contact the gram daemon".into()),
+        Err(_) => Err(DAEMON_UNREACHABLE.into()),
     }
 }
 
@@ -1146,7 +1173,7 @@ async fn trigger_rewrite() -> Result<(), String> {
     match control::rewrite().await {
         Ok(true) => Ok(()),
         Ok(false) => Err("Rewrite failed".into()),
-        Err(_) => Err("Cannot contact the gram daemon".into()),
+        Err(_) => Err(DAEMON_UNREACHABLE.into()),
     }
 }
 

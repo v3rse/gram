@@ -1,6 +1,7 @@
 use std::time::Duration;
 
-use zbus::{Connection, Error, connection::Builder, proxy::CacheProperties};
+use futures::StreamExt;
+use zbus::{Connection, Error, connection::Builder, fdo::DBusProxy, proxy::CacheProperties};
 
 use super::{ControlError, ControlHandler};
 
@@ -69,18 +70,49 @@ pub async fn register(
         .map_err(|_| "Cannot claim gram's D-Bus name")
 }
 
-async fn client() -> Result<GramControlProxy<'static>, ControlError> {
-    let session = Builder::session()
+async fn client_session() -> Result<Connection, ControlError> {
+    Builder::session()
         .map_err(|_| ControlError::NoDaemon)?
         .method_timeout(Duration::from_secs(5))
         .build()
         .await
-        .map_err(|_| ControlError::NoDaemon)?;
+        .map_err(|_| ControlError::NoDaemon)
+}
+
+async fn client() -> Result<GramControlProxy<'static>, ControlError> {
+    let session = client_session().await?;
     GramControlProxy::builder(&session)
         .cache_properties(CacheProperties::No)
         .build()
         .await
         .map_err(classify)
+}
+
+/// Wait until a daemon claims `org.gram.Gram` on the session bus, or until `timeout` expires.
+pub async fn wait_for_daemon(timeout: Duration) -> Result<(), ControlError> {
+    let session = client_session().await?;
+    let dbus = DBusProxy::new(&session)
+        .await
+        .map_err(|_| ControlError::NoDaemon)?;
+    let mut changes = dbus
+        .receive_name_owner_changed_with_args(&[(0, BUS_NAME)])
+        .await
+        .map_err(|_| ControlError::NoDaemon)?;
+    let bus_name: zbus::names::BusName<'_> = BUS_NAME.try_into().unwrap();
+    if dbus.name_has_owner(bus_name).await.unwrap_or(false) {
+        return Ok(());
+    }
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        match tokio::time::timeout_at(deadline, changes.next()).await {
+            Ok(Some(signal)) => {
+                if signal.args().is_ok_and(|args| args.new_owner().is_some()) {
+                    return Ok(());
+                }
+            }
+            Ok(None) | Err(_) => return Err(ControlError::NoDaemon),
+        }
+    }
 }
 
 pub async fn fix() -> Result<(bool, String), ControlError> {

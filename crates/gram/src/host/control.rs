@@ -5,7 +5,9 @@ use std::future::Future;
 #[cfg(target_os = "linux")]
 mod dbus;
 #[cfg(target_os = "linux")]
-pub use dbus::{fix, mute, open_session, open_settings, register, review, rewrite};
+pub use dbus::{
+    fix, mute, open_session, open_settings, register, review, rewrite, wait_for_daemon,
+};
 
 pub trait ControlHandler: Send + Sync + 'static {
     fn fix(&self) -> impl Future<Output = (bool, String)> + Send;
