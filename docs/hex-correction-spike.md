@@ -117,8 +117,9 @@ a separate peak for the `llama-server` process.
 Fast and Hex run in Rust with ONNX Runtime 1.32.0 on CPU. Local LLM uses the
 existing Qwen3.5-0.8B Q4_K_M weights, `llama-server` b12867 and gram's
 Correction prompt (the old one, replaced in
-[#109](correction-benchmark.md#local-llm-correction-prompt-109)) and diff guard. Vulkan devices are disabled. The runs
-use six CPU inference threads per model.
+[#109](correction-benchmark.md#local-llm-correction-prompt-109)) and diff
+guard. Vulkan devices are disabled. The runs use six CPU inference threads per
+model.
 
 ## Corpus results
 

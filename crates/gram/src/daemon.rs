@@ -1753,7 +1753,7 @@ mod tests {
         // The benchmarked plain prompt (docs/correction-benchmark.md), not a reworded one.
         assert!(
             body.contains(
-                "Correct spelling, grammar, and punctuation in the user's text. Make only necessary changes."
+                "Correct spelling, grammar, and punctuation in the user's text. Make only necessary changes. Keep names, numbers, links, code and Markdown unchanged. Output only the full corrected text, with no introduction or explanation."
             ),
             "{body}"
         );
