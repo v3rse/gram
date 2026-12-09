@@ -18,7 +18,7 @@ Run the private desktop suite in [0.3](#03-scripted-checks) first. Count a row a
 
 | Checklist | Coverage |
 | --- | --- |
-| 0.1–0.5 | **Automated** 0.3. **Manual** package install, service startup, desktop setup, and the tray on your bar. `check-settings.sh` checks the tray menu on a private D-Bus. |
+| 0.1–0.5 | **Automated** 0.3. **Manual** package install, service startup, desktop setup, and the tray on your bar. `check-settings.sh` checks the tray menu on a private D-Bus; `check-launcher-restart.sh` checks Quit then reopening from the launcher and `gram settings`. |
 | 1.1–1.5 | **Automated on fixtures** GTK 3, GTK 4, Qt 6 and Qt Quick writes, GTK 3 undo, Review and Always-on, and Qt 5 fallback Review. **Manual** the named editors, their shortcuts, and placement in their actual windows. |
 | 2.1, 2.2 | **Automated** by `check-chromium.sh` on this checklist's page. Chromium runs eight three-paragraph rounds and three 300-paragraph rounds. |
 | 2.3–2.5 | **Manual** contrast on actual Chromium fields, typing feel, and placement in Firefox. The placement check uses a Gecko fixture in Zen when installed. |
@@ -157,7 +157,7 @@ Run `gram settings`. On the **Always-on** page, turn Always-on on. Keep the paus
   3. Click the icon. Pass: Settings opens. Close it.
   4. Restart the bar. Pass: the icon comes back.
   5. Choose **Quit gram**. Wait 5 seconds and run `systemctl --user is-active gram.service`. Pass: it prints `inactive`.
-  6. Run `systemctl --user start gram` before you go on.
+  6. Open gram from your app launcher (or run `gram settings`). Pass: `gram.service` starts again (`systemctl --user is-active gram.service` prints `active`), Settings opens, and the tray icon comes back. Close Settings.
   7. If you see a failing Setup check during this run, look for an exclamation point beside the orb in the same foreground colour. The tooltip says `gram needs setup`, even with sounds muted. Record whether you saw this state.
 
   **Result:** ______ **Notes:** ______

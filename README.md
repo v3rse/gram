@@ -88,7 +88,7 @@ See [`docs/onboarding.md`](docs/onboarding.md) for full prerequisites (Arch/Omar
 | `gram trigger fix` | Trigger **Apply-and-undo** Corrections on the focused field |
 | `gram trigger review` | Trigger step-by-step **Review** on the focused field |
 | `gram trigger rewrite` | Trigger **Rewrite** on the current selection |
-| `gram settings` | Open the Settings window |
+| `gram settings` | Open the Settings window (starts `gram.service` if stopped) |
 | `gram mute` | Toggle feedback sounds in `config.toml` |
 | `gram setup [--yes]` | Run consent-gated platform setup (hotkeys, fcitx5 add-on, Text access, app launchers) |
 | `gram doctor` | Check setup status without modifying anything, including detected app launchers |

@@ -68,7 +68,7 @@
   - **Clicks out.** A click calls the same request handler as the CLI (`ControlHandler`). The sounds and Always-on items flip `config.toml` under the lock Settings saves take, and the config watcher applies the edit. If the save fails, Settings opens and shows the error. `toggle_always_on` and `quit` are not on the `org.gram.Gram` D-Bus interface.
   - **Always-on warning.** When Always-on would send text to a remote Provider, the menu item names it, as the note in Settings does (`SettingsInfo::always_on_sends_to`).
   - **No panel.** The tray runs in its own task and D-Bus connection. With no panel it waits for one, and it registers again after a panel restarts. If it cannot start, the daemon logs `step=tray result=failed` and carries on.
-  - **Quit** ends the command loop, so the daemon exits with success. `gram.service` uses `Restart=on-failure`, so gram stays stopped until the next login or `systemctl --user start gram`.
+  - **Quit** ends the command loop, so the daemon exits with success. `gram.service` uses `Restart=on-failure`, so gram stays stopped until the next login, `gram settings` (including the launcher entry), or `systemctl --user start gram`.
   - **Icons.** `TrayIcon::name` picks the active, muted or needs-setup Pixel Orb. Waybar loads the symbolic SVG and paints it in the bar's foreground colour. The tray also advertises the release bundle's icon directory so panels that use it can find new icons after an in-app update.
 - The macOS build compiles the stub and the shared crates. Its desktop daemon and private Unix socket are follow-up work. [ADR 0006](adr/0006-macos-platform-adapter.md)
 - Owns runtime integrations:
