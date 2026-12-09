@@ -150,7 +150,7 @@ Tag-triggered releases run in [`.github/workflows/release.yml`](../.github/workf
 
 Maintainer manual steps (full guide in [`docs/updates.md`](updates.md#cutting-a-linux-release)):
 1. One-time: generate the Ed25519 key offline, commit only `data/update-public-key`, and store the private key in the `release` environment's `GRAM_SIGNING_KEY` secret.
-2. Push tag `v<version>` on `main` matching `gram version`, approve the `release` environment jobs, and smoke-test the draft release (install, upgrade, and `gram reset` on a clean Linux machine) before publishing.
+2. Push tag `v<version>` on `main` matching `gram version`, approve the `release` environment jobs, and smoke-test the draft release (install, upgrade over a running gram, which the installer restarts, and `gram reset` on a clean Linux machine) before publishing.
 3. For Arch / AUR (`packaging/arch/PKGBUILD`, `pkgname=gram-writing-bin` because Arch's `extra/gram` is an unrelated code editor; confirm the final AUR name before upload), run `updpkgsums`, `makepkg --printsrcinfo > .SRCINFO`, verify `makepkg -si`, and push to AUR. Pacman manages updates (`.package-managed` disables the in-app self-updater; source distro builds can set `GRAM_DISABLE_SELF_UPDATE=1`), and `gram-writing-bin.install` prints the post-install (`systemctl --user enable --now gram.service` and `gram setup`), post-upgrade, and pre-remove (`gram reset`) steps.
 
 AppImage and Nix flake evaluation for non-Arch Linux distributions is deferred (non-trivial because of bundled ONNX Runtime, Proofbird weights, and the host-loaded fcitx5 add-on).

@@ -100,6 +100,39 @@ refuse_bin() {
     return 1
 }
 
+# True when a process of this user runs from, or has mapped, a file under the
+# directory. Read-only: it looks at /proc and signals nothing.
+tree_in_use() {
+    for proc in /proc/[0-9]*; do
+        exe=$(readlink "$proc/exe" 2>/dev/null || true)
+        case $exe in
+            "$1"/*) return 0 ;;
+        esac
+        if grep -qF "$1/" "$proc/maps" 2>/dev/null; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Remove the trees that earlier installs moved aside, unless a process still
+# runs from one or current or previous points at it. Prints the kept ones.
+sweep_aside() {
+    kept=
+    for old in "$versions"/*.previous*; do
+        [ -d "$old" ] || continue
+        name=${old##*/}
+        [ "$(readlink "$versions/current" 2>/dev/null || true)" = "$name" ] && continue
+        [ "$(readlink "$versions/previous" 2>/dev/null || true)" = "$name" ] && continue
+        if tree_in_use "$old"; then
+            kept="$kept $name"
+        else
+            rm -rf "$old"
+        fi
+    done
+    printf '%s' "$kept"
+}
+
 cleanup() {
     status=$?
     if [ "$status" -ne 0 ] && [ "${rollback_needed:-0}" -eq 1 ]; then
@@ -244,6 +277,10 @@ rollback() {
         fi
     fi
     "$systemctl" --user daemon-reload >/dev/null 2>&1 || true
+    if [ "${restart_attempted:-0}" -eq 1 ]; then
+        # The failed restart may have left gram stopped. Bring the old build back.
+        "$systemctl" --user restart gram.service >/dev/null 2>&1 || true
+    fi
 }
 
 detect_target() {
@@ -478,6 +515,7 @@ main() {
     created_first_run=0
     changed_enable=0
     was_enabled=0
+    restart_attempted=0
     backup=$work/backup
     descriptor=$data/fcitx5/addon/gram.conf
     desktop_dest=$data/applications/gram.desktop
@@ -542,14 +580,18 @@ main() {
     # The tree records the archive it came from. A tree is reused only for the same digest.
     printf '%s\n' "$actual" > "$partial/.archive-sha256"
 
-    # Keep the version a running gram was started from. A newer version is a
-    # sibling directory, so the process keeps its files until it next starts.
+    # The same build as the running one changes nothing, so its tree is kept and
+    # gram is not restarted. A newer version is a sibling directory. The same
+    # version from other bytes moves the old tree aside. Either way the old
+    # files stay until the restart below has stopped the daemon that uses them.
     if [ "$running" -eq 1 ] && [ "$current_version" = "$version" ] && [ -d "$dest" ] \
         && [ "$(cat "$dest/.archive-sha256" 2>/dev/null || true)" = "$actual" ]; then
         rm -rf "$partial"
         tree=$dest
+        reused=1
     else
         tree=$partial
+        reused=0
     fi
 
     if ! ORT_DISABLE_TELEMETRY=1 "$tree/gram" install-correction-assets "$tree/model.per-tensor.onnx"; then
@@ -573,11 +615,17 @@ main() {
         if [ -d "$dest" ] || [ -L "$dest" ]; then
             # Move the old tree aside and point current at it before the new
             # tree takes the version name, so current never dangles.
+            # An older leftover may still be in use, so it is never reused or
+            # removed here. This run takes the next free name.
             aside=$versions/$version.previous
-            rm -rf "$aside"
+            n=0
+            while [ -e "$aside" ] || [ -L "$aside" ]; do
+                n=$((n + 1))
+                aside=$versions/$version.previous.$n
+            done
             mv "$dest" "$aside"
             if [ "$current_version" = "$version" ]; then
-                ln -sfn "$version.previous" "$versions/current"
+                ln -sfn "${aside##*/}" "$versions/current"
             fi
         else
             created_dest=1
@@ -657,9 +705,29 @@ main() {
             die "Could not update gram login setting. gram was not installed."
         fi
     fi
+    restart_note=
     if [ "$running" -eq 0 ]; then
         if ! systemd_user --user start gram.service; then
             die "Could not start gram. gram was not installed."
+        fi
+    elif [ "$reused" -eq 1 ]; then
+        restart_note="gram $version was already running from this build. Nothing was restarted."
+    else
+        # The running daemon still uses the old build. Restart it, as the
+        # in-app update does. The old files stay until this restart is done.
+        restart_attempted=1
+        if ! systemd_user --user restart gram.service; then
+            die "Could not restart gram. gram was not installed."
+        fi
+        restart_note="Restarted gram.service. gram $version is running."
+        # fcitx5 holds the add-on that came with the old build. Only a
+        # running omarchy-fcitx5.service is restarted. Other setups are left alone.
+        if systemd_user --user is-active omarchy-fcitx5.service; then
+            if systemd_user --user restart omarchy-fcitx5.service; then
+                restart_note="$restart_note Restarted omarchy-fcitx5.service."
+            else
+                restart_note="$restart_note omarchy-fcitx5.service did not restart, so fcitx5 may still use the old add-on. Run: systemctl --user restart omarchy-fcitx5.service"
+            fi
         fi
     fi
 
@@ -667,13 +735,19 @@ main() {
     printf '%s\n' "$version" > "$complete_marker.tmp"
     mv -f "$complete_marker.tmp" "$complete_marker"
     rollback_needed=0
-    if [ -n "$aside" ]; then
-        rm -rf "$aside"
-    fi
+    # The daemon that used the old build has been restarted, so its files can go.
+    # A process that still runs from them (such as an open Settings window) keeps them.
+    kept=$(sweep_aside)
 
     printf '%s\n' "Installed gram $version"
     printf '%s\n' "  $versions/current"
     printf '%s\n' "  $bin_dir/gram"
+    if [ -n "$restart_note" ]; then
+        printf '%s\n' "$restart_note"
+    fi
+    if [ -n "$kept" ]; then
+        printf '%s\n' "A running gram still uses an older build, so it was kept:$kept. Close that gram and run the installer again to remove it."
+    fi
 }
 
 main "$@"
