@@ -17,7 +17,19 @@ scratch=$2
 gram=$3
 ps_begin "$scratch"
 export HOME="$scratch/home" XDG_CONFIG_DIRS="$scratch/config" XDG_DATA_DIRS=/usr/share
-mkdir -p "$HOME" "$XDG_DATA_HOME/gram"
+export GRAM_APPLICATION_DIRS="$scratch/applications"
+mkdir -p "$HOME" "$XDG_DATA_HOME/gram" "$GRAM_APPLICATION_DIRS"
+# Fixed roster of Electron launchers so the check exercises a long offer list
+# deterministically without depending on whichever apps the host has installed.
+for i in $(seq -w 1 12); do
+    cat >"$GRAM_APPLICATION_DIRS/fixture-electron-$i.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=Fixture Electron App $i
+Exec=fixture-electron-$i %U
+X-Electron=true
+DESKTOP
+done
 rm -rf "$XDG_DATA_HOME/gram/corrections"
 ln -sfn "$4" "$XDG_DATA_HOME/gram/corrections"
 touch "$XDG_DATA_HOME/gram/first-run"
@@ -75,7 +87,7 @@ def find(name):
 
 
 def wait(description, condition):
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
         try:
             result = condition()
@@ -87,6 +99,13 @@ def wait(description, condition):
     raise SystemExit(f"Timed out waiting for {description}")
 
 
+welcome = wait("Welcome", lambda: find("Welcome"))
+wait(
+    "collapsed 12-app offer summary",
+    lambda: find("12 app launchers can be updated so gram can reach their text fields."),
+)
+assert find("Show apps") is not None
+assert welcome.get_extents(Atspi.CoordType.WINDOW).y >= 0
 for step in ("Welcome", "Accessibility", "Input method", "Keys", "Correction assets", "Restarts"):
     wait(step, lambda: find(step))
     button = wait(f"Continue on {step}", lambda: find("Continue"))
