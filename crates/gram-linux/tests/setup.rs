@@ -1,6 +1,7 @@
 #![cfg(target_os = "linux")]
 
 use std::{
+    collections::VecDeque,
     fs,
     io::Cursor,
     path::{Path, PathBuf},
@@ -43,7 +44,13 @@ impl Drop for TempRoot {
 
 struct HostState {
     log: Mutex<Vec<String>>,
+    /// `org.a11y.Status.IsEnabled` once `bus_reads` is used up.
     bus: Mutex<bool>,
+    /// Answers for the next IsEnabled reads, in order, before `bus` is used.
+    bus_reads: Mutex<VecDeque<Result<bool, String>>>,
+    bus_read_count: AtomicU64,
+    /// The saved `toolkit-accessibility` setting; `None` when it cannot be read.
+    saved_setting: Mutex<Option<bool>>,
     version: Mutex<Option<String>>,
     release_addon: bool,
     release_after_reload: bool,
@@ -81,8 +88,14 @@ impl Recorder {
 }
 
 impl SetupHost for Recorder {
-    async fn accessibility_enabled(&self) -> bool {
-        *self.0.bus.lock().unwrap()
+    async fn accessibility_enabled(&self) -> Result<bool, String> {
+        self.0.bus_read_count.fetch_add(1, Ordering::SeqCst);
+        let scripted = self.0.bus_reads.lock().unwrap().pop_front();
+        scripted.unwrap_or_else(|| Ok(*self.0.bus.lock().unwrap()))
+    }
+
+    async fn accessibility_setting(&self) -> Option<bool> {
+        *self.0.saved_setting.lock().unwrap()
     }
 
     async fn enable_accessibility(&self) -> Result<(), String> {
@@ -92,6 +105,8 @@ impl SetupHost for Recorder {
             .unwrap()
             .push("enable-accessibility".into());
         *self.0.bus.lock().unwrap() = true;
+        // at-spi-bus-launcher saves the switch in toolkit-accessibility as well.
+        *self.0.saved_setting.lock().unwrap() = Some(true);
         Ok(())
     }
 
@@ -238,6 +253,9 @@ fn home_with(options: HostOptions) -> Home {
     let state = Arc::new(HostState {
         log: Mutex::new(Vec::new()),
         bus: Mutex::new(false),
+        bus_reads: Mutex::new(VecDeque::new()),
+        bus_read_count: AtomicU64::new(0),
+        saved_setting: Mutex::new(None),
         version: Mutex::new(None),
         release_addon: options.release_addon,
         release_after_reload: options.release_after_reload,
@@ -603,6 +621,139 @@ async fn another_setup_is_told_what_is_missing_and_its_files_stay_untouched() {
     assert!(!home.config.join("hypr/gram.lua").exists());
     assert!(!home.config.join("chromium-flags.conf").exists());
     assert!(home.state.log.lock().unwrap().is_empty());
+}
+
+const BUS_OFF: &str = "Turn on the accessibility bus";
+
+async fn accessibility_text(home: &Home) -> String {
+    match home.setup.check("accessibility").await.unwrap() {
+        SetupStatus::Ready { warning } => warning.unwrap_or_default(),
+        SetupStatus::NeedsFix { guidance } | SetupStatus::Manual { guidance } => guidance,
+    }
+}
+
+fn bus_turned_on(home: &Home) -> bool {
+    home.state
+        .log
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|event| event == "enable-accessibility")
+}
+
+/// Since at-spi2-core 2.61, IsEnabled is false whenever no program has event listeners on
+/// the accessibility bus, for example after gram's own watch ends. The switch the user
+/// turned on stays in toolkit-accessibility, so that is not a gap.
+#[tokio::test]
+async fn an_idle_accessibility_bus_with_the_saved_switch_on_is_not_a_gap() {
+    let home = home(true, true);
+    *home.state.saved_setting.lock().unwrap() = Some(true);
+
+    assert!(!accessibility_text(&home).await.contains(BUS_OFF));
+
+    home.setup
+        .fix("accessibility", &mut |_| true)
+        .await
+        .unwrap();
+    assert!(!bus_turned_on(&home));
+    assert!(matches!(
+        home.setup.check("accessibility").await.unwrap(),
+        SetupStatus::Ready { warning: None }
+    ));
+}
+
+#[tokio::test]
+async fn accessibility_off_in_the_bus_and_the_saved_switch_is_a_gap_that_fix_turns_on() {
+    let home = home(true, true);
+    *home.state.saved_setting.lock().unwrap() = Some(false);
+
+    assert!(accessibility_text(&home).await.contains(BUS_OFF));
+
+    let mut shown = Vec::new();
+    home.setup
+        .fix("accessibility", &mut |change: PlannedChange| {
+            shown.push(change.preview.clone());
+            true
+        })
+        .await
+        .unwrap();
+    assert!(
+        shown
+            .iter()
+            .any(|text| text.contains("org.a11y.Status.IsEnabled"))
+    );
+    assert!(bus_turned_on(&home));
+    assert!(!accessibility_text(&home).await.contains(BUS_OFF));
+}
+
+#[tokio::test]
+async fn a_failed_bus_read_is_tried_again_before_the_check_decides() {
+    let home = home(true, true);
+    home.state.bus_reads.lock().unwrap().extend([
+        Err("Cannot read the accessibility bus: timeout".into()),
+        Ok(true),
+    ]);
+
+    let text = accessibility_text(&home).await;
+    assert!(!text.contains(BUS_OFF), "{text}");
+    assert!(!text.contains("Cannot read"), "{text}");
+    assert_eq!(home.state.bus_read_count.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn a_briefly_false_bus_is_read_again_before_the_check_warns() {
+    let home = home(true, true);
+    home.state
+        .bus_reads
+        .lock()
+        .unwrap()
+        .extend([Ok(false), Ok(true)]);
+
+    assert!(!accessibility_text(&home).await.contains(BUS_OFF));
+}
+
+#[tokio::test]
+async fn a_bus_that_cannot_be_read_is_reported_as_unknown_not_off() {
+    let home = home(true, true);
+    home.state.bus_reads.lock().unwrap().extend(
+        std::iter::repeat_with(|| Err("Cannot reach the accessibility bus: no reply".into()))
+            .take(20),
+    );
+
+    let text = accessibility_text(&home).await;
+    assert!(!text.contains(BUS_OFF), "{text}");
+    assert!(
+        text.contains("Cannot tell whether the accessibility bus is on"),
+        "{text}"
+    );
+    assert!(text.contains("no reply"), "{text}");
+
+    home.setup
+        .fix("accessibility", &mut |_| true)
+        .await
+        .unwrap();
+    assert!(!bus_turned_on(&home));
+}
+
+#[tokio::test]
+async fn a_bus_that_cannot_be_read_still_passes_once_everything_else_is_ready() {
+    let home = home(true, true);
+    home.setup
+        .fix("accessibility", &mut |_| true)
+        .await
+        .unwrap();
+    home.state.bus_reads.lock().unwrap().extend(
+        std::iter::repeat_with(|| Err("Cannot reach the accessibility bus: no reply".into()))
+            .take(20),
+    );
+
+    let SetupStatus::Ready {
+        warning: Some(warning),
+    } = home.setup.check("accessibility").await.unwrap()
+    else {
+        panic!("an unreadable bus is a warning, not a gap");
+    };
+    assert!(warning.contains("Cannot tell whether the accessibility bus is on"));
 }
 
 #[tokio::test]

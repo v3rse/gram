@@ -297,8 +297,8 @@ mod tests {
     }
 
     impl SetupHost for QuietHost {
-        async fn accessibility_enabled(&self) -> bool {
-            false
+        async fn accessibility_enabled(&self) -> Result<bool, String> {
+            Ok(false)
         }
         async fn enable_accessibility(&self) -> Result<(), String> {
             Ok(())

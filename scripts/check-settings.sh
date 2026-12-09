@@ -183,9 +183,10 @@ except GLib.Error:
     pass
 sys.exit(2)
 PY
-# The private accessibility bus drops IsEnabled to false when an app that gram has read over
-# AT-SPI exits (the Blocklist step's fixture does that), and Rune then withdraws its tree. So
-# turn it on again before every lookup.
+# Since at-spi2-core 2.61, at-spi-bus-launcher keeps IsEnabled true only while some program
+# has event listeners on the accessibility bus. gram's event watch is the only one here, so
+# IsEnabled drops to false each time a Fix or an Always-on watch ends, and Rune (AccessKit)
+# then withdraws the Settings window's tree. So turn it on again before every lookup.
 a11y_enable() {
     gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus \
         --method org.freedesktop.DBus.Properties.Set org.a11y.Status IsEnabled '<true>' >/dev/null
