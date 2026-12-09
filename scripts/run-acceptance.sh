@@ -129,6 +129,7 @@ run_case check-placement       scripts/check-placement.sh "$repo/target/debug"
 run_case check-surfaces        scripts/check-surfaces.sh "$repo/target/debug/examples/surfaces" "$log_dir"
 run_case check-always-on       scripts/check-always-on.sh "$gram_bin" functional
 run_case check-rewrite         scripts/check-rewrite.sh "$gram_bin" "$addon_dir"
+run_case check-launcher-restart scripts/check-launcher-restart.sh "$gram_bin"
 
 if command -v wlrctl >/dev/null 2>&1; then
     run_case check-settings scripts/check-settings.sh "$gram_bin"

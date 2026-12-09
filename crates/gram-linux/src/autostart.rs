@@ -21,7 +21,15 @@ pub fn user_unit_enabled(systemctl: &Path) -> PlatformResult<bool> {
 
 /// Enable or disable the user unit. Does not start or stop a running daemon.
 pub fn set_user_unit(systemctl: &Path, enabled: bool) -> PlatformResult<()> {
-    let action = if enabled { "enable" } else { "disable" };
+    run_unit(systemctl, if enabled { "enable" } else { "disable" })
+}
+
+/// Start the user unit for this session without changing launch at login.
+pub fn start_user_unit(systemctl: &Path) -> PlatformResult<()> {
+    run_unit(systemctl, "start")
+}
+
+fn run_unit(systemctl: &Path, action: &str) -> PlatformResult<()> {
     let output = run(systemctl, &["--user", action, UNIT])?;
     if output.status.success() {
         Ok(())
@@ -33,6 +41,7 @@ pub fn set_user_unit(systemctl: &Path, enabled: bool) -> PlatformResult<()> {
 fn run(systemctl: &Path, args: &[&str]) -> PlatformResult<std::process::Output> {
     Command::new(systemctl)
         .args(args)
+        .stdin(std::process::Stdio::null())
         .output()
         .map_err(|_| PlatformError::Unavailable)
 }
