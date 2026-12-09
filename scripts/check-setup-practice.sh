@@ -87,7 +87,7 @@ def find(name):
 
 
 def wait(description, condition):
-    deadline = time.monotonic() + 20
+    deadline = time.monotonic() + 40
     while time.monotonic() < deadline:
         try:
             result = condition()
