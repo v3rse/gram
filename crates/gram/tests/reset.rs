@@ -84,6 +84,10 @@ async fn reset_keeps_settings_keys_and_models_until_purge() {
     let icons = data.join("icons/hicolor");
     let gram_icons = [
         "scalable/apps/gram.svg",
+        "symbolic/apps/gram.tray-symbolic.svg",
+        "symbolic/apps/gram.tray-muted-symbolic.svg",
+        "symbolic/apps/gram.tray-needs-setup-symbolic.svg",
+        // Tray icon names before #100.
         "symbolic/apps/gram-symbolic.svg",
         "symbolic/apps/gram-muted-symbolic.svg",
         "symbolic/apps/gram-needs-setup-symbolic.svg",

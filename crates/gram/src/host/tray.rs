@@ -40,12 +40,13 @@ pub enum TrayIcon {
 }
 
 impl TrayIcon {
-    /// The name of gram's symbolic icon for this state.
+    /// The name of gram's symbolic icon for this state. Qt panels drop `-` parts from a name
+    /// they cannot find, so no name starts with `gram-`: that would reach the app icon.
     pub fn name(self) -> &'static str {
         match self {
             Self::Active => SYMBOLIC_ICON_NAME,
-            Self::Muted => "gram-muted-symbolic",
-            Self::NeedsSetup => "gram-needs-setup-symbolic",
+            Self::Muted => "gram.tray-muted-symbolic",
+            Self::NeedsSetup => "gram.tray-needs-setup-symbolic",
         }
     }
 }

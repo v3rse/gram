@@ -116,9 +116,9 @@ fn install_script() -> PathBuf {
 
 const ICON_REL_PATHS: &[&str] = &[
     "scalable/apps/gram.svg",
-    "symbolic/apps/gram-symbolic.svg",
-    "symbolic/apps/gram-muted-symbolic.svg",
-    "symbolic/apps/gram-needs-setup-symbolic.svg",
+    "symbolic/apps/gram.tray-symbolic.svg",
+    "symbolic/apps/gram.tray-muted-symbolic.svg",
+    "symbolic/apps/gram.tray-needs-setup-symbolic.svg",
     "16x16/apps/gram.png",
     "22x22/apps/gram.png",
     "24x24/apps/gram.png",
@@ -128,6 +128,12 @@ const ICON_REL_PATHS: &[&str] = &[
     "128x128/apps/gram.png",
     "256x256/apps/gram.png",
     "512x512/apps/gram.png",
+];
+
+const TRAY_ICONS: &[&str] = &[
+    "gram.tray-symbolic",
+    "gram.tray-muted-symbolic",
+    "gram.tray-needs-setup-symbolic",
 ];
 
 fn bundle(dir: &Path, version: &str) -> PathBuf {
@@ -655,14 +661,15 @@ fn a_bundle_missing_a_file_leaves_no_stage() {
 fn a_bundle_missing_an_icon_is_rejected() {
     let trial = Trial::new("missing-icon");
     let archive = bundle_mut(&trial.home, "0.1.0", |tree| {
-        fs::remove_file(tree.join("share/icons/hicolor/symbolic/apps/gram-symbolic.svg")).unwrap();
+        fs::remove_file(tree.join("share/icons/hicolor/symbolic/apps/gram.tray-symbolic.svg"))
+            .unwrap();
     });
     let output = trial.run(&archive, &sha256(&archive));
 
     assert!(!output.status.success(), "{}", output_text(&output));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("missing share/icons/hicolor/symbolic/apps/gram-symbolic.svg"),
+        stderr.contains("missing share/icons/hicolor/symbolic/apps/gram.tray-symbolic.svg"),
         "{stderr}"
     );
     assert!(!trial.data().join("gram/versions/current").exists());
@@ -837,6 +844,16 @@ fn release_build_packs_the_bundle_and_its_sha256() {
     for path in ICON_REL_PATHS {
         let entry = format!("{prefix}/share/icons/hicolor/{path}");
         assert!(names.lines().any(|name| name == entry), "missing {entry}");
+    }
+    // Quickshell falls back to `<IconThemePath>/<IconName>`, with no extension (#100).
+    for icon in TRAY_ICONS {
+        assert_eq!(
+            tar_entry(&archive, &format!("{prefix}/share/icons/{icon}")),
+            tar_entry(
+                &archive,
+                &format!("{prefix}/share/icons/hicolor/symbolic/apps/{icon}.svg")
+            ),
+        );
     }
 
     let notice = tar_entry(&archive, &format!("{prefix}/share/NOTICE"));

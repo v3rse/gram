@@ -100,6 +100,8 @@ pub async fn serve(
     let state = states.borrow_and_update().clone();
     // An in-app update swaps the version directory. Panels can find the new
     // icons in that bundle before install.sh has copied them to the user theme.
+    // Quickshell also loads `<this path>/<icon name>` when its theme lookup
+    // misses, so the bundle keeps a copy of each tray SVG there with no extension.
     let icon_theme_path = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(|dir| dir.join("share/icons")))

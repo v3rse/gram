@@ -132,7 +132,7 @@ Clicking Install asks the platform to do this, holding the lock `gram/install.lo
 
 `~/.local/bin/gram` and the fcitx5 descriptor already go through `current`, so they do not need a new path. The add-on `.so` and the ONNX Runtime library live inside the version directory and change with the symlink.
 
-The tray advertises the new bundle's `share/icons` directory so panels such as Waybar can load the updated symbolic icons.
+The tray advertises the new bundle's `share/icons` directory so panels such as Waybar can load the updated symbolic icons. The directory also holds an extensionless copy of each tray SVG, named like the icon, which Quickshell loads when its theme lookup misses.
 
 The Rewrite runtime is separate. It stays in `rewrite/runtime/llama-b12867-vulkan` (and the model beside it, under its own revision directory). A gram update does not replace those files. A later runtime is a new directory next to the old one.
 

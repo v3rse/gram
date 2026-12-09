@@ -34,9 +34,9 @@ SMALL_MAX_SECONDS=30
 # Freedesktop hicolor icon theme entries installed under $XDG_DATA_HOME/icons/hicolor.
 ICON_REL_PATHS='
     scalable/apps/gram.svg
-    symbolic/apps/gram-symbolic.svg
-    symbolic/apps/gram-muted-symbolic.svg
-    symbolic/apps/gram-needs-setup-symbolic.svg
+    symbolic/apps/gram.tray-symbolic.svg
+    symbolic/apps/gram.tray-muted-symbolic.svg
+    symbolic/apps/gram.tray-needs-setup-symbolic.svg
     16x16/apps/gram.png
     22x22/apps/gram.png
     24x24/apps/gram.png
