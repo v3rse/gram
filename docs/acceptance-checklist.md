@@ -116,6 +116,8 @@ GRAM_BUNDLE=target/release-bundle/gram-0.1.0-x86_64-unknown-linux-gnu.tar.gz sh 
 
 The installer reads the checksum from the `.sha256` file next to the bundle. It prints `Installed gram 0.1.0` and two paths. It enables and starts `gram.service`, and links `~/.local/bin/gram`.
 
+If gram is already installed and running, the installer restarts `gram.service` (and `omarchy-fcitx5.service` when that runs) and prints `Restarted gram.service. gram 0.1.0 is running.` You do not restart anything by hand. If it prints that a running gram still uses an older build, close that gram window and run the installer again. After an install over a running gram, check that `gram settings` shows the new build and Input method has no "Needs setup" notice.
+
 Then run Setup and answer `y` to each change:
 
 ```sh
@@ -147,12 +149,12 @@ Logs go to `target/acceptance-logs/<check>.log`. The placement check uses two vi
 
 Run `gram settings`. On the **Always-on** page, turn Always-on on. Keep the pause at `700` ms. This writes `enabled = true` under `[always_on]` in `~/.config/gram/config.toml`, and gram applies it at once.
 
-### 0.5 Tray icon (#4, #80)
+### 0.5 Tray icon (#4, #80, #100)
 
-`check-settings.sh` tests the menu with no panel. This step checks the icon in your own bar.
+`check-settings.sh` tests the menu with no panel. This step checks the icon in your own bar. Note which bar you checked (Omarchy's Quickshell bar, Waybar, or another). If you can, check both Quickshell and Waybar.
 
 - [ ] **0.5 Tray icon**
-  1. Look for a filled Pixel Orb in the bar's foreground colour. Point at it. The tooltip says `gram is active`. If sounds start muted, choose **Unmute sounds** first.
+  1. Look for a filled Pixel Orb in the bar's foreground colour, not a solid square. Point at it. The tooltip says `gram is active`. If sounds start muted, choose **Unmute sounds** first.
   2. Choose **Mute sounds**. The orb becomes hollow and keeps the bar's foreground colour. The tooltip says `gram is active, sounds muted`. Choose **Unmute sounds** and make sure that the filled orb returns.
   3. Click the icon. Pass: Settings opens. Close it.
   4. Restart the bar. Pass: the icon comes back.
@@ -160,7 +162,7 @@ Run `gram settings`. On the **Always-on** page, turn Always-on on. Keep the paus
   6. Run `systemctl --user start gram` before you go on.
   7. If you see a failing Setup check during this run, look for an exclamation point beside the orb in the same foreground colour. The tooltip says `gram needs setup`, even with sounds muted. Record whether you saw this state.
 
-  **Result:** ______ **Notes:** ______
+  **Bar:** ______ **Result:** ______ **Notes:** ______
 
 ---
 

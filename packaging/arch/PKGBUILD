@@ -94,7 +94,7 @@ package() {
   install -Dm644 "${bundle}/share/icons/hicolor/scalable/apps/gram.svg" \
     "${pkgdir}/usr/share/icons/hicolor/scalable/apps/gram.svg"
   local icon size
-  for icon in gram-symbolic gram-muted-symbolic gram-needs-setup-symbolic; do
+  for icon in gram.tray-symbolic gram.tray-muted-symbolic gram.tray-needs-setup-symbolic; do
     install -Dm644 "${bundle}/share/icons/hicolor/symbolic/apps/${icon}.svg" \
       "${pkgdir}/usr/share/icons/hicolor/symbolic/apps/${icon}.svg"
   done

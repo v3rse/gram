@@ -132,7 +132,7 @@ Clicking Install asks the platform to do this, holding the lock `gram/install.lo
 
 `~/.local/bin/gram` and the fcitx5 descriptor already go through `current`, so they do not need a new path. The add-on `.so` and the ONNX Runtime library live inside the version directory and change with the symlink.
 
-The tray advertises the new bundle's `share/icons` directory so panels such as Waybar can load the updated symbolic icons.
+The tray advertises the new bundle's `share/icons` directory so panels such as Waybar can load the updated symbolic icons. The directory also holds an extensionless copy of each tray SVG, named like the icon, which Quickshell loads when its theme lookup misses.
 
 The Rewrite runtime is separate. It stays in `rewrite/runtime/llama-b12867-vulkan` (and the model beside it, under its own revision directory). A gram update does not replace those files. A later runtime is a new directory next to the old one.
 
@@ -151,3 +151,14 @@ A missing add-on does not show that notice. Setup reports a missing add-on on it
 The first install script checks the signature only when a public key is configured (`GRAM_UPDATE_PUBLIC_KEY`, or the key embedded in a signed release's `install.sh`). With a key, it downloads the manifest and the signature first, verifies them, takes the version and the SHA-256 from the manifest, and only then reads the bundle. It refuses to install an older version over a newer one. A copy of the script with no key still checks the SHA-256, which is the GRAM-44 install.
 
 Every download in the script is HTTPS only, including redirects, and has a size and time limit. The script works in one private directory and unpacks the file it hashed. It takes the same lock as the updater. The release build stamps `install.sh` with its own version, so the default URL is the bundle of the release that shipped it. A copy that no release stamped needs `GRAM_URL`.
+
+### Installing over a running gram
+
+When `gram.service` is running and the install changes the build (a newer version, or the same version from other bytes), the script restarts it, as Install on click does. It does this last, after every file is in place:
+
+1. Everything is installed first. The old build's files stay on disk while the old daemon runs. A newer version goes in its own directory. The same version from other bytes moves the old directory aside to `versions/<version>.previous`.
+2. `systemctl --user restart gram.service`. If this fails, the script puts `current`, the old directory, and the unit and launcher files back, tries to restart the old build, and exits with an error.
+3. If `omarchy-fcitx5.service` is running, the script restarts it too, so fcitx5 loads the new add-on. When it is not running (not an Omarchy setup), the script leaves fcitx5 alone. If this restart fails, the install stands and the script prints the command to run.
+4. The script removes a moved-aside directory only when no process of yours runs from it or has a file of it mapped. An open Settings window, for example, keeps its directory. The script says so, and the next install removes the directory once nothing uses it.
+
+The script signals no process itself. It asks systemd to restart the two units by name. Running the same bundle again over the running build restarts nothing and says so. A first install, or an install while gram is stopped, only starts `gram.service`.

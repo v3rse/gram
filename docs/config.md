@@ -136,7 +136,7 @@ Sounds play through PipeWire's `pw-play` (the `pipewire-audio` package). If it i
 
 ## Tray icon
 
-On Linux, the daemon shows an icon in panels that support StatusNotifierItem, such as Waybar's `tray` module. It has no key in `config.toml`.
+On Linux, the daemon shows an icon in panels that support StatusNotifierItem, such as Waybar's `tray` module and Omarchy's Quickshell bar. Both paint the icon in the bar's foreground colour. It has no key in `config.toml`.
 
 The icon has three states:
 
