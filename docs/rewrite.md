@@ -148,6 +148,14 @@ layer on a Vulkan device when there is one, otherwise 6 CPU threads. It listens 
 in `$XDG_RUNTIME_DIR` (a private folder), not on a network port. gram checks the model's SHA-256
 each time it starts the server, and removes a model that fails, so the next Rewrite asks again.
 
+**Speculative decoding.** The server runs with n-gram speculation (`--spec-type ngram-simple`,
+lookup size 3, draft size 16). It looks for the last 3 tokens in the text already in the context
+and drafts the 16 tokens that followed them. The model checks every drafted token before it
+keeps it, so the output is the same as without speculation; only the time changes. Rewrites and
+Local LLM Corrections share this server. A Correction copies most of its input and gains the
+most; a Rewrite copies less and gains less. See
+[Local server speculation](correction-benchmark.md#local-server-speculation) for the numbers.
+
 - **At login.** Once the model is downloaded, the daemon loads it as it starts, so the first
   Rewrite does not wait for the load.
 - **Idle.** After 15 minutes with no Rewrite the server stops and its memory is freed. The next

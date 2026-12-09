@@ -90,6 +90,40 @@ Protected literals):
 
 - [Hex on-device models (#104)](hex-correction-spike.md) tests a typing-model guard on Fast and documents why the cleanup tagger does not fit Correction.
 
+## Local server speculation
+
+gram's managed `llama-server` starts with n-gram speculative decoding
+(`--spec-type ngram-simple --spec-ngram-simple-size-n 3 --spec-ngram-simple-size-m 16`, in
+`ProcessLauncher`). A Correction mostly copies its input, so most drafted tokens are right. The
+model still checks every drafted token, so the output does not change. The pinned llama.cpp
+build (b12867) supports the flags. A Rewrite shares the server and gets the same flags (see
+[Rewrite](rewrite.md#local-provider)).
+
+`crates/gram/tests/local_model.rs` pins the launch arguments
+(`llama_server_starts_with_its_arguments_and_no_shell`).
+
+Measured on the benchmark laptop with the pinned Qwen3.5-0.8B Q4_K_M and b12867, temperature 0,
+using the server's real launch arguments with and without the three speculation flags. Six
+100-to-130-word passages with a few typos each, two rounds (12 requests), one server of each kind
+running side by side and the requests alternating, so both saw the same machine load. Power-saver
+profile, and the host was busy (load average 16 to 25), so read the times as relative.
+
+| Run | Without | With | Output |
+| --- | --- | --- | --- |
+| Vulkan iGPU, p50 | 4.90 s | 3.34 s (-32%) | 12 of 12 identical |
+| Vulkan iGPU, mean | 4.74 s | 3.19 s (-33%) | |
+| 6 CPU threads, p50 | 5.54 s | 4.41 s (-20%) | 12 of 12 identical |
+| 6 CPU threads, mean | 9.05 s | 8.55 s (-6%, one slow outlier) | |
+
+The server drafted 1,184 tokens and the model accepted 956 (81%). The earlier model
+comparison measured the same flags at 3.87 to 2.80 s p50 on the CPU and 3.66 to 2.43 s mean on
+the iGPU, also with identical output. Longer drafts (m = 32, 48) were slower there. These times
+are paragraph wall time on a loaded machine, not the 1 s Correction budget. Repeat on a quiet
+machine on AC before quoting them.
+
+To repeat the check, start two servers with the launch arguments in `ProcessLauncher`, one with
+the three flags, send the same passages at temperature 0, and compare the replies.
+
 ## Spelling confidence (GRAM-51)
 
 The spelling engine no longer takes Harper's first suggestion. It ranks
