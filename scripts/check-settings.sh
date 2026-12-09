@@ -1,13 +1,18 @@
 #!/usr/bin/env bash
 # Build with cargo build --locked -p gram.
 # Then run scripts/check-settings.sh target/debug/gram.
-# Needs Hyprland (Lua config), labwc, grim, jq, rg, at-spi2-core, dbus, wtype, wlrctl and
-# ImageMagick. labwc is the private headless parent compositor (see
+# Needs Hyprland (Lua config), labwc, grim, jq, rg, at-spi2-core, dbus, wtype, wlrctl,
+# ImageMagick and Python GI with Atspi. labwc is the private headless parent compositor (see
 # scripts/lib/private-session.sh).
+# The Always-on step needs the Correction assets: scripts/run-acceptance.sh stages them and
+# exports GRAM_PROOFBIRD_DIR; run that with --only '^check-settings$' for a single check.
 # The script takes the shared desktop lock itself; don't wrap it in flock.
 # It runs a private session that cannot reach yours, and a private XDG_CONFIG_HOME and
 # XDG_DATA_HOME, so it never touches your config or launcher entries.
 # GRAM_CHECK_SHOTS=<dir> keeps screenshots of the Settings window there.
+# The script finds every control through AT-SPI (role, name and extents), so a layout change
+# cannot move a click off its target. Pixel probes stay for what the user sees (colours), but
+# the points come from those extents too.
 set -euo pipefail
 source "$(dirname "$(realpath -- "${BASH_SOURCE[0]}")")/lib/private-session.sh"
 
@@ -124,23 +129,97 @@ gram_at() { # gram_at DX DY: a point in the Settings window, as X,Y
 shot_window() { # shot_window NAME: the Settings window only
     [[ -z $shots ]] || grim -g "$(gram_at 0 0) 980x760" "$shots/$1.png"
 }
-wait_until() { # wait_until DESCRIPTION COMMAND...: retry for about 40 s
+wait_until() { # wait_until DESCRIPTION COMMAND...: retry for 40 s
     local what=$1; shift
-    for attempt in {1..400}; do "$@" >/dev/null 2>&1 && return 0; sleep 0.1; done
+    local deadline=$((SECONDS + 40))
+    while ((SECONDS < deadline)); do "$@" >/dev/null 2>&1 && return 0; sleep 0.1; done
     shot "timeout-$(tr -c 'a-z0-9' - <<<"$what")"
     fail "Timed out waiting for: $what"
 }
 config_has() { rg -q -- "$1" "$config" 2>/dev/null; }
 
+# One AT-SPI lookup: a11y_node ROLE NAME [N] prints "X Y W H CHECKED" for the Nth node with that
+# role and name (an empty NAME matches any name), in window coordinates, like gram_at.
+# Exit status 1: the whole tree was read and the node is not there. Status 2: the app or the
+# tree could not be read (it can change while a page is being rendered). Wait for a node with
+# wait_until, which retries both.
+cat > "$scratch/atspi-node.py" <<'PY'
+import sys
+
+import gi
+gi.require_version("Atspi", "2.0")
+from gi.repository import Atspi, GLib
+
+pid, role, name, nth = int(sys.argv[1]), sys.argv[2], sys.argv[3], int(sys.argv[4])
+
+
+def walk(node):
+    yield node
+    for index in range(node.get_child_count()):
+        child = node.get_child_at_index(index)
+        if child is not None:
+            yield from walk(child)
+
+
+try:
+    Atspi.init()
+    desktop = Atspi.get_desktop(0)
+    for index in range(desktop.get_child_count()):
+        app = desktop.get_child_at_index(index)
+        if app is None or app.get_process_id() != pid:
+            continue
+        seen = 0
+        for node in walk(app):
+            if node.get_role_name() != role or (name and node.get_name() != name):
+                continue
+            if seen == nth:
+                box = node.get_component_iface().get_extents(Atspi.CoordType.WINDOW)
+                checked = int(node.get_state_set().contains(Atspi.StateType.CHECKED))
+                print(box.x, box.y, box.width, box.height, checked)
+                sys.exit(0)
+            seen += 1
+        sys.exit(1)
+except GLib.Error:
+    pass
+sys.exit(2)
+PY
+# The private accessibility bus drops IsEnabled to false when an app that gram has read over
+# AT-SPI exits (the Blocklist step's fixture does that), and Rune then withdraws its tree. So
+# turn it on again before every lookup.
+a11y_enable() {
+    gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus \
+        --method org.freedesktop.DBus.Properties.Set org.a11y.Status IsEnabled '<true>' >/dev/null
+}
+a11y_node() { # a11y_node ROLE NAME [N]
+    a11y_enable || return 2
+    python3 -I "$scratch/atspi-node.py" "$gram_pid" "$1" "$2" "${3:-0}"
+}
+a11y_centre() { # a11y_centre ROLE NAME [N]: the middle of a control, as X Y
+    local x y w h c
+    read -r x y w h c < <(a11y_node "$@") || return 1
+    echo "$((x + w / 2)) $((y + h / 2))"
+}
+
+# Where the window is drawn: the pixel probes below sit in the sidebar's empty lower part
+# and in the content panel's left padding, both derived from the sidebar's own extents.
 window_painted() {
-    local sb pn
-    sb=$(pixel 150 600)
-    pn=$(pixel 400 600)
+    local x y w h c sb pn
+    read -r x y w h c < <(a11y_node landmark 'Settings pages') || return 1
+    sb=$(pixel $((x + w / 2)) $((y + h - 100)))
+    pn=$(pixel $((x + w + 16)) $((y + h / 2)))
     [[ ($sb == 080808* && $pn == 161616*) || ($sb == FAFAFA* && $pn == FFFFFF*) ]]
 }
-general_selected() {
-    window_painted && [[ $(pixel 150 28) != "$(pixel 150 600)" && $(pixel 150 198) == "$(pixel 150 600)" ]]
+# The page tab is selected when it is checked in the tree and drawn with a fill of its own.
+page_selected() { # page_selected PAGE
+    local x y w h c sb fill
+    read -r x y w h c < <(a11y_node 'page tab' "$1") || return 1
+    ((c == 1)) || return 1
+    fill=$(pixel $((x + w - 6)) $((y + h / 2)))
+    read -r x y w h c < <(a11y_node landmark 'Settings pages') || return 1
+    sb=$(pixel $((x + w / 2)) $((y + h - 100)))
+    [[ $fill != "$sb" ]]
 }
+general_selected() { window_painted && page_selected General; }
 settings_is_sized() {
     ps_hyprctl -j clients | jq -e '[.[] | select(.class == "gram")][0] | .floating == true and .size == [980, 760]' >/dev/null 2>&1
 }
@@ -159,10 +238,9 @@ open_general() {
     if ! settings_is_sized; then
         float_settings
     fi
-    click 80 28
+    click_node 'page tab' General
     wait_until 'General page to open' general_selected
 }
-# Rune's accessibility feature is off, so click the Settings controls by position.
 fresh_window() {
     if [[ $(window_count) != 0 ]]; then
         ps_hyprctl dispatch "hl.dsp.window.close({ window = \"address:$(window_address)\" })" >/dev/null
@@ -192,22 +270,36 @@ click() {
     wlrctl pointer click
     sleep 0.6
 }
+# Click the middle of a control that AT-SPI reports; click_node ROLE NAME [N].
+locate() { local at; at=$(a11y_centre "$@") && located=$at; }
+click_node() {
+    wait_until "the $2 $1" locate "$@"
+    # shellcheck disable=SC2086
+    click $located
+}
 # The colour at a point in the window, as RRGGBB.
 pixel() { # pixel X Y
     grim -g "$(gram_at "$1" "$2") 1x1" -t png - | magick png:- -format '%[hex:p{0,0}]' info:
 }
-# Whether the error line (danger colour, #F17471) is drawn under the page title.
+# Whether the error line (role alert, danger colour #F17471) is drawn under the page title.
 has_error_text() {
-    local red
-    red=$(grim -g "$(gram_at 250 95) 400x25" -t png - |
+    local x y w h c red
+    read -r x y w h c < <(a11y_node notification '') || return 1
+    red=$(grim -g "$(gram_at "$x" "$y") ${w}x${h}" -t png - |
         magick png:- -fuzz 10% -fill black +opaque 'srgb(241,116,113)' -format '%[fx:mean.r]' info:)
     awk -v red="$red" 'BEGIN { exit !(red > 0.001) }'
 }
-no_error_text() { ! has_error_text; }
-# A switch is blue (accent) when on and grey with a white knob when off.
-switch_is_on() { local c; c=$(pixel 917 "$1"); (( 16#${c:4:2} > 192 && 16#${c:0:2} < 128 )); }
-switch_is_off() { local c; c=$(pixel 917 "$1"); [[ ${c:0:2} == "${c:2:2}" ]]; }
-SOUNDS=251
+# No error line in the tree. A tree that cannot be read yet does not count.
+no_error_text() { local status=0; a11y_node notification '' >/dev/null || status=$?; ((status == 1)); }
+# A switch is blue (accent) when on and grey with a white knob when off. The point is just
+# inside its left edge, at its middle.
+switch_pixel() { # switch_pixel NAME
+    local x y w h c
+    read -r x y w h c < <(a11y_node 'toggle button' "$1") || return 1
+    pixel $((x + 7)) $((y + h / 2))
+}
+switch_is_on() { local c; c=$(switch_pixel "$1") && (( 16#${c:4:2} > 192 && 16#${c:0:2} < 128 )); }
+switch_is_off() { local c; c=$(switch_pixel "$1") && [[ ${c:0:2} == "${c:2:2}" ]]; }
 # END HELPERS
 
 # A GTK3 entry; "other" gives it an app id the default Blocklist does not cover.
@@ -283,7 +375,7 @@ fresh_window
 wait_until 'the unreadable startup config error' has_error_text
 : >"$config"
 wait_until 'the unreadable startup config error to clear' no_error_text
-wait_until 'Sounds on after restoring the defaults' switch_is_on $SOUNDS
+wait_until 'Sounds on after restoring the defaults' switch_is_on Sounds
 pass 'Unreadable startup config shows an error, uses defaults and recovers after repair'
 ps_stop "$gram_pid"
 wait_until 'Settings to close after stopping the daemon' windows_are 0
@@ -321,7 +413,7 @@ ps_stop "$fixture_pid"
 open_general
 shot_window general-keys
 if command -v wl-paste >/dev/null; then
-    click 890 372
+    click_node button 'Copy bind line' 0
     expected="hl.bind(\"SUPER + PERIOD\", hl.dsp.exec_cmd(\"$XDG_DATA_HOME/gram/versions/current/gram trigger fix\"), { description = \"gram fix\" })"
     wait_until 'the copied bind line' bash -c "[[ \$(wl-paste 2>/dev/null) == '$expected' ]]"
     pass 'Copy bind line puts the Lua bind for Super+. on the clipboard'
@@ -331,10 +423,10 @@ if command -v wl-paste >/dev/null; then
     after=$(ps_hyprctl -j binds | jq '[.[] | select(.description == "gram fix")] | length')
     (( after == before + 1 )) || fail "Hyprland did not accept the bind line (reply: $eval_reply)."
     pass 'Hyprland accepts the copied bind line (a new bind with the description gram fix appeared)'
-    click 890 433
+    click_node button 'Copy bind line' 1
     expected_review="hl.bind(\"SUPER + SHIFT + PERIOD\", hl.dsp.exec_cmd(\"$XDG_DATA_HOME/gram/versions/current/gram trigger review\"), { description = \"gram review\" })"
     wait_until 'the Review bind line' bash -c "[[ \$(wl-paste 2>/dev/null) == '$expected_review' ]]"
-    click 890 494
+    click_node button 'Copy bind line' 2
     expected_rewrite="hl.bind(\"SUPER + ALT + PERIOD\", hl.dsp.exec_cmd(\"$XDG_DATA_HOME/gram/versions/current/gram trigger rewrite\"), { description = \"gram rewrite\" })"
     wait_until 'the Rewrite bind line' bash -c "[[ \$(wl-paste 2>/dev/null) == '$expected_rewrite' ]]"
     pass 'Copy bind line also works for Review and Rewrite'
@@ -345,21 +437,21 @@ fi
 
 # 3. A toggle in the window writes config.toml and the window shows the applied state.
 fresh_window
-switch_is_on $SOUNDS || fail 'Sounds should start on.'
-click 917 "$SOUNDS"
+switch_is_on Sounds || fail 'Sounds should start on.'
+click_node 'toggle button' Sounds
 wait_until 'sounds = false in config.toml' config_has 'sounds = false'
 [[ $(<"$config") == $'[general]\nsounds = false' ]] ||
     fail 'Changing Sounds also wrote unrelated defaults.'
 fresh_window
-wait_until 'Sounds off in a fresh window' switch_is_off $SOUNDS
+wait_until 'Sounds off in a fresh window' switch_is_off Sounds
 pass 'Toggling Sounds wrote config.toml; a new window shows it off'
-click 917 "$SOUNDS"
+click_node 'toggle button' Sounds
 wait_until 'sounds = true in config.toml' config_has 'sounds = true'
 # Always-on page: select it, turn it on, pick 1200 ms.
-click 80 62
-click 917 128
+click_node 'page tab' Always-on
+click_node 'toggle button' Always-on
 wait_until 'always_on enabled' config_has 'enabled = true'
-click 917 190
+click_node 'radio button' '1200 ms'
 wait_until 'pause 1200 in config.toml' config_has 'pause_ms = 1200'
 shot_window always-on
 pass 'Always-on toggle and pause (1200 ms) work from the window'
@@ -368,7 +460,7 @@ trace_line=$(wc -l <"$scratch/gram.log")
 kill -USR1 "$fixture_pid"
 wait_until 'Always-on to notice an edit after enabling it in Settings' always_on_found
 ps_stop "$fixture_pid"
-click 917 128
+click_node 'toggle button' Always-on
 wait_until 'always_on disabled' config_has 'enabled = false'
 fixture other
 trace_line=$(wc -l <"$scratch/gram.log")
@@ -381,14 +473,14 @@ pass 'The running daemon starts and stops Always-on checks after changes in Sett
 # 4. A hand edit applies with no restart: to the window, and to what gram does.
 printf '[general]\nsounds = false\n' >"$config"
 fresh_window
-wait_until 'the hand edit in a new window' switch_is_off $SOUNDS
+wait_until 'the hand edit in a new window' switch_is_off Sounds
 fixture other
 trigger
 [[ $status == 0 && $reply == '1 fixed' ]] || fail "The fixture entry was not fixed (got: $reply)."
 ps_stop "$fixture_pid"
 # The window that is open follows a hand edit too.
 printf '[general]\nsounds = true\n' >"$config"
-wait_until 'the open window to follow the edit' switch_is_on $SOUNDS
+wait_until 'the open window to follow the edit' switch_is_on Sounds
 shot_window hand-edit
 printf 'blocklist = ["gram-check-other"]\n[general]\nsounds = true\n' >"$config"
 fixture other
@@ -409,13 +501,13 @@ trigger
 pass 'An invalid file shows an error in the window and keeps the last good config'
 ps_stop "$fixture_pid"
 # Settings must not overwrite a file the user is still fixing.
-click 917 248
+click_node 'toggle button' Sounds
 sleep 1
 [[ $(<"$config") == 'blocklist = [' ]] || fail 'Settings overwrote the invalid file.'
 pass 'Settings does not overwrite an invalid file'
 printf '[always_on]\npause_ms = 600\n' >"$config"
 wait_until 'the pause error in the window' has_error_text
-click 917 248
+click_node 'toggle button' Sounds
 [[ $(<"$config") == $'[always_on]\npause_ms = 600' ]] ||
     fail 'Settings overwrote a pause that gram rejects.'
 pass 'Settings preserves an invalid pause for the user to repair'
