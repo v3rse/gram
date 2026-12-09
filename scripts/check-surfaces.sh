@@ -46,6 +46,14 @@ from PIL import Image, ImageChops
 
 fixture, shots = sys.argv[1:]
 states = ('idle', 'busy', 'streaming', 'idle', 'ready', 'idle', 'error', 'idle')
+# Edges within the example's backdrop crop at scale 1. A four-pixel tolerance
+# allows for antialiasing while keeping each surface at its full size and position.
+expected_bounds = {
+    'busy': (428, 95, 448, 115),
+    'streaming': (80, 95, 460, 260),
+    'ready': (302, 94, 448, 116),
+    'error': (135, 94, 448, 116),
+}
 
 
 def capture():
@@ -55,18 +63,20 @@ def capture():
 
 
 def visible(frame, backdrop, state):
-    bounds = ImageChops.difference(frame, backdrop).point(lambda n: 255 if n >= 12 else 0).getbbox()
+    contrast = ImageChops.difference(frame, backdrop)
+    bounds = contrast.point(lambda n: 255 if n >= 12 else 0).getbbox()
     if state == 'idle':
         return bounds is None
-    if bounds is None:
+    expected = expected_bounds[state]
+    if bounds is None or any(abs(actual - wanted) > 4 for actual, wanted in zip(bounds, expected)):
         return False
-    left, top, right, bottom = bounds
-    width, height = right - left, bottom - top
-    if state == 'busy':
-        return 16 <= width <= 24 and 16 <= height <= 24
-    if state == 'streaming':
-        return width >= 200 and height >= 100
-    return width >= 60 and 14 <= height <= 30
+    if state in ('ready', 'error'):
+        # A capsule fills its middle. Scattered glyphs can have the same outer bounds.
+        left, top, right, bottom = expected
+        center = (top + bottom) // 2
+        strip = contrast.crop((left + 6, center, right - 6, center + 1)).convert('L')
+        return sum(strip.histogram()[12:]) >= strip.width * 0.75
+    return True
 
 
 def check_fixture(mode, reduced):
@@ -87,14 +97,15 @@ def check_fixture(mode, reduced):
                         if visible(frame, backdrop, state) or time.monotonic() >= deadline:
                             break
                         time.sleep(0.1)
-                    frame.save(Path(shots) / f'{mode}-{color}-{step}-{state}.png')
-                    if not visible(frame, backdrop, state):
-                        raise RuntimeError(f'{label}: expected pixels did not appear')
-                    if state == 'busy':
-                        # The renderer can blend the first frames as the layer appears.
-                        # Sample the busy orb once that initial transition has settled.
+                    # The first matching bounds can still be part of an entrance.
+                    # Check and save a later frame while the fixture holds the state.
+                    if state != 'idle':
                         time.sleep(0.6)
                         frame = capture()
+                    frame.save(Path(shots) / f'{mode}-{color}-{step}-{state}.png')
+                    if not visible(frame, backdrop, state):
+                        raise RuntimeError(f'{label}: expected pixels missing from the settled frame')
+                    if state == 'busy':
                         changed = False
                         for _ in range(7):
                             time.sleep(0.17)

@@ -178,9 +178,9 @@ The Chromium check verifies zero edits when Fix runs with only a paragraph break
 
 Both cases wait for gram to catch `Ctrl+Z` and report that the undo finished. They check the restored text in the page. A long undo can take over 20 seconds under load. If the Correction engine hits its 30-second limit, the long-field check verifies that the field is unchanged before retrying. It tries up to five times. [#19](https://github.com/v3rse/gram/issues/19)
 
-The surfaces check captures idle, busy, streaming, ready and error on white and black. It samples the busy orb in both motion modes after the first frames settle. The log names the screenshots under `target/acceptance-logs/surfaces-*/`. Run just this check after building with `scripts/run-acceptance.sh --no-build --no-stage-assets --only '^check-surfaces$'`.
+The surfaces check captures idle, busy, streaming, ready and error on white and black after the first frames settle. It samples the busy orb in both motion modes. The log names the screenshots under `target/acceptance-logs/surfaces-*/`. Run just this check after building with `scripts/run-acceptance.sh --no-build --no-stage-assets --only '^check-surfaces$'`.
 
-Before releasing, a person runs the manual steps on a live Omarchy desktop. The release checklist lists what the scripts cover. The QA ADR describes the plan for CI. [Acceptance checklist](acceptance-checklist.md#automated-coverage) · [ADR 0007](adr/0007-private-desktop-qa.md)
+Before releasing, a person runs the manual steps on a live Omarchy desktop. Agents run only the private suite for release acceptance. The release checklist lists what the scripts cover. The QA ADR describes the plan for CI. [Acceptance checklist](acceptance-checklist.md#automated-coverage) · [ADR 0007](adr/0007-private-desktop-qa.md)
 
 **Desktop safety rules (especially for agents):**
 - Never screenshot, query over AT-SPI, or send synthetic input to windows you did not launch.
