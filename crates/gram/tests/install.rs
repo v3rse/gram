@@ -59,8 +59,25 @@ case $cmd in
         ;;
     stop) rm -f "$active" ;;
     restart)
-        echo "refusing $cmd" >&2
-        exit 1
+        if [ -f "${active}.restart-fails" ]; then
+            echo "simulated restart failure" >&2
+            exit 1
+        fi
+        # A fake daemon records its pid. A restart stops that one process,
+        # the way systemd stops the unit's main process, then starts the unit.
+        if [ -f "${active}.pid" ]; then
+            pid=$(cat "${active}.pid")
+            exe=$(readlink "/proc/$pid/exe" 2>/dev/null || true)
+            if [ -n "$exe" ] && [ -x "$exe" ]; then
+                echo "$unit exe-intact" >> "$HOME/restart-state"
+            else
+                echo "$unit exe-missing" >> "$HOME/restart-state"
+            fi
+            kill "$pid" 2>/dev/null || true
+            rm -f "${active}.pid"
+        fi
+        mkdir -p "$(dirname "$active")"
+        : > "$active"
         ;;
     *)
         echo "unknown systemctl command" >&2
@@ -290,6 +307,12 @@ fn output_text(output: &std::process::Output) -> String {
     )
 }
 
+fn assert_installed_current(trial: &Trial, version: &str) {
+    let current = trial.data().join("gram/versions/current");
+    assert_eq!(fs::read_link(&current).unwrap(), PathBuf::from(version));
+    assert!(current.join("gram").is_file());
+}
+
 fn assert_installed(trial: &Trial, version: &str) {
     let current = trial.data().join("gram/versions/current");
     assert_eq!(
@@ -466,7 +489,7 @@ fn rerunning_the_same_version_keeps_the_running_install() {
 }
 
 #[test]
-fn a_newer_bundle_switches_current_without_stopping_the_running_version() {
+fn a_newer_bundle_restarts_the_running_version_and_keeps_its_files() {
     let trial = Trial::new("upgrade");
     let first = bundle(&trial.home, "0.1.0");
     let output = trial.run(&first, &sha256(&first));
@@ -482,8 +505,20 @@ fn a_newer_bundle_switches_current_without_stopping_the_running_version() {
     assert!(trial.data().join("gram/versions/0.2.0/gram").is_file());
     let log = fs::read_to_string(trial.home.join("systemctl-log")).unwrap();
     assert_eq!(log.matches("--user start gram.service").count(), 1, "{log}");
-    assert!(!log.contains("restart"), "{log}");
     assert!(!log.contains("--user stop"), "{log}");
+    // The running daemon is restarted onto the new version, and the old
+    // version's files stay for the process that used them.
+    assert!(log.contains("--user restart gram.service"), "{log}");
+    assert!(
+        !log.contains("restart omarchy-fcitx5.service"),
+        "fcitx5 is restarted only when its unit is running: {log}"
+    );
+    assert_eq!(fs::read_to_string(old.join("canary")).unwrap(), "keep");
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("Restarted gram.service"),
+        "{}",
+        output_text(&output)
+    );
 }
 
 #[test]
@@ -1265,6 +1300,215 @@ fn a_manifest_signed_for_an_older_version_cannot_replace_a_newer_install() {
         String::from_utf8_lossy(&output.stderr).contains("newer"),
         "{}",
         output_text(&output)
+    );
+    assert_installed(&trial, "0.2.0");
+}
+
+/// A process that runs a file from inside an installed version, like the daemon
+/// does. It is a copy of `sleep`, so it holds no files and stops by itself.
+struct FakeRunner(std::process::Child);
+
+impl FakeRunner {
+    fn start(tree: &Path) -> Self {
+        let program = tree.join("daemon");
+        let sleep = ["/usr/bin/sleep", "/bin/sleep"]
+            .iter()
+            .find(|path| Path::new(path).exists())
+            .expect("sleep");
+        fs::copy(sleep, &program).unwrap();
+        let mut permissions = fs::metadata(&program).unwrap().permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&program, permissions).unwrap();
+        // Exec the copy so /proc/<pid>/exe is the file under the version.
+        let child = Command::new(&program).arg("120").spawn().unwrap();
+        Self(child)
+    }
+
+    fn alive(&mut self) -> bool {
+        self.0.try_wait().unwrap().is_none()
+    }
+
+    fn stop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+impl Drop for FakeRunner {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// Make the fake `systemctl restart gram.service` stop this process, as systemd
+/// stops the main process of the unit.
+fn managed_by_gram_service(trial: &Trial, runner: &FakeRunner) {
+    fs::write(
+        trial.config().join("systemd/user/gram.service.active.pid"),
+        format!("{}\n", runner.0.id()),
+    )
+    .unwrap();
+}
+
+fn other_bytes(trial: &Trial, version: &str) -> PathBuf {
+    let dir = trial.home.join("other");
+    fs::create_dir_all(&dir).unwrap();
+    bundle_mut(&dir, version, |tree| {
+        fs::write(tree.join("extra"), b"from a different build").unwrap();
+    })
+}
+
+#[test]
+fn another_build_of_the_running_version_is_restarted_before_the_old_files_go() {
+    let trial = Trial::new("other-build");
+    let first = bundle(&trial.home, "0.1.0");
+    let output = trial.run(&first, &sha256(&first));
+    assert!(output.status.success(), "{}", output_text(&output));
+    let tree = trial.data().join("gram/versions/0.1.0");
+    let mut daemon = FakeRunner::start(&tree);
+    managed_by_gram_service(&trial, &daemon);
+
+    let other = other_bytes(&trial, "0.1.0");
+    let output = trial.run(&other, &sha256(&other));
+    assert!(output.status.success(), "{}", output_text(&output));
+
+    // The old build's files were still there when systemd stopped the daemon.
+    let state = fs::read_to_string(trial.home.join("restart-state")).unwrap();
+    assert_eq!(state, "gram.service exe-intact\n", "{state}");
+    assert!(!daemon.alive(), "the restart stopped the old daemon");
+    let log = fs::read_to_string(trial.home.join("systemctl-log")).unwrap();
+    assert_eq!(
+        log.matches("--user restart gram.service").count(),
+        1,
+        "{log}"
+    );
+    assert!(tree.join("extra").is_file(), "the new build is in place");
+    assert!(
+        !trial.data().join("gram/versions/0.1.0.previous").exists(),
+        "the old tree is removed once nothing runs from it"
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("Restarted gram.service"),
+        "{}",
+        output_text(&output)
+    );
+    assert_installed(&trial, "0.1.0");
+}
+
+#[test]
+fn a_process_still_using_the_old_build_keeps_its_files() {
+    let trial = Trial::new("still-used");
+    let first = bundle(&trial.home, "0.1.0");
+    let output = trial.run(&first, &sha256(&first));
+    assert!(output.status.success(), "{}", output_text(&output));
+    let tree = trial.data().join("gram/versions/0.1.0");
+    // Not the service's process: for example an open Settings window.
+    let mut window = FakeRunner::start(&tree);
+
+    let other = other_bytes(&trial, "0.1.0");
+    let output = trial.run(&other, &sha256(&other));
+    assert!(output.status.success(), "{}", output_text(&output));
+    let aside = trial.data().join("gram/versions/0.1.0.previous");
+    assert!(aside.join("daemon").is_file(), "the old files are kept");
+    assert!(window.alive());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("0.1.0.previous"), "{stdout}");
+    assert_installed_current(&trial, "0.1.0");
+
+    window.stop();
+    let output = trial.run(&other, &sha256(&other));
+    assert!(output.status.success(), "{}", output_text(&output));
+    assert!(!aside.exists(), "the next install removes the unused tree");
+    assert_installed(&trial, "0.1.0");
+}
+
+#[test]
+fn a_failed_restart_rolls_back_and_leaves_the_old_build_in_place() {
+    let trial = Trial::new("restart-fails");
+    let first = bundle(&trial.home, "0.1.0");
+    let output = trial.run(&first, &sha256(&first));
+    assert!(output.status.success(), "{}", output_text(&output));
+    let tree = trial.data().join("gram/versions/0.1.0");
+    fs::write(tree.join("canary"), "old build").unwrap();
+    let mut daemon = FakeRunner::start(&tree);
+    managed_by_gram_service(&trial, &daemon);
+    fs::write(
+        trial
+            .config()
+            .join("systemd/user/gram.service.active.restart-fails"),
+        "",
+    )
+    .unwrap();
+
+    let other = other_bytes(&trial, "0.1.0");
+    let output = trial.run(&other, &sha256(&other));
+    assert!(!output.status.success(), "{}", output_text(&output));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("Could not restart"),
+        "{}",
+        output_text(&output)
+    );
+    assert_eq!(
+        fs::read_to_string(tree.join("canary")).unwrap(),
+        "old build"
+    );
+    assert!(!tree.join("extra").exists());
+    assert!(daemon.alive(), "the old daemon was not stopped");
+    assert!(!trial.data().join("gram/versions/0.1.0.previous").exists());
+    assert_installed_current(&trial, "0.1.0");
+}
+
+#[test]
+fn omarchy_fcitx5_is_restarted_only_when_it_runs() {
+    let trial = Trial::new("fcitx5");
+    let first = bundle(&trial.home, "0.1.0");
+    let output = trial.run(&first, &sha256(&first));
+    assert!(output.status.success(), "{}", output_text(&output));
+    fs::write(
+        trial
+            .config()
+            .join("systemd/user/omarchy-fcitx5.service.active"),
+        "",
+    )
+    .unwrap();
+
+    let second = bundle(&trial.home, "0.2.0");
+    let output = trial.run(&second, &sha256(&second));
+    assert!(output.status.success(), "{}", output_text(&output));
+    let log = fs::read_to_string(trial.home.join("systemctl-log")).unwrap();
+    let gram = log
+        .find("--user restart gram.service")
+        .expect("gram restart");
+    let fcitx = log
+        .find("--user restart omarchy-fcitx5.service")
+        .expect("fcitx5 restart");
+    assert!(gram < fcitx, "{log}");
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("Restarted omarchy-fcitx5.service"),
+        "{}",
+        output_text(&output)
+    );
+}
+
+#[test]
+fn a_fcitx5_restart_that_fails_is_reported_and_the_install_stands() {
+    let trial = Trial::new("fcitx5-fails");
+    let first = bundle(&trial.home, "0.1.0");
+    let output = trial.run(&first, &sha256(&first));
+    assert!(output.status.success(), "{}", output_text(&output));
+    let unit = trial
+        .config()
+        .join("systemd/user/omarchy-fcitx5.service.active");
+    fs::write(&unit, "").unwrap();
+    fs::write(format!("{}.restart-fails", unit.display()), "").unwrap();
+
+    let second = bundle(&trial.home, "0.2.0");
+    let output = trial.run(&second, &sha256(&second));
+    assert!(output.status.success(), "{}", output_text(&output));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("systemctl --user restart omarchy-fcitx5.service"),
+        "{stdout}"
     );
     assert_installed(&trial, "0.2.0");
 }
