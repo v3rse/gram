@@ -15,6 +15,7 @@ use super::{
 };
 
 const STEP_TITLE: TextStyle = TextStyle::new(16.0, 600.0);
+const DESKTOP_SETUP_KEY: &str = "desktop-text-access";
 
 fn is_unsupported_platform(step: &StepReport) -> bool {
     matches!(
@@ -36,23 +37,32 @@ pub(super) fn page(model: &Model, p: Palette) -> El {
     if !model.info.setup_changes.is_empty() {
         column = column.child(setup_changes(model, p));
     }
-    if !model.info.desktop_setup.is_empty() || model.info.desktop_setup_result.is_some() {
-        column = column.child(desktop_setup(model, p));
-    }
+    let has_desktop_setup =
+        !model.info.desktop_setup.is_empty() || model.info.desktop_setup_result.is_some();
     if view.steps.is_empty() {
-        return column.child(
+        column = column.child(
             text("Checking your setup…")
                 .key("setup-status")
                 .font(UI)
                 .color(p.muted),
         );
+        if has_desktop_setup {
+            column = column.child(desktop_setup(model, p));
+        }
+        return column;
     }
     if view.guided {
         column = column.child(progress_header(view.focus_index, view.steps.len(), p));
         if let Some(step) = view.focused_step() {
             column = column.child(step_card(model, p, step, true));
         }
+        if has_desktop_setup {
+            column = column.child(desktop_setup(model, p));
+        }
     } else {
+        if has_desktop_setup {
+            column = column.child(desktop_setup(model, p));
+        }
         column = column.children(
             view.steps
                 .iter()
@@ -63,13 +73,49 @@ pub(super) fn page(model: &Model, p: Palette) -> El {
 }
 
 fn desktop_setup(model: &Model, p: Palette) -> El {
+    let guided = model.info.setup.guided;
+    let expanded = !guided
+        || model.expanded_details.contains(DESKTOP_SETUP_KEY)
+        || model.info.desktop_setup_result.is_some();
+    let mut header = row()
+        .items_center()
+        .justify_between()
+        .gap(12.0)
+        .child(text("Text access for apps").font(ITEM_TITLE).color(p.text));
+    if guided && model.info.desktop_setup_result.is_none() {
+        header = header.child(button(
+            p,
+            "desktop-text-access-toggle".into(),
+            if expanded { "Hide apps" } else { "Show apps" },
+            |model, _| {
+                if !model.expanded_details.remove(DESKTOP_SETUP_KEY) {
+                    model.expanded_details.insert(DESKTOP_SETUP_KEY.into());
+                }
+            },
+        ));
+    }
     let mut list = col()
-        .key("desktop-text-access")
+        .key(DESKTOP_SETUP_KEY)
         .gap(10.0)
         .padding(16.0)
         .radius(10.0)
         .fill(p.surface)
-        .child(text("Text access for apps").font(ITEM_TITLE).color(p.text));
+        .child(header);
+    if !expanded {
+        let count = model.info.desktop_setup.len();
+        let summary = if count == 1 {
+            "1 app launcher can be updated so gram can reach its text fields.".into()
+        } else {
+            format!("{count} app launchers can be updated so gram can reach their text fields.")
+        };
+        return list.child(
+            text(summary)
+                .key("desktop-text-access-summary")
+                .font(DESCRIPTION)
+                .color(p.muted)
+                .wrap_anywhere(),
+        );
+    }
     if let Some(result) = &model.info.desktop_setup_result {
         let (message, color) = match result {
             Ok(message) => (message, p.success),
