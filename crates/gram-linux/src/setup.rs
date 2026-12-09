@@ -373,17 +373,32 @@ impl OmarchySetup<SystemHost> {
             },
             SystemHost,
         );
-        let configured = env::var_os("XDG_DATA_DIRS").filter(|dirs| !dirs.is_empty());
-        let search = configured
-            .as_deref()
-            .unwrap_or_else(|| std::ffi::OsStr::new("/usr/local/share:/usr/share"));
-        engine.application_dirs = env::split_paths(search)
-            .filter(|dir| dir.is_absolute())
-            .map(|dir| dir.join("applications"))
-            .collect();
+        // Tests point GRAM_APPLICATION_DIRS at fixture `.desktop` directories so they do not
+        // depend on which apps the host has in `/usr/share/applications`.
+        engine.application_dirs = application_dirs_from(
+            env::var_os("GRAM_APPLICATION_DIRS").as_deref(),
+            env::var_os("XDG_DATA_DIRS").as_deref(),
+        );
         engine.system_install = detect_system_install();
         Ok(engine)
     }
+}
+
+fn application_dirs_from(
+    gram_application_dirs: Option<&std::ffi::OsStr>,
+    xdg_data_dirs: Option<&std::ffi::OsStr>,
+) -> Vec<PathBuf> {
+    if let Some(dirs) = gram_application_dirs {
+        return env::split_paths(dirs)
+            .filter(|dir| dir.is_absolute())
+            .collect();
+    }
+    let configured = xdg_data_dirs.filter(|dirs| !dirs.is_empty());
+    let search = configured.unwrap_or_else(|| std::ffi::OsStr::new("/usr/local/share:/usr/share"));
+    env::split_paths(search)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join("applications"))
+        .collect()
 }
 
 impl<H: SetupHost> OmarchySetup<H> {
@@ -1099,6 +1114,10 @@ impl<H: SetupHost> OmarchySetup<H> {
         let hicolor = self.dirs.data.join("icons/hicolor");
         let icons: Vec<PathBuf> = [
             "scalable/apps/gram.svg",
+            "symbolic/apps/gram.tray-symbolic.svg",
+            "symbolic/apps/gram.tray-muted-symbolic.svg",
+            "symbolic/apps/gram.tray-needs-setup-symbolic.svg",
+            // Tray icon names before #100.
             "symbolic/apps/gram-symbolic.svg",
             "symbolic/apps/gram-muted-symbolic.svg",
             "symbolic/apps/gram-needs-setup-symbolic.svg",
@@ -3380,4 +3399,33 @@ async fn a11y_proxy() -> Result<A11yStatusProxy<'static>, String> {
         .build()
         .await
         .map_err(|error| format!("Cannot reach the accessibility bus: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsStr;
+
+    use super::*;
+
+    #[test]
+    fn gram_application_dirs_overrides_xdg_data_dirs() {
+        let dirs = application_dirs_from(
+            Some(OsStr::new("/tmp/fixture-apps:relative/path:/tmp/more-apps")),
+            Some(OsStr::new("/usr/share")),
+        );
+        assert_eq!(
+            dirs,
+            vec![
+                PathBuf::from("/tmp/fixture-apps"),
+                PathBuf::from("/tmp/more-apps")
+            ]
+        );
+        assert!(
+            application_dirs_from(Some(OsStr::new("")), Some(OsStr::new("/usr/share"))).is_empty()
+        );
+        assert_eq!(
+            application_dirs_from(None, Some(OsStr::new("/usr/share"))),
+            vec![PathBuf::from("/usr/share/applications")]
+        );
+    }
 }

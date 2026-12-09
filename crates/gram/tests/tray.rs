@@ -45,9 +45,38 @@ fn the_icon_says_active_muted_or_needs_setup() {
     assert_eq!(muted.summary(), "gram is active, sounds muted");
     assert_eq!(broken.icon(), TrayIcon::NeedsSetup, "setup outranks muted");
     assert_eq!(broken.summary(), "gram needs setup");
-    assert_eq!(working().icon().name(), "gram-symbolic");
-    assert_eq!(muted.icon().name(), "gram-muted-symbolic");
-    assert_eq!(broken.icon().name(), "gram-needs-setup-symbolic");
+    assert_eq!(working().icon().name(), "gram.tray-symbolic");
+    assert_eq!(muted.icon().name(), "gram.tray-muted-symbolic");
+    assert_eq!(broken.icon().name(), "gram.tray-needs-setup-symbolic");
+}
+
+/// Qt panels such as Quickshell look the name up with `QIcon::fromTheme`. On a miss, Qt drops
+/// the last `-` part and tries again. A running panel can miss icons installed after it
+/// started, so no step of that chain may reach another icon. `gram-symbolic` reached `gram`,
+/// the opaque app icon, and the bar masked it into a solid square (#100).
+#[test]
+fn no_tray_icon_name_falls_back_to_another_icon() {
+    let icons = [TrayIcon::Active, TrayIcon::Muted, TrayIcon::NeedsSetup];
+    let names: Vec<&str> = icons.iter().map(|icon| icon.name()).collect();
+    for name in &names {
+        assert!(
+            name.ends_with("-symbolic"),
+            "{name}: panels recolour only -symbolic names"
+        );
+        let mut fallback = *name;
+        while let Some(cut) = fallback.rfind('-') {
+            fallback = &fallback[..cut];
+            assert_ne!(
+                fallback,
+                gram_shell::APP_ICON_NAME,
+                "{name} falls back to the app icon"
+            );
+            assert!(
+                !names.contains(&fallback),
+                "{name} falls back to {fallback}"
+            );
+        }
+    }
 }
 
 #[test]

@@ -849,6 +849,12 @@ async fn llama_server_starts_with_its_arguments_and_no_shell() {
             "--cache-prompt",
             "--cache-ram",
             "0",
+            "--spec-type",
+            "ngram-simple",
+            "--spec-ngram-simple-size-n",
+            "3",
+            "--spec-ngram-simple-size-m",
+            "16",
         ]
     );
     assert!(!root.path().join("pwned").exists());

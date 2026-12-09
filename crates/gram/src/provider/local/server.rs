@@ -384,7 +384,8 @@ fn spawn_server(
     Ok(result)
 }
 
-/// Starts the pinned `llama-server` with the model, no web interface and thinking off.
+/// Starts the pinned `llama-server` with the model, no web interface, thinking off and n-gram
+/// speculative decoding.
 pub struct ProcessLauncher {
     pub binary: PathBuf,
     pub model: PathBuf,
@@ -420,6 +421,12 @@ impl Launch for ProcessLauncher {
                 .args(["--gpu-layers", "999"])
                 .args(["--reasoning", "off"])
                 .args(["--cache-prompt", "--cache-ram", "0"])
+                // Corrected text mostly copies the input, so n-gram lookup drafts most tokens.
+                // Lossless: the model still checks every drafted token. Supported by the pinned
+                // llama.cpp b12867; n=3 and m=16 were the fastest of the sizes tried.
+                .args(["--spec-type", "ngram-simple"])
+                .args(["--spec-ngram-simple-size-n", "3"])
+                .args(["--spec-ngram-simple-size-m", "16"])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());

@@ -45,7 +45,7 @@ unit=$repo/data/gram.service
 license=$repo/LICENSE
 addon_descriptor=$repo/data/gram-addon.conf.in
 icon_dir=$repo/assets/icon
-SYMBOLIC_ICONS='gram-symbolic gram-muted-symbolic gram-needs-setup-symbolic'
+SYMBOLIC_ICONS='gram.tray-symbolic gram.tray-muted-symbolic gram.tray-needs-setup-symbolic'
 ICON_SIZES='16 22 24 32 48 64 128 256 512'
 out=
 fixture=0
@@ -225,6 +225,9 @@ cp "$addon_descriptor" "$stage/share/gram-addon.conf.in"
 cp "$icon_dir/gram.svg" "$stage/share/icons/hicolor/scalable/apps/gram.svg"
 for icon in $SYMBOLIC_ICONS; do
     cp "$icon_dir/$icon.svg" "$stage/share/icons/hicolor/symbolic/apps/"
+    # The tray advertises share/icons as its IconThemePath. When Quickshell's theme lookup
+    # misses, it loads <IconThemePath>/<IconName> as a file, with no extension.
+    cp "$icon_dir/$icon.svg" "$stage/share/icons/$icon"
 done
 for size in $ICON_SIZES; do
     mkdir -p "$stage/share/icons/hicolor/${size}x${size}/apps"

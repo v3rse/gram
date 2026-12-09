@@ -116,8 +116,10 @@ a separate peak for the `llama-server` process.
 
 Fast and Hex run in Rust with ONNX Runtime 1.32.0 on CPU. Local LLM uses the
 existing Qwen3.5-0.8B Q4_K_M weights, `llama-server` b12867 and gram's
-Correction prompt and diff guard. Vulkan devices are disabled. The runs
-use six CPU inference threads per model.
+Correction prompt (the old one, replaced in
+[#109](correction-benchmark.md#local-llm-correction-prompt-109)) and diff
+guard. Vulkan devices are disabled. The runs use six CPU inference threads per
+model.
 
 ## Corpus results
 
@@ -125,7 +127,7 @@ use six CPU inference threads per model.
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Fast (Proofbird + Harper) | 23 | 2 | 27 | 0 | 1 | 0 | 0 |
 | Fast + Hex typing guard | 23 | 2 | 27 | 0 | 0 | 0 | 0 |
-| Local LLM | 24 | 1 | 20 | 0 | 0 | 0 | 0 |
+| Local LLM (old prompt, before #109) | 24 | 1 | 20 | 0 | 0 | 0 | 0 |
 
 ## Timing and memory
 
@@ -133,7 +135,7 @@ use six CPU inference threads per model.
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
 | Fast (Proofbird + Harper) | 169 | 237 | 1,115 | 91 | 438 | 5.74 to 6.50 |
 | Fast + Hex typing guard | 400 | 574 | 1,887 | 169 | 713 | 6.50 to 8.03 |
-| Local LLM | 4,459 | 5,733 | 2,329 | 1,047 | 13 gram + 1,083 server | 8.43 to 9.48 |
+| Local LLM (old prompt, before #109) | 4,459 | 5,733 | 2,329 | 1,047 | 13 gram + 1,083 server | 8.43 to 9.48 |
 
 The host was x86-64 Linux with 12 logical CPUs. Its ACPI profile reported
 `low-power` and AC was offline for all runs. Load includes all host

@@ -2567,6 +2567,196 @@ pub(super) mod tests {
         assert_eq!(saved.lock().unwrap().as_slice(), &[SetupAction::Allow(4)]);
     }
 
+    fn desktop_offer(index: usize) -> gram_core::DesktopSetupApp {
+        let id = format!("app-{index:02}.desktop");
+        gram_core::DesktopSetupApp {
+            id: id.clone(),
+            name: format!("App {index:02}"),
+            repair: false,
+            changes: vec![gram_core::DesktopSetupChange {
+                path: format!("~/.local/share/applications/{id}"),
+                preview: format!(
+                    "Exec=env ACCESSIBILITY_ENABLED=1 app-{index:02} --force-renderer-accessibility %U"
+                ),
+            }],
+        }
+    }
+
+    fn all_setup_steps() -> Vec<gram_core::StepReport> {
+        use gram_core::setup::StepState;
+        vec![
+            step("welcome", "Welcome", StepState::Ready { warning: None }),
+            step(
+                "accessibility",
+                "Accessibility",
+                StepState::NeedsFix {
+                    guidance: "Enable accessibility".into(),
+                },
+            ),
+            step(
+                "input-method",
+                "Input method",
+                StepState::NeedsFix {
+                    guidance: "Install input helper".into(),
+                },
+            ),
+            step(
+                "keys",
+                "Keys",
+                StepState::NeedsFix {
+                    guidance: "Add shortcuts".into(),
+                },
+            ),
+            step(
+                "correction-assets",
+                "Correction assets",
+                StepState::Ready { warning: None },
+            ),
+            step("restarts", "Restarts", StepState::Ready { warning: None }),
+            step("try-it", "Try it", StepState::Ready { warning: None }),
+        ]
+    }
+
+    fn find_a11y_node<'a>(node: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+        if node.get("key").and_then(|value| value.as_str()) == Some(key) {
+            return Some(node);
+        }
+        node.get("children")?
+            .as_array()?
+            .iter()
+            .find_map(|child| find_a11y_node(child, key))
+    }
+
+    #[test]
+    fn first_run_welcome_stays_visible_above_a_long_app_offer_list() {
+        let mut model = model(None);
+        model.page = Page::Setup;
+        model.info.setup = SetupView {
+            guided: true,
+            focus_index: 0,
+            attention: true,
+            practice: gram_core::PRACTICE_TEXT.into(),
+            restarts: Vec::new(),
+            restarts_error: None,
+            steps: all_setup_steps(),
+        };
+        model.info.desktop_setup = (1..=12).map(desktop_offer).collect();
+
+        let mut rt = Runtime::new(model, view, MIN_SIZE, Env::new(true, 1.0));
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+
+        let setup = rect(&rt, "setup");
+        for key in [
+            "setup-step-counter",
+            "step-welcome",
+            "step-title-welcome",
+            "continue-welcome",
+        ] {
+            let box_rect = rect(&rt, key);
+            assert!(
+                box_rect[1] >= setup[1] && box_rect[1] + box_rect[3] <= setup[1] + setup[3] + 0.5,
+                "{key} ({box_rect:?}) must fit inside the Setup viewport ({setup:?}) without scrolling"
+            );
+        }
+        let welcome = rect(&rt, "step-welcome");
+        let offers = rect(&rt, "desktop-text-access");
+        assert!(
+            welcome[1] + welcome[3] <= offers[1] + 0.5,
+            "Welcome ({welcome:?}) must sit above Text access for apps ({offers:?})"
+        );
+        let a11y = rt.accessibility_json();
+        assert_eq!(
+            find_a11y_node(&a11y, "step-title-welcome")
+                .and_then(|node| node.get("name"))
+                .and_then(|name| name.as_str()),
+            Some("Welcome"),
+            "Welcome title node must be in the accessibility tree"
+        );
+        assert_eq!(
+            find_a11y_node(&a11y, "continue-welcome")
+                .and_then(|node| node.get("name"))
+                .and_then(|name| name.as_str()),
+            Some("Continue"),
+            "Continue button node must be in the accessibility tree"
+        );
+
+        assert!(
+            rt.find("desktop-app-01.desktop-allow").is_none(),
+            "app offers start collapsed during guided setup"
+        );
+        click(&mut rt, "desktop-text-access-toggle");
+        assert!(
+            rt.find("desktop-app-01.desktop-allow").is_some(),
+            "clicking Show expands the app offers"
+        );
+        let welcome_after = rect(&rt, "step-welcome");
+        let offers_after = rect(&rt, "desktop-text-access");
+        assert!(
+            welcome_after[1] < offers_after[1],
+            "Welcome stays above expanded app offers"
+        );
+
+        let (x, y) = (setup[0] + setup[2] / 2.0, setup[1] + setup[3] / 2.0);
+        for _ in 0..120 {
+            rt.wheel(x, y, -120.0);
+            rt.frame(1.0 / 60.0);
+        }
+        let last_allow = rect(&rt, "desktop-app-12.desktop-allow");
+        assert!(
+            last_allow[1] >= setup[1] && last_allow[1] + last_allow[3] <= setup[1] + setup[3] + 0.5,
+            "expanded app offers are reachable by scrolling ({last_allow:?} in {setup:?})"
+        );
+
+        for _ in 0..120 {
+            rt.wheel(x, y, 120.0);
+            rt.frame(1.0 / 60.0);
+        }
+        click(&mut rt, "desktop-text-access-toggle");
+        assert!(
+            rt.find("desktop-app-01.desktop-allow").is_none(),
+            "clicking Hide collapses the app offers again"
+        );
+    }
+
+    #[test]
+    fn completed_setup_keeps_app_offers_expanded_and_scrollable() {
+        let mut model = model(None);
+        model.page = Page::Setup;
+        model.info.setup = SetupView {
+            guided: false,
+            focus_index: 0,
+            attention: false,
+            practice: gram_core::PRACTICE_TEXT.into(),
+            restarts: Vec::new(),
+            restarts_error: None,
+            steps: all_setup_steps(),
+        };
+        model.info.desktop_setup = (1..=12).map(desktop_offer).collect();
+
+        let mut rt = Runtime::new(model, view, MIN_SIZE, Env::new(true, 1.0));
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+
+        assert!(
+            rt.find("desktop-app-01.desktop-allow").is_some(),
+            "post-setup view shows app offers directly"
+        );
+        let setup = rect(&rt, "setup");
+        let (x, y) = (setup[0] + setup[2] / 2.0, setup[1] + setup[3] / 2.0);
+        for _ in 0..200 {
+            rt.wheel(x, y, -120.0);
+            rt.frame(1.0 / 60.0);
+        }
+        let try_again = rect(&rt, "practice-again");
+        assert!(
+            try_again[1] >= setup[1] && try_again[1] + try_again[3] <= setup[1] + setup[3] + 0.5,
+            "Practice box stays reachable by scrolling past a long offer list ({try_again:?} in {setup:?})"
+        );
+    }
+
     pub(super) fn page_text(rt: &Runtime<Model>) -> String {
         rt.elements()
             .into_iter()
