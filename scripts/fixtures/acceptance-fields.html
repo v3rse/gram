@@ -9,6 +9,7 @@
     acceptance-fields.html#tall    a field taller than the window (caret anchoring)
     acceptance-fields.html#password a password field (gram must not read it)
   The page loads nothing from the network.
+  The private Chromium check opens #three and #lines with ?check=1 for title read-back.
 -->
 <meta charset="utf-8">
 <title>gram acceptance fields</title>
@@ -80,6 +81,40 @@
       const lines = [];
       for (let i = 1; i <= 120; i++) lines.push(`This is line ${i}.`);
       section.querySelector('textarea').value = lines.join('\n');
+    }
+    if (location.search === '?check=1' && (which === 'three' || which === 'lines')) {
+      const field = section.querySelector('.field');
+      const paragraphs = [...field.querySelectorAll('p')];
+      const anchor = which === 'three' ? paragraphs[0] : paragraphs.at(-1);
+      function placeCaret() {
+        getSelection().collapse(anchor.firstChild, anchor.firstChild.length);
+        anchor.scrollIntoView({block: 'nearest'});
+      }
+      function report() {
+        const text = [...field.querySelectorAll('p')].map(p => p.textContent);
+        if (which === 'three') {
+          const caret = paragraphs.findIndex(p => p.contains(getSelection().focusNode)) + 1;
+          document.title = `T:${text.join('|')}|caret=${caret}`;
+        } else {
+          const rest = text.slice(0, -2).every((line, i) => line === `This is line ${i + 1}.`);
+          document.title = `T:${text.slice(-2).join('|')}|lines=${text.length}|rest=${rest}`;
+        }
+      }
+      field.addEventListener('input', report);
+      document.addEventListener('selectionchange', report);
+      field.addEventListener('keydown', event => {
+        if (event.key === 'F8') {
+          event.preventDefault();
+          placeCaret();
+        }
+      });
+      function focusField() {
+        field.focus();
+        placeCaret();
+        report();
+      }
+      if (document.hasFocus()) focusField();
+      else window.addEventListener('focus', focusField, {once: true});
     }
   }
   addEventListener('hashchange', () => location.reload());
