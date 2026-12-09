@@ -12,6 +12,26 @@ How to use it:
 
 Default shortcuts used below: **Fix** `Super+.`, **Review** `Super+Shift+.`, **Rewrite** `Super+Alt+.`. They come from [`config.md`](config.md#shortcuts-hotkeys).
 
+## Automated coverage
+
+Run the private desktop suite in [0.3](#03-scripted-checks) first. Count a row as automated only when its script passes in this run. If a script fails or skips, run the matching manual steps.
+
+| Checklist | Coverage |
+| --- | --- |
+| 0.1–0.5 | **Automated** 0.3. **Manual** package install, service startup, desktop setup, and the tray on your bar. `check-settings.sh` checks the tray menu on a private D-Bus. |
+| 1.1–1.5 | **Automated on fixtures** GTK 3, GTK 4, Qt 6 and Qt Quick writes, GTK 3 undo, Review and Always-on, and Qt 5 fallback Review. **Manual** the named editors, their shortcuts, and placement in their actual windows. |
+| 2.1, 2.2 | **Automated** by `check-chromium.sh` on this checklist's page. Chromium runs eight three-paragraph rounds and three 300-paragraph rounds. |
+| 2.3–2.5 | **Manual** contrast on actual Chromium fields, typing feel, and placement in Firefox. The placement check uses a Gecko fixture in Zen when installed. |
+| 3.1, 3.2 | **Manual** restart with live sign-ins and use the T3 Code composer. The Chromium app mode exercises rich editors in a disposable profile. |
+| 4.1, 4.2 | **Automated on fixtures** the white and black screenshot checks and settled busy-orb motion. **Manual** readability and the opening and closing motion of capsules and cards. Shell unit tests cover their motion rules. |
+| 4.3 | **Manual** change the user service environment and exercise real Fix and Review. |
+| 5.1 | **Automated measurement** via the separate CPU command in section 5. **Manual** interpret results on your hardware. |
+| 6.1–6.3 | **Automated on virtual displays** by `check-placement.sh`. **Manual** physical displays and your desktop's display settings. |
+| 7.1a, 7.1b | **Automated on fixtures** password-field refusal and the KeePassXC Blocklist guard. **Manual** use a test database and the Chromium password field. |
+| 7.2 | **Manual** lock and unlock your system keyring. |
+| 8.1 | **Manual** log out or reboot. `check-addon.sh` verifies the add-on in the private session. |
+| 9.1, 9.2 | **Manual** apply real shortcuts, reset, reinstall, and inspect the user service. |
+
 ## Sample texts
 
 Type these exactly. They hold known typos.
@@ -117,9 +137,9 @@ These run in a private, headless session. Nothing opens on your desktop. They us
 scripts/run-acceptance.sh
 ```
 
-Logs go to `target/acceptance-logs/<check>.log`. The run covers `check-placement.sh` (issue #7, GRAM-75 item): two virtual displays at `1.25×` and `1.5×` (rotated), a top bar, caret fallback and layer placement.
+Logs go to `target/acceptance-logs/<check>.log`. The placement check uses two virtual displays at `1.25×` and `1.5×` (rotated), with a top bar. The surfaces check saves PNGs in `target/acceptance-logs/surfaces-*/`.
 
-- [ ] **0.3 Scripted suite.** Every check prints `PASS`. A `SKIP (exit 77)` means a tool is missing; the log names it. Write the pass count in Recorded runs.
+- [ ] **0.3 Scripted suite.** Pass when every check prints `PASS`. Record the pass, skip and fail counts. Include the issue number for known failures, such as the [Settings paint probe](https://github.com/v3rse/gram/issues/81). For a skip or failure, see the summary and the check's log.
 
   **Result:** ______ **Notes:** ______
 
@@ -192,7 +212,7 @@ Start it with `gnome-text-editor`. Use the main text area.
 
 ### 1.3 Qt 6 widgets: FeatherPad
 
-Start it with `featherpad`. Use the main text area. This is a Qt text edit. The scripted Qt text-edit cases cannot focus their field yet ([#69](https://github.com/v3rse/gram/issues/69)), so this live run is the only check of a Qt 6 text edit. Note any difference from a GTK app.
+Start it with `featherpad`. Use the main text area. The write script covers a Qt 6 text-edit fixture. This step covers the same toolkit in FeatherPad. Note any difference from a GTK app.
 
 - [ ] A Read, locate, caret anchoring  - [ ] B Replace + undo  - [ ] C Review keeps focus  - [ ] D Always-on
 

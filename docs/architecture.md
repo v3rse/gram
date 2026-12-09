@@ -163,3 +163,4 @@ All major, hard-to-reverse decisions live in [`docs/adr/`](adr/):
 - [0004 — Seamless, reversible platform setup](adr/0004-seamless-reversible-platform-setup.md)
 - [0005 — Optional diff-guarded LLM tiers for Corrections](adr/0005-optional-diff-guarded-llm-corrections.md)
 - [0006 — macOS platform adapter](adr/0006-macos-platform-adapter.md)
+- [0007 — Private desktop sessions for QA](adr/0007-private-desktop-qa.md)

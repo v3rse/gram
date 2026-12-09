@@ -153,15 +153,20 @@ cat > "$scratch/qt.cpp" <<'CPP'
 #include <QLineEdit>
 #include <QTextEdit>
 #include <QTimer>
+#include <QVBoxLayout>
 #include <cstring>
 
 int main(int argc, char **argv) {
     QApplication app(argc, argv);
     if (argc > 1 && !strcmp(argv[1], "multi")) {
+        // A text edit inside a top-level window matches how Qt editors expose it in AT-SPI.
+        QWidget window;
+        QVBoxLayout layout(&window);
         QTextEdit edit;
+        layout.addWidget(&edit);
         edit.setPlainText("some text\nteh quick fox\nlast line");
-        edit.resize(400, 200);
-        edit.show();
+        window.resize(400, 200);
+        window.show();
         edit.setFocus();
         QTimer::singleShot(300, [&edit] {
             auto cursor = edit.textCursor();
