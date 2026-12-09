@@ -141,6 +141,7 @@ See [`docs/architecture.md`](docs/architecture.md) for module boundaries, data f
   - [0004 — Seamless, reversible platform setup](docs/adr/0004-seamless-reversible-platform-setup.md)
   - [0005 — Optional diff-guarded LLM tiers for Corrections](docs/adr/0005-optional-diff-guarded-llm-corrections.md)
   - [0006 — macOS platform adapter](docs/adr/0006-macos-platform-adapter.md)
+  - [0007 — Private desktop sessions for QA](docs/adr/0007-private-desktop-qa.md)
 - **Subsystem guides:** [`docs/config.md`](docs/config.md) · [`docs/linux-writes.md`](docs/linux-writes.md) · [`docs/chromium-electron.md`](docs/chromium-electron.md) · [`docs/addon-dbus.md`](docs/addon-dbus.md) · [`docs/review.md`](docs/review.md) · [`docs/rewrite.md`](docs/rewrite.md) · [`docs/correction-assets.md`](docs/correction-assets.md) · [`docs/updates.md`](docs/updates.md) · [`docs/acceptance-checklist.md`](docs/acceptance-checklist.md)
 
 ## License

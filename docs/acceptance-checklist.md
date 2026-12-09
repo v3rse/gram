@@ -12,6 +12,26 @@ How to use it:
 
 Default shortcuts used below: **Fix** `Super+.`, **Review** `Super+Shift+.`, **Rewrite** `Super+Alt+.`. They come from [`config.md`](config.md#shortcuts-hotkeys).
 
+## Automated coverage
+
+Run the private desktop suite in [0.3](#03-scripted-checks) first. Use the table to see which release checks still need a person.
+
+| Checklist | Coverage |
+| --- | --- |
+| 0.1–0.5 | **Automated** 0.3. **Manual** package install, service startup, desktop setup, and the tray on your bar. `check-settings.sh` checks the tray menu on a private D-Bus. |
+| 1.1–1.5 | **Automated on fixtures** GTK 3, GTK 4, Qt 6 and Qt Quick writes. The add-on and Review checks exercise GTK 3 undo and Review, and Qt 5 fallback Review. **Manual** the named editors, their shortcuts, and placement in their actual windows. |
+| 2.1, 2.2 | **Automated** by `check-chromium.sh` on this checklist's page. Chromium runs eight three-paragraph rounds and three 300-paragraph rounds. |
+| 2.3–2.5 | **Manual** contrast on actual Chromium fields, typing feel, and placement in Firefox. The placement check uses a Gecko fixture in Zen when installed. |
+| 3.1, 3.2 | **Manual** restart with live sign-ins and use the T3 Code composer. The Chromium app mode exercises rich editors in a disposable profile. |
+| 4.1, 4.2 | **Automated on fixtures** the white and black screenshot checks and settled busy-orb motion. **Manual** readability and the opening and closing motion of capsules and cards. Shell unit tests cover their motion rules. |
+| 4.3 | **Manual** change the user service environment and exercise real Fix and Review. |
+| 5.1 | **Automated measurement** via the separate CPU command in section 5. **Manual** interpret results on your hardware. |
+| 6.1–6.3 | **Automated on virtual displays** by `check-placement.sh`. **Manual** physical displays and your desktop's display settings. |
+| 7.1a, 7.1b | **Automated on fixtures** password-field refusal and the KeePassXC Blocklist guard. **Manual** use a test database and the Chromium password field. |
+| 7.2 | **Manual** lock and unlock your system keyring. |
+| 8.1 | **Manual** log out or reboot. `check-addon.sh` verifies the add-on in the private session. |
+| 9.1, 9.2 | **Manual** apply real shortcuts, reset, reinstall, and inspect the user service. |
+
 ## Sample texts
 
 Type these exactly. They hold known typos.
@@ -117,9 +137,9 @@ These run in a private, headless session. Nothing opens on your desktop. They us
 scripts/run-acceptance.sh
 ```
 
-Logs go to `target/acceptance-logs/<check>.log`. The run covers `check-placement.sh` (issue #7, GRAM-75 item): two virtual displays at `1.25×` and `1.5×` (rotated), a top bar, caret fallback and layer placement.
+Logs go to `target/acceptance-logs/<check>.log`. The placement check uses two virtual displays at `1.25×` and `1.5×` (rotated), with a top bar. The surfaces check saves PNGs in `target/acceptance-logs/surfaces-*/`.
 
-- [ ] **0.3 Scripted suite.** Every check prints `PASS`. A `SKIP (exit 77)` means a tool is missing; the log names it. Write the pass count in Recorded runs.
+- [ ] **0.3 Scripted suite.** Record the pass, skip, and fail counts. The summary gives the reason for a skip or points to the check's log.
 
   **Result:** ______ **Notes:** ______
 

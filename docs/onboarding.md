@@ -49,6 +49,7 @@ CI builds and tests on the arm64 `macos-15` runner. Intel Macs and universal bui
 - **`uv`** — Needed by `scripts/prepare-proofbird.py` and `scripts/build-release.sh --fetch` to fetch/quantize Proofbird ONNX assets.
 - **`cargo-deny`** — Runs the license/advisory check (`cargo deny --locked --all-features check`). CI pins `0.22.2`.
 - **`labwc` + `Hyprland` + `wtype` + `grim`** — Needed for scripted private-session checks (`scripts/run-acceptance.sh` and `scripts/check-*.sh`).
+- **Python with Pillow** — Needed for the surface screenshot check. Install `python-pillow` on Arch.
 - **`7z` (7-Zip)** — Optional. Lets Setup recognize an unknown type-2 Electron AppImage from its SquashFS metadata without running it. Install `7zip` on Arch and Ubuntu 24.04. [Arch package](https://archlinux.org/packages/extra/x86_64/7zip/), [Ubuntu package](https://packages.ubuntu.com/noble/7zip).
 - **`rsvg-convert` (`librsvg`) + `python3`** — Optional. Needed by `scripts/render-icons.sh` when regenerating the hicolor PNGs (`16`–`512` px) and `assets/icon/gram.icns` after editing `assets/icon/gram.svg`.
 
@@ -173,20 +174,13 @@ fields and Blocklisted apps, in `scripts/lib/atspi-calls.sh`. gram may make no
 monitor stops or misses a marker call. See
 [linux-writes.md](linux-writes.md#privacy-rule-for-reads).
 
-The Chromium check verifies zero edits when Fix runs with only a paragraph break
-selected. It runs this case in editors with and without a list.
+The Chromium check verifies zero edits when Fix runs with only a paragraph break selected, with and without lists. It also uses the release checklist's test page for eight three-paragraph undo rounds and three 300-paragraph rounds in Chromium. Each 300-paragraph round starts in a fresh browser profile.
 
-Its 300-line case waits until gram says that its undo is over, and not for a fixed time.
-An undo there takes about 5 s on an idle machine and can take over 20 s on a busy one
-([#19](https://github.com/v3rse/gram/issues/19)), and the field looks half restored until
-it ends. So a check of an undo waits for gram to hold `Ctrl+Z`, presses it, waits for
-gram's next surface (`gram_undo` in `scripts/check-chromium.sh`), and only then looks at
-the field. If the Correction engine misses its own 30 s limit, the case checks that the
-field is unchanged and asks again, up to five times in all.
+Both cases wait for gram to catch `Ctrl+Z` and report that the undo finished. They check the restored text in the page. A long undo can take over 20 seconds under load. If the Correction engine hits its 30-second limit, the long-field check verifies that the field is unchanged before retrying. It tries up to five times. [#19](https://github.com/v3rse/gram/issues/19)
 
-To look at the status orb and capsules on pure white and pure black, run `cargo run -p gram-shell --example surfaces -- fixtures`.
+The surfaces check captures idle, busy, streaming, ready and error on white and black. It samples the busy orb in both motion modes after the first frames settle. The log names the screenshots under `target/acceptance-logs/surfaces-*/`. Run just this check after building with `scripts/run-acceptance.sh --no-build --no-stage-assets --only '^check-surfaces$'`.
 
-Before releasing, a person runs [`docs/acceptance-checklist.md`](acceptance-checklist.md) on a live Omarchy desktop. It starts with this scripted suite, then walks through the manual checks in order, with the build commands, the test apps to install, sample text with known typos, and what to record. Its browser checks use the local test page [`scripts/fixtures/acceptance-fields.html`](../scripts/fixtures/acceptance-fields.html). Agents do not run the manual part.
+Before releasing, a person runs the manual steps on a live Omarchy desktop. The release checklist lists what the scripts cover. The QA ADR describes the plan for CI. [Acceptance checklist](acceptance-checklist.md#automated-coverage) · [ADR 0007](adr/0007-private-desktop-qa.md)
 
 **Desktop safety rules (especially for agents):**
 - Never screenshot, query over AT-SPI, or send synthetic input to windows you did not launch.

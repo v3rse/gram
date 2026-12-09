@@ -55,7 +55,7 @@ export PS_PARENT_CMD="env WLR_BACKENDS=headless WLR_RENDERER=gles2 WLR_LIBINPUT_
 
 if ((build)); then
     echo '==> Building gram, fixtures, and fcitx5 add-on'
-    cargo build --locked -p gram --bins --examples
+    cargo build --locked -p gram -p gram-shell --bins --examples
     cargo build --locked -p gram-linux --example write_check
     cmake -S addon -B target/addon -G Ninja
     cmake --build target/addon
@@ -126,6 +126,7 @@ run_case check-private-session scripts/check-private-session.sh
 run_case check-writes          scripts/check-writes.sh "$gram_bin"
 run_case check-flow-guards     scripts/check-flow-guards.sh "$gram_bin"
 run_case check-placement       scripts/check-placement.sh "$repo/target/debug"
+run_case check-surfaces        scripts/check-surfaces.sh "$repo/target/debug/examples/surfaces" "$log_dir"
 run_case check-always-on       scripts/check-always-on.sh "$gram_bin" functional
 run_case check-rewrite         scripts/check-rewrite.sh "$gram_bin" "$addon_dir"
 

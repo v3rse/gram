@@ -6,7 +6,9 @@
 //! pure white, then a pure black backdrop: idle, busy, streaming, ready and error. The
 //! numbers are the display's work area; the default suits any display of 900x600 or more.
 //! Set `GRAM_REDUCED_MOTION=1` to check the still version.
+//! `fixtures-step` waits for a line on stdin before moving to the next screenshot state.
 use std::{
+    io::{self, Write},
     thread,
     time::{Duration, Instant},
 };
@@ -20,7 +22,8 @@ use gram_core::{
 
 fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    let fixed = args.first().is_some_and(|arg| arg == "fixtures");
+    let stepped = args.first().is_some_and(|arg| arg == "fixtures-step");
+    let fixed = args.first().is_some_and(|arg| arg == "fixtures") || stepped;
     if fixed {
         args.remove(0);
     }
@@ -41,7 +44,7 @@ fn main() {
             },
             _ => panic!("fixtures takes no numbers, or the work area: x y w h"),
         };
-        return fixtures(area);
+        return fixtures(area, stepped);
     }
     let rect = |i: usize| ScreenRect {
         x: v[i],
@@ -151,7 +154,7 @@ fn main() {
 }
 
 /// Idle, busy, streaming, ready and error on a pure white, then a pure black backdrop.
-fn fixtures(area: ScreenRect) {
+fn fixtures(area: ScreenRect, stepped: bool) {
     let backdrop = ScreenRect {
         x: area.x + 40.0,
         y: area.y + 40.0,
@@ -199,11 +202,16 @@ fn fixtures(area: ScreenRect) {
             thread::sleep(Duration::from_secs(1));
             for (name, white) in [("white", true), ("black", false)] {
                 let show = |state: &str, surface: Option<&SurfaceState>, seconds| {
-                    println!("{name}: {state}");
                     if let Some(surface) = surface {
                         shell.present(surface);
                     }
-                    thread::sleep(Duration::from_secs(seconds));
+                    println!("{name}: {state}");
+                    if stepped {
+                        io::stdout().flush().expect("fixture state output");
+                        let _ = io::stdin().read_line(&mut String::new());
+                    } else {
+                        thread::sleep(Duration::from_secs(seconds));
+                    }
                 };
                 shell.show_backdrop(area, backdrop, white);
                 show("idle", None, 3);
@@ -220,6 +228,9 @@ fn fixtures(area: ScreenRect) {
                     placement: Some(placement),
                 };
                 show("ready", Some(&ready), 4);
+                if stepped {
+                    show("idle", Some(&SurfaceState::Idle), 0);
+                }
                 let error = SurfaceState::Error {
                     error: SurfaceError::Correction(CorrectionError::Unavailable),
                     hotkey: Some("Super+.".into()),
