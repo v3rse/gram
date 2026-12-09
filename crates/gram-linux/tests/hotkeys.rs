@@ -54,8 +54,8 @@ fn bind(description: &str, chord: &str) -> LiveBind {
 }
 
 impl SetupHost for Hyprland {
-    async fn accessibility_enabled(&self) -> bool {
-        true
+    async fn accessibility_enabled(&self) -> Result<bool, String> {
+        Ok(true)
     }
 
     async fn enable_accessibility(&self) -> Result<(), String> {

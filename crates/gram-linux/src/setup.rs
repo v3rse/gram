@@ -144,9 +144,34 @@ pub struct LiveBind {
     pub label: String,
 }
 
+/// What the session says about accessibility, after [`BUS_REREADS`].
+#[derive(Debug, PartialEq, Eq)]
+enum Accessibility {
+    On,
+    Off,
+    /// IsEnabled gave no answer on any read. Holds the last error.
+    Unknown(String),
+}
+
+/// Waits before each IsEnabled read. A read can fail while at-spi-bus-launcher starts,
+/// and IsEnabled can be false for a moment between two event watches.
+const BUS_REREADS: [Duration; 3] = [
+    Duration::ZERO,
+    Duration::from_millis(100),
+    Duration::from_millis(250),
+];
+
 /// Live session actions. The default host is [`SystemHost`]. Tests supply a stand-in.
 pub trait SetupHost: Send + Sync {
-    fn accessibility_enabled(&self) -> impl Future<Output = bool> + Send;
+    /// One read of `org.a11y.Status.IsEnabled`. `Err` means the bus gave no answer.
+    fn accessibility_enabled(&self) -> impl Future<Output = Result<bool, String>> + Send;
+    /// The saved `org.gnome.desktop.interface toolkit-accessibility` switch, or `None`
+    /// when it cannot be read. at-spi-bus-launcher writes it whenever IsEnabled is
+    /// turned on, and since at-spi2-core 2.61 it keeps it when IsEnabled drops back
+    /// because no program is listening.
+    fn accessibility_setting(&self) -> impl Future<Output = Option<bool>> + Send {
+        async { None }
+    }
     fn enable_accessibility(&self) -> impl Future<Output = Result<(), String>> + Send;
     fn addon_version(&self) -> impl Future<Output = Option<String>> + Send;
     fn restart_input_method(&self) -> impl Future<Output = Result<(), String>> + Send;
@@ -175,8 +200,26 @@ pub trait SetupHost: Send + Sync {
 pub struct SystemHost;
 
 impl SetupHost for SystemHost {
-    async fn accessibility_enabled(&self) -> bool {
-        accessibility_enabled().await.unwrap_or(false)
+    async fn accessibility_enabled(&self) -> Result<bool, String> {
+        accessibility_enabled().await
+    }
+
+    async fn accessibility_setting(&self) -> Option<bool> {
+        let output = command_output(
+            "gsettings",
+            &[
+                "get",
+                "org.gnome.desktop.interface",
+                "toolkit-accessibility",
+            ],
+        )
+        .await
+        .ok()?;
+        match output.trim() {
+            "true" => Some(true),
+            "false" => Some(false),
+            _ => None,
+        }
     }
 
     async fn enable_accessibility(&self) -> Result<(), String> {
@@ -648,10 +691,51 @@ impl<H: SetupHost> OmarchySetup<H> {
         self.dirs.omarchy.is_dir()
     }
 
+    /// Whether accessibility is on, read again before it counts as off or unknown.
+    ///
+    /// Since at-spi2-core 2.61, at-spi-bus-launcher sets IsEnabled only while some
+    /// program has event listeners on the accessibility bus. gram's own watch is one
+    /// such program, so IsEnabled drops to false each time a Fix or an Always-on watch
+    /// ends. The switch the user turned on is still saved in toolkit-accessibility, so
+    /// that counts as on. Before 2.61, IsEnabled reads that same setting.
+    async fn accessibility(&self) -> Accessibility {
+        let mut saved = None;
+        let mut answered_off = false;
+        let mut error = String::new();
+        for (attempt, wait) in BUS_REREADS.iter().enumerate() {
+            if attempt > 0 {
+                tokio::time::sleep(*wait).await;
+            }
+            match self.host.accessibility_enabled().await {
+                Ok(true) => return Accessibility::On,
+                Ok(false) => {
+                    if saved.is_none() {
+                        saved = Some(self.host.accessibility_setting().await);
+                    }
+                    if saved == Some(Some(true)) {
+                        return Accessibility::On;
+                    }
+                    answered_off = true;
+                }
+                Err(message) => error = message,
+            }
+        }
+        if answered_off {
+            Accessibility::Off
+        } else {
+            Accessibility::Unknown(error)
+        }
+    }
+
     async fn check_accessibility(&self) -> PlatformResult<SetupStatus> {
         let mut gaps = Vec::new();
-        if !self.host.accessibility_enabled().await {
-            gaps.push("Turn on the accessibility bus".to_owned());
+        let mut notes = Vec::new();
+        match self.accessibility().await {
+            Accessibility::On => {}
+            Accessibility::Off => gaps.push("Turn on the accessibility bus".to_owned()),
+            Accessibility::Unknown(error) => notes.push(format!(
+                "Cannot tell whether the accessibility bus is on ({error}). Check again in a moment"
+            )),
         }
         for path in self.flag_paths() {
             if !has_flag(&read(&path).unwrap_or_default()) {
@@ -689,11 +773,13 @@ impl<H: SetupHost> OmarchySetup<H> {
             }
         }
         if gaps.is_empty() {
-            let warning = launchers.is_empty().then(|| {
-                "No bundled Electron app (such as Slack or T3 Code) is installed, so there is no desktop entry to override.".to_owned()
-            });
+            if launchers.is_empty() {
+                notes.push("No bundled Electron app (such as Slack or T3 Code) is installed, so there is no desktop entry to override".to_owned());
+            }
+            let warning = (!notes.is_empty()).then(|| format!("{}.", notes.join(". ")));
             Ok(SetupStatus::Ready { warning })
         } else {
+            gaps.extend(notes);
             Ok(SetupStatus::NeedsFix {
                 guidance: gaps.join(". "),
             })
@@ -795,7 +881,9 @@ impl<H: SetupHost> OmarchySetup<H> {
 
     async fn fix_accessibility(&self, consent: &mut impl Consent) -> Result<(), String> {
         let mut failure = None;
-        if !self.host.accessibility_enabled().await {
+        // Only a bus that answered "off" is turned on. A bus that gives no answer would
+        // refuse the change too, and the check already says it cannot tell.
+        if self.accessibility().await == Accessibility::Off {
             let approved = consent.approve(session_change(
                 "Turn on the accessibility bus (org.a11y.Status.IsEnabled).",
             ));
