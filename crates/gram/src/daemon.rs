@@ -1750,7 +1750,13 @@ mod tests {
             "The people jump every time they're working with GramWord."
         );
         let body = seen_body.lock().unwrap().clone();
-        assert!(body.contains("strict copy editor"), "{body}");
+        // The benchmarked plain prompt (docs/correction-benchmark.md), not a reworded one.
+        assert!(
+            body.contains(
+                "Correct spelling, grammar, and punctuation in the user's text. Make only necessary changes."
+            ),
+            "{body}"
+        );
         assert!(body.contains("\"temperature\":0.0"), "{body}");
         let (_, json) = body.split_once("\r\n\r\n").unwrap();
         let payload: serde_json::Value = serde_json::from_str(json).unwrap();
