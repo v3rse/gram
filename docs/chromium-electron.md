@@ -48,7 +48,7 @@ Same-user tampering with gram's own recovery files is outside the threat model: 
 ## What you need
 
 1. gram's fcitx5 add-on, loaded: `gram setup` installs it, or see "Install by hand" in [addon-dbus.md](addon-dbus.md). Restart fcitx5 once.
-2. gram running **before** you start the app. gram turns the accessibility switch on while it listens.
+2. gram running **before** you start the app. gram turns the accessibility switch on while it listens. With at-spi2-core 2.61 or later, the switch (`org.a11y.Status.IsEnabled`) goes off again when no program listens. That is normal: the launcher flags and environment that Setup writes keep the apps' trees on.
 3. The app on Wayland with the input method working: type in a field with fcitx5 running. Chromium 138 and later does this by default. For an older bundled Electron, add `--enable-wayland-ime --wayland-text-input-version=3` next to the flag in the steps below.
 4. Accessibility on **at launch**. Chromium and Electron check once at start and never again. After you change a file below, quit the app fully and start it again.
 
