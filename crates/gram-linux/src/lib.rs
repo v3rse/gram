@@ -42,7 +42,7 @@ use tokio::{
 use zbus::Connection;
 
 pub use crate::addon::expected_version as expected_addon_version;
-pub use crate::autostart::{set_user_unit, user_unit_enabled};
+pub use crate::autostart::{set_user_unit, start_user_unit, systemctl_program, user_unit_enabled};
 pub use crate::hotkeys::{HYPRLAND_HOTKEYS, PORTAL_HOTKEYS, hotkey_policy};
 pub use crate::setup::{
     Accept, BoundKey, ChangeKind, Consent, CorrectionAssetHandler, Decline, HotkeySource, LiveBind,
