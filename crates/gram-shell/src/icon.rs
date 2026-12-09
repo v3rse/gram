@@ -6,14 +6,15 @@ use rune::{Color, El, color::srgb_decode, el};
 pub const APP_ICON_NAME: &str = "gram";
 
 /// Freedesktop icon theme name for gram's monochrome tray/bar icon (`currentColor`).
-pub const SYMBOLIC_ICON_NAME: &str = "gram-symbolic";
+/// It must not start with `gram-`: Qt panels that miss it fall back to `gram`, the app icon.
+pub const SYMBOLIC_ICON_NAME: &str = "gram.tray-symbolic";
 
 /// Embedded 256×256 PNG application icon (rendered from `assets/icon/gram.svg`).
 pub const APP_ICON_PNG: &[u8] =
     include_bytes!("../../../assets/icon/hicolor/256x256/apps/gram.png");
 
 /// Embedded 16×16 monochrome symbolic SVG icon (`currentColor`) for trays and top bars.
-pub const SYMBOLIC_ICON_SVG: &str = include_str!("../../../assets/icon/gram-symbolic.svg");
+pub const SYMBOLIC_ICON_SVG: &str = include_str!("../../../assets/icon/gram.tray-symbolic.svg");
 
 /// Embedded macOS multi-resolution `.icns` archive (16×16 through 1024×1024).
 #[cfg(target_os = "macos")]

@@ -1099,6 +1099,10 @@ impl<H: SetupHost> OmarchySetup<H> {
         let hicolor = self.dirs.data.join("icons/hicolor");
         let icons: Vec<PathBuf> = [
             "scalable/apps/gram.svg",
+            "symbolic/apps/gram.tray-symbolic.svg",
+            "symbolic/apps/gram.tray-muted-symbolic.svg",
+            "symbolic/apps/gram.tray-needs-setup-symbolic.svg",
+            // Tray icon names before #100.
             "symbolic/apps/gram-symbolic.svg",
             "symbolic/apps/gram-muted-symbolic.svg",
             "symbolic/apps/gram-needs-setup-symbolic.svg",
