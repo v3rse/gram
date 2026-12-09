@@ -2617,6 +2617,16 @@ pub(super) mod tests {
         ]
     }
 
+    fn find_a11y_node<'a>(node: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+        if node.get("key").and_then(|value| value.as_str()) == Some(key) {
+            return Some(node);
+        }
+        node.get("children")?
+            .as_array()?
+            .iter()
+            .find_map(|child| find_a11y_node(child, key))
+    }
+
     #[test]
     fn first_run_welcome_stays_visible_above_a_long_app_offer_list() {
         let mut model = model(None);
@@ -2656,14 +2666,20 @@ pub(super) mod tests {
             welcome[1] + welcome[3] <= offers[1] + 0.5,
             "Welcome ({welcome:?}) must sit above Text access for apps ({offers:?})"
         );
-        let a11y = rt.accessibility_json().to_string();
-        assert!(
-            a11y.contains("Welcome"),
-            "Welcome must be in the accessibility tree"
+        let a11y = rt.accessibility_json();
+        assert_eq!(
+            find_a11y_node(&a11y, "step-title-welcome")
+                .and_then(|node| node.get("name"))
+                .and_then(|name| name.as_str()),
+            Some("Welcome"),
+            "Welcome title node must be in the accessibility tree"
         );
-        assert!(
-            a11y.contains("Continue"),
-            "Continue must be in the accessibility tree"
+        assert_eq!(
+            find_a11y_node(&a11y, "continue-welcome")
+                .and_then(|node| node.get("name"))
+                .and_then(|name| name.as_str()),
+            Some("Continue"),
+            "Continue button node must be in the accessibility tree"
         );
 
         assert!(

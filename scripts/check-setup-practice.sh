@@ -105,7 +105,9 @@ wait(
     lambda: find("12 app launchers can be updated so gram can reach their text fields."),
 )
 assert find("Show apps") is not None
-assert welcome.get_extents(Atspi.CoordType.WINDOW).y >= 0
+welcome_extents = welcome.get_extents(Atspi.CoordType.WINDOW)
+assert welcome_extents.y >= 0 and welcome_extents.height > 0
+assert welcome.get_state_set().contains(Atspi.StateType.SHOWING)
 for step in ("Welcome", "Accessibility", "Input method", "Keys", "Correction assets", "Restarts"):
     wait(step, lambda: find(step))
     button = wait(f"Continue on {step}", lambda: find("Continue"))
