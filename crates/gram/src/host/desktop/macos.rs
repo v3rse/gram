@@ -1,5 +1,7 @@
-//! The macOS desktop. Control requests use a private Unix socket. The daemon does not start
-//! until the native pieces land: Text access and shortcuts (ADR 0006).
+//! The macOS desktop. Control requests use a private Unix socket. `MacPlatform::connect`
+//! provides focus, app identity, secure-field detection, and text read; `gram daemon`
+//! stays refused until writes (#35), geometry (#36), Metal overlays (#37), and shortcuts
+//! (#38) land (ADR 0006).
 
 use std::{
     ffi::OsString,
