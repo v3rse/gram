@@ -68,7 +68,7 @@ gram/
 │   ├── gram/                  # Main binary: CLI, daemon, config, providers, setup, report, reset
 │   ├── gram-core/             # Platform-free state machine, pipelines, guards, traits, test fakes
 │   ├── gram-linux/            # Linux PlatformAdapter (AT-SPI2, Hyprland, Chromium/Electron, fcitx5, secrets)
-│   ├── gram-macos/            # macOS PlatformAdapter stub (macOS 14+ arm64; offline, native operations Unsupported)
+│   ├── gram-macos/            # macOS PlatformAdapter (Keychain/file secrets, SMAppService login item; Text/shortcuts Unsupported)
 │   ├── gram-shell/            # Rune UI: floating field-edge surfaces + Settings window
 │   └── gram-spelling/         # Harper spelling + bundled word-frequency data
 ├── addon/                     # C++17 fcitx5 module (CMake + Ninja)
@@ -119,7 +119,13 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 PATH="$(brew --prefix openssl@3)/bin:$PATH" cargo test --workspace --locked
 ```
 
-Run these commands directly on macOS. The tests cover the workspace, the CLI (`macos_cli`), the CLI talking to the daemon's control socket (`macos_control`), per-target asset pins, and `kqueue` `llama-server` supervision (`local_model`). The socket transport's own tests (`host::control::socket`) also run on Linux. The fcitx5 add-on and release signature fixture script are Linux checks.
+Run these commands directly on macOS. The tests cover the workspace, the CLI (`macos_cli`), the CLI talking to the daemon's control socket (`macos_control`), per-target asset pins, `kqueue` `llama-server` supervision (`local_model`), Keychain store/read/update/delete (when the runner has an unlocked login keychain, otherwise skipped), `SMAppService.mainApp` status querying, and `AVAudioPlayer` WAV decoding/initialization. The socket transport's own tests (`host::control::socket`) also run on Linux. The fcitx5 add-on and release signature fixture script are Linux checks.
+
+**Checks that require a real Mac (beyond headless `macos-15` CI):**
+
+1. **Audible sound playback:** Run `cargo test -p gram --test sounds -- --ignored plays_through_coreaudio` on a Mac with speakers/headphones and confirm Start, Done, and Error chimes play cleanly in order.
+2. **Bundled `SMAppService` login item register/unregister:** Build `target/macos-dev/gram.app` with `scripts/mac-dev.sh`, check `sfltool dumpbtm`, verify `gram` can register/unregister via `SMAppService.mainApp` inside the signed `.app` bundle, confirm **System Settings → General → Login Items** reflects the toggle without launching `gram` immediately, and remove the test item afterwards.
+3. **Locked Keychain / GUI unlock prompt:** With the login keychain locked in **Keychain Access**, verify `read_secret` / `store_secret` prompts or returns `KeyringLocked` without falling back to `~/.config/gram/secrets`, and verify the item created under service `io.github.v3rse.gram` stays readable across rebuilds signed with the `gram Dev` certificate.
 
 ### macOS dev bundle and signing
 
