@@ -163,7 +163,9 @@ impl Corrector for RoutedCorrector {
 
 impl RoutedCorrector {
     #[cfg(feature = "hex-spike")]
-    pub(crate) async fn hex(&self) -> Result<&gram_core::engines::hex_typing::TypingLm, CorrectionError> {
+    pub(crate) async fn hex(
+        &self,
+    ) -> Result<&gram_core::engines::hex_typing::TypingLm, CorrectionError> {
         self.hex
             .get_or_try_init(|| async {
                 tokio::task::spawn_blocking(|| {
