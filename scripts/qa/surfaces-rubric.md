@@ -1,0 +1,39 @@
+# Surfaces rubric
+
+The surfaces judge (`scripts/qa/judge-surfaces.py`) checks every screenshot from
+`scripts/check-surfaces.sh` against these rules. Each rule has an ID. A judge that finds a
+violation names the ID.
+
+Each screenshot is one state of the `surfaces` example on a pure white or pure black
+backdrop, 520 x 320 px. The backdrop stands for the app window. An imagined one-line field
+sits at x 60, y 60, 400 x 32 px inside it: that is the line being typed. The field itself is
+not drawn.
+
+| ID | Rule |
+| --- | --- |
+| `orb-disc` | The orb has no dark box or dark disc that stands out on a white backdrop. On black, the orb is still visible. |
+| `readable` | The text in the capsule, the change list, the Review card and the Rewrite card's tone picker is readable on white and on black: dark enough on white, light enough on black, and not faint. |
+| `covers-line` | No surface covers the line being typed (x 60–460, y 60–92). |
+| `inside` | Every surface stays fully inside the backdrop. Nothing is cut off at an edge. |
+
+## Judge protocol
+
+`GRAM_QA_JUDGE` names a command. The judge script runs it once per screenshot as:
+
+```sh
+$GRAM_QA_JUDGE IMAGE RUBRIC CONTEXT
+```
+
+- `IMAGE` is the PNG path.
+- `RUBRIC` is the path of this file.
+- `CONTEXT` is one line, for example `state=busy backdrop=white mode=animated`.
+
+The command prints `PASS` on its first line, or one line per violation:
+`FAIL <rule-id>: <reason>`. Any other output, or a non-zero exit, is a judge error, and the
+case fails.
+
+## Known failures
+
+- `orb-disc` on white: the orb is a dark disc ([#101](https://github.com/v3rse/gram/issues/101)).
+  The case reports it as an expected failure. When the orb no longer fails on white, the
+  case fails and asks you to remove this expectation from `judge-surfaces.py`.
