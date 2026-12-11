@@ -33,6 +33,14 @@
 #     capsule says "Only part of this field was checked"
 # With GRAM_CHECK_ELECTRON=<electron binary> it also runs an Electron window (the stand-in
 # for Slack). It never starts your Slack: that needs your login.
+#
+# A third argument picks another suite instead of the one above:
+#   lexical  Fix and undo in a Lexical composer set up like T3 Code's (checklist 3.2):
+#            S1, Shift+Enter, S2, Fix gives "4 fixed", both paragraphs are corrected with
+#            the break kept, and one Ctrl+Z restores both. scripts/qa/prepare-lexical.sh
+#            stages a pinned Lexical from npm first (or set GRAM_LEXICAL_DIR to a staged
+#            copy); without npm or the network the suite skips with exit 77.
+#   typing   Typing feel with Always-on (checklist 2.4): see scripts/qa/typing-feel.py.
 set -euo pipefail
 source "$(dirname "$(realpath -- "${BASH_SOURCE[0]}")")/lib/private-session.sh"
 
@@ -54,13 +62,32 @@ if [[ ${1:-} != --inside ]]; then
     }
     electron=${GRAM_CHECK_ELECTRON:-}
     [[ -z $electron ]] || electron=$(realpath -- "$electron")
-    ps_enter "$(realpath -- "${BASH_SOURCE[0]}")" "$gram" "$addon" "$electron"
+    suite=${3:-all}
+    lexical=
+    case $suite in
+        all | typing) ;;
+        lexical)
+            lexical=${GRAM_LEXICAL_DIR:-}
+            if [[ -z $lexical ]]; then
+                lexical=$("$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")/qa/prepare-lexical.sh") || {
+                    echo 'SKIP: could not stage Lexical (needs npm and the network once).' >&2
+                    exit 77
+                }
+            fi
+            lexical=$(realpath -- "$lexical")
+            [[ -f $lexical/index.html ]] || { echo "FAIL: $lexical/index.html is missing." >&2; exit 1; }
+            ;;
+        *) echo "FAIL: unknown suite '$suite' (all, lexical or typing)." >&2; exit 2 ;;
+    esac
+    ps_enter "$(realpath -- "${BASH_SOURCE[0]}")" "$gram" "$addon" "$electron" "$suite" "$lexical"
 fi
 shift
 scratch=$1
 gram=$2
 addon=$3
 electron=${4:-}
+suite=${5:-all}
+lexical=${6:-}
 ps_begin "$scratch"
 
 fail() {
@@ -109,6 +136,11 @@ ps_spawn stdbuf -oL dbus-monitor --session \
     "interface='org.gram.Addon3'" \
     >"$scratch/addon-bus" 2>&1
 
+if [[ $suite == typing ]]; then
+    # The typing suite switches Always-on on and off through this file while gram runs.
+    mkdir -p "$XDG_CONFIG_HOME/gram"
+    printf '[always_on]\nenabled = false\npause_ms = 700\n' >"$XDG_CONFIG_HOME/gram/config.toml"
+fi
 ps_spawn env GRAM_TRACE_SURFACES=1 GRAM_LOG=trace "$gram" daemon >"$scratch/gram.log" 2>&1
 gram_pid=$PS_PID
 gdbus wait --session --timeout=60 org.gram.Gram || fail 'The gram daemon did not start.'
@@ -261,8 +293,12 @@ wait_for_title() {
 # has the keyboard and the add-on sees an input context for it.
 launch_page() {
     local kind=$1 field=$2 url="file://$scratch/page.html#$2"
+    local extra=()
     case $field in
         three | lines) url="file://$scratch/acceptance-fields.html?check=1#$field" ;;
+        # The page loads Lexical's modules from file://, which Chromium allows only with this flag.
+        lexical) url="file://$lexical/index.html" extra=(--allow-file-access-from-files) ;;
+        typing) url="file://$scratch/typing.html" ;;
     esac
     stop_app
     rm -f "$scratch/reply"
@@ -270,7 +306,8 @@ launch_page() {
     profile=$(mktemp -d "$scratch/profile.XXXXXX")
     local flags=(--user-data-dir="$profile" --password-store=basic --no-first-run
         --no-default-browser-check --ozone-platform=wayland
-        --enable-wayland-ime --wayland-text-input-version=3 --force-renderer-accessibility)
+        --enable-wayland-ime --wayland-text-input-version=3 --force-renderer-accessibility
+        "${extra[@]}")
     case $kind in
         chromium) ps_spawn env ACCESSIBILITY_ENABLED=1 chromium "${flags[@]}" "$url" >"$scratch/chromium.log" 2>&1 ;;
         app) ps_spawn env ACCESSIBILITY_ENABLED=1 chromium "${flags[@]}" --app="$url" >"$scratch/chromium.log" 2>&1 ;;
@@ -334,7 +371,7 @@ while time.monotonic() < deadline:
     time.sleep(0.1)
 sys.exit(1)
 PY
-    if [[ $field != short ]]; then
+    if [[ $field != short && $field != lexical && $field != typing ]]; then
         # A prefilled field can omit surrounding text until keyboard input: always in some
         # Electron fields, and now and then in Chromium on a busy machine. gram refuses a Fix
         # there ("Text changed"). So this key press hides that first-use refusal: these
@@ -656,11 +693,81 @@ run_kind() {
     stop_app
 }
 
-run_kind chromium
-run_kind app
-if [[ -n $electron ]]; then
-    run_kind electron
-else
-    echo 'skipped: Electron (set GRAM_CHECK_ELECTRON=<electron binary> to run it).'
-fi
+# Checklist 3.2: T3 Code's composer is Lexical. Lexical redraws the field from its own
+# copy of the text, so gram's edits and its undo must go through Lexical's input handling.
+check_lexical() {
+    local kind=$1
+    local s1='teh dog and recieve it' s2='teh cat and recieve it'
+    local f1='The dog and receive it' f2='The cat and receive it'
+    launch_page "$kind" lexical
+    type_text "$s1"
+    keys -M shift -k Return -m shift
+    type_text "$s2"
+    wait_for_title "T:$s1|$s2"
+    # Ask the daemon, not the CLI: gram waits for Lexical to show each edit, which can take
+    # longer than the CLI's five-second wait.
+    local reply started elapsed
+    undo_before=$(held Undo)
+    started=$(date +%s%N)
+    reply=$(gdbus call --session --timeout=60 --dest org.gram.Gram --object-path /org/gram/Gram \
+        --method org.gram.Gram.Fix) || fail "$kind: the Lexical Fix request did not complete."
+    elapsed=$(( ($(date +%s%N) - started) / 1000000 ))
+    [[ $reply == *'4 fixed'* ]] || fail "$kind: unexpected Lexical Fix reply after $elapsed ms: $reply"
+    wait_for_title "T:$f1|$f2"
+    pass "$kind: Fix corrected both Lexical paragraphs and kept the break ($elapsed ms)."
+    wait_held Undo "$undo_before"
+    gram_undo "$kind: Lexical" 4
+    wait_for_title "T:$s1|$s2"
+    pass "$kind: one Ctrl+Z restored both Lexical paragraphs."
+    stop_app
+}
+
+# Checklist 2.4: a plain textarea on a white page. The page copies its length and the
+# arrival time of the latest keys into its title; typing-feel.py reads them back.
+check_typing() {
+    cat >"$scratch/typing.html" <<'HTML'
+<!doctype html><meta charset="utf-8"><title>T:0:0::E</title>
+<style>body{margin:0;padding:24px;background:#fff;color:#000;font:16px/1.5 sans-serif}
+textarea{width:640px;height:320px;font:inherit}</style>
+<textarea id="f" aria-label="typing field"></textarea>
+<script>
+  const field = document.getElementById('f');
+  const times = [];
+  let timer = 0;
+  field.addEventListener('input', () => {
+    times.push(Date.now());
+    if (times.length > 16) times.shift();
+    clearTimeout(timer);
+    // A window title can be cut short, so keep it small and end it with a marker.
+    timer = setTimeout(() => {
+      document.title = `T:${field.value.length}:${times[0]}:${times.map((t) => t - times[0]).join(',')}:E`;
+    }, 120);
+  });
+  field.focus();
+</script>
+HTML
+    launch_page chromium typing
+    python3 -I "$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")/qa/typing-feel.py" \
+        "$XDG_CONFIG_HOME/gram/config.toml" "$scratch/gram.log" "$XDG_STATE_HOME/gram/gram.log" ||
+        fail 'Typing feel with Always-on is outside its limits (see above).'
+    stop_app
+}
+
+case $suite in
+    lexical)
+        check_lexical chromium
+        ;;
+    typing)
+        check_typing
+        ;;
+    all)
+        run_kind chromium
+        run_kind app
+        if [[ -n $electron ]]; then
+            run_kind electron
+        else
+            echo 'skipped: Electron (set GRAM_CHECK_ELECTRON=<electron binary> to run it).'
+        fi
+        ;;
+esac
 echo 'PASS'
