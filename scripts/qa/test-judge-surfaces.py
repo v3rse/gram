@@ -50,7 +50,7 @@ def fake_judge(directory, script):
 
 
 class JudgeTest(unittest.TestCase):
-    def run_judge(self, shots, judge=None, known=True):
+    def run_judge(self, shots, judge=None, known=True, extra=''):
         """KNOWN lists the dark disc on white as a known failure, as the rubric did before #137."""
         env = dict(os.environ)
         env.pop('GRAM_QA_JUDGE', None)
@@ -58,7 +58,8 @@ class JudgeTest(unittest.TestCase):
             env['GRAM_QA_JUDGE'] = judge
         rubric = (HERE / 'surfaces-rubric.md').read_text()
         if known:
-            rubric = rubric.replace('## Known failures\n', '## Known failures\n\n- `orb-disc` on white: dark disc (#101)\n')
+            extra = '- `orb-disc` on white: dark disc (#101)\n' + extra
+        rubric = rubric.replace('## Known failures\n', '## Known failures\n\n' + extra)
         path = Path(self.dir) / 'rubric.md'
         path.write_text(rubric)
         done = subprocess.run([sys.executable, str(JUDGE), shots, str(path)], capture_output=True, text=True,
@@ -106,6 +107,13 @@ class JudgeTest(unittest.TestCase):
         self.assertEqual(self.run_judge(self.dir, fake_judge(self.dir, 'echo looks fine'))[0], 1)
         self.assertEqual(self.run_judge(self.dir, fake_judge(self.dir, 'echo "FAIL made-up: x"'))[0], 1)
         self.assertEqual(self.run_judge(self.dir, fake_judge(self.dir, 'true'))[0], 1)
+        self.assertEqual(self.run_judge(self.dir, fake_judge(self.dir, 'echo PASS; echo "FAIL readable: x"'))[0], 1)
+        self.assertEqual(self.run_judge(self.dir, fake_judge(self.dir, 'echo PASS; echo debug chatter'))[0], 1)
+
+    def test_judge_only_known_failure_needs_review_without_a_judge(self):
+        draw_set(self.dir, disc=False)
+        code, out = self.run_judge(self.dir, known=False, extra='- `readable` on black: faint (#999)\n')
+        self.assertEqual(code, 78, out)
 
     def test_covered_line_fails_without_a_judge(self):
         draw_set(self.dir, cover_line=True)

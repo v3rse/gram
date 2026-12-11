@@ -23,6 +23,7 @@ Limits (the check fails outside them):
 """
 
 import json
+import os
 import random
 import re
 import statistics
@@ -49,6 +50,9 @@ SENTENCES = (
 )
 
 config_path, log_path, state_path = (Path(arg) for arg in sys.argv[1:4])
+# hyprctl must reach the private Hyprland only: refuse to run outside the private session.
+if not os.environ.get('HYPRLAND_INSTANCE_SIGNATURE') or not os.environ.get('XDG_RUNTIME_DIR', '').endswith('/runtime'):
+    sys.exit('FAIL: typing-feel.py runs only inside scripts/lib/private-session.sh.')
 
 
 def title():

@@ -15,8 +15,8 @@
 # app reports, that the surfaces gram places stay outside the field and inside
 # the field's display, and that the real layer surface lands exactly there.
 #
-# The Gecko case runs in Zen, because Firefox is not installed on the laptop.
-# Real Firefox stays for GRAM-48. Because Gecko reports field bounds some seconds
+# The Gecko caret case runs in Zen; the tall-field cases (checklist 2.5) use real
+# Firefox. Because Gecko reports field bounds some seconds
 # after start, that case and one GTK case switch the bounds off with a debug-only
 # hook (GRAM_DEBUG_NO_FIELD_BOUNDS, debug builds only) so that the caret path
 # always runs. A case that expects the caret path fails if it did not run.
@@ -424,7 +424,7 @@ case_gtk gtk3-top-edge fx-gtk3 "0" 100 26 700 320 shown
 # Field half scrolled out of a scroll pane.
 case_gtk gtk3-scrolled fx-gtk3 "80 scroll" 100 100 700 320 clipped
 
-# Gecko (Zen, because Firefox is not installed here; real Firefox is GRAM-48) reports
+# Gecko (Zen here; real Firefox runs the tall-field cases below) reports
 # no field bounds at first, so the caret anchors the surfaces. The case forces that
 # path with the debug hook, whatever Gecko reports later. A throwaway profile; no
 # password store is used.

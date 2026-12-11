@@ -709,7 +709,7 @@ check_lexical() {
     local reply started elapsed
     undo_before=$(held Undo)
     started=$(date +%s%N)
-    reply=$(gdbus call --session --timeout=60 --dest org.gram.Gram --object-path /org/gram/Gram \
+    reply=$(gdbus call --session --timeout="$hang_guard" --dest org.gram.Gram --object-path /org/gram/Gram \
         --method org.gram.Gram.Fix) || fail "$kind: the Lexical Fix request did not complete."
     elapsed=$(( ($(date +%s%N) - started) / 1000000 ))
     [[ $reply == *'4 fixed'* ]] || fail "$kind: unexpected Lexical Fix reply after $elapsed ms: $reply"

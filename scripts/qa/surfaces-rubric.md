@@ -28,9 +28,9 @@ $GRAM_QA_JUDGE IMAGE RUBRIC CONTEXT
 - `RUBRIC` is the path of this file.
 - `CONTEXT` is one line, for example `state=busy backdrop=white mode=animated`.
 
-The command prints `PASS` on its first line, or one line per violation:
-`FAIL <rule-id>: <reason>`. Any other output, or a non-zero exit, is a judge error, and the
-case fails.
+The command prints a single line `PASS`, or one line per violation:
+`FAIL <rule-id>: <reason>`. Any other output (including `PASS` with other lines), or a
+non-zero exit, is a judge error, and the case fails.
 
 ## Known failures
 

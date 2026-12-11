@@ -40,6 +40,8 @@ LINE = (60, 60, 460, 92)
 STATES = ('busy', 'streaming', 'ready', 'error', 'applied', 'review')
 MODES = ('animated', 'reduced-motion')
 BACKDROPS = ('white', 'black')
+# Rules the pixel checks can find without a judge.
+PIXEL_RULES = {'orb-disc', 'covers-line', 'inside'}
 # A pixel belongs to a surface when it differs from the backdrop by this much.
 INK = 12
 # On white, the orb has a dark disc when this share of its box is darker than DARK there,
@@ -139,8 +141,10 @@ def ask_judge(judge, path, rubric, context):
     lines = [line.strip() for line in done.stdout.splitlines() if line.strip()]
     if done.returncode != 0:
         return [], f'judge exited with {done.returncode}: {done.stderr.strip()[-300:]}'
-    if lines[:1] == ['PASS']:
+    if lines == ['PASS']:
         return [], None
+    if 'PASS' in lines:
+        return [], f'judge printed PASS with other lines: {lines[:3]!r}'
     violations = []
     for line in lines:
         match = re.match(r'^FAIL (?P<rule>[a-z-]+): ?(?P<reason>.*)$', line)
@@ -199,7 +203,8 @@ def main():
 
     new = [p for p in problems if (p[0], p[1]) not in KNOWN]
     known_seen = {(p[0], p[1]) for p in problems if (p[0], p[1]) in KNOWN}
-    gone = [key for key in KNOWN if key not in known_seen]
+    # Without a judge, a known failure that only a judge can see cannot be seen to go away.
+    gone = [key for key in KNOWN if key not in known_seen and (judge or key[0] in PIXEL_RULES)]
 
     for rule, backdrop, where, detail in problems:
         tag = f'expected ({KNOWN[(rule, backdrop)]})' if (rule, backdrop) in KNOWN else 'FAIL'

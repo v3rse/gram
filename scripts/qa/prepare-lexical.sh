@@ -6,7 +6,7 @@
 # Installs a pinned Lexical from npm into DIR (default target/qa-lexical) without running
 # package scripts, then writes DIR/index.html from scripts/fixtures/lexical-composer.html
 # with an import map, so the page runs from file:// and loads nothing from the network.
-# Prints DIR. Run it before the private session: it needs npm and the network once.
+# Prints DIR. Run it before the private session: it needs npm, jq and the network once.
 set -euo pipefail
 
 repo=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)

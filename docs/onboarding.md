@@ -185,7 +185,7 @@ The surfaces judge (`check-surfaces-judge`, `scripts/qa/judge-surfaces.py`) read
 
 `run-acceptance.sh` reports `NEEDS REVIEW` (exit 78) and `EXPECTED FAILURE` (exit 79) apart from passes. Neither counts as passed, and neither fails the run.
 
-The typing-feel check (`check-typing-feel`, `scripts/check-chromium.sh … typing`) types for about 60 s with Always-on on and 60 s with it off, in alternating blocks, in Chromium. It fails on any dropped key, a p95 key delay over 40 ms above the Always-on-off run, or a worst delay over 250 ms above it. It also fails unless Always-on read the field in every on block and never while off. The limits are in [`scripts/qa/typing-feel.py`](../scripts/qa/typing-feel.py).
+The typing-feel check (`check-typing-feel`, `scripts/check-chromium.sh … typing`) types for about 60 s with Always-on on and 60 s with it off, in alternating blocks, in Chromium. It fails on any dropped key, a p95 key delay over 40 ms above the Always-on-off run, or a worst delay over 250 ms above it. It also fails unless Always-on read the field in every on block and never while off, and showed a `to fix` capsule at least once. The limits are in [`scripts/qa/typing-feel.py`](../scripts/qa/typing-feel.py).
 
 The Lexical check (`check-lexical`, `scripts/check-chromium.sh … lexical`) types S1, `Shift+Enter` and S2 into a Lexical composer set up like T3 Code's. It needs `4 fixed`, both paragraphs corrected with the break kept, and one `Ctrl+Z` that restores both. T3 Code itself is not started: it would need a signed-in profile.
 
