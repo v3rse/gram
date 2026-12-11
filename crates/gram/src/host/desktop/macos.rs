@@ -1,5 +1,5 @@
-//! The macOS desktop. Every operation is unavailable until the native pieces land: the
-//! control socket (#57), shortcuts and Text access (ADR 0006).
+//! The macOS desktop. Control requests use a private Unix socket. The daemon does not start
+//! until the native pieces land: Text access and shortcuts (ADR 0006).
 
 use std::{
     ffi::OsString,
@@ -9,13 +9,18 @@ use std::{
 use gram_core::platform::{PlatformError, PlatformResult};
 use gram_shell::{SettingsInfo, Shell};
 
-use super::super::{Platform, control::ControlHandler};
+use super::super::{
+    Platform,
+    control::{self, ControlHandler},
+};
 
 pub const DAEMON_UNREACHABLE: &str = "Cannot contact the gram daemon.";
 pub const SETTINGS_START_FAILED: &str = "Could not start the gram daemon.";
 
 pub struct Desktop {
     platform: Arc<Platform>,
+    /// The control socket, open for as long as the desktop is.
+    control: Mutex<Option<control::Server>>,
 }
 
 impl Desktop {
@@ -23,6 +28,7 @@ impl Desktop {
         let platform = Platform::connect().map_err(|_| "Operation unavailable here")?;
         Ok(Self {
             platform: Arc::new(platform),
+            control: Mutex::new(None),
         })
     }
 
@@ -40,8 +46,12 @@ impl Desktop {
         false
     }
 
-    pub async fn serve_control(&self, _handler: impl ControlHandler) -> Result<(), &'static str> {
-        Err("Operation unavailable here")
+    /// Answers the CLI on the control socket.
+    pub async fn serve_control(&self, handler: impl ControlHandler) -> Result<(), &'static str> {
+        let directory = control::directory().ok_or("Cannot find the home folder")?;
+        let server = control::serve(&directory, handler)?;
+        *self.control.lock().unwrap() = Some(server);
+        Ok(())
     }
 
     pub fn setup_page(
@@ -61,12 +71,25 @@ impl SetupPage {
     pub async fn prepare_open(&self) {}
 }
 
-/// Desktop commands fail before they start the shell or read user data (ADR 0006).
-pub fn supported() -> Result<(), String> {
-    Err(format!(
-        "gram desktop on macOS: {}",
-        PlatformError::Unsupported
-    ))
+/// The commands that need a native piece that is not built yet.
+const UNFINISHED: [&str; 6] = [
+    "daemon",
+    "setup",
+    "doctor",
+    "report",
+    "reset",
+    "install-correction-assets",
+];
+
+/// Those commands fail before they start the shell or read user data (ADR 0006).
+pub fn supported(args: &[OsString]) -> Result<(), String> {
+    match args.first() {
+        Some(command) if UNFINISHED.iter().any(|name| command == name) => Err(format!(
+            "gram desktop on macOS: {}",
+            PlatformError::Unsupported
+        )),
+        _ => Ok(()),
+    }
 }
 
 pub async fn start_daemon() -> bool {

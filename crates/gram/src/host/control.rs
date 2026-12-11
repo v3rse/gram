@@ -9,9 +9,13 @@ pub use dbus::{
     fix, mute, open_session, open_settings, register, review, rewrite, wait_for_daemon,
 };
 #[cfg(target_os = "macos")]
-mod unavailable;
+mod macos;
+#[cfg(any(target_os = "macos", test))]
+mod socket;
 #[cfg(target_os = "macos")]
-pub use unavailable::{fix, mute, open_settings, review, rewrite, wait_for_daemon};
+pub use macos::{directory, fix, mute, open_settings, review, rewrite, wait_for_daemon};
+#[cfg(target_os = "macos")]
+pub use socket::{Server, serve};
 
 pub trait ControlHandler: Send + Sync + 'static {
     fn fix(&self) -> impl Future<Output = (bool, String)> + Send;
@@ -19,7 +23,7 @@ pub trait ControlHandler: Send + Sync + 'static {
     fn rewrite(&self) -> impl Future<Output = bool> + Send;
     fn open_settings(&self) -> impl Future<Output = bool> + Send;
     fn mute(&self) -> impl Future<Output = (bool, String)> + Send;
-    /// Only the tray asks for this and for `quit`; neither is on the D-Bus interface.
+    /// Only the tray asks for this and for `quit`; the CLI's transports carry neither.
     fn toggle_always_on(&self) -> impl Future<Output = (bool, String)> + Send;
     fn quit(&self) -> impl Future<Output = bool> + Send;
 }

@@ -3,15 +3,15 @@
 use std::process::Command;
 
 #[test]
-fn desktop_commands_fail_before_touching_the_user_directory() {
+fn unfinished_commands_fail_before_touching_the_user_directory() {
     let home = tempfile::tempdir().unwrap();
     for args in [
         &["daemon"][..],
-        &["trigger", "fix"],
-        &["settings"],
         &["setup", "--yes"],
-        &["mute"],
+        &["doctor"],
+        &["report"],
         &["reset", "--yes", "--purge"],
+        &["install-correction-assets", "model.onnx"],
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_gram"))
             .args(args)
@@ -28,6 +28,21 @@ fn desktop_commands_fail_before_touching_the_user_directory() {
         );
     }
     assert!(home.path().read_dir().unwrap().next().is_none());
+}
+
+#[test]
+fn no_arguments_or_a_typo_print_the_usage() {
+    for args in [&[][..], &["mutte"]] {
+        let output = Command::new(env!("CARGO_BIN_EXE_gram"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).starts_with("Usage: gram daemon"),
+            "{args:?}",
+        );
+    }
 }
 
 #[test]

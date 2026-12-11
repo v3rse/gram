@@ -85,10 +85,10 @@ async fn trigger_rewrite() -> Result<(), String> {
     }
 }
 
-/// Runs a desktop command. A desktop that gram does not support yet fails here, before the
-/// shell starts or user data is read.
+/// Runs a desktop command. A command that this desktop does not support yet fails here, before
+/// the shell starts or user data is read.
 pub async fn run(args: &[OsString]) -> Result<(), String> {
-    desktop::supported()?;
+    desktop::supported(args)?;
     match args {
         [command] if command == "daemon" => daemon::run().await,
         [command, kind] if command == "trigger" && kind == keys::FIX_COMMAND => trigger_fix().await,
