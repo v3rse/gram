@@ -118,7 +118,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 PATH="$(brew --prefix openssl@3)/bin:$PATH" cargo test --workspace --locked
 ```
 
-Run these commands directly on macOS. The tests cover the workspace and stub CLI. The fcitx5 add-on and release signature fixture script are Linux checks.
+Run these commands directly on macOS. The tests cover the workspace, stub CLI, per-target asset pins, and `kqueue` `llama-server` supervision (`local_model`). The fcitx5 add-on and release signature fixture script are Linux checks.
 
 ### Build the fcitx5 C++ add-on
 

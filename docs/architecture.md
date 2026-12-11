@@ -74,10 +74,10 @@
 - Owns runtime integrations:
   - `config.rs`: Linux `inotify` watches `config.toml` for changes, including changes to `[hotkeys]`.
   - `reset.rs`: `gram reset`, which removes `[hotkeys]` after consent.
-  - `provider/`: `ConfiguredRewriter` supporting **local** (`llama-server` over Unix socket + daemon-owned persistent `DownloadHub` for GGUF downloads), **OpenAI-compatible**, **Anthropic**, and installed **OpenCode**.
-  - `correction_assets.rs`: Loads int8 Proofbird ONNX weights and pinned ONNX Runtime (`1.32.0`, telemetry disabled).
+  - `provider/`: Providers (`OpenAiCompatible`, `Anthropic`, `OpenCode`, and `local/`) compile on both Linux and macOS (`ConfiguredRewriter` remains Linux-gated until portable config lands). `local/` manages `llama-server` over a Unix socket and the daemon-owned `DownloadHub` for GGUF downloads. Its OS-specific child supervision lives behind `provider/local/process/` (`linux.rs` uses `prctl(PR_SET_PDEATHSIG, SIGKILL)` on a dedicated spawn thread; `macos.rs` runs a `kqueue` `NOTE_EXIT` + control-pipe supervisor via `gram __supervise-llama`). `provider/local/assets.rs` resolves runtime pins per target (`x86_64-unknown-linux-gnu` pinned; `aarch64-apple-darwin` explicitly unpinned pending #40, failing closed).
+  - `correction_assets.rs`: Loads int8 Proofbird ONNX weights and pinned ONNX Runtime (`1.32.0`, telemetry disabled) using a per-target pin table (`x86_64-unknown-linux-gnu` pinned; `aarch64-apple-darwin` explicitly unpinned pending #40, failing closed).
   - `daemon_log.rs` & `report.rs`: Structured, privacy-safe diagnostics (never logs user text).
-  - `sounds.rs`: Non-blocking PipeWire audio feedback on Linux. macOS sounds and `llama-server` supervision are follow-ups.
+  - `sounds.rs`: Non-blocking PipeWire audio feedback on Linux. macOS sounds are a follow-up.
 
 ### 7. `addon/` — Thin C++17 fcitx5 Add-on
 - Loaded inside `fcitx5` (`libgramaddon.so`). Holds **no** gram domain logic.

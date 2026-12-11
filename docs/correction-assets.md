@@ -1,7 +1,16 @@
 # Correction assets for the tester build
 
 The Linux x86-64 release bundle supplies the per-tensor int8 Proofbird weights
-and the ONNX Runtime CPU library. The installer checks the release archive's
+and the ONNX Runtime CPU library. Correction asset pins in
+`crates/gram/src/correction_assets.rs`, `scripts/prepare-proofbird.py`, and
+`scripts/build-release.sh` are keyed per target triple (`x86_64-unknown-linux-gnu`
+and `aarch64-apple-darwin`). On `aarch64-apple-darwin`, the ONNX Runtime dylib
+(`libonnxruntime.1.32.0.dylib`) is explicitly unpinned until [#40](https://github.com/v3rse/gram/issues/40)
+signs it and pins its SHA-256; unpinned and unknown targets fail closed with a clear
+error in `CorrectionAssets::for_installation`, `scripts/prepare-proofbird.py --runtime`,
+and `scripts/build-release.sh` (non-`--fixture` or `--fetch`).
+
+The installer checks the release archive's
 SHA-256 before extraction and provisions the model before starting the daemon
 (GRAM-44). The runtime library stays with the version of `gram` it ships with.
 The model stays in the user data directory across upgrades.
@@ -14,12 +23,18 @@ The model stays in the user data directory across upgrades.
   The pinned quantizer produces `model.per-tensor.onnx`, SHA-256
   `5526337897d5a46a24843f72044354441f78a0f183fecbb9e9bbcd3b40e64bf5`.
   Include this file in the release archive as an installer input.
-- **ONNX Runtime**. Download the [Microsoft ONNX Runtime 1.32.0 Linux x86-64 CPU wheel](https://files.pythonhosted.org/packages/a3/81/55845186c20cba59f614991f4065dea148e48eeb9749893768c85ce64327/onnxruntime-1.32.0-cp312-cp312-manylinux_2_28_x86_64.whl)
+- **ONNX Runtime (`x86_64-unknown-linux-gnu`)**. Download the [Microsoft ONNX Runtime 1.32.0 Linux x86-64 CPU wheel](https://files.pythonhosted.org/packages/a3/81/55845186c20cba59f614991f4065dea148e48eeb9749893768c85ce64327/onnxruntime-1.32.0-cp312-cp312-manylinux_2_28_x86_64.whl)
   and check its SHA-256, `99e1074c4b2197accd5073052a465361be17b89c093b8ffb6e6bd8f986c52df8`.
   Extract `onnxruntime/capi/libonnxruntime.so.1.32.0` into `lib/` beside the
   release binary. The library's SHA-256 is
   `6c1585d1bbf45b0712ea4a21b705c5fcb4ba04ff2e30f1fbf81a49faf658638f`.
   This CPU library runs without Python and needs glibc 2.28 or newer.
+- **ONNX Runtime (`aarch64-apple-darwin`)**. Unpinned until
+  [#40](https://github.com/v3rse/gram/issues/40) signs `libonnxruntime.1.32.0.dylib`
+  and records its SHA-256, wheel checksum, and byte size in `crates/gram/src/correction_assets.rs`,
+  `scripts/prepare-proofbird.py`, and `scripts/build-release.sh`. Passing `--target`
+  selects the target entry in both scripts (`--runtime --target aarch64-apple-darwin`
+  and non-`--fixture` / `--fetch` builds fail closed until pinned).
 
 Include the project's [NOTICE](../NOTICE) in the generated third-party licence
 file. Keep the pinned [Proofbird NOTICE](https://huggingface.co/proofbird/gector-bert-en/blob/1b999f25dd798388efa517dd0ab7c8746b90b75c/NOTICE)
