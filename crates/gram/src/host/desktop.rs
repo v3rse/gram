@@ -23,3 +23,40 @@ pub use linux::*;
 mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::*;
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+
+    use super::*;
+
+    fn args(words: &[&str]) -> Vec<OsString> {
+        words.iter().map(OsString::from).collect()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn linux_runs_desktop_commands_and_leaves_the_shared_ones_to_the_cli() {
+        assert!(supported().is_ok());
+        for shared in [
+            &["mute"][..],
+            &["daemon"],
+            &["trigger", "fix"],
+            &["setup", "--no"],
+        ] {
+            assert!(run_command(&args(shared)).await.is_none(), "{shared:?}");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn macos_refuses_desktop_commands_before_it_connects() {
+        assert_eq!(
+            supported().unwrap_err(),
+            "gram desktop on macOS: Operation unavailable here"
+        );
+        assert!(Desktop::connect().await.is_err());
+        assert!(!start_daemon().await);
+        assert!(run_command(&args(&["setup", "--yes"])).await.is_none());
+    }
+}
