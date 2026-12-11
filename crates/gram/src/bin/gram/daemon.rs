@@ -302,7 +302,7 @@ async fn serve(
     let _ = refresh_rewrite(&view, &platform, &rewriter, &shared_config).await;
     // Publish live local model download progress to Settings, log lifecycle events once for
     // both Settings-initiated and Rewrite-initiated downloads, and warm up once complete.
-    if let Some(mut download_rx) = rewriter.subscribe_local_download() {
+    let download_task = rewriter.subscribe_local_download().map(|mut download_rx| {
         let view = view.clone();
         let rewriter = rewriter.clone();
         let log = log.clone();
@@ -359,8 +359,8 @@ async fn serve(
                     _ => {}
                 }
             }
-        });
-    }
+        })
+    });
     // As gram starts at login, load the local model, if it is downloaded and chosen, so the
     // first Rewrite does not wait for it. (After the initial config snapshot is loaded.)
     tokio::spawn({
@@ -377,10 +377,14 @@ async fn serve(
     let service = Gram {
         requests: send,
         settings,
-        quit,
+        quit: quit.clone(),
         config_path: config::default_path(),
     };
     desktop.serve_control(service.clone()).await?;
+    let shutdown_task = tokio::spawn(async move {
+        gram::host::desktop::wait_for_shutdown().await;
+        let _ = quit.unbounded_send(());
+    });
     let shortcuts = service.requests.clone();
     if gram::host::shortcuts::bind(&platform, shell, move |trigger| {
         let _ = shortcuts.unbounded_send(Request::Shortcut(trigger));
@@ -512,6 +516,11 @@ async fn serve(
         }
     })
     .await;
+    shutdown_task.abort();
+    if let Some(task) = download_task {
+        task.abort();
+    }
+    rewriter.stop_local();
     Ok(())
 }
 
@@ -804,8 +813,10 @@ pub async fn run() -> Result<(), String> {
         });
         *task_slot.lock().unwrap() = Some(handle);
     });
-    if let Some(handle) = task.lock().unwrap().take() {
+    let handle = task.lock().unwrap().take();
+    if let Some(handle) = handle {
         handle.abort();
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), handle).await;
     }
     collect_daemon_result(&mut result, &shutdown_log)
 }

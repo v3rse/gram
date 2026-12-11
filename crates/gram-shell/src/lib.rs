@@ -116,6 +116,7 @@ pub fn run_settings_preview(info: SettingsInfo) {
 pub fn run(start: impl FnOnce(Shell) + 'static) {
     rune::set_app_id(APP_ID);
     icon::apply_app_icon();
+    rune::orderly_exit();
     rune::run_windows_with_args(RunOptions { accessory: true }, [], move |displays| {
         let spec = AppSpec {
             poll: Some(host_poll),

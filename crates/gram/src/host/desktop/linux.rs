@@ -132,6 +132,11 @@ pub async fn start_daemon() -> bool {
         .is_some()
 }
 
+/// Linux relies on systemd and the tray Quit item, leaving signal handling unchanged.
+pub async fn wait_for_shutdown() {
+    std::future::pending::<()>().await
+}
+
 /// Runs `setup`, `doctor`, `report` and `reset`. Returns `None` for any other command.
 pub async fn run_command(args: &[OsString]) -> Option<Result<(), String>> {
     Some(match args {
