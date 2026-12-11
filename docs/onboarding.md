@@ -118,7 +118,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 PATH="$(brew --prefix openssl@3)/bin:$PATH" cargo test --workspace --locked
 ```
 
-Run these commands directly on macOS. The tests cover the workspace, the CLI (`macos_cli`), the CLI talking to the daemon's control socket (`macos_control`), per-target asset pins, and `kqueue` `llama-server` supervision (`local_model`). The socket transport's own tests (`host::control::socket`) also run on Linux. The fcitx5 add-on and release signature fixture script are Linux checks.
+Run these commands directly on macOS. On macOS, `gram-shell` enables Rune's `metal-backend` feature. The tests cover the workspace, the CLI (`macos_cli`), the CLI talking to the daemon's control socket (`macos_control`), per-target asset pins, `kqueue` `llama-server` supervision (`local_model`), and `gram-shell`'s coordinate-conversion, placement, key-label, and Settings UI tests. The socket transport's own tests (`host::control::socket`) and `gram-shell`'s portable coordinate/string tests also run on Linux. Live overlay checks (verifying surfaces line up below the menu bar, never steal focus, and appear over full-screen apps) require a real Mac. The fcitx5 add-on and release signature fixture script are Linux checks.
 
 ### Build the fcitx5 C++ add-on
 
