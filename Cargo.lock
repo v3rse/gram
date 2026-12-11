@@ -3091,6 +3091,7 @@ dependencies = [
  "gram-spelling",
  "inotify",
  "ksni",
+ "libc",
  "regex",
  "reqwest",
  "rustix 1.1.6",

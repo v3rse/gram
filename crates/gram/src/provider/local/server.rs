@@ -6,12 +6,10 @@
 //! reaches the daemon: the request in flight ends with `Unavailable`.
 
 use std::{
+    ffi::OsString,
     io,
-    os::unix::process::CommandExt,
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
-    sync::{Arc, Mutex, Weak, mpsc},
-    thread,
+    sync::{Arc, Mutex, Weak},
     time::{Duration, Instant},
 };
 
@@ -19,8 +17,9 @@ use futures::future::BoxFuture;
 use futures_timer::Delay;
 use gram_core::{Clock, RewriteError};
 use reqwest::Client;
-use rustix::process::{Signal, getpid, getppid, kill_process, set_parent_process_death_signal};
-use tokio::sync::{Mutex as AsyncMutex, oneshot, watch};
+use tokio::sync::{Mutex as AsyncMutex, watch};
+
+use super::process::{LaunchSpec, spawn_supervised};
 
 /// How long a new server may take to load the model and answer.
 const START_DEADLINE: Duration = Duration::from_secs(60);
@@ -302,88 +301,6 @@ async fn stop_when_idle<C: Clock + Clone + Send + Sync + 'static>(
     }
 }
 
-/// `llama-server` as a child process. Dropping it stops the process and removes the socket.
-struct Process {
-    child: Child,
-    socket: PathBuf,
-    _folder: tempfile::TempDir,
-}
-
-impl Running for Process {
-    fn socket(&self) -> &Path {
-        &self.socket
-    }
-
-    fn has_exited(&mut self) -> bool {
-        !matches!(self.child.try_wait(), Ok(None))
-    }
-}
-
-impl Drop for Process {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-struct SpawnRequest {
-    command: Command,
-    socket: PathBuf,
-    folder: tempfile::TempDir,
-    reply: oneshot::Sender<io::Result<Process>>,
-}
-
-// Linux sends the parent-death signal when the thread that called spawn exits.
-// Keep that thread alive for the process lifetime, independent of Tokio workers.
-static SPAWNER: Mutex<Option<mpsc::Sender<SpawnRequest>>> = Mutex::new(None);
-
-fn spawn_server(
-    command: Command,
-    socket: PathBuf,
-    folder: tempfile::TempDir,
-) -> io::Result<oneshot::Receiver<io::Result<Process>>> {
-    let mut spawner = SPAWNER.lock().unwrap();
-    if spawner.is_none() {
-        let (sender, receiver) = mpsc::channel::<SpawnRequest>();
-        thread::Builder::new()
-            .name("gram-llama-spawn".into())
-            .spawn(move || {
-                for SpawnRequest {
-                    mut command,
-                    socket,
-                    folder,
-                    reply,
-                } in receiver
-                {
-                    if reply.is_closed() {
-                        continue;
-                    }
-                    // If the request was canceled during spawn, sending fails
-                    // and dropping the returned Process stops the child.
-                    let result = command.spawn().map(|child| Process {
-                        child,
-                        socket,
-                        _folder: folder,
-                    });
-                    let _ = reply.send(result);
-                }
-            })?;
-        *spawner = Some(sender);
-    }
-    let (reply, result) = oneshot::channel();
-    spawner
-        .as_ref()
-        .unwrap()
-        .send(SpawnRequest {
-            command,
-            socket,
-            folder,
-            reply,
-        })
-        .map_err(|_| io::Error::other("llama-server spawn thread exited"))?;
-    Ok(result)
-}
-
 /// Starts the pinned `llama-server` with the model, no web interface, thinking off and n-gram
 /// speculative decoding.
 pub struct ProcessLauncher {
@@ -393,6 +310,32 @@ pub struct ProcessLauncher {
     pub socket_parent: Option<PathBuf>,
     /// CPU threads. With a Vulkan device the model runs on the GPU and these only feed it.
     pub threads: usize,
+    /// Optional supervisor executable override (used by integration tests on macOS).
+    supervisor: Option<PathBuf>,
+}
+
+impl ProcessLauncher {
+    pub fn new(
+        binary: PathBuf,
+        model: PathBuf,
+        socket_parent: Option<PathBuf>,
+        threads: usize,
+    ) -> Self {
+        Self {
+            binary,
+            model,
+            socket_parent,
+            threads,
+            supervisor: None,
+        }
+    }
+
+    /// Override the supervisor executable path (used by integration tests on macOS where
+    /// `current_exe()` is the test runner rather than the `gram` binary).
+    pub fn with_supervisor(mut self, supervisor: PathBuf) -> Self {
+        self.supervisor = Some(supervisor);
+        self
+    }
 }
 
 impl Launch for ProcessLauncher {
@@ -406,45 +349,58 @@ impl Launch for ProcessLauncher {
             };
             let socket = folder.path().join("llama.sock");
             let threads = self.threads.to_string();
-            let parent = getpid();
-            let mut command = Command::new(&self.binary);
-            command
-                .arg("--model")
-                .arg(&self.model)
-                .arg("--host")
-                .arg(&socket)
-                .args(["--no-webui", "--no-mmproj"])
-                // Holds the system prompt, up to 4,000-byte input, and up to 16,000-byte reply.
-                .args(["--ctx-size", "16384", "--parallel", "1"])
-                .args(["--threads", &threads, "--threads-batch", &threads])
-                // Every layer goes to a Vulkan device when there is one; without it, the CPU.
-                .args(["--gpu-layers", "999"])
-                .args(["--reasoning", "off"])
-                .args(["--cache-prompt", "--cache-ram", "0"])
-                // Corrected text mostly copies the input, so n-gram lookup drafts most tokens.
-                // Lossless: the model still checks every drafted token. Supported by the pinned
-                // llama.cpp b12867; n=3 and m=16 were the fastest of the sizes tried.
-                .args(["--spec-type", "ngram-simple"])
-                .args(["--spec-ngram-simple-size-n", "3"])
-                .args(["--spec-ngram-simple-size-m", "16"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            // SAFETY: only calls async-signal-safe `prctl` / `getppid` / `kill` wrappers in pre_exec.
-            unsafe {
-                command.pre_exec(move || {
-                    set_parent_process_death_signal(Some(Signal::KILL)).map_err(io::Error::from)?;
-                    if getppid() != Some(parent) {
-                        let _ = kill_process(getpid(), Signal::KILL);
-                    }
-                    Ok(())
-                });
-            }
-            let mut process = spawn_server(command, socket, folder)?
-                .await
-                .map_err(io::Error::other)??;
+            let args: Vec<OsString> = [
+                OsString::from("--model"),
+                self.model.as_os_str().to_owned(),
+                OsString::from("--host"),
+                socket.as_os_str().to_owned(),
+            ]
+            .into_iter()
+            .chain(
+                [
+                    "--no-webui",
+                    "--no-mmproj",
+                    // Holds the system prompt, up to 4,000-byte input, and up to 16,000-byte reply.
+                    "--ctx-size",
+                    "16384",
+                    "--parallel",
+                    "1",
+                    "--threads",
+                    &threads,
+                    "--threads-batch",
+                    &threads,
+                    // Every layer goes to a Vulkan device when there is one; without it, the CPU.
+                    "--gpu-layers",
+                    "999",
+                    "--reasoning",
+                    "off",
+                    "--cache-prompt",
+                    "--cache-ram",
+                    "0",
+                    // Corrected text mostly copies the input, so n-gram lookup drafts most tokens.
+                    // Lossless: the model still checks every drafted token. Supported by the pinned
+                    // llama.cpp b12867; n=3 and m=16 were the fastest of the sizes tried.
+                    "--spec-type",
+                    "ngram-simple",
+                    "--spec-ngram-simple-size-n",
+                    "3",
+                    "--spec-ngram-simple-size-m",
+                    "16",
+                ]
+                .into_iter()
+                .map(OsString::from),
+            )
+            .collect();
+            let mut process = spawn_supervised(LaunchSpec {
+                binary: self.binary.clone(),
+                args,
+                socket: socket.clone(),
+                folder,
+                supervisor: self.supervisor.clone(),
+            })
+            .await?;
             let client = Client::builder()
-                .unix_socket(process.socket.clone())
+                .unix_socket(process.socket())
                 .no_proxy()
                 .build()
                 .map_err(io::Error::other)?;
@@ -459,7 +415,7 @@ impl Launch for ProcessLauncher {
                     .send()
                     .await;
                 if health.is_ok_and(|response| response.status().is_success()) {
-                    return Ok(Box::new(process) as Box<dyn Running>);
+                    return Ok(process);
                 }
                 Delay::new(Duration::from_millis(50)).await;
             }

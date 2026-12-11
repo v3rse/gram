@@ -11,12 +11,10 @@ use std::time::Instant;
 use futures::future::BoxFuture;
 use futures_timer::Delay;
 use gram_core::Clock;
-#[cfg(target_os = "linux")]
 pub mod provider;
 #[cfg(target_os = "linux")]
 pub mod rewrite_page;
 
-#[cfg(target_os = "linux")]
 pub mod correction_assets;
 pub mod daemon_log;
 pub mod first_run;

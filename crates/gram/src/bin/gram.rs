@@ -40,6 +40,10 @@ fn main() -> ExitCode {
         [command, message, signature] if command == "verify-signature" => {
             verify_signature(message, signature)
         }
+        #[cfg(target_os = "macos")]
+        [command, rest @ ..] if command == "__supervise-llama" => {
+            return gram::provider::local::run_llama_supervisor(rest);
+        }
         args => run_desktop(args),
     };
     match result {
