@@ -50,16 +50,22 @@ fn unimplemented_desktop_operations_fail_closed() {
     use std::time::Instant;
 
     use futures::executor::block_on;
-    use gram_core::{CaughtKey, PlatformAdapter, platform::FieldId};
+    use gram_core::{
+        CaughtKey, PlatformAdapter,
+        platform::{FieldId, LocateTarget},
+    };
 
     let adapter = MacPlatform::connect().expect("MacPlatform::connect succeeds on macOS");
     let field = FieldId("fixture".into());
 
     block_on(async {
-        assert!(matches!(
-            adapter.watch().await,
-            Err(PlatformError::Unsupported)
-        ));
+        // Geometry and the watch are built (#36): an unknown field fails closed as moved
+        // focus, and a watch opens without a fixture.
+        assert_eq!(
+            adapter.locate(&field, LocateTarget::Field).await.err(),
+            Some(PlatformError::Changed)
+        );
+        assert!(adapter.watch().await.is_ok());
         assert_eq!(adapter.can_catch_keys(&field).await, Ok(false));
         assert!(matches!(
             adapter
