@@ -330,7 +330,7 @@ fn api_key(model: &Model, p: Palette) -> El {
                     .key("file-key-consent")
                     .gap(6.0)
                     .child(
-                        text("No system keyring is available. Save this key in a file only you can read?")
+                        text(crate::platform::NO_SECRET_STORE_PROMPT)
                             .font(DESCRIPTION)
                             .color(p.text),
                     )

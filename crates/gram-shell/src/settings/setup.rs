@@ -693,7 +693,7 @@ fn practice_box(model: &Model, p: Palette) -> El {
 fn shortcut_names(info: &SettingsInfo) -> [String; 3] {
     let hotkeys = info.hotkeys();
     Trigger::ALL.map(|trigger| match &hotkeys {
-        Some(hotkeys) => hotkeys.get(trigger).to_string(),
+        Some(hotkeys) => crate::platform::format_chord(hotkeys.get(trigger)),
         None => format!("the {} shortcut", trigger.name()),
     })
 }

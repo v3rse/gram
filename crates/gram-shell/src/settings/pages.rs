@@ -71,10 +71,10 @@ pub(super) fn dictionary_word(input: &str) -> Result<String, String> {
 pub(super) fn app_id(input: &str) -> Result<String, String> {
     let input = input.trim();
     if input.is_empty() {
-        return Err("An app class cannot be empty.".into());
+        return Err(crate::platform::APP_ID_EMPTY.into());
     }
     if input.contains(char::is_control) {
-        return Err("An app class is one line of text.".into());
+        return Err(crate::platform::APP_ID_MULTILINE.into());
     }
     Ok(input.to_owned())
 }
@@ -305,7 +305,7 @@ pub(super) fn privacy(model: &Model, p: Palette) -> El {
                 .child(field(
                     p,
                     "app-input",
-                    "App class, such as org.keepassxc.KeePassXC",
+                    crate::platform::APP_ID_PLACEHOLDER,
                     &model.app_input,
                     |model| &mut model.app_input,
                     Model::add_typed_app,
