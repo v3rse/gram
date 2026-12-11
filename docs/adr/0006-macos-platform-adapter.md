@@ -8,7 +8,7 @@
 
 Build one `gram` executable per target from the same Rust workspace. Share the product flows in `gram-core` and the Rune surfaces and Settings window in `gram-shell`. Select the host module and the `PlatformAdapter` at compile time. Put the macOS adapter in the offline `gram-macos` crate.
 
-Target macOS 14 and later on Apple Silicon. `gram-macos` builds and tests on the arm64 `macos-15` runner and implements app identity (`NSWorkspace`), focus and secure-field detection (`IsSecureEventInputEnabled`, `AXSecureTextField` role/subrole and `AXParent` ancestry), UTF-16 offset conversion, Accessibility text read (`AXValue`/`AXSelectedTextRange`), guarded text replace (`AXSelectedTextRange`/`AXSelectedText` with `AXValue` fallback; see [`docs/macos-writes.md`](../macos-writes.md)), Keychain/file secrets, and `SMAppService.mainApp` login items. Operations whose native pieces are not built yet (geometry, watch, shortcuts, setup) return `Unsupported`. The developer binary can print the version and license notices and verify signatures. A command that needs a missing native piece (`daemon`, `setup`, `doctor`, `report`, `reset`, `install-correction-assets`) fails before starting the shell or accessing user data. `trigger`, `settings` and `mute` talk to the control socket; with no daemon, `mute` edits `config.toml`.
+Target macOS 14 and later on Apple Silicon. `gram-macos` builds and tests on the arm64 `macos-15` runner and implements app identity (`NSWorkspace`), focus and secure-field detection (`IsSecureEventInputEnabled`, `AXSecureTextField` role/subrole and `AXParent` ancestry), UTF-16 offset conversion, Accessibility text read (`AXValue`/`AXSelectedTextRange`), guarded text replace (`AXSelectedTextRange`/`AXSelectedText` with `AXValue` fallback; see [`docs/macos-writes.md`](../macos-writes.md)), Keychain/file secrets, and `SMAppService.mainApp` login items. Operations whose native pieces are still pending (geometry, watch, setup) return `Unsupported`. The developer binary can print the version and license notices and verify signatures. A command that needs a missing native piece (`daemon`, `setup`, `doctor`, `report`, `reset`, `install-correction-assets`) fails before starting the shell or accessing user data. `trigger`, `settings` and `mute` talk to the control socket; with no daemon, `mute` edits `config.toml`.
 
 Shared code stays free of `cfg` forks. Everything that differs per desktop lives in the `host` module, where each file has a portable part and a part selected by `cfg` with the same items on both targets. The daemon reaches the desktop only through `host::desktop` (the control connection, key labels, the Setup page and the add-on check) and the other `host` modules (sounds, child processes, shortcuts, paths and the tray). Linux-only library modules (Omarchy Setup, `gram report` and `gram reset`) are compiled out on macOS and are called only from the Linux host.
 
@@ -25,11 +25,17 @@ The macOS daemon serves control requests on a Unix socket at `~/Library/Applicat
 - A request is one command word and a newline. The reply is the JSON pair `[done, message]`. The socket carries the same commands as the D-Bus interface.
 - A missing socket (`ENOENT`) or one with no listener (`ECONNREFUSED`) means no daemon. Any other failure means the daemon might have handled the request.
 
+## Native shortcuts and Undo
+
+Use the pinned Rune revision's Carbon backend for global Fix, Review and Rewrite shortcuts. Rune registers them on the app thread and releases them when that loop exits. Carbon registration needs neither Accessibility nor Input Monitoring.
+
+Use an active `CGEventTap` for the process that owns the edited field. The tap subscribes to key-down events for the Undo lease. It can suppress one fresh `Cmd+Z` when the field still has focus and core can receive the Undo. It passes through other events and ends when focus loss is observed, the deadline arrives, the stream drops or macOS disables the tap. It never logs key events. If access fails, the app keeps its Undo key. See [the manual Mac checks](../onboarding.md#live-macos-shortcut-and-undo-checks).
+
 ## Planned native work
 
 Native sound playback and target-specific asset pins complete the supporting work.
 
-Use the Accessibility API for Text access, a scoped event tap for key capture, and Keychain for secrets. Use Rune's Carbon shortcuts and nonactivating panels. Keep Accessibility activation scoped to the app that needs it.
+Keep Accessibility activation scoped to the app that needs it. Use Rune's nonactivating panels so the edited app keeps focus.
 
 Keep the password-field, Protected text, and Blocklist guards. Fail closed on secure input. If an editor refuses an Accessibility write, the fallback may send bounded Unicode keystrokes after validating the focus and edit. Skip replacements containing a newline or Return. Keep the clipboard out of every write path.
 

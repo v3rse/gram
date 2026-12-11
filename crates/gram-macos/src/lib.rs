@@ -4,22 +4,28 @@
 //! Accessibility live in [`adapter`], [`offsets`], and `write` (portable and unit-tested
 //! on all targets) backed by native `ApplicationServices` / `Carbon` / `AppKit` FFI on
 //! macOS. Keychain secrets (with host-configured `0600` file fallback) and
-//! `SMAppService.mainApp` login items live in `secrets` and `autostart`. Operations owned
-//! by later macOS tickets (geometry, watch, shortcuts, setup) remain
+//! `SMAppService.mainApp` login items live in `secrets` and `autostart`. The undo key
+//! uses a lease-scoped event tap. Geometry, watch and setup remain
 //! [`PlatformError::Unsupported`].
 
 pub mod adapter;
 #[cfg(any(target_os = "macos", test))]
 mod autostart;
+#[cfg(any(target_os = "macos", test))]
+mod keytap;
 pub mod offsets;
 mod secrets;
+mod shortcuts;
 #[cfg(target_os = "macos")]
 mod sys;
 mod write;
 
+#[cfg(target_os = "macos")]
+use std::sync::{Arc, Mutex};
 use std::{path::PathBuf, time::Instant};
 
 pub use secrets::KEYCHAIN_SERVICE;
+pub use shortcuts::hotkey_policy;
 
 use gram_core::{
     CaughtKey, HotkeyPolicy, Invalidation, PlatformAdapter, Trigger,
@@ -30,15 +36,6 @@ use gram_core::{
     },
 };
 
-/// The macOS shortcut defaults. No chord is reserved until the shortcut backend lands.
-pub fn hotkey_policy() -> HotkeyPolicy {
-    HotkeyPolicy {
-        backend: "macOS",
-        default_chords: ["Ctrl+Alt+.", "Ctrl+Alt+Shift+.", "Ctrl+Alt+,"],
-        reserved: |_| None,
-    }
-}
-
 /// macOS `PlatformAdapter` implementation.
 ///
 /// On non-macOS hosts this type still builds so workspace checks run everywhere, and
@@ -46,7 +43,9 @@ pub fn hotkey_policy() -> HotkeyPolicy {
 #[cfg_attr(not(target_os = "macos"), derive(Default))]
 pub struct MacPlatform {
     #[cfg(target_os = "macos")]
-    inner: adapter::MacAdapter<sys::SysBackend>,
+    inner: Arc<adapter::MacAdapter<sys::SysBackend>>,
+    #[cfg(target_os = "macos")]
+    registered_shortcuts: Mutex<[Option<String>; 3]>,
     secrets_file: Option<PathBuf>,
 }
 
@@ -59,7 +58,8 @@ impl MacPlatform {
     #[cfg(target_os = "macos")]
     pub fn connect() -> PlatformResult<Self> {
         Ok(Self {
-            inner: adapter::MacAdapter::new(sys::SysBackend),
+            inner: Arc::new(adapter::MacAdapter::new(sys::SysBackend)),
+            registered_shortcuts: Mutex::default(),
             secrets_file: None,
         })
     }
@@ -74,6 +74,17 @@ impl MacPlatform {
     pub fn with_secrets_file(mut self, path: Option<PathBuf>) -> Self {
         self.secrets_file = path;
         self
+    }
+
+    /// Record the shortcuts the shell registered, in `Trigger::ALL` order.
+    #[cfg(target_os = "macos")]
+    pub fn set_registered_shortcuts(&self, labels: [Option<String>; 3]) {
+        *self.registered_shortcuts.lock().unwrap() = labels;
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn registered_shortcuts(&self) -> [Option<String>; 3] {
+        self.registered_shortcuts.lock().unwrap().clone()
     }
 
     /// Whether the current process has macOS Accessibility permission (`AXIsProcessTrusted`).
@@ -185,8 +196,22 @@ impl PlatformAdapter for MacPlatform {
         hotkey_policy()
     }
 
-    async fn bind_label(&self, _: Trigger) -> PlatformResult<String> {
-        Err(PlatformError::Unsupported)
+    async fn bind_label(&self, trigger: Trigger) -> PlatformResult<String> {
+        #[cfg(target_os = "macos")]
+        {
+            let index = Trigger::ALL
+                .iter()
+                .position(|&item| item == trigger)
+                .unwrap();
+            self.registered_shortcuts.lock().unwrap()[index]
+                .clone()
+                .ok_or(PlatformError::Unavailable)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = trigger;
+            Err(PlatformError::Unsupported)
+        }
     }
 
     fn undo_label(&self) -> String {
@@ -194,16 +219,37 @@ impl PlatformAdapter for MacPlatform {
     }
 
     async fn can_catch_keys(&self, _: &FieldId) -> PlatformResult<bool> {
+        // Review and Rewrite use this capability for their pre-edit card keys.
+        // Only the post-edit Undo can arm a tap on macOS.
+        #[cfg(target_os = "macos")]
+        return Ok(false);
+        #[cfg(not(target_os = "macos"))]
         Err(PlatformError::Unsupported)
     }
 
     async fn catch_keys(
         &self,
-        _: &FieldId,
-        _: &[CaughtKey],
-        _: Option<Instant>,
+        field: &FieldId,
+        keys: &[CaughtKey],
+        deadline: Option<Instant>,
     ) -> PlatformResult<EventStream<CaughtKey>> {
-        Err(PlatformError::Unsupported)
+        #[cfg(target_os = "macos")]
+        {
+            // Fix requests Escape with Undo. This backend passes Escape through.
+            if !matches!(
+                keys,
+                [CaughtKey::Undo] | [CaughtKey::Undo, CaughtKey::Escape]
+            ) {
+                return Err(PlatformError::Unsupported);
+            }
+            let deadline = deadline.ok_or(PlatformError::Unsupported)?;
+            keytap::native::catch(Arc::clone(&self.inner), field.clone(), deadline).await
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (field, keys, deadline);
+            Err(PlatformError::Unsupported)
+        }
     }
 
     async fn focused_app(&self) -> PlatformResult<Option<AppIdentity>> {

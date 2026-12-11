@@ -273,7 +273,7 @@ pub(super) fn rows(model: &Model, p: Palette) -> Vec<El> {
         footer = footer.child(note("hotkeys-error", error.clone(), p.danger));
     }
     let mut actions = row().gap(8.0).items_center();
-    if pending {
+    if pending && !cfg!(target_os = "macos") {
         actions = actions.child(primary_button(
             p,
             "apply-hotkeys".into(),
@@ -442,6 +442,11 @@ mod tests {
             "nothing applies by itself"
         );
 
+        if cfg!(target_os = "macos") {
+            assert!(rt.find("apply-hotkeys").is_none());
+            assert!(page_text(&rt).contains("Restart gram"));
+            return;
+        }
         click(&mut rt, "apply-hotkeys");
 
         let mut expected = POLICY.defaults();

@@ -85,23 +85,33 @@ Three global shortcuts start the actions: `fix` (Apply-and-undo), `review` and `
 - Case and spaces do not matter. `super+alt+period` reads as `Super+Alt+.`.
 - A chord needs `Super`, `Ctrl` or `Alt` with its key. Function keys are the only exception, within the reserved chords below.
 
-A missing key uses its default. Each shortcut backend has its own defaults and reserved chords, and its platform adapter supplies them. Hyprland is the only backend today:
+A missing key uses its default. Each shortcut backend has its own defaults and reserved chords.
 
-| Action | Hyprland | XDG portal (backend not built yet) | macOS (shortcuts not bound yet) |
+| Action | Hyprland | XDG portal (planned) | macOS |
 | --- | --- | --- | --- |
 | `fix` | `Super+.` | `Ctrl+Alt+.` | `Ctrl+Alt+.` |
 | `review` | `Super+Shift+.` | `Ctrl+Alt+Shift+.` | `Ctrl+Alt+Shift+.` |
 | `rewrite` | `Super+Alt+.` | `Ctrl+Alt+,` | `Ctrl+Alt+,` |
 
-The Hyprland and portal rules are in `crates/gram-linux/src/hotkeys.rs`. The macOS defaults are in `crates/gram-macos/src/lib.rs`, which reserves no chord yet. When the macOS adapter binds shortcuts, it should also reserve `Cmd` with `A`, `C`, `V`, `X`, `Y` or `Z`; `Cmd+S`, `Cmd+W`, `Cmd+Q`, `Cmd+H`, `Cmd+M`, `Cmd+.` (Cancel) and `Cmd+Space`; and the `Esc`, `Tab`, function-key and `Alt+F4` rules below.
+The Hyprland and portal rules are in `crates/gram-linux/src/hotkeys.rs`. The macOS rules are in `crates/gram-macos/src/shortcuts.rs`.
 
 gram refuses these chords on Linux:
 
 - A chord gram cannot bind, such as one with no key or an unknown key name.
 - Chords that apps or the system rely on: `Esc`; `Tab` with `Alt`, `Super` or `Ctrl`; `F1` to `F12` alone; `Alt+F4`; `Ctrl+Alt+Delete` and `Ctrl+Alt+F1` to `F12`; `Ctrl` with `A`, `C`, `V`, `X`, `Y` or `Z`; and `Ctrl+S`, `Ctrl+W` or `Ctrl+Q` without `Shift`.
-- Two actions with the same chord. This includes a value equal to another action's default, such as `fix = "Super+Shift+."`.
 
-An invalid value rejects the whole file, as any other invalid setting does. The daemon keeps the last good settings. Setup binds nothing, rather than falling back to the defaults.
+On macOS, gram reserves these chords and keys:
+
+- `Cmd` with `A`, `C`, `V`, `X`, `Y` or `Z`, with or without `Shift`.
+- `Cmd+S`, `Cmd+W`, `Cmd+Q`, `Cmd+H`, `Cmd+M`, `Cmd+.` (Cancel), and `Cmd+Space` (Spotlight).
+- `Esc`, `Tab` with `Option`, `Cmd` or `Ctrl`, `F1` to `F12` alone, and `Option+F4` with or without `Shift`.
+- `Print` and `F21` through `F24`, which Rune cannot register through Carbon.
+
+Rune registers the chords at startup. Letter, digit, and punctuation shortcuts use physical US key positions. macOS can also refuse a chord already in use.
+
+On either platform, two actions cannot share a chord. This includes a value equal to another action's default.
+
+An invalid value rejects the whole file, as any other invalid setting does. The daemon keeps the last good settings. Linux Setup and macOS startup skip shortcut registration if the file is invalid.
 
 ### Changing a shortcut in Settings
 
@@ -110,6 +120,8 @@ Settings → General shows one row for each action. Press **Change**, then press
 The recorder only sees keys that reach the Settings window. It cannot see a chord the desktop already holds, including gram's own shortcut once it is bound. Use another chord in that case.
 
 Each row says whether your system uses the shortcut: "Active on your system.", "Your system still has … bound.", or "Not set up on your system." If Hyprland does not answer, each row says gram cannot check, and Apply is hidden until it answers.
+
+On macOS, restart gram to register saved shortcuts. If a row still says "Not set up on your system.", choose another chord. The macOS daemon stays disabled until the rest of the focus and geometry work lands.
 
 **Apply to Hyprland** appears when a saved shortcut is not live yet. It rewrites gram's own `~/.config/hypr/gram.lua` and reloads Hyprland (`hyprctl reload`). The click is your consent. gram never edits your own files, such as `hyprland.lua`. Apply refuses, and changes nothing, when:
 

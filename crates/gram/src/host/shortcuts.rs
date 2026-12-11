@@ -4,6 +4,44 @@
 use std::path::Path;
 
 use gram_core::{Chord, Trigger};
+use gram_shell::Shell;
+
+use super::Platform;
+
+/// Register app-owned shortcuts at daemon startup. The return value tells Settings
+/// to refresh the live rows after registration.
+#[cfg(target_os = "macos")]
+pub async fn bind(
+    platform: &Platform,
+    shell: &Shell,
+    fire: impl Fn(Trigger) + Send + Sync + 'static,
+) -> bool {
+    use futures::channel::oneshot;
+
+    // A bad file must never make gram claim the defaults behind the user's back.
+    let Ok(hotkeys) = crate::config::hotkey_source(crate::config::default_path())() else {
+        return false;
+    };
+    let (registered, labels) = oneshot::channel();
+    shell.register_shortcuts(hotkeys, fire, move |result| {
+        let _ = registered.send(result);
+    });
+    let Ok(labels) = labels.await else {
+        return false;
+    };
+    platform.set_registered_shortcuts(labels);
+    true
+}
+
+/// Hyprland owns the registrations on Linux.
+#[cfg(target_os = "linux")]
+pub async fn bind(
+    _platform: &Platform,
+    _shell: &Shell,
+    _fire: impl Fn(Trigger) + Send + Sync + 'static,
+) -> bool {
+    false
+}
 
 /// A Hyprland Lua bind using the resolved absolute path to `gram`.
 #[cfg(target_os = "linux")]

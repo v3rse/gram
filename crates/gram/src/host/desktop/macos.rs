@@ -1,6 +1,6 @@
 //! The macOS desktop. Control requests use a private Unix socket. `MacPlatform::connect`
 //! provides focus, app identity, secure-field detection, text read, and guarded replace;
-//! `gram daemon` stays refused until geometry (#36) and shortcuts (#38) land (ADR 0006).
+//! `gram daemon` stays refused while geometry and focus watch are pending (ADR 0006).
 
 use std::{
     ffi::OsString,
@@ -40,7 +40,7 @@ impl Desktop {
     }
 
     pub async fn key_labels(&self) -> PlatformResult<[Option<String>; 3]> {
-        Err(PlatformError::Unsupported)
+        Ok(self.platform.registered_shortcuts())
     }
 
     pub async fn focus_own_window(&self) {}
