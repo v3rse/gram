@@ -9,15 +9,29 @@
 use std::{
     ffi::c_void,
     ptr::{self, NonNull},
+    sync::{Mutex, mpsc},
+    time::Duration,
 };
 
-use objc2::rc::autoreleasepool;
-use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication, NSWorkspace};
+use dispatch2::DispatchQueue;
+use gram_core::platform::ScreenRect;
+use objc2::{MainThreadMarker, rc::autoreleasepool};
+use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication, NSScreen, NSWorkspace};
 use objc2_core_foundation::{
-    CFBoolean, CFGetTypeID, CFRange, CFRetained, CFString, CFType, CFTypeID,
+    CFBoolean, CFDictionary, CFGetTypeID, CFNumber, CFRange, CFRetained, CFString, CFType,
+    CFTypeID, CGPoint, CGRect, CGSize,
 };
+use objc2_core_graphics::{
+    CGDirectDisplayID, CGDisplayBounds, CGGetActiveDisplayList, CGMainDisplayID,
+    CGRectMakeWithDictionaryRepresentation, CGWindowListCopyWindowInfo, CGWindowListOption,
+    kCGNullWindowID, kCGWindowBounds, kCGWindowLayer, kCGWindowOwnerPID,
+};
+use objc2_foundation::NSRect;
 
-use crate::adapter::{AttrResult, AxBackend, RunningApp, Utf16Range};
+use crate::{
+    adapter::{AttrResult, AxBackend, RunningApp, Utf16Range},
+    geometry::{AppKitScreen, Displays},
+};
 
 type AXError = i32;
 type AXValueType = u32;
@@ -28,7 +42,14 @@ const K_AX_ERROR_NOT_IMPLEMENTED: AXError = -25208;
 const K_AX_ERROR_API_DISABLED: AXError = -25211;
 const K_AX_ERROR_NO_VALUE: AXError = -25212;
 
+const K_AX_VALUE_TYPE_CG_POINT: AXValueType = 1;
+const K_AX_VALUE_TYPE_CG_SIZE: AXValueType = 2;
+const K_AX_VALUE_TYPE_CG_RECT: AXValueType = 3;
 const K_AX_VALUE_TYPE_CF_RANGE: AXValueType = 4;
+
+/// How long a lookup off the main thread waits for AppKit's screen list before it uses the
+/// last one it saw, or Core Graphics' frames without the menu bar and the Dock.
+const SCREENS_TIMEOUT: Duration = Duration::from_millis(250);
 
 /// Bound per-element Accessibility IPC so a hung application cannot stall the daemon.
 const AX_IPC_TIMEOUT_SECS: f32 = 1.0;
@@ -49,6 +70,12 @@ unsafe extern "C" {
         element: *const CFType,
         attribute: *const CFString,
         settable: *mut u8,
+    ) -> AXError;
+    fn AXUIElementCopyParameterizedAttributeValue(
+        element: *const CFType,
+        attribute: *const CFString,
+        parameter: *const CFType,
+        value: *mut *mut CFType,
     ) -> AXError;
     fn AXUIElementSetAttributeValue(
         element: *const CFType,
@@ -111,6 +138,26 @@ impl AxElement {
         Some(Self(cf))
     }
 
+    /// Wrap an element that Accessibility lends to a callback. The handle is shared with
+    /// the framework, so its messaging timeout is left alone; the watch only compares it.
+    pub(crate) fn from_borrowed(raw: *const CFType) -> Option<Self> {
+        let nn = NonNull::new(raw.cast_mut())?;
+        // SAFETY: `nn` is a live `CFTypeRef` lent for the duration of the callback;
+        // `CFRetained::retain` adds the +1 that this wrapper releases on drop.
+        let cf = unsafe { CFRetained::retain(nn) };
+        // SAFETY: `AXUIElementGetTypeID` is a pure runtime type-ID lookup with no preconditions.
+        let expected_type_id = unsafe { AXUIElementGetTypeID() };
+        (CFGetTypeID(Some(&cf)) == expected_type_id).then_some(Self(cf))
+    }
+
+    pub(crate) fn application(pid: libc::pid_t) -> Option<Self> {
+        Self::for_application(pid)
+    }
+
+    pub(crate) fn as_raw(&self) -> *const CFType {
+        self.as_ptr()
+    }
+
     fn copy_attribute(&self, name: &'static str) -> AttrResult<CFRetained<CFType>> {
         let attr = CFString::from_static_str(name);
         let mut raw: *mut CFType = ptr::null_mut();
@@ -140,6 +187,38 @@ impl AxElement {
             _ => AttrResult::Error,
         }
     }
+    fn copy_parameterized(
+        &self,
+        name: &'static str,
+        parameter: &CFType,
+    ) -> AttrResult<CFRetained<CFType>> {
+        let attr = CFString::from_static_str(name);
+        let mut raw: *mut CFType = ptr::null_mut();
+        // SAFETY: `self.as_ptr()` is a valid retained `AXUIElementRef`, `attr` and
+        // `parameter` stay alive for the entire call, and `raw` is an initialized stack
+        // out-pointer. The parameter is borrowed, not consumed.
+        let err = unsafe {
+            AXUIElementCopyParameterizedAttributeValue(
+                self.as_ptr(),
+                CFRetained::as_ptr(&attr).as_ptr(),
+                ptr::from_ref(parameter),
+                &mut raw,
+            )
+        };
+        match err {
+            K_AX_ERROR_SUCCESS => match NonNull::new(raw) {
+                // SAFETY: Copy rule: +1 ownership of a non-null `CFTypeRef` on success.
+                Some(nn) => AttrResult::Value(unsafe { CFRetained::from_raw(nn) }),
+                None => AttrResult::Missing,
+            },
+            K_AX_ERROR_API_DISABLED => AttrResult::Denied,
+            K_AX_ERROR_NO_VALUE | K_AX_ERROR_ATTRIBUTE_UNSUPPORTED | K_AX_ERROR_NOT_IMPLEMENTED => {
+                AttrResult::Missing
+            }
+            _ => AttrResult::Error,
+        }
+    }
+
     fn is_attribute_settable(&self, name: &'static str) -> AttrResult<bool> {
         let attr = CFString::from_static_str(name);
         let mut settable: u8 = 0;
@@ -183,6 +262,187 @@ impl AxElement {
             }
             _ => AttrResult::Error,
         }
+    }
+}
+
+/// Read a typed `AXValue` (`CGPoint`, `CGSize`, `CGRect`, `CFRange`) into `out`.
+fn ax_value<T>(cf: &CFType, value_type: AXValueType, mut out: T) -> Option<T> {
+    // SAFETY: `AXValueGetTypeID` is a pure runtime type-ID lookup.
+    if CFGetTypeID(Some(cf)) != unsafe { AXValueGetTypeID() } {
+        return None;
+    }
+    let ptr = ptr::from_ref(cf);
+    // SAFETY: `cf` is a verified `AXValueRef`.
+    if unsafe { AXValueGetType(ptr) } != value_type {
+        return None;
+    }
+    // SAFETY: `ptr` is an `AXValueRef` of `value_type`, and every caller passes the C type
+    // that `value_type` names, so `out` is properly sized, aligned and writable.
+    let ok = unsafe { AXValueGetValue(ptr, value_type, ptr::from_mut(&mut out).cast()) };
+    (ok != 0).then_some(out)
+}
+
+fn attr_value<T>(
+    result: AttrResult<CFRetained<CFType>>,
+    value_type: AXValueType,
+    zero: T,
+) -> AttrResult<T> {
+    match result {
+        AttrResult::Value(cf) => match ax_value(&cf, value_type, zero) {
+            Some(value) => AttrResult::Value(value),
+            None => AttrResult::Error,
+        },
+        AttrResult::Missing => AttrResult::Missing,
+        AttrResult::Denied => AttrResult::Denied,
+        AttrResult::Error => AttrResult::Error,
+    }
+}
+
+fn screen_rect(rect: CGRect) -> ScreenRect {
+    ScreenRect {
+        x: rect.origin.x,
+        y: rect.origin.y,
+        width: rect.size.width,
+        height: rect.size.height,
+    }
+}
+
+fn zero_rect() -> CGRect {
+    CGRect {
+        origin: CGPoint { x: 0.0, y: 0.0 },
+        size: CGSize {
+            width: 0.0,
+            height: 0.0,
+        },
+    }
+}
+
+/// A number from a window-server dictionary.
+///
+/// # Safety
+///
+/// `dict` must be a dictionary from `CGWindowListCopyWindowInfo`.
+unsafe fn dict_number(dict: &CFDictionary, key: &CFString) -> Option<i64> {
+    // SAFETY: the window list's dictionaries map `CFString` keys to CF objects; the value
+    // is borrowed (Get rule) and only used while `dict` is alive.
+    let value = unsafe { dict.value(ptr::from_ref(key).cast()) }.cast::<CFType>();
+    // SAFETY: a non-null value from the dictionary is a live `CFTypeRef`.
+    let value = unsafe { value.as_ref() }?;
+    value.downcast_ref::<CFNumber>()?.as_i64()
+}
+
+/// The first normal (layer 0) on-screen window of `pid`, front to back.
+fn window_server_bounds(pid: i32) -> Option<ScreenRect> {
+    let options =
+        CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements;
+    let windows = CGWindowListCopyWindowInfo(options, kCGNullWindowID)?;
+    // SAFETY: the `kCGWindow*` keys are immutable framework constants.
+    let (owner_key, layer_key, bounds_key) =
+        unsafe { (kCGWindowOwnerPID, kCGWindowLayer, kCGWindowBounds) };
+    (0..windows.count()).find_map(|index| {
+        // SAFETY: `index` is below the array's count. Each value is a `CFDictionary`
+        // borrowed from `windows`, which outlives this closure.
+        let dict = unsafe { windows.value_at_index(index) }.cast::<CFType>();
+        // SAFETY: a non-null array value is a live `CFTypeRef`.
+        let dict = unsafe { dict.as_ref() }?.downcast_ref::<CFDictionary>()?;
+        // SAFETY: `dict` comes from `CGWindowListCopyWindowInfo`.
+        let owner = unsafe { dict_number(dict, owner_key) }?;
+        // SAFETY: as above.
+        let layer = unsafe { dict_number(dict, layer_key) }?;
+        if owner != i64::from(pid) || layer != 0 {
+            return None;
+        }
+        // SAFETY: `kCGWindowBounds` maps to a borrowed `CFDictionary` describing a rect.
+        let bounds = unsafe { dict.value(ptr::from_ref(bounds_key).cast()) }.cast::<CFType>();
+        // SAFETY: a non-null value is a live `CFTypeRef`.
+        let bounds = unsafe { bounds.as_ref() }?.downcast_ref::<CFDictionary>()?;
+        let mut rect = zero_rect();
+        // SAFETY: `bounds` is a rect dictionary and `rect` is writable `CGRect` storage.
+        unsafe { CGRectMakeWithDictionaryRepresentation(Some(bounds), &mut rect) }
+            .then(|| screen_rect(rect))
+    })
+}
+
+fn appkit_rect(rect: NSRect) -> [f64; 4] {
+    [
+        rect.origin.x,
+        rect.origin.y,
+        rect.size.width,
+        rect.size.height,
+    ]
+}
+
+/// `NSScreen.screens` and the index of `NSScreen.mainScreen`. AppKit, so main thread only.
+fn appkit_screens(mtm: MainThreadMarker) -> Option<Displays> {
+    autoreleasepool(|_| {
+        let screens = NSScreen::screens(mtm);
+        let main = NSScreen::mainScreen(mtm).map(|main| main.frame());
+        let raw: Vec<AppKitScreen> = screens
+            .iter()
+            .map(|screen| AppKitScreen {
+                frame: appkit_rect(screen.frame()),
+                visible_frame: appkit_rect(screen.visibleFrame()),
+            })
+            .collect();
+        let focused = main.and_then(|main| {
+            screens
+                .iter()
+                .position(|screen| appkit_rect(screen.frame()) == appkit_rect(main))
+        });
+        Displays::from_appkit(&raw, focused)
+    })
+}
+
+/// Core Graphics frames, main display first. Thread-safe, but blind to the menu bar and
+/// the Dock.
+fn core_graphics_screens() -> Option<Displays> {
+    let mut ids: [CGDirectDisplayID; 16] = [0; 16];
+    let mut count: u32 = 0;
+    // SAFETY: `ids` holds 16 writable display IDs and `count` is a writable `u32`.
+    let error = unsafe { CGGetActiveDisplayList(16, ids.as_mut_ptr(), &mut count) };
+    if error.0 != 0 {
+        return None;
+    }
+    let main = CGMainDisplayID();
+    let mut ids = ids[..(count as usize).min(16)].to_vec();
+    ids.sort_by_key(|id| *id != main);
+    let frames: Vec<ScreenRect> = ids
+        .into_iter()
+        .map(|id| screen_rect(CGDisplayBounds(id)))
+        .collect();
+    Displays::from_frames(&frames)
+}
+
+/// The last AppKit screen list, for lookups made while the main thread is busy.
+static LAST_SCREENS: Mutex<Option<Displays>> = Mutex::new(None);
+
+/// AppKit's screens, read on the main thread. Off it, ask the main queue and wait up to
+/// [`SCREENS_TIMEOUT`], so a busy or absent main run loop (a headless test) never hangs
+/// the caller; then use the last list seen, then Core Graphics.
+fn current_screens() -> Option<Displays> {
+    let remember = |displays: Option<Displays>| {
+        if let Some(displays) = &displays {
+            *LAST_SCREENS.lock().unwrap_or_else(|e| e.into_inner()) = Some(displays.clone());
+        }
+        displays
+    };
+    if let Some(mtm) = MainThreadMarker::new() {
+        return remember(appkit_screens(mtm)).or_else(core_graphics_screens);
+    }
+    let (sender, receiver) = mpsc::sync_channel(1);
+    DispatchQueue::main().exec_async(move || {
+        if let Some(mtm) = MainThreadMarker::new() {
+            // The caller may have given up; a closed channel is fine.
+            let _ = sender.send(appkit_screens(mtm));
+        }
+    });
+    match receiver.recv_timeout(SCREENS_TIMEOUT) {
+        Ok(Some(displays)) => remember(Some(displays)),
+        Ok(None) | Err(_) => LAST_SCREENS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .or_else(core_graphics_screens),
     }
 }
 
@@ -435,5 +695,81 @@ impl AxBackend for SysBackend {
     fn set_value_string(&self, element: &AxElement, text: &str) -> AttrResult<()> {
         let value = CFString::from_str(text);
         element.set_attribute("AXValue", value.as_ref())
+    }
+
+    fn frame(&self, element: &AxElement) -> AttrResult<ScreenRect> {
+        let origin = attr_value(
+            element.copy_attribute("AXPosition"),
+            K_AX_VALUE_TYPE_CG_POINT,
+            CGPoint { x: 0.0, y: 0.0 },
+        );
+        let size = attr_value(
+            element.copy_attribute("AXSize"),
+            K_AX_VALUE_TYPE_CG_SIZE,
+            CGSize {
+                width: 0.0,
+                height: 0.0,
+            },
+        );
+        match (origin, size) {
+            (AttrResult::Value(origin), AttrResult::Value(size)) => {
+                AttrResult::Value(screen_rect(CGRect { origin, size }))
+            }
+            (AttrResult::Denied, _) | (_, AttrResult::Denied) => AttrResult::Denied,
+            (AttrResult::Error, _) | (_, AttrResult::Error) => AttrResult::Error,
+            _ => AttrResult::Missing,
+        }
+    }
+
+    fn window(&self, element: &AxElement) -> AttrResult<AxElement> {
+        match element.copy_attribute("AXWindow") {
+            AttrResult::Value(cf) => match AxElement::from_cf_retained(cf) {
+                Some(window) => AttrResult::Value(window),
+                None => AttrResult::Error,
+            },
+            AttrResult::Missing => AttrResult::Missing,
+            AttrResult::Denied => AttrResult::Denied,
+            AttrResult::Error => AttrResult::Error,
+        }
+    }
+
+    fn bounds_for_range(&self, element: &AxElement, range: Utf16Range) -> AttrResult<ScreenRect> {
+        if range.location < 0 || range.length < 0 {
+            return AttrResult::Error;
+        }
+        let cf_range = CFRange {
+            location: range.location,
+            length: range.length,
+        };
+        // SAFETY: as in `set_selected_text_range`: a +1 `AXValueRef` or null.
+        let raw = unsafe {
+            AXValueCreate(
+                K_AX_VALUE_TYPE_CF_RANGE,
+                ptr::from_ref(&cf_range).cast::<c_void>(),
+            )
+        };
+        let Some(nn) = NonNull::new(raw) else {
+            return AttrResult::Error;
+        };
+        // SAFETY: `nn` is owned with +1 from `AXValueCreate`; released on drop.
+        let parameter = unsafe { CFRetained::from_raw(nn) };
+        match attr_value(
+            element.copy_parameterized("AXBoundsForRange", &parameter),
+            K_AX_VALUE_TYPE_CG_RECT,
+            zero_rect(),
+        ) {
+            AttrResult::Value(rect) => AttrResult::Value(screen_rect(rect)),
+            AttrResult::Missing => AttrResult::Missing,
+            AttrResult::Denied => AttrResult::Denied,
+            AttrResult::Error => AttrResult::Error,
+        }
+    }
+
+    fn front_window_bounds(&self, pid: i32) -> Option<ScreenRect> {
+        window_server_bounds(pid)
+    }
+
+    fn displays(&self) -> Option<Displays> {
+        current_screens()
     }
 }

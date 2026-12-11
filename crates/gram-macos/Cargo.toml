@@ -6,33 +6,51 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+futures = { version = "0.3.32", default-features = false, features = ["std"] }
 gram-core.workspace = true
 serde_json = "1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "0.10.1"
 core-foundation-sys = "0.8.7"
+dispatch2 = { version = "0.3.1", default-features = false, features = ["std"] }
 libc = "0.2"
 objc2 = { version = "0.6", default-features = false, features = ["std"] }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "std",
     "libc",
+    "objc2-core-foundation",
     "NSRunningApplication",
+    "NSScreen",
     "NSWorkspace",
 ] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = [
     "std",
+    "CFArray",
     "CFBase",
+    "CFCGTypes",
+    "CFDate",
+    "CFDictionary",
     "CFNumber",
+    "CFRunLoop",
     "CFString",
+] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "CGDirectDisplay",
+    "CGError",
+    "CGGeometry",
+    "CGWindow",
 ] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "std",
     "NSArray",
     "NSEnumerator",
     "NSError",
+    "NSGeometry",
     "NSString",
     "NSURL",
+    "objc2-core-foundation",
 ] }
 objc2-service-management = { version = "0.3.2", default-features = false, features = ["std", "SMAppService", "SMErrors", "objc2", "objc2-foundation"] }
 security-framework = "3.7.0"
@@ -52,6 +70,7 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "NSGraphics",
     "NSResponder",
     "NSRunningApplication",
+    "NSScreen",
     "NSSecureTextField",
     "NSText",
     "NSTextField",
