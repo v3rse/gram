@@ -224,3 +224,28 @@ fn plays_through_pipewire() {
         output.play(sounds::wav(sound));
     }
 }
+
+/// Plays each sound once through `AVAudioPlayer`. Manual check on macOS, ignored by default:
+/// `cargo test -p gram --test sounds -- --ignored`. It is audible, so do not loop it.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "plays through the speakers"]
+fn plays_through_coreaudio() {
+    let mut output = gram::host::sounds::output(gram_core::logline::DiagnosticLog::default());
+    for sound in ALL {
+        output.play(sounds::wav(sound));
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_output_handles_playback_without_hanging() {
+    let mut output = gram::host::sounds::output(gram_core::logline::DiagnosticLog::default());
+    let started = Instant::now();
+    output.play(sounds::wav(Sound::Start));
+    assert!(
+        started.elapsed() <= sounds::PLAY_LIMIT + Duration::from_secs(1),
+        "{:?}",
+        started.elapsed()
+    );
+}

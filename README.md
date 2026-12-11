@@ -127,7 +127,7 @@ crates/
 ├── gram/           # CLI and daemon (src/bin/gram), cfg-selected host seam (src/host), config watcher, providers (local llama-server, OpenAI, Anthropic, OpenCode), setup & report
 ├── gram-core/      # Platform-free state machine, CorrectionPipeline, Protected text guards, Review/Rewrite/Always-on logic, PlatformAdapter trait
 ├── gram-linux/     # Linux PlatformAdapter: AT-SPI2 Text access, Chromium/Electron support, dynamic app launcher setup, Hyprland geometry, fcitx5 D-Bus bridge, keyring, setup
-├── gram-macos/     # Offline macOS PlatformAdapter: NSWorkspace app identity, AXUIElement focus/read, secure-field guards, UTF-16 offsets (writes/geometry/shortcuts pending)
+├── gram-macos/     # macOS PlatformAdapter: NSWorkspace app identity, AXUIElement focus/read, secure-field guards, UTF-16 offsets, Keychain/file secrets, SMAppService login item (writes/geometry/shortcuts pending)
 ├── gram-shell/     # Rune field-edge surfaces (status orb, Review/Rewrite/change cards) and Settings window
 └── gram-spelling/  # Harper spelling and bundled word-frequency data
 addon/              # Thin C++17 fcitx5 module that reports focused input context and catches requested keys over D-Bus

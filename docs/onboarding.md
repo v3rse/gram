@@ -68,7 +68,7 @@ gram/
 │   ├── gram/                  # Main binary: CLI, daemon, config, providers, setup, report, reset
 │   ├── gram-core/             # Platform-free state machine, pipelines, guards, traits, test fakes
 │   ├── gram-linux/            # Linux PlatformAdapter (AT-SPI2, Hyprland, Chromium/Electron, fcitx5, secrets)
-│   ├── gram-macos/            # macOS PlatformAdapter (macOS 14+ arm64; focus, app identity, AX read, secure fields, UTF-16 offsets)
+│   ├── gram-macos/            # macOS PlatformAdapter (macOS 14+ arm64; AX focus/read, Keychain/file secrets, SMAppService login item)
 │   ├── gram-shell/            # Rune UI: floating field-edge surfaces + Settings window
 │   └── gram-spelling/         # Harper spelling + bundled word-frequency data
 ├── addon/                     # C++17 fcitx5 module (CMake + Ninja)
@@ -119,7 +119,13 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 PATH="$(brew --prefix openssl@3)/bin:$PATH" cargo test --workspace --locked
 ```
 
-Run these commands directly on macOS. On macOS, `gram-shell` enables Rune's `metal-backend` feature. The tests cover the workspace, the CLI (`macos_cli`), the CLI talking to the daemon's control socket including `Desktop::connect` / `Desktop::serve_control` (`macos_control`), `gram-macos` workspace identity and Accessibility checks (`macos_ax`, plus portable UTF-16 offset, role-classification, and privacy tests that also run on Linux), per-target asset pins, `kqueue` `llama-server` supervision (`local_model`), and `gram-shell`'s coordinate-conversion, placement, key-label, and Settings UI tests. When `AXIsProcessTrusted()` is false or a headless runner (such as GitHub's `macos-15` runner) cannot activate the AppKit fixture (`examples/ax_fixture.rs`) window, the fixture test in `macos_ax` skips with an explicit notice instead of failing. The socket transport's own tests (`host::control::socket`) and `gram-shell`'s portable coordinate/string tests also run on Linux. Live overlay and AppKit Accessibility checks require a real Mac with an interactive desktop session and Accessibility permission granted. The fcitx5 add-on and release signature fixture script are Linux checks.
+Run these commands directly on macOS. On macOS, `gram-shell` enables Rune's `metal-backend` feature. The tests cover the workspace, the CLI (`macos_cli`), the CLI talking to the daemon's control socket including `Desktop::connect` / `Desktop::serve_control` (`macos_control`), `gram-macos` workspace identity and Accessibility checks (`macos_ax`, plus portable UTF-16 offset, role-classification, privacy, Keychain/file fallback, and autostart tests that also run on Linux), Keychain store/read/update/delete (when the runner has an unlocked login keychain, otherwise skipped), `SMAppService.mainApp` status querying, `AVAudioPlayer` WAV decoding/initialization, per-target asset pins, `kqueue` `llama-server` supervision (`local_model`), and `gram-shell`'s coordinate-conversion, placement, key-label, and Settings UI tests. When `AXIsProcessTrusted()` is false or a headless runner (such as GitHub's `macos-15` runner) cannot activate the AppKit fixture (`examples/ax_fixture.rs`) window, the fixture test in `macos_ax` skips with an explicit notice instead of failing. The socket transport's own tests (`host::control::socket`) and `gram-shell`'s portable coordinate/string tests also run on Linux. Live overlay and AppKit Accessibility checks require a real Mac with an interactive desktop session and Accessibility permission granted. The fcitx5 add-on and release signature fixture script are Linux checks.
+
+**Checks that require a real Mac (beyond headless `macos-15` CI):**
+
+1. **Audible sound playback:** Run `cargo test -p gram --test sounds -- --ignored plays_through_coreaudio` on a Mac with speakers/headphones and confirm Start, Done, and Error chimes play cleanly in order.
+2. **Bundled `SMAppService` login item register/unregister:** Build `target/macos-dev/gram.app` with `scripts/mac-dev.sh`, check `sfltool dumpbtm`, verify `gram` can register/unregister via `SMAppService.mainApp` inside the signed `.app` bundle, confirm **System Settings → General → Login Items** reflects the toggle without launching `gram` immediately, and remove the test item afterwards.
+3. **Locked Keychain / GUI unlock prompt:** With the login keychain locked in **Keychain Access**, verify `read_secret` / `store_secret` prompts or returns `KeyringLocked` without falling back to `~/.config/gram/secrets`, and verify the item created under service `io.github.v3rse.gram` stays readable across rebuilds signed with the `gram Dev` certificate.
 
 ### macOS dev bundle and signing
 
