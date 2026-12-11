@@ -1,7 +1,9 @@
 use std::{fs, path::PathBuf, time::Instant};
 
 use futures::TryStreamExt;
-use gram_core::engines::proofbird::Proofbird;
+use gram_core::{
+    CorrectionEngine, CorrectionError, CorrectionPipeline, Corrector, engines::proofbird::Proofbird,
+};
 use gram_spelling::SpellingCorrector;
 use serde_json::Value;
 
