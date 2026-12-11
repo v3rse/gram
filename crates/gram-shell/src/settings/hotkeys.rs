@@ -552,7 +552,12 @@ mod tests {
 
         let text = page_text(&runtime(model));
 
-        assert!(text.contains("press Ctrl+Alt+G to fix"), "{text}");
+        let expected = if cfg!(target_os = "macos") {
+            "press Ctrl+Option+G to fix"
+        } else {
+            "press Ctrl+Alt+G to fix"
+        };
+        assert!(text.contains(expected), "{text}");
         assert!(!text.contains("Super+."), "{text}");
     }
 }

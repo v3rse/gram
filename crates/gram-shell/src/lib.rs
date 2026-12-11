@@ -382,7 +382,7 @@ pub fn outcome_placement(state: &SurfaceState) -> Option<SurfacePlacement> {
 
 /// Use the placement gram already has, or the bottom of the primary display
 /// when a notice has no window to anchor to.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 fn notice_placement(
     placement: Option<SurfacePlacement>,
     label: &str,
@@ -434,7 +434,7 @@ struct Layout {
 
 impl Layout {
     /// The canvas that holds the surfaces, and `backdrop` when there is one.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     fn from_placement(
         placement: SurfacePlacement,
         card: Option<ScreenRect>,
