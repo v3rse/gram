@@ -692,9 +692,11 @@ impl ConfigWatcher {
 /// Wakes whenever something may have changed the file, without polling.
 ///
 /// The folder is watched, not the file, so an editor that saves by replacing the file is seen.
-/// A wake follows a finished write or rename (on macOS, a short quiet spell), so half a file is
-/// not read. A wake does not say what changed: pass it to [`ConfigWatcher::poll`], which compares content. One wake comes
-/// first, to read the file as it is now.
+/// On Linux a wake follows a finished write or rename, so half a file is never read. On macOS
+/// it follows a short quiet spell, so a writer that pauses longer can be read half way; its
+/// next write wakes the reader again. A wake does not say what changed: pass it to
+/// [`ConfigWatcher::poll`], which compares content. One wake comes first, to read the file as
+/// it is now.
 pub fn file_events(path: &Path) -> mpsc::UnboundedReceiver<()> {
     let (wakes, receiver) = mpsc::unbounded();
     let _ = wakes.unbounded_send(());

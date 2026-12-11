@@ -861,9 +861,11 @@ mod hotkeys {
         let path = dir("hotkey-reset-invalid").join("config.toml");
         fs::write(
             &path,
-            "[hotkeys]\nfix = \"Ctrl+C\"\n[general]\nsounds = false\n",
+            "[hotkeys]\nfix = \"Super+Alt+k\"\nreview = \"Super+Alt+k\"\n[general]\nsounds = false\n",
         )
         .unwrap();
+
+        assert!(config::load(&path).is_err());
 
         config::save(&path, SettingsChange::ResetHotkeys).unwrap();
 
