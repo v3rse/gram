@@ -10,8 +10,9 @@
 //! - [`supported`], [`start_daemon`], [`run_command`], [`DAEMON_UNREACHABLE`] and
 //!   [`SETTINGS_START_FAILED`].
 //!
-//! Linux serves control requests over the session bus. macOS returns `Unsupported` before
-//! it touches the shell or user data until its native pieces land (ADR 0006).
+//! Linux serves control requests over the session bus, macOS over a private Unix socket.
+//! macOS refuses the commands whose native pieces have not landed before it touches the shell
+//! or user data (ADR 0006).
 //!
 //! [`PlatformAdapter`]: gram_core::PlatformAdapter
 
@@ -37,7 +38,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn linux_runs_desktop_commands_and_leaves_the_shared_ones_to_the_cli() {
-        assert!(supported().is_ok());
+        assert!(supported(&args(&["daemon"])).is_ok());
         for shared in [
             &["mute"][..],
             &["daemon"],
@@ -50,11 +51,13 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[tokio::test]
-    async fn macos_refuses_desktop_commands_before_it_connects() {
+    async fn macos_refuses_unfinished_commands_before_it_connects() {
         assert_eq!(
-            supported().unwrap_err(),
+            supported(&args(&["daemon"])).unwrap_err(),
             "gram desktop on macOS: Operation unavailable here"
         );
+        assert!(supported(&args(&["trigger", "fix"])).is_ok());
+        assert!(supported(&args(&[])).is_ok());
         assert!(Desktop::connect().await.is_err());
         assert!(!start_daemon().await);
         assert!(run_command(&args(&["setup", "--yes"])).await.is_none());

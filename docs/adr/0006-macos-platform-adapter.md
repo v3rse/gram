@@ -8,15 +8,26 @@
 
 Build one `gram` executable per target from the same Rust workspace. Share the product flows in `gram-core` and the Rune surfaces and Settings window in `gram-shell`. Select the host module and the `PlatformAdapter` at compile time. Put the macOS adapter in the offline `gram-macos` crate.
 
-Target macOS 14 and later on Apple Silicon. The first implementation adds an adapter stub and CI on the arm64 `macos-15` runner. The stub returns `Unsupported` for native operations. The developer binary can print the version and license notices and verify signatures. Desktop commands fail before starting the shell or accessing user data.
+Target macOS 14 and later on Apple Silicon. The first implementation adds an adapter stub and CI on the arm64 `macos-15` runner. The stub returns `Unsupported` for native operations. The developer binary can print the version and license notices and verify signatures. A command that needs a missing native piece (`daemon`, `setup`, `doctor`, `report`, `reset`, `install-correction-assets`) fails before starting the shell or accessing user data. `trigger`, `settings` and `mute` talk to the control socket; with no daemon, `mute` edits `config.toml`.
 
 Shared code stays free of `cfg` forks. Everything that differs per desktop lives in the `host` module, where each file has a portable part and a part selected by `cfg` with the same items on both targets. The daemon reaches the desktop only through `host::desktop` (the control connection, key labels, the Setup page and the add-on check) and the other `host` modules (sounds, child processes, shortcuts, paths and the tray). Linux-only library modules (Omarchy Setup, `gram report` and `gram reset`) are compiled out on macOS and are called only from the Linux host.
 
-The host module resolves the config path under `~/.config/gram`, persistent data under `~/Library/Application Support/gram`, and logs under `~/Library/Logs/gram`. It takes the macOS runtime base from an absolute `$TMPDIR`. The control handler receives typed requests independently of the transport. Linux uses the existing `org.gram.Gram` D-Bus service.
+The host module resolves the config path under `~/.config/gram`, persistent data under `~/Library/Application Support/gram`, and logs under `~/Library/Logs/gram`. It takes the macOS runtime base for the `llama-server` socket from an absolute `$TMPDIR`. The control handler receives typed requests independently of the transport. Linux uses the existing `org.gram.Gram` D-Bus service.
+
+## Control socket
+
+The macOS daemon serves control requests on a Unix socket at `~/Library/Application Support/gram/run/control.sock`.
+
+- The `run` folder has mode `0700` and the socket mode `0600`. The daemon refuses a folder that is a symlink or belongs to another user.
+- The folder does not come from `$TMPDIR`, which can differ between the login item and a terminal. The per-user folder from `confstr(_CS_DARWIN_USER_TEMP_DIR)` was the other choice; macOS cleans old files out of it, which could remove the socket of a long-running daemon.
+- The full path must be shorter than 104 bytes, the size of a macOS socket address. A longer home folder path makes the daemon fail with a message.
+- A lock on `control.lock` in the same folder lets only one daemon listen. The next daemon replaces a socket that a crash left behind.
+- A request is one command word and a newline. The reply is the JSON pair `[done, message]`. The socket carries the same commands as the D-Bus interface.
+- A missing socket (`ENOENT`) or one with no listener (`ECONNREFUSED`) means no daemon. Any other failure means the daemon might have handled the request.
 
 ## Planned native work
 
-The macOS daemon will serve control requests over a mode-`0600` Unix socket in a private user directory. The full path must fit the macOS Unix socket address limit. A portable config watcher will handle atomic saves. Native sound playback, `llama-server` supervision, and target-specific asset pins complete the supporting work.
+Native sound playback and target-specific asset pins complete the supporting work.
 
 Use the Accessibility API for Text access, a scoped event tap for key capture, and Keychain for secrets. Use Rune's Carbon shortcuts and nonactivating panels. Keep Accessibility activation scoped to the app that needs it.
 
