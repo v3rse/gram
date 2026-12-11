@@ -694,6 +694,9 @@ mod tests {
         assert!(!unpinned.verify_runtime());
         let events: Vec<_> = unpinned.download().collect().await;
         assert_eq!(events, [Err(DownloadError::Failed)]);
+        let hub = super::super::download::DownloadHub::default();
+        let hub_events: Vec<_> = hub.stream(&unpinned).collect().await;
+        assert_eq!(hub_events, [Err(DownloadError::Failed)]);
         assert!(!dir.path().join("rewrite").exists());
     }
 }
