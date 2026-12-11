@@ -74,8 +74,8 @@ gram/
 ├── addon/                     # C++17 fcitx5 module (CMake + Ninja)
 ├── assets/                    # App and tray SVGs, hicolor PNGs, and gram.icns
 ├── data/                      # systemd user unit, .desktop file, fcitx5 addon descriptor template
-├── packaging/                 # Distro packaging recipes (Arch Linux PKGBUILD)
-├── scripts/                   # Release bundler, installer, signing, and private-session check scripts
+├── packaging/                 # Distro and platform packaging (Arch PKGBUILD, macOS Info.plist)
+├── scripts/                   # Release and macOS dev bundlers, installer, signing, and check scripts
 └── docs/                      # Architecture, ADRs, subsystem specs, diagrams, acceptance checklist
 ```
 
@@ -120,6 +120,38 @@ PATH="$(brew --prefix openssl@3)/bin:$PATH" cargo test --workspace --locked
 ```
 
 Run these commands directly on macOS. The tests cover the workspace, the CLI (`macos_cli`), the CLI talking to the daemon's control socket (`macos_control`), per-target asset pins, and `kqueue` `llama-server` supervision (`local_model`). The socket transport's own tests (`host::control::socket`) also run on Linux. The fcitx5 add-on and release signature fixture script are Linux checks.
+
+### macOS dev bundle and signing
+
+Build and sign the agent app bundle (`io.github.v3rse.gram`, `LSUIElement = true`) on Apple Silicon macOS with [`scripts/mac-dev.sh`](../scripts/mac-dev.sh):
+
+```sh
+# Build target/macos-dev/gram.app (debug binary by default; pass --release for release)
+scripts/mac-dev.sh
+
+# Also pack an unsigned disk image at target/macos-dev/gram-<version>-arm64.dmg
+scripts/mac-dev.sh --dmg
+```
+
+The bundler renders [`packaging/macos/Info.plist`](../packaging/macos/Info.plist) (including `NSAccessibilityUsageDescription` and `LSMinimumSystemVersion` `14.0`), builds `Contents/Resources/gram.icns` with `iconutil` from `assets/icon/hicolor/` and the 1024 px slot in `assets/icon/gram.icns`, strips extended attributes, signs the bundle, and verifies it with `codesign --verify --deep --strict`.
+
+**Stable signing identity (required so Accessibility grants survive rebuilds):**
+
+- macOS ties Privacy & Security → Accessibility grants to the bundle identifier (`io.github.v3rse.gram`) and code-signing designated requirement. An ad-hoc signature (`-`) changes on every compile and invalidates the grant, so dev builds never fall back to ad-hoc signing.
+- `scripts/mac-dev.sh` selects a signing identity in this order (override with `--identity <name-or-sha1>` or `GRAM_MACOS_SIGN_IDENTITY`):
+  1. An existing valid `gram Dev` identity in the login keychain.
+  2. An existing valid `Apple Development:` certificate in the login keychain.
+  3. Otherwise, it generates a 10-year self-signed `gram Dev` Code Signing certificate once in a `0700` temporary directory, imports it into the login keychain (`-T /usr/bin/codesign`), and adds user-domain Code Signing trust (`security add-trusted-cert -r trustRoot -p codeSign`, no `sudo`).
+- On the first run that creates `gram Dev`, macOS shows one standard GUI authorization prompt for user trust settings. Every later rebuild reuses the same certificate fingerprint without prompting. To remove it later, delete `gram Dev` from **Keychain Access → login → My Certificates**.
+- CI builds run `scripts/mac-dev.sh --ad-hoc --dmg` on `macos-15`, verify the mounted `.app` inside the `.dmg` with `codesign --verify --deep --strict`, and upload `gram-macos-dev-bundle` as an unsigned artifact. Do not use `--ad-hoc` for local Accessibility testing.
+
+**Verify bundle launch and grant survival on a Mac:**
+
+1. Run `scripts/mac-dev.sh`.
+2. Inspect the signature: `codesign -dvv target/macos-dev/gram.app` (confirm `Identifier=io.github.v3rse.gram` and `Authority=gram Dev` or your `Apple Development:` certificate).
+3. Launch from the bundle: `target/macos-dev/gram.app/Contents/MacOS/gram version` and `open -W -n target/macos-dev/gram.app --args version` (note that `gram daemon` still exits as unsupported until the native Accessibility and Shortcut backends land).
+4. Add `target/macos-dev/gram.app` in **System Settings → Privacy & Security → Accessibility** (`+`) and turn it on.
+5. Rebuild after a code change with `scripts/mac-dev.sh`, check `codesign -dvv target/macos-dev/gram.app` shows the same `Authority=` and `Identifier=`, and confirm `gram.app` stays enabled in **Privacy & Security → Accessibility**.
 
 ### Build the fcitx5 C++ add-on
 

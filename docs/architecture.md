@@ -52,7 +52,7 @@
 ### 3. `crates/gram-macos` — macOS Platform Adapter
 - The offline stub implements `PlatformAdapter` and returns `PlatformError::Unsupported` for native operations. The developer binary can print the version and license notices and verify signatures. Desktop commands fail before starting the shell.
 - It supplies the macOS shortcut defaults (`hotkey_policy`).
-- The target is macOS 14+ on Apple Silicon. CI lints and tests on `macos-15`. [ADR 0006](adr/0006-macos-platform-adapter.md)
+- The target is macOS 14+ on Apple Silicon. [`packaging/macos/Info.plist`](../packaging/macos/Info.plist) and [`scripts/mac-dev.sh`](../scripts/mac-dev.sh) package the `io.github.v3rse.gram` agent `.app` bundle (`LSUIElement`), and CI lints, tests, and builds the `.app` and an unsigned `.dmg` artifact on `macos-15`. [ADR 0006](adr/0006-macos-platform-adapter.md)
 
 ### 4. `crates/gram-shell` — Rune UI Surfaces & Settings
 - Runs the Rune UI thread (`crates/gram-shell/src/lib.rs`, `settings.rs`, `rewrite_card.rs`).
