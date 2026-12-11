@@ -192,7 +192,8 @@ async fn a_stub_release_server_offers_a_signed_manifest_and_streams_the_archive(
     assert_eq!(
         verify_manifest(
             &public,
-            "aarch64-apple-darwin",
+            // A target gram is never built for, so it differs from CURRENT_TARGET everywhere.
+            "riscv64gc-unknown-linux-gnu",
             &release.manifest,
             &release.signature
         ),
