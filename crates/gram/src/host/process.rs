@@ -28,3 +28,35 @@ pub fn end_with_parent(command: &mut Command) {
 /// then the child can outlive a gram that is killed.
 #[cfg(target_os = "macos")]
 pub fn end_with_parent(_command: &mut Command) {}
+
+/// Whether a process with this id exists. It may belong to another user.
+#[cfg(target_os = "linux")]
+pub fn is_running(pid: u32) -> bool {
+    std::path::Path::new("/proc").join(pid.to_string()).exists()
+}
+
+/// Whether a process with this id exists. It may belong to another user. Signal 0 only asks
+/// the kernel; nothing is sent.
+#[cfg(target_os = "macos")]
+pub fn is_running(pid: u32) -> bool {
+    use rustix::{io::Errno, process};
+
+    // `kill` treats 0 and negative ids as process groups. `try_from` and `from_raw` leave
+    // only a positive id, which names one process.
+    let Some(pid) = i32::try_from(pid).ok().and_then(process::Pid::from_raw) else {
+        return false;
+    };
+    matches!(process::test_kill_process(pid), Ok(()) | Err(Errno::PERM))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn this_process_is_running_and_an_impossible_id_is_not() {
+        assert!(is_running(std::process::id()));
+        assert!(!is_running(u32::MAX));
+        assert!(!is_running(0));
+    }
+}
