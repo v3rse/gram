@@ -33,7 +33,7 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
 
 [dev-dependencies]
 futures = { version = "0.3.32", default-features = false, features = ["executor"] }
-gram-core = { path = "../gram-core", features = ["testing"] }
+gram-core = { workspace = true, features = ["testing"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
