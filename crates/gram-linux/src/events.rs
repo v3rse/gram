@@ -1,9 +1,17 @@
 //! AT-SPI events as gram's `Invalidation` stream. Events carry no text out of this module.
 
-use std::sync::{Arc, Mutex};
+use std::{
+    pin::Pin,
+    sync::{Arc, Mutex},
+    task::{Context, Poll},
+};
 
-use atspi_proxies::{accessible::AccessibleProxy, common::State, registry::RegistryProxy};
-use futures::{StreamExt, stream};
+use atspi_proxies::{
+    accessible::AccessibleProxy,
+    common::{State, object_ref::ObjectRefOwned},
+    registry::RegistryProxy,
+};
+use futures::{Stream, StreamExt, stream};
 use gram_core::{
     Invalidation,
     platform::{EventStream, PlatformError, PlatformResult},
@@ -21,7 +29,7 @@ const OBJECT_EVENTS: &str = "org.a11y.atspi.Event.Object";
 const MAX_DESCENDANT_DEPTH: usize = 8;
 
 /// An AT-SPI object as its bus name and object path.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Source {
     sender: OwnedUniqueName,
     path: String,
@@ -34,6 +42,158 @@ struct FocusState {
     /// The last verified editable descendant of `focused` (such as an active `<p>` inside
     /// a `contenteditable` editor), cached so typing there avoids repeated parent lookups.
     active_descendant: Option<Source>,
+    /// Incremented on every focus/active transition so a slower `focus()` lookup cannot
+    /// overwrite a newer AT-SPI event.
+    epoch: u64,
+    active_watches: usize,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum TextAction {
+    Emit,
+    CheckDescendant(Source),
+    Ignore,
+}
+
+impl FocusState {
+    fn on_state_change(&mut self, source: Source, name: &str, set: bool) -> bool {
+        match name {
+            "focused" if set => {
+                self.focused = Some(source);
+                self.active_descendant = None;
+                self.epoch += 1;
+                true
+            }
+            "focused" if self.focused.as_ref() == Some(&source) => {
+                self.focused = None;
+                self.active_descendant = None;
+                self.epoch += 1;
+                true
+            }
+            // A window losing focus moves focus away from its field only when the
+            // tracked field belongs to that same bus connection.
+            "active" if !set => {
+                if self
+                    .focused
+                    .as_ref()
+                    .is_some_and(|focused| focused.sender == source.sender)
+                {
+                    self.focused = None;
+                    self.active_descendant = None;
+                    self.epoch += 1;
+                }
+                true
+            }
+            "focused" | "active" => true,
+            _ => false,
+        }
+    }
+
+    fn text_action(&self, source: &Source) -> TextAction {
+        match &self.focused {
+            None => TextAction::Emit,
+            Some(focused) if focused == source => TextAction::Emit,
+            Some(_) if self.active_descendant.as_ref() == Some(source) => TextAction::Emit,
+            Some(focused) if focused.sender == source.sender => {
+                TextAction::CheckDescendant(focused.clone())
+            }
+            Some(_) => TextAction::Ignore,
+        }
+    }
+}
+
+/// Shared focus tracking between the active AT-SPI event watch and `LinuxPlatform::focus`.
+#[derive(Clone, Default)]
+pub(crate) struct FocusTracker(Arc<Mutex<FocusState>>);
+
+impl FocusTracker {
+    pub(crate) fn epoch(&self) -> u64 {
+        self.0.lock().unwrap().epoch
+    }
+
+    /// Resync the tracked focus owner when `focus()` confirms a readable field and no
+    /// newer AT-SPI focus/active signal arrived while `focus()` ran.
+    pub(crate) fn sync_focused(
+        &self,
+        epoch: u64,
+        focus_owner: &ObjectRefOwned,
+        active_descendant: Option<&ObjectRefOwned>,
+    ) {
+        let _ = self.try_sync_focused(epoch, focus_owner, active_descendant);
+    }
+
+    fn try_sync_focused(
+        &self,
+        epoch: u64,
+        focus_owner: &ObjectRefOwned,
+        active_descendant: Option<&ObjectRefOwned>,
+    ) -> Option<()> {
+        let owner = Source::from_object_ref(focus_owner)?;
+        let descendant = active_descendant
+            .and_then(Source::from_object_ref)
+            .filter(|child| child.sender == owner.sender);
+        self.sync_focused_source(epoch, owner, descendant);
+        Some(())
+    }
+
+    fn sync_focused_source(&self, epoch: u64, owner: Source, descendant: Option<Source>) {
+        let mut guard = self.0.lock().unwrap();
+        if guard.active_watches == 0 || guard.epoch != epoch {
+            return;
+        }
+        if guard.focused.as_ref() != Some(&owner) {
+            guard.focused = Some(owner);
+            guard.active_descendant = descendant;
+        } else if guard.active_descendant.is_none() {
+            guard.active_descendant = descendant;
+        }
+    }
+
+    fn acquire(&self) -> WatchGuard {
+        let mut guard = self.0.lock().unwrap();
+        if guard.active_watches == 0 {
+            guard.focused = None;
+            guard.active_descendant = None;
+        }
+        guard.active_watches += 1;
+        WatchGuard(self.clone())
+    }
+}
+
+impl Source {
+    fn from_object_ref(object: &ObjectRefOwned) -> Option<Self> {
+        let sender = OwnedUniqueName::try_from(object.name_as_str()?.to_owned()).ok()?;
+        Some(Self {
+            sender,
+            path: object.path_as_str().to_owned(),
+        })
+    }
+}
+
+struct WatchGuard(FocusTracker);
+
+impl Drop for WatchGuard {
+    fn drop(&mut self) {
+        let mut guard = self.0.0.lock().unwrap();
+        guard.active_watches = guard.active_watches.saturating_sub(1);
+        if guard.active_watches == 0 {
+            guard.focused = None;
+            guard.active_descendant = None;
+        }
+    }
+}
+
+struct TrackedStream {
+    stream: EventStream<Invalidation>,
+    _guard: WatchGuard,
+}
+
+impl Stream for TrackedStream {
+    type Item = Invalidation;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        Pin::new(&mut self.stream).poll_next(cx)
+    }
 }
 
 /// Ask the accessibility registry for text, caret and focus events and turn them into
@@ -47,7 +207,10 @@ struct FocusState {
 ///
 /// The registry keeps this watch's registrations for as long as `bus` stays open, so the
 /// stream owns the connection and drops it with the watch.
-pub(crate) async fn watch(bus: Connection) -> PlatformResult<EventStream<Invalidation>> {
+pub(crate) async fn watch(
+    bus: Connection,
+    tracker: FocusTracker,
+) -> PlatformResult<EventStream<Invalidation>> {
     let registry = RegistryProxy::builder(&bus)
         .cache_properties(CacheProperties::No)
         .build()
@@ -64,7 +227,8 @@ pub(crate) async fn watch(bus: Connection) -> PlatformResult<EventStream<Invalid
     let carets = signals(&bus, "TextCaretMoved").await?;
     let states = signals(&bus, "StateChanged").await?;
 
-    let state = Arc::new(Mutex::new(FocusState::default()));
+    let watch_guard = tracker.acquire();
+    let state = tracker.0.clone();
     let events = stream::select(
         stream::select(
             texts.map(|message| (Kind::Text, message)),
@@ -86,16 +250,10 @@ pub(crate) async fn watch(bus: Connection) -> PlatformResult<EventStream<Invalid
                 Kind::Text => {
                     let candidate_parent = {
                         let guard = state.lock().unwrap();
-                        match &guard.focused {
-                            None => return Some(Invalidation::Text),
-                            Some(focused) if *focused == source => {
-                                return Some(Invalidation::Text);
-                            }
-                            Some(_) if guard.active_descendant.as_ref() == Some(&source) => {
-                                return Some(Invalidation::Text);
-                            }
-                            Some(focused) if focused.sender == source.sender => focused.clone(),
-                            Some(_) => return None,
+                        match guard.text_action(&source) {
+                            TextAction::Emit => return Some(Invalidation::Text),
+                            TextAction::CheckDescendant(parent) => parent,
+                            TextAction::Ignore => return None,
                         }
                     };
                     if is_editable_descendant(&bus, &source, &candidate_parent).await {
@@ -135,30 +293,20 @@ pub(crate) async fn watch(bus: Connection) -> PlatformResult<EventStream<Invalid
                 Kind::State => {
                     // Only the first two fields: the state's name and whether it is set.
                     let (name, set) = state_change(&message)?;
-                    let mut guard = state.lock().unwrap();
-                    match name.as_str() {
-                        "focused" if set => {
-                            guard.focused = Some(source);
-                            guard.active_descendant = None;
-                        }
-                        "focused" if guard.focused.as_ref() == Some(&source) => {
-                            guard.focused = None;
-                            guard.active_descendant = None;
-                        }
-                        // A window losing focus moves focus away from its field, too.
-                        "active" if !set => {
-                            guard.focused = None;
-                            guard.active_descendant = None;
-                        }
-                        "focused" | "active" => {}
-                        _ => return None,
-                    }
-                    Some(Invalidation::Focus)
+                    state
+                        .lock()
+                        .unwrap()
+                        .on_state_change(source, &name, set)
+                        .then_some(Invalidation::Focus)
                 }
             }
         }
     });
-    Ok(events.boxed())
+    Ok(TrackedStream {
+        stream: events.boxed(),
+        _guard: watch_guard,
+    }
+    .boxed())
 }
 
 async fn is_editable_descendant(bus: &Connection, child: &Source, ancestor: &Source) -> bool {
@@ -423,7 +571,7 @@ mod tests {
         assert!(bus.registrations().await.is_empty());
 
         for _ in 0..2 {
-            let stream = atspi.watch().await.unwrap();
+            let stream = atspi.watch(FocusTracker::default()).await.unwrap();
             assert!(
                 !bus.registrations().await.is_empty(),
                 "a live watch must be registered"
@@ -435,5 +583,66 @@ mod tests {
                 "registrations left after the watch: {left:?}"
             );
         }
+    }
+
+    fn source(sender: &str, path: &str) -> Source {
+        Source {
+            sender: OwnedUniqueName::try_from(sender).unwrap(),
+            path: path.to_owned(),
+        }
+    }
+
+    #[test]
+    fn inactive_window_from_another_sender_keeps_current_focus() {
+        let mut state = FocusState::default();
+        let composer = source(":1.6", "/org/a11y/atspi/accessible/4");
+        let stream_msg = source(":1.6", "/org/a11y/atspi/accessible/15");
+        let other_win = source(":1.7", "/org/a11y/atspi/accessible/3");
+
+        assert!(state.on_state_change(composer.clone(), "focused", true));
+        // Another window becoming inactive moments later must not wipe :1.6's focus.
+        assert!(state.on_state_change(other_win, "active", false));
+        assert_eq!(state.focused.as_ref(), Some(&composer));
+        assert_eq!(state.text_action(&composer), TextAction::Emit);
+        assert_eq!(
+            state.text_action(&stream_msg),
+            TextAction::CheckDescendant(composer.clone())
+        );
+
+        // The same sender becoming inactive still clears its own focus.
+        assert!(state.on_state_change(
+            source(":1.6", "/org/a11y/atspi/accessible/2"),
+            "active",
+            false
+        ));
+        assert_eq!(state.focused, None);
+    }
+
+    #[test]
+    fn focus_tracker_heals_stale_focus_without_clobbering_newer_events() {
+        let tracker = FocusTracker::default();
+        let _guard = tracker.acquire();
+        let composer = source(":1.6", "/org/a11y/atspi/accessible/4");
+        let para = source(":1.6", "/org/a11y/atspi/accessible/14");
+        let transient = source(":1.6", "/org/a11y/atspi/accessible/16");
+
+        let before = tracker.epoch();
+        // A transient focus event advanced the epoch while focus() was running: do not clobber.
+        assert!(
+            tracker
+                .0
+                .lock()
+                .unwrap()
+                .on_state_change(transient.clone(), "focused", true)
+        );
+        tracker.sync_focused_source(before, composer.clone(), Some(para.clone()));
+        assert_eq!(tracker.0.lock().unwrap().focused.as_ref(), Some(&transient));
+
+        // When no newer state event arrived, sync_focused_source heals back to the true focus owner.
+        let current = tracker.epoch();
+        tracker.sync_focused_source(current, composer.clone(), Some(para.clone()));
+        let guard = tracker.0.lock().unwrap();
+        assert_eq!(guard.focused.as_ref(), Some(&composer));
+        assert_eq!(guard.active_descendant.as_ref(), Some(&para));
     }
 }

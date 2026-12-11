@@ -1,0 +1,43 @@
+<!doctype html>
+<!--
+  A Lexical rich-text composer that behaves like T3 Code's: Enter would send, so it does
+  nothing here, and Shift+Enter starts a new paragraph. Lexical keeps its own copy of the
+  text and redraws the field from it, unlike a plain contenteditable.
+  scripts/qa/prepare-lexical.sh copies this page next to a pinned Lexical install and puts
+  the import map in place of the IMPORTMAP line. scripts/check-chromium.sh opens the copy.
+  The title shows the text: "T:" then the paragraphs joined with "|".
+-->
+<meta charset="utf-8">
+<title>loading</title>
+<style>
+  body { margin: 0; padding: 24px; font: 16px/1.5 sans-serif; background: #fff; color: #000; }
+  #composer { width: 560px; min-height: 96px; padding: 8px; border: 1px solid #888; }
+  #composer p { margin: 0; }
+</style>
+<!-- IMPORTMAP -->
+<div id="composer" contenteditable="true" role="textbox" aria-multiline="true" aria-label="composer"></div>
+<script type="module">
+  import {
+    $getRoot, COMMAND_PRIORITY_HIGH, INSERT_PARAGRAPH_COMMAND, KEY_ENTER_COMMAND, createEditor,
+  } from 'lexical';
+  import { registerRichText } from '@lexical/rich-text';
+  import { createEmptyHistoryState, registerHistory } from '@lexical/history';
+
+  const root = document.getElementById('composer');
+  const editor = createEditor({ namespace: 'gram-check', onError: (error) => { document.title = 'error: ' + error; } });
+  editor.setRootElement(root);
+  registerRichText(editor);
+  registerHistory(editor, createEmptyHistoryState(), 300);
+  editor.registerCommand(KEY_ENTER_COMMAND, (event) => {
+    event?.preventDefault();
+    if (event?.shiftKey) editor.dispatchCommand(INSERT_PARAGRAPH_COMMAND, undefined);
+    return true;
+  }, COMMAND_PRIORITY_HIGH);
+  editor.registerUpdateListener(({ editorState }) => {
+    editorState.read(() => {
+      document.title = 'T:' + $getRoot().getChildren().map((block) => block.getTextContent()).join('|');
+    });
+  });
+  editor.update(() => {}, { onUpdate: () => root.focus() });
+  root.focus();
+</script>
