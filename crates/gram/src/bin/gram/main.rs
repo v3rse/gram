@@ -1,8 +1,10 @@
 use std::{env, ffi::OsString, process::ExitCode};
 
-#[cfg(target_os = "linux")]
-#[path = "../daemon.rs"]
+mod cli;
 mod daemon;
+#[cfg(debug_assertions)]
+mod debug_corrector;
+mod tone_memory;
 
 /// Check a signature file against the release key compiled into this binary.
 fn verify_signature(message: &OsString, signature: &OsString) -> Result<(), String> {
@@ -51,19 +53,11 @@ fn main() -> ExitCode {
     }
 }
 
-#[cfg(target_os = "linux")]
 fn run_desktop(args: &[OsString]) -> Result<(), String> {
     let runtime =
         tokio::runtime::Runtime::new().map_err(|error| format!("Cannot start gram: {error}"))?;
-    let result = runtime.block_on(daemon::run(args));
+    let result = runtime.block_on(cli::run(args));
     // A Setup prompt holds a blocking thread for up to five minutes. Quit does not wait for it.
     runtime.shutdown_timeout(std::time::Duration::from_secs(2));
     result
-}
-
-#[cfg(target_os = "macos")]
-fn run_desktop(_: &[OsString]) -> Result<(), String> {
-    gram::host::Platform::connect()
-        .map(drop)
-        .map_err(|error| format!("gram desktop on macOS: {error}"))
 }

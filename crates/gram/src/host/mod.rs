@@ -1,7 +1,11 @@
 //! Platform selection for the executable and its host services.
 
 pub mod control;
+pub mod desktop;
 pub mod paths;
+pub mod process;
+pub mod shortcuts;
+pub mod sounds;
 pub mod tray;
 pub(crate) mod watch;
 #[cfg(target_os = "linux")]

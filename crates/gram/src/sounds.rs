@@ -83,9 +83,10 @@ pub fn player(mut output: impl Output) -> (impl FnMut(Sound) + Send + 'static, S
     (sink, silencer)
 }
 
-/// Plays through PipeWire's `pw-play`, which reads the WAV file from its standard input.
-/// If `pw-play` cannot start, gram records the first failure and stays silent.
-pub struct PipeWire {
+/// Plays through a program that reads the WAV file from its standard input, such as
+/// PipeWire's `pw-play` on Linux. The host picks the program ([`crate::host::sounds::output`]).
+/// If the program cannot start, gram records the first failure and stays silent.
+pub struct PipedPlayer {
     program: OsString,
     args: Vec<OsString>,
     limit: Duration,
@@ -93,19 +94,12 @@ pub struct PipeWire {
     log: DiagnosticLog,
 }
 
-const PLAYER: &str = "pw-play";
 /// A sound that has not finished after this long is cut off (a stuck audio server).
-const PLAY_LIMIT: Duration = Duration::from_secs(3);
+pub const PLAY_LIMIT: Duration = Duration::from_secs(3);
 
-impl Default for PipeWire {
-    fn default() -> Self {
-        Self::with_player(PLAYER, ["--media-role", "Notification", "-"], PLAY_LIMIT)
-    }
-}
-
-impl PipeWire {
-    /// Plays through another program that reads a WAV file on its standard input, and stops it
-    /// after `limit`. For tests that must not reach the speakers.
+impl PipedPlayer {
+    /// Plays through `program`, which reads a WAV file on its standard input, and stops it
+    /// after `limit`.
     pub fn with_player<A: Into<OsString>>(
         program: impl Into<OsString>,
         args: impl IntoIterator<Item = A>,
@@ -148,7 +142,7 @@ impl PipeWire {
     }
 }
 
-impl Output for PipeWire {
+impl Output for PipedPlayer {
     fn play(&mut self, wav: &[u8]) {
         let (mut child, feeder) = match self.spawn(wav.to_vec()) {
             Ok(started) => started,

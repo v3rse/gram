@@ -41,7 +41,9 @@ const RUNTIME: Asset = Asset {
     sha256: "6c1585d1bbf45b0712ea4a21b705c5fcb4ba04ff2e30f1fbf81a49faf658638f",
 };
 
-pub(crate) type AssetStamp = Vec<Result<(u64, SystemTime), io::ErrorKind>>;
+/// The size and change time of each asset file, so a check can tell whether the files changed
+/// since it last hashed them.
+pub type AssetStamp = Vec<Result<(u64, SystemTime), io::ErrorKind>>;
 
 /// Locations of the persistent Correction model and this build's native runtime.
 pub struct CorrectionAssets {
@@ -71,7 +73,7 @@ impl CorrectionAssets {
             .chain([(&RUNTIME, self.runtime.clone())])
     }
 
-    pub(crate) fn stamp(&self) -> AssetStamp {
+    pub fn stamp(&self) -> AssetStamp {
         self.files()
             .map(|(_, path)| {
                 let meta = fs::metadata(path).map_err(|error| error.kind())?;

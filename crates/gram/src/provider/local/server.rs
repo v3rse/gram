@@ -7,7 +7,6 @@
 
 use std::{
     io,
-    os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{Arc, Mutex, Weak, mpsc},
@@ -19,7 +18,6 @@ use futures::future::BoxFuture;
 use futures_timer::Delay;
 use gram_core::{Clock, RewriteError};
 use reqwest::Client;
-use rustix::process::{Signal, getpid, getppid, kill_process, set_parent_process_death_signal};
 use tokio::sync::{Mutex as AsyncMutex, oneshot, watch};
 
 /// How long a new server may take to load the model and answer.
@@ -406,7 +404,6 @@ impl Launch for ProcessLauncher {
             };
             let socket = folder.path().join("llama.sock");
             let threads = self.threads.to_string();
-            let parent = getpid();
             let mut command = Command::new(&self.binary);
             command
                 .arg("--model")
@@ -430,16 +427,7 @@ impl Launch for ProcessLauncher {
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
-            // SAFETY: only calls async-signal-safe `prctl` / `getppid` / `kill` wrappers in pre_exec.
-            unsafe {
-                command.pre_exec(move || {
-                    set_parent_process_death_signal(Some(Signal::KILL)).map_err(io::Error::from)?;
-                    if getppid() != Some(parent) {
-                        let _ = kill_process(getpid(), Signal::KILL);
-                    }
-                    Ok(())
-                });
-            }
+            crate::host::process::end_with_parent(&mut command);
             let mut process = spawn_server(command, socket, folder)?
                 .await
                 .map_err(io::Error::other)??;
