@@ -1,6 +1,6 @@
 //! The macOS desktop. Control requests use a private Unix socket. `MacPlatform::connect`
 //! provides focus, app identity, secure-field detection, text read, and guarded replace;
-//! `gram daemon` stays refused while geometry and focus watch are pending (ADR 0006).
+//! `gram daemon` stays refused until a macOS daemon smoke test lands (ADR 0006).
 
 use std::{
     ffi::OsString,

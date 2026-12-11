@@ -14,12 +14,17 @@ use std::sync::{
 use gram_core::{
     app_ids_match,
     platform::{
-        AppIdentity, FieldId, FieldIdentity, Focus, FocusedField, GuardedReplace, PlatformError,
-        PlatformResult, ReplaceOutcome, TextSnapshot,
+        AppIdentity, FieldGeometry, FieldId, FieldIdentity, Focus, FocusedField, GuardedReplace,
+        LocateTarget, PlatformError, PlatformResult, ReplaceOutcome, ScreenRect, TextSnapshot,
     },
 };
 
-use crate::{offsets, write};
+use crate::{
+    geometry::{self, Displays},
+    offsets,
+    watch::WatchHub,
+    write,
+};
 
 /// Maximum `AXParent` hops before failing closed on malformed or cyclic trees.
 pub const MAX_ANCESTRY_DEPTH: usize = 128;
@@ -112,6 +117,36 @@ pub trait AxBackend: Send + Sync {
     -> AttrResult<()>;
     fn set_selected_text(&self, element: &Self::Element, text: &str) -> AttrResult<()>;
     fn set_value_string(&self, element: &Self::Element, text: &str) -> AttrResult<()>;
+
+    // Geometry, in gram's top-down global points (see `geometry`). No text crosses these.
+    // The defaults measure nothing, so a backend without geometry fails closed.
+
+    /// `AXPosition` and `AXSize` of an element.
+    fn frame(&self, _element: &Self::Element) -> AttrResult<ScreenRect> {
+        AttrResult::Missing
+    }
+    /// The window holding an element (`AXWindow`).
+    fn window(&self, _element: &Self::Element) -> AttrResult<Self::Element> {
+        AttrResult::Missing
+    }
+    /// `AXBoundsForRange` for a UTF-16 range of an element. Call only after proving focus,
+    /// non-secure ancestry and editability.
+    fn bounds_for_range(
+        &self,
+        _element: &Self::Element,
+        _range: Utf16Range,
+    ) -> AttrResult<ScreenRect> {
+        AttrResult::Missing
+    }
+    /// Bounds of the app's frontmost normal on-screen window, from the window server
+    /// (`CGWindowListCopyWindowInfo`). Must make zero Accessibility calls.
+    fn front_window_bounds(&self, _pid: i32) -> Option<ScreenRect> {
+        None
+    }
+    /// The display layout and work areas. Must make zero Accessibility calls.
+    fn displays(&self) -> Option<Displays> {
+        None
+    }
 }
 
 /// True when `role` or `subrole` identifies a password or secure input field.
@@ -320,6 +355,7 @@ pub struct MacAdapter<B: AxBackend> {
     backend: B,
     target: Mutex<Option<Target<B::Element>>>,
     next_id: AtomicU64,
+    watch: WatchHub<B::Element>,
 }
 
 impl<B: AxBackend> MacAdapter<B> {
@@ -328,11 +364,17 @@ impl<B: AxBackend> MacAdapter<B> {
             backend,
             target: Mutex::new(None),
             next_id: AtomicU64::new(1),
+            watch: WatchHub::default(),
         }
     }
 
     pub fn backend(&self) -> &B {
         &self.backend
+    }
+
+    /// Focus tracking shared with the watch streams.
+    pub fn watch_hub(&self) -> &WatchHub<B::Element> {
+        &self.watch
     }
 
     fn alloc_field_id(&self, pid: i32) -> FieldId {
@@ -379,6 +421,8 @@ impl<B: AxBackend> MacAdapter<B> {
         // element return the same `FieldId` (required by `gram-core::still_focused`), while
         // clearing the stored target immediately if focus moved or failed.
         let previous = self.target.lock().unwrap_or_else(|e| e.into_inner()).take();
+        // Read before the lookup, so the heal below cannot overwrite a newer notification.
+        let epoch = self.watch.epoch();
 
         let Some(running) = self.backend.frontmost_app() else {
             return Ok(None);
@@ -460,6 +504,9 @@ impl<B: AxBackend> MacAdapter<B> {
             _ => self.alloc_field_id(running.pid),
         };
 
+        if !is_password {
+            self.watch.sync_focused(epoch, running.pid, element.clone());
+        }
         *self.target.lock().unwrap_or_else(|e| e.into_inner()) = Some(Target {
             id: id.clone(),
             pid: running.pid,
@@ -562,6 +609,17 @@ impl<B: AxBackend> MacAdapter<B> {
     pub fn replace(&self, request: GuardedReplace<'_>) -> PlatformResult<ReplaceOutcome> {
         write::replace(self, request)
     }
+
+    /// Bounds of `field` (or a range of it), its window and its screen's work area, while
+    /// it stays focused, editable and non-secure.
+    pub fn locate(&self, field: &FieldId, target: LocateTarget) -> PlatformResult<FieldGeometry> {
+        geometry::locate(self, field, target)
+    }
+
+    /// The frontmost window and its screen's work area, without Accessibility calls.
+    pub fn notice_anchor(&self) -> PlatformResult<(ScreenRect, ScreenRect)> {
+        geometry::notice_anchor(self)
+    }
 }
 
 #[cfg(test)]
@@ -589,6 +647,9 @@ mod tests {
         SetSelectedTextRange(u64, Utf16Range),
         SetSelectedText(u64),
         SetValueString(u64),
+        Frame(u64),
+        Window(u64),
+        BoundsForRange(u64, Utf16Range),
     }
 
     impl AxCall {
@@ -607,6 +668,8 @@ mod tests {
         value_settable: AttrResult<bool>,
         value: AttrResult<String>,
         selection: AttrResult<Utf16Range>,
+        frame: AttrResult<ScreenRect>,
+        window: AttrResult<u64>,
     }
 
     impl FakeNode {
@@ -620,6 +683,8 @@ mod tests {
                 value_settable: AttrResult::Value(false),
                 value: AttrResult::Missing,
                 selection: AttrResult::Missing,
+                frame: AttrResult::Missing,
+                window: AttrResult::Missing,
             }
         }
 
@@ -633,6 +698,8 @@ mod tests {
                 value_settable: AttrResult::Value(false),
                 value: AttrResult::Missing,
                 selection: AttrResult::Missing,
+                frame: AttrResult::Missing,
+                window: AttrResult::Missing,
             }
         }
 
@@ -654,6 +721,8 @@ mod tests {
                     Some((location, length)) => AttrResult::Value(Utf16Range { location, length }),
                     None => AttrResult::Missing,
                 },
+                frame: AttrResult::Missing,
+                window: AttrResult::Value(parent),
             }
         }
 
@@ -676,6 +745,11 @@ mod tests {
         calls: Vec<AxCall>,
         /// Optional hook triggered right after `value_string` returns, to test mid-read changes.
         on_value_read: Option<fn(&mut FakeState)>,
+        /// `AXBoundsForRange` answers by UTF-16 `(location, length)`.
+        range_bounds: HashMap<(isize, isize), ScreenRect>,
+        /// Window-server bounds by PID.
+        server_windows: HashMap<i32, ScreenRect>,
+        displays: Option<Displays>,
     }
 
     #[derive(Clone)]
@@ -696,6 +770,9 @@ mod tests {
                 nodes,
                 calls: Vec::new(),
                 on_value_read: None,
+                range_bounds: HashMap::new(),
+                server_windows: HashMap::new(),
+                displays: None,
             })))
         }
 
@@ -881,6 +958,39 @@ mod tests {
                 }
                 None => AttrResult::Error,
             }
+        }
+
+        fn frame(&self, element: &u64) -> AttrResult<ScreenRect> {
+            let mut s = self.state();
+            s.calls.push(AxCall::Frame(*element));
+            s.nodes
+                .get(element)
+                .map_or(AttrResult::Error, |n| n.frame.clone())
+        }
+
+        fn window(&self, element: &u64) -> AttrResult<u64> {
+            let mut s = self.state();
+            s.calls.push(AxCall::Window(*element));
+            s.nodes
+                .get(element)
+                .map_or(AttrResult::Error, |n| n.window.clone())
+        }
+
+        fn bounds_for_range(&self, element: &u64, range: Utf16Range) -> AttrResult<ScreenRect> {
+            let mut s = self.state();
+            s.calls.push(AxCall::BoundsForRange(*element, range));
+            s.range_bounds
+                .get(&(range.location, range.length))
+                .copied()
+                .map_or(AttrResult::Missing, AttrResult::Value)
+        }
+
+        fn front_window_bounds(&self, pid: i32) -> Option<ScreenRect> {
+            self.state().server_windows.get(&pid).copied()
+        }
+
+        fn displays(&self) -> Option<Displays> {
+            self.state().displays.clone()
         }
     }
 
@@ -1266,5 +1376,262 @@ mod tests {
         // focus() requires Accessibility grant.
         assert_eq!(adapter.focus(), Err(PlatformError::AccessDenied));
         assert!(backend.calls().is_empty());
+    }
+
+    fn rect(x: f64, y: f64, width: f64, height: f64) -> ScreenRect {
+        ScreenRect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    /// A Retina laptop (menu bar 37, Dock 80) and an external display to its right whose top
+    /// is 100 points higher, as AppKit reports them.
+    fn two_displays(focused: usize) -> Displays {
+        use crate::geometry::AppKitScreen;
+        Displays::from_appkit(
+            &[
+                AppKitScreen {
+                    frame: [0.0, 0.0, 1512.0, 982.0],
+                    visible_frame: [0.0, 80.0, 1512.0, 865.0],
+                },
+                AppKitScreen {
+                    frame: [1512.0, 2.0, 1920.0, 1080.0],
+                    visible_frame: [1512.0, 2.0, 1920.0, 1055.0],
+                },
+            ],
+            Some(focused),
+        )
+        .unwrap()
+    }
+
+    const WINDOW: ScreenRect = ScreenRect {
+        x: 100.0,
+        y: 37.0,
+        width: 1000.0,
+        height: 700.0,
+    };
+
+    /// TextEdit with a window and a focused single-line field (node 3) in it.
+    fn located(value: &str, selection: Option<(isize, isize)>) -> FakeBackend {
+        let backend = FakeBackend::new(textedit_app());
+        {
+            let mut s = backend.state();
+            s.nodes.get_mut(&2).unwrap().frame = AttrResult::Value(WINDOW);
+            let mut field = FakeNode::text_field(4242, 2, value, selection);
+            field.frame = AttrResult::Value(rect(120.0, 650.0, 900.0, 30.0));
+            s.nodes.insert(3, field);
+            s.focused = AttrResult::Value(3);
+            s.displays = Some(two_displays(0));
+        }
+        backend
+    }
+
+    fn geometry_calls(backend: &FakeBackend) -> Vec<AxCall> {
+        backend
+            .calls()
+            .into_iter()
+            .filter(|call| {
+                matches!(
+                    call,
+                    AxCall::Frame(_) | AxCall::Window(_) | AxCall::BoundsForRange(..)
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn locate_reports_field_window_and_work_area_without_reading_text() {
+        let backend = located("hello", Some((5, 0)));
+        let adapter = MacAdapter::new(backend.clone());
+        let field = adapter.focus().unwrap().unwrap().field.unwrap();
+        let geometry = adapter.locate(&field.id, LocateTarget::Field).unwrap();
+        assert_eq!(geometry.bounds, Some(rect(120.0, 650.0, 900.0, 30.0)));
+        assert_eq!(geometry.visible_bounds, geometry.bounds);
+        assert_eq!(geometry.caret, None);
+        assert_eq!(geometry.window, WINDOW);
+        // Below the menu bar, above the Dock, in top-down points.
+        assert_eq!(geometry.work_area, rect(0.0, 37.0, 1512.0, 865.0));
+        assert!(backend.content_reads().is_empty());
+        assert_eq!(
+            geometry_calls(&backend),
+            [AxCall::Window(3), AxCall::Frame(2), AxCall::Frame(3)]
+        );
+    }
+
+    #[test]
+    fn a_tall_editor_also_reports_its_caret_from_the_selection() {
+        let backend = located("one\ntwo", Some((4, 0)));
+        {
+            let mut s = backend.state();
+            let field = s.nodes.get_mut(&3).unwrap();
+            field.role = AttrResult::Value("AXTextArea".into());
+            field.frame = AttrResult::Value(rect(120.0, 60.0, 900.0, 600.0));
+            // AppKit answers an empty range with a zero-width line box.
+            s.range_bounds.insert((4, 0), rect(300.0, 80.0, 0.0, 16.0));
+        }
+        let adapter = MacAdapter::new(backend.clone());
+        let field = adapter.focus().unwrap().unwrap().field.unwrap();
+        let geometry = adapter.locate(&field.id, LocateTarget::Field).unwrap();
+        assert_eq!(geometry.bounds, Some(rect(120.0, 60.0, 900.0, 600.0)));
+        assert_eq!(geometry.caret, Some(rect(300.0, 80.0, 1.0, 16.0)));
+        // The selection is read, never the text.
+        assert_eq!(backend.content_reads(), [AxCall::SelectedTextRange(3)]);
+    }
+
+    #[test]
+    fn without_field_bounds_the_caret_comes_from_a_neighbouring_character() {
+        let backend = located("abcd", Some((4, 0)));
+        {
+            let mut s = backend.state();
+            s.nodes.get_mut(&3).unwrap().frame = AttrResult::Missing;
+            // Nothing for the empty range or the character after the end; the last
+            // character's right edge is the caret.
+            s.range_bounds.insert((3, 1), rect(200.0, 700.0, 8.0, 16.0));
+        }
+        let adapter = MacAdapter::new(backend.clone());
+        let field = adapter.focus().unwrap().unwrap().field.unwrap();
+        let geometry = adapter.locate(&field.id, LocateTarget::Field).unwrap();
+        assert_eq!(geometry.bounds, None);
+        assert_eq!(geometry.caret, Some(rect(208.0, 700.0, 1.0, 16.0)));
+        assert_eq!(geometry.visible_bounds, geometry.caret);
+        let caret = |location, length| AxCall::BoundsForRange(3, Utf16Range { location, length });
+        assert_eq!(
+            geometry_calls(&backend)[3..],
+            [caret(4, 0), caret(4, 1), caret(3, 1)]
+        );
+    }
+
+    #[test]
+    fn locate_a_range_measures_its_utf16_offsets() {
+        // "😀 " is 5 bytes and 3 UTF-16 units.
+        let backend = located("😀 teh", Some((0, 0)));
+        backend
+            .state()
+            .range_bounds
+            .insert((3, 3), rect(150.0, 655.0, 24.0, 18.0));
+        let adapter = MacAdapter::new(backend.clone());
+        let field = adapter.focus().unwrap().unwrap().field.unwrap();
+        let geometry = adapter
+            .locate(&field.id, LocateTarget::Range(5..8))
+            .unwrap();
+        assert_eq!(geometry.bounds, Some(rect(150.0, 655.0, 24.0, 18.0)));
+        assert_eq!(
+            adapter.locate(&field.id, LocateTarget::Range(1..2)).err(),
+            Some(PlatformError::InvalidRange),
+            "a range inside the emoji's bytes is refused"
+        );
+    }
+
+    #[test]
+    fn locate_fails_closed_for_password_fields_and_moved_focus() {
+        let backend = located("hello", Some((0, 0)));
+        backend
+            .state()
+            .nodes
+            .insert(4, FakeNode::secure_text_field(4242, 2, "hunter2"));
+        let adapter = MacAdapter::new(backend.clone());
+        let field = adapter.focus().unwrap().unwrap().field.unwrap();
+
+        backend.state().focused = AttrResult::Value(4);
+        assert_eq!(
+            adapter.locate(&field.id, LocateTarget::Field).err(),
+            Some(PlatformError::Changed)
+        );
+        let secure = adapter.focus().unwrap().unwrap().field.unwrap();
+        assert!(secure.is_password);
+        assert_eq!(
+            adapter.locate(&secure.id, LocateTarget::Field).err(),
+            Some(PlatformError::AccessDenied)
+        );
+        assert!(geometry_calls(&backend).is_empty());
+        assert!(backend.content_reads().is_empty());
+    }
+
+    #[test]
+    fn locate_falls_back_to_the_window_server_and_needs_a_window_and_displays() {
+        let backend = located("hello", Some((0, 0)));
+        backend.state().nodes.get_mut(&3).unwrap().window = AttrResult::Missing;
+        let adapter = MacAdapter::new(backend.clone());
+        let field = adapter.focus().unwrap().unwrap().field.unwrap();
+        assert_eq!(
+            adapter.locate(&field.id, LocateTarget::Field).err(),
+            Some(PlatformError::Unavailable)
+        );
+        backend.state().server_windows.insert(4242, WINDOW);
+        assert_eq!(
+            adapter
+                .locate(&field.id, LocateTarget::Field)
+                .unwrap()
+                .window,
+            WINDOW
+        );
+        backend.state().displays = None;
+        assert_eq!(
+            adapter.locate(&field.id, LocateTarget::Field).err(),
+            Some(PlatformError::Unavailable)
+        );
+    }
+
+    #[test]
+    fn notice_anchor_uses_the_window_server_and_makes_no_accessibility_calls() {
+        let backend = FakeBackend::new(textedit_app());
+        backend.state().displays = Some(two_displays(1));
+        let adapter = MacAdapter::new(backend.clone());
+
+        // No window: the focused (external) screen's work area for both.
+        let external = rect(1512.0, -75.0, 1920.0, 1055.0);
+        assert_eq!(adapter.notice_anchor().unwrap(), (external, external));
+
+        // A window mostly on the laptop.
+        backend.state().server_windows.insert(4242, WINDOW);
+        assert_eq!(
+            adapter.notice_anchor().unwrap(),
+            (WINDOW, rect(0.0, 37.0, 1512.0, 865.0))
+        );
+        assert!(backend.calls().is_empty());
+
+        backend.state().displays = None;
+        assert_eq!(
+            adapter.notice_anchor().err(),
+            Some(PlatformError::Unavailable)
+        );
+    }
+
+    #[test]
+    fn focus_heals_the_watch_with_the_verified_field_but_never_a_password_field() {
+        use crate::watch::AxEvent;
+        use gram_core::Invalidation;
+
+        let backend = located("hello", Some((0, 0)));
+        backend
+            .state()
+            .nodes
+            .insert(4, FakeNode::secure_text_field(4242, 2, "hunter2"));
+        let adapter = MacAdapter::new(backend.clone());
+        let hub = adapter.watch_hub();
+        let (mut stream, start) = hub.subscribe();
+        assert!(start);
+        // The observer started without knowing the focused element.
+        let generation = hub.observe(Some(4242), None);
+        let typed = |element| AxEvent::ValueChanged {
+            generation,
+            element,
+        };
+        let same = |a: &u64, b: &u64| a == b;
+        hub.dispatch(typed(3), same);
+        assert!(stream.try_recv().is_err());
+
+        adapter.focus().unwrap();
+        hub.dispatch(typed(3), same);
+        assert_eq!(stream.try_recv().ok(), Some(Invalidation::Text));
+
+        // A password field is never adopted.
+        backend.state().focused = AttrResult::Value(4);
+        assert!(adapter.focus().unwrap().unwrap().field.unwrap().is_password);
+        hub.dispatch(typed(4), same);
+        assert!(stream.try_recv().is_err());
     }
 }

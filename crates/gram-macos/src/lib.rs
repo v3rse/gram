@@ -3,21 +3,26 @@
 //! Focus, app identity, secure-field detection, text read, and guarded text replace over
 //! Accessibility live in [`adapter`], [`offsets`], and `write` (portable and unit-tested
 //! on all targets) backed by native `ApplicationServices` / `Carbon` / `AppKit` FFI on
-//! macOS. Keychain secrets (with host-configured `0600` file fallback) and
-//! `SMAppService.mainApp` login items live in `secrets` and `autostart`. The undo key
-//! uses a lease-scoped event tap. Geometry, watch and setup remain
-//! [`PlatformError::Unsupported`].
+//! macOS. Field geometry, display work areas and the notice anchor live in [`geometry`];
+//! the focus watch's rules live in [`watch`] and its `AXObserver` thread in `observe`.
+//! Keychain secrets (with host-configured `0600` file fallback) and `SMAppService.mainApp`
+//! login items live in `secrets` and `autostart`. The undo key uses a lease-scoped event
+//! tap. Setup remains [`PlatformError::Unsupported`].
 
 pub mod adapter;
 #[cfg(any(target_os = "macos", test))]
 mod autostart;
+pub mod geometry;
 #[cfg(any(target_os = "macos", test))]
 mod keytap;
+#[cfg(target_os = "macos")]
+mod observe;
 pub mod offsets;
 mod secrets;
 mod shortcuts;
 #[cfg(target_os = "macos")]
 mod sys;
+pub mod watch;
 mod write;
 
 #[cfg(target_os = "macos")]
@@ -152,12 +157,27 @@ impl PlatformAdapter for MacPlatform {
         }
     }
 
-    async fn locate(&self, _: &FieldId, _: LocateTarget) -> PlatformResult<FieldGeometry> {
-        Err(PlatformError::Unsupported)
+    async fn locate(&self, field: &FieldId, target: LocateTarget) -> PlatformResult<FieldGeometry> {
+        #[cfg(target_os = "macos")]
+        {
+            self.inner.locate(field, target)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (field, target);
+            Err(PlatformError::Unsupported)
+        }
     }
 
     async fn notice_anchor(&self) -> PlatformResult<(ScreenRect, ScreenRect)> {
-        Err(PlatformError::Unsupported)
+        #[cfg(target_os = "macos")]
+        {
+            self.inner.notice_anchor()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Err(PlatformError::Unsupported)
+        }
     }
 
     async fn replace(&self, request: GuardedReplace<'_>) -> PlatformResult<ReplaceOutcome> {
@@ -173,7 +193,14 @@ impl PlatformAdapter for MacPlatform {
     }
 
     async fn watch(&self) -> PlatformResult<EventStream<Invalidation>> {
-        Err(PlatformError::Unsupported)
+        #[cfg(target_os = "macos")]
+        {
+            observe::watch(self.inner.watch_hub())
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Err(PlatformError::Unsupported)
+        }
     }
 
     async fn setup_steps(&self) -> PlatformResult<Vec<SetupStep>> {

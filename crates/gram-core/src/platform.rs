@@ -217,6 +217,20 @@ pub struct ScreenRect {
 }
 
 impl ScreenRect {
+    /// Convert an AppKit rectangle `[x, y, width, height]` (origin at the bottom left of the
+    /// primary screen, y up, in points) into gram's coordinates (origin at the top left of
+    /// the primary screen, y down, in points). `primary_height` is the height of
+    /// `NSScreen.screens[0].frame`. Accessibility and Core Graphics already use gram's
+    /// coordinates, so only AppKit rectangles such as `NSScreen.visibleFrame` need this.
+    pub fn from_appkit(primary_height: f64, [x, y, width, height]: [f64; 4]) -> Self {
+        Self {
+            x,
+            y: primary_height - y - height,
+            width,
+            height,
+        }
+    }
+
     pub fn right(self) -> f64 {
         self.x + self.width
     }
@@ -248,7 +262,7 @@ pub struct FieldGeometry {
     /// With either one known, `None` means hidden: scrolled or clipped away.
     pub visible_bounds: Option<ScreenRect>,
     /// A thin rectangle at the caret, at least 1 px wide. Adapters report it
-    /// only when `bounds` is unknown (Firefox).
+    /// when `bounds` is unknown (Firefox) or the editor is tall for its window.
     pub caret: Option<ScreenRect>,
     pub window: ScreenRect,
     /// The output bounds with reserved areas removed.

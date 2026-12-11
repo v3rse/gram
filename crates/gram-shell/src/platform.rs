@@ -20,13 +20,9 @@ pub(crate) struct ScreenArea {
 /// points using the primary screen's height (`NSScreen.screens[0].frame.size.height`).
 #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
 pub(crate) fn flip_appkit_rect(primary_height: f64, rect: [f64; 4]) -> ScreenRect {
-    let [x, y, width, height] = rect;
-    ScreenRect {
-        x,
-        y: primary_height - y - height,
-        width,
-        height,
-    }
+    // One conversion for the shell and the macOS adapter, so surfaces and field geometry
+    // always agree.
+    ScreenRect::from_appkit(primary_height, rect)
 }
 
 /// Build portable [`ScreenArea`] entries from Rune's startup [`Display`] slice.

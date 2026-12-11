@@ -5,10 +5,13 @@
 //!   cargo run -p gram-macos --example ax_fixture -- \
 //!     --field plain|secure|textarea|readonly \
 //!     [--text "initial text"] \
-//!     [--select <utf16_start>:<utf16_len>]
+//!     [--select <utf16_start>:<utf16_len>] \
+//!     [--screen <index into NSScreen.screens>]
 //!
-//! Prints `READY pid=<pid>` on stdout once the window is key and the requested control
-//! is first responder, then exits cleanly when stdin reaches EOF.
+//! Prints `READY pid=<pid> screens=<count>` on stdout once the window is key and the
+//! requested control is first responder, then exits cleanly when stdin reaches EOF.
+//! `--screen` opens the window near the top left of that screen's work area, so geometry
+//! can be checked on every display.
 
 #[cfg(not(target_os = "macos"))]
 fn main() {
@@ -31,8 +34,8 @@ mod macos {
 
     use objc2::MainThreadMarker;
     use objc2_app_kit::{
-        NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSSecureTextField,
-        NSTextField, NSTextView, NSView, NSWindow, NSWindowStyleMask,
+        NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSScreen,
+        NSSecureTextField, NSTextField, NSTextView, NSView, NSWindow, NSWindowStyleMask,
     };
     use objc2_foundation::{NSPoint, NSRange, NSRect, NSSize, NSString};
 
@@ -48,12 +51,14 @@ mod macos {
         field: FieldKind,
         text: String,
         selection: Option<(usize, usize)>,
+        screen: Option<usize>,
     }
 
     fn parse_args() -> Args {
         let mut field = FieldKind::Plain;
         let mut text = String::from("teh quick brown fox");
         let mut selection = None;
+        let mut screen = None;
         let mut iter = env::args().skip(1);
         while let Some(arg) = iter.next() {
             match arg.as_str() {
@@ -98,6 +103,16 @@ mod macos {
                     });
                     selection = Some((start, len));
                 }
+                "--screen" => {
+                    let val = iter.next().unwrap_or_else(|| {
+                        eprintln!("missing value for --screen");
+                        process::exit(2);
+                    });
+                    screen = Some(val.parse().unwrap_or_else(|_| {
+                        eprintln!("invalid --screen: {val}");
+                        process::exit(2);
+                    }));
+                }
                 other => {
                     eprintln!("unknown argument: {other}");
                     process::exit(2);
@@ -108,6 +123,7 @@ mod macos {
             field,
             text,
             selection,
+            screen,
         }
     }
 
@@ -119,7 +135,20 @@ mod macos {
         app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
         app.finishLaunching();
 
-        let window_rect = NSRect::new(NSPoint::new(120.0, 120.0), NSSize::new(420.0, 260.0));
+        let screens = NSScreen::screens(mtm);
+        let window_size = NSSize::new(420.0, 260.0);
+        // AppKit coordinates grow up from the primary screen's bottom left.
+        let origin = match args.screen.filter(|index| *index < screens.len()) {
+            Some(index) => {
+                let area = screens.objectAtIndex(index).visibleFrame();
+                NSPoint::new(
+                    area.origin.x + 120.0,
+                    area.origin.y + area.size.height - window_size.height - 120.0,
+                )
+            }
+            None => NSPoint::new(120.0, 120.0),
+        };
+        let window_rect = NSRect::new(origin, window_size);
         let style =
             NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::Resizable;
         // SAFETY: Called on the main thread (`mtm`) with valid frame, style mask, and
@@ -227,7 +256,7 @@ mod macos {
             process::exit(0);
         });
 
-        println!("READY pid={}", process::id());
+        println!("READY pid={} screens={}", process::id(), screens.len());
         let _ = io::stdout().flush();
 
         app.run();
