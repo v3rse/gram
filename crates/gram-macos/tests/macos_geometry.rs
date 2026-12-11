@@ -156,7 +156,10 @@ mod macos {
             // Both paths read the same screen, but the Dock can resize between the two
             // reads as a newly launched app joins it (2 points on the macos-15 runner), so
             // compare the screen rather than the exact work area.
-            assert!(inside(window, area), "the window sits in the anchor's work area");
+            assert!(
+                inside(window, area),
+                "the window sits in the anchor's work area"
+            );
             let shared = area
                 .intersection(geometry.work_area)
                 .map_or(0.0, |part| part.width * part.height);
