@@ -112,6 +112,24 @@ jobs:
           printf '%s\n' "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
       - name: Test
         run: cargo test --workspace --locked
+      - name: Build and verify dev .app and unsigned .dmg
+        run: |
+          cargo build --locked -p gram
+          scripts/mac-dev.sh --ad-hoc --dmg --binary target/debug/gram --out target/macos-dev
+          dmg=(target/macos-dev/gram-*-arm64.dmg)
+          test -f "${dmg[0]}"
+          mount_dir="$RUNNER_TEMP/gram-dmg"
+          mkdir -p "$mount_dir"
+          hdiutil attach "${dmg[0]}" -nobrowse -readonly -mountpoint "$mount_dir"
+          trap 'hdiutil detach "$mount_dir" -quiet || true' EXIT
+          codesign --verify --deep --strict --verbose=2 "$mount_dir/gram.app"
+          "$mount_dir/gram.app/Contents/MacOS/gram" version
+      - name: Upload macOS dev bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: gram-macos-dev-bundle
+          path: target/macos-dev/gram-*-arm64.dmg
+          if-no-files-found: error
 
   release-bundle:
     needs: changes

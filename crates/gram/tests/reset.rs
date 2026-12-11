@@ -6,11 +6,14 @@
 
 #![cfg(target_os = "linux")]
 
+#[path = "../../test-support/executable.rs"]
+mod executable;
+
+use executable::write_executable as exe;
 use std::{
     collections::HashMap,
     fs,
     io::{BufRead, BufReader},
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Child, Stdio},
     sync::{Arc, Mutex},
@@ -319,13 +322,6 @@ fn scratch() -> PathBuf {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
-}
-
-fn exe(path: &Path, text: &str) {
-    fs::write(path, text).unwrap();
-    let mut permissions = fs::metadata(path).unwrap().permissions();
-    permissions.set_mode(0o755);
-    fs::set_permissions(path, permissions).unwrap();
 }
 
 struct PrivateBus {

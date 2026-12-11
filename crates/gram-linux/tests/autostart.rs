@@ -2,9 +2,12 @@
 
 #![cfg(target_os = "linux")]
 
+#[path = "../../test-support/executable.rs"]
+mod executable;
+
+use executable::write_executable;
 use std::{
     fs,
-    os::unix::fs::PermissionsExt,
     path::PathBuf,
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -43,10 +46,7 @@ fn the_toggle_enables_and_disables_the_user_unit_without_stopping_it() {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let program = dir.join("systemctl");
-    fs::write(&program, SYSTEMCTL).unwrap();
-    let mut permissions = fs::metadata(&program).unwrap().permissions();
-    permissions.set_mode(0o755);
-    fs::set_permissions(&program, permissions).unwrap();
+    write_executable(&program, SYSTEMCTL);
 
     assert!(!user_unit_enabled(&program).unwrap());
     set_user_unit(&program, true).unwrap();
@@ -74,10 +74,7 @@ fn starting_the_user_unit_runs_start_without_changing_login_autostart() {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let program = dir.join("systemctl");
-    fs::write(&program, SYSTEMCTL).unwrap();
-    let mut permissions = fs::metadata(&program).unwrap().permissions();
-    permissions.set_mode(0o755);
-    fs::set_permissions(&program, permissions).unwrap();
+    write_executable(&program, SYSTEMCTL);
 
     start_user_unit(&program).unwrap();
     assert!(!user_unit_enabled(&program).unwrap());

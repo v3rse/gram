@@ -74,8 +74,8 @@ gram/
 ├── addon/                     # C++17 fcitx5 module (CMake + Ninja)
 ├── assets/                    # App and tray SVGs, hicolor PNGs, and gram.icns
 ├── data/                      # systemd user unit, .desktop file, fcitx5 addon descriptor template
-├── packaging/                 # Distro packaging recipes (Arch Linux PKGBUILD)
-├── scripts/                   # Release bundler, installer, signing, and private-session check scripts
+├── packaging/                 # Distro and platform packaging (Arch PKGBUILD, macOS Info.plist)
+├── scripts/                   # Release and macOS dev bundlers, installer, signing, and check scripts
 └── docs/                      # Architecture, ADRs, subsystem specs, diagrams, acceptance checklist
 ```
 
@@ -120,6 +120,38 @@ PATH="$(brew --prefix openssl@3)/bin:$PATH" cargo test --workspace --locked
 ```
 
 Run these commands directly on macOS. The tests cover the workspace, the CLI (`macos_cli`), the CLI talking to the daemon's control socket including `Desktop::connect` / `Desktop::serve_control` (`macos_control`), `gram-macos` workspace identity and Accessibility checks (`macos_ax`, plus portable UTF-16 offset, role-classification, and privacy tests that also run on Linux), per-target asset pins, and `kqueue` `llama-server` supervision (`local_model`). When `AXIsProcessTrusted()` is false (such as on GitHub's `macos-15` runner), the AppKit fixture (`examples/ax_fixture.rs`) test in `macos_ax` skips with an explicit notice instead of failing. The socket transport's own tests (`host::control::socket`) also run on Linux. The fcitx5 add-on and release signature fixture script are Linux checks.
+
+### macOS dev bundle and signing
+
+Build and sign the agent app bundle (`io.github.v3rse.gram`, `LSUIElement = true`) on Apple Silicon macOS with [`scripts/mac-dev.sh`](../scripts/mac-dev.sh):
+
+```sh
+# Build target/macos-dev/gram.app (debug binary by default; pass --release for release)
+scripts/mac-dev.sh
+
+# Also pack an unsigned disk image at target/macos-dev/gram-<version>-arm64.dmg
+scripts/mac-dev.sh --dmg
+```
+
+The bundler renders [`packaging/macos/Info.plist`](../packaging/macos/Info.plist) (including `NSAccessibilityUsageDescription` and `LSMinimumSystemVersion` `14.0`), builds `Contents/Resources/gram.icns` with `iconutil` from `assets/icon/hicolor/` and the 1024 px slot in `assets/icon/gram.icns`, strips extended attributes, signs the bundle, and verifies it with `codesign --verify --deep --strict`.
+
+**Stable signing identity (required so Accessibility grants survive rebuilds):**
+
+- macOS ties Privacy & Security → Accessibility grants to the bundle identifier (`io.github.v3rse.gram`) and code-signing designated requirement. An ad-hoc signature (`-`) changes on every compile and invalidates the grant, so dev builds never fall back to ad-hoc signing.
+- `scripts/mac-dev.sh` selects a signing identity in this order (override with `--identity <name-or-sha1>` or `GRAM_MACOS_SIGN_IDENTITY`):
+  1. An existing valid `gram Dev` identity in the login keychain.
+  2. An existing valid `Apple Development:` certificate in the login keychain.
+  3. Otherwise, it generates a 10-year self-signed `gram Dev` Code Signing certificate once in a `0700` temporary directory, imports it into the login keychain (`-T /usr/bin/codesign`), and adds user-domain Code Signing trust (`security add-trusted-cert -r trustRoot -p codeSign`, no `sudo`).
+- On the first run that creates `gram Dev`, macOS shows one standard GUI authorization prompt for user trust settings. Every later rebuild reuses the same certificate fingerprint without prompting. To remove it later, delete `gram Dev` from **Keychain Access → login → My Certificates**.
+- CI builds run `scripts/mac-dev.sh --ad-hoc --dmg` on `macos-15`, verify the mounted `.app` inside the `.dmg` with `codesign --verify --deep --strict`, and upload `gram-macos-dev-bundle` as an unsigned artifact. Do not use `--ad-hoc` for local Accessibility testing.
+
+**Verify bundle launch and grant survival on a Mac:**
+
+1. Run `scripts/mac-dev.sh`.
+2. Inspect the signature: `codesign -dvv target/macos-dev/gram.app` (confirm `Identifier=io.github.v3rse.gram` and `Authority=gram Dev` or your `Apple Development:` certificate).
+3. Launch from the bundle: `target/macos-dev/gram.app/Contents/MacOS/gram version` and `open -W -n target/macos-dev/gram.app --args version` (note that `gram daemon` still exits as unsupported until the native Accessibility and Shortcut backends land).
+4. Add `target/macos-dev/gram.app` in **System Settings → Privacy & Security → Accessibility** (`+`) and turn it on.
+5. Rebuild after a code change with `scripts/mac-dev.sh`, check `codesign -dvv target/macos-dev/gram.app` shows the same `Authority=` and `Identifier=`, and confirm `gram.app` stays enabled in **Privacy & Security → Accessibility**.
 
 ### Build the fcitx5 C++ add-on
 
@@ -218,6 +250,7 @@ Before releasing, a person runs the manual steps on a live Omarchy desktop. Agen
 - **Dynamic app discovery:** Setup reads the XDG user application directory first, then `$XDG_DATA_DIRS` (or `GRAM_APPLICATION_DIRS` in tests), and lets a user entry mask the system entry. It skips `Hidden=true` entries and Omarchy web apps, keeps `NoDisplay` aliases, and groups entries that launch the same executable (except apps that share a system `electron` runtime). Do not replace this with a blanket `.AppImage` match: that would edit unrelated launchers. Unknown AppImages need the optional `7z` read-only check. Keep password managers out of discovery (`PASSWORD_MANAGERS` in `desktop.rs`). Tests stand in for `7z` with the scripts in `crates/gram-linux/tests/fixtures/`.
 - **Launcher reset is exact or hands-off:** `gram reset` acts on a launcher only when it is a regular file that matches `<app>.desktop.gram-written` byte for byte and the saved copy named by `.gram-kind` is there. The one exception is a launcher from a released version that kept no record: reset acts on it only when it is byte-identical to that release's output for that app. Otherwise reset keeps everything and prints a notice ([ADR 0004](adr/0004-seamless-reversible-platform-setup.md)). After an app update, you may have to remove `ACCESSIBILITY_ENABLED=1` and `--force-renderer-accessibility` by hand. Do not add logic that unpicks a changed file, and do not change `legacy_overrides` in `desktop.rs`: it repeats released writers byte for byte.
 - **Shortcuts are user settings:** The Fix, Review and Rewrite chords are the platform adapter's `HotkeyPolicy` defaults with the user's `[hotkeys]` over them (`HotkeyPolicy::resolve`). Never hardcode `Super+.` or any other chord in a hint, error, notice, or label a user sees. Use the label the platform reports, or the resolved chord. Keep desktop-specific defaults and reserved chords out of `gram-core`. Test fixtures may use the defaults.
+- **Stub programs in tests:** Write a stub that a test runs with `write_executable` or `copy_executable` from `crates/test-support/executable.rs`, never with `fs::write` or `fs::copy`. Those let a program started by a parallel test inherit the open file, and Linux then refuses to run the stub ("text file busy"). A rename does not fix this.
 - **Tray tests need their own process:** `ksni` finds its bus in the environment. Each D-Bus check in `crates/gram/tests/tray.rs` starts a private `dbus-daemon` and runs in a child process that knows only that bus. The ignored `*_child` tests are those children and do nothing when run by hand.
 - **Live config reload:** The daemon watches `~/.config/gram/config.toml` and applies edits without a restart ([`docs/config.md`](config.md)). The macOS build has no daemon yet; its watcher is ready for one. The file events are inotify on Linux and FSEvents on macOS (`crates/gram/src/host/watch.rs`). The macOS watcher can only be run on a Mac or on the `macos-15` CI job.
 - **macOS adapter:** Focus, app identity (`NSWorkspace`), secure-field detection (`IsSecureEventInputEnabled` and `AXSecureTextField` role/subrole/ancestry), UTF-16 offsets, and Accessibility text read (`AXValue`/`AXSelectedTextRange`) are implemented in `gram-macos`. Unimplemented native operations (writes, geometry, watch, shortcuts, Keychain, setup) still fail closed with `PlatformError::Unsupported`, and `gram daemon` stays refused in `host::desktop::supported` until writes, geometry, Metal overlays, and shortcuts land. Linux-specific crates and tests use target conditions. See the [macOS design](adr/0006-macos-platform-adapter.md) for the planned native services and privacy rules.

@@ -2,6 +2,10 @@
 //! stub on the loopback; the server is an in-process stand-in on a Unix socket, so nothing here
 //! needs the real 530 MB model.
 
+#[path = "../../test-support/executable.rs"]
+mod executable;
+
+use executable::write_executable;
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -788,15 +792,13 @@ async fn llama_server_starts_with_its_arguments_and_no_shell() {
     let root = tempfile::tempdir().unwrap();
     let report = root.path().join("args.txt");
     let binary = root.path().join("llama-server");
-    fs::write(
+    write_executable(
         &binary,
-        format!(
+        &format!(
             "#!/bin/sh\nfor arg in \"$@\"; do printf '%s\\n' \"$arg\"; done > '{}'\n",
             report.display()
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&binary, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    );
     // Spaces and shell syntax stay one argument: nothing runs through a shell.
     let model = root.path().join("a model; $(touch pwned).gguf");
     let launcher = gram::provider::local::ProcessLauncher::new(
@@ -1157,19 +1159,13 @@ fn fake_llama_wrapper(root: &Path, exe: &Path, pid_file: Option<&Path>) -> PathB
     let pid_export = pid_file.map_or_else(String::new, |path| {
         format!("export GRAM_TEST_CHILD_PID='{}'\n", path.display())
     });
-    fs::write(
+    write_executable(
         &wrapper,
-        format!(
+        &format!(
             "#!/bin/sh\n{pid_export}while [ $# -gt 0 ]; do\n  if [ \"$1\" = \"--host\" ]; then export GRAM_TEST_SOCKET=\"$2\"; break; fi\n  shift\ndone\nexec '{}' --ignored --exact pdeathsig_fake_server\n",
             exe.display()
         ),
-    )
-    .unwrap();
-    fs::set_permissions(
-        &wrapper,
-        std::os::unix::fs::PermissionsExt::from_mode(0o755),
-    )
-    .unwrap();
+    );
     wrapper
 }
 
