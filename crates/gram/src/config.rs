@@ -14,14 +14,15 @@ use std::{
 
 use futures::channel::mpsc;
 use gram_core::{
-    Chord, Config, CorrectionEngine, DEFAULT_BLOCKLIST, HotkeyOverrides, HotkeyPolicy, Hotkeys,
-    Pause, Trigger, app_ids_match, is_protectable_word,
+    Chord, Config, CorrectionEngine, DEFAULT_BLOCKLIST, HotkeyOverrides, HotkeyPolicy,
+    HotkeySource, Hotkeys, ParentLock, Pause, Trigger, app_ids_match, is_protectable_word,
+    lock_parent,
 };
-use gram_linux::HotkeySource;
 use gram_shell::{RewriteChoice, SettingsChange};
-use inotify::{Inotify, WatchMask};
 use serde::Deserialize;
 use toml_edit::{Array, DocumentMut, Item, Table, Value};
+
+use crate::host::watch::watch_folder;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigError(String);
@@ -186,7 +187,7 @@ fn hotkey_key(trigger: Trigger) -> &'static str {
 
 /// The shortcut rules of the platform adapter this gram is built with.
 pub fn hotkey_policy() -> HotkeyPolicy {
-    gram_linux::hotkey_policy()
+    crate::host::hotkey_policy()
 }
 
 /// The shortcuts `config` binds: the platform's defaults with the user's choices over them.
@@ -318,8 +319,8 @@ fn folder_of(path: &Path) -> &Path {
         .unwrap_or(Path::new("."))
 }
 
-fn lock_folder(path: &Path) -> Result<gram_linux::ParentLock, ConfigError> {
-    gram_linux::lock_parent(path).map_err(|_| ConfigError("config.toml cannot be written".into()))
+fn lock_folder(path: &Path) -> Result<ParentLock, ConfigError> {
+    lock_parent(path).map_err(|_| ConfigError("config.toml cannot be written".into()))
 }
 
 /// Write one Settings change, preserving other keys and comments. The file must be valid
@@ -691,9 +692,11 @@ impl ConfigWatcher {
 /// Wakes whenever something may have changed the file, without polling.
 ///
 /// The folder is watched, not the file, so an editor that saves by replacing the file is seen.
-/// Only finished writes and renames count, so half a file is never read. A wake does not say
-/// what changed: pass it to [`ConfigWatcher::poll`], which compares content. One wake comes
-/// first, to read the file as it is now.
+/// On Linux a wake follows a finished write or rename, so half a file is never read. On macOS
+/// it follows a short quiet spell, so a writer that pauses longer can be read half way; its
+/// next write wakes the reader again. A wake does not say what changed: pass it to
+/// [`ConfigWatcher::poll`], which compares content. One wake comes first, to read the file as
+/// it is now.
 pub fn file_events(path: &Path) -> mpsc::UnboundedReceiver<()> {
     let (wakes, receiver) = mpsc::unbounded();
     let _ = wakes.unbounded_send(());
@@ -705,50 +708,3 @@ pub fn file_events(path: &Path) -> mpsc::UnboundedReceiver<()> {
         .spawn(move || watch_folder(&folder, name.as_deref(), &wakes));
     receiver
 }
-
-fn watch_folder(folder: &Path, name: Option<&std::ffi::OsStr>, wakes: &mpsc::UnboundedSender<()>) {
-    let mask = WatchMask::CLOSE_WRITE
-        | WatchMask::MOVED_TO
-        | WatchMask::MOVED_FROM
-        | WatchMask::DELETE
-        | WatchMask::DELETE_SELF
-        | WatchMask::MOVE_SELF;
-    let mut buffer = [0u8; 4096];
-    while !wakes.is_closed() {
-        let session = (|| {
-            // gram's own folder; it is made so the watch has something to hold.
-            fs::create_dir_all(folder)?;
-            let inotify = Inotify::init()?;
-            inotify.watches().add(folder, mask)?;
-            io::Result::Ok(inotify)
-        })();
-        let Ok(mut inotify) = session else {
-            std::thread::sleep(RETRY);
-            continue;
-        };
-        // The folder may have changed between the first wake and the watch.
-        let _ = wakes.unbounded_send(());
-        loop {
-            let Ok(events) = inotify.read_events_blocking(&mut buffer) else {
-                break;
-            };
-            let mut wake = false;
-            let mut lost = false;
-            for event in events {
-                use inotify::EventMask;
-                lost |= event
-                    .mask
-                    .intersects(EventMask::IGNORED | EventMask::DELETE_SELF | EventMask::MOVE_SELF);
-                wake |= name.is_none_or(|name| event.name == Some(name));
-            }
-            if (wake || lost) && wakes.unbounded_send(()).is_err() {
-                return;
-            }
-            if lost {
-                break;
-            }
-        }
-    }
-}
-
-const RETRY: std::time::Duration = std::time::Duration::from_secs(2);

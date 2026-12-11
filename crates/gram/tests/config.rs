@@ -1,5 +1,3 @@
-#![cfg(target_os = "linux")]
-
 use std::{fs, path::PathBuf};
 
 use gram::config::{self, ConfigWatcher, Update};
@@ -164,6 +162,21 @@ fn the_watcher_reports_unreadable_startup_config_and_clears_the_error_after_repa
     assert_eq!(watcher.poll(), None);
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn the_default_path_ignores_xdg_config_home() {
+    assert_eq!(
+        config::path_from(Some("/x/cfg".into()), Some("/home/u".into())),
+        Some(PathBuf::from("/home/u/.config/gram/config.toml"))
+    );
+    assert_eq!(
+        config::path_from(Some("/x/cfg".into()), Some("relative/home".into())),
+        None
+    );
+    assert_eq!(config::path_from(None, None), None);
+}
+
+#[cfg(target_os = "linux")]
 #[test]
 fn the_default_path_follows_xdg_config_home() {
     assert_eq!(
@@ -660,8 +673,8 @@ fn hex_correction_engine_requires_the_spike_feature() {
 }
 
 mod hotkeys {
+    use gram::config::hotkey_policy;
     use gram_core::{Chord, Hotkeys, Trigger};
-    use gram_linux::hotkey_policy;
 
     use super::*;
 
@@ -725,6 +738,7 @@ mod hotkeys {
         assert!(error.starts_with("hotkeys"), "{error}");
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_reserved_shortcut_is_rejected() {
         let error = error_of("[hotkeys]\nfix = \"Ctrl+C\"\n");
@@ -740,8 +754,8 @@ mod hotkeys {
 
     #[test]
     fn a_custom_value_that_collides_with_another_default_is_rejected() {
-        // Review's default on Hyprland is Super+Shift+.
-        let error = error_of("[hotkeys]\nfix = \"Super+Shift+.\"\n");
+        let review = defaults().get(Trigger::Review).to_string();
+        let error = error_of(&format!("[hotkeys]\nfix = \"{review}\"\n"));
         assert!(error.starts_with("hotkeys"), "{error}");
     }
 
@@ -813,10 +827,9 @@ mod hotkeys {
     fn a_hotkey_that_collides_with_another_default_is_refused_and_no_file_is_made() {
         let path = dir("hotkey-default-collision").join("config.toml");
 
-        // Fix's default on Hyprland is Super+.
         let error = config::save(
             &path,
-            SettingsChange::Hotkey(Trigger::Rewrite, chord("Super+.")),
+            SettingsChange::Hotkey(Trigger::Rewrite, defaults().get(Trigger::Fix).clone()),
         )
         .unwrap_err();
 
@@ -848,9 +861,11 @@ mod hotkeys {
         let path = dir("hotkey-reset-invalid").join("config.toml");
         fs::write(
             &path,
-            "[hotkeys]\nfix = \"Ctrl+C\"\n[general]\nsounds = false\n",
+            "[hotkeys]\nfix = \"Super+Alt+k\"\nreview = \"Super+Alt+k\"\n[general]\nsounds = false\n",
         )
         .unwrap();
+
+        assert!(config::load(&path).is_err());
 
         config::save(&path, SettingsChange::ResetHotkeys).unwrap();
 
@@ -883,7 +898,12 @@ mod hotkeys {
     fn the_hotkey_source_reports_an_invalid_file_and_returns_the_configured_keys() {
         let path = dir("hotkey-source").join("config.toml");
 
-        fs::write(&path, "[hotkeys]\nfix = \"Ctrl+C\"\n").unwrap();
+        // Invalid on every host: two actions share a chord.
+        fs::write(
+            &path,
+            "[hotkeys]\nfix = \"Super+Alt+k\"\nreview = \"Super+Alt+k\"\n",
+        )
+        .unwrap();
         let source = config::hotkey_source(Some(path.clone()));
         let error = source().unwrap_err();
         assert!(error.starts_with("hotkeys"), "{error}");
