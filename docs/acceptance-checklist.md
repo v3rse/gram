@@ -296,8 +296,8 @@ Fail: text left partly restored, or a capsule other than the expected one. If it
 ### 2.3 Orb and capsule on real white and black fields (GRAM-75)
 
 1. Open `#white`. Type **S1** and press `Super+.`.
-2. Watch the busy orb and the capsule. Pass: the orb's disc is clearly visible on white, and the capsule edge is clearly visible.
-3. Open `#black` and do the same. Pass: the disc does **not** vanish on black, and the capsule edges are not faint.
+2. Watch the busy orb and the capsule. Pass: the orb's dark outline is clearly visible on white, and the capsule edge is clearly visible.
+3. Open `#black` and do the same. Pass: the orb's light ring remains visible, and the capsule edges are not faint.
 4. On both pages, with Always-on on, type **S2** and pause. Pass: the `2 to fix` capsule is easy to read on both.
 
 - [ ] **2.3** Readable on white and on black.
@@ -380,7 +380,7 @@ Run this from the repository root. It shows the status states on a pure white, t
 cargo run -p gram-shell --example surfaces -- fixtures
 ```
 
-- [ ] **4.1 Fixtures.** Each state reads clearly on both backdrops. The dark disc is visible on black.
+- [ ] **4.1 Fixtures.** Each state reads clearly on both backdrops. The orb's light ring is visible on black.
 
 Run it again with reduced motion:
 
