@@ -296,7 +296,7 @@ Fail: text left partly restored, or a capsule other than the expected one. If it
 ### 2.3 Orb and capsule on real white and black fields (GRAM-75)
 
 1. Open `#white`. Type **S1** and press `Super+.`.
-2. Watch the busy orb and the capsule. Pass: the orb's disc is clearly visible on white, and the capsule edge is clearly visible.
+2. Watch the busy orb and the capsule. Pass: the orb's dark outline is clearly visible on white, and the capsule edge is clearly visible.
 3. Open `#black` and do the same. Pass: the orb's light ring remains visible, and the capsule edges are not faint.
 4. On both pages, with Always-on on, type **S2** and pause. Pass: the `2 to fix` capsule is easy to read on both.
 

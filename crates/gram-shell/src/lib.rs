@@ -1218,8 +1218,34 @@ fn orb(rect: ScreenRect, kind: OrbKind, elapsed: f32, reduced_motion: bool) -> E
             .size(size, size)
             .radius(size / 2.0)
             .fill(rgb(24, 26, 32, 0.30))
-            .border(1.0, rgb(245, 245, 250, 0.22)),
+            .border(1.0, rgb(245, 245, 250, 0.45)),
     )
+    // Draw only the outside edges, so the outline does not dim the glowing cells.
+    .children(ORB_GRID.iter().enumerate().flat_map(|(row, cells)| {
+        cells.iter().enumerate().flat_map(move |(col, &mark)| {
+            let x = rect.x as f32 + col as f32 * cell;
+            let y = rect.y as f32 + row as f32 * cell;
+            let edge = 0.75;
+            let exposed = |r: isize, c: isize| {
+                r < 0 || c < 0 || r >= 5 || c >= 5 || ORB_GRID[r as usize][c as usize] == 0
+            };
+            let r = row as isize;
+            let c = col as isize;
+            [
+                (exposed(r - 1, c), x, y - edge, cell, edge),
+                (exposed(r + 1, c), x, y + cell, cell, edge),
+                (exposed(r, c - 1), x - edge, y, edge, cell),
+                (exposed(r, c + 1), x + cell, y, edge, cell),
+            ]
+            .into_iter()
+            .filter(move |(visible, ..)| mark != 0 && *visible)
+            .map(|(_, x, y, width, height)| {
+                el().absolute(x, y)
+                    .size(width, height)
+                    .fill(rgb(17, 20, 28, 0.85))
+            })
+        })
+    }))
     .children(ORB_GRID.iter().enumerate().flat_map(|(row, cells)| {
         cells.iter().enumerate().filter_map(move |(col, &mark)| {
             if mark == 0 {
@@ -1236,8 +1262,7 @@ fn orb(rect: ScreenRect, kind: OrbKind, elapsed: f32, reduced_motion: bool) -> E
                     rect.y as f32 + row as f32 * cell,
                 )
                 .size(cell, cell)
-                .fill(Color { a, ..color })
-                .border(0.7, rgb(17, 20, 28, 0.75 * a)),
+                .fill(Color { a, ..color }),
             )
         })
     }))
