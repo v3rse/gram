@@ -22,7 +22,7 @@ The three global shortcuts (Fix, Review and Rewrite) default to the keys shown a
 | Platform | Status | What works |
 | --- | --- | --- |
 | Linux x86-64, Wayland (Omarchy / Hyprland) | Supported | AT-SPI2 Text access, Chromium/Electron handling, fcitx5 key capture, D-Bus control, tray icon, PipeWire sounds |
-| macOS 14+ on Apple Silicon | Build, test, and dev bundle | `gram daemon`, `gram trigger`, `gram settings`, `gram mute`, `gram version`, `gram target`, `gram licenses`, and `gram verify-signature`. `scripts/mac-dev.sh` packages and signs `gram.app` (`io.github.v3rse.gram`), and CI uploads an unsigned dev `.dmg`. The macOS build includes guarded Accessibility edits ([`docs/macos-writes.md`](docs/macos-writes.md)), field geometry across displays, the notice anchor, the focus watch, Rune shortcuts, scoped Undo capture, and the control-socket daemon smoke test (`macos_daemon`). `setup`, `doctor`, `report`, `reset` and `install-correction-assets` stay refused until asset pins and native setup land. [ADR 0006](docs/adr/0006-macos-platform-adapter.md) |
+| macOS 14+ on Apple Silicon | Build, test, and dev bundle | `gram daemon`, `gram trigger`, `gram settings`, `gram mute`, `gram version`, `gram target`, `gram licenses`, and `gram verify-signature`. The signed dev bundle can include pinned Correction assets. The local Rewrite provider downloads the arm64 runtime after consent. The macOS build includes [guarded Accessibility edits](docs/macos-writes.md), field geometry across displays, the notice anchor, the focus watch, Rune shortcuts, and scoped Undo capture. `setup`, `doctor`, `report`, `reset` and `install-correction-assets` await native setup. [ADR 0006](docs/adr/0006-macos-platform-adapter.md) |
 
 On Linux, the tray shows a filled Pixel Orb when active, a hollow orb when sounds are muted, and an exclamation point beside the orb when gram needs setup.
 
@@ -79,6 +79,9 @@ PATH="$(brew --prefix openssl@3)/bin:$PATH" cargo test --workspace --locked
 
 # Build and sign the dev gram.app bundle (creates a local "gram Dev" signing identity once if needed)
 scripts/mac-dev.sh
+
+# Include Correction assets (requires uv)
+scripts/mac-dev.sh --correction-assets
 ```
 
 See [`docs/onboarding.md`](docs/onboarding.md) for full prerequisites (Arch/Omarchy and Ubuntu/Debian), Correction asset setup, isolated testing, and desktop safety rules.
@@ -113,10 +116,12 @@ The table above lists Linux commands. [Platform support](#platform-support) list
 | `cargo test --workspace --locked` | Run workspace tests on macOS with OpenSSL 3 on `PATH` |
 | `cargo deny --locked --all-features check` | Audit crate licenses, advisories, and bans |
 | `scripts/build-release.sh --fetch --out target/release-bundle` | Package the Linux x86-64 release bundle |
-| `scripts/mac-dev.sh [--dmg]` | Build and sign the macOS dev `gram.app` bundle (and optional unsigned `.dmg`) |
+| `scripts/mac-dev.sh [--correction-assets] [--dmg]` | Build and sign the macOS dev bundle. Optionally add Correction assets or create an unsigned disk image. |
 | `scripts/run-acceptance.sh` | Run scripted acceptance checks inside a headless private session. The manual release checks are in [`docs/acceptance-checklist.md`](docs/acceptance-checklist.md). |
 
-CI lints and tests the workspace on Ubuntu 24.04 and Apple Silicon `macos-15`, and builds the macOS dev `.app` and unsigned `.dmg` artifact.
+CI lints and tests the workspace on Ubuntu 24.04 and Apple Silicon `macos-15`.
+It builds the macOS dev app and unsigned disk image. A separate job tests
+Fix and local Rewrite with [offline model assets](docs/correction-assets.md#macos-dev-bundle).
 
 ## Architecture Overview
 

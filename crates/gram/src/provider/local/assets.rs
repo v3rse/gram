@@ -29,8 +29,6 @@ const MODEL_FILE: &str = "Qwen3.5-0.8B-Q4_K_M.gguf";
 const MODEL_REVISION: &str = "6ab461498e2023f6e3c1baea90a8f0fe38ab64d0";
 const MODEL_SIZE: u64 = 532_517_120;
 const MODEL_SHA256: &str = "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517";
-/// llama.cpp build b12867.
-const RUNTIME_BUILD: &str = "b12867";
 const SERVER_FILE: &str = "llama-server";
 const MANIFEST_FILE: &str = ".gram-runtime.json";
 /// Report progress after this many bytes. The consent card redraws once per percent.
@@ -45,24 +43,27 @@ struct RuntimePin {
 
 struct TargetRuntimePin {
     target: &'static str,
-    /// `None` until this target's `llama-server` archive is verified and pinned.
-    runtime: Option<RuntimePin>,
+    runtime: RuntimePin,
 }
 
 const TARGET_RUNTIMES: &[TargetRuntimePin] = &[
     TargetRuntimePin {
         target: "x86_64-unknown-linux-gnu",
-        runtime: Some(RuntimePin {
+        runtime: RuntimePin {
             dir_name: "llama-b12867-vulkan",
             url: "https://github.com/ggml-org/llama.cpp/releases/download/b12867/llama-b12867-bin-ubuntu-vulkan-x64.tar.gz",
             size: 37_437_143,
             sha256: "8877a74ec98c824625453d98d38b559f27c427e86d8e2050cf50b36ebdd1a419",
-        }),
+        },
     },
-    // #40: verify and pin the macOS arm64 `llama.cpp` b12867 archive (`dir_name`, `url`, `size`, `sha256`).
     TargetRuntimePin {
         target: "aarch64-apple-darwin",
-        runtime: None,
+        runtime: RuntimePin {
+            dir_name: "llama-b12867-macos-arm64",
+            url: "https://github.com/ggml-org/llama.cpp/releases/download/b12867/llama-b12867-bin-macos-arm64.tar.gz",
+            size: 16_968_447,
+            sha256: "86770616da1c5b9057890adb6d47f101eac06bca20303e00bb24fb23b03393c2",
+        },
     },
 ];
 
@@ -119,14 +120,7 @@ impl LocalAssets {
     /// Resolve the pinned files for `target` under `data`, failing closed when unpinned.
     pub fn pinned_for_target(target: &str, data: &Path) -> Result<Self, String> {
         let runtime_pin = match TARGET_RUNTIMES.iter().find(|entry| entry.target == target) {
-            Some(TargetRuntimePin {
-                runtime: Some(pin), ..
-            }) => pin,
-            Some(TargetRuntimePin { runtime: None, .. }) => {
-                return Err(format!(
-                    "Local Rewrite runtime ({RUNTIME_BUILD}) is not pinned for target {target} yet (see #40)"
-                ));
-            }
+            Some(entry) => &entry.runtime,
             None => {
                 return Err(format!(
                     "No local Rewrite runtime pin is configured for target {target}"
@@ -655,7 +649,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pinned_for_target_resolves_linux_and_fails_closed_for_unpinned_targets() {
+    fn pinned_for_target_resolves_linux_and_macos_and_rejects_unknown_targets() {
         let dir = tempfile::tempdir().unwrap();
         let linux = LocalAssets::pinned_for_target("x86_64-unknown-linux-gnu", dir.path())
             .expect("Linux x86-64 local runtime must be pinned");
@@ -668,10 +662,13 @@ mod tests {
         let offer = linux.offer().expect("Linux offers pinned download");
         assert_eq!(offer.bytes, 532_517_120 + 37_437_143);
 
-        let macos = LocalAssets::pinned_for_target("aarch64-apple-darwin", dir.path())
-            .expect_err("unpinned macOS target must fail closed");
-        assert!(macos.contains("aarch64-apple-darwin"), "{macos}");
-        assert!(macos.contains("#40"), "{macos}");
+        let macos = LocalAssets::pinned_for_target("aarch64-apple-darwin", dir.path()).unwrap();
+        assert_eq!(
+            macos.server_binary(),
+            dir.path()
+                .join("rewrite/runtime/llama-b12867-macos-arm64/llama-server")
+        );
+        assert_eq!(macos.offer().unwrap().bytes, 532_517_120 + 16_968_447);
 
         let unknown = LocalAssets::pinned_for_target("riscv64gc-unknown-linux-gnu", dir.path())
             .expect_err("unknown target must fail closed");

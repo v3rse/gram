@@ -6,15 +6,16 @@
 //! GRAM_LOCAL_DATA=<that dir> cargo test --release -p gram --test local_real -- --ignored --nocapture real_timing
 //! ```
 
-#![cfg(target_os = "linux")]
-
 use std::{path::PathBuf, time::Instant};
 
 use futures::StreamExt;
+use gram::provider::local::LocalAssets;
+#[cfg(target_os = "linux")]
 use gram::{
     SystemClock,
-    provider::local::{DEFAULT_IDLE, LocalAssets, LocalProvider},
+    provider::local::{DEFAULT_IDLE, LocalProvider},
 };
+#[cfg(target_os = "linux")]
 use gram_core::Tone;
 
 fn data() -> PathBuf {
@@ -23,6 +24,7 @@ fn data() -> PathBuf {
         .into()
 }
 
+#[cfg(target_os = "linux")]
 const PASSAGES: [&str; 6] = [
     "Hi team, I wanted to give everyone a quick update on where we are with the migration project. We finished moving the billing service last week and it went mostly fine, although there were a couple of hiccups with the invoice exports that we had to patch by hand. The next step is the reporting database, which is honestly the scariest part because so many dashboards depend on it. I think we should plan for a freeze window of about two days, and I would really like everyone to flag any concerns before Friday so that we can adjust the schedule if needed. Thanks again for all the hard work on this.",
     "Our company has been serving customers in the region for over fifteen years, and during that time we have built a reputation for reliability, fair prices, and friendly service. We are now excited to announce that we will be opening a second location downtown, which will allow us to reach even more people who have been asking for us to come closer to them. The new store will carry the same products as the original one, plus a small selection of local goods from neighbouring producers. We hope to see many of you at the grand opening next month, where there will be snacks, music, and a few surprises.",
@@ -50,12 +52,14 @@ async fn real_download() {
     println!("verify_model took {:?}", hashed.elapsed());
 }
 
+#[cfg(target_os = "linux")]
 fn p95(mut values: Vec<f64>) -> f64 {
     values.sort_by(f64::total_cmp);
     values[((values.len() - 1) as f64 * 0.95).round() as usize]
 }
 
 /// Warm, 100-150 words: first text within 1.2 s, done within 6 s at p95 (GRAM-39).
+#[cfg(target_os = "linux")]
 #[tokio::test]
 #[ignore = "needs the downloaded model; run on a quiet machine"]
 async fn real_timing() {

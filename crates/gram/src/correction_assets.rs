@@ -38,36 +38,33 @@ const WEIGHTS: Asset = Asset {
 
 struct TargetRuntimePin {
     target: &'static str,
-    /// `None` until this target's ONNX Runtime library is signed and pinned.
-    runtime: Option<Asset>,
+    runtime: Asset,
 }
 
 const TARGET_RUNTIMES: &[TargetRuntimePin] = &[
     TargetRuntimePin {
         target: "x86_64-unknown-linux-gnu",
-        runtime: Some(Asset {
+        runtime: Asset {
             name: "libonnxruntime.so.1.32.0",
             size: 34_824_680,
             sha256: "6c1585d1bbf45b0712ea4a21b705c5fcb4ba04ff2e30f1fbf81a49faf658638f",
-        }),
+        },
     },
-    // #40: sign `libonnxruntime.1.32.0.dylib` on macOS arm64, then fill `name`, `size`, and `sha256`.
     TargetRuntimePin {
         target: "aarch64-apple-darwin",
-        runtime: None,
+        // Includes the ad-hoc signature in Microsoft's wheel.
+        runtime: Asset {
+            name: "libonnxruntime.1.32.0.dylib",
+            size: 35_272_344,
+            sha256: "fa585fabbea65b823b9a8f7e27d46aee3989d1be7e36b528203d3a1fd613aae7",
+        },
     },
 ];
 
 /// Returns the pinned ONNX Runtime library for `target`, failing closed when unpinned.
 pub fn runtime_for_target(target: &str) -> Result<Asset, String> {
     match TARGET_RUNTIMES.iter().find(|entry| entry.target == target) {
-        Some(TargetRuntimePin {
-            runtime: Some(asset),
-            ..
-        }) => Ok(*asset),
-        Some(TargetRuntimePin { runtime: None, .. }) => Err(format!(
-            "Correction ONNX Runtime is not pinned for target {target} yet (see #40)"
-        )),
+        Some(entry) => Ok(entry.runtime),
         None => Err(format!(
             "No Correction ONNX Runtime pin is configured for target {target}"
         )),
@@ -83,6 +80,7 @@ pub struct CorrectionAssets {
     model: PathBuf,
     runtime: PathBuf,
     runtime_pin: Asset,
+    bundled: bool,
 }
 
 impl CorrectionAssets {
@@ -100,10 +98,22 @@ impl CorrectionAssets {
     /// Resolve Correction asset paths for a specific target triple.
     pub fn for_target(target: &str, data: &Path, binary: &Path) -> Result<Self, String> {
         let runtime_pin = runtime_for_target(target)?;
+        if target == "aarch64-apple-darwin"
+            && binary.ends_with("Contents/MacOS/gram")
+            && let Some(contents) = binary.parent().and_then(Path::parent)
+        {
+            return Ok(Self {
+                model: contents.join("Resources/proofbird"),
+                runtime: contents.join("Frameworks").join(runtime_pin.name),
+                runtime_pin,
+                bundled: true,
+            });
+        }
         Ok(Self {
             model: data.join("gram/corrections/proofbird").join(REVISION),
             runtime: binary.with_file_name("lib").join(runtime_pin.name),
             runtime_pin,
+            bundled: false,
         })
     }
 
@@ -138,6 +148,9 @@ impl CorrectionAssets {
     /// Provision the persistent model during installation. The verified release
     /// contains the derived int8 weights and the native runtime.
     pub fn install(&self, bundled_weights: &Path) -> Result<(), String> {
+        if self.bundled {
+            return self.verify();
+        }
         self.runtime_pin.verify(&self.runtime)?;
         fs::create_dir_all(&self.model)
             .map_err(|error| format!("Cannot create {}: {error}", self.model.display()))?;
@@ -166,6 +179,9 @@ impl CorrectionAssets {
         bundled_weights: Option<&Path>,
         mut fetch: impl FnMut(&Asset, &File) -> io::Result<()>,
     ) -> Result<(), String> {
+        if self.bundled {
+            return self.verify();
+        }
         self.runtime_pin.verify(&self.runtime)?;
         let weights_dest = self.model.join(WEIGHTS.name);
         if WEIGHTS.verify(&weights_dest).is_err() {
@@ -298,15 +314,14 @@ mod tests {
     }
 
     #[test]
-    fn runtime_pin_resolves_for_linux_and_fails_closed_for_unpinned_targets() {
+    fn runtime_pin_resolves_for_linux_and_macos_and_rejects_unknown_targets() {
         let linux = runtime_for_target("x86_64-unknown-linux-gnu").unwrap();
         assert_eq!(linux.name, "libonnxruntime.so.1.32.0");
         assert_eq!(linux.size, 34_824_680);
 
-        let macos = runtime_for_target("aarch64-apple-darwin")
-            .expect_err("unpinned macOS target must fail closed");
-        assert!(macos.contains("aarch64-apple-darwin"), "{macos}");
-        assert!(macos.contains("#40"), "{macos}");
+        let macos = runtime_for_target("aarch64-apple-darwin").unwrap();
+        assert_eq!(macos.name, "libonnxruntime.1.32.0.dylib");
+        assert_eq!(macos.size, 35_272_344);
 
         let unknown = runtime_for_target("riscv64gc-unknown-linux-gnu")
             .expect_err("unknown target must fail closed");
@@ -314,7 +329,7 @@ mod tests {
     }
 
     #[test]
-    fn for_target_rejects_unpinned_targets_before_touching_disk() {
+    fn for_target_resolves_bundle_assets_and_rejects_unknown_targets() {
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().join("data");
         let bin = dir.path().join("bin/gram");
@@ -325,21 +340,26 @@ mod tests {
             dir.path().join("bin/lib/libonnxruntime.so.1.32.0")
         );
 
-        let err = CorrectionAssets::for_target("aarch64-apple-darwin", &data, &bin)
+        let contents = dir.path().join("gram.app/Contents");
+        let macos = CorrectionAssets::for_target(
+            "aarch64-apple-darwin",
+            &data,
+            &contents.join("MacOS/gram"),
+        )
+        .unwrap();
+        assert_eq!(macos.model, contents.join("Resources/proofbird"));
+        assert_eq!(
+            macos.runtime,
+            contents.join("Frameworks/libonnxruntime.1.32.0.dylib")
+        );
+        let err = macos.repair_with(None, |_, _| panic!("bundle repair must never fetch"));
+        assert!(err.unwrap_err().contains("Resources/proofbird/config.json"));
+        assert!(!macos.model.exists());
+        let err = CorrectionAssets::for_target("riscv64gc-unknown-linux-gnu", &data, &bin)
             .err()
-            .expect("unpinned macOS target must fail");
-        assert!(err.contains("aarch64-apple-darwin"), "{err}");
+            .expect("unknown target must fail");
+        assert!(err.contains("riscv64gc-unknown-linux-gnu"), "{err}");
         assert!(!data.exists());
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn for_installation_fails_closed_on_unpinned_macos() {
-        let err = CorrectionAssets::for_installation()
-            .err()
-            .expect("unpinned macOS build must fail closed");
-        assert!(err.contains("aarch64-apple-darwin"), "{err}");
-        assert!(err.contains("#40"), "{err}");
     }
 
     #[test]
@@ -350,6 +370,7 @@ mod tests {
             model: dir.path().to_owned(),
             runtime: dir.path().join(runtime_pin.name),
             runtime_pin,
+            bundled: false,
         };
         for (_, path) in assets.files() {
             fs::write(path, b"fixture").unwrap();
@@ -380,6 +401,7 @@ mod tests {
             model: dir.path().join("model"),
             runtime: dir.path().join("missing-runtime.so"),
             runtime_pin,
+            bundled: false,
         };
         let err = assets
             .repair_with(None, |_, _| Ok(()))
@@ -392,6 +414,7 @@ mod tests {
             model: dir.path().join("model"),
             runtime,
             runtime_pin,
+            bundled: false,
         };
         let err = assets
             .repair_with(None, |_, _| Ok(()))

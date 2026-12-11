@@ -1,14 +1,11 @@
 # Correction assets for the tester build
 
-The Linux x86-64 release bundle supplies the per-tensor int8 Proofbird weights
-and the ONNX Runtime CPU library. Correction asset pins in
+The Linux x86-64 release bundle and the opt-in macOS dev bundle supply the
+per-tensor int8 Proofbird weights and the ONNX Runtime CPU library. Asset pins in
 `crates/gram/src/correction_assets.rs`, `scripts/prepare-proofbird.py`, and
 `scripts/build-release.sh` are keyed per target triple (`x86_64-unknown-linux-gnu`
-and `aarch64-apple-darwin`). On `aarch64-apple-darwin`, the ONNX Runtime dylib
-(`libonnxruntime.1.32.0.dylib`) is explicitly unpinned until [#40](https://github.com/v3rse/gram/issues/40)
-signs it and pins its SHA-256; unpinned and unknown targets fail closed with a clear
-error in `CorrectionAssets::for_installation`, `scripts/prepare-proofbird.py --runtime`,
-and `scripts/build-release.sh` (non-`--fixture` or `--fetch`).
+and `aarch64-apple-darwin`). Targets without pins fail before loading or
+downloading assets.
 
 The installer checks the release archive's
 SHA-256 before extraction and provisions the model before starting the daemon
@@ -29,12 +26,17 @@ The model stays in the user data directory across upgrades.
   release binary. The library's SHA-256 is
   `6c1585d1bbf45b0712ea4a21b705c5fcb4ba04ff2e30f1fbf81a49faf658638f`.
   This CPU library runs without Python and needs glibc 2.28 or newer.
-- **ONNX Runtime (`aarch64-apple-darwin`)**. Unpinned until
-  [#40](https://github.com/v3rse/gram/issues/40) signs `libonnxruntime.1.32.0.dylib`
-  and records its SHA-256, wheel checksum, and byte size in `crates/gram/src/correction_assets.rs`,
-  `scripts/prepare-proofbird.py`, and `scripts/build-release.sh`. Passing `--target`
-  selects the target entry in both scripts (`--runtime --target aarch64-apple-darwin`
-  and non-`--fixture` / `--fetch` builds fail closed until pinned).
+- **ONNX Runtime (`aarch64-apple-darwin`)**. The official
+  [Microsoft ONNX Runtime 1.32.0 macOS arm64 wheel](https://files.pythonhosted.org/packages/6f/a4/480cd367bc135dd9951c89d461cc6af6be9302cd2ce91e231f6cb0e7ee1b/onnxruntime-1.32.0-cp312-cp312-macosx_14_0_arm64.whl)
+  matches the [PyPI release SHA-256](https://pypi.org/pypi/onnxruntime/1.32.0/json)
+  `d52510bbbcc880c13b826f7d75cdf33ac5cf0bb864d960000fc29ce73f0cb83e`.
+  Its `onnxruntime/capi/libonnxruntime.1.32.0.dylib` is 35,272,344 bytes, with SHA-256
+  `fa585fabbea65b823b9a8f7e27d46aee3989d1be7e36b528203d3a1fd613aae7`.
+- **Local Rewrite (`aarch64-apple-darwin`)**. The official
+  [llama.cpp b12867 macOS arm64 archive](https://github.com/ggml-org/llama.cpp/releases/download/b12867/llama-b12867-bin-macos-arm64.tar.gz)
+  is 16,968,447 bytes and matches the [GitHub release asset SHA-256](https://api.github.com/repos/ggml-org/llama.cpp/releases/tags/b12867)
+  `86770616da1c5b9057890adb6d47f101eac06bca20303e00bb24fb23b03393c2`.
+  The local Provider checks the archive before unpacking it. See [Rewrite](rewrite.md#local-provider).
 
 Include the project's [NOTICE](../NOTICE) in the generated third-party licence
 file. Keep the pinned [Proofbird NOTICE](https://huggingface.co/proofbird/gector-bert-en/blob/1b999f25dd798388efa517dd0ab7c8746b90b75c/NOTICE)
@@ -44,7 +46,28 @@ and the ONNX Runtime wheel's `onnxruntime/LICENSE` (MIT) and
 The [Hex spike](hex-correction-spike.md#reproduce) prepares its own pinned model
 in a developer cache.
 
-## Install
+## macOS dev bundle
+
+Install `uv` and run `scripts/mac-dev.sh --correction-assets` on Apple Silicon.
+The bundler stages the checked Proofbird files in `Contents/Resources/proofbird/`
+and the dylib in `Contents/Frameworks/` before signing the app.
+
+Microsoft's wheel already carries an ad-hoc signature on the dylib. The
+bundler checks the hash and the existing signature, then signs only the outer
+app with the selected dev identity (ad-hoc in CI). It checks that signing
+preserved the dylib's bytes and verifies the whole bundle. At startup,
+`CorrectionAssets::load` checks the same dylib SHA-256 and checks every model
+file before it loads ONNX Runtime. A missing or changed file leaves Correction
+unavailable. Rebuild the bundle to restore its sealed assets.
+
+The `macos-assets` CI job builds this bundle and uses the regular downloader
+to stage Rewrite assets in an isolated data directory. It then blocks IP
+connections. The test runs Fix against a fixture field with the real
+Correction engine and runs local Rewrite over a Unix socket with the signed
+bundle's supervisor. The maintainer's Mac is needed for the
+[live desktop checks and Correction benchmark](onboarding.md#offline-fix-and-rewrite-on-macos).
+
+## Linux install
 
 The installer unpacks into `~/.local/share/gram/versions/<version>` and points
 `~/.local/share/gram/versions/current` at it (ADR 0001). The spec text names

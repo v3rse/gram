@@ -34,8 +34,8 @@ agrees on the Rewrite card.
 
 llama.cpp b12867 (`llama-server`, downloaded with the local Rewrite model)
 Copyright (c) 2023-2026 The ggml authors. MIT License
-(https://github.com/ggml-org/llama.cpp). gram downloads the pinned Linux x86-64 Vulkan release
-archive and runs `llama-server` as a separate process.
+(https://github.com/ggml-org/llama.cpp). gram downloads the pinned Linux x86-64 Vulkan or macOS
+arm64 release archive and runs `llama-server` as a separate process.
 
 gram's own sounds (start, done and error)
 Copyright 2026 the gram authors

@@ -50,7 +50,7 @@ impl<C: Clock + Clone + Send + Sync + 'static> LocalProvider<C> {
         Self::new(assets, launcher, clock)
     }
 
-    /// The data directory for the local files: `$XDG_DATA_HOME/gram`, or `~/.local/share/gram`.
+    /// gram's data directory on the current platform.
     pub fn default_data_dir() -> Option<PathBuf> {
         crate::host::paths::data_home().map(|base| base.join("gram"))
     }
