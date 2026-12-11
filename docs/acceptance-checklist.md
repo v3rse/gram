@@ -21,9 +21,12 @@ Run the private desktop suite in [0.3](#03-scripted-checks) first. Count a row a
 | 0.1–0.5 | **Automated** 0.3. **Manual** package install, service startup, desktop setup, and the tray on your bar. `check-settings.sh` checks the tray menu on a private D-Bus; `check-launcher-restart.sh` checks Quit then reopening from the launcher and `gram settings`. |
 | 1.1–1.5 | **Automated on fixtures** GTK 3, GTK 4, Qt 6 and Qt Quick writes, GTK 3 undo, Review and Always-on, and Qt 5 fallback Review. **Manual** the named editors, their shortcuts, and placement in their actual windows. |
 | 2.1, 2.2 | **Automated** by `check-chromium.sh` on this checklist's page. Chromium runs eight three-paragraph rounds and three 300-paragraph rounds. |
-| 2.3–2.5 | **Manual** contrast on actual Chromium fields, typing feel, and placement in Firefox. The placement check uses a Gecko fixture in Zen when installed. |
-| 3.1, 3.2 | **Manual** restart with live sign-ins and use the T3 Code composer. The Chromium app mode exercises rich editors in a disposable profile. |
-| 4.1, 4.2 | **Automated on fixtures** the white and black screenshot checks and settled busy-orb motion. **Manual** readability and the opening and closing motion of capsules and cards. Shell unit tests cover their motion rules. |
+| 2.3 | **Automated on fixtures** by `check-surfaces-judge`: pixel checks plus the `GRAM_QA_JUDGE` judge on the surfaces screenshots, against [`surfaces-rubric.md`](../scripts/qa/surfaces-rubric.md). Without a judge it reports `NEEDS REVIEW`: compare the contact sheet with the rubric. Known issues listed in the rubric report `EXPECTED FAILURE`. **Manual** contrast on actual Chromium fields. |
+| 2.4 | **Automated** by `check-typing-feel`: about 60 s of typing in Chromium with Always-on on, compared with 60 s off. No dropped keys, and key delay within the limits in `scripts/qa/typing-feel.py`. **Manual** how typing feels on your hardware. |
+| 2.5 | **Automated** by `check-placement.sh` (`firefox-tall-middle`, `firefox-tall-bottom`) in Firefox with a throwaway profile. **Manual** Firefox with your own profile. |
+| 3.1 | **Manual** restart with live sign-ins. |
+| 3.2 | **Automated on a fixture** by `check-lexical`: a Lexical composer set up like T3 Code's, in Chromium. **Manual** the T3 Code composer itself. |
+| 4.1, 4.2 | **Automated on fixtures** the white and black screenshot checks, settled busy-orb motion, and the judge in 2.3. **Manual** the opening and closing motion of capsules and cards. Shell unit tests cover their motion rules. |
 | 4.3 | **Manual** change the user service environment and exercise real Fix and Review. |
 | 5.1 | **Automated measurement** via the separate CPU command in section 5. **Manual** interpret results on your hardware. |
 | 6.1–6.3 | **Automated on virtual displays** by `check-placement.sh`. **Manual** physical displays and your desktop's display settings. |
@@ -141,7 +144,7 @@ scripts/run-acceptance.sh
 
 Logs go to `target/acceptance-logs/<check>.log`. The placement check uses two virtual displays at `1.25×` and `1.5×` (rotated), with a top bar. The surfaces check saves PNGs in `target/acceptance-logs/surfaces-*/`.
 
-- [ ] **0.3 Scripted suite.** Pass when every check prints `PASS`. Record the pass, skip and fail counts. Include the issue number for known failures, such as the [Settings paint probe](https://github.com/v3rse/gram/issues/81). For a skip or failure, see the summary and the check's log.
+- [ ] **0.3 Scripted suite.** Pass when every check prints `PASS`, `EXPECTED FAILURE` (a known issue, named in the log) or `NEEDS REVIEW`. For `NEEDS REVIEW`, compare `contact-sheet.png` in the surfaces folder with [`surfaces-rubric.md`](../scripts/qa/surfaces-rubric.md), and note the result. Record the pass, skip and fail counts. Include the issue number for known failures, such as the [Settings paint probe](https://github.com/v3rse/gram/issues/81). For a skip or failure, see the summary and the check's log.
 
   **Result:** ______ **Notes:** ______
 

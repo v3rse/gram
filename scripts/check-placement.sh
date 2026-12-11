@@ -15,8 +15,8 @@
 # app reports, that the surfaces gram places stay outside the field and inside
 # the field's display, and that the real layer surface lands exactly there.
 #
-# The Gecko case runs in Zen, because Firefox is not installed on the laptop.
-# Real Firefox stays for GRAM-48. Because Gecko reports field bounds some seconds
+# The Gecko caret case runs in Zen; the tall-field cases (checklist 2.5) use real
+# Firefox. Because Gecko reports field bounds some seconds
 # after start, that case and one GTK case switch the bounds off with a debug-only
 # hook (GRAM_DEBUG_NO_FIELD_BOUNDS, debug builds only) so that the caret path
 # always runs. A case that expects the caret path fails if it did not run.
@@ -203,11 +203,36 @@ else:
     if cap is None: problems.append('no capsule placed')
     else:
         anchor = vis or geom['caret'] or None
+        def inside(r, area):
+            i = inter(r, area)
+            return i is not None and abs(i[2] - r[2]) <= .01 and abs(i[3] - r[3]) <= .01
         for label, r in (('capsule', cap), ('orb', orb)):
             if r is None: continue
-            if inter(r, work) is None or abs(inter(r, work)[2] - r[2]) > .01 or abs(inter(r, work)[3] - r[3]) > .01:
+            if not inside(r, work):
                 problems.append(f'{label} {r} leaves the work area {work}')
+            # A tall field holds the surfaces: they go next to the caret line instead.
+            if 'tall' in expect: continue
             if anchor and inter(r, anchor): problems.append(f'{label} {r} covers the field {anchor}')
+        if 'tall' in expect:
+            # Checklist 2.5: the caret sits on line 40 of a field taller than the window.
+            c, b = geom['caret'], geom['bounds']
+            win = [window['at'][0], window['at'][1], window['size'][0], window['size'][1]]
+            if c is None or b is None:
+                problems.append('a tall field needs both its bounds and the caret')
+            else:
+                if b[3] <= win[3]: problems.append(f'field {b} is not taller than the window {win}')
+                line = [b[0], c[1], b[2], c[3]]
+                for label, r in (('capsule', cap), ('orb', orb)):
+                    if r is None: problems.append(f'no {label} placed'); continue
+                    if inter(r, line): problems.append(f'{label} {r} covers the caret line {line}')
+                    gap = max(line[1] - (r[1] + r[3]), r[1] - (line[1] + line[3]))
+                    if gap > 12: problems.append(f'{label} {r} is {gap:.0f} px from the caret line {line}')
+                    if not inside(r, win): problems.append(f'{label} {r} leaves the window {win}')
+                where = (c[1] + c[3] / 2 - win[1]) / win[3]
+                if 'middle' in expect and not 0.3 <= where <= 0.7:
+                    problems.append(f'caret {c} is not in the middle of the window {win}')
+                if 'bottom' in expect and where < 0.75:
+                    problems.append(f'caret {c} is not near the bottom of the window {win}')
         if 'clipped' in expect:
             if not vis or not geom['bounds']:
                 problems.append('a clipped field needs both its bounds and its visible part')
@@ -330,6 +355,9 @@ case_browser() {
     for attempt in {1..120}; do
         sleep 1
         if "${force[@]}" "$bin/examples/place_check" --no-show > "$scratch/$name.geom" 2>"$scratch/$name.err"; then
+            # Gecko reports a field's bounds some seconds after start. A tall field is
+            # only checked once gram has both its bounds and the caret.
+            [[ $expect != *tall* ]] || jq -e '.bounds and .caret' "$scratch/$name.geom" >/dev/null || continue
             ok=1
             break
         fi
@@ -337,6 +365,8 @@ case_browser() {
     ps_hyprctl -j activewindow > "$scratch/$name.window"
     if [[ -z $ok ]]; then
         cat "$scratch/$name.err" >&2
+        { echo "-- $name.log (tail)"; tail -20 "$scratch/$name.log"; } >&2
+        [[ -z $out ]] || grim "$out/$name-failed.png" 2>/dev/null || true
         failed=$((failed + 1))
         echo "FAIL $name: no focused field found"
         ps_stop "$pid"
@@ -394,7 +424,7 @@ case_gtk gtk3-top-edge fx-gtk3 "0" 100 26 700 320 shown
 # Field half scrolled out of a scroll pane.
 case_gtk gtk3-scrolled fx-gtk3 "80 scroll" 100 100 700 320 clipped
 
-# Gecko (Zen, because Firefox is not installed here; real Firefox is GRAM-48) reports
+# Gecko (Zen here; real Firefox runs the tall-field cases below) reports
 # no field bounds at first, so the caret anchors the surfaces. The case forces that
 # path with the debug hook, whatever Gecko reports later. A throwaway profile; no
 # password store is used.
@@ -418,6 +448,32 @@ JS
         zen-browser --no-remote --profile "$zen_profile" "file://$scratch/page.html"
 else
     echo 'SKIP gecko-caret: zen-browser is not installed'
+fi
+
+# Checklist 2.5: Firefox, a field taller than the window, the caret on line 40. Gram must
+# put the surfaces next to the caret line, not over it and not at the field's edge, inside
+# the window: first with that line in the middle of the window, then near its bottom. A
+# throwaway profile; no password store is used.
+if command -v firefox >/dev/null; then
+    fields=$(dirname "$(realpath -- "${BASH_SOURCE[0]}")")/fixtures/acceptance-fields.html
+    for at in middle bottom; do
+        ff_profile=$(mktemp -d "$scratch/firefox.XXXX")
+        cat > "$ff_profile/user.js" <<'JS'
+user_pref("browser.aboutwelcome.enabled", false);
+user_pref("browser.shell.checkDefaultBrowser", false);
+user_pref("browser.startup.homepage_override.mstone", "ignore");
+user_pref("toolkit.telemetry.reportingpolicy.firstRun", false);
+user_pref("datareporting.policy.dataSubmissionEnabled", false);
+user_pref("signon.rememberSignons", false);
+user_pref("browser.preonboarding.enabled", false);
+user_pref("termsofuse.bypassNotification", true);
+user_pref("datareporting.policy.dataSubmissionPolicyBypassNotification", true);
+JS
+        case_browser "firefox-tall-$at" "tall $at" env GNOME_ACCESSIBILITY=1 MOZ_ENABLE_WAYLAND=1 \
+            firefox --no-remote --profile "$ff_profile" "file://$fields?caret=40&at=$at#tall"
+    done
+else
+    echo 'SKIP firefox-tall: firefox is not installed'
 fi
 
 # Chromium reports web content in device pixels. One input half cut off by an
@@ -446,3 +502,8 @@ fi
 
 printf '%s passed, %s failed\n' "$passed" "$failed"
 if [[ $failed -ne 0 ]]; then exit 1; fi
+# ONLY can match nothing, or every matching case can be missing its browser.
+if [[ $passed -eq 0 ]]; then
+    echo 'SKIP: no case ran.'
+    exit 77
+fi

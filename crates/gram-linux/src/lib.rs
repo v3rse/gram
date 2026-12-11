@@ -54,6 +54,7 @@ use crate::{
     addon::Addon,
     atspi::{Atspi, ChromiumField, EditableField, Field, read_text, text_selection, unavailable},
     chromium::{CommitField, CommitRequest, Delivery, FieldPosition, Route},
+    events::FocusTracker,
     hyprland::{Hyprland, Window},
     secrets::HostSecrets,
     write::{GuardedField, TextOffsets},
@@ -156,6 +157,7 @@ pub struct LinuxPlatform {
     secrets: HostSecrets,
     target: Mutex<Option<Arc<Target>>>,
     write: Mutex<()>,
+    watch_focus: FocusTracker,
 }
 
 impl LinuxPlatform {
@@ -175,6 +177,7 @@ impl LinuxPlatform {
             secrets: HostSecrets::for_session(session.clone()),
             target: Mutex::new(None),
             write: Mutex::new(()),
+            watch_focus: FocusTracker::default(),
         })
     }
 
@@ -256,6 +259,7 @@ impl PlatformAdapter for LinuxPlatform {
     }
 
     async fn focus(&self) -> PlatformResult<Option<Focus>> {
+        let focus_epoch = self.watch_focus.epoch();
         let mut last_target = self.target.lock().await;
         *last_target = None;
         let Some(window) = self.hyprland.active_window().await? else {
@@ -270,6 +274,12 @@ impl PlatformAdapter for LinuxPlatform {
         }
         let mut field = None;
         if let Some(target) = lookup.field {
+            if !target.is_password {
+                let descendant = (target.blocks.is_empty() && target.object != target.focus_owner)
+                    .then_some(&target.object);
+                self.watch_focus
+                    .sync_focused(focus_epoch, &target.focus_owner, descendant);
+            }
             let id = FieldId(format!(
                 "{}:{}:{}:{}",
                 window.address,
@@ -405,7 +415,7 @@ impl PlatformAdapter for LinuxPlatform {
     }
 
     async fn watch(&self) -> PlatformResult<EventStream<Invalidation>> {
-        self.atspi.watch().await
+        self.atspi.watch(self.watch_focus.clone()).await
     }
 
     async fn notice_anchor(&self) -> PlatformResult<(ScreenRect, ScreenRect)> {

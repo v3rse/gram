@@ -146,6 +146,21 @@ impl FakePlatformAdapter {
         state.invalidate(Invalidation::Focus);
     }
 
+    /// Drop the focused field without emitting `Invalidation::Focus`, as when a
+    /// platform or accessibility tree drops a focus-change signal.
+    pub fn lose_focus_without_event(&self) {
+        let mut state = self.state();
+        state.field = None;
+        state.key_catch = None;
+    }
+
+    /// Set the read error on the currently focused field without changing focus.
+    pub fn set_field_read_error(&self, error: Option<PlatformError>) {
+        if let Some(field) = self.state().field.as_mut() {
+            field.fixture.read_error = error;
+        }
+    }
+
     /// Report a focus change that leaves the same field focused, as an unrelated
     /// accessibility object can.
     pub fn signal_focus_change(&self) {

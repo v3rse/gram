@@ -108,7 +108,27 @@ cat > "$bulk/editor.html" <<'HTML'
 <style>div{width:560px;height:80px;border:1px solid #888;margin:12px;font:16px sans-serif}</style>
 <div id=a contenteditable tabindex=0 role=textbox aria-multiline=true></div>
 <div id=b contenteditable tabindex=0 role=textbox aria-multiline=true></div>
-<script>document.getElementById('a').focus()</script>
+<div id=msgs aria-live=polite></div>
+<script>
+const a = document.getElementById('a');
+const msgs = document.getElementById('msgs');
+a.focus();
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'F2') {
+    e.preventDefault();
+    setTimeout(() => {
+      a.textContent = '';
+      const reply = document.createElement('p');
+      msgs.appendChild(reply);
+      let n = 0;
+      const iv = setInterval(() => {
+        reply.textContent += 'word ';
+        if (++n >= 30) clearInterval(iv);
+      }, 100);
+    }, 900);
+  }
+});
+</script>
 HTML
 
 mkdir -p "$XDG_CONFIG_HOME/gram"
@@ -259,7 +279,16 @@ functional() {
     focus_pid "$other_pid"
     expect_surface idle "$mark" 2
     echo 'Switching to another window clears it.'
+    mark=$(lines)
     focus_pid "$main_pid"
+    if [[ $kind == Chromium ]]; then
+        expect_surface '2 to fix · Super+.' "$mark" 4
+        mark=$(lines)
+        press F2
+        sleep 0.9
+        expect_surface idle "$mark" 2
+        echo 'Clearing the Chromium field from script hides the capsule.'
+    fi
 
     calls=$(ac_calls "$first_call")
     [[ -n $calls ]] || fail 'No gram call was recorded; the call filter is broken.'

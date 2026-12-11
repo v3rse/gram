@@ -64,6 +64,11 @@ pub(crate) enum AlwaysOnEvent {
     Moved(Followed),
 }
 
+pub(crate) enum MoveOutcome {
+    Redraw(Shown),
+    Hide,
+}
+
 /// What the indicator shows. A result equal to this is not drawn again.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Shown {
@@ -174,6 +179,10 @@ impl<'a> AlwaysOn<'a> {
         self.cooling.retain(|_, until| now < *until);
         // Do not even read the field for a source that is waiting.
         if self.cooling.contains_key(&corrector.source()) {
+            self.check = self
+                .shown
+                .is_some()
+                .then(|| async { Checked::Held }.boxed());
             return;
         }
         self.check = Some(
@@ -199,6 +208,7 @@ impl<'a> AlwaysOn<'a> {
     }
 
     pub(crate) fn hide(&mut self) -> bool {
+        self.focus = None;
         self.follow = None;
         self.shown.take().is_some()
     }
@@ -211,26 +221,29 @@ impl<'a> AlwaysOn<'a> {
             .map(|shown| follow(platform, clock, shown.field.clone()).boxed());
     }
 
-    /// Apply a follow result. Returns the indicator to draw again, if it changed.
-    /// A failed lookup leaves the capsule where it is.
+    /// Apply a follow result. A lost field hides the capsule; a failed geometry lookup
+    /// leaves it where it is.
     pub(crate) fn moved(
         &mut self,
         followed: Followed,
         platform: &'a impl PlatformAdapter,
         clock: &'a impl Clock,
-    ) -> Option<Shown> {
+    ) -> Option<MoveOutcome> {
+        if followed == Followed::Lost {
+            return self.hide().then_some(MoveOutcome::Hide);
+        }
         self.follow(platform, clock);
         let shown = self.shown.as_mut()?;
         let placement = match followed {
             Followed::Placed(placement) => Some(placement),
             Followed::Hidden => None,
-            Followed::Unknown => return None,
+            Followed::Lost | Followed::Unknown => return None,
         };
         if shown.placement == placement {
             return None;
         }
         shown.placement = placement;
-        Some(shown.clone())
+        Some(MoveOutcome::Redraw(shown.clone()))
     }
 
     pub(crate) fn poll(
