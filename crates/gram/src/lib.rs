@@ -1,5 +1,4 @@
 pub mod apps;
-#[cfg(target_os = "linux")]
 pub mod config;
 pub mod host;
 #[cfg(target_os = "linux")]

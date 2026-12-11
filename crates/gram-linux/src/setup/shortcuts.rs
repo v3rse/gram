@@ -4,11 +4,10 @@
 use std::{
     fs, io,
     path::{Path, PathBuf},
-    sync::Arc,
 };
 
 use gram_core::{
-    Chord, Hotkeys, Trigger,
+    Chord, HotkeySource, Hotkeys, Trigger,
     platform::{PlatformError, PlatformResult},
 };
 
@@ -16,10 +15,6 @@ use super::{
     ChangeKind, Consent, LiveBind, OmarchySetup, PlannedChange, SetupHost, has_require, own_change,
     read, shell_quote, write_atomic, write_error,
 };
-
-/// Where setup reads the configured shortcuts. An error means they cannot be trusted, so
-/// setup binds nothing rather than falling back to the defaults.
-pub type HotkeySource = Arc<dyn Fn() -> Result<Hotkeys, String> + Send + Sync>;
 
 /// One gram shortcut as configured and as Hyprland has it.
 #[derive(Clone, Debug, PartialEq, Eq)]

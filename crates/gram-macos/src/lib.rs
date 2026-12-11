@@ -13,6 +13,15 @@ use gram_core::{
 
 pub struct MacPlatform;
 
+/// The macOS shortcut defaults. No chord is reserved until the shortcut backend lands.
+pub fn hotkey_policy() -> HotkeyPolicy {
+    HotkeyPolicy {
+        backend: "macOS",
+        default_chords: ["Ctrl+Alt+.", "Ctrl+Alt+Shift+.", "Ctrl+Alt+,"],
+        reserved: |_| None,
+    }
+}
+
 impl MacPlatform {
     /// Fail before the daemon starts the shell or touches the desktop.
     pub fn connect() -> PlatformResult<Self> {
@@ -58,11 +67,7 @@ impl PlatformAdapter for MacPlatform {
     }
 
     fn hotkey_policy(&self) -> HotkeyPolicy {
-        HotkeyPolicy {
-            backend: "macOS",
-            default_chords: ["Ctrl+Alt+.", "Ctrl+Alt+Shift+.", "Ctrl+Alt+,"],
-            reserved: |_| None,
-        }
+        hotkey_policy()
     }
 
     async fn bind_label(&self, _: Trigger) -> PlatformResult<String> {
