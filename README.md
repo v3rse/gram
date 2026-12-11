@@ -22,7 +22,7 @@ The three global shortcuts (Fix, Review and Rewrite) default to the keys shown a
 | Platform | Status | What works |
 | --- | --- | --- |
 | Linux x86-64, Wayland (Omarchy / Hyprland) | Supported | AT-SPI2 Text access, Chromium/Electron handling, fcitx5 key capture, D-Bus control, tray icon, PipeWire sounds |
-| macOS 14+ on Apple Silicon | Build and test only | `gram version`, `gram target`, `gram licenses`, and `gram verify-signature`. Desktop commands exit with an unsupported-operation error. |
+| macOS 14+ on Apple Silicon | Build and test only | `gram version`, `gram target`, `gram licenses`, `gram verify-signature`, and `gram mute`. `gram trigger` and `gram settings` reach a daemon over its control socket, but `gram daemon` cannot start yet. It and `setup`, `doctor`, `report`, `reset` and `install-correction-assets` exit with an unsupported-operation error. |
 
 On Linux, the tray shows a filled Pixel Orb when active, a hollow orb when sounds are muted, and an exclamation point beside the orb when gram needs setup.
 
@@ -98,7 +98,7 @@ See [`docs/onboarding.md`](docs/onboarding.md) for full prerequisites (Arch/Omar
 | `gram reset [--purge] [--yes]` | Undo platform setup changes, remove custom shortcuts (and optionally purge local data) |
 | `gram version` / `gram target` / `gram licenses` | Print version, build target triple, or third-party license notices |
 
-The table above lists Linux commands. The macOS build supports the three commands in [Platform support](#platform-support).
+The table above lists Linux commands. [Platform support](#platform-support) lists what the macOS build supports.
 
 ### Development & CI
 

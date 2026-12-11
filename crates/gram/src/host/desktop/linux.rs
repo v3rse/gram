@@ -118,7 +118,7 @@ impl SetupPage {
 }
 
 /// Every desktop command works here.
-pub fn supported() -> Result<(), String> {
+pub fn supported(_args: &[OsString]) -> Result<(), String> {
     Ok(())
 }
 

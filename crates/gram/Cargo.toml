@@ -38,6 +38,7 @@ zbus = { version = "5.19.0", default-features = false, features = ["tokio"] }
 gram-macos.workspace = true
 libc = "0.2"
 notify = "9.0"
+tokio = { version = "1", features = ["io-util", "net"] }
 
 [dev-dependencies]
 gram-core = { workspace = true, features = ["testing"] }

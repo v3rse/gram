@@ -63,7 +63,7 @@
 - Ranks Harper's spelling candidates with bundled frequency data inside `CorrectionPipeline`. See [third-party notices](../crates/gram-spelling/data/THIRD-PARTY.md).
 
 ### 6. `crates/gram` — CLI & Daemon Orchestrator
-- The Linux daemon accepts `trigger`, `settings`, and `mute` over `org.gram.Gram` on session D-Bus. Commands such as `setup` and `report` run directly.
+- The daemon accepts `trigger`, `settings`, and `mute` over `org.gram.Gram` on session D-Bus on Linux, and over a private Unix socket on macOS. Commands such as `setup` and `report` run directly.
 - **The executable** is `src/bin/gram/`. None of its files has a `cfg` fork:
   - `main.rs`: process entry, and the commands that need no desktop (`version`, `target`, `licenses`, `verify-signature`).
   - `cli.rs`: the desktop commands (`trigger`, `settings`, `mute`, ...) and their dispatch.
@@ -71,8 +71,8 @@
   - `daemon/correctors.rs`: the Fast pipeline that Setup can reload, and the router that picks Fast or an LLM tier from the live config.
 - **The host seam** is `src/host/`. It holds everything that differs per desktop. Each module has a portable part and a part selected by `cfg`, with the same items on Linux and macOS:
   - `mod.rs` selects the `PlatformAdapter` (`Platform`).
-  - `desktop.rs` (`desktop/linux.rs`, `desktop/macos.rs`): `Desktop` holds the control connection, the live key labels, the Setup page and the add-on check. Beside it are `start_daemon`, the Linux-only commands (`setup`, `doctor`, `report`, `reset`) and `supported`, which stops every desktop command on macOS before the shell starts or user data is read.
-  - `control.rs` defines the request handler. `control/dbus.rs` serves and sends requests on Linux; `control/unavailable.rs` stands in on macOS until the private socket ([#57](https://github.com/v3rse/gram/issues/57)).
+  - `desktop.rs` (`desktop/linux.rs`, `desktop/macos.rs`): `Desktop` holds the control connection, the live key labels, the Setup page and the add-on check. Beside it are `start_daemon`, the Linux-only commands (`setup`, `doctor`, `report`, `reset`) and `supported`, which on macOS stops the commands whose native pieces are missing before the shell starts or user data is read.
+  - `control.rs` defines the request handler. `control/dbus.rs` serves and sends requests on Linux. `control/socket.rs` does both over a private Unix socket on macOS, and `control/macos.rs` places it in `~/Library/Application Support/gram/run`. The socket module also builds into the Linux tests. [ADR 0006](adr/0006-macos-platform-adapter.md#control-socket)
   - `sounds.rs` picks the sound output, `process.rs` (`process/linux.rs`, `process/macos.rs`) ties a child process's life to gram's (`PR_SET_PDEATHSIG` on Linux, `kqueue` `NOTE_EXIT` + control-pipe supervisor via `gram __supervise-llama` on macOS), `shortcuts.rs` makes the bind line Settings shows, and `paths.rs` resolves the runtime paths.
   - `watch.rs` is the file-event seam under `config::file_events`. `watch/inotify.rs` wakes the reader after a finished write or rename on Linux. `watch/fsevents.rs` uses the `notify` crate on macOS, and waits for a short quiet spell instead, because FSEvents does not say when a writer is done. Both watch the folder, make it if it is missing, and watch again if it is deleted or moved.
 - **Linux-only library modules:** `setup`, `setup_ui`, `report` and `reset` drive Omarchy, AT-SPI2 and D-Bus, and only `host::desktop` calls them. Every other module, the daemon and the CLI included, builds and runs its tests on both targets.
@@ -83,7 +83,7 @@
   - **No panel.** The tray runs in its own task and D-Bus connection. With no panel it waits for one, and it registers again after a panel restarts. If it cannot start, the daemon logs `step=tray result=failed` and carries on.
   - **Quit** ends the command loop, so the daemon exits with success. `gram.service` uses `Restart=on-failure`, so gram stays stopped until the next login, `gram settings` (including the launcher entry), or `systemctl --user start gram`.
   - **Icons.** `TrayIcon::name` picks the active, muted or needs-setup Pixel Orb (`gram.tray-symbolic`, `gram.tray-muted-symbolic`, `gram.tray-needs-setup-symbolic`). Waybar loads the symbolic SVG and paints it in the bar's foreground colour. Omarchy's Quickshell bar paints its foreground through the icon's alpha. The tray also advertises the release bundle's icon directory so panels that use it can find new icons after an in-app update. No name starts with `gram-`, because Qt falls back from a missed name to `gram`, the app icon; the bundle keeps extensionless copies for Quickshell's file fallback. See [the icon notes](../assets/icon/README.md#tray-icon-names-and-qt-panels).
-- The macOS build compiles the stub, the shared crates and every portable module of `crates/gram`, including the daemon and the CLI. Desktop commands still stop at `host::desktop::supported`. The private Unix socket (#57) and native sounds (#39) are follow-up work. [ADR 0006](adr/0006-macos-platform-adapter.md)
+- The macOS build compiles the stub, the shared crates and every portable module of `crates/gram`, including the daemon and the CLI. `gram daemon` still stops at `host::desktop::supported`, because the adapter cannot reach Text yet; `trigger`, `settings` and `mute` use the control socket. Native sounds (#39) are follow-up work. [ADR 0006](adr/0006-macos-platform-adapter.md)
 - Owns runtime integrations:
   - `config.rs`: Portable. Parses, validates and saves `config.toml`, and reloads it when `host/watch` reports a change, including changes to `[hotkeys]`.
   - `reset.rs`: `gram reset`, which removes `[hotkeys]` after consent.
@@ -176,7 +176,8 @@ The host module resolves these paths for the future native daemon.
 | `~/.config/gram/config.toml` | User settings |
 | `~/Library/Application Support/gram/` | Application data; planned location for versions, Correction assets, and models |
 | `~/Library/Logs/gram/` | Daemon and diagnostic logs |
-| `$TMPDIR` | Absolute runtime base for sockets and ephemeral files |
+| `~/Library/Application Support/gram/run/` | Mode `0700`; the control socket (`control.sock`, mode `0600`) and its lock |
+| `$TMPDIR` | Absolute runtime base for the `llama-server` socket and ephemeral files |
 
 ## Architectural Decisions (ADRs)
 
