@@ -169,6 +169,30 @@ pub struct Shell {
 }
 
 impl Shell {
+    /// Ask Rune's app loop to register a shortcut for the lifetime of this shell.
+    #[cfg(target_os = "macos")]
+    pub fn register_shortcuts(
+        &self,
+        hotkeys: gram_core::Hotkeys,
+        fire: impl Fn(gram_core::Trigger) + Send + Sync + 'static,
+        registered: impl FnOnce([Option<String>; 3]) + Send + 'static,
+    ) {
+        let app = self.app.clone();
+        let fire = Arc::new(fire);
+        // The daemon can start before Rune attaches the native shortcut backend.
+        // Queue the registration so it runs only once the app loop is ready.
+        self.app.update(move |_, _| {
+            registered(gram_core::Trigger::ALL.map(|trigger| {
+                let fire = fire.clone();
+                let label = hotkeys.get(trigger).to_string();
+                let shortcut = label.parse().ok()?;
+                app.register_shortcut(shortcut, move |_, _| fire(trigger))
+                    .ok()
+                    .map(|_| label)
+            }));
+        });
+    }
+
     pub fn quit(&self) {
         self.app.quit();
     }

@@ -47,8 +47,10 @@ fn non_macos_connect_fails_closed() {
 #[cfg(target_os = "macos")]
 #[test]
 fn unimplemented_desktop_operations_fail_closed() {
+    use std::time::Instant;
+
     use futures::executor::block_on;
-    use gram_core::{PlatformAdapter, platform::FieldId};
+    use gram_core::{CaughtKey, PlatformAdapter, platform::FieldId};
 
     let adapter = MacPlatform::connect().expect("MacPlatform::connect succeeds on macOS");
     let field = FieldId("fixture".into());
@@ -58,10 +60,23 @@ fn unimplemented_desktop_operations_fail_closed() {
             adapter.watch().await,
             Err(PlatformError::Unsupported)
         ));
-        assert_eq!(
-            adapter.can_catch_keys(&field).await,
+        assert_eq!(adapter.can_catch_keys(&field).await, Ok(false));
+        assert!(matches!(
+            adapter
+                .catch_keys(&field, &[CaughtKey::Escape], Some(Instant::now()))
+                .await,
             Err(PlatformError::Unsupported)
-        );
+        ));
+        assert!(matches!(
+            adapter.catch_keys(&field, &[CaughtKey::Undo], None).await,
+            Err(PlatformError::Unsupported)
+        ));
+        assert!(matches!(
+            adapter
+                .catch_keys(&field, &[CaughtKey::Undo], Some(Instant::now()))
+                .await,
+            Err(PlatformError::Changed)
+        ));
         assert!(adapter.keyring_status().await.is_ok());
         assert!(adapter.autostart_enabled().await.is_ok());
         assert_eq!(adapter.setup_steps().await, Err(PlatformError::Unsupported));

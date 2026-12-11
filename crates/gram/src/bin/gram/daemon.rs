@@ -54,6 +54,7 @@ enum Request {
     Fix(FixReply),
     Review,
     Rewrite,
+    Shortcut(Trigger),
 }
 
 #[derive(Clone)]
@@ -380,6 +381,15 @@ async fn serve(
         config_path: config::default_path(),
     };
     desktop.serve_control(service.clone()).await?;
+    let shortcuts = service.requests.clone();
+    if gram::host::shortcuts::bind(&platform, shell, move |trigger| {
+        let _ = shortcuts.unbounded_send(Request::Shortcut(trigger));
+    })
+    .await
+    {
+        let keys = key_rows(&desktop, &policy.resolve(&configured.hotkeys)).await;
+        view.lock().unwrap().keys = keys;
+    }
     // In its own task: a desktop with no tray, or a stuck one, must not hold up the daemon.
     tokio::spawn({
         let log = log.clone();
@@ -531,6 +541,7 @@ fn daemon_commands(
             Request::Fix(reply) => (Trigger::Fix, Some(reply)),
             Request::Review => (Trigger::Review, None),
             Request::Rewrite => (Trigger::Rewrite, None),
+            Request::Shortcut(trigger) => (trigger, None),
         };
         if let Some(previous) = std::mem::replace(&mut *pending.lock().unwrap(), reply) {
             let _ = previous.send((false, "Fix cancelled".into()));
