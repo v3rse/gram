@@ -13,12 +13,15 @@ For every user-visible default, timer, timeout, and whether each setting tunes l
 
 ```toml
 # Apps gram never reads (the Blocklist). Match the app's platform ID, ignoring case.
-# Leave the key out to use the built-in list below (KeePassXC, 1Password and Bitwarden).
+# Leave the key out to use the built-in list below.
 # An empty list blocks nothing (password fields are still never read).
 blocklist = [
   "keepassxc", "org.keepassxc.keepassxc",
   "1password", "com.onepassword.onepassword",
   "bitwarden", "com.bitwarden.desktop",
+  "com.1password.1password", "com.agilebits.onepassword7",
+  "com.apple.Passwords", "com.apple.keychainaccess",
+  "in.sinew.Enpass-Desktop",
 ]
 
 # Words gram treats as correct and never changes (the Dictionary). Stored lowercase.
@@ -39,7 +42,9 @@ enabled = false
 pause_ms = 700       # 500, 700 or 1200; anything else is an error
 ```
 
-Settings → Dictionary adds and removes `dictionary` words (one word each, stored lowercase). Settings → Privacy edits `blocklist`: type an app's class, or pick an open window (gram reads the window list only when you press the button). The first Blocklist edit writes the built-in list into the file with your change. Both take effect as soon as the file is saved.
+Settings → Dictionary adds and removes `dictionary` words (one word each, stored lowercase). Settings → Privacy edits `blocklist`: type an app's class, or pick an open window (gram reads the window list only when you press the button). The first Blocklist edit writes the built-in list into the file with your change. Both take effect as soon as the file is saved. An explicit `blocklist` replaces the defaults, so existing saved lists do not gain new entries automatically. Add any missing app IDs to that list yourself. Matching ignores case but requires the whole ID; different bundle IDs need separate entries.
+
+The macOS defaults include 1Password 7 and 8, Apple Passwords, Keychain Access, Bitwarden, KeePassXC, and Enpass. The macOS IDs are based on vendor documentation and publicly reported app metadata: [1Password deployment](https://support.1password.com/deploy-1password/) and [1Password 7 diagnostics](https://support.1password.com/diagnostics-privacy/), [community-reported Apple Passwords Info.plist](https://github.com/f/awesome-deeplinks#passwords), [community-reported Keychain Access Info.plist inventory](https://github.com/wazuh/wazuh/issues/10401), [Bitwarden build settings](https://github.com/bitwarden/desktop/blob/master/electron-builder.json), [KeePassXC Info.plist](https://github.com/keepassxreboot/keepassxc/issues/8454), and [Enpass support](https://www.enpass.io/master-password-not-working/).
 
 The Local LLM and Rewrite provider tiers cap Correction output on providers that accept a request limit. When a provider rate-limits Fix or Review, gram shows **"Correction rate-limited"**. After a rate-limited Always-on check, gram skips checks for 30 seconds for the source that returned the rate limit (the Correction engine, or its Rewrite provider, model and endpoint) and resumes on a later typing pause. See [Correction requests](rewrite.md#correction-requests).
 

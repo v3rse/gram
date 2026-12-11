@@ -424,11 +424,12 @@ mod lists {
             ]),
         );
         let blocklist = config::load(&path).unwrap().blocklist;
-        assert_eq!(blocklist.len(), 4);
-        assert!(
-            blocklist.contains("keepassxc") && blocklist.contains("com.onepassword.onepassword")
-        );
-        assert!(!blocklist.contains("bitwarden"));
+        let expected = gram_core::DEFAULT_BLOCKLIST
+            .into_iter()
+            .filter(|id| !["bitwarden", "com.bitwarden.desktop"].contains(id))
+            .map(String::from)
+            .collect();
+        assert_eq!(blocklist, expected);
     }
 
     #[test]

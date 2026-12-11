@@ -34,6 +34,11 @@ fn default_blocklist_refuses_to_read_password_managers() {
         ("com.onepassword.OnePassword", "1Password"),
         ("bitwarden", "Bitwarden"),
         ("com.bitwarden.desktop", "Bitwarden"),
+        ("COM.1PASSWORD.1PASSWORD", "1Password"),
+        ("com.agilebits.onepassword7", "1Password"),
+        ("com.apple.Passwords", "Apple Passwords"),
+        ("com.apple.keychainaccess", "Keychain Access"),
+        ("in.sinew.Enpass-Desktop", "Enpass"),
     ] {
         let mut field = FakeField::new("teh fixture");
         field.app.id = id.into();
@@ -54,6 +59,13 @@ fn default_blocklist_refuses_to_read_password_managers() {
             Some(format!("off in {name}").as_str())
         );
     }
+}
+
+#[test]
+fn default_blocklist_matches_whole_bundle_ids() {
+    let config = Config::default();
+    assert!(config.blocks("COM.BITWARDEN.DESKTOP"));
+    assert!(!config.blocks("com.bitwarden.desktop.helper"));
 }
 
 #[test]

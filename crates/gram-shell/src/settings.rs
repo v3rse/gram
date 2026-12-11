@@ -1996,8 +1996,17 @@ pub(super) mod tests {
     fn the_blocklist_shows_one_row_per_app_sorted_by_name() {
         let apps = pages::blocked_apps(&Config::default());
         let names: Vec<_> = apps.iter().map(|app| app.name.as_str()).collect();
-        assert_eq!(names, ["1Password", "Bitwarden", "KeePassXC"]);
-        assert_eq!(apps[2].ids, ["keepassxc", "org.keepassxc.keepassxc"]);
+        let mut expected: Vec<_> = gram_core::DEFAULT_BLOCKLIST
+            .into_iter()
+            .map(|id| gram_core::known_app_name(id).expect("default app has a name"))
+            .collect();
+        expected.sort_unstable();
+        expected.dedup();
+        assert_eq!(names, expected);
+        let one_password = apps.iter().find(|app| app.name == "1Password").unwrap();
+        assert_eq!(one_password.ids.len(), 4);
+        let keepass = apps.iter().find(|app| app.name == "KeePassXC").unwrap();
+        assert_eq!(keepass.ids, ["keepassxc", "org.keepassxc.keepassxc"]);
     }
 
     #[test]
