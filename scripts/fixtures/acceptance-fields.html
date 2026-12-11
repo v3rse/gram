@@ -10,6 +10,8 @@
     acceptance-fields.html#password a password field (gram must not read it)
   The page loads nothing from the network.
   The private Chromium check opens #three and #lines with ?check=1 for title read-back.
+  The placement check opens #tall with ?caret=40&at=middle (or at=bottom): the caret goes to
+  the end of line 40, and the field scrolls that line to the middle or near the bottom.
 -->
 <meta charset="utf-8">
 <title>gram acceptance fields</title>
@@ -80,7 +82,27 @@
     if (which === 'tall') {
       const lines = [];
       for (let i = 1; i <= 120; i++) lines.push(`This is line ${i}.`);
-      section.querySelector('textarea').value = lines.join('\n');
+      const field = section.querySelector('textarea');
+      field.value = lines.join('\n');
+      const params = new URLSearchParams(location.search);
+      if (params.has('caret')) {
+        const line = Number(params.get('caret'));
+        const end = lines.slice(0, line).join('\n').length;
+        function placeCaret() {
+          field.focus();
+          field.setSelectionRange(end, end);
+          // Bring the field's top to the window's top, then scroll inside the field.
+          scrollTo(0, field.getBoundingClientRect().top + scrollY);
+          const style = getComputedStyle(field);
+          const height = parseFloat(style.lineHeight);
+          const lineTop = parseFloat(style.paddingTop) + (line - 1) * height;
+          const want = params.get('at') === 'bottom' ? innerHeight - 3 * height : innerHeight / 2;
+          field.scrollTop = lineTop - want;
+        }
+        placeCaret();
+        setTimeout(placeCaret, 500);
+        addEventListener('focus', placeCaret);
+      }
     }
     if (location.search === '?check=1' && (which === 'three' || which === 'lines')) {
       const field = section.querySelector('.field');

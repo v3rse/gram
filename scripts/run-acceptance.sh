@@ -91,6 +91,10 @@ fi
 passed=()
 failed=()
 skipped=()
+# Exit 78: the check ran but a person must look (no judge configured).
+# Exit 79: the check failed only in ways a known issue explains.
+needs_review=()
+expected_failures=()
 
 run_case() {
     local name=$1
@@ -108,6 +112,12 @@ run_case() {
         if [[ $rc -eq 77 ]]; then
             printf 'SKIP (exit 77; see %s)\n' "$log"
             skipped+=("$name")
+        elif [[ $rc -eq 78 ]]; then
+            printf 'NEEDS REVIEW (see %s)\n' "$log"
+            needs_review+=("$name")
+        elif [[ $rc -eq 79 ]]; then
+            printf 'EXPECTED FAILURE (see %s)\n' "$log"
+            expected_failures+=("$name ($(grep -m1 -o 'EXPECTED FAILURE (.*)' "$log" || true))")
         else
             printf 'FAIL (exit %d; see %s)\n' "$rc" "$log"
             tail -n 20 "$log" | sed 's/^/    /'
@@ -165,12 +175,39 @@ else
     skip_case check-reset-reinstall "$asset_reason"
 fi
 
+# Checklist 2.3, 2.4 and 3.2 (#126). check-placement covers 2.5.
+if [[ " ${passed[*]} " == *' check-surfaces '* ]]; then
+    surfaces_dir=$(sed -n 's/^Screenshots: //p' "$log_dir/check-surfaces.log" | head -n 1)
+    run_case check-surfaces-judge python3 scripts/qa/judge-surfaces.py "$surfaces_dir"
+else
+    skip_case check-surfaces-judge 'check-surfaces did not pass in this run'
+fi
+if ((assets_ready)); then
+    run_case check-typing-feel scripts/check-chromium.sh "$gram_bin" "$addon_dir" typing
+    run_case check-lexical     scripts/check-chromium.sh "$gram_bin" "$addon_dir" lexical
+else
+    skip_case check-typing-feel "$asset_reason"
+    skip_case check-lexical     "$asset_reason"
+fi
+
 echo
 echo "=== Acceptance summary ==="
 printf 'Passed : %d\n' "${#passed[@]}"
+printf 'Review : %d\n' "${#needs_review[@]}"
+printf 'Expected failures: %d\n' "${#expected_failures[@]}"
 printf 'Skipped: %d\n' "${#skipped[@]}"
 printf 'Failed : %d\n' "${#failed[@]}"
 printf 'Logs   : %s\n' "$log_dir"
+
+if ((${#needs_review[@]} > 0)); then
+    printf '\nNeeds review by a person (not counted as passed):\n'
+    printf '  - %s\n' "${needs_review[@]}"
+fi
+
+if ((${#expected_failures[@]} > 0)); then
+    printf '\nExpected failures (known issues, not counted as passed):\n'
+    printf '  - %s\n' "${expected_failures[@]}"
+fi
 
 if ((${#skipped[@]} > 0)); then
     printf '\nSkipped checks (not counted as passed):\n'

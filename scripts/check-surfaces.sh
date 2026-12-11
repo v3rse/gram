@@ -45,7 +45,8 @@ import time
 from PIL import Image, ImageChops
 
 fixture, shots = sys.argv[1:]
-states = ('idle', 'busy', 'streaming', 'idle', 'ready', 'idle', 'error', 'idle')
+states = ('idle', 'busy', 'streaming', 'idle', 'ready', 'idle', 'error', 'idle',
+          'applied', 'idle', 'review', 'idle')
 # Edges within the example's backdrop crop at scale 1. A four-pixel tolerance
 # allows for antialiasing while keeping each surface at its full size and position.
 expected_bounds = {
@@ -53,6 +54,8 @@ expected_bounds = {
     'streaming': (80, 95, 460, 260),
     'ready': (302, 94, 448, 116),
     'error': (135, 94, 448, 116),
+    'applied': (80, 94, 460, 184),
+    'review': (80, 94, 460, 216),
 }
 
 
@@ -104,7 +107,10 @@ def check_fixture(mode, reduced):
                         frame = capture()
                     frame.save(Path(shots) / f'{mode}-{color}-{step}-{state}.png')
                     if not visible(frame, backdrop, state):
-                        raise RuntimeError(f'{label}: expected pixels missing from the settled frame')
+                        found = ImageChops.difference(frame, backdrop).point(
+                            lambda n: 255 if n >= 12 else 0).getbbox()
+                        raise RuntimeError(f'{label}: expected pixels missing from the settled frame '
+                                           f'(surface bounds {found}, expected {expected_bounds.get(state)})')
                     if state == 'busy':
                         changed = False
                         for _ in range(7):
