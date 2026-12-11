@@ -120,7 +120,7 @@ CI lints and tests the workspace on Ubuntu 24.04 and Apple Silicon `macos-15`.
 
 ```
 crates/
-├── gram/           # CLI entry point, cfg-selected host, daemon loop & request handler, config watcher, providers (local llama-server, OpenAI, Anthropic, OpenCode), setup & report
+├── gram/           # CLI and daemon (src/bin/gram), cfg-selected host seam (src/host), config watcher, providers (local llama-server, OpenAI, Anthropic, OpenCode), setup & report
 ├── gram-core/      # Platform-free state machine, CorrectionPipeline, Protected text guards, Review/Rewrite/Always-on logic, PlatformAdapter trait
 ├── gram-linux/     # Linux PlatformAdapter: AT-SPI2 Text access, Chromium/Electron support, dynamic app launcher setup, Hyprland geometry, fcitx5 D-Bus bridge, keyring, setup
 ├── gram-macos/     # Offline macOS PlatformAdapter stub
