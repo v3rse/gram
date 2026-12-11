@@ -118,7 +118,7 @@ impl Model {
             return;
         };
         if let Err(error) = policy.check(&chord) {
-            self.list_error = Some(format!("{chord}: {error}."));
+            self.list_error = Some(crate::platform::format_chord_error(&chord, error));
             return;
         }
         let before = policy.resolve(&self.info.config.hotkeys);
@@ -169,14 +169,17 @@ fn status(model: &Model, hotkeys: &Hotkeys, trigger: Trigger, key: Option<&KeyIn
         return model
             .list_error
             .clone()
-            .unwrap_or_else(|| "Hold Super, Ctrl or Alt and press a key. Esc cancels.".into());
+            .unwrap_or_else(|| crate::platform::HOTKEY_RECORDING_PROMPT.into());
     }
     match key {
         Some(key) if key.unreadable => "Cannot check: your system did not answer.".into(),
         Some(key) if is_live(key, hotkeys) => "Active on your system.".into(),
         Some(KeyInfo {
             label: Some(live), ..
-        }) => format!("Your system still has {live} bound."),
+        }) => format!(
+            "Your system still has {} bound.",
+            crate::platform::format_key_hint(live)
+        ),
         _ => "Not set up on your system.".into(),
     }
 }
@@ -188,7 +191,7 @@ fn key_row(model: &Model, p: Palette, hotkeys: &Hotkeys, trigger: Trigger) -> El
     let shown = if recording {
         "Press keys…".to_owned()
     } else {
-        hotkeys.get(trigger).to_string()
+        crate::platform::format_chord(hotkeys.get(trigger))
     };
     let record = button(
         p,
@@ -255,14 +258,14 @@ pub(super) fn rows(model: &Model, p: Palette) -> Vec<El> {
     if unreadable {
         footer = footer.child(note(
             "hotkeys-unreadable",
-            "gram cannot ask Hyprland which shortcuts are bound. Check that Hyprland is running, then open Settings again.".into(),
+            crate::platform::HOTKEYS_UNREADABLE.into(),
             p.danger,
         ));
     }
     if pending {
         footer = footer.child(note(
             "hotkeys-pending",
-            "Your system does not use these shortcuts yet. Apply rewrites gram's own Hyprland file (hypr/gram.lua) and reloads Hyprland.".into(),
+            crate::platform::HOTKEYS_PENDING.into(),
             p.warning,
         ));
     }
@@ -274,7 +277,7 @@ pub(super) fn rows(model: &Model, p: Palette) -> Vec<El> {
         actions = actions.child(primary_button(
             p,
             "apply-hotkeys".into(),
-            "Apply to Hyprland",
+            crate::platform::APPLY_HOTKEYS_LABEL,
             |model: &mut Model, _| model.apply_hotkeys(),
         ));
     }
@@ -370,12 +373,13 @@ mod tests {
         let mut rt = runtime(model);
         click(&mut rt, "record-Fix");
 
+        let needs_modifier = if cfg!(target_os = "macos") {
+            "A: hold Cmd, Ctrl or Option with the key."
+        } else {
+            "A: hold Super, Ctrl or Alt with the key."
+        };
         for (key, mods, why) in [
-            (
-                Key::Text("a".into()),
-                Mods::default(),
-                "A: hold Super, Ctrl or Alt with the key.",
-            ),
+            (Key::Text("a".into()), Mods::default(), needs_modifier),
             (
                 Key::Command('c'),
                 Mods {
@@ -427,7 +431,12 @@ mod tests {
         click(&mut rt, "record-Fix");
         press(&mut rt, Key::Command('g'), ctrl_alt());
         assert!(rt.find("hotkeys-pending").is_some());
-        assert!(page_text(&rt).contains("Your system still has Super+. bound."));
+        let expected_live = if cfg!(target_os = "macos") {
+            "Your system still has Cmd+. bound."
+        } else {
+            "Your system still has Super+. bound."
+        };
+        assert!(page_text(&rt).contains(expected_live));
         assert!(
             actions.lock().unwrap().is_empty(),
             "nothing applies by itself"
