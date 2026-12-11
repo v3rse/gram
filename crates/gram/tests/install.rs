@@ -5,9 +5,13 @@
 
 #![cfg(target_os = "linux")]
 
+#[path = "../../test-support/executable.rs"]
+mod executable;
+
+use executable::{copy_executable, write_executable as exe};
 use std::{
     fs,
-    os::unix::fs::{PermissionsExt, symlink},
+    os::unix::fs::symlink,
     path::{Path, PathBuf},
     process::Command,
     sync::atomic::{AtomicU64, Ordering},
@@ -96,13 +100,6 @@ fn scratch(name: &str) -> PathBuf {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
-}
-
-fn exe(path: &Path, text: &str) {
-    fs::write(path, text).unwrap();
-    let mut permissions = fs::metadata(path).unwrap().permissions();
-    permissions.set_mode(0o755);
-    fs::set_permissions(path, permissions).unwrap();
 }
 
 fn sha256(path: &Path) -> String {
@@ -1332,10 +1329,7 @@ impl FakeRunner {
             .iter()
             .find(|path| Path::new(path).exists())
             .expect("sleep");
-        fs::copy(sleep, &program).unwrap();
-        let mut permissions = fs::metadata(&program).unwrap().permissions();
-        permissions.set_mode(0o755);
-        fs::set_permissions(&program, permissions).unwrap();
+        copy_executable(Path::new(sleep), &program);
         // Exec the copy so /proc/<pid>/exe is the file under the version.
         let child = Command::new(&program).arg("120").spawn().unwrap();
         Self(child)
