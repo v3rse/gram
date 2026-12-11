@@ -10,6 +10,8 @@ Build one `gram` executable per target from the same Rust workspace. Share the p
 
 Target macOS 14 and later on Apple Silicon. The first implementation adds an adapter stub and CI on the arm64 `macos-15` runner. The stub returns `Unsupported` for native operations. The developer binary can print the version and license notices and verify signatures. Desktop commands fail before starting the shell or accessing user data.
 
+Shared code stays free of `cfg` forks. Everything that differs per desktop lives in the `host` module, where each file has a portable part and a part selected by `cfg` with the same items on both targets. The daemon reaches the desktop only through `host::desktop` (the control connection, key labels, the Setup page and the add-on check) and the other `host` modules (sounds, child processes, shortcuts, paths and the tray). Linux-only library modules (Omarchy Setup, `gram report` and `gram reset`) are compiled out on macOS and are called only from the Linux host.
+
 The host module resolves the config path under `~/.config/gram`, persistent data under `~/Library/Application Support/gram`, and logs under `~/Library/Logs/gram`. It takes the macOS runtime base from an absolute `$TMPDIR`. The control handler receives typed requests independently of the transport. Linux uses the existing `org.gram.Gram` D-Bus service.
 
 ## Planned native work

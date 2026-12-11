@@ -8,6 +8,10 @@ mod dbus;
 pub use dbus::{
     fix, mute, open_session, open_settings, register, review, rewrite, wait_for_daemon,
 };
+#[cfg(target_os = "macos")]
+mod unavailable;
+#[cfg(target_os = "macos")]
+pub use unavailable::{fix, mute, open_settings, review, rewrite, wait_for_daemon};
 
 pub trait ControlHandler: Send + Sync + 'static {
     fn fix(&self) -> impl Future<Output = (bool, String)> + Send;

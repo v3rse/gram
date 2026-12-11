@@ -10,6 +10,15 @@ mod sni;
 #[cfg(target_os = "linux")]
 pub use sni::serve;
 
+/// The macOS menu bar item is not built yet, so the daemon carries on without one.
+#[cfg(target_os = "macos")]
+pub async fn serve(
+    _states: tokio::sync::watch::Receiver<TrayState>,
+    _handler: impl ControlHandler,
+) -> Result<(), gram_core::platform::PlatformError> {
+    Err(gram_core::platform::PlatformError::Unsupported)
+}
+
 /// The settings the tray shows. It holds nothing about fields or their text.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TrayState {

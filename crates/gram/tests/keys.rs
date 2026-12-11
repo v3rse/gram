@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use gram::keys::{bind_line, bind_line_with};
+use gram::host::shortcuts::{bind_line, bind_line_with};
 use gram_core::{Chord, Trigger};
 
 fn line(trigger: Trigger, chord: &str, gram: &str) -> String {

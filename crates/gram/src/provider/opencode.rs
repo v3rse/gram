@@ -169,7 +169,7 @@ fn read_service(path: &Path) -> Result<Service, RewriteError> {
     // Skip the request when the OpenCode that wrote the file has already
     // exited. This is only a shortcut: a PID can be reused, so the service
     // must also name its own PID (`confirm_identity`).
-    if !Path::new("/proc").join(service.pid.to_string()).exists() {
+    if !crate::host::process::is_running(service.pid) {
         return Err(RewriteError::Unavailable);
     }
     Ok(service)

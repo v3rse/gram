@@ -1,5 +1,3 @@
-#![cfg(target_os = "linux")]
-
 mod common;
 
 use std::time::Duration;

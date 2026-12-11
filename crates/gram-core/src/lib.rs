@@ -7,6 +7,7 @@ mod correction;
 pub mod engines;
 mod flow_log;
 mod focus;
+mod folder_lock;
 mod hotkey;
 mod llm_correction;
 pub mod logline;
@@ -34,7 +35,10 @@ pub use correction::{
     CORRECTION_INSTRUCTIONS, Correction, CorrectionEngine, CorrectionError, CorrectionRequest,
     CorrectionStream, Corrector,
 };
-pub use hotkey::{Chord, ChordError, HotkeyOverrides, HotkeyPolicy, Hotkeys, HotkeysError};
+pub use folder_lock::{ParentLock, lock_parent};
+pub use hotkey::{
+    Chord, ChordError, HotkeyOverrides, HotkeyPolicy, HotkeySource, Hotkeys, HotkeysError,
+};
 pub use llm_correction::diff_llm_corrections;
 pub use pipeline::{CorrectionPipeline, Dictionary};
 pub use platform::{CaughtKey, Invalidation, PlatformAdapter, ReplaceOutcome, Trigger};
