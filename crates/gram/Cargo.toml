@@ -35,12 +35,39 @@ inotify = { version = "0.11.5", default-features = false }
 zbus = { version = "5.19.0", default-features = false, features = ["tokio"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+dispatch2 = { version = "0.3.1", default-features = false, features = ["std"] }
 gram-macos.workspace = true
 libc = "0.2"
 notify = "9.0"
 objc2 = { version = "0.6", default-features = false, features = ["std"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "objc2-core-foundation",
+    "NSBitmapImageRep",
+    "NSButton",
+    "NSCell",
+    "NSControl",
+    "NSImage",
+    "NSImageRep",
+    "NSMenu",
+    "NSMenuItem",
+    "NSResponder",
+    "NSStatusBar",
+    "NSStatusBarButton",
+    "NSStatusItem",
+    "NSView",
+] }
 objc2-avf-audio = { version = "0.3.2", default-features = false, features = ["std", "AVAudioPlayer"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSData", "NSError"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "objc2-core-foundation",
+    "NSArray",
+    "NSData",
+    "NSError",
+    "NSGeometry",
+    "NSObject",
+    "NSString",
+] }
 tokio = { version = "1", features = ["io-util", "net", "signal"] }
 
 [dev-dependencies]
@@ -48,3 +75,13 @@ gram-core = { workspace = true, features = ["testing"] }
 ed25519-dalek = { version = "2.2.0", default-features = false, features = ["std"] }
 futures = { version = "0.3.32", default-features = false, features = ["executor"] }
 tokio = { version = "1", features = ["macros", "net", "rt", "time", "io-util", "process", "test-util"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2 = { version = "0.6", default-features = false, features = ["std"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFRunLoop"] }
+
+# Runs on the process's main thread, like the daemon's AppKit loop.
+[[test]]
+name = "macos_tray"
+harness = false

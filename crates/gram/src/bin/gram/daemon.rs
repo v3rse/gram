@@ -395,7 +395,7 @@ async fn serve(
         view.lock().unwrap().keys = keys;
     }
     // In its own task: a desktop with no tray, or a stuck one, must not hold up the daemon.
-    tokio::spawn({
+    let tray_task = tokio::spawn({
         let log = log.clone();
         async move {
             if tray::serve(tray_states, service).await.is_err() {
@@ -517,6 +517,7 @@ async fn serve(
     })
     .await;
     shutdown_task.abort();
+    tray_task.abort();
     if let Some(task) = download_task {
         task.abort();
     }
