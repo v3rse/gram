@@ -170,8 +170,8 @@ Run `scripts/check-macos-assets.sh` to repeat the `macos-assets` CI job.
 Install `uv` first. The script builds a signed fixture app and downloads the
 pinned model and runtime into throwaway directories. It then uses
 `sandbox-exec` to block IP traffic while allowing the local Unix socket.
-The tests apply Fix to a fixture field and run one Rewrite through the bundled
-supervisor and the real `llama-server`. CI uses `--ad-hoc` for the bundle.
+The tests apply Fix to a fixture field and run one short CPU Rewrite through
+the bundled supervisor and the real `llama-server`. CI uses `--ad-hoc` for the bundle.
 
 The maintainer's Mac is needed for Accessibility with a local dev certificate,
 the editor checks, and the [Correction benchmark](correction-benchmark.md#apple-silicon-macos).

@@ -63,7 +63,7 @@ unavailable. Rebuild the bundle to restore its sealed assets.
 The `macos-assets` CI job builds this bundle and uses the regular downloader
 to stage Rewrite assets in an isolated data directory. It then blocks IP
 connections. The test runs Fix against a fixture field with the real
-Correction engine and runs local Rewrite over a Unix socket with the signed
+Correction engine and runs local Rewrite on the CPU over a Unix socket with the signed
 bundle's supervisor. The maintainer's Mac is needed for the
 [live desktop checks and Correction benchmark](onboarding.md#offline-fix-and-rewrite-on-macos).
 

@@ -2,7 +2,12 @@
 
 #![cfg(target_os = "macos")]
 
-use std::{io::ErrorKind, net::TcpListener, path::PathBuf, time::Duration};
+use std::{
+    io::ErrorKind,
+    net::{TcpListener, TcpStream},
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use futures::{StreamExt, TryStreamExt, channel::mpsc};
 use gram::{
@@ -17,6 +22,8 @@ use gram_core::{
 
 fn bundled_gram() -> PathBuf {
     let failure = TcpListener::bind("127.0.0.1:0").expect_err("run under the offline sandbox");
+    assert_eq!(failure.kind(), ErrorKind::PermissionDenied);
+    let failure = TcpStream::connect("127.0.0.1:1").expect_err("the sandbox must deny IP connects");
     assert_eq!(failure.kind(), ErrorKind::PermissionDenied);
     PathBuf::from(std::env::var_os("GRAM_MACOS_APP").expect("set GRAM_MACOS_APP"))
         .join("Contents/MacOS/gram")
@@ -79,6 +86,12 @@ async fn rewrite_with_bundled_supervisor() {
     )
     .with_supervisor(binary);
     let provider = LocalProvider::new(assets, launcher, SystemClock);
+    let started = Instant::now();
+    provider
+        .warm_up(None)
+        .await
+        .expect("start the verified local runtime");
+    eprintln!("llama-server ready in {:?}", started.elapsed());
     let input = "We are currently in the process of testing the new editor.";
     let chunks: Vec<_> = provider
         .rewrite(None, input.into(), Tone::Concise)

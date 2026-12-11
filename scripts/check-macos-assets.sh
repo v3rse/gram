@@ -17,6 +17,8 @@ cargo test --locked -p gram --test local_real -- --ignored --exact real_download
 cargo test --locked -p gram --test macos_assets --no-run
 
 export GRAM_MACOS_APP="$scratch/gram.app"
+# Keep the smoke independent of GPU support and bound the reply.
+export LLAMA_ARG_DEVICE=none LLAMA_ARG_N_PREDICT=32
 # llama-server and its client still need Unix sockets. Block IP for the tests and their children.
 profile='(version 1) (allow default) (deny network-bind (local ip "*:*")) (deny network-outbound (remote ip "*:*"))'
-/usr/bin/sandbox-exec -p "$profile" cargo test --locked --offline -p gram --test macos_assets -- --ignored
+/usr/bin/sandbox-exec -p "$profile" cargo test --locked --offline -p gram --test macos_assets -- --ignored --test-threads=1
