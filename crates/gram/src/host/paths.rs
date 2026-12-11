@@ -20,6 +20,18 @@ pub fn config_path() -> Option<PathBuf> {
     config_path_from(env::var_os("XDG_CONFIG_HOME"), env::var_os("HOME"))
 }
 
+pub fn secrets_path_from(
+    xdg_config_home: Option<OsString>,
+    home: Option<OsString>,
+) -> Option<PathBuf> {
+    config_path_from(xdg_config_home, home)
+        .and_then(|path| path.parent().map(|dir| dir.join("secrets")))
+}
+
+pub fn secrets_path() -> Option<PathBuf> {
+    secrets_path_from(env::var_os("XDG_CONFIG_HOME"), env::var_os("HOME"))
+}
+
 pub fn data_home() -> Option<PathBuf> {
     #[cfg(target_os = "linux")]
     {

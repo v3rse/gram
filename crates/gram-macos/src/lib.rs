@@ -1,6 +1,13 @@
-//! Stub macOS adapter. Native calls are unavailable until their implementations land.
+//! Stub macOS adapter. Keychain secrets and `SMAppService` login items are implemented;
+//! desktop Text access and shortcuts remain unavailable until their implementations land.
 
-use std::time::Instant;
+#[cfg(any(target_os = "macos", test))]
+mod autostart;
+mod secrets;
+
+use std::{path::PathBuf, time::Instant};
+
+pub use secrets::KEYCHAIN_SERVICE;
 
 use gram_core::{
     CaughtKey, HotkeyPolicy, Invalidation, PlatformAdapter, Trigger,
@@ -11,7 +18,10 @@ use gram_core::{
     },
 };
 
-pub struct MacPlatform;
+#[derive(Default)]
+pub struct MacPlatform {
+    secrets_file: Option<PathBuf>,
+}
 
 /// The macOS shortcut defaults. No chord is reserved until the shortcut backend lands.
 pub fn hotkey_policy() -> HotkeyPolicy {
@@ -26,6 +36,27 @@ impl MacPlatform {
     /// Fail before the daemon starts the shell or touches the desktop.
     pub fn connect() -> PlatformResult<Self> {
         Err(PlatformError::Unsupported)
+    }
+
+    /// Configure the `0600` secrets fallback file path used when the Keychain is unavailable.
+    pub fn with_secrets_file(mut self, path: Option<PathBuf>) -> Self {
+        self.secrets_file = path;
+        self
+    }
+}
+
+#[cfg(target_os = "macos")]
+async fn run_blocking<T, F>(f: F) -> PlatformResult<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> PlatformResult<T> + Send + 'static,
+{
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) => match handle.spawn_blocking(f).await {
+            Ok(result) => result,
+            Err(_) => Err(PlatformError::Unavailable),
+        },
+        Err(_) => f(),
     }
 }
 
@@ -104,23 +135,63 @@ impl PlatformAdapter for MacPlatform {
     }
 
     async fn keyring_status(&self) -> PlatformResult<KeyringStatus> {
+        #[cfg(target_os = "macos")]
+        {
+            let file = self.secrets_file.clone();
+            run_blocking(move || secrets::for_app(file).status()).await
+        }
+        #[cfg(not(target_os = "macos"))]
         Err(PlatformError::Unsupported)
     }
 
-    async fn store_secret(&self, _: SecretStore, _: &str, _: &str) -> PlatformResult<()> {
-        Err(PlatformError::Unsupported)
+    async fn store_secret(&self, store: SecretStore, id: &str, value: &str) -> PlatformResult<()> {
+        #[cfg(target_os = "macos")]
+        {
+            let file = self.secrets_file.clone();
+            let id = id.to_owned();
+            let value = value.to_owned();
+            run_blocking(move || secrets::for_app(file).store(store, &id, &value)).await
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (store, id, value);
+            Err(PlatformError::Unsupported)
+        }
     }
 
-    async fn read_secret(&self, _: SecretStore, _: &str) -> PlatformResult<Option<String>> {
-        Err(PlatformError::Unsupported)
+    async fn read_secret(&self, store: SecretStore, id: &str) -> PlatformResult<Option<String>> {
+        #[cfg(target_os = "macos")]
+        {
+            let file = self.secrets_file.clone();
+            let id = id.to_owned();
+            run_blocking(move || secrets::for_app(file).read(store, &id)).await
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (store, id);
+            Err(PlatformError::Unsupported)
+        }
     }
 
     async fn autostart_enabled(&self) -> PlatformResult<bool> {
+        #[cfg(target_os = "macos")]
+        {
+            run_blocking(autostart::login_item_enabled).await
+        }
+        #[cfg(not(target_os = "macos"))]
         Err(PlatformError::Unsupported)
     }
 
-    async fn set_autostart(&self, _: bool) -> PlatformResult<()> {
-        Err(PlatformError::Unsupported)
+    async fn set_autostart(&self, enabled: bool) -> PlatformResult<()> {
+        #[cfg(target_os = "macos")]
+        {
+            run_blocking(move || autostart::set_login_item(enabled)).await
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = enabled;
+            Err(PlatformError::Unsupported)
+        }
     }
 
     async fn install_and_restart(&self, _: &VerifiedBuild) -> PlatformResult<()> {

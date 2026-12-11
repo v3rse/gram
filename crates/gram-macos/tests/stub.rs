@@ -11,7 +11,7 @@ fn desktop_operations_fail_closed() {
         MacPlatform::connect(),
         Err(PlatformError::Unsupported)
     ));
-    let adapter = MacPlatform;
+    let adapter = MacPlatform::default();
     let field = FieldId("fixture".into());
 
     block_on(async {
@@ -31,13 +31,21 @@ fn desktop_operations_fail_closed() {
             adapter.can_catch_keys(&field).await,
             Err(PlatformError::Unsupported)
         );
-        assert_eq!(
-            adapter.keyring_status().await,
-            Err(PlatformError::Unsupported)
-        );
-        assert_eq!(
-            adapter.autostart_enabled().await,
-            Err(PlatformError::Unsupported)
-        );
+        #[cfg(not(target_os = "macos"))]
+        {
+            assert_eq!(
+                adapter.keyring_status().await,
+                Err(PlatformError::Unsupported)
+            );
+            assert_eq!(
+                adapter.autostart_enabled().await,
+                Err(PlatformError::Unsupported)
+            );
+        }
+        #[cfg(target_os = "macos")]
+        {
+            assert!(adapter.keyring_status().await.is_ok());
+            assert!(adapter.autostart_enabled().await.is_ok());
+        }
     });
 }
