@@ -18,6 +18,7 @@ use gram::{
         Platform,
         control::{self, ControlError, ControlHandler},
         paths,
+        sounds::output as sound_output,
         tray::{self, TrayState},
     },
     keys,
@@ -25,8 +26,7 @@ use gram::{
         ConfiguredRewriter,
         local::{DownloadSnapshot, LocalProvider},
     },
-    rewrite_page, setup, setup_ui,
-    sounds::{self, PipeWire},
+    rewrite_page, setup, setup_ui, sounds,
 };
 use gram_core::{
     CORRECTION_INSTRUCTIONS, Clock, Command, Core, CorrectionEngine, CorrectionError,
@@ -559,7 +559,7 @@ async fn serve(
         });
     }
     // The player runs on its own thread; the sink only queues, so sounds never delay a surface.
-    let (sound_sink, silencer) = sounds::player(PipeWire::default().with_log(log.clone()));
+    let (sound_sink, silencer) = sounds::player(sound_output(log.clone()));
     core.set_sound_sink(sound_sink);
     // Muting drops the sounds still waiting, so none starts after the mute took effect.
     core.set_sound_silencer(move || silencer.silence());

@@ -170,10 +170,10 @@ fn muting_drops_the_sounds_that_are_still_queued() {
 
 /// A player that does not read its input, and records its process id so the test can see it end.
 #[cfg(target_os = "linux")]
-fn silent_player(name: &str, limit: Duration) -> (sounds::PipeWire, std::path::PathBuf) {
+fn silent_player(name: &str, limit: Duration) -> (sounds::PipedPlayer, std::path::PathBuf) {
     let pid_file = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
     let _ = std::fs::remove_file(&pid_file);
-    let output = sounds::PipeWire::with_player(
+    let output = sounds::PipedPlayer::with_player(
         "sh",
         [
             "-c".into(),
@@ -209,7 +209,7 @@ fn a_player_that_never_reads_its_input_is_cut_off_and_reaped() {
 #[test]
 fn a_missing_player_is_not_an_error() {
     let mut output =
-        sounds::PipeWire::with_player("gram-no-such-player", ["-"], Duration::from_secs(1));
+        sounds::PipedPlayer::with_player("gram-no-such-player", ["-"], Duration::from_secs(1));
     output.play(sounds::wav(Sound::Start));
 }
 
@@ -219,7 +219,7 @@ fn a_missing_player_is_not_an_error() {
 #[test]
 #[ignore = "plays through the speakers"]
 fn plays_through_pipewire() {
-    let mut output = sounds::PipeWire::default();
+    let mut output = gram::host::sounds::output(gram_core::logline::DiagnosticLog::default());
     for sound in ALL {
         output.play(sounds::wav(sound));
     }
