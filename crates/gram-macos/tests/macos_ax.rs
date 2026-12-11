@@ -102,14 +102,20 @@ fn build_ax_fixture() -> PathBuf {
 }
 
 fn spawn_fixture(bin: &PathBuf, field: &str, text: &str, select: Option<&str>) -> FixtureProcess {
+    let mut args = vec!["--field", field, "--text", text];
+    if let Some(sel) = select {
+        args.extend(["--select", sel]);
+    }
+    spawn_fixture_with(bin, &args).0
+}
+
+/// Spawn the fixture with `args` and return it with its `READY` line.
+fn spawn_fixture_with(bin: &PathBuf, args: &[&str]) -> (FixtureProcess, String) {
     let mut cmd = Command::new(bin);
-    cmd.args(["--field", field, "--text", text])
+    cmd.args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit());
-    if let Some(sel) = select {
-        cmd.args(["--select", sel]);
-    }
     let mut child = cmd.spawn().expect("spawn ax_fixture");
     let stdout = child.stdout.take().expect("piped stdout");
     let mut reader = BufReader::new(stdout);
@@ -119,7 +125,7 @@ fn spawn_fixture(bin: &PathBuf, field: &str, text: &str, select: Option<&str>) -
         line.starts_with("READY pid="),
         "ax_fixture did not signal READY: {line:?}"
     );
-    FixtureProcess { child }
+    (FixtureProcess { child }, line)
 }
 
 fn wait_for_fixture_focus(platform: &MacPlatform, expect_field: bool) -> Result<Focus, String> {
@@ -414,4 +420,140 @@ fn appkit_fixture_guarded_replace_undo_changed_refusal_and_secure_block() {
             "replace() on NSSecureTextField must fail closed with AccessDenied"
         );
     }
+}
+
+#[test]
+fn appkit_fixture_locates_fields_on_every_display_anchors_notices_and_watches_typing() {
+    use futures::StreamExt;
+    use gram_core::{Invalidation, platform::LocateTarget};
+
+    if !MacPlatform::is_process_trusted() {
+        eprintln!(
+            "SKIP: Accessibility permission is not granted on this macOS host \
+             (AXIsProcessTrusted() == false); AppKit fixture geometry and watch tests require \
+             a Mac with Accessibility enabled."
+        );
+        return;
+    }
+
+    let bin = build_ax_fixture();
+    let platform = MacPlatform::connect().expect("MacPlatform::connect");
+    let sample = "teh fixture";
+    let mut screens = 1;
+    let mut work_areas = Vec::new();
+    let mut last = None;
+    let mut screen = 0;
+    while screen < screens {
+        // One fixture at a time, so focus can only be the new window.
+        drop(last.take());
+        let index = screen.to_string();
+        let (fixture, ready) = spawn_fixture_with(
+            &bin,
+            &[
+                "--field", "plain", "--text", sample, "--select", "0:0", "--screen", &index,
+            ],
+        );
+        screens = ready
+            .split_whitespace()
+            .find_map(|part| part.strip_prefix("screens="))
+            .and_then(|count| count.parse().ok())
+            .unwrap_or(1);
+        let focus = match wait_for_fixture_focus(&platform, true) {
+            Ok(focus) => focus,
+            Err(reason) => {
+                let front = block_on(platform.focused_app());
+                if !matches!(&front, Ok(Some(app)) if app.id == "ax_fixture") {
+                    eprintln!(
+                        "SKIP: AppKit fixture window could not become frontmost on this macOS \
+                         host ({reason}); live geometry checks require an interactive macOS \
+                         desktop session."
+                    );
+                    return;
+                }
+                panic!("{reason}");
+            }
+        };
+        let field = focus.field.expect("plain NSTextField should be focused");
+
+        // The 380x28 point field sits inside its window, on this screen's work area.
+        let geometry =
+            block_on(platform.locate(&field.id, LocateTarget::Field)).expect("locate the field");
+        eprintln!("macOS geometry check (screen {screen} of {screens}): {geometry:?}");
+        let bounds = geometry
+            .bounds
+            .expect("NSTextField reports AXPosition/AXSize");
+        assert!(
+            (bounds.width - 380.0).abs() < 1.0,
+            "field width {}",
+            bounds.width
+        );
+        assert_eq!(bounds.intersection(geometry.window), Some(bounds));
+        assert_eq!(geometry.visible_bounds, Some(bounds));
+        assert_eq!(
+            geometry.work_area.intersection(geometry.window),
+            Some(geometry.window),
+            "the window opens inside the work area"
+        );
+
+        // The notice anchor finds the same window through the window server.
+        let (window, area) = block_on(platform.notice_anchor()).expect("notice anchor");
+        eprintln!("macOS notice anchor check (screen {screen}): window={window:?} area={area:?}");
+        assert!(
+            (window.x - geometry.window.x).abs() < 1.0
+                && (window.y - geometry.window.y).abs() < 1.0,
+            "window server {window:?} and Accessibility {:?} disagree",
+            geometry.window
+        );
+        assert_eq!(area, geometry.work_area);
+        work_areas.push(geometry.work_area);
+        last = Some((fixture, field));
+        screen += 1;
+    }
+    // Each display has its own work area.
+    for (index, area) in work_areas.iter().enumerate() {
+        assert!(
+            !work_areas[..index].contains(area),
+            "screens share a work area: {work_areas:?}"
+        );
+    }
+
+    // Watch: a guarded replace in the focused field is a Text invalidation.
+    let (_fixture, field) = last.expect("at least one screen");
+    let mut stream = block_on(platform.watch()).expect("watch");
+    let (sender, receiver) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        while let Some(invalidation) = block_on(stream.next()) {
+            if sender.send(invalidation).is_err() {
+                break;
+            }
+        }
+    });
+    // Let the observer thread register on the fixture.
+    thread::sleep(Duration::from_millis(500));
+    let snapshot = block_on(platform.read(&field.id)).expect("read before replace");
+    let edits = [Correction::new(0..3, "the")];
+    block_on(platform.replace(GuardedReplace {
+        field: &field.id,
+        expected: &snapshot,
+        guard: ReplaceGuard::Snapshot,
+        edits: &edits,
+    }))
+    .expect("guarded replace");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut seen = Vec::new();
+    while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+        match receiver.recv_timeout(left) {
+            Ok(invalidation) => {
+                seen.push(invalidation);
+                if invalidation == Invalidation::Text {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    assert!(
+        seen.contains(&Invalidation::Text),
+        "expected a Text invalidation after typing, saw {seen:?}"
+    );
 }
