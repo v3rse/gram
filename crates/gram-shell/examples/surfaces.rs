@@ -3,7 +3,8 @@
 //! Args: area x y w h, orb x y w h, capsule x y w h, card x y w h (screen coordinates).
 //!
 //! `fixtures [x y w h]` instead shows the status states for the live visual check on a
-//! pure white, then a pure black backdrop: idle, busy, streaming, ready and error. The
+//! pure white, then a pure black backdrop: idle, busy, streaming (the Rewrite card with its
+//! tones), ready, error, applied (the capsule with its change list) and review. The
 //! numbers are the display's work area; the default suits any display of 900x600 or more.
 //! Set `GRAM_REDUCED_MOTION=1` to check the still version.
 //! `fixtures-step` waits for a line on stdin before moving to the next screenshot state.
@@ -153,7 +154,8 @@ fn main() {
     });
 }
 
-/// Idle, busy, streaming, ready and error on a pure white, then a pure black backdrop.
+/// Idle, busy, streaming, ready, error, applied and review on a pure white, then a pure
+/// black backdrop.
 fn fixtures(area: ScreenRect, stepped: bool) {
     let backdrop = ScreenRect {
         x: area.x + 40.0,
@@ -197,6 +199,40 @@ fn fixtures(area: ScreenRect, stepped: bool) {
         },
         streaming: true,
     };
+    let changes = vec![
+        AppliedCorrection {
+            before: "teh".into(),
+            after: "The".into(),
+        },
+        AppliedCorrection {
+            before: "recieve".into(),
+            after: "receive".into(),
+        },
+    ];
+    let card = slot.card_for(changes.len());
+    let review = ReviewCard {
+        frame: SurfaceFrame::new(),
+        rect: ScreenRect {
+            x: slot.right - 380.0,
+            y: slot.from_y + 4.0,
+            width: 380.0,
+            height: 96.0,
+        },
+        index: 0,
+        total: 2,
+        from: "teh".into(),
+        to: "The".into(),
+        context: ReviewContext {
+            before: "".into(),
+            after: " dog and recieve it".into(),
+        },
+        marks: vec![ReviewMark::Pending, ReviewMark::Pending],
+        keys: ReviewKeys {
+            accept: "Enter".into(),
+            skip: "Shift+Enter".into(),
+            stop: Some("Esc".into()),
+        },
+    };
     gram_shell::run(move |shell| {
         thread::spawn(move || {
             thread::sleep(Duration::from_secs(1));
@@ -237,6 +273,24 @@ fn fixtures(area: ScreenRect, stepped: bool) {
                     placement: Some(placement),
                 };
                 show("error", Some(&error), 5);
+                show("idle", Some(&SurfaceState::Idle), 2);
+                let applied = SurfaceState::Applied {
+                    changes: changes.clone(),
+                    skipped: 0,
+                    shown_at: Instant::now(),
+                    placement: Some(placement),
+                    card,
+                    partial: false,
+                    interrupted: false,
+                    undo_key: Some("Ctrl+Z".into()),
+                };
+                show("applied", Some(&applied), 4);
+                show("idle", Some(&SurfaceState::Idle), 2);
+                let review = SurfaceState::Review {
+                    placement,
+                    card: review.clone(),
+                };
+                show("review", Some(&review), 4);
                 show("idle", Some(&SurfaceState::Idle), 2);
             }
             shell.quit();
