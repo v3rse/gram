@@ -62,6 +62,13 @@ fn default_blocklist_refuses_to_read_password_managers() {
 }
 
 #[test]
+fn default_blocklist_matches_whole_bundle_ids() {
+    let config = Config::default();
+    assert!(config.blocks("COM.BITWARDEN.DESKTOP"));
+    assert!(!config.blocks("com.bitwarden.desktop.helper"));
+}
+
+#[test]
 fn configured_app_class_is_matched_case_insensitively() {
     let field = FakeField::new("teh fixture");
     let config = Config {

@@ -2003,6 +2003,8 @@ pub(super) mod tests {
         expected.sort_unstable();
         expected.dedup();
         assert_eq!(names, expected);
+        let one_password = apps.iter().find(|app| app.name == "1Password").unwrap();
+        assert_eq!(one_password.ids.len(), 4);
         let keepass = apps.iter().find(|app| app.name == "KeePassXC").unwrap();
         assert_eq!(keepass.ids, ["keepassxc", "org.keepassxc.keepassxc"]);
     }
