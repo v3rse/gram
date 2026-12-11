@@ -19,4 +19,6 @@ Zed exercises rendering through a test context. Ghostty discusses a headless com
 
 ## Manual checks
 
-A person checks physical monitors, the tray in their panel, signed-in apps, keyring prompts, and the user service after a fresh login. The release checklist also covers how typing feels and whether the surfaces are easy to read. [Acceptance checklist](../acceptance-checklist.md#automated-coverage)
+`scripts/check-keyring.sh` automates Secret Service unlock, cancel, and no-keyring file-consent checks using a private `gnome-keyring-daemon` and `gcr-prompter` on the private session bus. `scripts/check-reset-reinstall.sh` automates bundle installation (`scripts/install.sh`), non-interactive Setup (`gram setup --yes`), `gram reset --yes`, reinstall, and simulated unit-restart re-login inside a throwaway `$HOME` with a private `systemctl` stand-in.
+
+A person still checks physical monitors, the tray in their panel, signed-in apps, real keyring prompts, real shortcut rebinding in Settings, and the real `systemd --user` service after a fresh login or reboot. The release checklist also covers how typing feels and whether the surfaces are easy to read. [Acceptance checklist](../acceptance-checklist.md#automated-coverage)
