@@ -42,6 +42,9 @@ fn main() -> ExitCode {
         [command, message, signature] if command == "verify-signature" => {
             verify_signature(message, signature)
         }
+        [command, rest @ ..] if command == "__supervise-llama" => {
+            return gram::host::process::run_supervisor(rest);
+        }
         args => run_desktop(args),
     };
     match result {

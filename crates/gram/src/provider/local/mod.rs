@@ -41,12 +41,12 @@ impl<C: Clock + Clone + Send + Sync + 'static> LocalProvider<C> {
     /// The real thing: pinned files under `data`, `llama-server` as a child process.
     pub fn installed_under(data: PathBuf, socket_parent: Option<PathBuf>, clock: C) -> Self {
         let assets = LocalAssets::pinned(&data);
-        let launcher = ProcessLauncher {
-            binary: assets.server_binary(),
-            model: assets.model_path().to_owned(),
+        let launcher = ProcessLauncher::new(
+            assets.server_binary(),
+            assets.model_path().to_owned(),
             socket_parent,
-            threads: 6,
-        };
+            6,
+        );
         Self::new(assets, launcher, clock)
     }
 

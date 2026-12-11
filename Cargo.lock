@@ -3091,6 +3091,7 @@ dependencies = [
  "gram-spelling",
  "inotify",
  "ksni",
+ "libc",
  "notify",
  "regex",
  "reqwest",

@@ -8,9 +8,8 @@
 use std::{
     io,
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
-    sync::{Arc, Mutex, Weak, mpsc},
-    thread,
+    process::{Command, Stdio},
+    sync::{Arc, Mutex, Weak},
     time::{Duration, Instant},
 };
 
@@ -18,7 +17,9 @@ use futures::future::BoxFuture;
 use futures_timer::Delay;
 use gram_core::{Clock, RewriteError};
 use reqwest::Client;
-use tokio::sync::{Mutex as AsyncMutex, oneshot, watch};
+use tokio::sync::{Mutex as AsyncMutex, watch};
+
+use crate::host::process;
 
 /// How long a new server may take to load the model and answer.
 const START_DEADLINE: Duration = Duration::from_secs(60);
@@ -300,9 +301,10 @@ async fn stop_when_idle<C: Clock + Clone + Send + Sync + 'static>(
     }
 }
 
-/// `llama-server` as a child process. Dropping it stops the process and removes the socket.
+/// `llama-server` as a supervised child process. Dropping it stops the process and removes the
+/// socket.
 struct Process {
-    child: Child,
+    child: process::Child,
     socket: PathBuf,
     _folder: tempfile::TempDir,
 }
@@ -313,73 +315,8 @@ impl Running for Process {
     }
 
     fn has_exited(&mut self) -> bool {
-        !matches!(self.child.try_wait(), Ok(None))
+        self.child.has_exited()
     }
-}
-
-impl Drop for Process {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-struct SpawnRequest {
-    command: Command,
-    socket: PathBuf,
-    folder: tempfile::TempDir,
-    reply: oneshot::Sender<io::Result<Process>>,
-}
-
-// Linux sends the parent-death signal when the thread that called spawn exits.
-// Keep that thread alive for the process lifetime, independent of Tokio workers.
-static SPAWNER: Mutex<Option<mpsc::Sender<SpawnRequest>>> = Mutex::new(None);
-
-fn spawn_server(
-    command: Command,
-    socket: PathBuf,
-    folder: tempfile::TempDir,
-) -> io::Result<oneshot::Receiver<io::Result<Process>>> {
-    let mut spawner = SPAWNER.lock().unwrap();
-    if spawner.is_none() {
-        let (sender, receiver) = mpsc::channel::<SpawnRequest>();
-        thread::Builder::new()
-            .name("gram-llama-spawn".into())
-            .spawn(move || {
-                for SpawnRequest {
-                    mut command,
-                    socket,
-                    folder,
-                    reply,
-                } in receiver
-                {
-                    if reply.is_closed() {
-                        continue;
-                    }
-                    // If the request was canceled during spawn, sending fails
-                    // and dropping the returned Process stops the child.
-                    let result = command.spawn().map(|child| Process {
-                        child,
-                        socket,
-                        _folder: folder,
-                    });
-                    let _ = reply.send(result);
-                }
-            })?;
-        *spawner = Some(sender);
-    }
-    let (reply, result) = oneshot::channel();
-    spawner
-        .as_ref()
-        .unwrap()
-        .send(SpawnRequest {
-            command,
-            socket,
-            folder,
-            reply,
-        })
-        .map_err(|_| io::Error::other("llama-server spawn thread exited"))?;
-    Ok(result)
 }
 
 /// Starts the pinned `llama-server` with the model, no web interface, thinking off and n-gram
@@ -391,6 +328,32 @@ pub struct ProcessLauncher {
     pub socket_parent: Option<PathBuf>,
     /// CPU threads. With a Vulkan device the model runs on the GPU and these only feed it.
     pub threads: usize,
+    /// Optional supervisor executable override (used by integration tests on macOS).
+    supervisor: Option<PathBuf>,
+}
+
+impl ProcessLauncher {
+    pub fn new(
+        binary: PathBuf,
+        model: PathBuf,
+        socket_parent: Option<PathBuf>,
+        threads: usize,
+    ) -> Self {
+        Self {
+            binary,
+            model,
+            socket_parent,
+            threads,
+            supervisor: None,
+        }
+    }
+
+    /// Override the supervisor executable path (used by integration tests on macOS where
+    /// `current_exe()` is the test runner rather than the `gram` binary).
+    pub fn with_supervisor(mut self, supervisor: PathBuf) -> Self {
+        self.supervisor = Some(supervisor);
+        self
+    }
 }
 
 impl Launch for ProcessLauncher {
@@ -427,12 +390,14 @@ impl Launch for ProcessLauncher {
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
-            crate::host::process::end_with_parent(&mut command);
-            let mut process = spawn_server(command, socket, folder)?
-                .await
-                .map_err(io::Error::other)??;
+            let child = process::spawn_end_with_parent(command, self.supervisor.clone()).await?;
+            let mut process = Process {
+                child,
+                socket,
+                _folder: folder,
+            };
             let client = Client::builder()
-                .unix_socket(process.socket.clone())
+                .unix_socket(process.socket())
                 .no_proxy()
                 .build()
                 .map_err(io::Error::other)?;
