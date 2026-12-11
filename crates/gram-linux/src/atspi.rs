@@ -58,8 +58,8 @@ pub(crate) struct Field {
     /// The node that actually holds `State::Focused`. Equal to `object` for single-node
     /// fields, or the enclosing editable container when `find_field` descended into an
     /// active editable block child (such as a `<p>` inside a `contenteditable` editor).
-    focus_owner: ObjectRefOwned,
-    blocks: Vec<ObjectRefOwned>,
+    pub(crate) focus_owner: ObjectRefOwned,
+    pub(crate) blocks: Vec<ObjectRefOwned>,
     pub(crate) root: ObjectRefOwned,
     window: ObjectRefOwned,
     pub(crate) is_password: bool,
@@ -119,8 +119,9 @@ impl Atspi {
     /// is what releases them.
     pub(crate) async fn watch(
         &self,
+        focus: crate::events::FocusTracker,
     ) -> PlatformResult<gram_core::platform::EventStream<gram_core::Invalidation>> {
-        crate::events::watch(open(&self.address).await?).await
+        crate::events::watch(open(&self.address).await?, focus).await
     }
 
     pub(crate) async fn focused_field(&self, pid: u32) -> PlatformResult<FocusedPid> {

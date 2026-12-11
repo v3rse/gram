@@ -19,7 +19,7 @@ use crate::{
     CorrectionStream, Corrector, DownloadError, DownloadProgress, HotkeyOverrides, Invalidation,
     Notice, PlatformAdapter, ReviewKeys, RewriteError, RewriteStream, Rewriter, SurfaceError,
     SurfaceFrame, SurfacePlacement, SurfaceState, Tone, Trigger, UpdateFeed, UpdateReport,
-    always_on::{AlwaysOn, AlwaysOnEvent, Checked, Pause},
+    always_on::{AlwaysOn, AlwaysOnEvent, Checked, MoveOutcome, Pause},
     flow_log::FlowLog,
     focus::{Focused, focused_field},
     hotkey::hotkey_label,
@@ -792,13 +792,15 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                     }
                 }
                 Event::AlwaysOn(AlwaysOnEvent::Moved(followed)) => {
-                    if let Some(shown) = always_on.moved(followed, &self.platform, &self.clock) {
-                        emit(SurfaceState::ToFix {
+                    match always_on.moved(followed, &self.platform, &self.clock) {
+                        Some(MoveOutcome::Redraw(shown)) => emit(SurfaceState::ToFix {
                             count: shown.count,
                             hotkey: shown.hotkey,
                             shown_at: self.clock.now(),
                             placement: shown.placement,
-                        });
+                        }),
+                        Some(MoveOutcome::Hide) => emit(SurfaceState::Idle),
+                        None => {}
                     }
                 }
                 Event::AlwaysOn(AlwaysOnEvent::PauseElapsed) => {
@@ -824,12 +826,14 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                             });
                         }
                     }
-                    Checked::Clear => {
+                    Checked::Clear
+                    | Checked::Failed(_)
+                    | Checked::RateLimited(_)
+                    | Checked::Held => {
                         if always_on.hide() {
                             emit(SurfaceState::Idle);
                         }
                     }
-                    Checked::Failed(_) | Checked::RateLimited(_) | Checked::Held => {}
                 },
                 Event::Command(Command::CaughtKey(_) | Command::Invalidated(_)) => {}
                 Event::KeysEnded => {
@@ -907,7 +911,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                         // The field scrolled or clipped out of sight: take the surface away.
                         Followed::Hidden => None,
                         // A failed lookup leaves the surface where it is.
-                        Followed::Unknown => continue,
+                        Followed::Lost | Followed::Unknown => continue,
                     };
                     if flow.placement != placement
                         && let Some(shown) = flow.shown.take()
@@ -1559,7 +1563,9 @@ pub(crate) enum Followed {
     Placed(SurfacePlacement),
     /// The lookup worked, but the field is out of sight or has no room for a surface.
     Hidden,
-    /// The lookup failed. The surfaces stay where they are.
+    /// The field lost focus, changed, or is no longer accessible.
+    Lost,
+    /// The geometry lookup failed temporarily. The surfaces stay where they are.
     Unknown,
 }
 
@@ -1573,6 +1579,9 @@ pub(crate) async fn follow(
     match platform.locate(&field, LocateTarget::Field).await {
         Ok(geometry) => {
             SurfacePlacement::for_field(geometry).map_or(Followed::Hidden, Followed::Placed)
+        }
+        Err(PlatformError::Changed | PlatformError::NoField | PlatformError::AccessDenied) => {
+            Followed::Lost
         }
         Err(_) => Followed::Unknown,
     }
