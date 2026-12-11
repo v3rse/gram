@@ -71,10 +71,12 @@ The daemon reads the settings at the start of each Rewrite request. A key
 placed in the TOML file has no effect. Set the key in Settings → Rewrite, or
 with `GRAM_<PROVIDER>_API_KEY` in the daemon's environment. The environment
 variable wins and Settings shows it as read-only. A key entered in Settings is
-stored in the system keyring. The page says "stored in your system keyring".
-If that keyring has no password, the page says so in one line. If no keyring
-is available, gram says so and stores the key in a file of mode `0600` in
-gram's config folder. Keys are never written to a log.
+stored in the system keyring (Secret Service on Linux; login Keychain generic
+password under service `io.github.v3rse.gram` on macOS). The page says "stored
+in your system keyring". If that keyring has no password (detected for
+gnome-keyring on Linux), the page says so in one line. If no keyring is
+available, gram says so and stores the key in a file of mode `0600` next to
+`config.toml` (`host::paths::secrets_path`). Keys are never written to a log.
 
 The Rewrite shortcut runs `gram trigger rewrite`. Setup writes its bind to gram's own `hypr/gram.lua` (default `Super+Alt+.`, see [config.md](config.md#shortcuts-hotkeys)). A bind written by hand looks like this:
 

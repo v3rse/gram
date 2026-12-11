@@ -4,10 +4,44 @@ use gram_macos::MacPlatform;
 #[cfg(not(target_os = "macos"))]
 #[test]
 fn non_macos_connect_fails_closed() {
+    use futures::executor::block_on;
+    use gram_core::{PlatformAdapter, platform::FieldId};
+
     assert!(matches!(
         MacPlatform::connect(),
         Err(PlatformError::Unsupported)
     ));
+    let adapter = MacPlatform::default();
+    let field = FieldId("fixture".into());
+
+    block_on(async {
+        assert!(matches!(
+            adapter.focus().await,
+            Err(PlatformError::Unsupported)
+        ));
+        assert!(matches!(
+            adapter.read(&field).await,
+            Err(PlatformError::Unsupported)
+        ));
+        assert!(matches!(
+            adapter.watch().await,
+            Err(PlatformError::Unsupported)
+        ));
+        assert_eq!(
+            adapter.can_catch_keys(&field).await,
+            Err(PlatformError::Unsupported)
+        );
+        assert_eq!(
+            adapter.keyring_status().await,
+            Err(PlatformError::Unsupported)
+        );
+        assert_eq!(
+            adapter.autostart_enabled().await,
+            Err(PlatformError::Unsupported)
+        );
+        assert_eq!(adapter.setup_steps().await, Err(PlatformError::Unsupported));
+        assert_eq!(adapter.undo_label(), "Cmd+Z");
+    });
 }
 
 #[cfg(target_os = "macos")]
@@ -28,14 +62,8 @@ fn unimplemented_desktop_operations_fail_closed() {
             adapter.can_catch_keys(&field).await,
             Err(PlatformError::Unsupported)
         );
-        assert_eq!(
-            adapter.keyring_status().await,
-            Err(PlatformError::Unsupported)
-        );
-        assert_eq!(
-            adapter.autostart_enabled().await,
-            Err(PlatformError::Unsupported)
-        );
+        assert!(adapter.keyring_status().await.is_ok());
+        assert!(adapter.autostart_enabled().await.is_ok());
         assert_eq!(adapter.setup_steps().await, Err(PlatformError::Unsupported));
         assert_eq!(adapter.undo_label(), "Cmd+Z");
     });

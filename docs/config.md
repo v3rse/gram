@@ -62,13 +62,13 @@ rewrite = "Super+Alt+."
 
 `idle_minutes` applies to the local model that gram runs on your machine. It covers both the local Rewrite Provider (`provider = "local"`) and the Local LLM Correction engine (`[corrections] engine = "local_llm"`), whichever Rewrite Provider is chosen. It does not unload a model on another server, such as a remote API or an Ollama or llama.cpp server you run yourself.
 
-Settings → Rewrite chooses the Provider, the endpoint and model name, and the idle-unload time. It also takes an API key for a Provider that needs one. The key is not written here. gram stores it in the system keyring, or, when no keyring is available, in a file only your user can read (`secrets`, mode `0600`, next to this file). `GRAM_<PROVIDER>_API_KEY` overrides that stored key. A key typed into this file is ignored.
+Settings → Rewrite chooses the Provider, the endpoint and model name, and the idle-unload time. It also takes an API key for a Provider that needs one. The key is not written here. gram stores it in the system keyring (Secret Service on Linux; login Keychain generic password under `io.github.v3rse.gram` on macOS), or, when no keyring is available, in a file only your user can read (`secrets`, mode `0600`, next to this file via `host::paths::secrets_path`). `GRAM_<PROVIDER>_API_KEY` overrides that stored key. A key typed into this file is ignored.
 
 With `provider = "opencode"`, the Model row says the model is optional and shows **OpenCode's default model** when the field is blank. Enter a `provider/model` name if you want to override the default. See [rewrite.md](rewrite.md).
 
 Settings changes only the key you selected and keeps your other settings and comments. The daemon applies the change the same way it applies a hand edit.
 
-`launch_at_login` is the `gram.service` systemd user unit. It is on unless the key is false. Settings → General enables or disables that unit and does not stop a gram that is already running. The installer enables the unit. ADR 0001 puts the active install at `~/.local/share/gram/versions/current` (the spec text says `~/.local/share/gram/current`; the ADR wins). `gram doctor` prints that path.
+`launch_at_login` controls the `gram.service` systemd user unit on Linux and the `SMAppService.mainApp` login item on macOS. It is on unless the key is false. Settings → General enables or disables launch at login and does not start or stop a gram that is already running. On Linux, the installer enables the unit. ADR 0001 puts the active install at `~/.local/share/gram/versions/current` (the spec text says `~/.local/share/gram/current`; the ADR wins). `gram doctor` prints that path.
 
 - A missing file, or a missing key, means the default.
 - If gram cannot read or validate the file, it keeps the last good settings in force or uses the defaults on startup. Settings shows the error without quoting the file.
@@ -139,7 +139,7 @@ gram plays a short sound when a Fix starts (the busy orb opens), when it is done
 
 Turn them off with the Sounds switch in Settings → General, by setting `sounds = false`, or with `gram mute`. `gram mute` flips the setting, writes it to `config.toml` and prints the new state (`Sounds muted` or `Sounds on`). With the daemon running, it asks the daemon to do the flip; without one, it edits the file itself. Either way the read and the write happen under one lock, shared with Settings saves, so two flips at once never undo each other. The daemon applies the change at once, drops any sound still waiting to play, and an open Settings window shows it. gram gives `gram mute` no key. Bind it yourself if you want one, for example `hl.bind("SUPER + ALT + M", hl.dsp.exec_cmd("gram mute"))`.
 
-Sounds play through PipeWire's `pw-play` (the `pipewire-audio` package). If it is not installed, gram prints one line to the daemon's log and stays silent. Playback runs on its own thread, so a slow or stuck audio server never delays the capsule.
+On Linux, sounds play through PipeWire's `pw-play` (the `pipewire-audio` package); if it is not installed, gram prints one line to the daemon's log and stays silent. On macOS, sounds play directly from the in-memory WAV through `AVAudioPlayer` (`AVFAudio`). On both platforms, playback runs on its own thread, so a slow or stuck audio server never delays the capsule.
 
 ## Tray icon
 

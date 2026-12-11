@@ -26,7 +26,9 @@ pub struct Desktop {
 
 impl Desktop {
     pub async fn connect() -> Result<Self, &'static str> {
-        let platform = Platform::connect().map_err(|_| "Operation unavailable here")?;
+        let platform = Platform::connect()
+            .map_err(|_| "Operation unavailable here")?
+            .with_secrets_file(super::super::paths::secrets_path());
         Ok(Self {
             platform: Arc::new(platform),
             control: Mutex::new(None),
