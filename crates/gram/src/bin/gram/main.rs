@@ -1,8 +1,11 @@
 use std::{env, ffi::OsString, process::ExitCode};
 
 #[cfg(target_os = "linux")]
-#[path = "../daemon.rs"]
 mod daemon;
+#[cfg(all(target_os = "linux", debug_assertions))]
+mod debug_corrector;
+#[cfg(target_os = "linux")]
+mod tone_memory;
 
 /// Check a signature file against the release key compiled into this binary.
 fn verify_signature(message: &OsString, signature: &OsString) -> Result<(), String> {

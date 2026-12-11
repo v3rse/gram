@@ -40,13 +40,11 @@ use gram_shell::{KeyInfo, SettingsInfo, SetupAction};
 use tokio::sync::{oneshot, watch};
 
 #[cfg(debug_assertions)]
-#[path = "debug_corrector.rs"]
-mod debug_corrector;
+use crate::debug_corrector;
+use crate::tone_memory;
+
 #[cfg(all(test, feature = "hex-spike"))]
-#[path = "daemon/hex_benchmark.rs"]
 mod hex_benchmark;
-#[path = "tone_memory.rs"]
-mod tone_memory;
 
 type FixReply = oneshot::Sender<(bool, String)>;
 

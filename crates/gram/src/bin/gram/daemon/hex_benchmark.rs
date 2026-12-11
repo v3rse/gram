@@ -7,18 +7,20 @@ use serde_json::Value;
 
 use super::*;
 
-#[path = "../../../gram-spelling/tests/support/correction_score.rs"]
+#[path = "../../../../../gram-spelling/tests/support/correction_score.rs"]
 mod correction_score;
 
 const CORPUS: [&str; 5] = [
-    include_str!("../../../gram-spelling/tests/fixtures/corrections/chat.json"),
-    include_str!("../../../gram-spelling/tests/fixtures/corrections/clean.json"),
-    include_str!("../../../gram-spelling/tests/fixtures/corrections/email.json"),
-    include_str!("../../../gram-spelling/tests/fixtures/corrections/long.json"),
-    include_str!("../../../gram-spelling/tests/fixtures/corrections/protected.json"),
+    include_str!("../../../../../gram-spelling/tests/fixtures/corrections/chat.json"),
+    include_str!("../../../../../gram-spelling/tests/fixtures/corrections/clean.json"),
+    include_str!("../../../../../gram-spelling/tests/fixtures/corrections/email.json"),
+    include_str!("../../../../../gram-spelling/tests/fixtures/corrections/long.json"),
+    include_str!("../../../../../gram-spelling/tests/fixtures/corrections/protected.json"),
 ];
-const PROBES: &str = include_str!("../../../gram-spelling/tests/fixtures/corrections/probe.json");
-const TRAPS: &str = include_str!("../../../gram-spelling/tests/fixtures/corrections/traps.json");
+const PROBES: &str =
+    include_str!("../../../../../gram-spelling/tests/fixtures/corrections/probe.json");
+const TRAPS: &str =
+    include_str!("../../../../../gram-spelling/tests/fixtures/corrections/traps.json");
 
 #[tokio::test]
 #[ignore = "requires pinned assets and a private runtime directory; see docs/correction-benchmark.md"]
