@@ -22,7 +22,7 @@ The three global shortcuts (Fix, Review and Rewrite) default to the keys shown a
 | Platform | Status | What works |
 | --- | --- | --- |
 | Linux x86-64, Wayland (Omarchy / Hyprland) | Supported | AT-SPI2 Text access, Chromium/Electron handling, fcitx5 key capture, D-Bus control, tray icon, PipeWire sounds |
-| macOS 14+ on Apple Silicon | Build and test only | `gram version`, `gram target`, `gram licenses`, `gram verify-signature`, and `gram mute`. `gram trigger` and `gram settings` reach a daemon over its control socket, but `gram daemon` cannot start yet. It and `setup`, `doctor`, `report`, `reset` and `install-correction-assets` exit with an unsupported-operation error. |
+| macOS 14+ on Apple Silicon | Build, test, and dev bundle | `gram version`, `gram target`, `gram licenses`, `gram verify-signature`, and `gram mute`. `scripts/mac-dev.sh` packages and signs `gram.app` (`io.github.v3rse.gram`), and CI uploads an unsigned dev `.dmg`. `gram trigger` and `gram settings` reach a daemon over its control socket, but `gram daemon` cannot start yet. It and `setup`, `doctor`, `report`, `reset` and `install-correction-assets` exit with an unsupported-operation error. |
 
 On Linux, the tray shows a filled Pixel Orb when active, a hollow orb when sounds are muted, and an exclamation point beside the orb when gram needs setup.
 
@@ -76,6 +76,9 @@ xcode-select --install
 cargo build --workspace --locked
 brew install openssl@3
 PATH="$(brew --prefix openssl@3)/bin:$PATH" cargo test --workspace --locked
+
+# Build and sign the dev gram.app bundle (creates a local "gram Dev" signing identity once if needed)
+scripts/mac-dev.sh
 ```
 
 See [`docs/onboarding.md`](docs/onboarding.md) for full prerequisites (Arch/Omarchy and Ubuntu/Debian), Correction asset setup, isolated testing, and desktop safety rules.
@@ -110,9 +113,10 @@ The table above lists Linux commands. [Platform support](#platform-support) list
 | `cargo test --workspace --locked` | Run workspace tests on macOS with OpenSSL 3 on `PATH` |
 | `cargo deny --locked --all-features check` | Audit crate licenses, advisories, and bans |
 | `scripts/build-release.sh --fetch --out target/release-bundle` | Package the Linux x86-64 release bundle |
+| `scripts/mac-dev.sh [--dmg]` | Build and sign the macOS dev `gram.app` bundle (and optional unsigned `.dmg`) |
 | `scripts/run-acceptance.sh` | Run scripted acceptance checks inside a headless private session. The manual release checks are in [`docs/acceptance-checklist.md`](docs/acceptance-checklist.md). |
 
-CI lints and tests the workspace on Ubuntu 24.04 and Apple Silicon `macos-15`.
+CI lints and tests the workspace on Ubuntu 24.04 and Apple Silicon `macos-15`, and builds the macOS dev `.app` and unsigned `.dmg` artifact.
 
 ## Architecture Overview
 
