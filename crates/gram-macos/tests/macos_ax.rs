@@ -124,8 +124,6 @@ fn spawn_fixture(bin: &PathBuf, field: &str, text: &str, select: Option<&str>) -
 
 fn wait_for_fixture_focus(platform: &MacPlatform, expect_field: bool) -> Result<Focus, String> {
     let deadline = Instant::now() + Duration::from_secs(5);
-    let mut last_app = None;
-    let mut last_focus = None;
     loop {
         let front = block_on(platform.focused_app());
         let focus = block_on(platform.focus());
@@ -135,13 +133,9 @@ fn wait_for_fixture_focus(platform: &MacPlatform, expect_field: bool) -> Result<
         {
             return Ok(f.clone());
         }
-        last_app = Some(format!("{front:?}"));
-        last_focus = Some(format!("{focus:?}"));
         if Instant::now() >= deadline {
             return Err(format!(
-                "timed out waiting for ax_fixture focus (last focused_app={}, last focus={})",
-                last_app.as_deref().unwrap_or("none"),
-                last_focus.as_deref().unwrap_or("none"),
+                "timed out waiting for ax_fixture focus (last focused_app={front:?}, last focus={focus:?})"
             ));
         }
         thread::sleep(Duration::from_millis(50));
