@@ -1,6 +1,13 @@
 # config.toml
 
-`~/.config/gram/config.toml` (or `$XDG_CONFIG_HOME/gram/config.toml`) is the source of truth for gram's settings. The daemon reads it at start and applies every edit as soon as it is saved. No restart. It watches the folder with inotify, so it uses no CPU while the file is quiet; an editor that saves by replacing the file works too.
+`~/.config/gram/config.toml` is the source of truth for gram's settings. The daemon reads it at start and applies every edit as soon as it is saved. No restart. It watches the folder, not the file, so it uses no CPU while the file is quiet; an editor that saves by replacing the file works too.
+
+| | Linux | macOS |
+| --- | --- | --- |
+| File | `$XDG_CONFIG_HOME/gram/config.toml` if `XDG_CONFIG_HOME` is an absolute path, else `~/.config/gram/config.toml` | `~/.config/gram/config.toml`. `XDG_CONFIG_HOME` is ignored |
+| File events | inotify, after a finished write or rename | FSEvents, after the folder is quiet for 100 ms (1 s at most) |
+
+The macOS build has no daemon yet. Its config loading and watcher are built and tested, ready for it.
 
 For every user-visible default, timer, timeout, and whether each setting tunes live here or needs a rebuild, see [defaults-inventory.md](defaults-inventory.md).
 
@@ -80,13 +87,13 @@ Three global shortcuts start the actions: `fix` (Apply-and-undo), `review` and `
 
 A missing key uses its default. Each shortcut backend has its own defaults and reserved chords, and its platform adapter supplies them. Hyprland is the only backend today:
 
-| Action | Hyprland | XDG portal (backend not built yet) | macOS (adapter not built yet) |
+| Action | Hyprland | XDG portal (backend not built yet) | macOS (shortcuts not bound yet) |
 | --- | --- | --- | --- |
 | `fix` | `Super+.` | `Ctrl+Alt+.` | `Ctrl+Alt+.` |
 | `review` | `Super+Shift+.` | `Ctrl+Alt+Shift+.` | `Ctrl+Alt+Shift+.` |
 | `rewrite` | `Super+Alt+.` | `Ctrl+Alt+,` | `Ctrl+Alt+,` |
 
-The Hyprland and portal rules are in `crates/gram-linux/src/hotkeys.rs`. The macOS column is the decision for that adapter when it is built. It should also reserve `Cmd` with `A`, `C`, `V`, `X`, `Y` or `Z`; `Cmd+S`, `Cmd+W`, `Cmd+Q`, `Cmd+H`, `Cmd+M`, `Cmd+.` (Cancel) and `Cmd+Space`; and the `Esc`, `Tab`, function-key and `Alt+F4` rules below.
+The Hyprland and portal rules are in `crates/gram-linux/src/hotkeys.rs`. The macOS defaults are in `crates/gram-macos/src/lib.rs`, which reserves no chord yet. When the macOS adapter binds shortcuts, it should also reserve `Cmd` with `A`, `C`, `V`, `X`, `Y` or `Z`; `Cmd+S`, `Cmd+W`, `Cmd+Q`, `Cmd+H`, `Cmd+M`, `Cmd+.` (Cancel) and `Cmd+Space`; and the `Esc`, `Tab`, function-key and `Alt+F4` rules below.
 
 gram refuses these chords on Linux:
 

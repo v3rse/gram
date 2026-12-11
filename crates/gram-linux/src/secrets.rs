@@ -187,7 +187,7 @@ fn process_name(pid: u32) -> Option<String> {
 }
 
 fn store_file(path: &Path, id: &str, value: &str) -> PlatformResult<()> {
-    let _lock = crate::lock_parent(path).map_err(|_| PlatformError::Unavailable)?;
+    let _lock = gram_core::lock_parent(path).map_err(|_| PlatformError::Unavailable)?;
     let mut map = load_map(path)?;
     map.insert(id.to_owned(), value.to_owned());
     write_map(path, &map)
