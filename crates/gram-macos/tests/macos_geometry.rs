@@ -120,10 +120,13 @@ mod macos {
             let bounds = geometry
                 .bounds
                 .expect("NSTextField reports AXPosition/AXSize");
+            // The 380x28 point frame plus about a point of focus ring on every side
+            // (382x30 on the macos-15 runner), in points at any backing scale.
             assert!(
-                (bounds.width - 380.0).abs() < 1.0,
-                "field width {}",
-                bounds.width
+                (bounds.width - 380.0).abs() <= 4.0 && (bounds.height - 28.0).abs() <= 4.0,
+                "field size {}x{}",
+                bounds.width,
+                bounds.height
             );
             assert!(inside(bounds, geometry.window), "field inside its window");
             assert_eq!(geometry.visible_bounds, Some(bounds));

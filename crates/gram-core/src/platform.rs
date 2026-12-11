@@ -262,7 +262,7 @@ pub struct FieldGeometry {
     /// With either one known, `None` means hidden: scrolled or clipped away.
     pub visible_bounds: Option<ScreenRect>,
     /// A thin rectangle at the caret, at least 1 px wide. Adapters report it
-    /// only when `bounds` is unknown (Firefox).
+    /// when `bounds` is unknown (Firefox) or the editor is tall for its window.
     pub caret: Option<ScreenRect>,
     pub window: ScreenRect,
     /// The output bounds with reserved areas removed.
