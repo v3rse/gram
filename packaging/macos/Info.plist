@@ -29,7 +29,7 @@
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSAccessibilityUsageDescription</key>
-	<string>gram needs Accessibility access to read the focused text field, apply Corrections and Rewrites, and listen for your global Shortcuts.</string>
+	<string>gram needs Accessibility access to read the focused text field, apply Corrections and Rewrites, and handle Undo during the undo window.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSPrincipalClass</key>

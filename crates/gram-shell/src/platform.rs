@@ -346,7 +346,7 @@ pub(crate) const HOTKEYS_UNREADABLE: &str = if cfg!(target_os = "macos") {
 };
 
 pub(crate) const HOTKEYS_PENDING: &str = if cfg!(target_os = "macos") {
-    "Your system does not use these shortcuts yet. Apply updates gram's shortcuts."
+    "Restart gram to register saved shortcuts. If a shortcut is in use, choose another chord."
 } else {
     "Your system does not use these shortcuts yet. Apply rewrites gram's own Hyprland file (hypr/gram.lua) and reloads Hyprland."
 };

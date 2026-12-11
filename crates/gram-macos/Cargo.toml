@@ -20,9 +20,11 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "std",
     "libc",
     "objc2-core-foundation",
+    "NSEvent",
     "NSRunningApplication",
     "NSScreen",
     "NSWorkspace",
+    "objc2-core-graphics",
 ] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = [
     "std",
@@ -31,14 +33,18 @@ objc2-core-foundation = { version = "0.3.2", default-features = false, features 
     "CFCGTypes",
     "CFDate",
     "CFDictionary",
+    "CFMachPort",
     "CFNumber",
     "CFRunLoop",
     "CFString",
 ] }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = [
     "std",
+    "objc2",
     "CGDirectDisplay",
     "CGError",
+    "CGEvent",
+    "CGEventTypes",
     "CGGeometry",
     "CGWindow",
 ] }
@@ -55,7 +61,7 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
 objc2-service-management = { version = "0.3.2", default-features = false, features = ["std", "SMAppService", "SMErrors", "objc2", "objc2-foundation"] }
 security-framework = "3.7.0"
 security-framework-sys = "2.17.0"
-tokio = { version = "1", features = ["rt"] }
+tokio = { version = "1", features = ["rt", "time"] }
 
 [dev-dependencies]
 futures = { version = "0.3.32", default-features = false, features = ["executor"] }
@@ -97,3 +103,8 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "NSURL",
     "objc2-core-foundation",
 ] }
+
+# Runs on the process's main thread, like the daemon's AppKit loop.
+[[test]]
+name = "macos_geometry"
+harness = false
