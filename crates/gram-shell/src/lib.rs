@@ -1,6 +1,7 @@
 //! Draw gram's field-edge surfaces and Settings window with Rune.
 
 mod icon;
+mod platform;
 mod settings;
 
 pub use icon::{APP_ICON_NAME, APP_ICON_PNG, SYMBOLIC_ICON_NAME, SYMBOLIC_ICON_SVG};
@@ -32,10 +33,9 @@ use gram_core::{
     SurfaceState, platform::ScreenRect,
 };
 use rune::{
-    App, AppHandle, AppSpec, Color, Compositor, Cx, Display, DisplayTarget, El, KeyPolicy,
-    OverlayHandle, OverlayInput, OverlayLevel, OverlayOptions, OverlayPlacement, OverlaySpec,
-    RunOptions, Spring, TextStyle, Tx, WindowHandle, WindowSpec, color::srgb_decode,
-    compose::Frame, el, row, text,
+    App, AppHandle, AppSpec, Color, Compositor, Cx, Display, El, KeyPolicy, OverlayHandle,
+    OverlayInput, OverlayLevel, OverlayOptions, OverlayPlacement, OverlaySpec, RunOptions, Spring,
+    TextStyle, Tx, WindowHandle, WindowSpec, color::srgb_decode, compose::Frame, el, row, text,
 };
 
 const NAMESPACE: &str = "gram-status";
@@ -122,6 +122,8 @@ pub fn run(start: impl FnOnce(Shell) + 'static) {
             ..AppSpec::new("gram", (1.0, 1.0), || (), |_, _| el())
         };
         let mut app = App::new(spec).windowless();
+        let displays = displays.to_vec();
+        let screens = Arc::new(Mutex::new(platform::current_screens(&displays)));
         let overlay = Arc::new(
             app.overlay(
                 OverlaySpec::new(NAMESPACE, (1.0, 1.0), view)
@@ -134,7 +136,9 @@ pub fn run(start: impl FnOnce(Shell) + 'static) {
                     .poll(animate)
                     .compositor(DrawRenderer),
                 Visual {
-                    reduced_motion: prefers_reduced_motion(),
+                    reduced_motion: platform::prefers_reduced_motion(),
+                    displays: displays.clone(),
+                    screens: Arc::clone(&screens),
                     ..Visual::default()
                 },
             ),
@@ -147,7 +151,8 @@ pub fn run(start: impl FnOnce(Shell) + 'static) {
         start(Shell {
             app: app.handle(),
             overlay,
-            displays: displays.to_vec(),
+            displays,
+            screens,
             backdrop: Mutex::new(None),
         });
         [WindowSpec::from_app("gram", app)]
@@ -158,6 +163,7 @@ pub struct Shell {
     app: AppHandle<()>,
     overlay: Arc<OverlayHandle<Visual>>,
     displays: Vec<Display>,
+    screens: Arc<Mutex<Vec<platform::ScreenArea>>>,
     /// Set only by the visual check: see [`Shell::show_backdrop`].
     backdrop: Mutex<Option<ScreenRect>>,
 }
@@ -225,14 +231,14 @@ impl Shell {
                 card,
                 ..
             } => {
-                let label = state.capsule_label().unwrap().into_owned();
+                let label = platform::surface_capsule_label(state).unwrap();
                 (
                     outcome_placement(state).unwrap_or(*placement),
                     Mode::Applied(Box::new(Flash::new(label, changes, *card))),
                 )
             }
             SurfaceState::Review { placement, card } => {
-                let label = state.label().unwrap().into_owned();
+                let label = platform::surface_label(state).unwrap();
                 (
                     placement.with_capsule_width(label_width(&label)),
                     Mode::Review(Box::new(ReviewFace::new(label, card))),
@@ -250,14 +256,14 @@ impl Shell {
                 (placement, Mode::Rewrite(Box::new(card.clone()), *streaming))
             }
             SurfaceState::Rewritten { placement, .. } => {
-                let label = state.capsule_label().unwrap().into_owned();
+                let label = platform::surface_capsule_label(state).unwrap();
                 (
                     outcome_placement(state).unwrap_or(*placement),
                     Mode::Capsule(label, Tone::Notice),
                 )
             }
             SurfaceState::Error { .. } | SurfaceState::Notice { .. } => {
-                let label = state.capsule_label().unwrap().into_owned();
+                let label = platform::surface_capsule_label(state).unwrap();
                 let given = match state {
                     SurfaceState::Error { placement, .. }
                     | SurfaceState::Notice { placement, .. } => *placement,
@@ -265,7 +271,10 @@ impl Shell {
                 };
                 // Startup can have no focused window. The notice still has to
                 // land somewhere the user can see, on the primary display.
-                let placement = notice_placement(given, &label, &self.displays);
+                let placement = {
+                    let screens = self.screens.lock().unwrap();
+                    notice_placement_with(given, &label, &self.displays, &screens)
+                };
                 let tone = match state {
                     SurfaceState::Error { .. } => Tone::Error,
                     SurfaceState::Notice {
@@ -282,7 +291,7 @@ impl Shell {
                 placement: Some(placement),
                 ..
             } => {
-                let label = state.label().unwrap().into_owned();
+                let label = platform::surface_label(state).unwrap();
                 (
                     placement.with_capsule_width(label_width(&label)),
                     Mode::Found(label),
@@ -293,7 +302,7 @@ impl Shell {
                 return;
             }
         };
-        self.place_on(placement.work_area);
+        let origin = self.place_on(placement.work_area);
         let card = match &mode {
             Mode::Applied(flash) => flash.card.map(|card| card.rect),
             Mode::Review(face) => Some(face.rect),
@@ -307,9 +316,10 @@ impl Shell {
             _ => None,
         };
         let backdrop = *self.backdrop.lock().unwrap();
-        let (canvas, layout) = Layout::from_placement(placement, card, backdrop);
+        let (canvas, layout) = Layout::from_placement_at(placement, origin, card, backdrop);
         self.overlay.set_placement(Some(canvas));
         self.overlay.update(move |visual, tx| {
+            visual.refresh_platform_state();
             visual.layout = Some(layout);
             if visual.show(outcome, mode) {
                 tx.wake_after(FRAME);
@@ -323,42 +333,33 @@ impl Shell {
     #[doc(hidden)]
     pub fn show_backdrop(&self, work_area: ScreenRect, rect: ScreenRect, white: bool) {
         *self.backdrop.lock().unwrap() = Some(rect);
-        self.place_on(work_area);
+        let origin = self.place_on(work_area);
         self.overlay.set_placement(Some(OverlayPlacement::Rect {
-            x: (rect.x - work_area.x) as f32,
-            y: (rect.y - work_area.y) as f32,
+            x: (rect.x - origin.0) as f32,
+            y: (rect.y - origin.1) as f32,
             width: rect.width as f32,
             height: rect.height as f32,
         }));
         self.overlay.update(move |visual, _| {
+            visual.refresh_platform_state();
             visual.backdrop = Some((rect.width as f32, rect.height as f32, white));
             visual.set_mode(Mode::Blank);
         });
         self.overlay.show();
     }
 
-    /// Put the overlay on the display that holds `work_area`.
-    fn place_on(&self, work_area: ScreenRect) {
-        // Rune reports a display's position in physical units of its whole-number
-        // scale and its size as the unrotated mode, so its bounds are wrong at
-        // fractional scale or rotation. The position still gives the logical
-        // origin exactly, so choose the display by where it starts.
-        let origins: Vec<_> = self
-            .displays
-            .iter()
-            .map(|display| {
-                [
-                    f64::from(display.position.0) / display.scale,
-                    f64::from(display.position.1) / display.scale,
-                ]
-            })
-            .collect();
-        let display = display_at(&origins, work_area).map(|index| &self.displays[index]);
-        if let Some(id) = display.and_then(|display| display.id.clone()) {
-            self.overlay.set_display(DisplayTarget::Id(id));
-        } else {
-            self.overlay.set_display(DisplayTarget::Primary);
-        }
+    /// Put the overlay on the display that holds `work_area`, and return the origin that
+    /// `OverlayPlacement::Rect` offsets are relative to on this platform.
+    fn place_on(&self, work_area: ScreenRect) -> (f64, f64) {
+        let screens = self.screens.lock().unwrap();
+        let (target, origin) = platform::resolve_overlay_target(
+            &self.displays,
+            &screens,
+            work_area,
+            cfg!(target_os = "macos"),
+        );
+        self.overlay.set_display(target);
+        origin
     }
 }
 
@@ -376,18 +377,33 @@ pub fn outcome_placement(state: &SurfaceState) -> Option<SurfacePlacement> {
         _ => return None,
     };
     // The undo cue and the partial-field note outgrow the default capsule.
-    Some(placement.with_capsule_width(label_width(&state.capsule_label()?)))
+    Some(placement.with_capsule_width(label_width(&platform::surface_capsule_label(state)?)))
 }
 
 /// Use the placement gram already has, or the bottom of the primary display
 /// when a notice has no window to anchor to.
+#[cfg(test)]
 fn notice_placement(
     placement: Option<SurfacePlacement>,
     label: &str,
     displays: &[Display],
 ) -> SurfacePlacement {
+    notice_placement_with(placement, label, displays, &[])
+}
+
+fn notice_placement_with(
+    placement: Option<SurfacePlacement>,
+    label: &str,
+    displays: &[Display],
+    screens: &[platform::ScreenArea],
+) -> SurfacePlacement {
     let placement = placement.unwrap_or_else(|| {
-        SurfacePlacement::for_work_area(primary_area(displays)).unwrap_or_else(|| {
+        SurfacePlacement::for_work_area(platform::primary_area_for(
+            displays,
+            screens,
+            cfg!(target_os = "macos"),
+        ))
+        .unwrap_or_else(|| {
             SurfacePlacement::for_work_area(ScreenRect {
                 x: 0.0,
                 y: 0.0,
@@ -400,42 +416,9 @@ fn notice_placement(
     placement.with_capsule_width(label_width(label))
 }
 
-fn primary_area(displays: &[Display]) -> ScreenRect {
-    let display = displays
-        .iter()
-        .find(|display| display.primary)
-        .or_else(|| displays.first());
-    if let Some(display) = display {
-        let [x, y, width, height] = display.native_bounds();
-        if width > 0.0 && height > 0.0 {
-            return ScreenRect {
-                x,
-                y,
-                width,
-                height,
-            };
-        }
-    }
-    ScreenRect {
-        x: 0.0,
-        y: 0.0,
-        width: 1280.0,
-        height: 800.0,
-    }
-}
-
-/// The display whose origin is nearest above and left of the work area's
-/// corner. Reserved bars only push the corner a little inside its display.
+#[cfg(test)]
 fn display_at(origins: &[[f64; 2]], area: ScreenRect) -> Option<usize> {
-    origins
-        .iter()
-        .enumerate()
-        .filter(|(_, [x, y])| *x <= area.x && *y <= area.y)
-        .min_by(|(_, a), (_, b)| {
-            let distance = |[x, y]: &[f64; 2]| (area.x - x) + (area.y - y);
-            distance(a).total_cmp(&distance(b))
-        })
-        .map(|(index, _)| index)
+    platform::display_at(origins, area)
 }
 
 /// Rough width of a capsule label at 11 px, plus the dot and padding.
@@ -451,8 +434,24 @@ struct Layout {
 
 impl Layout {
     /// The canvas that holds the surfaces, and `backdrop` when there is one.
+    #[cfg(test)]
     fn from_placement(
         placement: SurfacePlacement,
+        card: Option<ScreenRect>,
+        backdrop: Option<ScreenRect>,
+    ) -> (OverlayPlacement, Self) {
+        Self::from_placement_at(
+            placement,
+            (placement.work_area.x, placement.work_area.y),
+            card,
+            backdrop,
+        )
+    }
+
+    /// The canvas relative to `origin` (work-area origin on Wayland; full screen origin on macOS).
+    fn from_placement_at(
+        placement: SurfacePlacement,
+        origin: (f64, f64),
         card: Option<ScreenRect>,
         backdrop: Option<ScreenRect>,
     ) -> (OverlayPlacement, Self) {
@@ -477,8 +476,8 @@ impl Layout {
             .max(under.bottom())
             .ceil();
         let canvas = OverlayPlacement::Rect {
-            x: (x - placement.work_area.x) as f32,
-            y: (y - placement.work_area.y) as f32,
+            x: (x - origin.0) as f32,
+            y: (y - origin.1) as f32,
             width: (right - x) as f32,
             height: (bottom - y) as f32,
         };
@@ -557,9 +556,14 @@ struct ReviewFace {
 impl ReviewFace {
     fn new(label: String, card: &ReviewCard) -> Self {
         let keys = &card.keys;
+        let accept = platform::format_key_hint(&keys.accept);
+        let skip = platform::format_key_hint(&keys.skip);
         let hint = match &keys.stop {
-            Some(stop) => format!("{} accept · {} skip · {stop} stop", keys.accept, keys.skip),
-            None => format!("{} accept · {} skip", keys.accept, keys.skip),
+            Some(stop) => format!(
+                "{accept} accept · {skip} skip · {} stop",
+                platform::format_key_hint(stop)
+            ),
+            None => format!("{accept} accept · {skip} skip"),
         };
         Self {
             frame: card.frame,
@@ -610,6 +614,8 @@ struct Visual {
     reduced_motion: bool,
     /// The visual check's backdrop: width, height, and whether it is white.
     backdrop: Option<(f32, f32, bool)>,
+    displays: Vec<Display>,
+    screens: Arc<Mutex<Vec<platform::ScreenArea>>>,
 }
 
 /// What the animation clock does for the surface on screen.
@@ -628,6 +634,17 @@ enum Pace {
 struct DrawRenderer;
 
 impl Visual {
+    /// Refresh macOS screen work areas and reduced motion on the UI thread when presenting.
+    fn refresh_platform_state(&mut self) {
+        self.reduced_motion = platform::prefers_reduced_motion();
+        if platform::has_native_macos_displays(&self.displays) {
+            let next = platform::current_screens(&self.displays);
+            if !next.is_empty() {
+                *self.screens.lock().unwrap() = next;
+            }
+        }
+    }
+
     fn current_frame(&self) -> Option<SurfaceFrame> {
         match &self.mode {
             Mode::Review(face) => Some(face.frame),
@@ -861,9 +878,13 @@ fn animate(visual: &mut Visual, _: f64, tx: &mut Tx) -> bool {
     }
 }
 
-fn view(visual: &Visual, _: &mut Cx<Visual>) -> El {
+fn view(visual: &Visual, cx: &mut Cx<Visual>) -> El {
+    let reduced_motion = match platform::reduced_motion_env_override() {
+        Some(overridden) => overridden,
+        None => visual.reduced_motion || cx.system_reduced_motion(),
+    };
     let Some((width, height, white)) = visual.backdrop else {
-        return surfaces(visual);
+        return surfaces(visual, reduced_motion);
     };
     let shade = if white { 255 } else { 0 };
     el().child(
@@ -871,11 +892,15 @@ fn view(visual: &Visual, _: &mut Cx<Visual>) -> El {
             .size(width, height)
             .fill(rgb(shade, shade, shade, 1.0)),
     )
-    .child(surfaces(visual).absolute(0.0, 0.0).size(width, height))
+    .child(
+        surfaces(visual, reduced_motion)
+            .absolute(0.0, 0.0)
+            .size(width, height),
+    )
 }
 
 /// What gram draws for the mode on screen.
-fn surfaces(visual: &Visual) -> El {
+fn surfaces(visual: &Visual, reduced_motion: bool) -> El {
     let Some(layout) = &visual.layout else {
         return el();
     };
@@ -883,15 +908,13 @@ fn surfaces(visual: &Visual) -> El {
     match &visual.mode {
         Mode::Blank => el(),
         Mode::Busy => match orb_frame(&visual.mode, layout, visual.elapsed, pulse) {
-            Some((rect, kind)) => {
-                el().children([orb(rect, kind, visual.elapsed, visual.reduced_motion)])
-            }
+            Some((rect, kind)) => el().children([orb(rect, kind, visual.elapsed, reduced_motion)]),
             None => el(),
         },
         Mode::Applied(flash) => flash_view(layout, flash, visual.entrance(visual.elapsed), 1.0),
         Mode::Rewrite(card, streaming) => {
             let status = match orb_frame(&visual.mode, layout, visual.elapsed, pulse) {
-                Some((rect, kind)) => orb(rect, kind, visual.elapsed, visual.reduced_motion),
+                Some((rect, kind)) => orb(rect, kind, visual.elapsed, reduced_motion),
                 None => capsule(layout.capsule, "Rewrite", Some(Tone::Blue)),
             };
             let opens_upward = layout.card.is_some_and(|rect| rect.y < layout.capsule.y);
@@ -908,7 +931,7 @@ fn surfaces(visual: &Visual) -> El {
             let t = visual.elapsed;
             if let Some((rect, kind)) = orb_frame(&visual.mode, layout, t, pulse) {
                 // The warm orb pulses once before handing off to the capsule.
-                return el().children([orb(rect, kind, t, visual.reduced_motion)]);
+                return el().children([orb(rect, kind, t, reduced_motion)]);
             }
             el().child(
                 capsule(layout.capsule, label, Some(Tone::Warm)).scale(visual.entrance(t - pulse)),
@@ -1302,40 +1325,6 @@ fn orb_glow(kind: OrbKind, elapsed: f32, reduced_motion: bool) -> f32 {
             0.45 + 0.5 * (progress * std::f32::consts::PI).sin()
         }
     }
-}
-
-/// Checks `GRAM_REDUCED_MOTION=1` or GTK's `gtk-enable-animations=0` setting once per process.
-fn prefers_reduced_motion() -> bool {
-    static REDUCED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *REDUCED.get_or_init(|| {
-        if let Ok(val) = std::env::var("GRAM_REDUCED_MOTION") {
-            let v = val.trim();
-            return matches!(v, "1" | "true" | "TRUE" | "yes" | "YES");
-        }
-        let Some(home) = std::env::var_os("HOME") else {
-            return false;
-        };
-        let config_dir = std::env::var_os("XDG_CONFIG_HOME")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| std::path::PathBuf::from(home).join(".config"));
-        for sub in ["gtk-4.0/settings.ini", "gtk-3.0/settings.ini"] {
-            if let Ok(content) = std::fs::read_to_string(config_dir.join(sub))
-                && content.lines().any(|line| {
-                    let trimmed = line.trim();
-                    trimmed
-                        .strip_prefix("gtk-enable-animations")
-                        .and_then(|rest| rest.trim_start().strip_prefix('='))
-                        .is_some_and(|val| {
-                            let val = val.trim();
-                            val == "0" || val.eq_ignore_ascii_case("false")
-                        })
-                })
-            {
-                return true;
-            }
-        }
-        false
-    })
 }
 
 fn warm() -> Color {

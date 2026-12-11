@@ -3157,6 +3157,9 @@ name = "gram-shell"
 version = "0.1.0"
 dependencies = [
  "gram-core",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "rune",
  "serde_json",
 ]
@@ -5984,15 +5987,24 @@ name = "rune-gpu"
 version = "0.0.1"
 source = "git+https://github.com/anomalyco/rune.git?rev=9d4b4636f1f7e6d172053a0b6469a334c0bfc227#9d4b4636f1f7e6d172053a0b6469a334c0bfc227"
 dependencies = [
+ "blake3",
  "bytemuck",
+ "libc",
  "objc2 0.6.5",
+ "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
+ "objc2-metal 0.3.2",
+ "objc2-quartz-core 0.3.2",
+ "parking_lot",
  "pollster",
+ "raw-window-metal",
  "rune-core",
  "rune-motion",
  "rune-staging",
  "wayland-client",
  "wayland-protocols",
  "wgpu 30.0.2",
+ "wgpu-naga-bridge",
  "windows 0.62.2",
  "windows-sys 0.61.2",
 ]

@@ -50,11 +50,11 @@ pub(super) fn view(rect: ScreenRect, card: &RewriteCard, streaming: bool) -> El 
     let hint = if !card.catches_keys {
         "Keys unavailable in this field".into()
     } else if card.page < card.pages {
-        format!("{}/{}  ·  Shift+Enter next", card.page, card.pages)
+        crate::platform::rewrite_next_hint(card.page, card.pages)
     } else if streaming {
-        "Tab next Tone  ·  Esc close".into()
+        crate::platform::REWRITE_STREAMING_HINT.into()
     } else {
-        "Enter replace  ·  Tab Tone  ·  Esc".into()
+        crate::platform::REWRITE_READY_HINT.into()
     };
     let label = |value: &str, y: f32| {
         text(value)
@@ -100,7 +100,7 @@ fn consent_view(rect: ScreenRect, card: &RewriteCard) -> El {
     let hint = match (&card.kind, card.catches_keys) {
         (_, false) => "Keys unavailable in this field",
         (CardKind::Downloading(_), true) => "Esc cancel",
-        _ => "Enter download  ·  Esc cancel",
+        _ => crate::platform::CONSENT_DOWNLOAD_HINT,
     };
     let progress = match &card.kind {
         CardKind::Downloading(progress) => {
