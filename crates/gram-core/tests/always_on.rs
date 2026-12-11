@@ -1124,3 +1124,129 @@ fn the_capsule_follows_a_dragged_field_within_200_ms_and_leaves_when_it_is_hidde
         assert_eq!(areas(&rig), [Some(0.0), Some(1000.0), None, Some(1000.0)]);
     }
 }
+
+#[test]
+fn text_cleared_without_a_key_event_hides_the_indicator() {
+    let (rig, mut core, inbox) = Rig::new(FakeField::new("a dog"));
+    let mut run = pin!(core.run(inbox, rig.emit()));
+    rig.configure(true, Pause::Ms700);
+    step!(run);
+
+    rig.adapter.set_field_text("teh dog");
+    step!(run);
+    rig.advance(700);
+    step!(run);
+    assert_eq!(rig.labels(), [Some("1 to fix · Super+.".to_owned())]);
+
+    // Programmatic clear (no key event) hides the capsule after the normal debounce.
+    rig.adapter.set_field_text("");
+    step!(run);
+    rig.advance(699);
+    step!(run);
+    assert_eq!(rig.surfaces().len(), 1);
+    rig.advance(1);
+    step!(run);
+    assert!(matches!(rig.surfaces().last(), Some(SurfaceState::Idle)));
+    assert_eq!(rig.surfaces().len(), 2);
+}
+
+#[test]
+fn focus_lost_without_a_focus_event_clears_the_indicator_via_follow() {
+    let mut field = FakeField::new("a dog");
+    field.geometry = Some(window_geometry());
+    let (rig, mut core, inbox) = Rig::new(field);
+    let mut run = pin!(core.run(inbox, rig.emit()));
+    rig.configure(true, Pause::Ms700);
+    step!(run);
+
+    rig.adapter.set_field_text("teh dog");
+    step!(run);
+    rig.advance(700);
+    step!(run);
+    assert!(matches!(
+        rig.surfaces().last(),
+        Some(SurfaceState::ToFix { count: 1, .. })
+    ));
+
+    // Focus leaves without an Invalidation::Focus event: follow() still catches it.
+    rig.adapter.lose_focus_without_event();
+    rig.advance(100);
+    step!(run);
+    assert!(matches!(rig.surfaces().last(), Some(SurfaceState::Idle)));
+}
+
+#[test]
+fn failed_or_rate_limited_recheck_hides_a_stale_indicator() {
+    let (rig, mut core, inbox) = Rig::new(FakeField::new("a dog"));
+    let mut run = pin!(core.run(inbox, rig.emit()));
+    rig.configure(true, Pause::Ms700);
+    step!(run);
+
+    rig.adapter.set_field_text("teh dog");
+    step!(run);
+    rig.advance(700);
+    step!(run);
+    assert!(matches!(
+        rig.surfaces().last(),
+        Some(SurfaceState::ToFix { count: 1, .. })
+    ));
+
+    // A transient platform error during re-check after a clear must not leave "1 to fix" stuck.
+    rig.adapter
+        .set_field_read_error(Some(PlatformError::Unavailable));
+    rig.adapter.set_field_text("");
+    step!(run);
+    rig.advance(700);
+    step!(run);
+    assert!(matches!(rig.surfaces().last(), Some(SurfaceState::Idle)));
+
+    // Same when the active Correction source becomes rate-limited on a subsequent check.
+    let active_then_limited = SwitchableOkOrLimited::default();
+    active_then_limited.limit(false);
+    let (rig, mut core, inbox) =
+        Rig::with_corrector(FakeField::new("a dog"), active_then_limited.clone());
+    let mut run = pin!(core.run(inbox, rig.emit()));
+    rig.configure(true, Pause::Ms700);
+    step!(run);
+
+    rig.adapter.set_field_text("teh dog");
+    step!(run);
+    rig.advance(700);
+    step!(run);
+    assert!(matches!(
+        rig.surfaces().last(),
+        Some(SurfaceState::ToFix { count: 1, .. })
+    ));
+
+    active_then_limited.limit(true);
+    rig.adapter.set_field_text("");
+    step!(run);
+    rig.advance(700);
+    step!(run);
+    assert!(matches!(rig.surfaces().last(), Some(SurfaceState::Idle)));
+}
+
+#[derive(Clone, Default)]
+struct SwitchableOkOrLimited {
+    limited: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl SwitchableOkOrLimited {
+    fn limit(&self, on: bool) {
+        self.limited.store(on, Ordering::SeqCst);
+    }
+}
+
+impl Corrector for SwitchableOkOrLimited {
+    fn correct<'a>(&'a self, text: &'a str) -> CorrectionStream<'a> {
+        if self.limited.load(Ordering::SeqCst) {
+            stream::iter([Err(CorrectionError::RateLimited)]).boxed()
+        } else {
+            stream::iter(
+                text.match_indices("teh")
+                    .map(|(start, _)| Ok(Correction::new(start..start + 3, "the"))),
+            )
+            .boxed()
+        }
+    }
+}
