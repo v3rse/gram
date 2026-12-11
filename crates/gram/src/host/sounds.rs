@@ -14,16 +14,11 @@ pub fn output(log: DiagnosticLog) -> impl Output {
         .with_log(log)
 }
 
-/// Silent until native playback lands (#39).
+/// Native in-memory WAV playback through `AVAudioPlayer` (`AVFAudio`).
 #[cfg(target_os = "macos")]
-pub fn output(_log: DiagnosticLog) -> impl Output {
-    Silent
-}
+mod macos;
 
 #[cfg(target_os = "macos")]
-struct Silent;
-
-#[cfg(target_os = "macos")]
-impl Output for Silent {
-    fn play(&mut self, _wav: &[u8]) {}
+pub fn output(log: DiagnosticLog) -> impl Output {
+    macos::MacPlayer::new(crate::sounds::PLAY_LIMIT).with_log(log)
 }
