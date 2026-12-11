@@ -2,6 +2,8 @@
 
 pub mod control;
 pub mod paths;
+pub mod process;
+pub mod shortcuts;
 pub mod sounds;
 pub mod tray;
 #[cfg(target_os = "linux")]

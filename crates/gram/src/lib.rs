@@ -2,7 +2,6 @@ pub mod apps;
 #[cfg(target_os = "linux")]
 pub mod config;
 pub mod host;
-#[cfg(target_os = "linux")]
 pub mod keys;
 pub mod sounds;
 
@@ -11,12 +10,10 @@ use std::time::Instant;
 use futures::future::BoxFuture;
 use futures_timer::Delay;
 use gram_core::Clock;
-#[cfg(target_os = "linux")]
 pub mod provider;
 #[cfg(target_os = "linux")]
 pub mod rewrite_page;
 
-#[cfg(target_os = "linux")]
 pub mod correction_assets;
 pub mod daemon_log;
 pub mod first_run;
@@ -30,7 +27,6 @@ pub mod reset;
 pub mod setup;
 #[cfg(target_os = "linux")]
 pub mod setup_ui;
-#[cfg(target_os = "linux")]
 pub mod updates;
 
 /// The daemon's clock uses a timer outside the core.

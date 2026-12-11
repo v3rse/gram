@@ -17,7 +17,7 @@ use std::{
     time::Duration,
 };
 
-use gram::keys::bind_line_with;
+use gram::host::shortcuts::bind_line_with;
 use gram_core::Trigger;
 use zbus::{
     Connection,
