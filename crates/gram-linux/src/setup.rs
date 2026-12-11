@@ -12,8 +12,8 @@ use std::{
 };
 
 use gram_core::{
-    AppRestart, CaughtKey, DesktopSetupApp, DesktopSetupChange, HotkeyPolicy, Hotkeys,
-    Invalidation, PlatformAdapter, Trigger,
+    AppRestart, CaughtKey, DesktopSetupApp, DesktopSetupChange, HotkeyPolicy, HotkeySource,
+    Hotkeys, Invalidation, PlatformAdapter, Trigger,
     platform::{
         AppIdentity, EventStream, FieldGeometry, FieldId, Focus, GuardedReplace, KeyringStatus,
         LocateTarget, PlatformError, PlatformResult, ReplaceOutcome, ScreenRect, SecretStore,
@@ -28,7 +28,7 @@ use crate::{addon::Addon, expected_addon_version};
 mod desktop;
 mod shortcuts;
 
-pub use shortcuts::{BoundKey, HotkeySource, hyprland_chord};
+pub use shortcuts::{BoundKey, hyprland_chord};
 use shortcuts::{HAND_EDITED, KEPT_BINDS_STOP, bind_clashes, conf_lines, gram_lua, live_key_gap};
 
 const FLAG: &str = "--force-renderer-accessibility";

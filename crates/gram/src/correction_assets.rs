@@ -74,6 +74,7 @@ pub fn runtime_for_target(target: &str) -> Result<Asset, String> {
     }
 }
 
+#[cfg(target_os = "linux")]
 pub(crate) type AssetStamp = Vec<Result<(u64, SystemTime), io::ErrorKind>>;
 
 /// Locations of the persistent Correction model and this build's native runtime.
@@ -113,6 +114,7 @@ impl CorrectionAssets {
             .chain([(&self.runtime_pin, self.runtime.clone())])
     }
 
+    #[cfg(target_os = "linux")]
     pub(crate) fn stamp(&self) -> AssetStamp {
         self.files()
             .map(|(_, path)| {
@@ -340,6 +342,7 @@ mod tests {
         assert!(err.contains("#40"), "{err}");
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn asset_stamp_changes_with_file_size_or_modification_time() {
         let dir = tempfile::tempdir().unwrap();

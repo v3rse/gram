@@ -23,6 +23,8 @@ sha2 = "0.10.9"
 tempfile = "3.27"
 time = { version = "0.3", features = ["formatting"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+toml = { version = "1.2", default-features = false, features = ["parse", "serde"] }
+toml_edit = "0.25"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 async-stream = "0.3.6"
@@ -31,16 +33,14 @@ ksni = { version = "0.3.8", default-features = false, features = ["tokio"] }
 inotify = { version = "0.11.5", default-features = false }
 zbus = { version = "5.19.0", default-features = false, features = ["tokio"] }
 regex = { version = "1.13", optional = true }
-toml = { version = "1.2", default-features = false, features = ["parse", "serde"] }
-toml_edit = "0.25"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 gram-macos.workspace = true
 libc = "0.2"
+notify = "9.0"
 
 [dev-dependencies]
 gram-core = { workspace = true, features = ["testing"] }
-tempfile = "3.27"
 ed25519-dalek = { version = "2.2.0", default-features = false, features = ["std"] }
 futures = { version = "0.3.32", default-features = false, features = ["executor"] }
 tokio = { version = "1", features = ["macros", "net", "rt", "time", "io-util", "process", "test-util"] }
