@@ -4,9 +4,12 @@
 
 #![cfg(target_os = "linux")]
 
+#[path = "../../test-support/executable.rs"]
+mod executable;
+
+use executable::write_executable as exe;
 use std::{
     fs,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Command,
     sync::{
@@ -30,13 +33,6 @@ fn scratch(name: &str) -> PathBuf {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
-}
-
-fn exe(path: &Path, text: &str) {
-    fs::write(path, text).unwrap();
-    let mut permissions = fs::metadata(path).unwrap().permissions();
-    permissions.set_mode(0o755);
-    fs::set_permissions(path, permissions).unwrap();
 }
 
 const TEST_TARGET: &str = "x86_64-unknown-linux-gnu";
@@ -472,12 +468,7 @@ fn a_failed_systemd_run_rolls_current_back() {
     let rig = Rig::new("systemd-run-fail");
     rig.install("0.1.0");
     let failing = rig.dir.join("systemd-run-fail");
-    fs::write(&failing, "#!/bin/sh\nexit 1\n").unwrap();
-    fs::set_permissions(
-        &failing,
-        std::os::unix::fs::PermissionsExt::from_mode(0o755),
-    )
-    .unwrap();
+    exe(&failing, "#!/bin/sh\nexit 1\n");
     let mut tools = rig.tools.clone();
     tools.systemd_run = failing;
     let next = build(&rig.dir, "0.2.0");
