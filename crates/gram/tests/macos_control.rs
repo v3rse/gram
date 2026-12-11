@@ -7,7 +7,6 @@ mod executable;
 use std::{
     fs,
     path::Path,
-    process::{Child, Stdio},
     sync::{Arc, Mutex},
     time::Duration,
 };
