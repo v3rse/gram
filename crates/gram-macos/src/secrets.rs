@@ -130,6 +130,7 @@ mod inner {
         use super::{KeychainBackend, SystemKeychain};
 
         const ERR_SEC_USER_CANCELED: OSStatus = -128;
+        const ERR_SEC_AUTH_FAILED: OSStatus = errSecAuthFailed;
         const ERR_SEC_NOT_AVAILABLE: OSStatus = -25291;
         const ERR_SEC_NO_SUCH_KEYCHAIN: OSStatus = -25294;
         const ERR_SEC_NO_DEFAULT_KEYCHAIN: OSStatus = -25307;
@@ -137,7 +138,7 @@ mod inner {
 
         fn map_sec_error(status: OSStatus) -> PlatformError {
             match status {
-                errSecAuthFailed | ERR_SEC_INTERACTION_NOT_ALLOWED | ERR_SEC_USER_CANCELED => {
+                ERR_SEC_AUTH_FAILED | ERR_SEC_INTERACTION_NOT_ALLOWED | ERR_SEC_USER_CANCELED => {
                     PlatformError::KeyringLocked
                 }
                 ERR_SEC_NOT_AVAILABLE | ERR_SEC_NO_SUCH_KEYCHAIN | ERR_SEC_NO_DEFAULT_KEYCHAIN => {
