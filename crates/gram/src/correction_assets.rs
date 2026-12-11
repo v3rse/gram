@@ -1,10 +1,11 @@
+#[cfg(target_os = "linux")]
+use std::time::SystemTime;
 use std::{
     env,
     fs::{self, File},
     io::{self, Read},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    time::SystemTime,
 };
 
 use gram_core::{CorrectionPipeline, engines::proofbird::Proofbird};

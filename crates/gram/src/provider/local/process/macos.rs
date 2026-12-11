@@ -38,9 +38,11 @@ impl Running for SupervisedProcess {
 impl Drop for SupervisedProcess {
     fn drop(&mut self) {
         self.control.take();
-        if let Ok(pid) = libc::pid_t::try_from(self.child.id()) {
-            // SAFETY: `self.child` has not exited before this drop (or is still an unreaped child
-            // owned by this `Child`), so `pid` identifies our supervisor child process.
+        if matches!(self.child.try_wait(), Ok(None))
+            && let Ok(pid) = libc::pid_t::try_from(self.child.id())
+        {
+            // SAFETY: `try_wait` confirmed the supervisor child is still alive and unreaped,
+            // so `pid` identifies our supervisor child process.
             unsafe {
                 let _ = libc::kill(pid, libc::SIGTERM);
             }
