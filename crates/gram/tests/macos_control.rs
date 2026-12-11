@@ -1,17 +1,23 @@
 //! The `gram` command talking to the daemon's control socket.
 #![cfg(target_os = "macos")]
 
+#[path = "../../test-support/executable.rs"]
+mod executable;
+
 use std::{
     fs,
     path::Path,
+    process::{Child, Stdio},
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
+use executable::write_executable;
 use gram::host::{
     control::{self, ControlHandler},
     desktop::Desktop,
 };
-use tokio::process::Command;
+use tokio::{process::Command, sync::oneshot, time::timeout};
 
 #[derive(Clone, Default)]
 struct Daemon(Arc<Mutex<Vec<&'static str>>>);
@@ -52,21 +58,27 @@ fn home() -> tempfile::TempDir {
     tempfile::tempdir_in("/tmp").unwrap()
 }
 
-/// Runs `gram` and returns whether it succeeded and what it printed on either stream.
-async fn gram(home: &Path, args: &[&str]) -> (bool, String) {
-    let output = Command::new(env!("CARGO_BIN_EXE_gram"))
-        .args(args)
+/// Runs `gram` with extra environment overrides and returns success + combined output.
+async fn gram_with_env(home: &Path, args: &[&str], extra_env: &[(&str, &Path)]) -> (bool, String) {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_gram"));
+    cmd.args(args)
         .env("HOME", home)
         // The socket must not move with this.
-        .env("TMPDIR", "/nonexistent")
-        .output()
-        .await
-        .unwrap();
+        .env("TMPDIR", "/nonexistent");
+    for (key, value) in extra_env {
+        cmd.env(key, value);
+    }
+    let output = cmd.output().await.unwrap();
     let said = [output.stdout, output.stderr].concat();
     (
         output.status.success(),
         String::from_utf8(said).unwrap().trim().to_owned(),
     )
+}
+
+/// Runs `gram` and returns whether it succeeded and what it printed on either stream.
+async fn gram(home: &Path, args: &[&str]) -> (bool, String) {
+    gram_with_env(home, args, &[]).await
 }
 
 #[tokio::test]
@@ -104,7 +116,12 @@ async fn without_a_daemon_only_mute_works() {
         (false, "Cannot contact the gram daemon.".into())
     );
     assert_eq!(
-        gram(home.path(), &["settings"]).await,
+        gram_with_env(
+            home.path(),
+            &["settings"],
+            &[("GRAM_DAEMON", Path::new("/nonexistent"))],
+        )
+        .await,
         (false, "Could not start the gram daemon.".into())
     );
     assert_eq!(
@@ -115,6 +132,108 @@ async fn without_a_daemon_only_mute_works() {
         fs::read_to_string(home.path().join(".config/gram/config.toml")).unwrap(),
         "[general]\nsounds = false\n"
     );
+}
+
+#[tokio::test]
+async fn gram_settings_starts_daemon_and_opens_settings_when_daemon_is_stopped() {
+    let home = home();
+    let scratch = home.path().join("stub");
+    fs::create_dir_all(&scratch).unwrap();
+    let log = scratch.join("daemon.log");
+    let opened = scratch.join("opened");
+    let pid_file = scratch.join("daemon.pid");
+    let stub = scratch.join("gram-daemon-stub");
+    let exe = std::env::current_exe().unwrap();
+    write_executable(
+        &stub,
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n\
+             [ \"$1\" = 'daemon' ] || exit 2\n\
+             GRAM_TEST_OPENED='{}' GRAM_TEST_PID='{}' '{}' fake_settings_daemon_child --exact --ignored >/dev/null 2>&1 &\n",
+            log.display(),
+            opened.display(),
+            pid_file.display(),
+            exe.display(),
+        ),
+    );
+
+    struct PidGuard(std::path::PathBuf);
+    impl Drop for PidGuard {
+        fn drop(&mut self) {
+            if let Ok(text) = fs::read_to_string(&self.0)
+                && let Ok(pid) = text.trim().parse::<libc::pid_t>()
+                && pid > 1
+            {
+                // SAFETY: `pid` was recorded by our own `fake_settings_daemon_child` process.
+                unsafe {
+                    let _ = libc::kill(pid, libc::SIGKILL);
+                }
+            }
+        }
+    }
+    let _guard = PidGuard(pid_file.clone());
+
+    let (ok, said) = gram_with_env(home.path(), &["settings"], &[("GRAM_DAEMON", &stub)]).await;
+    assert!(ok, "gram settings failed: {said}");
+    assert_eq!(fs::read_to_string(&log).unwrap(), "daemon\n");
+    assert!(
+        opened.exists(),
+        "newly started daemon did not receive open_settings"
+    );
+}
+
+#[tokio::test]
+#[ignore = "spawned by gram_settings_starts_daemon_and_opens_settings_when_daemon_is_stopped"]
+async fn fake_settings_daemon_child() {
+    let Ok(opened_path) = std::env::var("GRAM_TEST_OPENED") else {
+        return;
+    };
+    if let Ok(pid_path) = std::env::var("GRAM_TEST_PID") {
+        let _ = fs::write(pid_path, std::process::id().to_string());
+    }
+    struct ChildHandler {
+        opened_path: String,
+        done: tokio::sync::Mutex<Option<oneshot::Sender<()>>>,
+    }
+    impl ControlHandler for ChildHandler {
+        async fn fix(&self) -> (bool, String) {
+            (false, String::new())
+        }
+        async fn review(&self) -> bool {
+            false
+        }
+        async fn rewrite(&self) -> bool {
+            false
+        }
+        async fn open_settings(&self) -> bool {
+            fs::write(&self.opened_path, "opened").unwrap();
+            if let Some(done) = self.done.lock().await.take() {
+                let _ = done.send(());
+            }
+            true
+        }
+        async fn mute(&self) -> (bool, String) {
+            (false, String::new())
+        }
+        async fn toggle_always_on(&self) -> (bool, String) {
+            (false, String::new())
+        }
+        async fn quit(&self) -> bool {
+            false
+        }
+    }
+
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let desktop = Desktop::connect().await.unwrap();
+    let (tx, rx) = oneshot::channel();
+    desktop
+        .serve_control(ChildHandler {
+            opened_path,
+            done: tokio::sync::Mutex::new(Some(tx)),
+        })
+        .await
+        .unwrap();
+    let _ = timeout(Duration::from_secs(5), rx).await;
 }
 
 #[test]
