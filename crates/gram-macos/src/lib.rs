@@ -1,11 +1,12 @@
 //! macOS platform adapter (`PlatformAdapter`).
 //!
-//! Focus, app identity, secure-field detection, and text read over Accessibility live in
-//! [`adapter`] and [`offsets`] (portable and unit-tested on all targets) backed by native
-//! `ApplicationServices` / `Carbon` / `AppKit` FFI on macOS. Keychain secrets (with
-//! host-configured `0600` file fallback) and `SMAppService.mainApp` login items live in
-//! `secrets` and `autostart`. Operations owned by later macOS tickets (replace, geometry,
-//! watch, shortcuts, setup) remain [`PlatformError::Unsupported`].
+//! Focus, app identity, secure-field detection, text read, and guarded text replace over
+//! Accessibility live in [`adapter`], [`offsets`], and `write` (portable and unit-tested
+//! on all targets) backed by native `ApplicationServices` / `Carbon` / `AppKit` FFI on
+//! macOS. Keychain secrets (with host-configured `0600` file fallback) and
+//! `SMAppService.mainApp` login items live in `secrets` and `autostart`. Operations owned
+//! by later macOS tickets (geometry, watch, shortcuts, setup) remain
+//! [`PlatformError::Unsupported`].
 
 pub mod adapter;
 #[cfg(any(target_os = "macos", test))]
@@ -14,6 +15,7 @@ pub mod offsets;
 mod secrets;
 #[cfg(target_os = "macos")]
 mod sys;
+mod write;
 
 use std::{path::PathBuf, time::Instant};
 
@@ -147,8 +149,16 @@ impl PlatformAdapter for MacPlatform {
         Err(PlatformError::Unsupported)
     }
 
-    async fn replace(&self, _: GuardedReplace<'_>) -> PlatformResult<ReplaceOutcome> {
-        Err(PlatformError::Unsupported)
+    async fn replace(&self, request: GuardedReplace<'_>) -> PlatformResult<ReplaceOutcome> {
+        #[cfg(target_os = "macos")]
+        {
+            self.inner.replace(request)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = request;
+            Err(PlatformError::Unsupported)
+        }
     }
 
     async fn watch(&self) -> PlatformResult<EventStream<Invalidation>> {

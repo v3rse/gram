@@ -17,8 +17,8 @@ use std::{
 
 use futures::executor::block_on;
 use gram_core::{
-    PlatformAdapter,
-    platform::{Focus, PlatformError},
+    Correction, PlatformAdapter,
+    platform::{Focus, GuardedReplace, PlatformError, ReplaceGuard, ReplaceOutcome, TextSnapshot},
 };
 use gram_macos::MacPlatform;
 
@@ -228,6 +228,190 @@ fn appkit_fixture_reads_text_and_blocks_secure_field() {
             focus.field.is_none(),
             "read-only NSTextField must report field=None, got {:?}",
             focus.field
+        );
+    }
+}
+
+#[test]
+fn appkit_fixture_guarded_replace_undo_changed_refusal_and_secure_block() {
+    if !MacPlatform::is_process_trusted() {
+        eprintln!(
+            "SKIP: Accessibility permission is not granted on this macOS host \
+             (AXIsProcessTrusted() == false); AppKit fixture AX write tests require a Mac \
+             with Accessibility enabled."
+        );
+        return;
+    }
+
+    let bin = build_ax_fixture();
+    let platform = MacPlatform::connect().expect("MacPlatform::connect");
+
+    // 1. Plain NSTextField: multi-edit replace with combining mark & emoji, Undo, and stale-snapshot refusal.
+    {
+        let sample = "cafe\u{0301} 😀 teh qwick";
+        // "cafe\u{0301}" (5) + " " (1) + "😀" (2) + " " (1) = 9; "teh" has UTF-16 len 3
+        let _fixture = spawn_fixture(&bin, "plain", sample, Some("9:3"));
+        let focus = match wait_for_fixture_focus(&platform, true) {
+            Ok(focus) => focus,
+            Err(reason) => {
+                let front = block_on(platform.focused_app());
+                let fixture_frontmost = matches!(&front, Ok(Some(app)) if app.id == "ax_fixture");
+                if !fixture_frontmost {
+                    eprintln!(
+                        "SKIP: AppKit fixture window could not become frontmost on this macOS \
+                         host ({reason}); live AppKit AX write checks require an interactive macOS \
+                         desktop session."
+                    );
+                    return;
+                }
+                panic!("{reason}");
+            }
+        };
+        let field = focus.field.expect("plain NSTextField should be focused");
+        assert!(!field.is_password);
+        let snapshot = block_on(platform.read(&field.id)).expect("read plain NSTextField");
+        assert_eq!(snapshot.text, sample);
+
+        let teh_start = sample.find("teh").unwrap();
+        let qwick_start = sample.find("qwick").unwrap();
+        let edits = [
+            Correction::new(teh_start..teh_start + 3, "the"),
+            Correction::new(qwick_start..qwick_start + 5, "quick"),
+        ];
+        let outcome = block_on(platform.replace(GuardedReplace {
+            field: &field.id,
+            expected: &snapshot,
+            guard: ReplaceGuard::Snapshot,
+            edits: &edits,
+        }))
+        .expect("guarded replace on plain NSTextField");
+        assert_eq!(outcome, ReplaceOutcome::complete(2));
+
+        let after = block_on(platform.read(&field.id)).expect("read after replace");
+        let expected_after = "cafe\u{0301} 😀 the quick";
+        assert_eq!(after.text, expected_after);
+        assert_eq!(
+            after.selection.as_ref().map(|r| &after.text[r.clone()]),
+            Some("the")
+        );
+
+        // Stale snapshot must be refused with Changed and leave text untouched.
+        assert_eq!(
+            block_on(platform.replace(GuardedReplace {
+                field: &field.id,
+                expected: &snapshot,
+                guard: ReplaceGuard::Snapshot,
+                edits: &edits,
+            })),
+            Err(PlatformError::Changed)
+        );
+        assert_eq!(
+            block_on(platform.read(&field.id)).unwrap().text,
+            expected_after
+        );
+
+        // Undo via ReplaceGuard::TextOnly restores the exact original text.
+        let the_start = expected_after.find("the").unwrap();
+        let quick_start = expected_after.find("quick").unwrap();
+        let inverse = [
+            Correction::new(the_start..the_start + 3, "teh"),
+            Correction::new(quick_start..quick_start + 5, "qwick"),
+        ];
+        let undo_expected = TextSnapshot {
+            text: expected_after.to_owned(),
+            start: 0,
+            selection: None,
+            truncated: false,
+        };
+        let undo_outcome = block_on(platform.replace(GuardedReplace {
+            field: &field.id,
+            expected: &undo_expected,
+            guard: ReplaceGuard::TextOnly,
+            edits: &inverse,
+        }))
+        .expect("undo on plain NSTextField");
+        assert_eq!(undo_outcome, ReplaceOutcome::complete(2));
+        assert_eq!(block_on(platform.read(&field.id)).unwrap().text, sample);
+    }
+
+    // 2. Multiline NSTextView with CRLF and emoji: multi-edit replace and Undo.
+    {
+        let sample = "line1\r\n😀 teh\r\nfoxx";
+        let _fixture = spawn_fixture(&bin, "textarea", sample, Some("0:0"));
+        let focus = wait_for_fixture_focus(&platform, true).expect("textarea fixture focus");
+        let field = focus.field.expect("NSTextView should be focused");
+        assert!(!field.is_password);
+        let snapshot = block_on(platform.read(&field.id)).expect("read NSTextView");
+        assert_eq!(snapshot.text, sample);
+
+        let teh_start = sample.find("teh").unwrap();
+        let foxx_start = sample.find("foxx").unwrap();
+        let edits = [
+            Correction::new(teh_start..teh_start + 3, "the"),
+            Correction::new(foxx_start..foxx_start + 4, "fox"),
+        ];
+        let outcome = block_on(platform.replace(GuardedReplace {
+            field: &field.id,
+            expected: &snapshot,
+            guard: ReplaceGuard::Snapshot,
+            edits: &edits,
+        }))
+        .expect("guarded replace on NSTextView");
+        assert_eq!(outcome, ReplaceOutcome::complete(2));
+
+        let expected_after = "line1\r\n😀 the\r\nfox";
+        assert_eq!(
+            block_on(platform.read(&field.id)).unwrap().text,
+            expected_after
+        );
+
+        let the_start = expected_after.find("the").unwrap();
+        let fox_start = expected_after.find("fox").unwrap();
+        let inverse = [
+            Correction::new(the_start..the_start + 3, "teh"),
+            Correction::new(fox_start..fox_start + 3, "foxx"),
+        ];
+        let undo_expected = TextSnapshot {
+            text: expected_after.to_owned(),
+            start: 0,
+            selection: None,
+            truncated: false,
+        };
+        let undo_outcome = block_on(platform.replace(GuardedReplace {
+            field: &field.id,
+            expected: &undo_expected,
+            guard: ReplaceGuard::TextOnly,
+            edits: &inverse,
+        }))
+        .expect("undo on NSTextView");
+        assert_eq!(undo_outcome, ReplaceOutcome::complete(2));
+        assert_eq!(block_on(platform.read(&field.id)).unwrap().text, sample);
+    }
+
+    // 3. NSSecureTextField: replace() must fail closed with AccessDenied.
+    {
+        let _fixture = spawn_fixture(&bin, "secure", "s3cr3t-p@ssw0rd", None);
+        let focus = wait_for_fixture_focus(&platform, true).expect("secure fixture focus");
+        let field = focus
+            .field
+            .expect("NSSecureTextField should be reported as password field");
+        assert!(field.is_password);
+        let dummy_snapshot = TextSnapshot {
+            text: String::new(),
+            start: 0,
+            selection: None,
+            truncated: false,
+        };
+        let dummy_edits = [Correction::new(0..0, "x")];
+        assert_eq!(
+            block_on(platform.replace(GuardedReplace {
+                field: &field.id,
+                expected: &dummy_snapshot,
+                guard: ReplaceGuard::TextOnly,
+                edits: &dummy_edits,
+            })),
+            Err(PlatformError::AccessDenied),
+            "replace() on NSSecureTextField must fail closed with AccessDenied"
         );
     }
 }

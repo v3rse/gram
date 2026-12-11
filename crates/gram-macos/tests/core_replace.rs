@@ -1,0 +1,807 @@
+//! Cross-platform end-to-end integration tests driving `gram-core::Core` over
+//! `MacAdapter`: Apply-and-undo, partial apply, changed-text refusal, undo refusal,
+//! undo partial/unverified notices, Review step-by-step, and `AXValue` fallback.
+
+use std::{
+    collections::HashMap,
+    ops::Range,
+    pin::pin,
+    sync::{Arc, Mutex},
+    time::Instant,
+};
+
+use futures::{FutureExt, StreamExt, channel::mpsc};
+use gram_core::{
+    Command, Config, Core, Correction, CorrectionPipeline, HotkeyPolicy, Invalidation, Notice,
+    PlatformAdapter, SurfaceState, Trigger,
+    platform::{
+        AppIdentity, CaughtKey, EventStream, FieldGeometry, FieldId, FieldIdentity, Focus,
+        GuardedReplace, KeyringStatus, LocateTarget, PlatformError, PlatformResult, ReplaceOutcome,
+        ScreenRect, SecretStore, SetupError, SetupStatus, SetupStep, TextSnapshot, VerifiedBuild,
+    },
+    testing::{FakeClock, FakeCorrector},
+};
+use gram_macos::{
+    adapter::{AttrResult, AxBackend, MacAdapter, RunningApp, Utf16Range},
+    hotkey_policy, offsets,
+};
+
+type Hook = Box<dyn FnOnce(&mut State) + Send>;
+
+struct Node {
+    pid: i32,
+    role: &'static str,
+    parent: Option<u64>,
+    value: String,
+    selection: Option<(isize, isize)>,
+    selected_text_settable: bool,
+}
+
+struct State {
+    frontmost: RunningApp,
+    focused: Option<u64>,
+    nodes: HashMap<u64, Node>,
+    selected_text_calls: usize,
+    fail_selected_text_at: Option<(usize, AttrResult<()>, bool)>,
+    on_after_set_range: Option<(usize, Hook)>,
+    set_range_calls: usize,
+    on_after_value_read: Option<(usize, Hook)>,
+    value_reads: usize,
+    key_tx: Option<mpsc::UnboundedSender<CaughtKey>>,
+}
+
+#[derive(Clone)]
+struct HarnessBackend(Arc<Mutex<State>>);
+
+impl HarnessBackend {
+    fn new(role: &'static str, text: &str, selection: Option<(isize, isize)>) -> Self {
+        let app = RunningApp {
+            pid: 500,
+            bundle_id: Some("com.apple.TextEdit".into()),
+            localized_name: Some("TextEdit".into()),
+            executable_name: Some("TextEdit".into()),
+            regular: true,
+        };
+        let mut nodes = HashMap::new();
+        nodes.insert(
+            1,
+            Node {
+                pid: 500,
+                role: "AXApplication",
+                parent: None,
+                value: String::new(),
+                selection: None,
+                selected_text_settable: false,
+            },
+        );
+        nodes.insert(
+            2,
+            Node {
+                pid: 500,
+                role: "AXWindow",
+                parent: Some(1),
+                value: String::new(),
+                selection: None,
+                selected_text_settable: false,
+            },
+        );
+        nodes.insert(
+            3,
+            Node {
+                pid: 500,
+                role,
+                parent: Some(2),
+                value: text.to_owned(),
+                selection,
+                selected_text_settable: true,
+            },
+        );
+        Self(Arc::new(Mutex::new(State {
+            frontmost: app,
+            focused: Some(3),
+            nodes,
+            selected_text_calls: 0,
+            fail_selected_text_at: None,
+            on_after_set_range: None,
+            set_range_calls: 0,
+            on_after_value_read: None,
+            value_reads: 0,
+            key_tx: None,
+        })))
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.0.lock().unwrap()
+    }
+
+    fn text(&self) -> String {
+        self.state().nodes.get(&3).unwrap().value.clone()
+    }
+
+    fn send_key(&self, key: CaughtKey) {
+        let tx = self.state().key_tx.clone().expect("catch_keys not armed");
+        tx.unbounded_send(key).unwrap();
+    }
+}
+
+impl AxBackend for HarnessBackend {
+    type Element = u64;
+
+    fn is_trusted(&self) -> bool {
+        true
+    }
+
+    fn is_secure_input_enabled(&self) -> bool {
+        false
+    }
+
+    fn frontmost_app(&self) -> Option<RunningApp> {
+        Some(self.state().frontmost.clone())
+    }
+
+    fn running_apps(&self) -> Vec<RunningApp> {
+        vec![self.state().frontmost.clone()]
+    }
+
+    fn focused_element(&self, _: i32) -> AttrResult<u64> {
+        match self.state().focused {
+            Some(id) => AttrResult::Value(id),
+            None => AttrResult::Missing,
+        }
+    }
+
+    fn element_pid(&self, element: &u64) -> AttrResult<i32> {
+        self.state()
+            .nodes
+            .get(element)
+            .map_or(AttrResult::Error, |n| AttrResult::Value(n.pid))
+    }
+
+    fn elements_equal(&self, a: &u64, b: &u64) -> bool {
+        a == b
+    }
+
+    fn role(&self, element: &u64) -> AttrResult<String> {
+        self.state()
+            .nodes
+            .get(element)
+            .map_or(AttrResult::Error, |n| AttrResult::Value(n.role.into()))
+    }
+
+    fn subrole(&self, _: &u64) -> AttrResult<String> {
+        AttrResult::Missing
+    }
+
+    fn parent(&self, element: &u64) -> AttrResult<u64> {
+        match self.state().nodes.get(element) {
+            Some(n) => match n.parent {
+                Some(p) => AttrResult::Value(p),
+                None => AttrResult::Missing,
+            },
+            None => AttrResult::Error,
+        }
+    }
+
+    fn enabled(&self, _: &u64) -> AttrResult<bool> {
+        AttrResult::Value(true)
+    }
+
+    fn is_value_settable(&self, element: &u64) -> AttrResult<bool> {
+        self.state()
+            .nodes
+            .get(element)
+            .map_or(AttrResult::Error, |n| {
+                AttrResult::Value(n.role == "AXTextField" || n.role == "AXTextArea")
+            })
+    }
+
+    fn is_selected_text_range_settable(&self, element: &u64) -> AttrResult<bool> {
+        self.is_value_settable(element)
+    }
+
+    fn is_selected_text_settable(&self, element: &u64) -> AttrResult<bool> {
+        self.state()
+            .nodes
+            .get(element)
+            .map_or(AttrResult::Error, |n| {
+                AttrResult::Value(n.selected_text_settable)
+            })
+    }
+
+    fn value_string(&self, element: &u64) -> AttrResult<String> {
+        let mut s = self.state();
+        let idx = s.value_reads;
+        s.value_reads += 1;
+        let res = s
+            .nodes
+            .get(element)
+            .map_or(AttrResult::Error, |n| AttrResult::Value(n.value.clone()));
+        if let Some((target_idx, _)) = &s.on_after_value_read
+            && *target_idx == idx
+        {
+            let (_, hook) = s.on_after_value_read.take().unwrap();
+            hook(&mut s);
+        }
+        res
+    }
+
+    fn selected_text_range(&self, element: &u64) -> AttrResult<Utf16Range> {
+        match self.state().nodes.get(element) {
+            Some(n) => match n.selection {
+                Some((location, length)) => AttrResult::Value(Utf16Range { location, length }),
+                None => AttrResult::Missing,
+            },
+            None => AttrResult::Error,
+        }
+    }
+
+    fn set_selected_text_range(&self, element: &u64, range: Utf16Range) -> AttrResult<()> {
+        let mut s = self.state();
+        let idx = s.set_range_calls;
+        s.set_range_calls += 1;
+        if let Some(n) = s.nodes.get_mut(element) {
+            n.selection = Some((range.location, range.length));
+        } else {
+            return AttrResult::Error;
+        }
+        if let Some((target_idx, _)) = &s.on_after_set_range
+            && *target_idx == idx
+        {
+            let (_, hook) = s.on_after_set_range.take().unwrap();
+            hook(&mut s);
+        }
+        AttrResult::Value(())
+    }
+
+    fn set_selected_text(&self, element: &u64, text: &str) -> AttrResult<()> {
+        let mut s = self.state();
+        let idx = s.selected_text_calls;
+        s.selected_text_calls += 1;
+        let mut ret = AttrResult::Value(());
+        let mut mutate = true;
+        if let Some((fail_idx, ref res, mutate_anyway)) = s.fail_selected_text_at
+            && fail_idx == idx
+        {
+            ret = res.clone();
+            mutate = mutate_anyway;
+        }
+        if mutate {
+            let Some(n) = s.nodes.get_mut(element) else {
+                return AttrResult::Error;
+            };
+            let Some((loc, len)) = n.selection else {
+                return AttrResult::Error;
+            };
+            let Ok(bytes) = offsets::cf_range_to_bytes(&n.value, loc, len) else {
+                return AttrResult::Error;
+            };
+            n.value.replace_range(bytes, text);
+            n.selection = Some((loc + offsets::utf16_len(text) as isize, 0));
+        }
+        ret
+    }
+
+    fn set_value_string(&self, element: &u64, text: &str) -> AttrResult<()> {
+        let mut s = self.state();
+        if let Some(n) = s.nodes.get_mut(element) {
+            n.value = text.to_owned();
+            n.selection = Some((0, 0));
+            AttrResult::Value(())
+        } else {
+            AttrResult::Error
+        }
+    }
+}
+
+struct CoreHarness {
+    adapter: MacAdapter<HarnessBackend>,
+    backend: HarnessBackend,
+}
+
+impl PlatformAdapter for CoreHarness {
+    async fn read(&self, field: &FieldId) -> PlatformResult<TextSnapshot> {
+        self.adapter.read(field)
+    }
+
+    async fn field_identity(&self, field: &FieldId) -> Option<FieldIdentity> {
+        self.adapter.field_identity(field)
+    }
+
+    async fn locate(&self, _: &FieldId, _: LocateTarget) -> PlatformResult<FieldGeometry> {
+        let rect = ScreenRect {
+            x: 0.0,
+            y: 0.0,
+            width: 800.0,
+            height: 600.0,
+        };
+        Ok(FieldGeometry {
+            bounds: Some(ScreenRect {
+                x: 40.0,
+                y: 40.0,
+                width: 240.0,
+                height: 30.0,
+            }),
+            visible_bounds: Some(ScreenRect {
+                x: 40.0,
+                y: 40.0,
+                width: 240.0,
+                height: 30.0,
+            }),
+            caret: None,
+            window: rect,
+            work_area: rect,
+        })
+    }
+
+    async fn notice_anchor(&self) -> PlatformResult<(ScreenRect, ScreenRect)> {
+        let rect = ScreenRect {
+            x: 0.0,
+            y: 0.0,
+            width: 800.0,
+            height: 600.0,
+        };
+        Ok((rect, rect))
+    }
+
+    async fn replace(&self, request: GuardedReplace<'_>) -> PlatformResult<ReplaceOutcome> {
+        self.adapter.replace(request)
+    }
+
+    async fn watch(&self) -> PlatformResult<EventStream<Invalidation>> {
+        Err(PlatformError::Unsupported)
+    }
+
+    async fn setup_steps(&self) -> PlatformResult<Vec<SetupStep>> {
+        Err(PlatformError::Unsupported)
+    }
+
+    async fn check_setup(&self, _: &str) -> PlatformResult<SetupStatus> {
+        Err(PlatformError::Unsupported)
+    }
+
+    async fn fix_setup(&self, _: &str) -> Result<(), SetupError> {
+        Err(PlatformError::Unsupported.into())
+    }
+
+    async fn reset_setup(&self, _: &str) -> Result<(), SetupError> {
+        Err(PlatformError::Unsupported.into())
+    }
+
+    fn hotkey_policy(&self) -> HotkeyPolicy {
+        hotkey_policy()
+    }
+
+    async fn bind_label(&self, _: Trigger) -> PlatformResult<String> {
+        Err(PlatformError::Unsupported)
+    }
+
+    fn undo_label(&self) -> String {
+        "Cmd+Z".into()
+    }
+
+    async fn can_catch_keys(&self, _: &FieldId) -> PlatformResult<bool> {
+        Ok(true)
+    }
+
+    async fn catch_keys(
+        &self,
+        _: &FieldId,
+        _: &[CaughtKey],
+        _: Option<Instant>,
+    ) -> PlatformResult<EventStream<CaughtKey>> {
+        let (tx, rx) = mpsc::unbounded();
+        self.backend.state().key_tx = Some(tx);
+        Ok(rx.boxed())
+    }
+
+    async fn focused_app(&self) -> PlatformResult<Option<AppIdentity>> {
+        self.adapter.focused_app()
+    }
+
+    async fn focus(&self) -> PlatformResult<Option<Focus>> {
+        self.adapter.focus()
+    }
+
+    async fn open_apps(&self) -> PlatformResult<Vec<AppIdentity>> {
+        self.adapter.open_apps()
+    }
+
+    async fn keyring_status(&self) -> PlatformResult<KeyringStatus> {
+        Err(PlatformError::Unsupported)
+    }
+
+    async fn store_secret(&self, _: SecretStore, _: &str, _: &str) -> PlatformResult<()> {
+        Err(PlatformError::Unsupported)
+    }
+
+    async fn read_secret(&self, _: SecretStore, _: &str) -> PlatformResult<Option<String>> {
+        Err(PlatformError::Unsupported)
+    }
+
+    async fn autostart_enabled(&self) -> PlatformResult<bool> {
+        Err(PlatformError::Unsupported)
+    }
+
+    async fn set_autostart(&self, _: bool) -> PlatformResult<()> {
+        Err(PlatformError::Unsupported)
+    }
+
+    async fn install_and_restart(&self, _: &VerifiedBuild) -> PlatformResult<()> {
+        Err(PlatformError::Unsupported)
+    }
+}
+
+fn word(text: &str, needle: &str) -> Range<usize> {
+    let start = text.find(needle).unwrap();
+    start..start + needle.len()
+}
+
+#[test]
+fn core_apply_and_undo_restores_exact_text_across_emoji_combining_and_crlf() {
+    let original = "cafe\u{0301} 😀 teh\r\nqwick foxx";
+    let backend = HarnessBackend::new("AXTextArea", original, Some((0, 0)));
+    let harness = CoreHarness {
+        adapter: MacAdapter::new(backend.clone()),
+        backend: backend.clone(),
+    };
+    let corrections = [
+        Correction::new(word(original, "teh"), "the"),
+        Correction::new(word(original, "qwick"), "quick"),
+        Correction::new(word(original, "foxx"), "fox"),
+    ];
+    let mut core = Core::new(
+        harness,
+        CorrectionPipeline::proofbird_only(FakeCorrector::new(corrections)),
+        FakeClock::default(),
+    );
+    let (commands, inbox) = mpsc::unbounded();
+    let mut states = Vec::new();
+    {
+        let mut run = pin!(core.run(inbox, |state| states.push(state)));
+        commands
+            .unbounded_send(Command::ConfigChanged(Config::default()))
+            .unwrap();
+        commands
+            .unbounded_send(Command::Trigger(Trigger::Fix))
+            .unwrap();
+        assert!(run.as_mut().now_or_never().is_none());
+
+        assert_eq!(backend.text(), "cafe\u{0301} 😀 the\r\nquick fox");
+
+        // Move caret/selection after Apply; Undo uses ReplaceGuard::TextOnly and still reverts.
+        backend.state().nodes.get_mut(&3).unwrap().selection = Some((2, 3));
+        backend.send_key(CaughtKey::Undo);
+        assert!(run.as_mut().now_or_never().is_none());
+        assert_eq!(backend.text(), original);
+    }
+    assert!(states.iter().any(|s| matches!(
+        s,
+        SurfaceState::Applied {
+            changes,
+            interrupted: false,
+            ..
+        } if changes.len() == 3
+    )));
+}
+
+#[test]
+fn core_partial_apply_builds_undo_only_for_confirmed_prefix_and_reverts_cleanly() {
+    let original = "teh qwick foxx";
+    let backend = HarnessBackend::new("AXTextField", original, Some((0, 0)));
+    // Edit 0 succeeds; edit 1 is definitely refused (Missing) without modifying text.
+    backend.state().fail_selected_text_at = Some((1, AttrResult::Missing, false));
+
+    let harness = CoreHarness {
+        adapter: MacAdapter::new(backend.clone()),
+        backend: backend.clone(),
+    };
+    let corrections = [
+        Correction::new(word(original, "teh"), "the"),
+        Correction::new(word(original, "qwick"), "quick"),
+        Correction::new(word(original, "foxx"), "fox"),
+    ];
+    let mut core = Core::new(
+        harness,
+        CorrectionPipeline::proofbird_only(FakeCorrector::new(corrections)),
+        FakeClock::default(),
+    );
+    let (commands, inbox) = mpsc::unbounded();
+    let mut states = Vec::new();
+    {
+        let mut run = pin!(core.run(inbox, |state| states.push(state)));
+        commands
+            .unbounded_send(Command::ConfigChanged(Config::default()))
+            .unwrap();
+        commands
+            .unbounded_send(Command::Trigger(Trigger::Fix))
+            .unwrap();
+        assert!(run.as_mut().now_or_never().is_none());
+
+        // Only edit 0 landed; Core reports interrupted=true with 1 applied change.
+        assert_eq!(backend.text(), "the qwick foxx");
+
+        // Allow Undo write to succeed and verify ONLY edit 0 is reverted back to original.
+        backend.state().fail_selected_text_at = None;
+        backend.send_key(CaughtKey::Undo);
+        assert!(run.as_mut().now_or_never().is_none());
+        assert_eq!(backend.text(), original);
+    }
+    assert!(states.iter().any(|s| matches!(
+        s,
+        SurfaceState::Applied {
+            changes,
+            interrupted: true,
+            ..
+        } if changes.len() == 1 && changes[0].before == "teh" && changes[0].after == "the"
+    )));
+}
+
+#[test]
+fn core_refuses_fix_and_undo_when_text_changed_under_us() {
+    // 1. Text changes right after Core's initial read(), before replace() -> refuses Fix.
+    let original = "teh fox";
+    let backend = HarnessBackend::new("AXTextField", original, Some((0, 0)));
+    backend.state().on_after_value_read = Some((
+        0,
+        Box::new(|s| {
+            s.nodes.get_mut(&3).unwrap().value = "teh fox!".into();
+        }),
+    ));
+    let harness = CoreHarness {
+        adapter: MacAdapter::new(backend.clone()),
+        backend: backend.clone(),
+    };
+    let mut core = Core::new(
+        harness,
+        CorrectionPipeline::proofbird_only(FakeCorrector::new([Correction::new(0..3, "the")])),
+        FakeClock::default(),
+    );
+    let (commands, inbox) = mpsc::unbounded();
+    let mut states = Vec::new();
+    {
+        let mut run = pin!(core.run(inbox, |state| states.push(state)));
+        commands
+            .unbounded_send(Command::ConfigChanged(Config::default()))
+            .unwrap();
+        commands
+            .unbounded_send(Command::Trigger(Trigger::Fix))
+            .unwrap();
+        assert!(run.as_mut().now_or_never().is_none());
+    }
+    assert_eq!(backend.text(), "teh fox!");
+    assert_eq!(backend.state().selected_text_calls, 0);
+    assert!(states.iter().any(|s| matches!(
+        s,
+        SurfaceState::Notice {
+            notice: Notice::TextChanged,
+            ..
+        }
+    )));
+
+    // 2. Fix succeeds, then user edits text -> Undo refuses with Notice::UndoSkipped.
+    let backend = HarnessBackend::new("AXTextField", original, Some((0, 0)));
+    let harness = CoreHarness {
+        adapter: MacAdapter::new(backend.clone()),
+        backend: backend.clone(),
+    };
+    let mut core = Core::new(
+        harness,
+        CorrectionPipeline::proofbird_only(FakeCorrector::new([Correction::new(0..3, "the")])),
+        FakeClock::default(),
+    );
+    let (commands, inbox) = mpsc::unbounded();
+    let mut states = Vec::new();
+    {
+        let mut run = pin!(core.run(inbox, |state| states.push(state)));
+        commands
+            .unbounded_send(Command::ConfigChanged(Config::default()))
+            .unwrap();
+        commands
+            .unbounded_send(Command::Trigger(Trigger::Fix))
+            .unwrap();
+        assert!(run.as_mut().now_or_never().is_none());
+        assert_eq!(backend.text(), "the fox");
+
+        backend.state().nodes.get_mut(&3).unwrap().value = "the fox edited".into();
+        backend.send_key(CaughtKey::Undo);
+        assert!(run.as_mut().now_or_never().is_none());
+    }
+    assert_eq!(backend.text(), "the fox edited");
+    assert!(states.iter().any(|s| matches!(
+        s,
+        SurfaceState::Notice {
+            notice: Notice::UndoSkipped,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn core_reports_undo_partly_applied_and_undo_unverified_notices() {
+    // 1. Undo partly applied (1 of 2 inverse edits confirmed, 2nd stopped cleanly before write).
+    let original = "teh qwick";
+    let backend = HarnessBackend::new("AXTextField", original, Some((0, 0)));
+    let harness = CoreHarness {
+        adapter: MacAdapter::new(backend.clone()),
+        backend: backend.clone(),
+    };
+    let corrections = [
+        Correction::new(word(original, "teh"), "the"),
+        Correction::new(word(original, "qwick"), "quick"),
+    ];
+    let mut core = Core::new(
+        harness,
+        CorrectionPipeline::proofbird_only(FakeCorrector::new(corrections)),
+        FakeClock::default(),
+    );
+    let (commands, inbox) = mpsc::unbounded();
+    let mut states = Vec::new();
+    {
+        let mut run = pin!(core.run(inbox, |state| states.push(state)));
+        commands
+            .unbounded_send(Command::ConfigChanged(Config::default()))
+            .unwrap();
+        commands
+            .unbounded_send(Command::Trigger(Trigger::Fix))
+            .unwrap();
+        assert!(run.as_mut().now_or_never().is_none());
+        assert_eq!(backend.text(), "the quick");
+
+        // During Undo: edit 0 (call_idx 2) succeeds; edit 1 (call_idx 3) is definitely refused.
+        backend.state().fail_selected_text_at = Some((3, AttrResult::Missing, false));
+        backend.send_key(CaughtKey::Undo);
+        assert!(run.as_mut().now_or_never().is_none());
+    }
+    assert_eq!(backend.text(), "teh quick");
+    assert!(states.iter().any(|s| matches!(
+        s,
+        SurfaceState::Notice {
+            notice: Notice::UndoPartlyApplied,
+            ..
+        }
+    )));
+
+    // 2. Undo unverified (IPC error on Undo write).
+    let backend = HarnessBackend::new("AXTextField", original, Some((0, 0)));
+    let harness = CoreHarness {
+        adapter: MacAdapter::new(backend.clone()),
+        backend: backend.clone(),
+    };
+    let mut core = Core::new(
+        harness,
+        CorrectionPipeline::proofbird_only(FakeCorrector::new([Correction::new(0..3, "the")])),
+        FakeClock::default(),
+    );
+    let (commands, inbox) = mpsc::unbounded();
+    let mut states = Vec::new();
+    {
+        let mut run = pin!(core.run(inbox, |state| states.push(state)));
+        commands
+            .unbounded_send(Command::ConfigChanged(Config::default()))
+            .unwrap();
+        commands
+            .unbounded_send(Command::Trigger(Trigger::Fix))
+            .unwrap();
+        assert!(run.as_mut().now_or_never().is_none());
+
+        // Undo call_idx is 1 -> IPC Error leaves outcome unconfirmed.
+        backend.state().fail_selected_text_at = Some((1, AttrResult::Error, false));
+        backend.send_key(CaughtKey::Undo);
+        assert!(run.as_mut().now_or_never().is_none());
+    }
+    assert!(states.iter().any(|s| matches!(
+        s,
+        SurfaceState::Notice {
+            notice: Notice::UndoUnverified,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn core_apply_and_undo_work_over_ax_value_fallback() {
+    let original = "😀 teh qwick";
+    let backend = HarnessBackend::new("AXTextField", original, Some((0, 0)));
+    backend
+        .state()
+        .nodes
+        .get_mut(&3)
+        .unwrap()
+        .selected_text_settable = false;
+
+    let harness = CoreHarness {
+        adapter: MacAdapter::new(backend.clone()),
+        backend: backend.clone(),
+    };
+    let corrections = [
+        Correction::new(word(original, "teh"), "the"),
+        Correction::new(word(original, "qwick"), "quick"),
+    ];
+    let mut core = Core::new(
+        harness,
+        CorrectionPipeline::proofbird_only(FakeCorrector::new(corrections)),
+        FakeClock::default(),
+    );
+    let (commands, inbox) = mpsc::unbounded();
+    let mut states = Vec::new();
+    {
+        let mut run = pin!(core.run(inbox, |state| states.push(state)));
+        commands
+            .unbounded_send(Command::ConfigChanged(Config::default()))
+            .unwrap();
+        commands
+            .unbounded_send(Command::Trigger(Trigger::Fix))
+            .unwrap();
+        assert!(run.as_mut().now_or_never().is_none());
+        assert_eq!(backend.text(), "😀 the quick");
+        assert_eq!(backend.state().selected_text_calls, 0);
+
+        backend.send_key(CaughtKey::Undo);
+        assert!(run.as_mut().now_or_never().is_none());
+        assert_eq!(backend.text(), original);
+    }
+    assert!(states.iter().any(|s| matches!(
+        s,
+        SurfaceState::Applied {
+            changes,
+            interrupted: false,
+            ..
+        } if changes.len() == 2
+    )));
+}
+
+#[test]
+fn core_review_accepts_and_skips_steps_individually_over_mac_adapter() {
+    let original = "😀 teh qwick foxx";
+    let backend = HarnessBackend::new("AXTextField", original, Some((0, 0)));
+    let harness = CoreHarness {
+        adapter: MacAdapter::new(backend.clone()),
+        backend: backend.clone(),
+    };
+    let corrections = [
+        Correction::new(word(original, "teh"), "the"),
+        Correction::new(word(original, "qwick"), "quick"),
+        Correction::new(word(original, "foxx"), "fox"),
+    ];
+    let mut core = Core::new(
+        harness,
+        CorrectionPipeline::proofbird_only(FakeCorrector::new(corrections)),
+        FakeClock::default(),
+    );
+    let (commands, inbox) = mpsc::unbounded();
+    let mut states = Vec::new();
+    {
+        let draw_tx = commands.clone();
+        let mut run = pin!(core.run(inbox, |state| {
+            if let SurfaceState::Review { card, .. } = &state {
+                let _ = draw_tx.unbounded_send(Command::SurfaceDrawn(card.frame));
+            }
+            states.push(state);
+        }));
+        commands
+            .unbounded_send(Command::ConfigChanged(Config::default()))
+            .unwrap();
+        commands
+            .unbounded_send(Command::Trigger(Trigger::Review))
+            .unwrap();
+        assert!(run.as_mut().now_or_never().is_none());
+
+        // Accept step 1 ("teh" -> "the"), skip step 2 ("qwick"), accept step 3 ("foxx" -> "fox").
+        backend.send_key(CaughtKey::Enter);
+        assert!(run.as_mut().now_or_never().is_none());
+        assert_eq!(backend.text(), "😀 the qwick foxx");
+
+        backend.send_key(CaughtKey::ShiftEnter);
+        assert!(run.as_mut().now_or_never().is_none());
+        assert_eq!(backend.text(), "😀 the qwick foxx");
+
+        backend.send_key(CaughtKey::Enter);
+        assert!(run.as_mut().now_or_never().is_none());
+        assert_eq!(backend.text(), "😀 the qwick fox");
+    }
+    assert!(
+        states
+            .iter()
+            .any(|s| matches!(s, SurfaceState::Review { .. }))
+    );
+}

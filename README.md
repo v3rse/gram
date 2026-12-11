@@ -22,7 +22,7 @@ The three global shortcuts (Fix, Review and Rewrite) default to the keys shown a
 | Platform | Status | What works |
 | --- | --- | --- |
 | Linux x86-64, Wayland (Omarchy / Hyprland) | Supported | AT-SPI2 Text access, Chromium/Electron handling, fcitx5 key capture, D-Bus control, tray icon, PipeWire sounds |
-| macOS 14+ on Apple Silicon | Build, test, and dev bundle | `gram version`, `gram target`, `gram licenses`, `gram verify-signature`, and `gram mute`. `scripts/mac-dev.sh` packages and signs `gram.app` (`io.github.v3rse.gram`), and CI uploads an unsigned dev `.dmg`. `gram-macos` implements focus, app identity, secure-field detection, UTF-16 offsets, and Accessibility text read; `gram trigger` and `gram settings` reach a daemon over its control socket, but `gram daemon` cannot start yet (waiting on writes, geometry, Metal overlays, and shortcuts). It and `setup`, `doctor`, `report`, `reset` and `install-correction-assets` exit with an unsupported-operation error. |
+| macOS 14+ on Apple Silicon | Build, test, and dev bundle | `gram version`, `gram target`, `gram licenses`, `gram verify-signature`, and `gram mute`. `scripts/mac-dev.sh` packages and signs `gram.app` (`io.github.v3rse.gram`), and CI uploads an unsigned dev `.dmg`. `gram-macos` implements focus, app identity, secure-field detection, UTF-16 offsets, Accessibility text read, and guarded replace ([`docs/macos-writes.md`](docs/macos-writes.md)); `gram trigger` and `gram settings` reach a daemon over its control socket, but `gram daemon` cannot start yet (waiting on geometry and shortcuts). It and `setup`, `doctor`, `report`, `reset` and `install-correction-assets` exit with an unsupported-operation error. |
 
 On Linux, the tray shows a filled Pixel Orb when active, a hollow orb when sounds are muted, and an exclamation point beside the orb when gram needs setup.
 
@@ -127,7 +127,7 @@ crates/
 ├── gram/           # CLI and daemon (src/bin/gram), cfg-selected host seam (src/host), config watcher, providers (local llama-server, OpenAI, Anthropic, OpenCode), setup & report
 ├── gram-core/      # Platform-free state machine, CorrectionPipeline, Protected text guards, Review/Rewrite/Always-on logic, PlatformAdapter trait
 ├── gram-linux/     # Linux PlatformAdapter: AT-SPI2 Text access, Chromium/Electron support, dynamic app launcher setup, Hyprland geometry, fcitx5 D-Bus bridge, keyring, setup
-├── gram-macos/     # macOS PlatformAdapter: NSWorkspace app identity, AXUIElement focus/read, secure-field guards, UTF-16 offsets, Keychain/file secrets, SMAppService login item (writes/geometry/shortcuts pending)
+├── gram-macos/     # macOS PlatformAdapter: NSWorkspace app identity, AXUIElement focus/read/guarded replace, secure-field guards, UTF-16 offsets, Keychain/file secrets, SMAppService login item (geometry/shortcuts pending)
 ├── gram-shell/     # Rune field-edge surfaces (status orb, Review/Rewrite/change cards) and Settings window
 └── gram-spelling/  # Harper spelling and bundled word-frequency data
 addon/              # Thin C++17 fcitx5 module that reports focused input context and catches requested keys over D-Bus
@@ -148,7 +148,7 @@ See [`docs/architecture.md`](docs/architecture.md) for module boundaries, data f
   - [0005 — Optional diff-guarded LLM tiers for Corrections](docs/adr/0005-optional-diff-guarded-llm-corrections.md)
   - [0006 — macOS platform adapter](docs/adr/0006-macos-platform-adapter.md)
   - [0007 — Private desktop sessions for QA](docs/adr/0007-private-desktop-qa.md)
-- **Subsystem guides:** [`docs/config.md`](docs/config.md) · [`docs/linux-writes.md`](docs/linux-writes.md) · [`docs/chromium-electron.md`](docs/chromium-electron.md) · [`docs/addon-dbus.md`](docs/addon-dbus.md) · [`docs/review.md`](docs/review.md) · [`docs/rewrite.md`](docs/rewrite.md) · [`docs/correction-assets.md`](docs/correction-assets.md) · [`docs/updates.md`](docs/updates.md) · [`docs/acceptance-checklist.md`](docs/acceptance-checklist.md)
+- **Subsystem guides:** [`docs/config.md`](docs/config.md) · [`docs/linux-writes.md`](docs/linux-writes.md) · [`docs/macos-writes.md`](docs/macos-writes.md) · [`docs/chromium-electron.md`](docs/chromium-electron.md) · [`docs/addon-dbus.md`](docs/addon-dbus.md) · [`docs/review.md`](docs/review.md) · [`docs/rewrite.md`](docs/rewrite.md) · [`docs/correction-assets.md`](docs/correction-assets.md) · [`docs/updates.md`](docs/updates.md) · [`docs/acceptance-checklist.md`](docs/acceptance-checklist.md)
 
 ## License
 
