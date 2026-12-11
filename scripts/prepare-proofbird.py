@@ -18,6 +18,7 @@ import argparse
 import hashlib
 import os
 from pathlib import Path
+import platform
 import shutil
 import tempfile
 import urllib.request
@@ -31,13 +32,43 @@ CHECKSUMS = {
     "model.onnx": "4c495ec456d66705bd8720ea1d3cb61641b80841bcde648ca0661014cc64dbf5",
     "model.per-tensor.onnx": "5526337897d5a46a24843f72044354441f78a0f183fecbb9e9bbcd3b40e64bf5",
 }
+RUNTIME_PINS = {
+    "x86_64-unknown-linux-gnu": {
+        "library": "libonnxruntime.so.1.32.0",
+        "sha256": "6c1585d1bbf45b0712ea4a21b705c5fcb4ba04ff2e30f1fbf81a49faf658638f",
+    },
+    # #40: sign `libonnxruntime.1.32.0.dylib` on macOS arm64, then fill
+    # `{"library": "libonnxruntime.1.32.0.dylib", "sha256": "..."}`.
+    "aarch64-apple-darwin": None,
+}
+
+
+def detect_target():
+    system = platform.system()
+    machine = platform.machine().lower()
+    if system == "Linux" and machine == "x86_64":
+        return "x86_64-unknown-linux-gnu"
+    if system == "Darwin" and machine in ("arm64", "aarch64"):
+        return "aarch64-apple-darwin"
+    raise SystemExit(f"No ONNX Runtime pin is configured for {system} {machine}")
+
+
+def resolve_runtime_pin(target):
+    if target not in RUNTIME_PINS:
+        raise SystemExit(f"No ONNX Runtime pin is configured for target {target}")
+    pin = RUNTIME_PINS[target]
+    if pin is None:
+        raise SystemExit(f"ONNX Runtime is not pinned for target {target} yet (see #40)")
+    return pin
+
+
+def file_sha256(path):
+    with path.open("rb") as source:
+        return hashlib.file_digest(source, "sha256").hexdigest()
 
 
 def verified(path, name):
-    if not path.is_file():
-        return False
-    with path.open("rb") as source:
-        return hashlib.file_digest(source, "sha256").hexdigest() == CHECKSUMS[name]
+    return path.is_file() and file_sha256(path) == CHECKSUMS[name]
 
 
 def stage(destination, write):
@@ -84,14 +115,25 @@ def main():
     os.environ["ORT_DISABLE_TELEMETRY"] = "1"
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runtime", action="store_true", help="print the CPU runtime library path")
+    parser.add_argument(
+        "--target",
+        help="target triple for --runtime (defaults to host platform)",
+    )
     args = parser.parse_args()
     if args.runtime:
+        target = args.target or detect_target()
+        pin = resolve_runtime_pin(target)
         import onnxruntime
 
         capi = Path(onnxruntime.__file__).resolve().parent / "capi"
-        library = capi / "libonnxruntime.so.1.32.0"
+        library = capi / pin["library"]
         if not library.is_file():
-            raise SystemExit("The Linux ONNX Runtime CPU library is missing")
+            raise SystemExit(f"The {target} ONNX Runtime CPU library is missing: {library}")
+        actual = file_sha256(library)
+        if actual != pin["sha256"]:
+            raise SystemExit(
+                f"SHA-256 mismatch for {library}: expected {pin['sha256']}, got {actual}"
+            )
         print(library)
     else:
         print(prepare())

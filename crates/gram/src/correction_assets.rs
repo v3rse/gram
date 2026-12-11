@@ -35,11 +35,44 @@ const WEIGHTS: Asset = Asset {
     size: 109_339_023,
     sha256: "5526337897d5a46a24843f72044354441f78a0f183fecbb9e9bbcd3b40e64bf5",
 };
-const RUNTIME: Asset = Asset {
-    name: "libonnxruntime.so.1.32.0",
-    size: 34_824_680,
-    sha256: "6c1585d1bbf45b0712ea4a21b705c5fcb4ba04ff2e30f1fbf81a49faf658638f",
-};
+
+struct TargetRuntimePin {
+    target: &'static str,
+    /// `None` until this target's ONNX Runtime library is signed and pinned.
+    runtime: Option<Asset>,
+}
+
+const TARGET_RUNTIMES: &[TargetRuntimePin] = &[
+    TargetRuntimePin {
+        target: "x86_64-unknown-linux-gnu",
+        runtime: Some(Asset {
+            name: "libonnxruntime.so.1.32.0",
+            size: 34_824_680,
+            sha256: "6c1585d1bbf45b0712ea4a21b705c5fcb4ba04ff2e30f1fbf81a49faf658638f",
+        }),
+    },
+    // #40: sign `libonnxruntime.1.32.0.dylib` on macOS arm64, then fill `name`, `size`, and `sha256`.
+    TargetRuntimePin {
+        target: "aarch64-apple-darwin",
+        runtime: None,
+    },
+];
+
+/// Returns the pinned ONNX Runtime library for `target`, failing closed when unpinned.
+pub fn runtime_for_target(target: &str) -> Result<Asset, String> {
+    match TARGET_RUNTIMES.iter().find(|entry| entry.target == target) {
+        Some(TargetRuntimePin {
+            runtime: Some(asset),
+            ..
+        }) => Ok(*asset),
+        Some(TargetRuntimePin { runtime: None, .. }) => Err(format!(
+            "Correction ONNX Runtime is not pinned for target {target} yet (see #40)"
+        )),
+        None => Err(format!(
+            "No Correction ONNX Runtime pin is configured for target {target}"
+        )),
+    }
+}
 
 pub(crate) type AssetStamp = Vec<Result<(u64, SystemTime), io::ErrorKind>>;
 
@@ -47,28 +80,37 @@ pub(crate) type AssetStamp = Vec<Result<(u64, SystemTime), io::ErrorKind>>;
 pub struct CorrectionAssets {
     model: PathBuf,
     runtime: PathBuf,
+    runtime_pin: Asset,
 }
 
 impl CorrectionAssets {
     pub fn for_installation() -> Result<Self, String> {
+        // Check target pin before touching environment paths so unpinned targets fail closed.
+        let _ = runtime_for_target(crate::release_key::BUILD_TARGET)?;
         let data = crate::host::paths::data_home()
             .ok_or("Cannot locate Correction assets: set HOME or XDG_DATA_HOME")?;
         let binary = env::current_exe()
             .map_err(|error| format!("Cannot locate the gram executable: {error}"))?;
         // On Linux current_exe resolves the install symlink to the running version.
-        let runtime = binary.with_file_name("lib").join(RUNTIME.name);
+        Self::for_target(crate::release_key::BUILD_TARGET, &data, &binary)
+    }
+
+    /// Resolve Correction asset paths for a specific target triple.
+    pub fn for_target(target: &str, data: &Path, binary: &Path) -> Result<Self, String> {
+        let runtime_pin = runtime_for_target(target)?;
         Ok(Self {
             model: data.join("gram/corrections/proofbird").join(REVISION),
-            runtime,
+            runtime: binary.with_file_name("lib").join(runtime_pin.name),
+            runtime_pin,
         })
     }
 
-    fn files(&self) -> impl Iterator<Item = (&'static Asset, PathBuf)> {
+    fn files(&self) -> impl Iterator<Item = (&Asset, PathBuf)> {
         METADATA
             .iter()
             .chain([&WEIGHTS])
             .map(|asset| (asset, self.model.join(asset.name)))
-            .chain([(&RUNTIME, self.runtime.clone())])
+            .chain([(&self.runtime_pin, self.runtime.clone())])
     }
 
     pub(crate) fn stamp(&self) -> AssetStamp {
@@ -94,7 +136,7 @@ impl CorrectionAssets {
     /// Provision the persistent model during installation. The verified release
     /// contains the derived int8 weights and the native runtime.
     pub fn install(&self, bundled_weights: &Path) -> Result<(), String> {
-        RUNTIME.verify(&self.runtime)?;
+        self.runtime_pin.verify(&self.runtime)?;
         fs::create_dir_all(&self.model)
             .map_err(|error| format!("Cannot create {}: {error}", self.model.display()))?;
         WEIGHTS.install(&self.model, |file| {
@@ -122,7 +164,7 @@ impl CorrectionAssets {
         bundled_weights: Option<&Path>,
         mut fetch: impl FnMut(&Asset, &File) -> io::Result<()>,
     ) -> Result<(), String> {
-        RUNTIME.verify(&self.runtime)?;
+        self.runtime_pin.verify(&self.runtime)?;
         let weights_dest = self.model.join(WEIGHTS.name);
         if WEIGHTS.verify(&weights_dest).is_err() {
             let Some(bundled) = bundled_weights.filter(|path| WEIGHTS.verify(path).is_ok()) else {
@@ -161,10 +203,12 @@ impl CorrectionAssets {
     }
 }
 
-struct Asset {
-    name: &'static str,
-    size: u64,
-    sha256: &'static str,
+/// One pinned file expected on disk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Asset {
+    pub name: &'static str,
+    pub size: u64,
+    pub sha256: &'static str,
 }
 
 impl Asset {
@@ -247,12 +291,63 @@ impl Asset {
 mod tests {
     use super::*;
 
+    fn linux_pin() -> Asset {
+        runtime_for_target("x86_64-unknown-linux-gnu").unwrap()
+    }
+
+    #[test]
+    fn runtime_pin_resolves_for_linux_and_fails_closed_for_unpinned_targets() {
+        let linux = runtime_for_target("x86_64-unknown-linux-gnu").unwrap();
+        assert_eq!(linux.name, "libonnxruntime.so.1.32.0");
+        assert_eq!(linux.size, 34_824_680);
+
+        let macos = runtime_for_target("aarch64-apple-darwin")
+            .expect_err("unpinned macOS target must fail closed");
+        assert!(macos.contains("aarch64-apple-darwin"), "{macos}");
+        assert!(macos.contains("#40"), "{macos}");
+
+        let unknown = runtime_for_target("riscv64gc-unknown-linux-gnu")
+            .expect_err("unknown target must fail closed");
+        assert!(unknown.contains("riscv64gc-unknown-linux-gnu"), "{unknown}");
+    }
+
+    #[test]
+    fn for_target_rejects_unpinned_targets_before_touching_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let bin = dir.path().join("bin/gram");
+
+        let linux = CorrectionAssets::for_target("x86_64-unknown-linux-gnu", &data, &bin).unwrap();
+        assert_eq!(
+            linux.runtime,
+            dir.path().join("bin/lib/libonnxruntime.so.1.32.0")
+        );
+
+        let err = CorrectionAssets::for_target("aarch64-apple-darwin", &data, &bin)
+            .err()
+            .expect("unpinned macOS target must fail");
+        assert!(err.contains("aarch64-apple-darwin"), "{err}");
+        assert!(!data.exists());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn for_installation_fails_closed_on_unpinned_macos() {
+        let err = CorrectionAssets::for_installation()
+            .err()
+            .expect("unpinned macOS build must fail closed");
+        assert!(err.contains("aarch64-apple-darwin"), "{err}");
+        assert!(err.contains("#40"), "{err}");
+    }
+
     #[test]
     fn asset_stamp_changes_with_file_size_or_modification_time() {
         let dir = tempfile::tempdir().unwrap();
+        let runtime_pin = linux_pin();
         let assets = CorrectionAssets {
             model: dir.path().to_owned(),
-            runtime: dir.path().join(RUNTIME.name),
+            runtime: dir.path().join(runtime_pin.name),
+            runtime_pin,
         };
         for (_, path) in assets.files() {
             fs::write(path, b"fixture").unwrap();
@@ -278,9 +373,11 @@ mod tests {
     #[test]
     fn repair_fails_when_runtime_or_weights_cannot_be_verified() {
         let dir = tempfile::tempdir().unwrap();
+        let runtime_pin = linux_pin();
         let assets = CorrectionAssets {
             model: dir.path().join("model"),
             runtime: dir.path().join("missing-runtime.so"),
+            runtime_pin,
         };
         let err = assets
             .repair_with(None, |_, _| Ok(()))
@@ -292,6 +389,7 @@ mod tests {
         let assets = CorrectionAssets {
             model: dir.path().join("model"),
             runtime,
+            runtime_pin,
         };
         let err = assets
             .repair_with(None, |_, _| Ok(()))
