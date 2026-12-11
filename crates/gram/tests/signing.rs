@@ -3,9 +3,12 @@
 
 #![cfg(target_os = "linux")]
 
+#[path = "../../test-support/executable.rs"]
+mod executable;
+
+use executable::write_executable;
 use std::{
     fs,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Command, Output},
     sync::atomic::{AtomicU64, Ordering},
@@ -213,15 +216,13 @@ fn bundle_with_stub_gram(dir: &Path, public: &Path) -> PathBuf {
     let tree = dir.join("stub-pack/gram-0.7.1");
     fs::create_dir_all(&tree).unwrap();
     let stub = tree.join("gram");
-    fs::write(
+    write_executable(
         &stub,
-        format!(
+        &format!(
             "#!/bin/sh\n[ \"$1\" = verify-signature ] || exit 2\nopenssl pkeyutl -verify -pubin -inkey {} -rawin -in \"$2\" -sigfile \"$3\" >/dev/null 2>&1\n",
             public.display()
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let bundle = dir.join("stub.tar.gz");
     assert!(
         Command::new("tar")
