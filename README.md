@@ -22,7 +22,7 @@ The three global shortcuts (Fix, Review and Rewrite) default to the keys shown a
 | Platform | Status | What works |
 | --- | --- | --- |
 | Linux x86-64, Wayland (Omarchy / Hyprland) | Supported | AT-SPI2 Text access, Chromium/Electron handling, fcitx5 key capture, D-Bus control, tray icon, PipeWire sounds |
-| macOS 14+ on Apple Silicon | Build and test only | `gram version`, `gram target`, `gram licenses`, `gram verify-signature`, and `gram mute`. `gram trigger` and `gram settings` reach a daemon over its control socket, but `gram daemon` cannot start yet. It and `setup`, `doctor`, `report`, `reset` and `install-correction-assets` exit with an unsupported-operation error. |
+| macOS 14+ on Apple Silicon | Build and test only | `gram version`, `gram target`, `gram licenses`, `gram verify-signature`, and `gram mute`. `gram-macos` implements focus, app identity, secure-field detection, UTF-16 offsets, and Accessibility text read; `gram trigger` and `gram settings` reach a daemon over its control socket, but `gram daemon` cannot start yet (waiting on writes, geometry, Metal overlays, and shortcuts). It and `setup`, `doctor`, `report`, `reset` and `install-correction-assets` exit with an unsupported-operation error. |
 
 On Linux, the tray shows a filled Pixel Orb when active, a hollow orb when sounds are muted, and an exclamation point beside the orb when gram needs setup.
 
@@ -123,7 +123,7 @@ crates/
 ├── gram/           # CLI and daemon (src/bin/gram), cfg-selected host seam (src/host), config watcher, providers (local llama-server, OpenAI, Anthropic, OpenCode), setup & report
 ├── gram-core/      # Platform-free state machine, CorrectionPipeline, Protected text guards, Review/Rewrite/Always-on logic, PlatformAdapter trait
 ├── gram-linux/     # Linux PlatformAdapter: AT-SPI2 Text access, Chromium/Electron support, dynamic app launcher setup, Hyprland geometry, fcitx5 D-Bus bridge, keyring, setup
-├── gram-macos/     # Offline macOS PlatformAdapter stub
+├── gram-macos/     # Offline macOS PlatformAdapter: NSWorkspace app identity, AXUIElement focus/read, secure-field guards, UTF-16 offsets (writes/geometry/shortcuts pending)
 ├── gram-shell/     # Rune field-edge surfaces (status orb, Review/Rewrite/change cards) and Settings window
 └── gram-spelling/  # Harper spelling and bundled word-frequency data
 addon/              # Thin C++17 fcitx5 module that reports focused input context and catches requested keys over D-Bus
