@@ -98,7 +98,7 @@
   - **No panel.** The tray runs in its own task and D-Bus connection. With no panel it waits for one, and it registers again after a panel restarts. If it cannot start, the daemon logs `step=tray result=failed` and carries on.
   - **Quit** ends the command loop, so the daemon exits with success. `gram.service` uses `Restart=on-failure`, so gram stays stopped until the next login, `gram settings` (including the launcher entry), or `systemctl --user start gram`.
   - **Icons.** `TrayIcon::name` picks the active, muted or needs-setup Pixel Orb (`gram.tray-symbolic`, `gram.tray-muted-symbolic`, `gram.tray-needs-setup-symbolic`). Waybar loads the symbolic SVG and paints it in the bar's foreground colour. Omarchy's Quickshell bar paints its foreground through the icon's alpha. The tray also advertises the release bundle's icon directory so panels that use it can find new icons after an in-app update. No name starts with `gram-`, because Qt falls back from a missed name to `gram`, the app icon; the bundle keeps extensionless copies for Quickshell's file fallback. See [the icon notes](../assets/icon/README.md#tray-icon-names-and-qt-panels).
-- The macOS build compiles `gram-macos`, the shared crates and every portable module of `crates/gram`, including the daemon and the CLI. `MacPlatform::connect` and `Desktop::connect` work on macOS, and `trigger`, `settings` and `mute` use the control socket. `gram daemon` still stops at `host::desktop::supported` until a smoke test shows it starting and answering the CLI on macOS. [ADR 0006](adr/0006-macos-platform-adapter.md)
+- The macOS build compiles `gram-macos`, the shared crates and every portable module of `crates/gram`, including the daemon and the CLI. `MacPlatform::connect` and `Desktop::connect` work on macOS, `gram daemon` starts and answers `trigger`, `settings` and `mute` over the control socket (`macos_daemon` smoke test), and `SIGTERM`/`SIGINT` shut it down cleanly while `setup`, `doctor`, `report`, `reset` and `install-correction-assets` stay refused at `host::desktop::supported`. [ADR 0006](adr/0006-macos-platform-adapter.md)
 - Owns runtime integrations:
   - `config.rs`: Portable. Parses, validates and saves `config.toml`, and reloads it when `host/watch` reports a change, including changes to `[hotkeys]`.
   - `reset.rs`: `gram reset`, which removes `[hotkeys]` after consent.
@@ -185,7 +185,7 @@ When gram is installed via a system package (such as `packaging/arch/PKGBUILD`),
 
 ### macOS
 
-The host module resolves these paths for the future native daemon.
+The host module resolves these paths for the native daemon.
 
 | Path | Purpose |
 | --- | --- |

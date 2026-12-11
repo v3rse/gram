@@ -7,7 +7,7 @@
 | File | `$XDG_CONFIG_HOME/gram/config.toml` if `XDG_CONFIG_HOME` is an absolute path, else `~/.config/gram/config.toml` | `~/.config/gram/config.toml`. `XDG_CONFIG_HOME` is ignored |
 | File events | inotify, after a finished write or rename | FSEvents, after the folder is quiet for 100 ms (1 s at most) |
 
-The macOS build has no daemon yet. Its config loading and watcher are built and tested, ready for it.
+The macOS daemon uses the same live config loading and FSEvents folder watcher.
 
 For every user-visible default, timer, timeout, and whether each setting tunes live here or needs a rebuild, see [defaults-inventory.md](defaults-inventory.md).
 
@@ -126,7 +126,7 @@ The recorder only sees keys that reach the Settings window. It cannot see a chor
 
 Each row says whether your system uses the shortcut: "Active on your system.", "Your system still has … bound.", or "Not set up on your system." If Hyprland does not answer, each row says gram cannot check, and Apply is hidden until it answers.
 
-On macOS, restart gram to register saved shortcuts. If a row still says "Not set up on your system.", choose another chord. The macOS daemon stays disabled until the rest of the focus and geometry work lands.
+On macOS, restart gram to register saved shortcuts. If a row still says "Not set up on your system.", choose another chord.
 
 **Apply to Hyprland** appears when a saved shortcut is not live yet. It rewrites gram's own `~/.config/hypr/gram.lua` and reloads Hyprland (`hyprctl reload`). The click is your consent. gram never edits your own files, such as `hyprland.lua`. Apply refuses, and changes nothing, when:
 
