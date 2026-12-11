@@ -22,7 +22,7 @@ The three global shortcuts (Fix, Review and Rewrite) default to the keys shown a
 | Platform | Status | What works |
 | --- | --- | --- |
 | Linux x86-64, Wayland (Omarchy / Hyprland) | Supported | AT-SPI2 Text access, Chromium/Electron handling, fcitx5 key capture, D-Bus control, tray icon, PipeWire sounds |
-| macOS 14+ on Apple Silicon | Build, test, and dev bundle | `gram version`, `gram target`, `gram licenses`, `gram verify-signature`, and `gram mute`. `scripts/mac-dev.sh` packages and signs `gram.app` (`io.github.v3rse.gram`), and CI uploads an unsigned dev `.dmg`. `gram-macos` implements focus, app identity, secure-field detection, UTF-16 offsets, Accessibility text read, and guarded replace ([`docs/macos-writes.md`](docs/macos-writes.md)); `gram trigger` and `gram settings` reach a daemon over its control socket, but `gram daemon` cannot start yet (waiting on geometry and shortcuts). It and `setup`, `doctor`, `report`, `reset` and `install-correction-assets` exit with an unsupported-operation error. |
+| macOS 14+ on Apple Silicon | Build, test, and dev bundle | `gram version`, `gram target`, `gram licenses`, `gram verify-signature`, and `gram mute`. `scripts/mac-dev.sh` packages and signs `gram.app` (`io.github.v3rse.gram`), and CI uploads an unsigned dev `.dmg`. `gram-macos` implements focus, app identity, secure-field detection, UTF-16 offsets, Accessibility text read, guarded replace ([`docs/macos-writes.md`](docs/macos-writes.md)), field geometry across displays, the notice anchor, and the focus watch; `gram trigger` and `gram settings` reach a daemon over its control socket, but `gram daemon` cannot start yet (waiting on shortcuts). It and `setup`, `doctor`, `report`, `reset` and `install-correction-assets` exit with an unsupported-operation error. |
 
 On Linux, the tray shows a filled Pixel Orb when active, a hollow orb when sounds are muted, and an exclamation point beside the orb when gram needs setup.
 
@@ -127,7 +127,7 @@ crates/
 ├── gram/           # CLI and daemon (src/bin/gram), cfg-selected host seam (src/host), config watcher, providers (local llama-server, OpenAI, Anthropic, OpenCode), setup & report
 ├── gram-core/      # Platform-free state machine, CorrectionPipeline, Protected text guards, Review/Rewrite/Always-on logic, PlatformAdapter trait
 ├── gram-linux/     # Linux PlatformAdapter: AT-SPI2 Text access, Chromium/Electron support, dynamic app launcher setup, Hyprland geometry, fcitx5 D-Bus bridge, keyring, setup
-├── gram-macos/     # macOS PlatformAdapter: NSWorkspace app identity, AXUIElement focus/read/guarded replace, secure-field guards, UTF-16 offsets, Keychain/file secrets, SMAppService login item (geometry/shortcuts pending)
+├── gram-macos/     # macOS PlatformAdapter: NSWorkspace app identity, AXUIElement focus/read/guarded replace, secure-field guards, UTF-16 offsets, geometry/work areas, AXObserver focus watch, Keychain/file secrets, SMAppService login item (shortcuts pending)
 ├── gram-shell/     # Rune field-edge surfaces (status orb, Review/Rewrite/change cards) and Settings window
 └── gram-spelling/  # Harper spelling and bundled word-frequency data
 addon/              # Thin C++17 fcitx5 module that reports focused input context and catches requested keys over D-Bus
