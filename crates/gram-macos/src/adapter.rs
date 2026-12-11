@@ -1,9 +1,10 @@
-//! Platform-independent macOS Accessibility focus, identity, secure-field, and text-read
-//! logic behind the [`AxBackend`] seam.
+//! Platform-independent macOS Accessibility focus, identity, secure-field, text-read,
+//! and guarded-replace logic behind the [`AxBackend`] seam.
 //!
 //! Keeping this logic independent of Apple's frameworks lets every privacy invariant,
-//! role/subrole classification rule, ancestry check, and UTF-16 selection projection run
-//! in unit tests on both Linux and macOS CI without requiring an Accessibility grant.
+//! role/subrole classification rule, ancestry check, UTF-16 selection projection, and
+//! guarded write / partial-apply / undo rule run in unit tests on both Linux and macOS CI
+//! without requiring an Accessibility grant.
 
 use std::sync::{
     Mutex,
@@ -13,12 +14,12 @@ use std::sync::{
 use gram_core::{
     app_ids_match,
     platform::{
-        AppIdentity, FieldId, FieldIdentity, Focus, FocusedField, PlatformError, PlatformResult,
-        TextSnapshot,
+        AppIdentity, FieldId, FieldIdentity, Focus, FocusedField, GuardedReplace, PlatformError,
+        PlatformResult, ReplaceOutcome, TextSnapshot,
     },
 };
 
-use crate::offsets;
+use crate::{offsets, write};
 
 /// Maximum `AXParent` hops before failing closed on malformed or cyclic trees.
 pub const MAX_ANCESTRY_DEPTH: usize = 128;
@@ -97,11 +98,20 @@ pub trait AxBackend: Send + Sync {
     fn parent(&self, element: &Self::Element) -> AttrResult<Self::Element>;
     fn enabled(&self, element: &Self::Element) -> AttrResult<bool>;
     fn is_value_settable(&self, element: &Self::Element) -> AttrResult<bool>;
+    fn is_selected_text_range_settable(&self, element: &Self::Element) -> AttrResult<bool>;
+    fn is_selected_text_settable(&self, element: &Self::Element) -> AttrResult<bool>;
 
     /// Content attribute reads — must ONLY be called after proving focus, non-secure
     /// ancestry, and editability.
     fn value_string(&self, element: &Self::Element) -> AttrResult<String>;
     fn selected_text_range(&self, element: &Self::Element) -> AttrResult<Utf16Range>;
+
+    /// Content and selection writes — must ONLY be called after proving focus, non-secure
+    /// ancestry, editability, and snapshot/guard match.
+    fn set_selected_text_range(&self, element: &Self::Element, range: Utf16Range)
+    -> AttrResult<()>;
+    fn set_selected_text(&self, element: &Self::Element, text: &str) -> AttrResult<()>;
+    fn set_value_string(&self, element: &Self::Element, text: &str) -> AttrResult<()>;
 }
 
 /// True when `role` or `subrole` identifies a password or secure input field.
@@ -122,6 +132,11 @@ pub fn is_text_input_role(role: &str) -> bool {
         || trimmed.eq_ignore_ascii_case("AXTextArea")
         || trimmed.eq_ignore_ascii_case("AXComboBox")
         || trimmed.eq_ignore_ascii_case("AXSearchField")
+}
+
+/// True when `role` is a multiline macOS text area (`AXTextArea`).
+pub fn is_multiline_role(role: &str) -> bool {
+    role.trim().eq_ignore_ascii_case("AXTextArea")
 }
 
 /// Build an [`AppIdentity`] from macOS `NSRunningApplication` metadata.
@@ -184,8 +199,16 @@ pub fn classify_element<B: AxBackend>(
     element: &B::Element,
     expected_pid: i32,
 ) -> PlatformResult<ElementClass> {
+    classify_element_detail(backend, element, expected_pid).map(|(class, _)| class)
+}
+
+fn classify_element_detail<B: AxBackend>(
+    backend: &B,
+    element: &B::Element,
+    expected_pid: i32,
+) -> PlatformResult<(ElementClass, bool)> {
     if backend.is_secure_input_enabled() {
-        return Ok(ElementClass::Secure);
+        return Ok((ElementClass::Secure, false));
     }
     match backend.element_pid(element) {
         AttrResult::Value(pid) if pid == expected_pid => {}
@@ -205,10 +228,10 @@ pub fn classify_element<B: AxBackend>(
         AttrResult::Denied | AttrResult::Error => return Err(PlatformError::AccessDenied),
     };
     if is_secure_role_or_subrole(&role, subrole.as_deref()) {
-        return Ok(ElementClass::Secure);
+        return Ok((ElementClass::Secure, false));
     }
     if role.trim().eq_ignore_ascii_case("AXApplication") {
-        return Ok(ElementClass::NotEditable);
+        return Ok((ElementClass::NotEditable, false));
     }
 
     // Walk AXParent up to AXApplication to detect secure ancestors (for example, AppKit's
@@ -249,7 +272,7 @@ pub fn classify_element<B: AxBackend>(
             AttrResult::Denied | AttrResult::Error => return Err(PlatformError::AccessDenied),
         };
         if is_secure_role_or_subrole(&parent_role, parent_subrole.as_deref()) {
-            return Ok(ElementClass::Secure);
+            return Ok((ElementClass::Secure, false));
         }
         if parent_role.trim().eq_ignore_ascii_case("AXApplication") {
             reached_top = true;
@@ -263,28 +286,33 @@ pub fn classify_element<B: AxBackend>(
     }
 
     if !is_text_input_role(&role) {
-        return Ok(ElementClass::NotEditable);
+        return Ok((ElementClass::NotEditable, false));
     }
     match backend.enabled(element) {
-        AttrResult::Value(false) => return Ok(ElementClass::NotEditable),
+        AttrResult::Value(false) => return Ok((ElementClass::NotEditable, false)),
         AttrResult::Value(true) | AttrResult::Missing => {}
         AttrResult::Denied | AttrResult::Error => return Err(PlatformError::AccessDenied),
     }
     match backend.is_value_settable(element) {
-        AttrResult::Value(true) => Ok(ElementClass::Editable),
-        AttrResult::Value(false) | AttrResult::Missing => Ok(ElementClass::NotEditable),
+        AttrResult::Value(true) => Ok((ElementClass::Editable, is_multiline_role(&role))),
+        AttrResult::Value(false) | AttrResult::Missing => Ok((ElementClass::NotEditable, false)),
         AttrResult::Denied | AttrResult::Error => Err(PlatformError::AccessDenied),
     }
 }
 
 #[derive(Clone)]
-struct Target<E> {
-    id: FieldId,
-    pid: i32,
-    app: AppIdentity,
+pub(crate) struct Target<E> {
+    pub(crate) id: FieldId,
+    pub(crate) pid: i32,
+    pub(crate) app: AppIdentity,
     /// `None` when focus was blocked by OS-level Secure Event Input before querying AX.
-    element: Option<E>,
-    is_password: bool,
+    pub(crate) element: Option<E>,
+    pub(crate) is_password: bool,
+}
+
+pub(crate) struct VerifiedTarget<'a, E> {
+    pub(crate) element: &'a E,
+    pub(crate) multiline: bool,
 }
 
 /// Core state machine for macOS focus, app identity, and guarded text reads.
@@ -312,7 +340,7 @@ impl<B: AxBackend> MacAdapter<B> {
         FieldId(format!("ax:{pid}:{generation}"))
     }
 
-    fn target_for(&self, field: &FieldId) -> PlatformResult<Target<B::Element>> {
+    pub(crate) fn target_for(&self, field: &FieldId) -> PlatformResult<Target<B::Element>> {
         self.target
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -446,10 +474,10 @@ impl<B: AxBackend> MacAdapter<B> {
         }))
     }
 
-    fn verify_readable<'a>(
+    pub(crate) fn verify_writable<'a>(
         &self,
         target: &'a Target<B::Element>,
-    ) -> PlatformResult<&'a B::Element> {
+    ) -> PlatformResult<VerifiedTarget<'a, B::Element>> {
         if target.is_password {
             return Err(PlatformError::AccessDenied);
         }
@@ -478,11 +506,19 @@ impl<B: AxBackend> MacAdapter<B> {
         if !self.backend.elements_equal(&focused, element) {
             return Err(PlatformError::Changed);
         }
-        match classify_element(&self.backend, element, target.pid)? {
-            ElementClass::Editable => Ok(element),
-            ElementClass::Secure => Err(PlatformError::AccessDenied),
-            ElementClass::NotEditable => Err(PlatformError::Changed),
+        match classify_element_detail(&self.backend, element, target.pid)? {
+            (ElementClass::Editable, multiline) => Ok(VerifiedTarget { element, multiline }),
+            (ElementClass::Secure, _) => Err(PlatformError::AccessDenied),
+            (ElementClass::NotEditable, _) => Err(PlatformError::Changed),
         }
+    }
+
+    fn verify_readable<'a>(
+        &self,
+        target: &'a Target<B::Element>,
+    ) -> PlatformResult<&'a B::Element> {
+        self.verify_writable(target)
+            .map(|verified| verified.element)
     }
 
     /// Read text and selection for `field` only while it remains focused, editable, and
@@ -519,6 +555,13 @@ impl<B: AxBackend> MacAdapter<B> {
             truncated: false,
         })
     }
+
+    /// Apply a guarded batch of Corrections to `request.field` via `AXSelectedTextRange` +
+    /// `AXSelectedText`, falling back to `AXValue` only before any edit has landed and only
+    /// when no embedded-object placeholders (`U+FFFC`) are present.
+    pub fn replace(&self, request: GuardedReplace<'_>) -> PlatformResult<ReplaceOutcome> {
+        write::replace(self, request)
+    }
 }
 
 #[cfg(test)]
@@ -539,8 +582,13 @@ mod tests {
         Parent(u64),
         Enabled(u64),
         IsValueSettable(u64),
+        IsSelectedTextRangeSettable(u64),
+        IsSelectedTextSettable(u64),
         ValueString(u64),
         SelectedTextRange(u64),
+        SetSelectedTextRange(u64, Utf16Range),
+        SetSelectedText(u64),
+        SetValueString(u64),
     }
 
     impl AxCall {
@@ -746,6 +794,22 @@ mod tests {
                 .map_or(AttrResult::Error, |n| n.value_settable.clone())
         }
 
+        fn is_selected_text_range_settable(&self, element: &u64) -> AttrResult<bool> {
+            let mut s = self.state();
+            s.calls.push(AxCall::IsSelectedTextRangeSettable(*element));
+            s.nodes
+                .get(element)
+                .map_or(AttrResult::Error, |n| n.value_settable.clone())
+        }
+
+        fn is_selected_text_settable(&self, element: &u64) -> AttrResult<bool> {
+            let mut s = self.state();
+            s.calls.push(AxCall::IsSelectedTextSettable(*element));
+            s.nodes
+                .get(element)
+                .map_or(AttrResult::Error, |n| n.value_settable.clone())
+        }
+
         fn value_string(&self, element: &u64) -> AttrResult<String> {
             let mut s = self.state();
             s.calls.push(AxCall::ValueString(*element));
@@ -765,6 +829,58 @@ mod tests {
             s.nodes
                 .get(element)
                 .map_or(AttrResult::Error, |n| n.selection.clone())
+        }
+
+        fn set_selected_text_range(&self, element: &u64, range: Utf16Range) -> AttrResult<()> {
+            let mut s = self.state();
+            s.calls.push(AxCall::SetSelectedTextRange(*element, range));
+            match s.nodes.get_mut(element) {
+                Some(n) => {
+                    n.selection = AttrResult::Value(range);
+                    AttrResult::Value(())
+                }
+                None => AttrResult::Error,
+            }
+        }
+
+        fn set_selected_text(&self, element: &u64, text: &str) -> AttrResult<()> {
+            let mut s = self.state();
+            s.calls.push(AxCall::SetSelectedText(*element));
+            let Some(n) = s.nodes.get_mut(element) else {
+                return AttrResult::Error;
+            };
+            let (AttrResult::Value(current), AttrResult::Value(sel)) = (&n.value, &n.selection)
+            else {
+                return AttrResult::Error;
+            };
+            let Ok(bytes) = offsets::cf_range_to_bytes(current, sel.location, sel.length) else {
+                return AttrResult::Error;
+            };
+            let mut next = current.clone();
+            next.replace_range(bytes, text);
+            let new_loc = sel.location + offsets::utf16_len(text) as isize;
+            n.value = AttrResult::Value(next);
+            n.selection = AttrResult::Value(Utf16Range {
+                location: new_loc,
+                length: 0,
+            });
+            AttrResult::Value(())
+        }
+
+        fn set_value_string(&self, element: &u64, text: &str) -> AttrResult<()> {
+            let mut s = self.state();
+            s.calls.push(AxCall::SetValueString(*element));
+            match s.nodes.get_mut(element) {
+                Some(n) => {
+                    n.value = AttrResult::Value(text.to_owned());
+                    n.selection = AttrResult::Value(Utf16Range {
+                        location: 0,
+                        length: 0,
+                    });
+                    AttrResult::Value(())
+                }
+                None => AttrResult::Error,
+            }
         }
     }
 

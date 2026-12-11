@@ -50,6 +50,12 @@ unsafe extern "C" {
         attribute: *const CFString,
         settable: *mut u8,
     ) -> AXError;
+    fn AXUIElementSetAttributeValue(
+        element: *const CFType,
+        attribute: *const CFString,
+        value: *const CFType,
+    ) -> AXError;
+    fn AXValueCreate(value_type: AXValueType, value_ptr: *const c_void) -> *mut CFType;
     fn AXValueGetTypeID() -> CFTypeID;
     fn AXValueGetType(value: *const CFType) -> AXValueType;
     fn AXValueGetValue(value: *const CFType, value_type: AXValueType, value_ptr: *mut c_void)
@@ -127,6 +133,50 @@ impl AxElement {
                 // `CFRetained::from_raw` takes ownership and calls `CFRelease` on drop.
                 AttrResult::Value(unsafe { CFRetained::from_raw(nn) })
             }
+            K_AX_ERROR_API_DISABLED => AttrResult::Denied,
+            K_AX_ERROR_NO_VALUE | K_AX_ERROR_ATTRIBUTE_UNSUPPORTED | K_AX_ERROR_NOT_IMPLEMENTED => {
+                AttrResult::Missing
+            }
+            _ => AttrResult::Error,
+        }
+    }
+    fn is_attribute_settable(&self, name: &'static str) -> AttrResult<bool> {
+        let attr = CFString::from_static_str(name);
+        let mut settable: u8 = 0;
+        // SAFETY: `self.as_ptr()` is a valid retained `AXUIElementRef`, `attr` stays
+        // alive across the call, and `&mut settable` is a valid writable `Boolean` out-pointer.
+        let err = unsafe {
+            AXUIElementIsAttributeSettable(
+                self.as_ptr(),
+                CFRetained::as_ptr(&attr).as_ptr(),
+                &mut settable,
+            )
+        };
+        match err {
+            K_AX_ERROR_SUCCESS => AttrResult::Value(settable != 0),
+            K_AX_ERROR_API_DISABLED => AttrResult::Denied,
+            K_AX_ERROR_NO_VALUE | K_AX_ERROR_ATTRIBUTE_UNSUPPORTED | K_AX_ERROR_NOT_IMPLEMENTED => {
+                AttrResult::Missing
+            }
+            _ => AttrResult::Error,
+        }
+    }
+
+    fn set_attribute(&self, name: &'static str, value: &CFType) -> AttrResult<()> {
+        let attr = CFString::from_static_str(name);
+        // SAFETY: `self.as_ptr()` is a valid retained `AXUIElementRef`, `attr` stays alive
+        // for the entire call, and `value` is a valid borrowed `CFTypeRef`. Per Apple's
+        // CoreFoundation ownership rules, `AXUIElementSetAttributeValue` does not take
+        // ownership of any argument.
+        let err = unsafe {
+            AXUIElementSetAttributeValue(
+                self.as_ptr(),
+                CFRetained::as_ptr(&attr).as_ptr(),
+                ptr::from_ref(value),
+            )
+        };
+        match err {
+            K_AX_ERROR_SUCCESS => AttrResult::Value(()),
             K_AX_ERROR_API_DISABLED => AttrResult::Denied,
             K_AX_ERROR_NO_VALUE | K_AX_ERROR_ATTRIBUTE_UNSUPPORTED | K_AX_ERROR_NOT_IMPLEMENTED => {
                 AttrResult::Missing
@@ -284,25 +334,15 @@ impl AxBackend for SysBackend {
     }
 
     fn is_value_settable(&self, element: &AxElement) -> AttrResult<bool> {
-        let attr = CFString::from_static_str("AXValue");
-        let mut settable: u8 = 0;
-        // SAFETY: `element.as_ptr()` is a valid retained `AXUIElementRef`, `attr` stays
-        // alive across the call, and `&mut settable` is a valid writable `Boolean` out-pointer.
-        let err = unsafe {
-            AXUIElementIsAttributeSettable(
-                element.as_ptr(),
-                CFRetained::as_ptr(&attr).as_ptr(),
-                &mut settable,
-            )
-        };
-        match err {
-            K_AX_ERROR_SUCCESS => AttrResult::Value(settable != 0),
-            K_AX_ERROR_API_DISABLED => AttrResult::Denied,
-            K_AX_ERROR_NO_VALUE | K_AX_ERROR_ATTRIBUTE_UNSUPPORTED | K_AX_ERROR_NOT_IMPLEMENTED => {
-                AttrResult::Missing
-            }
-            _ => AttrResult::Error,
-        }
+        element.is_attribute_settable("AXValue")
+    }
+
+    fn is_selected_text_range_settable(&self, element: &AxElement) -> AttrResult<bool> {
+        element.is_attribute_settable("AXSelectedTextRange")
+    }
+
+    fn is_selected_text_settable(&self, element: &AxElement) -> AttrResult<bool> {
+        element.is_attribute_settable("AXSelectedText")
     }
 
     fn value_string(&self, element: &AxElement) -> AttrResult<String> {
@@ -356,5 +396,44 @@ impl AxBackend for SysBackend {
             AttrResult::Denied => AttrResult::Denied,
             AttrResult::Error => AttrResult::Error,
         }
+    }
+
+    fn set_selected_text_range(&self, element: &AxElement, range: Utf16Range) -> AttrResult<()> {
+        if range.location < 0
+            || range.length < 0
+            || range.location.checked_add(range.length).is_none()
+        {
+            return AttrResult::Error;
+        }
+        let cf_range = CFRange {
+            location: range.location,
+            length: range.length,
+        };
+        // SAFETY: `AXValueCreate` reads `sizeof(CFRange)` bytes from `&cf_range` for
+        // `kAXValueTypeCFRange` and follows the CoreFoundation Create rule, returning a +1
+        // owned `AXValueRef` (or null on allocation failure).
+        let raw = unsafe {
+            AXValueCreate(
+                K_AX_VALUE_TYPE_CF_RANGE,
+                ptr::from_ref(&cf_range).cast::<c_void>(),
+            )
+        };
+        let Some(nn) = NonNull::new(raw) else {
+            return AttrResult::Error;
+        };
+        // SAFETY: `nn` is non-null and owned with +1 retain count from `AXValueCreate`;
+        // `CFRetained::from_raw` takes ownership and releases it with `CFRelease` on drop.
+        let ax_value = unsafe { CFRetained::from_raw(nn) };
+        element.set_attribute("AXSelectedTextRange", &ax_value)
+    }
+
+    fn set_selected_text(&self, element: &AxElement, text: &str) -> AttrResult<()> {
+        let value = CFString::from_str(text);
+        element.set_attribute("AXSelectedText", value.as_ref())
+    }
+
+    fn set_value_string(&self, element: &AxElement, text: &str) -> AttrResult<()> {
+        let value = CFString::from_str(text);
+        element.set_attribute("AXValue", value.as_ref())
     }
 }
