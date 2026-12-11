@@ -1,9 +1,11 @@
 //! The macOS desktop. Control requests use a private Unix socket. `MacPlatform::connect`
-//! provides focus, app identity, secure-field detection, text read, and guarded replace;
-//! `gram daemon` stays refused until a macOS daemon smoke test lands (ADR 0006).
+//! provides focus, app identity, secure-field detection, text read, guarded replace, field
+//! geometry, notice anchor, focus watch, Keychain/file secrets, login items, and Undo capture;
+//! `gram daemon` serves those requests and shuts down cleanly on `SIGTERM`/`SIGINT` (ADR 0006).
 
 use std::{
     ffi::OsString,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 
@@ -75,8 +77,7 @@ impl SetupPage {
 }
 
 /// The commands that need a native piece that is not built yet.
-const UNFINISHED: [&str; 6] = [
-    "daemon",
+const UNFINISHED: [&str; 5] = [
     "setup",
     "doctor",
     "report",
@@ -95,8 +96,66 @@ pub fn supported(args: &[OsString]) -> Result<(), String> {
     }
 }
 
+fn daemon_program() -> Option<PathBuf> {
+    std::env::var_os("GRAM_DAEMON")
+        .map(PathBuf::from)
+        .filter(|path| !path.as_os_str().is_empty())
+        .or_else(|| std::env::current_exe().ok())
+}
+
+pub(super) fn spawn_daemon_program(program: &Path) -> bool {
+    use std::os::unix::process::CommandExt;
+
+    let mut command = std::process::Command::new(program);
+    command
+        .arg("daemon")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    // Detach into a new session so the daemon outlives the CLI command that started it.
+    // SAFETY: `setsid` is async-signal-safe and takes no arguments.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    command.spawn().is_ok()
+}
+
+/// Starts `gram daemon` in the background, for `gram settings` when gram is not running.
 pub async fn start_daemon() -> bool {
-    false
+    let Some(program) = daemon_program() else {
+        return false;
+    };
+    tokio::task::spawn_blocking(move || spawn_daemon_program(&program))
+        .await
+        .ok()
+        .is_some_and(|started| started)
+}
+
+/// Completes when the daemon receives `SIGTERM` or `SIGINT`.
+pub async fn wait_for_shutdown() {
+    use tokio::signal::unix::{SignalKind, signal};
+
+    let mut term = signal(SignalKind::terminate()).ok();
+    let mut int = signal(SignalKind::interrupt()).ok();
+    tokio::select! {
+        _ = async {
+            match term.as_mut() {
+                Some(sig) => { sig.recv().await; }
+                None => std::future::pending::<()>().await,
+            }
+        } => {}
+        _ = async {
+            match int.as_mut() {
+                Some(sig) => { sig.recv().await; }
+                None => std::future::pending::<()>().await,
+            }
+        } => {}
+    }
 }
 
 pub async fn run_command(_args: &[OsString]) -> Option<Result<(), String>> {

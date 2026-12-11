@@ -6,8 +6,7 @@ use std::process::Command;
 fn unfinished_commands_fail_before_touching_the_user_directory() {
     let home = tempfile::tempdir().unwrap();
     for args in [
-        &["daemon"][..],
-        &["setup", "--yes"],
+        &["setup", "--yes"][..],
         &["doctor"],
         &["report"],
         &["reset", "--yes", "--purge"],

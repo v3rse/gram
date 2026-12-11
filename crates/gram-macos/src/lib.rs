@@ -136,7 +136,9 @@ impl PlatformAdapter for MacPlatform {
     async fn read(&self, field: &FieldId) -> PlatformResult<TextSnapshot> {
         #[cfg(target_os = "macos")]
         {
-            self.inner.read(field)
+            let inner = Arc::clone(&self.inner);
+            let field = field.clone();
+            run_blocking(move || inner.read(&field)).await
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -160,7 +162,9 @@ impl PlatformAdapter for MacPlatform {
     async fn locate(&self, field: &FieldId, target: LocateTarget) -> PlatformResult<FieldGeometry> {
         #[cfg(target_os = "macos")]
         {
-            self.inner.locate(field, target)
+            let inner = Arc::clone(&self.inner);
+            let field = field.clone();
+            run_blocking(move || inner.locate(&field, target)).await
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -172,7 +176,8 @@ impl PlatformAdapter for MacPlatform {
     async fn notice_anchor(&self) -> PlatformResult<(ScreenRect, ScreenRect)> {
         #[cfg(target_os = "macos")]
         {
-            self.inner.notice_anchor()
+            let inner = Arc::clone(&self.inner);
+            run_blocking(move || inner.notice_anchor()).await
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -183,7 +188,20 @@ impl PlatformAdapter for MacPlatform {
     async fn replace(&self, request: GuardedReplace<'_>) -> PlatformResult<ReplaceOutcome> {
         #[cfg(target_os = "macos")]
         {
-            self.inner.replace(request)
+            let inner = Arc::clone(&self.inner);
+            let field = request.field.clone();
+            let expected = request.expected.clone();
+            let guard = request.guard;
+            let edits = request.edits.to_vec();
+            run_blocking(move || {
+                inner.replace(GuardedReplace {
+                    field: &field,
+                    expected: &expected,
+                    guard,
+                    edits: &edits,
+                })
+            })
+            .await
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -282,7 +300,8 @@ impl PlatformAdapter for MacPlatform {
     async fn focused_app(&self) -> PlatformResult<Option<AppIdentity>> {
         #[cfg(target_os = "macos")]
         {
-            self.inner.focused_app()
+            let inner = Arc::clone(&self.inner);
+            run_blocking(move || inner.focused_app()).await
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -293,7 +312,8 @@ impl PlatformAdapter for MacPlatform {
     async fn focus(&self) -> PlatformResult<Option<Focus>> {
         #[cfg(target_os = "macos")]
         {
-            self.inner.focus()
+            let inner = Arc::clone(&self.inner);
+            run_blocking(move || inner.focus()).await
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -304,7 +324,8 @@ impl PlatformAdapter for MacPlatform {
     async fn open_apps(&self) -> PlatformResult<Vec<AppIdentity>> {
         #[cfg(target_os = "macos")]
         {
-            self.inner.open_apps()
+            let inner = Arc::clone(&self.inner);
+            run_blocking(move || inner.open_apps()).await
         }
         #[cfg(not(target_os = "macos"))]
         {

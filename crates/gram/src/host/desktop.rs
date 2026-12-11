@@ -7,8 +7,8 @@
 //! - [`Desktop`] with `connect`, `platform`, `key_labels`, `focus_own_window`,
 //!   `addon_outdated`, `serve_control` and `setup_page`;
 //! - [`SetupPage`] with `prepare_open`;
-//! - [`supported`], [`start_daemon`], [`run_command`], [`DAEMON_UNREACHABLE`] and
-//!   [`SETTINGS_START_FAILED`].
+//! - [`supported`], [`start_daemon`], [`wait_for_shutdown`], [`run_command`],
+//!   [`DAEMON_UNREACHABLE`] and [`SETTINGS_START_FAILED`].
 //!
 //! Linux serves control requests over the session bus, macOS over a private Unix socket.
 //! macOS refuses the commands whose native pieces have not landed before it touches the shell
@@ -52,14 +52,26 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn macos_connects_and_refuses_unfinished_commands() {
-        assert_eq!(
-            supported(&args(&["daemon"])).unwrap_err(),
-            "gram desktop on macOS: Operation unavailable here"
-        );
+        assert!(supported(&args(&["daemon"])).is_ok());
+        for unfinished in [
+            &["setup", "--yes"][..],
+            &["doctor"],
+            &["report"],
+            &["reset", "--yes"],
+            &["install-correction-assets", "model.onnx"],
+        ] {
+            assert_eq!(
+                supported(&args(unfinished)).unwrap_err(),
+                "gram desktop on macOS: Operation unavailable here",
+                "{unfinished:?}",
+            );
+        }
         assert!(supported(&args(&["trigger", "fix"])).is_ok());
         assert!(supported(&args(&[])).is_ok());
         assert!(Desktop::connect().await.is_ok());
-        assert!(!start_daemon().await);
+        assert!(!macos::spawn_daemon_program(std::path::Path::new(
+            "/nonexistent/gram"
+        )));
         assert!(run_command(&args(&["setup", "--yes"])).await.is_none());
     }
 }

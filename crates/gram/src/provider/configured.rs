@@ -398,10 +398,18 @@ impl ConfiguredRewriter {
         Ok(())
     }
 
-    /// Cancel an in-flight local model download.
+    /// Cancel any in-flight local model download.
     pub fn cancel_local_download(&self) {
         if let Some(local) = &self.inner.local {
             local.cancel_download();
+        }
+    }
+
+    /// Stop any running local `llama-server` and cancel any download in flight.
+    pub fn stop_local(&self) {
+        if let Some(local) = &self.inner.local {
+            local.cancel_download();
+            local.supervisor().stop();
         }
     }
 
