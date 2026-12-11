@@ -33,8 +33,13 @@ enum Call {
     Parent,
     Enabled,
     IsValueSettable,
+    IsSelectedTextRangeSettable,
+    IsSelectedTextSettable,
     ValueString,
     SelectedTextRange,
+    SetSelectedTextRange,
+    SetSelectedText,
+    SetValueString,
 }
 
 #[derive(Clone)]
@@ -112,6 +117,21 @@ impl RecordingBackend {
             .calls
             .iter()
             .filter(|c| matches!(c, Call::ValueString | Call::SelectedTextRange))
+            .count()
+    }
+
+    fn writes(&self) -> usize {
+        self.0
+            .lock()
+            .unwrap()
+            .calls
+            .iter()
+            .filter(|c| {
+                matches!(
+                    c,
+                    Call::SetSelectedTextRange | Call::SetSelectedText | Call::SetValueString
+                )
+            })
             .count()
     }
 }
@@ -204,6 +224,22 @@ impl AxBackend for RecordingBackend {
             .map_or(AttrResult::Error, |n| AttrResult::Value(n.settable))
     }
 
+    fn is_selected_text_range_settable(&self, element: &u64) -> AttrResult<bool> {
+        let mut s = self.0.lock().unwrap();
+        s.calls.push(Call::IsSelectedTextRangeSettable);
+        s.nodes
+            .get(element)
+            .map_or(AttrResult::Error, |n| AttrResult::Value(n.settable))
+    }
+
+    fn is_selected_text_settable(&self, element: &u64) -> AttrResult<bool> {
+        let mut s = self.0.lock().unwrap();
+        s.calls.push(Call::IsSelectedTextSettable);
+        s.nodes
+            .get(element)
+            .map_or(AttrResult::Error, |n| AttrResult::Value(n.settable))
+    }
+
     fn value_string(&self, element: &u64) -> AttrResult<String> {
         let mut s = self.0.lock().unwrap();
         s.calls.push(Call::ValueString);
@@ -220,6 +256,48 @@ impl AxBackend for RecordingBackend {
                 Some((location, length)) => AttrResult::Value(Utf16Range { location, length }),
                 None => AttrResult::Missing,
             },
+            None => AttrResult::Error,
+        }
+    }
+
+    fn set_selected_text_range(&self, element: &u64, range: Utf16Range) -> AttrResult<()> {
+        let mut s = self.0.lock().unwrap();
+        s.calls.push(Call::SetSelectedTextRange);
+        match s.nodes.get_mut(element) {
+            Some(n) => {
+                n.selection = Some((range.location, range.length));
+                AttrResult::Value(())
+            }
+            None => AttrResult::Error,
+        }
+    }
+
+    fn set_selected_text(&self, element: &u64, text: &str) -> AttrResult<()> {
+        let mut s = self.0.lock().unwrap();
+        s.calls.push(Call::SetSelectedText);
+        let Some(n) = s.nodes.get_mut(element) else {
+            return AttrResult::Error;
+        };
+        let Some((loc, len)) = n.selection else {
+            return AttrResult::Error;
+        };
+        let Ok(bytes) = gram_macos::offsets::cf_range_to_bytes(&n.value, loc, len) else {
+            return AttrResult::Error;
+        };
+        n.value.replace_range(bytes, text);
+        n.selection = Some((loc + gram_macos::offsets::utf16_len(text) as isize, 0));
+        AttrResult::Value(())
+    }
+
+    fn set_value_string(&self, element: &u64, text: &str) -> AttrResult<()> {
+        let mut s = self.0.lock().unwrap();
+        s.calls.push(Call::SetValueString);
+        match s.nodes.get_mut(element) {
+            Some(n) => {
+                n.value = text.to_owned();
+                n.selection = Some((0, 0));
+                AttrResult::Value(())
+            }
             None => AttrResult::Error,
         }
     }
@@ -276,8 +354,8 @@ impl PlatformAdapter for Harness {
         Ok((rect, rect))
     }
 
-    async fn replace(&self, _: GuardedReplace<'_>) -> PlatformResult<ReplaceOutcome> {
-        Err(PlatformError::Unsupported)
+    async fn replace(&self, request: GuardedReplace<'_>) -> PlatformResult<ReplaceOutcome> {
+        self.adapter.replace(request)
     }
 
     async fn watch(&self) -> PlatformResult<EventStream<Invalidation>> {
@@ -472,6 +550,7 @@ fn secure_text_field_stops_at_core_password_guard_with_zero_content_reads() {
         "expected no fix surfaces for secure text field, got {states:?}"
     );
     assert_eq!(backend.content_reads(), 0);
+    assert_eq!(backend.writes(), 0);
 }
 
 #[test]
@@ -566,4 +645,5 @@ fn editable_field_reads_utf16_selection_and_core_drops_protected_url_correction(
         "Protected text URL edit should be dropped, got {states:?}"
     );
     assert_eq!(backend.content_reads(), 2); // AXValue + AXSelectedTextRange
+    assert_eq!(backend.writes(), 0);
 }
