@@ -50,21 +50,26 @@ impl Displays {
     /// `None` when there is no screen with a size.
     pub fn from_appkit(screens: &[AppKitScreen], focused: Option<usize>) -> Option<Self> {
         let primary_height = screens.first()?.frame[3];
-        let screens: Vec<Screen> = screens
-            .iter()
-            .filter_map(|screen| {
-                let frame = usable(ScreenRect::from_appkit(primary_height, screen.frame))?;
-                // A screen with no visible frame still holds surfaces in its frame.
-                let work_area = usable(ScreenRect::from_appkit(
-                    primary_height,
-                    screen.visible_frame,
-                ))
-                .and_then(|visible| visible.intersection(frame))
-                .unwrap_or(frame);
-                Some(Screen { frame, work_area })
-            })
-            .collect();
-        Self::new(screens, focused)
+        // Keep `focused` pointing at the same screen when broken ones are dropped.
+        let mut kept_focused = None;
+        let mut kept = Vec::new();
+        for (index, screen) in screens.iter().enumerate() {
+            let Some(frame) = usable(ScreenRect::from_appkit(primary_height, screen.frame)) else {
+                continue;
+            };
+            // A screen with no visible frame still holds surfaces in its frame.
+            let work_area = usable(ScreenRect::from_appkit(
+                primary_height,
+                screen.visible_frame,
+            ))
+            .and_then(|visible| visible.intersection(frame))
+            .unwrap_or(frame);
+            if focused == Some(index) {
+                kept_focused = Some(kept.len());
+            }
+            kept.push(Screen { frame, work_area });
+        }
+        Self::new(kept, kept_focused)
     }
 
     /// Display frames from Core Graphics (`CGDisplayBounds`, already top-down), primary
@@ -410,6 +415,26 @@ mod tests {
         assert_eq!(displays.screens.len(), 1);
         assert_eq!(displays.screens[0].work_area, rect(0.0, 0.0, 1440.0, 900.0));
         assert_eq!(displays.focused, 0);
+    }
+
+    #[test]
+    fn the_focused_screen_survives_dropping_a_broken_screen_before_it() {
+        let mut screens = laptop_and_external();
+        screens.insert(
+            1,
+            AppKitScreen {
+                frame: [0.0, 0.0, f64::NAN, 10.0],
+                visible_frame: [0.0, 0.0, 0.0, 0.0],
+            },
+        );
+        // `NSScreen.mainScreen` is the external display, third in AppKit's list.
+        let displays = Displays::from_appkit(&screens, Some(2)).unwrap();
+        assert_eq!(displays.screens.len(), 2);
+        assert_eq!(displays.focused, 1);
+        assert_eq!(
+            displays.screens[1].frame,
+            rect(1512.0, -100.0, 1920.0, 1080.0)
+        );
     }
 
     #[test]

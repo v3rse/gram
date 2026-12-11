@@ -108,6 +108,10 @@ fn run(hub: &WatchHub<AxElement>, backend: SysBackend) {
             drop(observed.take());
             observed = pid.and_then(|pid| Observed::start(pid, hub, backend));
             if observed.is_none() {
+                // Record the app even when it cannot be observed. A retry for the same app
+                // starts a new generation and clears the tracked element, which is safe:
+                // without an observer no notification can arrive, and a successful start
+                // seeds the element again.
                 hub.observe(pid, None);
             }
             looked = Some(pid);
@@ -271,14 +275,17 @@ unsafe extern "C" fn on_notification(
     let name = name.to_string();
     let event = match name.as_str() {
         // Ask the app what holds focus now, instead of trusting the element a window
-        // change reports; fall back to the element when the app does not answer.
+        // change reports. When the app does not answer, a focus change falls back to its
+        // element; a window change is dropped, since a busy app has not shown that focus
+        // moved, and `focus()` heals the element later if it did.
         FOCUS_CHANGED | WINDOW_CHANGED => {
             let focused = match context.backend.focused_element(context.pid) {
                 AttrResult::Value(focused) => Some(focused),
                 AttrResult::Missing => None,
-                AttrResult::Denied | AttrResult::Error => (name == FOCUS_CHANGED)
-                    .then(|| AxElement::from_borrowed(element))
-                    .flatten(),
+                AttrResult::Denied | AttrResult::Error if name == FOCUS_CHANGED => {
+                    AxElement::from_borrowed(element)
+                }
+                AttrResult::Denied | AttrResult::Error => return,
             };
             AxEvent::Focused {
                 generation,
