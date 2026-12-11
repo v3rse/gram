@@ -192,4 +192,20 @@ mod tests {
         #[cfg(target_os = "macos")]
         assert!(rune::set_app_icon(APP_ICON_ICNS).is_ok());
     }
+
+    #[test]
+    fn macos_tray_template_pngs_exist_at_1x_and_2x_pixel_aligned_sizes() {
+        for name in [
+            "gram.tray-symbolic",
+            "gram.tray-muted-symbolic",
+            "gram.tray-needs-setup-symbolic",
+        ] {
+            for (suffix, size) in [("", 16), ("@2x", 32)] {
+                let path = icon_dir().join(format!("macos/{name}{suffix}.png"));
+                let bytes =
+                    fs::read(&path).unwrap_or_else(|e| panic!("missing {}: {e}", path.display()));
+                assert_eq!(png_dimensions(&bytes), (size, size), "{}", path.display());
+            }
+        }
+    }
 }
