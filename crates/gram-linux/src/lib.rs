@@ -18,9 +18,8 @@ mod write;
 use std::{
     env,
     ffi::OsString,
-    fs, io,
     ops::Range,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -45,10 +44,10 @@ pub use crate::addon::expected_version as expected_addon_version;
 pub use crate::autostart::{set_user_unit, start_user_unit, systemctl_program, user_unit_enabled};
 pub use crate::hotkeys::{HYPRLAND_HOTKEYS, PORTAL_HOTKEYS, hotkey_policy};
 pub use crate::setup::{
-    Accept, BoundKey, ChangeKind, Consent, CorrectionAssetHandler, Decline, HotkeySource, LiveBind,
-    OmarchySetup, OpenWindow, PlannedChange, SetupAdapter, SetupDirs, SetupHost, SystemHost,
-    SystemInstall, TerminalConsent, apps_needing_restart, default_installed_binary,
-    focus_needs_restart, hyprland_chord, installed_binary, lua_bind_line, purge_kept_data,
+    Accept, BoundKey, ChangeKind, Consent, CorrectionAssetHandler, Decline, LiveBind, OmarchySetup,
+    OpenWindow, PlannedChange, SetupAdapter, SetupDirs, SetupHost, SystemHost, SystemInstall,
+    TerminalConsent, apps_needing_restart, default_installed_binary, focus_needs_restart,
+    hyprland_chord, installed_binary, lua_bind_line, purge_kept_data,
 };
 pub use crate::update::{ARCHIVE_MARKER, UpdateTools, activate_verified_build, lock_path};
 use crate::{
@@ -536,24 +535,6 @@ pub fn xdg_dir_from(
 
 fn absolute_path(value: Option<OsString>) -> Option<PathBuf> {
     value.map(PathBuf::from).filter(|path| path.is_absolute())
-}
-
-/// Exclusive advisory lock on `path`'s parent directory, shared across gram processes
-/// so atomic swaps in config or secrets folders do not race. Released when dropped.
-pub struct ParentLock {
-    _folder: fs::File,
-}
-
-/// Creates `path`'s parent directory if needed and locks it cleanly with `flock`.
-pub fn lock_parent(path: &Path) -> io::Result<ParentLock> {
-    let dir = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    fs::create_dir_all(dir)?;
-    let folder = fs::File::open(dir)?;
-    folder.lock()?;
-    Ok(ParentLock { _folder: folder })
 }
 
 /// A Chromium or Electron field, written through the fcitx5 add-on.
