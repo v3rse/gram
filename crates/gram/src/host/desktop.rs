@@ -51,14 +51,14 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[tokio::test]
-    async fn macos_refuses_unfinished_commands_before_it_connects() {
+    async fn macos_connects_and_refuses_unfinished_commands() {
         assert_eq!(
             supported(&args(&["daemon"])).unwrap_err(),
             "gram desktop on macOS: Operation unavailable here"
         );
         assert!(supported(&args(&["trigger", "fix"])).is_ok());
         assert!(supported(&args(&[])).is_ok());
-        assert!(Desktop::connect().await.is_err());
+        assert!(Desktop::connect().await.is_ok());
         assert!(!start_daemon().await);
         assert!(run_command(&args(&["setup", "--yes"])).await.is_none());
     }

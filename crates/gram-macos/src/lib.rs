@@ -1,9 +1,19 @@
-//! Stub macOS adapter. Keychain secrets and `SMAppService` login items are implemented;
-//! desktop Text access and shortcuts remain unavailable until their implementations land.
+//! macOS platform adapter (`PlatformAdapter`).
+//!
+//! Focus, app identity, secure-field detection, and text read over Accessibility live in
+//! [`adapter`] and [`offsets`] (portable and unit-tested on all targets) backed by native
+//! `ApplicationServices` / `Carbon` / `AppKit` FFI on macOS. Keychain secrets (with
+//! host-configured `0600` file fallback) and `SMAppService.mainApp` login items live in
+//! `secrets` and `autostart`. Operations owned by later macOS tickets (replace, geometry,
+//! watch, shortcuts, setup) remain [`PlatformError::Unsupported`].
 
+pub mod adapter;
 #[cfg(any(target_os = "macos", test))]
 mod autostart;
+pub mod offsets;
 mod secrets;
+#[cfg(target_os = "macos")]
+mod sys;
 
 use std::{path::PathBuf, time::Instant};
 
@@ -12,16 +22,11 @@ pub use secrets::KEYCHAIN_SERVICE;
 use gram_core::{
     CaughtKey, HotkeyPolicy, Invalidation, PlatformAdapter, Trigger,
     platform::{
-        AppIdentity, EventStream, FieldGeometry, FieldId, Focus, GuardedReplace, KeyringStatus,
-        LocateTarget, PlatformError, PlatformResult, ReplaceOutcome, ScreenRect, SecretStore,
-        SetupError, SetupStatus, SetupStep, TextSnapshot, VerifiedBuild,
+        AppIdentity, EventStream, FieldGeometry, FieldId, FieldIdentity, Focus, GuardedReplace,
+        KeyringStatus, LocateTarget, PlatformError, PlatformResult, ReplaceOutcome, ScreenRect,
+        SecretStore, SetupError, SetupStatus, SetupStep, TextSnapshot, VerifiedBuild,
     },
 };
-
-#[derive(Default)]
-pub struct MacPlatform {
-    secrets_file: Option<PathBuf>,
-}
 
 /// The macOS shortcut defaults. No chord is reserved until the shortcut backend lands.
 pub fn hotkey_policy() -> HotkeyPolicy {
@@ -32,8 +37,33 @@ pub fn hotkey_policy() -> HotkeyPolicy {
     }
 }
 
+/// macOS `PlatformAdapter` implementation.
+///
+/// On non-macOS hosts this type still builds so workspace checks run everywhere, and
+/// fails closed with [`PlatformError::Unsupported`].
+#[cfg_attr(not(target_os = "macos"), derive(Default))]
+pub struct MacPlatform {
+    #[cfg(target_os = "macos")]
+    inner: adapter::MacAdapter<sys::SysBackend>,
+    secrets_file: Option<PathBuf>,
+}
+
 impl MacPlatform {
-    /// Fail before the daemon starts the shell or touches the desktop.
+    /// Connect to macOS workspace and Accessibility services.
+    ///
+    /// Succeeds on macOS even before Accessibility permission is granted so app identity
+    /// (`focused_app`, `open_apps`) and setup checks remain available; `focus` and `read`
+    /// return [`PlatformError::AccessDenied`] until permission is granted.
+    #[cfg(target_os = "macos")]
+    pub fn connect() -> PlatformResult<Self> {
+        Ok(Self {
+            inner: adapter::MacAdapter::new(sys::SysBackend),
+            secrets_file: None,
+        })
+    }
+
+    /// Fail closed on non-macOS targets.
+    #[cfg(not(target_os = "macos"))]
     pub fn connect() -> PlatformResult<Self> {
         Err(PlatformError::Unsupported)
     }
@@ -42,6 +72,30 @@ impl MacPlatform {
     pub fn with_secrets_file(mut self, path: Option<PathBuf>) -> Self {
         self.secrets_file = path;
         self
+    }
+
+    /// Whether the current process has macOS Accessibility permission (`AXIsProcessTrusted`).
+    #[cfg(target_os = "macos")]
+    pub fn is_process_trusted() -> bool {
+        sys::SysBackend::is_process_trusted()
+    }
+
+    /// Always `false` on non-macOS targets.
+    #[cfg(not(target_os = "macos"))]
+    pub fn is_process_trusted() -> bool {
+        false
+    }
+
+    /// Whether macOS Secure Event Input is currently active (`IsSecureEventInputEnabled`).
+    #[cfg(target_os = "macos")]
+    pub fn is_secure_event_input_enabled() -> bool {
+        sys::SysBackend::is_secure_event_input_enabled()
+    }
+
+    /// Always `false` on non-macOS targets.
+    #[cfg(not(target_os = "macos"))]
+    pub fn is_secure_event_input_enabled() -> bool {
+        false
     }
 }
 
@@ -61,8 +115,28 @@ where
 }
 
 impl PlatformAdapter for MacPlatform {
-    async fn read(&self, _: &FieldId) -> PlatformResult<TextSnapshot> {
-        Err(PlatformError::Unsupported)
+    async fn read(&self, field: &FieldId) -> PlatformResult<TextSnapshot> {
+        #[cfg(target_os = "macos")]
+        {
+            self.inner.read(field)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = field;
+            Err(PlatformError::Unsupported)
+        }
+    }
+
+    async fn field_identity(&self, field: &FieldId) -> Option<FieldIdentity> {
+        #[cfg(target_os = "macos")]
+        {
+            self.inner.field_identity(field)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = field;
+            None
+        }
     }
 
     async fn locate(&self, _: &FieldId, _: LocateTarget) -> PlatformResult<FieldGeometry> {
@@ -123,15 +197,36 @@ impl PlatformAdapter for MacPlatform {
     }
 
     async fn focused_app(&self) -> PlatformResult<Option<AppIdentity>> {
-        Err(PlatformError::Unsupported)
+        #[cfg(target_os = "macos")]
+        {
+            self.inner.focused_app()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Err(PlatformError::Unsupported)
+        }
     }
 
     async fn focus(&self) -> PlatformResult<Option<Focus>> {
-        Err(PlatformError::Unsupported)
+        #[cfg(target_os = "macos")]
+        {
+            self.inner.focus()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Err(PlatformError::Unsupported)
+        }
     }
 
     async fn open_apps(&self) -> PlatformResult<Vec<AppIdentity>> {
-        Err(PlatformError::Unsupported)
+        #[cfg(target_os = "macos")]
+        {
+            self.inner.open_apps()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Err(PlatformError::Unsupported)
+        }
     }
 
     async fn keyring_status(&self) -> PlatformResult<KeyringStatus> {

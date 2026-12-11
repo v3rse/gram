@@ -7,7 +7,10 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use gram::host::control::{self, ControlHandler};
+use gram::host::{
+    control::{self, ControlHandler},
+    desktop::Desktop,
+};
 use tokio::process::Command;
 
 #[derive(Clone, Default)]
@@ -111,5 +114,57 @@ async fn without_a_daemon_only_mute_works() {
     assert_eq!(
         fs::read_to_string(home.path().join(".config/gram/config.toml")).unwrap(),
         "[general]\nsounds = false\n"
+    );
+}
+
+#[test]
+fn desktop_serve_control_answers_the_cli_in_isolated_home() {
+    let home = home();
+    let exe = std::env::current_exe().unwrap();
+    let status = std::process::Command::new(exe)
+        .args([
+            "--exact",
+            "desktop_serve_control_child",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("HOME", home.path())
+        .env("TMPDIR", "/nonexistent")
+        .env("GRAM_TEST_MACOS_DESKTOP_CHILD", "1")
+        .status()
+        .unwrap();
+    assert!(status.success(), "desktop_serve_control_child failed");
+}
+
+#[tokio::test]
+#[ignore]
+async fn desktop_serve_control_child() {
+    if std::env::var_os("GRAM_TEST_MACOS_DESKTOP_CHILD").is_none() {
+        return;
+    }
+    let home = Path::new(&std::env::var_os("HOME").unwrap()).to_path_buf();
+    let desktop = Desktop::connect()
+        .await
+        .expect("Desktop::connect succeeds on macOS");
+    let daemon = Daemon::default();
+    desktop
+        .serve_control(daemon.clone())
+        .await
+        .expect("Desktop::serve_control binds the private socket");
+
+    assert_eq!(
+        gram(&home, &["trigger", "fix"]).await,
+        (true, "Applied by the daemon".into())
+    );
+    assert!(gram(&home, &["trigger", "review"]).await.0);
+    assert!(gram(&home, &["trigger", "rewrite"]).await.0);
+    assert!(gram(&home, &["settings"]).await.0);
+    assert_eq!(
+        gram(&home, &["mute"]).await,
+        (true, "Muted by the daemon".into())
+    );
+    assert_eq!(
+        *daemon.0.lock().unwrap(),
+        ["fix", "review", "rewrite", "settings", "mute"]
     );
 }

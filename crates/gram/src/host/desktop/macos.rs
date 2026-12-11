@@ -1,5 +1,7 @@
-//! The macOS desktop. Control requests use a private Unix socket. The daemon does not start
-//! until the native pieces land: Text access and shortcuts (ADR 0006).
+//! The macOS desktop. Control requests use a private Unix socket. `MacPlatform::connect`
+//! provides focus, app identity, secure-field detection, and text read; `gram daemon`
+//! stays refused until writes (#35), geometry (#36), Metal overlays (#37), and shortcuts
+//! (#38) land (ADR 0006).
 
 use std::{
     ffi::OsString,
@@ -25,7 +27,9 @@ pub struct Desktop {
 
 impl Desktop {
     pub async fn connect() -> Result<Self, &'static str> {
-        let platform = Platform::connect().map_err(|_| "Operation unavailable here")?;
+        let platform = Platform::connect()
+            .map_err(|_| "Operation unavailable here")?
+            .with_secrets_file(super::super::paths::secrets_path());
         Ok(Self {
             platform: Arc::new(platform),
             control: Mutex::new(None),
