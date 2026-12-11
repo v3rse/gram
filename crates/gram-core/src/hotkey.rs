@@ -2,7 +2,7 @@
 //! What a desktop starts with and refuses to bind is its platform adapter's
 //! [`HotkeyPolicy`]. Binding them is the adapter's job too.
 
-use std::fmt;
+use std::{fmt, sync::Arc};
 
 use crate::{PlatformAdapter, Trigger};
 
@@ -204,6 +204,10 @@ pub struct Hotkeys {
     review: Chord,
     rewrite: Chord,
 }
+
+/// Where setup reads the configured shortcuts. An error means they cannot be trusted, so
+/// setup binds nothing rather than falling back to the defaults.
+pub type HotkeySource = Arc<dyn Fn() -> Result<Hotkeys, String> + Send + Sync>;
 
 /// The shortcuts the user chose. An action left out keeps the platform's default.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
