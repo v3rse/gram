@@ -34,6 +34,13 @@ case fails.
 
 ## Known failures
 
-- `orb-disc` on white: the orb is a dark disc ([#101](https://github.com/v3rse/gram/issues/101)).
-  The case reports it as an expected failure. When the orb no longer fails on white, the
-  case fails and asks you to remove this expectation from `judge-surfaces.py`.
+A violation listed here is an expected failure: the case reports `EXPECTED FAILURE` while it
+happens, and fails once it no longer happens, so the line gets removed. One line per known
+failure, in this form:
+
+```text
+- `RULE` on BACKDROP: why (#ISSUE)
+```
+
+None at the moment. The dark orb disc on white ([#101](https://github.com/v3rse/gram/issues/101))
+was lightened in #137; the pixel check flagged it before that change.

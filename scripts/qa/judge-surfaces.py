@@ -17,7 +17,8 @@ Exit status:
       screenshot, or a known failure that no longer happens.
   78  NEEDS REVIEW: the pixel checks found nothing new, but no judge is configured.
       Look at the contact sheet against the rubric.
-  79  EXPECTED FAILURE: the only violations are known ones (see KNOWN).
+  79  EXPECTED FAILURE: the only violations are known ones. The rubric's "Known failures"
+      section lists them, one per line: - `RULE` on BACKDROP: why (#ISSUE).
 Needs Python with Pillow. Reads only the screenshots; drives no desktop.
 """
 
@@ -28,14 +29,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-from PIL import Image, ImageChops, ImageDraw
+from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
 NEEDS_REVIEW = 78
 EXPECTED_FAILURE = 79
-
-# Known violations: (rule, backdrop) -> issue. Remove an entry when its issue is fixed:
-# a known violation that no longer happens fails the case.
-KNOWN = {('orb-disc', 'white'): '#101'}
 
 SIZE = (520, 320)
 # The line being typed, inside the backdrop (see the surfaces example).
@@ -45,12 +42,24 @@ MODES = ('animated', 'reduced-motion')
 BACKDROPS = ('white', 'black')
 # A pixel belongs to a surface when it differs from the backdrop by this much.
 INK = 12
-# On white, the orb has a dark disc when this share of its box is darker than DARK there
-# and unlit on black. Today's disc covers 27%; a bare mark covers none.
+# On white, the orb has a dark disc when this share of its box is darker than DARK there,
+# unlit on black and not next to the mark. The dark disc before #137 covered 12%; the
+# lighter disc with an outlined mark covers none.
 DARK = 160
-DARK_SHARE = 0.10
+DARK_SHARE = 0.05
 RULES = ('orb-disc', 'readable', 'covers-line', 'inside')
 NAME = re.compile(r'^(?P<mode>animated|reduced-motion)-(?P<backdrop>white|black)-\d+-(?P<state>[a-z]+)\.png$')
+
+
+def known_failures(rubric):
+    """(rule, backdrop) -> issue, from the rubric's "Known failures" section."""
+    known = {}
+    section = re.search(r'^## Known failures\n(.*?)(?=^## |\Z)', rubric.read_text(), re.M | re.S)
+    for line in (section[1] if section else '').splitlines():
+        match = re.match(r'^- `(?P<rule>[a-z-]+)` on (?P<backdrop>white|black)\b.*?(?P<issue>#\d+)', line)
+        if match:
+            known[(match['rule'], match['backdrop'])] = match['issue']
+    return known
 
 
 def surface_mask(image, backdrop):
@@ -83,15 +92,17 @@ def pixel_checks(path, backdrop, state, pair=None):
 def orb_checks(image, pair, bounds, backdrop):
     """The busy state shows the orb alone, so the surface bounds are the orb's box.
 
-    The orb's mark is what shows on black. Pixels that are dark on white but unlit on black
-    belong to a disc or box behind the mark. Needs still frames (reduced motion), so the
+    The orb's mark is what shows on black. Pixels that are dark on white but unlit on black,
+    and not next to the mark, belong to a disc or box behind the mark. Needs still frames (reduced motion), so the
     mark sits in the same place in both.
     """
     white, black = (image, pair) if backdrop == 'white' else (pair, image)
     white = white.convert('L').crop(bounds)
     black = black.convert('L').crop(bounds)
     area = white.width * white.height
-    behind = sum(1 for w, b in zip(white.tobytes(), black.tobytes()) if w < DARK and b < INK * 2)
+    # The mark plus a one-pixel margin: an outline drawn around the mark is not a disc.
+    mark = black.point(lambda n: 255 if n >= INK * 2 else 0).filter(ImageFilter.MaxFilter(3))
+    behind = sum(1 for w, m in zip(white.tobytes(), mark.tobytes()) if w < DARK and not m)
     lit = sum(1 for b in black.tobytes() if b >= INK * 3)
     if backdrop == 'white' and behind / area >= DARK_SHARE:
         return [('orb-disc', f'{behind / area:.0%} of the orb box {bounds} is dark on white '
@@ -147,6 +158,7 @@ def main():
         return 2
     shots_dir = Path(sys.argv[1])
     rubric = Path(sys.argv[2] if len(sys.argv) == 3 else Path(__file__).with_name('surfaces-rubric.md'))
+    KNOWN = known_failures(rubric)
     shots = []
     for path in sorted(shots_dir.glob('*.png')):
         match = NAME.match(path.name)
@@ -196,7 +208,7 @@ def main():
         print(f'FAIL {error}')
     for rule, backdrop in gone:
         print(f'FAIL {rule} on {backdrop} no longer fails: if {KNOWN[(rule, backdrop)]} is fixed, '
-              'remove it from KNOWN in scripts/qa/judge-surfaces.py and the rubric')
+              'remove it from "Known failures" in the rubric')
 
     if new or errors or gone or not shots:
         print('RESULT: FAIL')
