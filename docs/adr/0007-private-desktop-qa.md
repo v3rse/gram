@@ -21,4 +21,8 @@ Zed exercises rendering through a test context. Ghostty discusses a headless com
 
 ## Manual checks
 
-A person checks physical monitors, the tray in their panel, signed-in apps, keyring prompts, and the user service after a fresh login. Surface readability (2.3), typing feel (2.4), the Firefox tall field (2.5) and a Lexical composer like T3 Code's (3.2) are automated in the private session since [#126](https://github.com/v3rse/gram/issues/126). A person still reviews the contact sheet when no judge is configured, and checks real Chromium fields, their own Firefox and the T3 Code composer itself. [Acceptance checklist](../acceptance-checklist.md#automated-coverage)
+`scripts/check-keyring.sh` automates Secret Service unlock, cancel, and no-keyring file-consent checks using a private `gnome-keyring-daemon` and `gcr-prompter` on the private session bus. `scripts/check-reset-reinstall.sh` automates bundle installation (`scripts/install.sh`), non-interactive Setup (`gram setup --yes`), `gram reset --yes`, reinstall, and simulated unit-restart re-login inside a throwaway `$HOME` with a private `systemctl` stand-in.
+
+Surface readability (2.3), typing feel (2.4), the Firefox tall field (2.5) and a Lexical composer like T3 Code's (3.2) are automated in the private session since [#126](https://github.com/v3rse/gram/issues/126).
+
+A person still checks physical monitors, the tray in their panel, signed-in apps, real keyring prompts, real shortcut rebinding in Settings, and the real `systemd --user` service after a fresh login or reboot. They also review the surfaces contact sheet when no judge is configured, and check real Chromium fields, their own Firefox and the T3 Code composer itself. [Acceptance checklist](../acceptance-checklist.md#automated-coverage)

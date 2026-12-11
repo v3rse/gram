@@ -36,6 +36,7 @@
 - Zero OS or UI toolkit dependencies.
 - Owns `Core`, `Command`, `SurfaceState`, `CorrectionPipeline`, `Protected text` filtering (including hard-protected `U+FFFC` embedded-object placeholders), `diff_llm_corrections`, `Review` step grouping (including `a`/`an` dependent steps), `Rewrite` streaming, `Always-on` pause detection with a 30-second rate-limit cooldown per Corrector source, `Setup` planning, and `Update` manifest/signature verification.
 - Owns **`Chord`**, **`Hotkeys`** and **`HotkeyOverrides`** (`crates/gram-core/src/hotkey.rs`): parsing chords, the user's choices, and the check that no two actions share one. It holds no desktop's rules: each adapter supplies a **`HotkeyPolicy`** (defaults and reserved chords) through `PlatformAdapter::hotkey_policy`, and the daemon passes it to config parsing and Settings.
+- Owns `lock_parent` (`folder_lock.rs`), the `flock` on a folder that Linux and macOS processes take before they swap a file in it.
 - Defines the **`PlatformAdapter`** seam (`crates/gram-core/src/platform/`) covering the four **Text access** jobs (read, locate, guarded replace, watch) plus focus/app identity, key catching, secrets, and setup.
 - Ships deterministic test doubles under the `testing` feature (`FakePlatformAdapter`, `FakeField`, `FakeCorrector`, `FakeClock`) so flow logic is exhaustively unit-tested without a desktop.
 
@@ -49,6 +50,7 @@
 
 ### 3. `crates/gram-macos` — macOS Platform Adapter
 - The offline stub implements `PlatformAdapter` and returns `PlatformError::Unsupported` for native operations. The developer binary can print the version and license notices and verify signatures. Desktop commands fail before starting the shell.
+- It supplies the macOS shortcut defaults (`hotkey_policy`).
 - The target is macOS 14+ on Apple Silicon. CI lints and tests on `macos-15`. [ADR 0006](adr/0006-macos-platform-adapter.md)
 
 ### 4. `crates/gram-shell` — Rune UI Surfaces & Settings
@@ -62,7 +64,18 @@
 
 ### 6. `crates/gram` — CLI & Daemon Orchestrator
 - The Linux daemon accepts `trigger`, `settings`, and `mute` over `org.gram.Gram` on session D-Bus. Commands such as `setup` and `report` run directly.
-- `src/host/` selects the adapter at compile time. `src/host/control.rs` defines the request handler, and `src/host/control/dbus.rs` serves and sends requests on Linux.
+- **The executable** is `src/bin/gram/`. None of its files has a `cfg` fork:
+  - `main.rs`: process entry, and the commands that need no desktop (`version`, `target`, `licenses`, `verify-signature`).
+  - `cli.rs`: the desktop commands (`trigger`, `settings`, `mute`, ...) and their dispatch.
+  - `daemon.rs`: `gram daemon`. It connects the core, the shell and the host, and serves control requests.
+  - `daemon/correctors.rs`: the Fast pipeline that Setup can reload, and the router that picks Fast or an LLM tier from the live config.
+- **The host seam** is `src/host/`. It holds everything that differs per desktop. Each module has a portable part and a part selected by `cfg`, with the same items on Linux and macOS:
+  - `mod.rs` selects the `PlatformAdapter` (`Platform`).
+  - `desktop.rs` (`desktop/linux.rs`, `desktop/macos.rs`): `Desktop` holds the control connection, the live key labels, the Setup page and the add-on check. Beside it are `start_daemon`, the Linux-only commands (`setup`, `doctor`, `report`, `reset`) and `supported`, which stops every desktop command on macOS before the shell starts or user data is read.
+  - `control.rs` defines the request handler. `control/dbus.rs` serves and sends requests on Linux; `control/unavailable.rs` stands in on macOS until the private socket ([#57](https://github.com/v3rse/gram/issues/57)).
+  - `sounds.rs` picks the sound output, `process.rs` (`process/linux.rs`, `process/macos.rs`) ties a child process's life to gram's (`PR_SET_PDEATHSIG` on Linux, `kqueue` `NOTE_EXIT` + control-pipe supervisor via `gram __supervise-llama` on macOS), `shortcuts.rs` makes the bind line Settings shows, and `paths.rs` resolves the runtime paths.
+  - `watch.rs` is the file-event seam under `config::file_events`. `watch/inotify.rs` wakes the reader after a finished write or rename on Linux. `watch/fsevents.rs` uses the `notify` crate on macOS, and waits for a short quiet spell instead, because FSEvents does not say when a writer is done. Both watch the folder, make it if it is missing, and watch again if it is deleted or moved.
+- **Linux-only library modules:** `setup`, `setup_ui`, `report` and `reset` drive Omarchy, AT-SPI2 and D-Bus, and only `host::desktop` calls them. Every other module, the daemon and the CLI included, builds and runs its tests on both targets.
 - `src/host/tray.rs` decides what the **Tray** shows: the icon, the tooltip and the menu for a `TrayState`. It knows no tray protocol, so a macOS menu bar item can reuse it. `src/host/tray/sni.rs` serves it on Linux as a StatusNotifierItem, with the `ksni` crate.
   - **State in.** The daemon derives `TrayState` from the same `SettingsInfo` that Settings draws, each time it is published (`Shell::on_publish`). It holds settings and setup status only, never text or app names.
   - **Clicks out.** A click calls the same request handler as the CLI (`ControlHandler`). The sounds and Always-on items flip `config.toml` under the lock Settings saves take, and the config watcher applies the edit. If the save fails, Settings opens and shows the error. `toggle_always_on` and `quit` are not on the `org.gram.Gram` D-Bus interface.
@@ -70,14 +83,15 @@
   - **No panel.** The tray runs in its own task and D-Bus connection. With no panel it waits for one, and it registers again after a panel restarts. If it cannot start, the daemon logs `step=tray result=failed` and carries on.
   - **Quit** ends the command loop, so the daemon exits with success. `gram.service` uses `Restart=on-failure`, so gram stays stopped until the next login, `gram settings` (including the launcher entry), or `systemctl --user start gram`.
   - **Icons.** `TrayIcon::name` picks the active, muted or needs-setup Pixel Orb (`gram.tray-symbolic`, `gram.tray-muted-symbolic`, `gram.tray-needs-setup-symbolic`). Waybar loads the symbolic SVG and paints it in the bar's foreground colour. Omarchy's Quickshell bar paints its foreground through the icon's alpha. The tray also advertises the release bundle's icon directory so panels that use it can find new icons after an in-app update. No name starts with `gram-`, because Qt falls back from a missed name to `gram`, the app icon; the bundle keeps extensionless copies for Quickshell's file fallback. See [the icon notes](../assets/icon/README.md#tray-icon-names-and-qt-panels).
-- The macOS build compiles the stub and the shared crates. Its desktop daemon and private Unix socket are follow-up work. [ADR 0006](adr/0006-macos-platform-adapter.md)
+- The macOS build compiles the stub, the shared crates and every portable module of `crates/gram`, including the daemon and the CLI. Desktop commands still stop at `host::desktop::supported`. The private Unix socket (#57) and native sounds (#39) are follow-up work. [ADR 0006](adr/0006-macos-platform-adapter.md)
 - Owns runtime integrations:
-  - `config.rs`: Linux `inotify` watches `config.toml` for changes, including changes to `[hotkeys]`.
+  - `config.rs`: Portable. Parses, validates and saves `config.toml`, and reloads it when `host/watch` reports a change, including changes to `[hotkeys]`.
   - `reset.rs`: `gram reset`, which removes `[hotkeys]` after consent.
-  - `provider/`: `ConfiguredRewriter` supporting **local** (`llama-server` over Unix socket + daemon-owned persistent `DownloadHub` for GGUF downloads), **OpenAI-compatible**, **Anthropic**, and installed **OpenCode**.
-  - `correction_assets.rs`: Loads int8 Proofbird ONNX weights and pinned ONNX Runtime (`1.32.0`, telemetry disabled).
+  - `provider/`: `ConfiguredRewriter` supporting **local** (`llama-server` over Unix socket + daemon-owned persistent `DownloadHub` for GGUF downloads), **OpenAI-compatible**, **Anthropic**, and installed **OpenCode**. `provider/local/assets.rs` resolves runtime pins per target (`x86_64-unknown-linux-gnu` pinned; `aarch64-apple-darwin` explicitly unpinned pending #40, failing closed).
+  - `correction_assets.rs`: Loads int8 Proofbird ONNX weights and pinned ONNX Runtime (`1.32.0`, telemetry disabled) using a per-target pin table (`x86_64-unknown-linux-gnu` pinned; `aarch64-apple-darwin` explicitly unpinned pending #40, failing closed).
   - `daemon_log.rs` & `report.rs`: Structured, privacy-safe diagnostics (never logs user text).
-  - `sounds.rs`: Non-blocking PipeWire audio feedback on Linux. macOS sounds and `llama-server` supervision are follow-ups.
+  - `sounds.rs`: The non-blocking sound queue and the `Output` trait. `host::sounds` plays through PipeWire's `pw-play` on Linux and stays silent on macOS until native playback ([#39](https://github.com/v3rse/gram/issues/39)).
+  - `provider/local/server.rs`: Supervises `llama-server` through `host::process::spawn_end_with_parent` (`PR_SET_PDEATHSIG` on Linux, `kqueue` `NOTE_EXIT` + control-pipe supervisor on macOS).
 
 ### 7. `addon/` — Thin C++17 fcitx5 Add-on
 - Loaded inside `fcitx5` (`libgramaddon.so`). Holds **no** gram domain logic.
@@ -127,7 +141,7 @@ The fcitx5 add-on uses surrounding text to verify AT-SPI edits. See [the missing
 
 | Path | Purpose |
 | --- | --- |
-| `~/.config/gram/config.toml` | Source of truth for user settings (hot-reloaded via `inotify`) |
+| `~/.config/gram/config.toml` | Source of truth for user settings (hot-reloaded; see `host/watch`) |
 | `~/.local/bin/gram` | Symlink to `~/.local/share/gram/versions/current/gram` |
 | `~/.local/share/gram/versions/<ver>/` | Installed release bundles (`current` symlink points to active version; previous version kept for rollback) |
 | `~/.local/share/gram/hypr-gram.lua.written` | Exact copy of the `hypr/gram.lua` gram last wrote, to tell user edits apart |

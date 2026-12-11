@@ -2,8 +2,6 @@
 //! stub on the loopback; the server is an in-process stand-in on a Unix socket, so nothing here
 //! needs the real 530 MB model.
 
-#![cfg(target_os = "linux")]
-
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -801,12 +799,13 @@ async fn llama_server_starts_with_its_arguments_and_no_shell() {
     fs::set_permissions(&binary, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     // Spaces and shell syntax stay one argument: nothing runs through a shell.
     let model = root.path().join("a model; $(touch pwned).gguf");
-    let launcher = gram::provider::local::ProcessLauncher {
+    let launcher = gram::provider::local::ProcessLauncher::new(
         binary,
-        model: model.clone(),
-        socket_parent: Some(root.path().to_owned()),
-        threads: 6,
-    };
+        model.clone(),
+        Some(root.path().to_owned()),
+        6,
+    )
+    .with_supervisor(PathBuf::from(env!("CARGO_BIN_EXE_gram")));
 
     // The stand-in exits at once, so the launch fails; the arguments are what is under test.
     // A just-written script can briefly be busy while another test forks, so try again.
@@ -862,19 +861,17 @@ async fn llama_server_starts_with_its_arguments_and_no_shell() {
 
 // ---- Choosing the Provider -------------------------------------------------------------
 
-fn configured(config: Option<&str>) -> (gram::provider::ConfiguredRewriter, tempfile::TempDir) {
+fn configured(config: Option<&str>) -> (ConfiguredRewriter, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
     if let Some(config) = config {
         fs::write(&path, config).unwrap();
     }
     let local = LocalProvider::installed_under(dir.path().join("data"), None, gram::SystemClock);
-    (
-        gram::provider::ConfiguredRewriter::new(Some(path), Some(local)),
-        dir,
-    )
+    (ConfiguredRewriter::new(Some(path), Some(local)), dir)
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn the_local_provider_is_the_default_and_offers_the_whole_download() {
     for config in [None, Some(""), Some("[rewrite]\nprovider = \"local\"\n")] {
@@ -927,6 +924,7 @@ async fn an_invalid_unrelated_key_prevents_choosing_a_remote_provider() {
     assert_eq!(chunks, [Err(RewriteError::Unavailable)]);
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn shared_snapshot_keeps_last_good_provider_when_an_unrelated_key_is_invalid() {
     use gram::config::{ConfigWatcher, SharedConfig, Update, WatchUpdate};
@@ -1137,12 +1135,9 @@ fn pdeathsig_parent_helper() {
             .build()
             .unwrap();
         rt.block_on(async move {
-            let launcher = gram::provider::local::ProcessLauncher {
-                binary,
-                model,
-                socket_parent: Some(sock_dir),
-                threads: 1,
-            };
+            let launcher =
+                gram::provider::local::ProcessLauncher::new(binary, model, Some(sock_dir), 1)
+                    .with_supervisor(PathBuf::from(env!("CARGO_BIN_EXE_gram")));
             launcher.launch().await.unwrap()
         })
     })
@@ -1157,15 +1152,15 @@ fn pdeathsig_parent_helper() {
     }
 }
 
-#[test]
-fn llama_server_dies_with_parent_on_sigkill() {
-    let root = tempfile::tempdir().unwrap();
-    let exe = std::env::current_exe().unwrap();
-    let wrapper = root.path().join("fake-llama-server.sh");
+fn fake_llama_wrapper(root: &Path, exe: &Path, pid_file: Option<&Path>) -> PathBuf {
+    let wrapper = root.join("fake-llama-server.sh");
+    let pid_export = pid_file.map_or_else(String::new, |path| {
+        format!("export GRAM_TEST_CHILD_PID='{}'\n", path.display())
+    });
     fs::write(
         &wrapper,
         format!(
-            "#!/bin/sh\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = \"--host\" ]; then export GRAM_TEST_SOCKET=\"$2\"; break; fi\n  shift\ndone\nexec '{}' --ignored --exact pdeathsig_fake_server\n",
+            "#!/bin/sh\n{pid_export}while [ $# -gt 0 ]; do\n  if [ \"$1\" = \"--host\" ]; then export GRAM_TEST_SOCKET=\"$2\"; break; fi\n  shift\ndone\nexec '{}' --ignored --exact pdeathsig_fake_server\n",
             exe.display()
         ),
     )
@@ -1175,6 +1170,40 @@ fn llama_server_dies_with_parent_on_sigkill() {
         std::os::unix::fs::PermissionsExt::from_mode(0o755),
     )
     .unwrap();
+    wrapper
+}
+
+fn process_exited(pid: u32) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let proc_dir = PathBuf::from(format!("/proc/{pid}"));
+        if !proc_dir.exists() {
+            return true;
+        }
+        fs::read_to_string(proc_dir.join("stat"))
+            .map(|stat| stat.contains(") Z "))
+            .unwrap_or(true)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let output = Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output()
+            .unwrap();
+        if !output.status.success() {
+            return true;
+        }
+        let stat = String::from_utf8_lossy(&output.stdout);
+        let trimmed = stat.trim();
+        trimmed.is_empty() || trimmed.starts_with('Z')
+    }
+}
+
+#[test]
+fn llama_server_dies_with_parent_on_sigkill() {
+    let root = tempfile::tempdir().unwrap();
+    let exe = std::env::current_exe().unwrap();
+    let wrapper = fake_llama_wrapper(root.path(), &exe, None);
 
     let model = root.path().join("model.gguf");
     fs::write(&model, b"m").unwrap();
@@ -1212,23 +1241,110 @@ fn llama_server_dies_with_parent_on_sigkill() {
     parent.kill().unwrap();
     let _ = parent.wait();
 
-    let exited = |pid: u32| {
-        let proc_dir = PathBuf::from(format!("/proc/{pid}"));
-        if !proc_dir.exists() {
-            return true;
-        }
-        fs::read_to_string(proc_dir.join("stat"))
-            .map(|stat| stat.contains(") Z "))
-            .unwrap_or(true)
-    };
     let kill_deadline = std::time::Instant::now() + LIMIT;
-    while !exited(child_pid) {
+    while !process_exited(child_pid) {
         assert!(
             std::time::Instant::now() < kill_deadline,
             "child llama-server {child_pid} survived SIGKILL of parent"
         );
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[tokio::test]
+async fn llama_server_stops_when_running_handle_is_dropped() {
+    let root = tempfile::tempdir().unwrap();
+    let exe = std::env::current_exe().unwrap();
+    let pid_file = root.path().join("child.pid");
+    let wrapper = fake_llama_wrapper(root.path(), &exe, Some(&pid_file));
+    let model = root.path().join("model.gguf");
+    fs::write(&model, b"m").unwrap();
+
+    let launcher = gram::provider::local::ProcessLauncher::new(
+        wrapper,
+        model,
+        Some(root.path().to_owned()),
+        1,
+    )
+    .with_supervisor(PathBuf::from(env!("CARGO_BIN_EXE_gram")));
+
+    let mut running = timeout(LIMIT, launcher.launch()).await.unwrap().unwrap();
+    assert!(!running.has_exited());
+    let child_pid: u32 = fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(!process_exited(child_pid));
+
+    drop(running);
+
+    let kill_deadline = std::time::Instant::now() + LIMIT;
+    while !process_exited(child_pid) {
+        assert!(
+            std::time::Instant::now() < kill_deadline,
+            "child llama-server {child_pid} survived drop of Running handle"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn llama_server_handle_reports_exit_when_child_exits() {
+    let root = tempfile::tempdir().unwrap();
+    let exe = std::env::current_exe().unwrap();
+    let pid_file = root.path().join("child.pid");
+    let wrapper = fake_llama_wrapper(root.path(), &exe, Some(&pid_file));
+    let model = root.path().join("model.gguf");
+    fs::write(&model, b"m").unwrap();
+
+    let launcher = gram::provider::local::ProcessLauncher::new(
+        wrapper,
+        model,
+        Some(root.path().to_owned()),
+        1,
+    )
+    .with_supervisor(PathBuf::from(env!("CARGO_BIN_EXE_gram")));
+
+    let mut running = timeout(LIMIT, launcher.launch()).await.unwrap().unwrap();
+    let child_pid: u32 = fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+
+    let killed = Command::new("kill")
+        .args(["-KILL", &child_pid.to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+
+    let deadline = std::time::Instant::now() + LIMIT;
+    while !running.has_exited() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "Running handle did not observe child exit"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn local_provider_fails_closed_when_unpinned_on_macos() {
+    let dir = tempfile::tempdir().unwrap();
+    let local = LocalProvider::installed_under(dir.path().join("data"), None, SystemClock);
+    assert!(local.assets().pin_error().is_some());
+    assert!(!local.assets().installed());
+    assert_eq!(local.download_offer(), None);
+    let events: Vec<_> = local.download().collect().await;
+    assert_eq!(events, [Err(DownloadError::Failed)]);
+    let chunks: Vec<_> = local
+        .rewrite(FIFTEEN, "text".into(), Tone::Concise)
+        .collect()
+        .await;
+    assert_eq!(chunks, [Err(RewriteError::Unavailable)]);
+    assert!(!dir.path().join("data").exists());
 }
 
 #[tokio::test]

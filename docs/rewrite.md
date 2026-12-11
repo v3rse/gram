@@ -124,9 +124,13 @@ this card (Tab does nothing), and Enter counts only after the card is on screen.
 to choose another Provider in Settings → Rewrite. With another Provider chosen, gram never
 asks and never downloads.
 
-**Download.** gram fetches two files over HTTPS, the pinned Qwen3.5-0.8B Q4_K_M GGUF (532,517,120
+**Download.** `crates/gram/src/provider/local/assets.rs` resolves runtime pins per target triple.
+On `x86_64-unknown-linux-gnu`, gram fetches two files over HTTPS: the pinned Qwen3.5-0.8B Q4_K_M GGUF (532,517,120
 bytes) from Hugging Face and the pinned llama.cpp b12867 Vulkan release archive (37,437,143
-bytes) from GitHub (about 570 MB total). You can start the download from **Settings → Rewrite**
+bytes) from GitHub (about 570 MB total). On `aarch64-apple-darwin`, the `llama.cpp` b12867 runtime
+is explicitly unpinned until [#40](https://github.com/v3rse/gram/issues/40) ships and pins the arm64
+archive; unpinned targets fail closed (`download_offer` returns `None`, `download` fails without
+touching the network, and `installed` returns `false`). You can start the download from **Settings → Rewrite**
 (or **Settings → General** when **Local LLM** is selected) or by pressing Enter on the first
 Rewrite card. Each file is written to a temporary file and checked against its size and SHA-256
 before it is moved into place, and the archive is unpacked only after its check. A mismatch shows
@@ -145,8 +149,13 @@ The model stays across gram upgrades.
 
 **The server.** gram starts `llama-server` out of process: thinking off, no web interface, every
 layer on a Vulkan device when there is one, otherwise 6 CPU threads. It listens on a Unix socket
-in `$XDG_RUNTIME_DIR` (a private folder), not on a network port. gram checks the model's SHA-256
-each time it starts the server, and removes a model that fails, so the next Rewrite asks again.
+in `$XDG_RUNTIME_DIR` on Linux (or `$TMPDIR` on macOS), not on a network port. gram checks the
+model's SHA-256 and runtime manifest each time it starts the server, and removes files that fail,
+so the next Rewrite asks again. Process supervision lives behind a cfg-gated platform seam
+(`crates/gram/src/host/process/`): Linux uses `prctl(PR_SET_PDEATHSIG, SIGKILL)` on a
+dedicated spawn thread, and macOS runs a small supervisor (`gram __supervise-llama`) that watches
+both `kqueue` `EVFILT_PROC` (`NOTE_EXIT`) on the parent PID and a `CLOEXEC` control pipe so
+`llama-server` never outlives `gram` on normal quit, crash, or `SIGKILL`.
 
 **Speculative decoding.** The server runs with n-gram speculation (`--spec-type ngram-simple`,
 lookup size 3, draft size 16). It looks for the last 3 tokens in the text already in the context

@@ -70,7 +70,11 @@ proofbird_dir="${GRAM_PROOFBIRD_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/gram/c
 if ((stage_assets)); then
     echo '==> Staging ONNX Runtime and Proofbird assets via uv'
     mkdir -p "$repo/target/debug/lib"
-    cp "$(uv run scripts/prepare-proofbird.py --runtime)" "$repo/target/debug/lib/"
+    runtime_src=$(uv run scripts/prepare-proofbird.py --runtime)
+    cp "$runtime_src" "$repo/target/debug/lib/"
+    runtime_pkg=$(dirname -- "$(dirname -- "$runtime_src")")
+    cp "$runtime_pkg/LICENSE" "$repo/target/debug/lib/onnxruntime-LICENSE"
+    cp "$runtime_pkg/ThirdPartyNotices.txt" "$repo/target/debug/lib/onnxruntime-ThirdPartyNotices.txt"
     proofbird_dir=$(uv run scripts/prepare-proofbird.py)
     export GRAM_PROOFBIRD_DIR="$proofbird_dir"
 fi
@@ -147,12 +151,20 @@ else
     skip_case check-settings 'wlrctl not installed (yay -S wlrctl)'
 fi
 
+if command -v wlrctl >/dev/null 2>&1 && command -v gnome-keyring-daemon >/dev/null 2>&1 && [[ -x /usr/lib/gcr-prompter ]]; then
+    run_case check-keyring scripts/check-keyring.sh "$gram_bin"
+else
+    skip_case check-keyring 'wlrctl, gnome-keyring-daemon, or /usr/lib/gcr-prompter missing'
+fi
+
 if ((assets_ready)); then
     run_case check-addon          scripts/check-addon.sh "$gram_bin" "$addon_dir"
     run_case check-chromium       scripts/check-chromium.sh "$gram_bin" "$addon_dir"
     run_case check-privacy        scripts/check-privacy.sh "$gram_bin"
     run_case check-review         scripts/check-review.sh "$gram_bin" "$addon_dir"
     run_case check-setup-practice scripts/check-setup-practice.sh "$gram_bin" "$corrections_dir"
+    run_case check-reset-reinstall scripts/check-reset-reinstall.sh \
+        "$gram_bin" "$addon_dir" "$proofbird_dir" "$repo/target/debug/lib/libonnxruntime.so.1.32.0"
 else
     asset_reason='Correction assets/ONNX Runtime missing (omit --no-stage-assets or stage assets first)'
     skip_case check-addon          "$asset_reason"
@@ -160,6 +172,7 @@ else
     skip_case check-privacy        "$asset_reason"
     skip_case check-review         "$asset_reason"
     skip_case check-setup-practice "$asset_reason"
+    skip_case check-reset-reinstall "$asset_reason"
 fi
 
 # Checklist 2.3, 2.4 and 3.2 (#126). check-placement covers 2.5.

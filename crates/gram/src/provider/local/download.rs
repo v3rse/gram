@@ -78,6 +78,14 @@ impl DownloadHub {
             self.inner.tx.send_replace(DownloadSnapshot::Done);
             return self.inner.tx.subscribe();
         }
+        if assets.pin_error().is_some() {
+            state.handle.take();
+            state.generation = state.generation.wrapping_add(1);
+            self.inner
+                .tx
+                .send_replace(DownloadSnapshot::Failed(DownloadError::Failed));
+            return self.inner.tx.subscribe();
+        }
         if state
             .handle
             .as_ref()

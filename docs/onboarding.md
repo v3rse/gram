@@ -48,7 +48,7 @@ CI builds and tests on the arm64 `macos-15` runner. Intel Macs and universal bui
 ### Optional tools
 - **`uv`** — Needed by `scripts/prepare-proofbird.py` and `scripts/build-release.sh --fetch` to fetch/quantize Proofbird ONNX assets.
 - **`cargo-deny`** — Runs the license/advisory check (`cargo deny --locked --all-features check`). CI pins `0.22.2`.
-- **`labwc` + `Hyprland` + `wtype` + `grim`** — Needed for scripted private-session checks (`scripts/run-acceptance.sh` and `scripts/check-*.sh`).
+- **`labwc` + `Hyprland` + `wtype` + `grim`** — Needed for scripted private-session checks (`scripts/run-acceptance.sh` and `scripts/check-*.sh`). `check-settings.sh` and `check-keyring.sh` also need `wlrctl`, and `check-keyring.sh` needs `gnome-keyring-daemon` and `/usr/lib/gcr-prompter` (`gnome-keyring` + `gcr`).
 - **Python with Pillow** — Needed for the surface screenshot check and its judge. Install `python-pillow` on Arch.
 - **`npm` + `firefox`** — Optional. The Lexical composer check stages a pinned Lexical from npm once (`scripts/qa/prepare-lexical.sh`); without npm it skips. The placement check's tall-field cases need Firefox; without it they skip.
 - **`7z` (7-Zip)** — Optional. Lets Setup recognize an unknown type-2 Electron AppImage from its SquashFS metadata without running it. Install `7zip` on Arch and Ubuntu 24.04. [Arch package](https://archlinux.org/packages/extra/x86_64/7zip/), [Ubuntu package](https://packages.ubuntu.com/noble/7zip).
@@ -119,7 +119,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 PATH="$(brew --prefix openssl@3)/bin:$PATH" cargo test --workspace --locked
 ```
 
-Run these commands directly on macOS. The tests cover the workspace and stub CLI. The fcitx5 add-on and release signature fixture script are Linux checks.
+Run these commands directly on macOS. The tests cover the workspace, stub CLI, per-target asset pins, and `kqueue` `llama-server` supervision (`local_model`). The fcitx5 add-on and release signature fixture script are Linux checks.
 
 ### Build the fcitx5 C++ add-on
 
@@ -195,6 +195,10 @@ The Settings check (`scripts/check-settings.sh`) finds every control through AT-
 
 The Setup practice check (`scripts/check-setup-practice.sh`) stages a fixed 12-launcher Electron roster via `GRAM_APPLICATION_DIRS` so it does not depend on which apps the host has installed, verifies that the first-run **Welcome** step stays visible above the collapsed app-offer list and reaches the **Practice text** field, then triggers Fix (`Super+.`) to correct the seeded typos.
 
+The Keyring check (`scripts/check-keyring.sh`) starts a private `gnome-keyring-daemon` and `gcr-prompter` on the private session bus with a throwaway login collection, drives **Settings → Rewrite** via AT-SPI, and verifies unlock-answered, unlock-cancelled, and no-keyring file-consent flows without touching the host keyring or `~/.config/gram/secrets`.
+
+The Reset and Reinstall check (`scripts/check-reset-reinstall.sh`) packs a release bundle from the freshly built `gram` binary and add-on, installs it into a throwaway `$HOME` with `scripts/install.sh` and a private `systemctl` stand-in, runs `gram setup --yes`, simulates a unit-restart re-login, verifies `gram reset --yes` removes installed/setup artifacts while keeping user settings and models, and checks the reinstall round trip with Fix and Undo.
+
 Before releasing, a person runs the manual steps on a live Omarchy desktop. Agents run only the private suite for release acceptance. The release checklist lists what the scripts cover. The QA ADR describes the plan for CI. [Acceptance checklist](acceptance-checklist.md#automated-coverage) · [ADR 0007](adr/0007-private-desktop-qa.md)
 
 **Desktop safety rules (especially for agents):**
@@ -207,7 +211,7 @@ Before releasing, a person runs the manual steps on a live Omarchy desktop. Agen
 
 ## 6. Key Gotchas & Invariants
 
-- **ONNX Runtime telemetry:** `.cargo/config.toml` sets `ORT_DISABLE_TELEMETRY=1`, and `crates/gram/src/bin/gram.rs` sets it at process entry before spawning threads. `gram` refuses to load ONNX Runtime without it.
+- **ONNX Runtime telemetry:** `.cargo/config.toml` sets `ORT_DISABLE_TELEMETRY=1`, and `crates/gram/src/bin/gram/main.rs` sets it at process entry before spawning threads. `gram` refuses to load ONNX Runtime without it.
 - **Rune patches in root `Cargo.toml`:** `gram-shell` depends on a pinned revision of `anomalyco/rune`. The `[patch.crates-io]` table in the workspace `Cargo.toml` must stay aligned with that pinned revision.
 - **`sha2` dev optimization:** `[profile.dev.package.sha2] opt-level = 3` is intentional — hashing the ~530 MB local GGUF model in debug mode is otherwise unusably slow.
 - **Protected text & privacy invariants:** Never bypass `Protected text` filtering, password-field blocking, or `Blocklist` checks. Any LLM Correction path must stay diff-guarded ([ADR 0005](adr/0005-optional-diff-guarded-llm-corrections.md)).
@@ -215,7 +219,7 @@ Before releasing, a person runs the manual steps on a live Omarchy desktop. Agen
 - **Launcher reset is exact or hands-off:** `gram reset` acts on a launcher only when it is a regular file that matches `<app>.desktop.gram-written` byte for byte and the saved copy named by `.gram-kind` is there. The one exception is a launcher from a released version that kept no record: reset acts on it only when it is byte-identical to that release's output for that app. Otherwise reset keeps everything and prints a notice ([ADR 0004](adr/0004-seamless-reversible-platform-setup.md)). After an app update, you may have to remove `ACCESSIBILITY_ENABLED=1` and `--force-renderer-accessibility` by hand. Do not add logic that unpicks a changed file, and do not change `legacy_overrides` in `desktop.rs`: it repeats released writers byte for byte.
 - **Shortcuts are user settings:** The Fix, Review and Rewrite chords are the platform adapter's `HotkeyPolicy` defaults with the user's `[hotkeys]` over them (`HotkeyPolicy::resolve`). Never hardcode `Super+.` or any other chord in a hint, error, notice, or label a user sees. Use the label the platform reports, or the resolved chord. Keep desktop-specific defaults and reserved chords out of `gram-core`. Test fixtures may use the defaults.
 - **Tray tests need their own process:** `ksni` finds its bus in the environment. Each D-Bus check in `crates/gram/tests/tray.rs` starts a private `dbus-daemon` and runs in a child process that knows only that bus. The ignored `*_child` tests are those children and do nothing when run by hand.
-- **Live config reload:** On Linux, `~/.config/gram/config.toml` is watched via `inotify` and applied immediately without restarting the daemon ([`docs/config.md`](config.md)). macOS has no live watcher yet; a portable watcher is a follow-up.
+- **Live config reload:** The daemon watches `~/.config/gram/config.toml` and applies edits without a restart ([`docs/config.md`](config.md)). The macOS build has no daemon yet; its watcher is ready for one. The file events are inotify on Linux and FSEvents on macOS (`crates/gram/src/host/watch.rs`). The macOS watcher can only be run on a Mac or on the `macos-15` CI job.
 - **macOS stub:** The adapter fails native calls with `PlatformError::Unsupported`. Linux-specific crates and tests use target conditions. See the [macOS design](adr/0006-macos-platform-adapter.md) for the planned native services and privacy rules.
 - **Disk hygiene:** Debug + release Rust builds plus seeded targets can exceed 15–20 GB. Run `cargo clean` (or clean `target/`) when wrapping up heavy workstreams.
 - **Git workflow:** One issue, one short-lived branch, one small PR to `main` that says `Closes #N`. Never push directly to `main`, never force-push. CI (`fmt`, `clippy`, `test` on Ubuntu and macOS, `signature`, `cargo-deny`, `hygiene`) must be green before merging. CI runs on pull requests and on pushes to `main`, not on other branch pushes. When a change touches only `docs/`, top-level `*.md` files or the GitHub issue and PR templates, [`scripts/ci-changes.sh`](../scripts/ci-changes.sh) (the `changes` job) tells CI to skip `checks`, `macos` and `release-bundle`; `hygiene` always runs. Skipped jobs count as passed. If the `changes` job itself fails, every job runs. Agent-written PRs open as drafts and are marked ready, with auto-merge, only after a review from a different model family approves the latest commit (see `AGENTS.md`).

@@ -31,9 +31,9 @@ Run the private desktop suite in [0.3](#03-scripted-checks) first. Count a row a
 | 5.1 | **Automated measurement** via the separate CPU command in section 5. **Manual** interpret results on your hardware. |
 | 6.1–6.3 | **Automated on virtual displays** by `check-placement.sh`. **Manual** physical displays and your desktop's display settings. |
 | 7.1a, 7.1b | **Automated on fixtures** password-field refusal and the KeePassXC Blocklist guard. **Manual** use a test database and the Chromium password field. |
-| 7.2 | **Manual** lock and unlock your system keyring. |
-| 8.1 | **Manual** log out or reboot. `check-addon.sh` verifies the add-on in the private session. |
-| 9.1, 9.2 | **Manual** apply real shortcuts, reset, reinstall, and inspect the user service. |
+| 7.2 | **Automated on private keyring** by `check-keyring.sh` (unlock prompt answered, cancelled, and no-keyring file consent). **Manual** lock and unlock your real system keyring. |
+| 8.1 | **Automated in private session** `check-reset-reinstall.sh` simulates stopping and restarting the private user units without Setup and verifies Fix and Undo; `check-addon.sh` verifies the add-on. **Manual** real log out or reboot on your user service manager. |
+| 9.1, 9.2 | **Automated** `check-reset-reinstall.sh` covers `9.2` (`install.sh`, `gram setup --yes`, `gram reset --yes`, reinstall, and Fix/Undo) in a throwaway `$HOME`. **Manual** `9.1` (rebind and clash checks in Settings), and inspecting real user units. |
 
 ## Sample texts
 
@@ -299,8 +299,8 @@ Fail: text left partly restored, or a capsule other than the expected one. If it
 ### 2.3 Orb and capsule on real white and black fields (GRAM-75)
 
 1. Open `#white`. Type **S1** and press `Super+.`.
-2. Watch the busy orb and the capsule. Pass: the orb's disc is clearly visible on white, and the capsule edge is clearly visible.
-3. Open `#black` and do the same. Pass: the disc does **not** vanish on black, and the capsule edges are not faint.
+2. Watch the busy orb and the capsule. Pass: the orb's dark outline is clearly visible on white, and the capsule edge is clearly visible.
+3. Open `#black` and do the same. Pass: the orb's light ring remains visible, and the capsule edges are not faint.
 4. On both pages, with Always-on on, type **S2** and pause. Pass: the `2 to fix` capsule is easy to read on both.
 
 - [ ] **2.3** Readable on white and on black.
@@ -383,7 +383,7 @@ Run this from the repository root. It shows the status states on a pure white, t
 cargo run -p gram-shell --example surfaces -- fixtures
 ```
 
-- [ ] **4.1 Fixtures.** Each state reads clearly on both backdrops. The dark disc is visible on black.
+- [ ] **4.1 Fixtures.** Each state reads clearly on both backdrops. The orb's light ring is visible on black.
 
 Run it again with reduced motion:
 

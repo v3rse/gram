@@ -1,11 +1,6 @@
-#![cfg(target_os = "linux")]
-
 use std::{
     fs,
-    io::Write,
-    path::Path,
     pin::pin,
-    process::{Command as Process, Stdio},
     sync::{
         Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -167,12 +162,15 @@ fn fix_review_rewrite_and_errors_keep_the_log_private_at_every_level() {
     assert!(log.contains(" app=fake-editor toolkit=fake-toolkit"));
     assert!(log.contains("provider flow=rewrite kind=auth"));
 
-    let report = run_report(state_home.path());
-    for line in log.lines() {
-        assert!(
-            report.contains(line),
-            "missing log line from the report: {line}"
-        );
+    #[cfg(target_os = "linux")]
+    {
+        let report = run_report(state_home.path());
+        for line in log.lines() {
+            assert!(
+                report.contains(line),
+                "missing log line from the report: {line}"
+            );
+        }
     }
 }
 
@@ -298,7 +296,14 @@ async fn validation_failure_does_not_log_provider_started() {
     );
 }
 
-fn run_report(state_home: &Path) -> String {
+/// `gram report` runs only on Linux.
+#[cfg(target_os = "linux")]
+fn run_report(state_home: &std::path::Path) -> String {
+    use std::{
+        io::Write,
+        process::{Command as Process, Stdio},
+    };
+
     let mut child = Process::new(env!("CARGO_BIN_EXE_gram"))
         .arg("report")
         .env_clear()
@@ -369,6 +374,6 @@ fn rotation_keeps_recent_complete_lines_within_one_mebibyte() {
     assert!(!log.lines().any(|line| line.ends_with(" count=0")));
     assert!(log.lines().last().unwrap().contains(" count=16000 "));
     assert!(log.lines().nth_back(1).unwrap().contains(" count=15999 "));
-    let report = run_report(state_home.path());
-    assert!(report.contains(log.lines().last().unwrap()));
+    #[cfg(target_os = "linux")]
+    assert!(run_report(state_home.path()).contains(log.lines().last().unwrap()));
 }

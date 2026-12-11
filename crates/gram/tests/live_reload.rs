@@ -1,7 +1,5 @@
 //! Editing `config.toml` changes what the running core does, without a restart.
 
-#![cfg(target_os = "linux")]
-
 use std::{fs, path::PathBuf, pin::pin, time::Duration};
 
 use futures::{FutureExt, channel::mpsc};
@@ -127,7 +125,8 @@ mod file_events {
 
     use futures::{StreamExt, executor::block_on, future::Either, stream::Stream};
     use futures_timer::Delay;
-    use gram::config::file_events;
+    use gram::config::{ConfigWatcher, Update, file_events};
+    use gram_shell::SettingsChange;
 
     fn folder(name: &str) -> PathBuf {
         let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
@@ -193,6 +192,52 @@ mod file_events {
         fs::write(&path, "[always_on]\nenabled = true\n").unwrap();
 
         assert!(wakes(&mut events, SOON));
+    }
+
+    #[test]
+    fn removing_the_file_wakes_the_reader() {
+        let dir = folder("watch-remove");
+        let path = dir.join("config.toml");
+        fs::write(&path, "[always_on]\nenabled = true\n").unwrap();
+        let mut events = file_events(&path);
+        settle(&mut events);
+
+        fs::remove_file(&path).unwrap();
+
+        assert!(wakes(&mut events, SOON));
+    }
+
+    #[test]
+    fn a_folder_that_is_moved_away_is_made_and_watched_again() {
+        let root = folder("watch-moved");
+        let dir = root.join("gram");
+        let path = dir.join("config.toml");
+        let mut events = file_events(&path);
+        settle(&mut events);
+
+        fs::rename(&dir, root.join("old")).unwrap();
+        settle(&mut events);
+        fs::write(&path, "[always_on]\nenabled = true\n").unwrap();
+
+        assert!(wakes(&mut events, SOON));
+    }
+
+    #[test]
+    fn a_save_is_read_by_the_watching_reader() {
+        let path = folder("watch-reload").join("config.toml");
+        let mut events = file_events(&path);
+        let mut watcher = ConfigWatcher::new(path.clone());
+        settle(&mut events);
+        assert!(matches!(watcher.poll(), Some(Update::Changed(_))));
+
+        // Settings saves by renaming a new file over the old one.
+        gram::config::save(&path, SettingsChange::Sounds(false)).unwrap();
+
+        assert!(wakes(&mut events, SOON));
+        assert!(matches!(
+            watcher.poll(),
+            Some(Update::Changed(config)) if !config.sounds
+        ));
     }
 
     #[test]

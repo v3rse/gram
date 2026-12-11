@@ -20,11 +20,50 @@ die() {
 
 repo=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 
-# Pinned in docs/correction-assets.md.
-WEIGHTS_SHA=5526337897d5a46a24843f72044354441f78a0f183fecbb9e9bbcd3b40e64bf5
-RUNTIME_SHA=6c1585d1bbf45b0712ea4a21b705c5fcb4ba04ff2e30f1fbf81a49faf658638f
-WHEEL_SHA=99e1074c4b2197accd5073052a465361be17b89c093b8ffb6e6bd8f986c52df8
-WHEEL_URL=https://files.pythonhosted.org/packages/a3/81/55845186c20cba59f614991f4065dea148e48eeb9749893768c85ce64327/onnxruntime-1.32.0-cp312-cp312-manylinux_2_28_x86_64.whl
+# Pinned per target in docs/correction-assets.md.
+resolve_target_pins() {
+    case $1 in
+        x86_64-unknown-linux-gnu)
+            WEIGHTS_SHA=5526337897d5a46a24843f72044354441f78a0f183fecbb9e9bbcd3b40e64bf5
+            RUNTIME_NAME=libonnxruntime.so.1.32.0
+            RUNTIME_SHA=6c1585d1bbf45b0712ea4a21b705c5fcb4ba04ff2e30f1fbf81a49faf658638f
+            WHEEL_SHA=99e1074c4b2197accd5073052a465361be17b89c093b8ffb6e6bd8f986c52df8
+            WHEEL_URL=https://files.pythonhosted.org/packages/a3/81/55845186c20cba59f614991f4065dea148e48eeb9749893768c85ce64327/onnxruntime-1.32.0-cp312-cp312-manylinux_2_28_x86_64.whl
+            WHEEL_LIB_PATH=onnxruntime/capi/libonnxruntime.so.1.32.0
+            ;;
+        aarch64-apple-darwin)
+            WEIGHTS_SHA=5526337897d5a46a24843f72044354441f78a0f183fecbb9e9bbcd3b40e64bf5
+            RUNTIME_NAME=libonnxruntime.1.32.0.dylib
+            # #40: sign the macOS arm64 ONNX Runtime dylib before pinning RUNTIME_SHA, WHEEL_SHA, and WHEEL_URL.
+            RUNTIME_SHA=
+            WHEEL_SHA=
+            WHEEL_URL=
+            WHEEL_LIB_PATH=onnxruntime/capi/libonnxruntime.1.32.0.dylib
+            ;;
+        *)
+            WEIGHTS_SHA=
+            RUNTIME_NAME=libonnxruntime.so.1.32.0
+            RUNTIME_SHA=
+            WHEEL_SHA=
+            WHEEL_URL=
+            WHEEL_LIB_PATH=
+            ;;
+    esac
+}
+
+require_target_pins() {
+    if [ -n "$WEIGHTS_SHA" ] && [ -n "$RUNTIME_SHA" ]; then
+        return 0
+    fi
+    case $target in
+        aarch64-apple-darwin)
+            die "Asset pins are not configured for target $target yet (see #40)."
+            ;;
+        *)
+            die "No pinned release assets are configured for target $target."
+            ;;
+    esac
+}
 
 hash_of() {
     sha256sum "$1" | awk 'NR==1 { print $1 }'
@@ -121,26 +160,6 @@ esac
 if [ "$fetch" -eq 1 ]; then
     binary=${binary:-$repo/target/release/gram}
     addon=${addon:-$repo/target/addon/libgramaddon.so}
-    cache=$out/cache
-    case $cache in
-        /tmp | /tmp/*) die "Refusing to download release files into /tmp." ;;
-    esac
-    mkdir -p "$cache"
-    wheel=$cache/onnxruntime-1.32.0.whl
-    curl --fail --silent --show-error --location --output "$wheel" "$WHEEL_URL"
-    wheel_hash=$(hash_of "$wheel")
-    if [ "$wheel_hash" != "$WHEEL_SHA" ]; then
-        die "SHA-256 mismatch for the ONNX Runtime wheel. Expected $WHEEL_SHA."
-    fi
-    runtime=$cache/libonnxruntime.so.1.32.0
-    onnx_license=$cache/LICENSE
-    onnx_notices=$cache/ThirdPartyNotices.txt
-    unzip -p "$wheel" onnxruntime/capi/libonnxruntime.so.1.32.0 > "$runtime"
-    unzip -p "$wheel" onnxruntime/LICENSE > "$onnx_license"
-    unzip -p "$wheel" onnxruntime/ThirdPartyNotices.txt > "$onnx_notices"
-    model_dir=$(uv run "$repo/scripts/prepare-proofbird.py" | awk 'END { print }')
-    weights=$cache/model.per-tensor.onnx
-    cp "$model_dir/model.per-tensor.onnx" "$weights"
 fi
 
 if [ -n "$binary" ] && [ -f "$binary" ]; then
@@ -175,6 +194,34 @@ case $target in
 esac
 [ "${#target}" -le 64 ] || die "The bundle target is too long: $target"
 
+resolve_target_pins "$target"
+
+if [ "$fetch" -eq 1 ]; then
+    require_target_pins
+    [ -n "$WHEEL_URL" ] && [ -n "$WHEEL_SHA" ] && [ -n "$WHEEL_LIB_PATH" ] || \
+        die "ONNX Runtime wheel pin is not configured for target $target yet (see #40)."
+    cache=$out/cache
+    case $cache in
+        /tmp | /tmp/*) die "Refusing to download release files into /tmp." ;;
+    esac
+    mkdir -p "$cache"
+    wheel=$cache/onnxruntime-1.32.0.whl
+    curl --fail --silent --show-error --location --output "$wheel" "$WHEEL_URL"
+    wheel_hash=$(hash_of "$wheel")
+    if [ "$wheel_hash" != "$WHEEL_SHA" ]; then
+        die "SHA-256 mismatch for the ONNX Runtime wheel. Expected $WHEEL_SHA."
+    fi
+    runtime=$cache/$RUNTIME_NAME
+    onnx_license=$cache/LICENSE
+    onnx_notices=$cache/ThirdPartyNotices.txt
+    unzip -p "$wheel" "$WHEEL_LIB_PATH" > "$runtime"
+    unzip -p "$wheel" onnxruntime/LICENSE > "$onnx_license"
+    unzip -p "$wheel" onnxruntime/ThirdPartyNotices.txt > "$onnx_notices"
+    model_dir=$(uv run "$repo/scripts/prepare-proofbird.py" | awk 'END { print }')
+    weights=$cache/model.per-tensor.onnx
+    cp "$model_dir/model.per-tensor.onnx" "$weights"
+fi
+
 for need in "$binary" "$addon" "$runtime" "$weights" "$onnx_license" "$onnx_notices" "$notice" "$desktop" "$unit" "$license" "$addon_descriptor" "$icon_dir/gram.svg"; do
     if [ -z "$need" ] || [ ! -f "$need" ]; then
         die "Release input is missing: ${need:-"(not set)"}"
@@ -192,13 +239,14 @@ for size in $ICON_SIZES; do
 done
 
 if [ "$fixture" -eq 0 ]; then
+    require_target_pins
     weights_hash=$(hash_of "$weights")
     runtime_hash=$(hash_of "$runtime")
     if [ "$weights_hash" != "$WEIGHTS_SHA" ]; then
         die "SHA-256 mismatch for model.per-tensor.onnx. Expected $WEIGHTS_SHA."
     fi
     if [ "$runtime_hash" != "$RUNTIME_SHA" ]; then
-        die "SHA-256 mismatch for libonnxruntime.so.1.32.0. Expected $RUNTIME_SHA."
+        die "SHA-256 mismatch for $RUNTIME_NAME. Expected $RUNTIME_SHA."
     fi
 else
     weights_hash=$(hash_of "$weights")
@@ -215,7 +263,7 @@ mkdir -p "$stage/lib" "$stage/share/onnxruntime" \
 cp "$binary" "$stage/gram"
 chmod 755 "$stage/gram"
 cp "$addon" "$stage/lib/libgramaddon.so"
-cp "$runtime" "$stage/lib/libonnxruntime.so.1.32.0"
+cp "$runtime" "$stage/lib/$RUNTIME_NAME"
 cp "$weights" "$stage/model.per-tensor.onnx"
 cp "$desktop" "$stage/share/gram.desktop"
 cp "$unit" "$stage/share/gram.service"
@@ -245,7 +293,7 @@ else
 fi
 printf '%s  %s\n%s  %s\n' \
     "$weights_hash" model.per-tensor.onnx \
-    "$runtime_hash" lib/libonnxruntime.so.1.32.0 \
+    "$runtime_hash" "lib/$RUNTIME_NAME" \
     > "$stage/share/SHA256SUMS"
 
 mkdir -p "$out"

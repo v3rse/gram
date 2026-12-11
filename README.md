@@ -22,7 +22,7 @@ The three global shortcuts (Fix, Review and Rewrite) default to the keys shown a
 | Platform | Status | What works |
 | --- | --- | --- |
 | Linux x86-64, Wayland (Omarchy / Hyprland) | Supported | AT-SPI2 Text access, Chromium/Electron handling, fcitx5 key capture, D-Bus control, tray icon, PipeWire sounds |
-| macOS 14+ on Apple Silicon | Build and test only | `gram version`, `gram licenses`, and `gram verify-signature`. Desktop commands exit with an unsupported-operation error. |
+| macOS 14+ on Apple Silicon | Build and test only | `gram version`, `gram target`, `gram licenses`, and `gram verify-signature`. Desktop commands exit with an unsupported-operation error. |
 
 On Linux, the tray shows a filled Pixel Orb when active, a hollow orb when sounds are muted, and an exclamation point beside the orb when gram needs setup.
 
@@ -120,7 +120,7 @@ CI lints and tests the workspace on Ubuntu 24.04 and Apple Silicon `macos-15`.
 
 ```
 crates/
-├── gram/           # CLI entry point, cfg-selected host, daemon loop & request handler, config watcher, providers (local llama-server, OpenAI, Anthropic, OpenCode), setup & report
+├── gram/           # CLI and daemon (src/bin/gram), cfg-selected host seam (src/host), config watcher, providers (local llama-server, OpenAI, Anthropic, OpenCode), setup & report
 ├── gram-core/      # Platform-free state machine, CorrectionPipeline, Protected text guards, Review/Rewrite/Always-on logic, PlatformAdapter trait
 ├── gram-linux/     # Linux PlatformAdapter: AT-SPI2 Text access, Chromium/Electron support, dynamic app launcher setup, Hyprland geometry, fcitx5 D-Bus bridge, keyring, setup
 ├── gram-macos/     # Offline macOS PlatformAdapter stub
