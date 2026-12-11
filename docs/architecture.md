@@ -24,8 +24,9 @@
 │ + word/freq data│  blocks, Hyprland geometry, keyring, OmarchySetup,    │
 │                 │  fcitx5 bridge                                        │
 │                 │  gram-macos: macOS PlatformAdapter (NSWorkspace app   │
-│                 │  identity, AXUIElement focus/read, secure-field guard,│
-│                 │  UTF-16 offsets; remaining operations Unsupported)    │
+│                 │  identity, AXUIElement focus/read/guarded replace,    │
+│                 │  secure-field guard, UTF-16 offsets; remaining        │
+│                 │  operations Unsupported)                              │
 └─────────────────┴──────────────────────────┬────────────────────────────┘
                                              │ Session D-Bus (Linux)
                                              ▼
@@ -55,8 +56,9 @@
 - **App identity (`focused_app`, `open_apps`, `field_identity`):** Reads frontmost and regular running applications from `NSWorkspace` / `NSRunningApplication` (bundle ID with executable-name fallback for unbundled binaries; fails closed with `AccessDenied` when no stable ID is available) without making Accessibility calls.
 - **Focus & secure fields (`focus`):** Checks `IsSecureEventInputEnabled()` before touching Accessibility, verifies `AXIsProcessTrusted()`, queries process-scoped `AXFocusedUIElement`, and inspects only metadata (`AXRole`, `AXSubrole`, `AXParent` ancestry up to `AXApplication`, `AXEnabled`, and `AXValue` settability). Any `AXSecureTextField` or `AXPasswordField` role/subrole on the element or an ancestor — or active Secure Event Input — marks the field as a password field; errors, cycles, and cross-PID elements fail closed.
 - **Text read & UTF-16 offsets (`read`, `offsets`):** Reads `AXValue` and `AXSelectedTextRange` only after proving focus, editability, and non-secure ancestry, projects UTF-16 `CFRange` offsets to UTF-8 byte ranges (rejecting split surrogate pairs and out-of-bounds ranges), and re-verifies focus and secure-input state after reading.
-- **Portable core & fixture:** Focus/classification/read state-machine logic (`adapter.rs`) and UTF-16 ↔ byte/char conversions (`offsets.rs`) build and test on both Linux and macOS; `examples/ax_fixture.rs` provides a native AppKit test fixture (`NSTextField`, `NSSecureTextField`, `NSTextView`, read-only `NSTextField`).
-- Supplies the macOS shortcut defaults (`hotkey_policy`) and `Cmd+Z` undo label. Guarded writes (#35), geometry/watch (#36), global shortcuts/key capture (#38), Keychain/autostart (#39), and setup (#42) still return `PlatformError::Unsupported`.
+- **Guarded text replace (`write`):** Writes Corrections via `AXSelectedTextRange` + `AXSelectedText` in ascending UTF-16 offset order (falling back to whole-value `AXValue` only before any edit has landed and only when no `U+FFFC` placeholder is present), behind the same focus, secure-field, snapshot-comparison, partial-apply, and Undo guarantees as Linux. See [`docs/macos-writes.md`](macos-writes.md).
+- **Portable core & fixture:** Focus/classification/read/replace state-machine logic (`adapter.rs`, `write.rs`) and UTF-16 ↔ byte/char conversions (`offsets.rs`) build and test on both Linux and macOS; `examples/ax_fixture.rs` provides a native AppKit test fixture (`NSTextField`, `NSSecureTextField`, `NSTextView`, read-only `NSTextField`).
+- Supplies the macOS shortcut defaults (`hotkey_policy`) and `Cmd+Z` undo label. Geometry/watch (#36), global shortcuts/key capture (#38), Keychain/autostart (#39), and setup (#42) still return `PlatformError::Unsupported`.
 
 ### 4. `crates/gram-shell` — Rune UI Surfaces & Settings
 - Runs the Rune UI thread (`crates/gram-shell/src/lib.rs`, `platform.rs`, `settings.rs`, `rewrite_card.rs`).
@@ -91,7 +93,7 @@
   - **No panel.** The tray runs in its own task and D-Bus connection. With no panel it waits for one, and it registers again after a panel restarts. If it cannot start, the daemon logs `step=tray result=failed` and carries on.
   - **Quit** ends the command loop, so the daemon exits with success. `gram.service` uses `Restart=on-failure`, so gram stays stopped until the next login, `gram settings` (including the launcher entry), or `systemctl --user start gram`.
   - **Icons.** `TrayIcon::name` picks the active, muted or needs-setup Pixel Orb (`gram.tray-symbolic`, `gram.tray-muted-symbolic`, `gram.tray-needs-setup-symbolic`). Waybar loads the symbolic SVG and paints it in the bar's foreground colour. Omarchy's Quickshell bar paints its foreground through the icon's alpha. The tray also advertises the release bundle's icon directory so panels that use it can find new icons after an in-app update. No name starts with `gram-`, because Qt falls back from a missed name to `gram`, the app icon; the bundle keeps extensionless copies for Quickshell's file fallback. See [the icon notes](../assets/icon/README.md#tray-icon-names-and-qt-panels).
-- The macOS build compiles `gram-macos`, the shared crates and every portable module of `crates/gram`, including the daemon and the CLI. `MacPlatform::connect` and `Desktop::connect` work on macOS, and `trigger`, `settings` and `mute` use the control socket. `gram daemon` still stops at `host::desktop::supported` until guarded writes ([#35](https://github.com/v3rse/gram/issues/35)), geometry ([#36](https://github.com/v3rse/gram/issues/36)), Metal overlays ([#37](https://github.com/v3rse/gram/issues/37)), and shortcuts ([#38](https://github.com/v3rse/gram/issues/38)) land. Native sounds ([#39](https://github.com/v3rse/gram/issues/39)) are follow-up work. [ADR 0006](adr/0006-macos-platform-adapter.md)
+- The macOS build compiles `gram-macos`, the shared crates and every portable module of `crates/gram`, including the daemon and the CLI. `MacPlatform::connect` and `Desktop::connect` work on macOS, and `trigger`, `settings` and `mute` use the control socket. `gram daemon` still stops at `host::desktop::supported` until geometry ([#36](https://github.com/v3rse/gram/issues/36)) and shortcuts ([#38](https://github.com/v3rse/gram/issues/38)) land. Native sounds ([#39](https://github.com/v3rse/gram/issues/39)) are follow-up work. [ADR 0006](adr/0006-macos-platform-adapter.md)
 - Owns runtime integrations:
   - `config.rs`: Portable. Parses, validates and saves `config.toml`, and reloads it when `host/watch` reports a change, including changes to `[hotkeys]`.
   - `reset.rs`: `gram reset`, which removes `[hotkeys]` after consent.
