@@ -418,17 +418,15 @@ mod lists {
         let (path, _) = saved(
             "blocklist-remove-builtin",
             None,
-            SettingsChange::RemoveBlockedApps(vec![
-                "bitwarden".into(),
-                "com.bitwarden.desktop".into(),
-            ]),
+            SettingsChange::RemoveBlockedApps(vec!["bitwarden".into()]),
         );
         let blocklist = config::load(&path).unwrap().blocklist;
-        assert_eq!(blocklist.len(), 4);
-        assert!(
-            blocklist.contains("keepassxc") && blocklist.contains("com.onepassword.onepassword")
-        );
-        assert!(!blocklist.contains("bitwarden"));
+        let expected = gram_core::DEFAULT_BLOCKLIST
+            .into_iter()
+            .filter(|id| *id != "bitwarden")
+            .map(String::from)
+            .collect();
+        assert_eq!(blocklist, expected);
     }
 
     #[test]

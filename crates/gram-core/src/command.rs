@@ -79,13 +79,18 @@ pub struct Config {
 
 /// The apps on the default Blocklist, each under every ID it is known by. Settings groups
 /// aliases with the same friendly name into one row.
-const KNOWN_APPS: [(&str, &str); 6] = [
+const KNOWN_APPS: [(&str, &str); 11] = [
     ("keepassxc", "KeePassXC"),
     ("org.keepassxc.keepassxc", "KeePassXC"),
     ("1password", "1Password"),
     ("com.onepassword.onepassword", "1Password"),
     ("bitwarden", "Bitwarden"),
     ("com.bitwarden.desktop", "Bitwarden"),
+    ("com.1password.1password", "1Password"),
+    ("com.agilebits.onepassword7", "1Password"),
+    ("com.apple.Passwords", "Apple Passwords"),
+    ("com.apple.keychainaccess", "Keychain Access"),
+    ("in.sinew.Enpass-Desktop", "Enpass"),
 ];
 
 /// The apps on the Blocklist until the user changes it, in the order Settings writes them.
@@ -96,6 +101,11 @@ pub const DEFAULT_BLOCKLIST: [&str; KNOWN_APPS.len()] = [
     KNOWN_APPS[3].0,
     KNOWN_APPS[4].0,
     KNOWN_APPS[5].0,
+    KNOWN_APPS[6].0,
+    KNOWN_APPS[7].0,
+    KNOWN_APPS[8].0,
+    KNOWN_APPS[9].0,
+    KNOWN_APPS[10].0,
 ];
 
 impl Default for Config {
