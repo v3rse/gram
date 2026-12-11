@@ -1,4 +1,6 @@
-# ed25519 public key for gram release builds.
-# Replace this file with either 64 hex characters or a PEM "BEGIN PUBLIC KEY" block.
-# Until then gram refuses every update. The private key does not belong in the repo.
-# See docs/updates.md.
+# ed25519 public key for gram release builds (PEM).
+# gram checks every update and release signature against this key.
+# The private key does not belong in the repo. See docs/updates.md.
+-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEA6SbbOsHT8cSfKjNDam9ci7kqAbOMssXHD3Ky8hjwY9w=
+-----END PUBLIC KEY-----

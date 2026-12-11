@@ -1,11 +1,10 @@
-#[cfg(target_os = "linux")]
-use std::time::SystemTime;
 use std::{
     env,
     fs::{self, File},
     io::{self, Read},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    time::SystemTime,
 };
 
 use gram_core::{CorrectionPipeline, engines::proofbird::Proofbird};
@@ -75,8 +74,9 @@ pub fn runtime_for_target(target: &str) -> Result<Asset, String> {
     }
 }
 
-#[cfg(target_os = "linux")]
-pub(crate) type AssetStamp = Vec<Result<(u64, SystemTime), io::ErrorKind>>;
+/// The size and change time of each asset file, so a check can tell whether the files changed
+/// since it last hashed them.
+pub type AssetStamp = Vec<Result<(u64, SystemTime), io::ErrorKind>>;
 
 /// Locations of the persistent Correction model and this build's native runtime.
 pub struct CorrectionAssets {
@@ -115,8 +115,7 @@ impl CorrectionAssets {
             .chain([(&self.runtime_pin, self.runtime.clone())])
     }
 
-    #[cfg(target_os = "linux")]
-    pub(crate) fn stamp(&self) -> AssetStamp {
+    pub fn stamp(&self) -> AssetStamp {
         self.files()
             .map(|(_, path)| {
                 let meta = fs::metadata(path).map_err(|error| error.kind())?;
@@ -343,7 +342,6 @@ mod tests {
         assert!(err.contains("#40"), "{err}");
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn asset_stamp_changes_with_file_size_or_modification_time() {
         let dir = tempfile::tempdir().unwrap();

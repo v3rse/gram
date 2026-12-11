@@ -1,9 +1,10 @@
+//! The daemon: it connects the core, the shell and the host, and serves control requests.
+//! Nothing here is specific to one desktop; that is behind [`gram::host`].
+
 use std::{
     env,
-    ffi::OsString,
-    panic::AssertUnwindSafe,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, RwLock},
+    sync::{Arc, Mutex},
     time::SystemTime,
 };
 
@@ -16,8 +17,10 @@ use gram::{
     first_run,
     host::{
         Platform,
-        control::{self, ControlError, ControlHandler},
+        control::ControlHandler,
+        desktop::Desktop,
         paths,
+        sounds::output as sound_output,
         tray::{self, TrayState},
     },
     keys,
@@ -25,28 +28,25 @@ use gram::{
         ConfiguredRewriter,
         local::{DownloadSnapshot, LocalProvider},
     },
-    rewrite_page, setup, setup_ui,
-    sounds::{self, PipeWire},
+    rewrite_page, sounds,
 };
 use gram_core::{
-    CORRECTION_INSTRUCTIONS, Clock, Command, Core, CorrectionEngine, CorrectionError,
-    CorrectionPipeline, CorrectionRequest, CorrectionStream, Corrector, Dictionary, Hotkeys,
-    Notice, PlatformAdapter, RewriteError, SetupMode, SurfaceState, Trigger, UpdateReport,
-    diff_llm_corrections,
-    logline::{DiagnosticLog, EventCode, Field, Flow, Kind, Level, Outcome, ProviderId, Step},
+    Clock, Command, Core, Dictionary, Hotkeys, Notice, PlatformAdapter, SurfaceState, Trigger,
+    UpdateReport,
+    logline::{DiagnosticLog, EventCode, Field, Kind, Level, Outcome, Step},
 };
-use gram_linux::{KeyReader, OmarchySetup};
-use gram_shell::{KeyInfo, SettingsInfo, SetupAction};
+use gram_shell::{KeyInfo, SettingsInfo};
 use tokio::sync::{oneshot, watch};
 
 #[cfg(debug_assertions)]
-#[path = "debug_corrector.rs"]
-mod debug_corrector;
+use crate::debug_corrector;
+use crate::tone_memory;
+
+mod correctors;
 #[cfg(all(test, feature = "hex-spike"))]
-#[path = "daemon/hex_benchmark.rs"]
 mod hex_benchmark;
-#[path = "tone_memory.rs"]
-mod tone_memory;
+
+use correctors::{RoutedCorrector, SharedCorrector};
 
 type FixReply = oneshot::Sender<(bool, String)>;
 
@@ -125,7 +125,7 @@ impl Gram {
     }
 }
 
-fn mute_message(sounds_on: bool) -> &'static str {
+pub fn mute_message(sounds_on: bool) -> &'static str {
     if sounds_on {
         "Sounds on"
     } else {
@@ -152,275 +152,21 @@ fn fix_outcome(state: &SurfaceState) -> Option<(bool, String)> {
     })
 }
 
-/// Hot-swappable handle to the Correction pipeline so Setup can repair and reload
-/// Correction assets after starting in degraded mode.
-#[derive(Clone)]
-struct SharedCorrector {
-    pipeline: Arc<RwLock<Arc<CorrectionPipeline>>>,
-    dictionary: Dictionary,
-}
-
-impl SharedCorrector {
-    fn new(pipeline: CorrectionPipeline) -> Self {
-        let dictionary = pipeline.dictionary();
-        Self {
-            pipeline: Arc::new(RwLock::new(Arc::new(pipeline))),
-            dictionary,
-        }
-    }
-
-    fn unavailable() -> Self {
-        Self::new(CorrectionPipeline::unavailable())
-    }
-
-    fn current(&self) -> Arc<CorrectionPipeline> {
-        self.pipeline
-            .read()
-            .unwrap_or_else(|error| error.into_inner())
-            .clone()
-    }
-
-    fn replace(&self, pipeline: CorrectionPipeline) {
-        let next = Arc::new(pipeline.share_dictionary(self.dictionary.clone()));
-        *self
-            .pipeline
-            .write()
-            .unwrap_or_else(|error| error.into_inner()) = next;
-    }
-
-    fn dictionary(&self) -> Dictionary {
-        self.dictionary.clone()
-    }
-}
-
-impl Corrector for SharedCorrector {
-    fn correct<'a>(&'a self, text: &'a str) -> CorrectionStream<'a> {
-        let pipeline = self.current();
-        // Keep inference inside the returned stream so canceling a check releases
-        // the engine future and its session lock.
-        let corrections = async_stream::stream! {
-            let mut stream = pipeline.correct(text);
-            while let Some(item) = stream.next().await {
-                yield item;
-            }
-        };
-        Box::pin(
-            AssertUnwindSafe(corrections)
-                .catch_unwind()
-                .map(|result| result.unwrap_or(Err(CorrectionError::Unavailable))),
-        )
-    }
-}
-
-/// Routes Corrections to either the fast offline tagger+spelling pipeline or a diff-guarded
-/// LLM tier (local `llama-server` or the configured Rewrite provider) based on live config.
-#[derive(Clone)]
-struct RoutedCorrector {
-    fast: SharedCorrector,
-    config: SharedConfig,
-    rewriter: ConfiguredRewriter,
-    log: DiagnosticLog,
-    #[cfg(feature = "hex-spike")]
-    hex: Arc<tokio::sync::OnceCell<gram_core::engines::hex_typing::TypingLm>>,
-}
-
-impl RoutedCorrector {
-    fn new(fast: SharedCorrector, config: SharedConfig, rewriter: ConfiguredRewriter) -> Self {
-        Self {
-            fast,
-            config,
-            rewriter,
-            log: DiagnosticLog::default(),
-            #[cfg(feature = "hex-spike")]
-            hex: Arc::default(),
-        }
-    }
-
-    fn with_log(mut self, log: DiagnosticLog) -> Self {
-        self.log = log;
-        self
-    }
-}
-
-fn map_rewrite_error(error: RewriteError) -> CorrectionError {
-    match error {
-        RewriteError::Timeout => CorrectionError::Timeout,
-        RewriteError::BadOutput => CorrectionError::InvalidOutput,
-        RewriteError::RateLimited => CorrectionError::RateLimited,
-        RewriteError::Unavailable | RewriteError::Auth | RewriteError::KeyStore(_) => {
-            CorrectionError::Unavailable
-        }
-    }
-}
-
-/// Matches Rewrite's 4,000-byte input ceiling so an LLM Correction tier never sends an
-/// unbounded passage to a local or remote provider.
-const LLM_CORRECTION_INPUT_LIMIT: usize = 4_000;
-
-/// The engine, and for the Rewrite provider tier the Provider, model and endpoint.
-fn correction_source(config: &config::ValidatedConfig) -> String {
-    let engine = config.core.correction_engine;
-    if engine != CorrectionEngine::Provider {
-        return format!("{engine:?}");
-    }
-    let rewrite = &config.rewrite;
-    format!(
-        "{engine:?} {:?} {:?} {:?}",
-        rewrite.provider, rewrite.model, rewrite.endpoint
-    )
-}
-
-impl Corrector for RoutedCorrector {
-    fn source(&self) -> String {
-        correction_source(&self.config.get())
-    }
-
-    fn correct<'a>(&'a self, text: &'a str) -> CorrectionStream<'a> {
-        self.correct_for(text, Flow::Fix)
-    }
-
-    fn correct_for<'a>(&'a self, text: &'a str, flow: Flow) -> CorrectionStream<'a> {
-        self.prepare(text, flow).corrections
-    }
-
-    fn prepare<'a>(&'a self, text: &'a str, flow: Flow) -> CorrectionRequest<'a> {
-        let config = self.config.get();
-        CorrectionRequest {
-            source: correction_source(&config),
-            corrections: self.answer(config, text, flow),
-        }
-    }
-}
-
-impl RoutedCorrector {
-    #[cfg(feature = "hex-spike")]
-    async fn hex(&self) -> Result<&gram_core::engines::hex_typing::TypingLm, CorrectionError> {
-        self.hex
-            .get_or_try_init(|| async {
-                tokio::task::spawn_blocking(|| {
-                    use gram_core::engines::hex_typing::TypingLm;
-                    let folder =
-                        env::var_os("GRAM_HEX_SPIKE_DIR").ok_or(CorrectionError::Unavailable)?;
-                    let runtime =
-                        env::var_os("GRAM_ONNX_RUNTIME").ok_or(CorrectionError::Unavailable)?;
-                    let threads =
-                        std::thread::available_parallelism().map_or(2, |count| count.get().min(6));
-                    TypingLm::load(Path::new(&folder), Path::new(&runtime), threads)
-                })
-                .await
-                .map_err(|_| CorrectionError::Unavailable)?
-            })
-            .await
-    }
-
-    /// Corrections from the engine and Rewrite settings in this one reading of the config.
-    fn answer<'a>(
-        &'a self,
-        config: config::ValidatedConfig,
-        text: &'a str,
-        flow: Flow,
-    ) -> CorrectionStream<'a> {
-        let engine = config.core.correction_engine;
-        match engine {
-            #[cfg(feature = "hex-spike")]
-            CorrectionEngine::Hex => Box::pin(async_stream::try_stream! {
-                let hex = self.hex().await?;
-                let mut corrections = self.fast.correct(text);
-                while let Some(edit) = corrections.next().await {
-                    let edit = edit?;
-                    if hex.keeps(text, &edit).await? {
-                        yield edit;
-                    }
-                }
-            }),
-            CorrectionEngine::Fast => {
-                let level = if flow == Flow::AlwaysOn {
-                    Level::Debug
-                } else {
-                    Level::Info
-                };
-                self.log.record(
-                    level,
-                    EventCode::Provider,
-                    &[
-                        Field::flow(flow),
-                        Field::engine(CorrectionEngine::Fast),
-                        Field::provider(ProviderId::Fast),
-                        Field::result(Outcome::Started),
-                    ],
-                );
-                self.fast.correct(text)
-            }
-            CorrectionEngine::LocalLlm | CorrectionEngine::Provider => {
-                if text.len() > LLM_CORRECTION_INPUT_LIMIT {
-                    return Box::pin(stream::iter([Err(CorrectionError::InvalidOutput)]));
-                }
-                let rewriter = self.rewriter.clone();
-                let dictionary = self.fast.dictionary();
-                let input = text.to_owned();
-                let corrections = async_stream::stream! {
-                    let mut chunks = rewriter.correction(
-                        engine,
-                        config.rewrite,
-                        flow,
-                        input.clone(),
-                        CORRECTION_INSTRUCTIONS.into(),
-                    );
-                    let mut output = String::new();
-                    while let Some(chunk) = chunks.next().await {
-                        match chunk {
-                            Ok(part) => {
-                                if output.len() + part.len() > 16_000 {
-                                    yield Err(CorrectionError::InvalidOutput);
-                                    return;
-                                }
-                                output.push_str(&part);
-                            }
-                            Err(error) => {
-                                yield Err(map_rewrite_error(error));
-                                return;
-                            }
-                        }
-                    }
-                    let words = dictionary.snapshot();
-                    match diff_llm_corrections(&input, &output, &words) {
-                        Ok(edits) => {
-                            for edit in edits {
-                                yield Ok(edit);
-                            }
-                        }
-                        Err(error) => yield Err(error),
-                    }
-                };
-                Box::pin(
-                    AssertUnwindSafe(corrections)
-                        .catch_unwind()
-                        .map(|result| result.unwrap_or(Err(CorrectionError::Unavailable))),
-                )
-            }
-        }
-    }
-}
-
 async fn serve(
     shell: &gram_shell::Shell,
     corrector: SharedCorrector,
     log: &DiagnosticLog,
 ) -> Result<(), &'static str> {
-    let session = control::open_session().await?;
-    let platform = Platform::connect(&session)
-        .await
-        .map_err(|_| "Cannot connect to Hyprland and the accessibility bus")?;
-    let key_reader = platform.key_reader();
+    let desktop = Desktop::connect().await?;
     // The core owns one handle; the Privacy page's window picker uses the other.
-    let platform = Arc::new(platform);
+    let platform = desktop.platform();
     // The key rows need the configured shortcuts before the watcher starts.
     let policy = platform.hotkey_policy();
     let configured = config::default_path()
         .and_then(|path| config::load(&path).ok())
         .unwrap_or_default();
     let view = Arc::new(Mutex::new(SettingsInfo {
-        keys: key_rows(&key_reader, &policy.resolve(&configured.hotkeys)).await,
+        keys: key_rows(&desktop, &policy.resolve(&configured.hotkeys)).await,
         hotkey_policy: Some(policy),
         ..SettingsInfo::default()
     }));
@@ -435,54 +181,30 @@ async fn serve(
     }));
     let shared_corrector = corrector.clone();
     let dictionary = corrector.dictionary();
-    let setup_actions = if let Ok(engine) = OmarchySetup::from_env() {
-        let status_corrector = shared_corrector.clone();
-        let reload_corrector = shared_corrector.clone();
-        let reload_log = log.clone();
-        // Read from the file, not the last good config: with a broken file at startup
-        // that would be the defaults, and Fix would replace the user's shortcuts.
-        let engine = engine.with_hotkeys(config::hotkey_source(config::default_path()));
-        let engine = engine.with_assets(setup::AssetsStep::with_reload(
-            move || status_corrector.current().is_available(),
-            move || {
-                let result = CorrectionAssets::for_installation()
-                    .and_then(|assets| assets.load())
-                    .map(|loaded| reload_corrector.replace(loaded));
-                let (level, code, outcome) = if result.is_ok() {
-                    (Level::Info, EventCode::Setup, Outcome::Ok)
-                } else {
-                    (Level::Error, EventCode::Error, Outcome::Failed)
-                };
-                reload_log.record(
-                    level,
-                    code,
-                    &[Field::step(Step::CorrectionAssets), Field::result(outcome)],
-                );
-                result
-            },
-        ));
-        let slot = Arc::new(Mutex::new(None));
-        let (setup_actions, setup_inbox) = mpsc::unbounded();
-        let answers = Arc::clone(&slot);
-        let actions = setup_actions.clone();
-        shell.on_setup(Arc::new(move |action| match action {
-            SetupAction::Allow(seq) => setup_ui::answer(&answers, seq, true),
-            SetupAction::Decline(seq) => setup_ui::answer(&answers, seq, false),
-            other => {
-                let _ = actions.unbounded_send(setup_ui::Request::Action(other));
-            }
-        }));
-        let setup_view = Arc::clone(&view);
-        tokio::spawn(setup_ui::serve(
-            Arc::new(engine),
-            setup_inbox,
-            setup_view,
-            slot,
-        ));
-        Some(setup_actions)
-    } else {
-        None
-    };
+    let status_corrector = shared_corrector.clone();
+    let reload_corrector = shared_corrector.clone();
+    let reload_log = log.clone();
+    let setup_page = desktop.setup_page(
+        shell,
+        Arc::clone(&view),
+        move || status_corrector.current().is_available(),
+        move || {
+            let result = CorrectionAssets::for_installation()
+                .and_then(|assets| assets.load())
+                .map(|loaded| reload_corrector.replace(loaded));
+            let (level, code, outcome) = if result.is_ok() {
+                (Level::Info, EventCode::Setup, Outcome::Ok)
+            } else {
+                (Level::Error, EventCode::Error, Outcome::Failed)
+            };
+            reload_log.record(
+                level,
+                code,
+                &[Field::step(Step::CorrectionAssets), Field::result(outcome)],
+            );
+            result
+        },
+    );
     let local = LocalProvider::<SystemClock>::default_data_dir()
         .map(|data| LocalProvider::installed_under(data, paths::runtime_home(), SystemClock));
     let cache = rewrite_page::KeyCache::default();
@@ -561,7 +283,7 @@ async fn serve(
         });
     }
     // The player runs on its own thread; the sink only queues, so sounds never delay a surface.
-    let (sound_sink, silencer) = sounds::player(PipeWire::default().with_log(log.clone()));
+    let (sound_sink, silencer) = sounds::player(sound_output(log.clone()));
     core.set_sound_sink(sound_sink);
     // Muting drops the sounds still waiting, so none starts after the mute took effect.
     core.set_sound_silencer(move || silencer.silence());
@@ -657,7 +379,7 @@ async fn serve(
         quit,
         config_path: config::default_path(),
     };
-    control::register(&session, service.clone()).await?;
+    desktop.serve_control(service.clone()).await?;
     // In its own task: a desktop with no tray, or a stuck one, must not hold up the daemon.
     tokio::spawn({
         let log = log.clone();
@@ -677,7 +399,7 @@ async fn serve(
         &[Field::step(Step::Startup), Field::result(Outcome::Ok)],
     );
     if first_run::pending() {
-        setup_ui::prepare_open(setup_actions.as_ref()).await;
+        setup_page.prepare_open().await;
         shell.open_settings(true);
         first_run::clear();
     }
@@ -687,22 +409,22 @@ async fn serve(
     // The keys are read again each time, so binds added since the last visit show up.
     let settings_requests = settings_requests.filter_map(|()| {
         let view = view.clone();
-        let key_reader = &key_reader;
+        let desktop = &desktop;
         let platform = &platform;
         let rewriter = &rewriter;
         let shared_config = &shared_config;
-        let setup_actions = setup_actions.as_ref();
+        let setup_page = &setup_page;
         async move {
             let bound = config::bound_hotkeys(&shared_config.get().core);
-            let keys = key_rows(key_reader, &bound).await;
+            let keys = key_rows(desktop, &bound).await;
             {
                 let mut view = view.lock().unwrap();
                 view.keys = keys;
             }
             let _ = refresh_rewrite(&view, platform, rewriter, shared_config).await;
-            setup_ui::prepare_open(setup_actions).await;
+            setup_page.prepare_open().await;
             shell.open_settings(false);
-            platform.focus_own_window().await;
+            desktop.focus_own_window().await;
             None::<Command>
         }
     });
@@ -740,10 +462,7 @@ async fn serve(
         ),
         frames,
     );
-    let addon_notice = gram::updates::addon_mismatch(
-        platform.addon_version().await.as_deref(),
-        gram_linux::expected_addon_version(),
-    );
+    let addon_notice = desktop.addon_outdated().await;
     let commands = until_quit(
         daemon_commands(
             initial_config,
@@ -1010,9 +729,9 @@ fn publish_config_update(
     command
 }
 
-/// Each gram key as the platform reports it.
-async fn key_rows(reader: &KeyReader, hotkeys: &Hotkeys) -> Vec<KeyInfo> {
-    let live = reader.labels().await;
+/// Each gram key as the desktop reports it.
+async fn key_rows(desktop: &Desktop, hotkeys: &Hotkeys) -> Vec<KeyInfo> {
+    let live = desktop.key_labels().await;
     Trigger::ALL
         .into_iter()
         .enumerate()
@@ -1026,7 +745,8 @@ async fn key_rows(reader: &KeyReader, hotkeys: &Hotkeys) -> Vec<KeyInfo> {
         .collect()
 }
 
-async fn daemon() -> Result<(), String> {
+/// `gram daemon`: runs the shell and serves requests until Quit.
+pub async fn run() -> Result<(), String> {
     // Load Correction assets when present; if they are missing or corrupt, start
     // in degraded mode so Rewrites, Settings, and Setup repair stay available.
     let log = DaemonLog::from_env();
@@ -1093,120 +813,6 @@ fn collect_daemon_result(
             );
             Err("Desktop shell exited unexpectedly".into())
         }
-    }
-}
-
-const DAEMON_START_WAIT: std::time::Duration = std::time::Duration::from_secs(45);
-const DAEMON_UNREACHABLE: &str =
-    "Cannot contact the gram daemon. Start it with systemctl --user start gram.";
-const SETTINGS_START_FAILED: &str =
-    "Could not start the gram daemon. Run systemctl --user start gram and gram doctor.";
-
-async fn open_settings() -> Result<(), String> {
-    match control::open_settings().await {
-        Ok(true) => return Ok(()),
-        Ok(false) | Err(ControlError::NoReply) => return Err(SETTINGS_START_FAILED.into()),
-        Err(ControlError::NoDaemon) => {}
-    }
-    start_daemon_for_settings().await?;
-    match control::open_settings().await {
-        Ok(true) => Ok(()),
-        _ => Err(SETTINGS_START_FAILED.into()),
-    }
-}
-
-async fn start_daemon_for_settings() -> Result<(), String> {
-    let program = gram_linux::systemctl_program();
-    let started = tokio::task::spawn_blocking(move || gram_linux::start_user_unit(&program))
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .is_some();
-    if !started {
-        return Err(SETTINGS_START_FAILED.into());
-    }
-    control::wait_for_daemon(DAEMON_START_WAIT)
-        .await
-        .map_err(|_| SETTINGS_START_FAILED.into())
-}
-
-/// Flips sounds. The running daemon does it, under the lock Settings saves take. With no daemon
-/// running, `gram mute` does the same locked edit of config.toml itself.
-async fn mute() -> Result<(), String> {
-    match control::mute().await {
-        Ok((true, message)) => {
-            println!("{message}");
-            Ok(())
-        }
-        Ok((false, reason)) => Err(reason),
-        Err(ControlError::NoDaemon) => {
-            let path = config::default_path().ok_or("Cannot find config.toml")?;
-            let on = config::toggle_sounds(&path).map_err(|error| error.to_string())?;
-            println!("{}", mute_message(on));
-            Ok(())
-        }
-        // The daemon may have flipped it; flipping again here could undo that.
-        Err(_) => Err(DAEMON_UNREACHABLE.into()),
-    }
-}
-
-async fn trigger_fix() -> Result<(), String> {
-    match control::fix().await {
-        Ok((true, summary)) => {
-            println!("{summary}");
-            Ok(())
-        }
-        Ok((false, reason)) => Err(reason),
-        Err(_) => Err(DAEMON_UNREACHABLE.into()),
-    }
-}
-
-async fn trigger_review() -> Result<(), String> {
-    match control::review().await {
-        Ok(true) => Ok(()),
-        Ok(false) => Err("Review failed".into()),
-        Err(_) => Err(DAEMON_UNREACHABLE.into()),
-    }
-}
-
-async fn trigger_rewrite() -> Result<(), String> {
-    match control::rewrite().await {
-        Ok(true) => Ok(()),
-        Ok(false) => Err("Rewrite failed".into()),
-        Err(_) => Err(DAEMON_UNREACHABLE.into()),
-    }
-}
-
-pub(super) async fn run(args: &[OsString]) -> Result<(), String> {
-    match args {
-        [command] if command == "daemon" => daemon().await,
-        [command, kind] if command == "trigger" && kind == keys::FIX_COMMAND => trigger_fix().await,
-        [command, kind] if command == "trigger" && kind == keys::REVIEW_COMMAND => {
-            trigger_review().await
-        }
-        [command, kind] if command == "trigger" && kind == keys::REWRITE_COMMAND => {
-            trigger_rewrite().await
-        }
-        [command] if command == "settings" => open_settings().await,
-        [command] if command == "setup" => gram::setup::run(SetupMode::Fix, false).await,
-        [command, flag] if command == "setup" && flag == "--yes" => {
-            gram::setup::run(SetupMode::Fix, true).await
-        }
-        [command] if command == "doctor" => gram::setup::run(SetupMode::Check, false).await,
-        [command] if command == "report" => gram::report::run().await,
-        [command, rest @ ..] if command == "reset" => match gram::reset::flags(rest) {
-            Ok((yes, purge)) => gram::reset::run(yes, purge).await,
-            Err(message) => Err(message),
-        },
-        [command] if command == "mute" => mute().await,
-        [command, weights] if command == "install-correction-assets" => {
-            CorrectionAssets::for_installation()
-                .and_then(|assets| assets.install(Path::new(weights)))
-        }
-        _ => Err(
-            "Usage: gram daemon | gram trigger fix | gram trigger review | gram trigger rewrite | gram settings | gram mute | gram setup [--yes] | gram doctor | gram report | gram version | gram target | gram verify-signature <message> <signature> | gram reset [--purge] [--yes] | gram licenses | gram install-correction-assets <int8-model>"
-                .into(),
-        ),
     }
 }
 
@@ -1489,102 +1095,6 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), "dictionary = 3");
     }
 
-    #[tokio::test]
-    async fn shared_corrector_recovers_on_reload_and_keeps_dictionary() {
-        use futures::TryStreamExt;
-        use gram_core::{Correction, CorrectionError};
-
-        struct Stub(bool);
-        impl Corrector for Stub {
-            fn correct<'a>(&'a self, _text: &'a str) -> CorrectionStream<'a> {
-                if self.0 {
-                    Box::pin(stream::iter([Ok(Correction::new(0..3, "the"))]))
-                } else {
-                    Box::pin(stream::empty())
-                }
-            }
-        }
-
-        let shared = SharedCorrector::unavailable();
-        shared.dictionary().replace(["teh".to_owned()]);
-        let err = shared
-            .correct("teh cat")
-            .try_collect::<Vec<_>>()
-            .await
-            .unwrap_err();
-        assert_eq!(err, CorrectionError::Unavailable);
-
-        shared.replace(CorrectionPipeline::proofbird_only(Stub(true)));
-        let skipped = shared
-            .correct("teh cat")
-            .try_collect::<Vec<_>>()
-            .await
-            .unwrap();
-        assert!(skipped.is_empty());
-
-        shared.dictionary().replace(std::iter::empty());
-        let fixed = shared
-            .correct("teh cat")
-            .try_collect::<Vec<_>>()
-            .await
-            .unwrap();
-        assert_eq!(fixed, vec![Correction::new(0..3, "the")]);
-    }
-
-    #[tokio::test]
-    async fn dropping_shared_correction_cancels_the_engine_future() {
-        use std::{
-            future,
-            task::{Context, Poll, Waker},
-        };
-
-        struct PendingEngine(Arc<()>);
-        impl Corrector for PendingEngine {
-            fn correct<'a>(&'a self, _: &'a str) -> CorrectionStream<'a> {
-                let in_flight = Arc::clone(&self.0);
-                Box::pin(stream::once(async move {
-                    future::pending::<()>().await;
-                    drop(in_flight);
-                    Err(gram_core::CorrectionError::Unavailable)
-                }))
-            }
-        }
-
-        let in_flight = Arc::new(());
-        let shared = SharedCorrector::new(CorrectionPipeline::proofbird_only(PendingEngine(
-            Arc::clone(&in_flight),
-        )));
-        let mut corrections = shared.correct("text");
-        assert_eq!(
-            corrections
-                .as_mut()
-                .poll_next(&mut Context::from_waker(Waker::noop())),
-            Poll::Pending
-        );
-        tokio::task::yield_now().await;
-        assert_eq!(Arc::strong_count(&in_flight), 3);
-        drop(corrections);
-        assert_eq!(Arc::strong_count(&in_flight), 2);
-    }
-
-    #[tokio::test]
-    async fn shared_correction_reports_engine_panics_as_errors() {
-        struct PanickingEngine;
-        impl Corrector for PanickingEngine {
-            fn correct<'a>(&'a self, _: &'a str) -> CorrectionStream<'a> {
-                panic!("engine failed");
-            }
-        }
-
-        let shared = SharedCorrector::new(CorrectionPipeline::proofbird_only(PanickingEngine));
-        let mut corrections = shared.correct("text");
-        assert_eq!(
-            corrections.next().await,
-            Some(Err(gram_core::CorrectionError::Unavailable))
-        );
-        assert_eq!(corrections.next().await, None);
-    }
-
     #[test]
     fn shell_exit_without_serve_result_counts_as_a_failure() {
         let dir = tempfile::tempdir().unwrap();
@@ -1611,192 +1121,5 @@ mod tests {
         let (tx_err, mut rx_err) = oneshot::channel();
         tx_err.send(Err("boom")).unwrap();
         assert_eq!(collect_daemon_result(&mut rx_err, &log), Err("boom".into()));
-    }
-
-    #[test]
-    fn provider_rate_limit_remains_distinct_for_corrections() {
-        assert_eq!(
-            map_rewrite_error(RewriteError::RateLimited),
-            CorrectionError::RateLimited
-        );
-    }
-
-    #[tokio::test]
-    async fn a_prepared_correction_is_answered_by_the_settings_its_source_names() {
-        use futures::TryStreamExt;
-        use tokio::{
-            io::{AsyncReadExt, AsyncWriteExt},
-            net::TcpListener,
-        };
-
-        struct Unused;
-        impl Corrector for Unused {
-            fn correct<'a>(&'a self, _: &'a str) -> CorrectionStream<'a> {
-                panic!("the fast engine is not chosen");
-            }
-        }
-
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut request = [0_u8; 8192];
-            let _ = socket.read(&mut request).await.unwrap();
-            socket
-                .write_all(
-                    b"HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                )
-                .await
-                .unwrap();
-        });
-
-        let mut snap = config::ValidatedConfig::default();
-        snap.core.correction_engine = CorrectionEngine::Provider;
-        snap.rewrite.provider = gram_shell::RewriteChoice::LlamaCpp;
-        snap.rewrite.endpoint = format!("http://{addr}/v1");
-        snap.rewrite.model = "first-model".into();
-        let shared = SharedConfig::new(snap);
-        let rewriter = ConfiguredRewriter::from_snapshot(shared.clone(), None);
-        let fast = SharedCorrector::new(CorrectionPipeline::proofbird_only(Unused));
-        let routed = RoutedCorrector::new(fast, shared.clone(), rewriter);
-
-        let request = routed.prepare("teh dog", Flow::AlwaysOn);
-        assert_eq!(request.source, routed.source());
-
-        // The user picks another Provider before the request leaves.
-        let mut next = shared.get();
-        next.rewrite.provider = gram_shell::RewriteChoice::Local;
-        shared.set(next);
-        assert_ne!(request.source, routed.source());
-
-        let error = request.corrections.try_collect::<Vec<_>>().await;
-        assert_eq!(error, Err(CorrectionError::RateLimited));
-    }
-
-    #[tokio::test]
-    async fn routed_corrector_switches_between_fast_local_llm_and_provider() {
-        use futures::TryStreamExt;
-        use gram_core::Correction;
-        use tokio::{
-            io::{AsyncReadExt, AsyncWriteExt},
-            net::TcpListener,
-        };
-
-        struct FastStub;
-        impl Corrector for FastStub {
-            fn correct<'a>(&'a self, _: &'a str) -> CorrectionStream<'a> {
-                Box::pin(stream::iter([Ok(Correction::new(0..3, "The"))]))
-            }
-        }
-
-        // Mock OpenAI-compatible SSE server returning a copy-edited passage.
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let seen_body = Arc::new(Mutex::new(String::new()));
-        let seen_body_server = Arc::clone(&seen_body);
-        tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut request = Vec::new();
-            let mut buf = [0u8; 4096];
-            loop {
-                let n = socket.read(&mut buf).await.unwrap();
-                if n == 0 {
-                    break;
-                }
-                request.extend_from_slice(&buf[..n]);
-                if let Some(split) = request.windows(4).position(|w| w == b"\r\n\r\n") {
-                    let headers = String::from_utf8_lossy(&request[..split]);
-                    let content_len = headers
-                        .lines()
-                        .find_map(|line| {
-                            let (k, v) = line.split_once(':')?;
-                            k.eq_ignore_ascii_case("content-length")
-                                .then(|| v.trim().parse::<usize>().ok())
-                                .flatten()
-                        })
-                        .unwrap_or(0);
-                    if request.len() >= split + 4 + content_len {
-                        break;
-                    }
-                }
-            }
-            *seen_body_server.lock().unwrap() = String::from_utf8_lossy(&request).into_owned();
-            let sse = concat!(
-                "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"The people jump every time they're working with GrammarWord.\"},\"finish_reason\":\"stop\"}]}\n\n",
-                "data: [DONE]\n\n"
-            );
-            let response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                sse.len(),
-                sse
-            );
-            socket.write_all(response.as_bytes()).await.unwrap();
-        });
-
-        let fast = SharedCorrector::new(CorrectionPipeline::proofbird_only(FastStub));
-        fast.dictionary().replace(["gramword".to_owned()]);
-        let mut snap = config::ValidatedConfig::default();
-        snap.rewrite.provider = gram_shell::RewriteChoice::LlamaCpp;
-        snap.rewrite.endpoint = format!("http://{addr}/v1");
-        snap.rewrite.model = "test-model".into();
-        let shared_config = SharedConfig::new(snap);
-        let rewriter = ConfiguredRewriter::from_snapshot(shared_config.clone(), None);
-        let routed = RoutedCorrector::new(fast, shared_config.clone(), rewriter);
-
-        // 1. Default `Fast` uses the fast pipeline.
-        let fast_edits = routed
-            .correct("teh dog")
-            .try_collect::<Vec<_>>()
-            .await
-            .unwrap();
-        assert_eq!(fast_edits, vec![Correction::new(0..3, "The")]);
-
-        // 2. `LocalLlm` without a local model returns Unavailable cleanly.
-        let mut next = shared_config.get();
-        next.core.correction_engine = CorrectionEngine::LocalLlm;
-        shared_config.set(next);
-        let local_err = routed
-            .correct("teh dog")
-            .try_collect::<Vec<_>>()
-            .await
-            .unwrap_err();
-        assert_eq!(local_err, CorrectionError::Unavailable);
-
-        // 3. `Provider` streams from the configured Rewrite provider and applies diff + Dictionary.
-        let mut next = shared_config.get();
-        next.core.correction_engine = CorrectionEngine::Provider;
-        shared_config.set(next);
-        let input = "Teh people jumps eveytime their working with GramWord.";
-        let provider_edits = routed.correct(input).try_collect::<Vec<_>>().await.unwrap();
-        let mut out = input.to_owned();
-        for edit in provider_edits.into_iter().rev() {
-            out.replace_range(edit.range, &edit.replacement);
-        }
-        assert_eq!(
-            out,
-            "The people jump every time they're working with GramWord."
-        );
-        let body = seen_body.lock().unwrap().clone();
-        // The benchmarked plain prompt (docs/correction-benchmark.md), not a reworded one.
-        assert!(
-            body.contains(
-                "Correct spelling, grammar, and punctuation in the user's text. Make only necessary changes. Keep names, numbers, links, code and Markdown unchanged. Output only the full corrected text, with no introduction or explanation."
-            ),
-            "{body}"
-        );
-        assert!(body.contains("\"temperature\":0.0"), "{body}");
-        let (_, json) = body.split_once("\r\n\r\n").unwrap();
-        let payload: serde_json::Value = serde_json::from_str(json).unwrap();
-        // A remote server also gets room for the model to think.
-        assert_eq!(payload["max_tokens"], 64 + input.len().div_ceil(2) + 8_192);
-
-        // 4. Oversized input (> 4,000 bytes) is rejected before contacting the provider.
-        let oversized = "a".repeat(LLM_CORRECTION_INPUT_LIMIT + 1);
-        let oversize_err = routed
-            .correct(&oversized)
-            .try_collect::<Vec<_>>()
-            .await
-            .unwrap_err();
-        assert_eq!(oversize_err, CorrectionError::InvalidOutput);
     }
 }

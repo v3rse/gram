@@ -302,8 +302,9 @@ fn the_key_check_passes_only_when_the_packaged_binary_holds_the_signing_key() {
 }
 
 #[test]
-fn a_gram_built_without_a_release_key_fails_the_key_check() {
-    // The test build has the placeholder key, so `build.rs` compiled in `None`.
+fn a_key_check_signed_with_a_key_gram_does_not_hold_fails() {
+    // The fixture key is never the compiled-in release key. With no key compiled in
+    // (the placeholder), gram says so; with the real key, the signature does not match.
     // The old shell check passed when a PEM had a comment above it. This one asks the binary.
     let dir = scratch("keycheck-real");
     let (pem, _) = fixture_key(&dir, "release");
@@ -327,5 +328,10 @@ fn a_gram_built_without_a_release_key_fails_the_key_check() {
     let output = verify_step(&dir, &bundle);
     assert!(!output.status.success(), "{}", text(&output));
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("No release key"), "{stderr}");
+    let expected = if gram::updates::public_key().is_some() {
+        "does not match the release key"
+    } else {
+        "No release key"
+    };
+    assert!(stderr.contains(expected), "{stderr}");
 }

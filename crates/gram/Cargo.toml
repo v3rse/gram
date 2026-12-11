@@ -9,12 +9,14 @@ publish.workspace = true
 hex-spike = ["dep:regex", "gram-shell/hex-spike"]
 
 [dependencies]
+async-stream = "0.3.6"
 bytes = "1"
 futures-timer = "3.0.4"
 gram-core.workspace = true
 gram-shell.workspace = true
 gram-spelling = { path = "../gram-spelling" }
 futures = { version = "0.3.32", default-features = false, features = ["std"] }
+regex = { version = "1.13", optional = true }
 reqwest = { version = "0.12.28", default-features = false, features = ["json", "rustls-tls-native-roots"] }
 rustix = { version = "1.1", features = ["fs", "process"] }
 serde = { version = "1", features = ["derive"] }
@@ -27,12 +29,10 @@ toml = { version = "1.2", default-features = false, features = ["parse", "serde"
 toml_edit = "0.25"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-async-stream = "0.3.6"
 gram-linux.workspace = true
 ksni = { version = "0.3.8", default-features = false, features = ["tokio"] }
 inotify = { version = "0.11.5", default-features = false }
 zbus = { version = "5.19.0", default-features = false, features = ["tokio"] }
-regex = { version = "1.13", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 gram-macos.workspace = true

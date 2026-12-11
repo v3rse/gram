@@ -4,42 +4,33 @@ use std::{
     io::{self, PipeWriter},
     os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
     os::unix::process::CommandExt,
-    path::{Path, PathBuf},
-    process::{Child, Command, ExitCode, Stdio},
+    path::PathBuf,
+    process::{self, Command, ExitCode, Stdio},
     ptr, thread,
     time::{Duration, Instant},
 };
 
-use tempfile::TempDir;
 use tokio::sync::oneshot;
 
-use super::{LaunchSpec, Running};
-
-/// Supervised `llama-server` handle on macOS. Dropping it closes the control pipe and asks the
-/// supervisor to terminate `llama-server` before waiting for the supervisor to exit.
-struct SupervisedProcess {
-    child: Child,
+/// Supervised child handle on macOS. Dropping it closes the control pipe and signals the
+/// supervisor to terminate the watched child before waiting for the supervisor to exit.
+pub(super) struct Child {
+    supervisor: process::Child,
     /// Write end of the control pipe; closing it delivers `EV_EOF` to the supervisor's kqueue.
     control: Option<PipeWriter>,
-    socket: PathBuf,
-    _folder: TempDir,
 }
 
-impl Running for SupervisedProcess {
-    fn socket(&self) -> &Path {
-        &self.socket
-    }
-
-    fn has_exited(&mut self) -> bool {
-        !matches!(self.child.try_wait(), Ok(None))
+impl Child {
+    pub(super) fn has_exited(&mut self) -> bool {
+        !matches!(self.supervisor.try_wait(), Ok(None))
     }
 }
 
-impl Drop for SupervisedProcess {
+impl Drop for Child {
     fn drop(&mut self) {
         self.control.take();
-        if matches!(self.child.try_wait(), Ok(None))
-            && let Ok(pid) = libc::pid_t::try_from(self.child.id())
+        if matches!(self.supervisor.try_wait(), Ok(None))
+            && let Ok(pid) = libc::pid_t::try_from(self.supervisor.id())
         {
             // SAFETY: `try_wait` confirmed the supervisor child is still alive and unreaped,
             // so `pid` identifies our supervisor child process.
@@ -49,11 +40,11 @@ impl Drop for SupervisedProcess {
         }
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
-            match self.child.try_wait() {
+            match self.supervisor.try_wait() {
                 Ok(Some(_)) | Err(_) => return,
                 Ok(None) if Instant::now() >= deadline => {
-                    let _ = self.child.kill();
-                    let _ = self.child.wait();
+                    let _ = self.supervisor.kill();
+                    let _ = self.supervisor.wait();
                     return;
                 }
                 Ok(None) => thread::sleep(Duration::from_millis(5)),
@@ -62,42 +53,62 @@ impl Drop for SupervisedProcess {
     }
 }
 
-pub(super) async fn spawn_supervised(spec: LaunchSpec) -> io::Result<Box<dyn Running>> {
-    let supervisor_exe = match spec.supervisor {
+pub(super) async fn spawn_end_with_parent(
+    command: Command,
+    supervisor: Option<PathBuf>,
+) -> io::Result<Child> {
+    let supervisor_exe = match supervisor {
         Some(path) => path,
         None => env::current_exe()?,
     };
     let (pipe_read, pipe_write) = io::pipe()?;
     let parent_pid = std::process::id();
-    let mut command = Command::new(&supervisor_exe);
-    command
+    let mut supervised = Command::new(&supervisor_exe);
+    supervised
         .arg("__supervise-llama")
         .arg(parent_pid.to_string())
         .arg("--")
-        .arg(&spec.binary)
-        .args(&spec.args)
+        .arg(command.get_program())
+        .args(command.get_args())
         .stdin(Stdio::from(pipe_read))
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    if let Some(dir) = command.get_current_dir() {
+        supervised.current_dir(dir);
+    }
+    for (key, value) in command.get_envs() {
+        match value {
+            Some(value) => supervised.env(key, value),
+            None => supervised.env_remove(key),
+        };
+    }
 
     let (reply, result) = oneshot::channel();
     tokio::task::spawn_blocking(move || {
         if reply.is_closed() {
             return;
         }
-        // If the launch future was dropped mid-spawn, `send` returns the `SupervisedProcess`
-        // and dropping it immediately stops the supervisor and child.
-        let spawned = command.spawn().map(|child| SupervisedProcess {
-            child,
+        // If the launch future was dropped mid-spawn, `send` returns the `Child`
+        // and dropping it immediately stops the supervisor and watched child.
+        let spawned = supervised.spawn().map(|supervisor| Child {
+            supervisor,
             control: Some(pipe_write),
-            socket: spec.socket,
-            _folder: spec.folder,
         });
         let _ = reply.send(spawned);
     });
 
-    let process = result.await.map_err(io::Error::other)??;
-    Ok(Box::new(process))
+    result.await.map_err(io::Error::other)?
+}
+
+pub(super) fn is_running(pid: u32) -> bool {
+    use rustix::{io::Errno, process};
+
+    // `kill` treats 0 and negative ids as process groups. `try_from` and `from_raw` leave
+    // only a positive id, which names one process.
+    let Some(pid) = i32::try_from(pid).ok().and_then(process::Pid::from_raw) else {
+        return false;
+    };
+    matches!(process::test_kill_process(pid), Ok(()) | Err(Errno::PERM))
 }
 
 fn current_parent_pid() -> libc::pid_t {
@@ -167,7 +178,7 @@ fn drain_stdin_and_check_eof(available: libc::intptr_t) -> bool {
     n <= 0
 }
 
-fn kill_and_reap(child: &mut Child) {
+fn kill_and_reap(child: &mut process::Child) {
     let _ = child.kill();
     let _ = child.wait();
 }
@@ -176,8 +187,8 @@ fn kill_and_reap(child: &mut Child) {
 ///
 /// Watches the parent `gram` process via `kqueue` `EVFILT_PROC` (`NOTE_EXIT`) and the control
 /// pipe on `stdin`. If `gram` exits for any reason—including `SIGKILL`—or closes the pipe, this
-/// supervisor sends `SIGKILL` to `llama-server`, reaps it, and exits.
-pub fn run_llama_supervisor(args: &[OsString]) -> ExitCode {
+/// supervisor sends `SIGKILL` to the child, reaps it, and exits.
+pub(super) fn run_supervisor(args: &[OsString]) -> ExitCode {
     let Some((parent_arg, rest)) = args.split_first() else {
         return ExitCode::FAILURE;
     };

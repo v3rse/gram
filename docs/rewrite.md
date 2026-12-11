@@ -152,7 +152,7 @@ layer on a Vulkan device when there is one, otherwise 6 CPU threads. It listens 
 in `$XDG_RUNTIME_DIR` on Linux (or `$TMPDIR` on macOS), not on a network port. gram checks the
 model's SHA-256 and runtime manifest each time it starts the server, and removes files that fail,
 so the next Rewrite asks again. Process supervision lives behind a cfg-gated platform seam
-(`crates/gram/src/provider/local/process/`): Linux uses `prctl(PR_SET_PDEATHSIG, SIGKILL)` on a
+(`crates/gram/src/host/process/`): Linux uses `prctl(PR_SET_PDEATHSIG, SIGKILL)` on a
 dedicated spawn thread, and macOS runs a small supervisor (`gram __supervise-llama`) that watches
 both `kqueue` `EVFILT_PROC` (`NOTE_EXIT`) on the parent PID and a `CLOEXEC` control pipe so
 `llama-server` never outlives `gram` on normal quit, crash, or `SIGKILL`.

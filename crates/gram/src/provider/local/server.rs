@@ -6,9 +6,9 @@
 //! reaches the daemon: the request in flight ends with `Unavailable`.
 
 use std::{
-    ffi::OsString,
     io,
     path::{Path, PathBuf},
+    process::{Command, Stdio},
     sync::{Arc, Mutex, Weak},
     time::{Duration, Instant},
 };
@@ -19,7 +19,7 @@ use gram_core::{Clock, RewriteError};
 use reqwest::Client;
 use tokio::sync::{Mutex as AsyncMutex, watch};
 
-use super::process::{LaunchSpec, spawn_supervised};
+use crate::host::process;
 
 /// How long a new server may take to load the model and answer.
 const START_DEADLINE: Duration = Duration::from_secs(60);
@@ -301,6 +301,24 @@ async fn stop_when_idle<C: Clock + Clone + Send + Sync + 'static>(
     }
 }
 
+/// `llama-server` as a supervised child process. Dropping it stops the process and removes the
+/// socket.
+struct Process {
+    child: process::Child,
+    socket: PathBuf,
+    _folder: tempfile::TempDir,
+}
+
+impl Running for Process {
+    fn socket(&self) -> &Path {
+        &self.socket
+    }
+
+    fn has_exited(&mut self) -> bool {
+        self.child.has_exited()
+    }
+}
+
 /// Starts the pinned `llama-server` with the model, no web interface, thinking off and n-gram
 /// speculative decoding.
 pub struct ProcessLauncher {
@@ -349,56 +367,35 @@ impl Launch for ProcessLauncher {
             };
             let socket = folder.path().join("llama.sock");
             let threads = self.threads.to_string();
-            let args: Vec<OsString> = [
-                OsString::from("--model"),
-                self.model.as_os_str().to_owned(),
-                OsString::from("--host"),
-                socket.as_os_str().to_owned(),
-            ]
-            .into_iter()
-            .chain(
-                [
-                    "--no-webui",
-                    "--no-mmproj",
-                    // Holds the system prompt, up to 4,000-byte input, and up to 16,000-byte reply.
-                    "--ctx-size",
-                    "16384",
-                    "--parallel",
-                    "1",
-                    "--threads",
-                    &threads,
-                    "--threads-batch",
-                    &threads,
-                    // Every layer goes to a Vulkan device when there is one; without it, the CPU.
-                    "--gpu-layers",
-                    "999",
-                    "--reasoning",
-                    "off",
-                    "--cache-prompt",
-                    "--cache-ram",
-                    "0",
-                    // Corrected text mostly copies the input, so n-gram lookup drafts most tokens.
-                    // Lossless: the model still checks every drafted token. Supported by the pinned
-                    // llama.cpp b12867; n=3 and m=16 were the fastest of the sizes tried.
-                    "--spec-type",
-                    "ngram-simple",
-                    "--spec-ngram-simple-size-n",
-                    "3",
-                    "--spec-ngram-simple-size-m",
-                    "16",
-                ]
-                .into_iter()
-                .map(OsString::from),
-            )
-            .collect();
-            let mut process = spawn_supervised(LaunchSpec {
-                binary: self.binary.clone(),
-                args,
-                socket: socket.clone(),
-                folder,
-                supervisor: self.supervisor.clone(),
-            })
-            .await?;
+            let mut command = Command::new(&self.binary);
+            command
+                .arg("--model")
+                .arg(&self.model)
+                .arg("--host")
+                .arg(&socket)
+                .args(["--no-webui", "--no-mmproj"])
+                // Holds the system prompt, up to 4,000-byte input, and up to 16,000-byte reply.
+                .args(["--ctx-size", "16384", "--parallel", "1"])
+                .args(["--threads", &threads, "--threads-batch", &threads])
+                // Every layer goes to a Vulkan device when there is one; without it, the CPU.
+                .args(["--gpu-layers", "999"])
+                .args(["--reasoning", "off"])
+                .args(["--cache-prompt", "--cache-ram", "0"])
+                // Corrected text mostly copies the input, so n-gram lookup drafts most tokens.
+                // Lossless: the model still checks every drafted token. Supported by the pinned
+                // llama.cpp b12867; n=3 and m=16 were the fastest of the sizes tried.
+                .args(["--spec-type", "ngram-simple"])
+                .args(["--spec-ngram-simple-size-n", "3"])
+                .args(["--spec-ngram-simple-size-m", "16"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            let child = process::spawn_end_with_parent(command, self.supervisor.clone()).await?;
+            let mut process = Process {
+                child,
+                socket,
+                _folder: folder,
+            };
             let client = Client::builder()
                 .unix_socket(process.socket())
                 .no_proxy()
@@ -415,7 +412,7 @@ impl Launch for ProcessLauncher {
                     .send()
                     .await;
                 if health.is_ok_and(|response| response.status().is_success()) {
-                    return Ok(process);
+                    return Ok(Box::new(process) as Box<dyn Running>);
                 }
                 Delay::new(Duration::from_millis(50)).await;
             }

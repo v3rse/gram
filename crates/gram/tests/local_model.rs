@@ -14,15 +14,16 @@ use std::{
 };
 
 use futures::{FutureExt, StreamExt, future::BoxFuture};
-#[cfg(target_os = "linux")]
-use gram::provider::ConfiguredRewriter;
 use gram::{
     SystemClock,
-    provider::local::{Asset, Launch, LocalAssets, LocalProvider, Running},
+    provider::{
+        ConfiguredRewriter,
+        local::{Asset, Launch, LocalAssets, LocalProvider, Running},
+    },
 };
-#[cfg(target_os = "linux")]
-use gram_core::Rewriter;
-use gram_core::{Clock, DownloadError, DownloadProgress, RewriteError, Tone, testing::FakeClock};
+use gram_core::{
+    Clock, DownloadError, DownloadProgress, RewriteError, Rewriter, Tone, testing::FakeClock,
+};
 use sha2::{Digest, Sha256};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -552,7 +553,6 @@ async fn rewrites_through_the_server_with_the_most_likely_text() {
     assert_eq!(bodies[0]["messages"][1]["content"], "Me and him goes");
 }
 
-#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn local_correction_requests_cap_output_proportionally() {
     let launcher = FakeLauncher::new();
@@ -861,7 +861,6 @@ async fn llama_server_starts_with_its_arguments_and_no_shell() {
 
 // ---- Choosing the Provider -------------------------------------------------------------
 
-#[cfg(target_os = "linux")]
 fn configured(config: Option<&str>) -> (ConfiguredRewriter, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
@@ -887,7 +886,6 @@ async fn the_local_provider_is_the_default_and_offers_the_whole_download() {
     }
 }
 
-#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn nothing_downloads_when_another_provider_is_chosen() {
     for config in [
@@ -902,7 +900,6 @@ async fn nothing_downloads_when_another_provider_is_chosen() {
     }
 }
 
-#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn an_unreadable_config_offers_nothing() {
     let (rewriter, _dir) = configured(Some("[rewrite\n"));
@@ -914,7 +911,6 @@ async fn an_unreadable_config_offers_nothing() {
     assert_eq!(chunks, [Err(RewriteError::Unavailable)]);
 }
 
-#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn an_invalid_unrelated_key_prevents_choosing_a_remote_provider() {
     let (rewriter, _dir) = configured(Some(
@@ -998,7 +994,6 @@ async fn deleting_the_model_stops_the_server_and_frees_its_disk_space() {
     assert!(!provider.assets().installed());
 }
 
-#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn the_local_provider_without_its_files_is_unavailable_never_a_hidden_download() {
     let (rewriter, dir) = configured(None);

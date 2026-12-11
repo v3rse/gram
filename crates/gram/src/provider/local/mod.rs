@@ -2,7 +2,6 @@
 
 mod assets;
 mod download;
-mod process;
 mod server;
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
@@ -15,8 +14,6 @@ use tokio::sync::watch;
 
 pub use assets::{Asset, LocalAssets};
 pub use download::DownloadSnapshot;
-#[cfg(target_os = "macos")]
-pub use process::run_llama_supervisor;
 pub use server::{Launch, Lease, ProcessLauncher, Running, Supervisor};
 
 use super::openai::OpenAiCompatible;
