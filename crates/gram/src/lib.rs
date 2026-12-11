@@ -10,8 +10,6 @@ use futures::future::BoxFuture;
 use futures_timer::Delay;
 use gram_core::Clock;
 pub mod provider;
-// Reads `config`, which builds only on Linux until #58.
-#[cfg(target_os = "linux")]
 pub mod rewrite_page;
 
 pub mod correction_assets;

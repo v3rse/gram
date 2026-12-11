@@ -1,13 +1,9 @@
 use std::{env, ffi::OsString, process::ExitCode};
 
-// These read `config`, which builds only on Linux until #58.
-#[cfg(target_os = "linux")]
 mod cli;
-#[cfg(target_os = "linux")]
 mod daemon;
-#[cfg(all(target_os = "linux", debug_assertions))]
+#[cfg(debug_assertions)]
 mod debug_corrector;
-#[cfg(target_os = "linux")]
 mod tone_memory;
 
 /// Check a signature file against the release key compiled into this binary.
@@ -57,7 +53,6 @@ fn main() -> ExitCode {
     }
 }
 
-#[cfg(target_os = "linux")]
 fn run_desktop(args: &[OsString]) -> Result<(), String> {
     let runtime =
         tokio::runtime::Runtime::new().map_err(|error| format!("Cannot start gram: {error}"))?;
@@ -65,9 +60,4 @@ fn run_desktop(args: &[OsString]) -> Result<(), String> {
     // A Setup prompt holds a blocking thread for up to five minutes. Quit does not wait for it.
     runtime.shutdown_timeout(std::time::Duration::from_secs(2));
     result
-}
-
-#[cfg(target_os = "macos")]
-fn run_desktop(_: &[OsString]) -> Result<(), String> {
-    gram::host::desktop::supported()
 }
