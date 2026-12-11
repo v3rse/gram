@@ -1212,13 +1212,13 @@ fn orb(rect: ScreenRect, kind: OrbKind, elapsed: f32, reduced_motion: bool) -> E
     };
     let glow = orb_glow(kind, elapsed, reduced_motion);
     el().child(
-        // A soft dark disc keeps the bright pixels crisp on white fields, while the
-        // pixels themselves read on dark editors, without a heavy black pill.
+        // A translucent disc softens the orb on light fields; the light ring
+        // keeps its edge visible on dark editors.
         el().absolute(rect.x as f32, rect.y as f32)
             .size(size, size)
             .radius(size / 2.0)
-            .fill(rgb(24, 26, 32, 0.78))
-            .border(1.0, rgb(17, 17, 20, 0.22)),
+            .fill(rgb(24, 26, 32, 0.30))
+            .border(1.0, rgb(245, 245, 250, 0.22)),
     )
     .children(ORB_GRID.iter().enumerate().flat_map(|(row, cells)| {
         cells.iter().enumerate().filter_map(move |(col, &mark)| {
@@ -1236,7 +1236,8 @@ fn orb(rect: ScreenRect, kind: OrbKind, elapsed: f32, reduced_motion: bool) -> E
                     rect.y as f32 + row as f32 * cell,
                 )
                 .size(cell, cell)
-                .fill(Color { a, ..color }),
+                .fill(Color { a, ..color })
+                .border(0.7, rgb(17, 20, 28, 0.75 * a)),
             )
         })
     }))
