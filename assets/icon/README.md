@@ -9,6 +9,7 @@ Original geometric vector artwork (Apache-2.0, zero external fonts or raster sou
 - `gram.tray-muted-symbolic.svg` — Muted tray icon with a hollow Pixel Orb.
 - `gram.tray-needs-setup-symbolic.svg` — Needs-setup tray icon with an exclamation point beside the Pixel Orb.
 - `hicolor/<size>x<size>/apps/gram.png` — Pre-rendered freedesktop hicolor PNG sizes (`16`, `22`, `24`, `32`, `48`, `64`, `128`, `256`, `512` px).
+- `../icon.svg` — Symlink to `gram.svg`. Editors and project tools that look for `assets/icon.svg` (T3 Code, for example) show it as the project icon.
 - `gram.icns` — macOS icon archive containing PNG representations from `16×16` to `1024×1024` (`512@2x`).
 
 ## Regenerating Raster Icons
