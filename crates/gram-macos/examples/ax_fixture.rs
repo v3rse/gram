@@ -117,6 +117,7 @@ mod macos {
 
         let app = NSApplication::sharedApplication(mtm);
         app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+        app.finishLaunching();
 
         let window_rect = NSRect::new(NSPoint::new(120.0, 120.0), NSSize::new(420.0, 260.0));
         let style =
@@ -186,6 +187,9 @@ mod macos {
         content.addSubview(textarea_view);
 
         window.makeKeyAndOrderFront(None);
+        window.orderFrontRegardless();
+        #[allow(deprecated)]
+        app.activateIgnoringOtherApps(true);
         app.activate();
 
         match args.field {

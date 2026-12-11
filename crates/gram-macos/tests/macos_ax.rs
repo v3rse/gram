@@ -122,18 +122,28 @@ fn spawn_fixture(bin: &PathBuf, field: &str, text: &str, select: Option<&str>) -
     FixtureProcess { child }
 }
 
-fn wait_for_fixture_focus(platform: &MacPlatform) -> Focus {
+fn wait_for_fixture_focus(platform: &MacPlatform, expect_field: bool) -> Result<Focus, String> {
     let deadline = Instant::now() + Duration::from_secs(5);
+    let mut last_app = None;
+    let mut last_focus = None;
     loop {
-        if let Ok(Some(focus)) = block_on(platform.focus())
-            && focus.app.id == "ax_fixture"
+        let front = block_on(platform.focused_app());
+        let focus = block_on(platform.focus());
+        if let Ok(Some(f)) = &focus
+            && f.app.id == "ax_fixture"
+            && (!expect_field || f.field.is_some())
         {
-            return focus;
+            return Ok(f.clone());
         }
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for ax_fixture to become frontmost"
-        );
+        last_app = Some(format!("{front:?}"));
+        last_focus = Some(format!("{focus:?}"));
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "timed out waiting for ax_fixture focus (last focused_app={}, last focus={})",
+                last_app.as_deref().unwrap_or("none"),
+                last_focus.as_deref().unwrap_or("none"),
+            ));
+        }
         thread::sleep(Duration::from_millis(50));
     }
 }
@@ -157,7 +167,25 @@ fn appkit_fixture_reads_text_and_blocks_secure_field() {
         let sample = "cafe\u{0301} 😀 teh";
         // "cafe\u{0301}" (5) + " " (1) + "😀" (2) + " " (1) = 9; "teh" has len 3
         let _fixture = spawn_fixture(&bin, "plain", sample, Some("9:3"));
-        let focus = wait_for_fixture_focus(&platform);
+        let focus = match wait_for_fixture_focus(&platform, true) {
+            Ok(focus) => focus,
+            Err(reason) => {
+                // On headless CI runners (such as GitHub Actions macos-15), AXIsProcessTrusted()
+                // may report true while WindowServer does not allow activating an interactive
+                // GUI window. Skip cleanly if the fixture never became frontmost.
+                let front = block_on(platform.focused_app());
+                let fixture_frontmost = matches!(&front, Ok(Some(app)) if app.id == "ax_fixture");
+                if !fixture_frontmost {
+                    eprintln!(
+                        "SKIP: AppKit fixture window could not become frontmost on this macOS \
+                         host ({reason}); live AppKit AX checks require an interactive macOS \
+                         desktop session."
+                    );
+                    return;
+                }
+                panic!("{reason}");
+            }
+        };
         let field = focus.field.expect("plain NSTextField should be focused");
         assert!(!field.is_password);
         let snapshot = block_on(platform.read(&field.id)).expect("read plain NSTextField");
@@ -169,7 +197,7 @@ fn appkit_fixture_reads_text_and_blocks_secure_field() {
     // 2. NSSecureTextField: must be classified as password and NEVER read.
     {
         let _fixture = spawn_fixture(&bin, "secure", "s3cr3t-p@ssw0rd", None);
-        let focus = wait_for_fixture_focus(&platform);
+        let focus = wait_for_fixture_focus(&platform, true).expect("secure fixture focus");
         let field = focus
             .field
             .expect("NSSecureTextField should be reported as password field");
@@ -189,7 +217,7 @@ fn appkit_fixture_reads_text_and_blocks_secure_field() {
         let sample = "line1\r\n😀 line2";
         // "line1" (5) + "\r\n" (2) + "😀" (2) + " " (1) = 10; "line2" has len 5
         let _fixture = spawn_fixture(&bin, "textarea", sample, Some("10:5"));
-        let focus = wait_for_fixture_focus(&platform);
+        let focus = wait_for_fixture_focus(&platform, true).expect("textarea fixture focus");
         let field = focus.field.expect("NSTextView should be focused");
         assert!(!field.is_password);
         let snapshot = block_on(platform.read(&field.id)).expect("read NSTextView");
@@ -201,7 +229,7 @@ fn appkit_fixture_reads_text_and_blocks_secure_field() {
     // 4. Read-only NSTextField: must not be offered as an editable field.
     {
         let _fixture = spawn_fixture(&bin, "readonly", "cannot edit", None);
-        let focus = wait_for_fixture_focus(&platform);
+        let focus = wait_for_fixture_focus(&platform, false).expect("readonly fixture focus");
         assert!(
             focus.field.is_none(),
             "read-only NSTextField must report field=None, got {:?}",
