@@ -143,13 +143,14 @@ mod macos {
             always_on_sends_to: None,
         };
         let (state_tx, state_rx) = watch::channel(initial);
-        let tray_task = runtime.spawn(tray::serve(state_rx, daemon));
+        let tray_task = runtime.spawn(tray::serve(state_rx, daemon.clone()));
 
-        let active = wait_snapshot(mtm, |_| true);
+        let mut active = wait_snapshot(mtm, |_| true);
         assert!(active.visible);
         assert_eq!(active.tooltip.as_deref(), Some("gram is active"));
         assert!(active.image_is_template);
         assert_eq!(active.image_size, (16.0, 16.0));
+        active.image_reps.sort_by_key(|rep| rep.0);
         assert_eq!(
             active.image_reps,
             vec![(16, 16, 16.0, 16.0), (32, 32, 16.0, 16.0)]
@@ -158,6 +159,9 @@ mod macos {
             active.image_accessibility_description.as_deref(),
             Some("gram is active")
         );
+        assert_eq!(active.menu_items.len(), 5);
+        assert!(active.menu_items[3].is_separator);
+        active.menu_items.remove(3);
         assert_eq!(
             active.menu_items,
             vec![
@@ -181,13 +185,6 @@ mod macos {
                     checked: false,
                     enabled: true,
                     has_target_and_action: true,
-                },
-                MenuItemSnapshot {
-                    title: String::new(),
-                    is_separator: true,
-                    checked: false,
-                    enabled: false,
-                    has_target_and_action: false,
                 },
                 MenuItemSnapshot {
                     title: "Quit gram".into(),
@@ -258,6 +255,16 @@ mod macos {
 
         drop(state_tx);
         runtime.block_on(tray_task).unwrap().unwrap();
+        pump_until(|| inspect_active_item(mtm).is_none().then_some(()));
+
+        let (_state_tx, state_rx) = watch::channel(TrayState {
+            sounds: true,
+            ..TrayState::default()
+        });
+        let tray_task = runtime.spawn(tray::serve(state_rx, daemon));
+        wait_snapshot(mtm, |snapshot| snapshot.visible);
+        tray_task.abort();
+        assert!(runtime.block_on(tray_task).unwrap_err().is_cancelled());
         pump_until(|| inspect_active_item(mtm).is_none().then_some(()));
 
         println!("test macos_status_item_states_menu_and_teardown ... ok");

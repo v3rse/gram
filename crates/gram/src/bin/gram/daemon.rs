@@ -526,7 +526,7 @@ async fn serve(
     })
     .await;
     shutdown_task.abort();
-    tray_task.abort();
+    tray::stop(tray_task).await;
     if let Some(task) = download_task {
         task.abort();
     }

@@ -3081,7 +3081,6 @@ version = "0.1.0"
 dependencies = [
  "async-stream",
  "bytes",
- "dispatch2",
  "ed25519-dalek",
  "futures",
  "futures-timer",

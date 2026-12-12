@@ -131,11 +131,11 @@ The `macos_tray` test runs an AppKit status item on the main thread. It checks a
 4. **Live AppKit Accessibility read and guarded replace:** With Accessibility permission granted, run `cargo test -p gram-macos --test macos_ax -- --nocapture` and confirm both fixture tests run without `SKIP:` notices (plain `NSTextField`, multiline `NSTextView` with CRLF/emoji, stale-snapshot refusal, Undo, read-only field, and `NSSecureTextField` blocking).
 5. **Geometry on two displays with different scales:** Connect a 1x external display beside a Retina display, with their tops at different heights, and run `cargo test -p gram-macos --test macos_geometry -- --nocapture`. The test opens the fixture on every display in turn and ends with a `Text` watch event after a replace. Confirm one `macOS geometry check` line per display, each `work_area` below that display's menu bar and above its Dock (in points, top-down from the primary display), and the test passing. Repeat with the menu bar moved to the external display (**System Settings → Displays → Arrange**). Once `gram daemon` runs on macOS, confirm the capsule and cards sit at the field's edge on both displays.
 6. **Menu bar item.** Use a disposable macOS account. Open the signed `target/macos-dev/gram.app` in Finder.
-   - The Pixel Orb menu bar icon renders crisply on both Retina and 1× displays and switches cleanly between black and white when toggling **System Settings → Appearance** between Light and Dark (or moving over light/dark desktop wallpapers).
-   - Clicking the menu bar icon opens the menu with **Open Settings**, **Always-on**, **Mute sounds**, and **Quit gram**.
-   - Clicking **Mute sounds** flips the icon to the hollow orb, changes the menu item to **Unmute sounds**, and writes `sounds = false` to `~/.config/gram/config.toml`; clicking **Unmute sounds** restores the filled orb.
-   - Clicking **Always-on** toggles the checkmark and updates `[always_on] enabled` in `~/.config/gram/config.toml` (and shows `Always-on (sends text to <Provider>)` when `[corrections] engine = "provider"` with a remote Rewrite provider).
-   - Click **Open Settings** and make sure that the Settings window opens or comes to the front. When setup needs attention, the icon shows an exclamation point and **Open Settings (setup needed)** opens Setup.
+   - Switch between Light and Dark in **System Settings → Appearance**. Make sure that the icon stays visible and sharp on Retina and 1× displays.
+   - Click the icon. Make sure that the menu lists **Open Settings**, **Always-on**, **Mute sounds** or **Unmute sounds**, and **Quit gram**.
+   - Click **Mute sounds**. Make sure that the orb becomes hollow when Setup checks pass and `~/.config/gram/config.toml` shows `sounds = false`. Click **Unmute sounds** to restore the filled orb.
+   - Click **Always-on**. Make sure that the checkmark and `[always_on] enabled` change. With a remote Provider selected for Corrections, make sure that the menu item names the Provider.
+   - Click **Open Settings**. Make sure that Settings opens or comes to the front. When setup needs attention, close Settings and click **Open Settings (setup needed)**. Make sure that Settings opens on Setup.
    - Click **Quit gram**. Make sure that the icon, `~/Library/Application Support/gram/run/control.sock`, and any `llama-server` that gram started are gone.
    - Reopen gram in Finder. Make sure that Settings opens and the menu bar shows one gram icon.
 
@@ -354,6 +354,6 @@ Before releasing, a person runs the manual steps on a live Omarchy desktop. Agen
 | Dynamic app discovery, first-use Text access, launcher drift | [`docs/chromium-electron.md`](chromium-electron.md), [ADR 0004](adr/0004-seamless-reversible-platform-setup.md), `crates/gram-linux/src/desktop.rs` and `setup.rs` |
 | fcitx5 C++ add-on & key catching | [`docs/addon-dbus.md`](addon-dbus.md) |
 | Settings, `config.toml`, hotkeys | [`docs/config.md`](config.md), [ADR 0004](adr/0004-seamless-reversible-platform-setup.md) |
-| Tray icon and menu bar | [`docs/architecture.md`](architecture.md), [`docs/config.md`](config.md#tray-icon), `crates/gram/src/host/tray.rs`, `tray/sni.rs`, and `tray/macos.rs` |
+| Tray icon and menu bar | [`docs/architecture.md`](architecture.md), [`docs/config.md`](config.md#tray-icon), `crates/gram/src/host/tray.rs`, `tray/sni.rs`, `tray/macos.rs`, and `crates/gram-macos/src/status_item.rs` |
 | Shortcuts (`[hotkeys]`, chord rules, Hyprland binds) | [`docs/config.md`](config.md#shortcuts-hotkeys), `crates/gram-core/src/hotkey.rs`, `crates/gram-linux/src/hotkeys.rs`, `crates/gram-linux/src/setup/shortcuts.rs` |
 | Packaging, signing, self-updates | [`docs/updates.md`](updates.md), [ADR 0003](adr/0003-apache-2-licence.md) |

@@ -13,10 +13,12 @@ pub use sni::serve;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
-pub use macos::serve;
-#[cfg(target_os = "macos")]
 #[doc(hidden)]
-pub use macos::{MenuItemSnapshot, StatusItemSnapshot, activate_menu_item, inspect_active_item};
+pub use gram_macos::status_item::{
+    MenuItemSnapshot, StatusItemSnapshot, activate_menu_item, inspect_active_item,
+};
+#[cfg(target_os = "macos")]
+pub use macos::serve;
 
 /// The settings the tray shows. It holds nothing about fields or their text.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -159,4 +161,12 @@ pub async fn perform(action: TrayAction, handler: &impl ControlHandler) {
     if !saved {
         handler.open_settings().await;
     }
+}
+
+/// Stop the tray before the desktop event loop exits.
+pub async fn stop(task: tokio::task::JoinHandle<()>) {
+    task.abort();
+    let _ = task.await;
+    #[cfg(target_os = "macos")]
+    gram_macos::status_item::wait_for_removals().await;
 }
