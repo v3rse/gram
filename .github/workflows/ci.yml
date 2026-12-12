@@ -146,7 +146,7 @@ jobs:
         run: |
           brew install uv
           rustup toolchain install --no-self-update
-      - name: Run offline Fix and local Rewrite with pinned assets
+      - name: Verify the Rewrite downloads and run offline Fix
         run: scripts/check-macos-assets.sh --ad-hoc
 
   release-bundle:

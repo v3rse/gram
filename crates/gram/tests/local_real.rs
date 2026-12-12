@@ -50,6 +50,7 @@ async fn real_download() {
     let hashed = Instant::now();
     assert!(assets.verify_model());
     println!("verify_model took {:?}", hashed.elapsed());
+    assert!(assets.verify_runtime());
 }
 
 #[cfg(target_os = "linux")]

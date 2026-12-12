@@ -120,8 +120,9 @@ The table above lists Linux commands. [Platform support](#platform-support) list
 | `scripts/run-acceptance.sh` | Run scripted acceptance checks inside a headless private session. The manual release checks are in [`docs/acceptance-checklist.md`](docs/acceptance-checklist.md). |
 
 CI lints and tests the workspace on Ubuntu 24.04 and Apple Silicon `macos-15`.
-It builds the macOS dev app and unsigned disk image. A separate job tests
-Fix and local Rewrite with [offline model assets](docs/correction-assets.md#macos-dev-bundle).
+It builds the macOS dev app and unsigned disk image. A separate job verifies
+the local Rewrite downloads and tests Fix with
+[offline model assets](docs/correction-assets.md#macos-dev-bundle).
 
 ## Architecture Overview
 

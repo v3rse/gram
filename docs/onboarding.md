@@ -170,12 +170,19 @@ Run `scripts/check-macos-assets.sh` to repeat the `macos-assets` CI job.
 Install `uv` first. The script builds a signed fixture app and downloads the
 pinned model and runtime into throwaway directories. It then uses
 `sandbox-exec` to block IP traffic while allowing the local Unix socket.
-The tests apply Fix to a fixture field and run one short CPU Rewrite through
-the bundled supervisor and the real `llama-server`. CI uses `--ad-hoc` for the bundle.
+The test applies Fix to a fixture field. CI uses `--ad-hoc` for the bundle.
 
-The maintainer's Mac is needed for Accessibility with a local dev certificate,
-the editor checks, and the [Correction benchmark](correction-benchmark.md#apple-silicon-macos).
-Use a disposable account and a plain-text TextEdit document.
+On the hosted runner, `llama-server` started but the Rewrite request hit its
+30-second deadline. The maintainer's Mac is needed for the offline Rewrite
+smoke, Accessibility with a local dev certificate, and the
+[Correction benchmark](correction-benchmark.md#apple-silicon-macos).
+Run `scripts/check-macos-assets.sh --rewrite` on that Mac. It downloads the
+assets first, then calls the local Provider without IP access. Its signed
+bundle supervises the real `llama-server`. The test expects a nonempty reply
+that changes the fixture text.
+
+For the live Fix and Rewrite checks, use a disposable account and a plain-text
+TextEdit document.
 
 1. Install `uv` and run `scripts/mac-dev.sh --release --correction-assets`.
 2. Grant Accessibility to the signed app. Grant Input Monitoring if macOS asks.

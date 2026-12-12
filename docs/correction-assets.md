@@ -60,12 +60,11 @@ preserved the dylib's bytes and verifies the whole bundle. At startup,
 file before it loads ONNX Runtime. A missing or changed file leaves Correction
 unavailable. Rebuild the bundle to restore its sealed assets.
 
-The `macos-assets` CI job builds this bundle and uses the regular downloader
-to stage Rewrite assets in an isolated data directory. It then blocks IP
-connections. The test runs Fix against a fixture field with the real
-Correction engine and runs local Rewrite on the CPU over a Unix socket with the signed
-bundle's supervisor. The maintainer's Mac is needed for the
-[live desktop checks and Correction benchmark](onboarding.md#offline-fix-and-rewrite-on-macos).
+The `macos-assets` CI job builds this bundle. It uses the regular downloader
+to stage and verify Rewrite assets in an isolated data directory. It then blocks
+IP connections and applies a Fix to a fixture field with the real Correction engine.
+The maintainer's Mac is needed for the
+[offline Rewrite smoke, live desktop checks, and Correction benchmark](onboarding.md#offline-fix-and-rewrite-on-macos).
 
 ## Linux install
 
