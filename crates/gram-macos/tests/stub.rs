@@ -52,8 +52,9 @@ fn unimplemented_desktop_operations_fail_closed() {
     use futures::executor::block_on;
     use gram_core::{
         CaughtKey, PlatformAdapter,
-        platform::{FieldId, LocateTarget},
+        platform::{FieldId, LocateTarget, SetupStatus},
     };
+    use gram_macos::ACCESSIBILITY;
 
     let adapter = MacPlatform::connect().expect("MacPlatform::connect succeeds on macOS");
     let field = FieldId("fixture".into());
@@ -85,7 +86,19 @@ fn unimplemented_desktop_operations_fail_closed() {
         ));
         assert!(adapter.keyring_status().await.is_ok());
         assert!(adapter.autostart_enabled().await.is_ok());
-        assert_eq!(adapter.setup_steps().await, Err(PlatformError::Unsupported));
+        let steps = adapter.setup_steps().await.unwrap();
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0].id, ACCESSIBILITY);
+        let status = adapter.check_setup(ACCESSIBILITY).await.unwrap();
+        if MacPlatform::is_process_trusted() {
+            assert_eq!(status, SetupStatus::Ready { warning: None });
+        } else {
+            assert!(matches!(status, SetupStatus::NeedsFix { .. }));
+        }
+        assert_eq!(
+            adapter.check_setup("unknown").await,
+            Err(PlatformError::Unsupported)
+        );
         assert_eq!(adapter.undo_label(), "Cmd+Z");
     });
 }
