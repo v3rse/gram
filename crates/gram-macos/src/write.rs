@@ -1,5 +1,5 @@
 //! Guarded text replacement over macOS Accessibility (`AXSelectedTextRange` +
-//! `AXSelectedText`, with guarded `AXValue` fallback).
+//! `AXSelectedText`, with a guarded keyboard or `AXValue` fallback).
 //!
 //! Matches the Linux `PlatformAdapter::replace` contract (`docs/linux-writes.md` and
 //! `docs/macos-writes.md`):
@@ -13,7 +13,10 @@
 //! * Preserves embedded-object placeholders (`U+FFFC`) and adjusts the user's caret or
 //!   selection after a confirmed write.
 
-use std::ops::Range;
+use std::{
+    ops::Range,
+    time::{Duration, Instant},
+};
 
 use gram_core::platform::{
     GuardedReplace, PlatformError, PlatformResult, ReplaceGuard, ReplaceOutcome,
@@ -30,6 +33,9 @@ enum RangeAttempt {
         selection_mutated: Option<Utf16Range>,
     },
 }
+
+pub(crate) const MAX_KEY_UNITS: usize = 20;
+const KEY_SETTLE: Duration = Duration::from_millis(500);
 
 /// Apply `request` to the focused macOS element behind full focus, security, and
 /// snapshot-comparison guards.
@@ -102,7 +108,21 @@ pub(crate) fn replace<B: AxBackend>(
         false
     };
 
-    if range_settable && selected_text_settable {
+    if verified.web_editor {
+        if !range_settable || initial_raw_range.is_none() {
+            return Err(PlatformError::Unsupported);
+        }
+        if !selected_text_settable {
+            for edit in request.edits {
+                let original = &request.expected.text[edit.range.clone()];
+                if original != edit.replacement {
+                    validate_key_edit(original, &edit.replacement)?;
+                }
+            }
+        }
+    }
+
+    if range_settable && (selected_text_settable || verified.web_editor) {
         match replace_by_selected_text(
             adapter,
             &target,
@@ -110,6 +130,7 @@ pub(crate) fn replace<B: AxBackend>(
             &request,
             initial_raw_range,
             saved_range.clone(),
+            selected_text_settable,
         ) {
             RangeAttempt::Done(outcome) => return outcome,
             RangeAttempt::FallbackToAxValue { selection_mutated } => {
@@ -137,6 +158,104 @@ pub(crate) fn replace<B: AxBackend>(
         range_settable,
         None,
     )
+}
+
+fn validate_key_edit(original: &str, replacement: &str) -> PlatformResult<()> {
+    let line_breaks = ['\n', '\r', '\u{0085}', '\u{2028}', '\u{2029}'];
+    if original.contains(line_breaks)
+        || replacement.contains(line_breaks)
+        || replacement.chars().any(char::is_control)
+    {
+        return Err(PlatformError::Unsupported);
+    }
+    Ok(())
+}
+
+/// Wait only while the editor shows the exact old state. A different field, edit,
+/// or selection ends the operation. Missing attributes cannot confirm a key.
+fn check_web_state<B: AxBackend>(
+    adapter: &MacAdapter<B>,
+    target: &Target<B::Element>,
+    element: &B::Element,
+    expected: (&str, Utf16Range),
+    waiting_on: Option<(&str, Utf16Range)>,
+) -> PlatformResult<()> {
+    let deadline = Instant::now() + KEY_SETTLE;
+    loop {
+        adapter.verify_writable(target)?;
+        let text = match adapter.backend().value_string(element) {
+            AttrResult::Value(text) => text,
+            AttrResult::Denied => return Err(PlatformError::AccessDenied),
+            AttrResult::Missing | AttrResult::Error => return Err(PlatformError::Unavailable),
+        };
+        let range =
+            read_selected_range(adapter.backend(), element)?.ok_or(PlatformError::Changed)?;
+        adapter.verify_writable(target)?;
+        let state = (text.as_str(), range);
+        if state == expected {
+            return Ok(());
+        }
+        if Some(state) != waiting_on || Instant::now() >= deadline {
+            return Err(PlatformError::Changed);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Send verified chunks without splitting UTF-16 surrogate pairs. The error flag
+/// records whether any key was posted for this Correction.
+fn replace_by_key<B: AxBackend>(
+    adapter: &MacAdapter<B>,
+    target: &Target<B::Element>,
+    element: &B::Element,
+    mut before: String,
+    mut bytes: Range<usize>,
+    mut selection: Utf16Range,
+    mut remaining: &str,
+) -> Result<(), (PlatformError, bool)> {
+    validate_key_edit(&before[bytes.clone()], remaining).map_err(|error| (error, false))?;
+    let mut posted = false;
+    loop {
+        let mut units = Vec::with_capacity(MAX_KEY_UNITS);
+        let mut consumed = 0;
+        for ch in remaining.chars() {
+            if units.len() + ch.len_utf16() > MAX_KEY_UNITS {
+                break;
+            }
+            units.extend_from_slice(ch.encode_utf16(&mut [0; 2]));
+            consumed += ch.len_utf8();
+        }
+        let (chunk, rest) = remaining.split_at(consumed);
+        let mut after = before.clone();
+        after.replace_range(bytes.clone(), chunk);
+        let caret = Utf16Range {
+            location: selection.location + units.len() as isize,
+            length: 0,
+        };
+
+        check_web_state(adapter, target, element, (&before, selection), None)
+            .map_err(|error| (error, posted))?;
+        adapter
+            .backend()
+            .post_editor_key(target.pid, element, &units)
+            .map_err(|error| (error, posted))?;
+        check_web_state(
+            adapter,
+            target,
+            element,
+            (&after, caret),
+            Some((&before, selection)),
+        )
+        .map_err(|error| (error, true))?;
+        if rest.is_empty() {
+            return Ok(());
+        }
+        posted = true;
+        before = after;
+        bytes = bytes.start + consumed..bytes.start + consumed;
+        selection = caret;
+        remaining = rest;
+    }
 }
 
 fn validate_request(request: &GuardedReplace<'_>, multiline: bool) -> PlatformResult<()> {
@@ -309,6 +428,20 @@ fn best_effort_restore_raw_selection<B: AxBackend>(
         .set_selected_text_range(verified.element, original);
 }
 
+fn check_current_text<B: AxBackend>(
+    adapter: &MacAdapter<B>,
+    target: &Target<B::Element>,
+    element: &B::Element,
+    expected: &str,
+) -> PlatformResult<()> {
+    adapter.verify_writable(target)?;
+    if read_current_text(adapter.backend(), element)? != expected {
+        return Err(PlatformError::Changed);
+    }
+    adapter.verify_writable(target)?;
+    Ok(())
+}
+
 fn replace_by_selected_text<B: AxBackend>(
     adapter: &MacAdapter<B>,
     target: &Target<B::Element>,
@@ -316,6 +449,7 @@ fn replace_by_selected_text<B: AxBackend>(
     request: &GuardedReplace<'_>,
     initial_raw_range: Option<Utf16Range>,
     mut saved_range: Option<Range<usize>>,
+    mut selected_text_settable: bool,
 ) -> RangeAttempt {
     let backend = adapter.backend();
     let mut window = request.expected.text.clone();
@@ -323,6 +457,7 @@ fn replace_by_selected_text<B: AxBackend>(
     let mut wrote_any = false;
     let mut old_end = 0usize;
     let mut new_end = 0usize;
+    let mut web_selection = initial_raw_range;
 
     for correction in request.edits {
         let start = new_end + (correction.range.start - old_end);
@@ -349,38 +484,31 @@ fn replace_by_selected_text<B: AxBackend>(
         let utf16_end = utf16_start + len as usize;
         let inserted_utf16 = offsets::utf16_len(&correction.replacement);
 
-        // Pre-select guard: re-verify focus, security, and text before touching selection.
-        if let Err(err) = adapter.verify_writable(target) {
-            return RangeAttempt::Done(finish_definite_error(applied, wrote_any, err));
-        }
-        match read_current_text(backend, verified.element) {
-            Ok(current) if current == window => {}
-            Ok(_) => {
-                return RangeAttempt::Done(finish_definite_error(
-                    applied,
-                    wrote_any,
-                    PlatformError::Changed,
-                ));
-            }
-            Err(err) => return RangeAttempt::Done(finish_definite_error(applied, wrote_any, err)),
-        }
-        if let Err(err) = adapter.verify_writable(target) {
-            return RangeAttempt::Done(finish_definite_error(applied, wrote_any, err));
+        let before_selection = if verified.web_editor {
+            let previous = web_selection.ok_or(PlatformError::Unsupported);
+            previous.and_then(|previous| {
+                check_web_state(adapter, target, verified.element, (&window, previous), None)
+            })
+        } else {
+            check_current_text(adapter, target, verified.element, &window)
+        };
+        if let Err(error) = before_selection {
+            return RangeAttempt::Done(finish_definite_error(applied, wrote_any, error));
         }
 
         match backend.set_selected_text_range(verified.element, target_range) {
             AttrResult::Value(()) => {}
             AttrResult::Missing => {
-                if !wrote_any {
+                if !wrote_any && !verified.web_editor {
                     return RangeAttempt::FallbackToAxValue {
                         selection_mutated: None,
                     };
                 }
-                return RangeAttempt::Done(Ok(ReplaceOutcome {
+                return RangeAttempt::Done(finish_definite_error(
                     applied,
-                    error: Some(PlatformError::Unsupported),
-                    unconfirmed: false,
-                }));
+                    wrote_any,
+                    PlatformError::Unsupported,
+                ));
             }
             AttrResult::Denied => {
                 return RangeAttempt::Done(finish_definite_error(
@@ -398,121 +526,171 @@ fn replace_by_selected_text<B: AxBackend>(
             }
         }
 
-        // Post-select, pre-write guard: confirm focus, security, unchanged text, and that
-        // the selection actually landed on `target_range` before calling `AXSelectedText`.
-        if let Err(err) = adapter.verify_writable(target) {
-            return RangeAttempt::Done(finish_definite_error(applied, wrote_any, err));
-        }
-        match read_current_text(backend, verified.element) {
-            Ok(current) if current == window => {}
-            Ok(_) => {
-                return RangeAttempt::Done(finish_definite_error(
-                    applied,
-                    wrote_any,
-                    PlatformError::Changed,
-                ));
+        if verified.web_editor {
+            if let Err(error) = check_web_state(
+                adapter,
+                target,
+                verified.element,
+                (&window, target_range),
+                web_selection.map(|previous| (window.as_str(), previous)),
+            ) {
+                return RangeAttempt::Done(finish_definite_error(applied, wrote_any, error));
             }
-            Err(err) => return RangeAttempt::Done(finish_definite_error(applied, wrote_any, err)),
-        }
-        match read_selected_range(backend, verified.element) {
-            Ok(Some(actual_range)) if actual_range == target_range => {}
-            Ok(Some(actual_range)) => {
-                if !wrote_any
-                    && Some(actual_range) == initial_raw_range
-                    && initial_raw_range != Some(target_range)
-                {
-                    // The control silently ignored AXSelectedTextRange without changing
-                    // text or selection; fall back to guarded AXValue.
+        } else {
+            // Confirm the selection landed before calling AXSelectedText.
+            if let Err(error) = check_current_text(adapter, target, verified.element, &window) {
+                return RangeAttempt::Done(finish_definite_error(applied, wrote_any, error));
+            }
+            match read_selected_range(backend, verified.element) {
+                Ok(Some(actual)) if actual == target_range => {}
+                Ok(actual) if !wrote_any && (actual.is_none() || actual == initial_raw_range) => {
+                    // The control ignored AXSelectedTextRange without changing text.
                     return RangeAttempt::FallbackToAxValue {
                         selection_mutated: None,
                     };
                 }
-                return RangeAttempt::Done(finish_definite_error(
-                    applied,
-                    wrote_any,
-                    PlatformError::Changed,
-                ));
-            }
-            Ok(None) => {
-                if !wrote_any {
-                    return RangeAttempt::FallbackToAxValue {
-                        selection_mutated: None,
-                    };
+                Ok(None) => {
+                    return RangeAttempt::Done(Ok(ReplaceOutcome {
+                        applied,
+                        error: Some(PlatformError::Unsupported),
+                        unconfirmed: false,
+                    }));
                 }
-                return RangeAttempt::Done(Ok(ReplaceOutcome {
-                    applied,
-                    error: Some(PlatformError::Unsupported),
-                    unconfirmed: false,
-                }));
+                Ok(Some(_)) => {
+                    return RangeAttempt::Done(finish_definite_error(
+                        applied,
+                        wrote_any,
+                        PlatformError::Changed,
+                    ));
+                }
+                Err(error) => {
+                    return RangeAttempt::Done(finish_definite_error(applied, wrote_any, error));
+                }
             }
-            Err(err) => return RangeAttempt::Done(finish_definite_error(applied, wrote_any, err)),
-        }
-        if let Err(err) = adapter.verify_writable(target) {
-            return RangeAttempt::Done(finish_definite_error(applied, wrote_any, err));
         }
 
         let mut next_window = window.clone();
         next_window.replace_range(start..end, &correction.replacement);
-
-        // From this point on, the write has been sent (`in_doubt` until verified).
-        let write_res = backend.set_selected_text(verified.element, &correction.replacement);
-        if write_res == AttrResult::Denied {
-            if !wrote_any && let Some(orig) = initial_raw_range {
-                best_effort_restore_raw_selection(adapter, target, &window, target_range, orig);
-            }
-            return RangeAttempt::Done(finish_definite_error(
-                applied,
-                wrote_any,
-                PlatformError::AccessDenied,
-            ));
-        }
-
-        // Verify focus and non-secure status BEFORE reading AXValue back.
-        if let Err(err) = adapter.verify_writable(target) {
-            return RangeAttempt::Done(Ok(ReplaceOutcome::unconfirmed(applied, err)));
-        }
-        let actual = match read_current_text(backend, verified.element) {
-            Ok(text) => text,
-            Err(err) => return RangeAttempt::Done(Ok(ReplaceOutcome::unconfirmed(applied, err))),
+        let end_caret = Utf16Range {
+            location: loc + inserted_utf16 as isize,
+            length: 0,
         };
-        if let Err(err) = adapter.verify_writable(target) {
-            return RangeAttempt::Done(Ok(ReplaceOutcome::unconfirmed(applied, err)));
-        }
 
-        if actual == next_window {
-            window = next_window;
-            applied += 1;
-            wrote_any = true;
-            saved_range = adjust_utf16_range(saved_range, utf16_start..utf16_end, inserted_utf16);
-            continue;
-        }
+        let mut use_keys = !selected_text_settable;
+        if selected_text_settable {
+            if let Err(error) = adapter.verify_writable(target) {
+                return RangeAttempt::Done(finish_definite_error(applied, wrote_any, error));
+            }
+            let response = backend.set_selected_text(verified.element, &correction.replacement);
+            if response == AttrResult::Denied {
+                if !wrote_any && let Some(original) = initial_raw_range {
+                    best_effort_restore_raw_selection(
+                        adapter,
+                        target,
+                        &window,
+                        target_range,
+                        original,
+                    );
+                }
+                return RangeAttempt::Done(finish_definite_error(
+                    applied,
+                    wrote_any,
+                    PlatformError::AccessDenied,
+                ));
+            }
 
-        return match write_res {
-            AttrResult::Missing if actual == window => {
-                if !wrote_any {
-                    RangeAttempt::FallbackToAxValue {
-                        selection_mutated: Some(target_range),
+            // Verify focus and non-secure status before reading AXValue back.
+            let actual = adapter
+                .verify_writable(target)
+                .and_then(|_| read_current_text(backend, verified.element))
+                .and_then(|actual| adapter.verify_writable(target).map(|_| actual));
+            let actual = match actual {
+                Ok(text) => text,
+                Err(error) => {
+                    return RangeAttempt::Done(Ok(ReplaceOutcome::unconfirmed(applied, error)));
+                }
+            };
+
+            if actual != next_window {
+                match response {
+                    AttrResult::Missing if actual == window && verified.web_editor => {
+                        use_keys = true;
                     }
-                } else {
-                    RangeAttempt::Done(Ok(ReplaceOutcome {
-                        applied,
-                        error: Some(PlatformError::Unsupported),
-                        unconfirmed: false,
-                    }))
+                    AttrResult::Missing if actual == window && !wrote_any => {
+                        return RangeAttempt::FallbackToAxValue {
+                            selection_mutated: Some(target_range),
+                        };
+                    }
+                    AttrResult::Missing if actual == window => {
+                        return RangeAttempt::Done(Ok(ReplaceOutcome {
+                            applied,
+                            error: Some(PlatformError::Unsupported),
+                            unconfirmed: false,
+                        }));
+                    }
+                    AttrResult::Error => {
+                        return RangeAttempt::Done(Ok(ReplaceOutcome::unconfirmed(
+                            applied,
+                            PlatformError::Unavailable,
+                        )));
+                    }
+                    _ => {
+                        return RangeAttempt::Done(Ok(ReplaceOutcome::unconfirmed(
+                            applied,
+                            PlatformError::Changed,
+                        )));
+                    }
                 }
             }
-            AttrResult::Error => RangeAttempt::Done(Ok(ReplaceOutcome::unconfirmed(
-                applied,
-                PlatformError::Unavailable,
-            ))),
-            AttrResult::Value(()) | AttrResult::Missing | AttrResult::Denied => RangeAttempt::Done(
-                Ok(ReplaceOutcome::unconfirmed(applied, PlatformError::Changed)),
-            ),
-        };
+        }
+
+        if use_keys {
+            if let Err((error, posted)) = replace_by_key(
+                adapter,
+                target,
+                verified.element,
+                window.clone(),
+                start..end,
+                target_range,
+                &correction.replacement,
+            ) {
+                if posted {
+                    return RangeAttempt::Done(Ok(ReplaceOutcome::unconfirmed(applied, error)));
+                }
+                if error == PlatformError::Unsupported
+                    && !wrote_any
+                    && let Some(original) = initial_raw_range
+                {
+                    best_effort_restore_raw_selection(
+                        adapter,
+                        target,
+                        &window,
+                        target_range,
+                        original,
+                    );
+                }
+                return RangeAttempt::Done(finish_definite_error(applied, wrote_any, error));
+            }
+            selected_text_settable = false;
+        }
+
+        web_selection = Some(end_caret);
+        window = next_window;
+        applied += 1;
+        wrote_any = true;
+        saved_range = adjust_utf16_range(saved_range, utf16_start..utf16_end, inserted_utf16);
     }
 
     if wrote_any && let Some(restored) = saved_range {
-        best_effort_restore_selection(adapter, target, &window, restored);
+        if verified.web_editor {
+            if let (Some(current), Some(restored)) =
+                (web_selection, usize_range_to_utf16(&restored))
+            {
+                best_effort_restore_raw_selection(adapter, target, &window, current, restored);
+            }
+        } else {
+            best_effort_restore_selection(adapter, target, &window, restored);
+        }
     }
 
     RangeAttempt::Done(Ok(ReplaceOutcome::complete(applied)))
@@ -668,13 +846,15 @@ mod tests {
     use gram_core::{
         Correction,
         platform::{
-            FieldId, GuardedReplace, PlatformError, ReplaceGuard, ReplaceOutcome, TextSnapshot,
+            FieldId, GuardedReplace, PlatformError, PlatformResult, ReplaceGuard, ReplaceOutcome,
+            TextSnapshot,
         },
     };
 
     use crate::{
         adapter::{AttrResult, AxBackend, MacAdapter, RunningApp, Utf16Range},
         offsets,
+        write::MAX_KEY_UNITS,
     };
 
     #[derive(Clone, Debug, PartialEq, Eq)]
@@ -782,6 +962,8 @@ mod tests {
         on_after_selected_text: Option<(usize, Hook)>,
         on_before_set_value: Option<Hook>,
         on_after_set_value: Option<Hook>,
+        key_events: usize,
+        on_after_key: Option<fn(&mut FakeState)>,
     }
 
     #[derive(Clone)]
@@ -818,7 +1000,24 @@ mod tests {
                 on_after_selected_text: None,
                 on_before_set_value: None,
                 on_after_set_value: None,
+                key_events: 0,
+                on_after_key: None,
             })))
+        }
+
+        fn web_editor(text: &str) -> Self {
+            let backend = Self::new("AXTextArea", text, Some((0, 0)));
+            {
+                let mut state = backend.state();
+                state.frontmost.as_mut().unwrap().bundle_id = Some("com.google.Chrome".into());
+                let mut web_area = FakeNode::window(4242, 1);
+                web_area.role = "AXWebArea";
+                state.nodes.insert(4, web_area);
+                let field = state.nodes.get_mut(&3).unwrap();
+                field.parent = Some(4);
+                field.selected_text_settable = AttrResult::Value(false);
+            }
+            backend
         }
 
         fn state(&self) -> std::sync::MutexGuard<'_, FakeState> {
@@ -1083,6 +1282,34 @@ mod tests {
                 hook(&mut s);
             }
             AttrResult::Value(())
+        }
+
+        fn post_editor_key(&self, pid: i32, element: &u64, units: &[u16]) -> PlatformResult<()> {
+            let mut state = self.state();
+            assert_eq!(pid, 4242);
+            assert_eq!(state.focused, AttrResult::Value(*element));
+            assert!(units.len() <= MAX_KEY_UNITS);
+            let inserted = String::from_utf16(units).expect("must not split a surrogate pair");
+            let node = state.nodes.get_mut(element).unwrap();
+            let AttrResult::Value(selection) = node.selection else {
+                panic!("a key requires a confirmed selection or caret");
+            };
+            assert!(!units.is_empty() || selection.length != 0);
+            let AttrResult::Value(current) = &mut node.value else {
+                panic!("a key requires readable text");
+            };
+            let bytes = offsets::cf_range_to_bytes(current, selection.location, selection.length)
+                .expect("valid selection");
+            current.replace_range(bytes, &inserted);
+            node.selection = AttrResult::Value(Utf16Range {
+                location: selection.location + units.len() as isize,
+                length: 0,
+            });
+            state.key_events += 1;
+            if let Some(hook) = state.on_after_key.take() {
+                hook(&mut state);
+            }
+            Ok(())
         }
     }
 
@@ -1778,6 +2005,80 @@ mod tests {
                 edits: &edits,
             }),
             Ok(ReplaceOutcome::unconfirmed(0, PlatformError::Changed))
+        );
+    }
+
+    #[test]
+    fn web_fallback_refuses_line_breaks_before_writing() {
+        for replacement in ["a\nb", "a\rb", "a\t b", "a\u{2028}b", "a\u{2029}b"] {
+            let backend = FakeBackend::web_editor("teh fox");
+            let adapter = MacAdapter::new(backend.clone());
+            let (field, snapshot) = focus_and_read(&adapter);
+            let edits = [Correction::new(0..3, replacement)];
+            assert_eq!(
+                adapter.replace(GuardedReplace {
+                    field: &field,
+                    expected: &snapshot,
+                    guard: ReplaceGuard::Snapshot,
+                    edits: &edits,
+                }),
+                Err(PlatformError::Unsupported)
+            );
+            assert!(backend.write_calls().is_empty());
+            assert_eq!(backend.text(), "teh fox");
+        }
+    }
+
+    #[test]
+    fn web_fallback_checks_each_chunk_and_stops_on_focus_or_text_change() {
+        for hook in [
+            (|s: &mut FakeState| s.focused = AttrResult::Value(2)) as fn(&mut FakeState),
+            |s| s.nodes.get_mut(&3).unwrap().value = AttrResult::Value("user typed".into()),
+        ] {
+            let backend = FakeBackend::web_editor("teh fox");
+            let adapter = MacAdapter::new(backend.clone());
+            let (field, snapshot) = focus_and_read(&adapter);
+            backend.state().on_after_key = Some(hook);
+            let edits = [Correction::new(0..3, "é😀".repeat(12))];
+            assert_eq!(
+                adapter.replace(GuardedReplace {
+                    field: &field,
+                    expected: &snapshot,
+                    guard: ReplaceGuard::Snapshot,
+                    edits: &edits,
+                }),
+                Ok(ReplaceOutcome::unconfirmed(0, PlatformError::Changed))
+            );
+            assert_eq!(backend.state().key_events, 1);
+        }
+    }
+
+    #[test]
+    fn web_fallback_applies_unicode_and_deletion_without_overwriting_the_field() {
+        let backend = FakeBackend::web_editor("😀 teh fox");
+        let adapter = MacAdapter::new(backend.clone());
+        let (field, snapshot) = focus_and_read(&adapter);
+        let replacement = "abcdefghijklmnopqrs😀";
+        let edits = [
+            Correction::new(word(&snapshot.text, "teh"), replacement),
+            Correction::new(word(&snapshot.text, " fox"), ""),
+        ];
+        assert_eq!(
+            adapter.replace(GuardedReplace {
+                field: &field,
+                expected: &snapshot,
+                guard: ReplaceGuard::Snapshot,
+                edits: &edits,
+            }),
+            Ok(ReplaceOutcome::complete(2))
+        );
+        assert_eq!(backend.text(), format!("😀 {replacement}"));
+        assert_eq!(backend.state().key_events, 3);
+        assert!(
+            backend
+                .write_calls()
+                .iter()
+                .all(|call| matches!(call, Call::SetSelectedTextRange(_)))
         );
     }
 

@@ -28,7 +28,11 @@ pub(crate) async fn focused_field(
         return Ok(Focused::Blocked(app.name));
     }
 
-    let Some(focus) = platform.focus().await.map_err(SurfaceError::Platform)? else {
+    let Some(focus) = platform
+        .focus_for_app(&app)
+        .await
+        .map_err(SurfaceError::Platform)?
+    else {
         return Ok(Focused::NoField);
     };
     // Focus may have changed since we looked up the app.
