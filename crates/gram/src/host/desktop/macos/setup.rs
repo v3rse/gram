@@ -5,9 +5,8 @@ use futures::{
     channel::{mpsc, oneshot},
 };
 use gram_core::{
-    PlatformAdapter, SetupMode, Trigger,
-    setup::{SetupReport, StepReport, StepState, run_setup},
-    setup_page::{SetupGuide, compose},
+    PlatformAdapter, SetupGuide, SetupMode, SetupReport, StepReport, Trigger, compose, run_setup,
+    setup::StepState,
 };
 use gram_shell::{SettingsInfo, SetupAction, Shell};
 
