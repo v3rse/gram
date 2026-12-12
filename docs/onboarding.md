@@ -139,6 +139,9 @@ scripts/mac-dev.sh
 
 # Also pack an unsigned disk image at target/macos-dev/gram-<version>-arm64.dmg
 scripts/mac-dev.sh --dmg
+
+# Include the verified Correction assets in the signed app (requires uv)
+scripts/mac-dev.sh --correction-assets
 ```
 
 The bundler renders [`packaging/macos/Info.plist`](../packaging/macos/Info.plist) (including `NSAccessibilityUsageDescription` and `LSMinimumSystemVersion` `14.0`), builds `Contents/Resources/gram.icns` with `iconutil` from `assets/icon/hicolor/` and the 1024 px slot in `assets/icon/gram.icns`, strips extended attributes, signs the bundle, and verifies it with `codesign --verify --deep --strict`.
@@ -157,17 +160,47 @@ The bundler renders [`packaging/macos/Info.plist`](../packaging/macos/Info.plist
 
 1. Run `scripts/mac-dev.sh`.
 2. Inspect the signature: `codesign -dvv target/macos-dev/gram.app` (confirm `Identifier=io.github.v3rse.gram` and `Authority=gram Dev` or your `Apple Development:` certificate).
-3. Launch from the bundle: `target/macos-dev/gram.app/Contents/MacOS/gram version` and `open -W -n target/macos-dev/gram.app --args version` (or `open -n target/macos-dev/gram.app --args daemon` to run the daemon). `setup`, `doctor`, `report`, `reset`, and `install-correction-assets` stay refused until asset pins and native setup land.
+3. Run `target/macos-dev/gram.app/Contents/MacOS/gram version` and `open -W -n target/macos-dev/gram.app --args version`. To start the daemon, run `open -n target/macos-dev/gram.app --args daemon`. The setup commands await native setup.
 4. Add `target/macos-dev/gram.app` in **System Settings → Privacy & Security → Accessibility** (`+`) and turn it on.
 5. Rebuild after a code change with `scripts/mac-dev.sh`, check `codesign -dvv target/macos-dev/gram.app` shows the same `Authority=` and `Identifier=`, and confirm `gram.app` stays enabled in **Privacy & Security → Accessibility**.
+
+### Offline Fix and Rewrite on macOS
+
+Run `scripts/check-macos-assets.sh` to repeat the `macos-assets` CI job.
+Install `uv` first. The script builds a signed fixture app and downloads the
+pinned model and runtime into throwaway directories. It then uses
+`sandbox-exec` to block IP traffic while allowing the local Unix socket.
+The test applies Fix to a fixture field. CI uses `--ad-hoc` for the bundle.
+
+On the hosted runner, `llama-server` started but the Rewrite request hit its
+30-second deadline. The maintainer's Mac is needed for the offline Rewrite
+smoke, Accessibility with a local dev certificate, and the
+[Correction benchmark](correction-benchmark.md#apple-silicon-macos).
+Run `scripts/check-macos-assets.sh --rewrite` on that Mac. It downloads the
+assets first, then calls the local Provider without IP access. Its signed
+bundle supervises the real `llama-server`. The test expects a nonempty reply
+that changes the fixture text.
+
+For the live Fix and Rewrite checks, use a disposable account and a plain-text
+TextEdit document.
+
+1. Install `uv` and run `scripts/mac-dev.sh --release --correction-assets`.
+2. Grant Accessibility to the signed app. Grant Input Monitoring if macOS asks.
+3. Run `open -n target/macos-dev/gram.app --args daemon`.
+4. In Settings → Rewrite, select the local Provider and download the model.
+5. Disconnect Wi-Fi and Ethernet. Quit gram and restart the same signed bundle.
+6. Type `We was waiting.` in TextEdit. Press Ctrl+Option+Period and check for `We were waiting.`.
+7. Type `We are currently in the process of testing the new editor.` and select it.
+8. Press Ctrl+Option+Comma. Check that the Rewrite preview appears and Enter applies it.
+9. Run the linked Correction benchmark on AC power and record the results.
 
 ### Live macOS shortcut and undo checks
 
 Linux and macOS CI both exercise the Undo lease with a fake clock and focus. macOS CI also compiles and links Rune's Carbon backend and the native event tap. Actual hotkey delivery, privacy grants, and event interception require the maintainer's interactive Mac.
 
-Run these checks once the macOS daemon is enabled. Use a disposable user account and throwaway editor documents.
+Use a disposable user account and throwaway editor documents.
 
-1. Build the signed bundle with `scripts/mac-dev.sh`. Start it with `open -n target/macos-dev/gram.app --args daemon`.
+1. Build the signed bundle with `scripts/mac-dev.sh --correction-assets`. Start it with `open -n target/macos-dev/gram.app --args daemon`.
 2. Before granting privacy permissions, run `target/macos-dev/gram.app/Contents/MacOS/gram settings`. Make sure that the three default chords show as active. If Cmd+Shift+3 is enabled for screenshots, set `fix = "Cmd+Shift+3"` under `[hotkeys]` in `~/.config/gram/config.toml`. Restart gram and make sure that the Fix row stays inactive. Remove the test override and restart again.
 3. In **System Settings → Privacy & Security**, enable Accessibility for that `gram.app`. Enable Input Monitoring for the same bundle if macOS requires it. Quit and restart gram after changing either permission.
 4. With Correction assets and a Rewrite provider available, focus a throwaway editor document. Press Ctrl+Option+Period, Ctrl+Option+Shift+Period and Ctrl+Option+Comma. Make sure that each shortcut starts its action without moving focus out of the editor. Save a custom chord, restart gram, and try the old and new chords.

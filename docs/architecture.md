@@ -102,8 +102,8 @@
 - Owns runtime integrations:
   - `config.rs`: Portable. Parses, validates and saves `config.toml`, and reloads it when `host/watch` reports a change, including changes to `[hotkeys]`.
   - `reset.rs`: `gram reset`, which removes `[hotkeys]` after consent.
-  - `provider/`: `ConfiguredRewriter` supporting **local** (`llama-server` over Unix socket + daemon-owned persistent `DownloadHub` for GGUF downloads), **OpenAI-compatible**, **Anthropic**, and installed **OpenCode**. `provider/local/assets.rs` resolves runtime pins per target (`x86_64-unknown-linux-gnu` pinned; `aarch64-apple-darwin` explicitly unpinned pending #40, failing closed).
-  - `correction_assets.rs`: Loads int8 Proofbird ONNX weights and pinned ONNX Runtime (`1.32.0`, telemetry disabled) using a per-target pin table (`x86_64-unknown-linux-gnu` pinned; `aarch64-apple-darwin` explicitly unpinned pending #40, failing closed).
+  - `provider/`: `ConfiguredRewriter` supporting **local** (`llama-server` over a Unix socket), **OpenAI-compatible**, **Anthropic**, and installed **OpenCode**. The local provider downloads the pinned GGUF and the matching Linux x86-64 or macOS arm64 runtime.
+  - `correction_assets.rs`: Checks and loads int8 Proofbird weights and pinned ONNX Runtime 1.32.0 with telemetry disabled. The signed macOS dev app can carry both assets inside the bundle. [Correction assets](correction-assets.md)
   - `daemon_log.rs` & `report.rs`: Structured, privacy-safe diagnostics (never logs user text).
   - `sounds.rs`: The non-blocking sound queue and the `Output` trait. `host::sounds` plays through PipeWire's `pw-play` on Linux and natively from the in-memory WAV via `AVAudioPlayer` (`AVFAudio`) on macOS (`host/sounds/macos.rs`).
   - `provider/local/server.rs`: Supervises `llama-server` through `host::process::spawn_end_with_parent` (`PR_SET_PDEATHSIG` on Linux, `kqueue` `NOTE_EXIT` + control-pipe supervisor on macOS).
@@ -190,7 +190,9 @@ The host module resolves these paths for the native daemon.
 | Path | Purpose |
 | --- | --- |
 | `~/.config/gram/config.toml` | User settings |
-| `~/Library/Application Support/gram/` | Application data; planned location for versions, Correction assets, and models |
+| `~/Library/Application Support/gram/rewrite/` | Local Rewrite model and arm64 runtime |
+| `gram.app/Contents/Resources/proofbird/` | Proofbird files in an asset-enabled dev bundle |
+| `gram.app/Contents/Frameworks/` | Pinned ONNX Runtime dylib in an asset-enabled dev bundle |
 | `~/Library/Logs/gram/` | Daemon and diagnostic logs |
 | `~/Library/Application Support/gram/run/` | Mode `0700`; the control socket (`control.sock`, mode `0600`) and its lock |
 | `$TMPDIR` | Absolute runtime base for the `llama-server` socket and ephemeral files |

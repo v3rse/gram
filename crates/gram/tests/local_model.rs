@@ -873,14 +873,18 @@ fn configured(config: Option<&str>) -> (ConfiguredRewriter, tempfile::TempDir) {
     (ConfiguredRewriter::new(Some(path), Some(local)), dir)
 }
 
-#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn the_local_provider_is_the_default_and_offers_the_whole_download() {
+    let runtime_size = if cfg!(target_os = "macos") {
+        16_968_447
+    } else {
+        37_437_143
+    };
     for config in [None, Some(""), Some("[rewrite]\nprovider = \"local\"\n")] {
         let (rewriter, dir) = configured(config);
         let offer = rewriter.download_offer().expect("an offer");
         assert_eq!(offer.name, "Qwen3.5-0.8B");
-        assert_eq!(offer.bytes, 532_517_120 + 37_437_143);
+        assert_eq!(offer.bytes, 532_517_120 + runtime_size);
         assert!(
             !dir.path().join("data").exists(),
             "asking does not create anything"
@@ -1323,24 +1327,6 @@ async fn llama_server_handle_reports_exit_when_child_exits() {
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-}
-
-#[cfg(target_os = "macos")]
-#[tokio::test]
-async fn local_provider_fails_closed_when_unpinned_on_macos() {
-    let dir = tempfile::tempdir().unwrap();
-    let local = LocalProvider::installed_under(dir.path().join("data"), None, SystemClock);
-    assert!(local.assets().pin_error().is_some());
-    assert!(!local.assets().installed());
-    assert_eq!(local.download_offer(), None);
-    let events: Vec<_> = local.download().collect().await;
-    assert_eq!(events, [Err(DownloadError::Failed)]);
-    let chunks: Vec<_> = local
-        .rewrite(FIFTEEN, "text".into(), Tone::Concise)
-        .collect()
-        .await;
-    assert_eq!(chunks, [Err(RewriteError::Unavailable)]);
-    assert!(!dir.path().join("data").exists());
 }
 
 #[tokio::test]

@@ -34,10 +34,9 @@ resolve_target_pins() {
         aarch64-apple-darwin)
             WEIGHTS_SHA=5526337897d5a46a24843f72044354441f78a0f183fecbb9e9bbcd3b40e64bf5
             RUNTIME_NAME=libonnxruntime.1.32.0.dylib
-            # #40: sign the macOS arm64 ONNX Runtime dylib before pinning RUNTIME_SHA, WHEEL_SHA, and WHEEL_URL.
-            RUNTIME_SHA=
-            WHEEL_SHA=
-            WHEEL_URL=
+            RUNTIME_SHA=fa585fabbea65b823b9a8f7e27d46aee3989d1be7e36b528203d3a1fd613aae7
+            WHEEL_SHA=d52510bbbcc880c13b826f7d75cdf33ac5cf0bb864d960000fc29ce73f0cb83e
+            WHEEL_URL=https://files.pythonhosted.org/packages/6f/a4/480cd367bc135dd9951c89d461cc6af6be9302cd2ce91e231f6cb0e7ee1b/onnxruntime-1.32.0-cp312-cp312-macosx_14_0_arm64.whl
             WHEEL_LIB_PATH=onnxruntime/capi/libonnxruntime.1.32.0.dylib
             ;;
         *)
@@ -55,14 +54,7 @@ require_target_pins() {
     if [ -n "$WEIGHTS_SHA" ] && [ -n "$RUNTIME_SHA" ]; then
         return 0
     fi
-    case $target in
-        aarch64-apple-darwin)
-            die "Asset pins are not configured for target $target yet (see #40)."
-            ;;
-        *)
-            die "No pinned release assets are configured for target $target."
-            ;;
-    esac
+    die "No pinned release assets are configured for target $target."
 }
 
 hash_of() {
@@ -199,7 +191,7 @@ resolve_target_pins "$target"
 if [ "$fetch" -eq 1 ]; then
     require_target_pins
     [ -n "$WHEEL_URL" ] && [ -n "$WHEEL_SHA" ] && [ -n "$WHEEL_LIB_PATH" ] || \
-        die "ONNX Runtime wheel pin is not configured for target $target yet (see #40)."
+        die "No pinned ONNX Runtime wheel is configured for target $target."
     cache=$out/cache
     case $cache in
         /tmp | /tmp/*) die "Refusing to download release files into /tmp." ;;

@@ -2106,13 +2106,13 @@ fn tar_entry(archive: &Path, name: &str) -> String {
 fn release_build_and_prepare_proofbird_fail_closed_for_unpinned_targets() {
     let dir = scratch("unpinned-targets");
     let weights = dir.join("model.per-tensor.onnx");
-    let runtime = dir.join("libonnxruntime.1.32.0.dylib");
+    let runtime = dir.join("libonnxruntime.so.1.32.0");
     fs::write(&weights, b"weights").unwrap();
     fs::write(&runtime, b"runtime").unwrap();
     let binary = dir.join("gram");
     exe(
         &binary,
-        "#!/bin/sh\ncase \"$1\" in\n  version) echo 0.1.0 ;;\n  target) echo aarch64-apple-darwin ;;\n  licenses) echo lic ;;\nesac\n",
+        "#!/bin/sh\ncase \"$1\" in\n  version) echo 0.1.0 ;;\n  target) echo riscv64gc-unknown-linux-gnu ;;\n  licenses) echo lic ;;\nesac\n",
     );
     let addon = dir.join("libgramaddon.so");
     fs::write(&addon, b"addon").unwrap();
@@ -2125,7 +2125,12 @@ fn release_build_and_prepare_proofbird_fail_closed_for_unpinned_targets() {
 
     let non_fixture = Command::new("sh")
         .arg(&build_release)
-        .args(["--version", "0.1.0", "--target", "aarch64-apple-darwin"])
+        .args([
+            "--version",
+            "0.1.0",
+            "--target",
+            "riscv64gc-unknown-linux-gnu",
+        ])
         .arg("--binary")
         .arg(&binary)
         .arg("--addon")
@@ -2150,8 +2155,8 @@ fn release_build_and_prepare_proofbird_fail_closed_for_unpinned_targets() {
         output_text(&non_fixture)
     );
     let stderr = String::from_utf8_lossy(&non_fixture.stderr);
-    assert!(stderr.contains("aarch64-apple-darwin"), "{stderr}");
-    assert!(stderr.contains("#40"), "{stderr}");
+    assert!(stderr.contains("riscv64gc-unknown-linux-gnu"), "{stderr}");
+    assert!(stderr.contains("No pinned release assets"), "{stderr}");
     assert!(!dir.join("out").exists());
 
     let fetch = Command::new("sh")
@@ -2161,7 +2166,7 @@ fn release_build_and_prepare_proofbird_fail_closed_for_unpinned_targets() {
             "--version",
             "0.1.0",
             "--target",
-            "aarch64-apple-darwin",
+            "riscv64gc-unknown-linux-gnu",
         ])
         .arg("--binary")
         .arg(&binary)
@@ -2174,26 +2179,16 @@ fn release_build_and_prepare_proofbird_fail_closed_for_unpinned_targets() {
     assert!(!fetch.status.success(), "{}", output_text(&fetch));
     let fetch_stderr = String::from_utf8_lossy(&fetch.stderr);
     assert!(
-        fetch_stderr.contains("aarch64-apple-darwin"),
+        fetch_stderr.contains("riscv64gc-unknown-linux-gnu"),
         "{fetch_stderr}"
     );
-    assert!(fetch_stderr.contains("#40"), "{fetch_stderr}");
+    assert!(
+        fetch_stderr.contains("No pinned release assets"),
+        "{fetch_stderr}"
+    );
     assert!(!dir.join("out-fetch/cache").exists());
 
     let prepare = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/prepare-proofbird.py");
-    let py_macos = Command::new("python3")
-        .arg(&prepare)
-        .args(["--runtime", "--target", "aarch64-apple-darwin"])
-        .output()
-        .unwrap();
-    assert!(!py_macos.status.success(), "{}", output_text(&py_macos));
-    let py_macos_err = String::from_utf8_lossy(&py_macos.stderr);
-    assert!(
-        py_macos_err.contains("aarch64-apple-darwin"),
-        "{py_macos_err}"
-    );
-    assert!(py_macos_err.contains("#40"), "{py_macos_err}");
-
     let py_unknown = Command::new("python3")
         .arg(&prepare)
         .args(["--runtime", "--target", "riscv64gc-unknown-linux-gnu"])
