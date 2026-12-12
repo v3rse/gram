@@ -100,5 +100,5 @@ read-back shows a mismatch, gram stops and reports an unconfirmed result.
   and Undo against the native AppKit `examples/ax_fixture.rs` (`NSTextField`, `NSTextView`,
   and `NSSecureTextField`). Headless CI runners skip the live fixture tests when
   `AXIsProcessTrusted()` is false or WindowServer cannot activate the fixture window.
-- **Chrome on macOS CI:** The isolated Chrome test checks a guarded replacement
-  in a local textarea. See the [Chrome test command](onboarding.md#macos-checks).
+- **Live Chromium and Electron:** See the [macOS app matrix](chromium-electron.md#macos)
+  for browser and Electron checks pending on a maintainer's Mac.

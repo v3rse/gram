@@ -150,9 +150,11 @@ text that contains tabs or other control characters. It uses no clipboard.
 gram checks the field, text and selection before each event and checks the
 result before sending another. See [macOS writes](macos-writes.md).
 
-The macOS CI job opens a disposable Chrome profile with renderer Accessibility
-enabled and checks a Correction in a local textarea. Portable tests cover
-activation and restoration. The app matrix still needs a maintainer check on a Mac.
+The macOS CI job runs live AppKit fixtures for guarded edits, geometry, and
+password-field checks. Portable fixtures cover web editor activation and
+restoration, bounds, and the keyboard fallback. The CI runner could not bring
+the disposable Chrome window to the foreground. The app matrix needs a
+maintainer check on a Mac.
 
 | App | Field to check |
 | --- | --- |

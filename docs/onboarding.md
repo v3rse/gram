@@ -121,16 +121,6 @@ PATH="$(brew --prefix openssl@3)/bin:$PATH" cargo test --workspace --locked
 
 Run these commands directly on macOS. On macOS, `gram-shell` enables Rune's `metal-backend` feature. The tests cover the workspace, the CLI (`macos_cli`), the CLI talking to the daemon's control socket including `Desktop::connect` / `Desktop::serve_control` and `gram settings` starting the daemon (`macos_control`), the live `gram daemon` startup/CLI/shutdown smoke test (`macos_daemon`), `gram-macos` workspace identity and Accessibility read/replace checks (`macos_ax`), geometry and focus-watch checks on the main thread (`macos_geometry`, which places the fixture on every display), plus portable UTF-16 offset, role-classification, privacy, guarded-replace/undo, display and work-area conversion across scales and arrangements, notice-anchor, focus-watch state machine, Keychain/file fallback, and autostart tests that also run on Linux, Keychain store/read/update/delete (when the runner has an unlocked login keychain, otherwise skipped), `SMAppService.mainApp` status querying, `AVAudioPlayer` WAV decoding/initialization, per-target asset pins, `kqueue` `llama-server` supervision (`local_model`), and `gram-shell`'s coordinate-conversion, placement, key-label, and Settings UI tests. The fixture tests in `macos_ax` and `macos_geometry` drive the AppKit fixture (`examples/ax_fixture.rs`). The current `macos-15` runner reports `AXIsProcessTrusted()` as true and activates the fixture window, so CI runs them for real on its one display. On a host without the grant, or where the window cannot become frontmost, they skip with an explicit `SKIP:` notice instead of failing. Every fixture window is the same app, so the tests run one fixture at a time (`tests/fixture`). The socket transport's own tests (`host::control::socket`) and `gram-shell`'s portable coordinate/string tests also run on Linux. Live overlay and AppKit Accessibility read/write checks require a real Mac with an interactive desktop session and Accessibility permission granted. The fcitx5 add-on and release signature fixture script are Linux checks.
 
-The macOS CI job also runs the Chrome test with a disposable profile and a
-local page. On an Accessibility-trusted Mac, set `GRAM_CHROME_APP` to the Chrome
-app bundle and run:
-
-```sh
-cargo test --locked -p gram-macos --test macos_ax -- --ignored --exact chrome_editor_uses_guarded_replace
-```
-
-See the [macOS app matrix](chromium-electron.md#macos) for checks in other editors.
-
 **Checks that require a real Mac (beyond headless `macos-15` CI):**
 
 1. **Audible sound playback:** Run `cargo test -p gram --test sounds -- --ignored plays_through_coreaudio` on a Mac with speakers/headphones and confirm Start, Done, and Error chimes play cleanly in order.

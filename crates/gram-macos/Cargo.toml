@@ -70,11 +70,8 @@ futures = { version = "0.3.32", default-features = false, features = ["executor"
 gram-core = { workspace = true, features = ["testing"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
-block2 = "0.6"
-tempfile = "3"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "std",
-    "block2",
     "libc",
     "NSApplication",
     "NSControl",
