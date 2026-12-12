@@ -191,9 +191,10 @@ mod inner {
             let query = CFDictionary::from_CFType_pairs(query);
             // SAFETY: `query` is a valid dictionary. No data or reference is requested.
             let status = unsafe { SecItemDelete(query.as_concrete_TypeRef()) };
-            match status {
-                errSecSuccess | errSecItemNotFound => Ok(()),
-                _ => Err(map_sec_error(status)),
+            if status == errSecSuccess || status == errSecItemNotFound {
+                Ok(())
+            } else {
+                Err(map_sec_error(status))
             }
         }
 
