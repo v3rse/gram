@@ -154,8 +154,9 @@ gram upgrades and outside the app bundle.
 
 **The server.** gram starts `llama-server` with thinking and its web interface disabled.
 It uses Vulkan on Linux or Metal on macOS when the GPU is available. Otherwise, it
-uses six CPU threads. It listens on a Unix socket
-in `$XDG_RUNTIME_DIR` on Linux (or `$TMPDIR` on macOS), not on a network port. gram checks the
+uses six CPU threads. It accepts connections through a Unix socket. On Linux, the
+socket is under `$XDG_RUNTIME_DIR`. On macOS, it is in a temporary `gram-llama-*`
+folder under `~/Library/Application Support/gram/run/`. gram checks the
 model's SHA-256 and runtime manifest each time it starts the server, and removes files that fail,
 so the next Rewrite asks again. Process supervision lives behind a cfg-gated platform seam
 (`crates/gram/src/host/process/`): Linux uses `prctl(PR_SET_PDEATHSIG, SIGKILL)` on a
