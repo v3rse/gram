@@ -38,6 +38,7 @@ zbus = { version = "5.19.0", default-features = false, features = ["tokio"] }
 gram-macos.workspace = true
 libc = "0.2"
 notify = "9.0"
+objc2 = { version = "0.6", default-features = false, features = ["std"] }
 objc2-avf-audio = { version = "0.3.2", default-features = false, features = ["std", "AVAudioPlayer"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "std",
@@ -55,7 +56,6 @@ futures = { version = "0.3.32", default-features = false, features = ["executor"
 tokio = { version = "1", features = ["macros", "net", "rt", "time", "io-util", "process", "test-util"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
-objc2 = { version = "0.6", default-features = false, features = ["std"] }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFRunLoop"] }
 
