@@ -187,6 +187,10 @@ fn macos_daemon_starts_answers_cli_and_shuts_down_cleanly() {
         log.contains("step=startup result=ok"),
         "expected startup ok in log: {log}"
     );
+    assert!(
+        !log.contains("step=tray result=failed"),
+        "expected macOS menu bar item to start cleanly: {log}"
+    );
 
     // Clean shutdown on SIGTERM exits 0 and removes the control socket.
     let stop_status = daemon.stop_gracefully();
