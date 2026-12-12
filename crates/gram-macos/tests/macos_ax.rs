@@ -22,9 +22,25 @@ use fixture::{build_ax_fixture, spawn_fixture, wait_for_fixture_focus};
 #[ignore = "opens a disposable Chrome window on an Accessibility-trusted desktop"]
 fn chrome_editor_uses_guarded_replace() {
     use std::{
-        process::{Command, Stdio},
+        sync::mpsc,
         time::{Duration, Instant},
     };
+
+    use block2::RcBlock;
+    use objc2::rc::Retained;
+    use objc2_app_kit::{
+        NSApplicationActivationOptions, NSRunningApplication, NSWorkspace,
+        NSWorkspaceOpenConfiguration,
+    };
+    use objc2_foundation::{NSArray, NSError, NSString, NSURL};
+
+    struct ChromeFixture(Retained<NSRunningApplication>);
+
+    impl Drop for ChromeFixture {
+        fn drop(&mut self) {
+            self.0.forceTerminate();
+        }
+    }
 
     let _fixtures = fixture::lock();
     assert!(
@@ -32,7 +48,7 @@ fn chrome_editor_uses_guarded_replace() {
         "Chrome fixture requires Accessibility"
     );
     let chrome =
-        std::env::var_os("GRAM_CHROME_BIN").expect("set GRAM_CHROME_BIN to the Chrome executable");
+        std::env::var("GRAM_CHROME_APP").expect("set GRAM_CHROME_APP to the Chrome app bundle");
     let directory = tempfile::tempdir().expect("create isolated Chrome profile");
     let html = directory.path().join("editor.html");
     std::fs::write(
@@ -44,11 +60,19 @@ fn chrome_editor_uses_guarded_replace() {
 </script>"#,
     )
     .expect("write fixture HTML");
-    let mut profile = std::ffi::OsString::from("--user-data-dir=");
-    profile.push(directory.path().join("profile"));
-    let child = Command::new(chrome)
-        .arg(profile)
-        .args([
+    let configuration = NSWorkspaceOpenConfiguration::configuration();
+    configuration.setCreatesNewApplicationInstance(true);
+    configuration.setAllowsRunningApplicationSubstitution(false);
+    configuration.setActivates(true);
+    configuration.setAddsToRecentItems(false);
+    configuration.setPromptsUserIfNeeded(false);
+    let profile = format!(
+        "--user-data-dir={}",
+        directory.path().join("profile").display()
+    );
+    configuration.setArguments(&NSArray::from_retained_slice(
+        &[
+            profile.as_str(),
             "--no-first-run",
             "--no-default-browser-check",
             "--disable-background-networking",
@@ -56,27 +80,43 @@ fn chrome_editor_uses_guarded_replace() {
             "--force-renderer-accessibility",
             "--use-mock-keychain",
             "--password-store=basic",
-        ])
-        .arg(format!("--app=file://{}", html.display()))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("start Chrome with the fixture profile");
-    let pid = child.id() as i32;
-    let mut chrome = fixture::FixtureProcess { child };
+        ]
+        .map(NSString::from_str),
+    ));
+    let chrome_url = NSURL::fileURLWithPath(&NSString::from_str(&chrome));
+    let html_url = NSURL::fileURLWithPath(&NSString::from_str(
+        html.to_str().expect("fixture path must be UTF-8"),
+    ));
+    let workspace = NSWorkspace::sharedWorkspace();
+    let (launched, received) = mpsc::channel();
+    let completion = RcBlock::new(move |app: *mut NSRunningApplication, error: *mut NSError| {
+        // SAFETY: AppKit passes live or null objects for this completion block's duration.
+        let report = unsafe {
+            Retained::retain(app)
+                .map(ChromeFixture)
+                .ok_or_else(|| error.as_ref().map(NSError::code))
+        };
+        let _ = launched.send(report);
+    });
+    workspace.openURLs_withApplicationAtURL_configuration_completionHandler(
+        &NSArray::from_retained_slice(&[html_url]),
+        &chrome_url,
+        &configuration,
+        Some(&completion),
+    );
+    let chrome = received
+        .recv_timeout(Duration::from_secs(30))
+        .expect("macOS did not finish launching Chrome")
+        .unwrap_or_else(|code| panic!("macOS refused to launch Chrome ({code:?})"));
+    let pid = chrome.0.processIdentifier();
     let platform = MacPlatform::connect().expect("connect to macOS");
     let deadline = Instant::now() + Duration::from_secs(45);
     let (field, snapshot) = loop {
         assert!(
-            chrome
-                .child
-                .try_wait()
-                .expect("check Chrome process")
-                .is_none(),
+            !chrome.0.isTerminated(),
             "Chrome exited before the fixture editor was ready"
         );
-        let front = objc2_app_kit::NSWorkspace::sharedWorkspace().frontmostApplication();
+        let front = workspace.frontmostApplication();
         let stage = if front.is_some_and(|app| app.processIdentifier() == pid) {
             match block_on(platform.focus()) {
                 Ok(Some(focus)) => match focus.field {
@@ -93,13 +133,11 @@ fn chrome_editor_uses_guarded_replace() {
                 Ok(None) => "Chrome lost focus".into(),
                 Err(error) => format!("Chrome field lookup failed ({error:?})"),
             }
-        } else if let Some(app) =
-            objc2_app_kit::NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
-        {
-            app.activateWithOptions(objc2_app_kit::NSApplicationActivationOptions::empty());
-            "Chrome window did not become frontmost".into()
         } else {
-            "Chrome did not register a windowed process".into()
+            chrome
+                .0
+                .activateWithOptions(NSApplicationActivationOptions::empty());
+            "Chrome window did not become frontmost".into()
         };
         assert!(
             Instant::now() < deadline,

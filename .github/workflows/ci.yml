@@ -114,7 +114,7 @@ jobs:
         run: cargo test --workspace --locked
       - name: Check text access in Chrome
         env:
-          GRAM_CHROME_BIN: /Applications/Google Chrome.app/Contents/MacOS/Google Chrome
+          GRAM_CHROME_APP: /Applications/Google Chrome.app
         run: |
           cargo test --locked -p gram-macos --test macos_ax -- \
             --ignored --exact chrome_editor_uses_guarded_replace --nocapture
