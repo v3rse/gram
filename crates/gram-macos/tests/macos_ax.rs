@@ -19,6 +19,86 @@ mod fixture;
 use fixture::{build_ax_fixture, spawn_fixture, wait_for_fixture_focus};
 
 #[test]
+#[ignore = "opens a disposable Chrome window on an Accessibility-trusted desktop"]
+fn chrome_editor_uses_guarded_replace() {
+    use std::{
+        process::{Command, Stdio},
+        time::{Duration, Instant},
+    };
+
+    let _fixtures = fixture::lock();
+    assert!(
+        MacPlatform::is_process_trusted(),
+        "Chrome fixture requires Accessibility"
+    );
+    let chrome =
+        std::env::var_os("GRAM_CHROME_BIN").expect("set GRAM_CHROME_BIN to the Chrome executable");
+    let directory = tempfile::tempdir().expect("create isolated Chrome profile");
+    let html = directory.path().join("editor.html");
+    std::fs::write(
+        &html,
+        r#"<!doctype html><meta charset="utf-8">
+<title>gram Text access fixture</title><textarea autofocus>😀 teh fox</textarea>"#,
+    )
+    .expect("write fixture HTML");
+    let mut profile = std::ffi::OsString::from("--user-data-dir=");
+    profile.push(directory.path().join("profile"));
+    let child = Command::new(chrome)
+        .arg(profile)
+        .args([
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-background-networking",
+            "--disable-sync",
+            "--use-mock-keychain",
+            "--password-store=basic",
+        ])
+        .arg(format!("--app=file://{}", html.display()))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("start Chrome with the fixture profile");
+    let pid = child.id() as i32;
+    let _chrome = fixture::FixtureProcess { child };
+    let platform = MacPlatform::connect().expect("connect to macOS");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let (field, snapshot) = loop {
+        let front = objc2_app_kit::NSWorkspace::sharedWorkspace().frontmostApplication();
+        if front.is_some_and(|app| app.processIdentifier() == pid) {
+            let app = block_on(platform.focused_app()).unwrap().unwrap();
+            if let Ok(Some(focus)) = block_on(platform.focus_for_app(&app))
+                && let Some(field) = focus.field.filter(|field| !field.is_password)
+                && let Ok(snapshot) = block_on(platform.read(&field.id))
+                && snapshot.text == "😀 teh fox"
+            {
+                break (field.id, snapshot);
+            }
+        } else if let Some(app) =
+            objc2_app_kit::NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
+        {
+            app.activateWithOptions(objc2_app_kit::NSApplicationActivationOptions::empty());
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the Chrome fixture editor did not become accessible"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    };
+
+    let edits = [Correction::new(5..8, "thé")];
+    let replace = block_on(platform.replace(GuardedReplace {
+        field: &field,
+        expected: &snapshot,
+        guard: ReplaceGuard::Snapshot,
+        edits: &edits,
+    }));
+    assert_eq!(replace, Ok(ReplaceOutcome::complete(1)));
+    let result = block_on(platform.read(&field)).expect("read the edited Chrome field");
+    assert!(result.text == "😀 thé fox");
+}
+
+#[test]
 fn connect_and_workspace_identity_work_without_accessibility_grant() {
     let platform = MacPlatform::connect().expect("MacPlatform::connect succeeds on macOS");
     let trusted = MacPlatform::is_process_trusted();

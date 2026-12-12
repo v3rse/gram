@@ -27,7 +27,7 @@ pub fn lock() -> MutexGuard<'static, ()> {
 }
 
 pub struct FixtureProcess {
-    child: Child,
+    pub(super) child: Child,
 }
 
 impl Drop for FixtureProcess {

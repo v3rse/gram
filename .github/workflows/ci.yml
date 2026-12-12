@@ -112,6 +112,12 @@ jobs:
           printf '%s\n' "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
       - name: Test
         run: cargo test --workspace --locked
+      - name: Check text access in Chrome
+        env:
+          GRAM_CHROME_BIN: /Applications/Google Chrome.app/Contents/MacOS/Google Chrome
+        run: |
+          cargo test --locked -p gram-macos --test macos_ax -- \
+            --ignored --exact chrome_editor_uses_guarded_replace --nocapture
       - name: Build and verify dev .app and unsigned .dmg
         run: |
           cargo build --locked -p gram

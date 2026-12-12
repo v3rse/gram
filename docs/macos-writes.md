@@ -12,7 +12,8 @@ write state machine lives in `crates/gram-macos/src/write.rs`, behind the portab
 | Strategy | When used | Accessibility calls |
 | --- | --- | --- |
 | Range replace (preferred) | Both `AXSelectedTextRange` and `AXSelectedText` are settable | Per edit, in ascending offset order: `AXUIElementSetAttributeValue(AXSelectedTextRange)` with a UTF-16 `CFRange`, then `AXUIElementSetAttributeValue(AXSelectedText)` with the replacement string |
-| Whole-value fallback | Either `AXSelectedTextRange` or `AXSelectedText` is not settable, or fails as unsupported (`kAXErrorAttributeUnsupported` / `kAXErrorNotImplemented` / `kAXErrorNoValue`) or silently ignored on the first edit before any text changed | One `AXUIElementSetAttributeValue(AXValue)` with the full updated text |
+| Web editor keyboard fallback | A known Chromium or Electron web editor accepts `AXSelectedTextRange` and `AXSelectedText` is unavailable or explicitly unsupported | `CGEventKeyboardSetUnicodeString` and `CGEventPostToPid` with cleared modifiers. A deletion sends Backspace over the verified selection. |
+| Whole-value fallback | Outside the Chromium or Electron web editor path, when the range write is unavailable before any text changed | One `AXUIElementSetAttributeValue(AXValue)` with the full updated text |
 
 Range replace edits one Correction at a time in ascending offset order so formatting,
 embedded objects (`U+FFFC`) outside the edited spans, and the app's native undo history
@@ -22,6 +23,13 @@ Whole-value fallback runs only when zero edits have been written to the field an
 when the field contains no `U+FFFC` embedded-object placeholder. Once the first edit of a
 batch has been written in range mode, a later refusal stops the batch with partial-apply
 rather than switching to whole-value `AXValue`.
+
+The keyboard fallback requires a readable value and selection. It refuses to
+type line breaks, tabs or other control characters and to delete a line break.
+Each event carries up to 20 UTF-16 units. gram reads the value and selection
+before and after each event. If the editor shows a different state, gram stops.
+A partly typed Correction cannot count toward Undo. An ambiguous AX write
+stops the batch without sending keys.
 
 ## Guards and privacy invariants
 
@@ -64,7 +72,7 @@ Every write path runs the same fail-closed checks:
 | --- | --- |
 | `Err(..)` | None of the edits is in the field: gram sent nothing, the OS denied Accessibility, or the app returned an explicit attribute-unsupported refusal and `AXValue` still holds the original text. |
 | `Ok(ReplaceOutcome { error: None, .. })` | gram confirmed every edit in `AXValue` and best-effort restored the adjusted caret or selection. |
-| `Ok(ReplaceOutcome { applied, error: Some(..), unconfirmed: false })` | gram confirmed the first `applied` edits in ascending order, stopped before sending edit `applied + 1`, and left the cursor untouched. |
+| `Ok(ReplaceOutcome { applied, error: Some(..), unconfirmed: false })` | gram confirmed the first `applied` edits in ascending order and stopped before sending edit `applied + 1`. The selection can reflect the last range gram set. |
 | `Ok(ReplaceOutcome { applied, error: Some(..), unconfirmed: true })` | Edit `applied + 1` was sent (or an IPC error/timeout left its delivery uncertain) and gram could not confirm the resulting text. |
 
 `gram-core` builds Undo from the confirmed prefix (`0..applied`) only, and turns Undo
@@ -75,9 +83,8 @@ applied.", "Undo could not be verified.").
 
 Because macOS Accessibility cannot make "re-read and compare, then write" atomic across
 processes, a keystroke typed in the instant between gram's pre-write check and
-`AXUIElementSetAttributeValue` can collide with the write. Post-write verification detects
-the mismatch and reports an unconfirmed `Changed` outcome rather than silently claiming
-success.
+`AXUIElementSetAttributeValue` or event delivery can collide with the write. If the
+read-back shows a mismatch, gram stops and reports an unconfirmed result.
 
 ## Verification
 

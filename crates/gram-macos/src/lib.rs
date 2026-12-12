@@ -12,6 +12,7 @@
 pub mod adapter;
 #[cfg(any(target_os = "macos", test))]
 mod autostart;
+mod editor_access;
 pub mod geometry;
 #[cfg(any(target_os = "macos", test))]
 mod keytap;
@@ -59,6 +60,13 @@ pub struct MacPlatform {
     secrets_file: Option<PathBuf>,
 }
 
+#[cfg(target_os = "macos")]
+impl Drop for MacPlatform {
+    fn drop(&mut self) {
+        self.inner.shut_down_editor_access();
+    }
+}
+
 impl MacPlatform {
     /// Check the identity used by Service Management before changing a login item.
     #[cfg(target_os = "macos")]
@@ -88,8 +96,22 @@ impl MacPlatform {
     /// return [`PlatformError::AccessDenied`] until permission is granted.
     #[cfg(target_os = "macos")]
     pub fn connect() -> PlatformResult<Self> {
+        let inner = Arc::new(adapter::MacAdapter::new(sys::SysBackend));
+        let adapter = Arc::downgrade(&inner);
+        std::thread::Builder::new()
+            .name("gram-ax-editor-access".into())
+            .spawn(move || {
+                loop {
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    let Some(adapter) = adapter.upgrade() else {
+                        break;
+                    };
+                    adapter.reap_editor_access();
+                }
+            })
+            .map_err(|_| PlatformError::Unavailable)?;
         Ok(Self {
-            inner: Arc::new(adapter::MacAdapter::new(sys::SysBackend)),
+            inner,
             registered_shortcuts: Mutex::default(),
             secrets_file: None,
         })
@@ -370,6 +392,20 @@ impl PlatformAdapter for MacPlatform {
         }
         #[cfg(not(target_os = "macos"))]
         {
+            Err(PlatformError::Unsupported)
+        }
+    }
+
+    async fn focus_for_app(&self, app: &AppIdentity) -> PlatformResult<Option<Focus>> {
+        #[cfg(target_os = "macos")]
+        {
+            let inner = Arc::clone(&self.inner);
+            let app = app.clone();
+            run_blocking(move || inner.focus_for_app(&app)).await
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = app;
             Err(PlatformError::Unsupported)
         }
     }

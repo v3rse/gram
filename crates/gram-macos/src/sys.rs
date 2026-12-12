@@ -14,7 +14,7 @@ use std::{
 };
 
 use dispatch2::DispatchQueue;
-use gram_core::platform::ScreenRect;
+use gram_core::platform::{PlatformError, PlatformResult, ScreenRect};
 use objc2::{MainThreadMarker, rc::autoreleasepool};
 use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication, NSScreen, NSWorkspace};
 use objc2_core_foundation::{
@@ -22,16 +22,25 @@ use objc2_core_foundation::{
     CFTypeID, CGPoint, CGRect, CGSize,
 };
 use objc2_core_graphics::{
-    CGDirectDisplayID, CGDisplayBounds, CGGetActiveDisplayList, CGMainDisplayID,
-    CGRectMakeWithDictionaryRepresentation, CGWindowListCopyWindowInfo, CGWindowListOption,
-    kCGNullWindowID, kCGWindowBounds, kCGWindowLayer, kCGWindowOwnerPID,
+    CGDirectDisplayID, CGDisplayBounds, CGEvent, CGEventFlags, CGGetActiveDisplayList,
+    CGMainDisplayID, CGRectMakeWithDictionaryRepresentation, CGWindowListCopyWindowInfo,
+    CGWindowListOption, kCGNullWindowID, kCGWindowBounds, kCGWindowLayer, kCGWindowOwnerPID,
 };
 use objc2_foundation::NSRect;
 
 use crate::{
-    adapter::{AttrResult, AxBackend, RunningApp, Utf16Range},
+    adapter::{AttrResult, AxBackend, EditorAccess, RunningApp, Utf16Range},
     geometry::{AppKitScreen, Displays},
 };
+
+impl EditorAccess {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Enhanced => "AXEnhancedUserInterface",
+            Self::Manual => "AXManualAccessibility",
+        }
+    }
+}
 
 type AXError = i32;
 type AXValueType = u32;
@@ -524,6 +533,60 @@ impl AxBackend for SysBackend {
             AttrResult::Denied => AttrResult::Denied,
             AttrResult::Error => AttrResult::Error,
         }
+    }
+
+    fn application_element(&self, pid: i32) -> Option<AxElement> {
+        AxElement::application(pid)
+    }
+
+    fn editor_access(&self, app: &AxElement, attribute: EditorAccess) -> AttrResult<bool> {
+        match app.copy_attribute(attribute.name()) {
+            AttrResult::Value(cf) => match cf.downcast_ref::<CFBoolean>() {
+                Some(flag) => AttrResult::Value(flag.as_bool()),
+                None => AttrResult::Error,
+            },
+            AttrResult::Missing => AttrResult::Missing,
+            AttrResult::Denied => AttrResult::Denied,
+            AttrResult::Error => AttrResult::Error,
+        }
+    }
+
+    fn set_editor_access(
+        &self,
+        app: &AxElement,
+        attribute: EditorAccess,
+        enabled: bool,
+    ) -> AttrResult<()> {
+        app.set_attribute(attribute.name(), CFBoolean::new(enabled).as_ref())
+    }
+
+    fn post_editor_key(&self, pid: i32, element: &AxElement, units: &[u16]) -> PlatformResult<()> {
+        // 0x33 is kVK_Delete (Backspace). Unicode text supplies its own key string.
+        let code = if units.is_empty() { 0x33 } else { 0 };
+        let down =
+            CGEvent::new_keyboard_event(None, code, true).ok_or(PlatformError::Unavailable)?;
+        let up =
+            CGEvent::new_keyboard_event(None, code, false).ok_or(PlatformError::Unavailable)?;
+        CGEvent::set_flags(Some(&down), CGEventFlags::empty());
+        CGEvent::set_flags(Some(&up), CGEventFlags::empty());
+        if !units.is_empty() {
+            // SAFETY: units is a live slice with exactly the supplied UTF-16 length.
+            unsafe {
+                CGEvent::keyboard_set_unicode_string(Some(&down), units.len() as _, units.as_ptr())
+            };
+        }
+
+        if !matches!(self.focused_element(pid), AttrResult::Value(focused) if focused == *element)
+            || !self.frontmost_app().is_some_and(|app| app.pid == pid)
+        {
+            return Err(PlatformError::Changed);
+        }
+        if self.is_secure_input_enabled() || !self.is_trusted() {
+            return Err(PlatformError::AccessDenied);
+        }
+        CGEvent::post_to_pid(pid, Some(&down));
+        CGEvent::post_to_pid(pid, Some(&up));
+        Ok(())
     }
 
     fn element_pid(&self, element: &AxElement) -> AttrResult<i32> {

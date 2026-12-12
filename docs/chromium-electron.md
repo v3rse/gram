@@ -1,8 +1,9 @@
 # Chromium, Electron, Slack and Discord
 
-gram works in Chromium-based browsers and in Electron apps such as Slack and Discord. This page says how, what limits apply, and how Setup finds and prepares app launchers.
+See [macOS](#macos) for Chromium and Electron on Mac. The Linux steps below cover
+Text access, launcher setup, and its limits.
 
-## How gram works here
+## How gram works on Linux
 
 * **Read.** gram reads the field through AT-SPI, as in every app. Chromium shows a web page to AT-SPI only when accessibility is on (see below). When Chromium exposes a rich editor as supported editable paragraph child blocks (`<p>` or `<div>`), gram joins their text into one read and projects your caret or selection onto the joined text. A selection that crosses blocks is read as one bounded passage with its exact projected range. Every direct child of the editor must be such a block. If one is not (for example, a bulleted list, `<ul>`), gram does not join any of them. It reads the active child (the one with your caret or selection) when it can identify one. Otherwise it may stay on the outer editor, for example when your selection spans several children. The outer editor's own text holds only placeholders for its children.
 * **Read cap.** gram reads up to **4000 bytes** around your selection or caret. It trims at spaces where it can without dropping the selection. The capsule says **"Only part of this field was checked"** after a Fix. gram changes only text inside that part.
@@ -129,3 +130,37 @@ If nothing happens, run `gram doctor`. It prints each check with a ✓ or a one-
 * A selection larger than 4000 bytes: gram corrects the first 4000 bytes of it.
 * Chromium can take a moment to show an edit. For each edit (during Fix and during gram's undo), gram waits about one second, its reads of the field included, for the app to show its selection and then the edit. If a field is too slow to read for that, gram still looks three times for each. gram reads the caret and the selection one after another — in a plain field as well as across each paragraph of a rich editor — so a look can fall in the middle of gram's own move and show the caret in two paragraphs, in none, or at the end of gram's range without its selection yet. gram then looks again. It sends an edit only when a look shows exactly the range it selected, with the caret at the end of it. A caret anywhere else is yours, so gram stops.
 * Real Chromium, Slack and Discord fields have not been checked live yet. See `scripts/check-chromium.sh`.
+
+## macOS
+
+Grant gram Accessibility permission in **Settings → Setup**. When gram needs to
+find the editor, it can enable renderer Accessibility in the frontmost app.
+It uses `AXEnhancedUserInterface` in supported Chromium browsers and
+`AXManualAccessibility` in supported Electron apps. gram leaves an existing
+enabled setting alone. It restores a setting it changed when you switch apps
+or quit gram normally. See [Electron's Accessibility guide](https://www.electronjs.org/docs/latest/tutorial/accessibility).
+
+When the app cannot measure a text range, gram tries the caret and then the
+editor's frame. If neither is available, gram uses the visible window.
+
+If a web editor supports range selection but cannot replace the selection
+through Accessibility, gram can send Unicode keyboard events to that app.
+The fallback refuses edits that cross or insert a line break and replacement
+text that contains tabs or other control characters. It uses no clipboard.
+gram checks the field, text and selection before each event and checks the
+result before sending another. See [macOS writes](macos-writes.md).
+
+The macOS CI job opens a disposable Chrome profile and applies a Correction
+to a local textarea. The app matrix still needs a maintainer check on a Mac.
+
+| App | Field to check |
+| --- | --- |
+| Chrome and Chromium | A plain textarea and a rich text editor |
+| Slack and Discord | A draft in the message composer |
+| VS Code | The editor and the search input |
+| Notion and Obsidian | A document with several paragraphs |
+
+Use an unsent draft or a disposable document. Type `😀 teh fox`, run Fix,
+and make sure that only `teh` changes. Try Undo where gram shows its cue.
+Switch apps and confirm the previous app's Accessibility setting is restored
+if gram changed it.
