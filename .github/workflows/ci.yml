@@ -124,6 +124,10 @@ jobs:
           trap 'hdiutil detach "$mount_dir" -quiet || true' EXIT
           codesign --verify --deep --strict --verbose=2 "$mount_dir/gram.app"
           "$mount_dir/gram.app/Contents/MacOS/gram" version
+      - name: Check signed bundle launch and Setup dispatch
+        run: |
+          GRAM_MACOS_APP="$PWD/target/macos-dev/gram.app" cargo test --locked -p gram --test macos_daemon -- \
+            --ignored --exact bundled_launch_without_arguments_starts_setup_and_daemon
       - name: Upload macOS dev bundle
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

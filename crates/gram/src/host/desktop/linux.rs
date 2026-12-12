@@ -153,3 +153,15 @@ pub async fn run_command(args: &[OsString]) -> Option<Result<(), String>> {
         _ => return None,
     })
 }
+
+pub fn is_app_launch() -> bool {
+    false
+}
+
+pub fn lock_daemon() -> Result<Option<std::fs::File>, String> {
+    Ok(None)
+}
+
+pub async fn doctor_for_daemon() -> (bool, String) {
+    (false, String::new())
+}

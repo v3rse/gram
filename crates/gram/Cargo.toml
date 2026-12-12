@@ -44,6 +44,7 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 tokio = { version = "1", features = ["io-util", "net", "signal"] }
 
 [dev-dependencies]
+gram-macos.workspace = true
 gram-core = { workspace = true, features = ["testing"] }
 ed25519-dalek = { version = "2.2.0", default-features = false, features = ["std"] }
 futures = { version = "0.3.32", default-features = false, features = ["executor"] }

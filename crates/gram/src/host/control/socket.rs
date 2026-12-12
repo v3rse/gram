@@ -120,6 +120,9 @@ async fn answer(mut stream: UnixStream, handler: Arc<impl ControlHandler>) {
         Some("review") => done(handler.review().await),
         Some("rewrite") => done(handler.rewrite().await),
         Some("settings") => done(handler.open_settings().await),
+        Some("setup") => done(handler.open_setup().await),
+        Some("doctor") => handler.doctor().await,
+        Some("quit") => done(handler.quit().await),
         Some("mute") => handler.mute().await,
         // No reply: the caller cannot know what a newer or older daemon did.
         _ => return,
@@ -196,6 +199,21 @@ impl Client {
 
     pub async fn open_settings(&self) -> Result<bool, ControlError> {
         self.call("settings").await.map(|(done, _)| done)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub async fn open_setup(&self) -> Result<bool, ControlError> {
+        self.call("setup").await.map(|(done, _)| done)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub async fn doctor(&self) -> Result<(bool, String), ControlError> {
+        self.call("doctor").await
+    }
+
+    #[cfg(target_os = "macos")]
+    pub async fn quit(&self) -> Result<bool, ControlError> {
+        self.call("quit").await.map(|(done, _)| done)
     }
 
     pub async fn mute(&self) -> Result<(bool, String), ControlError> {

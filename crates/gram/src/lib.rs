@@ -19,10 +19,9 @@ pub mod public_key;
 pub mod release_key;
 pub mod updates;
 
-// Linux desktop code: Omarchy Setup, `gram report` and `gram reset`. The daemon and the CLI
-// reach them only through `host::desktop`.
-#[cfg(target_os = "linux")]
 pub mod report;
+
+// Only the Linux host uses Omarchy Setup and reset.
 #[cfg(target_os = "linux")]
 pub mod reset;
 #[cfg(target_os = "linux")]

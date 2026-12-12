@@ -5,27 +5,46 @@ use std::process::Command;
 #[test]
 fn unfinished_commands_fail_before_touching_the_user_directory() {
     let home = tempfile::tempdir().unwrap();
-    for args in [
-        &["setup", "--yes"][..],
-        &["doctor"],
-        &["report"],
-        &["reset", "--yes", "--purge"],
-        &["install-correction-assets", "model.onnx"],
-    ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_gram"))
-            .args(args)
+    let output = Command::new(env!("CARGO_BIN_EXE_gram"))
+        .args(["install-correction-assets", "model.onnx"])
+        .env("HOME", home.path())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr).trim(),
+        "gram desktop on macOS: Operation unavailable here"
+    );
+    assert!(home.path().read_dir().unwrap().next().is_none());
+}
+
+#[test]
+fn doctor_and_declined_report_leave_home_untouched() {
+    let home = tempfile::tempdir().unwrap();
+    let run = |arg| {
+        Command::new(env!("CARGO_BIN_EXE_gram"))
+            .arg(arg)
             .env("HOME", home.path())
-            .env("TMPDIR", home.path())
             .output()
-            .unwrap();
-        assert_eq!(output.status.code(), Some(1), "{args:?}");
-        assert!(output.stdout.is_empty(), "{args:?}");
-        assert_eq!(
-            String::from_utf8_lossy(&output.stderr).trim(),
-            "gram desktop on macOS: Operation unavailable here",
-            "{args:?}",
-        );
-    }
+            .unwrap()
+    };
+    let doctor = run("doctor");
+    assert_eq!(
+        doctor.status.code(),
+        Some(1),
+        "bare binary has no bundled assets"
+    );
+    let text = String::from_utf8_lossy(&doctor.stdout);
+    assert!(text.contains("Accessibility:"));
+    assert!(text.contains("Correction assets:"));
+    assert!(text.contains("Launch at login:"));
+
+    let report = run("report");
+    assert!(report.status.success(), "{:?}", report.stderr);
+    let text = String::from_utf8_lossy(&report.stdout);
+    assert!(text.contains("gram doctor:"));
+    assert!(text.contains("Report not sent."));
     assert!(home.path().read_dir().unwrap().next().is_none());
 }
 

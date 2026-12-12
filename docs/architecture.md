@@ -63,7 +63,7 @@
 - **Portable core & fixture:** Focus/classification/read/replace state-machine logic (`adapter.rs`, `write.rs`), UTF-16 ↔ byte/char conversions (`offsets.rs`), geometry and display math (`geometry.rs`), the watch rules (`watch.rs`), and Keychain/autostart state logic build and test on both Linux and macOS; `examples/ax_fixture.rs` provides a native AppKit test fixture (`NSTextField`, `NSSecureTextField`, `NSTextView`, read-only `NSTextField`).
 - **Shortcuts:** `shortcuts.rs` supplies the macOS defaults and reserved chords. At startup, `host::shortcuts` registers the configured chords through Rune's Carbon backend. The daemon queues the same triggers as the CLI. Settings shows the chords that registered successfully.
 - **Undo capture:** `keytap.rs` owns the Undo lease and tests it on both targets. Its macOS backend attaches a process-scoped `CGEventTap` only after a guarded edit creates an Undo. The tap passes through other keys. It stops on delivery, stream drop, deadline, or observed focus loss. A focus check reads Accessibility metadata only.
-- Setup (#42) still returns `PlatformError::Unsupported`.
+- **Setup:** The adapter checks Accessibility, opens the privacy pane on request, and clears gram's saved grant during reset. The host checks Correction assets and the login item.
 
 ### 4. `crates/gram-shell` — Rune UI Surfaces & Settings
 - Runs the Rune UI thread (`crates/gram-shell/src/lib.rs`, `platform.rs`, `settings.rs`, `rewrite_card.rs`).
@@ -86,11 +86,11 @@
   - `daemon/correctors.rs`: the Fast pipeline that Setup can reload, and the router that picks Fast or an LLM tier from the live config.
 - **The host seam** is `src/host/`. It holds everything that differs per desktop. Each module has a portable part and a part selected by `cfg`, with the same items on Linux and macOS:
   - `mod.rs` selects the `PlatformAdapter` (`Platform`).
-  - `desktop.rs` (`desktop/linux.rs`, `desktop/macos.rs`): `Desktop` holds the control connection, the live key labels, the Setup page and the add-on check. Beside it are `start_daemon`, the Linux-only commands (`setup`, `doctor`, `report`, `reset`) and `supported`, which on macOS stops the commands whose native pieces are missing before the shell starts or user data is read.
+  - `desktop.rs` (`desktop/linux.rs`, `desktop/macos.rs`): `Desktop` holds the control connection, the live key labels, the Setup page and the add-on check. Beside it are `start_daemon`, the setup commands (`setup`, `doctor`, `report`, `reset`), and the native launch path. The CLI delegates these commands to the host.
   - `control.rs` defines the request handler. `control/dbus.rs` serves and sends requests on Linux. `control/socket.rs` does both over a private Unix socket on macOS, and `control/macos.rs` places it in `~/Library/Application Support/gram/run`. The socket module also builds into the Linux tests. [ADR 0006](adr/0006-macos-platform-adapter.md#control-socket)
   - `sounds.rs` picks the sound output (`pw-play` on Linux; `AVAudioPlayer` via `host/sounds/macos.rs` on macOS), `process.rs` (`process/linux.rs`, `process/macos.rs`) ties a child process's life to gram's (`PR_SET_PDEATHSIG` on Linux, `kqueue` `NOTE_EXIT` + control-pipe supervisor via `gram __supervise-llama` on macOS), `shortcuts.rs` makes the bind line Settings shows, and `paths.rs` resolves the runtime paths (including `secrets_path`).
   - `watch.rs` is the file-event seam under `config::file_events`. `watch/inotify.rs` wakes the reader after a finished write or rename on Linux. `watch/fsevents.rs` uses the `notify` crate on macOS, and waits for a short quiet spell instead, because FSEvents does not say when a writer is done. Both watch the folder, make it if it is missing, and watch again if it is deleted or moved.
-- **Linux-only library modules:** `setup`, `setup_ui`, `report` and `reset` drive Omarchy, AT-SPI2 and D-Bus, and only `host::desktop` calls them. Every other module, the daemon and the CLI included, builds and runs its tests on both targets.
+- **Linux-only library modules:** `setup`, `setup_ui` and `reset` drive Omarchy, AT-SPI2 and D-Bus. The hosts share the report preview and log filter in `report.rs`. Every other module, the daemon and the CLI included, builds and runs its tests on both targets.
 - `src/host/tray.rs` decides what the **Tray** shows: the icon, the tooltip and the menu for a `TrayState`. It knows no tray protocol, so a macOS menu bar item can reuse it. `src/host/tray/sni.rs` serves it on Linux as a StatusNotifierItem, with the `ksni` crate.
   - **State in.** The daemon derives `TrayState` from the same `SettingsInfo` that Settings draws, each time it is published (`Shell::on_publish`). It holds settings and setup status only, never text or app names.
   - **Clicks out.** A click calls the same request handler as the CLI (`ControlHandler`). The sounds and Always-on items flip `config.toml` under the lock Settings saves take, and the config watcher applies the edit. If the save fails, Settings opens and shows the error. `toggle_always_on` and `quit` are not on the `org.gram.Gram` D-Bus interface.
@@ -98,7 +98,7 @@
   - **No panel.** The tray runs in its own task and D-Bus connection. With no panel it waits for one, and it registers again after a panel restarts. If it cannot start, the daemon logs `step=tray result=failed` and carries on.
   - **Quit** ends the command loop, so the daemon exits with success. `gram.service` uses `Restart=on-failure`, so gram stays stopped until the next login, `gram settings` (including the launcher entry), or `systemctl --user start gram`.
   - **Icons.** `TrayIcon::name` picks the active, muted or needs-setup Pixel Orb (`gram.tray-symbolic`, `gram.tray-muted-symbolic`, `gram.tray-needs-setup-symbolic`). Waybar loads the symbolic SVG and paints it in the bar's foreground colour. Omarchy's Quickshell bar paints its foreground through the icon's alpha. The tray also advertises the release bundle's icon directory so panels that use it can find new icons after an in-app update. No name starts with `gram-`, because Qt falls back from a missed name to `gram`, the app icon; the bundle keeps extensionless copies for Quickshell's file fallback. See [the icon notes](../assets/icon/README.md#tray-icon-names-and-qt-panels).
-- The macOS build compiles `gram-macos`, the shared crates and every portable module of `crates/gram`, including the daemon and the CLI. `MacPlatform::connect` and `Desktop::connect` work on macOS, `gram daemon` starts and answers `trigger`, `settings` and `mute` over the control socket (`macos_daemon` smoke test), and `SIGTERM`/`SIGINT` shut it down cleanly while `setup`, `doctor`, `report`, `reset` and `install-correction-assets` stay refused at `host::desktop::supported`. [ADR 0006](adr/0006-macos-platform-adapter.md)
+- The macOS build compiles `gram-macos`, the shared crates and every portable module of `crates/gram`, including the daemon and the CLI. `MacPlatform::connect` and `Desktop::connect` work on macOS, `gram daemon` starts and answers `trigger`, `settings` and `mute` over the control socket (`macos_daemon` smoke test), and `SIGTERM`/`SIGINT` shut it down cleanly. The signed app opens Setup on launch. The macOS host handles its setup commands. [ADR 0006](adr/0006-macos-platform-adapter.md)
 - Owns runtime integrations:
   - `config.rs`: Portable. Parses, validates and saves `config.toml`, and reloads it when `host/watch` reports a change, including changes to `[hotkeys]`.
   - `reset.rs`: `gram reset`, which removes `[hotkeys]` after consent.
@@ -185,17 +185,18 @@ When gram is installed via a system package (such as `packaging/arch/PKGBUILD`),
 
 ### macOS
 
-The host module resolves these paths for the native daemon.
+The host module resolves these paths for the native daemon. Setup checks the app's Accessibility grant and opens System Settings only after a click. Doctor uses the running daemon for permission status when available. Reset stops the daemon over the private control socket and takes the daemon's data directory lock before removing local state. It unregisters the `SMAppService.mainApp` login item and clears gram's Accessibility grant and its Keychain service. It refuses to delete through redirected parent folders. [Apple Service Management](https://developer.apple.com/documentation/servicemanagement/smappservice) and [macOS permission reset](https://developer.apple.com/documentation/xcode/resetting-access-to-protected-resources-in-macos).
 
 | Path | Purpose |
 | --- | --- |
-| `~/.config/gram/config.toml` | User settings |
+| `~/.config/gram/` | User settings and file-backed Provider keys |
 | `~/Library/Application Support/gram/rewrite/` | Local Rewrite model and arm64 runtime |
 | `gram.app/Contents/Resources/proofbird/` | Proofbird files in an asset-enabled dev bundle |
 | `gram.app/Contents/Frameworks/` | Pinned ONNX Runtime dylib in an asset-enabled dev bundle |
 | `~/Library/Logs/gram/` | Daemon and diagnostic logs |
 | `~/Library/Application Support/gram/run/` | Mode `0700`; the control socket (`control.sock`, mode `0600`) and its lock |
-| `$TMPDIR` | Absolute runtime base for the `llama-server` socket and ephemeral files |
+| `~/Library/Application Support/gram/run/gram-llama-*/` | Private temporary directories for the local Rewrite Unix socket |
+| `~/Library/Caches/io.github.v3rse.gram/` | App-specific macOS cache directory, if present |
 
 ## Architectural Decisions (ADRs)
 

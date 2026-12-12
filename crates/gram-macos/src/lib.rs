@@ -7,7 +7,7 @@
 //! the focus watch's rules live in [`watch`] and its `AXObserver` thread in `observe`.
 //! Keychain secrets (with host-configured `0600` file fallback) and `SMAppService.mainApp`
 //! login items live in `secrets` and `autostart`. The undo key uses a lease-scoped event
-//! tap. Setup remains [`PlatformError::Unsupported`].
+//! tap. Setup checks and clears the app’s Accessibility permission.
 
 pub mod adapter;
 #[cfg(any(target_os = "macos", test))]
@@ -19,6 +19,8 @@ mod keytap;
 mod observe;
 pub mod offsets;
 mod secrets;
+#[cfg(any(target_os = "macos", test))]
+mod setup;
 mod shortcuts;
 #[cfg(target_os = "macos")]
 mod sys;
@@ -30,6 +32,9 @@ use std::sync::{Arc, Mutex};
 use std::{path::PathBuf, time::Instant};
 
 pub use secrets::KEYCHAIN_SERVICE;
+#[cfg(target_os = "macos")]
+pub use setup::ACCESSIBILITY;
+pub const BUNDLE_ID: &str = KEYCHAIN_SERVICE;
 pub use shortcuts::hotkey_policy;
 
 use gram_core::{
@@ -55,6 +60,27 @@ pub struct MacPlatform {
 }
 
 impl MacPlatform {
+    /// Check the identity used by Service Management before changing a login item.
+    #[cfg(target_os = "macos")]
+    pub fn is_gram_bundle() -> bool {
+        use core_foundation::{
+            base::TCFType,
+            bundle::{CFBundle, CFBundleGetIdentifier},
+            string::CFString,
+        };
+
+        // SAFETY: The identifier is borrowed from the main bundle and can be null for a CLI.
+        let identifier =
+            unsafe { CFBundleGetIdentifier(CFBundle::main_bundle().as_concrete_TypeRef()) };
+        !identifier.is_null()
+            && unsafe { CFString::wrap_under_get_rule(identifier) } == CFString::new(BUNDLE_ID)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub async fn clear_keychain() -> PlatformResult<()> {
+        run_blocking(secrets::clear_keychain).await
+    }
+
     /// Connect to macOS workspace and Accessibility services.
     ///
     /// Succeeds on macOS even before Accessibility permission is granted so app identity
@@ -222,18 +248,45 @@ impl PlatformAdapter for MacPlatform {
     }
 
     async fn setup_steps(&self) -> PlatformResult<Vec<SetupStep>> {
+        #[cfg(target_os = "macos")]
+        return Ok(vec![SetupStep {
+            id: ACCESSIBILITY.into(),
+            title: "Accessibility".into(),
+            depends_on: Vec::new(),
+            needs_app_restart: false,
+        }]);
+        #[cfg(not(target_os = "macos"))]
         Err(PlatformError::Unsupported)
     }
 
-    async fn check_setup(&self, _: &str) -> PlatformResult<SetupStatus> {
+    async fn check_setup(&self, id: &str) -> PlatformResult<SetupStatus> {
+        #[cfg(target_os = "macos")]
+        if id == ACCESSIBILITY {
+            return Ok(setup::check_accessibility());
+        }
+        let _ = id;
         Err(PlatformError::Unsupported)
     }
 
-    async fn fix_setup(&self, _: &str) -> Result<(), SetupError> {
+    async fn fix_setup(&self, id: &str) -> Result<(), SetupError> {
+        #[cfg(target_os = "macos")]
+        if id == ACCESSIBILITY {
+            return tokio::task::spawn_blocking(setup::open_accessibility_settings)
+                .await
+                .map_err(|_| PlatformError::Unavailable)?;
+        }
+        let _ = id;
         Err(PlatformError::Unsupported.into())
     }
 
-    async fn reset_setup(&self, _: &str) -> Result<(), SetupError> {
+    async fn reset_setup(&self, id: &str) -> Result<(), SetupError> {
+        #[cfg(target_os = "macos")]
+        if id == ACCESSIBILITY {
+            return tokio::task::spawn_blocking(setup::reset_accessibility)
+                .await
+                .map_err(|_| PlatformError::Unavailable)?;
+        }
+        let _ = id;
         Err(PlatformError::Unsupported.into())
     }
 

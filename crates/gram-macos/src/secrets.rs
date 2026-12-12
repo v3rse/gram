@@ -122,7 +122,8 @@ mod inner {
             base::{errSecAuthFailed, errSecDuplicateItem, errSecItemNotFound, errSecSuccess},
             item::{
                 kSecAttrAccount, kSecAttrLabel, kSecAttrService, kSecClass,
-                kSecClassGenericPassword, kSecReturnData, kSecValueData,
+                kSecClassGenericPassword, kSecMatchLimit, kSecMatchLimitAll, kSecReturnData,
+                kSecValueData,
             },
             keychain_item::{SecItemAdd, SecItemCopyMatching, SecItemDelete, SecItemUpdate},
         };
@@ -148,9 +149,8 @@ mod inner {
             }
         }
 
-        fn base_query(service: &str, account: &str) -> Vec<(CFString, CFType)> {
-            // SAFETY: `kSecClass`, `kSecClassGenericPassword`, `kSecAttrService`, and
-            // `kSecAttrAccount` are static CoreFoundation constants from Security.framework.
+        fn service_query(service: &str) -> Vec<(CFString, CFType)> {
+            // SAFETY: these are static CoreFoundation constants from Security.framework.
             unsafe {
                 vec![
                     (
@@ -161,11 +161,39 @@ mod inner {
                         CFString::wrap_under_get_rule(kSecAttrService),
                         CFString::new(service).into_CFType(),
                     ),
-                    (
-                        CFString::wrap_under_get_rule(kSecAttrAccount),
-                        CFString::new(account).into_CFType(),
-                    ),
                 ]
+            }
+        }
+
+        fn base_query(service: &str, account: &str) -> Vec<(CFString, CFType)> {
+            let mut query = service_query(service);
+            // SAFETY: this is a static CoreFoundation constant from Security.framework.
+            query.push((
+                unsafe { CFString::wrap_under_get_rule(kSecAttrAccount) },
+                CFString::new(account).into_CFType(),
+            ));
+            query
+        }
+
+        pub(in crate::secrets) fn delete_service(service: &str) -> PlatformResult<()> {
+            let mut query = service_query(service);
+            // SAFETY: these are static CoreFoundation constants from Security.framework.
+            unsafe {
+                query.push((
+                    CFString::wrap_under_get_rule(kSecMatchLimit),
+                    CFString::wrap_under_get_rule(kSecMatchLimitAll).into_CFType(),
+                ));
+            }
+            delete_matching(&query)
+        }
+
+        fn delete_matching(query: &[(CFString, CFType)]) -> PlatformResult<()> {
+            let query = CFDictionary::from_CFType_pairs(query);
+            // SAFETY: `query` is a valid dictionary. No data or reference is requested.
+            let status = unsafe { SecItemDelete(query.as_concrete_TypeRef()) };
+            match status {
+                errSecSuccess | errSecItemNotFound => Ok(()),
+                _ => Err(map_sec_error(status)),
             }
         }
 
@@ -288,17 +316,14 @@ mod inner {
             }
 
             fn delete(&self, service: &str, account: &str) -> PlatformResult<()> {
-                let query = base_query(service, account);
-                let query_dict = CFDictionary::from_CFType_pairs(&query);
-                // SAFETY: `query_dict` is a valid CFDictionary.
-                let status = unsafe { SecItemDelete(query_dict.as_concrete_TypeRef()) };
-                if status == errSecSuccess || status == errSecItemNotFound {
-                    Ok(())
-                } else {
-                    Err(map_sec_error(status))
-                }
+                delete_matching(&base_query(service, account))
             }
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn clear_keychain() -> PlatformResult<()> {
+        macos_keychain::delete_service(KEYCHAIN_SERVICE)
     }
 
     fn store_file(path: &Path, id: &str, value: &str) -> PlatformResult<()> {
@@ -742,7 +767,8 @@ mod inner {
             }
             impl Drop for Cleanup {
                 fn drop(&mut self) {
-                    let _ = SystemKeychain.delete(&self.service, "openai");
+                    let _ = macos_keychain::delete_service(&self.service);
+                    let _ = macos_keychain::delete_service(&format!("{}.other", self.service));
                 }
             }
             let _cleanup = Cleanup {
@@ -776,9 +802,29 @@ mod inner {
             );
             host.delete(SecretStore::Keyring, "openai").unwrap();
             assert_eq!(host.read(SecretStore::Keyring, "openai").unwrap(), None);
+
+            let other = HostSecrets::new(format!("{service}.other"), None, SystemKeychain);
+            other
+                .store(SecretStore::Keyring, "openai", SECRET_A)
+                .unwrap();
+            for id in ["openai", "legacy-provider"] {
+                SystemKeychain.store(&service, id, SECRET_B).unwrap();
+            }
+            macos_keychain::delete_service(&service).unwrap();
+            macos_keychain::delete_service(&service).unwrap();
+            for id in ["openai", "legacy-provider"] {
+                assert_eq!(SystemKeychain.read(&service, id).unwrap(), None);
+            }
+            assert_eq!(
+                other
+                    .read(SecretStore::Keyring, "openai")
+                    .unwrap()
+                    .as_deref(),
+                Some(SECRET_A)
+            );
         }
     }
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) use inner::for_app;
+pub(crate) use inner::{clear_keychain, for_app};

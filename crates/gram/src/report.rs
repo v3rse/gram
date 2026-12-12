@@ -159,15 +159,43 @@ fn issue_with_body(body: &str) -> String {
 }
 
 /// Builds the bundle from this machine and asks before opening the issue.
+#[cfg(target_os = "linux")]
 pub async fn run() -> Result<(), String> {
-    let bundle = gather().await.bundle();
+    show(&gather().await.bundle(), "xdg-open")
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn run_macos(doctor: String) -> Result<(), String> {
+    let config_path = crate::config::default_path();
+    let log = log_path();
+    let (config, logs) = read_optional_sources(config_path.as_deref(), log.as_deref());
+    let home = crate::host::paths::home()
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let bundle = macos_bundle(&doctor, &config, logs.as_deref(), &home);
+    show(&bundle, "/usr/bin/open")
+}
+
+#[cfg(any(test, target_os = "macos"))]
+fn macos_bundle(doctor: &str, config: &str, logs: Option<&str>, home: &str) -> String {
+    let secrets = secrets_in(config);
+    let doctor = section(&scrub(&tilde_home(doctor, home), &secrets, ""));
+    let logs = section(&present_logs(logs, &secrets, ""));
+    format!(
+        "gram {} on macOS (Apple Silicon)\n\ngram doctor:\n{doctor}\nlogs:\n{logs}",
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
+fn show(bundle: &str, browser: &str) -> Result<(), String> {
     let stdin = io::stdin();
     let mut input = stdin.lock();
     let stdout = io::stdout();
     let mut output = stdout.lock();
-    conduct(&bundle, &mut input, &mut output, &mut XdgOpen)
+    conduct(bundle, &mut input, &mut output, &mut Browser(browser))
 }
 
+#[cfg(target_os = "linux")]
 async fn gather() -> Report {
     let config_path = crate::config::default_path();
     let log = log_path();
@@ -199,11 +227,11 @@ async fn gather() -> Report {
     }
 }
 
-struct XdgOpen;
+struct Browser<'a>(&'a str);
 
-impl Opener for XdgOpen {
+impl Opener for Browser<'_> {
     fn open(&mut self, url: &str) -> Result<(), String> {
-        match Command::new("xdg-open")
+        match Command::new(self.0)
             .arg(url)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -493,4 +521,26 @@ fn encode(text: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod macos_tests {
+    use super::*;
+
+    #[test]
+    fn macos_report_uses_the_log_allowlist_and_redacts_paths_and_keys() {
+        let home = "/Users/example";
+        let key = "test-provider-key";
+        let report = macos_bundle(
+            &format!("A check at {home}/Library printed {key}."),
+            &format!("[rewrite]\napi_key = '{key}'\n"),
+            Some("Keep teh dog runing today.\n"),
+            home,
+        );
+        assert!(report.contains("macOS"));
+        assert!(report.contains("~/Library"));
+        for private in [home, key, "Keep teh dog runing", "api_key"] {
+            assert!(!report.contains(private), "{report}");
+        }
+    }
 }

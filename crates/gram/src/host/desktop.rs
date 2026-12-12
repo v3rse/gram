@@ -7,7 +7,8 @@
 //! - [`Desktop`] with `connect`, `platform`, `key_labels`, `focus_own_window`,
 //!   `addon_outdated`, `serve_control` and `setup_page`;
 //! - [`SetupPage`] with `prepare_open`;
-//! - [`supported`], [`start_daemon`], [`wait_for_shutdown`], [`run_command`],
+//! - [`is_app_launch`], [`lock_daemon`], [`supported`], [`start_daemon`],
+//!   [`wait_for_shutdown`], [`run_command`],
 //!   [`DAEMON_UNREACHABLE`] and [`SETTINGS_START_FAILED`].
 //!
 //! Linux serves control requests over the session bus, macOS over a private Unix socket.
@@ -22,6 +23,9 @@ mod linux;
 pub use linux::*;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(any(target_os = "macos", test))]
+#[path = "desktop/macos/reset_paths.rs"]
+mod reset_paths;
 #[cfg(target_os = "macos")]
 pub use macos::*;
 
@@ -53,25 +57,16 @@ mod tests {
     #[tokio::test]
     async fn macos_connects_and_refuses_unfinished_commands() {
         assert!(supported(&args(&["daemon"])).is_ok());
-        for unfinished in [
-            &["setup", "--yes"][..],
-            &["doctor"],
-            &["report"],
-            &["reset", "--yes"],
-            &["install-correction-assets", "model.onnx"],
-        ] {
-            assert_eq!(
-                supported(&args(unfinished)).unwrap_err(),
-                "gram desktop on macOS: Operation unavailable here",
-                "{unfinished:?}",
-            );
+        for command in ["setup", "doctor", "report", "reset"] {
+            assert!(supported(&args(&[command])).is_ok(), "{command}");
         }
+        assert!(supported(&args(&["install-correction-assets", "model.onnx"])).is_err());
         assert!(supported(&args(&["trigger", "fix"])).is_ok());
         assert!(supported(&args(&[])).is_ok());
         assert!(Desktop::connect().await.is_ok());
         assert!(!macos::spawn_daemon_program(std::path::Path::new(
             "/nonexistent/gram"
         )));
-        assert!(run_command(&args(&["setup", "--yes"])).await.is_none());
+        assert!(run_command(&args(&["setup", "--no"])).await.is_none());
     }
 }
