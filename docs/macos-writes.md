@@ -93,8 +93,12 @@ read-back shows a mismatch, gram stops and reports an unconfirmed result.
   `gram-core::Core` over fake `AxBackend` implementations (range replace, `AXValue`
   fallback, UTF-16 emoji/combining/CRLF math, caret/selection restoration, partial apply,
   changed-text refusal, Undo, Review, `U+FFFC`, and secure-field refusal).
+  The web editor cases cover Unicode, deletions, line-break refusal, and
+  focus or text changes between chunks.
 - **Live macOS AppKit check (requires a real Mac with Accessibility granted):**
   `cargo test -p gram-macos --test macos_ax -- --nocapture` exercises `MacPlatform::replace`
   and Undo against the native AppKit `examples/ax_fixture.rs` (`NSTextField`, `NSTextView`,
   and `NSSecureTextField`). Headless CI runners skip the live fixture tests when
   `AXIsProcessTrusted()` is false or WindowServer cannot activate the fixture window.
+- **Chrome on macOS CI:** The isolated Chrome test checks a guarded replacement
+  in a local textarea. See the [Chrome test command](onboarding.md#macos-checks).

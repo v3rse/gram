@@ -38,7 +38,10 @@ fn chrome_editor_uses_guarded_replace() {
     std::fs::write(
         &html,
         r#"<!doctype html><meta charset="utf-8">
-<title>gram Text access fixture</title><textarea autofocus>😀 teh fox</textarea>"#,
+<title>gram Text access fixture</title><textarea autofocus>😀 teh fox</textarea>
+<script>
+  window.addEventListener("focus", () => document.querySelector("textarea").focus());
+</script>"#,
     )
     .expect("write fixture HTML");
     let mut profile = std::ffi::OsString::from("--user-data-dir=");
@@ -50,6 +53,7 @@ fn chrome_editor_uses_guarded_replace() {
             "--no-default-browser-check",
             "--disable-background-networking",
             "--disable-sync",
+            "--force-renderer-accessibility",
             "--use-mock-keychain",
             "--password-store=basic",
         ])
@@ -60,28 +64,46 @@ fn chrome_editor_uses_guarded_replace() {
         .spawn()
         .expect("start Chrome with the fixture profile");
     let pid = child.id() as i32;
-    let _chrome = fixture::FixtureProcess { child };
+    let mut chrome = fixture::FixtureProcess { child };
     let platform = MacPlatform::connect().expect("connect to macOS");
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + Duration::from_secs(45);
     let (field, snapshot) = loop {
+        assert!(
+            chrome
+                .child
+                .try_wait()
+                .expect("check Chrome process")
+                .is_none(),
+            "Chrome exited before the fixture editor was ready"
+        );
         let front = objc2_app_kit::NSWorkspace::sharedWorkspace().frontmostApplication();
-        if front.is_some_and(|app| app.processIdentifier() == pid) {
-            let app = block_on(platform.focused_app()).unwrap().unwrap();
-            if let Ok(Some(focus)) = block_on(platform.focus_for_app(&app))
-                && let Some(field) = focus.field.filter(|field| !field.is_password)
-                && let Ok(snapshot) = block_on(platform.read(&field.id))
-                && snapshot.text == "😀 teh fox"
-            {
-                break (field.id, snapshot);
+        let stage = if front.is_some_and(|app| app.processIdentifier() == pid) {
+            match block_on(platform.focus()) {
+                Ok(Some(focus)) => match focus.field {
+                    Some(field) if !field.is_password => match block_on(platform.read(&field.id)) {
+                        Ok(snapshot) if snapshot.text == "😀 teh fox" => {
+                            break (field.id, snapshot);
+                        }
+                        Ok(_) => "Chrome focused a different field".into(),
+                        Err(error) => format!("Chrome field read failed ({error:?})"),
+                    },
+                    Some(_) => "Chrome focused a secure field".into(),
+                    None => "Chrome exposed no editable field".into(),
+                },
+                Ok(None) => "Chrome lost focus".into(),
+                Err(error) => format!("Chrome field lookup failed ({error:?})"),
             }
         } else if let Some(app) =
             objc2_app_kit::NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
         {
             app.activateWithOptions(objc2_app_kit::NSApplicationActivationOptions::empty());
-        }
+            "Chrome window did not become frontmost".into()
+        } else {
+            "Chrome did not register a windowed process".into()
+        };
         assert!(
             Instant::now() < deadline,
-            "the Chrome fixture editor did not become accessible"
+            "the Chrome fixture editor did not become accessible: {stage}"
         );
         std::thread::sleep(Duration::from_millis(100));
     };

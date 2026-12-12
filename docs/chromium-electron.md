@@ -150,12 +150,13 @@ text that contains tabs or other control characters. It uses no clipboard.
 gram checks the field, text and selection before each event and checks the
 result before sending another. See [macOS writes](macos-writes.md).
 
-The macOS CI job opens a disposable Chrome profile and applies a Correction
-to a local textarea. The app matrix still needs a maintainer check on a Mac.
+The macOS CI job opens a disposable Chrome profile with renderer Accessibility
+enabled and checks a Correction in a local textarea. Portable tests cover
+activation and restoration. The app matrix still needs a maintainer check on a Mac.
 
 | App | Field to check |
 | --- | --- |
-| Chrome and Chromium | A plain textarea and a rich text editor |
+| Chrome and Chromium | A plain textarea, a read-only textarea, and a rich text editor |
 | Slack and Discord | A draft in the message composer |
 | VS Code | The editor and the search input |
 | Notion and Obsidian | A document with several paragraphs |
@@ -164,3 +165,4 @@ Use an unsent draft or a disposable document. Type `😀 teh fox`, run Fix,
 and make sure that only `teh` changes. Try Undo where gram shows its cue.
 Switch apps and confirm the previous app's Accessibility setting is restored
 if gram changed it.
+Try Fix in the read-only textarea and make sure its value stays the same.
