@@ -460,7 +460,7 @@ impl Launch for FakeLauncher {
                         let mut conn = conn.into_inner();
                         if line.starts_with("GET /health") {
                             let _ = conn
-                                .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 15\r\n\r\n{\"status\":\"ok\"}")
+                                .write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: 15\r\n\r\n{\"status\":\"ok\"}")
                                 .await;
                             return;
                         }
@@ -468,7 +468,7 @@ impl Launch for FakeLauncher {
                             .lock()
                             .unwrap()
                             .push(serde_json::from_slice(&body).unwrap());
-                        let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n";
+                        let head = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n";
                         let _ = conn.write_all(head.as_bytes()).await;
                         let event = |text: &str| {
                             let data = format!(

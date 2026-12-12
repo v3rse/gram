@@ -14,8 +14,8 @@ fn dir(name: &str) -> PathBuf {
 #[test]
 fn missing_keys_fall_back_to_the_defaults() {
     let config = config::parse("").unwrap();
-    assert_eq!(config, Config::default());
-    assert!(config.launch_at_login, "launch at login is on by default");
+    assert_eq!(config, config::ValidatedConfig::default().core);
+    assert_eq!(config.launch_at_login, cfg!(target_os = "linux"));
 }
 
 #[test]
@@ -44,7 +44,7 @@ fn an_empty_blocklist_is_kept_empty() {
 #[test]
 fn unknown_keys_are_ignored() {
     let config = config::parse("api_key = \"secret\"\n[rewrite]\nmodel = \"x\"").unwrap();
-    assert_eq!(config, Config::default());
+    assert_eq!(config, config::ValidatedConfig::default().core);
 }
 
 #[test]
@@ -103,7 +103,10 @@ fn saving_sounds_rejects_an_invalid_pause() {
 #[test]
 fn a_missing_file_loads_the_defaults() {
     let path = dir("missing").join("config.toml");
-    assert_eq!(config::load(&path).unwrap(), Config::default());
+    assert_eq!(
+        config::load(&path).unwrap(),
+        config::ValidatedConfig::default().core
+    );
 }
 
 #[test]
@@ -111,7 +114,10 @@ fn the_watcher_reports_the_first_load_then_only_changes() {
     let path = dir("watch").join("config.toml");
     let mut watcher = ConfigWatcher::new(path.clone());
 
-    assert_eq!(watcher.poll(), Some(Update::Changed(Config::default())));
+    assert_eq!(
+        watcher.poll(),
+        Some(Update::Changed(config::ValidatedConfig::default().core))
+    );
     assert_eq!(watcher.poll(), None);
 
     fs::write(&path, "dictionary = [\"gram\"]").unwrap();
@@ -122,7 +128,10 @@ fn the_watcher_reports_the_first_load_then_only_changes() {
     assert_eq!(watcher.poll(), None);
 
     fs::remove_file(&path).unwrap();
-    assert_eq!(watcher.poll(), Some(Update::Changed(Config::default())));
+    assert_eq!(
+        watcher.poll(),
+        Some(Update::Changed(config::ValidatedConfig::default().core))
+    );
 }
 
 #[test]
@@ -234,7 +243,7 @@ fn a_partial_table_keeps_the_other_defaults() {
         config,
         Config {
             sounds: false,
-            ..Config::default()
+            ..config::ValidatedConfig::default().core
         }
     );
 }

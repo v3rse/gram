@@ -71,7 +71,12 @@ fn host_poll(_: &mut (), _: f64, _: &mut Tx) -> bool {
         SETTINGS.with(|window| {
             let mut window = window.borrow_mut();
             match window.as_ref() {
-                Some(open) => open.open(),
+                Some(open) => {
+                    if first_run {
+                        settings::show_setup();
+                    }
+                    open.open();
+                }
                 None => {
                     let app = App::new(settings::spec(first_run))
                         .float_on_open()

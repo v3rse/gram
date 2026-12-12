@@ -1,12 +1,18 @@
-//! The macOS desktop. Control requests use a private Unix socket. `MacPlatform::connect`
+//! The macOS desktop and its setup commands. Control requests use a private Unix socket. `MacPlatform::connect`
 //! provides focus, app identity, secure-field detection, text read, guarded replace, field
 //! geometry, notice anchor, focus watch, Keychain/file secrets, login items, and Undo capture;
 //! `gram daemon` serves those requests and shuts down cleanly on `SIGTERM`/`SIGINT` (ADR 0006).
+
+mod reset;
+mod setup;
+
+pub use setup::SetupPage;
 
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use gram_core::platform::{PlatformError, PlatformResult};
@@ -61,39 +67,43 @@ impl Desktop {
 
     pub fn setup_page(
         &self,
-        _shell: &Shell,
-        _view: Arc<Mutex<SettingsInfo>>,
-        _assets_available: impl Fn() -> bool + Send + Sync + 'static,
+        shell: &Shell,
+        view: Arc<Mutex<SettingsInfo>>,
+        assets_available: impl Fn() -> bool + Send + Sync + 'static,
         _reload_assets: impl Fn() -> Result<(), String> + Send + Sync + 'static,
     ) -> SetupPage {
-        SetupPage
+        SetupPage::start(shell, view, Arc::clone(&self.platform), assets_available)
     }
 }
 
-pub struct SetupPage;
-
-impl SetupPage {
-    pub async fn prepare_open(&self) {}
-}
-
-/// The commands that need a native piece that is not built yet.
-const UNFINISHED: [&str; 5] = [
-    "setup",
-    "doctor",
-    "report",
-    "reset",
-    "install-correction-assets",
-];
-
-/// Those commands fail before they start the shell or read user data (ADR 0006).
+/// Correction assets are staged and verified in the bundle before it is signed.
 pub fn supported(args: &[OsString]) -> Result<(), String> {
-    match args.first() {
-        Some(command) if UNFINISHED.iter().any(|name| command == name) => Err(format!(
+    if args
+        .first()
+        .is_some_and(|command| command == "install-correction-assets")
+    {
+        return Err(format!(
             "gram desktop on macOS: {}",
             PlatformError::Unsupported
-        )),
-        _ => Ok(()),
+        ));
     }
+    Ok(())
+}
+
+pub fn is_app_launch() -> bool {
+    Platform::is_gram_bundle()
+        && std::env::current_exe().is_ok_and(|program| {
+            program.ends_with("Contents/MacOS/gram")
+                && program
+                    .ancestors()
+                    .nth(3)
+                    .and_then(Path::extension)
+                    .is_some_and(|ext| ext == "app")
+        })
+}
+
+pub fn lock_daemon() -> Result<Option<std::fs::File>, String> {
+    reset::lock_daemon().map(Some)
 }
 
 fn daemon_program() -> Option<PathBuf> {
@@ -127,6 +137,9 @@ pub(super) fn spawn_daemon_program(program: &Path) -> bool {
 
 /// Starts `gram daemon` in the background, for `gram settings` when gram is not running.
 pub async fn start_daemon() -> bool {
+    if std::env::var_os("GRAM_DAEMON").is_none_or(|program| program.is_empty()) && is_app_launch() {
+        return launch_bundle(Some("daemon")).await;
+    }
     let Some(program) = daemon_program() else {
         return false;
     };
@@ -158,6 +171,99 @@ pub async fn wait_for_shutdown() {
     }
 }
 
-pub async fn run_command(_args: &[OsString]) -> Option<Result<(), String>> {
-    None
+pub async fn doctor_for_daemon() -> (bool, String) {
+    match setup::doctor().await {
+        Ok(report) => (report.ok(), report.render()),
+        Err(error) => (false, format!("Could not check gram: {error}")),
+    }
+}
+
+async fn doctor() -> (bool, String) {
+    match control::doctor().await {
+        Ok(result) => result,
+        Err(control::ControlError::NoDaemon) => {
+            let (ok, text) = doctor_for_daemon().await;
+            (
+                ok,
+                format!(
+                    "gram is not running. These checks apply to this process. Open gram.app in Finder to check the running app.\n{text}"
+                ),
+            )
+        }
+        Err(control::ControlError::NoReply) => (
+            false,
+            "The running gram did not answer doctor. Quit it, reopen gram.app, and retry.".into(),
+        ),
+    }
+}
+
+async fn open_setup() -> Result<(), String> {
+    match control::open_setup().await {
+        Ok(true) => return Ok(()),
+        Err(control::ControlError::NoDaemon) => {}
+        _ => return Err(SETTINGS_START_FAILED.into()),
+    }
+    if !is_app_launch() {
+        return Err("Open gram.app in Finder to start Setup.".into());
+    }
+    let started = launch_bundle(None).await;
+    if !started
+        || control::wait_for_daemon(Duration::from_secs(45))
+            .await
+            .is_err()
+    {
+        return Err(SETTINGS_START_FAILED.into());
+    }
+    match control::open_setup().await {
+        Ok(true) => Ok(()),
+        _ => Err(SETTINGS_START_FAILED.into()),
+    }
+}
+
+// Start through Launch Services so macOS uses the Finder app identity.
+async fn launch_bundle(argument: Option<&str>) -> bool {
+    let Ok(program) = std::env::current_exe() else {
+        return false;
+    };
+    let Some(bundle) = program.ancestors().nth(3) else {
+        return false;
+    };
+    let bundle = bundle.to_owned();
+    let argument = argument.map(str::to_owned);
+    tokio::task::spawn_blocking(move || {
+        let mut launch = std::process::Command::new("/usr/bin/open");
+        launch.arg(bundle);
+        if let Some(argument) = argument {
+            launch.args(["--args", &argument]);
+        }
+        launch.status().is_ok_and(|status| status.success())
+    })
+    .await
+    .unwrap_or(false)
+}
+
+pub async fn run_command(args: &[OsString]) -> Option<Result<(), String>> {
+    Some(match args {
+        [command] if command == "setup" => open_setup().await,
+        [command, flag] if command == "setup" && flag == "--yes" => open_setup().await,
+        [command] if command == "doctor" => {
+            let (ok, text) = doctor().await;
+            print!("{text}");
+            if ok {
+                Ok(())
+            } else {
+                Err("gram needs attention. See the checks above.".into())
+            }
+        }
+        [command] if command == "report" => {
+            use crate::report;
+
+            let (_, doctor) = doctor().await;
+            let (config, logs, home) = report::current_sources();
+            let bundle = report::macos_bundle(&doctor, &config, logs.as_deref(), &home);
+            report::show(&bundle, "/usr/bin/open")
+        }
+        [command, rest @ ..] if command == "reset" => reset::run(rest).await,
+        _ => return None,
+    })
 }

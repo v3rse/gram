@@ -13,7 +13,9 @@ mod macos;
 #[cfg(any(target_os = "macos", test))]
 mod socket;
 #[cfg(target_os = "macos")]
-pub use macos::{directory, fix, mute, open_settings, review, rewrite, wait_for_daemon};
+pub use macos::{
+    directory, doctor, fix, mute, open_settings, open_setup, quit, review, rewrite, wait_for_daemon,
+};
 #[cfg(target_os = "macos")]
 pub use socket::{Server, serve};
 
@@ -23,7 +25,13 @@ pub trait ControlHandler: Send + Sync + 'static {
     fn rewrite(&self) -> impl Future<Output = bool> + Send;
     fn open_settings(&self) -> impl Future<Output = bool> + Send;
     fn mute(&self) -> impl Future<Output = (bool, String)> + Send;
-    /// Only the tray asks for this and for `quit`; the CLI's transports carry neither.
+    fn open_setup(&self) -> impl Future<Output = bool> + Send {
+        self.open_settings()
+    }
+    fn doctor(&self) -> impl Future<Output = (bool, String)> + Send {
+        std::future::ready((false, String::new()))
+    }
+    /// Only the tray asks for this.
     fn toggle_always_on(&self) -> impl Future<Output = (bool, String)> + Send;
     fn quit(&self) -> impl Future<Output = bool> + Send;
 }
@@ -34,4 +42,10 @@ pub enum ControlError {
     NoDaemon,
     /// A reply did not arrive. The daemon might have handled the call.
     NoReply,
+}
+
+// Linux opens Setup from Settings or the install marker.
+#[cfg(target_os = "linux")]
+pub async fn open_setup() -> Result<bool, ControlError> {
+    open_settings().await
 }

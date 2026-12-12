@@ -1,6 +1,6 @@
 //! The desktop commands: the CLI side of the control requests, and the dispatcher.
 
-use std::{ffi::OsString, path::Path, time::Duration};
+use std::{ffi::OsString, fs::File, path::Path, time::Duration};
 
 use gram::{
     config,
@@ -48,6 +48,7 @@ async fn mute() -> Result<(), String> {
         }
         Ok((false, reason)) => Err(reason),
         Err(ControlError::NoDaemon) => {
+            let _guard = desktop::lock_daemon()?;
             let path = config::default_path().ok_or("Cannot find config.toml")?;
             let on = config::toggle_sounds(&path).map_err(|error| error.to_string())?;
             println!("{}", mute_message(on));
@@ -87,10 +88,15 @@ async fn trigger_rewrite() -> Result<(), String> {
 
 /// Runs a desktop command. A command that this desktop does not support yet fails here, before
 /// the shell starts or user data is read.
-pub async fn run(args: &[OsString]) -> Result<(), String> {
+pub async fn run(args: &[OsString], daemon_lock: &mut Option<File>) -> Result<(), String> {
     desktop::supported(args)?;
     match args {
-        [command] if command == "daemon" => daemon::run().await,
+        [command] if command == "daemon" => run_daemon(false, daemon_lock).await,
+        [] if desktop::is_app_launch() => match control::open_setup().await {
+            Ok(true) => Ok(()),
+            Err(ControlError::NoDaemon) => run_daemon(true, daemon_lock).await,
+            _ => Err(SETTINGS_START_FAILED.into()),
+        },
         [command, kind] if command == "trigger" && kind == keys::FIX_COMMAND => trigger_fix().await,
         [command, kind] if command == "trigger" && kind == keys::REVIEW_COMMAND => {
             trigger_review().await
@@ -109,4 +115,9 @@ pub async fn run(args: &[OsString]) -> Result<(), String> {
                 .into(),
         )),
     }
+}
+
+async fn run_daemon(open_setup: bool, lock: &mut Option<File>) -> Result<(), String> {
+    *lock = desktop::lock_daemon()?;
+    daemon::run(open_setup).await
 }

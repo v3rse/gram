@@ -25,7 +25,7 @@ For app launchers (`.desktop` files), invariant 4 means this: gram keeps the ori
 ## Platform expectations
 
 - **Linux (`gram-linux`):** Enables AT-SPI, writes browser and Electron flags files, and discovers installed app launchers. Settings offers to update one app's launchers when a trigger cannot reach its accessibility tree. Setup backs up the changes for reset and tells the user to quit and reopen the app. It also installs and verifies the fcitx5 add-on and configures compositor binds. See [Linux launcher setup](../chromium-electron.md#setup-finds-app-launchers).
-- **macOS (future `gram-macos`):** Checks Accessibility permission and deep-links to System Settings, enables runtime `AXManualAccessibility = true` on Chromium/Electron windows without modifying user files, and cleans up login items cleanly on reset.
+- **macOS (`gram-macos`):** Checks Accessibility permission and opens System Settings with the user's approval. Reset unregisters gram's main app login item and clears its Accessibility grant and local data. Runtime Chromium/Electron activation belongs to the platform adapter.
 - **Windows (future `gram-windows`):** Verifies UI Automation Text access readiness, manages startup registration, and removes all gram state cleanly on reset.
 
 The Linux add-on uses surrounding text to verify edits planned through AT-SPI. The [fallback investigation](../chromium-electron.md#limits) found that surrounding text alone cannot provide the same field and privacy checks.

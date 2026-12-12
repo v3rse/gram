@@ -72,6 +72,13 @@ pub(crate) fn login_item_enabled() -> PlatformResult<bool> {
 
 #[cfg(target_os = "macos")]
 pub(crate) fn set_login_item(enabled: bool) -> PlatformResult<()> {
+    if !crate::MacPlatform::is_gram_bundle() {
+        return if enabled {
+            Err(PlatformError::Unsupported)
+        } else {
+            Ok(())
+        };
+    }
     set_enabled(&macos_login::SystemLoginItem, enabled)
 }
 

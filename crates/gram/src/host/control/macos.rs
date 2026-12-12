@@ -40,3 +40,15 @@ pub async fn open_settings() -> Result<bool, ControlError> {
 pub async fn mute() -> Result<(bool, String), ControlError> {
     client().mute().await
 }
+
+pub async fn open_setup() -> Result<bool, ControlError> {
+    client().open_setup().await
+}
+
+pub async fn doctor() -> Result<(bool, String), ControlError> {
+    client().doctor().await
+}
+
+pub async fn quit() -> Result<bool, ControlError> {
+    client().quit().await
+}
