@@ -249,7 +249,7 @@ mod tests {
             unreachable!("only the tray asks")
         }
         async fn quit(&self) -> bool {
-            unreachable!("only the tray asks")
+            true
         }
     }
 
@@ -273,6 +273,8 @@ mod tests {
         assert_eq!(client.review().await, Ok(true));
         assert_eq!(client.rewrite().await, Ok(false));
         assert_eq!(client.open_settings().await, Ok(true));
+        assert_eq!(client.call("setup").await, Ok((true, String::new())));
+        assert_eq!(client.call("quit").await, Ok((true, String::new())));
         assert_eq!(
             client.mute().await,
             Ok((false, "Cannot find config.toml".into()))
@@ -337,7 +339,7 @@ mod tests {
         let _server = serve(scratch.path(), Daemon).unwrap();
         let client = Client::new(Some(scratch.path()));
 
-        assert_eq!(client.call("quit").await, Err(ControlError::NoReply));
+        assert_eq!(client.call("unknown").await, Err(ControlError::NoReply));
         assert_eq!(
             client.call(&"x".repeat(100)).await,
             Err(ControlError::NoReply)

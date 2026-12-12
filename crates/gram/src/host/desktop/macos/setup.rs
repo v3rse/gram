@@ -157,12 +157,16 @@ pub(super) async fn doctor() -> Result<SetupReport, String> {
             },
         ));
     }
-    let login = platform.autostart_enabled().await;
+    let login = if Platform::is_gram_bundle() {
+        platform.autostart_enabled().await.map(Some)
+    } else {
+        Ok(None)
+    };
     report.steps.push(step(
         "login",
         "Launch at login",
         match login {
-            Ok(enabled) => StepState::Ready {
+            Ok(Some(enabled)) => StepState::Ready {
                 warning: Some(
                     if enabled {
                         "Enabled"
@@ -171,6 +175,9 @@ pub(super) async fn doctor() -> Result<SetupReport, String> {
                     }
                     .into(),
                 ),
+            },
+            Ok(None) => StepState::Ready {
+                warning: Some("Check from gram.app.".into()),
             },
             Err(_) => StepState::Manual {
                 guidance: "Could not check the login item.".into(),

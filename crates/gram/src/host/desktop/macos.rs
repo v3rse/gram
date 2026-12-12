@@ -186,7 +186,7 @@ async fn doctor() -> (bool, String) {
             (
                 ok,
                 format!(
-                    "gram is not running. Accessibility below applies to this process. Open gram.app in Finder to check the app.\n{text}"
+                    "gram is not running. These checks apply to this process. Open gram.app in Finder to check the running app.\n{text}"
                 ),
             )
         }
@@ -255,7 +255,14 @@ pub async fn run_command(args: &[OsString]) -> Option<Result<(), String>> {
                 Err("gram needs attention. See the checks above.".into())
             }
         }
-        [command] if command == "report" => crate::report::run_macos(doctor().await.1),
+        [command] if command == "report" => {
+            use crate::report;
+
+            let (_, doctor) = doctor().await;
+            let (config, logs, home) = report::current_sources();
+            let bundle = report::macos_bundle(&doctor, &config, logs.as_deref(), &home);
+            report::show(&bundle, "/usr/bin/open")
+        }
         [command, rest @ ..] if command == "reset" => reset::run(rest).await,
         _ => return None,
     })

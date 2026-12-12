@@ -170,7 +170,7 @@ CI starts the signed dev executable with no arguments in an isolated home and ch
 
 On a Mac with a disposable user account, install a signed bundle built with `scripts/mac-dev.sh --correction-assets`. Open the app in Finder. Use Setup to grant Accessibility, then make the first Fix in TextEdit using only the app and its shortcut. Confirm permission status changes in Setup. If macOS asks for a restart, reopen gram from Finder. Fix uses Accessibility and registered shortcuts. Setup does not request Input Monitoring.
 
-In the same disposable account, enable **Launch at login** in Settings → General. Store a test provider key and stage downloaded assets. Run the following from the installed bundle:
+In the same disposable account, enable **Launch at login** in Settings → General. Log out and back in. Check that gram starts and that Setup opens. Store a test provider key and stage downloaded assets. Run the following from the installed bundle:
 
 ```sh
 /Applications/gram.app/Contents/MacOS/gram doctor
@@ -178,7 +178,7 @@ In the same disposable account, enable **Launch at login** in Settings → Gener
 /Applications/gram.app/Contents/MacOS/gram reset
 ```
 
-Decline the report. Confirm the reset prompt, then check that the daemon is gone and the gram entry is gone from Login Items, Accessibility, and Keychain Access. Check that the config, logs, caches, and data paths listed in [Architecture](architecture.md#macos) are gone. Run reset again to check that it succeeds twice. Reopen gram in Finder to test setup again. The Mac check also covers any Keychain unlock prompt.
+Decline the report. Confirm the reset prompt, then check that the daemon is gone and the gram entry is gone from Login Items, Accessibility, and Keychain Access. Check that the config, logs, caches, and data paths listed in [Architecture](architecture.md#macos) are gone. Look for app files named `io.github.v3rse.gram` in `~/Library/Preferences` and `~/Library/Saved Application State`. Run reset again to check that it succeeds twice. Reopen gram in Finder to test setup again. The Mac check also covers any Keychain unlock prompt.
 
 If you run reset from a script, pass `--yes` after reviewing what it removes. An unfinished reset prints the operations to retry. Reset uses the main app login item through Service Management, so gram does not place a LaunchAgent plist in your Library. Move the app to the Trash for a full uninstall.
 

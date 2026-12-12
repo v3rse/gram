@@ -158,26 +158,19 @@ fn issue_with_body(body: &str) -> String {
     )
 }
 
-/// Builds the bundle from this machine and asks before opening the issue.
-#[cfg(target_os = "linux")]
-pub async fn run() -> Result<(), String> {
-    show(&gather().await.bundle(), "xdg-open")
-}
-
-#[cfg(target_os = "macos")]
-pub(crate) fn run_macos(doctor: String) -> Result<(), String> {
+/// Read common report inputs. The host supplies its own diagnostic checks.
+pub(crate) fn current_sources() -> (String, Option<String>, String) {
     let config_path = crate::config::default_path();
     let log = log_path();
     let (config, logs) = read_optional_sources(config_path.as_deref(), log.as_deref());
     let home = crate::host::paths::home()
         .map(|path| path.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let bundle = macos_bundle(&doctor, &config, logs.as_deref(), &home);
-    show(&bundle, "/usr/bin/open")
+    (config, logs, home)
 }
 
 #[cfg(any(test, target_os = "macos"))]
-fn macos_bundle(doctor: &str, config: &str, logs: Option<&str>, home: &str) -> String {
+pub(crate) fn macos_bundle(doctor: &str, config: &str, logs: Option<&str>, home: &str) -> String {
     let secrets = secrets_in(config);
     let doctor = section(&scrub(&tilde_home(doctor, home), &secrets, ""));
     let logs = section(&present_logs(logs, &secrets, ""));
@@ -187,44 +180,12 @@ fn macos_bundle(doctor: &str, config: &str, logs: Option<&str>, home: &str) -> S
     )
 }
 
-fn show(bundle: &str, browser: &str) -> Result<(), String> {
+pub(crate) fn show(bundle: &str, browser: &str) -> Result<(), String> {
     let stdin = io::stdin();
     let mut input = stdin.lock();
     let stdout = io::stdout();
     let mut output = stdout.lock();
     conduct(bundle, &mut input, &mut output, &mut Browser(browser))
-}
-
-#[cfg(target_os = "linux")]
-async fn gather() -> Report {
-    let config_path = crate::config::default_path();
-    let log = log_path();
-    let (config, logs) = read_optional_sources(config_path.as_deref(), log.as_deref());
-    let doctor = match crate::setup::capture_quiet(gram_core::SetupMode::Check).await {
-        Ok(check) => check.text,
-        Err(error) => format!("doctor: {error}\n"),
-    };
-    let focus = gram_linux::focused_for_report().await;
-    Report {
-        gram_version: env!("CARGO_PKG_VERSION").to_owned(),
-        addon_expected: gram_linux::expected_addon_version().to_owned(),
-        addon_running: gram_linux::running_addon_version().await,
-        doctor,
-        class: focus
-            .as_ref()
-            .map(|focus| focus.class.clone())
-            .unwrap_or_default(),
-        window_title: focus
-            .as_ref()
-            .map(|focus| focus.window_title.clone())
-            .unwrap_or_default(),
-        toolkit: focus.and_then(|focus| focus.toolkit).unwrap_or_default(),
-        config,
-        home: crate::host::paths::home()
-            .map(|h| h.to_string_lossy().into_owned())
-            .unwrap_or_default(),
-        logs,
-    }
 }
 
 struct Browser<'a>(&'a str);
