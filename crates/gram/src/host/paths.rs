@@ -2,6 +2,8 @@
 
 use std::{env, ffi::OsString, path::PathBuf};
 
+pub const DEFAULT_LAUNCH_AT_LOGIN: bool = cfg!(target_os = "linux");
+
 pub fn config_path_from(
     xdg_config_home: Option<OsString>,
     home: Option<OsString>,
@@ -66,7 +68,7 @@ pub fn runtime_home() -> Option<PathBuf> {
         gram_linux::absolute_env("XDG_RUNTIME_DIR")
     }
     #[cfg(target_os = "macos")]
-    absolute_path(env::var_os("TMPDIR"))
+    super::control::directory()
 }
 
 pub fn home() -> Option<PathBuf> {

@@ -84,10 +84,26 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
 }
 
 /// One validated snapshot of `config.toml` shared by the core and the Rewrite Providers.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ValidatedConfig {
     pub core: Config,
     pub rewrite: RewriteFields,
+}
+
+impl Default for ValidatedConfig {
+    fn default() -> Self {
+        Self {
+            core: default_core(),
+            rewrite: RewriteFields::default(),
+        }
+    }
+}
+
+fn default_core() -> Config {
+    Config {
+        launch_at_login: crate::host::paths::DEFAULT_LAUNCH_AT_LOGIN,
+        ..Config::default()
+    }
 }
 
 /// Thread-safe handle to the last valid [`ValidatedConfig`].
@@ -133,7 +149,7 @@ pub fn parse_snapshot_with(
             None => "config.toml is not valid".into(),
         })
     })?;
-    let mut config = Config::default();
+    let mut config = default_core();
     if let Some(blocklist) = file.blocklist {
         config.blocklist = blocklist.into_iter().collect();
     }
@@ -309,7 +325,7 @@ fn read(path: &Path) -> Result<Option<String>, ConfigError> {
 pub fn load(path: &Path) -> Result<Config, ConfigError> {
     match read(path)? {
         Some(text) => parse(&text),
-        None => Ok(Config::default()),
+        None => Ok(default_core()),
     }
 }
 

@@ -124,12 +124,34 @@ jobs:
           trap 'hdiutil detach "$mount_dir" -quiet || true' EXIT
           codesign --verify --deep --strict --verbose=2 "$mount_dir/gram.app"
           "$mount_dir/gram.app/Contents/MacOS/gram" version
+      - name: Check signed bundle launch and Setup dispatch
+        run: |
+          GRAM_MACOS_APP="$PWD/target/macos-dev/gram.app" cargo test --locked -p gram --test macos_daemon -- \
+            --ignored --exact bundled_launch_without_arguments_starts_setup_and_daemon
       - name: Upload macOS dev bundle
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: gram-macos-dev-bundle
           path: target/macos-dev/gram-*-arm64.dmg
           if-no-files-found: error
+
+  macos-assets:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code != 'false') }}
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "14.0"
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Install uv and the pinned Rust toolchain
+        run: |
+          brew install uv
+          rustup toolchain install --no-self-update
+      - name: Verify the Rewrite downloads and run offline Fix
+        run: scripts/check-macos-assets.sh --ad-hoc
 
   release-bundle:
     needs: changes

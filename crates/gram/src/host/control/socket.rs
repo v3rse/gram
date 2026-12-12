@@ -120,6 +120,9 @@ async fn answer(mut stream: UnixStream, handler: Arc<impl ControlHandler>) {
         Some("review") => done(handler.review().await),
         Some("rewrite") => done(handler.rewrite().await),
         Some("settings") => done(handler.open_settings().await),
+        Some("setup") => done(handler.open_setup().await),
+        Some("doctor") => handler.doctor().await,
+        Some("quit") => done(handler.quit().await),
         Some("mute") => handler.mute().await,
         // No reply: the caller cannot know what a newer or older daemon did.
         _ => return,
@@ -198,6 +201,21 @@ impl Client {
         self.call("settings").await.map(|(done, _)| done)
     }
 
+    #[cfg(target_os = "macos")]
+    pub async fn open_setup(&self) -> Result<bool, ControlError> {
+        self.call("setup").await.map(|(done, _)| done)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub async fn doctor(&self) -> Result<(bool, String), ControlError> {
+        self.call("doctor").await
+    }
+
+    #[cfg(target_os = "macos")]
+    pub async fn quit(&self) -> Result<bool, ControlError> {
+        self.call("quit").await.map(|(done, _)| done)
+    }
+
     pub async fn mute(&self) -> Result<(bool, String), ControlError> {
         self.call("mute").await
     }
@@ -231,7 +249,7 @@ mod tests {
             unreachable!("only the tray asks")
         }
         async fn quit(&self) -> bool {
-            unreachable!("only the tray asks")
+            true
         }
     }
 
@@ -255,6 +273,8 @@ mod tests {
         assert_eq!(client.review().await, Ok(true));
         assert_eq!(client.rewrite().await, Ok(false));
         assert_eq!(client.open_settings().await, Ok(true));
+        assert_eq!(client.call("setup").await, Ok((true, String::new())));
+        assert_eq!(client.call("quit").await, Ok((true, String::new())));
         assert_eq!(
             client.mute().await,
             Ok((false, "Cannot find config.toml".into()))
@@ -319,7 +339,7 @@ mod tests {
         let _server = serve(scratch.path(), Daemon).unwrap();
         let client = Client::new(Some(scratch.path()));
 
-        assert_eq!(client.call("quit").await, Err(ControlError::NoReply));
+        assert_eq!(client.call("unknown").await, Err(ControlError::NoReply));
         assert_eq!(
             client.call(&"x".repeat(100)).await,
             Err(ControlError::NoReply)

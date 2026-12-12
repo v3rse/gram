@@ -16,7 +16,7 @@ use super::super::{
     Platform,
     control::{self, ControlHandler},
 };
-use crate::{config, setup, setup_ui};
+use crate::{config, report, setup, setup_ui};
 
 pub const DAEMON_UNREACHABLE: &str =
     "Cannot contact the gram daemon. Start it with systemctl --user start gram.";
@@ -145,11 +145,52 @@ pub async fn run_command(args: &[OsString]) -> Option<Result<(), String>> {
             setup::run(SetupMode::Fix, true).await
         }
         [command] if command == "doctor" => setup::run(SetupMode::Check, false).await,
-        [command] if command == "report" => crate::report::run().await,
+        [command] if command == "report" => {
+            report::show(&gather_report().await.bundle(), "xdg-open")
+        }
         [command, rest @ ..] if command == "reset" => match crate::reset::flags(rest) {
             Ok((yes, purge)) => crate::reset::run(yes, purge).await,
             Err(message) => Err(message),
         },
         _ => return None,
     })
+}
+
+pub fn is_app_launch() -> bool {
+    false
+}
+
+pub fn lock_daemon() -> Result<Option<std::fs::File>, String> {
+    Ok(None)
+}
+
+pub async fn doctor_for_daemon() -> (bool, String) {
+    (false, String::new())
+}
+
+async fn gather_report() -> report::Report {
+    let (config, logs, home) = report::current_sources();
+    let doctor = match setup::capture_quiet(SetupMode::Check).await {
+        Ok(check) => check.text,
+        Err(error) => format!("doctor: {error}\n"),
+    };
+    let focus = gram_linux::focused_for_report().await;
+    report::Report {
+        gram_version: env!("CARGO_PKG_VERSION").to_owned(),
+        addon_expected: gram_linux::expected_addon_version().to_owned(),
+        addon_running: gram_linux::running_addon_version().await,
+        doctor,
+        class: focus
+            .as_ref()
+            .map(|focus| focus.class.clone())
+            .unwrap_or_default(),
+        window_title: focus
+            .as_ref()
+            .map(|focus| focus.window_title.clone())
+            .unwrap_or_default(),
+        toolkit: focus.and_then(|focus| focus.toolkit).unwrap_or_default(),
+        config,
+        home,
+        logs,
+    }
 }

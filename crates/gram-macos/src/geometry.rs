@@ -202,7 +202,8 @@ pub(crate) fn locate<B: AxBackend>(
 ) -> PlatformResult<FieldGeometry> {
     let backend = adapter.backend();
     let target = adapter.target_for(field)?;
-    let element = adapter.verify_writable(&target)?.element;
+    let verified = adapter.verify_writable(&target)?;
+    let element = verified.element;
 
     let window = match backend.window(element) {
         AttrResult::Value(window) => rect_result(backend.frame(&window))?,
@@ -212,7 +213,8 @@ pub(crate) fn locate<B: AxBackend>(
     .or_else(|| backend.front_window_bounds(target.pid).and_then(usable))
     .ok_or(PlatformError::Unavailable)?;
 
-    let (bounds, wants_caret_for_bounds) = match requested {
+    let range_fallback = verified.web_editor && matches!(&requested, LocateTarget::Range(_));
+    let (mut bounds, wants_caret_for_bounds) = match requested {
         LocateTarget::Field => {
             let bounds = rect_result(backend.frame(element))?;
             (bounds, bounds.is_some_and(|b| wants_caret(b, window)))
@@ -235,6 +237,10 @@ pub(crate) fn locate<B: AxBackend>(
     } else {
         None
     };
+    if range_fallback && bounds.is_none() && caret.is_none() {
+        // A web editor can have a valid frame but no range or caret geometry.
+        bounds = rect_result(backend.frame(element))?;
+    }
 
     let displays = backend.displays().ok_or(PlatformError::Unavailable)?;
     let geometry = resolve(

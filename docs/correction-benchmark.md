@@ -37,6 +37,25 @@ ONNX intra-op threads. Run on the benchmark laptop on AC, record the power
 profile and host load, and compare the warm full-paragraph latency against the
 1 s budget. Trigger-to-display latency requires the live desktop run.
 
+### Apple Silicon macOS
+
+Build the signed dev bundle and use its pinned files for the same corpus.
+Run on AC power, with other workloads stopped. Record the Mac model, macOS
+version and power mode. The test reports cold load, first check, p50 and p95.
+Its Linux-only CPU and memory counters are unavailable on macOS.
+
+```sh
+scripts/mac-dev.sh --release --correction-assets
+contents="$PWD/target/macos-dev/gram.app/Contents"
+GRAM_PROOFBIRD_DIR="$contents/Resources/proofbird" \
+  GRAM_ONNX_RUNTIME="$contents/Frameworks/libonnxruntime.1.32.0.dylib" \
+  cargo test --locked --release -p gram-spelling --test composed -- --ignored --nocapture --test-threads=1
+```
+
+Record whether the composed stack fixes at least 23 of 38 seeded errors,
+changes at most one clean trap, and keeps warm full-paragraph p95 under 1 s.
+Record trigger-to-display time separately in the [live offline check](onboarding.md#offline-fix-and-rewrite-on-macos).
+
 ## Local LLM Correction prompt (#109)
 
 `CORRECTION_INSTRUCTIONS` (`crates/gram-core/src/correction.rs`) is the system

@@ -377,7 +377,7 @@ fn step_card(model: &Model, p: Palette, step: &StepReport, guided: bool) -> El {
 
     let fix_still_needed =
         model.attempted_fix.contains(&step.id) && matches!(step.state, StepState::NeedsFix { .. });
-    if fix_still_needed && !is_unsupported_platform(step) {
+    if fix_still_needed && step.id != "mac-accessibility" && !is_unsupported_platform(step) {
         card = card.child(
             text("This step still needs attention. Review the details below.")
                 .key(format!("step-retry-note-{}", step.id))
@@ -467,7 +467,11 @@ fn step_card(model: &Model, p: Palette, step: &StepReport, guided: bool) -> El {
             (&step.state, step.id.as_str()),
             (
                 StepState::NeedsFix { .. },
-                "accessibility" | "input-method" | "keys" | "correction-assets"
+                "accessibility"
+                    | "mac-accessibility"
+                    | "input-method"
+                    | "keys"
+                    | "correction-assets"
             )
         );
     if can_fix || guided {
@@ -486,7 +490,11 @@ fn step_card(model: &Model, p: Palette, step: &StepReport, guided: bool) -> El {
             right = right.child(primary_button(
                 p,
                 format!("fix-{}", step.id),
-                "Fix",
+                if step.id == "mac-accessibility" {
+                    "Open Accessibility Settings"
+                } else {
+                    "Fix"
+                },
                 move |model, _| {
                     model.attempted_fix.insert(id.clone());
                     model.expanded_details.insert(id.clone());
@@ -783,7 +791,9 @@ fn friendly_step_name(id: &str) -> &str {
 }
 
 fn technical_details(step: &StepReport) -> Option<String> {
-    if is_unsupported_platform(step) {
+    if is_unsupported_platform(step)
+        || matches!(step.id.as_str(), "mac-accessibility" | "mac-try-it")
+    {
         return None;
     }
     match &step.state {

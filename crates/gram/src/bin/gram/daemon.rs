@@ -60,7 +60,7 @@ enum Request {
 #[derive(Clone)]
 struct Gram {
     requests: mpsc::UnboundedSender<Request>,
-    settings: mpsc::UnboundedSender<()>,
+    settings: mpsc::UnboundedSender<bool>,
     quit: mpsc::UnboundedSender<()>,
     config_path: Option<PathBuf>,
 }
@@ -87,7 +87,15 @@ impl ControlHandler for Gram {
     }
 
     async fn open_settings(&self) -> bool {
-        self.settings.unbounded_send(()).is_ok()
+        self.settings.unbounded_send(false).is_ok()
+    }
+
+    async fn open_setup(&self) -> bool {
+        self.settings.unbounded_send(true).is_ok()
+    }
+
+    async fn doctor(&self) -> (bool, String) {
+        gram::host::desktop::doctor_for_daemon().await
     }
 
     /// Flip sounds, as `gram mute` asks. The flip is one locked read and write of config.toml,
@@ -157,6 +165,7 @@ async fn serve(
     shell: &gram_shell::Shell,
     corrector: SharedCorrector,
     log: &DiagnosticLog,
+    open_setup: bool,
 ) -> Result<(), &'static str> {
     let desktop = Desktop::connect().await?;
     // The core owns one handle; the Privacy page's window picker uses the other.
@@ -361,12 +370,6 @@ async fn serve(
             }
         })
     });
-    // As gram starts at login, load the local model, if it is downloaded and chosen, so the
-    // first Rewrite does not wait for it. (After the initial config snapshot is loaded.)
-    tokio::spawn({
-        let rewriter = rewriter.clone();
-        async move { rewriter.warm_up().await }
-    });
     let (send, requests) = mpsc::unbounded();
     let (settings, settings_requests) = mpsc::unbounded();
     let (list_apps, list_apps_requests) = mpsc::unbounded();
@@ -384,6 +387,12 @@ async fn serve(
     let shutdown_task = tokio::spawn(async move {
         gram::host::desktop::wait_for_shutdown().await;
         let _ = quit.unbounded_send(());
+    });
+    // As gram starts at login, load the local model, if it is downloaded and chosen, so the
+    // first Rewrite does not wait for it. (After the initial config snapshot is loaded.)
+    tokio::spawn({
+        let rewriter = rewriter.clone();
+        async move { rewriter.warm_up().await }
     });
     let shortcuts = service.requests.clone();
     if gram::host::shortcuts::bind(&platform, shell, move |trigger| {
@@ -412,7 +421,7 @@ async fn serve(
         EventCode::Setup,
         &[Field::step(Step::Startup), Field::result(Outcome::Ok)],
     );
-    if first_run::pending() {
+    if open_setup || first_run::pending() {
         setup_page.prepare_open().await;
         shell.open_settings(true);
         first_run::clear();
@@ -421,7 +430,7 @@ async fn serve(
     // window can expire on the core's clock.
     let pending = Mutex::new(None::<FixReply>);
     // The keys are read again each time, so binds added since the last visit show up.
-    let settings_requests = settings_requests.filter_map(|()| {
+    let settings_requests = settings_requests.filter_map(|open_setup| {
         let view = view.clone();
         let desktop = &desktop;
         let platform = &platform;
@@ -437,7 +446,7 @@ async fn serve(
             }
             let _ = refresh_rewrite(&view, platform, rewriter, shared_config).await;
             setup_page.prepare_open().await;
-            shell.open_settings(false);
+            shell.open_settings(open_setup);
             desktop.focus_own_window().await;
             None::<Command>
         }
@@ -767,7 +776,7 @@ async fn key_rows(desktop: &Desktop, hotkeys: &Hotkeys) -> Vec<KeyInfo> {
 }
 
 /// `gram daemon`: runs the shell and serves requests until Quit.
-pub async fn run() -> Result<(), String> {
+pub async fn run(open_setup: bool) -> Result<(), String> {
     // Load Correction assets when present; if they are missing or corrupt, start
     // in degraded mode so Rewrites, Settings, and Setup repair stay available.
     let log = DaemonLog::from_env();
@@ -801,7 +810,7 @@ pub async fn run() -> Result<(), String> {
     let shutdown_log = log.clone();
     gram_shell::run(move |shell| {
         let handle = tokio::spawn(async move {
-            let result = serve(&shell, corrector, &log).await;
+            let result = serve(&shell, corrector, &log, open_setup).await;
             if result.is_err() {
                 log.record(
                     Level::Error,

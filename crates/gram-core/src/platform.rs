@@ -256,7 +256,8 @@ impl ScreenRect {
 /// All rectangles use the same logical screen coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FieldGeometry {
-    /// Bounds of the requested field or range, when known.
+    /// Bounds of the requested field or range, when known. A field rectangle
+    /// can serve as a coarse anchor when an editor gives no range or caret bounds.
     pub bounds: Option<ScreenRect>,
     /// Visible portion of `bounds`, or of `caret` when there are no bounds.
     /// With either one known, `None` means hidden: scrolled or clipped away.
@@ -425,6 +426,14 @@ pub trait PlatformAdapter: Send + Sync {
     }
     /// Identify the focused app and field together, using metadata only.
     fn focus(&self) -> impl Future<Output = PlatformResult<Option<Focus>>> + Send;
+    /// Find a field after the caller has checked this app against the Blocklist.
+    /// Backends that enable app accessibility must match this identity before doing so.
+    fn focus_for_app(
+        &self,
+        _app: &AppIdentity,
+    ) -> impl Future<Output = PlatformResult<Option<Focus>>> + Send {
+        self.focus()
+    }
     /// The apps with an open window, each once, for the user to pick one for the Blocklist.
     /// Reads window metadata only, never text. Called only when the user asks to pick.
     fn open_apps(&self) -> impl Future<Output = PlatformResult<Vec<AppIdentity>>> + Send;
@@ -531,6 +540,12 @@ impl<P: PlatformAdapter> PlatformAdapter for std::sync::Arc<P> {
     }
     fn focus(&self) -> impl Future<Output = PlatformResult<Option<Focus>>> + Send {
         (**self).focus()
+    }
+    fn focus_for_app(
+        &self,
+        app: &AppIdentity,
+    ) -> impl Future<Output = PlatformResult<Option<Focus>>> + Send {
+        (**self).focus_for_app(app)
     }
     fn open_apps(&self) -> impl Future<Output = PlatformResult<Vec<AppIdentity>>> + Send {
         (**self).open_apps()

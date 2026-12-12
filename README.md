@@ -12,17 +12,17 @@
 - **Rewrite** (`Super+Alt+.` by default) — Rewrites a selected passage in a chosen **Tone** (`Concise`, `Friendly`, or `Formal`) using a local model (`llama-server`) or your configured AI **Provider**.
 - **Always-on** *(opt-in, off by default)* — Watches the focused field and flags Corrections when you pause typing without changing text until you trigger gram. After a rate-limited Always-on check, gram skips checks for 30 seconds for the source that returned the rate limit (the Correction engine, or its Rewrite provider, model and endpoint). The capsule leaves when the app clears the field, focus moves away, or a re-check cannot confirm the count.
 - **Text access for apps** — Finds supported Electron and Chromium app launchers. If gram cannot reach one of these apps, it points you to **Settings → Setup** to enable or restore Text access. Setup skips launcher changes for known password managers, but [shared Electron settings can still apply](docs/chromium-electron.md#setup-finds-app-launchers). `gram reset` restores a launcher only if nothing changed it since gram wrote it; after an app update it [may ask you to remove two settings by hand](docs/chromium-electron.md#what-reset-does-with-a-launcher).
-- **Tray / menu bar icon** — Shows whether gram is active, muted or needs setup. Its menu opens Settings, turns **Always-on** on or off, mutes sounds and quits gram. On Linux it uses StatusNotifierItem (for panels such as Waybar; gram works the same without one); on macOS it uses a native `NSStatusItem` template icon in the menu bar.
+- **Tray / menu bar icon** — Shows whether gram is active, muted or needs setup. Its menu opens Settings, turns **Always-on** on or off, mutes or unmutes sounds, and quits gram.
 - **Privacy by default** — Password fields are never read in any app, apps on your **Blocklist** are never touched, **Protected text** (names, numbers, URLs, emails, code, Markdown marks, embedded-object placeholders (`U+FFFC`), and your **Dictionary**) is never altered, and ONNX Runtime telemetry is hard-disabled at process startup.
 
-The three global shortcuts (Fix, Review and Rewrite) default to the keys shown above. Change them in Settings → General. Restore the defaults there, or with `gram reset`, which removes your custom shortcuts after it asks. Custom shortcuts are written to the `[hotkeys]` table of `config.toml`. See [`docs/config.md`](docs/config.md#shortcuts-hotkeys).
+The three global shortcuts (Fix, Review and Rewrite) default to the keys shown above. Change them in Settings → General. Restore the defaults there. On Linux, `gram reset` also removes your custom shortcuts after it asks. Custom shortcuts are written to the `[hotkeys]` table of `config.toml`. See [`docs/config.md`](docs/config.md#shortcuts-hotkeys).
 
 ## Platform support
 
 | Platform | Status | What works |
 | --- | --- | --- |
 | Linux x86-64, Wayland (Omarchy / Hyprland) | Supported | AT-SPI2 Text access, Chromium/Electron handling, fcitx5 key capture, D-Bus control, tray icon, PipeWire sounds |
-| macOS 14+ on Apple Silicon | Build, test, and dev bundle | `gram daemon`, `gram trigger`, `gram settings`, `gram mute`, `gram version`, `gram target`, `gram licenses`, and `gram verify-signature`. `scripts/mac-dev.sh` packages and signs `gram.app` (`io.github.v3rse.gram`), and CI uploads an unsigned dev `.dmg`. The macOS build includes guarded Accessibility edits ([`docs/macos-writes.md`](docs/macos-writes.md)), field geometry across displays, the notice anchor, the focus watch, Rune shortcuts, scoped Undo capture, the menu bar item (`NSStatusItem`), and the control-socket daemon smoke test (`macos_daemon`). `setup`, `doctor`, `report`, `reset` and `install-correction-assets` stay refused until asset pins and native setup land. [ADR 0006](docs/adr/0006-macos-platform-adapter.md) |
+| macOS 14+ on Apple Silicon | Build, test, and dev bundle | Finder launch, menu bar item, Accessibility setup, `gram doctor`, `gram report`, `gram reset`, global shortcuts, and [guarded Accessibility edits](docs/macos-writes.md). Build the signed dev bundle with the offline Correction assets for Fix. The local Rewrite provider downloads the arm64 runtime after consent. See the [Chromium and Electron checks](docs/chromium-electron.md#macos) for the current app matrix. [ADR 0006](docs/adr/0006-macos-platform-adapter.md) |
 
 The tray and macOS menu bar icon show a filled Pixel Orb when active, a hollow orb when sounds are muted, and an exclamation point beside the orb when gram needs setup.
 
@@ -53,6 +53,12 @@ gram setup
 
 After a pacman upgrade, restart `gram.service` and `omarchy-fcitx5.service`. Run `gram reset` before removing the package with `pacman -R`.
 
+### First Fix on macOS
+
+Use an asset-enabled `gram.app`. Copy the app to Applications and open it in Finder. In **Setup**, click **Open Accessibility Settings** and turn on gram. If gram is missing from the list, add `gram.app` with the **+** button. Return to gram, then follow **Try a Fix** in TextEdit. If the check still shows missing permission after you enable it, quit gram and reopen it.
+
+Build an asset-enabled dev app with `scripts/mac-dev.sh --correction-assets` after installing `uv`. See the [macOS build and test guide](docs/onboarding.md#macos-dev-bundle-and-signing) for signing and verification.
+
 ### Build from source
 
 **Linux x86-64.** Requires `rustup` (uses pinned toolchain `1.99.1` from [`rust-toolchain.toml`](rust-toolchain.toml)), `libxkbcommon`, `dbus-daemon`, and for the fcitx5 add-on: `cmake`, `ninja`, `extra-cmake-modules`, `pkg-config`, and `fcitx5` development headers.
@@ -79,6 +85,9 @@ PATH="$(brew --prefix openssl@3)/bin:$PATH" cargo test --workspace --locked
 
 # Build and sign the dev gram.app bundle (creates a local "gram Dev" signing identity once if needed)
 scripts/mac-dev.sh
+
+# Include Correction assets (requires uv)
+scripts/mac-dev.sh --correction-assets
 ```
 
 See [`docs/onboarding.md`](docs/onboarding.md) for full prerequisites (Arch/Omarchy and Ubuntu/Debian), Correction asset setup, isolated testing, and desktop safety rules.
@@ -89,19 +98,19 @@ See [`docs/onboarding.md`](docs/onboarding.md) for full prerequisites (Arch/Omar
 
 | Command | Description |
 | --- | --- |
-| `gram daemon` | Run the background daemon (exposes `org.gram.Gram` on the session D-Bus) |
+| `gram daemon` | Run the background daemon. Linux uses session D-Bus and macOS uses a private socket. |
 | `gram trigger fix` | Trigger **Apply-and-undo** Corrections on the focused field |
 | `gram trigger review` | Trigger step-by-step **Review** on the focused field |
 | `gram trigger rewrite` | Trigger **Rewrite** on the current selection |
-| `gram settings` | Open the Settings window (starts `gram.service` if stopped) |
+| `gram settings` | Open the Settings window and start gram when needed. |
 | `gram mute` | Toggle feedback sounds in `config.toml` |
-| `gram setup [--yes]` | Run consent-gated platform setup (hotkeys, fcitx5 add-on, Text access, app launchers) |
-| `gram doctor` | Check setup status without modifying anything, including detected app launchers |
-| `gram report` | Print a privacy-safe diagnostic report (config summary, recent backends/logs) |
-| `gram reset [--purge] [--yes]` | Undo platform setup changes, remove custom shortcuts (and optionally purge local data) |
+| `gram setup [--yes]` | Run Linux setup or open the macOS Setup page. Changes that need macOS permission still ask for it. |
+| `gram doctor` | Check setup without making changes. On macOS, check Accessibility, Correction assets, and the login item. |
+| `gram report` | Review setup checks and recent filtered logs, then choose whether to open a pre-filled GitHub issue. |
+| `gram reset [--purge] [--yes]` | Undo platform setup after confirmation. Linux uses `--purge` to remove local data. macOS includes the full cleanup in every reset. |
 | `gram version` / `gram target` / `gram licenses` | Print version, build target triple, or third-party license notices |
 
-The table above lists Linux commands. [Platform support](#platform-support) lists what the macOS build supports.
+On macOS, `gram setup` opens Settings → Setup. Run the commands from the installed bundle, for example `/Applications/gram.app/Contents/MacOS/gram doctor`. Run `reset` before moving the app to the Trash. It stops gram and clears its login item, Accessibility grant, Keychain entries, settings, logs, caches, and downloaded assets. The signed bundle contains its own Correction assets and goes to the Trash with the app.
 
 ### Development & CI
 
@@ -113,10 +122,13 @@ The table above lists Linux commands. [Platform support](#platform-support) list
 | `cargo test --workspace --locked` | Run workspace tests on macOS with OpenSSL 3 on `PATH` |
 | `cargo deny --locked --all-features check` | Audit crate licenses, advisories, and bans |
 | `scripts/build-release.sh --fetch --out target/release-bundle` | Package the Linux x86-64 release bundle |
-| `scripts/mac-dev.sh [--dmg]` | Build and sign the macOS dev `gram.app` bundle (and optional unsigned `.dmg`) |
+| `scripts/mac-dev.sh [--correction-assets] [--dmg]` | Build and sign the macOS dev bundle. Optionally add Correction assets or create an unsigned disk image. |
 | `scripts/run-acceptance.sh` | Run scripted acceptance checks inside a headless private session. The manual release checks are in [`docs/acceptance-checklist.md`](docs/acceptance-checklist.md). |
 
-CI lints and tests the workspace on Ubuntu 24.04 and Apple Silicon `macos-15`, and builds the macOS dev `.app` and unsigned `.dmg` artifact.
+CI lints and tests the workspace on Ubuntu 24.04 and Apple Silicon `macos-15`.
+It builds the macOS dev app and unsigned disk image. A separate job verifies
+the local Rewrite downloads and tests Fix with
+[offline model assets](docs/correction-assets.md#macos-dev-bundle).
 
 ## Architecture Overview
 

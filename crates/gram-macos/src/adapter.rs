@@ -8,8 +8,9 @@
 
 use std::sync::{
     Mutex,
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
+use std::time::{Duration, Instant};
 
 use gram_core::{
     app_ids_match,
@@ -20,11 +21,14 @@ use gram_core::{
 };
 
 use crate::{
+    editor_access::{self, Activation},
     geometry::{self, Displays},
     offsets,
     watch::WatchHub,
     write,
 };
+
+pub use crate::editor_access::EditorAccess;
 
 /// Maximum `AXParent` hops before failing closed on malformed or cyclic trees.
 pub const MAX_ANCESTRY_DEPTH: usize = 128;
@@ -117,6 +121,31 @@ pub trait AxBackend: Send + Sync {
     -> AttrResult<()>;
     fn set_selected_text(&self, element: &Self::Element, text: &str) -> AttrResult<()>;
     fn set_value_string(&self, element: &Self::Element, text: &str) -> AttrResult<()>;
+
+    fn application_element(&self, _pid: i32) -> Option<Self::Element> {
+        None
+    }
+    fn editor_access(&self, _app: &Self::Element, _attribute: EditorAccess) -> AttrResult<bool> {
+        AttrResult::Missing
+    }
+    fn set_editor_access(
+        &self,
+        _app: &Self::Element,
+        _attribute: EditorAccess,
+        _enabled: bool,
+    ) -> AttrResult<()> {
+        AttrResult::Missing
+    }
+    /// Send one UTF-16 chunk to the verified process. Empty units mean Backspace
+    /// over a verified nonempty selection. Errors mean no event was posted.
+    fn post_editor_key(
+        &self,
+        _pid: i32,
+        _element: &Self::Element,
+        _units: &[u16],
+    ) -> PlatformResult<()> {
+        Err(PlatformError::Unsupported)
+    }
 
     // Geometry, in gram's top-down global points (see `geometry`). No text crosses these.
     // The defaults measure nothing, so a backend without geometry fails closed.
@@ -234,16 +263,17 @@ pub fn classify_element<B: AxBackend>(
     element: &B::Element,
     expected_pid: i32,
 ) -> PlatformResult<ElementClass> {
-    classify_element_detail(backend, element, expected_pid).map(|(class, _)| class)
+    classify_element_detail(backend, element, expected_pid, false).map(|(class, _, _)| class)
 }
 
 fn classify_element_detail<B: AxBackend>(
     backend: &B,
     element: &B::Element,
     expected_pid: i32,
-) -> PlatformResult<(ElementClass, bool)> {
+    known_web_app: bool,
+) -> PlatformResult<(ElementClass, bool, bool)> {
     if backend.is_secure_input_enabled() {
-        return Ok((ElementClass::Secure, false));
+        return Ok((ElementClass::Secure, false, false));
     }
     match backend.element_pid(element) {
         AttrResult::Value(pid) if pid == expected_pid => {}
@@ -263,10 +293,10 @@ fn classify_element_detail<B: AxBackend>(
         AttrResult::Denied | AttrResult::Error => return Err(PlatformError::AccessDenied),
     };
     if is_secure_role_or_subrole(&role, subrole.as_deref()) {
-        return Ok((ElementClass::Secure, false));
+        return Ok((ElementClass::Secure, false, false));
     }
     if role.trim().eq_ignore_ascii_case("AXApplication") {
-        return Ok((ElementClass::NotEditable, false));
+        return Ok((ElementClass::NotEditable, false, false));
     }
 
     // Walk AXParent up to AXApplication to detect secure ancestors (for example, AppKit's
@@ -274,6 +304,7 @@ fn classify_element_detail<B: AxBackend>(
     let mut seen = vec![element.clone()];
     let mut current = element.clone();
     let mut reached_top = false;
+    let mut in_web_area = false;
     for _ in 0..MAX_ANCESTRY_DEPTH {
         let parent = match backend.parent(&current) {
             AttrResult::Value(parent) => parent,
@@ -307,8 +338,9 @@ fn classify_element_detail<B: AxBackend>(
             AttrResult::Denied | AttrResult::Error => return Err(PlatformError::AccessDenied),
         };
         if is_secure_role_or_subrole(&parent_role, parent_subrole.as_deref()) {
-            return Ok((ElementClass::Secure, false));
+            return Ok((ElementClass::Secure, false, false));
         }
+        in_web_area |= parent_role.eq_ignore_ascii_case("AXWebArea");
         if parent_role.trim().eq_ignore_ascii_case("AXApplication") {
             reached_top = true;
             break;
@@ -321,16 +353,29 @@ fn classify_element_detail<B: AxBackend>(
     }
 
     if !is_text_input_role(&role) {
-        return Ok((ElementClass::NotEditable, false));
+        return Ok((ElementClass::NotEditable, false, false));
     }
     match backend.enabled(element) {
-        AttrResult::Value(false) => return Ok((ElementClass::NotEditable, false)),
+        AttrResult::Value(false) => return Ok((ElementClass::NotEditable, false, false)),
         AttrResult::Value(true) | AttrResult::Missing => {}
         AttrResult::Denied | AttrResult::Error => return Err(PlatformError::AccessDenied),
     }
-    match backend.is_value_settable(element) {
-        AttrResult::Value(true) => Ok((ElementClass::Editable, is_multiline_role(&role))),
-        AttrResult::Value(false) | AttrResult::Missing => Ok((ElementClass::NotEditable, false)),
+    let web_editor = known_web_app && in_web_area;
+    let settable = match backend.is_value_settable(element) {
+        AttrResult::Value(false) | AttrResult::Missing if web_editor => {
+            // Chromium exposes selection writes on editable web nodes even when
+            // it cannot replace their entire value (for example contenteditable).
+            backend.is_selected_text_range_settable(element)
+        }
+        result => result,
+    };
+    match settable {
+        AttrResult::Value(true) => {
+            Ok((ElementClass::Editable, is_multiline_role(&role), web_editor))
+        }
+        AttrResult::Value(false) | AttrResult::Missing => {
+            Ok((ElementClass::NotEditable, false, false))
+        }
         AttrResult::Denied | AttrResult::Error => Err(PlatformError::AccessDenied),
     }
 }
@@ -348,14 +393,27 @@ pub(crate) struct Target<E> {
 pub(crate) struct VerifiedTarget<'a, E> {
     pub(crate) element: &'a E,
     pub(crate) multiline: bool,
+    pub(crate) web_editor: bool,
 }
 
 /// Core state machine for macOS focus, app identity, and guarded text reads.
 pub struct MacAdapter<B: AxBackend> {
     backend: B,
     target: Mutex<Option<Target<B::Element>>>,
+    write: Mutex<()>,
     next_id: AtomicU64,
     watch: WatchHub<B::Element>,
+    activation: Mutex<Option<Activation<B::Element>>>,
+    activation_closed: AtomicBool,
+}
+
+impl<B: AxBackend> Drop for MacAdapter<B> {
+    fn drop(&mut self) {
+        let activation = self.activation.get_mut().unwrap_or_else(|e| e.into_inner());
+        if let Some(active) = activation.take() {
+            active.restore(&self.backend);
+        }
+    }
 }
 
 impl<B: AxBackend> MacAdapter<B> {
@@ -363,8 +421,11 @@ impl<B: AxBackend> MacAdapter<B> {
         Self {
             backend,
             target: Mutex::new(None),
+            write: Mutex::new(()),
             next_id: AtomicU64::new(1),
             watch: WatchHub::default(),
+            activation: Mutex::new(None),
+            activation_closed: AtomicBool::new(false),
         }
     }
 
@@ -417,6 +478,65 @@ impl<B: AxBackend> MacAdapter<B> {
 
     /// Identify the focused app and field using metadata only (never reads field text).
     pub fn focus(&self) -> PlatformResult<Option<Focus>> {
+        self.focus_inner(None)
+    }
+
+    /// The caller already checked this identity against the Blocklist.
+    pub fn focus_for_app(&self, app: &AppIdentity) -> PlatformResult<Option<Focus>> {
+        self.focus_inner(Some(app))
+    }
+
+    /// Also used by the native lifetime monitor when no core watch is open.
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn reap_editor_access(&self) {
+        let mut activation = self.activation.lock().unwrap_or_else(|e| e.into_inner());
+        if activation.is_some() {
+            let front = self.backend.frontmost_app();
+            self.restore_if_backgrounded(&mut activation, front.as_ref());
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn shut_down_editor_access(&self) {
+        let mut activation = self.activation.lock().unwrap_or_else(|e| e.into_inner());
+        self.activation_closed.store(true, Ordering::Relaxed);
+        if let Some(active) = activation.as_ref()
+            && active.restore(&self.backend)
+        {
+            *activation = None;
+        }
+    }
+
+    fn restore_if_backgrounded(
+        &self,
+        activation: &mut Option<Activation<B::Element>>,
+        front: Option<&RunningApp>,
+    ) {
+        if let Some(active) = activation
+            && !front.is_some_and(|app| editor_access::same_app(app, &active.app))
+            && active.restore(&self.backend)
+        {
+            *activation = None;
+        }
+    }
+
+    fn lookup_focus(&self, app: &RunningApp) -> PlatformResult<Option<(B::Element, ElementClass)>> {
+        let element = match self.backend.focused_element(app.pid) {
+            AttrResult::Value(element) => element,
+            AttrResult::Missing => return Ok(None),
+            AttrResult::Denied => return Err(PlatformError::AccessDenied),
+            AttrResult::Error => return Err(PlatformError::Unavailable),
+        };
+        let (class, _, _) = classify_element_detail(
+            &self.backend,
+            &element,
+            app.pid,
+            editor_access::for_app(app).is_some(),
+        )?;
+        Ok(Some((element, class)))
+    }
+
+    fn focus_inner(&self, approved: Option<&AppIdentity>) -> PlatformResult<Option<Focus>> {
         // Keep the previous target briefly so repeated `focus()` calls on the exact same
         // element return the same `FieldId` (required by `gram-core::still_focused`), while
         // clearing the stored target immediately if focus moved or failed.
@@ -424,10 +544,19 @@ impl<B: AxBackend> MacAdapter<B> {
         // Read before the lookup, so the heal below cannot overwrite a newer notification.
         let epoch = self.watch.epoch();
 
-        let Some(running) = self.backend.frontmost_app() else {
+        let running = {
+            let mut activation = self.activation.lock().unwrap_or_else(|e| e.into_inner());
+            let running = self.backend.frontmost_app();
+            self.restore_if_backgrounded(&mut activation, running.as_ref());
+            running
+        };
+        let Some(running) = running else {
             return Ok(None);
         };
         let app = app_identity(&running)?;
+        if approved.is_some_and(|approved| approved.id != app.id) {
+            return Err(PlatformError::Changed);
+        }
 
         // Fail closed on OS-level Secure Event Input before issuing any Accessibility IPC.
         if self.backend.is_secure_input_enabled() {
@@ -462,16 +591,57 @@ impl<B: AxBackend> MacAdapter<B> {
             return Err(PlatformError::AccessDenied);
         }
 
-        let element = match self.backend.focused_element(running.pid) {
-            AttrResult::Value(element) => element,
-            AttrResult::Missing => {
-                return Ok(Some(Focus { app, field: None }));
+        let mut focused = self.lookup_focus(&running)?;
+        // A placeholder can hold focus while the renderer's tree is still off.
+        // Never set the switch for an already accessible field or a secure element.
+        if let Some(approved) = approved
+            && let Some(attribute) = editor_access::for_app(&running)
+            && focused.as_ref().is_none_or(|(element, class)| {
+                *class == ElementClass::NotEditable
+                    && matches!(self.backend.role(element), AttrResult::Value(role)
+                        if matches!(role.as_str(), "AXApplication" | "AXWindow"
+                            | "AXGroup" | "AXScrollArea" | "AXWebArea" | "AXUnknown"))
+            })
+        {
+            let activated = {
+                let mut activation = self.activation.lock().unwrap_or_else(|e| e.into_inner());
+                if activation.is_none() && !self.activation_closed.load(Ordering::Relaxed) {
+                    *activation = Activation::start(&self.backend, &running, approved, attribute);
+                    activation.is_some()
+                } else {
+                    false
+                }
+            };
+            if activated {
+                // Chromium and Electron can debounce the activation for two seconds.
+                let deadline = Instant::now() + Duration::from_millis(2500);
+                loop {
+                    if self.backend.is_secure_input_enabled() {
+                        return Err(PlatformError::AccessDenied);
+                    }
+                    if !self
+                        .backend
+                        .frontmost_app()
+                        .is_some_and(|app| editor_access::same_app(&running, &app))
+                    {
+                        return Err(PlatformError::Changed);
+                    }
+                    focused = self.lookup_focus(&running)?;
+                    if focused
+                        .as_ref()
+                        .is_some_and(|(_, class)| *class != ElementClass::NotEditable)
+                        || Instant::now() >= deadline
+                    {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
             }
-            AttrResult::Denied => return Err(PlatformError::AccessDenied),
-            AttrResult::Error => return Err(PlatformError::Unavailable),
+        }
+        let Some((element, class)) = focused else {
+            return Ok(Some(Focus { app, field: None }));
         };
 
-        let class = classify_element(&self.backend, &element, running.pid)?;
         // Confirm the frontmost app did not change while inspecting metadata.
         let Some(still_running) = self.backend.frontmost_app() else {
             return Ok(None);
@@ -553,10 +723,19 @@ impl<B: AxBackend> MacAdapter<B> {
         if !self.backend.elements_equal(&focused, element) {
             return Err(PlatformError::Changed);
         }
-        match classify_element_detail(&self.backend, element, target.pid)? {
-            (ElementClass::Editable, multiline) => Ok(VerifiedTarget { element, multiline }),
-            (ElementClass::Secure, _) => Err(PlatformError::AccessDenied),
-            (ElementClass::NotEditable, _) => Err(PlatformError::Changed),
+        match classify_element_detail(
+            &self.backend,
+            element,
+            target.pid,
+            editor_access::for_app(&running).is_some(),
+        )? {
+            (ElementClass::Editable, multiline, web_editor) => Ok(VerifiedTarget {
+                element,
+                multiline,
+                web_editor,
+            }),
+            (ElementClass::Secure, ..) => Err(PlatformError::AccessDenied),
+            (ElementClass::NotEditable, ..) => Err(PlatformError::Changed),
         }
     }
 
@@ -603,10 +782,10 @@ impl<B: AxBackend> MacAdapter<B> {
         })
     }
 
-    /// Apply a guarded batch of Corrections to `request.field` via `AXSelectedTextRange` +
-    /// `AXSelectedText`, falling back to `AXValue` only before any edit has landed and only
-    /// when no embedded-object placeholders (`U+FFFC`) are present.
+    /// Apply a guarded batch of Corrections to `request.field`. Serialize batches so
+    /// one request cannot change another request's selection between key chunks.
     pub fn replace(&self, request: GuardedReplace<'_>) -> PlatformResult<ReplaceOutcome> {
+        let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
         write::replace(self, request)
     }
 
@@ -647,6 +826,7 @@ mod tests {
         SetSelectedTextRange(u64, Utf16Range),
         SetSelectedText(u64),
         SetValueString(u64),
+        SetEditorAccess(u64, EditorAccess, bool),
         Frame(u64),
         Window(u64),
         BoundsForRange(u64, Utf16Range),
@@ -750,6 +930,7 @@ mod tests {
         /// Window-server bounds by PID.
         server_windows: HashMap<i32, ScreenRect>,
         displays: Option<Displays>,
+        editor_access: AttrResult<bool>,
     }
 
     #[derive(Clone)]
@@ -773,6 +954,7 @@ mod tests {
                 range_bounds: HashMap::new(),
                 server_windows: HashMap::new(),
                 displays: None,
+                editor_access: AttrResult::Missing,
             })))
         }
 
@@ -906,6 +1088,32 @@ mod tests {
             s.nodes
                 .get(element)
                 .map_or(AttrResult::Error, |n| n.selection.clone())
+        }
+
+        fn application_element(&self, pid: i32) -> Option<u64> {
+            (pid == 4242).then_some(1)
+        }
+
+        fn editor_access(&self, app: &u64, _: EditorAccess) -> AttrResult<bool> {
+            assert_eq!(*app, 1);
+            self.state().editor_access.clone()
+        }
+
+        fn set_editor_access(
+            &self,
+            app: &u64,
+            attribute: EditorAccess,
+            enabled: bool,
+        ) -> AttrResult<()> {
+            let mut state = self.state();
+            state
+                .calls
+                .push(AxCall::SetEditorAccess(*app, attribute, enabled));
+            state.editor_access = AttrResult::Value(enabled);
+            if enabled {
+                state.focused = AttrResult::Value(3);
+            }
+            AttrResult::Value(())
         }
 
         fn set_selected_text_range(&self, element: &u64, range: Utf16Range) -> AttrResult<()> {
@@ -1385,6 +1593,114 @@ mod tests {
             width,
             height,
         }
+    }
+
+    #[test]
+    fn editor_activation_is_scoped_to_the_approved_front_app_and_restored() {
+        for (bundle, attribute) in [
+            ("com.google.Chrome", EditorAccess::Enhanced),
+            ("com.tinyspeck.slackmacgap", EditorAccess::Manual),
+        ] {
+            let mut app = textedit_app();
+            app.bundle_id = Some(bundle.into());
+            let backend = FakeBackend::new(app.clone());
+            {
+                let mut state = backend.state();
+                state.editor_access = AttrResult::Value(false);
+                state
+                    .nodes
+                    .insert(3, FakeNode::text_field(4242, 2, "text", Some((0, 0))));
+            }
+            let adapter = MacAdapter::new(backend.clone());
+            let approved = app_identity(&app).unwrap();
+            let other = app_identity(&textedit_app()).unwrap();
+
+            assert!(adapter.focus().unwrap().unwrap().field.is_none());
+            assert_eq!(adapter.focus_for_app(&other), Err(PlatformError::Changed));
+            assert_eq!(backend.state().editor_access, AttrResult::Value(false));
+            assert!(
+                adapter
+                    .focus_for_app(&approved)
+                    .unwrap()
+                    .unwrap()
+                    .field
+                    .is_some()
+            );
+            assert_eq!(backend.state().editor_access, AttrResult::Value(true));
+
+            backend.state().frontmost = None;
+            adapter.reap_editor_access();
+            assert_eq!(backend.state().editor_access, AttrResult::Value(false));
+            {
+                let mut state = backend.state();
+                state.frontmost = Some(app);
+                state.focused = AttrResult::Missing;
+            }
+            adapter.focus_for_app(&approved).unwrap();
+            drop(adapter);
+            assert!(backend.content_reads().is_empty());
+            let writes: Vec<_> = backend
+                .calls()
+                .into_iter()
+                .filter(|call| matches!(call, AxCall::SetEditorAccess(..)))
+                .collect();
+            assert_eq!(
+                writes,
+                [
+                    AxCall::SetEditorAccess(1, attribute, true),
+                    AxCall::SetEditorAccess(1, attribute, false),
+                    AxCall::SetEditorAccess(1, attribute, true),
+                    AxCall::SetEditorAccess(1, attribute, false),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn editor_activation_preserves_existing_or_unknown_settings_and_obeys_secure_input() {
+        for (value, secure) in [
+            (AttrResult::Value(true), false),
+            (AttrResult::Missing, false),
+            (AttrResult::Value(false), true),
+        ] {
+            let mut app = textedit_app();
+            app.bundle_id = Some("com.google.Chrome".into());
+            let approved = app_identity(&app).unwrap();
+            let backend = FakeBackend::new(app);
+            backend.state().editor_access = value.clone();
+            backend.state().secure_input = secure;
+            let adapter = MacAdapter::new(backend.clone());
+            adapter.focus_for_app(&approved).unwrap();
+            drop(adapter);
+            assert_eq!(backend.state().editor_access, value);
+            assert!(
+                !backend
+                    .calls()
+                    .iter()
+                    .any(|call| matches!(call, AxCall::SetEditorAccess(..)))
+            );
+        }
+    }
+
+    #[test]
+    fn web_range_without_range_or_caret_bounds_uses_the_field_frame() {
+        let backend = located("hello", Some((0, 0)));
+        let expected = {
+            let mut state = backend.state();
+            state.frontmost.as_mut().unwrap().bundle_id = Some("org.chromium.Chromium".into());
+            let mut web_area = FakeNode::window(4242, 2);
+            web_area.role = AttrResult::Value("AXWebArea".into());
+            state.nodes.insert(4, web_area);
+            let field = state.nodes.get_mut(&3).unwrap();
+            field.parent = AttrResult::Value(4);
+            field.frame.clone()
+        };
+        let adapter = MacAdapter::new(backend);
+        let field = adapter.focus().unwrap().unwrap().field.unwrap();
+        let geometry = adapter
+            .locate(&field.id, LocateTarget::Range(1..3))
+            .unwrap();
+        assert_eq!(expected, AttrResult::Value(geometry.bounds.unwrap()));
     }
 
     /// A Retina laptop (menu bar 37, Dock 80) and an external display to its right whose top

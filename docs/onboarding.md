@@ -119,7 +119,9 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 PATH="$(brew --prefix openssl@3)/bin:$PATH" cargo test --workspace --locked
 ```
 
-Run these commands directly on macOS. On macOS, `gram-shell` enables Rune's `metal-backend` feature. The tests cover the workspace, the CLI (`macos_cli`), the CLI talking to the daemon's control socket including `Desktop::connect` / `Desktop::serve_control` and `gram settings` starting the daemon (`macos_control`), the live `gram daemon` startup/CLI/shutdown smoke test (`macos_daemon`, confirming the menu bar item starts without `step=tray result=failed`), the live `NSStatusItem` menu bar test (`macos_tray`, verifying the active/muted/needs-setup template images, menu items, checkmarks, action dispatch through `ControlHandler`, failed-save fallback, and clean status-item/socket teardown), `gram-macos` workspace identity and Accessibility read/replace checks (`macos_ax`), geometry and focus-watch checks on the main thread (`macos_geometry`, which places the fixture on every display), plus portable UTF-16 offset, role-classification, privacy, guarded-replace/undo, display and work-area conversion across scales and arrangements, notice-anchor, focus-watch state machine, Keychain/file fallback, and autostart tests that also run on Linux, Keychain store/read/update/delete (when the runner has an unlocked login keychain, otherwise skipped), `SMAppService.mainApp` status querying, `AVAudioPlayer` WAV decoding/initialization, per-target asset pins, `kqueue` `llama-server` supervision (`local_model`), and `gram-shell`'s coordinate-conversion, placement, key-label, and Settings UI tests. The fixture tests in `macos_ax` and `macos_geometry` drive the AppKit fixture (`examples/ax_fixture.rs`). The current `macos-15` runner reports `AXIsProcessTrusted()` as true and activates the fixture window, so CI runs them for real on its one display. On a host without the grant, or where the window cannot become frontmost, they skip with an explicit `SKIP:` notice instead of failing. Every fixture window is the same app, so the tests run one fixture at a time (`tests/fixture`). The socket transport's own tests (`host::control::socket`) and `gram-shell`'s portable coordinate/string tests also run on Linux. Live overlay and AppKit Accessibility read/write checks require a real Mac with an interactive desktop session and Accessibility permission granted. The fcitx5 add-on and release signature fixture script are Linux checks.
+Run these commands directly on macOS. On macOS, `gram-shell` enables Rune's `metal-backend` feature. The tests cover the workspace, the CLI (`macos_cli`), the CLI talking to the daemon's control socket including `Desktop::connect` / `Desktop::serve_control` and `gram settings` starting the daemon (`macos_control`), the live `gram daemon` startup/CLI/shutdown smoke test (`macos_daemon`), `gram-macos` workspace identity and Accessibility read/replace checks (`macos_ax`), geometry and focus-watch checks on the main thread (`macos_geometry`, which places the fixture on every display), plus portable UTF-16 offset, role-classification, privacy, guarded-replace/undo, display and work-area conversion across scales and arrangements, notice-anchor, focus-watch state machine, Keychain/file fallback, and autostart tests that also run on Linux, Keychain store/read/update/delete (when the runner has an unlocked login keychain, otherwise skipped), `SMAppService.mainApp` status querying, `AVAudioPlayer` WAV decoding/initialization, per-target asset pins, `kqueue` `llama-server` supervision (`local_model`), and `gram-shell`'s coordinate-conversion, placement, key-label, and Settings UI tests. The fixture tests in `macos_ax` and `macos_geometry` drive the AppKit fixture (`examples/ax_fixture.rs`). The current `macos-15` runner reports `AXIsProcessTrusted()` as true and activates the fixture window, so CI runs them for real on its one display. On a host without the grant, or where the window cannot become frontmost, they skip with an explicit `SKIP:` notice instead of failing. Every fixture window is the same app, so the tests run one fixture at a time (`tests/fixture`). The socket transport's own tests (`host::control::socket`) and `gram-shell`'s portable coordinate/string tests also run on Linux. Live overlay and AppKit Accessibility read/write checks require a real Mac with an interactive desktop session and Accessibility permission granted. The fcitx5 add-on and release signature fixture script are Linux checks.
+
+The `macos_tray` test runs an AppKit status item on the main thread. It checks all three states, template image sizes, menu actions, and the fallback to Settings when a save fails. It also checks that the item disappears when the tray stops and returns once when it restarts. The `macos_daemon` test checks the daemon log for tray startup errors.
 
 **Checks that require a real Mac (beyond headless `macos-15` CI):**
 
@@ -128,13 +130,14 @@ Run these commands directly on macOS. On macOS, `gram-shell` enables Rune's `met
 3. **Locked Keychain / GUI unlock prompt:** With the login keychain locked in **Keychain Access**, verify `read_secret` / `store_secret` prompts or returns `KeyringLocked` without falling back to `~/.config/gram/secrets`, and verify the item created under service `io.github.v3rse.gram` stays readable across rebuilds signed with the `gram Dev` certificate.
 4. **Live AppKit Accessibility read and guarded replace:** With Accessibility permission granted, run `cargo test -p gram-macos --test macos_ax -- --nocapture` and confirm both fixture tests run without `SKIP:` notices (plain `NSTextField`, multiline `NSTextView` with CRLF/emoji, stale-snapshot refusal, Undo, read-only field, and `NSSecureTextField` blocking).
 5. **Geometry on two displays with different scales:** Connect a 1x external display beside a Retina display, with their tops at different heights, and run `cargo test -p gram-macos --test macos_geometry -- --nocapture`. The test opens the fixture on every display in turn and ends with a `Text` watch event after a replace. Confirm one `macOS geometry check` line per display, each `work_area` below that display's menu bar and above its Dock (in points, top-down from the primary display), and the test passing. Repeat with the menu bar moved to the external display (**System Settings → Displays → Arrange**). Once `gram daemon` runs on macOS, confirm the capsule and cards sit at the field's edge on both displays.
-6. **Menu bar item (`NSStatusItem`) in light/dark menu bars and interactive clicks:** Start `open -n target/macos-dev/gram.app --args daemon`, then check:
+6. **Menu bar item.** Use a disposable macOS account. Open the signed `target/macos-dev/gram.app` in Finder.
    - The Pixel Orb menu bar icon renders crisply on both Retina and 1× displays and switches cleanly between black and white when toggling **System Settings → Appearance** between Light and Dark (or moving over light/dark desktop wallpapers).
    - Clicking the menu bar icon opens the menu with **Open Settings**, **Always-on**, **Mute sounds**, and **Quit gram**.
    - Clicking **Mute sounds** flips the icon to the hollow orb, changes the menu item to **Unmute sounds**, and writes `sounds = false` to `~/.config/gram/config.toml`; clicking **Unmute sounds** restores the filled orb.
    - Clicking **Always-on** toggles the checkmark and updates `[always_on] enabled` in `~/.config/gram/config.toml` (and shows `Always-on (sends text to <Provider>)` when `[corrections] engine = "provider"` with a remote Rewrite provider).
-   - Clicking **Open Settings** opens and raises the Settings window.
-   - Clicking **Quit gram** removes the menu bar icon, removes `~/Library/Application Support/gram/run/control.sock`, and leaves no running `gram` or `llama-server` process (`pgrep -x gram` and `pgrep -x llama-server` return nothing).
+   - Click **Open Settings** and make sure that the Settings window opens or comes to the front. When setup needs attention, the icon shows an exclamation point and **Open Settings (setup needed)** opens Setup.
+   - Click **Quit gram**. Make sure that the icon, `~/Library/Application Support/gram/run/control.sock`, and any `llama-server` that gram started are gone.
+   - Reopen gram in Finder. Make sure that Settings opens and the menu bar shows one gram icon.
 
 ### macOS dev bundle and signing
 
@@ -146,6 +149,9 @@ scripts/mac-dev.sh
 
 # Also pack an unsigned disk image at target/macos-dev/gram-<version>-arm64.dmg
 scripts/mac-dev.sh --dmg
+
+# Include the verified Correction assets in the signed app (requires uv)
+scripts/mac-dev.sh --correction-assets
 ```
 
 The bundler renders [`packaging/macos/Info.plist`](../packaging/macos/Info.plist) (including `NSAccessibilityUsageDescription` and `LSMinimumSystemVersion` `14.0`), builds `Contents/Resources/gram.icns` with `iconutil` from `assets/icon/hicolor/` and the 1024 px slot in `assets/icon/gram.icns`, strips extended attributes, signs the bundle, and verifies it with `codesign --verify --deep --strict`.
@@ -164,17 +170,65 @@ The bundler renders [`packaging/macos/Info.plist`](../packaging/macos/Info.plist
 
 1. Run `scripts/mac-dev.sh`.
 2. Inspect the signature: `codesign -dvv target/macos-dev/gram.app` (confirm `Identifier=io.github.v3rse.gram` and `Authority=gram Dev` or your `Apple Development:` certificate).
-3. Launch from the bundle: `target/macos-dev/gram.app/Contents/MacOS/gram version` and `open -W -n target/macos-dev/gram.app --args version` (or `open -n target/macos-dev/gram.app --args daemon` to run the daemon). `setup`, `doctor`, `report`, `reset`, and `install-correction-assets` stay refused until asset pins and native setup land.
-4. Add `target/macos-dev/gram.app` in **System Settings → Privacy & Security → Accessibility** (`+`) and turn it on.
+3. Run `target/macos-dev/gram.app/Contents/MacOS/gram version` and `open -W -n target/macos-dev/gram.app --args version`.
+4. Open `target/macos-dev/gram.app` in Finder. Use **Open Accessibility Settings** in the Setup page. Add gram with **+** if necessary, then turn it on.
 5. Rebuild after a code change with `scripts/mac-dev.sh`, check `codesign -dvv target/macos-dev/gram.app` shows the same `Authority=` and `Identifier=`, and confirm `gram.app` stays enabled in **Privacy & Security → Accessibility**.
+
+### macOS Setup and reset checks
+
+CI starts the signed dev executable with no arguments in an isolated home and checks that the daemon accepts a Setup request. The CLI smoke tests check doctor output and a declined report. The reset tests check path boundaries and retry behavior. The Keychain test clears an isolated test service when the runner has an unlocked login keychain.
+
+On a Mac with a disposable user account, install a signed bundle built with `scripts/mac-dev.sh --correction-assets`. Open the app in Finder. Use Setup to grant Accessibility, then make the first Fix in TextEdit using only the app and its shortcut. Confirm permission status changes in Setup. If macOS asks for a restart, reopen gram from Finder. Fix uses Accessibility and registered shortcuts. Setup does not request Input Monitoring.
+
+In the same disposable account, enable **Launch at login** in Settings → General. Log out and back in. Check that gram starts and that Setup opens. Store a test provider key and stage downloaded assets. Run the following from the installed bundle:
+
+```sh
+/Applications/gram.app/Contents/MacOS/gram doctor
+/Applications/gram.app/Contents/MacOS/gram report
+/Applications/gram.app/Contents/MacOS/gram reset
+```
+
+Decline the report. Confirm the reset prompt, then check that the daemon is gone and the gram entry is gone from Login Items, Accessibility, and Keychain Access. Check that the config, logs, caches, and data paths listed in [Architecture](architecture.md#macos) are gone. Look for app files named `io.github.v3rse.gram` in `~/Library/Preferences` and `~/Library/Saved Application State`. Run reset again to check that it succeeds twice. Reopen gram in Finder to test setup again. The Mac check also covers any Keychain unlock prompt.
+
+If you run reset from a script, pass `--yes` after reviewing what it removes. An unfinished reset prints the operations to retry. Reset uses the main app login item through Service Management, so gram does not place a LaunchAgent plist in your Library. Move the app to the Trash for a full uninstall.
+
+### Offline Fix and Rewrite on macOS
+
+Run `scripts/check-macos-assets.sh` to repeat the `macos-assets` CI job.
+Install `uv` first. The script builds a signed fixture app and downloads the
+pinned model and runtime into throwaway directories. It then uses
+`sandbox-exec` to block IP traffic while allowing the local Unix socket.
+The test applies Fix to a fixture field. CI uses `--ad-hoc` for the bundle.
+
+On the hosted runner, `llama-server` started but the Rewrite request hit its
+30-second deadline. The maintainer's Mac is needed for the offline Rewrite
+smoke, Accessibility with a local dev certificate, and the
+[Correction benchmark](correction-benchmark.md#apple-silicon-macos).
+Run `scripts/check-macos-assets.sh --rewrite` on that Mac. It downloads the
+assets first, then calls the local Provider without IP access. Its signed
+bundle supervises the real `llama-server`. The test expects a nonempty reply
+that changes the fixture text.
+
+For the live Fix and Rewrite checks, use a disposable account and a plain-text
+TextEdit document.
+
+1. Install `uv` and run `scripts/mac-dev.sh --release --correction-assets`.
+2. Grant Accessibility to the signed app. Grant Input Monitoring if macOS asks.
+3. Run `open -n target/macos-dev/gram.app --args daemon`.
+4. In Settings → Rewrite, select the local Provider and download the model.
+5. Disconnect Wi-Fi and Ethernet. Quit gram and restart the same signed bundle.
+6. Type `We was waiting.` in TextEdit. Press Ctrl+Option+Period and check for `We were waiting.`.
+7. Type `We are currently in the process of testing the new editor.` and select it.
+8. Press Ctrl+Option+Comma. Check that the Rewrite preview appears and Enter applies it.
+9. Run the linked Correction benchmark on AC power and record the results.
 
 ### Live macOS shortcut and undo checks
 
 Linux and macOS CI both exercise the Undo lease with a fake clock and focus. macOS CI also compiles and links Rune's Carbon backend and the native event tap. Actual hotkey delivery, privacy grants, and event interception require the maintainer's interactive Mac.
 
-Run these checks once the macOS daemon is enabled. Use a disposable user account and throwaway editor documents.
+Use a disposable user account and throwaway editor documents.
 
-1. Build the signed bundle with `scripts/mac-dev.sh`. Start it with `open -n target/macos-dev/gram.app --args daemon`.
+1. Build the signed bundle with `scripts/mac-dev.sh --correction-assets`. Start it with `open -n target/macos-dev/gram.app --args daemon`.
 2. Before granting privacy permissions, run `target/macos-dev/gram.app/Contents/MacOS/gram settings`. Make sure that the three default chords show as active. If Cmd+Shift+3 is enabled for screenshots, set `fix = "Cmd+Shift+3"` under `[hotkeys]` in `~/.config/gram/config.toml`. Restart gram and make sure that the Fix row stays inactive. Remove the test override and restart again.
 3. In **System Settings → Privacy & Security**, enable Accessibility for that `gram.app`. Enable Input Monitoring for the same bundle if macOS requires it. Quit and restart gram after changing either permission.
 4. With Correction assets and a Rewrite provider available, focus a throwaway editor document. Press Ctrl+Option+Period, Ctrl+Option+Shift+Period and Ctrl+Option+Comma. Make sure that each shortcut starts its action without moving focus out of the editor. Save a custom chord, restart gram, and try the old and new chords.
@@ -282,7 +336,7 @@ Before releasing, a person runs the manual steps on a live Omarchy desktop. Agen
 - **Stub programs in tests:** Write a stub that a test runs with `write_executable` or `copy_executable` from `crates/test-support/executable.rs`, never with `fs::write` or `fs::copy`. Those let a program started by a parallel test inherit the open file, and Linux then refuses to run the stub ("text file busy"). A rename does not fix this.
 - **Tray tests need their own process:** `ksni` finds its bus in the environment. Each D-Bus check in `crates/gram/tests/tray.rs` starts a private `dbus-daemon` and runs in a child process that knows only that bus. The ignored `*_child` tests are those children and do nothing when run by hand.
 - **Live config reload:** The daemon watches `~/.config/gram/config.toml` and applies edits without a restart ([`docs/config.md`](config.md)). The file events are inotify on Linux and FSEvents on macOS (`crates/gram/src/host/watch.rs`). The macOS watcher can only be run on a Mac or on the `macos-15` CI job.
-- **macOS adapter:** `gram-macos` implements Focus, app identity, secure-field detection, UTF-16 offsets, Accessibility text access, guarded replace, field geometry and work areas, the notice anchor, the `AXObserver` focus watch, Undo capture, Keychain/file secrets and login items. Rune registers the global shortcuts. `gram daemon` starts on macOS, shows the `NSStatusItem` menu bar icon, serves `trigger`/`settings`/`mute` over the control socket, and shuts down cleanly on `SIGTERM`/`SIGINT` or Quit (`macos_daemon` and `macos_tray` tests). Setup still returns `PlatformError::Unsupported`, and `setup`, `doctor`, `report`, `reset`, and `install-correction-assets` stay refused in `host::desktop::supported`. See the [macOS design](adr/0006-macos-platform-adapter.md) for the native services and privacy rules.
+- **macOS adapter:** `gram-macos` implements Focus, app identity, secure-field detection, UTF-16 offsets, Accessibility text access, guarded replace, field geometry and work areas, the notice anchor, the `AXObserver` focus watch, Undo capture, Keychain/file secrets and login items. Rune registers the global shortcuts. `gram daemon` starts on macOS, serves `trigger`/`settings`/`mute` over the control socket, and shuts down on `SIGTERM`, `SIGINT`, or **Quit gram**. Finder opens Setup and starts the menu bar item. The macOS host handles `setup`, `doctor`, `report`, and `reset`. The dev bundler installs Correction assets before signing. See the [macOS design](adr/0006-macos-platform-adapter.md) for the native services and privacy rules.
 - **Disk hygiene:** Debug + release Rust builds plus seeded targets can exceed 15–20 GB. Run `cargo clean` (or clean `target/`) when wrapping up heavy workstreams.
 - **Git workflow:** One issue, one short-lived branch, one small PR to `main` that says `Closes #N`. Never push directly to `main`, never force-push. CI (`fmt`, `clippy`, `test` on Ubuntu and macOS, `signature`, `cargo-deny`, `hygiene`) must be green before merging. CI runs on pull requests and on pushes to `main`, not on other branch pushes. When a change touches only `docs/`, top-level `*.md` files or the GitHub issue and PR templates, [`scripts/ci-changes.sh`](../scripts/ci-changes.sh) (the `changes` job) tells CI to skip `checks`, `macos` and `release-bundle`; `hygiene` always runs. Skipped jobs count as passed. If the `changes` job itself fails, every job runs. Agent-written PRs open as drafts and are marked ready, with auto-merge, only after a review from a different model family approves the latest commit (see `AGENTS.md`).
 - **Public repository:** Run `scripts/check-public-hygiene.sh origin/main` before you push. It runs gitleaks on the commits after the base, on the staged changes, and on tracked files plus untracked files that git does not ignore. It skips ignored build output such as `target/`, so it also passes after a build. It also rejects home paths and AI attribution trailers.

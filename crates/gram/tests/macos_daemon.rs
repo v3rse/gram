@@ -23,8 +23,17 @@ struct DaemonGuard {
 
 impl DaemonGuard {
     fn spawn(home: &Path, tmpdir: &Path) -> Self {
-        let child = Command::new(env!("CARGO_BIN_EXE_gram"))
-            .arg("daemon")
+        Self::spawn_program(
+            Path::new(env!("CARGO_BIN_EXE_gram")),
+            &["daemon"],
+            home,
+            tmpdir,
+        )
+    }
+
+    fn spawn_program(program: &Path, args: &[&str], home: &Path, tmpdir: &Path) -> Self {
+        let child = Command::new(program)
+            .args(args)
             .env("HOME", home)
             .env("TMPDIR", tmpdir)
             .stdin(Stdio::null())
@@ -94,7 +103,11 @@ impl Drop for DaemonGuard {
 }
 
 fn run_gram(home: &Path, args: &[&str]) -> (ExitStatus, String, String) {
-    let output = Command::new(env!("CARGO_BIN_EXE_gram"))
+    run_program(Path::new(env!("CARGO_BIN_EXE_gram")), home, args)
+}
+
+fn run_program(program: &Path, home: &Path, args: &[&str]) -> (ExitStatus, String, String) {
+    let output = Command::new(program)
         .args(args)
         .env("HOME", home)
         // Control socket lives under ~/Library/Application Support/gram/run, not TMPDIR.
@@ -122,6 +135,11 @@ fn macos_daemon_starts_answers_cli_and_shuts_down_cleanly() {
     daemon.wait_ready(&socket);
 
     // A second daemon in the same HOME is refused by the control lock.
+    let (_, doctor, _) = run_gram(home.path(), &["doctor"]);
+    assert!(doctor.contains("Accessibility:"), "{doctor}");
+    assert!(!doctor.contains("gram is not running"), "{doctor}");
+    assert!(doctor.contains("Correction assets:"), "{doctor}");
+
     let (dup_status, _dup_out, dup_err) = run_gram(home.path(), &["daemon"]);
     assert!(!dup_status.success());
     assert_eq!(dup_err, "gram is already running");
@@ -189,4 +207,26 @@ fn macos_daemon_starts_answers_cli_and_shuts_down_cleanly() {
     let (after_status, _after_out, after_err) = run_gram(home.path(), &["trigger", "fix"]);
     assert!(!after_status.success());
     assert_eq!(after_err, "Cannot contact the gram daemon.");
+}
+
+#[test]
+#[ignore = "requires the signed gram.app from scripts/mac-dev.sh"]
+fn bundled_launch_without_arguments_starts_setup_and_daemon() {
+    let bundle = std::env::var_os("GRAM_MACOS_APP").expect("set GRAM_MACOS_APP");
+    let binary = Path::new(&bundle).join("Contents/MacOS/gram");
+    let home = tempfile::tempdir_in("/tmp").unwrap();
+    let socket = home
+        .path()
+        .join("Library/Application Support/gram/run/control.sock");
+    let mut daemon = DaemonGuard::spawn_program(&binary, &[], home.path(), home.path());
+    daemon.wait_ready(&socket);
+    let (setup_status, _, setup_err) = run_gram(home.path(), &["setup"]);
+    assert!(setup_status.success(), "{setup_err}");
+
+    let (status, prompt, error) = run_program(&binary, home.path(), &["reset"]);
+    assert!(status.success(), "{error}");
+    assert!(prompt.contains("Stop gram and remove"), "{prompt}");
+    assert!(socket.exists(), "reset with no consent stopped the daemon");
+    assert!(daemon.stop_gracefully().success());
+    assert!(!socket.exists());
 }

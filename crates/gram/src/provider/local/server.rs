@@ -326,7 +326,7 @@ pub struct ProcessLauncher {
     pub model: PathBuf,
     /// Where the socket's private folder goes: `$XDG_RUNTIME_DIR`, or the temp dir.
     pub socket_parent: Option<PathBuf>,
-    /// CPU threads. With a Vulkan device the model runs on the GPU and these only feed it.
+    /// CPU threads. When the runtime finds a GPU, these threads feed it.
     pub threads: usize,
     /// Optional supervisor executable override (used by integration tests on macOS).
     supervisor: Option<PathBuf>,
@@ -377,7 +377,7 @@ impl Launch for ProcessLauncher {
                 // Holds the system prompt, up to 4,000-byte input, and up to 16,000-byte reply.
                 .args(["--ctx-size", "16384", "--parallel", "1"])
                 .args(["--threads", &threads, "--threads-batch", &threads])
-                // Every layer goes to a Vulkan device when there is one; without it, the CPU.
+                // Offload every layer to the GPU when available.
                 .args(["--gpu-layers", "999"])
                 .args(["--reasoning", "off"])
                 .args(["--cache-prompt", "--cache-ram", "0"])

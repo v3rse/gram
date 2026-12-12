@@ -386,6 +386,7 @@ struct Shared {
     on_setup: Option<OnSetup>,
     on_publish: Option<OnPublish>,
     version: u64,
+    show_setup: bool,
 }
 
 static SHARED: LazyLock<Mutex<Shared>> = LazyLock::new(Mutex::default);
@@ -425,6 +426,10 @@ pub(crate) fn settings_visibility(open: bool) {
     if let Some(send) = &SHARED.lock().unwrap().on_setup {
         send(SetupAction::Visible(open));
     }
+}
+
+pub(crate) fn show_setup() {
+    SHARED.lock().unwrap().show_setup = true;
 }
 
 /// Settings opens on Setup when a check is failing, and on General otherwise.
@@ -799,9 +804,13 @@ impl Model {
 
 fn poll(model: &mut Model, _: f64, tx: &mut Tx) -> bool {
     tx.wake_after(REFRESH);
-    let shared = SHARED.lock().unwrap();
+    let mut shared = SHARED.lock().unwrap();
+    let show_setup = std::mem::take(&mut shared.show_setup);
+    if show_setup {
+        model.page = Page::Setup;
+    }
     if shared.version == model.seen {
-        return false;
+        return show_setup;
     }
     model.seen = shared.version;
     model.info = shared.info.clone();
@@ -2293,6 +2302,31 @@ pub(super) mod tests {
         assert!(
             try_again[1] >= setup[1] && try_again[1] + try_again[3] <= setup[1] + setup[3] + 0.5,
             "Try again button is reachable by scrolling Setup at MIN_SIZE: {try_again:?} in {setup:?}"
+        );
+    }
+
+    #[test]
+    fn macos_setup_opens_accessibility_settings_only_when_clicked() {
+        use gram_core::setup::StepState;
+        let mut model = model(None);
+        model.page = Page::Setup;
+        model.info.setup.steps = vec![step(
+            "mac-accessibility",
+            "Accessibility",
+            StepState::NeedsFix {
+                guidance: "Allow gram in System Settings.".into(),
+            },
+        )];
+        let actions = Arc::new(Mutex::new(Vec::new()));
+        let sink = actions.clone();
+        model.on_setup = Some(Arc::new(move |action| sink.lock().unwrap().push(action)));
+
+        let mut rt = runtime(model);
+        assert!(actions.lock().unwrap().is_empty());
+        click(&mut rt, "fix-mac-accessibility");
+        assert_eq!(
+            actions.lock().unwrap().as_slice(),
+            &[SetupAction::Fix("mac-accessibility".into())]
         );
     }
 

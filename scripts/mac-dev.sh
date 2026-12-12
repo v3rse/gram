@@ -33,6 +33,7 @@ Options:
   --out <dir>         Output directory (default: target/macos-dev)
   --identity <id>     Code-signing identity name or 40-char SHA-1 (overrides auto-selection)
   --ad-hoc            Sign ad-hoc (`-`); intended for CI only (resets Accessibility grants)
+  --correction-assets Stage verified Proofbird and ONNX Runtime assets (requires uv)
   --dmg               Also create an unsigned .dmg in <out>/gram-<version>-arm64.dmg
   --dmg-out <path>    Write the unsigned .dmg to an explicit path (implies --dmg)
   -h, --help          Show this help text
@@ -48,6 +49,7 @@ binary=
 out=
 explicit_id=${GRAM_MACOS_SIGN_IDENTITY:-}
 ad_hoc=0
+correction_assets=0
 build_dmg=0
 dmg_out=
 
@@ -74,6 +76,10 @@ while [ $# -gt 0 ]; do
             ;;
         --ad-hoc)
             ad_hoc=1
+            shift
+            ;;
+        --correction-assets)
+            correction_assets=1
             shift
             ;;
         --dmg)
@@ -111,6 +117,9 @@ fi
 for tool in codesign plutil iconutil python3 security xattr; do
     command -v "$tool" >/dev/null 2>&1 || die "Required macOS tool not found: $tool"
 done
+if [ "$correction_assets" -eq 1 ]; then
+    command -v uv >/dev/null 2>&1 || die "--correction-assets requires uv."
+fi
 if [ "$build_dmg" -eq 1 ]; then
     command -v hdiutil >/dev/null 2>&1 || die "Required macOS tool not found: hdiutil"
 fi
@@ -324,13 +333,23 @@ printf 'APPL????' > "$staging/Contents/PkgInfo"
 cp "$binary" "$staging/Contents/MacOS/gram"
 chmod 755 "$staging/Contents/MacOS/gram"
 cp "$tmp/gram.icns" "$staging/Contents/Resources/gram.icns"
+if [ "$correction_assets" -eq 1 ]; then
+    runtime=$(uv run "$repo/scripts/prepare-proofbird.py" --stage-macos-bundle "$staging/Contents")
+    cp "$repo/NOTICE" "$repo/LICENSE" "$staging/Contents/Resources/"
+    codesign --verify --strict "$runtime"
+    runtime_hash=$(shasum -a 256 "$runtime")
+fi
 xattr -cr "$staging"
 
+# Sign the enclosing app only. The pinned dylib already carries Microsoft's signature.
 codesign --force --sign "$sign_id" "$staging"
+if [ "$correction_assets" -eq 1 ]; then
+    [ "$(shasum -a 256 "$runtime")" = "$runtime_hash" ] || die "Signing changed the pinned dylib."
+fi
+codesign --verify --deep --strict --verbose=2 "$staging"
 rm -rf "$app_dir"
 mv "$staging" "$app_dir"
 
-codesign --verify --deep --strict --verbose=2 "$app_dir"
 printf 'mac-dev: signed %s (%s)\n' "$app_dir" "$BUNDLE_ID"
 codesign -dvv "$app_dir" 2>&1 | grep -E '^(Identifier|Format|CodeDirectory|Authority|TeamIdentifier)=' || true
 

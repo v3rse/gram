@@ -129,10 +129,10 @@ asks and never downloads.
 **Download.** `crates/gram/src/provider/local/assets.rs` resolves runtime pins per target triple.
 On `x86_64-unknown-linux-gnu`, gram fetches two files over HTTPS: the pinned Qwen3.5-0.8B Q4_K_M GGUF (532,517,120
 bytes) from Hugging Face and the pinned llama.cpp b12867 Vulkan release archive (37,437,143
-bytes) from GitHub (about 570 MB total). On `aarch64-apple-darwin`, the `llama.cpp` b12867 runtime
-is explicitly unpinned until [#40](https://github.com/v3rse/gram/issues/40) ships and pins the arm64
-archive; unpinned targets fail closed (`download_offer` returns `None`, `download` fails without
-touching the network, and `installed` returns `false`). You can start the download from **Settings → Rewrite**
+bytes) from GitHub (about 570 MB total). On `aarch64-apple-darwin`, gram fetches the same GGUF and
+the [pinned llama.cpp b12867 macOS arm64 archive](correction-assets.md#release-inputs)
+(16,968,447 bytes, about 549 MB total with the model). Targets without a pin
+offer no download. You can start the download from **Settings → Rewrite**
 (or **Settings → General** when **Local LLM** is selected) or by pressing Enter on the first
 Rewrite card. Each file is written to a temporary file and checked against its size and SHA-256
 before it is moved into place, and the archive is unpacked only after its check. A mismatch shows
@@ -145,13 +145,18 @@ aborts the transfer and removes temporary files. When a download finishes while 
 is attached, gram runs the Rewrite you asked for without another key press. A file that is already
 in place is kept, so a second try fetches only what is missing.
 
-Files live under `$XDG_DATA_HOME/gram/rewrite/` (`~/.local/share/gram/rewrite/`): the model in
-`models/<revision>/` and the runtime in `runtime/llama-b12867-vulkan/`. They never go in git.
-The model stays across gram upgrades.
+On Linux, files live under `$XDG_DATA_HOME/gram/rewrite/` (default
+`~/.local/share/gram/rewrite/`). On macOS, they live under
+`~/Library/Application Support/gram/rewrite/`. Each keeps the model in
+`models/<revision>/` and the runtime in `runtime/llama-b12867-vulkan/` or
+`runtime/llama-b12867-macos-arm64/` for its platform. The files stay across
+gram upgrades and outside the app bundle.
 
-**The server.** gram starts `llama-server` out of process: thinking off, no web interface, every
-layer on a Vulkan device when there is one, otherwise 6 CPU threads. It listens on a Unix socket
-in `$XDG_RUNTIME_DIR` on Linux (or `$TMPDIR` on macOS), not on a network port. gram checks the
+**The server.** gram starts `llama-server` with thinking and its web interface disabled.
+It uses Vulkan on Linux or Metal on macOS when the GPU is available. Otherwise, it
+uses six CPU threads. It accepts connections through a Unix socket. On Linux, the
+socket is under `$XDG_RUNTIME_DIR`. On macOS, it is in a temporary `gram-llama-*`
+folder under `~/Library/Application Support/gram/run/`. gram checks the
 model's SHA-256 and runtime manifest each time it starts the server, and removes files that fail,
 so the next Rewrite asks again. Process supervision lives behind a cfg-gated platform seam
 (`crates/gram/src/host/process/`): Linux uses `prctl(PR_SET_PDEATHSIG, SIGKILL)` on a

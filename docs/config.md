@@ -73,7 +73,7 @@ With `provider = "opencode"`, the Model row says the model is optional and shows
 
 Settings changes only the key you selected and keeps your other settings and comments. The daemon applies the change the same way it applies a hand edit.
 
-`launch_at_login` controls the `gram.service` systemd user unit on Linux and the `SMAppService.mainApp` login item on macOS. It is on unless the key is false. Settings → General enables or disables launch at login and does not start or stop a gram that is already running. On Linux, the installer enables the unit. ADR 0001 puts the active install at `~/.local/share/gram/versions/current` (the spec text says `~/.local/share/gram/current`; the ADR wins). `gram doctor` prints that path.
+`launch_at_login` controls the `gram.service` systemd user unit on Linux and the `SMAppService.mainApp` login item on macOS. The default is on for Linux and off for macOS. Settings → General enables or disables launch at login and does not start or stop a gram that is already running. On Linux, the installer enables the unit. ADR 0001 puts the active install at `~/.local/share/gram/versions/current` (the spec text says `~/.local/share/gram/current`; the ADR wins). `gram doctor` prints that path.
 
 - A missing file, or a missing key, means the default.
 - If gram cannot read or validate the file, it keeps the last good settings in force or uses the defaults on startup. Settings shows the error without quoting the file.
@@ -148,7 +148,7 @@ To go back, move your own binds to `hyprland.lua`, delete `hypr/gram.lua`, then 
 
 **Copy bind line** appears on each row when gram's installed binary is found. It copies a Hyprland Lua bind for that shortcut. Use it if you keep your own binds. Keep the bind's description, because gram finds its binds by it.
 
-**Restore default shortcuts** appears when a shortcut differs from its default. It removes `[hotkeys]` from the file. Other settings stay. `gram reset` does the same after it asks (see the README).
+**Restore default shortcuts** appears when a shortcut differs from its default. It removes `[hotkeys]` from the file. Other settings stay. On Linux, `gram reset` also removes the custom shortcuts after it asks. On macOS, reset clears the full configuration.
 
 ## Sounds and `gram mute`
 

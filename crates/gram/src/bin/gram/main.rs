@@ -59,7 +59,9 @@ fn main() -> ExitCode {
 fn run_desktop(args: &[OsString]) -> Result<(), String> {
     let runtime =
         tokio::runtime::Runtime::new().map_err(|error| format!("Cannot start gram: {error}"))?;
-    let result = runtime.block_on(cli::run(args));
+    // Keep the daemon lock through runtime shutdown so reset cannot race background writes.
+    let mut daemon_lock = None;
+    let result = runtime.block_on(cli::run(args, &mut daemon_lock));
     // A Setup prompt holds a blocking thread for up to five minutes. Quit does not wait for it.
     runtime.shutdown_timeout(std::time::Duration::from_secs(2));
     result
