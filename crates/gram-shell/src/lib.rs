@@ -1032,67 +1032,42 @@ fn view(visual: &Visual, cx: &mut Cx<Visual>) -> El {
 }
 
 /// What gram draws for the mode on screen.
+#[derive(Clone, Copy)]
+struct Pose {
+    scale: f32,
+    pop_opacity: f32,
+    orb_opacity: f32,
+    elapsed: f32,
+    reduced_motion: bool,
+}
+
 fn surfaces(visual: &Visual, reduced_motion: bool) -> El {
     let Some(layout) = &visual.layout else {
         return el();
     };
     let t = visual.elapsed;
+    let pose = Pose {
+        scale: visual.entrance(t),
+        pop_opacity: visual.entrance_opacity(t),
+        orb_opacity: 1.0,
+        elapsed: t,
+        reduced_motion,
+    };
     match &visual.mode {
         Mode::Blank => el(),
         Mode::Busy => match orb_frame(&visual.mode, layout) {
             Some((rect, kind)) => el().children([orb(rect, kind, t, reduced_motion)]),
             None => el(),
         },
-        Mode::Applied(flash) => flash_view(
-            layout,
-            flash,
-            visual.entrance(t),
-            visual.entrance_opacity(t),
-            1.0,
-            reduced_motion,
-        ),
-        Mode::Rewrite(card, streaming) => rewrite_view(
-            layout,
-            card,
-            *streaming,
-            visual.entrance(t),
-            visual.entrance_opacity(t),
-            1.0,
-            t,
-            reduced_motion,
-        ),
+        Mode::Applied(flash) => flash_view(layout, flash, pose),
+        Mode::Rewrite(card, streaming) => rewrite_view(layout, card, *streaming, pose),
         Mode::Capsule {
             label,
             tone,
             has_orb,
-        } => capsule_view(
-            layout,
-            label,
-            *tone,
-            *has_orb,
-            visual.entrance(t),
-            visual.entrance_opacity(t),
-            1.0,
-            reduced_motion,
-        ),
-        Mode::Found(label) => capsule_view(
-            layout,
-            label,
-            Tone::Warm,
-            false,
-            visual.entrance(t),
-            visual.entrance_opacity(t),
-            1.0,
-            reduced_motion,
-        ),
-        Mode::Review(face) => review_view(
-            layout,
-            face,
-            visual.entrance(t),
-            visual.entrance_opacity(t),
-            1.0,
-            reduced_motion,
-        ),
+        } => capsule_view(layout, label, *tone, *has_orb, pose),
+        Mode::Found(label) => capsule_view(layout, label, Tone::Warm, false, pose),
+        Mode::Review(face) => review_view(layout, face, pose),
         Mode::Closing(closing) => closing_view(layout, closing, t, reduced_motion),
     }
 }
@@ -1124,70 +1099,42 @@ fn closing_view(layout: &Layout, closing: &Closing, t: f32, reduced_motion: bool
             );
         }
         let p = (t / FOLD).clamp(0.0, 1.0);
-        let scale = 1.0 - 0.76 * p;
-        let pop_opacity = 1.0 - p;
+        let pose = Pose {
+            scale: 1.0 - 0.76 * p,
+            pop_opacity: 1.0 - p,
+            orb_opacity: 1.0,
+            elapsed: 0.0,
+            reduced_motion,
+        };
         return match closing {
-            Closing::Applied(flash) => {
-                flash_view(layout, flash, scale, pop_opacity, 1.0, reduced_motion)
-            }
-            Closing::Review(face) => {
-                review_view(layout, face, scale, pop_opacity, 1.0, reduced_motion)
-            }
-            Closing::Rewrite(card, streaming) => rewrite_view(
-                layout,
-                card,
-                *streaming,
-                scale,
-                pop_opacity,
-                1.0,
-                0.0,
-                reduced_motion,
-            ),
+            Closing::Applied(flash) => flash_view(layout, flash, pose),
+            Closing::Review(face) => review_view(layout, face, pose),
+            Closing::Rewrite(card, streaming) => rewrite_view(layout, card, *streaming, pose),
             Closing::Capsule {
                 label,
                 tone,
                 has_orb,
-            } => capsule_view(
-                layout,
-                label,
-                *tone,
-                *has_orb,
-                scale,
-                pop_opacity,
-                1.0,
-                reduced_motion,
-            ),
+            } => capsule_view(layout, label, *tone, *has_orb, pose),
             Closing::Orb => el(),
         };
     }
     let opacity = (1.0 - t / FADE).clamp(0.0, 1.0);
+    let pose = Pose {
+        scale: 1.0,
+        pop_opacity: opacity,
+        orb_opacity: opacity,
+        elapsed: 0.0,
+        reduced_motion,
+    };
     match closing {
-        Closing::Applied(flash) => flash_view(layout, flash, 1.0, opacity, opacity, reduced_motion),
-        Closing::Review(face) => review_view(layout, face, 1.0, opacity, opacity, reduced_motion),
-        Closing::Rewrite(card, streaming) => rewrite_view(
-            layout,
-            card,
-            *streaming,
-            1.0,
-            opacity,
-            opacity,
-            0.0,
-            reduced_motion,
-        ),
+        Closing::Applied(flash) => flash_view(layout, flash, pose),
+        Closing::Review(face) => review_view(layout, face, pose),
+        Closing::Rewrite(card, streaming) => rewrite_view(layout, card, *streaming, pose),
         Closing::Capsule {
             label,
             tone,
             has_orb,
-        } => capsule_view(
-            layout,
-            label,
-            *tone,
-            *has_orb,
-            1.0,
-            opacity,
-            opacity,
-            reduced_motion,
-        ),
+        } => capsule_view(layout, label, *tone, *has_orb, pose),
         Closing::Orb => el(),
     }
 }
@@ -1205,23 +1152,14 @@ fn origin_toward(rect: ScreenRect, orb: Option<ScreenRect>, fallback_above: bool
     }
 }
 
-fn rewrite_view(
-    layout: &Layout,
-    card: &RewriteCard,
-    streaming: bool,
-    scale: f32,
-    pop_opacity: f32,
-    orb_opacity: f32,
-    elapsed: f32,
-    reduced_motion: bool,
-) -> El {
+fn rewrite_view(layout: &Layout, card: &RewriteCard, streaming: bool, pose: Pose) -> El {
     let opens_upward = layout.card.is_some_and(|rect| rect.y < layout.capsule.y);
     let card_el = layout.card.map(|rect| {
         let (ox, oy) = origin_toward(rect, layout.orb, opens_upward);
         rewrite_card::view(rect, card, streaming)
             .origin(ox, oy)
-            .scale(scale)
-            .opacity(pop_opacity)
+            .scale(pose.scale)
+            .opacity(pose.pop_opacity)
     });
     let status = match layout.orb {
         Some(rect) => {
@@ -1230,59 +1168,45 @@ fn rewrite_view(
             } else {
                 OrbKind::Steady
             };
-            orb(rect, kind, elapsed, reduced_motion).opacity(orb_opacity)
+            orb(rect, kind, pose.elapsed, pose.reduced_motion).opacity(pose.orb_opacity)
         }
         None => capsule(layout.capsule, "Rewrite", Some(Tone::Blue), false)
-            .scale(scale)
-            .opacity(pop_opacity),
+            .scale(pose.scale)
+            .opacity(pose.pop_opacity),
     };
     el().children(card_el).child(status)
 }
 
-fn capsule_view(
-    layout: &Layout,
-    label: &str,
-    tone: Tone,
-    has_orb: bool,
-    scale: f32,
-    pop_opacity: f32,
-    orb_opacity: f32,
-    reduced_motion: bool,
-) -> El {
+fn capsule_view(layout: &Layout, label: &str, tone: Tone, has_orb: bool, pose: Pose) -> El {
     let orb_rect = has_orb.then_some(layout.orb).flatten();
     let (ox, oy) = origin_toward(layout.capsule, orb_rect, false);
     el().child(
         capsule(layout.capsule, label, Some(tone), orb_rect.is_some())
             .origin(ox, oy)
-            .scale(scale)
-            .opacity(pop_opacity),
+            .scale(pose.scale)
+            .opacity(pose.pop_opacity),
     )
     .children(
-        orb_rect.map(|rect| orb(rect, OrbKind::Steady, 0.0, reduced_motion).opacity(orb_opacity)),
+        orb_rect.map(|rect| {
+            orb(rect, OrbKind::Steady, 0.0, pose.reduced_motion).opacity(pose.orb_opacity)
+        }),
     )
 }
 
 /// Review's card with the orb on its corner.
-fn review_view(
-    layout: &Layout,
-    face: &ReviewFace,
-    scale: f32,
-    pop_opacity: f32,
-    orb_opacity: f32,
-    reduced_motion: bool,
-) -> El {
+fn review_view(layout: &Layout, face: &ReviewFace, pose: Pose) -> El {
     let opens_upward = layout.card.is_some_and(|card| card.y < layout.capsule.y);
     el().children(layout.card.map(|rect| {
         let (ox, oy) = origin_toward(rect, layout.orb, opens_upward);
         review_card(rect, face, opens_upward, layout.orb.is_some())
             .origin(ox, oy)
-            .scale(scale)
-            .opacity(pop_opacity)
+            .scale(pose.scale)
+            .opacity(pose.pop_opacity)
     }))
     .children(
-        layout
-            .orb
-            .map(|rect| orb(rect, OrbKind::Steady, 0.0, reduced_motion).opacity(orb_opacity)),
+        layout.orb.map(|rect| {
+            orb(rect, OrbKind::Steady, 0.0, pose.reduced_motion).opacity(pose.orb_opacity)
+        }),
     )
 }
 
@@ -1472,14 +1396,7 @@ fn entrance_scale(t: f32) -> f32 {
 }
 
 /// The result capsule with the orb at its end, and the change card when shown.
-fn flash_view(
-    layout: &Layout,
-    flash: &Flash,
-    scale: f32,
-    pop_opacity: f32,
-    orb_opacity: f32,
-    reduced_motion: bool,
-) -> El {
+fn flash_view(layout: &Layout, flash: &Flash, pose: Pose) -> El {
     let opens_upward = layout.card.is_some_and(|card| card.y < layout.capsule.y);
     let (cap_ox, cap_oy) = origin_toward(layout.capsule, layout.orb, opens_upward);
     el().child(
@@ -1490,20 +1407,20 @@ fn flash_view(
             layout.orb.is_some(),
         )
         .origin(cap_ox, cap_oy)
-        .scale(scale)
-        .opacity(pop_opacity),
+        .scale(pose.scale)
+        .opacity(pose.pop_opacity),
     )
     .children(layout.card.map(|rect| {
         let (ox, oy) = origin_toward(rect, layout.orb, opens_upward);
         card(rect, flash)
             .origin(ox, oy)
-            .scale(scale)
-            .opacity(pop_opacity)
+            .scale(pose.scale)
+            .opacity(pose.pop_opacity)
     }))
     .children(
-        layout
-            .orb
-            .map(|rect| orb(rect, OrbKind::Steady, 0.0, reduced_motion).opacity(orb_opacity)),
+        layout.orb.map(|rect| {
+            orb(rect, OrbKind::Steady, 0.0, pose.reduced_motion).opacity(pose.orb_opacity)
+        }),
     )
 }
 
@@ -1889,7 +1806,7 @@ mod tests {
             panic!("expected closing transition");
         };
         assert!(closing.duration(moving.layout.as_ref()) < 0.25);
-        assert!(ENTRANCE < 0.25);
+        const { assert!(ENTRANCE < 0.25) };
     }
 
     #[test]
