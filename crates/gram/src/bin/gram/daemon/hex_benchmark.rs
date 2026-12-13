@@ -7,10 +7,7 @@ use gram_core::{
 use gram_spelling::SpellingCorrector;
 use serde_json::Value;
 
-use super::*;
-
-#[path = "../../../../../gram-spelling/tests/support/correction_score.rs"]
-mod correction_score;
+use super::{correction_score, *};
 
 const CORPUS: [&str; 5] = [
     include_str!("../../../../../gram-spelling/tests/fixtures/corrections/chat.json"),
