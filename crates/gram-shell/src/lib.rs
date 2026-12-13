@@ -34,8 +34,9 @@ use gram_core::{
 };
 use rune::{
     App, AppHandle, AppSpec, Color, Compositor, Cx, Display, El, KeyPolicy, OverlayHandle,
-    OverlayInput, OverlayLevel, OverlayOptions, OverlayPlacement, OverlaySpec, RunOptions, Spring,
-    TextStyle, Tx, WindowHandle, WindowSpec, color::srgb_decode, compose::Frame, el, row, text,
+    OverlayInput, OverlayLevel, OverlayOptions, OverlayPlacement, OverlaySpec, RunOptions, Shadow,
+    Spring, TextStyle, Tx, WindowHandle, WindowSpec, color::srgb_decode, compose::Frame, el, row,
+    text,
 };
 
 const NAMESPACE: &str = "gram-status";
@@ -1247,78 +1248,142 @@ enum OrbKind {
     Ready,
 }
 
-/// A 5×5 grid of square pixels forming the orb's silhouette. `2` marks the brighter core.
+/// A 5×5 pixel matrix inside the orb: `0` skips the outer corners so the grid sits inside
+/// the sphere, `1` is the subtle CRT phosphor grid, `2` is the outer tips of the Pixel Orb
+/// cross, `3` is the inner cross arms, and `4` is the bright core.
 const ORB_GRID: [[u8; 5]; 5] = [
-    [0, 0, 1, 0, 0],
-    [0, 1, 1, 1, 0],
-    [1, 1, 2, 1, 1],
-    [0, 1, 1, 1, 0],
-    [0, 0, 1, 0, 0],
+    [0, 1, 2, 1, 0],
+    [1, 1, 3, 1, 1],
+    [2, 3, 4, 3, 2],
+    [1, 1, 3, 1, 1],
+    [0, 1, 2, 1, 0],
 ];
 
 fn orb(rect: ScreenRect, kind: OrbKind, elapsed: f32, reduced_motion: bool) -> El {
     let size = rect.width as f32;
-    let cell = size / ORB_GRID.len() as f32;
-    let color = match kind {
-        OrbKind::Ready => warm(),
-        OrbKind::Busy | OrbKind::Streaming => orb_blue(),
-    };
     let glow = orb_glow(kind, elapsed, reduced_motion);
-    el().child(
-        // A translucent disc softens the orb on light fields; the light ring
-        // keeps its edge visible on dark editors.
-        el().absolute(rect.x as f32, rect.y as f32)
-            .size(size, size)
-            .radius(size / 2.0)
-            .fill(rgb(24, 26, 32, 0.30))
-            .border(1.0, rgb(245, 245, 250, 0.45)),
-    )
-    // Draw only the outside edges, so the outline does not dim the glowing cells.
-    .children(ORB_GRID.iter().enumerate().flat_map(|(row, cells)| {
-        cells.iter().enumerate().flat_map(move |(col, &mark)| {
-            let x = rect.x as f32 + col as f32 * cell;
-            let y = rect.y as f32 + row as f32 * cell;
-            let edge = 0.75;
-            let exposed = |r: isize, c: isize| {
-                r < 0 || c < 0 || r >= 5 || c >= 5 || ORB_GRID[r as usize][c as usize] == 0
-            };
-            let r = row as isize;
-            let c = col as isize;
+    let pulse = ((glow - 0.45) / 0.5).clamp(0.0, 1.0);
+    let warm_orb = matches!(kind, OrbKind::Ready);
+
+    // Integer-aligned grid inside a 20 pt orb (`3, 6, 9, 12, 15`, 2 pt cells) stays crisp at
+    // both 1× and 2× without half-pixel blur.
+    let grid_len = ORB_GRID.len() as f32;
+    let pitch = (size * 0.15).round().max(2.0);
+    let pixel = (size * 0.10).round().max(1.0);
+    let span = (grid_len - 1.0) * pitch + pixel;
+    let inset = ((size - span) / 2.0).round();
+
+    let (base_fill, body_stops, bounce_stops, halo_color) = if warm_orb {
+        (
+            rgb(112, 62, 8, 1.0),
             [
-                (exposed(r - 1, c), x, y - edge, cell, edge),
-                (exposed(r + 1, c), x, y + cell, cell, edge),
-                (exposed(r, c - 1), x - edge, y, edge, cell),
-                (exposed(r, c + 1), x + cell, y, edge, cell),
-            ]
-            .into_iter()
-            .filter(move |(visible, ..)| mark != 0 && *visible)
-            .map(|(_, x, y, width, height)| {
-                el().absolute(x, y)
-                    .size(width, height)
-                    .fill(rgb(17, 20, 28, 0.85))
-            })
-        })
-    }))
-    .children(ORB_GRID.iter().enumerate().flat_map(|(row, cells)| {
+                (0.01, rgb(255, 224, 166, 1.0)),
+                (0.49, rgb(240, 184, 96, 1.0)),
+                (0.75, rgb(176, 114, 24, 1.0)),
+                (1.0, rgb(112, 62, 8, 1.0)),
+            ],
+            [
+                (0.0, rgb(255, 226, 148, 0.90)),
+                (0.58, rgb(240, 168, 68, 0.70)),
+                (1.0, rgb(240, 168, 68, 0.0)),
+            ],
+            rgb(240, 184, 96, 0.48 + 0.24 * pulse),
+        )
+    } else {
+        (
+            rgb(9, 42, 116, 1.0),
+            [
+                (0.01, rgb(151, 216, 255, 1.0)),
+                (0.49, rgb(57, 143, 255, 1.0)),
+                (0.75, rgb(20, 64, 176, 1.0)),
+                (1.0, rgb(9, 42, 116, 1.0)),
+            ],
+            [
+                (0.0, rgb(106, 231, 255, 0.92)),
+                (0.58, rgb(59, 134, 254, 0.72)),
+                (1.0, rgb(59, 134, 254, 0.0)),
+            ],
+            rgb(87, 153, 255, 0.46 + 0.26 * pulse),
+        )
+    };
+
+    let pixels = ORB_GRID.iter().enumerate().flat_map(|(row, cells)| {
         cells.iter().enumerate().filter_map(move |(col, &mark)| {
-            if mark == 0 {
-                return None;
-            }
-            let a = if mark == 2 {
-                0.5 + 0.5 * glow
-            } else {
-                0.2 + 0.8 * glow
+            let color = match mark {
+                0 => return None,
+                1 => rgb(228, 246, 255, 0.14 + 0.10 * glow),
+                2 => rgb(228, 246, 255, 0.34 + 0.22 * glow),
+                3 => rgb(239, 252, 255, 0.72 + 0.22 * glow),
+                _ => rgb(250, 245, 235, 0.85 + 0.15 * glow),
             };
             Some(
-                el().absolute(
-                    rect.x as f32 + col as f32 * cell,
-                    rect.y as f32 + row as f32 * cell,
-                )
-                .size(cell, cell)
-                .fill(Color { a, ..color }),
+                el().absolute(inset + col as f32 * pitch, inset + row as f32 * pitch)
+                    .size(pixel, pixel)
+                    .fill(color),
             )
         })
-    }))
+    });
+
+    let radius = size / 2.0;
+    // Soft outer halo keeps the orb legible on white, black, and busy backdrops without a
+    // hard dark disc.
+    el().absolute(rect.x as f32, rect.y as f32)
+        .size(size, size)
+        .radius(radius)
+        .fill(base_fill)
+        .radial_gradient([0.41, 0.30], size * 0.82, body_stops)
+        .border(1.0, rgb(228, 246, 255, 0.72))
+        .box_shadow(Shadow {
+            x: 0.0,
+            y: -2.0,
+            blur: 3.0,
+            spread: 0.0,
+            color: rgb(8, 25, 86, 0.44),
+            inset: true,
+        })
+        .box_shadow(Shadow {
+            x: 0.0,
+            y: 0.0,
+            blur: 3.6 + 1.0 * pulse,
+            spread: 0.3 * pulse,
+            color: halo_color,
+            inset: false,
+        })
+        .box_shadow(Shadow {
+            x: 0.0,
+            y: 0.0,
+            blur: 4.0,
+            spread: 0.0,
+            color: rgb(255, 255, 255, 0.32 + 0.08 * pulse),
+            inset: false,
+        })
+        .box_shadow(Shadow {
+            x: 0.0,
+            y: 1.0,
+            blur: 3.5,
+            spread: 0.0,
+            color: rgb(8, 23, 54, 0.20),
+            inset: false,
+        })
+        .child(
+            el().size(size, size)
+                .clip_rounded(radius)
+                .child(el().size(size, size).radial_gradient(
+                    [0.58, 1.0],
+                    [size * 0.66, size * 0.38],
+                    bounce_stops,
+                ))
+                .children(pixels)
+                .child(el().size(size, size).radial_gradient(
+                    [0.37, 0.21],
+                    [size * 0.46, size * 0.30],
+                    [
+                        (0.0, rgb(255, 255, 255, 0.92)),
+                        (0.24, rgb(255, 255, 255, 0.50)),
+                        (0.83, rgb(255, 255, 255, 0.0)),
+                    ],
+                )),
+        )
 }
 
 /// The pixelated orb a frame draws, when the mode shows one: its slot and state.
@@ -1369,11 +1434,6 @@ fn blue() -> Color {
     rgb(179, 199, 230, 1.0)
 }
 
-/// Crisp ice-blue orb accent tuned to stay legible on both white and dark backgrounds.
-fn orb_blue() -> Color {
-    rgb(122, 178, 255, 1.0)
-}
-
 /// An sRGB colour, as the design values are written. Rune colours are linear light, so each
 /// channel is decoded; the raw value would draw too light.
 fn rgb(r: u8, g: u8, b: u8, a: f32) -> Color {
@@ -1422,7 +1482,6 @@ mod tests {
             [179, 199, 230],
             "blue accent"
         );
-        assert_eq!(shown(orb_blue()), [122, 178, 255], "orb accent");
     }
 
     #[test]
