@@ -6,6 +6,8 @@
 //! - Every edit is filtered through [`ProtectedText`] (URLs, code, Markdown, emails, numbers,
 //!   proper names, and user Dictionary entries) and checked against introducing new numbers,
 //!   domains, URLs, or Markdown syntax.
+//! - US/British spelling, agreement with a collective noun, deliberate repeats and chat casing
+//!   stay as written (see [`writer_forms`]).
 //! - Line breaks and paragraph structure are preserved verbatim.
 //! - Drift guards reject wrappers (`<passage>`, code fences, quotes, commentary, Q&A answers,
 //!   refusals) and drop rephrased runs while still allowing dense spelling fixes.
@@ -39,6 +41,8 @@ const SINGLE_WORD_MIN_SIMILARITY: f64 = 0.30;
 /// Maximum fraction of word tokens that may change in a passage with > 10 words when overall
 /// character similarity is low.
 const MAX_CHURN_RATIO: f64 = 0.60;
+
+mod writer_forms;
 
 /// Meta-commentary preambles that never belong in copy-edited output unless already present.
 const META_PREAMBLES: &[&str] = &[
@@ -245,6 +249,12 @@ pub fn diff_llm_corrections(
     let orig_strs: Vec<&str> = orig_tokens.iter().map(|t| t.text).collect();
     let corr_strs: Vec<&str> = corr_tokens.iter().map(|t| t.text).collect();
 
+    let ops =
+        myers_diff(&orig_strs, &corr_strs, MAX_DIFF_OPS).ok_or(CorrectionError::InvalidOutput)?;
+    // Put back the writer's own forms, then diff again. The checks below see only what is left.
+    let cleaned = writer_forms::keep_writer_forms(original, &orig_tokens, &corr_tokens, &ops);
+    let corr_tokens = tokenize(&cleaned);
+    let corr_strs: Vec<&str> = corr_tokens.iter().map(|t| t.text).collect();
     let ops =
         myers_diff(&orig_strs, &corr_strs, MAX_DIFF_OPS).ok_or(CorrectionError::InvalidOutput)?;
 

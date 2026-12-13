@@ -211,3 +211,33 @@ the Correction engine and, for the Rewrite provider tier, to the provider, model
 and endpoint. Each of them has its own 30 seconds. If you change to another one,
 it does not wait. If you change back before the 30 seconds end, gram still
 waits.
+
+### What LLM Corrections leave as written
+
+A model often changes text that is already right. gram puts these changes back
+before Fix, Review or Always-on sees them. A real fix in the same sentence still
+applies. The rules cover the Local LLM and Rewrite provider tiers. They have no
+setting, and they do not change the Fast engine.
+
+| Kept as written | Example | Still corrected |
+| --- | --- | --- |
+| US or British spelling, in both directions | `colour` and `color`, `organise` and `organize` | `humourous` → `humorous`, `surprize` → `surprise` |
+| Singular or plural agreement after a collective noun, in both directions | `The team are ready` and `The team is ready` | `The team members is` → `are`, `Each team are` → `is` |
+| A word repeated on purpose | `I know that that is true`, `very very good` | `the the` → `the`, `It is is` → `It is` |
+| Lower case in chat | `lol that was fun`, `ok cool` | `i think we should go` → `I think we should go` |
+
+* **Spelling** uses a fixed list of word pairs and endings. A pair that is also a
+  common mix-up, such as `check` and `cheque`, stays as written.
+* **Collective nouns** come from a fixed list (`team`, `staff`, `family` and
+  others). The noun must be the subject, so `The members of the team is` is still
+  corrected. `its` and `their` stay too when they follow such a subject. Names of
+  groups, such as a company or a sports club, are not covered.
+* **Repeats** come from a fixed list (`that`, `had`, `very`, `really` and others).
+  Any other doubled word counts as a typing slip. gram therefore also keeps an
+  accidental `that that`.
+* **Chat casing** covers a line that has no capital letters and at least one
+  informal word, such as `lol`, `ok` or `btw`. The whole line keeps its lower
+  case, including `i`. In any other line, only the informal word itself keeps its
+  lower case.
+
+The rules are in `crates/gram-core/src/llm_correction/writer_forms.rs`.
