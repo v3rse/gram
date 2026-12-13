@@ -53,7 +53,7 @@ These are the words gram shows. They come from the code, so a different text is 
 | Fix, with typos | The busy orb, then a capsule: `2 fixed · Ctrl+Z undo` |
 | Fix, no typos | `Nothing to fix` |
 | `Ctrl+Z` while the capsule says `Ctrl+Z undo` | The original text is back in one step |
-| Review | A card at the field with `from → to`, one dot per step, and the keys. The capsule says `Review 1/2` |
+| Review | A card at the field with `Review 1/2` and the orb on its corner, `from → to`, one dot per step, and the keys |
 | Always-on, after a typing pause | A capsule: `2 to fix · Super+.`. The text does not change |
 | Fix in a blocked app (KeePassXC) | `off in KeePassXC` |
 | Fix in a password field | Nothing. The log gets a `refused flow=fix kind=password` line |
@@ -187,7 +187,7 @@ Do the steps below in each app. Start each app after gram is running. Use a fres
 
 **C. Review keeps focus.**
 1. Clear the field. Type **S1**.
-2. Press `Super+Shift+.`. A card opens with the first change. The capsule says `Review 1/2`.
+2. Press `Super+Shift+.`. A card opens with `Review 1/2`, the orb on its corner, and the first change.
 3. Press `Enter` to accept the first change. Press `Shift+Enter` to skip the second.
 4. Pass: the first change is in the field and the second is not. The capsule says `1 fixed · 1 skipped · Ctrl+Z undo`. Type a letter: it goes into the field, so focus never left the app.
 5. Do it once more and press `Esc` at the first step. Pass: the card closes and nothing changes.
@@ -299,9 +299,9 @@ Fail: text left partly restored, or a capsule other than the expected one. If it
 ### 2.3 Orb and capsule on real white and black fields (GRAM-75)
 
 1. Open `#white`. Type **S1** and press `Super+.`.
-2. Watch the busy orb and the capsule. Pass: the orb's dark outline is clearly visible on white, and the capsule edge is clearly visible.
-3. Open `#black` and do the same. Pass: the orb's light ring remains visible, and the capsule edges are not faint.
-4. On both pages, with Always-on on, type **S2** and pause. Pass: the `2 to fix` capsule is easy to read on both.
+2. Watch the busy orb and the capsule. Pass: the luminous pixel orb with its soft halo has no hard dark disc on white, stays attached at the end of the result capsule, and the capsule edge is clearly visible.
+3. Open `#black` and do the same. Pass: the orb and its halo remain clearly visible on black, the orb stays attached at the end of the result capsule, and the capsule edges are not faint.
+4. On both pages, with Always-on on, type **S2** and pause. Pass: the `2 to fix` capsule shows its count at once without an orb and is easy to read on both.
 
 - [ ] **2.3** Readable on white and on black.
 
@@ -383,7 +383,7 @@ Run this from the repository root. It shows the status states on a pure white, t
 cargo run -p gram-shell --example surfaces -- fixtures
 ```
 
-- [ ] **4.1 Fixtures.** Each state reads clearly on both backdrops. The orb's light ring is visible on black.
+- [ ] **4.1 Fixtures.** Each state reads clearly on both backdrops: the luminous pixel orb and its soft halo show no hard dark disc on white and stay visible on black, the orb sits at the end of the `applied` result capsule and on the corner of the `review` card, and `ready` (Always-on `2 to fix`) shows its count at once with no orb.
 
 Run it again with reduced motion:
 
@@ -391,7 +391,7 @@ Run it again with reduced motion:
 GRAM_REDUCED_MOTION=1 cargo run -p gram-shell --example surfaces -- fixtures
 ```
 
-- [ ] **4.2 Reduced motion, fixtures.** The orb holds still. Capsules and cards open at full size and close without a fade.
+- [ ] **4.2 Reduced motion, fixtures.** The orb holds still without pulsing. Capsules and cards open at full size and close at once without growing, folding, or fading.
 
 Now check the installed daemon with reduced motion. This sets the variable for your user services until you remove it:
 

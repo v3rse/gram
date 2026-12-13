@@ -1258,10 +1258,10 @@ fn card_of(state: &SurfaceState) -> Option<gram_core::ChangeCard> {
 fn the_card_opens_from_the_capsule_away_from_the_field_and_is_right_aligned() {
     use gram_core::platform::FieldGeometry;
 
-    // The field is 20 px high. Room below: the capsule sits at 152..174 and the
-    // card hangs 4 px under it. Room above: the capsule sits at 226..248 and the
-    // card ends 4 px over it. One row is 24 px plus 8 px padding on each side.
-    for (field_y, card_y) in [(130.0, 178.0), (250.0, 182.0)] {
+    // The field is 20 px high, and the Applied capsule has an attached orb (4 px field
+    // gap for its halo): below uses capsule 154..176 with card at 180, above uses 224..246
+    // with card ending 4 px over it at 220 (top 180). One row is 24 px plus 8 px padding.
+    for (field_y, card_y) in [(130.0, 180.0), (250.0, 180.0)] {
         let bounds = rect(140.0, field_y, 220.0, 20.0);
         let field = field_with(
             FieldGeometry {
@@ -1326,7 +1326,8 @@ fn the_card_lists_every_change_that_fits() {
 
 #[test]
 fn the_card_lists_fewer_changes_when_the_room_is_short() {
-    // 112 px beyond the card gap: room for four 24 px lines and padding.
+    // 110 px beyond the card gap (with the orb capsule's 4 px field gap): room for three
+    // 24 px lines and padding (2 changes plus "+6 more").
     use gram_core::platform::FieldGeometry;
     let bounds = rect(40.0, 100.0, 900.0, 20.0);
     let field = field_with(
@@ -1340,7 +1341,7 @@ fn the_card_lists_fewer_changes_when_the_room_is_short() {
         MANY_CHANGES,
     );
     let card = card_of(&applied_for(field, many(8))).expect("a card");
-    assert_eq!((card.rows, card.more), (3, 5));
+    assert_eq!((card.rows, card.more), (2, 6));
     assert!(card.rect.bottom() <= 260.0, "{card:?}");
 }
 

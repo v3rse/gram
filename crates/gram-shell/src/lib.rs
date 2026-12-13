@@ -29,25 +29,26 @@ use std::{
 };
 
 use gram_core::{
-    ChangeCard, Notice, ReviewCard, ReviewMark, RewriteCard, SurfaceFrame, SurfacePlacement,
-    SurfaceState, platform::ScreenRect,
+    ChangeCard, Notice, ORB_HALO, ReviewCard, ReviewMark, RewriteCard, SurfaceFrame,
+    SurfacePlacement, SurfaceState, platform::ScreenRect,
 };
 use rune::{
     App, AppHandle, AppSpec, Color, Compositor, Cx, Display, El, KeyPolicy, OverlayHandle,
-    OverlayInput, OverlayLevel, OverlayOptions, OverlayPlacement, OverlaySpec, RunOptions, Spring,
-    TextStyle, Tx, WindowHandle, WindowSpec, color::srgb_decode, compose::Frame, el, row, text,
+    OverlayInput, OverlayLevel, OverlayOptions, OverlayPlacement, OverlaySpec, RunOptions, Shadow,
+    Spring, TextStyle, Tx, WindowHandle, WindowSpec, color::srgb_decode, compose::Frame, el, row,
+    text,
 };
 
 const NAMESPACE: &str = "gram-status";
 /// The Wayland app id: it matches `gram.desktop`, so the launcher icon and window rules apply.
 const APP_ID: &str = "gram";
 const FRAME: Duration = Duration::from_millis(16);
-const ENTRANCE: f32 = 0.30;
+const ENTRANCE: f32 = 0.16;
+const FOLD: f32 = 0.10;
+const ORB_FADE: f32 = 0.08;
 const FADE: f32 = 0.11;
 const KEEP_WARM: Duration = Duration::from_secs(5 * 60);
-/// How long the ready orb pulses before it hands off to the capsule.
-const PULSE: f32 = 0.9;
-/// The orb's glow when motion is reduced.
+/// The orb's glow when motion is reduced or resting on an open pop-up.
 const STEADY_GLOW: f32 = 0.7;
 
 static OPEN_SETTINGS: Mutex<Option<bool>> = Mutex::new(None);
@@ -269,9 +270,10 @@ impl Shell {
             }
             SurfaceState::Review { placement, card } => {
                 let label = platform::surface_label(state).unwrap();
+                let face = ReviewFace::new(label, card, *placement);
                 (
-                    placement.with_capsule_width(label_width(&label)),
-                    Mode::Review(Box::new(ReviewFace::new(label, card))),
+                    card_orb_placement(*placement, face.rect),
+                    Mode::Review(Box::new(face)),
                 )
             }
             SurfaceState::Rewrite {
@@ -279,17 +281,24 @@ impl Shell {
                 card,
                 streaming,
             } => {
-                let mut placement = *placement;
-                if !streaming {
-                    placement.orb = None;
-                }
-                (placement, Mode::Rewrite(Box::new(card.clone()), *streaming))
+                let mut card = card.clone();
+                card.rect = rewrite_card_rect(*placement, card.rect);
+                (
+                    card_orb_placement(*placement, card.rect),
+                    Mode::Rewrite(Box::new(card), *streaming),
+                )
             }
             SurfaceState::Rewritten { placement, .. } => {
                 let label = platform::surface_capsule_label(state).unwrap();
+                let placed = outcome_placement(state).unwrap_or(*placement);
+                let has_orb = placed.orb.is_some();
                 (
-                    outcome_placement(state).unwrap_or(*placement),
-                    Mode::Capsule(label, Tone::Notice),
+                    placed,
+                    Mode::Capsule {
+                        label,
+                        tone: Tone::Notice,
+                        has_orb,
+                    },
                 )
             }
             SurfaceState::Error { .. } | SurfaceState::Notice { .. } => {
@@ -314,7 +323,11 @@ impl Shell {
                     } => Tone::Plain,
                     _ => Tone::Notice,
                 };
-                let mode = Mode::Capsule(label, tone);
+                let mode = Mode::Capsule {
+                    label,
+                    tone,
+                    has_orb: false,
+                };
                 (placement, mode)
             }
             SurfaceState::ToFix {
@@ -323,7 +336,10 @@ impl Shell {
             } => {
                 let label = platform::surface_label(state).unwrap();
                 (
-                    placement.with_capsule_width(label_width(&label)),
+                    SurfacePlacement {
+                        orb: None,
+                        ..placement.with_capsule_width(label_width(&label))
+                    },
                     Mode::Found(label),
                 )
             }
@@ -346,9 +362,20 @@ impl Shell {
             _ => None,
         };
         let backdrop = *self.backdrop.lock().unwrap();
-        let (canvas, layout) = Layout::from_placement_at(placement, origin, card, backdrop);
+        let halo = if backdrop.is_some() || placement.orb.is_none() {
+            Halo::None
+        } else if matches!(mode, Mode::Busy) {
+            Halo::Busy
+        } else {
+            Halo::Full
+        };
+        let (canvas, layout) =
+            Layout::from_placement_at_with_halo(placement, origin, card, backdrop, halo);
         self.overlay.set_placement(Some(canvas));
         self.overlay.update(move |visual, tx| {
+            // Drive all surface open/close timing explicitly so Rune never stacks its
+            // default 200 ms fade or layout spring on top of gram's < 250 ms curves.
+            tx.instant();
             visual.refresh_platform_state();
             visual.layout = Some(layout);
             if visual.show(outcome, mode) {
@@ -370,7 +397,8 @@ impl Shell {
             width: rect.width as f32,
             height: rect.height as f32,
         }));
-        self.overlay.update(move |visual, _| {
+        self.overlay.update(move |visual, tx| {
+            tx.instant();
             visual.refresh_platform_state();
             visual.backdrop = Some((rect.width as f32, rect.height as f32, white));
             visual.set_mode(Mode::Blank);
@@ -393,21 +421,19 @@ impl Shell {
     }
 }
 
-/// Where an Apply or a finished Rewrite is drawn: the capsule widened to fit its label,
-/// and no orb once a Rewrite is done. [`Shell::present`] draws this, and the live
-/// placement check reads it to know the layer's size. `None` for other states, or without
-/// a placement.
+/// Where an Apply or a finished Rewrite is drawn: widened to fit its label, shifted left and
+/// spaced vertically from the field so its half-outside trailing orb and soft halo stay inside
+/// limits and clear of the field. [`Shell::present`] draws this, and the live placement check
+/// reads it to know the layer's size. `None` for other states, or without a placement.
 pub fn outcome_placement(state: &SurfaceState) -> Option<SurfacePlacement> {
     let placement = match state {
         SurfaceState::Applied { placement, .. } => (*placement)?,
-        SurfaceState::Rewritten { placement, .. } => SurfacePlacement {
-            orb: None,
-            ..*placement
-        },
+        SurfaceState::Rewritten { placement, .. } => *placement,
         _ => return None,
     };
     // The undo cue and the partial-field note outgrow the default capsule.
-    Some(placement.with_capsule_width(label_width(&platform::surface_capsule_label(state)?)))
+    let label = platform::surface_capsule_label(state)?;
+    Some(placement.with_orb_capsule_width(capsule_width(&label, placement.orb.is_some())))
 }
 
 /// Use the placement gram already has, or the bottom of the primary display
@@ -451,15 +477,29 @@ fn display_at(origins: &[[f64; 2]], area: ScreenRect) -> Option<usize> {
     platform::display_at(origins, area)
 }
 
-/// Rough width of a capsule label at 11 px, plus the dot and padding.
+/// Rough width of a capsule label at 11 px, plus the dot (or trailing orb) and padding.
+fn capsule_width(label: &str, has_orb: bool) -> f64 {
+    let extra = if has_orb { 44.0 } else { 34.0 };
+    label.chars().count() as f64 * 6.2 + extra
+}
+
 fn label_width(label: &str) -> f64 {
-    label.chars().count() as f64 * 6.2 + 34.0
+    capsule_width(label, false)
 }
 
 struct Layout {
     capsule: ScreenRect,
     orb: Option<ScreenRect>,
     card: Option<ScreenRect>,
+}
+
+#[derive(Clone, Copy)]
+enum Halo {
+    None,
+    /// Standalone Busy orb sits 2 px from the field, so the field side keeps a 1 px pad.
+    Busy,
+    /// Attached-orb surfaces keep >= `ORB_HALO` field clearance and pad all four sides.
+    Full,
 }
 
 impl Layout {
@@ -479,29 +519,79 @@ impl Layout {
     }
 
     /// The canvas relative to `origin` (work-area origin on Wayland; full screen origin on macOS).
+    #[cfg_attr(not(test), allow(dead_code))]
     fn from_placement_at(
         placement: SurfacePlacement,
         origin: (f64, f64),
         card: Option<ScreenRect>,
         backdrop: Option<ScreenRect>,
     ) -> (OverlayPlacement, Self) {
+        Self::from_placement_at_with_halo(placement, origin, card, backdrop, Halo::None)
+    }
+
+    fn from_placement_at_with_halo(
+        placement: SurfacePlacement,
+        origin: (f64, f64),
+        card: Option<ScreenRect>,
+        backdrop: Option<ScreenRect>,
+        halo: Halo,
+    ) -> (OverlayPlacement, Self) {
         let capsule = placement.capsule;
         let orb = placement.orb.unwrap_or(capsule);
+        let orb_bounds =
+            if let (Some(orb_rect), true) = (placement.orb, !matches!(halo, Halo::None)) {
+                let pad = ORB_HALO;
+                let (top_pad, bottom_pad) = match halo {
+                    Halo::Full => (pad, pad),
+                    Halo::Busy => {
+                        let toward_field = 1.0;
+                        if placement.card_slot.above {
+                            (pad, toward_field)
+                        } else {
+                            (toward_field, pad)
+                        }
+                    }
+                    Halo::None => unreachable!(),
+                };
+                let work = placement.work_area;
+                let x = (orb_rect.x - pad).max(work.x);
+                let y = (orb_rect.y - top_pad).max(work.y);
+                let right = (orb_rect.right() + pad).min(work.right());
+                let bottom = (orb_rect.bottom() + bottom_pad).min(work.bottom());
+                ScreenRect {
+                    x,
+                    y,
+                    width: (right - x).max(0.0),
+                    height: (bottom - y).max(0.0),
+                }
+            } else {
+                orb
+            };
         let card_bounds = card.unwrap_or(capsule);
         let under = backdrop.unwrap_or(capsule);
         // Layer-shell margins are whole logical pixels, and at fractional scale
         // placements are not. Round the canvas outwards so it always covers them.
-        let x = capsule.x.min(orb.x).min(card_bounds.x).min(under.x).floor();
-        let y = capsule.y.min(orb.y).min(card_bounds.y).min(under.y).floor();
+        let x = capsule
+            .x
+            .min(orb_bounds.x)
+            .min(card_bounds.x)
+            .min(under.x)
+            .floor();
+        let y = capsule
+            .y
+            .min(orb_bounds.y)
+            .min(card_bounds.y)
+            .min(under.y)
+            .floor();
         let right = capsule
             .right()
-            .max(orb.right())
+            .max(orb_bounds.right())
             .max(card_bounds.right())
             .max(under.right())
             .ceil();
         let bottom = capsule
             .bottom()
-            .max(orb.bottom())
+            .max(orb_bounds.bottom())
             .max(card_bounds.bottom())
             .max(under.bottom())
             .ceil();
@@ -584,7 +674,7 @@ struct ReviewFace {
 }
 
 impl ReviewFace {
-    fn new(label: String, card: &ReviewCard) -> Self {
+    fn new(label: String, card: &ReviewCard, placement: SurfacePlacement) -> Self {
         let keys = &card.keys;
         let accept = platform::format_key_hint(&keys.accept);
         let skip = platform::format_key_hint(&keys.skip);
@@ -598,7 +688,7 @@ impl ReviewFace {
         Self {
             frame: card.frame,
             label,
-            rect: card.rect,
+            rect: review_card_rect(placement, card.rect),
             from: card.from.clone(),
             to: card.to.clone(),
             before: card.context.before.clone(),
@@ -610,6 +700,84 @@ impl ReviewFace {
     }
 }
 
+fn review_card_rect(placement: SurfacePlacement, raw: ScreenRect) -> ScreenRect {
+    const HEIGHT: f64 = 114.0;
+    let above = raw.y < placement.capsule.y;
+    let y = if above {
+        placement.capsule.bottom() - HEIGHT
+    } else {
+        placement.capsule.y
+    };
+    ScreenRect {
+        x: raw.x,
+        y,
+        width: raw.width,
+        height: HEIGHT,
+    }
+}
+
+fn rewrite_card_rect(placement: SurfacePlacement, raw: ScreenRect) -> ScreenRect {
+    if placement.card_slot.above {
+        let height = (placement.capsule.bottom() - raw.y).max(raw.height);
+        ScreenRect { height, ..raw }
+    } else {
+        let height = (raw.bottom() - placement.capsule.y).max(raw.height);
+        ScreenRect {
+            y: placement.capsule.y,
+            height,
+            ..raw
+        }
+    }
+}
+
+/// Place the orb with its centre on `card.right()`, just below the top corner (or above the
+/// bottom corner when the card opens upward), keeping both orb and halo clear of the field.
+fn card_orb_placement(mut placement: SurfacePlacement, card: ScreenRect) -> SurfacePlacement {
+    const ORB_INSET_Y: f64 = 4.0;
+    if let Some(orb) = &mut placement.orb {
+        let above = placement.card_slot.above;
+        orb.x = card.right() - orb.width / 2.0;
+        orb.y = if above {
+            card.bottom() - orb.height - ORB_INSET_Y
+        } else {
+            card.y + ORB_INSET_Y
+        };
+    }
+    placement
+}
+
+/// A surface folding back into the orb before the orb fades out, or fading out alone.
+enum Closing {
+    Applied(Box<Flash>),
+    Review(Box<ReviewFace>),
+    Rewrite(Box<RewriteCard>, bool),
+    Capsule {
+        label: String,
+        tone: Tone,
+        has_orb: bool,
+    },
+    Orb,
+}
+
+impl Closing {
+    fn has_orb(&self, layout: Option<&Layout>) -> bool {
+        let slot = layout.is_some_and(|l| l.orb.is_some());
+        match self {
+            Self::Applied(_) | Self::Review(_) | Self::Rewrite(..) => slot,
+            Self::Capsule { has_orb, .. } => *has_orb && slot,
+            Self::Orb => false,
+        }
+    }
+
+    fn duration(&self, layout: Option<&Layout>) -> f32 {
+        match self {
+            Self::Orb => ORB_FADE,
+            _ if self.has_orb(layout) => FOLD + ORB_FADE,
+            _ => FADE,
+        }
+    }
+}
+
 #[derive(Default)]
 enum Mode {
     #[default]
@@ -617,14 +785,16 @@ enum Mode {
     Busy,
     Applied(Box<Flash>),
     Rewrite(Box<RewriteCard>, bool),
-    Fading(Box<Flash>),
-    /// Review's capsule and card.
+    /// Review's card with the orb on its corner.
     Review(Box<ReviewFace>),
-    FadingReview(Box<ReviewFace>),
-    /// A notice or error capsule, without a change list.
-    Capsule(String, Tone),
-    /// A capsule on its way out.
-    FadingCapsule(String, Tone),
+    /// A notice, error, or Rewritten result capsule.
+    Capsule {
+        label: String,
+        tone: Tone,
+        has_orb: bool,
+    },
+    /// A surface folding back into the orb (then fading the orb) or fading out.
+    Closing(Closing),
     /// Always-on found Corrections: one warm pulse, then the capsule.
     Found(String),
 }
@@ -653,8 +823,6 @@ struct Visual {
 enum Pace {
     /// Draw the next frame.
     Animate,
-    /// Nothing changes for this many seconds.
-    Wait(f32),
     /// Nothing changes until the next state.
     Rest,
 }
@@ -683,8 +851,15 @@ impl Visual {
         }
     }
 
-    /// The card now in `mode`, unless it was already reported.
+    /// The card now in `mode`, unless it was already reported or is still invisible on its
+    /// first entrance frame.
     fn unreported(&self) -> Option<SurfaceFrame> {
+        if !self.reduced_motion
+            && matches!(self.mode, Mode::Review(_) | Mode::Rewrite(..))
+            && self.entrance_opacity(self.elapsed) <= 0.0
+        {
+            return None;
+        }
         self.on_drawn
             .as_ref()
             .and(self.current_frame())
@@ -727,53 +902,20 @@ impl Compositor<Visual> for DrawRenderer {
 }
 
 impl Visual {
-    /// When the capsule has finished its entrance. A field too narrow for the orb
-    /// skips the pulse.
-    fn found_settled(&self) -> f32 {
-        self.pulse() + ENTRANCE
-    }
-
-    fn pulse(&self) -> f32 {
-        if self
-            .layout
-            .as_ref()
-            .is_some_and(|layout| layout.orb.is_some())
-        {
-            PULSE
-        } else {
-            0.0
-        }
-    }
-
-    /// Whether the last drawn frame showed the `Found` capsule, or only the pulse.
-    /// Uses the same `elapsed` that `view` draws from, so a late frame can't make
-    /// dismissal fade in a capsule that never reached the screen. Once the capsule
-    /// settles, `animate` stops updating `elapsed` at a value past the pulse.
-    fn capsule_showing(&self) -> bool {
-        self.started.is_some() && self.elapsed >= self.pulse()
-    }
-
     /// How to continue `seconds` after the mode started, for a surface that is not
     /// fading or gone. With reduced motion only a change of what is shown needs a frame.
-    fn pace(&self, seconds: f32) -> Pace {
+    fn pace(&self, _seconds: f32) -> Pace {
         match self.mode {
-            Mode::Applied(_) | Mode::Capsule(..) | Mode::Review(_) | Mode::Rewrite(_, false)
+            Mode::Applied(_)
+            | Mode::Capsule { .. }
+            | Mode::Found(_)
+            | Mode::Review(_)
+            | Mode::Rewrite(_, false)
                 if self.reduced_motion || self.elapsed >= ENTRANCE =>
             {
                 Pace::Rest
             }
             Mode::Busy | Mode::Rewrite(_, true) if self.reduced_motion => Pace::Rest,
-            // The one change left is the ready orb handing off to the capsule.
-            Mode::Found(_) if self.reduced_motion => {
-                if self.elapsed >= self.pulse() {
-                    Pace::Rest
-                } else if seconds < self.pulse() {
-                    Pace::Wait(self.pulse() - seconds)
-                } else {
-                    Pace::Animate
-                }
-            }
-            Mode::Found(_) if self.elapsed >= self.found_settled() => Pace::Rest,
             _ => Pace::Animate,
         }
     }
@@ -787,6 +929,15 @@ impl Visual {
         }
     }
 
+    /// The opacity of an opening capsule or card `t` seconds into its entrance.
+    fn entrance_opacity(&self, t: f32) -> f32 {
+        if self.reduced_motion {
+            1.0
+        } else {
+            (t / 0.06).clamp(0.0, 1.0)
+        }
+    }
+
     /// Put `mode` on screen. Returns true when it opens anew and needs frames.
     fn show(&mut self, outcome: Option<Instant>, mode: Mode) -> bool {
         let same_outcome = outcome.is_some() && self.outcome == outcome;
@@ -797,7 +948,7 @@ impl Visual {
             // The next Review step swaps the card's text without opening it again.
             (Mode::Review(shown), Mode::Review(next)) => *shown = next,
             // The undo cue joins or leaves the capsule already there.
-            (shown @ (Mode::Applied(_) | Mode::Capsule(..)), next) if same_outcome => {
+            (shown @ (Mode::Applied(_) | Mode::Capsule { .. }), next) if same_outcome => {
                 *shown = next;
             }
             (_, mode) => {
@@ -823,6 +974,7 @@ impl Visual {
         let Some(wake) = self.leave() else {
             return false;
         };
+        tx.instant();
         tx.wake_after(wake);
         true
     }
@@ -830,33 +982,57 @@ impl Visual {
     /// Take the visible surface away. Returns when to wake next, or `None` if nothing
     /// was on screen.
     fn leave(&mut self) -> Option<Duration> {
+        let has_orb = self.layout.as_ref().is_some_and(|l| l.orb.is_some());
         let wake = match std::mem::take(&mut self.mode) {
-            // Reduced motion: no fade, the capsule and card go at once.
-            Mode::Applied(_) | Mode::Review(_) | Mode::Capsule(..) | Mode::Found(_)
+            // Reduced motion: no fold or fade, the surface and orb go at once.
+            Mode::Applied(_)
+            | Mode::Review(_)
+            | Mode::Rewrite(..)
+            | Mode::Capsule { .. }
+            | Mode::Busy
+            | Mode::Found(_)
                 if self.reduced_motion =>
             {
                 self.set_mode(Mode::Blank);
                 KEEP_WARM
             }
             Mode::Applied(flash) => {
-                self.set_mode(Mode::Fading(flash));
+                self.set_mode(Mode::Closing(Closing::Applied(flash)));
                 FRAME
             }
             Mode::Review(face) => {
-                self.set_mode(Mode::FadingReview(face));
+                self.set_mode(Mode::Closing(Closing::Review(face)));
                 FRAME
             }
-            Mode::Capsule(label, tone) => {
-                self.set_mode(Mode::FadingCapsule(label, tone));
+            Mode::Rewrite(card, streaming) => {
+                self.set_mode(Mode::Closing(Closing::Rewrite(card, streaming)));
                 FRAME
             }
-            Mode::Found(label) if self.capsule_showing() => {
-                self.set_mode(Mode::FadingCapsule(label, Tone::Warm));
+            Mode::Capsule {
+                label,
+                tone,
+                has_orb,
+            } => {
+                self.set_mode(Mode::Closing(Closing::Capsule {
+                    label,
+                    tone,
+                    has_orb,
+                }));
                 FRAME
             }
-            // No capsule has appeared during the pulse, so clear the orb directly
-            // instead of fading in a capsule that was never seen.
-            Mode::Busy | Mode::Found(_) | Mode::Rewrite(..) => {
+            Mode::Found(label) => {
+                self.set_mode(Mode::Closing(Closing::Capsule {
+                    label,
+                    tone: Tone::Warm,
+                    has_orb: false,
+                }));
+                FRAME
+            }
+            Mode::Busy if has_orb => {
+                self.set_mode(Mode::Closing(Closing::Orb));
+                FRAME
+            }
+            Mode::Busy => {
                 self.set_mode(Mode::Blank);
                 KEEP_WARM
             }
@@ -873,9 +1049,10 @@ fn animate(visual: &mut Visual, _: f64, tx: &mut Tx) -> bool {
     let Some(started) = visual.started else {
         return false;
     };
+    tx.instant();
     let elapsed = started.elapsed();
     let seconds = elapsed.as_secs_f32();
-    match visual.mode {
+    match &visual.mode {
         Mode::Blank if elapsed >= KEEP_WARM => {
             if let Some(overlay) = visual.overlay.upgrade() {
                 overlay.hide();
@@ -887,7 +1064,7 @@ fn animate(visual: &mut Visual, _: f64, tx: &mut Tx) -> bool {
             tx.wake_after(KEEP_WARM - elapsed);
             false
         }
-        Mode::Fading(..) | Mode::FadingCapsule(..) | Mode::FadingReview(..) if seconds >= FADE => {
+        Mode::Closing(closing) if seconds >= closing.duration(visual.layout.as_ref()) => {
             // Keep the transparent layer mapped, including its swapchain, until idle.
             visual.set_mode(Mode::Blank);
             tx.wake_after(KEEP_WARM);
@@ -898,10 +1075,6 @@ fn animate(visual: &mut Visual, _: f64, tx: &mut Tx) -> bool {
                 visual.elapsed = seconds;
                 tx.wake_after(FRAME);
                 true
-            }
-            Pace::Wait(rest) => {
-                tx.wake_after(Duration::from_secs_f32(rest));
-                false
             }
             Pace::Rest => false,
         },
@@ -930,84 +1103,238 @@ fn view(visual: &Visual, cx: &mut Cx<Visual>) -> El {
 }
 
 /// What gram draws for the mode on screen.
+#[derive(Clone, Copy)]
+struct Pose {
+    scale: f32,
+    pop_opacity: f32,
+    orb_opacity: f32,
+    elapsed: f32,
+    reduced_motion: bool,
+}
+
 fn surfaces(visual: &Visual, reduced_motion: bool) -> El {
     let Some(layout) = &visual.layout else {
         return el();
     };
-    let pulse = visual.pulse();
+    let t = visual.elapsed;
+    let pose = Pose {
+        scale: visual.entrance(t),
+        pop_opacity: visual.entrance_opacity(t),
+        orb_opacity: 1.0,
+        elapsed: t,
+        reduced_motion,
+    };
     match &visual.mode {
         Mode::Blank => el(),
-        Mode::Busy => match orb_frame(&visual.mode, layout, visual.elapsed, pulse) {
-            Some((rect, kind)) => el().children([orb(rect, kind, visual.elapsed, reduced_motion)]),
+        Mode::Busy => match orb_frame(&visual.mode, layout) {
+            Some((rect, kind)) => el().children([orb(rect, kind, t, reduced_motion)]),
             None => el(),
         },
-        Mode::Applied(flash) => flash_view(layout, flash, visual.entrance(visual.elapsed), 1.0),
-        Mode::Rewrite(card, streaming) => {
-            let status = match orb_frame(&visual.mode, layout, visual.elapsed, pulse) {
-                Some((rect, kind)) => orb(rect, kind, visual.elapsed, reduced_motion),
-                None => capsule(layout.capsule, "Rewrite", Some(Tone::Blue)),
-            };
-            let opens_upward = layout.card.is_some_and(|rect| rect.y < layout.capsule.y);
-            el().child(status).children(layout.card.map(|rect| {
-                rewrite_card::view(rect, card, *streaming)
-                    .origin(1.0, if opens_upward { 1.0 } else { 0.0 })
-                    .scale(visual.entrance(visual.elapsed))
-            }))
-        }
-        Mode::Capsule(label, tone) => el().child(
-            capsule(layout.capsule, label, Some(*tone)).scale(visual.entrance(visual.elapsed)),
-        ),
-        Mode::Found(label) => {
-            let t = visual.elapsed;
-            if let Some((rect, kind)) = orb_frame(&visual.mode, layout, t, pulse) {
-                // The warm orb pulses once before handing off to the capsule.
-                return el().children([orb(rect, kind, t, reduced_motion)]);
-            }
-            el().child(
-                capsule(layout.capsule, label, Some(Tone::Warm)).scale(visual.entrance(t - pulse)),
-            )
-        }
-        Mode::FadingCapsule(label, tone) => el().child(
-            capsule(layout.capsule, label, Some(*tone)).opacity(1.0 - visual.elapsed / FADE),
-        ),
-        Mode::Fading(flash) => flash_view(layout, flash, 1.0, 1.0 - visual.elapsed / FADE),
-        Mode::Review(face) => review_view(layout, face, visual.entrance(visual.elapsed), 1.0),
-        Mode::FadingReview(face) => review_view(layout, face, 1.0, 1.0 - visual.elapsed / FADE),
+        Mode::Applied(flash) => flash_view(layout, flash, pose),
+        Mode::Rewrite(card, streaming) => rewrite_view(layout, card, *streaming, pose),
+        Mode::Capsule {
+            label,
+            tone,
+            has_orb,
+        } => capsule_view(layout, label, *tone, *has_orb, pose),
+        Mode::Found(label) => capsule_view(layout, label, Tone::Warm, false, pose),
+        Mode::Review(face) => review_view(layout, face, pose),
+        Mode::Closing(closing) => closing_view(layout, closing, t, reduced_motion),
     }
 }
 
-/// Review's capsule, and the card that opens from it on the same side.
-fn review_view(layout: &Layout, face: &ReviewFace, scale: f32, opacity: f32) -> El {
-    let opens_upward = layout.card.is_some_and(|card| card.y < layout.capsule.y);
-    el().child(
-        capsule(layout.capsule, &face.label, Some(Tone::Warm))
-            .scale(scale)
-            .opacity(opacity),
-    )
-    .children(layout.card.map(|rect| {
-        review_card(rect, face)
-            .origin(1.0, if opens_upward { 1.0 } else { 0.0 })
-            .scale(scale)
-            .opacity(opacity)
-    }))
+fn closing_view(layout: &Layout, closing: &Closing, t: f32, reduced_motion: bool) -> El {
+    if matches!(closing, Closing::Orb) {
+        let Some(rect) = layout.orb else {
+            return el();
+        };
+        let p = (t / ORB_FADE).clamp(0.0, 1.0);
+        return el().child(
+            orb(rect, OrbKind::Steady, 0.0, reduced_motion)
+                .origin(0.5, 0.5)
+                .scale(1.0 - 0.28 * p)
+                .opacity(1.0 - p),
+        );
+    }
+    if closing.has_orb(Some(layout)) {
+        if t >= FOLD {
+            let Some(rect) = layout.orb else {
+                return el();
+            };
+            let p = ((t - FOLD) / ORB_FADE).clamp(0.0, 1.0);
+            return el().child(
+                orb(rect, OrbKind::Steady, 0.0, reduced_motion)
+                    .origin(0.5, 0.5)
+                    .scale(1.0 - 0.28 * p)
+                    .opacity(1.0 - p),
+            );
+        }
+        let p = (t / FOLD).clamp(0.0, 1.0);
+        let pose = Pose {
+            scale: 1.0 - 0.76 * p,
+            pop_opacity: 1.0 - p,
+            orb_opacity: 1.0,
+            elapsed: 0.0,
+            reduced_motion,
+        };
+        return match closing {
+            Closing::Applied(flash) => flash_view(layout, flash, pose),
+            Closing::Review(face) => review_view(layout, face, pose),
+            Closing::Rewrite(card, streaming) => rewrite_view(layout, card, *streaming, pose),
+            Closing::Capsule {
+                label,
+                tone,
+                has_orb,
+            } => capsule_view(layout, label, *tone, *has_orb, pose),
+            Closing::Orb => el(),
+        };
+    }
+    let opacity = (1.0 - t / FADE).clamp(0.0, 1.0);
+    let pose = Pose {
+        scale: 1.0,
+        pop_opacity: opacity,
+        orb_opacity: opacity,
+        elapsed: 0.0,
+        reduced_motion,
+    };
+    match closing {
+        Closing::Applied(flash) => flash_view(layout, flash, pose),
+        Closing::Review(face) => review_view(layout, face, pose),
+        Closing::Rewrite(card, streaming) => rewrite_view(layout, card, *streaming, pose),
+        Closing::Capsule {
+            label,
+            tone,
+            has_orb,
+        } => capsule_view(layout, label, *tone, *has_orb, pose),
+        Closing::Orb => el(),
+    }
 }
 
-/// "from → to", a line of context, one dot per step and the keys, on the capsule's plate.
-fn review_card(rect: ScreenRect, face: &ReviewFace) -> El {
+fn origin_toward(rect: ScreenRect, orb: Option<ScreenRect>, fallback_above: bool) -> (f32, f32) {
+    match orb {
+        Some(orb) => {
+            let cx = orb.x + orb.width / 2.0;
+            let cy = orb.y + orb.height / 2.0;
+            let ox = ((cx - rect.x) / rect.width.max(1.0)).clamp(0.0, 1.0) as f32;
+            let oy = ((cy - rect.y) / rect.height.max(1.0)).clamp(0.0, 1.0) as f32;
+            (ox, oy)
+        }
+        None => (1.0, if fallback_above { 1.0 } else { 0.0 }),
+    }
+}
+
+fn rewrite_view(layout: &Layout, card: &RewriteCard, streaming: bool, pose: Pose) -> El {
+    let opens_upward = layout.card.is_some_and(|rect| rect.y < layout.capsule.y);
+    let card_el = layout.card.map(|rect| {
+        let (ox, oy) = origin_toward(rect, layout.orb, opens_upward);
+        rewrite_card::view(rect, card, streaming)
+            .origin(ox, oy)
+            .scale(pose.scale)
+            .opacity(pose.pop_opacity)
+    });
+    let status = match layout.orb {
+        Some(rect) => {
+            let kind = if streaming {
+                OrbKind::Streaming
+            } else {
+                OrbKind::Steady
+            };
+            orb(rect, kind, pose.elapsed, pose.reduced_motion).opacity(pose.orb_opacity)
+        }
+        None => capsule(layout.capsule, "Rewrite", Some(Tone::Blue), false)
+            .scale(pose.scale)
+            .opacity(pose.pop_opacity),
+    };
+    el().children(card_el).child(status)
+}
+
+fn capsule_view(layout: &Layout, label: &str, tone: Tone, has_orb: bool, pose: Pose) -> El {
+    let orb_rect = has_orb.then_some(layout.orb).flatten();
+    let (ox, oy) = origin_toward(layout.capsule, orb_rect, false);
+    el().child(
+        capsule(layout.capsule, label, Some(tone), orb_rect.is_some())
+            .origin(ox, oy)
+            .scale(pose.scale)
+            .opacity(pose.pop_opacity),
+    )
+    .children(
+        orb_rect.map(|rect| {
+            orb(rect, OrbKind::Steady, 0.0, pose.reduced_motion).opacity(pose.orb_opacity)
+        }),
+    )
+}
+
+/// Review's card with the orb on its corner.
+fn review_view(layout: &Layout, face: &ReviewFace, pose: Pose) -> El {
+    let opens_upward = layout.card.is_some_and(|card| card.y < layout.capsule.y);
+    el().children(layout.card.map(|rect| {
+        let (ox, oy) = origin_toward(rect, layout.orb, opens_upward);
+        review_card(rect, face, opens_upward, layout.orb.is_some())
+            .origin(ox, oy)
+            .scale(pose.scale)
+            .opacity(pose.pop_opacity)
+    }))
+    .children(
+        layout.orb.map(|rect| {
+            orb(rect, OrbKind::Steady, 0.0, pose.reduced_motion).opacity(pose.orb_opacity)
+        }),
+    )
+}
+
+/// Header, "from → to", context, progress dots and keys, with room for the corner orb.
+fn review_card(rect: ScreenRect, face: &ReviewFace, above: bool, has_orb: bool) -> El {
     const PAD: f32 = 10.0;
     const DOT: f32 = 6.0;
     const PITCH: f32 = 12.0;
     let width = rect.width as f32;
     let inner = width - 2.0 * PAD;
-    let (x, mut y) = (rect.x as f32 + PAD, rect.y as f32 + 8.0);
+    let (x, mut y) = (rect.x as f32 + PAD, rect.y as f32 + 6.0);
     let ink = rgb(250, 245, 235, 1.0);
-    let dim = rgb(250, 245, 235, 0.55);
+    let dim = rgb(250, 245, 235, 0.65);
 
     let plate = el()
         .absolute(rect.x as f32, rect.y as f32)
         .size(width, rect.height as f32)
         .radius(10.0)
         .fill(rgb(17, 17, 20, 1.0));
+
+    let header_w = if !above && has_orb {
+        (inner - 20.0).max(0.0)
+    } else {
+        inner
+    };
+    let header = match face.label.strip_prefix("Review ") {
+        Some(step) => row()
+            .absolute(x, y)
+            .size(header_w, 18.0)
+            .items_center()
+            .gap(6.0)
+            .child(text("Review").font(TextStyle::new(11.0, 600.0)).color(ink))
+            .child(
+                el().size(3.0, 3.0)
+                    .radius(1.5)
+                    .fill(rgb(250, 245, 235, 0.45)),
+            )
+            .child(
+                text(step)
+                    .font(TextStyle::new(11.0, 500.0))
+                    .color(dim)
+                    .truncate()
+                    .max_w((header_w - 56.0).max(0.0)),
+            ),
+        None => row()
+            .absolute(x, y)
+            .size(header_w, 18.0)
+            .items_center()
+            .child(
+                text(&face.label)
+                    .font(TextStyle::new(11.0, 600.0))
+                    .color(ink)
+                    .truncate()
+                    .max_w(header_w),
+            ),
+    };
+    y += 20.0;
 
     let half = (inner - 24.0) / 2.0;
     let change = row()
@@ -1106,15 +1433,25 @@ fn review_card(rect: ScreenRect, face: &ReviewFace) -> El {
         });
     y += 16.0;
 
-    let hint = row().absolute(x, y).size(inner, 16.0).items_center().child(
-        text(&face.hint)
-            .font(TextStyle::new(10.0, 400.0))
-            .color(dim)
-            .truncate()
-            .max_w(inner),
-    );
+    let hint_w = if above && has_orb {
+        (inner - 20.0).max(0.0)
+    } else {
+        inner
+    };
+    let hint = row()
+        .absolute(x, y)
+        .size(hint_w, 16.0)
+        .items_center()
+        .child(
+            text(&face.hint)
+                .font(TextStyle::new(10.0, 400.0))
+                .color(dim)
+                .truncate()
+                .max_w(hint_w),
+        );
 
     el().child(plate)
+        .child(header)
         .child(change)
         .child(context)
         .children(dots)
@@ -1123,30 +1460,60 @@ fn review_card(rect: ScreenRect, face: &ReviewFace) -> El {
 
 fn entrance_scale(t: f32) -> f32 {
     if t < ENTRANCE {
-        Spring::new(ENTRANCE, 0.15).sample(0.9, 0.0, 1.0, t).0
+        Spring::new(ENTRANCE, 0.04).sample(0.24, 0.0, 1.0, t).0
     } else {
         1.0
     }
 }
 
-/// The capsule, and the card that opens from it on the same side.
-fn flash_view(layout: &Layout, flash: &Flash, scale: f32, opacity: f32) -> El {
+/// The result capsule with the orb at its end, and the change card when shown.
+fn flash_view(layout: &Layout, flash: &Flash, pose: Pose) -> El {
     let opens_upward = layout.card.is_some_and(|card| card.y < layout.capsule.y);
+    let (cap_ox, cap_oy) = origin_toward(layout.capsule, layout.orb, opens_upward);
     el().child(
-        capsule(layout.capsule, &flash.label, Some(Tone::Notice))
-            .scale(scale)
-            .opacity(opacity),
+        capsule(
+            layout.capsule,
+            &flash.label,
+            Some(Tone::Notice),
+            layout.orb.is_some(),
+        )
+        .origin(cap_ox, cap_oy)
+        .scale(pose.scale)
+        .opacity(pose.pop_opacity),
     )
     .children(layout.card.map(|rect| {
+        let (ox, oy) = origin_toward(rect, layout.orb, opens_upward);
         card(rect, flash)
-            .origin(1.0, if opens_upward { 1.0 } else { 0.0 })
-            .scale(scale)
-            .opacity(opacity)
+            .origin(ox, oy)
+            .scale(pose.scale)
+            .opacity(pose.pop_opacity)
     }))
+    .children(
+        layout.orb.map(|rect| {
+            orb(rect, OrbKind::Steady, 0.0, pose.reduced_motion).opacity(pose.orb_opacity)
+        }),
+    )
 }
 
-/// A capsule with its label. `tone` picks the dot; `Plain` has none.
-fn capsule(rect: ScreenRect, label: &str, tone: Option<Tone>) -> El {
+/// A capsule with its label. `has_orb` reserves space at the right end for the attached orb
+/// instead of showing a left dot; otherwise `tone` picks the dot.
+fn capsule(rect: ScreenRect, label: &str, tone: Option<Tone>, has_orb: bool) -> El {
+    if has_orb {
+        return row()
+            .absolute(rect.x as f32, rect.y as f32)
+            .size(rect.width as f32, rect.height as f32)
+            .radius(rect.height as f32 / 2.0)
+            .fill(rgb(17, 17, 20, 1.0))
+            .items_center()
+            .child(el().size(12.0, 1.0))
+            .child(
+                text(label)
+                    .font(TextStyle::new(11.0, 500.0))
+                    .color(rgb(250, 245, 235, 1.0))
+                    .truncate()
+                    .max_w((rect.width as f32 - 28.0).max(0.0)),
+            );
+    }
     let dot = match tone {
         Some(Tone::Error) => Some(rgb(232, 112, 104, 1.0)),
         Some(Tone::Notice) => Some(rgb(107, 213, 134, 1.0)),
@@ -1243,117 +1610,150 @@ enum OrbKind {
     Busy,
     /// A Rewrite is streaming: the same orb shimmers a touch quicker.
     Streaming,
-    /// Always-on announced a result: a warm pulse before the capsule.
-    Ready,
+    /// Attached to an open pop-up: luminous and calm, without pulsing.
+    Steady,
 }
 
-/// A 5×5 grid of square pixels forming the orb's silhouette. `2` marks the brighter core.
+/// A 5×5 pixel matrix inside the orb: `0` skips the outer corners so the grid sits inside
+/// the sphere, `1` is the subtle CRT phosphor grid, `2` is the outer tips of the Pixel Orb
+/// cross, `3` is the inner cross arms, and `4` is the bright core.
 const ORB_GRID: [[u8; 5]; 5] = [
-    [0, 0, 1, 0, 0],
-    [0, 1, 1, 1, 0],
-    [1, 1, 2, 1, 1],
-    [0, 1, 1, 1, 0],
-    [0, 0, 1, 0, 0],
+    [0, 1, 2, 1, 0],
+    [1, 1, 3, 1, 1],
+    [2, 3, 4, 3, 2],
+    [1, 1, 3, 1, 1],
+    [0, 1, 2, 1, 0],
 ];
 
 fn orb(rect: ScreenRect, kind: OrbKind, elapsed: f32, reduced_motion: bool) -> El {
     let size = rect.width as f32;
-    let cell = size / ORB_GRID.len() as f32;
-    let color = match kind {
-        OrbKind::Ready => warm(),
-        OrbKind::Busy | OrbKind::Streaming => orb_blue(),
-    };
     let glow = orb_glow(kind, elapsed, reduced_motion);
-    el().child(
-        // A translucent disc softens the orb on light fields; the light ring
-        // keeps its edge visible on dark editors.
-        el().absolute(rect.x as f32, rect.y as f32)
-            .size(size, size)
-            .radius(size / 2.0)
-            .fill(rgb(24, 26, 32, 0.30))
-            .border(1.0, rgb(245, 245, 250, 0.45)),
-    )
-    // Draw only the outside edges, so the outline does not dim the glowing cells.
-    .children(ORB_GRID.iter().enumerate().flat_map(|(row, cells)| {
-        cells.iter().enumerate().flat_map(move |(col, &mark)| {
-            let x = rect.x as f32 + col as f32 * cell;
-            let y = rect.y as f32 + row as f32 * cell;
-            let edge = 0.75;
-            let exposed = |r: isize, c: isize| {
-                r < 0 || c < 0 || r >= 5 || c >= 5 || ORB_GRID[r as usize][c as usize] == 0
-            };
-            let r = row as isize;
-            let c = col as isize;
-            [
-                (exposed(r - 1, c), x, y - edge, cell, edge),
-                (exposed(r + 1, c), x, y + cell, cell, edge),
-                (exposed(r, c - 1), x - edge, y, edge, cell),
-                (exposed(r, c + 1), x + cell, y, edge, cell),
-            ]
-            .into_iter()
-            .filter(move |(visible, ..)| mark != 0 && *visible)
-            .map(|(_, x, y, width, height)| {
-                el().absolute(x, y)
-                    .size(width, height)
-                    .fill(rgb(17, 20, 28, 0.85))
-            })
-        })
-    }))
-    .children(ORB_GRID.iter().enumerate().flat_map(|(row, cells)| {
+    let pulse = ((glow - 0.45) / 0.5).clamp(0.0, 1.0);
+
+    // Integer-aligned grid inside a 20 pt orb (`3, 6, 9, 12, 15`, 2 pt cells) stays crisp at
+    // both 1× and 2× without half-pixel blur.
+    let grid_len = ORB_GRID.len() as f32;
+    let pitch = (size * 0.15).round().max(2.0);
+    let pixel = (size * 0.10).round().max(1.0);
+    let span = (grid_len - 1.0) * pitch + pixel;
+    let inset = ((size - span) / 2.0).round();
+
+    let base_fill = rgb(9, 42, 116, 1.0);
+    let body_stops = [
+        (0.01, rgb(151, 216, 255, 1.0)),
+        (0.49, rgb(57, 143, 255, 1.0)),
+        (0.75, rgb(20, 64, 176, 1.0)),
+        (1.0, rgb(9, 42, 116, 1.0)),
+    ];
+    let bounce_stops = [
+        (0.0, rgb(106, 231, 255, 0.92)),
+        (0.58, rgb(59, 134, 254, 0.72)),
+        (1.0, rgb(59, 134, 254, 0.0)),
+    ];
+    let halo_color = rgb(87, 153, 255, 0.46 + 0.26 * pulse);
+
+    let pixels = ORB_GRID.iter().enumerate().flat_map(|(row, cells)| {
         cells.iter().enumerate().filter_map(move |(col, &mark)| {
-            if mark == 0 {
-                return None;
-            }
-            let a = if mark == 2 {
-                0.5 + 0.5 * glow
-            } else {
-                0.2 + 0.8 * glow
+            let color = match mark {
+                0 => return None,
+                1 => rgb(228, 246, 255, 0.14 + 0.10 * glow),
+                2 => rgb(228, 246, 255, 0.34 + 0.22 * glow),
+                3 => rgb(239, 252, 255, 0.72 + 0.22 * glow),
+                _ => rgb(250, 245, 235, 0.85 + 0.15 * glow),
             };
             Some(
-                el().absolute(
-                    rect.x as f32 + col as f32 * cell,
-                    rect.y as f32 + row as f32 * cell,
-                )
-                .size(cell, cell)
-                .fill(Color { a, ..color }),
+                el().absolute(inset + col as f32 * pitch, inset + row as f32 * pitch)
+                    .size(pixel, pixel)
+                    .fill(color),
             )
         })
-    }))
+    });
+
+    let radius = size / 2.0;
+    // Soft outer halo keeps the orb legible on white, black, and busy backdrops without a
+    // hard dark disc.
+    el().absolute(rect.x as f32, rect.y as f32)
+        .size(size, size)
+        .radius(radius)
+        .fill(base_fill)
+        .radial_gradient([0.41, 0.30], size * 0.82, body_stops)
+        .border(1.0, rgb(228, 246, 255, 0.72))
+        .box_shadow(Shadow {
+            x: 0.0,
+            y: -2.0,
+            blur: 3.0,
+            spread: 0.0,
+            color: rgb(8, 25, 86, 0.44),
+            inset: true,
+        })
+        .box_shadow(Shadow {
+            x: 0.0,
+            y: 0.0,
+            blur: 3.1 + 0.6 * pulse,
+            spread: 0.0,
+            color: halo_color,
+            inset: false,
+        })
+        .box_shadow(Shadow {
+            x: 0.0,
+            y: 0.0,
+            blur: 3.4,
+            spread: 0.0,
+            color: rgb(255, 255, 255, 0.28 + 0.06 * pulse),
+            inset: false,
+        })
+        .box_shadow(Shadow {
+            x: 0.0,
+            y: 1.0,
+            blur: 3.5,
+            spread: 0.0,
+            color: rgb(8, 23, 54, 0.20),
+            inset: false,
+        })
+        .child(
+            el().size(size, size)
+                .clip_rounded(radius)
+                .child(el().size(size, size).radial_gradient(
+                    [0.58, 1.0],
+                    [size * 0.66, size * 0.38],
+                    bounce_stops,
+                ))
+                .children(pixels)
+                .child(el().size(size, size).radial_gradient(
+                    [0.37, 0.21],
+                    [size * 0.46, size * 0.30],
+                    [
+                        (0.0, rgb(255, 255, 255, 0.92)),
+                        (0.24, rgb(255, 255, 255, 0.50)),
+                        (0.83, rgb(255, 255, 255, 0.0)),
+                    ],
+                )),
+        )
 }
 
-/// The pixelated orb a frame draws, when the mode shows one: its slot and state.
-/// Frames that show only a capsule or a card (Applied, Rewritten, a completed
-/// Rewrite, a settled `Found`) return `None`.
-fn orb_frame(
-    mode: &Mode,
-    layout: &Layout,
-    elapsed: f32,
-    pulse: f32,
-) -> Option<(ScreenRect, OrbKind)> {
+/// The pixelated orb a standalone or streaming frame draws: its slot and state.
+/// Pop-up modes that embed a steady orb (Applied, Rewritten, Review, settled Rewrite)
+/// draw `OrbKind::Steady` directly in their views; Always-on (`Found`) never shows an orb.
+fn orb_frame(mode: &Mode, layout: &Layout) -> Option<(ScreenRect, OrbKind)> {
     let slot = layout.orb?;
     match mode {
         Mode::Busy => Some((slot, OrbKind::Busy)),
         Mode::Rewrite(_, true) => Some((slot, OrbKind::Streaming)),
-        Mode::Found(_) if elapsed < pulse => Some((slot, OrbKind::Ready)),
         _ => None,
     }
 }
 
 /// The orb's glow in `[0, 1]`. Busy breathes slowly and Streaming shimmers a touch quicker
-/// so it reads as active. Ready swells once over its `PULSE`. Reduced motion holds every
-/// state at one steady glow.
+/// so it reads as active. Steady and reduced motion hold every state at one steady glow.
 fn orb_glow(kind: OrbKind, elapsed: f32, reduced_motion: bool) -> f32 {
-    if reduced_motion {
+    if reduced_motion || matches!(kind, OrbKind::Steady) {
         return STEADY_GLOW;
     }
     let wave = |period: f32| 0.7 + 0.25 * (elapsed / period * std::f32::consts::TAU).sin();
     match kind {
         OrbKind::Busy => wave(2.2),
         OrbKind::Streaming => wave(1.1),
-        OrbKind::Ready => {
-            let progress = (elapsed / PULSE).clamp(0.0, 1.0);
-            0.45 + 0.5 * (progress * std::f32::consts::PI).sin()
-        }
+        OrbKind::Steady => STEADY_GLOW,
     }
 }
 
@@ -1367,11 +1767,6 @@ fn green() -> Color {
 
 fn blue() -> Color {
     rgb(179, 199, 230, 1.0)
-}
-
-/// Crisp ice-blue orb accent tuned to stay legible on both white and dark backgrounds.
-fn orb_blue() -> Color {
-    rgb(122, 178, 255, 1.0)
 }
 
 /// An sRGB colour, as the design values are written. Rune colours are linear light, so each
@@ -1422,13 +1817,12 @@ mod tests {
             [179, 199, 230],
             "blue accent"
         );
-        assert_eq!(shown(orb_blue()), [122, 178, 255], "orb accent");
     }
 
     #[test]
     fn the_orb_breathes_within_bounds_and_holds_still_with_reduced_motion() {
         // Every state stays within a calm, bounded glow range.
-        for kind in [OrbKind::Busy, OrbKind::Streaming, OrbKind::Ready] {
+        for kind in [OrbKind::Busy, OrbKind::Streaming, OrbKind::Steady] {
             for t in [0.0, 0.4, 1.1, 2.5] {
                 let glow = orb_glow(kind, t, false);
                 assert!((0.0..=1.0).contains(&glow), "{kind:?} at {t}: {glow}");
@@ -1443,14 +1837,6 @@ mod tests {
     }
 
     #[test]
-    fn the_ready_glow_swells_once_within_its_pulse() {
-        let at = |t| orb_glow(OrbKind::Ready, t, false);
-        assert!((at(0.0) - at(PULSE)).abs() < 1e-5, "ends where it began");
-        assert!(at(PULSE / 2.0) > at(PULSE / 4.0));
-        assert!(at(PULSE / 4.0) > at(0.0));
-    }
-
-    #[test]
     fn reduced_motion_clears_a_closing_capsule_or_card_without_a_fade() {
         let applied = || {
             Mode::Applied(Box::new(Flash {
@@ -1460,7 +1846,11 @@ mod tests {
                 more: 0,
             }))
         };
-        let capsule = || Mode::Capsule("Rewritten".into(), Tone::Notice);
+        let capsule = || Mode::Capsule {
+            label: "Rewritten".into(),
+            tone: Tone::Notice,
+            has_orb: true,
+        };
         let found = || Mode::Found("1 to fix".into());
         for mode in [applied(), capsule(), found()] {
             let mut visual = Visual {
@@ -1475,16 +1865,29 @@ mod tests {
 
         let mut moving = Visual {
             mode: applied(),
+            layout: Some(Layout {
+                capsule: rect(0.0, 0.0, 96.0, 22.0),
+                orb: Some(rect(76.0, 1.0, 20.0, 20.0)),
+                card: None,
+            }),
             ..Visual::default()
         };
         assert_eq!(moving.leave(), Some(FRAME));
-        assert!(matches!(moving.mode, Mode::Fading(_)));
+        let Mode::Closing(ref closing) = moving.mode else {
+            panic!("expected closing transition");
+        };
+        assert!(closing.duration(moving.layout.as_ref()) < 0.25);
+        const { assert!(ENTRANCE < 0.25) };
     }
 
     #[test]
     fn a_changed_undo_cue_does_not_open_the_capsule_again() {
         let shown_at = Instant::now();
-        let capsule = |label: &str| Mode::Capsule(label.into(), Tone::Notice);
+        let capsule = |label: &str| Mode::Capsule {
+            label: label.into(),
+            tone: Tone::Notice,
+            has_orb: true,
+        };
         let mut visual = Visual::default();
         assert!(visual.show(Some(shown_at), capsule("Rewritten")));
         visual.elapsed = ENTRANCE;
@@ -1492,13 +1895,20 @@ mod tests {
         assert!(!visual.show(Some(shown_at), capsule("Rewritten · Ctrl+Z undo")));
 
         assert_eq!(visual.elapsed, ENTRANCE);
-        assert!(matches!(&visual.mode, Mode::Capsule(label, _) if label.ends_with("undo")));
+        assert!(matches!(&visual.mode, Mode::Capsule { label, .. } if label.ends_with("undo")));
         // The next outcome, and a notice after it, open as new capsules.
         assert!(visual.show(
             Some(shown_at + Duration::from_secs(1)),
             capsule("Rewritten")
         ));
-        assert!(visual.show(None, capsule("Undo skipped. Text changed.")));
+        assert!(visual.show(
+            None,
+            Mode::Capsule {
+                label: "Undo skipped. Text changed.".into(),
+                tone: Tone::Plain,
+                has_orb: false,
+            }
+        ));
     }
 
     #[test]
@@ -1518,7 +1928,15 @@ mod tests {
             reduced_motion: true,
             ..Visual::default()
         };
-        for mode in [Mode::Busy, Mode::Capsule("Rewritten".into(), Tone::Notice)] {
+        for mode in [
+            Mode::Busy,
+            Mode::Found("1 to fix".into()),
+            Mode::Capsule {
+                label: "Rewritten".into(),
+                tone: Tone::Notice,
+                has_orb: true,
+            },
+        ] {
             assert_eq!(calm(mode).pace(0.0), Pace::Rest);
         }
         let moving = Visual {
@@ -1526,16 +1944,6 @@ mod tests {
             ..Visual::default()
         };
         assert_eq!(moving.pace(0.0), Pace::Animate);
-
-        // The ready orb still hands off to its capsule: one wait, one frame, then rest.
-        let mut ready = Visual {
-            reduced_motion: true,
-            ..found(Duration::ZERO, true)
-        };
-        assert_eq!(ready.pace(0.0), Pace::Wait(PULSE));
-        assert_eq!(ready.pace(PULSE), Pace::Animate);
-        ready.elapsed = PULSE;
-        assert_eq!(ready.pace(PULSE), Pace::Rest);
     }
 
     #[test]
@@ -1572,57 +1980,42 @@ mod tests {
             catches_keys: true,
         };
 
-        // Busy and streaming draw the orb, and a fresh Found draws the ready pulse.
+        // Busy and streaming draw the animated orb; Found draws no orb at all.
         assert_eq!(
-            orb_frame(&Mode::Busy, &with_orb, 0.0, PULSE),
+            orb_frame(&Mode::Busy, &with_orb),
             Some((slot, OrbKind::Busy))
         );
         assert_eq!(
-            orb_frame(
-                &Mode::Rewrite(Box::new(card.clone()), true),
-                &with_orb,
-                0.0,
-                PULSE
-            ),
+            orb_frame(&Mode::Rewrite(Box::new(card.clone()), true), &with_orb),
             Some((slot, OrbKind::Streaming))
         );
+        assert_eq!(orb_frame(&Mode::Found(String::new()), &with_orb), None);
         assert_eq!(
-            orb_frame(&Mode::Found(String::new()), &with_orb, PULSE - 0.1, PULSE),
-            Some((slot, OrbKind::Ready))
-        );
-        // A settled Found, Applied and Rewritten draw a capsule, not an orb.
-        assert_eq!(
-            orb_frame(&Mode::Found(String::new()), &with_orb, PULSE, PULSE),
+            orb_frame(&Mode::Applied(Box::new(flash.clone())), &with_orb),
             None
         );
         assert_eq!(
             orb_frame(
-                &Mode::Applied(Box::new(flash.clone())),
-                &with_orb,
-                0.0,
-                PULSE
-            ),
-            None
-        );
-        assert_eq!(
-            orb_frame(
-                &Mode::Capsule("Rewritten".into(), Tone::Notice),
-                &with_orb,
-                0.0,
-                PULSE
+                &Mode::Capsule {
+                    label: "Rewritten".into(),
+                    tone: Tone::Notice,
+                    has_orb: true,
+                },
+                &with_orb
             ),
             None
         );
         // A field too narrow for the orb has no slot, so Busy draws nothing either.
-        assert_eq!(orb_frame(&Mode::Busy, &no_orb, 0.0, PULSE), None);
+        assert_eq!(orb_frame(&Mode::Busy, &no_orb), None);
     }
 
     #[test]
     fn the_rewritten_capsule_is_as_wide_as_its_undo_label() {
         let area = rect(0.0, 0.0, 1000.0, 600.0);
+        let orb = rect(876.0, 301.0, 20.0, 20.0);
         let placement = SurfacePlacement {
             work_area: area,
-            orb: Some(rect(850.0, 301.0, 20.0, 20.0)),
+            orb: Some(orb),
             capsule: rect(800.0, 300.0, 96.0, 22.0),
             card_slot: CardSlot {
                 right: 896.0,
@@ -1640,9 +2033,18 @@ mod tests {
 
         let drawn = outcome_placement(&state).unwrap();
 
-        assert!(drawn.capsule.width >= label_width("Rewritten · Ctrl+Z undo") - 0.01);
-        assert_eq!(drawn.capsule.right(), placement.capsule.right());
-        assert_eq!(drawn.orb, None);
+        assert!(drawn.capsule.width >= capsule_width("Rewritten · Ctrl+Z undo", true) - 0.01);
+        assert_eq!(
+            drawn.capsule.right(),
+            placement.capsule.right() - gram_core::ORB_RESERVE
+        );
+        let expected_orb = ScreenRect {
+            x: drawn.capsule.right() - orb.width / 2.0,
+            y: drawn.capsule.y + (drawn.capsule.height - orb.height) / 2.0,
+            ..orb
+        };
+        assert_eq!(drawn.orb, Some(expected_orb));
+        assert!(expected_orb.right() + ORB_HALO <= placement.capsule.right());
     }
 
     #[test]
@@ -1678,32 +2080,26 @@ mod tests {
         );
     }
 
-    /// A `Found` surface started `pulse_ago` (wall clock) whose last drawn frame was at
-    /// `drawn` seconds.
-    fn found_drawn(pulse_ago: Duration, drawn: f32, orb: bool) -> Visual {
-        Visual {
-            elapsed: drawn,
-            ..found(pulse_ago, orb)
-        }
-    }
-
-    fn found(pulse_ago: Duration, orb: bool) -> Visual {
-        let rect = ScreenRect {
-            x: 0.0,
-            y: 0.0,
-            width: 100.0,
-            height: 20.0,
-        };
-        Visual {
+    #[test]
+    fn always_on_hint_shows_at_once_and_fades_without_an_orb() {
+        let mut visual = Visual {
             layout: Some(Layout {
-                capsule: rect,
-                orb: orb.then_some(rect),
+                capsule: rect(0.0, 0.0, 100.0, 22.0),
+                orb: None,
                 card: None,
             }),
-            mode: Mode::Found("1 to fix".into()),
-            started: Instant::now().checked_sub(pulse_ago),
+            mode: Mode::Found("2 to fix · Super+.".into()),
+            started: Some(Instant::now()),
             ..Visual::default()
-        }
+        };
+        assert_eq!(visual.pace(0.0), Pace::Animate);
+        visual.elapsed = ENTRANCE;
+        assert_eq!(visual.pace(ENTRANCE), Pace::Rest);
+        assert_eq!(visual.leave(), Some(FRAME));
+        assert!(matches!(
+            visual.mode,
+            Mode::Closing(Closing::Capsule { has_orb: false, .. })
+        ));
     }
 
     #[test]
@@ -1829,37 +2225,223 @@ mod tests {
     }
 
     #[test]
-    fn leaving_during_the_pulse_clears_without_showing_a_capsule() {
-        let mut visual = found(Duration::from_millis(100), true);
-        assert_eq!(visual.leave(), Some(KEEP_WARM));
-        assert!(matches!(visual.mode, Mode::Blank));
-    }
+    fn steady_orb_never_pulses_and_review_card_anchors_to_corner_orb() {
+        assert_eq!(orb_glow(OrbKind::Steady, 0.2, false), STEADY_GLOW);
+        let below = SurfacePlacement {
+            work_area: rect(0.0, 0.0, 900.0, 600.0),
+            orb: Some(rect(428.0, 95.0, 20.0, 20.0)),
+            capsule: rect(352.0, 94.0, 96.0, 22.0),
+            card_slot: CardSlot {
+                right: 460.0,
+                left: 0.0,
+                above: false,
+                from_y: 116.0,
+                limit_y: 600.0,
+            },
+        };
+        let card_below = review_card_rect(below, rect(80.0, 120.0, 380.0, 96.0));
+        assert_eq!(card_below.y, below.capsule.y);
+        let orb_rect = below.orb.unwrap();
+        assert!(orb_rect.y >= card_below.y && orb_rect.bottom() <= card_below.bottom());
 
-    #[test]
-    fn leaving_a_visible_capsule_fades_it() {
-        let mut visual = found_drawn(Duration::from_secs_f32(PULSE + 0.1), PULSE + 0.1, true);
-        assert_eq!(visual.leave(), Some(FRAME));
-        assert!(matches!(visual.mode, Mode::FadingCapsule(..)));
-    }
-
-    #[test]
-    fn a_late_frame_that_still_showed_the_pulse_clears_without_a_capsule() {
-        // The wall clock is past the pulse, but the last frame drawn still showed it.
-        let mut visual = found_drawn(Duration::from_secs_f32(PULSE + 0.3), PULSE - 0.05, true);
-        assert_eq!(visual.leave(), Some(KEEP_WARM));
-        assert!(matches!(visual.mode, Mode::Blank));
-    }
-
-    #[test]
-    fn a_field_too_narrow_for_the_orb_has_no_pulse_to_wait_for() {
-        let mut visual = found(Duration::from_millis(10), false);
-        assert_eq!(visual.leave(), Some(FRAME));
-        assert!(matches!(visual.mode, Mode::FadingCapsule(..)));
+        let above = SurfacePlacement {
+            work_area: rect(0.0, 0.0, 900.0, 600.0),
+            orb: Some(rect(428.0, 295.0, 20.0, 20.0)),
+            capsule: rect(352.0, 294.0, 96.0, 22.0),
+            card_slot: CardSlot {
+                right: 460.0,
+                left: 0.0,
+                above: true,
+                from_y: 294.0,
+                limit_y: 0.0,
+            },
+        };
+        let card_above = review_card_rect(above, rect(80.0, 194.0, 380.0, 96.0));
+        assert_eq!(card_above.bottom(), above.capsule.bottom());
     }
 
     #[test]
     fn leaving_when_nothing_shows_changes_nothing() {
         let mut visual = Visual::default();
         assert_eq!(visual.leave(), None);
+    }
+
+    #[test]
+    fn caret_and_left_clamped_placements_keep_orb_at_end_or_corner() {
+        let usable = rect(0.0, 26.0, 900.0, 600.0);
+        // Caret near the right/middle (x=300) in a tall editor: Applied capsule widens leftward,
+        // and the orb must move to the capsule's trailing end instead of staying centered at x=300.
+        let caret_mid = SurfacePlacement::for_field(gram_core::platform::FieldGeometry {
+            bounds: Some(rect(20.0, 40.0, 860.0, 500.0)),
+            visible_bounds: Some(rect(20.0, 40.0, 860.0, 500.0)),
+            caret: Some(rect(300.0, 200.0, 2.0, 18.0)),
+            window: usable,
+            work_area: usable,
+        })
+        .unwrap();
+        let applied_mid = outcome_placement(&SurfaceState::Applied {
+            changes: vec![gram_core::AppliedCorrection {
+                before: "teh".into(),
+                after: "the".into(),
+            }],
+            skipped: 0,
+            shown_at: Instant::now(),
+            placement: Some(caret_mid),
+            card: None,
+            partial: false,
+            interrupted: false,
+            undo_key: Some("Ctrl+Z".into()),
+        })
+        .unwrap();
+        let mid_orb = applied_mid.orb.unwrap();
+        assert_eq!(mid_orb.x + mid_orb.width / 2.0, applied_mid.capsule.right());
+        assert!(mid_orb.right() + ORB_HALO <= caret_mid.capsule.right());
+        assert!(mid_orb.y - ORB_HALO > 218.0);
+
+        // Caret near the left edge (x=60): Review's card widens right to field.x + 380, shifts
+        // left by ORB_RESERVE, and puts the orb centre on the card's right edge, clear of "1/3".
+        let caret_left = SurfacePlacement::for_field(gram_core::platform::FieldGeometry {
+            bounds: Some(rect(20.0, 40.0, 860.0, 500.0)),
+            visible_bounds: Some(rect(20.0, 40.0, 860.0, 500.0)),
+            caret: Some(rect(60.0, 200.0, 2.0, 18.0)),
+            window: usable,
+            work_area: usable,
+        })
+        .unwrap();
+        let review_rect_below = review_card_rect(caret_left, caret_left.review_rect().unwrap());
+        let rev_below = card_orb_placement(caret_left, review_rect_below);
+        let orb_below = rev_below.orb.unwrap();
+        assert_eq!(
+            orb_below.x + orb_below.width / 2.0,
+            review_rect_below.right()
+        );
+        assert_eq!(orb_below.y, review_rect_below.y + 4.0);
+        assert!(orb_below.x > review_rect_below.x + 140.0);
+
+        // Above-the-field Review puts the orb centre on the bottom-right edge, clear of the field.
+        let caret_low = SurfacePlacement::for_field(gram_core::platform::FieldGeometry {
+            bounds: Some(rect(20.0, 40.0, 860.0, 500.0)),
+            visible_bounds: Some(rect(20.0, 40.0, 860.0, 500.0)),
+            caret: Some(rect(60.0, 510.0, 2.0, 18.0)),
+            window: usable,
+            work_area: usable,
+        })
+        .unwrap();
+        assert!(caret_low.card_slot.above);
+        let review_rect_above = review_card_rect(caret_low, caret_low.review_rect().unwrap());
+        let rev_above = card_orb_placement(caret_low, review_rect_above);
+        let orb_above = rev_above.orb.unwrap();
+        assert_eq!(
+            orb_above.x + orb_above.width / 2.0,
+            review_rect_above.right()
+        );
+        assert_eq!(orb_above.bottom(), review_rect_above.bottom() - 4.0);
+
+        // Left-clamped Applied capsule: capsule clamps at work_area.x and grows right; orb centre
+        // sits on capsule.right() with halo inside work_area.
+        let left_edge = SurfacePlacement {
+            work_area: rect(0.0, 0.0, 600.0, 400.0),
+            orb: Some(rect(76.0, 101.0, 20.0, 20.0)),
+            capsule: rect(0.0, 100.0, 96.0, 22.0),
+            card_slot: CardSlot {
+                right: 108.0,
+                left: 0.0,
+                above: false,
+                from_y: 122.0,
+                limit_y: 400.0,
+            },
+        };
+        let wide_left =
+            left_edge.with_orb_capsule_width(capsule_width("2 fixed · Ctrl+Z undo", true));
+        let left_orb = wide_left.orb.unwrap();
+        assert_eq!(wide_left.capsule.x, 0.0);
+        assert_eq!(left_orb.x + left_orb.width / 2.0, wide_left.capsule.right());
+        assert!(left_orb.right() + ORB_HALO <= wide_left.work_area.right());
+
+        // Rewrite card stretches vertically to its capsule so the corner orb touches it with no gap.
+        let rw_card = rewrite_card_rect(caret_left, caret_left.rewrite_rect().unwrap());
+        assert_eq!(rw_card.y, caret_left.capsule.y);
+        let rw_orb = card_orb_placement(caret_left, rw_card).orb.unwrap();
+        assert_eq!(rw_orb.x + rw_orb.width / 2.0, rw_card.right());
+        assert_eq!(rw_orb.y, rw_card.y + 4.0);
+    }
+
+    #[test]
+    fn above_field_busy_halo_pads_upward_without_crossing_onto_field() {
+        let work = rect(0.0, 0.0, 900.0, 600.0);
+        let above = SurfacePlacement {
+            work_area: work,
+            orb: Some(rect(428.0, 377.0, 20.0, 20.0)),
+            capsule: rect(352.0, 376.0, 96.0, 22.0),
+            card_slot: CardSlot {
+                right: 460.0,
+                left: 0.0,
+                above: true,
+                from_y: 376.0,
+                limit_y: 0.0,
+            },
+        };
+        // Field sits at y=400. Even with Busy halo padding, the bottom stays at 398 (2 px clear).
+        let (OverlayPlacement::Rect { y, height, .. }, _) =
+            Layout::from_placement_at_with_halo(above, (0.0, 0.0), None, None, Halo::Busy)
+        else {
+            panic!("expected rect");
+        };
+        assert_eq!(y, 373.0);
+        assert_eq!(y + height, 398.0);
+    }
+
+    #[test]
+    fn invisible_first_review_frame_is_not_reported_until_opaque() {
+        let placement = SurfacePlacement {
+            work_area: rect(0.0, 0.0, 900.0, 600.0),
+            orb: Some(rect(428.0, 95.0, 20.0, 20.0)),
+            capsule: rect(352.0, 94.0, 96.0, 22.0),
+            card_slot: CardSlot {
+                right: 460.0,
+                left: 0.0,
+                above: false,
+                from_y: 116.0,
+                limit_y: 600.0,
+            },
+        };
+        let face = ReviewFace::new(
+            "Review 1/2".into(),
+            &gram_core::ReviewCard {
+                frame: gram_core::SurfaceFrame::new(),
+                index: 0,
+                total: 2,
+                from: "teh".into(),
+                to: "the".into(),
+                context: gram_core::ReviewContext {
+                    before: String::new(),
+                    after: " dog".into(),
+                },
+                marks: vec![gram_core::ReviewMark::Pending],
+                rect: rect(80.0, 120.0, 380.0, 96.0),
+                keys: gram_core::ReviewKeys {
+                    accept: "Enter".into(),
+                    skip: "Shift+Enter".into(),
+                    stop: Some("Escape".into()),
+                },
+            },
+            placement,
+        );
+        let mut visual = Visual {
+            mode: Mode::Review(Box::new(face.clone())),
+            on_drawn: Some(Box::new(|_| {})),
+            ..Visual::default()
+        };
+        assert_eq!(visual.unreported(), None);
+        visual.elapsed = 0.02;
+        assert_eq!(visual.unreported(), Some(face.frame));
+
+        let calm = Visual {
+            mode: Mode::Review(Box::new(face.clone())),
+            reduced_motion: true,
+            on_drawn: Some(Box::new(|_| {})),
+            ..Visual::default()
+        };
+        assert_eq!(calm.unreported(), Some(face.frame));
     }
 }

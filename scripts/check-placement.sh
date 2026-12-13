@@ -254,9 +254,9 @@ else:
         else:
             import math
             def canvas(card):
-                # The layer covers every surface of the shown state: orb, capsule, card.
-                # The Apply capsule is widened to fit its label.
-                rects = [r for r in (geom['apply'], orb, card) if r]
+                # The layer covers every surface of the shown state: apply capsule, orb + halo,
+                # and card.
+                rects = [r for r in (geom['apply'], geom['apply_orb_halo'], card) if r]
                 x = math.floor(min(r[0] for r in rects)); y = math.floor(min(r[1] for r in rects))
                 right = math.ceil(max(r[0] + r[2] for r in rects)); bottom = math.ceil(max(r[1] + r[3] for r in rects))
                 return [x, y, right - x, bottom - y]

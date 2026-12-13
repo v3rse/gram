@@ -938,9 +938,8 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                                 undo_key,
                                 ..
                             } => SurfaceState::Applied {
-                                card: placement.and_then(|placement| {
-                                    placement.card_slot.card_for(changes.len())
-                                }),
+                                card: placement
+                                    .and_then(|placement| placement.applied_card(changes.len())),
                                 changes,
                                 skipped,
                                 shown_at,
@@ -1074,9 +1073,9 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                             flow.field_hidden = field_hidden;
                             flow.placement = placement;
                             flow.field = Some(field.clone());
-                            let Some((placement, rect)) = placement.and_then(|placement| {
-                                Some((placement, placement.card_slot.review_rect()?))
-                            }) else {
+                            let Some((placement, rect)) = placement
+                                .and_then(|placement| Some((placement, placement.review_rect()?)))
+                            else {
                                 // Review needs its card. Without room or a placed field, keys
                                 // stay with the app, as with a Fix that has no surface.
                                 finish(
@@ -1137,7 +1136,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                             flow.placement = placement;
                             flow.field = Some(field.clone());
                             if let Some(rect) =
-                                placement.and_then(|placement| placement.card_slot.rewrite_rect())
+                                placement.and_then(|placement| placement.rewrite_rect())
                             {
                                 flow.watch = Some(subscribe(self.platform.watch()));
                                 flow.job =
@@ -1297,7 +1296,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                             start_undo(flow, &self.platform, &self.clock, undo, shown_at);
                             let card = flow
                                 .placement
-                                .and_then(|placement| placement.card_slot.card_for(changes.len()));
+                                .and_then(|placement| placement.applied_card(changes.len()));
                             let state = SurfaceState::Applied {
                                 changes,
                                 skipped: 0,
@@ -2078,7 +2077,7 @@ async fn review_step<'a>(
     start_undo(flow, platform, clock, undo, shown_at);
     let card = flow
         .placement
-        .and_then(|placement| placement.card_slot.card_for(outcome.changes.len()));
+        .and_then(|placement| placement.applied_card(outcome.changes.len()));
     let state = SurfaceState::Applied {
         changes: outcome.changes,
         skipped: outcome.skipped,

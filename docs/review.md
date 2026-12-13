@@ -6,7 +6,7 @@ Start it with the Review shortcut (`Super+Shift+.` by default, see [config.md](c
 
 ## What the user sees
 
-* A warm capsule reads "Review i/N".
+* The card header reads "Review · i/N", with the status orb on the card's corner.
 * The card shows `from → to`, a line of context, one dot per step and the keys. The dots are green for accepted, dim for skipped and warm for the current step.
 * Review needs the card. If the field has no room for it, or gram cannot place the field, Review shows "No room for the Review card" and the keys stay with the app.
 

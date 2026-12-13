@@ -59,11 +59,27 @@ fn applied(placement: SurfacePlacement) -> SurfaceState {
         skipped: 0,
         shown_at: std::time::Instant::now(),
         placement: Some(placement),
-        card: placement.card_slot.card_for(1),
+        card: placement.applied_card(1),
         partial: false,
         interrupted: false,
         undo_key: Some("Ctrl+Z".into()),
     }
+}
+
+#[cfg(target_os = "linux")]
+fn orb_halo(placement: &SurfacePlacement) -> Option<gram_core::platform::ScreenRect> {
+    let orb = placement.orb?;
+    let work = placement.work_area;
+    let x = (orb.x - gram_core::ORB_HALO).max(work.x);
+    let y = (orb.y - gram_core::ORB_HALO).max(work.y);
+    let right = (orb.right() + gram_core::ORB_HALO).min(work.right());
+    let bottom = (orb.bottom() + gram_core::ORB_HALO).min(work.bottom());
+    Some(gram_core::platform::ScreenRect {
+        x,
+        y,
+        width: (right - x).max(0.0),
+        height: (bottom - y).max(0.0),
+    })
 }
 
 #[cfg(target_os = "linux")]
@@ -72,26 +88,25 @@ async fn main() -> Result<(), String> {
     let show = env::args().all(|arg| arg != "--no-show");
     let geometry = locate().await?;
     let placement = SurfacePlacement::for_field(geometry);
+    let applied_placed = placement.and_then(|p| gram_shell::outcome_placement(&applied(p)));
     println!(
         "{{\"bounds\":{},\"visible\":{},\"caret\":{},\"window\":{},\"work_area\":{},\
-         \"capsule\":{},\"apply\":{},\"orb\":{},\"cards\":[{}]}}",
+         \"capsule\":{},\"apply\":{},\"orb\":{},\"apply_orb_halo\":{},\"cards\":[{}]}}",
         json(geometry.bounds),
         json(geometry.visible_bounds),
         json(geometry.caret),
         json(Some(geometry.window)),
         json(Some(geometry.work_area)),
         json(placement.map(|p| p.capsule)),
-        // The Apply capsule is wider than the one placed, so its layer is too.
-        json(
-            placement
-                .and_then(|p| gram_shell::outcome_placement(&applied(p)))
-                .map(|p| p.capsule)
-        ),
+        // The Apply capsule widens, shifts left, and spaces vertically so the half-outside
+        // orb and its soft halo stay within placement limits and clear of the field.
+        json(applied_placed.map(|p| p.capsule)),
         json(placement.and_then(|p| p.orb)),
+        json(applied_placed.as_ref().and_then(orb_halo)),
         (1..=3)
             .map(|changes| {
                 json(
-                    placement
+                    applied_placed
                         .and_then(|p| p.card_slot.card_for(changes))
                         .map(|card| card.rect),
                 )

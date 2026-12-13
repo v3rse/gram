@@ -13,6 +13,16 @@ use crate::{
 const CAPSULE_WIDTH: f64 = 96.0;
 const CAPSULE_HEIGHT: f64 = 22.0;
 const CAPSULE_GAP: f64 = 2.0;
+/// Gap for a capsule with an attached orb: the 20 px orb sits 1 px inside the 22 px
+/// capsule, so a 4 px gap keeps its 4 px halo 1 px clear of the field above and below.
+pub const CAPSULE_ORB_GAP: f64 = 4.0;
+const CAPSULE_ORB_EXTRA_GAP: f64 = CAPSULE_ORB_GAP - CAPSULE_GAP;
+/// Pixelated status orb square; multiple of the 2x2 grid pixels it draws.
+pub const ORB_SIZE: f64 = 20.0;
+/// Soft outer halo padded inside layers so it never clips at surface edges.
+pub const ORB_HALO: f64 = 4.0;
+/// Right-edge horizontal reserve when an orb centre sits on a card or capsule edge.
+pub const ORB_RESERVE: f64 = ORB_SIZE / 2.0 + ORB_HALO;
 /// What the capsule says when a field gave gram only part of its text.
 const PARTIAL_CHECK: &str = "Only part of this field was checked";
 
@@ -264,8 +274,8 @@ const REVIEW_CARD_MIN_WIDTH: f64 = 188.0;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SurfacePlacement {
     pub work_area: ScreenRect,
-    /// The pixelated status orb's square, shown while busy or streaming. `None` when the
-    /// field is too narrow to hold one without overlapping its text.
+    /// The pixelated status orb's square, shown while busy or attached to a card or result
+    /// capsule. `None` when the field is too narrow to hold one without overlapping its text.
     pub orb: Option<ScreenRect>,
     pub capsule: ScreenRect,
     /// Where a card may open, from the capsule's side of the field.
@@ -375,6 +385,44 @@ impl CardSlot {
 }
 
 impl SurfacePlacement {
+    /// Place Review's card with `ORB_RESERVE` on the right when an orb is attached: shift left
+    /// first while staying inside `card_slot.left`, then narrow only past `left`.
+    pub fn review_rect(self) -> Option<ScreenRect> {
+        let rect = self.card_slot.review_rect()?;
+        if self.orb.is_some() {
+            fit_orb_card(self.card_slot, rect, REVIEW_CARD_MIN_WIDTH)
+        } else {
+            Some(rect)
+        }
+    }
+
+    /// Place Rewrite's card with `ORB_RESERVE` on the right when an orb is attached: shift left
+    /// first while staying inside `card_slot.left`, then narrow only past `left`.
+    pub fn rewrite_rect(self) -> Option<ScreenRect> {
+        let rect = self.card_slot.rewrite_rect()?;
+        if self.orb.is_some() {
+            fit_orb_card(self.card_slot, rect, 188.0)
+        } else {
+            Some(rect)
+        }
+    }
+
+    /// Adjust a card after attaching its right-edge orb, preserving minimum card width.
+    pub fn reserve_orb_card(self, rect: ScreenRect, min_width: f64) -> Option<ScreenRect> {
+        if self.orb.is_some() {
+            fit_orb_card(self.card_slot, rect, min_width)
+        } else {
+            Some(rect)
+        }
+    }
+
+    /// Place Applied's change card under (or over) the orb-spaced capsule.
+    pub fn applied_card(self, changes: usize) -> Option<ChangeCard> {
+        self.with_orb_capsule_width(self.capsule.width)
+            .card_slot
+            .card_for(changes)
+    }
+
     pub(crate) fn for_undo_notice(mut self) -> Self {
         let right = self.capsule.right();
         self.capsule.width = 176.0_f64.min(right - self.card_slot.left);
@@ -383,8 +431,8 @@ impl SurfacePlacement {
         self
     }
 
-    /// Widen the capsule to the left, keeping its right edge, but not past the work area.
-    /// The default width fits short labels; longer ones need more room.
+    /// Widen a capsule without an attached orb to the left, keeping its right edge, but not past
+    /// the work area. The default width fits short labels; longer ones need more room.
     pub fn with_capsule_width(mut self, width: f64) -> Self {
         let capsule = &mut self.capsule;
         let width = width.clamp(capsule.width, self.work_area.width.max(capsule.width));
@@ -393,6 +441,39 @@ impl SurfacePlacement {
         // When the left edge hits the work area, keep the full width instead of
         // shrinking the capsule (which would cut a label like the undo cue).
         capsule.width = width.min(self.work_area.right() - capsule.x);
+        self
+    }
+
+    /// Place an orb-attached capsule (`Applied`, `Rewritten`): widen it, shift it left by
+    /// `ORB_RESERVE` so the half-outside orb and its halo stay inside today's right limit (clamping
+    /// at `work_area.x` on the left and growing rightward), and increase the vertical field gap so
+    /// the orb halo clears the field above and below. Falls back to `with_capsule_width` when
+    /// there is no orb.
+    pub fn with_orb_capsule_width(mut self, width: f64) -> Self {
+        if self.orb.is_none() {
+            return self.with_capsule_width(width);
+        }
+        let vertical_shift = if self.card_slot.above {
+            -CAPSULE_ORB_EXTRA_GAP.min((self.capsule.y - self.work_area.y).max(0.0))
+        } else {
+            CAPSULE_ORB_EXTRA_GAP.min((self.work_area.bottom() - self.capsule.bottom()).max(0.0))
+        };
+        self.capsule.y += vertical_shift;
+        self.card_slot.from_y += vertical_shift;
+
+        let max_right = (self.work_area.right() - ORB_RESERVE).max(self.work_area.x);
+        let max_width = (max_right - self.work_area.x).max(0.0);
+        let min_width = self.capsule.width.min(max_width);
+        let width = width.clamp(min_width, max_width);
+        let target_right = (self.capsule.right() - ORB_RESERVE).clamp(self.work_area.x, max_right);
+        let x = (target_right - width).max(self.work_area.x);
+        self.capsule.x = x;
+        self.capsule.width = width.min(max_right - x);
+
+        if let Some(orb) = &mut self.orb {
+            orb.x = self.capsule.right() - orb.width / 2.0;
+            orb.y = self.capsule.y + (self.capsule.height - orb.height) / 2.0;
+        }
         self
     }
 
@@ -475,8 +556,6 @@ impl SurfacePlacement {
 
     fn beside(target: Target, usable: ScreenRect, work_area: ScreenRect) -> Option<Self> {
         const CAPSULE_INSET: f64 = 12.0;
-        /// The orb is a compact square; its side is a multiple of the 4 px pixels it draws.
-        const ORB_SIZE: f64 = 20.0;
 
         // The rectangle the surfaces stay outside of. At the window's bottom
         // centre it is the window's bottom edge, so they land just inside it.
@@ -570,4 +649,149 @@ enum Target {
     Field(ScreenRect),
     Caret(ScreenRect),
     WindowBottom,
+}
+
+fn fit_orb_card(slot: CardSlot, rect: ScreenRect, min_width: f64) -> Option<ScreenRect> {
+    let x = (rect.x - ORB_RESERVE).max(slot.left);
+    let right = rect.right() - ORB_RESERVE;
+    let width = right - x;
+    (width >= min_width).then_some(ScreenRect { x, width, ..rect })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform::FieldGeometry;
+
+    fn rect(x: f64, y: f64, width: f64, height: f64) -> ScreenRect {
+        ScreenRect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    fn geom(bounds: ScreenRect, window: ScreenRect, work_area: ScreenRect) -> FieldGeometry {
+        FieldGeometry {
+            bounds: Some(bounds),
+            visible_bounds: Some(bounds),
+            caret: None,
+            window,
+            work_area,
+        }
+    }
+
+    #[test]
+    fn orb_surfaces_clear_right_screen_edge_without_narrowing_when_room_exists() {
+        let area = rect(0.0, 26.0, 800.0, 600.0);
+        // Field flush with the right edge of the work area.
+        let field = rect(200.0, 100.0, 600.0, 34.0);
+        let placed = SurfacePlacement::for_field(geom(field, area, area)).unwrap();
+
+        let review = placed.review_rect().unwrap();
+        assert_eq!(review.width, CARD_MAX_WIDTH);
+        assert_eq!(review.right(), field.right() - ORB_RESERVE);
+        assert_eq!(review.right() + ORB_RESERVE, area.right());
+
+        let rewrite = placed.rewrite_rect().unwrap();
+        assert_eq!(rewrite.width, CARD_MAX_WIDTH);
+        assert_eq!(rewrite.right(), area.right() - ORB_RESERVE);
+
+        let applied = placed.with_orb_capsule_width(184.0);
+        let orb = applied.orb.unwrap();
+        assert_eq!(orb.x + orb.width / 2.0, applied.capsule.right());
+        assert!(orb.right() + ORB_HALO <= placed.capsule.right());
+        assert!(orb.right() + ORB_HALO <= area.right());
+        assert!(orb.y - ORB_HALO > field.bottom());
+    }
+
+    #[test]
+    fn left_clamped_surfaces_stay_inside_work_area_and_preserve_orb_clearance() {
+        let area = rect(0.0, 26.0, 600.0, 400.0);
+        let field = rect(0.0, 100.0, 120.0, 34.0);
+        let placed = SurfacePlacement::for_field(geom(field, area, area)).unwrap();
+
+        let applied = placed.with_orb_capsule_width(184.0);
+        assert_eq!(applied.capsule.x, area.x);
+        assert_eq!(applied.capsule.width, 184.0);
+        let orb = applied.orb.unwrap();
+        assert_eq!(orb.x + orb.width / 2.0, applied.capsule.right());
+        assert!(orb.right() + ORB_HALO <= area.right());
+
+        // Tall field starting at the left work-area edge with caret near the left edge: card
+        // clamps at `left` (`0.0`) and narrows on the right so orb + halo never pass `card_slot.right`.
+        let tall = rect(0.0, 40.0, 560.0, 340.0);
+        let caret_left = SurfacePlacement::for_field(FieldGeometry {
+            bounds: Some(tall),
+            visible_bounds: Some(tall),
+            caret: Some(rect(16.0, 180.0, 2.0, 18.0)),
+            window: area,
+            work_area: area,
+        })
+        .unwrap();
+        let review = caret_left.review_rect().unwrap();
+        assert_eq!(review.x, area.x);
+        assert_eq!(review.width, CARD_MAX_WIDTH - ORB_RESERVE);
+        assert_eq!(review.right() + ORB_RESERVE, caret_left.card_slot.right);
+    }
+
+    #[test]
+    fn above_field_attached_orb_capsule_clears_field_with_its_halo() {
+        let area = rect(0.0, 0.0, 800.0, 400.0);
+        let field = rect(100.0, 300.0, 500.0, 34.0);
+        let placed = SurfacePlacement::for_field(geom(field, area, area)).unwrap();
+        assert!(placed.card_slot.above);
+
+        let applied = placed.with_orb_capsule_width(184.0);
+        let orb = applied.orb.unwrap();
+        assert_eq!(applied.capsule.bottom(), field.y - CAPSULE_ORB_GAP);
+        assert!(orb.bottom() + ORB_HALO < field.y);
+
+        let card = placed.applied_card(1).unwrap();
+        assert!(card.rect.bottom() < orb.y - ORB_HALO);
+    }
+
+    #[test]
+    fn narrow_work_area_narrows_orb_cards_only_when_no_shift_room_and_drops_when_too_narrow() {
+        // 210 px work area has no room to shift left, so the 210 px card narrows to 196 (>= 188).
+        let snug = rect(0.0, 0.0, 210.0, 400.0);
+        let field_snug = rect(0.0, 100.0, 210.0, 34.0);
+        let placed_snug = SurfacePlacement::for_field(geom(field_snug, snug, snug)).unwrap();
+        let review = placed_snug.review_rect().unwrap();
+        assert_eq!(review.x, 0.0);
+        assert_eq!(review.width, 210.0 - ORB_RESERVE);
+        assert_eq!(review.right() + ORB_RESERVE, snug.right());
+
+        // 200 px leaves only 186 px after ORB_RESERVE (< REVIEW_CARD_MIN_WIDTH 188), so no card opens.
+        let tiny = rect(0.0, 0.0, 200.0, 400.0);
+        let field_tiny = rect(0.0, 100.0, 200.0, 34.0);
+        let placed_tiny = SurfacePlacement::for_field(geom(field_tiny, tiny, tiny)).unwrap();
+        assert_eq!(placed_tiny.review_rect(), None);
+        assert_eq!(placed_tiny.rewrite_rect(), None);
+
+        // Capsule with attached orb clamps width to `tiny.width - ORB_RESERVE` so orb + halo fit.
+        let wide_applied = placed_tiny.with_orb_capsule_width(300.0);
+        let orb = wide_applied.orb.unwrap();
+        assert_eq!(wide_applied.capsule.x, 0.0);
+        assert_eq!(wide_applied.capsule.width, tiny.width - ORB_RESERVE);
+        assert_eq!(orb.right() + ORB_HALO, tiny.right());
+    }
+
+    #[test]
+    fn surfaces_without_attached_orb_keep_exact_baseline_geometry() {
+        let area = rect(0.0, 26.0, 800.0, 600.0);
+        let field = rect(140.0, 100.0, 620.0, 34.0);
+        let placed = SurfacePlacement::for_field(geom(field, area, area)).unwrap();
+
+        // Always-on "2 to fix" / Error / Notice capsules keep the 2 px field gap and field.right()-12 anchor.
+        assert_eq!(placed.capsule, rect(652.0, 136.0, 96.0, 22.0));
+        let wide_no_orb = SurfacePlacement {
+            orb: None,
+            ..placed.with_capsule_width(214.0)
+        };
+        assert_eq!(wide_no_orb.capsule, rect(534.0, 136.0, 214.0, 22.0));
+        assert_eq!(wide_no_orb.capsule.right(), placed.capsule.right());
+        assert_eq!(wide_no_orb.orb, None);
+    }
 }
