@@ -125,11 +125,15 @@ fn build_local_provider(
         .parent()
         .expect("runtime dir")
         .to_path_buf();
-    let label = override_path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("custom-model")
-        .to_owned();
+    let label = format!(
+        "{} sha256={}",
+        override_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("custom-model"),
+        &sha256[..12]
+    );
+    println!("GRAM_BENCH_MODEL {label} full_sha256={sha256} size={size}");
     let assets = LocalAssets::new(
         override_path.clone(),
         runtime_dir,
@@ -259,7 +263,11 @@ async fn full_correction_benchmark() {
                 start.elapsed().as_secs_f64() * 1_000.0
             );
         }
-        seeds.record(input, reference, &output);
+        if harness.local_engine {
+            seeds.record_sample(&sample, &output);
+        } else {
+            seeds.record(input, reference, &output);
+        }
         if id.starts_with("email-") || id.starts_with("long-") {
             paragraphs.push(input.to_owned());
         }

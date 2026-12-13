@@ -20,12 +20,38 @@ pub struct Score {
 #[allow(dead_code)]
 impl Score {
     pub fn record(&mut self, input: &str, reference: &str, output: &str) {
+        self.record_accept(input, &[reference], output);
+    }
+
+    pub fn record_accept(&mut self, input: &str, references: &[&str], output: &str) {
         let input = tokens(input);
-        let expected = edits(&input, &tokens(reference));
         let actual = edits(&input, &tokens(output));
-        self.fixed += expected.intersection(&actual).count();
-        self.missed += expected.difference(&actual).count();
-        self.wrong += actual.difference(&expected).count();
+        let (fixed, missed, wrong) = references
+            .iter()
+            .map(|reference| {
+                let expected = edits(&input, &tokens(reference));
+                (
+                    expected.intersection(&actual).count(),
+                    expected.difference(&actual).count(),
+                    actual.difference(&expected).count(),
+                )
+            })
+            .min_by_key(|&(fixed, missed, wrong)| (missed + wrong, usize::MAX - fixed))
+            .unwrap();
+        self.fixed += fixed;
+        self.missed += missed;
+        self.wrong += wrong;
+    }
+
+    pub fn record_sample(&mut self, sample: &Value, output: &str) {
+        let input = sample["input"].as_str().unwrap();
+        if let Some(accept) = sample["accept"].as_array() {
+            let references: Vec<&str> = accept.iter().map(|v| v.as_str().unwrap()).collect();
+            self.record_accept(input, &references, output);
+        } else {
+            let reference = sample["reference"].as_str().unwrap();
+            self.record(input, reference, output);
+        }
     }
 }
 
@@ -234,6 +260,8 @@ pub struct EverydayReport {
     pub controls_unchanged: usize,
     pub controls_changed: usize,
     pub control_extra_edits: usize,
+    pub errors_rejected: usize,
+    pub controls_rejected: usize,
     pub rejected: usize,
     pub by_category: BTreeMap<String, CategoryStats>,
     pub notes: Vec<ItemNote>,
@@ -244,6 +272,10 @@ impl EverydayReport {
     pub fn record(&mut self, item: &EverydayItem, output: &str, was_rejected: bool) {
         if was_rejected {
             self.rejected += 1;
+            match item.kind {
+                EverydayKind::Error => self.errors_rejected += 1,
+                EverydayKind::Control => self.controls_rejected += 1,
+            }
         }
         let outcome = score_everyday_item(item, output);
         let cat = self.by_category.entry(item.category.clone()).or_default();
@@ -334,7 +366,7 @@ impl EverydayReport {
 
     pub fn print_summary(&self, label: &str) {
         println!(
-            "{label}: errors {}/{} exact fixed ({} partial, {} missed, {} wrong/extra; target edits {} matched, {} missed, {} extra); controls {}/{} unchanged ({} changed, {} extra edits); {} rejected",
+            "{label}: errors {}/{} exact fixed ({} partial, {} missed, {} wrong/extra; target edits {} matched, {} missed, {} extra; {} rejected); controls {}/{} unchanged ({} changed, {} extra edits; {} rejected)",
             self.errors_exact_fixed,
             self.errors_total,
             self.errors_partial,
@@ -343,11 +375,12 @@ impl EverydayReport {
             self.target_edits_matched,
             self.target_edits_missed,
             self.error_extra_edits,
+            self.errors_rejected,
             self.controls_unchanged,
             self.controls_total,
             self.controls_changed,
             self.control_extra_edits,
-            self.rejected,
+            self.controls_rejected,
         );
         for (category, stats) in &self.by_category {
             println!(

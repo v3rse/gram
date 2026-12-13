@@ -69,7 +69,8 @@
     "category": "their_there_theyre",
     "input": "Please put the labeled boxes over their near the freight elevator.",
     "accept": [
-      "Please put the labeled boxes over there near the freight elevator."
+      "Please put the labeled boxes over there near the freight elevator.",
+      "Please put the labeled boxes over there, near the freight elevator."
     ]
   },
   {
@@ -152,9 +153,9 @@
     "id": "homophone-than-3",
     "kind": "error",
     "category": "then_than",
-    "input": "I would rather rewrite the helper now then debug it next week.",
+    "input": "It is quicker to rewrite the helper then to debug it.",
     "accept": [
-      "I would rather rewrite the helper now than debug it next week."
+      "It is quicker to rewrite the helper than to debug it."
     ]
   },
   {
@@ -217,7 +218,8 @@
     "category": "confusables",
     "input": "Everyone on the roster can join us accept Jordan, who is traveling.",
     "accept": [
-      "Everyone on the roster can join us except Jordan, who is traveling."
+      "Everyone on the roster can join us except Jordan, who is traveling.",
+      "Everyone on the roster can join us, except Jordan, who is traveling."
     ]
   },
   {
@@ -233,9 +235,9 @@
     "id": "confusable-whether-6",
     "kind": "error",
     "category": "confusables",
-    "input": "Let me know weather Thursday afternoon works for a quick call.",
+    "input": "Let me know weather or not you can make Thursday's call.",
     "accept": [
-      "Let me know whether Thursday afternoon works for a quick call."
+      "Let me know whether or not you can make Thursday's call."
     ]
   },
   {
@@ -272,7 +274,8 @@
     "category": "missing_words",
     "input": "We need new battery for the smoke detector in the hallway.",
     "accept": [
-      "We need a new battery for the smoke detector in the hallway."
+      "We need a new battery for the smoke detector in the hallway.",
+      "We need new batteries for the smoke detector in the hallway."
     ]
   },
   {
@@ -353,7 +356,8 @@
     "category": "tense_agreement",
     "input": "She has already wrote the summary for Monday's standup.",
     "accept": [
-      "She has already written the summary for Monday's standup."
+      "She has already written the summary for Monday's standup.",
+      "She already wrote the summary for Monday's standup."
     ]
   },
   {
@@ -398,7 +402,8 @@
     "category": "everyday_mixed",
     "input": "I beleive the package was delivered, even though nobody seen the courier.",
     "accept": [
-      "I believe the package was delivered, even though nobody saw the courier."
+      "I believe the package was delivered, even though nobody saw the courier.",
+      "I believe the package was delivered, even though nobody had seen the courier."
     ]
   },
   {

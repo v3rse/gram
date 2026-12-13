@@ -82,7 +82,11 @@ async fn hex_correction_benchmark() {
                 start.elapsed().as_secs_f64() * 1_000.0
             );
         }
-        seeds.record(input, reference, &output);
+        if local_engine {
+            seeds.record_sample(&sample, &output);
+        } else {
+            seeds.record(input, reference, &output);
+        }
         if id.starts_with("email-") || id.starts_with("long-") {
             paragraphs.push(input.to_owned());
         }

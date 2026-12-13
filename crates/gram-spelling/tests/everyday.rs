@@ -152,22 +152,29 @@ fn everyday_fixture_has_clean_labels_and_no_corpus_leakage() {
     let mut existing = HashSet::new();
     for (name, raw) in EXISTING_CORRECTION_FIXTURES {
         let value: Value = serde_json::from_str(raw).unwrap();
+        let mut extracted = 0usize;
         for entry in value.as_array().unwrap() {
             if let Some(text) = entry.as_str() {
                 existing.insert(normalize_text(text));
+                extracted += 1;
             } else {
                 if let Some(input) = entry["input"].as_str() {
                     existing.insert(normalize_text(input));
+                    extracted += 1;
                 }
                 if let Some(reference) = entry["reference"].as_str() {
                     existing.insert(normalize_text(reference));
+                    extracted += 1;
+                }
+                for candidate in entry["accept"].as_array().into_iter().flatten() {
+                    if let Some(text) = candidate.as_str() {
+                        existing.insert(normalize_text(text));
+                        extracted += 1;
+                    }
                 }
             }
         }
-        assert!(
-            !existing.is_empty(),
-            "failed to extract entries from {name}"
-        );
+        assert!(extracted > 0, "failed to extract entries from {name}");
     }
     for fixture in EXISTING_TYPO_FIXTURES {
         for line in fixture.lines() {
@@ -266,6 +273,7 @@ fn everyday_scorer_handles_exact_missed_partial_and_extra_edits() {
     report.record(&were_error, "Where are we meeting, today?", false);
     report.record(&meaning_control, "Were you waiting outside?", false);
     report.record(&meaning_control, "Where you waiting outside?", false);
+    report.record(&meaning_control, "Were you waiting outside?", true);
 
     assert_eq!(report.errors_total, 4);
     assert_eq!(report.errors_exact_fixed, 1);
@@ -275,11 +283,35 @@ fn everyday_scorer_handles_exact_missed_partial_and_extra_edits() {
     assert_eq!(report.target_edits_matched, 3);
     assert_eq!(report.target_edits_missed, 2);
     assert_eq!(report.error_extra_edits, 1);
-    assert_eq!(report.controls_total, 2);
-    assert_eq!(report.controls_unchanged, 1);
+    assert_eq!(report.controls_total, 3);
+    assert_eq!(report.controls_unchanged, 2);
     assert_eq!(report.controls_changed, 1);
     assert_eq!(report.control_extra_edits, 1);
-    assert_eq!(report.rejected, 1);
+    assert_eq!(report.errors_rejected, 1);
+    assert_eq!(report.controls_rejected, 1);
+    assert_eq!(report.rejected, 2);
+}
+
+#[test]
+fn seeded_corpus_scorer_accepts_both_collective_agreement_variants() {
+    let email3 =
+        serde_json::from_str::<Vec<Value>>(include_str!("fixtures/corrections/email.json"))
+            .unwrap()
+            .into_iter()
+            .find(|row| row["id"] == "email-3")
+            .unwrap();
+    let input = email3["input"].as_str().unwrap();
+    let mut fixed_both = correction_score::Score::default();
+    fixed_both.record_sample(&email3, email3["reference"].as_str().unwrap());
+    assert_eq!(
+        (fixed_both.fixed, fixed_both.missed, fixed_both.wrong),
+        (2, 0, 0)
+    );
+
+    let kept_collective = input.replace("a afternoon", "an afternoon");
+    let mut kept_one = correction_score::Score::default();
+    kept_one.record_sample(&email3, &kept_collective);
+    assert_eq!((kept_one.fixed, kept_one.missed, kept_one.wrong), (1, 0, 0));
 }
 
 #[test]
