@@ -242,7 +242,7 @@ fn allows_ordinary_user_messages_starting_with_sorry_cant_or_apologize() {
         ("I am sorry for teh delay.", "I'm sorry for the delay."),
         ("i cant make it tonight", "I can't make it tonight."),
         ("i can not make it tonight", "I cannot make it tonight."),
-        ("i apologise for teh delay", "I apologize for the delay."),
+        ("i apologise for teh delay", "I apologise for the delay."),
         ("i canot make it", "I cannot make it."),
     ];
     for (original, corrected) in allowed_cases {
