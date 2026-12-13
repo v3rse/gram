@@ -11,7 +11,7 @@ not drawn.
 
 | ID | Rule |
 | --- | --- |
-| `orb-disc` | The orb has no dark box or dark disc that stands out on a white backdrop. On black, the orb is still visible. |
+| `orb-disc` | The orb is a luminous pixel orb with a soft halo and no hard dark box or dark disc on a white backdrop. On black, the orb and its halo stay clearly visible. |
 | `readable` | The text in the capsule, the change list, the Review card and the Rewrite card's tone picker is readable on white and on black: dark enough on white, light enough on black, and not faint. |
 | `covers-line` | No surface covers the line being typed (x 60–460, y 60–92). |
 | `inside` | Every surface stays fully inside the backdrop. Nothing is cut off at an edge. |
@@ -42,5 +42,4 @@ failure, in this form:
 - `RULE` on BACKDROP: why (#ISSUE)
 ```
 
-None at the moment. The dark orb disc on white ([#101](https://github.com/v3rse/gram/issues/101))
-was lightened in #137; the pixel check flagged it before that change.
+None at the moment. The dark orb disc on white was lightened in #137 and replaced by a luminous pixel orb with a soft halo in #101.

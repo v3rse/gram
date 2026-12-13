@@ -1,5 +1,5 @@
 //! Manual demo: show the orb for 2 s, the capsule for 4.5 s, the error capsule for 6 s,
-//! then the Always-on orb and capsule for 3 s, then Review's three steps for 2 s each, then idle.
+//! then the Always-on hint capsule for 3 s, then Review's three steps for 2 s each, then idle.
 //! Args: area x y w h, orb x y w h, capsule x y w h, card x y w h (screen coordinates).
 //!
 //! `fixtures [x y w h]` instead shows the status states for the live visual check on a

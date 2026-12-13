@@ -50,12 +50,12 @@ states = ('idle', 'busy', 'streaming', 'idle', 'ready', 'idle', 'error', 'idle',
 # Edges within the example's backdrop crop at scale 1. A four-pixel tolerance
 # allows for antialiasing while keeping each surface at its full size and position.
 expected_bounds = {
-    'busy': (428, 95, 448, 115),
-    'streaming': (80, 95, 460, 260),
+    'busy': (425, 92, 451, 118),
+    'streaming': (80, 92, 460, 260),
     'ready': (302, 94, 448, 116),
     'error': (135, 94, 448, 116),
     'applied': (80, 94, 460, 184),
-    'review': (80, 94, 460, 216),
+    'review': (80, 94, 460, 208),
 }
 
 
