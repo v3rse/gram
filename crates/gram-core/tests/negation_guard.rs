@@ -192,6 +192,21 @@ fn llm_protects_contractions_across_apostrophe_variants_while_allowing_apostroph
         ("It dosnt work.", "It doesn't work."),
         ("I didint see it.", "I didn't see it."),
         ("I cannt go.", "I can't go."),
+        ("I cnat go.", "I can't go."),
+        ("I dotn know.", "I don't know."),
+        ("I dnt know.", "I don't know."),
+        ("I wasn ready.", "I wasn't ready."),
+        ("I put it ont he table.", "I put it on the table."),
+        ("He walked nto the room.", "He walked into the room."),
+        ("The ghosts haunts me.", "The ghosts haunt me."),
+        (
+            "They were notching the wood.",
+            "They were notching the woods.",
+        ),
+        (
+            "She stepped hardily forward.",
+            "She stepped hardily forwards.",
+        ),
         ("I couldn't've done it.", "I could not have done it."),
         (
             "I think nobody's home today.",
@@ -263,6 +278,11 @@ fn llm_protects_all_negation_words_while_allowing_matching_safe_edits() {
         ("It works hard.", "It works hardly."),
         ("I nver saw it.", "I saw it."),
         ("I came wihout a coat.", "I came with a coat."),
+        ("I came with out a coat.", "I came with a coat."),
+        ("I went nowhere today.", "I went somewhere today."),
+        ("I went somewhere today.", "I went nowhere today."),
+        ("I have nowhere to go.", "I have somewhere to go."),
+        ("I went nowere today.", "I went somewhere today."),
         ("I haven't been to the haven.", "I have been to the haven."),
         ("The cannon fired.", "The cannot fired."),
     ]);
@@ -271,6 +291,10 @@ fn llm_protects_all_negation_words_while_allowing_matching_safe_edits() {
         ("I canot deploy.", "I cannot deploy."),
         ("I nevr deploy on Fridays.", "I never deploy on Fridays."),
         ("I nver saw it.", "I never saw it."),
+        ("I nevar saw it.", "I never saw it."),
+        ("I neever saw it.", "I never saw it."),
+        ("I niver saw it.", "I never saw it."),
+        ("I went nowere today.", "I went nowhere today."),
         ("noone was ready.", "no one was ready."),
         ("I know teh answer.", "I know the answer."),
         ("It is now ready.", "It is now ready."),
@@ -337,16 +361,54 @@ fn llm_never_auto_fixes_double_negatives_or_cross_clause_negation_swaps() {
     ]);
 
     // Refusing a negation edit must also drop dependent verb-form changes in the same clause
-    // so gram never introduces a new grammar error, while keeping independent spelling fixes.
+    // (including coordinated verbs), while keeping independent fixes and later subjects.
     assert_llm_unchanged(&[
         ("She don't never go home.", "She never goes home."),
         ("She don't ever go home.", "She never goes home."),
         ("She don't hardly know him.", "She hardly knows him."),
+        (
+            "She don't never cook or clean.",
+            "She never cooks or cleans.",
+        ),
+        (
+            "She don't never cook or really clean.",
+            "She never cooks or really cleans.",
+        ),
+        (
+            "She don't never go home and eat.",
+            "She never goes home and eats.",
+        ),
+        ("He don't hardly eat or sleep.", "He hardly eats or sleeps."),
+        (
+            "They don't never helps or listens.",
+            "They never help or listen.",
+        ),
         ("He doesn't go home.", "He goes home."),
         ("He didn't go home.", "He went home."),
         ("She isn't running today.", "She runs today."),
         ("He can't swim well.", "He swims well."),
     ]);
+    assert_eq!(
+        corrected(
+            "She don't never go home but he do.",
+            "She never goes home but he does."
+        ),
+        "She don't never go home but he does."
+    );
+    assert_eq!(
+        corrected(
+            "I don't know nothing that happend.",
+            "I don't know nothing that happened."
+        ),
+        "I don't know nothing that happened."
+    );
+    assert_eq!(
+        corrected(
+            "I don't have no idea what he want.",
+            "I don't have no idea what he wants."
+        ),
+        "I don't have no idea what he wants."
+    );
     assert_eq!(
         corrected(
             "She don't never go home, check teh mony.",
@@ -653,6 +715,29 @@ fn core_fix_with_fast_pipeline_protects_negation_and_preserves_undo() {
     assert!(adapter.press_key(CaughtKey::Undo));
     assert!(runner.as_mut().now_or_never().is_none());
     assert_eq!(adapter.field_text().as_deref(), Some(original));
+}
+
+#[test]
+fn fast_pipeline_drops_coordinated_dependent_verb_changes_but_keeps_new_subject_fixes() {
+    let text = "She don't never cook or clean, but he do.";
+    let dont = text.find("don't ").unwrap()..text.find("don't ").unwrap() + 6;
+    let cook = text.find("cook").unwrap()..text.find("cook").unwrap() + 4;
+    let clean = text.find("clean").unwrap()..text.find("clean").unwrap() + 5;
+    let do_verb = text.rfind("do").unwrap()..text.rfind("do").unwrap() + 2;
+
+    let grammar = FakeCorrector::new(vec![
+        Correction::new(dont, ""),
+        Correction::new(cook, "cooks"),
+        Correction::new(clean, "cleans"),
+        Correction::new(do_verb.clone(), "does"),
+    ]);
+    let pipeline = CorrectionPipeline::new(grammar, FakeCorrector::new([]));
+    let edits: Vec<_> = block_on(pipeline.correct(text).try_collect()).unwrap();
+    assert_eq!(edits, vec![Correction::new(do_verb, "does")]);
+    assert_eq!(
+        apply(text, &edits),
+        "She don't never cook or clean, but he does."
+    );
 }
 
 #[test]

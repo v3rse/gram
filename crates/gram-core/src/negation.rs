@@ -11,7 +11,7 @@ const N_T_CONTRACTIONS_NO_APOS: &[&str] = &[
 
 /// Longer contractions (>= 5 chars, excluding `darent` which neighbors `parent`) where a single
 /// OSA typo (e.g. `couldent`, `shouldent`, `wouldent`, `dosent`, `doesent`, `dosnt`, `havnt`)
-/// uniquely identifies the contraction without colliding with ordinary positive words.
+/// uniquely identifies the contraction once real-word collisions are excluded.
 const OSA_CONTRACTIONS: &[&str] = &[
     "couldnt", "didnt", "doesnt", "hadnt", "hasnt", "mightnt", "mustnt", "neednt", "oughtnt",
     "shouldnt", "werent", "wouldnt",
@@ -24,10 +24,36 @@ const SPLIT_N_T_STEMS: &[&str] = &[
     "wouldn",
 ];
 
-/// Clause boundaries where dependent verb-form changes do not follow a refused negation edit.
-const CLAUSE_BOUNDARIES: &[&str] = &[
-    "and", "but", "or", "nor", "yet", "because", "although", "though", "unless", "until", "while",
-    "whereas", "if", "when", "where", "whether",
+/// Subordinate and relative clause openers that always separate clauses.
+const SUBORDINATE_BOUNDARIES: &[&str] = &[
+    "because", "although", "though", "unless", "until", "while", "whereas", "if", "when", "where",
+    "whether", "that", "what", "who", "which",
+];
+
+/// Coordinating conjunctions: only a boundary when followed by something other than an adverb
+/// (a new subject), so coordinated verbs (`cook or clean`, `go home and eat`) share the clause.
+const COORDINATING_CONJUNCTIONS: &[&str] = &["and", "or", "nor", "but", "yet"];
+
+const CLAUSE_ADVERBS: &[&str] = &[
+    "also",
+    "always",
+    "even",
+    "ever",
+    "hardly",
+    "just",
+    "never",
+    "not",
+    "now",
+    "often",
+    "only",
+    "really",
+    "seldom",
+    "simply",
+    "sometimes",
+    "soon",
+    "still",
+    "then",
+    "usually",
 ];
 
 const IRREGULAR_VERB_GROUPS: &[&[&str]] = &[
@@ -115,6 +141,7 @@ struct NegationProfile {
     nobody: u16,
     without: u16,
     hardly: u16,
+    nowhere: u16,
 }
 
 impl NegationProfile {
@@ -124,7 +151,7 @@ impl NegationProfile {
         let mut i = 0;
         while i < tokens.len() {
             if i + 1 < tokens.len()
-                && let Some(merged) = merge_split_contraction(text, &tokens[i], &tokens[i + 1])
+                && let Some(merged) = merge_split_negation(text, &tokens[i], &tokens[i + 1])
             {
                 profile.record(&merged);
                 i += 2;
@@ -154,8 +181,12 @@ impl NegationProfile {
                     | "noot"
                     | "nnot"
                     | "cannt"
+                    | "cnat"
+                    | "dotn"
+                    | "dnt"
                     | "donnt"
                     | "dnot"
+                    | "wasn"
                     | "wasent"
                     | "didint"
                     | "isint"
@@ -167,17 +198,21 @@ impl NegationProfile {
                     | "oughtent"
             )
             || (!normalized.contains('\'')
+                && !is_contraction_real_word(&normalized)
                 && (OSA_CONTRACTIONS
                     .iter()
                     .any(|word| osa_distance(&normalized, word) == 1)
-                    || (osa_distance(&normalized, "havent") == 1 && normalized != "haven")
-                    || (osa_distance(&normalized, "cannot") == 1 && normalized != "cannon")))
+                    || osa_distance(&normalized, "havent") == 1
+                    || osa_distance(&normalized, "cannot") == 1))
         {
             self.not += 1;
-        } else if matches!(
-            normalized.as_str(),
-            "never" | "nver" | "nevr" | "nevver" | "nevre"
-        ) {
+        } else if normalized == "never"
+            || (osa_distance(&normalized, "never") == 1
+                && !matches!(
+                    normalized.as_str(),
+                    "ever" | "fever" | "lever" | "sever" | "newer" | "nerve" | "neve" | "nevers"
+                ))
+        {
             self.never += 1;
         } else if matches!(normalized.as_str(), "no" | "noone") {
             self.no += 1;
@@ -192,7 +227,11 @@ impl NegationProfile {
             self.none += 1;
         } else if normalized == "nothing"
             || normalized == "nothin"
-            || (osa_distance(&normalized, "nothing") == 1 && normalized != "noting")
+            || (osa_distance(&normalized, "nothing") == 1
+                && !matches!(
+                    normalized.as_str(),
+                    "noting" | "notching" | "northing" | "nothings"
+                ))
         {
             self.nothing += 1;
         } else if normalized == "nobody"
@@ -202,11 +241,33 @@ impl NegationProfile {
         } else if normalized == "without" || osa_distance(&normalized, "without") == 1 {
             self.without += 1;
         } else if normalized == "hardly"
-            || (osa_distance(&normalized, "hardly") == 1 && normalized != "hardy")
+            || (osa_distance(&normalized, "hardly") == 1
+                && !matches!(normalized.as_str(), "hardy" | "hardily"))
         {
             self.hardly += 1;
+        } else if normalized == "nowhere" || osa_distance(&normalized, "nowhere") == 1 {
+            self.nowhere += 1;
         }
     }
+}
+
+fn is_contraction_real_word(word: &str) -> bool {
+    matches!(
+        word,
+        "couldst"
+            | "didst"
+            | "dint"
+            | "doest"
+            | "hadst"
+            | "hast"
+            | "haunt"
+            | "haven"
+            | "havens"
+            | "shouldst"
+            | "wouldst"
+            | "cannon"
+            | "carnot"
+    )
 }
 
 /// True if replacing `full_text[range]` with `replacement` adds, removes, or swaps a negation
@@ -215,14 +276,40 @@ pub(crate) fn flips_negation(full_text: &str, range: &Range<usize>, replacement:
     let Some(orig_slice) = full_text.get(range.clone()) else {
         return false;
     };
-    let ctx_start = full_text[..range.start]
+    let mut ctx_start = full_text[..range.start]
         .rfind(char::is_whitespace)
         .map_or(0, |idx| {
             idx + full_text[idx..].chars().next().map_or(0, char::len_utf8)
         });
-    let ctx_end = full_text[range.end..]
+    let mut ctx_end = full_text[range.end..]
         .find(char::is_whitespace)
         .map_or(full_text.len(), |off| range.end + off);
+
+    // Include an adjacent `with` when the edit touches `out` (`I came with out a coat.` -> `with`).
+    if word_tokens(&full_text[ctx_start..ctx_end])
+        .first()
+        .is_some_and(|tok| tok.text.eq_ignore_ascii_case("out"))
+        && let Some(prev_end) = full_text[..ctx_start].strip_suffix(' ')
+    {
+        let prev_start = prev_end.rfind(char::is_whitespace).map_or(0, |idx| {
+            idx + prev_end[idx..].chars().next().map_or(0, char::len_utf8)
+        });
+        if prev_end[prev_start..].eq_ignore_ascii_case("with") {
+            ctx_start = prev_start;
+        }
+    }
+    if word_tokens(&full_text[ctx_start..ctx_end])
+        .last()
+        .is_some_and(|tok| tok.text.eq_ignore_ascii_case("with"))
+        && let Some(after_space) = full_text[ctx_end..].strip_prefix(' ')
+    {
+        let next_len = after_space
+            .find(char::is_whitespace)
+            .unwrap_or(after_space.len());
+        if after_space[..next_len].eq_ignore_ascii_case("out") {
+            ctx_end += 1 + next_len;
+        }
+    }
 
     let orig_ctx = &full_text[ctx_start..ctx_end];
     let mut repl_ctx = String::with_capacity(orig_ctx.len() + replacement.len());
@@ -231,6 +318,9 @@ pub(crate) fn flips_negation(full_text: &str, range: &Range<usize>, replacement:
     repl_ctx.push_str(&full_text[range.end..ctx_end]);
 
     if is_allowed_compound_or_correlative(full_text, range, orig_slice, replacement, orig_ctx) {
+        return false;
+    }
+    if is_preposition_typo_fix(orig_ctx, &repl_ctx) {
         return false;
     }
 
@@ -277,15 +367,20 @@ pub(crate) fn is_verb_form_edit(orig: &str, repl: &str) -> bool {
     if form_a == form_b {
         return false;
     }
+    let whole_word_dist = osa_distance(&a, &b);
     stems_a.iter().any(|sa| {
         stems_b.iter().any(|sb| {
             sa == sb
-                || (sa.chars().count().min(sb.chars().count()) >= 3 && osa_distance(sa, sb) <= 1)
+                || (whole_word_dist > 1
+                    && sa.chars().count().min(sb.chars().count()) >= 3
+                    && osa_distance(sa, sb) <= 1)
         })
     })
 }
 
-/// True when two byte ranges lie within the same clause (no sentence break or conjunction between).
+/// True when two byte ranges share the same verbal clause. Coordinating conjunctions (`and`, `or`,
+/// `nor`, `but`, `yet`) keep the clause open for coordinated verbs (`cook or clean`, `go home and
+/// eat`) unless a non-adverb subject follows the conjunction (`but he do`).
 pub(crate) fn same_clause(text: &str, a: &Range<usize>, b: &Range<usize>) -> bool {
     let start = a.end.min(b.end);
     let end = a.start.max(b.start);
@@ -301,10 +396,25 @@ pub(crate) fn same_clause(text: &str, a: &Range<usize>, b: &Range<usize>) -> boo
     {
         return false;
     }
-    !word_tokens(between).into_iter().any(|tok| {
+    let mut after_coordinating = false;
+    for tok in word_tokens(between) {
         let lower = tok.text.to_lowercase();
-        CLAUSE_BOUNDARIES.contains(&lower.as_str())
-    })
+        if SUBORDINATE_BOUNDARIES.contains(&lower.as_str()) {
+            return false;
+        }
+        if COORDINATING_CONJUNCTIONS.contains(&lower.as_str()) {
+            after_coordinating = true;
+            continue;
+        }
+        if after_coordinating && !is_clause_adverb(&lower) {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_clause_adverb(word: &str) -> bool {
+    CLAUSE_ADVERBS.contains(&word) || word.ends_with("ly")
 }
 
 fn is_allowed_compound_or_correlative(
@@ -339,6 +449,30 @@ fn is_allowed_compound_or_correlative(
             .any(|tok| tok.text.eq_ignore_ascii_case("neither"));
     }
     false
+}
+
+/// Allow `ont` -> `on`/`onto` and `nto` -> `into`/`onto` (including merged adjacent tokens like
+/// `ont he` -> `on the`), while still refusing deletions or non-preposition replacements.
+fn is_preposition_typo_fix(orig_ctx: &str, repl_ctx: &str) -> bool {
+    let orig = word_tokens(orig_ctx);
+    let repl = word_tokens(repl_ctx);
+    if orig.len() != repl.len() || orig.is_empty() {
+        return false;
+    }
+    let mut saw_prep = false;
+    for (o, r) in orig.iter().zip(repl.iter()) {
+        let ol = o.text.to_lowercase();
+        let rl = r.text.to_lowercase();
+        if matches!(
+            (ol.as_str(), rl.as_str()),
+            ("ont", "on" | "onto") | ("nto", "into" | "onto")
+        ) {
+            saw_prep = true;
+        } else if NegationProfile::of(o.text) != NegationProfile::of(r.text) {
+            return false;
+        }
+    }
+    saw_prep
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -429,16 +563,16 @@ fn normalize_for_negation(raw: &str) -> String {
     normalized
 }
 
-fn merge_split_contraction(text: &str, a: &WordSpan<'_>, b: &WordSpan<'_>) -> Option<String> {
-    if !b.text.eq_ignore_ascii_case("t") {
-        return None;
-    }
+fn merge_split_negation(text: &str, a: &WordSpan<'_>, b: &WordSpan<'_>) -> Option<String> {
     let gap = &text[a.range.end..b.range.start];
-    if !matches!(gap, " " | ";") {
-        return None;
-    }
     let after = &text[b.range.end..];
     if after.starts_with('-') {
+        return None;
+    }
+    if a.text.eq_ignore_ascii_case("with") && b.text.eq_ignore_ascii_case("out") && gap == " " {
+        return Some("without".to_owned());
+    }
+    if !b.text.eq_ignore_ascii_case("t") || !matches!(gap, " " | ";") {
         return None;
     }
     let stem = normalize_for_negation(a.text);

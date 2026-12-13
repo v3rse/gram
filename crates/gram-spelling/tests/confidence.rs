@@ -287,10 +287,14 @@ fn pipeline_keeps_negation_typo_fixes_from_spelling_corrector() {
     for (input, expected) in [
         ("I do nto agree with this.", "I do not agree with this."),
         ("I nver saw it.", "I never saw it."),
+        ("I nevar saw it.", "I never saw it."),
+        ("I neever saw it.", "I never saw it."),
+        ("I niver saw it.", "I never saw it."),
         ("I couldent see it.", "I couldn't see it."),
         ("I shouldent do it.", "I shouldn't do it."),
         ("It wasent ready.", "It wasn't ready."),
         ("I came wihout a coat.", "I came without a coat."),
+        ("A ghost hautns me.", "A ghost haunts me."),
         ("I dont know.", "I don't know."),
         ("noone came.", "no one came."),
     ] {
