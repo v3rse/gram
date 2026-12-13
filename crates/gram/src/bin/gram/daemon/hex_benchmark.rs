@@ -7,10 +7,7 @@ use gram_core::{
 use gram_spelling::SpellingCorrector;
 use serde_json::Value;
 
-use super::*;
-
-#[path = "../../../../../gram-spelling/tests/support/correction_score.rs"]
-mod correction_score;
+use super::{correction_score, *};
 
 const CORPUS: [&str; 5] = [
     include_str!("../../../../../gram-spelling/tests/fixtures/corrections/chat.json"),
@@ -85,7 +82,11 @@ async fn hex_correction_benchmark() {
                 start.elapsed().as_secs_f64() * 1_000.0
             );
         }
-        seeds.record(input, reference, &output);
+        if local_engine {
+            seeds.record_sample(&sample, &output);
+        } else {
+            seeds.record(input, reference, &output);
+        }
         if id.starts_with("email-") || id.starts_with("long-") {
             paragraphs.push(input.to_owned());
         }

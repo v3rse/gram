@@ -42,6 +42,11 @@ use tokio::sync::{oneshot, watch};
 use crate::debug_corrector;
 use crate::tone_memory;
 
+#[cfg(test)]
+mod correction_benchmark;
+#[cfg(test)]
+#[path = "../../../../gram-spelling/tests/support/correction_score.rs"]
+mod correction_score;
 mod correctors;
 #[cfg(all(test, feature = "hex-spike"))]
 mod hex_benchmark;

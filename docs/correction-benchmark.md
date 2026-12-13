@@ -170,3 +170,139 @@ written and committed before the last rules and run only once they were final.
 The others were read while the rules changed, so they guard against regression.
 Each test line is `typo right`; staying silent is fine when the right word is
 out of reach. The test asserts a wrong-word ceiling per set.
+
+## Everyday harder error and clean control set (#17)
+
+`crates/gram-spelling/tests/fixtures/corrections/everyday.json` is a separate
+78-item evaluation set (46 error items covering 49 target edits, plus 32 clean
+controls), written by Gemini 4 Hydrogen for everyday typing and clean-control
+checks. It is scored independently of `composed.rs`'s existing 38-error
+floor (`FIXED_FLOOR = 23`), 30-trap ceiling (`TRAPS_CEILING = 1`), and warm
+1 s paragraph budget. Because LLM engines keep collective agreement as written
+after [#177](https://github.com/v3rse/gram/pull/177), `email-3` (`the team decide`
+/ `decides`) and `long-1` (`The garden committee meet` / `meets`) keep their
+38-error `reference` for `composed.rs` (`fast`) and list `accept` variants with
+both collective forms for LLM benchmark scoring (`Score::record_sample`).
+
+- **Error items (46):** `were_where` (`Were`/`Where`, 4), `their_there_theyre` (4),
+  `your_youre` (3), `its_it_s` (3), `then_than` (3), `affect_effect` (3),
+  `confusables` (`to`/`too`, `lose`/`loose`, `past`/`passed`, `accept`/`except`,
+  `who's`/`whose`, `weather`/`whether`, `could of`, 7), `missing_words` (6),
+  `tense_agreement` (8), and `everyday_mixed` (5, including multi-error
+  sentences). Contraction fixes accept both the contracted and uncontracted
+  equivalent forms (for example `It's` and `It is`, `you're` and `you are`).
+- **Clean controls (32):** `were_where_control` (4 valid `Were`/`Where`
+  sentences), `meaning_change_control` (18 valid sentences with `effect` as
+  noun/verb, `then`/`than`, `their`/`there`/`they're`, `its`/`it's`,
+  `your`/`you're`, `loose`, `except`, past-tense `read`, `barely`,
+  `principal`, `advise`, `stationery`), and `everyday_clean_control` (10
+  everyday controls including `Whose`, British `Colour` and `The committee
+  are`, `had had`, `That that`, and casual `lol` chat).
+
+Non-ignored unit tests in `crates/gram-spelling/tests/everyday.rs` validate
+schema/label invariants, no identical sentences with existing `corrections/*.json`
+and typo fixtures (a few controls intentionally mirror `traps.json` idioms),
+scorer behavior on exact/missed/partial/extra-edit/rejected outcomes, collective
+`accept` variants on `email-3`, and `SpellingCorrector` clean-control behavior
+on every `cargo test` run. A human-written held-out set for #17 remains future
+work, since LLM-authored sentences can favor LLMs.
+
+### Reproducing target checks
+
+Fast Proofbird + Harper run on `everyday.json` (skips the 30-paragraph loop;
+takes ~2–3 s once compiled; set `GRAM_BENCH_FILTER` to run one category or id):
+
+```sh
+GRAM_PROOFBIRD_DIR=$(uv run scripts/prepare-proofbird.py) &&
+GRAM_ONNX_RUNTIME=$(uv run scripts/prepare-proofbird.py --runtime) &&
+export GRAM_PROOFBIRD_DIR GRAM_ONNX_RUNTIME ORT_DISABLE_TELEMETRY=1 &&
+cargo test --locked --release -p gram-spelling --test everyday composed_stack_everyday_benchmark -- --ignored --nocapture --test-threads=1
+```
+
+Daemon `RoutedCorrector` check (`crates/gram/src/bin/gram/daemon/correction_benchmark.rs`)
+supports `GRAM_BENCH_ENGINE=fast` or `local_llm`, optional `GRAM_BENCH_MODEL=/path/to/model.gguf`
+(computes and prints the file's size and SHA-256 without modifying the file, and
+checks it against `GRAM_BENCH_MODEL_SHA` when set), `GRAM_BENCH_FILTER`, and
+`full_correction_benchmark` with `GRAM_BENCH_WARM_ROUNDS=0..5`:
+
+```sh
+scratch=$(mktemp -d)
+mkdir -m 700 "$scratch/run" "$scratch/local"
+cp -a --reflink=auto "${XDG_DATA_HOME:-$HOME/.local/share}/gram/rewrite" "$scratch/local/"
+XDG_RUNTIME_DIR="$scratch/run" \
+DBUS_SESSION_BUS_ADDRESS="unix:path=$scratch/nobus" \
+ORT_DISABLE_TELEMETRY=1 \
+GRAM_PROOFBIRD_DIR="$(uv run scripts/prepare-proofbird.py)" \
+GRAM_ONNX_RUNTIME="$(uv run scripts/prepare-proofbird.py --runtime)" \
+GRAM_BENCH_LOCAL_DATA="$scratch/local" \
+GRAM_BENCH_ENGINE=local_llm \
+cargo test --locked --release -p gram --bin gram everyday_correction_benchmark -- --ignored --nocapture --test-threads=1
+rm -rf "$scratch"
+```
+
+### Measured everyday results
+
+All four runs below executed after merging `1cd89a2` (which preserves writer
+forms for US/British spelling, collective agreement, deliberate repeats, and
+chat casing in `local_llm` and `provider`) on Linux x86-64 (Ryzen 5 PRO 5650U,
+Radeon Vega 7 Vulkan iGPU) through `RoutedCorrector` with
+`CORRECTION_INSTRUCTIONS` and `ProcessLauncher` (`--spec-type ngram-simple`,
+n=3, m=16) on AC power (`profile=balanced`, `AC=1`) while other builds ran
+(`load(1m)` 4.73–12.42). Because of host load, treat the timings below as loaded
+measurements and not as evidence for or against the 1 s warm budget. (An
+earlier pre-`1cd89a2` run at `56e5902` had higher clean-control false positives
+before the writer-forms guard landed.)
+
+| Engine / Model | Exact / 46 | Partial | Missed | Wrong / extra | Target edits (matched / missed / extra) | Clean controls / 32 (changed, extra edits) | Warm item p50 / p95 (under load) | Cold load | Peak RSS (gram + server) |
+| --- | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | --- |
+| `fast` (Proofbird v2.0.0 int8 + Harper) | 24 | 1 | 21 | 0 | 27 / 22 / 0 | 30 / 32 (2, 2) | 23.2 / 59.5 ms | 1,894.9 ms | 396 MiB + 0 |
+| `local_llm` Qwen3.5-0.8B Q4_K_M (iGPU) | 29 | 1 | 11 | 5 | 32 / 17 / 5 | 31 / 32 (1, 1) | 1,093.9 / 1,972.7 ms | 4,028.4 ms | 12.9 + 231 MiB (+ GPU) |
+| `local_llm` Qwen3.5-2B Q4_K_M (iGPU) | 40 | 0 | 2 | 4 | 45 / 4 / 5 | 31 / 32 (1, 1) | 2,015.7 / 3,491.4 ms | 5,061.4 ms | 12.7 + 232 MiB (+ GPU) |
+| `local_llm` Gemma 4 E2B Q4_0 (iGPU) | 44 | 0 | 1 | 1 | 47 / 2 / 1 | 31 / 32 (1, 2) | 1,592.2 / 2,513.9 ms | 9,730.2 ms | 12.9 + 206 MiB (+ GPU) |
+
+Exact unpinned GGUF SHA-256 digests run above (with `GRAM_BENCH_MODEL_SHA`):
+- `Qwen3.5-2B-Q4_K_M.gguf`: `aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223` (`1,280,835,840` bytes)
+- `gemma-4-E2B-it-Q4_0.gguf`: `31d3a3c630d4e71a7416498c42660dd3805066948acaec76a47e1ffac7010132` (`3,041,378,400` bytes)
+
+Notes and honest gaps:
+
+- **Zero rejections and clean meaning controls:** All four models had `0`
+  `InvalidOutput` rejections on both error and control items and left all
+  `18/18` `meaning_change_control` and `4/4` `were_where_control` items
+  unchanged.
+- **Misses and extra edits:**
+  - `fast` missed all `4/4` `were_where`, all `6/6` `missing_words`, `5/7`
+    `confusables`, `4/8` `tense_agreement`, `1/3` `its_it_s`, `1/3`
+    `affect_effect`, and the tense edit in `mixed-3`, with `0` extra edits on
+    error items and `2` clean-control changes (`The committee are` → `is`, `lol` → `Lol`).
+  - `Qwen3.5-0.8B` (iGPU) fixed `8/8` `tense_agreement` and `5/6`
+    `missing_words`, missed `11` error items, and made `5` wrong/extra edits
+    (`Were are we supposed...` → `Were we supposed...`, `there sending` →
+    `there is`, `its too late` → `it was too late`, `accept` → `, accepting`,
+    and `weather or not` → `if`). After `1cd89a2`, it kept `The committee are`
+    and `That that`, leaving `1` clean-control edit (inserted comma in
+    `That that worked on the first try, surprised everyone.`).
+  - `Qwen3.5-2B` (iGPU) fixed `40/46` (`8/8` `tense_agreement`, `6/6`
+    `missing_words`, `5/5` `everyday_mixed`, `3/3` `affect_effect`), missed
+    `2` (`Your welcome`, `Who's notebook`), and made `4` wrong/extra edits
+    (changing `ends up` → `ended up`, rewriting `there sending someone up now` →
+    `someone is being sent up now`, changing `their` → `the` in
+    `over the near the freight elevator`, and changing `finished` → `has finished`
+    alongside `its` → `it is`). After `1cd89a2`, it kept `The committee are`
+    and `That that`, leaving `1` clean-control edit (inserted `and` in
+    `That that worked on the first try and surprised everyone.`). In an earlier
+    pre-`1cd89a2` full-corpus run at `56e5902` (`load(1m)=6.12`), `Qwen3.5-2B`
+    (iGPU) completed the corpus and everyday sets and hit
+    `CorrectionError::Unavailable` during the 30-request warm paragraph loop.
+  - `Gemma 4 E2B` (iGPU) fixed `44/46` (all `4/4` `were_where`, `8/8`
+    `tense_agreement`, `6/6` `missing_words`, `5/5` `everyday_mixed`, `3/3`
+    `affect_effect`, `3/3` `its_it_s`, `3/3` `your_youre`, `3/3` `then_than`),
+    missed `1` (`Who's notebook`), and made `1` wrong edit (dropped `over their`
+    in `"Please put the labeled boxes near the freight elevator."`). After
+    `1cd89a2`, it kept `The committee are`, `That that`, and lowercase `lol`,
+    leaving `1` clean-control edit (added comma and period in
+    `"lol, yeah, grab a seat and I'll be right there."`).
+- **Untested models and modes:** `Qwen3.5-4B` (not cached locally), CPU-only
+  `everyday` runs (`GGML_VK_VISIBLE_DEVICES=`), and hosted `provider` tiers
+  (`openai`, `anthropic`, `google`, `openrouter`, `opencode`, `ollama`,
+  `llama_cpp`) were not run in this evaluation.

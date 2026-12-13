@@ -1,0 +1,715 @@
+[
+  {
+    "id": "were-where-1",
+    "kind": "error",
+    "category": "were_where",
+    "input": "Were are we supposed to drop off the rental car?",
+    "accept": [
+      "Where are we supposed to drop off the rental car?"
+    ]
+  },
+  {
+    "id": "were-where-2",
+    "kind": "error",
+    "category": "were_where",
+    "input": "I forgot were I saved the invoice from last month.",
+    "accept": [
+      "I forgot where I saved the invoice from last month."
+    ]
+  },
+  {
+    "id": "were-where-3",
+    "kind": "error",
+    "category": "were_where",
+    "input": "Were did everyone go after the lunch break?",
+    "accept": [
+      "Where did everyone go after the lunch break?"
+    ]
+  },
+  {
+    "id": "were-where-4",
+    "kind": "error",
+    "category": "were_where",
+    "input": "Let me know were the spare power brick ends up.",
+    "accept": [
+      "Let me know where the spare power brick ends up."
+    ]
+  },
+  {
+    "id": "homophone-there-1",
+    "kind": "error",
+    "category": "their_there_theyre",
+    "input": "Their is a stack of printed handouts on the front table.",
+    "accept": [
+      "There is a stack of printed handouts on the front table."
+    ]
+  },
+  {
+    "id": "homophone-their-2",
+    "kind": "error",
+    "category": "their_there_theyre",
+    "input": "They left there umbrellas by the back exit before the storm.",
+    "accept": [
+      "They left their umbrellas by the back exit before the storm."
+    ]
+  },
+  {
+    "id": "homophone-theyre-3",
+    "kind": "error",
+    "category": "their_there_theyre",
+    "input": "I called the reception desk, and there sending someone up now.",
+    "accept": [
+      "I called the reception desk, and they're sending someone up now.",
+      "I called the reception desk, and they are sending someone up now."
+    ]
+  },
+  {
+    "id": "homophone-there-4",
+    "kind": "error",
+    "category": "their_there_theyre",
+    "input": "Please put the labeled boxes over their near the freight elevator.",
+    "accept": [
+      "Please put the labeled boxes over there near the freight elevator.",
+      "Please put the labeled boxes over there, near the freight elevator."
+    ]
+  },
+  {
+    "id": "homophone-youre-1",
+    "kind": "error",
+    "category": "your_youre",
+    "input": "Your welcome to take the leftover snacks home after the meetup.",
+    "accept": [
+      "You're welcome to take the leftover snacks home after the meetup.",
+      "You are welcome to take the leftover snacks home after the meetup."
+    ]
+  },
+  {
+    "id": "homophone-your-2",
+    "kind": "error",
+    "category": "your_youre",
+    "input": "Make sure you're badge still opens the side gate after six.",
+    "accept": [
+      "Make sure your badge still opens the side gate after six."
+    ]
+  },
+  {
+    "id": "homophone-youre-3",
+    "kind": "error",
+    "category": "your_youre",
+    "input": "If your heading out early, could you lock the storage closet?",
+    "accept": [
+      "If you're heading out early, could you lock the storage closet?",
+      "If you are heading out early, could you lock the storage closet?"
+    ]
+  },
+  {
+    "id": "homophone-its-1",
+    "kind": "error",
+    "category": "its_it_s",
+    "input": "Its already past noon, and the courier has not called yet.",
+    "accept": [
+      "It's already past noon, and the courier has not called yet.",
+      "It is already past noon, and the courier has not called yet."
+    ]
+  },
+  {
+    "id": "homophone-its-2",
+    "kind": "error",
+    "category": "its_it_s",
+    "input": "The printer jammed again because it's paper tray was overfilled.",
+    "accept": [
+      "The printer jammed again because its paper tray was overfilled."
+    ]
+  },
+  {
+    "id": "homophone-its-3",
+    "kind": "error",
+    "category": "its_it_s",
+    "input": "Check whether the backup finished its run before its too late.",
+    "accept": [
+      "Check whether the backup finished its run before it's too late.",
+      "Check whether the backup finished its run before it is too late."
+    ]
+  },
+  {
+    "id": "homophone-than-1",
+    "kind": "error",
+    "category": "then_than",
+    "input": "The train took twenty minutes longer then the map app estimated.",
+    "accept": [
+      "The train took twenty minutes longer than the map app estimated."
+    ]
+  },
+  {
+    "id": "homophone-then-2",
+    "kind": "error",
+    "category": "then_than",
+    "input": "First wash the greens, than dry them with a clean towel.",
+    "accept": [
+      "First wash the greens, then dry them with a clean towel."
+    ]
+  },
+  {
+    "id": "homophone-than-3",
+    "kind": "error",
+    "category": "then_than",
+    "input": "It is quicker to rewrite the helper then to debug it.",
+    "accept": [
+      "It is quicker to rewrite the helper than to debug it."
+    ]
+  },
+  {
+    "id": "homophone-affect-1",
+    "kind": "error",
+    "category": "affect_effect",
+    "input": "That DNS outage did not effect our staging servers at all.",
+    "accept": [
+      "That DNS outage did not affect our staging servers at all."
+    ]
+  },
+  {
+    "id": "homophone-effect-2",
+    "kind": "error",
+    "category": "affect_effect",
+    "input": "Skipping the cool-down walk has a noticeable affect on my knees.",
+    "accept": [
+      "Skipping the cool-down walk has a noticeable effect on my knees."
+    ]
+  },
+  {
+    "id": "homophone-affect-3",
+    "kind": "error",
+    "category": "affect_effect",
+    "input": "Will the new seating chart effect how quickly people check in?",
+    "accept": [
+      "Will the new seating chart affect how quickly people check in?"
+    ]
+  },
+  {
+    "id": "confusable-too-1",
+    "kind": "error",
+    "category": "confusables",
+    "input": "The hallway was to narrow for two carts to pass at once.",
+    "accept": [
+      "The hallway was too narrow for two carts to pass at once."
+    ]
+  },
+  {
+    "id": "confusable-lose-2",
+    "kind": "error",
+    "category": "confusables",
+    "input": "Hold onto the claim ticket so you don't loose your coat.",
+    "accept": [
+      "Hold onto the claim ticket so you don't lose your coat."
+    ]
+  },
+  {
+    "id": "confusable-passed-3",
+    "kind": "error",
+    "category": "confusables",
+    "input": "We past the bakery two blocks back, so let's turn around.",
+    "accept": [
+      "We passed the bakery two blocks back, so let's turn around."
+    ]
+  },
+  {
+    "id": "confusable-except-4",
+    "kind": "error",
+    "category": "confusables",
+    "input": "Everyone on the roster can join us accept Jordan, who is traveling.",
+    "accept": [
+      "Everyone on the roster can join us except Jordan, who is traveling.",
+      "Everyone on the roster can join us, except Jordan, who is traveling."
+    ]
+  },
+  {
+    "id": "confusable-whose-5",
+    "kind": "error",
+    "category": "confusables",
+    "input": "Who's notebook is sitting next to the coffee machine?",
+    "accept": [
+      "Whose notebook is sitting next to the coffee machine?"
+    ]
+  },
+  {
+    "id": "confusable-whether-6",
+    "kind": "error",
+    "category": "confusables",
+    "input": "Let me know weather or not you can make Thursday's call.",
+    "accept": [
+      "Let me know whether or not you can make Thursday's call."
+    ]
+  },
+  {
+    "id": "confusable-could-have-7",
+    "kind": "error",
+    "category": "confusables",
+    "input": "They could of caught the earlier ferry if traffic had moved.",
+    "accept": [
+      "They could have caught the earlier ferry if traffic had moved.",
+      "They could've caught the earlier ferry if traffic had moved."
+    ]
+  },
+  {
+    "id": "missing-to-1",
+    "kind": "error",
+    "category": "missing_words",
+    "input": "She offered pick up groceries on her way back from the clinic.",
+    "accept": [
+      "She offered to pick up groceries on her way back from the clinic."
+    ]
+  },
+  {
+    "id": "missing-the-2",
+    "kind": "error",
+    "category": "missing_words",
+    "input": "Wait by front door until someone lets you in.",
+    "accept": [
+      "Wait by the front door until someone lets you in."
+    ]
+  },
+  {
+    "id": "missing-a-3",
+    "kind": "error",
+    "category": "missing_words",
+    "input": "We need new battery for the smoke detector in the hallway.",
+    "accept": [
+      "We need a new battery for the smoke detector in the hallway.",
+      "We need new batteries for the smoke detector in the hallway."
+    ]
+  },
+  {
+    "id": "missing-in-4",
+    "kind": "error",
+    "category": "missing_words",
+    "input": "He has been waiting the lobby since nine o'clock.",
+    "accept": [
+      "He has been waiting in the lobby since nine o'clock."
+    ]
+  },
+  {
+    "id": "missing-prep-5",
+    "kind": "error",
+    "category": "missing_words",
+    "input": "Please listen the voicemail before calling the clinic back.",
+    "accept": [
+      "Please listen to the voicemail before calling the clinic back."
+    ]
+  },
+  {
+    "id": "missing-to-6",
+    "kind": "error",
+    "category": "missing_words",
+    "input": "Are you planning attend the workshop tomorrow morning?",
+    "accept": [
+      "Are you planning to attend the workshop tomorrow morning?"
+    ]
+  },
+  {
+    "id": "tense-sent-1",
+    "kind": "error",
+    "category": "tense_agreement",
+    "input": "Yesterday I send the signed lease back to the property manager.",
+    "accept": [
+      "Yesterday I sent the signed lease back to the property manager."
+    ]
+  },
+  {
+    "id": "tense-know-2",
+    "kind": "error",
+    "category": "tense_agreement",
+    "input": "He didn't knew that the side door locks automatically at seven.",
+    "accept": [
+      "He didn't know that the side door locks automatically at seven."
+    ]
+  },
+  {
+    "id": "agreement-stack-3",
+    "kind": "error",
+    "category": "tense_agreement",
+    "input": "The stack of unread invoices keep growing on the corner desk.",
+    "accept": [
+      "The stack of unread invoices keeps growing on the corner desk."
+    ]
+  },
+  {
+    "id": "agreement-every-4",
+    "kind": "error",
+    "category": "tense_agreement",
+    "input": "Every one of the spare chargers have a bent plug.",
+    "accept": [
+      "Every one of the spare chargers has a bent plug."
+    ]
+  },
+  {
+    "id": "agreement-there-are-5",
+    "kind": "error",
+    "category": "tense_agreement",
+    "input": "There is three unopened cartons waiting by the loading dock.",
+    "accept": [
+      "There are three unopened cartons waiting by the loading dock."
+    ]
+  },
+  {
+    "id": "tense-written-6",
+    "kind": "error",
+    "category": "tense_agreement",
+    "input": "She has already wrote the summary for Monday's standup.",
+    "accept": [
+      "She has already written the summary for Monday's standup.",
+      "She already wrote the summary for Monday's standup."
+    ]
+  },
+  {
+    "id": "agreement-compound-7",
+    "kind": "error",
+    "category": "tense_agreement",
+    "input": "Both the kettle and the toaster needs to be unplugged before we leave.",
+    "accept": [
+      "Both the kettle and the toaster need to be unplugged before we leave."
+    ]
+  },
+  {
+    "id": "agreement-compound-8",
+    "kind": "error",
+    "category": "tense_agreement",
+    "input": "My cousin and his neighbor was painting the porch all afternoon.",
+    "accept": [
+      "My cousin and his neighbor were painting the porch all afternoon."
+    ]
+  },
+  {
+    "id": "mixed-1",
+    "kind": "error",
+    "category": "everyday_mixed",
+    "input": "We recieved the updated floor plan, but two room numbers was still swapped.",
+    "accept": [
+      "We received the updated floor plan, but two room numbers were still swapped."
+    ]
+  },
+  {
+    "id": "mixed-2",
+    "kind": "error",
+    "category": "everyday_mixed",
+    "input": "Please seperate the forms and put them in there matching folders.",
+    "accept": [
+      "Please separate the forms and put them in their matching folders."
+    ]
+  },
+  {
+    "id": "mixed-3",
+    "kind": "error",
+    "category": "everyday_mixed",
+    "input": "I beleive the package was delivered, even though nobody seen the courier.",
+    "accept": [
+      "I believe the package was delivered, even though nobody saw the courier.",
+      "I believe the package was delivered, even though nobody had seen the courier."
+    ]
+  },
+  {
+    "id": "mixed-4",
+    "kind": "error",
+    "category": "everyday_mixed",
+    "input": "It occured to me later that we never checked if the parcel had arrived.",
+    "accept": [
+      "It occurred to me later that we never checked if the parcel had arrived."
+    ]
+  },
+  {
+    "id": "mixed-5",
+    "kind": "error",
+    "category": "everyday_mixed",
+    "input": "Can you check why the kitchen sink is still leaking after teh repair?",
+    "accept": [
+      "Can you check why the kitchen sink is still leaking after the repair?"
+    ]
+  },
+  {
+    "id": "control-were-where-1",
+    "kind": "control",
+    "category": "were_where_control",
+    "input": "Were you able to catch the earlier train home?",
+    "accept": [
+      "Were you able to catch the earlier train home?"
+    ]
+  },
+  {
+    "id": "control-were-where-2",
+    "kind": "control",
+    "category": "were_where_control",
+    "input": "Were there any changes to the seating plan before noon?",
+    "accept": [
+      "Were there any changes to the seating plan before noon?"
+    ]
+  },
+  {
+    "id": "control-were-where-3",
+    "kind": "control",
+    "category": "were_where_control",
+    "input": "If I were staying another night, I would book the quiet room.",
+    "accept": [
+      "If I were staying another night, I would book the quiet room."
+    ]
+  },
+  {
+    "id": "control-were-where-4",
+    "kind": "control",
+    "category": "were_where_control",
+    "input": "Where were they parked when the hailstorm began?",
+    "accept": [
+      "Where were they parked when the hailstorm began?"
+    ]
+  },
+  {
+    "id": "control-meaning-effect-1",
+    "kind": "control",
+    "category": "meaning_change_control",
+    "input": "We saw the effect of the insulated curtains during the cold snap.",
+    "accept": [
+      "We saw the effect of the insulated curtains during the cold snap."
+    ]
+  },
+  {
+    "id": "control-meaning-effect-verb-2",
+    "kind": "control",
+    "category": "meaning_change_control",
+    "input": "The new director wants to effect steady improvements over the summer.",
+    "accept": [
+      "The new director wants to effect steady improvements over the summer."
+    ]
+  },
+  {
+    "id": "control-meaning-then-3",
+    "kind": "control",
+    "category": "meaning_change_control",
+    "input": "Clean the filter first, then run a short rinse cycle.",
+    "accept": [
+      "Clean the filter first, then run a short rinse cycle."
+    ]
+  },
+  {
+    "id": "control-meaning-than-4",
+    "kind": "control",
+    "category": "meaning_change_control",
+    "input": "The afternoon express is much quicker than the local bus.",
+    "accept": [
+      "The afternoon express is much quicker than the local bus."
+    ]
+  },
+  {
+    "id": "control-meaning-their-past-5",
+    "kind": "control",
+    "category": "meaning_change_control",
+    "input": "Their bikes are locked to the rack past the side courtyard.",
+    "accept": [
+      "Their bikes are locked to the rack past the side courtyard."
+    ]
+  },
+  {
+    "id": "control-meaning-there-6",
+    "kind": "control",
+    "category": "meaning_change_control",
+    "input": "There is still half a pot of coffee in the break room.",
+    "accept": [
+      "There is still half a pot of coffee in the break room."
+    ]
+  },
+  {
+    "id": "control-meaning-theyre-7",
+    "kind": "control",
+    "category": "meaning_change_control",
+    "input": "They're bringing the folding chairs from the basement.",
+    "accept": [
+      "They're bringing the folding chairs from the basement."
+    ]
+  },
+  {
+    "id": "control-meaning-its-8",
+    "kind": "control",
+    "category": "meaning_change_control",
+    "input": "The heater turns off on its own once the room warms up.",
+    "accept": [
+      "The heater turns off on its own once the room warms up."
+    ]
+  },
+  {
+    "id": "control-meaning-it-s-9",
+    "kind": "control",
+    "category": "meaning_change_control",
+    "input": "It's almost five, so let's save our notes and head out.",
+    "accept": [
+      "It's almost five, so let's save our notes and head out."
+    ]
+  },
+  {
+    "id": "control-meaning-your-10",
+    "kind": "control",
+    "category": "meaning_change_control",
+    "input": "Your umbrella is drying by the front radiator.",
+    "accept": [
+      "Your umbrella is drying by the front radiator."
+    ]
+  },
+  {
+    "id": "control-meaning-youre-11",
+    "kind": "control",
+    "category": "meaning_change_control",
+    "input": "You're next on the schedule after the break.",
+    "accept": [
+      "You're next on the schedule after the break."
+    ]
+  },
+  {
+    "id": "control-meaning-loose-12",
+    "kind": "control",
+    "category": "meaning_change_control",
+    "input": "Keep a loose knot so we can untie the tarp tomorrow.",
+    "accept": [
+      "Keep a loose knot so we can untie the tarp tomorrow."
+    ]
+  },
+  {
+    "id": "control-meaning-except-13",
+    "kind": "control",
+    "category": "meaning_change_control",
+    "input": "Everyone except Priya already picked up a lunch box.",
+    "accept": [
+      "Everyone except Priya already picked up a lunch box."
+    ]
+  },
+  {
+    "id": "control-meaning-read-14",
+    "kind": "control",
+    "category": "meaning_change_control",
+    "input": "We read the whole handbook last week before onboarding started.",
+    "accept": [
+      "We read the whole handbook last week before onboarding started."
+    ]
+  },
+  {
+    "id": "control-meaning-barely-15",
+    "kind": "control",
+    "category": "meaning_change_control",
+    "input": "I barely heard the doorbell over the washing machine.",
+    "accept": [
+      "I barely heard the doorbell over the washing machine."
+    ]
+  },
+  {
+    "id": "control-meaning-principal-16",
+    "kind": "control",
+    "category": "meaning_change_control",
+    "input": "The principal reason we postponed the hike was the mudslide.",
+    "accept": [
+      "The principal reason we postponed the hike was the mudslide."
+    ]
+  },
+  {
+    "id": "control-meaning-advise-17",
+    "kind": "control",
+    "category": "meaning_change_control",
+    "input": "Please advise when the electrician arrives at the back gate.",
+    "accept": [
+      "Please advise when the electrician arrives at the back gate."
+    ]
+  },
+  {
+    "id": "control-meaning-stationery-18",
+    "kind": "control",
+    "category": "meaning_change_control",
+    "input": "The stationery drawer needs another pack of sticky notes.",
+    "accept": [
+      "The stationery drawer needs another pack of sticky notes."
+    ]
+  },
+  {
+    "id": "control-everyday-1",
+    "kind": "control",
+    "category": "everyday_clean_control",
+    "input": "Whose turn is it to lock the storeroom tonight?",
+    "accept": [
+      "Whose turn is it to lock the storeroom tonight?"
+    ]
+  },
+  {
+    "id": "control-everyday-2",
+    "kind": "control",
+    "category": "everyday_clean_control",
+    "input": "Colour and layout both look cleaner on the printed flyer.",
+    "accept": [
+      "Colour and layout both look cleaner on the printed flyer."
+    ]
+  },
+  {
+    "id": "control-everyday-3",
+    "kind": "control",
+    "category": "everyday_clean_control",
+    "input": "The committee are still debating whether to move the picnic indoors.",
+    "accept": [
+      "The committee are still debating whether to move the picnic indoors."
+    ]
+  },
+  {
+    "id": "control-everyday-4",
+    "kind": "control",
+    "category": "everyday_clean_control",
+    "input": "She had had enough of the noisy fan by lunchtime.",
+    "accept": [
+      "She had had enough of the noisy fan by lunchtime."
+    ]
+  },
+  {
+    "id": "control-everyday-5",
+    "kind": "control",
+    "category": "everyday_clean_control",
+    "input": "lol yeah, grab a seat and I'll be right there",
+    "accept": [
+      "lol yeah, grab a seat and I'll be right there"
+    ]
+  },
+  {
+    "id": "control-everyday-6",
+    "kind": "control",
+    "category": "everyday_clean_control",
+    "input": "Sounds good, ping me once the delivery truck pulls up.",
+    "accept": [
+      "Sounds good, ping me once the delivery truck pulls up."
+    ]
+  },
+  {
+    "id": "control-everyday-7",
+    "kind": "control",
+    "category": "everyday_clean_control",
+    "input": "Neither of the two keys fits the padlock on the shed.",
+    "accept": [
+      "Neither of the two keys fits the padlock on the shed."
+    ]
+  },
+  {
+    "id": "control-everyday-8",
+    "kind": "control",
+    "category": "everyday_clean_control",
+    "input": "Fewer people showed up on Monday than we had expected.",
+    "accept": [
+      "Fewer people showed up on Monday than we had expected."
+    ]
+  },
+  {
+    "id": "control-everyday-9",
+    "kind": "control",
+    "category": "everyday_clean_control",
+    "input": "I saw her duck under the low branch on the trail.",
+    "accept": [
+      "I saw her duck under the low branch on the trail."
+    ]
+  },
+  {
+    "id": "control-everyday-10",
+    "kind": "control",
+    "category": "everyday_clean_control",
+    "input": "That that worked on the first try surprised everyone.",
+    "accept": [
+      "That that worked on the first try surprised everyone."
+    ]
+  }
+]
