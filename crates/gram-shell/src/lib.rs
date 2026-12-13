@@ -48,9 +48,7 @@ const FOLD: f32 = 0.12;
 const ORB_FADE: f32 = 0.10;
 const FADE: f32 = 0.11;
 const KEEP_WARM: Duration = Duration::from_secs(5 * 60);
-/// How long the ready orb pulses before it hands off to the capsule.
-const PULSE: f32 = 0.9;
-/// The orb's glow when motion is reduced.
+/// The orb's glow when motion is reduced or resting on an open pop-up.
 const STEADY_GLOW: f32 = 0.7;
 
 static OPEN_SETTINGS: Mutex<Option<bool>> = Mutex::new(None);
@@ -333,7 +331,10 @@ impl Shell {
             } => {
                 let label = platform::surface_label(state).unwrap();
                 (
-                    placement.with_capsule_width(label_width(&label)),
+                    SurfacePlacement {
+                        orb: None,
+                        ..placement.with_capsule_width(label_width(&label))
+                    },
                     Mode::Found(label),
                 )
             }
@@ -760,8 +761,6 @@ struct Visual {
 enum Pace {
     /// Draw the next frame.
     Animate,
-    /// Nothing changes for this many seconds.
-    Wait(f32),
     /// Nothing changes until the next state.
     Rest,
 }
@@ -834,53 +833,20 @@ impl Compositor<Visual> for DrawRenderer {
 }
 
 impl Visual {
-    /// When the capsule has finished its entrance. A field too narrow for the orb
-    /// skips the pulse.
-    fn found_settled(&self) -> f32 {
-        self.pulse() + ENTRANCE
-    }
-
-    fn pulse(&self) -> f32 {
-        if self
-            .layout
-            .as_ref()
-            .is_some_and(|layout| layout.orb.is_some())
-        {
-            PULSE
-        } else {
-            0.0
-        }
-    }
-
-    /// Whether the last drawn frame showed the `Found` capsule, or only the pulse.
-    /// Uses the same `elapsed` that `view` draws from, so a late frame can't make
-    /// dismissal fade in a capsule that never reached the screen. Once the capsule
-    /// settles, `animate` stops updating `elapsed` at a value past the pulse.
-    fn capsule_showing(&self) -> bool {
-        self.started.is_some() && self.elapsed >= self.pulse()
-    }
-
     /// How to continue `seconds` after the mode started, for a surface that is not
     /// fading or gone. With reduced motion only a change of what is shown needs a frame.
-    fn pace(&self, seconds: f32) -> Pace {
+    fn pace(&self, _seconds: f32) -> Pace {
         match self.mode {
-            Mode::Applied(_) | Mode::Capsule { .. } | Mode::Review(_) | Mode::Rewrite(_, false)
+            Mode::Applied(_)
+            | Mode::Capsule { .. }
+            | Mode::Found(_)
+            | Mode::Review(_)
+            | Mode::Rewrite(_, false)
                 if self.reduced_motion || self.elapsed >= ENTRANCE =>
             {
                 Pace::Rest
             }
             Mode::Busy | Mode::Rewrite(_, true) if self.reduced_motion => Pace::Rest,
-            // The one change left is the ready orb handing off to the capsule.
-            Mode::Found(_) if self.reduced_motion => {
-                if self.elapsed >= self.pulse() {
-                    Pace::Rest
-                } else if seconds < self.pulse() {
-                    Pace::Wait(self.pulse() - seconds)
-                } else {
-                    Pace::Animate
-                }
-            }
-            Mode::Found(_) if self.elapsed >= self.found_settled() => Pace::Rest,
             _ => Pace::Animate,
         }
     }
@@ -984,7 +950,7 @@ impl Visual {
                 }));
                 FRAME
             }
-            Mode::Found(label) if self.capsule_showing() => {
+            Mode::Found(label) => {
                 self.set_mode(Mode::Closing(Closing::Capsule {
                     label,
                     tone: Tone::Warm,
@@ -996,8 +962,7 @@ impl Visual {
                 self.set_mode(Mode::Closing(Closing::Orb));
                 FRAME
             }
-            // No capsule has appeared during the pulse, so clear directly.
-            Mode::Busy | Mode::Found(_) => {
+            Mode::Busy => {
                 self.set_mode(Mode::Blank);
                 KEEP_WARM
             }
@@ -1040,10 +1005,6 @@ fn animate(visual: &mut Visual, _: f64, tx: &mut Tx) -> bool {
                 tx.wake_after(FRAME);
                 true
             }
-            Pace::Wait(rest) => {
-                tx.wake_after(Duration::from_secs_f32(rest));
-                false
-            }
             Pace::Rest => false,
         },
     }
@@ -1075,11 +1036,10 @@ fn surfaces(visual: &Visual, reduced_motion: bool) -> El {
     let Some(layout) = &visual.layout else {
         return el();
     };
-    let pulse = visual.pulse();
     let t = visual.elapsed;
     match &visual.mode {
         Mode::Blank => el(),
-        Mode::Busy => match orb_frame(&visual.mode, layout, t, pulse) {
+        Mode::Busy => match orb_frame(&visual.mode, layout) {
             Some((rect, kind)) => el().children([orb(rect, kind, t, reduced_motion)]),
             None => el(),
         },
@@ -1115,23 +1075,16 @@ fn surfaces(visual: &Visual, reduced_motion: bool) -> El {
             1.0,
             reduced_motion,
         ),
-        Mode::Found(label) => {
-            if let Some((rect, kind)) = orb_frame(&visual.mode, layout, t, pulse) {
-                // The warm orb pulses once before handing off to the capsule.
-                return el().children([orb(rect, kind, t, reduced_motion)]);
-            }
-            let open_t = t - pulse;
-            capsule_view(
-                layout,
-                label,
-                Tone::Warm,
-                false,
-                visual.entrance(open_t),
-                visual.entrance_opacity(open_t),
-                1.0,
-                reduced_motion,
-            )
-        }
+        Mode::Found(label) => capsule_view(
+            layout,
+            label,
+            Tone::Warm,
+            false,
+            visual.entrance(t),
+            visual.entrance_opacity(t),
+            1.0,
+            reduced_motion,
+        ),
         Mode::Review(face) => review_view(
             layout,
             face,
@@ -1669,8 +1622,6 @@ enum OrbKind {
     Busy,
     /// A Rewrite is streaming: the same orb shimmers a touch quicker.
     Streaming,
-    /// Always-on announced a result: a warm pulse before the capsule.
-    Ready,
     /// Attached to an open pop-up: luminous and calm, without pulsing.
     Steady,
 }
@@ -1690,7 +1641,6 @@ fn orb(rect: ScreenRect, kind: OrbKind, elapsed: f32, reduced_motion: bool) -> E
     let size = rect.width as f32;
     let glow = orb_glow(kind, elapsed, reduced_motion);
     let pulse = ((glow - 0.45) / 0.5).clamp(0.0, 1.0);
-    let warm_orb = matches!(kind, OrbKind::Ready);
 
     // Integer-aligned grid inside a 20 pt orb (`3, 6, 9, 12, 15`, 2 pt cells) stays crisp at
     // both 1× and 2× without half-pixel blur.
@@ -1700,39 +1650,19 @@ fn orb(rect: ScreenRect, kind: OrbKind, elapsed: f32, reduced_motion: bool) -> E
     let span = (grid_len - 1.0) * pitch + pixel;
     let inset = ((size - span) / 2.0).round();
 
-    let (base_fill, body_stops, bounce_stops, halo_color) = if warm_orb {
-        (
-            rgb(112, 62, 8, 1.0),
-            [
-                (0.01, rgb(255, 224, 166, 1.0)),
-                (0.49, rgb(240, 184, 96, 1.0)),
-                (0.75, rgb(176, 114, 24, 1.0)),
-                (1.0, rgb(112, 62, 8, 1.0)),
-            ],
-            [
-                (0.0, rgb(255, 226, 148, 0.90)),
-                (0.58, rgb(240, 168, 68, 0.70)),
-                (1.0, rgb(240, 168, 68, 0.0)),
-            ],
-            rgb(240, 184, 96, 0.48 + 0.24 * pulse),
-        )
-    } else {
-        (
-            rgb(9, 42, 116, 1.0),
-            [
-                (0.01, rgb(151, 216, 255, 1.0)),
-                (0.49, rgb(57, 143, 255, 1.0)),
-                (0.75, rgb(20, 64, 176, 1.0)),
-                (1.0, rgb(9, 42, 116, 1.0)),
-            ],
-            [
-                (0.0, rgb(106, 231, 255, 0.92)),
-                (0.58, rgb(59, 134, 254, 0.72)),
-                (1.0, rgb(59, 134, 254, 0.0)),
-            ],
-            rgb(87, 153, 255, 0.46 + 0.26 * pulse),
-        )
-    };
+    let base_fill = rgb(9, 42, 116, 1.0);
+    let body_stops = [
+        (0.01, rgb(151, 216, 255, 1.0)),
+        (0.49, rgb(57, 143, 255, 1.0)),
+        (0.75, rgb(20, 64, 176, 1.0)),
+        (1.0, rgb(9, 42, 116, 1.0)),
+    ];
+    let bounce_stops = [
+        (0.0, rgb(106, 231, 255, 0.92)),
+        (0.58, rgb(59, 134, 254, 0.72)),
+        (1.0, rgb(59, 134, 254, 0.0)),
+    ];
+    let halo_color = rgb(87, 153, 255, 0.46 + 0.26 * pulse);
 
     let pixels = ORB_GRID.iter().enumerate().flat_map(|(row, cells)| {
         cells.iter().enumerate().filter_map(move |(col, &mark)| {
@@ -1813,27 +1743,20 @@ fn orb(rect: ScreenRect, kind: OrbKind, elapsed: f32, reduced_motion: bool) -> E
         )
 }
 
-/// The pixelated orb a frame draws, when the mode shows one: its slot and state.
-/// Frames that show only a capsule or a card (Applied, Rewritten, a completed
-/// Rewrite, a settled `Found`) return `None`.
-fn orb_frame(
-    mode: &Mode,
-    layout: &Layout,
-    elapsed: f32,
-    pulse: f32,
-) -> Option<(ScreenRect, OrbKind)> {
+/// The pixelated orb a standalone or streaming frame draws: its slot and state.
+/// Pop-up modes that embed a steady orb (Applied, Rewritten, Review, settled Rewrite)
+/// draw `OrbKind::Steady` directly in their views; Always-on (`Found`) never shows an orb.
+fn orb_frame(mode: &Mode, layout: &Layout) -> Option<(ScreenRect, OrbKind)> {
     let slot = layout.orb?;
     match mode {
         Mode::Busy => Some((slot, OrbKind::Busy)),
         Mode::Rewrite(_, true) => Some((slot, OrbKind::Streaming)),
-        Mode::Found(_) if elapsed < pulse => Some((slot, OrbKind::Ready)),
         _ => None,
     }
 }
 
 /// The orb's glow in `[0, 1]`. Busy breathes slowly and Streaming shimmers a touch quicker
-/// so it reads as active. Ready swells once over its `PULSE`. Reduced motion holds every
-/// state at one steady glow.
+/// so it reads as active. Steady and reduced motion hold every state at one steady glow.
 fn orb_glow(kind: OrbKind, elapsed: f32, reduced_motion: bool) -> f32 {
     if reduced_motion || matches!(kind, OrbKind::Steady) {
         return STEADY_GLOW;
@@ -1842,10 +1765,6 @@ fn orb_glow(kind: OrbKind, elapsed: f32, reduced_motion: bool) -> f32 {
     match kind {
         OrbKind::Busy => wave(2.2),
         OrbKind::Streaming => wave(1.1),
-        OrbKind::Ready => {
-            let progress = (elapsed / PULSE).clamp(0.0, 1.0);
-            0.45 + 0.5 * (progress * std::f32::consts::PI).sin()
-        }
         OrbKind::Steady => STEADY_GLOW,
     }
 }
@@ -1915,7 +1834,7 @@ mod tests {
     #[test]
     fn the_orb_breathes_within_bounds_and_holds_still_with_reduced_motion() {
         // Every state stays within a calm, bounded glow range.
-        for kind in [OrbKind::Busy, OrbKind::Streaming, OrbKind::Ready] {
+        for kind in [OrbKind::Busy, OrbKind::Streaming, OrbKind::Steady] {
             for t in [0.0, 0.4, 1.1, 2.5] {
                 let glow = orb_glow(kind, t, false);
                 assert!((0.0..=1.0).contains(&glow), "{kind:?} at {t}: {glow}");
@@ -1927,14 +1846,6 @@ mod tests {
             orb_glow(OrbKind::Busy, 0.3, false),
             orb_glow(OrbKind::Streaming, 0.3, false)
         );
-    }
-
-    #[test]
-    fn the_ready_glow_swells_once_within_its_pulse() {
-        let at = |t| orb_glow(OrbKind::Ready, t, false);
-        assert!((at(0.0) - at(PULSE)).abs() < 1e-5, "ends where it began");
-        assert!(at(PULSE / 2.0) > at(PULSE / 4.0));
-        assert!(at(PULSE / 4.0) > at(0.0));
     }
 
     #[test]
@@ -2031,6 +1942,7 @@ mod tests {
         };
         for mode in [
             Mode::Busy,
+            Mode::Found("1 to fix".into()),
             Mode::Capsule {
                 label: "Rewritten".into(),
                 tone: Tone::Notice,
@@ -2044,16 +1956,6 @@ mod tests {
             ..Visual::default()
         };
         assert_eq!(moving.pace(0.0), Pace::Animate);
-
-        // The ready orb still hands off to its capsule: one wait, one frame, then rest.
-        let mut ready = Visual {
-            reduced_motion: true,
-            ..found(Duration::ZERO, true)
-        };
-        assert_eq!(ready.pace(0.0), Pace::Wait(PULSE));
-        assert_eq!(ready.pace(PULSE), Pace::Animate);
-        ready.elapsed = PULSE;
-        assert_eq!(ready.pace(PULSE), Pace::Rest);
     }
 
     #[test]
@@ -2090,36 +1992,18 @@ mod tests {
             catches_keys: true,
         };
 
-        // Busy and streaming draw the orb, and a fresh Found draws the ready pulse.
+        // Busy and streaming draw the animated orb; Found draws no orb at all.
         assert_eq!(
-            orb_frame(&Mode::Busy, &with_orb, 0.0, PULSE),
+            orb_frame(&Mode::Busy, &with_orb),
             Some((slot, OrbKind::Busy))
         );
         assert_eq!(
-            orb_frame(
-                &Mode::Rewrite(Box::new(card.clone()), true),
-                &with_orb,
-                0.0,
-                PULSE
-            ),
+            orb_frame(&Mode::Rewrite(Box::new(card.clone()), true), &with_orb),
             Some((slot, OrbKind::Streaming))
         );
+        assert_eq!(orb_frame(&Mode::Found(String::new()), &with_orb), None);
         assert_eq!(
-            orb_frame(&Mode::Found(String::new()), &with_orb, PULSE - 0.1, PULSE),
-            Some((slot, OrbKind::Ready))
-        );
-        // A settled Found, Applied and Rewritten draw a capsule, not an orb.
-        assert_eq!(
-            orb_frame(&Mode::Found(String::new()), &with_orb, PULSE, PULSE),
-            None
-        );
-        assert_eq!(
-            orb_frame(
-                &Mode::Applied(Box::new(flash.clone())),
-                &with_orb,
-                0.0,
-                PULSE
-            ),
+            orb_frame(&Mode::Applied(Box::new(flash.clone())), &with_orb),
             None
         );
         assert_eq!(
@@ -2129,14 +2013,12 @@ mod tests {
                     tone: Tone::Notice,
                     has_orb: true,
                 },
-                &with_orb,
-                0.0,
-                PULSE
+                &with_orb
             ),
             None
         );
         // A field too narrow for the orb has no slot, so Busy draws nothing either.
-        assert_eq!(orb_frame(&Mode::Busy, &no_orb, 0.0, PULSE), None);
+        assert_eq!(orb_frame(&Mode::Busy, &no_orb), None);
     }
 
     #[test]
@@ -2201,32 +2083,26 @@ mod tests {
         );
     }
 
-    /// A `Found` surface started `pulse_ago` (wall clock) whose last drawn frame was at
-    /// `drawn` seconds.
-    fn found_drawn(pulse_ago: Duration, drawn: f32, orb: bool) -> Visual {
-        Visual {
-            elapsed: drawn,
-            ..found(pulse_ago, orb)
-        }
-    }
-
-    fn found(pulse_ago: Duration, orb: bool) -> Visual {
-        let rect = ScreenRect {
-            x: 0.0,
-            y: 0.0,
-            width: 100.0,
-            height: 20.0,
-        };
-        Visual {
+    #[test]
+    fn always_on_hint_shows_at_once_and_fades_without_an_orb() {
+        let mut visual = Visual {
             layout: Some(Layout {
-                capsule: rect,
-                orb: orb.then_some(rect),
+                capsule: rect(0.0, 0.0, 100.0, 22.0),
+                orb: None,
                 card: None,
             }),
-            mode: Mode::Found("1 to fix".into()),
-            started: Instant::now().checked_sub(pulse_ago),
+            mode: Mode::Found("2 to fix · Super+.".into()),
+            started: Some(Instant::now()),
             ..Visual::default()
-        }
+        };
+        assert_eq!(visual.pace(0.0), Pace::Animate);
+        visual.elapsed = ENTRANCE;
+        assert_eq!(visual.pace(ENTRANCE), Pace::Rest);
+        assert_eq!(visual.leave(), Some(FRAME));
+        assert!(matches!(
+            visual.mode,
+            Mode::Closing(Closing::Capsule { has_orb: false, .. })
+        ));
     }
 
     #[test]
@@ -2349,41 +2225,6 @@ mod tests {
         assert_eq!((x, y, width, height), (112.0, 115.0, 96.0, 24.0));
         assert_eq!(layout.capsule, rect(0.0, 1.25, 96.0, 22.0));
         assert_eq!(layout.orb, Some(rect(59.5, 0.25, 20.0, 20.0)));
-    }
-
-    #[test]
-    fn leaving_during_the_pulse_clears_without_showing_a_capsule() {
-        let mut visual = found(Duration::from_millis(100), true);
-        assert_eq!(visual.leave(), Some(KEEP_WARM));
-        assert!(matches!(visual.mode, Mode::Blank));
-    }
-
-    #[test]
-    fn leaving_a_visible_capsule_fades_it() {
-        let mut visual = found_drawn(Duration::from_secs_f32(PULSE + 0.1), PULSE + 0.1, true);
-        assert_eq!(visual.leave(), Some(FRAME));
-        assert!(matches!(
-            visual.mode,
-            Mode::Closing(Closing::Capsule { has_orb: false, .. })
-        ));
-    }
-
-    #[test]
-    fn a_late_frame_that_still_showed_the_pulse_clears_without_a_capsule() {
-        // The wall clock is past the pulse, but the last frame drawn still showed it.
-        let mut visual = found_drawn(Duration::from_secs_f32(PULSE + 0.3), PULSE - 0.05, true);
-        assert_eq!(visual.leave(), Some(KEEP_WARM));
-        assert!(matches!(visual.mode, Mode::Blank));
-    }
-
-    #[test]
-    fn a_field_too_narrow_for_the_orb_has_no_pulse_to_wait_for() {
-        let mut visual = found(Duration::from_millis(10), false);
-        assert_eq!(visual.leave(), Some(FRAME));
-        assert!(matches!(
-            visual.mode,
-            Mode::Closing(Closing::Capsule { has_orb: false, .. })
-        ));
     }
 
     #[test]
