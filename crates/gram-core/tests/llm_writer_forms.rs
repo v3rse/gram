@@ -217,6 +217,46 @@ fn keeps_agreement_with_a_collective_noun_in_both_directions() {
             "The team is fixing the bug in its code.",
         ),
     ]);
+    // #173: when the model drops `n't` on the first clause and expands the second,
+    // `other_half` must not steal the second clause's `not`.
+    for model in [
+        "The team do care, and they are not ready.",
+        "The team does care, and they are not ready.",
+    ] {
+        let out = corrected("The team don't care, and they aren't ready.", model);
+        assert!(
+            out.contains("don't care")
+                && (out.contains("are not ready") || out.contains("aren't ready")),
+            "lost negation in {out:?} from {model:?}"
+        );
+    }
+    for (original, model) in [
+        (
+            "The team don't care, they aren't ready.",
+            "The team does care, they are not ready.",
+        ),
+        (
+            "The team don't care because they aren't ready.",
+            "The team does care because they are not ready.",
+        ),
+        (
+            "The team do care, and they are not ready.",
+            "The team doesn't care, and they aren't ready.",
+        ),
+    ] {
+        let out = corrected(original, model);
+        assert!(!out.contains("aren't not"), "doubled not in {out:?}");
+        assert!(
+            !out.contains("do care") || original.contains("do care"),
+            "{out:?}"
+        );
+        if original.contains("don't care") {
+            assert!(out.contains("don't care"), "dropped negation in {out:?}");
+        }
+        if original.contains("do care") {
+            assert!(out.contains("do care"), "added negation in {out:?}");
+        }
+    }
 }
 
 #[test]

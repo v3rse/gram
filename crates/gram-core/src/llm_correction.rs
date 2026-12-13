@@ -17,6 +17,7 @@ use std::{collections::HashSet, ops::Range};
 use crate::{
     Correction, CorrectionError,
     correction::normalize_edits,
+    negation::flips_negation,
     protected::{ProtectedText, introduces_protected_syntax, newly_formed_structured_spans},
 };
 
@@ -447,6 +448,10 @@ pub fn diff_llm_corrections(
                 // Never introduce new numbers, URLs, domains, emails, or Markdown/table syntax
                 // (checked across the surrounding whitespace-delimited token span).
                 if introduces_protected_syntax(original, &trimmed_range, &trimmed_replacement) {
+                    continue;
+                }
+                // Never add, remove, or swap a negation.
+                if flips_negation(original, &trimmed_range, &trimmed_replacement) {
                     continue;
                 }
                 if !allowed_by_protection(

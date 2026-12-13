@@ -109,6 +109,14 @@ const CLAUSE_OPENERS: &str = "\
 const ING_NOUNS: &str = "\
     anything evening everything meeting morning nothing something spring thing training";
 
+/// Clause boundaries and auxiliary/modal verbs where `other_half` must stop scanning for `not`
+/// so a `not` from a later clause is never paired with an earlier verb.
+const OTHER_HALF_BOUNDARIES: &str = "\
+    and but or nor yet because although though unless until while whereas if when where whether";
+
+const AUXILIARY_VERBS: &str = "\
+    am be been being did had can could will would shall should may might must ought need dare";
+
 const QUESTION_WORDS: &str = "how what when where who why";
 
 /// Words after the noun in `are the team ready` that show the noun is the whole subject. After any
@@ -446,15 +454,20 @@ impl Guard<'_> {
                         .iter()
                         .all(|t| t.text.trim().is_empty() || t.text == ",")
                         && !between.iter().any(|token| token.text.contains('\n'))
+                        && !stops_other_half(&self.answer_words[word])
                 })
                 .find(|&word| {
                     self.answer_words[word].partner.is_none()
                         && self.answer_words[word].key == "not"
+                        && !self.left_out.contains(&word)
                 })
                 .map(Not::LeftOut);
         }
         let not = (old + 1..self.words.len())
-            .take_while(|&word| self.follows(word) || self.follows_comma(word))
+            .take_while(|&word| {
+                (self.follows(word) || self.follows_comma(word))
+                    && !stops_other_half(&self.words[word])
+            })
             .find(|&word| self.words[word].partner.is_none() && self.key(word) == "not")?;
         let has_partner = |word: usize| self.words[word].partner.is_some();
         if not + 1 < self.words.len() && self.follows(not + 1) && has_partner(not + 1) {
@@ -565,11 +578,7 @@ impl Guard<'_> {
     }
 
     fn is_verb(&self, word: usize) -> bool {
-        let key = self.key(word);
-        pairs(VERB_FORMS).any(|(plural, singular)| key == plural || key == singular)
-            || COMMON_VERBS
-                .split_ascii_whitespace()
-                .any(|verb| key == verb || key == third_person(verb))
+        is_verb_key(self.key(word))
     }
 
     /// `the team are`, `the team still are`, `the team who are`, `the team of engineers are` and
@@ -705,6 +714,21 @@ impl Guard<'_> {
             && (self.is(next - 1, "and but or")
                 || change == Change::ToSingular && self.key(next - 1) == "they")
     }
+}
+
+fn is_verb_key(key: &str) -> bool {
+    pairs(VERB_FORMS).any(|(plural, singular)| key == plural || key == singular)
+        || COMMON_VERBS
+            .split_ascii_whitespace()
+            .any(|verb| key == verb || key == third_person(verb))
+}
+
+fn stops_other_half(word: &Word<'_>) -> bool {
+    (word.key == "not" && word.partner.is_some())
+        || listed(OTHER_HALF_BOUNDARIES, &word.key)
+        || word.key.ends_with("n't")
+        || listed(AUXILIARY_VERBS, &word.key)
+        || is_verb_key(&word.key)
 }
 
 /// Capitalizes the first letter of `text` if `like` starts with a capital.

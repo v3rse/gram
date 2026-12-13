@@ -2,7 +2,7 @@
 
 Review shows one Correction at a time. The user accepts or skips each one, and focus never leaves the field.
 
-Start it with the Review shortcut (`Super+Shift+.` by default, see [config.md](config.md#shortcuts-hotkeys)), which runs `gram trigger review`. The daemon runs the same Correction pipeline as Fix on the selection, or on the whole field. Review changes nothing until the user accepts a step.
+Start it with the Review shortcut (`Super+Shift+.` by default, see [config.md](config.md#shortcuts-hotkeys)), which runs `gram trigger review`. The daemon runs the same Correction pipeline as Fix on the selection, or on the whole field (so [Protected text](config.md) and the [negation guard](rewrite.md#negation-and-intent-guard) apply identically). Review changes nothing until the user accepts a step.
 
 ## What the user sees
 

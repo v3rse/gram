@@ -10,6 +10,7 @@ use std::{
 use futures::{Stream, TryStreamExt, stream};
 use regex::Regex;
 
+use crate::negation::flips_negation;
 use crate::protected::ProtectedText;
 use crate::{Correction, CorrectionError, CorrectionStream, Corrector};
 
@@ -157,6 +158,7 @@ impl Stream for PipelineStream<'_> {
                         };
                         if original == edit.replacement
                             || this.protected.touches(&edit.range)
+                            || flips_negation(this.text, &edit.range, &edit.replacement)
                             || this.accepted.iter().any(|(earlier, range)| {
                                 conflicts(range, &edit.range, *earlier != 0)
                             })
@@ -219,6 +221,9 @@ impl Stream for PipelineStream<'_> {
                             edit.replacement =
                                 apply_case_like(&edit.replacement, &case_edit.replacement);
                         }
+                        if flips_negation(this.text, &edit.range, &edit.replacement) {
+                            continue;
+                        }
                         this.deferred_case
                             .retain(|deferred| !overlaps(&deferred.range, &edit.range));
                         if original == edit.replacement {
@@ -237,9 +242,11 @@ impl Stream for PipelineStream<'_> {
                 Stage::Deferred(iter) => {
                     match iter.next() {
                         Some(edit) => {
-                            if this.accepted.iter().any(|(earlier, range)| {
-                                conflicts(range, &edit.range, *earlier != 0)
-                            }) {
+                            if flips_negation(this.text, &edit.range, &edit.replacement)
+                                || this.accepted.iter().any(|(earlier, range)| {
+                                    conflicts(range, &edit.range, *earlier != 0)
+                                })
+                            {
                                 continue;
                             }
                             this.accepted.push((0, edit.range.clone()));
@@ -308,6 +315,7 @@ impl Stream for PipelineStream<'_> {
                             };
                             if original == edit.replacement
                                 || this.protected.touches(&edit.range)
+                                || flips_negation(this.text, &edit.range, &edit.replacement)
                                 || this.accepted.iter().any(|(earlier, range)| {
                                     conflicts(range, &edit.range, *earlier != 2)
                                 })

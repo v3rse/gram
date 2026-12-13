@@ -565,4 +565,80 @@ mod tests {
             .unwrap_err();
         assert_eq!(oversize_err, CorrectionError::InvalidOutput);
     }
+
+    #[tokio::test]
+    async fn routed_corrector_protects_negation_across_fast_and_provider() {
+        use futures::TryStreamExt;
+        use gram_core::Correction;
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+        };
+
+        let input = "Please do not deploy this today, check teh logs.";
+        let not_span = input.find(" not").unwrap()..input.find(" not").unwrap() + 4;
+        let teh_span = input.find("teh").unwrap()..input.find("teh").unwrap() + 3;
+
+        struct FastNegationStub(std::ops::Range<usize>, std::ops::Range<usize>);
+        impl Corrector for FastNegationStub {
+            fn correct<'a>(&'a self, _: &'a str) -> CorrectionStream<'a> {
+                Box::pin(stream::iter([
+                    Ok(Correction::new(self.0.clone(), "")),
+                    Ok(Correction::new(self.1.clone(), "the")),
+                ]))
+            }
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0_u8; 8192];
+            let _ = socket.read(&mut request).await.unwrap();
+            let sse = concat!(
+                "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Please deploy this today, check the logs.\"},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: [DONE]\n\n"
+            );
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                sse.len(),
+                sse
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        });
+
+        let fast = SharedCorrector::new(CorrectionPipeline::proofbird_only(FastNegationStub(
+            not_span, teh_span,
+        )));
+        let mut snap = config::ValidatedConfig::default();
+        snap.rewrite.provider = gram_shell::RewriteChoice::LlamaCpp;
+        snap.rewrite.endpoint = format!("http://{addr}/v1");
+        snap.rewrite.model = "test-model".into();
+        let shared_config = SharedConfig::new(snap);
+        let rewriter = ConfiguredRewriter::from_snapshot(shared_config.clone(), None);
+        let routed = RoutedCorrector::new(fast, shared_config.clone(), rewriter);
+
+        let apply_edits = |edits: Vec<Correction>| {
+            let mut out = input.to_owned();
+            for edit in edits.into_iter().rev() {
+                out.replace_range(edit.range, &edit.replacement);
+            }
+            out
+        };
+
+        let fast_edits = routed.correct(input).try_collect::<Vec<_>>().await.unwrap();
+        assert_eq!(
+            apply_edits(fast_edits),
+            "Please do not deploy this today, check the logs."
+        );
+
+        let mut next = shared_config.get();
+        next.core.correction_engine = CorrectionEngine::Provider;
+        shared_config.set(next);
+        let provider_edits = routed.correct(input).try_collect::<Vec<_>>().await.unwrap();
+        assert_eq!(
+            apply_edits(provider_edits),
+            "Please do not deploy this today, check the logs."
+        );
+    }
 }

@@ -11,6 +11,7 @@ mod folder_lock;
 mod hotkey;
 mod llm_correction;
 pub mod logline;
+mod negation;
 mod pipeline;
 pub mod platform;
 mod protected;

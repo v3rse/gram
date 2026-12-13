@@ -242,3 +242,19 @@ setting, and they do not change the Fast engine.
   lower case.
 
 The rules are in `crates/gram-core/src/llm_correction/writer_forms.rs`.
+
+### Negation and intent guard
+
+Automatic Corrections never add, remove, or swap a negation (`crates/gram-core/src/negation.rs`).
+
+- **Covered engines:** **Fast** (`CorrectionPipeline`, including **Hex** when enabled), **Local LLM**, and **Rewrite provider** (`diff_llm_corrections`). **Rewrite** is not filtered because the user previews the entire replacement before pressing Enter.
+- **Fix, Review, and Always-on:** All three flows share the same guard inside `CorrectionPipeline` and `diff_llm_corrections`. **Fix** never applies a negation-changing edit automatically, **Always-on** never counts a refused edit in `"N to fix"`, and **Review** refuses them too rather than surfacing ambiguous polarity flips.
+- **Covered negations:** `not`, `n't` contractions (with `'`, `’`, missing apostrophe like `dont`/`cant`, or misplaced apostrophe like `do'nt`), `cannot`, `never`, `no`, `nor`, `neither`, `none`, `nothing`, `nobody`, `without`, and `hardly`.
+- **What stays allowed:** Restoring missing apostrophes (`dont` → `don't`, `cant` → `can't`), fixing spelling or agreement while keeping the same negation (`canot` → `cannot`, `noone` → `no one`, `don't` ↔ `do not`, `don't` → `doesn't`), fixes adjacent to a negation (`do not deply` → `do not deploy`), and safe fixes elsewhere in the same sentence when a negation edit is dropped.
+- **Double negatives:** Edits that remove or rewrite one side of a double negative (`don't have no` → `don't have any` or `have no`) are refused and never applied automatically; typos around them (`dont have no mony` → `don't have no money`) still fix.
+- **What the guard cannot catch:**
+  - Morphological negations (`un-`, `in-`, `im-`, `il-`, `ir-`, `dis-`, `non-`, `-less`, such as `possible` ↔ `impossible`) and unlisted restrictive words (`seldom`, `rarely`, `barely`, `scarcely`, `nowhere`, `less` ↔ `more`).
+  - Scope or modal shifts that keep the same negation family (`must not` ↔ `should not`), or reordering a negation within a single contiguous edit hunk.
+  - Sarcasm or rhetorical meaning without a lexical negation change.
+  - Novel misspellings of negation words outside the covered apostrophe-stripped contractions and explicit typo list (for example, `nott` → `not` is refused as ambiguous), and rare positive uses of `cant` or `wont` when altered to another word.
+  - Multi-clause collective-noun restoration in `writer_forms.rs` stops `other_half` at clause boundaries and other verbs; when a relative-clause verb sits between a collective verb and `not`, `writer_forms` leaves the verb alone while the negation guard still prevents `not` from being dropped.
