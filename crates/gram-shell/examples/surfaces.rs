@@ -20,6 +20,7 @@ use gram_core::{
     SurfaceState, Tone,
     platform::{FieldGeometry, ScreenRect},
 };
+use gram_shell::Backdrop;
 
 fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
@@ -154,8 +155,7 @@ fn main() {
     });
 }
 
-/// Idle, busy, streaming, ready, error, applied and review on a pure white, then a pure
-/// black backdrop.
+/// Idle, busy, streaming, ready, error, applied and review on white, black, and busy backdrops.
 fn fixtures(area: ScreenRect, stepped: bool) {
     let backdrop = ScreenRect {
         x: area.x + 40.0,
@@ -229,7 +229,11 @@ fn fixtures(area: ScreenRect, stepped: bool) {
     gram_shell::run(move |shell| {
         thread::spawn(move || {
             thread::sleep(Duration::from_secs(1));
-            for (name, white) in [("white", true), ("black", false)] {
+            for (name, kind) in [
+                ("white", Backdrop::White),
+                ("black", Backdrop::Black),
+                ("busy", Backdrop::Busy),
+            ] {
                 let show = |state: &str, surface: Option<&SurfaceState>, seconds| {
                     if let Some(surface) = surface {
                         shell.present(surface);
@@ -242,7 +246,7 @@ fn fixtures(area: ScreenRect, stepped: bool) {
                         thread::sleep(Duration::from_secs(seconds));
                     }
                 };
-                shell.show_backdrop(area, backdrop, white);
+                shell.show_backdrop(area, backdrop, kind);
                 show("idle", None, 3);
                 let busy = SurfaceState::Busy {
                     placement: Some(placement),

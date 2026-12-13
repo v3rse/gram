@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Capture the surfaces example on white and black in a private desktop.
+# Capture the surfaces example on white, black, and busy backdrops in a private desktop.
 # Needs Hyprland, a headless labwc parent, grim and Python with Pillow.
 set -euo pipefail
 source "$(dirname "$(realpath -- "${BASH_SOURCE[0]}")")/lib/private-session.sh"
@@ -86,25 +86,38 @@ def check_fixture(mode, reduced):
     with subprocess.Popen([fixture, 'fixtures-step'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           env=dict(os.environ, GRAM_REDUCED_MOTION=str(int(reduced)))) as demo:
         try:
-            for color in ('white', 'black'):
-                backdrop = Image.new('RGB', (520, 320), color)
+            for color in ('white', 'black', 'busy'):
+                backdrop = Image.new('RGB', (520, 320), color) if color in ('white', 'black') else None
                 for step, state in enumerate(states):
                     label = f'{mode} {color} {state}'
                     if not select.select([demo.stdout], [], [], 30)[0]:
                         raise RuntimeError(f'{label}: fixture did not announce its state')
                     if demo.stdout.readline().decode().strip() != f'{color}: {state}':
                         raise RuntimeError(f'{label}: fixture exited or announced a different state')
-                    deadline = time.monotonic() + 10
-                    while True:
-                        frame = capture()
-                        if visible(frame, backdrop, state) or time.monotonic() >= deadline:
-                            break
-                        time.sleep(0.1)
-                    # The first matching bounds can still be part of an entrance.
-                    # Check and save a later frame while the fixture holds the state.
-                    if state != 'idle':
-                        time.sleep(0.6)
-                        frame = capture()
+                    if backdrop is None:
+                        deadline = time.monotonic() + 10
+                        prev = None
+                        while True:
+                            frame = capture()
+                            colourful = any(hi - lo >= 100 for lo, hi in frame.getextrema())
+                            settled = prev is not None and ImageChops.difference(frame, prev).getbbox() is None
+                            if (colourful and settled) or time.monotonic() >= deadline:
+                                backdrop = frame
+                                break
+                            prev = frame
+                            time.sleep(0.15)
+                    else:
+                        deadline = time.monotonic() + 10
+                        while True:
+                            frame = capture()
+                            if visible(frame, backdrop, state) or time.monotonic() >= deadline:
+                                break
+                            time.sleep(0.1)
+                        # The first matching bounds can still be part of an entrance.
+                        # Check and save a later frame while the fixture holds the state.
+                        if state != 'idle':
+                            time.sleep(0.6)
+                            frame = capture()
                     frame.save(Path(shots) / f'{mode}-{color}-{step}-{state}.png')
                     if not visible(frame, backdrop, state):
                         found = ImageChops.difference(frame, backdrop).point(

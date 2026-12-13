@@ -385,10 +385,10 @@ impl Shell {
         self.overlay.show();
     }
 
-    /// Fill `rect` with pure white or black under everything gram draws, so the `surfaces`
-    /// example can show each state on both. Later surfaces must lie inside `rect`.
+    /// Fill `rect` with white, black, or a busy backdrop under everything gram draws, so the
+    /// `surfaces` example can show each state on all three. Later surfaces must lie inside `rect`.
     #[doc(hidden)]
-    pub fn show_backdrop(&self, work_area: ScreenRect, rect: ScreenRect, white: bool) {
+    pub fn show_backdrop(&self, work_area: ScreenRect, rect: ScreenRect, backdrop: Backdrop) {
         *self.backdrop.lock().unwrap() = Some(rect);
         let origin = self.place_on(work_area);
         self.overlay.set_placement(Some(OverlayPlacement::Rect {
@@ -400,7 +400,7 @@ impl Shell {
         self.overlay.update(move |visual, tx| {
             tx.instant();
             visual.refresh_platform_state();
-            visual.backdrop = Some((rect.width as f32, rect.height as f32, white));
+            visual.backdrop = Some((rect.width as f32, rect.height as f32, backdrop));
             visual.set_mode(Mode::Blank);
         });
         self.overlay.show();
@@ -812,8 +812,8 @@ struct Visual {
     outcome: Option<Instant>,
     /// The user asked for less motion: effects hold still.
     reduced_motion: bool,
-    /// The visual check's backdrop: width, height, and whether it is white.
-    backdrop: Option<(f32, f32, bool)>,
+    /// The visual check's backdrop: width, height, and style.
+    backdrop: Option<(f32, f32, Backdrop)>,
     displays: Vec<Display>,
     screens: Arc<Mutex<Vec<platform::ScreenArea>>>,
 }
@@ -1086,20 +1086,87 @@ fn view(visual: &Visual, cx: &mut Cx<Visual>) -> El {
         Some(overridden) => overridden,
         None => visual.reduced_motion || cx.system_reduced_motion(),
     };
-    let Some((width, height, white)) = visual.backdrop else {
+    let Some((width, height, backdrop)) = visual.backdrop else {
         return surfaces(visual, reduced_motion);
     };
-    let shade = if white { 255 } else { 0 };
-    el().child(
-        el().absolute(0.0, 0.0)
-            .size(width, height)
-            .fill(rgb(shade, shade, shade, 1.0)),
-    )
-    .child(
+    el().child(backdrop_el(width, height, backdrop)).child(
         surfaces(visual, reduced_motion)
             .absolute(0.0, 0.0)
             .size(width, height),
     )
+}
+
+/// Backdrop style for the `surfaces` visual fixture.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Backdrop {
+    White,
+    Black,
+    Busy,
+}
+
+fn backdrop_el(width: f32, height: f32, backdrop: Backdrop) -> El {
+    match backdrop {
+        Backdrop::White => el()
+            .absolute(0.0, 0.0)
+            .size(width, height)
+            .fill(rgb(255, 255, 255, 1.0)),
+        Backdrop::Black => el()
+            .absolute(0.0, 0.0)
+            .size(width, height)
+            .fill(rgb(0, 0, 0, 1.0)),
+        Backdrop::Busy => busy_backdrop(width, height),
+    }
+}
+
+fn busy_backdrop(width: f32, height: f32) -> El {
+    let step = 12.0 * std::f32::consts::SQRT_2;
+    let period = 2.0 * step;
+    let mut stripes = rune::Shape::new();
+    let mut d = 0.0;
+    while d < width + height + period {
+        let band = |start: f32, end: f32| {
+            vec![
+                [start, 0.0],
+                [end, 0.0],
+                [end - height, height],
+                [start - height, height],
+            ]
+        };
+        stripes = stripes
+            .fill(band(d, d + step), rgb(255, 255, 255, 0.18))
+            .fill(band(d + step, d + period), rgb(15, 23, 42, 0.07));
+        d += period;
+    }
+
+    let blob = |center: [f32; 2], radius_frac: f32, color: (u8, u8, u8, f32)| {
+        el().absolute(0.0, 0.0).size(width, height).radial_gradient(
+            center,
+            [width * radius_frac, height * radius_frac],
+            [
+                (0.0, rgb(color.0, color.1, color.2, color.3)),
+                (1.0, rgb(color.0, color.1, color.2, 0.0)),
+            ],
+        )
+    };
+
+    el().absolute(0.0, 0.0)
+        .size(width, height)
+        .clip_rounded(0.0)
+        .linear_gradient(
+            125.0_f32.to_radians(),
+            [
+                (0.0, rgb(253, 230, 138, 1.0)),
+                (0.34, rgb(252, 165, 165, 1.0)),
+                (0.68, rgb(147, 197, 253, 1.0)),
+                (1.0, rgb(134, 239, 172, 1.0)),
+            ],
+        )
+        .child(el().absolute(0.0, 0.0).size(width, height).shape(stripes))
+        .child(blob([0.14, 0.22], 0.42, (255, 107, 139, 0.60)))
+        .child(blob([0.86, 0.18], 0.44, (56, 189, 248, 0.65)))
+        .child(blob([0.72, 0.84], 0.46, (250, 204, 21, 0.67)))
+        .child(blob([0.24, 0.86], 0.44, (168, 85, 247, 0.60)))
 }
 
 /// What gram draws for the mode on screen.
