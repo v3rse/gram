@@ -229,9 +229,10 @@ setting, and they do not change the Fast engine.
 * **Spelling** uses a fixed list of word pairs and endings. A pair that is also a
   common mix-up, such as `check` and `cheque`, stays as written.
 * **Collective nouns** come from a fixed list (`team`, `staff`, `family` and
-  others). The noun must be the subject, so `The members of the team is` is still
-  corrected. `its` and `their` stay too when they follow such a subject. Names of
-  groups, such as a company or a sports club, are not covered.
+  others). The noun must be the subject, so `The members of the team is` and
+  `The man leading the team are` are still corrected. `its` and `their` stay too
+  when they follow such a subject. Names of groups, such as a company or a sports
+  club, are not covered.
 * **Repeats** come from a fixed list (`that`, `had`, `very`, `really` and others).
   Any other doubled word counts as a typing slip. gram therefore also keeps an
   accidental `that that`.

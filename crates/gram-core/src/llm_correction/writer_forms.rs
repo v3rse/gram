@@ -39,7 +39,7 @@ const OUR_WORDS: &str = "\
     ranc rig rum sav savi splend succ tum val vap vig";
 
 /// After these endings both forms drop the `u` (`humorous`, `honorary`), so `humourous` is a typo.
-const OUR_ENDINGS_WITHOUT_U: &str = "ous ious ary ific ation ant ist ise ize isi izi";
+const OUR_ENDINGS_WITHOUT_U: &str = "ous ious ary ific at ant is iz";
 
 /// British English doubles the `l` before `-ed`, `-ing` and `-er`. US English does not.
 const DOUBLED_L_WORDS: &str = "\
@@ -98,12 +98,16 @@ const RELATIVES: &str = "that which who";
 
 const ADVERBS: &str = "\
     all also already always both just never not now often only soon still then therefore however \
-    today";
+    today tomorrow tonight yesterday";
 
 /// A new clause, and so a new subject, can start after these.
 const CLAUSE_OPENERS: &str = "\
-    although as because believe but hope how if know said say since so that think though unless \
-    until when where whether while";
+    although as because believe but feel felt guess hear heard hope how if knew know said saw say \
+    see since so suppose that think though thought unless until when where whether while";
+
+/// Nouns that end in `ing`, so `this morning the team are` is not read as `leading the team`.
+const ING_NOUNS: &str = "\
+    anything evening everything meeting morning nothing something spring thing training";
 
 const QUESTION_WORDS: &str = "how what when where who why";
 
@@ -132,29 +136,81 @@ enum Change {
     ToPlural,
 }
 
+/// How a `not` is put right when its verb goes back.
+enum Not {
+    /// Back in front of this original word.
+    Before(usize),
+    /// Back behind this original word.
+    After(usize),
+    /// This word of the answer is an extra `not`.
+    LeftOut(usize),
+}
+
 struct Word<'a> {
     token: usize,
     text: &'a str,
     /// Lower case, with a straight apostrophe.
     key: String,
+    /// The word for it on the other side. Without one, the model removed or added this word.
+    partner: Option<usize>,
 }
 
 struct Guard<'a> {
     original: &'a str,
     tokens: &'a [Token<'a>],
     words: Vec<Word<'a>>,
+    answer: &'a [Token<'a>],
+    answer_words: Vec<Word<'a>>,
     /// The last agreement change that was put back, so the rest of that sentence still agrees.
     kept: Option<(usize, Change)>,
+    /// Original words that get back a `not` in front of them or behind them.
+    not_before: Vec<usize>,
+    not_after: Vec<usize>,
+    /// Words of the model's answer to leave out.
+    left_out: Vec<usize>,
 }
 
 /// The model's answer, with the writer's own forms put back.
 pub(super) fn keep_writer_forms<'a>(
     original: &'a str,
     tokens: &'a [Token<'a>],
-    answer: &[Token<'_>],
+    answer: &'a [Token<'a>],
     ops: &[DiffOp],
 ) -> String {
-    let words = tokens
+    let mut guard = Guard {
+        original,
+        tokens,
+        words: words(tokens),
+        answer,
+        answer_words: words(answer),
+        kept: None,
+        not_before: Vec::new(),
+        not_after: Vec::new(),
+        left_out: Vec::new(),
+    };
+    let in_chat = guard.pair_words(ops);
+    let mut text = String::with_capacity(original.len());
+    let mut next = 0;
+    for token in answer {
+        if !token.is_word {
+            text.push_str(token.text);
+            continue;
+        }
+        let word = guard.answer_word(next);
+        if guard.left_out.contains(&next) {
+            text.truncate(text.trim_end().len());
+        } else if in_chat[next] {
+            text.push_str(&word.to_lowercase());
+        } else {
+            text.push_str(&word);
+        }
+        next += 1;
+    }
+    text
+}
+
+fn words<'a>(tokens: &'a [Token<'a>]) -> Vec<Word<'a>> {
+    tokens
         .iter()
         .enumerate()
         .filter(|(_, token)| token.is_word)
@@ -162,39 +218,9 @@ pub(super) fn keep_writer_forms<'a>(
             token: index,
             text: token.text,
             key: key(token.text),
+            partner: None,
         })
-        .collect();
-    let mut guard = Guard {
-        original,
-        tokens,
-        words,
-        kept: None,
-    };
-    let mut kept = String::with_capacity(original.len());
-    let mut rest = ops;
-    while let Some((first, after)) = rest.split_first() {
-        if let DiffOp::Equal(index, _) = *first {
-            kept.push_str(tokens[index].text);
-            rest = after;
-            continue;
-        }
-        let (changed, after) = rest.split_at(changed_group(tokens, rest));
-        let mut old = Vec::new();
-        let mut new = Vec::new();
-        for op in changed {
-            match *op {
-                DiffOp::Equal(index, answer_index) => {
-                    old.push(index);
-                    new.push(&answer[answer_index]);
-                }
-                DiffOp::Delete(index) => old.push(index),
-                DiffOp::Insert(index) => new.push(&answer[index]),
-            }
-        }
-        kept.push_str(&guard.change(&old, &new));
-        rest = after;
-    }
-    kept
+        .collect()
 }
 
 /// How many of `ops`, which start with a change, belong together: changes with nothing but spaces
@@ -232,81 +258,110 @@ fn key(text: &str) -> String {
 }
 
 impl Guard<'_> {
-    /// What replaces the original tokens `old`, given the model's tokens `new`.
-    fn change(&mut self, old: &[usize], new: &[&Token<'_>]) -> String {
-        let old_words: Vec<usize> = old
-            .iter()
-            .filter_map(|&token| self.words.binary_search_by_key(&token, |w| w.token).ok())
-            .collect();
-        let new_keys: Vec<String> = new
-            .iter()
-            .filter(|token| token.is_word)
-            .map(|token| key(token.text))
-            .collect();
-        if new_keys.is_empty() {
-            let tokens = old.iter().map(|&index| self.tokens[index].text);
-            return if old_words.iter().any(|&word| self.repeated_on_purpose(word)) {
-                tokens.collect()
-            } else {
-                new.iter().map(|token| token.text).collect()
+    /// Pairs up the words on both sides. Returns, for each word of the answer, whether it
+    /// replaces text in a chat line.
+    fn pair_words(&mut self, ops: &[DiffOp]) -> Vec<bool> {
+        let mut in_chat = vec![false; self.answer_words.len()];
+        let word_at = |words: &[Word<'_>], token| words.binary_search_by_key(&token, |w| w.token);
+        let mut rest = ops;
+        while let Some(first) = rest.first() {
+            let length = match first {
+                DiffOp::Equal(_, _) => 1,
+                _ => changed_group(self.tokens, rest),
             };
+            let (group, after) = rest.split_at(length);
+            rest = after;
+            let mut old = Vec::new();
+            let mut new = Vec::new();
+            for op in group {
+                let (removed, added) = match *op {
+                    DiffOp::Equal(index, answer_index) => (Some(index), Some(answer_index)),
+                    DiffOp::Delete(index) => (Some(index), None),
+                    DiffOp::Insert(answer_index) => (None, Some(answer_index)),
+                };
+                old.extend(removed.and_then(|token| word_at(&self.words, token).ok()));
+                new.extend(added.and_then(|token| word_at(&self.answer_words, token).ok()));
+            }
+            for (old, new) in self.align(&old, &new) {
+                self.words[old].partner = Some(new);
+                self.answer_words[new].partner = Some(old);
+            }
+            if old.first().is_some_and(|&word| self.in_chat_line(word)) {
+                new.iter().for_each(|&word| in_chat[word] = true);
+            }
         }
+        in_chat
+    }
 
-        let chat = old_words
-            .first()
-            .is_some_and(|&word| self.in_chat_line(word));
-        let pairs = self.align(&old_words, &new_keys);
-        let mut pairs = pairs.into_iter().peekable();
-        // The verb just put back lost or gained an `n't`, so the model's change to `not` goes too.
-        let mut undo_not = false;
-        let mut text = String::new();
-        while let Some((Some(word), None)) = pairs.peek().copied() {
-            pairs.next();
-            if self.repeated_on_purpose(word) {
-                text.push_str(self.words[word].text);
-                text.push_str(self.space_before(word + 1));
-            }
+    /// What to write for this word of the answer.
+    fn answer_word(&mut self, new: usize) -> String {
+        let Some(old) = self.answer_words[new].partner else {
+            return self.answer_words[new].text.to_owned();
+        };
+        let mut text = if self.key(old) == self.answer_words[new].key {
+            self.with_repeats(old, new)
+        } else {
+            self.keep_word(old, new)
+        };
+        if self.not_before.contains(&old) {
+            text.insert_str(0, "not ");
         }
-        for token in new {
-            if !token.is_word {
-                text.push_str(token.text);
-                continue;
-            }
-            let Some((partner, Some(index))) = pairs.next() else {
-                continue;
-            };
-            let new_key = &new_keys[index];
-            let word = match partner {
-                Some(word) => {
-                    let (kept, put_back) = self.keep_word(word, new_key, token.text);
-                    undo_not =
-                        put_back && self.key(word).ends_with("n't") != new_key.ends_with("n't");
-                    kept
-                }
-                None if undo_not && new_key == "not" => {
-                    text.truncate(text.trim_end().len());
-                    String::new()
-                }
-                None => token.text.to_owned(),
-            };
-            text.push_str(&if chat { word.to_lowercase() } else { word });
-            while let Some((Some(word), None)) = pairs.peek().copied() {
-                pairs.next();
-                if self.repeated_on_purpose(word) || undo_not && self.key(word) == "not" {
-                    text.push_str(self.space_before(word));
-                    text.push_str(self.words[word].text);
-                }
-            }
+        if self.not_after.contains(&old) {
+            text.push_str(" not");
         }
         text
     }
 
-    /// Pairs each original word with the model's word for it, cheapest first. A word without a
-    /// partner was removed or added.
-    fn align(&self, old: &[usize], new: &[String]) -> Vec<(Option<usize>, Option<usize>)> {
+    /// An unchanged word, with the copies next to it that the model removed.
+    fn with_repeats(&self, word: usize, new: usize) -> String {
+        let new = &self.answer_words[new];
+        let removed = |copy: usize, next_to: usize| {
+            copy < self.words.len()
+                && self.words[copy].partner.is_none()
+                && self.key(copy) == self.key(word)
+                && self.repeated_on_purpose(copy)
+                && {
+                    let second = copy.max(next_to);
+                    self.follows(second) || self.follows_comma(second)
+                }
+        };
+        let mut first = word;
+        while first > 0 && removed(first - 1, first) {
+            first -= 1;
+        }
+        // A copy after an earlier kept one was already written there.
+        if first > 0
+            && first < word
+            && self.key(first - 1) == self.key(word)
+            && self.words[first - 1].partner.is_some()
+            && (self.follows(first) || self.follows_comma(first))
+        {
+            first = word;
+        }
+        let mut last = word;
+        while removed(last + 1, last) {
+            last += 1;
+        }
+        let old = self.words[first].text;
+        let mut text = if listed(CHAT_WORDS, &new.key) && !old.contains(char::is_uppercase) {
+            old.to_owned()
+        } else if first == last {
+            new.text.to_owned()
+        } else {
+            capitalize_like(old, new.text)
+        };
+        for copy in first + 1..=last {
+            text.push_str(self.gap(copy));
+            text.push_str(self.words[copy].text);
+        }
+        text
+    }
+
+    /// Pairs the original words `old` with the model's words `new`, cheapest first.
+    fn align(&self, old: &[usize], new: &[usize]) -> Vec<(usize, usize)> {
         const UNPAIRED: f64 = 0.75;
-        let pair_cost = |word: usize, new: &str| {
-            let old = self.key(word);
+        let pair_cost = |old: usize, new: usize| {
+            let (old, new) = (self.key(old), &*self.answer_words[new].key);
             if old == new {
                 0.0
             } else if irregular_change(old, new).is_some()
@@ -328,46 +383,87 @@ impl Guard<'_> {
                     (true, false) => costs[i + 1][j] + UNPAIRED,
                     (false, true) => costs[i][j + 1] + UNPAIRED,
                     (true, true) => {
-                        paired[i][j] = costs[i + 1][j + 1] + pair_cost(old[i], &new[j]);
+                        paired[i][j] = costs[i + 1][j + 1] + pair_cost(old[i], new[j]);
                         (costs[i + 1][j].min(costs[i][j + 1]) + UNPAIRED).min(paired[i][j])
                     }
                 };
             }
         }
-        let mut pairs = Vec::with_capacity(old.len() + new.len());
+        let mut pairs = Vec::new();
         let (mut i, mut j) = (0, 0);
-        while i < old.len() || j < new.len() {
-            if i < old.len() && j < new.len() && paired[i][j] <= costs[i][j] {
-                pairs.push((Some(old[i]), Some(j)));
+        while i < old.len() && j < new.len() {
+            if paired[i][j] <= costs[i][j] {
+                pairs.push((old[i], new[j]));
                 i += 1;
                 j += 1;
-            } else if j == new.len() || i < old.len() && costs[i + 1][j] <= costs[i][j + 1] {
-                pairs.push((Some(old[i]), None));
+            } else if costs[i + 1][j] <= costs[i][j + 1] {
                 i += 1;
             } else {
-                pairs.push((None, Some(j)));
                 j += 1;
             }
         }
         pairs
     }
 
-    /// The word to use where the model wrote `new` for `word`, and whether that puts back its
-    /// agreement with a collective noun.
-    fn keep_word(&mut self, word: usize, new_key: &str, new: &str) -> (String, bool) {
-        let old = &self.words[word];
-        if old.key == new_key {
-            let chat_word = listed(CHAT_WORDS, new_key) && !old.text.contains(char::is_uppercase);
-            return (if chat_word { old.text } else { new }.to_owned(), false);
+    /// What to write where the model changed the word `old` to `new`.
+    fn keep_word(&mut self, old: usize, new: usize) -> String {
+        let (word, changed) = (&self.words[old], &self.answer_words[new]);
+        if let Some(form) = in_writers_spelling(&word.key, &changed.key) {
+            let form = if form == word.key { word.text } else { &form };
+            return capitalize_like(form, changed.text);
         }
-        if let Some(form) = in_writers_spelling(&old.key, new_key) {
-            let form = if form == old.key { old.text } else { &form };
-            return (capitalize_like(form, new), false);
+        let as_written = capitalize_like(word.text, changed.text);
+        let model = changed.text.to_owned();
+        let change_key = changed.key.clone();
+        let negation = word.key.ends_with("n't") != change_key.ends_with("n't");
+        // `are ... not` and `isn't`: the verb can only go back together with its `not`.
+        if negation && self.other_half(old, new).is_none() {
+            return model;
         }
-        if self.keeps_agreement(word, new_key) {
-            return (capitalize_like(self.words[word].text, new), true);
+        if !self.keeps_agreement(old, &change_key) {
+            return model;
         }
-        (new.to_owned(), false)
+        if negation {
+            match self.other_half(old, new) {
+                Some(Not::Before(word)) => self.not_before.push(word),
+                Some(Not::After(word)) => self.not_after.push(word),
+                Some(Not::LeftOut(word)) => self.left_out.push(word),
+                None => {}
+            }
+        }
+        as_written
+    }
+
+    /// Where the `not` goes if the verb `old` keeps its form and the model wrote `new`, which has
+    /// an `n't` that `old` lacks, or lacks the one that `old` has.
+    fn other_half(&self, old: usize, new: usize) -> Option<Not> {
+        if self.key(old).ends_with("n't") {
+            return (new + 1..self.answer_words.len())
+                .take_while(|&word| {
+                    let before = self.answer_words[word - 1].token;
+                    let between = &self.answer[before + 1..self.answer_words[word].token];
+                    between
+                        .iter()
+                        .all(|t| t.text.trim().is_empty() || t.text == ",")
+                        && !between.iter().any(|token| token.text.contains('\n'))
+                })
+                .find(|&word| {
+                    self.answer_words[word].partner.is_none()
+                        && self.answer_words[word].key == "not"
+                })
+                .map(Not::LeftOut);
+        }
+        let not = (old + 1..self.words.len())
+            .take_while(|&word| self.follows(word) || self.follows_comma(word))
+            .find(|&word| self.words[word].partner.is_none() && self.key(word) == "not")?;
+        let has_partner = |word: usize| self.words[word].partner.is_some();
+        if not + 1 < self.words.len() && self.follows(not + 1) && has_partner(not + 1) {
+            Some(Not::Before(not + 1))
+        } else if self.follows(not) && has_partner(not - 1) {
+            Some(Not::After(not - 1))
+        } else {
+            None
+        }
     }
 
     fn key(&self, word: usize) -> &str {
@@ -392,12 +488,6 @@ impl Guard<'_> {
 
     fn follows_comma(&self, word: usize) -> bool {
         word > 0 && self.gap(word).trim_matches([' ', '\t']) == ","
-    }
-
-    /// What separates this word from the one before it, or a space if that is not a plain gap.
-    fn space_before(&self, word: usize) -> &str {
-        let plain = word < self.words.len() && (self.follows(word) || self.follows_comma(word));
-        if plain { self.gap(word) } else { " " }
     }
 
     fn same_sentence(&self, from: usize, to: usize) -> bool {
@@ -439,12 +529,16 @@ impl Guard<'_> {
     fn keeps_agreement(&mut self, word: usize, new: &str) -> bool {
         let old = self.key(word);
         if let Some(change) = pair_change(PRONOUN_FORMS, old, new) {
+            let agrees_with_kept = self
+                .kept
+                .is_some_and(|(kept, last)| last == change && self.same_sentence(kept, word));
             let refers_back = (old, new) != ("it", "they")
-                && (0..word).rev().any(|noun| {
-                    self.is_collective(noun)
-                        && self.same_sentence(noun, word)
-                        && self.is_subject(noun, Change::ToSingular)
-                });
+                && (agrees_with_kept
+                    || (0..word)
+                        .rev()
+                        // Another noun in between may be what the pronoun stands for.
+                        .take_while(|&w| self.same_sentence(w, word) && !self.is(w, DETERMINERS))
+                        .any(|noun| self.is_collective(noun) && self.is_subject(noun, change)));
             if refers_back {
                 self.kept = Some((word, change));
             }
@@ -536,18 +630,31 @@ impl Guard<'_> {
                 return to_singular;
             }
             if self.is(first, DETERMINERS) {
-                if self.follows(before) && self.key(before - 1) == "who" {
-                    // `the man who runs the team are` → `is` is a real fix.
-                    return false;
-                }
                 // A model rarely turns a right `the team is` into `are`. Keep the singular only
                 // where the noun clearly opens its clause, so `the fans of the team is` and
                 // `the people leading the team is` can still be fixed.
-                return to_singular || self.is(before, CLAUSE_OPENERS);
+                return self.is(before, CLAUSE_OPENERS)
+                    || to_singular && !self.takes_an_object(before);
             }
             first -= 1;
         }
         to_singular
+    }
+
+    /// Whether the noun after this word is its object, so the verb agrees with something earlier:
+    /// `the man leading the team are`, `the man who runs the team are`, `to run the team are`.
+    fn takes_an_object(&self, word: usize) -> bool {
+        if self.key(word).ends_with("ing") {
+            return !self.is(word, ING_NOUNS);
+        }
+        if self.is_adverb(word) || !self.follows(word) {
+            return false;
+        }
+        self.key(word - 1) == "to"
+            || (word.saturating_sub(3)..word).any(|relative| {
+                self.is(relative, RELATIVES)
+                    && (relative + 1..=word).all(|between| self.follows(between))
+            })
     }
 
     /// `are the team ready?` and `how do the team feel?`.
@@ -593,9 +700,10 @@ impl Guard<'_> {
         while self.follows(next) && self.is_adverb(next - 1) {
             next -= 1;
         }
-        self.follows_comma(next)
-            || self.is(next - 1, RELATIVES)
-            || self.is(next - 1, "and but or they")
+        // `they has` is wrong whatever `they` stands for.
+        next > 0
+            && (self.is(next - 1, "and but or")
+                || change == Change::ToSingular && self.key(next - 1) == "they")
     }
 }
 

@@ -113,6 +113,8 @@ fn still_fixes_typos_that_look_like_a_spelling_variant() {
         ("please liaize with them", "please liaise with them"),
         ("please advize me", "please advise me"),
         ("won the first prise", "won the first prize"),
+        ("we collabourate on it", "we collaborate on it"),
+        ("in the labouratory", "in the laboratory"),
         ("the fulfiled order", "the fulfilled order"),
         ("it has occured again", "it has occurred again"),
         ("the perimetre fence", "the perimeter fence"),
@@ -173,6 +175,47 @@ fn keeps_agreement_with_a_collective_noun_in_both_directions() {
         ("The team are not ready.", "The team isn't ready."),
         ("The team isn't ready.", "The team are not ready."),
         ("The team do not know.", "The team doesn't know."),
+        ("The team are not.", "The team isn't."),
+        (
+            "The team are, in fact, not ready.",
+            "The team isn't, in fact, ready.",
+        ),
+        (
+            "The team are still not ready.",
+            "The team isn't still ready.",
+        ),
+        (
+            "The team do still not care.",
+            "The team doesn't still care.",
+        ),
+        (
+            "The team don't still care.",
+            "The team does still not care.",
+        ),
+        (
+            "Are the team not ready for the long trip on Saturday?",
+            "Isn't the team ready for the long trip on Saturday?",
+        ),
+        (
+            "This morning the team are tired.",
+            "This morning the team is tired.",
+        ),
+        (
+            "Good to see the team are winning.",
+            "Good to see the team is winning.",
+        ),
+        (
+            "I said that yesterday the team were late.",
+            "I said that yesterday the team was late.",
+        ),
+        (
+            "The team are late and they are sorry.",
+            "The team is late and it is sorry.",
+        ),
+        (
+            "The team are fixing the bug in their code.",
+            "The team is fixing the bug in its code.",
+        ),
     ]);
 }
 
@@ -222,6 +265,26 @@ fn still_fixes_agreement_that_a_collective_noun_does_not_excuse() {
             "The man who runs the team are late.",
             "The man who runs the team is late.",
         ),
+        (
+            "The man leading the team are kind.",
+            "The man leading the team is kind.",
+        ),
+        (
+            "Everyone who really likes the band are happy.",
+            "Everyone who really likes the band is happy.",
+        ),
+        (
+            "The coach and the team lost its way.",
+            "The coach and the team lost their way.",
+        ),
+        (
+            "The dogs chasing the team lost its way.",
+            "The dogs chasing the team lost their way.",
+        ),
+        (
+            "The company sold a phone and their battery died.",
+            "The company sold a phone and its battery died.",
+        ),
         ("The team lost it's lead.", "The team lost its lead."),
         ("The team have went home.", "The team have gone home."),
         (
@@ -234,6 +297,16 @@ fn still_fixes_agreement_that_a_collective_noun_does_not_excuse() {
 #[test]
 fn keeps_fixes_next_to_a_guarded_verb() {
     becomes(&[
+        (
+            "The team is late and they has arrived.",
+            "The team are late and they have arrived.",
+            "The team is late and they have arrived.",
+        ),
+        (
+            "The team are late and the player who are injured came.",
+            "The team is late and the player who is injured came.",
+            "The team are late and the player who is injured came.",
+        ),
         (
             "Teh team are definately ready.",
             "The team is definitely ready.",
@@ -271,8 +344,14 @@ fn keeps_a_word_repeated_on_purpose() {
             "No no, please stop doing that.",
         ),
         ("What it is is a bug.", "What it is a bug."),
+        ("I said haha haha to Ama.", "I said Haha to Ama."),
     ]);
     becomes(&[
+        (
+            "It was very, very intresting.",
+            "It was very interesting.",
+            "It was very, very interesting.",
+        ),
         (
             "I know that that is definately true.",
             "I know that is definitely true.",
@@ -288,6 +367,15 @@ fn keeps_a_word_repeated_on_purpose() {
             "That is true helps us.",
             "That that is true helps us.",
         ),
+    ]);
+}
+
+#[test]
+fn never_mixes_a_repeat_with_the_word_that_replaced_it() {
+    accepted(&[
+        ("I know that that is true.", "I know it is true."),
+        ("I had had enough of it.", "I got enough of it."),
+        ("It was very very good.", "It was really good."),
     ]);
 }
 
