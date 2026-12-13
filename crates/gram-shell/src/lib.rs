@@ -43,9 +43,9 @@ const NAMESPACE: &str = "gram-status";
 /// The Wayland app id: it matches `gram.desktop`, so the launcher icon and window rules apply.
 const APP_ID: &str = "gram";
 const FRAME: Duration = Duration::from_millis(16);
-const ENTRANCE: f32 = 0.18;
-const FOLD: f32 = 0.12;
-const ORB_FADE: f32 = 0.10;
+const ENTRANCE: f32 = 0.16;
+const FOLD: f32 = 0.10;
+const ORB_FADE: f32 = 0.08;
 const FADE: f32 = 0.11;
 const KEEP_WARM: Duration = Duration::from_secs(5 * 60);
 /// The orb's glow when motion is reduced or resting on an open pop-up.
@@ -270,9 +270,10 @@ impl Shell {
             }
             SurfaceState::Review { placement, card } => {
                 let label = platform::surface_label(state).unwrap();
+                let face = ReviewFace::new(label, card, *placement);
                 (
-                    *placement,
-                    Mode::Review(Box::new(ReviewFace::new(label, card, *placement))),
+                    review_placement(*placement, face.rect),
+                    Mode::Review(Box::new(face)),
                 )
             }
             SurfaceState::Rewrite {
@@ -357,11 +358,14 @@ impl Shell {
             _ => None,
         };
         let backdrop = *self.backdrop.lock().unwrap();
-        let busy_halo = matches!(mode, Mode::Busy) && backdrop.is_none();
+        let orb_halo = matches!(mode, Mode::Busy | Mode::Rewrite(..)) && backdrop.is_none();
         let (canvas, layout) =
-            Layout::from_placement_at_with_halo(placement, origin, card, backdrop, busy_halo);
+            Layout::from_placement_at_with_halo(placement, origin, card, backdrop, orb_halo);
         self.overlay.set_placement(Some(canvas));
         self.overlay.update(move |visual, tx| {
+            // Drive all surface open/close timing explicitly so Rune never stacks its
+            // default 200 ms fade or layout spring on top of gram's < 250 ms curves.
+            tx.instant();
             visual.refresh_platform_state();
             visual.layout = Some(layout);
             if visual.show(outcome, mode) {
@@ -383,7 +387,8 @@ impl Shell {
             width: rect.width as f32,
             height: rect.height as f32,
         }));
-        self.overlay.update(move |visual, _| {
+        self.overlay.update(move |visual, tx| {
+            tx.instant();
             visual.refresh_platform_state();
             visual.backdrop = Some((rect.width as f32, rect.height as f32, white));
             visual.set_mode(Mode::Blank);
@@ -518,7 +523,7 @@ impl Layout {
             // onto the field (1 px clear) or leaving the work area.
             let pad = 4.0;
             let toward_field = 1.0;
-            let above = orb_rect.y < capsule.y || card.is_some_and(|c| c.y < capsule.y);
+            let above = placement.card_slot.above;
             let top_pad = if above { pad } else { toward_field };
             let bottom_pad = if above { toward_field } else { pad };
             let work = placement.work_area;
@@ -684,6 +689,20 @@ fn review_card_rect(placement: SurfacePlacement, raw: ScreenRect) -> ScreenRect 
     }
 }
 
+fn review_placement(mut placement: SurfacePlacement, face_rect: ScreenRect) -> SurfacePlacement {
+    const ORB_INSET: f64 = 12.0;
+    if let Some(orb) = &mut placement.orb {
+        let above = placement.card_slot.above;
+        orb.x = (face_rect.right() - ORB_INSET - orb.width).max(face_rect.x);
+        orb.y = if above {
+            face_rect.bottom() - orb.height - 1.0
+        } else {
+            face_rect.y + 1.0
+        };
+    }
+    placement
+}
+
 /// A surface folding back into the orb before the orb fades out, or fading out alone.
 enum Closing {
     Applied(Box<Flash>),
@@ -789,8 +808,15 @@ impl Visual {
         }
     }
 
-    /// The card now in `mode`, unless it was already reported.
+    /// The card now in `mode`, unless it was already reported or is still invisible on its
+    /// first entrance frame.
     fn unreported(&self) -> Option<SurfaceFrame> {
+        if !self.reduced_motion
+            && matches!(self.mode, Mode::Review(_) | Mode::Rewrite(..))
+            && self.entrance_opacity(self.elapsed) <= 0.0
+        {
+            return None;
+        }
         self.on_drawn
             .as_ref()
             .and(self.current_frame())
@@ -905,6 +931,7 @@ impl Visual {
         let Some(wake) = self.leave() else {
             return false;
         };
+        tx.instant();
         tx.wake_after(wake);
         true
     }
@@ -979,6 +1006,7 @@ fn animate(visual: &mut Visual, _: f64, tx: &mut Tx) -> bool {
     let Some(started) = visual.started else {
         return false;
     };
+    tx.instant();
     let elapsed = started.elapsed();
     let seconds = elapsed.as_secs_f32();
     match &visual.mode {
@@ -2184,5 +2212,180 @@ mod tests {
     fn leaving_when_nothing_shows_changes_nothing() {
         let mut visual = Visual::default();
         assert_eq!(visual.leave(), None);
+    }
+
+    #[test]
+    fn caret_and_left_clamped_placements_keep_orb_at_end_or_corner() {
+        let usable = rect(0.0, 26.0, 900.0, 600.0);
+        // Caret near the right/middle (x=300) in a tall editor: Applied capsule widens leftward,
+        // and the orb must move to the capsule's trailing end instead of staying centered at x=300.
+        let caret_mid = SurfacePlacement::for_field(gram_core::platform::FieldGeometry {
+            bounds: Some(rect(20.0, 40.0, 860.0, 500.0)),
+            visible_bounds: Some(rect(20.0, 40.0, 860.0, 500.0)),
+            caret: Some(rect(300.0, 200.0, 2.0, 18.0)),
+            window: usable,
+            work_area: usable,
+        })
+        .unwrap();
+        let applied_mid = outcome_placement(&SurfaceState::Applied {
+            changes: vec![gram_core::AppliedCorrection {
+                before: "teh".into(),
+                after: "the".into(),
+            }],
+            skipped: 0,
+            shown_at: Instant::now(),
+            placement: Some(caret_mid),
+            card: None,
+            partial: false,
+            interrupted: false,
+            undo_key: Some("Ctrl+Z".into()),
+        })
+        .unwrap();
+        let mid_orb = applied_mid.orb.unwrap();
+        assert_eq!(mid_orb.right(), applied_mid.capsule.right());
+        assert!(mid_orb.x >= applied_mid.capsule.right() - 20.0);
+
+        // Caret near the left edge (x=60): Review's card widens right to field.x + 380, so the
+        // orb must move to the card's corner rather than covering "Review · 1/3" at x=60.
+        let caret_left = SurfacePlacement::for_field(gram_core::platform::FieldGeometry {
+            bounds: Some(rect(20.0, 40.0, 860.0, 500.0)),
+            visible_bounds: Some(rect(20.0, 40.0, 860.0, 500.0)),
+            caret: Some(rect(60.0, 200.0, 2.0, 18.0)),
+            window: usable,
+            work_area: usable,
+        })
+        .unwrap();
+        let raw_below = rect(
+            caret_left.card_slot.right - 380.0,
+            caret_left.card_slot.from_y + 4.0,
+            380.0,
+            96.0,
+        );
+        let review_rect_below = review_card_rect(caret_left, raw_below);
+        let rev_below = review_placement(caret_left, review_rect_below);
+        let orb_below = rev_below.orb.unwrap();
+        assert_eq!(orb_below.right(), review_rect_below.right() - 12.0);
+        assert_eq!(orb_below.y, review_rect_below.y + 1.0);
+        assert!(orb_below.x > review_rect_below.x + 140.0);
+
+        // Above-the-field Review puts the orb at the bottom-right corner matching the hint gap.
+        let caret_low = SurfacePlacement::for_field(gram_core::platform::FieldGeometry {
+            bounds: Some(rect(20.0, 40.0, 860.0, 500.0)),
+            visible_bounds: Some(rect(20.0, 40.0, 860.0, 500.0)),
+            caret: Some(rect(60.0, 510.0, 2.0, 18.0)),
+            window: usable,
+            work_area: usable,
+        })
+        .unwrap();
+        assert!(caret_low.card_slot.above);
+        let raw_above = rect(
+            caret_low.card_slot.right - 380.0,
+            caret_low.card_slot.from_y - 4.0 - 96.0,
+            380.0,
+            96.0,
+        );
+        let review_rect_above = review_card_rect(caret_low, raw_above);
+        let rev_above = review_placement(caret_low, review_rect_above);
+        let orb_above = rev_above.orb.unwrap();
+        assert_eq!(orb_above.right(), review_rect_above.right() - 12.0);
+        assert_eq!(orb_above.bottom(), review_rect_above.bottom() - 1.0);
+
+        // Left-clamped Applied capsule: capsule clamps at work_area.x and grows right; orb moves
+        // with capsule.right() so it never overlaps the label.
+        let left_edge = SurfacePlacement {
+            work_area: rect(0.0, 0.0, 600.0, 400.0),
+            orb: Some(rect(76.0, 101.0, 20.0, 20.0)),
+            capsule: rect(0.0, 100.0, 96.0, 22.0),
+            card_slot: CardSlot {
+                right: 108.0,
+                left: 0.0,
+                above: false,
+                from_y: 122.0,
+                limit_y: 400.0,
+            },
+        };
+        let wide_left = left_edge.with_capsule_width(capsule_width("2 fixed · Ctrl+Z undo", true));
+        let left_orb = wide_left.orb.unwrap();
+        assert_eq!(wide_left.capsule.x, 0.0);
+        assert_eq!(left_orb.right(), wide_left.capsule.right());
+    }
+
+    #[test]
+    fn above_field_busy_halo_pads_upward_without_crossing_onto_field() {
+        let work = rect(0.0, 0.0, 900.0, 600.0);
+        let above = SurfacePlacement {
+            work_area: work,
+            orb: Some(rect(428.0, 377.0, 20.0, 20.0)),
+            capsule: rect(352.0, 376.0, 96.0, 22.0),
+            card_slot: CardSlot {
+                right: 460.0,
+                left: 0.0,
+                above: true,
+                from_y: 376.0,
+                limit_y: 0.0,
+            },
+        };
+        // Field sits at y=400. Even with Busy halo padding, the bottom stays at 398 (2 px clear).
+        let (OverlayPlacement::Rect { y, height, .. }, _) =
+            Layout::from_placement_at_with_halo(above, (0.0, 0.0), None, None, true)
+        else {
+            panic!("expected rect");
+        };
+        assert_eq!(y, 373.0);
+        assert_eq!(y + height, 398.0);
+    }
+
+    #[test]
+    fn invisible_first_review_frame_is_not_reported_until_opaque() {
+        let placement = SurfacePlacement {
+            work_area: rect(0.0, 0.0, 900.0, 600.0),
+            orb: Some(rect(428.0, 95.0, 20.0, 20.0)),
+            capsule: rect(352.0, 94.0, 96.0, 22.0),
+            card_slot: CardSlot {
+                right: 460.0,
+                left: 0.0,
+                above: false,
+                from_y: 116.0,
+                limit_y: 600.0,
+            },
+        };
+        let face = ReviewFace::new(
+            "Review 1/2".into(),
+            &gram_core::ReviewCard {
+                frame: gram_core::SurfaceFrame::new(),
+                index: 0,
+                total: 2,
+                from: "teh".into(),
+                to: "the".into(),
+                context: gram_core::ReviewContext {
+                    before: String::new(),
+                    after: " dog".into(),
+                },
+                marks: vec![gram_core::ReviewMark::Pending],
+                rect: rect(80.0, 120.0, 380.0, 96.0),
+                keys: gram_core::ReviewKeys {
+                    accept: "Enter".into(),
+                    skip: "Shift+Enter".into(),
+                    stop: Some("Escape".into()),
+                },
+            },
+            placement,
+        );
+        let mut visual = Visual {
+            mode: Mode::Review(Box::new(face.clone())),
+            on_drawn: Some(Box::new(|_| {})),
+            ..Visual::default()
+        };
+        assert_eq!(visual.unreported(), None);
+        visual.elapsed = 0.02;
+        assert_eq!(visual.unreported(), Some(face.frame));
+
+        let calm = Visual {
+            mode: Mode::Review(Box::new(face.clone())),
+            reduced_motion: true,
+            on_drawn: Some(Box::new(|_| {})),
+            ..Visual::default()
+        };
+        assert_eq!(calm.unreported(), Some(face.frame));
     }
 }

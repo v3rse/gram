@@ -264,8 +264,8 @@ const REVIEW_CARD_MIN_WIDTH: f64 = 188.0;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SurfacePlacement {
     pub work_area: ScreenRect,
-    /// The pixelated status orb's square, shown while busy or streaming. `None` when the
-    /// field is too narrow to hold one without overlapping its text.
+    /// The pixelated status orb's square, shown while busy or attached to a card or result
+    /// capsule. `None` when the field is too narrow to hold one without overlapping its text.
     pub orb: Option<ScreenRect>,
     pub capsule: ScreenRect,
     /// Where a card may open, from the capsule's side of the field.
@@ -384,7 +384,8 @@ impl SurfacePlacement {
     }
 
     /// Widen the capsule to the left, keeping its right edge, but not past the work area.
-    /// The default width fits short labels; longer ones need more room.
+    /// The default width fits short labels; longer ones need more room. When the placement
+    /// carries an attached orb, keep the orb at the widened capsule's trailing edge.
     pub fn with_capsule_width(mut self, width: f64) -> Self {
         let capsule = &mut self.capsule;
         let width = width.clamp(capsule.width, self.work_area.width.max(capsule.width));
@@ -393,6 +394,10 @@ impl SurfacePlacement {
         // When the left edge hits the work area, keep the full width instead of
         // shrinking the capsule (which would cut a label like the undo cue).
         capsule.width = width.min(self.work_area.right() - capsule.x);
+        if let Some(orb) = &mut self.orb {
+            orb.x = (capsule.right() - orb.width).max(capsule.x);
+            orb.y = capsule.y + (capsule.height - orb.height) / 2.0;
+        }
         self
     }
 
