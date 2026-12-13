@@ -24,6 +24,8 @@ mod secrets;
 mod setup;
 mod shortcuts;
 #[cfg(target_os = "macos")]
+pub mod status_item;
+#[cfg(target_os = "macos")]
 mod sys;
 pub mod watch;
 mod write;

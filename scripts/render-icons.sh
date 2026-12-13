@@ -1,6 +1,6 @@
 #!/bin/sh
-# Render gram's raster icon sizes (freedesktop hicolor PNGs) and macOS .icns
-# from the canonical SVG source at assets/icon/gram.svg.
+# Render gram's raster icon sizes (freedesktop hicolor PNGs), macOS .icns, and
+# pixel-aligned macOS menu bar template PNGs from the canonical SVGs under assets/icon/.
 #
 # Requires: rsvg-convert (librsvg) and python3.
 #
@@ -16,6 +16,7 @@ repo=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 src=$repo/assets/icon/gram.svg
 out_hicolor=$repo/assets/icon/hicolor
 out_icns=$repo/assets/icon/gram.icns
+out_macos=$repo/assets/icon/macos
 
 [ -f "$src" ] || die "Missing icon source: $src"
 command -v rsvg-convert >/dev/null 2>&1 || die "rsvg-convert is required (install librsvg)."
@@ -75,4 +76,13 @@ header = b"icns" + struct.pack(">I", 8 + len(chunks))
 out_icns.write_bytes(header + chunks)
 PY
 
-printf 'Rendered hicolor PNGs (16–512 px) and assets/icon/gram.icns\n'
+# Pixel-aligned 1x (16x16) and 2x (32x32) template PNGs for the macOS menu bar.
+mkdir -p "$out_macos"
+for icon in gram.tray-symbolic gram.tray-muted-symbolic gram.tray-needs-setup-symbolic; do
+    svg=$repo/assets/icon/$icon.svg
+    [ -f "$svg" ] || die "Missing tray icon source: $svg"
+    rsvg-convert -w 16 -h 16 "$svg" -o "$out_macos/$icon.png"
+    rsvg-convert -w 32 -h 32 "$svg" -o "$out_macos/${icon}@2x.png"
+done
+
+printf 'Rendered hicolor PNGs (16–512 px), assets/icon/gram.icns, and assets/icon/macos/ tray PNGs\n'

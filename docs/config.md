@@ -160,7 +160,7 @@ On Linux, sounds play through PipeWire's `pw-play` (the `pipewire-audio` package
 
 ## Tray icon
 
-On Linux, the daemon shows an icon in panels that support StatusNotifierItem, such as Waybar's `tray` module and Omarchy's Quickshell bar. Both paint the icon in the bar's foreground colour. It has no key in `config.toml`.
+The daemon shows an icon in the desktop's top bar or tray: StatusNotifierItem on Linux (for panels such as Waybar and Omarchy's Quickshell bar, which paint it in the bar's foreground colour) and an `NSStatusItem` template icon on macOS (rendered automatically for light and dark menu bars). It has no key in `config.toml`.
 
 The icon has three states:
 
@@ -168,14 +168,14 @@ The icon has three states:
 - **Muted.** The orb is hollow. Sounds are off and Setup checks pass.
 - **Active.** The orb is filled. Sounds are on and Setup checks pass.
 
-Click the icon to open Settings. Its menu has these items:
+On Linux, click the icon to open Settings; on macOS, clicking the icon opens its menu. The menu has these items on both platforms:
 
 - **Open Settings**, or **Open Settings (setup needed)** while a check is failing.
 - **Always-on** flips `[always_on] enabled`. If checks would go to a remote Provider, the item names it, for example **Always-on (sends text to Anthropic)**.
 - **Mute sounds** or **Unmute sounds** does the same as `gram mute`.
-- **Quit gram** stops the daemon until you next log in. To start it sooner, open gram from your app launcher, run `gram settings`, or run `systemctl --user start gram`.
+- **Quit gram** stops the daemon cleanly (removing its macOS control socket and stopping any supervised `llama-server`). On Linux it stays stopped until you next log in, open gram from your app launcher, run `gram settings`, or run `systemctl --user start gram`; on macOS, `gram settings` starts it again.
 
-As with any StatusNotifierItem, other programs in your desktop session can read this menu and choose its items over D-Bus. It holds settings only, never your text.
+On Linux, as with any StatusNotifierItem, other programs in your desktop session can read this menu and choose its items over D-Bus. It holds settings only, never your text.
 
 If gram cannot save a change because `config.toml` is not valid, it leaves the file alone and opens Settings, which shows the error.
 

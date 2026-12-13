@@ -8,13 +8,14 @@ Original geometric vector artwork (Apache-2.0, zero external fonts or raster sou
 - `gram.tray-symbolic.svg` — Active tray icon with a filled Pixel Orb.
 - `gram.tray-muted-symbolic.svg` — Muted tray icon with a hollow Pixel Orb.
 - `gram.tray-needs-setup-symbolic.svg` — Needs-setup tray icon with an exclamation point beside the Pixel Orb.
+- `macos/gram.tray-*-symbolic.png` & `@2x.png` — Pre-rendered `16×16` (1×) and `32×32` (2×) black-on-transparent PNGs from the three tray SVGs, embedded for macOS `NSStatusItem` template images.
 - `hicolor/<size>x<size>/apps/gram.png` — Pre-rendered freedesktop hicolor PNG sizes (`16`, `22`, `24`, `32`, `48`, `64`, `128`, `256`, `512` px).
 - `../icon.svg` — Symlink to `gram.svg`. Editors and project tools that look for `assets/icon.svg` (T3 Code, for example) show it as the project icon.
 - `gram.icns` — macOS icon archive containing PNG representations from `16×16` to `1024×1024` (`512@2x`).
 
 ## Regenerating Raster Icons
 
-Edit `gram.svg`, then regenerate the hicolor PNGs and `gram.icns`:
+Edit `gram.svg` (or the tray SVGs), then regenerate the hicolor PNGs, `gram.icns`, and `macos/` template PNGs:
 
 ```sh
 scripts/render-icons.sh
@@ -22,7 +23,7 @@ scripts/render-icons.sh
 
 Requires `rsvg-convert` (`librsvg`) and `python3`.
 
-Edit the three tray SVGs by hand. They use `currentColor` and whole-pixel coordinates on a `16×16` grid.
+Edit the three tray SVGs by hand. They use `currentColor` and whole-pixel coordinates on a `16×16` grid, so `16×16` and `32×32` macOS template PNGs stay pixel-aligned without anti-aliasing.
 
 ## Icon Names and Install Paths
 
