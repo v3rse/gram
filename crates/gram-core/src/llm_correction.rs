@@ -17,7 +17,7 @@ use std::{collections::HashSet, ops::Range};
 use crate::{
     Correction, CorrectionError,
     correction::normalize_edits,
-    negation::flips_negation,
+    negation::{flips_negation, is_verb_form_edit, same_clause},
     protected::{ProtectedText, introduces_protected_syntax, newly_formed_structured_spans},
 };
 
@@ -391,6 +391,7 @@ pub fn diff_llm_corrections(
 
     let protected = ProtectedText::new(original, dictionary);
     let mut accepted = Vec::new();
+    let mut refused_negations = Vec::new();
     let mut run_start = 0;
     while run_start < raw_hunks.len() {
         let mut run_end = run_start + 1;
@@ -452,6 +453,7 @@ pub fn diff_llm_corrections(
                 }
                 // Never add, remove, or swap a negation.
                 if flips_negation(original, &trimmed_range, &trimmed_replacement) {
+                    refused_negations.push(trimmed_range);
                     continue;
                 }
                 if !allowed_by_protection(
@@ -467,6 +469,18 @@ pub fn diff_llm_corrections(
             }
         }
         run_start = run_end;
+    }
+
+    if !refused_negations.is_empty() {
+        accepted.retain(|edit| {
+            let Some(orig_slice) = original.get(edit.range.clone()) else {
+                return false;
+            };
+            !(is_verb_form_edit(orig_slice, &edit.replacement)
+                && refused_negations
+                    .iter()
+                    .any(|neg| same_clause(original, &edit.range, neg)))
+        });
     }
 
     let normalized = normalize_edits(original, accepted)?;

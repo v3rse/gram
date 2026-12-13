@@ -159,6 +159,11 @@ fn llm_protects_contractions_across_apostrophe_variants_while_allowing_apostroph
         ("cant", "can't"),
         ("I dont know.", "I don't know."),
         ("I dont know.", "I don’t know."),
+        ("I don´t know him.", "I don't know him."),
+        ("I don‘t know him.", "I don't know him."),
+        ("I donʼt know him.", "I don't know him."),
+        ("I don t know him.", "I don't know him."),
+        ("I don;t know him.", "I don't know him."),
         ("I cant wait.", "I can't wait."),
         ("I wont wait.", "I won't wait."),
         ("Dont deploy this.", "Don't deploy this."),
@@ -175,6 +180,54 @@ fn llm_protects_contractions_across_apostrophe_variants_while_allowing_apostroph
         ("We wasn't ready.", "We weren't ready."),
         ("I can't deploy.", "I cannot deploy."),
         ("I cannot deploy.", "I can't deploy."),
+        ("I do nto agree with this.", "I do not agree with this."),
+        ("I do ont agree with this.", "I do not agree with this."),
+        ("I do nott agree with this.", "I do not agree with this."),
+        ("I couldent see it.", "I couldn't see it."),
+        ("I shouldent do it.", "I shouldn't do it."),
+        ("It wasent ready.", "It wasn't ready."),
+        ("I havnt finished.", "I haven't finished."),
+        ("It dosent work.", "It doesn't work."),
+        ("It doesent work.", "It doesn't work."),
+        ("It dosnt work.", "It doesn't work."),
+        ("I didint see it.", "I didn't see it."),
+        ("I cannt go.", "I can't go."),
+        ("I couldn't've done it.", "I could not have done it."),
+        (
+            "I think nobody's home today.",
+            "I think nobody is home today.",
+        ),
+    ]);
+
+    assert_llm_unchanged(&[
+        (
+            "I think nothing's broken today.",
+            "I think something's broken today.",
+        ),
+        (
+            "I think nobody's home today.",
+            "I think somebody's home today.",
+        ),
+        ("I couldn't've done it.", "I could've done it."),
+        ("I could've done it.", "I couldn't've done it."),
+        ("I don´t know him.", "I do know him."),
+        ("I don‘t know him.", "I do know him."),
+        ("I donʼt know him.", "I do know him."),
+        ("I don`t know him.", "I do know him."),
+        ("I don t know him.", "I do know him."),
+        ("I don;t know him.", "I do know him."),
+        ("I do nto agree with this.", "I do agree with this."),
+        ("I do ont agree with this.", "I do agree with this."),
+        ("I do nott agree with this.", "I do agree with this."),
+        ("I havnt finished.", "I have finished."),
+        ("It dosent work.", "It does work."),
+        ("It doesent work.", "It does work."),
+        ("It dosnt work.", "It does work."),
+        ("I didint see it.", "I did see it."),
+        ("I cannt go.", "I can go."),
+        ("I couldent see it.", "I could see it."),
+        ("I shouldent do it.", "I should do it."),
+        ("It wasent ready.", "It was ready."),
     ]);
 }
 
@@ -208,21 +261,33 @@ fn llm_protects_all_negation_words_while_allowing_matching_safe_edits() {
         ("It hardly works.", "It works."),
         ("It hardly works.", "It hard works."),
         ("It works hard.", "It works hardly."),
+        ("I nver saw it.", "I saw it."),
+        ("I came wihout a coat.", "I came with a coat."),
+        ("I haven't been to the haven.", "I have been to the haven."),
+        ("The cannon fired.", "The cannot fired."),
     ]);
 
     assert_llm_accepted(&[
         ("I canot deploy.", "I cannot deploy."),
         ("I nevr deploy on Fridays.", "I never deploy on Fridays."),
+        ("I nver saw it.", "I never saw it."),
         ("noone was ready.", "no one was ready."),
         ("I know teh answer.", "I know the answer."),
         ("It is now ready.", "It is now ready."),
         ("I like niether option.", "I like neither option."),
+        ("Neither Ada or Bob came.", "Neither Ada nor Bob came."),
         ("I saw nothign today.", "I saw nothing today."),
         ("I saw nobdy today.", "I saw nobody today."),
         ("Ship wihtout tests.", "Ship without tests."),
+        ("I came wihout a coat.", "I came without a coat."),
+        ("I came with out a coat.", "I came without a coat."),
+        ("It is no where near ready.", "It is nowhere near ready."),
+        ("We shipped never the less.", "We shipped nevertheless."),
+        ("We shipped none the less.", "We shipped nonetheless."),
         ("It harldy works.", "It hardly works."),
         ("One of teh tests passed.", "One of the tests passed."),
         ("Ship with teh tests.", "Ship with the tests."),
+        ("He was noting teh change.", "He was noting the change."),
     ]);
 }
 
@@ -270,6 +335,46 @@ fn llm_never_auto_fixes_double_negatives_or_cross_clause_negation_swaps() {
             "They can't do nothing without help.",
         ),
     ]);
+
+    // Refusing a negation edit must also drop dependent verb-form changes in the same clause
+    // so gram never introduces a new grammar error, while keeping independent spelling fixes.
+    assert_llm_unchanged(&[
+        ("She don't never go home.", "She never goes home."),
+        ("She don't ever go home.", "She never goes home."),
+        ("She don't hardly know him.", "She hardly knows him."),
+        ("He doesn't go home.", "He goes home."),
+        ("He didn't go home.", "He went home."),
+        ("She isn't running today.", "She runs today."),
+        ("He can't swim well.", "He swims well."),
+    ]);
+    assert_eq!(
+        corrected(
+            "She don't never go home, check teh mony.",
+            "She never goes home, check the money."
+        ),
+        "She don't never go home, check the money."
+    );
+    assert_eq!(
+        corrected(
+            "She don't have no mony to spend today.",
+            "She has no money to spend today."
+        ),
+        "She don't have no money to spend today."
+    );
+    assert_eq!(
+        corrected(
+            "She don't like writting, check teh mony.",
+            "She likes writing, check the money."
+        ),
+        "She don't like writting, check the money."
+    );
+    assert_eq!(
+        corrected(
+            "She don't deply code, check teh logs.",
+            "She deploys code, check the logs."
+        ),
+        "She don't deply code, check the logs."
+    );
 }
 
 #[test]

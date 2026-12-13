@@ -10,7 +10,7 @@ use std::{
 use futures::{Stream, TryStreamExt, stream};
 use regex::Regex;
 
-use crate::negation::flips_negation;
+use crate::negation::{flips_negation, is_verb_form_edit, same_clause};
 use crate::protected::ProtectedText;
 use crate::{Correction, CorrectionError, CorrectionStream, Corrector};
 
@@ -103,6 +103,7 @@ impl Corrector for CorrectionPipeline {
             applied: Vec::new(),
             spelling_ranges: Vec::new(),
             deferred_case: Vec::new(),
+            refused_negations: Vec::new(),
             stage: Stage::Proofbird(proofbird.correct(text)),
         })
     }
@@ -139,6 +140,7 @@ struct PipelineStream<'a> {
     applied: Vec<Correction>,
     spelling_ranges: Vec<Range<usize>>,
     deferred_case: Vec<Correction>,
+    refused_negations: Vec<Range<usize>>,
     stage: Stage<'a>,
 }
 
@@ -156,12 +158,22 @@ impl Stream for PipelineStream<'_> {
                         let Some(original) = this.text.get(edit.range.clone()) else {
                             return Poll::Ready(Some(Err(CorrectionError::InvalidOutput)));
                         };
-                        if original == edit.replacement
-                            || this.protected.touches(&edit.range)
-                            || flips_negation(this.text, &edit.range, &edit.replacement)
-                            || this.accepted.iter().any(|(earlier, range)| {
-                                conflicts(range, &edit.range, *earlier != 0)
-                            })
+                        if original == edit.replacement || this.protected.touches(&edit.range) {
+                            continue;
+                        }
+                        if flips_negation(this.text, &edit.range, &edit.replacement) {
+                            this.refused_negations.push(edit.range);
+                            continue;
+                        }
+                        if is_dependent_verb_edit(
+                            this.text,
+                            original,
+                            &edit,
+                            &this.refused_negations,
+                        ) || this
+                            .accepted
+                            .iter()
+                            .any(|(earlier, range)| conflicts(range, &edit.range, *earlier != 0))
                         {
                             continue;
                         }
@@ -222,6 +234,15 @@ impl Stream for PipelineStream<'_> {
                                 apply_case_like(&edit.replacement, &case_edit.replacement);
                         }
                         if flips_negation(this.text, &edit.range, &edit.replacement) {
+                            this.refused_negations.push(edit.range);
+                            continue;
+                        }
+                        if is_dependent_verb_edit(
+                            this.text,
+                            original,
+                            &edit,
+                            &this.refused_negations,
+                        ) {
                             continue;
                         }
                         this.deferred_case
@@ -313,13 +334,21 @@ impl Stream for PipelineStream<'_> {
                                 this.stage = Stage::EmitFollowUp(Vec::new().into_iter());
                                 return Poll::Ready(Some(Err(CorrectionError::InvalidOutput)));
                             };
-                            if original == edit.replacement
-                                || this.protected.touches(&edit.range)
-                                || flips_negation(this.text, &edit.range, &edit.replacement)
-                                || this.accepted.iter().any(|(earlier, range)| {
-                                    conflicts(range, &edit.range, *earlier != 2)
-                                })
-                            {
+                            if original == edit.replacement || this.protected.touches(&edit.range) {
+                                continue;
+                            }
+                            if flips_negation(this.text, &edit.range, &edit.replacement) {
+                                this.refused_negations.push(edit.range);
+                                continue;
+                            }
+                            if is_dependent_verb_edit(
+                                this.text,
+                                original,
+                                &edit,
+                                &this.refused_negations,
+                            ) || this.accepted.iter().any(|(earlier, range)| {
+                                conflicts(range, &edit.range, *earlier != 2)
+                            }) {
                                 continue;
                             }
                             this.accepted.push((2, edit.range.clone()));
@@ -443,6 +472,18 @@ fn overlaps(first: &Range<usize>, second: &Range<usize>) -> bool {
     } else {
         first.start < second.end && second.start < first.end
     }
+}
+
+fn is_dependent_verb_edit(
+    full_text: &str,
+    original: &str,
+    edit: &Correction,
+    refused_negations: &[Range<usize>],
+) -> bool {
+    is_verb_form_edit(original, &edit.replacement)
+        && refused_negations
+            .iter()
+            .any(|neg| same_clause(full_text, &edit.range, neg))
 }
 
 fn is_case_only(original: &str, replacement: &str) -> bool {

@@ -270,3 +270,35 @@ fn fused_compound_typos_and_close_misspellings_are_split() {
         ]
     );
 }
+
+#[test]
+fn pipeline_keeps_negation_typo_fixes_from_spelling_corrector() {
+    use futures::{TryStreamExt, executor::block_on, stream};
+    use gram_core::{CorrectionPipeline, CorrectionStream, Corrector};
+
+    struct NoGrammar;
+    impl Corrector for NoGrammar {
+        fn correct<'a>(&'a self, _: &'a str) -> CorrectionStream<'a> {
+            Box::pin(stream::empty())
+        }
+    }
+
+    let pipeline = CorrectionPipeline::new(NoGrammar, SpellingCorrector::new());
+    for (input, expected) in [
+        ("I do nto agree with this.", "I do not agree with this."),
+        ("I nver saw it.", "I never saw it."),
+        ("I couldent see it.", "I couldn't see it."),
+        ("I shouldent do it.", "I shouldn't do it."),
+        ("It wasent ready.", "It wasn't ready."),
+        ("I came wihout a coat.", "I came without a coat."),
+        ("I dont know.", "I don't know."),
+        ("noone came.", "no one came."),
+    ] {
+        let edits: Vec<_> = block_on(pipeline.correct(input).try_collect()).unwrap();
+        let mut out = input.to_owned();
+        for edit in edits.into_iter().rev() {
+            out.replace_range(edit.range, &edit.replacement);
+        }
+        assert_eq!(out, expected, "input: {input:?}");
+    }
+}
