@@ -29,8 +29,8 @@ use std::{
 };
 
 use gram_core::{
-    ChangeCard, Notice, ReviewCard, ReviewMark, RewriteCard, SurfaceFrame, SurfacePlacement,
-    SurfaceState, platform::ScreenRect,
+    ChangeCard, Notice, ORB_HALO, ReviewCard, ReviewMark, RewriteCard, SurfaceFrame,
+    SurfacePlacement, SurfaceState, platform::ScreenRect,
 };
 use rune::{
     App, AppHandle, AppSpec, Color, Compositor, Cx, Display, El, KeyPolicy, OverlayHandle,
@@ -272,7 +272,7 @@ impl Shell {
                 let label = platform::surface_label(state).unwrap();
                 let face = ReviewFace::new(label, card, *placement);
                 (
-                    review_placement(*placement, face.rect),
+                    card_orb_placement(*placement, face.rect),
                     Mode::Review(Box::new(face)),
                 )
             }
@@ -280,10 +280,14 @@ impl Shell {
                 placement,
                 card,
                 streaming,
-            } => (
-                *placement,
-                Mode::Rewrite(Box::new(card.clone()), *streaming),
-            ),
+            } => {
+                let mut card = card.clone();
+                card.rect = rewrite_card_rect(*placement, card.rect);
+                (
+                    card_orb_placement(*placement, card.rect),
+                    Mode::Rewrite(Box::new(card), *streaming),
+                )
+            }
             SurfaceState::Rewritten { placement, .. } => {
                 let label = platform::surface_capsule_label(state).unwrap();
                 let placed = outcome_placement(state).unwrap_or(*placement);
@@ -358,9 +362,15 @@ impl Shell {
             _ => None,
         };
         let backdrop = *self.backdrop.lock().unwrap();
-        let orb_halo = matches!(mode, Mode::Busy | Mode::Rewrite(..)) && backdrop.is_none();
+        let halo = if backdrop.is_some() || placement.orb.is_none() {
+            Halo::None
+        } else if matches!(mode, Mode::Busy) {
+            Halo::Busy
+        } else {
+            Halo::Full
+        };
         let (canvas, layout) =
-            Layout::from_placement_at_with_halo(placement, origin, card, backdrop, orb_halo);
+            Layout::from_placement_at_with_halo(placement, origin, card, backdrop, halo);
         self.overlay.set_placement(Some(canvas));
         self.overlay.update(move |visual, tx| {
             // Drive all surface open/close timing explicitly so Rune never stacks its
@@ -411,8 +421,9 @@ impl Shell {
     }
 }
 
-/// Where an Apply or a finished Rewrite is drawn: the capsule widened to fit its label,
-/// keeping the orb at its end. [`Shell::present`] draws this, and the live placement check
+/// Where an Apply or a finished Rewrite is drawn: widened to fit its label, shifted left and
+/// spaced vertically from the field so its half-outside trailing orb and soft halo stay inside
+/// limits and clear of the field. [`Shell::present`] draws this, and the live placement check
 /// reads it to know the layer's size. `None` for other states, or without a placement.
 pub fn outcome_placement(state: &SurfaceState) -> Option<SurfacePlacement> {
     let placement = match state {
@@ -422,7 +433,7 @@ pub fn outcome_placement(state: &SurfaceState) -> Option<SurfacePlacement> {
     };
     // The undo cue and the partial-field note outgrow the default capsule.
     let label = platform::surface_capsule_label(state)?;
-    Some(placement.with_capsule_width(capsule_width(&label, placement.orb.is_some())))
+    Some(placement.with_orb_capsule_width(capsule_width(&label, placement.orb.is_some())))
 }
 
 /// Use the placement gram already has, or the bottom of the primary display
@@ -482,6 +493,15 @@ struct Layout {
     card: Option<ScreenRect>,
 }
 
+#[derive(Clone, Copy)]
+enum Halo {
+    None,
+    /// Standalone Busy orb sits 2 px from the field, so the field side keeps a 1 px pad.
+    Busy,
+    /// Attached-orb surfaces keep >= `ORB_HALO` field clearance and pad all four sides.
+    Full,
+}
+
 impl Layout {
     /// The canvas that holds the surfaces, and `backdrop` when there is one.
     #[cfg(test)]
@@ -506,7 +526,7 @@ impl Layout {
         card: Option<ScreenRect>,
         backdrop: Option<ScreenRect>,
     ) -> (OverlayPlacement, Self) {
-        Self::from_placement_at_with_halo(placement, origin, card, backdrop, false)
+        Self::from_placement_at_with_halo(placement, origin, card, backdrop, Halo::None)
     }
 
     fn from_placement_at_with_halo(
@@ -514,32 +534,39 @@ impl Layout {
         origin: (f64, f64),
         card: Option<ScreenRect>,
         backdrop: Option<ScreenRect>,
-        busy_halo: bool,
+        halo: Halo,
     ) -> (OverlayPlacement, Self) {
         let capsule = placement.capsule;
         let orb = placement.orb.unwrap_or(capsule);
-        let orb_bounds = if busy_halo && let Some(orb_rect) = placement.orb {
-            // Give the standalone Busy orb room for its 3 px soft halo without crossing
-            // onto the field (1 px clear) or leaving the work area.
-            let pad = 4.0;
-            let toward_field = 1.0;
-            let above = placement.card_slot.above;
-            let top_pad = if above { pad } else { toward_field };
-            let bottom_pad = if above { toward_field } else { pad };
-            let work = placement.work_area;
-            let x = (orb_rect.x - pad).max(work.x);
-            let y = (orb_rect.y - top_pad).max(work.y);
-            let right = (orb_rect.right() + pad).min(work.right());
-            let bottom = (orb_rect.bottom() + bottom_pad).min(work.bottom());
-            ScreenRect {
-                x,
-                y,
-                width: (right - x).max(0.0),
-                height: (bottom - y).max(0.0),
-            }
-        } else {
-            orb
-        };
+        let orb_bounds =
+            if let (Some(orb_rect), true) = (placement.orb, !matches!(halo, Halo::None)) {
+                let pad = ORB_HALO;
+                let (top_pad, bottom_pad) = match halo {
+                    Halo::Full => (pad, pad),
+                    Halo::Busy => {
+                        let toward_field = 1.0;
+                        if placement.card_slot.above {
+                            (pad, toward_field)
+                        } else {
+                            (toward_field, pad)
+                        }
+                    }
+                    Halo::None => unreachable!(),
+                };
+                let work = placement.work_area;
+                let x = (orb_rect.x - pad).max(work.x);
+                let y = (orb_rect.y - top_pad).max(work.y);
+                let right = (orb_rect.right() + pad).min(work.right());
+                let bottom = (orb_rect.bottom() + bottom_pad).min(work.bottom());
+                ScreenRect {
+                    x,
+                    y,
+                    width: (right - x).max(0.0),
+                    height: (bottom - y).max(0.0),
+                }
+            } else {
+                orb
+            };
         let card_bounds = card.unwrap_or(capsule);
         let under = backdrop.unwrap_or(capsule);
         // Layer-shell margins are whole logical pixels, and at fractional scale
@@ -689,15 +716,31 @@ fn review_card_rect(placement: SurfacePlacement, raw: ScreenRect) -> ScreenRect 
     }
 }
 
-fn review_placement(mut placement: SurfacePlacement, face_rect: ScreenRect) -> SurfacePlacement {
-    const ORB_INSET: f64 = 12.0;
+fn rewrite_card_rect(placement: SurfacePlacement, raw: ScreenRect) -> ScreenRect {
+    if placement.card_slot.above {
+        let height = (placement.capsule.bottom() - raw.y).max(raw.height);
+        ScreenRect { height, ..raw }
+    } else {
+        let height = (raw.bottom() - placement.capsule.y).max(raw.height);
+        ScreenRect {
+            y: placement.capsule.y,
+            height,
+            ..raw
+        }
+    }
+}
+
+/// Place the orb with its centre on `card.right()`, just below the top corner (or above the
+/// bottom corner when the card opens upward), keeping both orb and halo clear of the field.
+fn card_orb_placement(mut placement: SurfacePlacement, card: ScreenRect) -> SurfacePlacement {
+    const ORB_INSET_Y: f64 = 4.0;
     if let Some(orb) = &mut placement.orb {
         let above = placement.card_slot.above;
-        orb.x = (face_rect.right() - ORB_INSET - orb.width).max(face_rect.x);
+        orb.x = card.right() - orb.width / 2.0;
         orb.y = if above {
-            face_rect.bottom() - orb.height - 1.0
+            card.bottom() - orb.height - ORB_INSET_Y
         } else {
-            face_rect.y + 1.0
+            card.y + ORB_INSET_Y
         };
     }
     placement
@@ -1256,7 +1299,7 @@ fn review_card(rect: ScreenRect, face: &ReviewFace, above: bool, has_orb: bool) 
         .fill(rgb(17, 17, 20, 1.0));
 
     let header_w = if !above && has_orb {
-        (inner - 28.0).max(0.0)
+        (inner - 20.0).max(0.0)
     } else {
         inner
     };
@@ -1391,7 +1434,7 @@ fn review_card(rect: ScreenRect, face: &ReviewFace, above: bool, has_orb: bool) 
     y += 16.0;
 
     let hint_w = if above && has_orb {
-        (inner - 28.0).max(0.0)
+        (inner - 20.0).max(0.0)
     } else {
         inner
     };
@@ -1468,7 +1511,7 @@ fn capsule(rect: ScreenRect, label: &str, tone: Option<Tone>, has_orb: bool) -> 
                     .font(TextStyle::new(11.0, 500.0))
                     .color(rgb(250, 245, 235, 1.0))
                     .truncate()
-                    .max_w((rect.width as f32 - 36.0).max(0.0)),
+                    .max_w((rect.width as f32 - 28.0).max(0.0)),
             );
     }
     let dot = match tone {
@@ -1991,8 +2034,17 @@ mod tests {
         let drawn = outcome_placement(&state).unwrap();
 
         assert!(drawn.capsule.width >= capsule_width("Rewritten · Ctrl+Z undo", true) - 0.01);
-        assert_eq!(drawn.capsule.right(), placement.capsule.right());
-        assert_eq!(drawn.orb, Some(orb));
+        assert_eq!(
+            drawn.capsule.right(),
+            placement.capsule.right() - gram_core::ORB_RESERVE
+        );
+        let expected_orb = ScreenRect {
+            x: drawn.capsule.right() - orb.width / 2.0,
+            y: drawn.capsule.y + (drawn.capsule.height - orb.height) / 2.0,
+            ..orb
+        };
+        assert_eq!(drawn.orb, Some(expected_orb));
+        assert!(expected_orb.right() + ORB_HALO <= placement.capsule.right());
     }
 
     #[test]
@@ -2242,11 +2294,12 @@ mod tests {
         })
         .unwrap();
         let mid_orb = applied_mid.orb.unwrap();
-        assert_eq!(mid_orb.right(), applied_mid.capsule.right());
-        assert!(mid_orb.x >= applied_mid.capsule.right() - 20.0);
+        assert_eq!(mid_orb.x + mid_orb.width / 2.0, applied_mid.capsule.right());
+        assert!(mid_orb.right() + ORB_HALO <= caret_mid.capsule.right());
+        assert!(mid_orb.y - ORB_HALO > 218.0);
 
-        // Caret near the left edge (x=60): Review's card widens right to field.x + 380, so the
-        // orb must move to the card's corner rather than covering "Review · 1/3" at x=60.
+        // Caret near the left edge (x=60): Review's card widens right to field.x + 380, shifts
+        // left by ORB_RESERVE, and puts the orb centre on the card's right edge, clear of "1/3".
         let caret_left = SurfacePlacement::for_field(gram_core::platform::FieldGeometry {
             bounds: Some(rect(20.0, 40.0, 860.0, 500.0)),
             visible_bounds: Some(rect(20.0, 40.0, 860.0, 500.0)),
@@ -2255,20 +2308,17 @@ mod tests {
             work_area: usable,
         })
         .unwrap();
-        let raw_below = rect(
-            caret_left.card_slot.right - 380.0,
-            caret_left.card_slot.from_y + 4.0,
-            380.0,
-            96.0,
-        );
-        let review_rect_below = review_card_rect(caret_left, raw_below);
-        let rev_below = review_placement(caret_left, review_rect_below);
+        let review_rect_below = review_card_rect(caret_left, caret_left.review_rect().unwrap());
+        let rev_below = card_orb_placement(caret_left, review_rect_below);
         let orb_below = rev_below.orb.unwrap();
-        assert_eq!(orb_below.right(), review_rect_below.right() - 12.0);
-        assert_eq!(orb_below.y, review_rect_below.y + 1.0);
+        assert_eq!(
+            orb_below.x + orb_below.width / 2.0,
+            review_rect_below.right()
+        );
+        assert_eq!(orb_below.y, review_rect_below.y + 4.0);
         assert!(orb_below.x > review_rect_below.x + 140.0);
 
-        // Above-the-field Review puts the orb at the bottom-right corner matching the hint gap.
+        // Above-the-field Review puts the orb centre on the bottom-right edge, clear of the field.
         let caret_low = SurfacePlacement::for_field(gram_core::platform::FieldGeometry {
             bounds: Some(rect(20.0, 40.0, 860.0, 500.0)),
             visible_bounds: Some(rect(20.0, 40.0, 860.0, 500.0)),
@@ -2278,20 +2328,17 @@ mod tests {
         })
         .unwrap();
         assert!(caret_low.card_slot.above);
-        let raw_above = rect(
-            caret_low.card_slot.right - 380.0,
-            caret_low.card_slot.from_y - 4.0 - 96.0,
-            380.0,
-            96.0,
-        );
-        let review_rect_above = review_card_rect(caret_low, raw_above);
-        let rev_above = review_placement(caret_low, review_rect_above);
+        let review_rect_above = review_card_rect(caret_low, caret_low.review_rect().unwrap());
+        let rev_above = card_orb_placement(caret_low, review_rect_above);
         let orb_above = rev_above.orb.unwrap();
-        assert_eq!(orb_above.right(), review_rect_above.right() - 12.0);
-        assert_eq!(orb_above.bottom(), review_rect_above.bottom() - 1.0);
+        assert_eq!(
+            orb_above.x + orb_above.width / 2.0,
+            review_rect_above.right()
+        );
+        assert_eq!(orb_above.bottom(), review_rect_above.bottom() - 4.0);
 
-        // Left-clamped Applied capsule: capsule clamps at work_area.x and grows right; orb moves
-        // with capsule.right() so it never overlaps the label.
+        // Left-clamped Applied capsule: capsule clamps at work_area.x and grows right; orb centre
+        // sits on capsule.right() with halo inside work_area.
         let left_edge = SurfacePlacement {
             work_area: rect(0.0, 0.0, 600.0, 400.0),
             orb: Some(rect(76.0, 101.0, 20.0, 20.0)),
@@ -2304,10 +2351,19 @@ mod tests {
                 limit_y: 400.0,
             },
         };
-        let wide_left = left_edge.with_capsule_width(capsule_width("2 fixed · Ctrl+Z undo", true));
+        let wide_left =
+            left_edge.with_orb_capsule_width(capsule_width("2 fixed · Ctrl+Z undo", true));
         let left_orb = wide_left.orb.unwrap();
         assert_eq!(wide_left.capsule.x, 0.0);
-        assert_eq!(left_orb.right(), wide_left.capsule.right());
+        assert_eq!(left_orb.x + left_orb.width / 2.0, wide_left.capsule.right());
+        assert!(left_orb.right() + ORB_HALO <= wide_left.work_area.right());
+
+        // Rewrite card stretches vertically to its capsule so the corner orb touches it with no gap.
+        let rw_card = rewrite_card_rect(caret_left, caret_left.rewrite_rect().unwrap());
+        assert_eq!(rw_card.y, caret_left.capsule.y);
+        let rw_orb = card_orb_placement(caret_left, rw_card).orb.unwrap();
+        assert_eq!(rw_orb.x + rw_orb.width / 2.0, rw_card.right());
+        assert_eq!(rw_orb.y, rw_card.y + 4.0);
     }
 
     #[test]
@@ -2327,7 +2383,7 @@ mod tests {
         };
         // Field sits at y=400. Even with Busy halo padding, the bottom stays at 398 (2 px clear).
         let (OverlayPlacement::Rect { y, height, .. }, _) =
-            Layout::from_placement_at_with_halo(above, (0.0, 0.0), None, None, true)
+            Layout::from_placement_at_with_halo(above, (0.0, 0.0), None, None, Halo::Busy)
         else {
             panic!("expected rect");
         };

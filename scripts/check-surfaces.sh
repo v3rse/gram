@@ -51,11 +51,11 @@ states = ('idle', 'busy', 'streaming', 'idle', 'ready', 'idle', 'error', 'idle',
 # allows for antialiasing while keeping each surface at its full size and position.
 expected_bounds = {
     'busy': (425, 92, 451, 118),
-    'streaming': (80, 92, 460, 260),
+    'streaming': (66, 94, 460, 260),
     'ready': (302, 94, 448, 116),
     'error': (135, 94, 448, 116),
-    'applied': (80, 94, 460, 184),
-    'review': (80, 94, 460, 208),
+    'applied': (80, 95, 460, 186),
+    'review': (66, 94, 460, 208),
 }
 
 

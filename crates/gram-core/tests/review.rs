@@ -206,7 +206,11 @@ fn the_card_hangs_from_the_capsule_and_lines_up_with_the_field() {
         let SurfaceState::Review { placement, card } = ctl.last() else {
             panic!("expected Review");
         };
-        assert_eq!(card.rect.right(), 940.0, "right edge of the field");
+        assert_eq!(
+            card.rect.right(),
+            940.0 - gram_core::ORB_RESERVE,
+            "card shifts left by orb + halo reserve from field right edge"
+        );
         assert_eq!(card.rect.width, 380.0);
         assert!(card.rect.height >= 80.0);
         // More room above the field (300 px) than below (260 px): the card opens upward.

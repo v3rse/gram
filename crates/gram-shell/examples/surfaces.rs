@@ -178,17 +178,15 @@ fn fixtures(area: ScreenRect, stepped: bool) {
         work_area: area,
     })
     .expect("the work area must hold the 520x320 backdrop at 40,40");
-    let slot = placement.card_slot;
+    let rw_rect = placement.rewrite_rect().expect("fixture holds Rewrite");
     let streaming = SurfaceState::Rewrite {
         placement,
         card: RewriteCard {
             frame: SurfaceFrame::new(),
             kind: CardKind::Preview,
             rect: ScreenRect {
-                x: slot.right - 380.0,
-                y: slot.from_y + 4.0,
-                width: 380.0,
                 height: 140.0,
+                ..rw_rect
             },
             text: "A shorter sentence is".into(),
             page: 1,
@@ -209,15 +207,10 @@ fn fixtures(area: ScreenRect, stepped: bool) {
             after: "receive".into(),
         },
     ];
-    let card = slot.card_for(changes.len());
+    let card = placement.applied_card(changes.len());
     let review = ReviewCard {
         frame: SurfaceFrame::new(),
-        rect: ScreenRect {
-            x: slot.right - 380.0,
-            y: slot.from_y + 4.0,
-            width: 380.0,
-            height: 96.0,
-        },
+        rect: placement.review_rect().expect("fixture holds Review"),
         index: 0,
         total: 2,
         from: "teh".into(),
