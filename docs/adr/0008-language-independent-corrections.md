@@ -13,10 +13,14 @@ Use one validation interface for Fast, the local LLM and the configured Provider
 | Responsibility | Owner |
 | --- | --- |
 | Check edit ranges, overlaps, Protected text and field freshness. Apply linked edits together and restore the original on undo. | Shared core |
-| Choose suitable engines and dictionaries for the writing language. Supply word and sentence boundaries where they matter, recognize spelling variants and assess changes to meaning. | Language-specific code |
+| Choose suitable engines and dictionaries for the writing language. Supply word and sentence boundaries where they matter, recognize spelling variants and assess changes to meaning. Guess which capitalized words are names. | Language-specific code |
 | Propose edits or corrected text. | Correction engine |
 
 The interface takes the original passage and proposed edits against that original. Language-specific code identifies edits that depend on each other and returns a decision for each group. The core can accept a group, withhold it for Review or drop it. A language decision can never override a core safety check.
+
+URLs, email addresses, numbers, code, Markdown marks, embedded-object placeholders and Dictionary words are Protected text in every writing language, and the core protects them. Guessing which capitalized words are names depends on the language, so language-specific code does it and the core enforces the result. This includes [ADR 0005](0005-optional-diff-guarded-llm-corrections.md)'s exception for listed typos at the start of a sentence.
+
+Fast still merges its engines as before. An edit that touches Protected text is dropped before it can claim a range, and the higher-priority engine wins an overlap ([ADR 0002](0002-guarded-taggers-for-corrections.md)). The core's overlap check applies to the merged result. Neither step may leave part of a dependent group behind. Language-specific code may also restore the writer's own forms in a model's answer before it is compared with the original, as ADR 0005 describes.
 
 Validate the text that would actually reach the field. If a protection check removes part of a group, withhold the whole group. Review must let the writer accept or skip linked changes together. A streaming engine must finish the relevant group before gram offers or applies any part of it.
 
