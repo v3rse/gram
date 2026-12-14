@@ -108,6 +108,7 @@ Protected literals):
 ## Model spikes
 
 - [Hex on-device models (#104)](hex-correction-spike.md) tests a typing-model guard on Fast and documents why the cleanup tagger does not fit Correction.
+- [Context re-ranking (#106)](context-correction-spike.md) let a word-pair model or the Hex typing model choose among candidate words by the words around them. The gain on `dev` did not hold on `sealed`, so neither was built.
 
 ## Local server speculation
 
@@ -408,24 +409,30 @@ tests use invented sentences.
   reference does not have.
 - Case never counts in these numbers. Case-only edits have their own count.
 - Word edits and punctuation edits are counted separately.
+- A split or joined word is one edit, also beside another mistake. Until #106 it merged
+  with its neighbour, so fixing only one of the two could count as wrong.
 
 ### Fast baseline
 
 Build `1235482` with the pinned Proofbird v2.0.0 int8 and Harper. The harness
 change does not touch the engine. Each edit cell shows matched / missed / extra.
 
+Both splits were scored again after the split and joined word fix for #106. No item changed
+its result. Only the number of missed edits fell. The `sealed` rows come from the one run for
+#106, on the same engine.
+
 | Split | Source | Errors | Exact | Partial | Missed | Wrong | Word edits | Punctuation edits | Case-only edits |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `dev` | EWT reviews | 45 | 14 | 3 | 23 | 5 | 23 / 40 / 5 | 0 / 5 / 0 | 0 / 0 / 11 |
+| `dev` | EWT reviews | 45 | 14 | 3 | 23 | 5 | 23 / 38 / 5 | 0 / 3 / 0 | 0 / 0 / 11 |
 | `dev` | GitHub Typo Corpus | 45 | 13 | 1 | 30 | 1 | 14 / 33 / 1 | 0 / 1 / 0 | 0 / 0 / 0 |
-| `dev` | **Open sources** | **90** | **27** | **4** | **53** | **6** | 37 / 73 / 6 | 0 / 6 / 0 | 0 / 0 / 11 |
-| `dev` | CWEB | 35 | 4 | 4 | 27 | 0 | 8 / 39 / 0 | 0 / 8 / 0 | 0 / 1 / 0 |
+| `dev` | **Open sources** | **90** | **27** | **4** | **53** | **6** | 37 / 71 / 6 | 0 / 4 / 0 | 0 / 0 / 11 |
+| `dev` | CWEB | 35 | 4 | 4 | 27 | 0 | 8 / 38 / 0 | 0 / 7 / 0 | 0 / 1 / 0 |
 | `dev` | JFLEG | 30 | 6 | 5 | 19 | 0 | 11 / 36 / 0 | 0 / 6 / 0 | 9 / 0 / 0 |
-| `dev` | **Non-commercial sources** | **65** | **10** | **9** | **46** | **0** | 19 / 75 / 0 | 0 / 14 / 0 | 9 / 1 / 0 |
-| `sealed` | ErAConD | 30 | 2 | 6 | 19 | 3 | 12 / 30 / 3 | 0 / 23 / 0 | 6 / 6 / 1 |
+| `dev` | **Non-commercial sources** | **65** | **10** | **9** | **46** | **0** | 19 / 74 / 0 | 0 / 13 / 0 | 9 / 1 / 0 |
+| `sealed` | ErAConD | 30 | 2 | 6 | 19 | 3 | 12 / 29 / 3 | 0 / 23 / 0 | 6 / 6 / 1 |
 | `sealed` | EWT answers, blogs, newsgroups | 45 | 8 | 4 | 26 | 7 | 21 / 45 / 8 | 0 / 4 / 0 | 0 / 0 / 7 |
 | `sealed` | GitHub Typo Corpus | 45 | 12 | 0 | 28 | 5 | 17 / 27 / 6 | 0 / 0 / 0 | 0 / 0 / 0 |
-| `sealed` | **Open sources** | **120** | **22** | **10** | **73** | **15** | 50 / 102 / 17 | 0 / 27 / 0 | 6 / 6 / 8 |
+| `sealed` | **Open sources** | **120** | **22** | **10** | **73** | **15** | 50 / 101 / 17 | 0 / 27 / 0 | 6 / 6 / 8 |
 | `sealed` | **Non-commercial sources** (CWEB) | **35** | **0** | **4** | **29** | **2** | 4 / 53 / 3 | 0 / 11 / 0 | 0 / 3 / 0 |
 
 Fast changed 1 of 150 controls in each split: one CWEB sentence in `dev` and one

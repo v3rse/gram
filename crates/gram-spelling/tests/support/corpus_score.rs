@@ -13,7 +13,7 @@ use std::{
 use serde_json::Value;
 
 use super::correction_score::{
-    Edit, EverydayItem, EverydayKind, edits, matching_runs, parse_everyday, tokens,
+    Edit, EverydayItem, EverydayKind, matching_runs, parse_everyday, tokens,
 };
 
 pub struct CorpusItem {
@@ -164,72 +164,146 @@ fn is_word(token: &str) -> bool {
     token.contains(char::is_alphanumeric)
 }
 
-/// Like `edits`, but splits a span whose sides differ in length. Otherwise a
-/// word fixed beside a missing word or full stop would form one edit, and
-/// fixing only the word would count as wrong.
+/// Whether `old` and `new` hold the same letters with other word breaks, such
+/// as `alot` and `a lot`, or `un-ruly` and `unruly`.
+fn only_moves_breaks(old: &[&str], new: &[&str]) -> bool {
+    let letters = |tokens: &[&str]| {
+        tokens
+            .iter()
+            .filter(|token| **token != "-")
+            .copied()
+            .collect::<String>()
+    };
+    let old_letters = letters(old);
+    old.len() != new.len() && !old_letters.is_empty() && old_letters == letters(new)
+}
+
+/// One step of the alignment inside a changed span.
+#[derive(Clone, Copy)]
+enum Step {
+    Pair,
+    Delete,
+    Insert,
+    /// A split or joined word: this many old and new tokens form one edit.
+    Break(usize, usize),
+}
+
+/// Like `edits`, but splits a span that holds more than one mistake. Otherwise
+/// a word fixed beside a missing word, a full stop, or a split or joined word
+/// would form one edit, and fixing only one of them would count as wrong.
 fn fine_edits<'a>(input: &[&str], output: &[&'a str]) -> HashSet<Edit<'a>> {
+    let mut runs = Vec::new();
+    matching_runs(input, output, 0, 0, &mut runs);
+    runs.push((input.len(), output.len(), 0));
     let mut fine = HashSet::new();
-    for (start, end, new) in edits(input, output) {
-        let old = &input[start..end];
-        if old.len() == new.len()
-            || old.is_empty()
-            || new.is_empty()
-            || old.concat() == new.concat()
-        {
-            fine.insert((start, end, new));
-            continue;
+    let (mut from_a, mut from_b) = (0, 0);
+    for (a, b, length) in runs {
+        split_span(from_a, &input[from_a..a], &output[from_b..b], &mut fine);
+        (from_a, from_b) = (a + length, b + length);
+    }
+    fine
+}
+
+/// Adds the edits that turn `old`, which starts at token `start`, into `new`.
+fn split_span<'a>(start: usize, old: &[&str], new: &[&'a str], fine: &mut HashSet<Edit<'a>>) {
+    if old.is_empty() || new.is_empty() {
+        if !(old.is_empty() && new.is_empty()) {
+            fine.insert((start, start + old.len(), new.to_vec()));
         }
-        // Cheapest pairing of old and new tokens. A word never pairs with
-        // punctuation, and a pair with a longer shared start is cheaper.
-        let pair = |a: &str, b: &str| {
-            let shared = a.chars().zip(b.chars()).take_while(|(x, y)| x == y);
-            if is_word(a) == is_word(b) {
-                19 - shared.count().min(9)
-            } else {
-                100
-            }
-        };
-        let (rows, columns) = (old.len(), new.len());
-        let mut cost = vec![vec![0; columns + 1]; rows + 1];
-        for a in (0..=rows).rev() {
-            for b in (0..=columns).rev() {
-                let mut options = Vec::new();
-                if a < rows && b < columns {
-                    options.push(pair(old[a], new[b]) + cost[a + 1][b + 1]);
-                }
-                if a < rows {
-                    options.push(10 + cost[a + 1][b]);
-                }
-                if b < columns {
-                    options.push(10 + cost[a][b + 1]);
-                }
-                cost[a][b] = options.into_iter().min().unwrap_or(0);
-            }
+        return;
+    }
+    // Cheapest pairing of old and new tokens. A word never pairs with
+    // punctuation, and a pair with a longer shared start is cheaper. A split or
+    // joined word is cheaper than pairing its parts, and two of them cost less than one
+    // that covers both, so neighbours stay apart.
+    let pair = |a: &str, b: &str| {
+        let shared = a.chars().zip(b.chars()).take_while(|(x, y)| x == y);
+        if is_word(a) == is_word(b) {
+            19 - shared.count().min(9)
+        } else {
+            100
         }
-        let (mut a, mut b) = (0, 0);
-        while a < rows || b < columns {
-            if a < rows && b < columns && cost[a][b] == pair(old[a], new[b]) + cost[a + 1][b + 1] {
-                if old[a] != new[b] {
-                    fine.insert((start + a, start + a + 1, vec![new[b]]));
+    };
+    let (rows, columns) = (old.len(), new.len());
+    let mut best = vec![vec![(0, Step::Pair); columns + 1]; rows + 1];
+    for a in (0..=rows).rev() {
+        for b in (0..=columns).rev() {
+            let mut options = Vec::new();
+            for to_a in a + 1..=rows {
+                for to_b in b + 1..=columns {
+                    if only_moves_breaks(&old[a..to_a], &new[b..to_b]) {
+                        let (down, right) = (to_a - a, to_b - b);
+                        let cost = 3 * (down + right) - 4;
+                        options.push((cost + best[to_a][to_b].0, Step::Break(down, right)));
+                    }
                 }
-                (a, b) = (a + 1, b + 1);
-            } else if a < rows && cost[a][b] == 10 + cost[a + 1][b] {
-                fine.insert((start + a, start + a + 1, Vec::new()));
-                a += 1;
-            } else {
-                // Words inserted at one place stay together.
-                let from = b;
-                while b < columns
-                    && cost[a][b] == 10 + cost[a][b + 1]
-                    && is_word(new[b]) == is_word(new[from])
-                {
-                    b += 1;
-                }
-                fine.insert((start + a, start + a, new[from..b].to_vec()));
+            }
+            if a < rows && b < columns {
+                options.push((pair(old[a], new[b]) + best[a + 1][b + 1].0, Step::Pair));
+            }
+            if a < rows {
+                options.push((10 + best[a + 1][b].0, Step::Delete));
+            }
+            if b < columns {
+                options.push((10 + best[a][b + 1].0, Step::Insert));
+            }
+            // Ties go to the first option, so equal spans always split alike.
+            if let Some(step) = options.into_iter().min_by_key(|(cost, _)| *cost) {
+                best[a][b] = step;
             }
         }
     }
-    fine
+    let (mut a, mut b) = (0, 0);
+    let mut steps = Vec::new();
+    while a < rows || b < columns {
+        let step = best[a][b].1;
+        steps.push((a, b, step));
+        let (down, right) = match step {
+            Step::Pair => (1, 1),
+            Step::Delete => (1, 0),
+            Step::Insert => (0, 1),
+            Step::Break(down, right) => (down, right),
+        };
+        (a, b) = (a + down, b + right);
+    }
+    if rows == columns
+        && !steps
+            .iter()
+            .any(|(.., step)| matches!(step, Step::Break(..)))
+    {
+        // Adjacent one-for-one substitutions, paired in order as in `edits`.
+        fine.extend((0..rows).map(|at| (start + at, start + at + 1, vec![new[at]])));
+        return;
+    }
+    let mut steps = steps.into_iter().peekable();
+    while let Some((a, b, step)) = steps.next() {
+        let at = start + a;
+        match step {
+            Step::Pair if old[a] == new[b] => {}
+            Step::Pair => {
+                fine.insert((at, at + 1, vec![new[b]]));
+            }
+            Step::Delete => {
+                fine.insert((at, at + 1, Vec::new()));
+            }
+            Step::Break(down, right) => {
+                fine.insert((at, at + down, new[b..b + right].to_vec()));
+            }
+            Step::Insert => {
+                // Words inserted at one place stay together.
+                let mut end = b + 1;
+                while steps
+                    .next_if(|(_, next, step)| {
+                        matches!(step, Step::Insert) && is_word(new[*next]) == is_word(new[b])
+                    })
+                    .is_some()
+                {
+                    end += 1;
+                }
+                fine.insert((at, at, new[b..end].to_vec()));
+            }
+        }
+    }
 }
 
 /// Splits edits into those with a letter or digit and those of punctuation alone.
