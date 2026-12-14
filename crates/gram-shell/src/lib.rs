@@ -836,6 +836,7 @@ struct Visual {
     on_drawn: Option<Box<dyn Fn(SurfaceFrame) + Send>>,
     on_review_action: Option<Box<dyn Fn(SurfaceFrame, ReviewAction) + Send>>,
     last_drawn: Option<SurfaceFrame>,
+    acted_review_frame: Option<SurfaceFrame>,
     /// When the Apply or Rewrite on screen appeared, to know its capsule from a new one.
     outcome: Option<Instant>,
     /// The user asked for less motion: effects hold still.
@@ -909,6 +910,23 @@ impl Visual {
             self.last_drawn = Some(frame);
             callback(frame);
         }
+    }
+
+    /// Forward a button click for `frame` at most once per shown Review card, ignoring
+    /// stale frames, double clicks, and cards that are already closing or dismissed.
+    fn trigger_review_action(&mut self, frame: SurfaceFrame, action: ReviewAction) -> bool {
+        let active_frame = match &self.mode {
+            Mode::Review(face) => Some(face.frame),
+            _ => None,
+        };
+        if active_frame != Some(frame) || self.acted_review_frame == Some(frame) {
+            return false;
+        }
+        self.acted_review_frame = Some(frame);
+        if let Some(callback) = &self.on_review_action {
+            callback(frame, action);
+        }
+        true
     }
 }
 
@@ -2901,13 +2919,28 @@ mod tests {
         visual.elapsed = 0.02;
         assert_eq!(visual.unreported(), Some(face.frame));
 
-        let calm = Visual {
+        let mut calm = Visual {
             mode: Mode::Review(Box::new(face.clone())),
             reduced_motion: true,
             on_drawn: Some(Box::new(|_| {})),
             ..Visual::default()
         };
         assert_eq!(calm.unreported(), Some(face.frame));
+
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let tx = Arc::clone(&sent);
+        calm.on_review_action = Some(Box::new(move |frame, action| {
+            tx.lock().unwrap().push((frame, action));
+        }));
+        assert!(calm.trigger_review_action(face.frame, ReviewAction::Accept));
+        assert!(!calm.trigger_review_action(face.frame, ReviewAction::Accept));
+        assert!(!calm.trigger_review_action(SurfaceFrame::new(), ReviewAction::Skip));
+        assert_eq!(
+            sent.lock().unwrap().as_slice(),
+            &[(face.frame, ReviewAction::Accept)]
+        );
+        calm.leave();
+        assert!(!calm.trigger_review_action(face.frame, ReviewAction::Close));
     }
 
     #[test]

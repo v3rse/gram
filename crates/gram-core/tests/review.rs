@@ -1549,3 +1549,82 @@ fn review_buttons_work_when_keys_cannot_be_caught_and_keep_trigger_shortcuts() {
         );
     });
 }
+
+#[test]
+fn double_clicking_a_review_button_never_answers_the_next_card() {
+    session(field(TEXT), three(), |ctl| {
+        ctl.trigger(Trigger::Review);
+        let first = ctl.card().frame;
+        ctl.draw();
+        // Two clicks on the first card arrive back-to-back with its frame identity.
+        ctl.send(Command::ReviewAction {
+            frame: first,
+            action: ReviewAction::Accept,
+        });
+        ctl.send(Command::ReviewAction {
+            frame: first,
+            action: ReviewAction::Accept,
+        });
+        assert_eq!(ctl.text(), "the dog is runing and the cat sleeep");
+        assert_eq!(ctl.card().index, 1, "double click must not skip/accept card 2");
+
+        // Even after card 2 is drawn, a stale click carrying card 1's identity is ignored.
+        ctl.draw();
+        ctl.send(Command::ReviewAction {
+            frame: first,
+            action: ReviewAction::Skip,
+        });
+        assert_eq!(ctl.card().index, 1);
+
+        // A genuine click on card 2 still answers card 2.
+        ctl.click(ReviewAction::Skip);
+        assert_eq!(ctl.card().index, 2);
+    });
+}
+
+#[test]
+fn clicking_while_a_review_write_is_in_flight_does_not_answer_the_next_card() {
+    session(field(TEXT), three(), |ctl| {
+        ctl.trigger(Trigger::Review);
+        let first = ctl.card().frame;
+        ctl.draw();
+
+        let resume = ctl.adapter.pause_next_replace_reply();
+        ctl.send(Command::ReviewAction {
+            frame: first,
+            action: ReviewAction::Accept,
+        });
+        // Additional clicks queued while the guarded write is running carry card 1's frame
+        // (or even a mismatched frame) and must not advance past card 2 once the write finishes.
+        ctl.send(Command::ReviewAction {
+            frame: first,
+            action: ReviewAction::Accept,
+        });
+        ctl.send(Command::ReviewAction {
+            frame: first,
+            action: ReviewAction::Close,
+        });
+        resume.send(()).unwrap();
+        (ctl.settle)();
+
+        assert_eq!(ctl.text(), "the dog is runing and the cat sleeep");
+        assert_eq!(ctl.card().index, 1);
+    });
+}
+
+#[test]
+fn review_button_click_at_or_after_lease_deadline_does_not_answer_card() {
+    session(field(TEXT), three(), |ctl| {
+        ctl.trigger(Trigger::Review);
+        let first = ctl.card().frame;
+        ctl.draw();
+        ctl.clock.advance(60 * SECOND);
+        ctl.send(Command::ReviewAction {
+            frame: first,
+            action: ReviewAction::Accept,
+        });
+        assert_eq!(ctl.last(), SurfaceState::Idle);
+        assert_eq!(ctl.text(), TEXT);
+        assert_eq!(ctl.adapter.replace_count(), 0);
+    });
+}
