@@ -42,7 +42,10 @@ const SINGLE_WORD_MIN_SIMILARITY: f64 = 0.30;
 /// character similarity is low.
 const MAX_CHURN_RATIO: f64 = 0.60;
 
+mod hold_back;
 mod writer_forms;
+
+pub use hold_back::{HoldReason, SortedCorrections, hold_back_unwanted};
 
 /// Meta-commentary preambles that never belong in copy-edited output unless already present.
 const META_PREAMBLES: &[&str] = &[

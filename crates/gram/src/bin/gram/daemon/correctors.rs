@@ -6,7 +6,7 @@ use std::{
     sync::{Arc, RwLock},
 };
 
-use futures::{StreamExt, stream};
+use futures::StreamExt;
 use gram::{
     config::{self, SharedConfig},
     provider::ConfiguredRewriter,
@@ -14,6 +14,7 @@ use gram::{
 use gram_core::{
     CORRECTION_INSTRUCTIONS, CorrectionEngine, CorrectionError, CorrectionPipeline,
     CorrectionRequest, CorrectionStream, Corrector, Dictionary, RewriteError, diff_llm_corrections,
+    hold_back_unwanted,
     logline::{DiagnosticLog, EventCode, Field, Flow, Level, Outcome, ProviderId},
 };
 
@@ -188,6 +189,34 @@ impl RoutedCorrector {
             .await
     }
 
+    /// The model's full answer, before any check of what it changed.
+    pub(crate) async fn llm_answer(
+        &self,
+        config: config::ValidatedConfig,
+        text: &str,
+        flow: Flow,
+    ) -> Result<String, CorrectionError> {
+        if text.len() > LLM_CORRECTION_INPUT_LIMIT {
+            return Err(CorrectionError::InvalidOutput);
+        }
+        let mut chunks = self.rewriter.correction(
+            config.core.correction_engine,
+            config.rewrite,
+            flow,
+            text.to_owned(),
+            CORRECTION_INSTRUCTIONS.into(),
+        );
+        let mut output = String::new();
+        while let Some(chunk) = chunks.next().await {
+            let part = chunk.map_err(map_rewrite_error)?;
+            if output.len() + part.len() > 16_000 {
+                return Err(CorrectionError::InvalidOutput);
+            }
+            output.push_str(&part);
+        }
+        Ok(output)
+    }
+
     /// Corrections from the engine and Rewrite settings in this one reading of the config.
     fn answer<'a>(
         &'a self,
@@ -227,39 +256,25 @@ impl RoutedCorrector {
                 self.fast.correct(text)
             }
             CorrectionEngine::LocalLlm | CorrectionEngine::Provider => {
-                if text.len() > LLM_CORRECTION_INPUT_LIMIT {
-                    return Box::pin(stream::iter([Err(CorrectionError::InvalidOutput)]));
-                }
-                let rewriter = self.rewriter.clone();
                 let dictionary = self.fast.dictionary();
-                let input = text.to_owned();
                 let corrections = async_stream::stream! {
-                    let mut chunks = rewriter.correction(
-                        engine,
-                        config.rewrite,
-                        flow,
-                        input.clone(),
-                        CORRECTION_INSTRUCTIONS.into(),
-                    );
-                    let mut output = String::new();
-                    while let Some(chunk) = chunks.next().await {
-                        match chunk {
-                            Ok(part) => {
-                                if output.len() + part.len() > 16_000 {
-                                    yield Err(CorrectionError::InvalidOutput);
-                                    return;
-                                }
-                                output.push_str(&part);
-                            }
-                            Err(error) => {
-                                yield Err(map_rewrite_error(error));
-                                return;
-                            }
+                    let output = match self.llm_answer(config, text, flow).await {
+                        Ok(output) => output,
+                        Err(error) => {
+                            yield Err(error);
+                            return;
                         }
-                    }
+                    };
                     let words = dictionary.snapshot();
-                    match diff_llm_corrections(&input, &output, &words) {
+                    match diff_llm_corrections(text, &output, &words) {
                         Ok(edits) => {
+                            // Measured on local models only, so a Provider keeps every safe edit.
+                            let edits = match engine {
+                                CorrectionEngine::LocalLlm => {
+                                    hold_back_unwanted(text, edits).apply
+                                }
+                                _ => edits,
+                            };
                             for edit in edits {
                                 yield Ok(edit);
                             }
@@ -280,6 +295,8 @@ impl RoutedCorrector {
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
+
+    use futures::stream;
 
     use super::*;
 

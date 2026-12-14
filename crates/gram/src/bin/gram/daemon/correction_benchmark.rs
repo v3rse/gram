@@ -1,4 +1,5 @@
 use std::{
+    collections::{BTreeMap, HashMap, HashSet},
     fs, io,
     path::{Path, PathBuf},
     time::Instant,
@@ -7,7 +8,8 @@ use std::{
 use futures::TryStreamExt;
 use gram::provider::local::{Asset, LocalAssets, LocalProvider, ProcessLauncher};
 use gram_core::{
-    CorrectionEngine, CorrectionError, CorrectionPipeline, Corrector, engines::proofbird::Proofbird,
+    Correction, CorrectionEngine, CorrectionError, CorrectionPipeline, Corrector, HoldReason,
+    diff_llm_corrections, engines::proofbird::Proofbird, hold_back_unwanted, logline::Flow,
 };
 use gram_spelling::SpellingCorrector;
 use serde_json::Value;
@@ -38,6 +40,7 @@ struct BenchHarness {
     engine: String,
     model_label: String,
     local_engine: bool,
+    config: SharedConfig,
     corrector: RoutedCorrector,
 }
 
@@ -89,7 +92,7 @@ async fn setup_harness() -> BenchHarness {
     let corrector = RoutedCorrector::new(
         fast,
         config.clone(),
-        ConfiguredRewriter::from_snapshot(config, local),
+        ConfiguredRewriter::from_snapshot(config.clone(), local),
     );
     println!(
         "{engine} ({model_label}): cold load {:.2} ms",
@@ -100,6 +103,7 @@ async fn setup_harness() -> BenchHarness {
         engine,
         model_label,
         local_engine,
+        config,
         corrector,
     }
 }
@@ -256,9 +260,27 @@ async fn external_correction_benchmark() {
     let before = machine_conditions();
     let mut report = CorpusReport::default();
     let mut warm_ms = Vec::new();
+    let mut answers = SavedAnswers::from_env();
+    let mut unfiltered = CorpusReport::default();
+    let mut held_back: BTreeMap<HoldReason, usize> = BTreeMap::new();
     for (index, row) in items.iter().enumerate() {
         let start = Instant::now();
-        let (output, was_rejected) = check(&harness.corrector, &row.item.input).await;
+        let input = &row.item.input;
+        let (output, was_rejected) = if harness.local_engine {
+            let edits = answers
+                .get(&harness, input)
+                .await
+                .and_then(|answer| diff_llm_corrections(input, &answer, &HashSet::new()));
+            let (full, rejected) = apply(input, edits.clone());
+            unfiltered.record(row, &full, rejected);
+            let sorted = edits.map(|edits| hold_back_unwanted(input, edits));
+            for (reason, _) in sorted.iter().flat_map(|sorted| &sorted.held_back) {
+                *held_back.entry(*reason).or_default() += 1;
+            }
+            apply(input, sorted.map(|sorted| sorted.apply))
+        } else {
+            check(&harness.corrector, input).await
+        };
         let ms = start.elapsed().as_secs_f64() * 1_000.0;
         if index == 0 {
             println!("first item check: {ms:.2} ms");
@@ -267,12 +289,19 @@ async fn external_correction_benchmark() {
         }
         report.record(row, &output, was_rejected);
     }
-    report.print_summary(&format!(
+    let label = format!(
         "{} ({}) external corpus, {} items, sha256={sha256}",
         harness.engine,
         harness.model_label,
         items.len()
-    ));
+    );
+    if harness.local_engine {
+        unfiltered.print_summary(&format!("UNFILTERED {label}"));
+        report.print_summary(&format!("FILTERED {label}"));
+        println!("  held back: {held_back:?}");
+    } else {
+        report.print_summary(&label);
+    }
     print_latency("warm corpus items", warm_ms);
     println!("before {before}; after {}", machine_conditions());
     println!(
@@ -375,7 +404,10 @@ fn samples(fixture: &str) -> Vec<Value> {
 }
 
 async fn check(corrector: &impl Corrector, input: &str) -> (String, bool) {
-    let result = corrector.correct(input).try_collect::<Vec<_>>().await;
+    apply(input, corrector.correct(input).try_collect().await)
+}
+
+fn apply(input: &str, result: Result<Vec<Correction>, CorrectionError>) -> (String, bool) {
     let mut edits = match result {
         Ok(edits) => edits,
         Err(CorrectionError::InvalidOutput) => return (input.to_owned(), true),
@@ -387,6 +419,49 @@ async fn check(corrector: &impl Corrector, input: &str) -> (String, bool) {
         output.replace_range(edit.range, &edit.replacement);
     }
     (output, false)
+}
+
+/// The model's raw answers, in the file named by `GRAM_BENCH_ANSWERS`. A missing file is written
+/// and an existing one is replayed, so two versions of the checks see the same answers. The file
+/// holds the corpus text: keep it outside the repository.
+struct SavedAnswers {
+    path: Option<PathBuf>,
+    saved: HashMap<String, Option<String>>,
+}
+
+impl SavedAnswers {
+    fn from_env() -> Self {
+        let path = env::var_os("GRAM_BENCH_ANSWERS").map(PathBuf::from);
+        let saved = match path.as_ref().map(fs::read_to_string) {
+            Some(Ok(text)) => serde_json::from_str(&text).unwrap(),
+            _ => HashMap::new(),
+        };
+        Self { path, saved }
+    }
+
+    async fn get(
+        &mut self,
+        harness: &BenchHarness,
+        input: &str,
+    ) -> Result<String, CorrectionError> {
+        if let Some(answer) = self.saved.get(input) {
+            return answer.clone().ok_or(CorrectionError::InvalidOutput);
+        }
+        let answer = match harness
+            .corrector
+            .llm_answer(harness.config.get(), input, Flow::Fix)
+            .await
+        {
+            Ok(answer) => Some(answer),
+            Err(CorrectionError::InvalidOutput) => None,
+            Err(error) => panic!("Correction failed: {error:?}"),
+        };
+        if let Some(path) = &self.path {
+            self.saved.insert(input.to_owned(), answer.clone());
+            fs::write(path, serde_json::to_string(&self.saved).unwrap()).unwrap();
+        }
+        answer.ok_or(CorrectionError::InvalidOutput)
+    }
 }
 
 fn machine_conditions() -> String {
