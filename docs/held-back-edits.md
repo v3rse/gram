@@ -21,6 +21,11 @@ errors and 150 clean controls. The rules must reach all of these together:
 | Fixes of a missing apostrophe (`dont` to `don't`) | as measured | the same |
 | Sentences where a rule adds or drops a "not" that the model's full answer does not | | none |
 
+The rules would also apply to the model that gram ships, Qwen3.5-0.8B. So shipping has a second
+condition. The shipped model runs once on `dev`, after the rules are final, and no rule is tuned
+on it. With the rules on, it must not have fewer exact items or more changed controls than
+without them, and it must keep at least 85% of the wanted word edits it finds.
+
 ## Method, fixed in advance
 
 - One model and one prompt. The raw answers are saved once, outside the repository. Every rule
