@@ -15,7 +15,10 @@ use sha2::{Digest, Sha256};
 
 use super::*;
 
-use super::correction_score::{self, EverydayItem, EverydayReport, parse_everyday};
+use super::{
+    corpus_score::{CorpusReport, parse_corpus},
+    correction_score::{self, EverydayItem, EverydayReport, parse_everyday},
+};
 
 const CORPUS: [&str; 5] = [
     include_str!("../../../../../gram-spelling/tests/fixtures/corrections/chat.json"),
@@ -238,6 +241,45 @@ async fn run_everyday(harness: &BenchHarness) {
 async fn everyday_correction_benchmark() {
     let harness = setup_harness().await;
     run_everyday(&harness).await;
+}
+
+/// Scores a corpus file kept outside the repo. Prints totals, never its text.
+#[tokio::test]
+#[ignore = "requires GRAM_BENCH_CORPUS, pinned assets and a private runtime directory; see docs/correction-benchmark.md"]
+async fn external_correction_benchmark() {
+    let path = PathBuf::from(
+        env::var_os("GRAM_BENCH_CORPUS").expect("set GRAM_BENCH_CORPUS to a corpus file"),
+    );
+    let (_, sha256) = file_size_and_sha256(&path).expect("read GRAM_BENCH_CORPUS");
+    let items = parse_corpus(&fs::read_to_string(&path).unwrap());
+    let harness = setup_harness().await;
+    let before = machine_conditions();
+    let mut report = CorpusReport::default();
+    let mut warm_ms = Vec::new();
+    for (index, row) in items.iter().enumerate() {
+        let start = Instant::now();
+        let (output, was_rejected) = check(&harness.corrector, &row.item.input).await;
+        let ms = start.elapsed().as_secs_f64() * 1_000.0;
+        if index == 0 {
+            println!("first item check: {ms:.2} ms");
+        } else {
+            warm_ms.push(ms);
+        }
+        report.record(row, &output, was_rejected);
+    }
+    report.print_summary(&format!(
+        "{} ({}) external corpus, {} items, sha256={sha256}",
+        harness.engine,
+        harness.model_label,
+        items.len()
+    ));
+    print_latency("warm corpus items", warm_ms);
+    println!("before {before}; after {}", machine_conditions());
+    println!(
+        "process peak RSS: {} KiB; server peak RSS: {} KiB",
+        peak_rss("self").unwrap_or(0),
+        server_peak_rss().unwrap_or(0)
+    );
 }
 
 #[tokio::test]

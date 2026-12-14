@@ -55,13 +55,13 @@ impl Score {
     }
 }
 
-fn tokens(text: &str) -> Vec<&str> {
+pub(crate) fn tokens(text: &str) -> Vec<&str> {
     TOKEN.find_iter(text).map(|token| token.as_str()).collect()
 }
 
-type Edit<'a> = (usize, usize, Vec<&'a str>);
+pub(crate) type Edit<'a> = (usize, usize, Vec<&'a str>);
 
-fn edits<'a>(input: &[&str], output: &[&'a str]) -> HashSet<Edit<'a>> {
+pub(crate) fn edits<'a>(input: &[&str], output: &[&'a str]) -> HashSet<Edit<'a>> {
     let mut matched = Vec::new();
     matching_runs(input, output, 0, 0, &mut matched);
     matched.push((input.len(), output.len(), 0));
@@ -84,7 +84,7 @@ fn edits<'a>(input: &[&str], output: &[&'a str]) -> HashSet<Edit<'a>> {
 
 // Match longest contiguous runs, with ties going to the earliest input and
 // then output position. This preserves the original corpus scorer's alignment.
-fn matching_runs(
+pub(crate) fn matching_runs(
     input: &[&str],
     output: &[&str],
     left: usize,
