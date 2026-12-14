@@ -53,6 +53,10 @@ impl SetupGuide {
         self.completed
     }
 
+    pub fn index(&self) -> usize {
+        self.index
+    }
+
     /// Move to the next step. The last step leaves first-run mode.
     pub fn advance(&mut self, step_count: usize) {
         if step_count == 0 || self.index + 1 >= step_count {

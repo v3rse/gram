@@ -11,6 +11,7 @@ mod folder_lock;
 mod hotkey;
 mod llm_correction;
 pub mod logline;
+mod onboarding;
 mod pipeline;
 pub mod platform;
 mod protected;
@@ -41,6 +42,7 @@ pub use hotkey::{
     Chord, ChordError, HotkeyOverrides, HotkeyPolicy, HotkeySource, Hotkeys, HotkeysError,
 };
 pub use llm_correction::diff_llm_corrections;
+pub use onboarding::{OnboardingFlow, OnboardingStep, PracticePhase, PracticeState};
 pub use pipeline::{CorrectionPipeline, Dictionary};
 pub use platform::{CaughtKey, Invalidation, PlatformAdapter, ReplaceOutcome, Trigger};
 pub use protected::is_protectable_word;
