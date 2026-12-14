@@ -517,7 +517,7 @@ mod tests {
     #[test]
     fn setup_says_why_an_edited_key_file_blocks_the_step_before_any_click() {
         let mut model = model(None);
-        model.page = super::super::Page::Setup;
+        model.page = super::super::Page::Help;
         let refusal = "hypr/gram.lua has edits gram did not make.";
         model.info.setup.steps = vec![gram_core::StepReport {
             id: "keys".into(),
@@ -541,7 +541,7 @@ mod tests {
     #[test]
     fn setup_names_the_configured_shortcuts() {
         let mut model = model(None);
-        model.page = super::super::Page::Setup;
+        model.page = super::super::Page::Help;
         model
             .info
             .config

@@ -447,20 +447,20 @@ wait_until 'Sounds off in a fresh window' switch_is_off Sounds
 pass 'Toggling Sounds wrote config.toml; a new window shows it off'
 click_node 'toggle button' Sounds
 wait_until 'sounds = true in config.toml' config_has 'sounds = true'
-# Always-on page: select it, turn it on, pick 1200 ms.
-click_node 'page tab' Always-on
-click_node 'toggle button' Always-on
+# Writing: choose Quiet hints (Always-on), then a Long pause (1200 ms).
+click_node 'page tab' Writing
+click_node 'radio button' 'Quiet hints'
 wait_until 'always_on enabled' config_has 'enabled = true'
-click_node 'radio button' '1200 ms'
+click_node 'radio button' Long
 wait_until 'pause 1200 in config.toml' config_has 'pause_ms = 1200'
-shot_window always-on
-pass 'Always-on toggle and pause (1200 ms) work from the window'
+shot_window writing-quiet-hints
+pass 'Quiet hints and the Long pause (1200 ms) work from the window'
 fixture other
 trace_line=$(wc -l <"$scratch/gram.log")
 kill -USR1 "$fixture_pid"
 wait_until 'Always-on to notice an edit after enabling it in Settings' always_on_found
 ps_stop "$fixture_pid"
-click_node 'toggle button' Always-on
+click_node 'radio button' 'Only when asked'
 wait_until 'always_on disabled' config_has 'enabled = false'
 fixture other
 trace_line=$(wc -l <"$scratch/gram.log")
@@ -469,6 +469,21 @@ sleep 2
 if always_on_found; then fail 'Always-on kept checking after being disabled in Settings.'; fi
 ps_stop "$fixture_pid"
 pass 'The running daemon starts and stops Always-on checks after changes in Settings'
+
+# Every section opens from the sidebar, and the arrow keys move between them.
+fresh_window
+for section in General Writing Rewrite 'Personal Dictionary' 'Privacy & Apps' \
+    'Help & Troubleshooting' Advanced; do
+    click_node 'page tab' "$section"
+    wait_until "$section to open" page_selected "$section"
+    shot_window "section-$(printf '%s' "$section" | tr -cs 'A-Za-z' -)"
+done
+click_node 'page tab' General
+wtype -k Down
+wait_until 'the Down key to open Writing' page_selected Writing
+wtype -k Up
+wait_until 'the Up key to return to General' page_selected General
+pass 'All seven sections open from the sidebar, by pointer and by the arrow keys'
 
 # 4. A hand edit applies with no restart: to the window, and to what gram does.
 printf '[general]\nsounds = false\n' >"$config"
@@ -562,6 +577,12 @@ wait_until 'the window to close' windows_are 0
 tray_is 1 'Open Settings' || fail "The first tray item is $(tray_label 1)."
 tray_click 1
 wait_until 'the tray to open Settings' windows_are 1
+# With a check failing, the same item brings an open window to Help & Troubleshooting.
+tray_is 1 'Open Settings (setup needed)' || fail "Expected setup to need attention: $(tray_label 1)."
+open_general
+tray_click 1
+wait_until 'setup needed to open Help & Troubleshooting' page_selected 'Help & Troubleshooting'
+pass 'Setup needed in the tray opens Help & Troubleshooting'
 tray_is 3 'Mute sounds' || fail "The sounds item is $(tray_label 3)."
 tray_click 3
 wait_until 'the tray to mute sounds' config_has '^sounds = false$'

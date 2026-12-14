@@ -113,7 +113,7 @@ impl TrayState {
         };
         [
             item(
-                // Settings opens on the Setup page while a check is failing.
+                // Settings opens on Help & Troubleshooting while a check is failing.
                 if self.needs_setup {
                     "Open Settings (setup needed)"
                 } else {
