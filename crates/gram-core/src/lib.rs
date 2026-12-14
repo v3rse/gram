@@ -39,7 +39,7 @@ pub use folder_lock::{ParentLock, lock_parent};
 pub use hotkey::{
     Chord, ChordError, HotkeyOverrides, HotkeyPolicy, HotkeySource, Hotkeys, HotkeysError,
 };
-pub use llm_correction::diff_llm_corrections;
+pub use llm_correction::{HoldReason, SortedCorrections, diff_llm_corrections, hold_back_unwanted};
 pub use pipeline::{CorrectionPipeline, Dictionary};
 pub use platform::{CaughtKey, Invalidation, PlatformAdapter, ReplaceOutcome, Trigger};
 pub use protected::is_protectable_word;

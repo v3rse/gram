@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
     time::Instant,
@@ -7,7 +8,8 @@ use std::{
 use futures::TryStreamExt;
 use gram::provider::local::{Asset, LocalAssets, LocalProvider, ProcessLauncher};
 use gram_core::{
-    CorrectionEngine, CorrectionError, CorrectionPipeline, Corrector, engines::proofbird::Proofbird,
+    Correction, CorrectionEngine, CorrectionError, CorrectionPipeline, Corrector, HoldReason,
+    engines::proofbird::Proofbird, hold_back_unwanted,
 };
 use gram_spelling::SpellingCorrector;
 use serde_json::Value;
@@ -38,6 +40,7 @@ struct BenchHarness {
     engine: String,
     model_label: String,
     local_engine: bool,
+    config: SharedConfig,
     corrector: RoutedCorrector,
 }
 
@@ -89,7 +92,7 @@ async fn setup_harness() -> BenchHarness {
     let corrector = RoutedCorrector::new(
         fast,
         config.clone(),
-        ConfiguredRewriter::from_snapshot(config, local),
+        ConfiguredRewriter::from_snapshot(config.clone(), local),
     );
     println!(
         "{engine} ({model_label}): cold load {:.2} ms",
@@ -100,6 +103,7 @@ async fn setup_harness() -> BenchHarness {
         engine,
         model_label,
         local_engine,
+        config,
         corrector,
     }
 }
@@ -253,12 +257,31 @@ async fn external_correction_benchmark() {
     let (_, sha256) = file_size_and_sha256(&path).expect("read GRAM_BENCH_CORPUS");
     let items = parse_corpus(&fs::read_to_string(&path).unwrap());
     let harness = setup_harness().await;
+    if harness.local_engine {
+        // The local model as a Provider gives its edits before any are held back.
+        let mut config = harness.config.get();
+        config.core.correction_engine = CorrectionEngine::Provider;
+        harness.config.set(config);
+    }
     let before = machine_conditions();
     let mut report = CorpusReport::default();
+    let mut unfiltered = CorpusReport::default();
+    let mut held_back: BTreeMap<HoldReason, usize> = BTreeMap::new();
     let mut warm_ms = Vec::new();
     for (index, row) in items.iter().enumerate() {
         let start = Instant::now();
-        let (output, was_rejected) = check(&harness.corrector, &row.item.input).await;
+        let input = &row.item.input;
+        let mut edits = harness.corrector.correct(input).try_collect().await;
+        if harness.local_engine {
+            let (output, was_rejected) = apply(input, edits.clone());
+            unfiltered.record(row, &output, was_rejected);
+            let sorted = edits.map(|edits| hold_back_unwanted(input, edits));
+            for (reason, _) in sorted.iter().flat_map(|sorted| &sorted.held_back) {
+                *held_back.entry(*reason).or_default() += 1;
+            }
+            edits = sorted.map(|sorted| sorted.apply);
+        }
+        let (output, was_rejected) = apply(input, edits);
         let ms = start.elapsed().as_secs_f64() * 1_000.0;
         if index == 0 {
             println!("first item check: {ms:.2} ms");
@@ -267,12 +290,19 @@ async fn external_correction_benchmark() {
         }
         report.record(row, &output, was_rejected);
     }
-    report.print_summary(&format!(
+    let label = format!(
         "{} ({}) external corpus, {} items, sha256={sha256}",
         harness.engine,
         harness.model_label,
         items.len()
-    ));
+    );
+    if harness.local_engine {
+        unfiltered.print_summary(&format!("UNFILTERED {label}"));
+        report.print_summary(&format!("FILTERED {label}"));
+        println!("  held back: {held_back:?}");
+    } else {
+        report.print_summary(&label);
+    }
     print_latency("warm corpus items", warm_ms);
     println!("before {before}; after {}", machine_conditions());
     println!(
@@ -375,7 +405,10 @@ fn samples(fixture: &str) -> Vec<Value> {
 }
 
 async fn check(corrector: &impl Corrector, input: &str) -> (String, bool) {
-    let result = corrector.correct(input).try_collect::<Vec<_>>().await;
+    apply(input, corrector.correct(input).try_collect().await)
+}
+
+fn apply(input: &str, result: Result<Vec<Correction>, CorrectionError>) -> (String, bool) {
     let mut edits = match result {
         Ok(edits) => edits,
         Err(CorrectionError::InvalidOutput) => return (input.to_owned(), true),

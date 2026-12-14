@@ -2,6 +2,7 @@
 //! that picks Fast or an LLM tier from the live config.
 
 use std::{
+    collections::HashSet,
     panic::AssertUnwindSafe,
     sync::{Arc, RwLock},
     task::Poll,
@@ -13,9 +14,9 @@ use gram::{
     provider::ConfiguredRewriter,
 };
 use gram_core::{
-    CORRECTION_INSTRUCTIONS, CorrectionEngine, CorrectionError, CorrectionPipeline,
+    CORRECTION_INSTRUCTIONS, Correction, CorrectionEngine, CorrectionError, CorrectionPipeline,
     CorrectionRequest, CorrectionStream, Corrector, Dictionary, RewriteError, RewriteStream,
-    diff_llm_corrections,
+    diff_llm_corrections, hold_back_unwanted,
     logline::{DiagnosticLog, EventCode, Field, Flow, Level, Outcome, ProviderId},
 };
 
@@ -139,6 +140,22 @@ fn correction_source(config: &config::ValidatedConfig) -> String {
         "{engine:?} {:?} {:?} {:?}",
         rewrite.provider, rewrite.model, rewrite.endpoint
     )
+}
+
+/// The edits in a model's `answer` that may reach the field. The local model also changes
+/// punctuation and casual words unasked, so those edits are held back. A Provider keeps them,
+/// because the rules were measured on local models only.
+fn checked_edits(
+    engine: CorrectionEngine,
+    text: &str,
+    answer: &str,
+    dictionary: &HashSet<String>,
+) -> Result<Vec<Correction>, CorrectionError> {
+    let edits = diff_llm_corrections(text, answer, dictionary)?;
+    Ok(match engine {
+        CorrectionEngine::LocalLlm => hold_back_unwanted(text, edits).apply,
+        _ => edits,
+    })
 }
 
 /// Polling a request is what hands the passage over. Once the config in force names another
@@ -281,7 +298,7 @@ impl RoutedCorrector {
                         }
                     }
                     let words = dictionary.snapshot();
-                    match diff_llm_corrections(&input, &output, &words) {
+                    match checked_edits(engine, &input, &output, &words) {
                         Ok(edits) => {
                             for edit in edits {
                                 yield Ok(edit);
@@ -407,6 +424,28 @@ mod tests {
         assert_eq!(
             map_rewrite_error(RewriteError::RateLimited),
             CorrectionError::RateLimited
+        );
+    }
+
+    #[test]
+    fn only_the_local_model_leaves_punctuation_and_casual_words_alone() {
+        let text = "im gonna leave tommorow";
+        let written = |engine| {
+            let answer = "I'm going to leave tomorrow.";
+            let edits = checked_edits(engine, text, answer, &HashSet::new()).unwrap();
+            let mut written = text.to_owned();
+            for edit in edits.into_iter().rev() {
+                written.replace_range(edit.range, &edit.replacement);
+            }
+            written
+        };
+        assert_eq!(
+            written(CorrectionEngine::LocalLlm),
+            "I'm gonna leave tomorrow"
+        );
+        assert_eq!(
+            written(CorrectionEngine::Provider),
+            "I'm going to leave tomorrow."
         );
     }
 
