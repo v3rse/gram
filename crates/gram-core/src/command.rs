@@ -2426,24 +2426,9 @@ impl FixWrite {
         let interrupted = outcome.error.is_some() || applied < batch.edits.len();
         batch.changes.truncate(applied);
 
-        let mut inverse = Vec::with_capacity(applied);
-        let mut old_end = 0;
-        let mut new_end = 0;
-        for edit in edits {
-            let start = new_end + (edit.range.start - old_end);
-            new_end = start + edit.replacement.len();
-            old_end = edit.range.end;
-            inverse.push(Correction::new(
-                start..new_end,
-                &snapshot.text[edit.range.clone()],
-            ));
-        }
+        let (updated, inverse) = apply_edits_with_inverse(&snapshot.text, edits);
         let mut expected = snapshot;
-        for edit in edits.iter().rev() {
-            expected
-                .text
-                .replace_range(edit.range.clone(), &edit.replacement);
-        }
+        expected.text = updated;
         expected.selection = None;
         Ok((
             batch.changes,
@@ -2455,6 +2440,82 @@ impl FixWrite {
             interrupted,
         ))
     }
+}
+
+/// Apply ordered, disjoint `edits` to `original` and compute the inverse edits for Undo.
+fn apply_edits_with_inverse(original: &str, edits: &[Correction]) -> (String, Vec<Correction>) {
+    let mut inverse = Vec::with_capacity(edits.len());
+    let mut old_end = 0;
+    let mut new_end = 0;
+    for edit in edits {
+        let start = new_end + (edit.range.start - old_end);
+        new_end = start + edit.replacement.len();
+        old_end = edit.range.end;
+        inverse.push(Correction::new(
+            start..new_end,
+            &original[edit.range.clone()],
+        ));
+    }
+    let mut updated = original.to_owned();
+    for edit in edits.iter().rev() {
+        updated.replace_range(edit.range.clone(), &edit.replacement);
+    }
+    (updated, inverse)
+}
+
+/// Inverse edits for an in-window text field, checked against the text gram wrote.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextUndo {
+    expected: String,
+    inverse: Vec<Correction>,
+}
+
+impl TextUndo {
+    /// Restore the original text when the field still holds what gram wrote.
+    pub fn apply(&self, current: &str) -> Result<String, PlatformError> {
+        if current != self.expected {
+            return Err(PlatformError::Changed);
+        }
+        let mut restored = current.to_owned();
+        for edit in self.inverse.iter().rev() {
+            if restored.get(edit.range.clone()).is_none() {
+                return Err(PlatformError::InvalidRange);
+            }
+            restored.replace_range(edit.range.clone(), &edit.replacement);
+        }
+        Ok(restored)
+    }
+}
+
+/// Outcome of running [`fix_text`] on an in-window text field.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextFix {
+    pub text: String,
+    pub changes: Vec<AppliedCorrection>,
+    pub undo: TextUndo,
+}
+
+/// Run the real Correction pipeline and build an exact [`TextUndo`] for an in-window field.
+pub async fn fix_text(
+    corrector: &impl Corrector,
+    clock: &impl Clock,
+    passage: &str,
+) -> Result<Option<TextFix>, SurfaceError> {
+    let corrections =
+        collect_corrections(corrector, clock, passage, crate::logline::Flow::Fix).await?;
+    let Some(batch) = EditBatch::new(passage, corrections).map_err(SurfaceError::Correction)?
+    else {
+        return Ok(None);
+    };
+    let (text, inverse) = apply_edits_with_inverse(passage, &batch.edits);
+    Ok(Some(TextFix {
+        undo: TextUndo {
+            expected: text.clone(),
+            inverse,
+        },
+        text,
+        changes: batch.changes,
+    }))
 }
 
 pub(crate) struct Undo {

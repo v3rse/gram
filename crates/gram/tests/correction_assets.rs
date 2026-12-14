@@ -126,3 +126,28 @@ fn daemon_loads_the_engines_without_creating_an_onnx_runtime_telemetry_cache() {
     );
     assert_eq!(fs::read_dir(cache.path()).unwrap().count(), 0);
 }
+
+#[tokio::test]
+async fn clean_offline_profile_fixes_and_undoes_practice_sentence_without_grammar_files() {
+    use gram::SystemClock;
+    use gram::correction_assets::{CorrectionAssets, fix_practice_text};
+    use gram_core::{CorrectionPipeline, Dictionary, PRACTICE_FIXED, PRACTICE_TEXT};
+
+    let empty = tempfile::tempdir().unwrap();
+    let assets = CorrectionAssets::for_target(
+        "x86_64-unknown-linux-gnu",
+        empty.path(),
+        &empty.path().join("bin/gram"),
+    )
+    .unwrap();
+    assert!(assets.load().is_err());
+
+    let loaded = CorrectionPipeline::unavailable();
+    let fixed = fix_practice_text(&loaded, &Dictionary::default(), &SystemClock, PRACTICE_TEXT)
+        .await
+        .unwrap()
+        .expect("built-in spelling must fix the practice sentence without grammar files");
+    assert_eq!(fixed.text, PRACTICE_FIXED);
+    assert_eq!(fixed.changes.len(), 2);
+    assert_eq!(fixed.undo.apply(&fixed.text), Ok(PRACTICE_TEXT.to_owned()));
+}

@@ -29,7 +29,8 @@ mod update;
 pub use always_on::Pause;
 pub use clock::Clock;
 pub use command::{
-    Command, Config, Core, DEFAULT_BLOCKLIST, app_ids_match, friendly_app_name, known_app_name,
+    Command, Config, Core, DEFAULT_BLOCKLIST, TextFix, TextUndo, app_ids_match, fix_text,
+    friendly_app_name, known_app_name,
 };
 pub use correction::{
     CORRECTION_INSTRUCTIONS, Correction, CorrectionEngine, CorrectionError, CorrectionRequest,
