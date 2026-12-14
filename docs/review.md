@@ -7,7 +7,7 @@ Start it with the Review shortcut (`Super+Shift+.` by default, see [config.md](c
 ## What the user sees
 
 * The card header reads "Review · i/N", with the status orb on the card's corner.
-* The card shows `from → to`, a line of context, one dot per step and the keys. The dots are green for accepted, dim for skipped and warm for the current step.
+* The card shows `from → to`, a line of context, one dot per step, and clickable **Accept**, **Skip**, and **Close** buttons, each with its shortcut beside it. The dots are green for accepted, dim for skipped and warm for the current step.
 * Review needs the card. If the field has no room for it, or gram cannot place the field, Review shows "No room for the Review card" and the keys stay with the app.
 
 ## Keys
@@ -20,9 +20,16 @@ Start it with the Review shortcut (`Super+Shift+.` by default, see [config.md](c
 | No (for example a Qt5 field) | The Fix shortcut (`Super+.` by default) | Accept. |
 | | The Review shortcut (`Super+Shift+.` by default) | Skip. The card shows these keys. |
 
-Where gram cannot catch keys, `Esc` goes to the app. Review ends by itself after a minute of no answer, or when focus leaves the field.
+Where gram cannot catch keys, `Esc` goes to the app, so the **Close** button shows no shortcut. Review ends by itself after a minute of no answer, or when focus leaves the field.
 
-The core asks the platform whether keys can be caught in this field (`can_catch_keys`) and then arms them. If arming fails, Review uses the trigger keys. The card always shows the keys that work.
+The core asks the platform whether keys can be caught in this field (`can_catch_keys`) and then arms them. If arming fails, Review uses the trigger keys. The card buttons always show the keys that work.
+
+## Clicking buttons
+
+* **Accept** is the main light blue button; **Skip** and right-aligned **Close** are quieter buttons. Clicking each button routes through the exact same core path as its keyboard shortcut (`Enter` / Fix shortcut to accept, `Shift+Enter` / Review shortcut to skip, `Esc` to close and keep already accepted changes).
+* Focus, caret, and selection never leave the text field when clicking a button (`OverlayInput::Regions` with `KeyPolicy::None` on Wayland and a non-activating panel on macOS).
+* Only the button rectangles take pointer input. Clicking anywhere else on the card, the orb, the shadow, or the transparent margin passes through to the app below, and the input region clears as soon as the card closes or folds.
+* Buttons answer only once the card is drawn (`Command::SurfaceDrawn`), and each click carries its card's identity (`SurfaceFrame`) so a double click or a click while a guarded write is running cannot answer the next card. If the app closes or changes the field because of a click, gram writes nothing and ends Review.
 
 Other presses of the trigger keys follow the usual rule: where keys are caught, the Fix shortcut starts a Fix and the Review shortcut starts Review again, and either cancels the Review that is open.
 
@@ -30,7 +37,7 @@ Other presses of the trigger keys follow the usual rule: where keys are caught, 
 
 The add-on catches keys only while a gram surface is open, and only with a deadline. Review arms `Enter`, `Shift+Enter` and `Esc` for 60 s and arms them again, for a fresh 60 s, after every accept or skip. If the daemon stalls, the add-on lets the keys go to the app when the deadline passes. While the busy orb shows, Review arms `Esc` alone on the same lease.
 
-gram shows each card first. It catches `Enter` and `Shift+Enter` only after the shell reports that card drawn and presented (`Command::ReviewDrawn`), so no key answers a card that is not on screen yet. A card that replaces another waits for its own report; until then `Enter` and `Shift+Enter` do nothing. (GRAM-36's Rewrite pages use the same idea with `RewriteDrawn`; the two should share one type once both are merged.) The 60 s lease is the life of the card. A key or trigger that arrives at or after the deadline is handled as if the timer had fired first: the card is gone, so the key answers nothing. A press of the Fix shortcut that arrives then starts a fresh Fix: the old card is cleared without an Idle surface, so the waiting `gram trigger fix` is answered by the new Fix and not by the old card's dismissal.
+gram shows each card first. It catches `Enter` and `Shift+Enter` and accepts button clicks only after the shell reports that card drawn and presented (`Command::SurfaceDrawn`), so no key or click answers a card that is not on screen yet. A card that replaces another waits for its own report; until then `Enter`, `Shift+Enter`, and button clicks do nothing. (GRAM-36's Rewrite pages use the same idea; the two share `Command::SurfaceDrawn`.) The 60 s lease is the life of the card. A key, button click, or trigger that arrives at or after the deadline is handled as if the timer had fired first: the card is gone, so the key or click answers nothing. A press of the Fix shortcut that arrives then starts a fresh Fix: the old card is cleared without an Idle surface, so the waiting `gram trigger fix` is answered by the new Fix and not by the old card's dismissal.
 
 If focus moves while a card is prepared, Review ends without a card. Where the trigger keys answer the card, a trigger rechecks that the field still has focus before it answers, because a queued trigger can reach the core before the focus event does.
 
@@ -58,6 +65,6 @@ A step is one Correction, except that an article change (`a` ↔ `an`, in any ca
 
 ## Live acceptance
 
-`scripts/check-review.sh` is unrun at this head: it needs a private parent compositor (`labwc`) that was not available when it was last changed. It runs on `scripts/lib/private-session.sh` (the GRAM-32 helper, copied unchanged). In the Chromium case the page copies the keys it received and whether the textarea has focus into the window title, so the check reads real evidence from the browser.
+`scripts/check-review.sh` runs on `scripts/lib/private-session.sh` (a private headless `labwc` + nested Hyprland). It verifies key-caught Review in GTK3 and Chromium, fallback trigger-key Review in Qt5, and clicking the **Accept**, **Skip**, and **Close** buttons (plus double-click safety and click-through on non-button areas) in GTK3 and Chromium while focus, caret, and selection stay in the field. In the Chromium case the page copies the keys, clicks, selection, and whether the textarea has focus into the window title, so the check reads real evidence from the browser.
 
-Pending, to run on the user's laptop: the GTK3, Chromium and Qt5 (fallback) cases of the script, the Firefox case (GRAM-48; no fixture here), and a look at the card and capsule on a real screen ("1 fixed · 1 skipped" must fit its capsule).
+Pending, to run on a person's live hardware: clicking the buttons on a real Linux desktop, clicking on a real Mac, the Firefox case (GRAM-48; no fixture here), the screen reader check, and a look at the card and capsule on a real screen ("1 fixed · 1 skipped" must fit its capsule).

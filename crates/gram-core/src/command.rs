@@ -18,8 +18,8 @@ use crate::{
     AppliedCorrection, CaughtKey, Clock, Correction, CorrectionEngine, CorrectionError,
     CorrectionStream, Corrector, DownloadError, DownloadProgress, HotkeyOverrides, Invalidation,
     Notice, PlatformAdapter, ReviewAction, ReviewKeys, RewriteError, RewriteStream, Rewriter,
-    SurfaceError,
-    SurfaceFrame, SurfacePlacement, SurfaceState, Tone, Trigger, UpdateFeed, UpdateReport,
+    SurfaceError, SurfaceFrame, SurfacePlacement, SurfaceState, Tone, Trigger, UpdateFeed,
+    UpdateReport,
     always_on::{AlwaysOn, AlwaysOnEvent, Checked, MoveOutcome, Pause},
     flow_log::FlowLog,
     focus::{Focused, focused_field},
@@ -868,9 +868,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                     }
                 },
                 Event::Command(
-                    Command::CaughtKey(_)
-                    | Command::Invalidated(_)
-                    | Command::ReviewAction { .. },
+                    Command::CaughtKey(_) | Command::Invalidated(_) | Command::ReviewAction { .. },
                 ) => {}
                 Event::KeysEnded => {
                     handle_keys_ended(

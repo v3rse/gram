@@ -9,7 +9,8 @@
 #
 # Needs Hyprland, labwc (the private headless parent compositor), fcitx5, wtype, jq, rg,
 # at-spi2-core, dbus and gdbus. GTK3 headers (and a C compiler) run the GTK3 case. Qt5
-# widgets headers (and g++) run the fallback case. chromium runs the Chromium case. A case
+# widgets headers (and g++) run the fallback case. chromium runs the Chromium case. wlrctl
+# runs the Review button-click and click-through cases on GTK3 and Chromium. A case
 # whose tools are missing is reported as skipped, never as passed. Firefox is not here:
 # it is a check for the user's laptop (GRAM-48).
 # The Correction assets must be installed as for scripts/check-privacy.sh; GRAM_PROOFBIRD_DIR
@@ -58,6 +59,8 @@ fail() {
     if [[ -n ${scratch:-} && -d $scratch ]]; then
         {
             echo '--- gram.log ---'; tail -n 30 "$scratch/gram.log"
+            echo '--- clicks ---'; cat "$scratch/clicks"
+            echo '--- layers ---'; ps_hyprctl -j layers
             echo '--- keys ---'; cat "$scratch/keys"
             echo '--- addon-bus ---'; tail -n 45 "$scratch/addon-bus"
         } >&2 2>/dev/null || true
@@ -121,15 +124,37 @@ accepted_both='We were waiting. Fix the quick fox.'
 build_gtk3() {
     command -v cc >/dev/null && pkg-config --exists gtk+-3.0 || return 1
     cc -x c - -o "$scratch/fixture-gtk3" $(pkg-config --cflags --libs gtk+-3.0) <<'C'
+#include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <glib-unix.h>
 #include <gtk/gtk.h>
-static FILE *texts, *keys;
+static FILE *texts, *keys, *clicks;
+static const char *state_path = NULL;
+static void write_state(GtkWidget *entry) {
+    if (!state_path) return;
+    FILE *f = fopen(state_path, "w");
+    if (!f) return;
+    gint sb = -1, se = -1;
+    gboolean has_sel = gtk_editable_get_selection_bounds(GTK_EDITABLE(entry), &sb, &se);
+    fprintf(f, "focus=%d pos=%d has_sel=%d sel=%d..%d\n",
+            gtk_widget_has_focus(entry) ? 1 : 0,
+            gtk_editable_get_position(GTK_EDITABLE(entry)),
+            has_sel ? 1 : 0, sb, se);
+    fclose(f);
+}
+static gboolean sigusr1_state(gpointer entry) {
+    write_state(GTK_WIDGET(entry));
+    return G_SOURCE_CONTINUE;
+}
 static void changed(GtkEditable *entry, gpointer unused) {
+    (void)unused;
     fprintf(texts, "%s\n", gtk_entry_get_text(GTK_ENTRY(entry)));
     fflush(texts);
+    write_state(GTK_WIDGET(entry));
 }
 static gboolean key_press(GtkWidget *window, GdkEventKey *event, gpointer unused) {
+    (void)window; (void)unused;
     const char *name = gdk_keyval_name(event->keyval);
     if (name && !strcmp(name, "Shift_L")) return FALSE;
     fprintf(keys, "%s%s%s\n", (event->state & GDK_CONTROL_MASK) ? "ctrl+" : "",
@@ -137,24 +162,65 @@ static gboolean key_press(GtkWidget *window, GdkEventKey *event, gpointer unused
     fflush(keys);
     return FALSE;
 }
+static gboolean key_release(GtkWidget *w, GdkEventKey *ev, gpointer entry) {
+    (void)w; (void)ev;
+    write_state(GTK_WIDGET(entry));
+    return FALSE;
+}
+static gboolean button_press(GtkWidget *window, GdkEventButton *ev, gpointer entry) {
+    (void)window; (void)entry;
+    if (clicks && ev->type == GDK_BUTTON_PRESS) {
+        fprintf(clicks, "CLICK x=%.0f y=%.0f\n", ev->x_root, ev->y_root);
+        fflush(clicks);
+    }
+    return TRUE;
+}
+static gboolean focus_in(GtkWidget *entry, GdkEventFocus *ev, gpointer unused) {
+    (void)ev; (void)unused;
+    write_state(entry);
+    return FALSE;
+}
+static gboolean focus_out(GtkWidget *entry, GdkEventFocus *ev, gpointer unused) {
+    (void)ev; (void)unused;
+    if (clicks) {
+        fprintf(clicks, "FOCUS_OUT\n");
+        fflush(clicks);
+    }
+    write_state(entry);
+    return FALSE;
+}
 int main(int argc, char **argv) {
     texts = fopen(argv[1], "w");
     keys = fopen(argv[2], "w");
+    clicks = argc > 4 ? fopen(argv[4], "w") : NULL;
+    state_path = argc > 5 ? argv[5] : NULL;
     gtk_init(&argc, &argv);
     GtkWidget *window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     gtk_window_set_title(GTK_WINDOW(window), "gram review fixture");
-    gtk_window_set_default_size(GTK_WINDOW(window), 640, 240);
+    gtk_window_set_default_size(GTK_WINDOW(window), 640, 320);
+    gtk_widget_add_events(window, GDK_BUTTON_PRESS_MASK);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     GtkWidget *entry = gtk_entry_new();
-    gtk_widget_set_valign(entry, GTK_ALIGN_CENTER);
+    gtk_widget_set_margin_top(entry, 40);
     gtk_entry_set_text(GTK_ENTRY(entry), argv[3]);
     fprintf(texts, "%s\n", gtk_entry_get_text(GTK_ENTRY(entry)));
     fflush(texts);
+    GtkWidget *pad = gtk_label_new("");
+    gtk_widget_set_size_request(pad, 600, 220);
+    gtk_box_pack_start(GTK_BOX(box), entry, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(box), pad, TRUE, TRUE, 0);
+    gtk_container_add(GTK_CONTAINER(window), box);
     g_signal_connect(entry, "changed", G_CALLBACK(changed), NULL);
+    g_signal_connect(entry, "focus-in-event", G_CALLBACK(focus_in), NULL);
+    g_signal_connect(entry, "focus-out-event", G_CALLBACK(focus_out), NULL);
     g_signal_connect(window, "key-press-event", G_CALLBACK(key_press), NULL);
-    gtk_container_add(GTK_CONTAINER(window), entry);
+    g_signal_connect(window, "key-release-event", G_CALLBACK(key_release), entry);
+    g_signal_connect(window, "button-press-event", G_CALLBACK(button_press), entry);
     g_signal_connect(window, "destroy", G_CALLBACK(gtk_main_quit), NULL);
+    g_unix_signal_add(SIGUSR1, sigusr1_state, entry);
     gtk_widget_show_all(window);
     gtk_widget_grab_focus(entry);
+    write_state(entry);
     gtk_main();
     return 0;
 }
@@ -213,22 +279,28 @@ CPP
 }
 
 # A page whose textarea mirrors its state into the window title, which the compositor reports:
-# "K:<keys the page got, comma separated>|F:<1 when the textarea has focus>|T:<the text>".
+# "K:<keys>|F:<1 when focused>|C:<pointerdown count>|S:<selStart..selEnd>|T:<the text>".
 # This is the only evidence from the browser: no file, no extra tools.
 make_chromium_page() {
     cat > "$scratch/editor.html" <<'HTML'
-<!doctype html><meta charset="utf-8"><title>K:|F:0|T:</title>
-<textarea id="t" rows="6" cols="60" autofocus></textarea>
+<!doctype html><meta charset="utf-8"><title>K:|F:0|C:0|S:0..0|T:</title>
+<style>html, body { margin: 0; min-height: 100vh; }</style>
+<textarea id="t" rows="4" cols="60" autofocus style="margin:24px"></textarea>
 <script>
 const t = document.getElementById('t');
 t.value = decodeURIComponent(location.hash.slice(1));
 const keys = [];
+let clicks = 0;
 const publish = () => {
-  document.title = 'K:' + keys.join(',') + '|F:' + (document.activeElement === t ? 1 : 0) + '|T:' + t.value;
+  document.title = 'K:' + keys.join(',') + '|F:' + (document.activeElement === t ? 1 : 0) +
+    '|C:' + clicks + '|S:' + t.selectionStart + '..' + t.selectionEnd + '|T:' + t.value;
 };
+document.addEventListener('pointerdown', () => { clicks++; publish(); });
 t.addEventListener('input', publish);
 t.addEventListener('focus', publish);
 t.addEventListener('blur', publish);
+t.addEventListener('select', publish);
+t.addEventListener('keyup', publish);
 t.addEventListener('keydown', e => {
   if (e.key !== 'Shift') keys.push((e.ctrlKey ? 'ctrl+' : '') + (e.shiftKey ? 'shift+' : '') + e.key);
   publish();
@@ -251,9 +323,12 @@ close_fixture() {
 open_fixture() {
     kind=$1
     close_fixture
-    : >"$scratch/texts"; : >"$scratch/keys"
+    : >"$scratch/texts"; : >"$scratch/keys"; : >"$scratch/clicks"; : >"$scratch/gtk_state"
     case $kind in
-        gtk3) ps_spawn "$scratch/fixture-gtk3" "$scratch/texts" "$scratch/keys" "$original" ;;
+        gtk3)
+            ps_spawn "$scratch/fixture-gtk3" "$scratch/texts" "$scratch/keys" "$original" \
+                "$scratch/clicks" "$scratch/gtk_state"
+            ;;
         qt5)
             ps_spawn env QT_QPA_PLATFORM=wayland "$scratch/fixture-qt5" \
                 "$scratch/texts" "$scratch/keys" "$original"
@@ -276,10 +351,10 @@ open_fixture() {
     if [[ $kind == chromium ]]; then
         # The window has focus; the textarea inside the page must too, or keys go nowhere.
         for attempt in {1..100}; do
-            [[ $(page_title) == K:*'|F:1|T:'* ]] && break
+            [[ $(page_title) == K:*'|F:1|'* ]] && break
             sleep 0.1
         done
-        [[ $(page_title) == K:*'|F:1|T:'* ]] || fail 'The Chromium textarea never took focus.'
+        [[ $(page_title) == K:*'|F:1|'* ]] || fail 'The Chromium textarea never took focus.'
     fi
     sleep 1
     # fcitx5 must have the field's input context before keys can be caught, except in the Qt5
@@ -352,7 +427,7 @@ window_focused() {
 }
 field_text() {
     if [[ $kind == chromium ]]; then
-        page_title | sed -E 's/^K:[^|]*\|F:[01]\|T://'
+        page_title | sed -E 's/^K:[^|]*\|F:[01]\|C:[0-9]+\|S:[0-9]+\.\.[0-9]+\|T://'
     else
         tail -n 1 "$scratch/texts"
     fi
@@ -401,7 +476,7 @@ app_got_key() {
 focus_stays() {
     window_focused || fail 'Focus left the window.'
     if [[ $kind == chromium ]]; then
-        [[ $(page_title) == *'|F:1|T:'* ]] || fail 'Focus left the Chromium textarea.'
+        [[ $(page_title) == *'|F:1|'* ]] || fail 'Focus left the Chromium textarea.'
     fi
 }
 # The daemon prints "capture: held [..]" only once the add-on has armed those keys.
@@ -526,11 +601,188 @@ fallback_case() { # Qt5: no key catching, so Super+. accepts and Super+Shift+. s
     close_fixture
 }
 
+pointer_ready=0
+setup_pointer() {
+    (( pointer_ready )) && return 0
+    command -v cc >/dev/null && command -v wlrctl >/dev/null || return 1
+    cc -x c - -o "$scratch/hold-pointer" -lwayland-client <<'C'
+#include <string.h>
+#include <wayland-client.h>
+static const struct wl_interface zwlr_vp_iface = { "zwlr_virtual_pointer_v1", 2, 0, NULL, 0, NULL };
+static const struct wl_interface *create_types[] = { &wl_seat_interface, &zwlr_vp_iface };
+static const struct wl_message mgr_requests[] = { { "create_virtual_pointer", "?on", create_types } };
+static const struct wl_interface zwlr_vp_mgr_iface = { "zwlr_virtual_pointer_manager_v1", 2, 1, mgr_requests, 0, NULL };
+static struct wl_proxy *mgr = NULL;
+static void reg_global(void *d, struct wl_registry *r, uint32_t id, const char *iface, uint32_t ver) {
+    (void)d;
+    if (strcmp(iface, zwlr_vp_mgr_iface.name) == 0)
+        mgr = wl_registry_bind(r, id, &zwlr_vp_mgr_iface, ver < 2 ? ver : 2);
+}
+static void reg_remove(void *d, struct wl_registry *r, uint32_t id) { (void)d; (void)r; (void)id; }
+static const struct wl_registry_listener reg_listener = { reg_global, reg_remove };
+int main(void) {
+    struct wl_display *dpy = wl_display_connect(NULL);
+    if (!dpy) return 1;
+    struct wl_registry *reg = wl_display_get_registry(dpy);
+    wl_registry_add_listener(reg, &reg_listener, NULL);
+    wl_display_roundtrip(dpy);
+    if (!mgr) return 2;
+    struct wl_proxy *vp = wl_proxy_marshal_flags(mgr, 0, &zwlr_vp_iface, wl_proxy_get_version(mgr), 0, NULL, NULL);
+    if (!vp) return 3;
+    wl_display_roundtrip(dpy);
+    while (wl_display_dispatch(dpy) != -1) {}
+    return 0;
+}
+C
+    ps_spawn "$scratch/hold-pointer"
+    sleep 0.2
+    pointer_ready=1
+}
+
+click_at() {
+    local cx=$1 cy=$2
+    ps_hyprctl dispatch "hl.dsp.cursor.move({ x = $cx, y = $cy })" >/dev/null
+    wlrctl pointer move 1 0
+    wlrctl pointer move -1 0
+    sleep 0.05
+    wlrctl pointer click
+    sleep 0.25
+}
+
+double_click_at() {
+    local cx=$1 cy=$2
+    ps_hyprctl dispatch "hl.dsp.cursor.move({ x = $cx, y = $cy })" >/dev/null
+    wlrctl pointer move 1 0
+    wlrctl pointer move -1 0
+    sleep 0.05
+    wlrctl pointer click
+    wlrctl pointer click
+    sleep 0.25
+}
+
+app_clicks() {
+    if [[ $kind == chromium ]]; then
+        page_title | sed -E 's/^K:[^|]*\|F:[01]\|C:([0-9]+)\|S:.*$/\1/'
+    else
+        local count
+        count=$(rg -c '^CLICK ' "$scratch/clicks" || true)
+        echo "${count:-0}"
+    fi
+}
+
+sel_state() {
+    if [[ $kind == chromium ]]; then
+        page_title | sed -E 's/^K:[^|]*\|F:[01]\|C:[0-9]+\|S:([0-9]+\.\.[0-9]+)\|T:.*$/\1/'
+    else
+        kill -USR1 "$fixture_pid"
+        sleep 0.05
+        rg -o 'sel=[-0-9]+\.\.[-0-9]+' "$scratch/gtk_state" | tail -n 1 | sed 's/^sel=//'
+    fi
+}
+
+# Wait until gram logs 3 review-hit-regions after line $1 and print global click centers:
+# accept_x accept_y skip_x skip_y close_x close_y card_nonhit_x card_nonhit_y
+review_click_coords() {
+    local since=$1 layers line regions
+    for _ in {1..100}; do
+        line=$(tail -n +"$((since + 1))" "$scratch/gram.log" | rg -F 'review-hit-regions: ' | tail -n 1 || true)
+        if [[ -n $line ]]; then
+            regions=${line#*review-hit-regions: }
+            layers=$(ps_hyprctl -j layers)
+            python3 - "$regions" "$layers" <<'PY' && return 0
+import json, sys
+rects = json.loads(sys.argv[1])
+layers = json.loads(sys.argv[2])
+if len(rects) != 3 or any((y1 - y0) < 24.0 for _x0, y0, _x1, y1 in rects):
+    sys.exit(1)
+lx, ly = 0.0, 0.0
+for mon in layers.values():
+    for level in mon.get('levels', {}).values():
+        for layer in level:
+            if layer.get('namespace') == 'gram-status':
+                lx, ly = float(layer['x']), float(layer['y'])
+pts = []
+for x0, y0, x1, y1 in rects:
+    pts.append(str(round(lx + (x0 + x1) / 2.0)))
+    pts.append(str(round(ly + (y0 + y1) / 2.0)))
+# Non-button header/body point inside the card (centered horizontally, 45 px above buttons).
+pts.append(str(round(lx + rects[0][0] + 180.0)))
+pts.append(str(round(ly + rects[0][1] - 45.0)))
+print(' '.join(pts))
+PY
+        fi
+        sleep 0.05
+    done
+    fail "gram never logged 3 review-hit-regions for $kind click test."
+}
+
+click_case() { # click_case KIND: click Accept, Skip, Close, double-click, and click-through
+    local kind=$1
+    setup_pointer || { skip "$kind click: needs cc and wlrctl"; return 0; }
+    open_fixture "$kind"
+    focus_stays
+    keys -M ctrl -k a -m ctrl
+    local before_sel log_since
+    before_sel=$(sel_state)
+    [[ $before_sel != '0..0' && $before_sel != '-1..-1' ]] || fail "Failed to set initial selection in $kind: $before_sel"
+
+    # 1. Click Skip: advances to 2/2 while keeping text, focus, caret, and selection intact.
+    log_since=$(wc -l < "$scratch/gram.log")
+    await 'Review 1/2' card review
+    read -r ax ay sx sy cx cy hx hy < <(review_click_coords "$log_since")
+    await 'Review 2/2' card click_at "$sx" "$sy"
+    [[ $(field_text) == "$original" ]] || fail "Clicking Skip changed the $kind field."
+    [[ $(app_clicks) == 0 ]] || fail "Clicking Skip leaked to the $kind app."
+    [[ $(sel_state) == "$before_sel" ]] || fail "Clicking Skip changed $kind selection ($before_sel -> $(sel_state))."
+    [[ $kind != gtk3 ]] || ! rg -q '^FOCUS_OUT' "$scratch/clicks" || fail 'GTK3 entry lost focus on Skip click.'
+    focus_stays
+    ok "$kind: clicking Skip kept text, focus, caret, and selection"
+
+    # 2. Click Close: stops Review without leaking to app, then clears button input region at once.
+    click_at "$cx" "$cy"
+    sleep 0.3
+    [[ $(field_text) == "$original" ]] || fail "Clicking Close changed the $kind field."
+    [[ $(app_clicks) == 0 ]] || fail "Clicking Close leaked to the $kind app."
+    [[ $(sel_state) == "$before_sel" ]] || fail "Clicking Close changed $kind selection ($before_sel -> $(sel_state))."
+    focus_stays
+    # Clicking where Accept was now falls straight through to the app.
+    click_at "$ax" "$ay"
+    (( $(app_clicks) > 0 )) || fail "Button input region remained active after Close in $kind."
+    ok "$kind: clicking Close stopped Review and cleared overlay input immediately"
+
+    # 3. Double-clicking Accept only accepts card 1, leaving card 2 open; non-hit card area passes through.
+    open_fixture "$kind"
+    log_since=$(wc -l < "$scratch/gram.log")
+    await 'Review 1/2' card review
+    read -r ax ay sx sy cx cy hx hy < <(review_click_coords "$log_since")
+    local shown2
+    shown2=$(surface_count 'Review 2/2')
+    double_click_at "$ax" "$ay"
+    wait_for_surface 'Review 2/2' "$shown2"
+    wait_for_text "$accepted_first"
+    sleep 0.4
+    [[ $(field_text) == "$accepted_first" ]] || fail "Double-clicking Accept answered card 2 in $kind: $(field_text)"
+    focus_stays
+    local clicks_before
+    clicks_before=$(app_clicks)
+    click_at "$hx" "$hy"
+    (( $(app_clicks) > clicks_before )) || fail "Click on non-button Review card area did not reach $kind app."
+    [[ $(field_text) == "$accepted_first" ]] || fail "Non-button card click altered Review state in $kind."
+    ok "$kind: double-click only accepted 1/2 and non-button card area stayed click-through"
+
+    close_fixture
+}
+
 cases=${GRAM_CHECK_CASES:-gtk3 qt5 chromium}
 for name in $cases; do
     case $name in
         gtk3)
-            if build_gtk3; then caught_case gtk3; else skip 'gtk3: needs cc and the GTK3 headers'; fi
+            if build_gtk3; then
+                caught_case gtk3
+                click_case gtk3
+            else
+                skip 'gtk3: needs cc and the GTK3 headers'
+            fi
             ;;
         qt5)
             if build_qt5; then fallback_case; else skip 'qt5: needs g++ and the Qt5 widgets headers'; fi
@@ -539,6 +791,7 @@ for name in $cases; do
             if command -v chromium >/dev/null; then
                 make_chromium_page
                 caught_case chromium
+                click_case chromium
             else
                 skip 'chromium: not installed'
             fi

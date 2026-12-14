@@ -12,7 +12,7 @@ The backdrop stands for the app window. An imagined one-line field sits at x 60,
 | ID | Rule |
 | --- | --- |
 | `orb-disc` | The orb is a luminous pixel orb with a soft halo and no hard dark box or dark disc on a white backdrop. On black, the orb and its halo stay clearly visible. |
-| `readable` | The text in the capsule, the change list, the Review card and the Rewrite card's tone picker is readable on white, black and busy backdrops, and in high contrast: dark enough on light chips, light enough on dark glass/cards, and not faint. |
+| `readable` | The text in the capsule, the change list, the Review card (including its Accept, Skip, and Close buttons and their shortcuts) and the Rewrite card's tone picker is readable on white, black and busy backdrops, and in high contrast: dark enough on light chips and the Accept button, light enough on dark glass/cards and secondary buttons, and not faint. |
 | `text-contrast` | Measured on rendered pixels over white, black and the busy backdrop, in light, dark and high contrast, every pop-up text region has a WCAG contrast ratio of at least 4.5:1. |
 | `covers-line` | No surface covers the line being typed (x 60–460, y 60–92). Any field-facing shadow cut stays at or below 2% alpha. |
 | `inside` | Every surface and its shadow stay fully inside the backdrop. Nothing is cut off at an edge. High contrast adds no outer shadow. |

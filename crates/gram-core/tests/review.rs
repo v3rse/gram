@@ -1566,7 +1566,11 @@ fn double_clicking_a_review_button_never_answers_the_next_card() {
             action: ReviewAction::Accept,
         });
         assert_eq!(ctl.text(), "the dog is runing and the cat sleeep");
-        assert_eq!(ctl.card().index, 1, "double click must not skip/accept card 2");
+        assert_eq!(
+            ctl.card().index,
+            1,
+            "double click must not skip/accept card 2"
+        );
 
         // Even after card 2 is drawn, a stale click carrying card 1's identity is ignored.
         ctl.draw();

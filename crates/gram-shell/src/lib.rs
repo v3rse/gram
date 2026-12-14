@@ -147,7 +147,7 @@ pub fn run(start: impl FnOnce(Shell) + 'static) {
                         ..Default::default()
                     })
                     .poll(animate)
-                    .compositor(DrawRenderer),
+                    .compositor(DrawRenderer::default()),
                 Visual {
                     reduced_motion: platform::prefers_reduced_motion(),
                     high_contrast: high_contrast.load(Ordering::Relaxed),
@@ -242,10 +242,7 @@ impl Shell {
     }
 
     /// Call `callback` when a Review card's Accept, Skip, or Close button is clicked.
-    pub fn on_review_action(
-        &self,
-        callback: impl Fn(SurfaceFrame, ReviewAction) + Send + 'static,
-    ) {
+    pub fn on_review_action(&self, callback: impl Fn(SurfaceFrame, ReviewAction) + Send + 'static) {
         self.overlay.update_if(move |visual, _| {
             visual.on_review_action = Some(Box::new(callback));
             false
@@ -867,7 +864,10 @@ enum Pace {
 
 /// Tells the core when a Review card or a Rewrite page has reached the screen. The core
 /// answers keys only for what was drawn, so no key lands on a card the user cannot see yet.
-struct DrawRenderer;
+#[derive(Default)]
+struct DrawRenderer {
+    last_traced_regions: Vec<[f32; 4]>,
+}
 
 impl Visual {
     /// Refresh macOS screen work areas, reduced motion, and high contrast on the UI thread.
@@ -939,6 +939,17 @@ impl Visual {
 impl Compositor<Visual> for DrawRenderer {
     fn render(&mut self, frame: &mut Frame<'_, Visual>) {
         frame.draw_ui();
+        if matches!(frame.rt.state.mode, Mode::Review(_))
+            && std::env::var_os("GRAM_TRACE_SURFACES").is_some()
+        {
+            let regions = frame.rt.hit_regions();
+            if !regions.is_empty() && regions != self.last_traced_regions.as_slice() {
+                self.last_traced_regions = regions.to_vec();
+                eprintln!("review-hit-regions: {regions:?}");
+            }
+        } else if !self.last_traced_regions.is_empty() {
+            self.last_traced_regions.clear();
+        }
         let Some(drawn) = frame.rt.state.unreported() else {
             return;
         };
@@ -1017,10 +1028,20 @@ impl Visual {
         false
     }
 
+    fn sync_input(&self) {
+        if let Some(overlay) = self.overlay.upgrade() {
+            overlay.set_input(overlay_input_for(&self.mode));
+        }
+    }
+
     fn set_mode(&mut self, mode: Mode) {
+        let old_input = overlay_input_for(&self.mode);
         let updating_rewrite =
             matches!(self.mode, Mode::Rewrite(..)) && matches!(mode, Mode::Rewrite(..));
         self.mode = mode;
+        if overlay_input_for(&self.mode) != old_input {
+            self.sync_input();
+        }
         if updating_rewrite {
             return;
         }
@@ -1040,7 +1061,9 @@ impl Visual {
     /// Take the visible surface away. Returns when to wake next, or `None` if nothing
     /// was on screen.
     fn leave(&mut self) -> Option<Duration> {
-        if let Some(overlay) = self.overlay.upgrade() {
+        if matches!(self.mode, Mode::Review(_))
+            && let Some(overlay) = self.overlay.upgrade()
+        {
             overlay.set_input(OverlayInput::None);
         }
         let has_orb = self.layout.as_ref().is_some_and(|l| l.orb.is_some());
@@ -1642,9 +1665,7 @@ fn review_card(
         .child(review_button(
             "review-close",
             "Close",
-            show_keys
-                .then_some(face.stop_key.as_deref())
-                .flatten(),
+            show_keys.then_some(face.stop_key.as_deref()).flatten(),
             false,
             high_contrast,
             interactive,
@@ -1692,15 +1713,15 @@ fn review_button_palette(primary: bool, high_contrast: bool) -> ReviewButtonPale
         (true, true) => ReviewButtonPalette {
             fill: rgb(219, 236, 255, 1.0),
             hover: rgb(255, 255, 255, 0.55),
-            press: rgb(20, 38, 72, 0.28),
+            press: rgb(20, 38, 72, 0.16),
             border: Some((1.0, rgb(255, 255, 255, 1.0))),
-            label_ink: rgb(17, 21, 29, 1.0),
-            key_ink: rgb(17, 21, 29, 1.0),
+            label_ink: rgb(8, 12, 18, 1.0),
+            key_ink: rgb(8, 12, 18, 1.0),
         },
         (false, false) => ReviewButtonPalette {
             fill: rgb(255, 255, 255, 0.0),
             hover: rgb(179, 199, 230, 0.14),
-            press: rgb(8, 12, 20, 0.48),
+            press: rgb(6, 9, 16, 0.72),
             border: None,
             label_ink: primary_ink(false),
             key_ink: rgb(222, 228, 238, 1.0),
@@ -3182,7 +3203,10 @@ mod tests {
                 before: String::new(),
                 after: " dog".into(),
             },
-            marks: vec![gram_core::ReviewMark::Pending, gram_core::ReviewMark::Pending],
+            marks: vec![
+                gram_core::ReviewMark::Pending,
+                gram_core::ReviewMark::Pending,
+            ],
             rect: rect(80.0, 120.0, 380.0, REVIEW_CARD_HEIGHT),
             keys,
         };
@@ -3244,7 +3268,10 @@ mod tests {
                 before: String::new(),
                 after: " dog".into(),
             },
-            marks: vec![gram_core::ReviewMark::Pending, gram_core::ReviewMark::Pending],
+            marks: vec![
+                gram_core::ReviewMark::Pending,
+                gram_core::ReviewMark::Pending,
+            ],
             rect: placement.review_rect().unwrap(),
             keys: gram_core::ReviewKeys {
                 accept: "Enter".into(),
