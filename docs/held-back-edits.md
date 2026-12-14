@@ -1,12 +1,38 @@
 # Holding back unwanted edits from the local model
 
-Issue [#197](https://github.com/v3rse/gram/issues/197) asks whether simple rules can stop the
-local model's unwanted edits without losing its good ones. This is a bounded experiment. It may
-end with nothing to ship.
+Issue [#197](https://github.com/v3rse/gram/issues/197) asked whether simple rules can stop the
+local model's unwanted edits without losing its good ones. They nearly can. **Nothing from this
+experiment is built**, because the rules missed one part of a target that was written down first.
+
+The code is on the branch `t3/hold-back-model-edits-experiment` at `b7be275`.
+
+## Conclusion
+
+On the `dev` split, with Gemma 4 E2B:
+
+| | Unfiltered | With the rules | Target | |
+| --- | ---: | ---: | ---: | --- |
+| Clean controls changed | 15 of 150 | 2 | 5 or fewer | met |
+| Extra edits, words and punctuation together | 120 | 42 | 40 or fewer | **missed by 2** |
+| Wanted word edits found | 151 | 150 | 129 or more | met |
+| Exact items | 53 | 76 | 54 or more | met |
+| Fixes of a missing or wrong apostrophe | 21 | 21 | the same | met |
+| Sentences where a rule adds or drops a "not" | | 0 | none | met |
+
+- **The rule for punctuation does most of the work.** Alone, it takes the extra edits from 120
+  to 48 and the exact items from 53 to 75. It loses no wanted word edit.
+- **The shipped model does well too.** Qwen3.5-0.8B meets every condition that was set for it.
+- **What is left is mostly not noise.** 18 of the 42 remaining extra edits are good fixes that the
+  references do not have. See [Extra edits by kind](#extra-edits-by-kind).
+- **`sealed` has not been run.** The numbers here are from the data that the rules were written on.
+
+The target stays as it was written. To use these rules, first decide on a new target, then run
+`sealed` once on the code as it is.
 
 ## Target
 
 Written on 2026-12-14, before any rule was written and before any answer of the model was read.
+This section and the next one have not changed since.
 
 The base is one run of Gemma 4 E2B on the `dev` split of the
 [human-written set](correction-benchmark.md#human-written-evaluation-set-17), 155 items with
@@ -39,3 +65,158 @@ without them, and it must keep at least 85% of the wanted word edits it finds.
   sentence.
 - The maintainer runs the `sealed` split once, on the reviewed commit.
 - If no set of rules meets the target, only this page is merged.
+
+## The rules
+
+The shared diff (`diff_llm_corrections`) says which edits are safe to make. The rules run after
+it and decide which of those gram applies on its own. An edit can be held back in part: from
+"we leave tommorow" to "We leave tomorrow." the word goes through and the full stop does not.
+
+| Rule | Holds back | Still goes through | Why it should hold for other text | Needs English |
+| --- | --- | --- | --- | --- |
+| 1. Punctuation | An edit that changes only punctuation, such as a comma, a hyphen or three dots made one | `dont` to `don't`, `it's` to `its`, a missing space, a joined or split word | Writers differ on commas and stops. A model has one habit and applies it to every sentence. | No |
+| 2. Casual word | `gonna` to `going to`, `kinda` to `rather` | `gona` to `gonna` | The writer chose the tone. | A list of 25 words |
+| 3. Dropped word | A word that says something disappears | `the the` to `the`, `discuss about` to `discuss`, a word that moved | Taking out "honestly" takes out something the writer said. | A list of grammar words, which may be dropped |
+| 4. Other word | A word gives way to an unrelated one, such as `awful` to `terrible` | Typos, word forms, `went` to `gone`, `in` to `at` | A fix keeps most letters of a word. A synonym does not. | Irregular verbs, and small words that people mix up |
+
+Three things keep the result in one piece:
+
+- If a full stop is held back, the capital after it is too. "fine thanks" never becomes "fine
+  Thanks".
+- If a word is held back by rule 4, so is the article or verb that the model changed to suit its
+  own word. "A nice idea" never becomes "an nice idea".
+- Rules 2 to 4 leave alone any change that holds a "not", and any word that moved. These can
+  belong to a change elsewhere in the sentence.
+
+In another language, rule 1 works as it is. Rules 3 and 4 work without word lists, but they then
+hold back more, because every word counts as one that says something.
+
+## Each rule on its own and together
+
+Both `dev` files together, 155 items with errors and 150 controls. Every row uses the same saved
+answers of Gemma 4 E2B. Word and punctuation edits are matched / missed / extra.
+
+| Rules | Exact | Partial | Missed | Wrong | Word edits | Punctuation edits | Extra, both | Controls changed |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| None | 53 | 12 | 22 | 68 | 151 / 65 / 49 | 9 / 8 / 71 | 120 | 15 |
+| 1 | 75 | 16 | 26 | 38 | 151 / 65 / 47 | 2 / 15 / 1 | 48 | 6 |
+| 2 | 53 | 12 | 22 | 68 | 151 / 65 / 49 | 9 / 8 / 71 | 120 | 12 |
+| 3 | 52 | 12 | 23 | 68 | 150 / 66 / 48 | 9 / 8 / 71 | 119 | 14 |
+| 4 | 54 | 12 | 22 | 67 | 151 / 65 / 44 | 9 / 8 / 70 | 114 | 14 |
+| 1, 2 | 75 | 16 | 26 | 38 | 151 / 65 / 47 | 2 / 15 / 1 | 48 | 3 |
+| 1, 2, 3 | 75 | 16 | 27 | 37 | 150 / 66 / 46 | 2 / 15 / 1 | 47 | 2 |
+| 1, 2, 4 | 76 | 16 | 26 | 37 | 151 / 65 / 42 | 2 / 15 / 1 | 43 | 3 |
+| **1, 2, 3, 4** | **76** | **16** | **27** | **36** | **150 / 66 / 41** | **2 / 15 / 1** | **42** | **2** |
+
+What each rule costs:
+
+- **Rule 1** loses 7 of the 9 wanted punctuation edits that the model finds. It also holds back 10
+  good punctuation edits that the references do not have, such as a full stop between two
+  sentences. With this rule, gram would no longer fix punctuation with the local model.
+- **Rule 2** loses nothing here. All 3 edits it held back were in clean controls.
+- **Rule 3** loses 1 wanted edit and stops 1 extra edit and 1 changed control. That is too few to
+  judge it.
+- **Rule 4** loses nothing with Gemma.
+
+Qwen loses 3 wanted word edits: 1 by rule 3, 1 by rule 4, and 1 only in the count, because another
+reference became the closest one.
+
+The 95 held-back edits, controls included: 85 by rule 1, 3 by rule 2, 3 by rule 3 and 4 by rule 4.
+They are counted one by one, so that gram could later offer them in Review.
+
+## Both models
+
+The shipped model ran once, after the rules were final. No rule was tuned on it.
+
+| | Gemma 4 E2B unfiltered | Gemma 4 E2B filtered | Qwen3.5-0.8B unfiltered | Qwen3.5-0.8B filtered |
+| --- | ---: | ---: | ---: | ---: |
+| Exact items | 53 | 76 | 52 | 57 |
+| Wrong items | 68 | 36 | 39 | 25 |
+| Wanted word edits found | 151 | 150 | 101 | 98 (97%) |
+| Wanted punctuation edits found | 9 | 2 | 3 | 0 |
+| Extra word edits | 49 | 41 | 46 | 38 |
+| Extra punctuation edits | 71 | 1 | 25 | 0 |
+| Clean controls changed | 15 | 2 | 5 | 2 |
+| Apostrophe fixes | 21 | 21 | 10 | 10 |
+| Edits held back (rules 1, 2, 3, 4) | | 85, 3, 3, 4 | | 32, 0, 2, 7 |
+
+By file, filtered against unfiltered. With Qwen, the gain in exact items is in the open sources
+only:
+
+| | Exact, open (90) | Exact, non-commercial (65) | Extra, open | Extra, non-commercial |
+| --- | ---: | ---: | ---: | ---: |
+| Gemma 4 E2B | 32 to 55 | 21 to 21 | 90 to 22 | 30 to 20 |
+| Qwen3.5-0.8B | 35 to 42 | 17 to 15 | 58 to 28 | 13 to 10 |
+
+The 163 items made from the repository's own fixtures, which AI wrote, move little. Gemma stays at
+93 of 98 exact and its changed controls go from 2 to 0 of 65. Qwen goes from 67 to 66 exact and
+from 1 to 0 controls.
+
+## Extra edits by kind
+
+All 120 extra edits that Gemma makes in the 155 items with errors, and the 20 edits it makes in
+controls. The last columns are a judgement by one reader, the author of the rules.
+
+| Kind | In items with errors | In controls | Good, not in the reference | Left after the rules |
+| --- | ---: | ---: | ---: | ---: |
+| Punctuation only | 71 | 11 | 10 | 1 |
+| Joined or split word | 4 | 0 | 4 | 4 |
+| Added word | 15 | 3 | 7 | 14 |
+| Dropped word | 7 | 2 | 1 | 4 |
+| Changed word, casual forms included | 23 | 4 | 6 | 19 |
+| **Total** | **120** | **20** | **28** | **42** |
+
+An extra edit counts as good if the text was wrong at that place by standard written English, the
+edit repairs it, and the meaning stays. A missing article is good. So is a full stop where a comma
+joins two sentences. A better-sounding word is not, and neither is a comma that a style guide would
+call optional. No label was changed.
+
+The scorer counts changed names only as case edits, which are a separate number. Gemma made 25 extra
+ones and 23 remain.
+
+There is no rule for added, joined or split words, because most of them were wanted or good.
+
+## The configured Provider
+
+The rules are wired to the local engine only. The text rules would work on any model's answer, and
+the unit tests do not depend on a model. But only the two local models were measured. A large hosted
+model may well place commas better, and someone who pays for one may want them. Each rule would need
+a run on that model first:
+
+| Rule | For a Provider |
+| --- | --- |
+| 1. Punctuation | Not without a measurement. This is the rule with the highest cost. |
+| 2. Casual word | Likely fits. The reason is about the writer, not the model. |
+| 3. Dropped word | Likely fits, with the same reason. Too few cases to say. |
+| 4. Other word | Not without a measurement. A better model makes more fixes that change a whole word. |
+
+Rewrite does not use this code.
+
+## Limits
+
+- **The non-commercial text was not fully blind.** Its sentences were read only after the rules were
+  final. But its totals, and the number of edits of each kind, were visible while the rules were
+  written.
+- **An early version of the rules reached exactly 40 extra edits.** It had faults: it could write
+  "gonna to see", or leave a capital behind. Invented sentences found these. Fixing them gave 43, and
+  one more fault found on the open sources gave 42. Holding back dropped grammar words as well would
+  probably get below 40. That was not done, because more of those edits were wanted than not.
+- One run, one prompt, 155 items with errors. Two edits are well within chance.
+- Rules 2, 3 and 4 act on very few edits here. Their reasons are stronger than their numbers.
+- Text speak is affected by rule 4: `u` to `you` is held back.
+- The prompt asks the model to correct punctuation, so the model does what it is told. A prompt that
+  does not ask for it might do part of the work of rule 1. That was not in scope and was not tested.
+
+## Reproduce
+
+On the experiment branch, `external_correction_benchmark` scores one set of answers twice, with and
+without the rules, and prints totals only. See
+[Run an external corpus](correction-benchmark.md#run-an-external-corpus) and
+[Reproducing target checks](correction-benchmark.md#reproducing-target-checks) for the variables.
+Without `GRAM_BENCH_MODEL` it runs the shipped model.
+
+`GRAM_BENCH_ANSWERS=/path/outside/the/repository.json` saves the model's answers, or replays them if
+the file exists. That file holds the corpus text. Do not set it for a `sealed` run.
+
+The tests for the rules are in `crates/gram-core/tests/llm_hold_back.rs` on that branch. Each rule has
+cases that it must leave alone.
