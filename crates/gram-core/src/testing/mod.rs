@@ -7,9 +7,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use futures::{FutureExt, StreamExt, channel::oneshot, future::BoxFuture, stream};
+use futures::{FutureExt, StreamExt, TryStreamExt, channel::oneshot, future::BoxFuture, stream};
 
-use crate::{Clock, Correction, CorrectionError, CorrectionStream, Corrector};
+use crate::{
+    Clock, Correction, CorrectionError, CorrectionPart, CorrectionStream, Corrector, PartStream,
+    logline::Flow,
+};
 
 pub use platform::{FakeField, FakePlatformAdapter, ScriptedSetupStep};
 
@@ -89,10 +92,15 @@ pub struct TimedCorrection {
     pub result: Result<Correction, CorrectionError>,
 }
 
+/// How long one part takes after the part before it, and what it gives.
+pub type TimedPart = (Duration, CorrectionPart);
+
 #[derive(Clone)]
 pub struct FakeCorrector {
     clock: FakeClock,
     steps: Arc<[TimedCorrection]>,
+    /// Answer in finished parts instead of `steps`.
+    parts: Option<Arc<[TimedPart]>>,
     requests: Arc<Mutex<Vec<CorrectionRequest>>>,
 }
 
@@ -120,7 +128,30 @@ impl FakeCorrector {
         Self {
             clock,
             steps: steps.into_iter().collect(),
+            parts: None,
             requests: Arc::default(),
+        }
+    }
+
+    /// Finish the passage in these parts on every request, as a Corrector that checks one
+    /// sentence at a time does.
+    pub fn in_parts(clock: FakeClock, parts: impl IntoIterator<Item = TimedPart>) -> Self {
+        Self {
+            parts: Some(parts.into_iter().collect()),
+            ..Self::scripted(clock, [])
+        }
+    }
+
+    fn record(&self, text: &str) -> RequestGuard<'_> {
+        let mut requests = self.requests.lock().unwrap();
+        requests.push(CorrectionRequest {
+            text: text.to_owned(),
+            cancelled: false,
+        });
+        RequestGuard {
+            requests: &self.requests,
+            index: requests.len() - 1,
+            finished: false,
         }
     }
 
@@ -132,20 +163,7 @@ impl FakeCorrector {
 
 impl Corrector for FakeCorrector {
     fn correct<'a>(&'a self, text: &'a str) -> CorrectionStream<'a> {
-        let index = {
-            let mut requests = self.requests.lock().unwrap();
-            let index = requests.len();
-            requests.push(CorrectionRequest {
-                text: text.to_owned(),
-                cancelled: false,
-            });
-            index
-        };
-        let request = RequestGuard {
-            requests: &self.requests,
-            index,
-            finished: false,
-        };
+        let request = self.record(text);
         stream::unfold(
             (self.steps.iter(), self.clock.now(), request),
             move |(mut steps, due, mut request)| async move {
@@ -163,6 +181,29 @@ impl Corrector for FakeCorrector {
             },
         )
         .boxed()
+    }
+
+    fn prepare(&self, text: String, _flow: Flow) -> crate::CorrectionRequest<'_> {
+        let parts: PartStream<'_> = match &self.parts {
+            None => stream::once(async move { self.correct(&text).try_collect().await }).boxed(),
+            Some(parts) => stream::unfold(
+                (parts.iter(), self.record(&text)),
+                move |(mut parts, mut request)| async move {
+                    let Some((after, part)) = parts.next() else {
+                        request.finished = true;
+                        drop(request);
+                        return None;
+                    };
+                    self.clock.sleep(*after).await;
+                    Some((part.clone(), (parts, request)))
+                },
+            )
+            .boxed(),
+        };
+        crate::CorrectionRequest {
+            source: self.source(),
+            parts,
+        }
     }
 }
 
@@ -182,7 +223,7 @@ impl Drop for RequestGuard<'_> {
 
 #[cfg(test)]
 mod tests {
-    use futures::{FutureExt, TryStreamExt, executor::block_on};
+    use futures::executor::block_on;
 
     use super::*;
 

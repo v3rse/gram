@@ -9,18 +9,18 @@ use std::{
 };
 
 use futures::{
-    FutureExt, Stream, StreamExt, TryStreamExt,
+    FutureExt, Stream, StreamExt,
     future::BoxFuture,
     stream::{self, BoxStream},
 };
 
 use crate::{
-    AppliedCorrection, CaughtKey, Clock, Correction, CorrectionEngine, CorrectionError,
-    CorrectionStream, Corrector, DownloadError, DownloadProgress, HotkeyOverrides, Invalidation,
-    Notice, PlatformAdapter, ReviewAction, ReviewKeys, RewriteError, RewriteStream, Rewriter,
-    SurfaceError, SurfaceFrame, SurfacePlacement, SurfaceState, Tone, Trigger, UpdateFeed,
-    UpdateReport,
+    CaughtKey, Clock, Correction, CorrectionEngine, CorrectionPart, Corrector, DownloadError,
+    DownloadProgress, HotkeyOverrides, Invalidation, Notice, PlatformAdapter, ReviewAction,
+    ReviewKeys, RewriteError, RewriteStream, Rewriter, SurfaceError, SurfaceFrame,
+    SurfacePlacement, SurfaceState, Tone, Trigger, UpdateFeed, UpdateReport,
     always_on::{AlwaysOn, AlwaysOnEvent, Checked, MoveOutcome, Pause},
+    correction_run::{Check, FixRun, Run, within_deadline},
     flow_log::FlowLog,
     focus::{Focused, focused_field},
     hotkey::hotkey_label,
@@ -38,8 +38,6 @@ use crate::{
 const UNDO_WINDOW: Duration = Duration::from_secs(4);
 /// How long Esc stays caught during a Fix check before gram renews the lease.
 const BUSY_ESCAPE_LEASE: Duration = Duration::from_secs(10);
-/// How long a Correction check may run before gram cancels it and releases keys.
-const CORRECTION_DEADLINE: Duration = Duration::from_secs(30);
 /// How long Esc stays caught before gram renews the lease. A download can outlast any one lease,
 /// but the lease must expire if the daemon hangs.
 const DOWNLOAD_LEASE: Duration = Duration::from_secs(2 * 60);
@@ -355,6 +353,13 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
             if let Poll::Ready(result) = flow.job.as_mut().poll(cx) {
                 return Poll::Ready(Some(Event::Job(result)));
             }
+            if let Some(check) = &mut flow.check {
+                return check
+                    .parts
+                    .as_mut()
+                    .poll_next(cx)
+                    .map(|part| Some(Event::Part(part)));
+            }
             if let Some(draft) = &mut flow.rewrite
                 && let Some(stream) = &mut draft.stream
             {
@@ -486,6 +491,13 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                     )
                     .await;
                 }
+                // The same keys pressed while that Review waits for its next sentence answer no
+                // card. They must not start a Fix of the whole field instead.
+                Event::Command(Command::Trigger(Trigger::Fix | Trigger::Review))
+                    if active
+                        .as_ref()
+                        .and_then(|flow| flow.check.as_ref())
+                        .is_some_and(Check::holds_triggers) => {}
                 // The keys answer a card only once the shell has drawn it.
                 Event::Command(Command::CaughtKey(
                     key @ (CaughtKey::Enter | CaughtKey::ShiftEnter),
@@ -576,6 +588,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                             log: flow_log,
                             job: prepare_field(&self.platform, self.config.clone(), flow_log)
                                 .boxed(),
+                            check: None,
                             review: None,
                             field: None,
                             lease: None,
@@ -599,7 +612,24 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                     }
                 }
                 Event::Command(Command::CaughtKey(CaughtKey::Escape)) => {
-                    cancel_active_flow(&mut active, &self.rewriter, &mut emit);
+                    // A Fix stopped halfway still says what it changed and offers its undo.
+                    if let Some(fix) = active
+                        .as_mut()
+                        .and_then(|flow| flow.check.as_mut())
+                        .and_then(Check::written_fix)
+                    {
+                        fix.interrupted = true;
+                        end_check(
+                            &mut active,
+                            &self.platform,
+                            &self.clock,
+                            &mut emit,
+                            &mut self.sounds,
+                        )
+                        .await;
+                    } else {
+                        cancel_active_flow(&mut active, &self.rewriter, &mut emit);
+                    }
                 }
                 Event::Command(Command::CaughtKey(CaughtKey::Enter))
                     if active.as_ref().is_some_and(|flow| {
@@ -713,8 +743,9 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                 // what holds focus before cancelling an active card, Rewrite, Undo,
                 // or lingering feedback.
                 Event::Command(Command::Invalidated(Invalidation::Focus))
-                    if active.as_ref().is_some_and(|flow| {
+                    if active.as_mut().is_some_and(|flow| {
                         flow.review.is_some()
+                            || flow.check.as_mut().and_then(Check::written_fix).is_some()
                             || flow.trigger == Trigger::Rewrite
                             || flow.undo.is_some()
                             || flow.lingering
@@ -992,6 +1023,18 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                         emit(moved);
                     }
                 }
+                Event::Part(part) => {
+                    take_part(
+                        &mut active,
+                        &self.platform,
+                        &self.clock,
+                        &self.config,
+                        part,
+                        &mut emit,
+                        &mut self.sounds,
+                    )
+                    .await;
+                }
                 Event::Rewrite(chunk) => {
                     let flow = active.as_mut().unwrap();
                     let draft = flow.rewrite.as_mut().unwrap();
@@ -1125,31 +1168,29 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                             emit(SurfaceState::Busy {
                                 placement: Some(placement),
                             });
-                            flow.job = prepare_review(
-                                &self.platform,
-                                &self.corrector,
-                                &self.clock,
-                                field,
-                                rect,
-                                self.config.hotkeys.clone(),
-                                flow.log,
-                            )
-                            .boxed();
+                            flow.job =
+                                read_passage(&self.platform, field, Some(rect), flow.log).boxed();
                         }
-                        Ok(JobResult::ReviewReady(review)) => {
-                            flow.busy_lease = None;
-                            flow.lease_renew = None;
-                            // The user may have moved on while the check ran.
-                            if !still_focused(&self.platform, &self.config, review.field()).await {
-                                active = None;
-                                emit(SurfaceState::Idle);
-                                continue;
-                            }
-                            flow.review = Some(review);
-                            if !show_review(flow, &self.platform, &self.clock, &mut emit).await {
-                                active = None;
-                                emit(SurfaceState::Idle);
-                            }
+                        Ok(JobResult::PassageRead {
+                            field,
+                            snapshot,
+                            passage,
+                            review_rect,
+                        }) => {
+                            let text = snapshot.text[passage.clone()].to_owned();
+                            let request = self.corrector.prepare(text, flow.trigger.into());
+                            let run = match review_rect {
+                                Some(rect) => {
+                                    let mut review =
+                                        ReviewSession::new(field, snapshot, passage, rect);
+                                    *review.hotkeys = self.config.hotkeys.clone();
+                                    Run::Review(Some(review))
+                                }
+                                None => Run::Fix(FixRun::new(field, snapshot, passage)),
+                            };
+                            let parts = within_deadline(request.parts, &self.clock);
+                            flow.check = Some(Check::new(parts, run));
+                            flow.job = futures::future::pending().boxed();
                         }
                         Ok(JobResult::FieldLocated {
                             field,
@@ -1209,14 +1250,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                             flow.shown = Some(state.clone());
                             emit(state);
                             self.sounds.play(Sound::Start);
-                            flow.job = prepare_edits(
-                                &self.platform,
-                                &self.corrector,
-                                &self.clock,
-                                field,
-                                flow.log,
-                            )
-                            .boxed();
+                            flow.job = read_passage(&self.platform, field, None, flow.log).boxed();
                         }
                         Ok(JobResult::RewriteReady { input, rect }) => {
                             let offer = self
@@ -1287,54 +1321,6 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                                 flow.job = lease_timer(&self.clock, deadline).boxed();
                             }
                         }
-                        Ok(JobResult::FixPrepared(write)) => {
-                            flow.busy_lease = None;
-                            flow.lease_renew = None;
-                            // Once the adapter starts a write, let it commit or recover
-                            // before processing another command.
-                            let partial = write.snapshot.truncated;
-                            let (changes, undo, interrupted) =
-                                match write.apply(&self.platform, flow.log).await {
-                                    Ok(applied) => applied,
-                                    Err(error) => {
-                                        let state = failure_state(
-                                            &self.platform,
-                                            flow.log,
-                                            Trigger::Fix,
-                                            SurfaceError::Platform(error),
-                                        )
-                                        .await;
-                                        finish(
-                                            &mut active,
-                                            &self.platform,
-                                            &self.clock,
-                                            state,
-                                            &mut emit,
-                                            &mut self.sounds,
-                                        )
-                                        .await;
-                                        continue;
-                                    }
-                                };
-                            let shown_at = self.clock.now();
-                            start_undo(flow, &self.platform, &self.clock, undo, shown_at);
-                            let card = flow
-                                .placement
-                                .and_then(|placement| placement.applied_card(changes.len()));
-                            let state = SurfaceState::Applied {
-                                changes,
-                                skipped: 0,
-                                shown_at,
-                                placement: flow.placement,
-                                card,
-                                partial,
-                                interrupted,
-                                undo_key: None,
-                            };
-                            flow.shown = Some(state.clone());
-                            emit(state);
-                            self.sounds.play(Sound::Done);
-                        }
                         Ok(JobResult::UndoExpired) => {
                             if flow.arming.is_some() {
                                 // The add-on may be intercepting while its answer is on
@@ -1385,6 +1371,8 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
 struct Flow<'a> {
     trigger: Trigger,
     log: FlowLog<'a>,
+    /// The check of a Fix or Review, until its last part arrived.
+    check: Option<Check<'a>>,
     review: Option<ReviewSession>,
     /// The field a Review prepares for, once located.
     field: Option<FieldId>,
@@ -1434,6 +1422,8 @@ enum Event {
     },
     LeaseRenew,
     Moved(Followed),
+    /// The next part of the passage was checked. `None` after the last one.
+    Part(Option<CorrectionPart>),
     Rewrite(Option<Result<String, RewriteError>>),
     Download(Option<Result<DownloadProgress, DownloadError>>),
 }
@@ -1446,8 +1436,14 @@ enum JobResult {
         placement: Option<SurfacePlacement>,
         field_hidden: bool,
     },
-    FixPrepared(FixWrite),
-    ReviewReady(ReviewSession),
+    /// The text to check: the selection, else the whole field.
+    PassageRead {
+        field: FieldId,
+        snapshot: TextSnapshot,
+        passage: Range<usize>,
+        /// Where the Review card goes. `None` for a Fix.
+        review_rect: Option<ScreenRect>,
+    },
     RewriteReady {
         input: RewriteInput,
         rect: ScreenRect,
@@ -1465,6 +1461,7 @@ fn resting_flow<'a>(trigger: Trigger, log: FlowLog<'a>) -> Flow<'a> {
     Flow {
         trigger,
         log,
+        check: None,
         review: None,
         field: None,
         lease: None,
@@ -1561,6 +1558,7 @@ async fn finish<'a>(
         flow.undo = None;
         flow.arming = None;
         flow.closing = false;
+        flow.check = None;
         flow.review = None;
         flow.follow = None;
         flow.rewrite = None;
@@ -1864,90 +1862,211 @@ async fn locate_field(
     })
 }
 
-/// Read the passage Review covers: the selection, else the whole field.
+/// Read the passage a Fix or Review covers: the selection, else the whole field.
 async fn read_passage(
     platform: &impl PlatformAdapter,
-    field: &FieldId,
+    field: FieldId,
+    review_rect: Option<ScreenRect>,
     log: FlowLog<'_>,
-) -> Result<(TextSnapshot, Range<usize>), SurfaceError> {
+) -> Result<JobResult, SurfaceError> {
     let snapshot = log
-        .read(platform, field)
+        .read(platform, &field)
         .await
         .map_err(SurfaceError::Platform)?;
-    let selection = snapshot
+    let passage = snapshot
         .selection
         .clone()
         .filter(|range| range.start != range.end)
         .unwrap_or(0..snapshot.text.len());
-    if snapshot.text.get(selection.clone()).is_none() {
+    if snapshot.text.get(passage.clone()).is_none() {
         return Err(SurfaceError::Platform(PlatformError::InvalidRange));
     }
-    Ok((snapshot, selection))
+    Ok(JobResult::PassageRead {
+        field,
+        snapshot,
+        passage,
+        review_rect,
+    })
 }
 
-pub(crate) async fn collect_corrections(
-    corrector: &impl Corrector,
-    clock: &impl Clock,
-    passage: &str,
-    flow: crate::logline::Flow,
-) -> Result<Vec<Correction>, SurfaceError> {
-    collect_stream(corrector.correct_for(passage, flow), clock).await
-}
-
-/// Every Correction in the stream, or the error that ended it, within the deadline.
-pub(crate) async fn collect_stream(
-    corrections: CorrectionStream<'_>,
-    clock: &impl Clock,
-) -> Result<Vec<Correction>, SurfaceError> {
-    let deadline = clock.now() + CORRECTION_DEADLINE;
-    let collect = pin!(corrections.try_collect::<Vec<_>>());
-    let timeout = pin!(clock.sleep_until(deadline));
-    match futures::future::select(collect, timeout).await {
-        futures::future::Either::Left((result, _)) => result.map_err(SurfaceError::Correction),
-        futures::future::Either::Right(((), _)) => {
-            Err(SurfaceError::Correction(CorrectionError::Timeout))
+/// Take the next finished part of a run: a Fix writes it, a Review adds its steps and shows its
+/// card if none is up. A part that could not be checked does not stop the ones after it.
+async fn take_part<'a>(
+    active: &mut Option<Flow<'a>>,
+    platform: &'a impl PlatformAdapter,
+    clock: &'a impl Clock,
+    config: &Config,
+    part: Option<CorrectionPart>,
+    emit: &mut impl FnMut(SurfaceState),
+    sounds: &mut Sounds,
+) {
+    let Some(flow) = active.as_mut() else { return };
+    let Some(check) = flow.check.as_mut() else {
+        return;
+    };
+    let corrections = match part {
+        Some(Ok(corrections)) => corrections,
+        Some(Err(error)) => return check.fail(error),
+        None => return end_check(active, platform, clock, emit, sounds).await,
+    };
+    let checked = match &mut check.run {
+        // Once the adapter starts a write, it commits or recovers before the next command.
+        Run::Fix(fix) => match fix.write(platform, flow.log, corrections).await {
+            Ok(()) => Ok(fix.interrupted),
+            Err(SurfaceError::Correction(error)) => Err(error),
+            // The field changed, or left. Nothing more is written.
+            Err(error) => {
+                let Some(fix) = check.written_fix() else {
+                    let state = failure_state(platform, flow.log, flow.trigger, error).await;
+                    return finish(active, platform, clock, state, emit, sounds).await;
+                };
+                fix.interrupted = true;
+                flow.log.failure(error);
+                Ok(true)
+            }
+        },
+        Run::Review(waiting) => {
+            let Some(review) = waiting.as_mut().or(flow.review.as_mut()) else {
+                return;
+            };
+            review.add(corrections).map(|_| false)
         }
+    };
+    let stopped = match checked {
+        Ok(stopped) => stopped,
+        Err(error) => {
+            check.fail(error);
+            false
+        }
+    };
+    check.checked += usize::from(checked.is_ok());
+    if !show_new_steps(flow, platform, clock, config, emit).await {
+        *active = None;
+        emit(SurfaceState::Idle);
+        return;
+    }
+    if stopped || flow.check.as_mut().is_some_and(Check::is_finished) {
+        end_check(active, platform, clock, emit, sounds).await;
     }
 }
 
-async fn prepare_review(
-    platform: &impl PlatformAdapter,
-    corrector: &impl Corrector,
-    clock: &impl Clock,
-    field: FieldId,
-    rect: ScreenRect,
-    hotkeys: HotkeyOverrides,
-    log: FlowLog<'_>,
-) -> Result<JobResult, SurfaceError> {
-    let (snapshot, selection) = read_passage(platform, &field, log).await?;
-    let truncated = snapshot.truncated;
-    let corrections = collect_corrections(
-        corrector,
-        clock,
-        &snapshot.text[selection.clone()],
-        crate::logline::Flow::Review,
-    )
-    .await?;
-    let session = ReviewSession::new(
-        field,
-        snapshot,
-        selection.start,
-        selection.len(),
-        corrections,
-        rect,
-    )
-    .map_err(SurfaceError::Correction)?;
-    Ok(match session {
-        Some(mut session) => {
-            *session.hotkeys = hotkeys;
-            JobResult::ReviewReady(session)
+/// Show what the last part added to a Review: its first card, or the new step count on the card
+/// that is up. Returns false when focus left the field.
+async fn show_new_steps<'a>(
+    flow: &mut Flow<'a>,
+    platform: &'a impl PlatformAdapter,
+    clock: &'a impl Clock,
+    config: &Config,
+    emit: &mut impl FnMut(SurfaceState),
+) -> bool {
+    let Some(Check {
+        run: Run::Review(waiting),
+        ..
+    }) = &mut flow.check
+    else {
+        return true;
+    };
+    if let Some(review) = waiting.take_if(|review| !review.is_done()) {
+        // The user may have moved on while the check ran.
+        let focused = still_focused(platform, config, review.field()).await;
+        flow.review = Some(review);
+        return focused && show_review(flow, platform, clock, emit).await;
+    }
+    // The card keeps its frame, so it stays answerable while its count and dots change.
+    if let Some(review) = &mut flow.review
+        && review.has_grown()
+    {
+        emit(review_state(platform, flow.placement, review).await);
+    }
+    true
+}
+
+/// The run is over: the last part arrived, or a Fix stopped early. Say what it did.
+async fn end_check<'a>(
+    active: &mut Option<Flow<'a>>,
+    platform: &'a impl PlatformAdapter,
+    clock: &'a impl Clock,
+    emit: &mut impl FnMut(SurfaceState),
+    sounds: &mut Sounds,
+) {
+    let Some(flow) = active.as_mut() else { return };
+    let Some(Check {
+        run,
+        failed,
+        checked,
+        ..
+    }) = flow.check.take()
+    else {
+        return;
+    };
+    flow.busy_lease = None;
+    flow.lease_renew = None;
+    let truncated = match run {
+        Run::Fix(fix) => {
+            let (truncated, interrupted) = (fix.truncated(), fix.interrupted);
+            if let Some((changes, undo)) = fix.finish() {
+                if let Some(error) = failed {
+                    flow.log.failure(SurfaceError::Correction(error));
+                }
+                let shown_at = clock.now();
+                start_undo(flow, platform, clock, undo, shown_at);
+                let card = flow
+                    .placement
+                    .and_then(|placement| placement.applied_card(changes.len()));
+                let state = SurfaceState::Applied {
+                    changes,
+                    skipped: 0,
+                    shown_at,
+                    placement: flow.placement,
+                    card,
+                    partial: truncated || failed.is_some(),
+                    interrupted,
+                    undo_key: None,
+                };
+                flow.shown = Some(state.clone());
+                emit(state);
+                sounds.play(Sound::Done);
+                return;
+            }
+            truncated
         }
-        None => JobResult::Done(notice_state(if truncated {
-            Notice::PartialCheck
-        } else {
-            Notice::NothingToFix
-        })),
-    })
+        Run::Review(waiting) => {
+            let on_screen = waiting.is_none();
+            if let Some(waiting) = waiting {
+                flow.review = Some(waiting);
+            }
+            let Some(review) = flow.review.as_mut() else {
+                return;
+            };
+            if review.has_steps() {
+                if let Some(error) = failed {
+                    review.mark_missed();
+                    flow.log.failure(SurfaceError::Correction(error));
+                }
+                if !on_screen {
+                    end_review(active, platform, clock, emit, sounds).await;
+                }
+                return;
+            }
+            let truncated = review.truncated();
+            flow.review = None;
+            truncated
+        }
+    };
+    let state = match failed {
+        Some(error) if checked == 0 => {
+            let error = SurfaceError::Correction(error);
+            failure_state(platform, flow.log, flow.trigger, error).await
+        }
+        Some(error) => {
+            flow.log.failure(SurfaceError::Correction(error));
+            notice_state(Notice::PartialCheck)
+        }
+        // Only the read part is known to be clean.
+        None if truncated => notice_state(Notice::PartialCheck),
+        None => notice_state(Notice::NothingToFix),
+    };
+    finish(active, platform, clock, state, emit, sounds).await;
 }
 
 /// Is `field` still the focused, readable field?
@@ -2026,7 +2145,7 @@ async fn arm_review_keys<'a>(
 async fn review_state(
     platform: &impl PlatformAdapter,
     placement: Option<SurfacePlacement>,
-    review: &ReviewSession,
+    review: &mut ReviewSession,
 ) -> SurfaceState {
     let keys = if review.catches_keys {
         ReviewKeys {
@@ -2104,7 +2223,41 @@ async fn review_step<'a>(
         }
         return;
     }
-    let outcome = flow.review.take().expect("a finished Review").finish();
+    // Every step so far has an answer, but the rest of the passage is still being checked.
+    if let Some(check) = flow.check.as_mut() {
+        let keys = review.catches_keys.then(|| {
+            renew_escape_key(
+                platform,
+                review.field().clone(),
+                clock.now() + REVIEW_LEASE,
+                flow.keys.take(),
+            )
+        });
+        check.run = Run::Review(flow.review.take());
+        flow.keys = keys;
+        flow.lease = None;
+        flow.job = futures::future::pending().boxed();
+        emit(SurfaceState::Busy {
+            placement: flow.placement,
+        });
+        return;
+    }
+    end_review(active, platform, clock, emit, sounds).await;
+}
+
+/// Every step has an answer and the whole passage was checked: show the result.
+async fn end_review<'a>(
+    active: &mut Option<Flow<'a>>,
+    platform: &'a impl PlatformAdapter,
+    clock: &'a impl Clock,
+    emit: &mut impl FnMut(SurfaceState),
+    sounds: &mut Sounds,
+) {
+    let Some(flow) = active.as_mut() else { return };
+    let Some(review) = flow.review.take() else {
+        return;
+    };
+    let outcome = review.finish();
     flow.keys = None;
     let Some(undo) = outcome.undo else {
         let notice = Notice::ReviewKept {
@@ -2343,120 +2496,6 @@ fn set_undo_cue(flow: &mut Flow<'_>, cue: Option<String>, emit: &mut impl FnMut(
     }
 }
 
-async fn prepare_edits(
-    platform: &impl PlatformAdapter,
-    corrector: &impl Corrector,
-    clock: &impl Clock,
-    field: FieldId,
-    log: FlowLog<'_>,
-) -> Result<JobResult, SurfaceError> {
-    let snapshot = log
-        .read(platform, &field)
-        .await
-        .map_err(SurfaceError::Platform)?;
-    let selection = snapshot
-        .selection
-        .clone()
-        .filter(|range| range.start != range.end)
-        .unwrap_or(0..snapshot.text.len());
-    let passage = snapshot
-        .text
-        .get(selection.clone())
-        .ok_or(SurfaceError::Platform(PlatformError::InvalidRange))?;
-
-    let corrections =
-        collect_corrections(corrector, clock, passage, crate::logline::Flow::Fix).await?;
-    let Some(batch) = EditBatch::new(passage, corrections).map_err(SurfaceError::Correction)?
-    else {
-        // Only the read part is known to be clean.
-        return Ok(JobResult::Done(notice_state(if snapshot.truncated {
-            Notice::PartialCheck
-        } else {
-            Notice::NothingToFix
-        })));
-    };
-    let mut batch = batch;
-    for edit in &mut batch.edits {
-        edit.range.start += selection.start;
-        edit.range.end += selection.start;
-    }
-    Ok(JobResult::FixPrepared(FixWrite {
-        field,
-        snapshot,
-        batch,
-    }))
-}
-
-struct FixWrite {
-    field: FieldId,
-    snapshot: TextSnapshot,
-    batch: EditBatch,
-}
-
-impl FixWrite {
-    async fn apply(
-        self,
-        platform: &impl PlatformAdapter,
-        log: FlowLog<'_>,
-    ) -> PlatformResult<(Vec<AppliedCorrection>, Undo, bool)> {
-        let Self {
-            field,
-            snapshot,
-            mut batch,
-        } = self;
-        let outcome = log
-            .replace(
-                platform,
-                GuardedReplace {
-                    field: &field,
-                    expected: &snapshot,
-                    guard: ReplaceGuard::Snapshot,
-                    edits: &batch.edits,
-                },
-            )
-            .await?;
-        if outcome.applied == 0 {
-            return Err(outcome.error.unwrap_or(PlatformError::Changed));
-        }
-        let applied = outcome.applied;
-        let edits = batch
-            .edits
-            .get(..applied)
-            .ok_or(PlatformError::InvalidRange)?;
-        let interrupted = outcome.error.is_some() || applied < batch.edits.len();
-        batch.changes.truncate(applied);
-
-        let mut inverse = Vec::with_capacity(applied);
-        let mut old_end = 0;
-        let mut new_end = 0;
-        for edit in edits {
-            let start = new_end + (edit.range.start - old_end);
-            new_end = start + edit.replacement.len();
-            old_end = edit.range.end;
-            inverse.push(Correction::new(
-                start..new_end,
-                &snapshot.text[edit.range.clone()],
-            ));
-        }
-        let mut expected = snapshot;
-        for edit in edits.iter().rev() {
-            expected
-                .text
-                .replace_range(edit.range.clone(), &edit.replacement);
-        }
-        expected.selection = None;
-        Ok((
-            batch.changes,
-            Undo {
-                field,
-                expected,
-                inverse,
-            },
-            interrupted,
-        ))
-    }
-}
-
 pub(crate) struct Undo {
     pub(crate) field: FieldId,
     pub(crate) expected: TextSnapshot,
@@ -2507,31 +2546,5 @@ impl Undo {
         } else {
             Some(Notice::UndoPartlyApplied)
         })
-    }
-}
-
-pub(crate) struct EditBatch {
-    edits: Vec<Correction>,
-    pub(crate) changes: Vec<AppliedCorrection>,
-}
-
-impl EditBatch {
-    pub(crate) fn new(
-        passage: &str,
-        corrections: Vec<Correction>,
-    ) -> Result<Option<Self>, CorrectionError> {
-        let edits = crate::correction::normalize_edits(passage, corrections)?;
-        if edits.is_empty() {
-            return Ok(None);
-        }
-
-        let changes = edits
-            .iter()
-            .map(|edit| AppliedCorrection {
-                before: passage[edit.range.clone()].to_owned(),
-                after: edit.replacement.clone(),
-            })
-            .collect();
-        Ok(Some(Self { edits, changes }))
     }
 }

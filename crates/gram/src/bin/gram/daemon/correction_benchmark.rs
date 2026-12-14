@@ -4,10 +4,11 @@ use std::{
     time::Instant,
 };
 
-use futures::TryStreamExt;
+use futures::{StreamExt, TryStreamExt};
 use gram::provider::local::{Asset, LocalAssets, LocalProvider, ProcessLauncher};
 use gram_core::{
-    CorrectionEngine, CorrectionError, CorrectionPipeline, Corrector, engines::proofbird::Proofbird,
+    CORRECTION_INSTRUCTIONS, CorrectionEngine, CorrectionError, CorrectionPipeline, Corrector,
+    diff_llm_corrections, engines::proofbird::Proofbird, logline::Flow,
 };
 use gram_spelling::SpellingCorrector;
 use serde_json::Value;
@@ -43,6 +44,14 @@ struct BenchHarness {
     local_engine: bool,
     corrector: RoutedCorrector,
     rewriter: ConfiguredRewriter,
+    config: SharedConfig,
+}
+
+impl BenchHarness {
+    /// Empty the sentence cache, as any settings change does.
+    fn forget(&self) {
+        self.config.set(self.config.get());
+    }
 }
 
 async fn setup_harness() -> BenchHarness {
@@ -91,7 +100,7 @@ async fn setup_harness() -> BenchHarness {
         SharedCorrector::new(CorrectionPipeline::new(proofbird, SpellingCorrector::new()))
     };
     let rewriter = ConfiguredRewriter::from_snapshot(config.clone(), local);
-    let corrector = RoutedCorrector::new(fast, config, rewriter.clone());
+    let corrector = RoutedCorrector::new(fast, config.clone(), rewriter.clone());
     println!(
         "{engine} ({model_label}): cold load {:.2} ms",
         load_start.elapsed().as_secs_f64() * 1_000.0
@@ -103,6 +112,7 @@ async fn setup_harness() -> BenchHarness {
         local_engine,
         corrector,
         rewriter,
+        config,
     }
 }
 
@@ -276,6 +286,31 @@ async fn check_whole(rewriter: &ConfiguredRewriter, input: &str) -> Timed {
     }
 }
 
+/// The path gram uses. The local LLM answers one sentence at a time.
+async fn check_parts(corrector: &impl Corrector, input: &str) -> Timed {
+    let start = Instant::now();
+    let mut parts = corrector.prepare(input.to_owned(), Flow::Fix).parts;
+    let (mut edits, mut first_ms, mut failed) = (Vec::new(), None, 0);
+    while let Some(part) = parts.next().await {
+        match part {
+            Ok(found) => {
+                if !found.is_empty() {
+                    first_ms.get_or_insert(start.elapsed().as_secs_f64() * 1_000.0);
+                }
+                edits.extend(found);
+            }
+            Err(CorrectionError::InvalidOutput) => failed += 1,
+            Err(error) => panic!("Correction failed: {error:?}"),
+        }
+    }
+    Timed {
+        output: apply(input, edits),
+        first_ms,
+        last_ms: start.elapsed().as_secs_f64() * 1_000.0,
+        failed,
+    }
+}
+
 fn apply(input: &str, mut edits: Vec<gram_core::Correction>) -> String {
     edits.sort_by_key(|edit| (edit.range.start, edit.range.end));
     let mut output = input.to_owned();
@@ -433,27 +468,54 @@ async fn passage_correction_benchmark() {
             .filter(|row| row["sentences"] == sentences)
             .map(|row| row["input"].as_str().unwrap())
             .collect();
-        // The model is loaded again for each, so a cold run includes the load.
-        harness.rewriter.stop_local();
+        // The model is loaded again for each run here, so the time includes the load.
+        let (mut whole, mut parts) = (Vec::new(), Vec::new());
+        for input in inputs.iter().take(rounds) {
+            harness.rewriter.stop_local();
+            whole.push(check_whole(&harness.rewriter, input).await);
+            harness.rewriter.stop_local();
+            harness.forget();
+            parts.push(check_parts(&harness.corrector, input).await);
+        }
         report(
-            &format!("cold whole, {sentences} sentences"),
-            &[check_whole(&harness.rewriter, inputs[0]).await],
+            &format!("{sentences} sentences, cold, whole passage"),
+            &whole,
         );
-        let mut whole = Vec::new();
+        report(&format!("{sentences} sentences, cold, by sentence"), &parts);
+
+        let (mut whole, mut parts) = (Vec::new(), Vec::new());
+        let (mut again, mut edited) = (Vec::new(), Vec::new());
         for _ in 0..rounds {
             for input in &inputs {
+                // In turn, so both see the same load. The cache is empty at first.
+                harness.forget();
+                parts.push(check_parts(&harness.corrector, input).await);
                 whole.push(check_whole(&harness.rewriter, input).await);
+                again.push(check_parts(&harness.corrector, input).await);
+                // One more word at the end, so only the last sentence is new.
+                let longer = format!("{} now.", input.trim_end_matches(['.', '!', '?']));
+                edited.push(check_parts(&harness.corrector, &longer).await);
             }
         }
-        report(&format!("warm whole, {sentences} sentences"), &whole);
+        report(
+            &format!("{sentences} sentences, warm, whole passage"),
+            &whole,
+        );
+        report(&format!("{sentences} sentences, warm, by sentence"), &parts);
+        report(&format!("{sentences} sentences, nothing changed"), &again);
+        report(&format!("{sentences} sentences, last one edited"), &edited);
         println!("after {sentences}: {}", machine_conditions());
     }
-    let mut whole = Neighbours::default();
+    let (mut whole, mut parts) = (Neighbours::default(), Neighbours::default());
     for row in fixture["neighbours"].as_array().unwrap() {
         let input = row["input"].as_str().unwrap();
+        println!("{}", row["id"]);
         whole.record(row, input, check_whole(&harness.rewriter, input).await);
+        harness.forget();
+        parts.record(row, input, check_parts(&harness.corrector, input).await);
     }
     println!("neighbours, whole passage: {whole}");
+    println!("neighbours, by sentence: {parts}");
 }
 
 fn report(label: &str, runs: &[Timed]) {
@@ -493,7 +555,7 @@ impl Neighbours {
                 .any(|choice| run.output.contains(choice.as_str().unwrap()));
             self.found += usize::from(found);
             if !found {
-                println!("  {}: no {choices}", row["id"]);
+                println!("  no {choices}");
             }
         }
     }
@@ -510,12 +572,8 @@ impl std::fmt::Display for Neighbours {
 }
 
 async fn check(corrector: &impl Corrector, input: &str) -> (String, bool) {
-    let result = corrector.correct(input).try_collect::<Vec<_>>().await;
-    match result {
-        Ok(edits) => (apply(input, edits), false),
-        Err(CorrectionError::InvalidOutput) => (input.to_owned(), true),
-        Err(error) => panic!("Correction failed: {error:?}"),
-    }
+    let run = check_parts(corrector, input).await;
+    (run.output, run.failed > 0)
 }
 
 fn machine_conditions() -> String {

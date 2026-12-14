@@ -12,7 +12,9 @@ use futures::{FutureExt, StreamExt, future::BoxFuture, stream::BoxStream};
 use crate::{
     Clock, Config, CorrectionError, CorrectionRequest, Corrector, Invalidation, SurfaceError,
     Trigger,
-    command::{EditBatch, Followed, collect_stream, follow, subscribe},
+    command::{Followed, follow, subscribe},
+    correction::normalize_edits,
+    correction_run::within_deadline,
     flow_log::FlowLog,
     focus::{Focused, focused_field},
     hotkey::hotkey_label,
@@ -327,28 +329,31 @@ async fn check(
     };
     // The settings can change while the field is read. What the request names is what
     // answers it, so that is what must not be waiting, and what a rate limit holds back.
-    let CorrectionRequest {
-        source,
-        corrections,
-    } = corrector.prepare(&snapshot.text, Flow::AlwaysOn);
+    let CorrectionRequest { source, parts } =
+        corrector.prepare(snapshot.text.clone(), Flow::AlwaysOn);
     if cooling
         .get(&source)
         .is_some_and(|until| clock.now() < *until)
     {
         return Checked::Held;
     }
-    let corrections = match collect_stream(corrections, clock).await {
-        Ok(corrections) => corrections,
-        Err(SurfaceError::Correction(CorrectionError::RateLimited)) => {
-            return Checked::RateLimited(source);
+    // The capsule shows one count for the field, so it waits for the last part.
+    let mut parts = within_deadline(parts, clock);
+    let mut count = 0;
+    let mut failed = None;
+    while let Some(part) = parts.next().await {
+        match part.and_then(|edits| normalize_edits(&snapshot.text, edits)) {
+            Ok(edits) => count += edits.len(),
+            Err(error) => failed = failed.or(Some(error)),
         }
-        Err(error) => return Checked::Failed(error),
-    };
-    let count = match EditBatch::new(&snapshot.text, corrections) {
-        Ok(Some(batch)) => batch.changes.len(),
-        Ok(None) => return Checked::Clear,
-        Err(error) => return Checked::Failed(SurfaceError::Correction(error)),
-    };
+    }
+    match failed {
+        // What was found is there to fix, whatever the rest of the field holds.
+        _ if count > 0 => {}
+        Some(CorrectionError::RateLimited) => return Checked::RateLimited(source),
+        Some(error) => return Checked::Failed(SurfaceError::Correction(error)),
+        None => return Checked::Clear,
+    }
     let placement = platform
         .locate(&field, LocateTarget::Field)
         .await

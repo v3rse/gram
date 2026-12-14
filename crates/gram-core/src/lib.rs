@@ -4,6 +4,7 @@ mod always_on;
 mod clock;
 mod command;
 mod correction;
+mod correction_run;
 pub mod engines;
 mod flow_log;
 mod focus;
@@ -32,8 +33,8 @@ pub use command::{
     Command, Config, Core, DEFAULT_BLOCKLIST, app_ids_match, friendly_app_name, known_app_name,
 };
 pub use correction::{
-    CORRECTION_INSTRUCTIONS, Correction, CorrectionEngine, CorrectionError, CorrectionRequest,
-    CorrectionStream, Corrector,
+    CORRECTION_INSTRUCTIONS, Correction, CorrectionEngine, CorrectionError, CorrectionPart,
+    CorrectionRequest, CorrectionStream, Corrector, PartStream,
 };
 pub use folder_lock::{ParentLock, lock_parent};
 pub use hotkey::{

@@ -9,7 +9,7 @@ use std::{
     fmt, fs, io,
     io::Write,
     path::{Path, PathBuf},
-    sync::{Arc, RwLock},
+    sync::{Arc, OnceLock, RwLock},
 };
 
 use futures::channel::mpsc;
@@ -108,22 +108,39 @@ fn default_core() -> Config {
 
 /// Thread-safe handle to the last valid [`ValidatedConfig`].
 #[derive(Clone, Default)]
-pub struct SharedConfig(Arc<RwLock<ValidatedConfig>>);
+pub struct SharedConfig {
+    current: Arc<RwLock<ValidatedConfig>>,
+    on_change: Arc<OnceLock<Box<dyn Fn() + Send + Sync>>>,
+}
 
 impl SharedConfig {
     pub fn new(initial: ValidatedConfig) -> Self {
-        Self(Arc::new(RwLock::new(initial)))
+        Self {
+            current: Arc::new(RwLock::new(initial)),
+            on_change: Arc::default(),
+        }
+    }
+
+    /// Run `hook` each time another config is put in force. Only the first hook is kept.
+    pub fn on_change(&self, hook: impl Fn() + Send + Sync + 'static) {
+        let _ = self.on_change.set(Box::new(hook));
     }
 
     pub fn get(&self) -> ValidatedConfig {
-        self.0
+        self.current
             .read()
             .unwrap_or_else(|error| error.into_inner())
             .clone()
     }
 
     pub fn set(&self, next: ValidatedConfig) {
-        *self.0.write().unwrap_or_else(|error| error.into_inner()) = next;
+        *self
+            .current
+            .write()
+            .unwrap_or_else(|error| error.into_inner()) = next;
+        if let Some(hook) = self.on_change.get() {
+            hook();
+        }
     }
 }
 

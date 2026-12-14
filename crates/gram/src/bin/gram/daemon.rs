@@ -53,6 +53,7 @@ mod correction_score;
 mod correctors;
 #[cfg(all(test, feature = "hex-spike"))]
 mod hex_benchmark;
+mod sentence_cache;
 
 use correctors::{RoutedCorrector, SharedCorrector};
 
