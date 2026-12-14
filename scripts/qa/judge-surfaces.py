@@ -7,9 +7,12 @@ SHOTS_DIR holds the PNGs from scripts/check-surfaces.sh, named
 MODE-BACKDROP-STEP-STATE.png. The script:
 
 1. checks that every expected screenshot is there;
-2. runs cheap pixel checks that are reliable on a plain backdrop;
+2. runs pixel checks across white, black, and busy backdrops (including WCAG >= 4.5:1
+   text contrast, <= 2% shadow at the field-facing cut, no dark seam, and high-contrast
+   solid-card bounds);
 3. writes contact-sheet.png into SHOTS_DIR;
-4. asks the command in GRAM_QA_JUDGE about every animated screenshot, if one is set.
+4. asks the command in GRAM_QA_JUDGE about every animated and high-contrast screenshot,
+   if one is set.
 
 Exit status:
   0   PASS: every check and the judge passed.
@@ -37,20 +40,80 @@ EXPECTED_FAILURE = 79
 SIZE = (520, 320)
 # The line being typed, inside the backdrop (see the surfaces example).
 LINE = (60, 60, 460, 92)
-STATES = ('busy', 'streaming', 'ready', 'error', 'applied', 'review')
-MODES = ('animated', 'reduced-motion')
-BACKDROPS = ('white', 'black')
+STATES = ('busy', 'streaming', 'ready', 'error', 'applied', 'many', 'review')
+MODES = ('animated', 'reduced-motion', 'high-contrast')
+BACKDROPS = ('white', 'black', 'busy')
 # Rules the pixel checks can find without a judge.
-PIXEL_RULES = {'orb-disc', 'covers-line', 'inside'}
+PIXEL_RULES = {'orb-disc', 'text-contrast', 'covers-line', 'inside', 'glass'}
 # A pixel belongs to a surface when it differs from the backdrop by this much.
 INK = 12
 # On white, the orb has a dark disc when this share of its box is darker than DARK there,
-# unlit on black and not next to the mark. The dark disc before #137 covered 12%; the
-# lighter disc with an outlined mark covers none.
+# unlit on black and not next to the mark.
 DARK = 160
 DARK_SHARE = 0.05
-RULES = ('orb-disc', 'readable', 'covers-line', 'inside')
-NAME = re.compile(r'^(?P<mode>animated|reduced-motion)-(?P<backdrop>white|black)-\d+-(?P<state>[a-z]+)\.png$')
+MIN_CONTRAST = 4.5
+MAX_FIELD_CUT_ALPHA = 0.02
+RULES = ('orb-disc', 'readable', 'text-contrast', 'covers-line', 'inside', 'glass')
+NAME = re.compile(
+    r'^(?P<mode>animated|reduced-motion|high-contrast)-(?P<backdrop>white|black|busy)-\d+-(?P<state>[a-z]+)\.png$'
+)
+
+# Tight outer boxes for the surfaces example (before shadow margins).
+SURFACE_BOXES = {
+    'ready': (302, 94, 448, 116),
+    'error': (135, 94, 448, 116),
+    'applied': (80, 95, 460, 186),
+    'many': (80, 95, 460, 282),
+    'review': (66, 94, 460, 208),
+    'streaming': (66, 94, 460, 260),
+}
+
+# Single-ink text regions inside each surface so muted, amber, arrow, and primary
+# inks are each checked against their local surrounding background.
+TEXT_REGIONS = {
+    'ready': [('label', (324, 97, 442, 113))],
+    'error': [('label', (158, 97, 442, 113))],
+    'applied': [
+        ('capsule', (258, 99, 416, 115)),
+        ('row1_from', (86, 130, 112, 152)),
+        ('row1_arrow', (114, 130, 128, 152)),
+        ('row1_to', (130, 130, 168, 152)),
+        ('row2_from', (86, 154, 136, 176)),
+        ('row2_arrow', (137, 154, 149, 176)),
+        ('row2_to', (150, 154, 210, 176)),
+    ],
+    'many': [
+        ('capsule', (258, 99, 416, 115)),
+        ('row1_from', (86, 130, 112, 152)),
+        ('row1_to', (130, 130, 168, 152)),
+        ('row2_from', (86, 154, 136, 176)),
+        ('row2_to', (150, 154, 210, 176)),
+        ('row3_from', (86, 178, 144, 200)),
+        ('row3_to', (158, 178, 224, 200)),
+        ('row4_from', (86, 202, 140, 224)),
+        ('row4_to', (154, 202, 224, 224)),
+        ('row5_from', (86, 226, 122, 248)),
+        ('row5_to', (136, 226, 176, 248)),
+        ('more', (86, 250, 152, 272)),
+    ],
+    'review': [
+        ('header_title', (74, 100, 118, 118)),
+        ('header_step', (126, 100, 156, 118)),
+        ('change_from', (74, 120, 102, 144)),
+        ('change_arrow', (103, 120, 119, 144)),
+        ('change_to', (120, 120, 158, 144)),
+        ('context_mark', (74, 146, 98, 164)),
+        ('context_rest', (100, 146, 280, 164)),
+        ('hint', (74, 184, 340, 202)),
+    ],
+    'streaming': [
+        ('chip_selected', (78, 103, 192, 123)),
+        ('chip_friendly', (204, 103, 314, 123)),
+        ('chip_formal', (324, 103, 434, 123)),
+        ('body', (78, 132, 320, 156)),
+        ('hint', (78, 238, 300, 256)),
+    ],
+}
 
 
 def known_failures(rubric):
@@ -58,23 +121,60 @@ def known_failures(rubric):
     known = {}
     section = re.search(r'^## Known failures\n(.*?)(?=^## |\Z)', rubric.read_text(), re.M | re.S)
     for line in (section[1] if section else '').splitlines():
-        match = re.match(r'^- `(?P<rule>[a-z-]+)` on (?P<backdrop>white|black)\b.*?(?P<issue>#\d+)', line)
+        match = re.match(r'^- `(?P<rule>[a-z-]+)` on (?P<backdrop>white|black|busy)\b.*?(?P<issue>#\d+)', line)
         if match:
             known[(match['rule'], match['backdrop'])] = match['issue']
     return known
 
 
-def surface_mask(image, backdrop):
-    plain = Image.new('RGB', image.size, backdrop)
-    return ImageChops.difference(image, plain).convert('L').point(lambda n: 255 if n >= INK else 0)
+def relative_luminance(rgb):
+    def chan(v):
+        v /= 255.0
+        return v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
+
+    return 0.2126 * chan(rgb[0]) + 0.7152 * chan(rgb[1]) + 0.0722 * chan(rgb[2])
 
 
-def pixel_checks(path, backdrop, state, pair=None):
-    """Returns a list of (rule, detail). PAIR is the same state on the other backdrop."""
+def contrast_ratio(l1, l2):
+    return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+
+
+def measure_text_contrast(image, box):
+    """Measure WCAG contrast between glyph cores and surrounding surface pixels."""
+    x0, y0, x1, y1 = box
+    lums = sorted(
+        relative_luminance(image.getpixel((x, y)))
+        for y in range(y0, y1)
+        for x in range(x0, x1)
+    )
+    bg = lums[len(lums) // 2]
+    max_d = max(abs(l - bg) for l in lums)
+    if max_d < 0.02:
+        return 1.0
+    cores = sorted(l for l in lums if abs(l - bg) >= 0.6 * max_d)
+    fg = cores[len(cores) // 2]
+    return contrast_ratio(fg, bg)
+
+
+def backdrop_image(backdrop, idles, mode):
+    if backdrop in ('white', 'black'):
+        return Image.new('RGB', SIZE, backdrop)
+    path = idles.get((mode, 'busy'))
+    return Image.open(path).convert('RGB') if path else None
+
+
+def surface_mask(image, backdrop_img):
+    return ImageChops.difference(image, backdrop_img).convert('L').point(lambda n: 255 if n >= INK else 0)
+
+
+def pixel_checks(path, mode, backdrop, state, backdrop_img, pair=None):
+    """Returns a list of (rule, detail). PAIR is the same state on the other plain backdrop."""
     image = Image.open(path).convert('RGB')
     if image.size != SIZE:
         return [('inside', f'screenshot is {image.size[0]}x{image.size[1]}, not {SIZE[0]}x{SIZE[1]}')]
-    mask = surface_mask(image, backdrop)
+    if backdrop_img is None:
+        return [('inside', f'missing idle reference for {mode} {backdrop}')]
+    mask = surface_mask(image, backdrop_img)
     bounds = mask.getbbox()
     if bounds is None:
         return [('inside', 'no surface is visible')]
@@ -88,6 +188,49 @@ def pixel_checks(path, backdrop, state, pair=None):
         found.append(('covers-line', f'surface pixels inside the typed line at {x},{y}'))
     if state == 'busy' and pair is not None:
         found += orb_checks(image, pair, bounds, backdrop)
+        return found
+
+    if state in TEXT_REGIONS:
+        for region_name, box in TEXT_REGIONS[state]:
+            ratio = measure_text_contrast(image, box)
+            if ratio < MIN_CONTRAST:
+                found.append((
+                    'text-contrast',
+                    f'{region_name} contrast {ratio:.2f}:1 is below {MIN_CONTRAST:.1f}:1',
+                ))
+
+    if state in SURFACE_BOXES:
+        el, et, er, eb = SURFACE_BOXES[state]
+        if mode == 'high-contrast':
+            # High contrast must draw a solid card with clear borders and NO outer shadow.
+            if left < el - 2 or top < et - 2 or right > er + 2 or bottom > eb + 2:
+                found.append(('glass', f'high-contrast {state} drew outside tight bounds {bounds}'))
+        else:
+            # On white, verify the field-facing cut stays <= 2% alpha (1 px above the pop-up,
+            # excluding the orb halo at x=424..452 on applied/many).
+            if backdrop == 'white':
+                if state in ('applied', 'many'):
+                    cut_y = et
+                    xs = range(268, 424)
+                else:
+                    cut_y = et - 1
+                    xs = range(el, er)
+                min_rgb = min(min(image.getpixel((x, cut_y))) for x in xs)
+                alpha = (255 - min_rgb) / 255.0
+                if alpha > MAX_FIELD_CUT_ALPHA + 0.002:
+                    found.append((
+                        'covers-line',
+                        f'field-facing cut at y={cut_y} has {alpha:.1%} shadow alpha (> 2%)',
+                    ))
+                if state in ('applied', 'many'):
+                    # No dark seam in the 4 px gap between capsule (y=118) and change card (y=122).
+                    gap_min = min(
+                        min(image.getpixel((x, y)))
+                        for y in range(118, 121)
+                        for x in range(250, 420)
+                    )
+                    if (255 - gap_min) / 255.0 > 0.05:
+                        found.append(('glass', f'dark seam in 4 px gap above change card (min RGB {gap_min})'))
     return found
 
 
@@ -164,9 +307,14 @@ def main():
     rubric = Path(sys.argv[2] if len(sys.argv) == 3 else Path(__file__).with_name('surfaces-rubric.md'))
     KNOWN = known_failures(rubric)
     shots = []
+    idles = {}
     for path in sorted(shots_dir.glob('*.png')):
         match = NAME.match(path.name)
-        if match and match['state'] in STATES:
+        if not match:
+            continue
+        if match['state'] == 'idle' and path.name.endswith('-0-idle.png'):
+            idles[(match['mode'], match['backdrop'])] = path
+        elif match['state'] in STATES:
             shots.append((match['mode'], match['backdrop'], match['state'], path))
     problems = []  # (rule, backdrop, where, detail)
     errors = []
@@ -177,9 +325,11 @@ def main():
 
     by_key = {(m, b, s): path for m, b, s, path in shots}
     for mode, backdrop, state, path in shots:
-        other = by_key.get((mode, 'black' if backdrop == 'white' else 'white', state))
+        other_name = 'black' if backdrop == 'white' else 'white'
+        other = by_key.get((mode, other_name, state)) if backdrop in ('white', 'black') else None
         pair = Image.open(other).convert('RGB') if other and mode == 'reduced-motion' else None
-        for rule, detail in pixel_checks(path, backdrop, state, pair):
+        bg_img = backdrop_image(backdrop, idles, mode)
+        for rule, detail in pixel_checks(path, mode, backdrop, state, bg_img, pair):
             problems.append((rule, backdrop, f'pixels {path.name}', detail))
 
     sheet = shots_dir / 'contact-sheet.png'
@@ -190,8 +340,8 @@ def main():
     judge = os.environ.get('GRAM_QA_JUDGE', '').strip()
     if judge:
         for mode, backdrop, state, path in shots:
-            if mode != 'animated':
-                continue  # the reduced-motion frames hold the same layout
+            if mode == 'reduced-motion':
+                continue  # reduced-motion holds the same layout and colours as animated
             context = f'state={state} backdrop={backdrop} mode={mode}'
             violations, error = ask_judge(judge, path, rubric, context)
             if error:
