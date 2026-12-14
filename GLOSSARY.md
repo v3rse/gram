@@ -32,7 +32,7 @@ _Avoid_: live mode, background checking, autocorrect
 
 ## Apply-and-undo
 
-The flow where gram applies all Corrections at once, briefly shows what changed, and lets one keystroke revert them all.
+The flow where gram applies all Corrections without asking, briefly shows what changed, and lets one keystroke revert them all. The local LLM finishes one sentence at a time, and gram applies each when it is ready. It is still one change to revert.
 
 _Avoid_: auto-fix, autocorrect
 

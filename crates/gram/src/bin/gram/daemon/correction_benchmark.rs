@@ -52,6 +52,23 @@ impl BenchHarness {
     fn forget(&self) {
         self.config.set(self.config.get());
     }
+
+    /// Check one text, and say whether any answer was unusable. `GRAM_BENCH_WHOLE=1` sends the
+    /// whole passage in one request, as before #111.
+    async fn check(&self, input: &str) -> (String, bool) {
+        let run = if env::var_os("GRAM_BENCH_WHOLE").is_some() {
+            assert!(self.local_engine, "GRAM_BENCH_WHOLE needs local_llm");
+            check_whole(&self.rewriter, input).await
+        } else {
+            check_parts(&self.corrector, input).await
+        };
+        (run.output, run.failed > 0)
+    }
+
+    /// Ask about another text, so the server has nothing left of the last one to reuse.
+    async fn other_text(&self) {
+        check_whole(&self.rewriter, "Somethng else entirely goes hear now.").await;
+    }
 }
 
 async fn setup_harness() -> BenchHarness {
@@ -216,7 +233,7 @@ async fn run_everyday(harness: &BenchHarness) {
 
     for (index, item) in items.iter().enumerate() {
         let start = Instant::now();
-        let (output, was_rejected) = check(&harness.corrector, &item.input).await;
+        let (output, was_rejected) = harness.check(&item.input).await;
         let ms = start.elapsed().as_secs_f64() * 1_000.0;
         if index == 0 {
             first_ms = Some(ms);
@@ -335,7 +352,7 @@ async fn external_correction_benchmark() {
     let mut warm_ms = Vec::new();
     for (index, row) in items.iter().enumerate() {
         let start = Instant::now();
-        let (output, was_rejected) = check(&harness.corrector, &row.item.input).await;
+        let (output, was_rejected) = harness.check(&row.item.input).await;
         let ms = start.elapsed().as_secs_f64() * 1_000.0;
         if index == 0 {
             println!("first item check: {ms:.2} ms");
@@ -374,7 +391,7 @@ async fn full_correction_benchmark() {
         let input = sample["input"].as_str().unwrap();
         let reference = sample["reference"].as_str().unwrap();
         let start = Instant::now();
-        let (output, was_rejected) = check(&harness.corrector, input).await;
+        let (output, was_rejected) = harness.check(input).await;
         rejected += usize::from(was_rejected);
         if index == 0 {
             println!(
@@ -404,14 +421,14 @@ async fn full_correction_benchmark() {
     for sample in samples(PROBES) {
         let input = sample["input"].as_str().unwrap();
         let reference = sample["reference"].as_str().unwrap();
-        let (output, was_rejected) = check(&harness.corrector, input).await;
+        let (output, was_rejected) = harness.check(input).await;
         rejected += usize::from(was_rejected);
         probe_fixed += usize::from(output == reference);
         probe_wrong += usize::from(output != input && output != reference);
     }
     let trap_texts: Vec<String> = serde_json::from_str(TRAPS).unwrap();
     for input in &trap_texts {
-        let (output, was_rejected) = check(&harness.corrector, input).await;
+        let (output, was_rejected) = harness.check(input).await;
         rejected += usize::from(was_rejected);
         traps += usize::from(output != *input);
     }
@@ -436,7 +453,7 @@ async fn full_correction_benchmark() {
         for _ in 0..rounds {
             for input in &paragraphs {
                 let start = Instant::now();
-                let (_, was_rejected) = check(&harness.corrector, input).await;
+                let (_, was_rejected) = harness.check(input).await;
                 warm_rejected += usize::from(was_rejected);
                 elapsed.push(start.elapsed().as_secs_f64() * 1_000.0);
             }
@@ -461,8 +478,12 @@ async fn passage_correction_benchmark() {
         env::var("GRAM_BENCH_WARM_ROUNDS").map_or(3, |value| value.parse::<usize>().unwrap());
     let fixture: Value = serde_json::from_str(PASSAGES).unwrap();
     let latency = fixture["latency"].as_array().unwrap();
-    println!("before {}", machine_conditions());
+    let filter = env::var("GRAM_BENCH_FILTER").unwrap_or_default();
     for sentences in [1, 3, 8] {
+        if !filter.is_empty() && filter != sentences.to_string() {
+            continue;
+        }
+        println!("before {sentences}: {}", machine_conditions());
         let inputs: Vec<_> = latency
             .iter()
             .filter(|row| row["sentences"] == sentences)
@@ -485,13 +506,20 @@ async fn passage_correction_benchmark() {
 
         let (mut whole, mut parts) = (Vec::new(), Vec::new());
         let (mut again, mut edited) = (Vec::new(), Vec::new());
-        for _ in 0..rounds {
+        for round in 0..rounds {
             for input in &inputs {
-                // In turn, so both see the same load. The cache is empty at first.
-                harness.forget();
-                parts.push(check_parts(&harness.corrector, input).await);
-                whole.push(check_whole(&harness.rewriter, input).await);
+                // In turn, so both see the same load, and each goes first as often.
+                for turn in 0..2 {
+                    harness.other_text().await;
+                    if (round + turn) % 2 == 0 {
+                        harness.forget();
+                        parts.push(check_parts(&harness.corrector, input).await);
+                    } else {
+                        whole.push(check_whole(&harness.rewriter, input).await);
+                    }
+                }
                 again.push(check_parts(&harness.corrector, input).await);
+                harness.other_text().await;
                 // One more word at the end, so only the last sentence is new.
                 let longer = format!("{} now.", input.trim_end_matches(['.', '!', '?']));
                 edited.push(check_parts(&harness.corrector, &longer).await);
@@ -506,13 +534,15 @@ async fn passage_correction_benchmark() {
         report(&format!("{sentences} sentences, last one edited"), &edited);
         println!("after {sentences}: {}", machine_conditions());
     }
+    if !filter.is_empty() && filter != "neighbours" {
+        return;
+    }
     let (mut whole, mut parts) = (Neighbours::default(), Neighbours::default());
     for row in fixture["neighbours"].as_array().unwrap() {
         let input = row["input"].as_str().unwrap();
-        println!("{}", row["id"]);
-        whole.record(row, input, check_whole(&harness.rewriter, input).await);
         harness.forget();
-        parts.record(row, input, check_parts(&harness.corrector, input).await);
+        whole.record(row, "whole", check_whole(&harness.rewriter, input).await);
+        parts.record(row, "parts", check_parts(&harness.corrector, input).await);
     }
     println!("neighbours, whole passage: {whole}");
     println!("neighbours, by sentence: {parts}");
@@ -539,13 +569,13 @@ struct Neighbours {
 }
 
 impl Neighbours {
-    fn record(&mut self, row: &Value, input: &str, run: Timed) {
+    fn record(&mut self, row: &Value, path: &str, run: Timed) {
         let want = row["want"].as_array().unwrap();
         self.failed += run.failed;
         self.wanted += want.len();
         if want.is_empty() {
             self.clean += 1;
-            self.clean_changed += usize::from(run.output != input);
+            self.clean_changed += usize::from(run.output != row["input"].as_str().unwrap());
         }
         for choices in want {
             let found = choices
@@ -555,7 +585,7 @@ impl Neighbours {
                 .any(|choice| run.output.contains(choice.as_str().unwrap()));
             self.found += usize::from(found);
             if !found {
-                println!("  no {choices}");
+                println!("  {} {path}: no {choices}", row["id"]);
             }
         }
     }
@@ -569,11 +599,6 @@ impl std::fmt::Display for Neighbours {
             self.found, self.wanted, self.clean_changed, self.clean, self.failed
         )
     }
-}
-
-async fn check(corrector: &impl Corrector, input: &str) -> (String, bool) {
-    let run = check_parts(corrector, input).await;
-    (run.output, run.failed > 0)
 }
 
 fn machine_conditions() -> String {

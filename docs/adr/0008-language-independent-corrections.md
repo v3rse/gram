@@ -22,7 +22,7 @@ URLs, email addresses, numbers, code, Markdown marks, embedded-object placeholde
 
 Fast still merges its engines as before. An edit that touches Protected text is dropped before it can claim a range, and the higher-priority engine wins an overlap ([ADR 0002](0002-guarded-taggers-for-corrections.md)). The core's overlap check applies to the merged result. Neither step may leave part of a dependent group behind. Language-specific code may also restore the writer's own forms in a model's answer before it is compared with the original, as ADR 0005 describes.
 
-Validate the text that would actually reach the field. If a protection check removes part of a group, withhold the whole group. Review must let the writer accept or skip linked changes together. A streaming engine must finish the relevant group before gram offers or applies any part of it.
+Validate the text that would actually reach the field. If a protection check removes part of a group, withhold the whole group. Review must let the writer accept or skip linked changes together. A streaming engine must finish the relevant group before gram offers or applies any part of it. The local LLM does this by sentence ([#111](https://github.com/v3rse/gram/issues/111)): its sentence rules are language-specific, and the core takes only finished parts.
 
 ## Why
 
