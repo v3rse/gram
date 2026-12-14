@@ -51,7 +51,7 @@ Both use the [human-written set](correction-benchmark.md#human-written-evaluatio
 items with errors and 150 clean controls in each split. The splits hold different kinds of text,
 so compare engines inside one split.
 
-**`sealed`**, run once by the maintainer, on the final code:
+**`sealed`**, run once on the final code, not by the author of the spike:
 
 | | Exact | Partial | Missed | Wrong | Word edits matched / missed / extra | Controls changed |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
