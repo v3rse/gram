@@ -822,6 +822,19 @@ enum Mode {
     Found(String),
 }
 
+#[derive(Clone, Copy, Default)]
+struct ReviewClickState {
+    /// Drawn Review frame where the active primary pointer press went down.
+    down_frame: Option<SurfaceFrame>,
+    /// True once a click in the current `Drag::clicks` run has answered a card.
+    run_answered: bool,
+    /// True once pointer travel exceeded Rune's 4 pt click slop during the active press.
+    moved: bool,
+    /// Set by `on_drag(Up)` when Rune will immediately queue `Action::Press` in the same frame,
+    /// so `on_press_tx` does not double-fire or bypass the same-frame/double-click check.
+    up_handled: Option<bool>,
+}
+
 #[derive(Default)]
 struct Visual {
     layout: Option<Layout>,
@@ -833,6 +846,7 @@ struct Visual {
     on_review_action: Option<Box<dyn Fn(SurfaceFrame, ReviewAction) + Send>>,
     last_drawn: Option<SurfaceFrame>,
     acted_review_frame: Option<SurfaceFrame>,
+    review_click: ReviewClickState,
     /// When the Apply or Rewrite on screen appeared, to know its capsule from a new one.
     outcome: Option<Instant>,
     /// The user asked for less motion: effects hold still.
@@ -918,14 +932,21 @@ impl Visual {
         }
     }
 
-    /// Forward a button click for `frame` at most once per shown Review card, ignoring
-    /// stale frames, double clicks, and cards that are already closing or dismissed.
-    fn trigger_review_action(&mut self, frame: SurfaceFrame, action: ReviewAction) -> bool {
+    fn is_review_frame_ready(&self, frame: SurfaceFrame) -> bool {
         let active_frame = match &self.mode {
             Mode::Review(face) => Some(face.frame),
             _ => None,
         };
-        if active_frame != Some(frame) || self.acted_review_frame == Some(frame) {
+        active_frame == Some(frame)
+            && self.last_drawn == Some(frame)
+            && self.acted_review_frame != Some(frame)
+    }
+
+    /// Forward a button click for `frame` at most once per shown, drawn Review card, ignoring
+    /// pre-draw clicks, stale frames, double clicks, and cards that are already closing or
+    /// dismissed.
+    fn trigger_review_action(&mut self, frame: SurfaceFrame, action: ReviewAction) -> bool {
+        if !self.is_review_frame_ready(frame) {
             return false;
         }
         self.acted_review_frame = Some(frame);
@@ -933,6 +954,60 @@ impl Visual {
             callback(frame, action);
         }
         true
+    }
+
+    fn handle_review_button_drag(
+        &mut self,
+        frame: SurfaceFrame,
+        action: ReviewAction,
+        drag: &rune::Drag,
+        tx: &mut Tx,
+    ) {
+        match drag.phase {
+            rune::Phase::Down => {
+                if drag.clicks <= 1 {
+                    self.review_click.run_answered = false;
+                }
+                let can_arm = !self.review_click.run_answered && self.is_review_frame_ready(frame);
+                self.review_click.down_frame = can_arm.then_some(frame);
+                self.review_click.moved = false;
+                self.review_click.up_handled = None;
+            }
+            rune::Phase::Move => {
+                self.review_click.moved |= drag.dx.abs() > 4.0 || drag.dy.abs() > 4.0;
+            }
+            rune::Phase::Up => {
+                self.review_click.moved |= drag.dx.abs() > 4.0 || drag.dy.abs() > 4.0;
+                let down_matches = self.review_click.down_frame.take() == Some(frame);
+                let inside = drag.x >= 0.0 && drag.x <= drag.w && drag.y >= 0.0 && drag.y <= drag.h;
+                let expect_press = inside && !drag.cancelled() && !self.review_click.moved;
+                let mut fired = false;
+                if !drag.cancelled()
+                    && inside
+                    && down_matches
+                    && self.trigger_review_action(frame, action)
+                {
+                    self.review_click.run_answered = true;
+                    tx.instant();
+                    fired = true;
+                }
+                self.review_click.up_handled = expect_press.then_some(fired);
+            }
+        }
+    }
+
+    fn handle_review_button_press(
+        &mut self,
+        frame: SurfaceFrame,
+        action: ReviewAction,
+        tx: &mut Tx,
+    ) {
+        if self.review_click.up_handled.take().is_some() {
+            return;
+        }
+        if self.trigger_review_action(frame, action) {
+            tx.instant();
+        }
     }
 }
 
@@ -1040,6 +1115,9 @@ impl Visual {
             matches!(self.mode, Mode::Rewrite(..)) && matches!(mode, Mode::Rewrite(..));
         self.mode = mode;
         if overlay_input_for(&self.mode) != old_input {
+            if !matches!(self.mode, Mode::Review(_)) {
+                self.review_click = ReviewClickState::default();
+            }
             self.sync_input();
         }
         if updating_rewrite {
@@ -1061,10 +1139,11 @@ impl Visual {
     /// Take the visible surface away. Returns when to wake next, or `None` if nothing
     /// was on screen.
     fn leave(&mut self) -> Option<Duration> {
-        if matches!(self.mode, Mode::Review(_))
-            && let Some(overlay) = self.overlay.upgrade()
-        {
-            overlay.set_input(OverlayInput::None);
+        if matches!(self.mode, Mode::Review(_)) {
+            self.review_click = ReviewClickState::default();
+            if let Some(overlay) = self.overlay.upgrade() {
+                overlay.set_input(OverlayInput::None);
+            }
         }
         let has_orb = self.layout.as_ref().is_some_and(|l| l.orb.is_some());
         let wake = match std::mem::take(&mut self.mode) {
@@ -1635,7 +1714,12 @@ fn review_card(
     } else {
         inner
     };
-    let show_keys = actions_w >= 290.0;
+    let [accept_hint, skip_hint, close_hint] = fit_review_shortcuts(
+        &face.accept_key,
+        &face.skip_key,
+        face.stop_key.as_deref(),
+        actions_w,
+    );
     let actions = row()
         .absolute(x, y)
         .size(actions_w, 26.0)
@@ -1644,7 +1728,7 @@ fn review_card(
         .child(review_button(
             "review-accept",
             "Accept",
-            show_keys.then_some(face.accept_key.as_str()),
+            accept_hint,
             true,
             high_contrast,
             interactive,
@@ -1654,7 +1738,7 @@ fn review_card(
         .child(review_button(
             "review-skip",
             "Skip",
-            show_keys.then_some(face.skip_key.as_str()),
+            skip_hint,
             false,
             high_contrast,
             interactive,
@@ -1665,7 +1749,7 @@ fn review_card(
         .child(review_button(
             "review-close",
             "Close",
-            show_keys.then_some(face.stop_key.as_deref()).flatten(),
+            close_hint,
             false,
             high_contrast,
             interactive,
@@ -1737,11 +1821,87 @@ fn review_button_palette(primary: bool, high_contrast: bool) -> ReviewButtonPale
     }
 }
 
+#[derive(Clone, Copy)]
+struct FittedShortcut<'a> {
+    text: &'a str,
+    max_w: Option<f32>,
+}
+
+fn fit_review_shortcuts<'a>(
+    accept: &'a str,
+    skip: &'a str,
+    stop: Option<&'a str>,
+    actions_w: f32,
+) -> [Option<FittedShortcut<'a>>; 3] {
+    // Base widths of the three buttons without shortcuts ("Accept", "Skip", "Close") + 3 row gaps
+    // (the spacer between Skip and Close adds a third gap), including small rounding headroom.
+    const BASE_ROW_W: f32 = 180.0;
+    const KEY_GAP: f32 = 6.0;
+    const MIN_KEY_W: f32 = 18.0;
+
+    let key_est = |s: &str| s.chars().count() as f32 * 5.5 + 2.0;
+    let layout_for = |slots: [Option<&'a str>; 3]| -> Option<[Option<FittedShortcut<'a>>; 3]> {
+        let count = slots.iter().filter(|s| s.is_some()).count();
+        let avail = actions_w - BASE_ROW_W - count as f32 * KEY_GAP;
+        if count == 0 {
+            return Some([None, None, None]);
+        }
+        if avail < count as f32 * MIN_KEY_W {
+            return None;
+        }
+        let widths = slots.map(|s| s.map(key_est));
+        let needed: f32 = widths.iter().flatten().sum();
+        if needed <= avail {
+            return Some(slots.map(|s| s.map(|text| FittedShortcut { text, max_w: None })));
+        }
+        // Keep short shortcuts untruncated and share any remaining budget across longer ones.
+        let mut remaining = avail;
+        let mut caps: [Option<f32>; 3] = [None, None, None];
+        let mut long_indices = Vec::new();
+        let fair = avail / count as f32;
+        for (idx, w) in widths.iter().enumerate() {
+            if let Some(w) = w {
+                if *w <= fair {
+                    remaining -= *w;
+                } else {
+                    long_indices.push(idx);
+                }
+            }
+        }
+        if !long_indices.is_empty() {
+            let per_long = (remaining / long_indices.len() as f32)
+                .floor()
+                .max(MIN_KEY_W);
+            for idx in long_indices {
+                caps[idx] = Some(per_long);
+            }
+        }
+        Some([
+            slots[0].map(|text| FittedShortcut {
+                text,
+                max_w: caps[0],
+            }),
+            slots[1].map(|text| FittedShortcut {
+                text,
+                max_w: caps[1],
+            }),
+            slots[2].map(|text| FittedShortcut {
+                text,
+                max_w: caps[2],
+            }),
+        ])
+    };
+
+    layout_for([Some(accept), Some(skip), stop])
+        .or_else(|| stop.and_then(|_| layout_for([Some(accept), Some(skip), None])))
+        .unwrap_or([None, None, None])
+}
+
 #[allow(clippy::too_many_arguments)]
 fn review_button(
     key: &'static str,
     label: &'static str,
-    shortcut: Option<&str>,
+    shortcut: Option<FittedShortcut<'_>>,
     primary: bool,
     high_contrast: bool,
     interactive: bool,
@@ -1768,10 +1928,11 @@ fn review_button(
             .press(palette.press)
             .press_scale(0.97)
             .cursor(Cursor::Pointer)
+            .on_drag(move |visual: &mut Visual, drag, tx| {
+                visual.handle_review_button_drag(frame, action, drag, tx);
+            })
             .on_press_tx(move |visual: &mut Visual, tx: &mut Tx| {
-                if visual.trigger_review_action(frame, action) {
-                    tx.instant();
-                }
+                visual.handle_review_button_press(frame, action, tx);
             });
     }
     if let Some((width, color)) = palette.border {
@@ -1784,10 +1945,14 @@ fn review_button(
             .a11y_hidden(),
     )
     .children(shortcut.map(|shortcut| {
-        text(shortcut)
+        let mut el = text(shortcut.text)
             .font(TextStyle::new(10.5, 500.0))
             .color(palette.key_ink)
-            .a11y_hidden()
+            .a11y_hidden();
+        if let Some(max_w) = shortcut.max_w {
+            el = el.truncate().max_w(max_w);
+        }
+        el
     }))
 }
 
@@ -3093,6 +3258,9 @@ mod tests {
         calm.on_review_action = Some(Box::new(move |frame, action| {
             tx.lock().unwrap().push((frame, action));
         }));
+        // Clicks before the card is reported drawn do nothing and do not lock out later clicks.
+        assert!(!calm.trigger_review_action(face.frame, ReviewAction::Accept));
+        calm.report(face.frame);
         assert!(calm.trigger_review_action(face.frame, ReviewAction::Accept));
         assert!(!calm.trigger_review_action(face.frame, ReviewAction::Accept));
         assert!(!calm.trigger_review_action(SurfaceFrame::new(), ReviewAction::Skip));
@@ -3302,6 +3470,7 @@ mod tests {
             layout: Some(layout),
             mode: Mode::Review(Box::new(face.clone())),
             elapsed: ENTRANCE,
+            last_drawn: Some(face.frame),
             on_review_action: Some(Box::new(move |frame, action| {
                 tx.lock().unwrap().push((frame, action));
             })),
@@ -3356,6 +3525,7 @@ mod tests {
             ("review-close", ReviewAction::Close),
         ] {
             rt.state.acted_review_frame = None;
+            rt.state.review_click = ReviewClickState::default();
             let (bx, by) = rt.find(key).unwrap();
             rt.pointer_down(bx, by);
             rt.pointer_up(bx, by);
@@ -3388,5 +3558,282 @@ mod tests {
             OverlayInput::None
         ));
         assert!(rt.hit_regions().is_empty());
+    }
+
+    #[test]
+    fn double_click_and_cross_card_release_never_answer_swapped_card() {
+        use gram_core::platform::FieldGeometry;
+        use rune::{Env, Runtime};
+
+        let area = ScreenRect {
+            x: 0.0,
+            y: 0.0,
+            width: 1200.0,
+            height: 800.0,
+        };
+        let field = rect(100.0, 200.0, 420.0, 28.0);
+        let placement = SurfacePlacement::for_field(FieldGeometry {
+            bounds: Some(field),
+            visible_bounds: Some(field),
+            caret: None,
+            window: rect(40.0, 40.0, 700.0, 500.0),
+            work_area: area,
+        })
+        .unwrap();
+        let make_face = |index| {
+            ReviewFace::new(
+                format!("Review · {}/2", index + 1),
+                &gram_core::ReviewCard {
+                    frame: SurfaceFrame::new(),
+                    rect: placement.review_rect().unwrap(),
+                    index,
+                    total: 2,
+                    from: "teh".into(),
+                    to: "the".into(),
+                    context: gram_core::ReviewContext {
+                        before: "".into(),
+                        after: " dog".into(),
+                    },
+                    marks: vec![ReviewMark::Pending, ReviewMark::Pending],
+                    keys: gram_core::ReviewKeys {
+                        accept: "Enter".into(),
+                        skip: "Shift+Enter".into(),
+                        stop: Some("Escape".into()),
+                    },
+                },
+                placement,
+            )
+        };
+
+        let face1 = make_face(0);
+        let face2 = make_face(1);
+        let orb_placement = card_orb_placement(placement, face1.rect);
+        let OverlayPlacement::Rect { width, height, .. } = Layout::from_placement_at_with_halo(
+            orb_placement,
+            (0.0, 0.0),
+            Some(face1.rect),
+            None,
+            Halo::Full,
+            true,
+        )
+        .0
+        else {
+            panic!("expected rect placement");
+        };
+        let layout = Layout::from_placement_at_with_halo(
+            orb_placement,
+            (0.0, 0.0),
+            Some(face1.rect),
+            None,
+            Halo::Full,
+            true,
+        )
+        .1;
+
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let tx = Arc::clone(&sent);
+        let visual = Visual {
+            layout: Some(layout),
+            mode: Mode::Review(Box::new(face1.clone())),
+            elapsed: ENTRANCE,
+            reduced_motion: true,
+            last_drawn: Some(face1.frame),
+            on_review_action: Some(Box::new(move |frame, action| {
+                tx.lock().unwrap().push((frame, action));
+            })),
+            ..Visual::default()
+        };
+        let mut rt = Runtime::new(visual, view, (width, height), Env::new(true, 1.0));
+        rt.frame(0.0);
+
+        // 1. Double-clicking Skip across a card swap must not answer card 2 within 0.5 s.
+        let (sx, sy) = rt.find("review-skip").unwrap();
+        rt.pointer_down(sx, sy);
+        rt.pointer_up(sx, sy);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(
+            sent.lock().unwrap().as_slice(),
+            &[(face1.frame, ReviewAction::Skip)]
+        );
+
+        rt.update(|visual, _| {
+            visual.show(None, Mode::Review(Box::new(face2.clone())));
+            visual.last_drawn = Some(face2.frame);
+        });
+        rt.frame(0.10);
+        rt.pointer_down(sx, sy);
+        rt.pointer_up(sx, sy);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(
+            sent.lock().unwrap().len(),
+            1,
+            "second click of double-click after card swap must not answer card 2"
+        );
+
+        // After the 0.5 s double-click interval passes, a deliberate click answers card 2.
+        rt.frame(0.60);
+        rt.pointer_down(sx, sy);
+        rt.pointer_up(sx, sy);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(
+            sent.lock().unwrap().as_slice(),
+            &[
+                (face1.frame, ReviewAction::Skip),
+                (face2.frame, ReviewAction::Skip),
+            ]
+        );
+
+        // 2. Clicking before a newly swapped card is reported drawn neither fires nor locks out
+        //    later clicks once drawn.
+        let face3 = make_face(0);
+        rt.update(|visual, _| {
+            visual.show(None, Mode::Review(Box::new(face3.clone())));
+        });
+        rt.frame(0.60);
+        let (ax, ay) = rt.find("review-accept").unwrap();
+        rt.pointer_down(ax, ay);
+        rt.pointer_up(ax, ay);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(sent.lock().unwrap().len(), 2);
+
+        rt.update(|visual, _| {
+            visual.last_drawn = Some(face3.frame);
+        });
+        rt.frame(0.60);
+        rt.pointer_down(ax, ay);
+        rt.pointer_up(ax, ay);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(
+            sent.lock().unwrap().as_slice(),
+            &[
+                (face1.frame, ReviewAction::Skip),
+                (face2.frame, ReviewAction::Skip),
+                (face3.frame, ReviewAction::Accept),
+            ]
+        );
+
+        // 3. Pointer goes down on face4, face5 swaps in before release: release must not fire.
+        let face4 = make_face(0);
+        let face5 = make_face(1);
+        rt.update(|visual, _| {
+            visual.show(None, Mode::Review(Box::new(face4.clone())));
+            visual.last_drawn = Some(face4.frame);
+        });
+        rt.frame(0.60);
+        let (ax, ay) = rt.find("review-accept").unwrap();
+        rt.pointer_down(ax, ay);
+        rt.frame(1.0 / 60.0);
+        rt.update(|visual, _| {
+            visual.show(None, Mode::Review(Box::new(face5.clone())));
+            visual.last_drawn = Some(face5.frame);
+        });
+        rt.frame(1.0 / 60.0);
+        rt.pointer_up(ax, ay);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(
+            sent.lock().unwrap().len(),
+            3,
+            "releasing a press started on an earlier card must not answer the swapped card"
+        );
+    }
+
+    #[test]
+    fn review_buttons_keep_long_shortcuts_inside_orb_margin_and_show_keys_on_narrow_cards() {
+        use gram_core::platform::FieldGeometry;
+        use rune::{Env, Runtime};
+
+        let area = ScreenRect {
+            x: 0.0,
+            y: 0.0,
+            width: 1200.0,
+            height: 800.0,
+        };
+        // Place the field near the bottom so Review opens upward and puts the orb on bottom-right.
+        let field = rect(100.0, 620.0, 380.0, 28.0);
+        let placement = SurfacePlacement::for_field(FieldGeometry {
+            bounds: Some(field),
+            visible_bounds: Some(field),
+            caret: None,
+            window: rect(40.0, 40.0, 700.0, 700.0),
+            work_area: area,
+        })
+        .unwrap();
+        let face = ReviewFace::new(
+            "Review · 1/2".into(),
+            &gram_core::ReviewCard {
+                frame: SurfaceFrame::new(),
+                rect: placement.review_rect().unwrap(),
+                index: 0,
+                total: 2,
+                from: "teh".into(),
+                to: "the".into(),
+                context: gram_core::ReviewContext {
+                    before: "".into(),
+                    after: " dog".into(),
+                },
+                marks: vec![ReviewMark::Pending, ReviewMark::Pending],
+                keys: gram_core::ReviewKeys {
+                    accept: "Ctrl+Alt+Space".into(),
+                    skip: "Ctrl+Alt+Shift+Space".into(),
+                    stop: None,
+                },
+            },
+            placement,
+        );
+        let orb_placement = card_orb_placement(placement, face.rect);
+        let (OverlayPlacement::Rect { width, height, .. }, layout) =
+            Layout::from_placement_at_with_halo(
+                orb_placement,
+                (0.0, 0.0),
+                Some(face.rect),
+                None,
+                Halo::Full,
+                true,
+            )
+        else {
+            panic!("expected rect placement");
+        };
+        assert!(layout.above, "bottom field should open card upward");
+        let card_local = layout.card.unwrap();
+        let orb_local = layout.orb.unwrap();
+        let rt = Runtime::new(
+            Visual {
+                layout: Some(layout),
+                mode: Mode::Review(Box::new(face)),
+                elapsed: ENTRANCE,
+                reduced_motion: true,
+                ..Visual::default()
+            },
+            view,
+            (width, height),
+            Env::new(true, 1.0),
+        );
+        let mut rt = rt;
+        rt.frame(0.0);
+
+        let regions = rt.hit_regions().to_vec();
+        assert_eq!(regions.len(), 3);
+        let right_limit = card_local.right() - 10.0 - 20.0;
+        for r in &regions {
+            assert!(
+                f64::from(r[2]) <= right_limit + 0.5,
+                "button {r:?} overflowed upward orb reserve limit {right_limit}"
+            );
+            let overlaps_orb = f64::from(r[0]) < orb_local.right()
+                && f64::from(r[2]) > orb_local.x
+                && f64::from(r[1]) < orb_local.bottom()
+                && f64::from(r[3]) > orb_local.y;
+            assert!(!overlaps_orb, "button {r:?} overlapped orb {orb_local:?}");
+        }
+
+        // A 310 px narrow card (below or above with 20 px orb reserve) still shows all shortcuts.
+        let fitted_below = fit_review_shortcuts("Enter", "Shift+Enter", Some("Esc"), 310.0 - 20.0);
+        assert!(
+            fitted_below[0].is_some() && fitted_below[1].is_some() && fitted_below[2].is_some()
+        );
+        let fitted_above = fit_review_shortcuts("Enter", "Shift+Enter", Some("Esc"), 330.0 - 40.0);
+        assert!(
+            fitted_above[0].is_some() && fitted_above[1].is_some() && fitted_above[2].is_some()
+        );
     }
 }

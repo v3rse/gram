@@ -656,6 +656,7 @@ double_click_at() {
     wlrctl pointer move -1 0
     sleep 0.05
     wlrctl pointer click
+    sleep 0.15
     wlrctl pointer click
     sleep 0.25
 }
@@ -750,12 +751,26 @@ click_case() { # click_case KIND: click Accept, Skip, Close, double-click, and c
     (( $(app_clicks) > 0 )) || fail "Button input region remained active after Close in $kind."
     ok "$kind: clicking Close stopped Review and cleared overlay input immediately"
 
-    # 3. Double-clicking Accept only accepts card 1, leaving card 2 open; non-hit card area passes through.
+    # 3. A 150 ms double click on Skip only skips card 1, leaving card 2 open.
     open_fixture "$kind"
     log_since=$(wc -l < "$scratch/gram.log")
     await 'Review 1/2' card review
     read -r ax ay sx sy cx cy hx hy < <(review_click_coords "$log_since")
-    local shown2
+    local shown2 skipped_summary
+    shown2=$(surface_count 'Review 2/2')
+    skipped_summary=$(surface_count 'No changes')
+    double_click_at "$sx" "$sy"
+    wait_for_surface 'Review 2/2' "$shown2"
+    sleep 0.4
+    (( $(surface_count 'No changes') == skipped_summary )) || fail "Double-clicking Skip answered card 2 in $kind."
+    [[ $(field_text) == "$original" ]] || fail "Double-clicking Skip changed the $kind field."
+    ok "$kind: 150 ms double-click on Skip kept card 2 open"
+
+    # 4. A 150 ms double click on Accept only accepts card 1, leaving card 2 open; non-hit card area passes through.
+    open_fixture "$kind"
+    log_since=$(wc -l < "$scratch/gram.log")
+    await 'Review 1/2' card review
+    read -r ax ay sx sy cx cy hx hy < <(review_click_coords "$log_since")
     shown2=$(surface_count 'Review 2/2')
     double_click_at "$ax" "$ay"
     wait_for_surface 'Review 2/2' "$shown2"

@@ -22,16 +22,16 @@ Start it with the Review shortcut (`Super+Shift+.` by default, see [config.md](c
 
 Where gram cannot catch keys, `Esc` goes to the app, so the **Close** button shows no shortcut. Review ends by itself after a minute of no answer, or when focus leaves the field.
 
-The core asks the platform whether keys can be caught in this field (`can_catch_keys`) and then arms them. If arming fails, Review uses the trigger keys. The card buttons always show the keys that work.
+The core asks the platform whether keys can be caught in this field (`can_catch_keys`) and then arms them. If arming fails, Review uses the trigger keys. The card buttons show the keys that work, truncating long custom shortcuts or dropping shortcuts only if a narrow card leaves no room.
+
+Other presses of the trigger keys follow the usual rule: where keys are caught, the Fix shortcut starts a Fix and the Review shortcut starts Review again, and either cancels the Review that is open.
 
 ## Clicking buttons
 
 * **Accept** is the main light blue button; **Skip** and right-aligned **Close** are quieter buttons. Clicking each button routes through the exact same core path as its keyboard shortcut (`Enter` / Fix shortcut to accept, `Shift+Enter` / Review shortcut to skip, `Esc` to close and keep already accepted changes).
 * Focus, caret, and selection never leave the text field when clicking a button (`OverlayInput::Regions` with `KeyPolicy::None` on Wayland and a non-activating panel on macOS).
 * Only the button rectangles take pointer input. Clicking anywhere else on the card, the orb, the shadow, or the transparent margin passes through to the app below, and the input region clears as soon as the card closes or folds.
-* Buttons answer only once the card is drawn (`Command::SurfaceDrawn`), and each click carries its card's identity (`SurfaceFrame`) so a double click or a click while a guarded write is running cannot answer the next card. If the app closes or changes the field because of a click, gram writes nothing and ends Review.
-
-Other presses of the trigger keys follow the usual rule: where keys are caught, the Fix shortcut starts a Fix and the Review shortcut starts Review again, and either cancels the Review that is open.
+* Buttons answer only once the card is drawn (`Command::SurfaceDrawn`), require the press and release to stay on that same card, carry the card's identity (`SurfaceFrame`), and ignore a follow-up press that continues an answering click run within the double-click interval so a double click or a click while a guarded write is running cannot answer the next card. If the app closes or changes the field because of a click, gram writes nothing and ends Review.
 
 ## Key lease
 
