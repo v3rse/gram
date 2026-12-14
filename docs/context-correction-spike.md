@@ -43,11 +43,11 @@ own margins.
 
 ## Result on the `dev` split
 
-Both variants pass the accuracy part of the rule. B passes the time limit too. C's time is
-not settled. The gain is smaller and different from what the hypothesis said:
+Both variants pass the accuracy part of the rule. B met the time limit in every round, and C
+in eight of nine. The gain is smaller and different from what the hypothesis said:
 
-- **Most of the gain is better spelling.** Context picks a better word for a typing mistake,
-  or takes back a bad guess. Half of Fast's wrong items go away.
+- **Most of the gain is on typing mistakes:** 5 of B's 6 extra fixes and 6 of C's 10. Context
+  picks a better word, or takes back a bad guess. Half of Fast's wrong items go away.
 - **The hypothesis about real words and word forms failed.** At a margin that leaves clean
   text alone, B fixes 1 of the 19 real-word items and C fixes none. Neither fixes one more
   word-form item than Fast.
@@ -148,21 +148,24 @@ the two files, for example `no` for `now`.
 
 ## Speed, memory and size
 
-Ryzen 5 PRO 5650U, six threads, on AC, `balanced` profile. Other builds ran all the time
-(one-minute load 10 to 19 on 12 logical CPUs). Four rounds, with the engines taking turns,
-so compare the rows with each other. Do not read them as times on a quiet machine.
+Ryzen 5 PRO 5650U, six threads. The engines took turns, so compare the rows with each other.
+Four rounds ran on AC in the `balanced` profile while other builds kept the machine busy
+(one-minute load 10 to 19 on 12 logical CPUs). Four more ran on battery in the `low-power`
+profile with fewer other jobs (load 4 to 11, the benchmark included).
 
 | | A | B, both sides | C, both sides |
 | --- | ---: | ---: | ---: |
-| Warm paragraph p50, four rounds | 211 to 259 ms | 252 to 278 ms | 579 to 854 ms |
-| Warm paragraph p95, four rounds | 284 to 368 ms | 350 to 390 ms | 831, 856, 895 and **1,498 ms** |
-| Cold load | 1.4 to 2.3 s | 1.2 to 1.5 s | 1.4 to 2.5 s |
-| Peak memory | 446 to 462 MiB | 470 to 475 MiB | 598 to 616 MiB |
-| Extra files | none | 10.9 MB | 57.7 MB model and 3.4 MB tokenizer |
+| Warm paragraph p50, busy | 211 to 259 ms | 252 to 278 ms | 579 to 854 ms |
+| Warm paragraph p95, busy | 284 to 368 ms | 350 to 390 ms | 831, 856, 895 and **1,498 ms** |
+| Warm paragraph p50, lighter load | 162 to 180 ms | 188 to 212 ms | 396 to 459 ms |
+| Warm paragraph p95, lighter load | 209 to 248 ms | 237 to 296 ms | 492 to 651 ms |
+| Cold load | 1.0 to 2.3 s | 1.0 to 1.5 s | 1.2 to 2.5 s |
+| Peak memory | 444 to 462 MiB | 469 to 475 MiB | 596 to 619 MiB |
+| Extra files | none | 10.9 MB | 57.4 MB model and 3.4 MB tokenizer |
 
-B met the 1 s limit in every round. C met it in three of four. The load rose to 19
-during the slow round, so repeat the test on a quiet machine before relying on C. One
-later run at a load of 4 to 9 gave p50 / p95 of 249 / 355 ms for B and 507 / 700 ms for C.
+One more round of B and C alone gave a p95 of 355 and 700 ms. So B met the 1 s limit nine
+times out of nine, and C eight times. C went over while the load rose to 19. It has less room
+than B when the machine is busy or slower than this one.
 
 ## How the engine works
 
@@ -227,10 +230,11 @@ edited text and would add more notices.
 
 ## Recommendation
 
-Do not turn either one on yet. Run the `sealed` split first. If B holds there, build B as a
-small local addition to Fast, for **spelling choice only**: rank Harper's candidates with the
-words on both sides. That part carries most of the gain, and costs 11 MB and well under 100 ms
-in these runs. Keep the second look at Fast's own spelling in any case.
+Do not turn either one on yet. Run the `sealed` split first. If B holds there, build B as
+tested, as a small local addition to Fast. It costs 11 MB and well under 100 ms in these runs.
+Two parts matter most. The confusion list brings 3 of the 6 extra fixes, but its author had
+read the `dev` mistakes, so `sealed` must confirm it. The second look at Fast's own spelling
+takes away 4 wrong items. Keep that part in any case.
 
 C fixes a few more items, but needs about three times Fast's time, 60 MB and a clear licence.
 

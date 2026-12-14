@@ -214,7 +214,8 @@ fn split_span<'a>(start: usize, old: &[&str], new: &[&'a str], fine: &mut HashSe
     }
     // Cheapest pairing of old and new tokens. A word never pairs with
     // punctuation, and a pair with a longer shared start is cheaper. A split or
-    // joined word is cheaper than any pair.
+    // joined word is cheaper than pairing its parts, and two of them cost less than one
+    // that covers both, so neighbours stay apart.
     let pair = |a: &str, b: &str| {
         let shared = a.chars().zip(b.chars()).take_while(|(x, y)| x == y);
         if is_word(a) == is_word(b) {
@@ -231,7 +232,9 @@ fn split_span<'a>(start: usize, old: &[&str], new: &[&'a str], fine: &mut HashSe
             for to_a in a + 1..=rows {
                 for to_b in b + 1..=columns {
                     if only_moves_breaks(&old[a..to_a], &new[b..to_b]) {
-                        options.push((5 + best[to_a][to_b].0, Step::Break(to_a - a, to_b - b)));
+                        let (down, right) = (to_a - a, to_b - b);
+                        let cost = 3 * (down + right) - 4;
+                        options.push((cost + best[to_a][to_b].0, Step::Break(down, right)));
                     }
                 }
             }

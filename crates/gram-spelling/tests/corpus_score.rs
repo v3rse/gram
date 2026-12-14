@@ -113,6 +113,12 @@ fn a_split_or_joined_word_beside_another_mistake_is_its_own_edit() {
             "he kept a lot inside",
             ["he kept a lot in side", "he kept alot inside"],
         ),
+        // Two joined words side by side are two edits.
+        (
+            "we met some one out side",
+            "we met someone outside",
+            ["we met someone out side", "we met some one outside"],
+        ),
         (
             "an un-ruly kidd",
             "an unruly kid",
