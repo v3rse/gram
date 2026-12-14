@@ -456,8 +456,11 @@ pub(crate) fn settings_visibility(open: bool) {
     }
 }
 
-pub(crate) fn show_setup() {
-    SHARED.lock().unwrap().show_setup = true;
+/// A request for a window that is already open. A first run, or a check that is failing ("setup
+/// needed" in the tray), moves it to Help & Troubleshooting; otherwise it stays where it is.
+pub(crate) fn show_setup(first_run: bool) {
+    let mut shared = SHARED.lock().unwrap();
+    shared.show_setup |= first_run || shared.info.setup.attention;
 }
 
 /// Settings opens on Help & Troubleshooting when a check is failing, and on General otherwise.
@@ -1980,6 +1983,32 @@ pub(super) mod tests {
         let dotted = runtime(Model::new(false));
         assert_eq!(dotted.state.page, Page::Help);
         assert!(dotted.find("setup-dot").is_some());
+        publish(SettingsInfo::default());
+    }
+
+    #[test]
+    fn a_second_request_moves_an_open_window_to_help_only_when_setup_needs_it() {
+        let _lock = settings_lock();
+        let mut tx = Tx::default();
+        publish(SettingsInfo::default());
+        let mut model = Model::new(false);
+        model.go_to(Page::Advanced);
+
+        show_setup(false);
+        poll(&mut model, 0.0, &mut tx);
+        assert_eq!(model.page, Page::Advanced);
+
+        show_setup(true);
+        poll(&mut model, 0.0, &mut tx);
+        assert_eq!(model.page, Page::Help);
+
+        let mut broken = SettingsInfo::default();
+        broken.setup.attention = true;
+        publish(broken);
+        model.go_to(Page::Advanced);
+        show_setup(false);
+        poll(&mut model, 0.0, &mut tx);
+        assert_eq!(model.page, Page::Help);
         publish(SettingsInfo::default());
     }
 
