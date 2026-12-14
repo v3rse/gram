@@ -40,12 +40,15 @@ impl WordPairs {
             rest = tail;
             Some(head)
         };
-        let number = |bytes: &[u8]| u32::from_le_bytes(bytes.try_into().unwrap());
-        let count = number(take(4)?) as usize;
-        let pairs = number(take(4)?) as usize;
-        let text = number(take(4)?) as usize;
-        let numbers =
-            |bytes: &[u8]| -> Vec<u32> { bytes.chunks_exact(4).map(number).collect::<Vec<_>>() };
+        let numbers = |bytes: &[u8]| -> Vec<u32> {
+            let (chunks, _) = bytes.as_chunks::<4>();
+            chunks
+                .iter()
+                .map(|four| u32::from_le_bytes(*four))
+                .collect()
+        };
+        let sizes = numbers(take(12)?);
+        let [count, pairs, text] = [0, 1, 2].map(|at| sizes[at] as usize);
         let floats = |bytes: &[u8]| numbers(bytes).into_iter().map(f32::from_bits).collect();
         let single = floats(take(count * 4)?);
         let backoff = floats(take(count * 4)?);
