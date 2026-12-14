@@ -3172,7 +3172,9 @@ pub(super) mod tests {
             model.info.rewrite.download = LocalDownloadState::Idle;
         });
         rt.frame(1.0 / 60.0);
-        assert!(page_text(&rt).contains("Qwen3.5-0.8B on this computer"));
+        let text = page_text(&rt);
+        assert!(text.contains("Qwen3.5-0.8B on this computer"));
+        assert!(text.contains("leaves most punctuation as you typed it"));
         assert!(rt.find("correction-engine-note").is_none());
 
         click(&mut rt, "correction-engine-provider");

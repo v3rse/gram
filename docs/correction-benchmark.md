@@ -109,7 +109,7 @@ Protected literals):
 
 - [Hex on-device models (#104)](hex-correction-spike.md) tests a typing-model guard on Fast and documents why the cleanup tagger does not fit Correction.
 - [Context re-ranking (#106)](context-correction-spike.md) let a word-pair model or the Hex typing model choose among candidate words by the words around them. The gain on `dev` did not hold on `sealed`, so neither was built.
-- [Holding back model edits (#197)](held-back-edits.md) tested four rules that stop the local model's unwanted edits. They cut the extra edits on `dev` from 120 to 42 and kept 150 of 151 wanted word edits. The target was 40, so nothing was built.
+- [Holding back model edits (#197)](held-back-edits.md) tested four rules that stop the local model's unwanted edits. Two of them are built for `local_llm` (#203): punctuation and casual words stay as typed. With Gemma 4 E2B on `dev`, they cut the extra edits from 120 to 47 and kept all 151 wanted word edits. The `local_llm` results elsewhere on this page are from before these rules.
 
 ## Local server speculation
 
@@ -399,7 +399,9 @@ rm -rf "$scratch"
 ```
 
 `GRAM_BENCH_ENGINE=local_llm` also works, with the variables in
-[Reproducing target checks](#reproducing-target-checks).
+[Reproducing target checks](#reproducing-target-checks). It scores each answer of the model twice:
+before and after gram [holds back edits](held-back-edits.md) of punctuation and casual words. The
+first summary starts with `UNFILTERED` and the second with `FILTERED`.
 
 The scorer is `crates/gram-spelling/tests/support/corpus_score.rs`. Its unit
 tests use invented sentences.

@@ -552,6 +552,9 @@ fn licences(title: &'static str, _: &Model, p: Palette) -> Option<El> {
     Some(pages::licences(p, title))
 }
 
+/// The local model fills in almost no punctuation (docs/held-back-edits.md).
+const LOCAL_MODEL_FIXES: &str = "Fixes words, leaves most punctuation as you typed it.";
+
 fn correction_engine(title: &'static str, model: &Model, p: Palette) -> Option<El> {
     let info = &model.info;
     let selected = info.config.correction_engine;
@@ -566,14 +569,16 @@ fn correction_engine(title: &'static str, model: &Model, p: Palette) -> Option<E
     let description = |engine: CorrectionEngine| match engine {
         CorrectionEngine::Fast => "Built-in offline grammar and spelling (~60–250 ms).".to_owned(),
         CorrectionEngine::LocalLlm if info.rewrite.model_installed => {
-            "Qwen3.5-0.8B on this computer, diff-guarded.".to_owned()
+            format!("{LOCAL_MODEL_FIXES} Qwen3.5-0.8B on this computer.")
         }
         CorrectionEngine::LocalLlm => match download {
             LocalDownloadState::Downloading { done, total } => {
                 format_download_progress(*done, *total)
             }
             LocalDownloadState::Failed(message) => format!("Download failed: {message}"),
-            LocalDownloadState::Idle => "Qwen3.5-0.8B is not downloaded yet.".to_owned(),
+            LocalDownloadState::Idle => {
+                format!("{LOCAL_MODEL_FIXES} Qwen3.5-0.8B is not downloaded yet.")
+            }
         },
         CorrectionEngine::Provider => format!(
             "Uses the Rewrite provider below ({}), diff-guarded.",

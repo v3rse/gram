@@ -248,3 +248,6 @@ setting, and they do not change the Fast engine.
   lower case.
 
 The rules are in `crates/gram-core/src/llm_correction/writer_forms.rs`.
+
+The Local LLM tier also leaves most punctuation and casual words such as `gonna` as written. The
+Rewrite provider tier does not. See [held-back edits](held-back-edits.md).

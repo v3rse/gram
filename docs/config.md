@@ -35,7 +35,7 @@ sounds = true
 update_check = true   # daily check; a new version installs only when you click Install
 
 [corrections]        # Settings → Advanced (Correction engine)
-engine = "fast"      # "fast" (built-in offline tagger + spelling), "local_llm" (Qwen3.5-0.8B), or "provider" (the Rewrite provider below)
+engine = "fast"      # "fast" (built-in offline tagger + spelling), "local_llm" (Qwen3.5-0.8B, leaves most punctuation as typed), or "provider" (the Rewrite provider below)
 
 [always_on]          # Settings → Writing (How much help, Pause before checking)
 enabled = false
@@ -47,6 +47,8 @@ Settings → Personal Dictionary adds and removes `dictionary` words (one word e
 The macOS defaults include 1Password 7 and 8, Apple Passwords, Keychain Access, Bitwarden, KeePassXC, and Enpass. The macOS IDs are based on vendor documentation and publicly reported app metadata: [1Password deployment](https://support.1password.com/deploy-1password/) and [1Password 7 diagnostics](https://support.1password.com/diagnostics-privacy/), [community-reported Apple Passwords Info.plist](https://github.com/f/awesome-deeplinks#passwords), [community-reported Keychain Access Info.plist inventory](https://github.com/wazuh/wazuh/issues/10401), [Bitwarden build settings](https://github.com/bitwarden/desktop/blob/master/electron-builder.json), [KeePassXC Info.plist](https://github.com/keepassxreboot/keepassxc/issues/8454), and [Enpass support](https://www.enpass.io/master-password-not-working/).
 
 The Local LLM and Rewrite provider tiers cap Correction output on providers that accept a request limit. When a provider rate-limits Fix or Review, gram shows **"Correction rate-limited"**. After a rate-limited Always-on check, gram skips checks for 30 seconds for the source that returned the rate limit (the Correction engine, or its Rewrite provider, model and endpoint) and resumes on a later typing pause. See [Correction requests](rewrite.md#correction-requests).
+
+With `engine = "local_llm"`, gram fixes words but does not fix most punctuation. It also keeps casual words such as `gonna`. See [what gram holds back](held-back-edits.md#what-gram-holds-back).
 
 On Linux, developer builds with the `hex-spike` Cargo feature also accept `[corrections] engine = "hex"` in the configuration file. Set `GRAM_HEX_SPIKE_DIR` to the prepared typing model directory and `GRAM_ONNX_RUNTIME` to the same runtime library that Fast uses. See the [Hex benchmark](hex-correction-spike.md).
 
