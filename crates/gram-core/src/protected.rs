@@ -140,6 +140,12 @@ impl ProtectedText {
         spans_touch(&self.all, edit)
     }
 
+    /// Whether one hard-protected span covers this gap and text on both sides of it.
+    pub(crate) fn joins(&self, gap: &Range<usize>) -> bool {
+        let i = self.hard.partition_point(|span| span.end <= gap.end);
+        self.hard.get(i).is_some_and(|span| span.start < gap.start)
+    }
+
     pub(crate) fn touches_hard(&self, edit: &Range<usize>) -> bool {
         spans_touch(&self.hard, edit)
     }
