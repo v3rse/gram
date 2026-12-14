@@ -2495,14 +2495,11 @@ pub struct TextFix {
     pub undo: TextUndo,
 }
 
-/// Run the real Correction pipeline and build an exact [`TextUndo`] for an in-window field.
-pub async fn fix_text(
-    corrector: &impl Corrector,
-    clock: &impl Clock,
+/// Apply validated `corrections` to `passage` and build an exact [`TextUndo`].
+pub fn apply_corrections_to_text(
     passage: &str,
+    corrections: Vec<Correction>,
 ) -> Result<Option<TextFix>, SurfaceError> {
-    let corrections =
-        collect_corrections(corrector, clock, passage, crate::logline::Flow::Fix).await?;
     let Some(batch) = EditBatch::new(passage, corrections).map_err(SurfaceError::Correction)?
     else {
         return Ok(None);
@@ -2516,6 +2513,17 @@ pub async fn fix_text(
         text,
         changes: batch.changes,
     }))
+}
+
+/// Run the real Correction pipeline and build an exact [`TextUndo`] for an in-window field.
+pub async fn fix_text(
+    corrector: &impl Corrector,
+    clock: &impl Clock,
+    passage: &str,
+) -> Result<Option<TextFix>, SurfaceError> {
+    let corrections =
+        collect_corrections(corrector, clock, passage, crate::logline::Flow::Fix).await?;
+    apply_corrections_to_text(passage, corrections)
 }
 
 pub(crate) struct Undo {

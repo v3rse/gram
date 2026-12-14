@@ -6,6 +6,7 @@
 //! each sidebar section holds.
 
 mod hotkeys;
+mod onboarding;
 mod pages;
 mod rewrite;
 mod sections;
@@ -19,8 +20,8 @@ use std::{
 };
 
 use gram_core::{
-    Chord, Config, CorrectionEngine, HotkeyOverrides, HotkeyPolicy, Hotkeys, Pause, SetupView,
-    Trigger,
+    Chord, Config, CorrectionEngine, HotkeyOverrides, HotkeyPolicy, Hotkeys, OnboardingFlow,
+    OnboardingStep, Pause, SetupView, SurfaceError, TextFix, Trigger,
 };
 pub(crate) use sections::Page;
 
@@ -295,6 +296,8 @@ pub enum SetupAction {
 
 /// Hands a Setup action to the daemon. Consent answers go here too.
 pub type OnSetup = Arc<dyn Fn(SetupAction) + Send + Sync>;
+/// Fixes the practice sentence inside gram's own window using the real Correction pipeline.
+pub type OnPractice = Arc<dyn Fn(&str) -> Result<Option<TextFix>, SurfaceError> + Send + Sync>;
 /// Called with the info each time it changes, while it is locked. It must not block or publish.
 pub type OnPublish = Arc<dyn Fn(&SettingsInfo) + Send + Sync>;
 
@@ -412,9 +415,11 @@ struct Shared {
     on_change: Option<OnChange>,
     on_list_apps: Option<OnListApps>,
     on_setup: Option<OnSetup>,
+    on_practice: Option<OnPractice>,
     on_publish: Option<OnPublish>,
     version: u64,
     show_setup: bool,
+    pending_first_run: bool,
 }
 
 static SHARED: LazyLock<Mutex<Shared>> = LazyLock::new(Mutex::default);
@@ -449,6 +454,14 @@ pub(crate) fn set_on_setup(on_setup: OnSetup) {
     SHARED.lock().unwrap().on_setup = Some(on_setup);
 }
 
+pub(crate) fn set_on_practice(on_practice: OnPractice) {
+    SHARED.lock().unwrap().on_practice = Some(on_practice);
+}
+
+pub(crate) fn request_first_run() {
+    SHARED.lock().unwrap().pending_first_run = true;
+}
+
 /// Tell the daemon the Settings window opened or closed, so it checks only while the window is up.
 pub(crate) fn settings_visibility(open: bool) {
     if let Some(send) = &SHARED.lock().unwrap().on_setup {
@@ -471,9 +484,11 @@ pub(crate) fn opening_page(attention: bool) -> Page {
 pub(crate) struct Model {
     pub(crate) page: Page,
     pub(crate) info: SettingsInfo,
+    pub(crate) onboarding: OnboardingFlow,
     on_change: Option<OnChange>,
     on_list_apps: Option<OnListApps>,
     on_setup: Option<OnSetup>,
+    on_practice: Option<OnPractice>,
     seen: u64,
     pub(crate) dictionary_input: TextEdit,
     pub(crate) app_input: TextEdit,
@@ -494,18 +509,24 @@ pub(crate) struct Model {
     pub(crate) attempted_fix: HashSet<String>,
     /// The shortcut the General page is waiting for the user to press.
     pub(crate) recording: Option<Trigger>,
+    /// Override or cached reduced-motion preference.
+    pub(crate) reduced_motion: bool,
 }
 
 impl Model {
     pub(crate) fn new(first_run: bool) -> Self {
-        let shared = SHARED.lock().unwrap();
+        let mut shared = SHARED.lock().unwrap();
         let practice_text = shared.info.setup.practice.clone();
+        let start_intro = std::mem::take(&mut shared.pending_first_run);
+        let setup_completed = !shared.info.setup.guided;
         Self {
-            page: opening_page(first_run || shared.info.setup.attention),
+            page: opening_page(first_run || start_intro || shared.info.setup.attention),
             info: shared.info.clone(),
+            onboarding: OnboardingFlow::new(start_intro, setup_completed),
             on_change: shared.on_change.clone(),
             on_list_apps: shared.on_list_apps.clone(),
             on_setup: shared.on_setup.clone(),
+            on_practice: shared.on_practice.clone(),
             seen: shared.version,
             dictionary_input: TextEdit::new(""),
             app_input: TextEdit::new(""),
@@ -520,6 +541,7 @@ impl Model {
             expanded_details: HashSet::new(),
             attempted_fix: HashSet::new(),
             recording: None,
+            reduced_motion: crate::platform::prefers_reduced_motion(),
         }
     }
 
@@ -639,6 +661,134 @@ impl Model {
         let focused = self.practice.focused;
         self.practice = TextEdit::new(gram_core::PRACTICE_TEXT);
         self.practice.focused = focused;
+    }
+
+    fn sync_practice_text(&mut self) {
+        self.onboarding
+            .practice_mut()
+            .edit(self.practice.text.clone());
+    }
+
+    fn enter_setup_from_intro(&mut self) {
+        if !self.info.setup.steps.is_empty() && !self.info.setup.guided {
+            self.info.setup.guided = true;
+            self.info.setup.focus_index = 0;
+        }
+        self.setup_action(SetupAction::RunAgain);
+    }
+
+    pub(crate) fn fix_practice(&mut self, tx: &mut Tx) {
+        if self.reduced_motion {
+            tx.instant();
+        }
+        self.sync_practice_text();
+        let passage = self.onboarding.practice().text.clone();
+        let outcome = match &self.on_practice {
+            Some(run) => run(&passage),
+            None => Err(SurfaceError::Correction(
+                gram_core::CorrectionError::Unavailable,
+            )),
+        };
+        self.onboarding.practice_mut().apply_fix(outcome);
+        self.practice
+            .replace_text(self.onboarding.practice().text.clone());
+        tx.focus("practice-field", false);
+    }
+
+    pub(crate) fn undo_practice(&mut self, tx: &mut Tx) -> bool {
+        if self.reduced_motion {
+            tx.instant();
+        }
+        self.sync_practice_text();
+        let undone = self.onboarding.practice_mut().undo();
+        if undone {
+            self.practice
+                .replace_text(self.onboarding.practice().text.clone());
+        }
+        tx.focus("practice-field", false);
+        undone
+    }
+
+    pub(crate) fn reset_practice(&mut self, tx: &mut Tx) {
+        if self.reduced_motion {
+            tx.instant();
+        }
+        self.onboarding.practice_mut().reset();
+        self.reseed_practice();
+        tx.focus("practice-field", true);
+    }
+
+    pub(crate) fn onboarding_advance(&mut self, tx: &mut Tx) {
+        if self.reduced_motion {
+            tx.instant();
+        }
+        self.sync_practice_text();
+        let was_intro = self.onboarding.is_intro();
+        let step_count = self.info.setup.steps.len();
+        self.onboarding.advance(step_count);
+        match self.onboarding.step() {
+            OnboardingStep::Welcome => {}
+            OnboardingStep::Practice => {
+                self.practice
+                    .replace_text(self.onboarding.practice().text.clone());
+                tx.focus_when_shown("practice-field", true);
+            }
+            OnboardingStep::Setup if was_intro => {
+                self.enter_setup_from_intro();
+            }
+            OnboardingStep::Setup => {}
+        }
+    }
+
+    pub(crate) fn onboarding_back(&mut self, tx: &mut Tx) {
+        if self.reduced_motion {
+            tx.instant();
+        }
+        self.sync_practice_text();
+        if self.onboarding.back() && self.onboarding.step() == OnboardingStep::Practice {
+            self.practice
+                .replace_text(self.onboarding.practice().text.clone());
+            tx.focus_when_shown("practice-field", true);
+        }
+    }
+
+    pub(crate) fn onboarding_skip(&mut self, tx: &mut Tx) {
+        if self.reduced_motion {
+            tx.instant();
+        }
+        self.sync_practice_text();
+        let was_intro = self.onboarding.is_intro();
+        self.onboarding.skip();
+        if was_intro {
+            self.enter_setup_from_intro();
+        }
+    }
+
+    pub(crate) fn onboarding_run_again(&mut self, tx: &mut Tx) {
+        if self.reduced_motion {
+            tx.instant();
+        }
+        self.onboarding.run_again();
+        self.reseed_practice();
+        self.go_to(Page::Help);
+    }
+
+    pub(crate) fn setup_back(&mut self, tx: &mut Tx) {
+        if self.reduced_motion {
+            tx.instant();
+        }
+        if self.info.setup.focus_index == 0
+            && self.onboarding.step() == OnboardingStep::Setup
+            && self.onboarding.can_go_back()
+        {
+            self.onboarding.back();
+            self.practice
+                .replace_text(self.onboarding.practice().text.clone());
+            tx.focus_when_shown("practice-field", true);
+            return;
+        }
+        self.onboarding.back();
+        self.setup_action(SetupAction::Back);
     }
 
     pub(crate) fn add_dictionary_word(&mut self) {
@@ -794,12 +944,23 @@ impl Model {
 fn poll(model: &mut Model, _: f64, tx: &mut Tx) -> bool {
     tx.wake_after(REFRESH);
     let mut shared = SHARED.lock().unwrap();
+    if model.on_practice.is_none() && shared.on_practice.is_some() {
+        model.on_practice = shared.on_practice.clone();
+    }
     let show_setup = std::mem::take(&mut shared.show_setup);
-    if show_setup {
+    let start_intro = std::mem::take(&mut shared.pending_first_run);
+    if start_intro {
+        if model.reduced_motion {
+            tx.instant();
+        }
+        model.onboarding = OnboardingFlow::new(true, false);
+        model.reseed_practice();
+        model.go_to(Page::Help);
+    } else if show_setup {
         model.go_to(Page::Help);
     }
     if shared.version == model.seen {
-        return show_setup;
+        return show_setup || start_intro;
     }
     model.seen = shared.version;
     model.info = shared.info.clone();
@@ -941,6 +1102,10 @@ pub(crate) fn view(model: &Model, cx: &mut Cx<Model>) -> El {
     let high_contrast = crate::platform::high_contrast_env_override().unwrap_or_else(|| {
         crate::platform::prefers_high_contrast() || cx.system_increased_contrast()
     });
+    let reduced_motion = model.reduced_motion
+        || crate::platform::prefers_reduced_motion()
+        || cx.system_reduced_motion();
+    cx.reduced_motion(reduced_motion);
     let palette = Palette::new(cx.system_dark(), high_contrast);
     row()
         .key("settings")
@@ -956,7 +1121,7 @@ pub(crate) fn view(model: &Model, cx: &mut Cx<Model>) -> El {
                 .fill(palette.border)
                 .a11y_hidden(),
         )
-        .child(content(model, palette))
+        .child(content(model, palette, high_contrast, reduced_motion))
 }
 
 fn sidebar(current: Page, attention: bool, p: Palette) -> El {
@@ -1033,8 +1198,9 @@ fn nav_entry(page: Page, current: Page, attention: bool, p: Palette) -> El {
     entry
 }
 
-fn content(model: &Model, p: Palette) -> El {
+fn content(model: &Model, p: Palette, high_contrast: bool, reduced_motion: bool) -> El {
     let section = model.page.section();
+    let in_intro = model.page == Page::Help && model.onboarding.is_intro();
     let mut column = col()
         .key("content")
         .grow(1.0)
@@ -1043,8 +1209,9 @@ fn content(model: &Model, p: Palette) -> El {
         .h_full()
         .fill(p.panel)
         .padding(CONTENT_PADDING - RING_ROOM)
-        .gap(24.0 - RING_ROOM)
-        .child(
+        .gap(24.0 - RING_ROOM);
+    if !in_intro {
+        column = column.child(
             col()
                 .px(RING_ROOM)
                 .pt(RING_ROOM)
@@ -1065,6 +1232,7 @@ fn content(model: &Model, p: Palette) -> El {
                         .wrap(),
                 ),
         );
+    }
     if let Some(error) = &model.info.config_error {
         column = column.child(
             col()
@@ -1083,6 +1251,19 @@ fn content(model: &Model, p: Palette) -> El {
                         .font(UI)
                         .color(p.muted),
                 ),
+        );
+    }
+    if in_intro {
+        return column.child(
+            col()
+                .key(section.id)
+                .grow(1.0)
+                .min_h(0.0)
+                .padding(RING_ROOM)
+                .child(onboarding::page(model, p, high_contrast, reduced_motion))
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                }),
         );
     }
     column.child(
@@ -1378,9 +1559,11 @@ pub(super) mod tests {
                 available_update: None,
                 hotkeys_error: None,
             },
+            onboarding: OnboardingFlow::new(false, true),
             on_change: None,
             on_list_apps: None,
             on_setup: None,
+            on_practice: None,
             seen: 0,
             dictionary_input: TextEdit::new(""),
             app_input: TextEdit::new(""),
@@ -1395,6 +1578,7 @@ pub(super) mod tests {
             expanded_details: HashSet::new(),
             attempted_fix: HashSet::new(),
             recording: None,
+            reduced_motion: false,
         }
     }
 
@@ -3280,5 +3464,381 @@ pub(super) mod tests {
                 SettingsChange::CancelLocalModelDownload,
             ]
         );
+    }
+
+    fn real_practice_fixer() -> OnPractice {
+        Arc::new(|passage| {
+            let mut edits = Vec::new();
+            for (bad, good) in [("teh", "the"), ("runing", "running")] {
+                let mut search_from = 0;
+                while let Some(offset) = passage[search_from..].find(bad) {
+                    let start = search_from + offset;
+                    let end = start + bad.len();
+                    let before_ok = start == 0
+                        || !passage[..start]
+                            .chars()
+                            .next_back()
+                            .is_some_and(char::is_alphanumeric);
+                    let after_ok = end == passage.len()
+                        || !passage[end..]
+                            .chars()
+                            .next()
+                            .is_some_and(char::is_alphanumeric);
+                    if before_ok && after_ok {
+                        edits.push(gram_core::Correction::new(start..end, good));
+                    }
+                    search_from = end;
+                }
+            }
+            gram_core::apply_corrections_to_text(passage, edits)
+        })
+    }
+
+    fn ctrl_z(rt: &mut Runtime<Model>) {
+        rt.key(KeyEvent {
+            key: Key::Command('z'),
+            mods: Mods {
+                ctrl: !cfg!(target_os = "macos"),
+                cmd: cfg!(target_os = "macos"),
+                ..Mods::default()
+            },
+        });
+        for _ in 0..10 {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+
+    fn element_rect(rt: &Runtime<Model>, key: &str) -> [f32; 4] {
+        rt.elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("missing element {key}"))
+            .rect
+    }
+
+    fn first_run_info_with_steps() -> SettingsInfo {
+        use gram_core::setup::StepState;
+        let mut info = SettingsInfo::default();
+        info.setup.guided = true;
+        info.setup.focus_index = 0;
+        info.setup.steps = vec![
+            step("welcome", "Welcome", StepState::Ready { warning: None }),
+            step(
+                "accessibility",
+                "Accessibility",
+                StepState::NeedsFix {
+                    guidance: "Needs permission.".into(),
+                },
+            ),
+        ];
+        info
+    }
+
+    #[test]
+    fn first_run_welcome_and_practice_fix_undo_and_keep_text_and_focus_across_back() {
+        let _lock = settings_lock();
+        publish(first_run_info_with_steps());
+        set_on_practice(real_practice_fixer());
+        request_first_run();
+
+        let mut rt = runtime(Model::new(true));
+        assert_eq!(rt.state.page, Page::Help);
+        assert_eq!(rt.state.onboarding.step(), OnboardingStep::Welcome);
+        assert!(rt.find("welcome-orb").is_some());
+        assert!(rt.find("onboarding-back").is_none());
+        assert_eq!(
+            rt.elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some("onboarding-heading"))
+                .and_then(|e| e.text)
+                .as_deref(),
+            Some("Welcome to gram")
+        );
+
+        let skip_welcome = element_rect(&rt, "onboarding-skip");
+        let continue_welcome = element_rect(&rt, "onboarding-continue");
+
+        click(&mut rt, "onboarding-continue");
+        assert_eq!(rt.state.onboarding.step(), OnboardingStep::Practice);
+        assert_eq!(focused(&rt).key.as_deref(), Some("practice-field"));
+
+        let skip_practice = element_rect(&rt, "onboarding-skip");
+        let continue_practice = element_rect(&rt, "onboarding-continue");
+        assert!((skip_welcome[0] - skip_practice[0]).abs() < 1.0);
+        assert!((continue_welcome[0] - continue_practice[0]).abs() < 1.0);
+
+        // User edits the seeded sentence; fix runs via Enter and preserves focus + text.
+        rt.key(KeyEvent {
+            key: Key::End,
+            mods: Mods::default(),
+        });
+        rt.ime(Ime::Commit(" right now".into()));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(
+            rt.state.practice.text,
+            "Keep teh dog runing today. right now"
+        );
+
+        tap(&mut rt, Key::Enter);
+        assert_eq!(
+            rt.state.practice.text,
+            "Keep the dog running today. right now"
+        );
+        assert_eq!(focused(&rt).key.as_deref(), Some("practice-field"));
+        assert!(rt.find("practice-popup").is_some());
+        assert!(rt.find("practice-undo").is_some());
+        assert!(page_text(&rt).contains("2 fixed"));
+
+        // Navigating Back to Welcome and forward again keeps the user's text, phase, and focus.
+        click(&mut rt, "onboarding-back");
+        assert_eq!(rt.state.onboarding.step(), OnboardingStep::Welcome);
+        click(&mut rt, "onboarding-continue");
+        assert_eq!(rt.state.onboarding.step(), OnboardingStep::Practice);
+        assert_eq!(
+            rt.state.practice.text,
+            "Keep the dog running today. right now"
+        );
+        assert_eq!(focused(&rt).key.as_deref(), Some("practice-field"));
+        assert!(rt.find("practice-undo").is_some());
+
+        // Ctrl+Z / Cmd+Z undoes via TextUndo and keeps focus + typed suffix.
+        ctrl_z(&mut rt);
+        assert_eq!(
+            rt.state.practice.text,
+            "Keep teh dog runing today. right now"
+        );
+        assert_eq!(focused(&rt).key.as_deref(), Some("practice-field"));
+        assert!(page_text(&rt).contains("Original restored."));
+
+        // If the user edits text after a fix, Undo refuses cleanly without overwriting the edit.
+        tap(&mut rt, Key::Enter);
+        assert_eq!(
+            rt.state.practice.text,
+            "Keep the dog running today. right now"
+        );
+        rt.ime(Ime::Commit("!".into()));
+        rt.frame(1.0 / 60.0);
+        click(&mut rt, "practice-undo");
+        assert_eq!(
+            rt.state.practice.text,
+            "Keep the dog running today. right now!"
+        );
+        assert!(page_text(&rt).contains("Undo skipped. Text changed."));
+
+        click(&mut rt, "practice-retry");
+        assert_eq!(rt.state.practice.text, gram_core::PRACTICE_TEXT);
+        assert_eq!(focused(&rt).key.as_deref(), Some("practice-field"));
+        publish(SettingsInfo::default());
+    }
+
+    #[test]
+    fn onboarding_keyboard_only_skip_and_back_work_everywhere() {
+        let _lock = settings_lock();
+        let actions = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&actions);
+        set_on_setup(Arc::new(move |action| {
+            recorded.lock().unwrap().push(action);
+        }));
+        publish(first_run_info_with_steps());
+        set_on_practice(real_practice_fixer());
+        request_first_run();
+
+        let mut rt = runtime(Model::new(true));
+        // Tab from anywhere in Welcome reaches Continue and Skip, and Space activates Continue.
+        for _ in 0..20 {
+            tap(&mut rt, Key::Tab);
+            if focused(&rt).key.as_deref() == Some("onboarding-continue") {
+                break;
+            }
+        }
+        assert_eq!(focused(&rt).key.as_deref(), Some("onboarding-continue"));
+        tap(&mut rt, Key::Text(" ".into()));
+        assert_eq!(rt.state.onboarding.step(), OnboardingStep::Practice);
+        assert_eq!(focused(&rt).key.as_deref(), Some("practice-field"));
+
+        // Edit via keyboard, fix with Enter, undo with Ctrl+Z, advance via keyboard Continue to SetupGuide.
+        rt.ime(Ime::Commit("!".into()));
+        rt.frame(1.0 / 60.0);
+        tap(&mut rt, Key::Enter);
+        assert_eq!(rt.state.practice.text, "Keep the dog running today.!");
+        ctrl_z(&mut rt);
+        assert_eq!(rt.state.practice.text, "Keep teh dog runing today.!");
+
+        for _ in 0..10 {
+            tap(&mut rt, Key::Tab);
+            if focused(&rt).key.as_deref() == Some("onboarding-continue") {
+                break;
+            }
+        }
+        assert_eq!(focused(&rt).key.as_deref(), Some("onboarding-continue"));
+        tap(&mut rt, Key::Text(" ".into()));
+        assert_eq!(rt.state.onboarding.step(), OnboardingStep::Setup);
+        assert!(rt.find("setup").is_some());
+        assert!(rt.find("setup-back").is_some());
+
+        // Back from SetupGuide step 0 returns to Practice with typed text and focus intact.
+        for _ in 0..20 {
+            tap(&mut rt, Key::Tab);
+            if focused(&rt).key.as_deref() == Some("setup-back") {
+                break;
+            }
+        }
+        assert_eq!(focused(&rt).key.as_deref(), Some("setup-back"));
+        tap(&mut rt, Key::Text(" ".into()));
+        assert_eq!(rt.state.onboarding.step(), OnboardingStep::Practice);
+        assert_eq!(rt.state.practice.text, "Keep teh dog runing today.!");
+        assert_eq!(focused(&rt).key.as_deref(), Some("practice-field"));
+
+        // Back to Welcome, then Skip lands directly in today's SetupGuide.
+        for _ in 0..10 {
+            tap(&mut rt, Key::Tab);
+            if focused(&rt).key.as_deref() == Some("onboarding-back") {
+                break;
+            }
+        }
+        assert_eq!(focused(&rt).key.as_deref(), Some("onboarding-back"));
+        tap(&mut rt, Key::Text(" ".into()));
+        assert_eq!(rt.state.onboarding.step(), OnboardingStep::Welcome);
+
+        for _ in 0..20 {
+            tap(&mut rt, Key::Tab);
+            if focused(&rt).key.as_deref() == Some("onboarding-skip") {
+                break;
+            }
+        }
+        assert_eq!(focused(&rt).key.as_deref(), Some("onboarding-skip"));
+        tap(&mut rt, Key::Text(" ".into()));
+        assert_eq!(rt.state.onboarding.step(), OnboardingStep::Setup);
+        assert!(rt.find("setup").is_some());
+        assert!(actions.lock().unwrap().contains(&SetupAction::RunAgain));
+        publish(SettingsInfo::default());
+    }
+
+    #[test]
+    fn onboarding_reduced_motion_high_contrast_and_min_size() {
+        let _lock = settings_lock();
+        publish(first_run_info_with_steps());
+        set_on_practice(real_practice_fixer());
+
+        for (name, dark, high_contrast) in [
+            ("light", false, false),
+            ("dark", true, false),
+            ("light high contrast", false, true),
+            ("dark high contrast", true, true),
+        ] {
+            request_first_run();
+            let mut model = Model::new(true);
+            model.reduced_motion = true;
+            let mut rt = Runtime::new(model, view, MIN_SIZE, Env::new(dark, 1.0));
+            rt.set_system_increased_contrast(high_contrast);
+            rt.set_system_reduced_motion(true);
+            rt.frame(0.0);
+
+            // Check Welcome fits inside MIN_SIZE with instant (0-frame) reduced-motion render.
+            for key in ["onboarding-sheet", "onboarding-continue", "onboarding-skip"] {
+                let rect = element_rect(&rt, key);
+                assert!(
+                    rect[0] >= 0.0
+                        && rect[1] >= 0.0
+                        && rect[0] + rect[2] <= MIN_SIZE.0 + 0.5
+                        && rect[1] + rect[3] <= MIN_SIZE.1 + 0.5,
+                    "{name}: {key} exceeded MIN_SIZE: {rect:?}"
+                );
+            }
+
+            // Transition to Practice settles in a single frame under reduced motion.
+            let (cx, cy) = rt.find("onboarding-continue").unwrap();
+            rt.pointer_down(cx, cy);
+            rt.pointer_up(cx, cy);
+            rt.frame(0.0);
+            assert_eq!(rt.state.onboarding.step(), OnboardingStep::Practice);
+
+            tap(&mut rt, Key::Enter);
+            assert!(rt.find("practice-popup").is_some());
+            for key in [
+                "onboarding-sheet",
+                "practice-field-row",
+                "practice-popup",
+                "practice-undo",
+                "onboarding-back",
+                "onboarding-skip",
+                "onboarding-continue",
+            ] {
+                let rect = element_rect(&rt, key);
+                assert!(
+                    rect[0] >= 0.0
+                        && rect[1] >= 0.0
+                        && rect[0] + rect[2] <= MIN_SIZE.0 + 0.5
+                        && rect[1] + rect[3] <= MIN_SIZE.1 + 0.5,
+                    "{name}: {key} exceeded MIN_SIZE: {rect:?}"
+                );
+            }
+
+            // Check pop-up and Undo pill text contrast >= 4.5:1 over surface/panel.
+            let p = Palette::new(dark, high_contrast);
+            let popup_bg = onboarding::test_popup_bg(high_contrast);
+            let undo_ink = rgb(0x11151D);
+            for (label, fg, layers) in [
+                (
+                    "popup primary ink",
+                    crate::primary_ink(high_contrast),
+                    vec![p.surface, popup_bg],
+                ),
+                (
+                    "popup muted ink",
+                    crate::muted_ink(high_contrast),
+                    vec![p.surface, popup_bg],
+                ),
+                (
+                    "popup green arrow",
+                    crate::green(),
+                    vec![p.surface, popup_bg],
+                ),
+                (
+                    "undo button ink",
+                    undo_ink,
+                    vec![p.surface, popup_bg, crate::primary_ink(high_contrast)],
+                ),
+            ] {
+                let ratio = contrast(fg, &layers);
+                assert!(ratio >= 4.5, "{name}: {label} contrast {ratio:.2} < 4.5");
+            }
+        }
+        publish(SettingsInfo::default());
+    }
+
+    #[test]
+    fn returning_users_bypass_intro_and_help_can_reopen_it() {
+        let _lock = settings_lock();
+        let mut completed = first_run_info_with_steps();
+        completed.setup.guided = false;
+        completed.setup.attention = false;
+        publish(completed);
+
+        // Returning user never enters Welcome/Practice, even with `first_run` arg passed as false or `show_setup(true)`.
+        let mut returning = Model::new(false);
+        assert_eq!(returning.page, Page::General);
+        assert_eq!(returning.onboarding.step(), OnboardingStep::Setup);
+
+        let mut tx = Tx::default();
+        show_setup(true);
+        poll(&mut returning, 0.0, &mut tx);
+        assert_eq!(returning.page, Page::Help);
+        assert_eq!(returning.onboarding.step(), OnboardingStep::Setup);
+
+        // Model::new(true) without pending_first_run (e.g. `gram setup` CLI) lands in Setup, not Welcome.
+        let cli_setup = Model::new(true);
+        assert_eq!(cli_setup.page, Page::Help);
+        assert_eq!(cli_setup.onboarding.step(), OnboardingStep::Setup);
+
+        // Help & Troubleshooting "Run setup" reopens Welcome with Back enabled to return cleanly.
+        let mut rt = runtime(returning);
+        click(&mut rt, "run-setup-again");
+        assert_eq!(rt.state.onboarding.step(), OnboardingStep::Welcome);
+        assert!(rt.find("onboarding-back").is_some());
+        click(&mut rt, "onboarding-back");
+        assert_eq!(rt.state.onboarding.step(), OnboardingStep::Setup);
+        assert!(rt.find("run-setup-again").is_some());
+        publish(SettingsInfo::default());
     }
 }

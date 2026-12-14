@@ -468,11 +468,15 @@ fn step_card(model: &Model, p: Palette, step: &StepReport, guided: bool) -> El {
             )
         );
     if can_fix || guided {
-        let show_back = guided && model.info.setup.focus_index > 0;
+        let show_back =
+            guided && (model.info.setup.focus_index > 0 || model.onboarding.can_go_back());
         let left = if show_back {
-            button(p, "setup-back".into(), "Back", |model, _| {
-                model.setup_action(SetupAction::Back);
-            })
+            super::onboarding::press_on_enter(
+                button(p, "setup-back".into(), "Back", |model, tx| {
+                    model.setup_back(tx);
+                }),
+                |model, tx| model.setup_back(tx),
+            )
         } else {
             el().w(0.0).a11y_hidden()
         };
