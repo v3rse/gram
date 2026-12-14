@@ -845,19 +845,20 @@ fn rgba(hex: u32, alpha: f32) -> Color {
 }
 
 impl Palette {
-    pub(crate) fn new(dark: bool) -> Self {
-        if dark {
-            Self {
+    /// Text keeps a contrast of at least 4.5:1 in all four.
+    pub(crate) fn new(dark: bool, high_contrast: bool) -> Self {
+        match (dark, high_contrast) {
+            (true, false) => Self {
                 sidebar: rgb(0x080808),
                 panel: rgb(0x161616),
                 surface: rgb(0x1E1E1E),
                 input_bg: rgb(0x111111),
                 text: rgb(0xFAFAFA),
                 muted: rgb(0xAEAEAE),
-                faint: rgb(0x808080),
+                faint: rgb(0xA0A0A0),
                 border: rgba(0xFFFFFF, 0.10),
                 accent: rgb(0x3B5CF6),
-                accent_hover: rgb(0x4C6CF8),
+                accent_hover: rgb(0x2F4EE0),
                 accent_text: rgb(0xA2BCFF),
                 selected: rgba(0xFFFFFF, 0.07),
                 off: rgba(0xFFFFFF, 0.18),
@@ -866,28 +867,67 @@ impl Palette {
                 success_bg: rgba(0x34C759, 0.14),
                 warning: rgb(0xF5A623),
                 warning_bg: rgba(0xF5A623, 0.14),
-            }
-        } else {
-            Self {
+            },
+            (false, false) => Self {
                 sidebar: rgb(0xFAFAFA),
                 panel: rgb(0xFFFFFF),
                 surface: rgb(0xF5F5F7),
                 input_bg: rgb(0xFFFFFF),
                 text: rgb(0x161616),
-                muted: rgb(0x5C5C5C),
-                faint: rgb(0x808080),
+                muted: rgb(0x525252),
+                faint: rgb(0x606060),
                 border: rgba(0x000000, 0.10),
                 accent: rgb(0x3B5CF6),
                 accent_hover: rgb(0x2F4EE0),
-                accent_text: rgb(0x3B5CF6),
+                accent_text: rgb(0x2F4EE0),
                 selected: rgba(0x000000, 0.06),
                 off: rgba(0x000000, 0.20),
                 danger: rgb(0xB82D35),
-                success: rgb(0x1A7F37),
+                success: rgb(0x146C2E),
                 success_bg: rgba(0x1A7F37, 0.10),
-                warning: rgb(0x9A6700),
+                warning: rgb(0x855900),
                 warning_bg: rgba(0x9A6700, 0.12),
-            }
+            },
+            (true, true) => Self {
+                sidebar: rgb(0x000000),
+                panel: rgb(0x000000),
+                surface: rgb(0x000000),
+                input_bg: rgb(0x000000),
+                text: rgb(0xFFFFFF),
+                muted: rgb(0xFFFFFF),
+                faint: rgb(0xD6D6D6),
+                border: rgba(0xFFFFFF, 0.70),
+                accent: rgb(0x3B5CF6),
+                accent_hover: rgb(0x2F4EE0),
+                accent_text: rgb(0xC4D4FF),
+                selected: rgba(0xFFFFFF, 0.16),
+                off: rgba(0xFFFFFF, 0.38),
+                danger: rgb(0xFF9D9A),
+                success: rgb(0x6BE58A),
+                success_bg: rgba(0x34C759, 0.16),
+                warning: rgb(0xFFC457),
+                warning_bg: rgba(0xF5A623, 0.16),
+            },
+            (false, true) => Self {
+                sidebar: rgb(0xFFFFFF),
+                panel: rgb(0xFFFFFF),
+                surface: rgb(0xFFFFFF),
+                input_bg: rgb(0xFFFFFF),
+                text: rgb(0x000000),
+                muted: rgb(0x000000),
+                faint: rgb(0x2E2E2E),
+                border: rgba(0x000000, 0.70),
+                accent: rgb(0x2540D0),
+                accent_hover: rgb(0x1B31A8),
+                accent_text: rgb(0x1B31A8),
+                selected: rgba(0x000000, 0.10),
+                off: rgba(0x000000, 0.45),
+                danger: rgb(0x8F1D24),
+                success: rgb(0x0E5322),
+                success_bg: rgba(0x1A7F37, 0.10),
+                warning: rgb(0x5E3F00),
+                warning_bg: rgba(0x9A6700, 0.12),
+            },
         }
     }
 }
@@ -898,7 +938,10 @@ const DESCRIPTION: TextStyle = TextStyle::new(12.0, 440.0);
 const DISPLAY: TextStyle = TextStyle::new(18.0, 600.0);
 
 pub(crate) fn view(model: &Model, cx: &mut Cx<Model>) -> El {
-    let palette = Palette::new(cx.system_dark());
+    let high_contrast = crate::platform::high_contrast_env_override().unwrap_or_else(|| {
+        crate::platform::prefers_high_contrast() || cx.system_increased_contrast()
+    });
+    let palette = Palette::new(cx.system_dark(), high_contrast);
     row()
         .key("settings")
         .role("window")
@@ -1279,7 +1322,7 @@ pub(super) mod tests {
 
     use std::sync::MutexGuard;
 
-    use rune::{Env, Ime, Runtime};
+    use rune::{Env, Ime, Key, KeyEvent, Mods, Runtime};
 
     use super::*;
 
@@ -1388,9 +1431,9 @@ pub(super) mod tests {
 
     #[test]
     fn design_values_are_decoded_from_srgb() {
-        assert_eq!(Palette::new(true).sidebar.hex(), "#080808ff");
-        assert_eq!(Palette::new(false).panel.hex(), "#ffffffff");
-        assert_eq!(Palette::new(true).accent_text.hex(), "#a2bcffff");
+        assert_eq!(Palette::new(true, false).sidebar.hex(), "#080808ff");
+        assert_eq!(Palette::new(false, false).panel.hex(), "#ffffffff");
+        assert_eq!(Palette::new(true, false).accent_text.hex(), "#a2bcffff");
     }
 
     #[test]
@@ -1523,6 +1566,194 @@ pub(super) mod tests {
             "the window says the last good settings stay in force"
         );
         assert!(runtime(model(None)).find("config-error").is_none());
+    }
+
+    /// The WCAG contrast of `text` on `layers`, painted bottom up. Rune blends in sRGB.
+    fn contrast(text: Color, layers: &[Color]) -> f32 {
+        let encode = |v: f32| {
+            if v <= 0.003_130_8 {
+                v * 12.92
+            } else {
+                1.055 * v.powf(1.0 / 2.4) - 0.055
+            }
+        };
+        let channels = |c: Color| [c.r, c.g, c.b];
+        let under = layers.iter().fold([0.0_f32; 3], |under, layer| {
+            let top = channels(*layer);
+            std::array::from_fn(|i| encode(top[i]) * layer.a + under[i] * (1.0 - layer.a))
+        });
+        let luminance = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        let a = luminance(channels(text));
+        let b = luminance(under.map(srgb_decode));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn text_has_a_contrast_of_at_least_4_5_in_every_palette() {
+        let white = rgb(0xFFFFFF);
+        let mut low = Vec::new();
+        for (mode, dark, high) in [
+            ("light", false, false),
+            ("dark", true, false),
+            ("light high contrast", false, true),
+            ("dark high contrast", true, true),
+        ] {
+            let p = Palette::new(dark, high);
+            let grounds: [(&str, &[Color]); 10] = [
+                ("panel", &[p.panel]),
+                ("surface", &[p.surface]),
+                ("input", &[p.input_bg]),
+                ("sidebar", &[p.sidebar]),
+                ("selected on panel", &[p.panel, p.selected]),
+                (
+                    "hovered selection on panel",
+                    &[p.panel, p.selected, p.selected],
+                ),
+                ("selected on sidebar", &[p.sidebar, p.selected]),
+                ("selected on surface", &[p.surface, p.selected]),
+                ("notice on panel", &[p.panel, p.warning_bg]),
+                ("badge on surface", &[p.surface, p.warning_bg]),
+            ];
+            let mut pairs: Vec<(&str, Color, &str, Vec<Color>)> = Vec::new();
+            for (ground, layers) in grounds {
+                pairs.push(("text", p.text, ground, layers.to_vec()));
+                if !ground.starts_with("notice") && !ground.starts_with("badge") {
+                    pairs.push(("muted", p.muted, ground, layers.to_vec()));
+                    pairs.push(("faint", p.faint, ground, layers.to_vec()));
+                }
+            }
+            for (ground, layers) in [
+                ("selected on panel", vec![p.panel, p.selected]),
+                (
+                    "hovered selection on sidebar",
+                    vec![p.sidebar, p.selected, p.selected],
+                ),
+                ("surface", vec![p.surface]),
+            ] {
+                pairs.push(("accent text", p.accent_text, ground, layers));
+            }
+            for (name, color) in [
+                ("danger", p.danger),
+                ("warning", p.warning),
+                ("success", p.success),
+            ] {
+                pairs.push((name, color, "panel", vec![p.panel]));
+                pairs.push((name, color, "surface", vec![p.surface]));
+            }
+            pairs.push((
+                "warning",
+                p.warning,
+                "badge on surface",
+                vec![p.surface, p.warning_bg],
+            ));
+            pairs.push((
+                "success",
+                p.success,
+                "badge on surface",
+                vec![p.surface, p.success_bg],
+            ));
+            pairs.push(("button label", white, "accent", vec![p.accent]));
+            pairs.push(("button label", white, "accent hover", vec![p.accent_hover]));
+            for (name, color, ground, layers) in pairs {
+                let ratio = contrast(color, &layers);
+                println!("{mode}: {name} on {ground}: {ratio:.2}");
+                if ratio < 4.5 {
+                    low.push(format!("{mode}: {name} on {ground}: {ratio:.2}"));
+                }
+            }
+        }
+        assert!(low.is_empty(), "{}", low.join("\n"));
+    }
+
+    fn tap(rt: &mut Runtime<Model>, key: Key) {
+        rt.key(KeyEvent {
+            key,
+            mods: Mods::default(),
+        });
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+
+    fn focused(rt: &Runtime<Model>) -> rune::ElementInfo {
+        rt.elements()
+            .into_iter()
+            .find(|element| element.focused)
+            .expect("something has focus")
+    }
+
+    #[test]
+    fn the_sidebar_is_one_tab_stop_and_the_arrows_change_section() {
+        let mut rt = Runtime::new(model(None), view, MIN_SIZE, Env::new(true, 1.0));
+        rt.frame(0.0);
+
+        tap(&mut rt, Key::Tab);
+        assert_eq!(focused(&rt).key.as_deref(), Some("nav-general"));
+        for page in Page::ALL.into_iter().skip(1) {
+            tap(&mut rt, Key::Down);
+            assert_eq!(rt.state.page, page);
+            let tab = focused(&rt);
+            assert_eq!(tab.label.as_deref(), Some(page.section().title));
+            assert!(tab.focus_visible, "{}", page.section().id);
+        }
+        tap(&mut rt, Key::Up);
+        assert_eq!(rt.state.page, Page::Help);
+        tap(&mut rt, Key::Tab);
+        assert!(
+            !focused(&rt).key.is_some_and(|key| key.starts_with("nav-")),
+            "Tab leaves the sidebar for the section"
+        );
+    }
+
+    #[test]
+    fn tab_reaches_every_control_of_every_section_at_the_smallest_window() {
+        for page in Page::ALL {
+            let mut info = model(None);
+            info.page = page;
+            info.info.config.always_on = true;
+            info.info.config.dictionary = ["gram".to_owned(), "rune".to_owned()].into();
+            info.info.rewrite.provider = RewriteChoice::OpenAi;
+            info.info.config.correction_engine = CorrectionEngine::Provider;
+            info.info.available_update = Some(AvailableUpdate {
+                version: "0.2.0".into(),
+                sha256_hex: "ab".repeat(32),
+            });
+            info.info.setup.steps = all_setup_steps();
+            let mut rt = Runtime::new(info, view, MIN_SIZE, Env::new(true, 1.0));
+            rt.frame(0.0);
+            let id = page.section().id;
+            let wanted: HashSet<String> = rt
+                .elements()
+                .into_iter()
+                .filter(|element| element.focusable && element.role != "tab")
+                .map(|element| element.path)
+                .collect();
+
+            let mut reached = HashSet::new();
+            for _ in 0..=wanted.len() {
+                tap(&mut rt, Key::Tab);
+                let control = focused(&rt);
+                if control.role == "tab" {
+                    continue;
+                }
+                let [x, y, w, h] = control.rect;
+                assert!(
+                    x >= 0.0 && y >= 0.0 && x + w <= MIN_SIZE.0 && y + h <= MIN_SIZE.1,
+                    "{id}: {:?} is off screen at {:?}",
+                    control.key,
+                    control.rect
+                );
+                assert!(
+                    control.visible[3] >= h - 0.5,
+                    "{id}: {:?} is clipped to {:?} from {:?}",
+                    control.key,
+                    control.visible,
+                    control.rect
+                );
+                reached.insert(control.path);
+            }
+            assert_eq!(reached, wanted, "{id}");
+        }
     }
 
     #[test]

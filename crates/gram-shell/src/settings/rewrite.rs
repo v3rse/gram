@@ -9,18 +9,9 @@ use super::{
 
 pub(super) fn providers(model: &Model, p: Palette, title: &str) -> El {
     let selected = model.info.rewrite.provider;
-    col()
-        .key("providers")
-        .role("radiogroup")
-        .label(title)
-        .gap(2.0)
-        .child(
-            text(title.to_owned())
-                .role("heading")
-                .level(2)
-                .font(ITEM_TITLE)
-                .color(p.text),
-        )
+    let choices = row()
+        .flex_wrap()
+        .gap(6.0)
         .children(RewriteChoice::ALL.map(|choice| {
             let on = choice == selected;
             row()
@@ -30,9 +21,10 @@ pub(super) fn providers(model: &Model, p: Palette, title: &str) -> El {
                 .checked(on)
                 .focusable(true)
                 .h(28.0)
-                .px(10.0)
+                .px(12.0)
                 .items_center()
                 .radius(6.0)
+                .border(1.0, if on { p.accent } else { p.border })
                 .fill(if on { p.selected } else { Color::TRANSPARENT })
                 .hover(p.selected)
                 .on_press(move |model: &mut Model| model.choose_provider(choice))
@@ -42,7 +34,20 @@ pub(super) fn providers(model: &Model, p: Palette, title: &str) -> El {
                         .color(if on { p.accent_text } else { p.text })
                         .a11y_hidden(),
                 )
-        }))
+        }));
+    col()
+        .key("providers")
+        .role("radiogroup")
+        .label(title)
+        .gap(8.0)
+        .child(
+            text(title.to_owned())
+                .role("heading")
+                .level(2)
+                .font(ITEM_TITLE)
+                .color(p.text),
+        )
+        .child(choices)
 }
 
 pub(super) fn local_model(model: &Model, p: Palette, title: &str) -> El {
