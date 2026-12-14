@@ -48,7 +48,7 @@ CI builds and tests on the arm64 `macos-15` runner. Intel Macs and universal bui
 ### Optional tools
 - **`uv`** — Needed by `scripts/prepare-proofbird.py` and `scripts/build-release.sh --fetch` to fetch/quantize Proofbird ONNX assets.
 - **`cargo-deny`** — Runs the license/advisory check (`cargo deny --locked --all-features check`). CI pins `0.22.2`.
-- **`labwc` + `Hyprland` + `wtype` + `grim`** — Needed for scripted private-session checks (`scripts/run-acceptance.sh` and `scripts/check-*.sh`). `check-settings.sh`, `check-keyring.sh`, and `check-placement.sh`'s click-through check also need `wlrctl`, and `check-keyring.sh` needs `gnome-keyring-daemon` and `/usr/lib/gcr-prompter` (`gnome-keyring` + `gcr`).
+- **`labwc` + `Hyprland` + `wtype` + `grim`** — Needed for scripted private-session checks (`scripts/run-acceptance.sh` and `scripts/check-*.sh`). `check-settings.sh`, `check-keyring.sh`, `check-review.sh`, and `check-placement.sh`'s click-through check also need `wlrctl`, and `check-keyring.sh` needs `gnome-keyring-daemon` and `/usr/lib/gcr-prompter` (`gnome-keyring` + `gcr`).
 - **Python with Pillow** — Needed for the surface screenshot check and its judge. Install `python-pillow` on Arch.
 - **`npm` + `firefox`** — Optional. The Lexical composer check stages a pinned Lexical from npm once (`scripts/qa/prepare-lexical.sh`); without npm it skips. The placement check's tall-field cases need Firefox; without it they skip.
 - **`7z` (7-Zip)** — Optional. Lets Setup recognize an unknown type-2 Electron AppImage from its SquashFS metadata without running it. Install `7zip` on Arch and Ubuntu 24.04. [Arch package](https://archlinux.org/packages/extra/x86_64/7zip/), [Ubuntu package](https://packages.ubuntu.com/noble/7zip).

@@ -13,10 +13,12 @@ use std::{
 use gram_core::{
     ApiKeys, DownloadError, KEYRING_STORED, KeyedProvider, PlatformAdapter, platform::PlatformError,
 };
-use gram_shell::{LocalDownloadState, RewriteChoice, RewriteView, SettingsChange};
+use gram_shell::{
+    LocalDownloadState, RewriteChoice, RewriteView, SettingsChange, SettingsInfo, publish_settings,
+};
 
 use crate::{
-    config::{self, RewriteFields},
+    config::{self, RewriteFields, SharedConfig, ValidatedConfig},
     provider::{ConfiguredRewriter, local::DownloadSnapshot},
 };
 
@@ -127,13 +129,14 @@ pub fn download_state(snapshot: DownloadSnapshot) -> LocalDownloadState {
 
 /// What the Rewrite page shows. `env_set` reports whether that variable is set to a
 /// non-empty value. It does not receive the value, and the view never contains a key.
+/// A key store that cannot be read says so on the page; the Provider is still named.
 pub async fn view<P: PlatformAdapter + Clone>(
     platform: &P,
     fields: &RewriteFields,
     installed: bool,
     bytes: u64,
     env_set: impl Fn(&str) -> bool,
-) -> Result<RewriteView, PlatformError> {
+) -> RewriteView {
     let mut shown = RewriteView {
         provider: fields.provider,
         endpoint: fields.endpoint.clone(),
@@ -144,19 +147,18 @@ pub async fn view<P: PlatformAdapter + Clone>(
         ..RewriteView::default()
     };
     let Some(provider) = keyed(fields.provider) else {
-        return Ok(shown);
+        return shown;
     };
     let report = match ApiKeys::new(platform.clone())
         .report(provider, env_set(provider.env_var()))
         .await
     {
         Ok(report) => report,
-        Err(PlatformError::KeyringLocked) => {
-            shown.keyring_available = true;
-            shown.key_line = PlatformError::KeyringLocked.to_string();
-            return Ok(shown);
+        // The error is a fixed line with no key or path in it.
+        Err(error) => {
+            shown.key_line = error.to_string();
+            return shown;
         }
-        Err(error) => return Err(error),
     };
     shown.key_read_only = report.read_only;
     shown.key_present = report.present;
@@ -169,7 +171,59 @@ pub async fn view<P: PlatformAdapter + Clone>(
         KEYRING_STORED.to_owned()
     };
     shown.key_note = report.note.unwrap_or("").to_owned();
-    Ok(shown)
+    shown
+}
+
+/// Copy the destination in `config` into the page. Settings and the tray name the Always-on
+/// destination from these fields, so they must match the config Corrections read.
+pub fn disclose(info: &mut SettingsInfo, config: &ValidatedConfig) {
+    info.config.correction_engine = config.core.correction_engine;
+    let fields = &config.rewrite;
+    let page = &mut info.rewrite;
+    if page.provider != fields.provider {
+        // The key lines described the previous Provider.
+        page.key_present = false;
+        page.key_read_only = false;
+        page.key_line.clear();
+        page.key_note.clear();
+    }
+    page.provider = fields.provider;
+    page.endpoint.clone_from(&fields.endpoint);
+    page.model.clone_from(&fields.model);
+    page.idle_minutes = fields.idle_minutes;
+}
+
+/// Put `next` into force. This is the daemon's only write to `shared`, so the next request
+/// and the name the user sees change together, without waiting for the key store.
+pub fn put_in_force(view: &Mutex<SettingsInfo>, shared: &SharedConfig, next: ValidatedConfig) {
+    let mut info = view.lock().unwrap();
+    disclose(&mut info, &next);
+    shared.set(next);
+    publish_settings(info.clone());
+}
+
+/// Fill the Rewrite page from the config in force and the key store, and publish it.
+/// The page never receives a key.
+pub async fn refresh<P: PlatformAdapter + Clone>(
+    view: &Mutex<SettingsInfo>,
+    platform: &P,
+    rewriter: &ConfiguredRewriter,
+    shared: &SharedConfig,
+    env_set: impl Fn(&str) -> bool,
+) {
+    let fields = shared.get().rewrite;
+    let mut rewrite = self::view(platform, &fields, false, 0, env_set).await;
+    let mut info = view.lock().unwrap();
+    // The config moved on while the store answered. That change has its own refresh.
+    if shared.get().rewrite != fields {
+        return;
+    }
+    let (installed, bytes) = rewriter.local_status();
+    rewrite.model_installed = installed;
+    rewrite.model_bytes = bytes;
+    rewrite.download = download_state(rewriter.local_download_snapshot());
+    info.rewrite = rewrite;
+    publish_settings(info.clone());
 }
 
 /// Apply one Settings change. An API key goes to the keyring or, with consent, the secrets file.

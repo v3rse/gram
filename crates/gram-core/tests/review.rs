@@ -11,7 +11,8 @@ use gram_core::platform::{FieldGeometry, ScreenRect};
 use gram_core::testing::{FakeClock, FakeCorrector, FakeField, FakePlatformAdapter};
 use gram_core::{
     CaughtKey, Chord, Clock, Command, Config, Core, Correction, CorrectionError, Notice,
-    ReviewCard, ReviewMark, SurfaceError, SurfaceFrame, SurfaceState, Trigger, review_steps,
+    ReviewAction, ReviewCard, ReviewMark, SurfaceError, SurfaceFrame, SurfaceState, Trigger,
+    review_steps,
 };
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -94,6 +95,11 @@ impl Ctl<'_> {
             SurfaceState::Review { card, .. } => card,
             other => panic!("expected Review, got {other:?}"),
         }
+    }
+
+    fn click(&mut self, action: ReviewAction) {
+        let frame = self.card().frame;
+        self.send(Command::ReviewAction { frame, action });
     }
 }
 
@@ -1431,5 +1437,198 @@ fn key_capture_exit_switches_an_open_review_card_to_fallback_keys() {
         );
         ctl.trigger(Trigger::Fix);
         assert_eq!(ctl.text(), "the dog is runing and the cat sleeep");
+    });
+}
+
+#[test]
+fn review_buttons_follow_the_same_path_as_keys_including_drawn_guard_and_summary() {
+    session(field(TEXT), three(), |ctl| {
+        ctl.trigger(Trigger::Review);
+        // Before SurfaceDrawn, button clicks do nothing.
+        ctl.click(ReviewAction::Accept);
+        ctl.click(ReviewAction::Skip);
+        ctl.click(ReviewAction::Close);
+        assert_eq!(ctl.card().index, 0);
+        assert_eq!(ctl.text(), TEXT);
+
+        // Once drawn, Accept writes via the guarded replace and Skip advances.
+        ctl.draw();
+        ctl.click(ReviewAction::Accept);
+        assert_eq!(ctl.text(), "the dog is runing and the cat sleeep");
+        assert_eq!(ctl.adapter.replace_count(), 1);
+
+        ctl.draw();
+        ctl.click(ReviewAction::Skip);
+        assert_eq!(ctl.card().index, 2);
+        assert_eq!(ctl.adapter.replace_count(), 1);
+
+        // Final step produces the Applied summary and arms Ctrl+Z undo.
+        ctl.draw();
+        ctl.click(ReviewAction::Accept);
+        assert_eq!(ctl.text(), "the dog is runing and the cat sleep");
+        assert_eq!(
+            ctl.last().capsule_label().as_deref(),
+            Some("2 fixed · 1 skipped · Ctrl+Z undo")
+        );
+        ctl.press(CaughtKey::Undo);
+        assert_eq!(ctl.text(), TEXT);
+    });
+}
+
+#[test]
+fn review_close_button_ends_review_and_keeps_accepted_changes() {
+    for catches_keys in [true, false] {
+        let mut field = field(TEXT);
+        field.can_catch_keys = catches_keys;
+        session(field, three(), |ctl| {
+            ctl.trigger(Trigger::Review);
+            ctl.draw();
+            ctl.click(ReviewAction::Accept);
+            assert_eq!(ctl.text(), "the dog is runing and the cat sleeep");
+
+            ctl.draw();
+            ctl.click(ReviewAction::Close);
+            assert_eq!(ctl.last(), SurfaceState::Idle);
+            assert_eq!(ctl.text(), "the dog is runing and the cat sleeep");
+            assert!(ctl.adapter.key_lease().is_none());
+        });
+    }
+}
+
+#[test]
+fn review_accept_button_refuses_to_write_when_text_changed_or_field_closed() {
+    session(field(TEXT), three(), |ctl| {
+        ctl.trigger(Trigger::Review);
+        ctl.draw();
+        ctl.adapter
+            .set_field_text("teh dog is runing and the cat sleeep!");
+        ctl.click(ReviewAction::Accept);
+        assert_eq!(ctl.text(), "teh dog is runing and the cat sleeep!");
+        assert_eq!(
+            ctl.last().label().as_deref(),
+            Some("Text changed. Press again.")
+        );
+        assert!(ctl.adapter.key_lease().is_none());
+    });
+
+    session(field(TEXT), three(), |ctl| {
+        ctl.trigger(Trigger::Review);
+        ctl.draw();
+        ctl.adapter.lose_focus_without_event();
+        ctl.click(ReviewAction::Accept);
+        assert_eq!(
+            ctl.last().label().as_deref(),
+            Some("Text changed. Press again.")
+        );
+        assert_eq!(ctl.adapter.replace_count(), 1);
+        assert!(ctl.adapter.key_lease().is_none());
+    });
+}
+
+#[test]
+fn review_buttons_work_when_keys_cannot_be_caught_and_keep_trigger_shortcuts() {
+    let mut no_catch = field(TEXT);
+    no_catch.can_catch_keys = false;
+    session(no_catch, three(), |ctl| {
+        ctl.trigger(Trigger::Review);
+        let keys = ctl.card().keys;
+        assert_eq!(
+            (keys.accept.as_str(), keys.skip.as_str(), keys.stop),
+            ("Super+.", "Super+Shift+.", None)
+        );
+        ctl.draw();
+        ctl.click(ReviewAction::Accept);
+        assert_eq!(ctl.text(), "the dog is runing and the cat sleeep");
+        ctl.draw();
+        ctl.click(ReviewAction::Skip);
+        ctl.draw();
+        ctl.click(ReviewAction::Skip);
+        assert_eq!(
+            ctl.last().capsule_label().as_deref(),
+            Some("1 fixed · 2 skipped")
+        );
+    });
+}
+
+#[test]
+fn double_clicking_a_review_button_never_answers_the_next_card() {
+    session(field(TEXT), three(), |ctl| {
+        ctl.trigger(Trigger::Review);
+        let first = ctl.card().frame;
+        ctl.draw();
+        // Two clicks on the first card arrive back-to-back with its frame identity.
+        ctl.send(Command::ReviewAction {
+            frame: first,
+            action: ReviewAction::Accept,
+        });
+        ctl.send(Command::ReviewAction {
+            frame: first,
+            action: ReviewAction::Accept,
+        });
+        assert_eq!(ctl.text(), "the dog is runing and the cat sleeep");
+        assert_eq!(
+            ctl.card().index,
+            1,
+            "double click must not skip/accept card 2"
+        );
+
+        // Even after card 2 is drawn, a stale click carrying card 1's identity is ignored.
+        ctl.draw();
+        ctl.send(Command::ReviewAction {
+            frame: first,
+            action: ReviewAction::Skip,
+        });
+        assert_eq!(ctl.card().index, 1);
+
+        // A genuine click on card 2 still answers card 2.
+        ctl.click(ReviewAction::Skip);
+        assert_eq!(ctl.card().index, 2);
+    });
+}
+
+#[test]
+fn clicking_while_a_review_write_is_in_flight_does_not_answer_the_next_card() {
+    session(field(TEXT), three(), |ctl| {
+        ctl.trigger(Trigger::Review);
+        let first = ctl.card().frame;
+        ctl.draw();
+
+        let resume = ctl.adapter.pause_next_replace_reply();
+        ctl.send(Command::ReviewAction {
+            frame: first,
+            action: ReviewAction::Accept,
+        });
+        // Additional clicks queued while the guarded write is running carry card 1's frame
+        // (or even a mismatched frame) and must not advance past card 2 once the write finishes.
+        ctl.send(Command::ReviewAction {
+            frame: first,
+            action: ReviewAction::Accept,
+        });
+        ctl.send(Command::ReviewAction {
+            frame: first,
+            action: ReviewAction::Close,
+        });
+        resume.send(()).unwrap();
+        (ctl.settle)();
+
+        assert_eq!(ctl.text(), "the dog is runing and the cat sleeep");
+        assert_eq!(ctl.card().index, 1);
+    });
+}
+
+#[test]
+fn review_button_click_at_or_after_lease_deadline_does_not_answer_card() {
+    session(field(TEXT), three(), |ctl| {
+        ctl.trigger(Trigger::Review);
+        let first = ctl.card().frame;
+        ctl.draw();
+        ctl.clock.advance(60 * SECOND);
+        ctl.send(Command::ReviewAction {
+            frame: first,
+            action: ReviewAction::Accept,
+        });
+        assert_eq!(ctl.last(), SurfaceState::Idle);
+        assert_eq!(ctl.text(), TEXT);
+        assert_eq!(ctl.adapter.replace_count(), 0);
     });
 }

@@ -4,6 +4,7 @@
 use std::{
     panic::AssertUnwindSafe,
     sync::{Arc, RwLock},
+    task::Poll,
 };
 
 use futures::{StreamExt, stream};
@@ -13,7 +14,8 @@ use gram::{
 };
 use gram_core::{
     CORRECTION_INSTRUCTIONS, CorrectionEngine, CorrectionError, CorrectionPipeline,
-    CorrectionRequest, CorrectionStream, Corrector, Dictionary, RewriteError, diff_llm_corrections,
+    CorrectionRequest, CorrectionStream, Corrector, Dictionary, RewriteError, RewriteStream,
+    diff_llm_corrections,
     logline::{DiagnosticLog, EventCode, Field, Flow, Level, Outcome, ProviderId},
 };
 
@@ -139,6 +141,21 @@ fn correction_source(config: &config::ValidatedConfig) -> String {
     )
 }
 
+/// Polling a request is what hands the passage over. Once the config in force names another
+/// destination, fail without polling again, which drops the request.
+fn while_in_force(
+    mut chunks: RewriteStream<'_>,
+    shared: SharedConfig,
+    source: String,
+) -> RewriteStream<'_> {
+    Box::pin(stream::poll_fn(move |context| {
+        if correction_source(&shared.get()) != source {
+            return Poll::Ready(Some(Err(RewriteError::Unavailable)));
+        }
+        chunks.poll_next_unpin(context)
+    }))
+}
+
 impl Corrector for RoutedCorrector {
     fn source(&self) -> String {
         correction_source(&self.config.get())
@@ -233,6 +250,9 @@ impl RoutedCorrector {
                 let rewriter = self.rewriter.clone();
                 let dictionary = self.fast.dictionary();
                 let input = text.to_owned();
+                // Always-on runs unasked, so it may only send where Settings and the tray say.
+                let named = (flow == Flow::AlwaysOn)
+                    .then(|| (self.config.clone(), correction_source(&config)));
                 let corrections = async_stream::stream! {
                     let mut chunks = rewriter.correction(
                         engine,
@@ -241,6 +261,9 @@ impl RoutedCorrector {
                         input.clone(),
                         CORRECTION_INSTRUCTIONS.into(),
                     );
+                    if let Some((shared, source)) = named {
+                        chunks = while_in_force(chunks, shared, source);
+                    }
                     let mut output = String::new();
                     while let Some(chunk) = chunks.next().await {
                         match chunk {
@@ -426,10 +449,11 @@ mod tests {
         let fast = SharedCorrector::new(CorrectionPipeline::proofbird_only(Unused));
         let routed = RoutedCorrector::new(fast, shared.clone(), rewriter);
 
-        let request = routed.prepare("teh dog", Flow::AlwaysOn);
+        let request = routed.prepare("teh dog", Flow::Fix);
         assert_eq!(request.source, routed.source());
 
-        // The user picks another Provider before the request leaves.
+        // The user picks another Provider before the request leaves. A Fix they asked for
+        // still goes where it was prepared to go.
         let mut next = shared.get();
         next.rewrite.provider = gram_shell::RewriteChoice::Local;
         shared.set(next);
@@ -437,6 +461,97 @@ mod tests {
 
         let error = request.corrections.try_collect::<Vec<_>>().await;
         assert_eq!(error, Err(CorrectionError::RateLimited));
+    }
+
+    /// A Rewrite provider tier pointed at `listener`, with its config open to change.
+    fn routed_to(
+        addr: std::net::SocketAddr,
+        keys: impl Fn(&SharedConfig) + Send + Sync + 'static,
+    ) -> (RoutedCorrector, SharedConfig) {
+        let mut snap = config::ValidatedConfig::default();
+        snap.core.correction_engine = CorrectionEngine::Provider;
+        snap.rewrite.provider = gram_shell::RewriteChoice::LlamaCpp;
+        snap.rewrite.endpoint = format!("http://{addr}/v1");
+        snap.rewrite.model = "first-model".into();
+        let shared = SharedConfig::new(snap);
+        let seen = shared.clone();
+        let rewriter =
+            ConfiguredRewriter::from_snapshot(shared.clone(), None).with_keys(move |_| {
+                keys(&seen);
+                None
+            });
+        let fast = SharedCorrector::new(CorrectionPipeline::unavailable());
+        (RoutedCorrector::new(fast, shared.clone(), rewriter), shared)
+    }
+
+    fn choose_local(shared: &SharedConfig) {
+        let mut next = shared.get();
+        next.rewrite.provider = gram_shell::RewriteChoice::Local;
+        shared.set(next);
+    }
+
+    /// Run one request and report whether anything connected to the server.
+    async fn sends(
+        listener: tokio::net::TcpListener,
+        corrections: CorrectionStream<'_>,
+    ) -> (bool, Option<CorrectionError>) {
+        use futures::TryStreamExt;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let server = async {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0_u8; 8192];
+            let _ = socket.read(&mut request).await.unwrap();
+            socket
+                .write_all(
+                    b"HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .unwrap();
+        };
+        let answer = corrections.try_collect::<Vec<_>>();
+        tokio::pin!(server, answer);
+        let mut sent = false;
+        loop {
+            tokio::select! {
+                () = &mut server, if !sent => sent = true,
+                answer = &mut answer => return (sent, answer.err()),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn always_on_sends_to_the_provider_still_in_force() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (routed, _) = routed_to(listener.local_addr().unwrap(), |_| {});
+        let request = routed.prepare("teh dog", Flow::AlwaysOn);
+        assert_eq!(
+            sends(listener, request.corrections).await,
+            (true, Some(CorrectionError::RateLimited))
+        );
+    }
+
+    #[tokio::test]
+    async fn always_on_sends_nothing_once_the_provider_changed() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (routed, shared) = routed_to(listener.local_addr().unwrap(), |_| {});
+        let request = routed.prepare("teh dog", Flow::AlwaysOn);
+        choose_local(&shared);
+        assert_eq!(
+            sends(listener, request.corrections).await,
+            (false, Some(CorrectionError::Unavailable))
+        );
+    }
+
+    #[tokio::test]
+    async fn always_on_sends_nothing_if_the_provider_changes_while_its_key_is_read() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (routed, _) = routed_to(listener.local_addr().unwrap(), choose_local);
+        let request = routed.prepare("teh dog", Flow::AlwaysOn);
+        assert_eq!(
+            sends(listener, request.corrections).await,
+            (false, Some(CorrectionError::Unavailable))
+        );
     }
 
     #[tokio::test]

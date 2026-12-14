@@ -43,7 +43,7 @@ pub use llm_correction::diff_llm_corrections;
 pub use pipeline::{CorrectionPipeline, Dictionary};
 pub use platform::{CaughtKey, Invalidation, PlatformAdapter, ReplaceOutcome, Trigger};
 pub use protected::is_protectable_word;
-pub use review::{ReviewCard, ReviewContext, ReviewKeys, ReviewMark, review_steps};
+pub use review::{ReviewAction, ReviewCard, ReviewContext, ReviewKeys, ReviewMark, review_steps};
 pub use rewrite::{
     CardKind, DownloadError, DownloadOffer, DownloadProgress, DownloadStream, RewriteCard,
     RewriteError, RewriteStream, Rewriter, Tone,
@@ -60,7 +60,8 @@ pub use setup_page::{
 pub use sound::Sound;
 pub use surface::{
     AppliedCorrection, CAPSULE_ORB_GAP, CARD_MAX_WIDTH, CardSlot, ChangeCard, Notice, ORB_HALO,
-    ORB_RESERVE, ORB_SIZE, SurfaceError, SurfaceFrame, SurfacePlacement, SurfaceState,
+    ORB_RESERVE, ORB_SIZE, REVIEW_CARD_HEIGHT, SurfaceError, SurfaceFrame, SurfacePlacement,
+    SurfaceState,
 };
 pub use update::{
     AnnouncedRelease, CHECK_INTERVAL, Manifest, ReleaseError, SIGNING_DOMAIN, UpdateFeed,

@@ -104,6 +104,8 @@ struct State {
     setup: Vec<ScriptedSetupStep>,
     keyring: bool,
     keyring_locked: bool,
+    secret_read_error: Option<PlatformError>,
+    on_secret_read: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Set only when a test knows the keyring has no password. `None` means gram cannot tell.
     keyring_no_password: Option<bool>,
     secrets: HashMap<(SecretStore, String), String>,
@@ -352,6 +354,16 @@ impl FakePlatformAdapter {
 
     pub fn set_keyring_locked(&self, locked: bool) {
         self.state().keyring_locked = locked;
+    }
+
+    /// Make every key read fail with `error`, from the keyring and from the file.
+    pub fn set_secret_read_error(&self, error: Option<PlatformError>) {
+        self.state().secret_read_error = error;
+    }
+
+    /// Call `hook` as each key read starts, to change something while gram waits for it.
+    pub fn on_secret_read(&self, hook: impl Fn() + Send + Sync + 'static) {
+        self.state().on_secret_read = Some(Arc::new(hook));
     }
 
     /// `Some(true)` when the fake keyring has no password. `None` when that is not known.
@@ -708,7 +720,14 @@ impl PlatformAdapter for FakePlatformAdapter {
     }
 
     async fn read_secret(&self, store: SecretStore, id: &str) -> PlatformResult<Option<String>> {
+        let hook = self.state().on_secret_read.clone();
+        if let Some(hook) = hook {
+            hook();
+        }
         let state = self.state();
+        if let Some(error) = state.secret_read_error {
+            return Err(error);
+        }
         state.check_store(store)?;
         Ok(state.secrets.get(&(store, id.to_owned())).cloned())
     }
