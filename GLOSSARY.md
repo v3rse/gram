@@ -48,6 +48,12 @@ The chord that starts Fix, Review or Rewrite from any app, such as `Super+.`. gr
 
 _Avoid_: hotkey, keybinding, bind (for the chord itself)
 
+## Writing language
+
+The language of the text gram is correcting. It is not the language of gram's own screens. gram supports English only today.
+
+_Avoid_: locale, UI language, app language
+
 ## Dictionary
 
 The user's own list of words that gram treats as correct and never changes. Its words are **Protected text**.

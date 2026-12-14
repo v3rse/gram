@@ -210,3 +210,4 @@ All major, hard-to-reverse decisions live in [`docs/adr/`](adr/):
 - [0005 — Optional diff-guarded LLM tiers for Corrections](adr/0005-optional-diff-guarded-llm-corrections.md)
 - [0006 — macOS platform adapter](adr/0006-macos-platform-adapter.md)
 - [0007 — Private desktop sessions for QA](adr/0007-private-desktop-qa.md)
+- [0008 — Language-independent Correction pipeline](adr/0008-language-independent-corrections.md)
