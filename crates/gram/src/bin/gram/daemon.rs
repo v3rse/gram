@@ -316,7 +316,7 @@ async fn serve(
         cache,
         install_send,
     );
-    let _ = refresh_rewrite(&view, &platform, &rewriter, &shared_config).await;
+    refresh_rewrite(&view, &platform, &rewriter, &shared_config).await;
     // Publish live local model download progress to Settings, log lifecycle events once for
     // both Settings-initiated and Rewrite-initiated downloads, and warm up once complete.
     let download_task = rewriter.subscribe_local_download().map(|mut download_rx| {
@@ -452,7 +452,7 @@ async fn serve(
                 let mut view = view.lock().unwrap();
                 view.keys = keys;
             }
-            let _ = refresh_rewrite(&view, platform, rewriter, shared_config).await;
+            refresh_rewrite(&view, platform, rewriter, shared_config).await;
             setup_page.prepare_open().await;
             shell.open_settings(open_setup);
             desktop.focus_own_window().await;
@@ -630,9 +630,9 @@ fn config_updates(
                     if result.is_ok()
                         && let Ok(snapshot) = config::load_snapshot(&path)
                     {
-                        shared_config.set(snapshot);
+                        rewrite_page::put_in_force(&view, &shared_config, snapshot);
                     }
-                    let _ = refresh_rewrite(&view, &platform, &rewriter, &shared_config).await;
+                    refresh_rewrite(&view, &platform, &rewriter, &shared_config).await;
                     result
                 })
             })
@@ -652,8 +652,10 @@ fn config_updates(
     });
     let initial = watcher
         .as_mut()
-        .and_then(|(watcher, _)| apply_watch_update(watcher, &shared_config))
-        .and_then(|update| publish_config_update(shell, &view, &dictionary, update));
+        .and_then(|(watcher, _)| apply_watch_update(watcher, &view, &shared_config))
+        .and_then(|update| {
+            publish_config_update(shell, &view, &shared_config, &dictionary, update)
+        });
     let changes = stream::unfold(watcher, |watcher| async move {
         let (mut watcher, mut wakes) = watcher?;
         loop {
@@ -672,12 +674,12 @@ fn config_updates(
         let command = match event {
             WatchUpdate::Update(update) => {
                 if matches!(update, Update::Changed(_) | Update::Restored) {
-                    shared_config.set(current);
+                    rewrite_page::put_in_force(&view, &shared_config, current);
                 }
-                publish_config_update(shell, &view, &dictionary, update)
+                publish_config_update(shell, &view, &shared_config, &dictionary, update)
             }
             WatchUpdate::RewriteOnly => {
-                shared_config.set(current);
+                rewrite_page::put_in_force(&view, &shared_config, current);
                 None
             }
         };
@@ -689,7 +691,7 @@ fn config_updates(
             let rewriter = rewriter.clone();
             let shared_config = shared_config.clone();
             tokio::spawn(async move {
-                let _ = refresh_rewrite(&view, &platform, &rewriter, &shared_config).await;
+                refresh_rewrite(&view, &platform, &rewriter, &shared_config).await;
                 rewriter.warm_up().await;
             });
             command
@@ -698,48 +700,42 @@ fn config_updates(
     (initial, changes)
 }
 
-fn apply_watch_update(watcher: &mut ConfigWatcher, shared: &SharedConfig) -> Option<Update> {
+fn apply_watch_update(
+    watcher: &mut ConfigWatcher,
+    view: &Mutex<SettingsInfo>,
+    shared: &SharedConfig,
+) -> Option<Update> {
     match watcher.poll_snapshot()? {
         WatchUpdate::Update(update) => {
             if matches!(update, Update::Changed(_) | Update::Restored) {
-                shared.set(watcher.current().clone());
+                rewrite_page::put_in_force(view, shared, watcher.current().clone());
             }
             Some(update)
         }
         WatchUpdate::RewriteOnly => {
-            shared.set(watcher.current().clone());
+            rewrite_page::put_in_force(view, shared, watcher.current().clone());
             None
         }
     }
 }
 
-/// Fill the Rewrite page from the validated config snapshot and the key store.
-/// The page never receives a key.
+/// Fill the Rewrite page for the config in force. The key variables come from the environment.
 async fn refresh_rewrite(
     view: &Mutex<SettingsInfo>,
     platform: &Arc<Platform>,
     rewriter: &ConfiguredRewriter,
     shared_config: &SharedConfig,
-) -> Result<(), String> {
-    let fields = shared_config.get().rewrite;
-    let mut rewrite = rewrite_page::view(platform, &fields, false, 0, |name| {
+) {
+    rewrite_page::refresh(view, platform, rewriter, shared_config, |name| {
         env::var(name).is_ok_and(|value| !value.trim().is_empty())
     })
-    .await
-    .map_err(|error| error.to_string())?;
-    let mut info = view.lock().unwrap();
-    let (installed, bytes) = rewriter.local_status();
-    rewrite.model_installed = installed;
-    rewrite.model_bytes = bytes;
-    rewrite.download = rewrite_page::download_state(rewriter.local_download_snapshot());
-    info.rewrite = rewrite;
-    gram_shell::publish_settings(info.clone());
-    Ok(())
+    .await;
 }
 
 fn publish_config_update(
     shell: &gram_shell::Shell,
     view: &Mutex<SettingsInfo>,
+    shared_config: &SharedConfig,
     dictionary: &Dictionary,
     update: Update,
 ) -> Option<Command> {
@@ -751,6 +747,8 @@ fn publish_config_update(
                 view.hotkeys_error = None;
             }
             view.config = config.clone();
+            // A Settings save can have put a newer config in force than this event's.
+            rewrite_page::disclose(&mut view, &shared_config.get());
             dictionary.replace(config.dictionary.iter().cloned());
             Some(Command::ConfigChanged(config))
         }

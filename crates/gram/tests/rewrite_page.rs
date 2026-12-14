@@ -2,14 +2,18 @@
 
 mod common;
 
+use std::sync::{Arc, Mutex};
+
 use futures::StreamExt;
+use gram::config::{SharedConfig, ValidatedConfig, parse_snapshot};
+use gram::host::tray::{MenuEntry, TrayState};
 use gram::provider::ConfiguredRewriter;
 use gram::rewrite_page;
-use gram_core::platform::SecretStore;
+use gram_core::platform::{PlatformError, SecretStore};
 use gram_core::testing::FakePlatformAdapter;
 use gram_core::{FILE_WARNING, KEYRING_STORED, NO_PASSWORD_NOTE};
 use gram_core::{PlatformAdapter, Rewriter, Tone};
-use gram_shell::{RewriteChoice, SettingsChange};
+use gram_shell::{RewriteChoice, SettingsChange, SettingsInfo};
 use tokio::io::AsyncWriteExt;
 
 const KEY: &str = "sk-page-test-key";
@@ -136,8 +140,7 @@ async fn the_page_names_the_keyring_and_never_shows_the_key() {
     let shown = rewrite_page::view(&adapter, &fields(RewriteChoice::OpenAi), false, 0, |_| {
         false
     })
-    .await
-    .unwrap();
+    .await;
     assert_eq!(shown.key_line, KEYRING_STORED);
     assert_eq!(shown.key_note, NO_PASSWORD_NOTE);
     assert!(shown.key_present);
@@ -157,8 +160,7 @@ async fn a_missing_keyring_is_a_warning_on_the_page() {
         0,
         |_| false,
     )
-    .await
-    .unwrap();
+    .await;
     assert_eq!(shown.key_line, FILE_WARNING);
     assert!(!shown.key_read_only);
     assert!(!shown.key_line.to_lowercase().contains("encrypted"));
@@ -171,8 +173,7 @@ async fn an_environment_variable_makes_the_key_read_only_without_revealing_it() 
     let shown = rewrite_page::view(&adapter, &fields(RewriteChoice::OpenAi), false, 0, |name| {
         name == "GRAM_OPENAI_API_KEY"
     })
-    .await
-    .unwrap();
+    .await;
     assert!(shown.key_read_only);
     assert!(shown.key_present);
     assert!(shown.key_line.is_empty());
@@ -189,8 +190,7 @@ async fn the_local_provider_has_no_key_line() {
         1_000_000,
         |_| true,
     )
-    .await
-    .unwrap();
+    .await;
     assert!(shown.key_line.is_empty());
     assert!(shown.model_installed);
     assert_eq!(shown.model_bytes, 1_000_000);
@@ -288,8 +288,7 @@ async fn a_locked_keyring_refuses_silent_file_fallback_and_shows_locked_status()
     let shown = rewrite_page::view(&adapter, &fields(RewriteChoice::OpenAi), false, 0, |_| {
         false
     })
-    .await
-    .unwrap();
+    .await;
     assert!(shown.keyring_available);
     assert!(shown.key_line.contains("locked"), "{}", shown.key_line);
 }
@@ -329,4 +328,152 @@ async fn a_missing_keyring_requires_consent_in_apply_before_file_write() {
             .as_deref(),
         Some(KEY)
     );
+}
+
+/// The daemon's two copies: the page the menu is drawn from, and the config Corrections read.
+struct Daemon {
+    view: Arc<Mutex<SettingsInfo>>,
+    shared: SharedConfig,
+    adapter: FakePlatformAdapter,
+    rewriter: ConfiguredRewriter,
+}
+
+impl Daemon {
+    fn start(config: &str) -> Self {
+        let shared = SharedConfig::default();
+        let daemon = Self {
+            view: Arc::default(),
+            rewriter: ConfiguredRewriter::from_snapshot(shared.clone(), None),
+            shared,
+            adapter: FakePlatformAdapter::default(),
+        };
+        daemon.adapter.set_keyring_available(true);
+        daemon.change(config);
+        daemon
+    }
+
+    /// A config edit, as the daemon's watcher applies one.
+    fn change(&self, config: &str) {
+        let next = snapshot(config);
+        let core = next.core.clone();
+        rewrite_page::put_in_force(&self.view, &self.shared, next);
+        self.view.lock().unwrap().config = core;
+    }
+
+    async fn refresh(&self) {
+        rewrite_page::refresh(
+            &self.view,
+            &self.adapter,
+            &self.rewriter,
+            &self.shared,
+            |_| false,
+        )
+        .await;
+    }
+
+    /// The Always-on menu item on both desktops.
+    fn menu(&self) -> String {
+        let state = TrayState::from(&*self.view.lock().unwrap());
+        state
+            .menu()
+            .into_iter()
+            .find_map(|entry| match entry {
+                MenuEntry::Check { label, .. } => Some(label),
+                _ => None,
+            })
+            .unwrap()
+    }
+}
+
+fn snapshot(config: &str) -> ValidatedConfig {
+    parse_snapshot(config).unwrap()
+}
+
+const ON_ANTHROPIC: &str =
+    "[corrections]\nengine = \"provider\"\n[rewrite]\nprovider = \"anthropic\"\n";
+const ON_OPENAI: &str = "[corrections]\nengine = \"provider\"\n[rewrite]\nprovider = \"openai\"\n";
+const ON_LOCAL: &str = "[corrections]\nengine = \"provider\"\n[rewrite]\nprovider = \"local\"\n";
+const NAMES_ANTHROPIC: &str = "Always-on (sends text to Anthropic)";
+const NAMES_OPENAI: &str = "Always-on (sends text to OpenAI)";
+
+#[tokio::test]
+async fn the_menu_names_the_provider_after_a_restart() {
+    let daemon = Daemon::start(ON_ANTHROPIC);
+    daemon.refresh().await;
+    assert_eq!(daemon.menu(), NAMES_ANTHROPIC);
+}
+
+#[tokio::test]
+async fn a_failed_key_read_at_restart_does_not_hide_the_destination() {
+    let daemon = Daemon::start("");
+    daemon
+        .adapter
+        .set_secret_read_error(Some(PlatformError::Unavailable));
+    daemon.change(ON_ANTHROPIC);
+    daemon.refresh().await;
+    assert_eq!(daemon.menu(), NAMES_ANTHROPIC);
+}
+
+#[tokio::test]
+async fn a_failed_key_read_after_a_provider_change_does_not_keep_the_old_name() {
+    let daemon = Daemon::start(ON_ANTHROPIC);
+    daemon.refresh().await;
+    daemon
+        .adapter
+        .set_secret_read_error(Some(PlatformError::Unavailable));
+    daemon.change(ON_OPENAI);
+    daemon.refresh().await;
+    assert_eq!(daemon.menu(), NAMES_OPENAI);
+    assert_eq!(
+        daemon.view.lock().unwrap().rewrite.key_line,
+        PlatformError::Unavailable.to_string()
+    );
+
+    // A retry that reads the store keeps the same name.
+    daemon.adapter.set_secret_read_error(None);
+    daemon.refresh().await;
+    assert_eq!(daemon.menu(), NAMES_OPENAI);
+}
+
+#[tokio::test]
+async fn a_failed_key_save_keeps_the_name_of_the_provider_still_in_force() {
+    let daemon = Daemon::start(ON_ANTHROPIC);
+    daemon.refresh().await;
+    daemon.adapter.set_keyring_locked(true);
+    let dir = tempfile::tempdir().unwrap();
+    rewrite_page::apply(
+        SettingsChange::StoreApiKey(RewriteChoice::OpenAi, KEY.into()),
+        &dir.path().join("config.toml"),
+        daemon.adapter.clone(),
+        &daemon.rewriter,
+        &rewrite_page::KeyCache::default(),
+    )
+    .await
+    .unwrap_err();
+    daemon.refresh().await;
+    assert_eq!(daemon.menu(), NAMES_ANTHROPIC);
+}
+
+#[tokio::test]
+async fn the_menu_changes_before_the_key_store_answers() {
+    let daemon = Daemon::start(ON_LOCAL);
+    daemon.refresh().await;
+    assert_eq!(daemon.menu(), "Always-on");
+    // An unlock prompt can hold the read for minutes. No refresh has finished here.
+    daemon.change(ON_ANTHROPIC);
+    assert_eq!(daemon.menu(), NAMES_ANTHROPIC);
+}
+
+#[tokio::test]
+async fn a_slow_key_read_does_not_bring_back_the_old_name() {
+    let daemon = Daemon::start(ON_ANTHROPIC);
+    let (view, shared) = (daemon.view.clone(), daemon.shared.clone());
+    // The Provider changes while gram waits for the Anthropic key.
+    daemon
+        .adapter
+        .on_secret_read(move || rewrite_page::put_in_force(&view, &shared, snapshot(ON_OPENAI)));
+    daemon.refresh().await;
+    assert_eq!(daemon.menu(), NAMES_OPENAI);
+    // Nothing read for Anthropic is shown beside OpenAI.
+    assert_eq!(daemon.view.lock().unwrap().rewrite.key_line, "");
 }

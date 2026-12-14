@@ -212,6 +212,12 @@ and endpoint. Each of them has its own 30 seconds. If you change to another one,
 it does not wait. If you change back before the 30 seconds end, gram still
 waits.
 
+If you change the Correction engine, provider, model or endpoint during an
+Always-on check, gram drops that check and checks again after you next pause.
+Settings and the tray menu name the new destination at once, without waiting for
+the keyring. Text that already left stays sent. A Fix or Review that is running
+finishes with the settings it started with.
+
 ### What LLM Corrections leave as written
 
 A model often changes text that is already right. gram puts these changes back

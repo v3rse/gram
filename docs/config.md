@@ -171,7 +171,7 @@ The icon has three states:
 On Linux, click the icon to open Settings; on macOS, clicking the icon opens its menu. The menu has these items on both platforms:
 
 - **Open Settings**, or **Open Settings (setup needed)** while a check is failing.
-- **Always-on** flips `[always_on] enabled`. If checks would go to a remote Provider, the item names it, for example **Always-on (sends text to Anthropic)**.
+- **Always-on** flips `[always_on] enabled`. If checks would go to a remote Provider, the item names it, for example **Always-on (sends text to Anthropic)**. The name follows the settings in force, also while the keyring is locked or a key cannot be read. If you change where Corrections go during an Always-on check, gram drops that check and checks again after you next pause. Text that already left stays sent.
 - **Mute sounds** or **Unmute sounds** does the same as `gram mute`.
 - **Quit gram** stops the daemon cleanly (removing its macOS control socket and stopping any supervised `llama-server`). On Linux it stays stopped until you next log in, open gram from your app launcher, run `gram settings`, or run `systemctl --user start gram`; on macOS, `gram settings` starts it again.
 
