@@ -29,7 +29,7 @@ use std::{
 };
 
 use gram_core::{
-    ChangeCard, Notice, ORB_HALO, ReviewCard, ReviewMark, RewriteCard, SurfaceFrame,
+    ChangeCard, Notice, ORB_HALO, ReviewAction, ReviewCard, ReviewMark, RewriteCard, SurfaceFrame,
     SurfacePlacement, SurfaceState, platform::ScreenRect,
 };
 use rune::{
@@ -237,6 +237,17 @@ impl Shell {
     pub fn on_drawn(&self, callback: impl Fn(SurfaceFrame) + Send + 'static) {
         self.overlay.update_if(move |visual, _| {
             visual.on_drawn = Some(Box::new(callback));
+            false
+        });
+    }
+
+    /// Call `callback` when a Review card's Accept, Skip, or Close button is clicked.
+    pub fn on_review_action(
+        &self,
+        callback: impl Fn(SurfaceFrame, ReviewAction) + Send + 'static,
+    ) {
+        self.overlay.update_if(move |visual, _| {
+            visual.on_review_action = Some(Box::new(callback));
             false
         });
     }
@@ -823,6 +834,7 @@ struct Visual {
     elapsed: f32,
     overlay: Weak<OverlayHandle<Self>>,
     on_drawn: Option<Box<dyn Fn(SurfaceFrame) + Send>>,
+    on_review_action: Option<Box<dyn Fn(SurfaceFrame, ReviewAction) + Send>>,
     last_drawn: Option<SurfaceFrame>,
     /// When the Apply or Rewrite on screen appeared, to know its capsule from a new one.
     outcome: Option<Instant>,

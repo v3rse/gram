@@ -43,7 +43,7 @@ pub use llm_correction::diff_llm_corrections;
 pub use pipeline::{CorrectionPipeline, Dictionary};
 pub use platform::{CaughtKey, Invalidation, PlatformAdapter, ReplaceOutcome, Trigger};
 pub use protected::is_protectable_word;
-pub use review::{ReviewCard, ReviewContext, ReviewKeys, ReviewMark, review_steps};
+pub use review::{ReviewAction, ReviewCard, ReviewContext, ReviewKeys, ReviewMark, review_steps};
 pub use rewrite::{
     CardKind, DownloadError, DownloadOffer, DownloadProgress, DownloadStream, RewriteCard,
     RewriteError, RewriteStream, Rewriter, Tone,

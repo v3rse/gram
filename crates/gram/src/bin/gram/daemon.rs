@@ -476,11 +476,15 @@ async fn serve(
             None::<Command>
         }
     });
-    let (drawn, frames) = mpsc::unbounded();
+    let (ui_tx, ui_commands) = mpsc::unbounded();
     // The shell reports each Review card and Rewrite page once it is on screen. Their keys
     // are caught only after that.
+    let drawn_tx = ui_tx.clone();
     shell.on_drawn(move |frame| {
-        let _ = drawn.unbounded_send(Command::SurfaceDrawn(frame));
+        let _ = drawn_tx.unbounded_send(Command::SurfaceDrawn(frame));
+    });
+    shell.on_review_action(move |frame, action| {
+        let _ = ui_tx.unbounded_send(Command::ReviewAction { frame, action });
     });
     let installs = install_recv.map(|update| Command::InstallUpdate {
         version: update.version,
@@ -491,7 +495,7 @@ async fn serve(
             stream::select(settings_requests, list_apps_requests),
             stream::select(config_changes, installs),
         ),
-        frames,
+        ui_commands,
     );
     let addon_notice = desktop.addon_outdated().await;
     let commands = until_quit(
