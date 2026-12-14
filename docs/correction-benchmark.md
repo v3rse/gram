@@ -144,6 +144,33 @@ machine on AC before quoting them.
 To repeat the check, start two servers with the launch arguments in `ProcessLauncher`, one with
 the three flags, send the same passages at temperature 0, and compare the replies.
 
+## Local LLM sentence by sentence (#111)
+
+The local LLM used to check the whole passage in one request, so the first
+Correction waited for the last word.
+
+**Target, set before the build.** On the benchmark laptop, with the shipped
+Qwen3.5-0.8B warm:
+
+- The first Correction of a 1, 3 or 8 sentence passage is ready in under 1 s
+  (p50), counted from the request to the end of the first sentence that has one.
+- A sentence that did not change is not sent to the model again.
+- No fewer fixes and no more unwanted changes than with the whole passage.
+
+**Method.**
+
+- Invented passages of 1, 3 and 8 sentences. Every sentence has one or two
+  mistakes, so the first sentence always has a Correction.
+- Two times per run: request to first Correction, and request to the end of the
+  last sentence. Warm runs use a different passage each time, so the server
+  cannot reuse the text of the run before. Cold runs start with no
+  `llama-server` and include the model load.
+- The old and new paths run in turn against the same server, so both see the same
+  load. GPU and CPU are separate runs of the same binary.
+- Accuracy: the `dev` split of the human-written set, plus invented passages in
+  which a sentence needs its neighbour. Whole passage against sentence by
+  sentence, through the same guards.
+
 ## Spelling confidence (GRAM-51)
 
 The spelling engine no longer takes Harper's first suggestion. It ranks
