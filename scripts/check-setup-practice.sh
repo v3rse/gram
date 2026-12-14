@@ -45,7 +45,7 @@ hl.bind("SUPER + PERIOD", hl.dsp.exec_cmd("$scratch/gram trigger fix >$scratch/t
 LUA
 ps_start_hyprland "$scratch/hyprland.lua"
 ps_create_outputs 1
-ps_spawn wtype -s 110000 >/dev/null 2>&1
+ps_start_keyboard
 ps_start_a11y
 ps_spawn "$gram" daemon >"$scratch/gram.log" 2>&1
 gram_pid=$PS_PID

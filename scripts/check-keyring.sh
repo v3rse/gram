@@ -76,7 +76,7 @@ fi
 ulimit -c 0
 ps_start_hyprland "$scratch/hypr/hyprland.lua"
 ps_create_outputs 1
-ps_start_keyboard 600000
+ps_start_keyboard
 
 cc -x c - -o "$scratch/hold-pointer" -lwayland-client <<'C'
 #include <string.h>

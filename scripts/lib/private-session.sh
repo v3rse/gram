@@ -91,6 +91,7 @@ PS_CHILDREN=()
 # PID must still have the recorded start time, so we never touch a stranger.
 declare -A PS_STARTED=()
 PS_PID=
+PS_KEYBOARD_PID=
 PS_SCRATCH=
 PS_HYPRLAND_PID=
 PS_PARENT_PID=
@@ -329,11 +330,21 @@ ps_create_outputs() {
     [[ $(grep -c . <<< "$PS_HEADLESS_OUTPUTS") -ge $count ]] || ps_fail 'Headless outputs were not created.'
 }
 
-# ps_start_keyboard [hold-ms]: a virtual keyboard, so GTK reports focus in the
-# private session. It stays for the whole run; a check longer than the default
-# pass tells the hold it needs.
+# ps_start_keyboard: a virtual keyboard, so apps report focus in the private
+# session. It must outlive the run: without it the seat has no keyboard, so no
+# window is active and no field has focus. The EXIT trap stops it; the hour is
+# only a limit that no run reaches. wtype counts the time in 32-bit
+# microseconds, so it must stay under 4294967 ms. Sets PS_KEYBOARD_PID.
 ps_start_keyboard() {
-    ps_spawn wtype -s "${1:-110000}" >/dev/null 2>&1
+    ps_spawn wtype -s 3600000 >/dev/null 2>&1
+    PS_KEYBOARD_PID=$PS_PID
+}
+
+# ps_assert_keyboard: fail by name when the virtual keyboard has gone, instead of
+# letting a later step report a missing field.
+ps_assert_keyboard() {
+    ps_owns "$PS_KEYBOARD_PID" ||
+        ps_fail 'The private virtual keyboard is gone: no window can take focus.'
 }
 
 # ps_start_a11y: the private accessibility bus. Exports AT_SPI_BUS_ADDRESS.

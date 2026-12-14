@@ -283,6 +283,8 @@ scripts/run-acceptance.sh
 scripts/run-acceptance.sh --no-build --no-stage-assets --only check-settings
 ```
 
+The private session's virtual keyboard (`wtype`, started by `ps_start_keyboard`) must stay for the whole run. Without it no window is active and no field has focus, so a late case fails with `no focused field`, and a slow or loaded machine fails more cases. Do not give it a time that a run can reach. A check that starts its own `wtype` follows the same rule. [#125](https://github.com/v3rse/gram/issues/125)
+
 `check-privacy.sh` and `check-always-on.sh` share one privacy rule for password
 fields and Blocklisted apps, in `scripts/lib/atspi-calls.sh`. gram may make no
 `Text`, `EditableText` or `Value` call. The only property it may read is

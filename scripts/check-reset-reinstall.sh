@@ -150,7 +150,7 @@ fi
 ulimit -c 0
 ps_start_hyprland "$XDG_CONFIG_HOME/hypr/hyprland.lua"
 ps_create_outputs 1
-ps_start_keyboard 600000
+ps_start_keyboard
 ps_start_a11y
 
 # Private systemctl stand-in managing only this private session's gram.service and

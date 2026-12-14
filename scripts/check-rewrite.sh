@@ -70,7 +70,8 @@ ps_create_outputs 1
 sleep 1
 ps_assert_headless
 # GTK reports no focus without a keyboard. A lock key keeps the other keys unmodified.
-ps_spawn wtype -P Scroll_Lock -s 110000 >/dev/null 2>&1
+# It stays for the whole run, like ps_start_keyboard.
+ps_spawn wtype -P Scroll_Lock -s 3600000 >/dev/null 2>&1
 ps_start_a11y
 
 # The add-on loads from the private data dir, through an absolute Library path.
