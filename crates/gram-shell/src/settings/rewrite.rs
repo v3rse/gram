@@ -224,12 +224,14 @@ pub(super) fn endpoint(model: &Model, p: Palette, title: &str) -> El {
         title,
         "Leave this empty to use the provider's own address.",
         col()
+            .w(280.0)
             .gap(6.0)
             .child(
                 text(current)
                     .key("endpoint-current")
                     .font(UI)
-                    .color(p.muted),
+                    .color(p.muted)
+                    .wrap_anywhere(),
             )
             .child(pages::field(
                 p,
@@ -263,8 +265,15 @@ pub(super) fn model_name(model: &Model, p: Palette, title: &str) -> El {
         title,
         description,
         col()
+            .w(280.0)
             .gap(6.0)
-            .child(text(current).key("model-current").font(UI).color(p.muted))
+            .child(
+                text(current)
+                    .key("model-current")
+                    .font(UI)
+                    .color(p.muted)
+                    .wrap_anywhere(),
+            )
             .child(pages::field(
                 p,
                 "model-input",

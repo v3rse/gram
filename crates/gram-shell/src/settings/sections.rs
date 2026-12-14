@@ -605,7 +605,11 @@ fn correction_engine(title: &'static str, model: &Model, p: Palette) -> Option<E
                     )
                 })),
         );
-    if selected == CorrectionEngine::LocalLlm && !info.rewrite.model_installed {
+    // With the Local Rewrite provider, the Local model row below downloads the same model.
+    if selected == CorrectionEngine::LocalLlm
+        && !info.rewrite.model_installed
+        && info.rewrite.provider != RewriteChoice::Local
+    {
         section = section.child(local_download_banner(p, download));
     }
     if let Some(line) = info.corrections_notice() {

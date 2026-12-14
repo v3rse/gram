@@ -1705,22 +1705,43 @@ pub(super) mod tests {
         );
     }
 
+    /// A state with a remote Provider, and one with the local model, changed shortcuts and the
+    /// window picker: between them, every control a section can show.
+    fn crowded(page: Page, remote: bool) -> Model {
+        let mut info = model(None);
+        info.page = page;
+        info.info.config.always_on = true;
+        info.info.config.dictionary = ["gram".to_owned(), "rune".to_owned()].into();
+        info.info.available_update = Some(AvailableUpdate {
+            version: "0.2.0".into(),
+            sha256_hex: "ab".repeat(32),
+        });
+        info.info.setup.steps = all_setup_steps();
+        if remote {
+            info.info.rewrite.provider = RewriteChoice::OpenAi;
+            info.info.rewrite.keyring_available = false;
+            info.confirm_file_key = true;
+            info.info.config.correction_engine = CorrectionEngine::Provider;
+        } else {
+            info.info.config.correction_engine = CorrectionEngine::LocalLlm;
+            info.info.rewrite.model_bytes = 1;
+            info.info
+                .config
+                .hotkeys
+                .set(Trigger::Fix, Chord::parse("Ctrl+Alt+G").unwrap());
+            info.picking = true;
+            info.info.open_apps = Some(Ok(open_apps(8)));
+        }
+        info
+    }
+
     #[test]
     fn tab_reaches_every_control_of_every_section_at_the_smallest_window() {
-        for page in Page::ALL {
-            let mut info = model(None);
-            info.page = page;
-            info.info.config.always_on = true;
-            info.info.config.dictionary = ["gram".to_owned(), "rune".to_owned()].into();
-            info.info.rewrite.provider = RewriteChoice::OpenAi;
-            info.info.config.correction_engine = CorrectionEngine::Provider;
-            info.info.available_update = Some(AvailableUpdate {
-                version: "0.2.0".into(),
-                sha256_hex: "ab".repeat(32),
-            });
-            info.info.setup.steps = all_setup_steps();
-            let mut rt = Runtime::new(info, view, MIN_SIZE, Env::new(true, 1.0));
-            rt.frame(0.0);
+        for (page, remote) in Page::ALL.into_iter().flat_map(|p| [(p, true), (p, false)]) {
+            let mut rt = Runtime::new(crowded(page, remote), view, MIN_SIZE, Env::new(true, 1.0));
+            for _ in 0..30 {
+                rt.frame(1.0 / 60.0);
+            }
             let id = page.section().id;
             let wanted: HashSet<String> = rt
                 .elements()
@@ -1752,7 +1773,36 @@ pub(super) mod tests {
                 );
                 reached.insert(control.path);
             }
-            assert_eq!(reached, wanted, "{id}");
+            assert_eq!(reached, wanted, "{id} remote={remote}");
+        }
+    }
+
+    #[test]
+    fn advanced_offers_one_download_for_the_local_model() {
+        let mut info = model(None);
+        info.page = Page::Advanced;
+        info.info.config.correction_engine = CorrectionEngine::LocalLlm;
+        info.info.rewrite.provider = RewriteChoice::Local;
+        let rt = runtime(info);
+        assert!(rt.find("download-model").is_some());
+        assert!(rt.find("general-download-model").is_none());
+    }
+
+    #[test]
+    fn a_long_endpoint_and_model_name_stay_inside_the_smallest_window() {
+        let mut info = model(None);
+        info.page = Page::Advanced;
+        info.info.rewrite.provider = RewriteChoice::OpenAi;
+        info.info.rewrite.endpoint = format!("https://{}.example/v1", "long".repeat(40));
+        info.info.rewrite.model = "model".repeat(40);
+        let mut rt = Runtime::new(info, view, MIN_SIZE, Env::new(true, 1.0));
+        rt.frame(0.0);
+        for key in ["endpoint-current", "model-current"] {
+            let [x, _, w, _] = rect(&rt, key);
+            assert!(
+                x + w <= MIN_SIZE.0 - CONTENT_PADDING + 0.5,
+                "{key}: {x} + {w}"
+            );
         }
     }
 

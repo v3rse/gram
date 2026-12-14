@@ -140,7 +140,7 @@ On macOS, restart gram to register saved shortcuts. If a row still says "Not set
 
 When the file has edits:
 
-- The Keys card on Setup says so and offers no Fix button.
+- The Keys card in Settings → Help & Troubleshooting says so and offers no Fix button.
 - Apply refuses and leaves the file as it is.
 - `gram reset` keeps the file. It says that removing gram's `require` line from `hyprland.lua` stops Hyprland loading your binds in that file on the next reload.
 
@@ -197,7 +197,7 @@ The sidebar has seven sections:
 
 When the Correction engine or Rewrite sends text to a Provider that is not **Local**, Settings says so next to that choice in Advanced and at the top of Writing. The Rewrite section repeats the Rewrite notice.
 
-Settings opens on General. A first run, `gram setup` on macOS, and opening gram from the app launcher while the daemon is stopped open Help & Troubleshooting. So does any request while a setup check is failing. `gram settings` takes no section name.
+Settings opens on General. A first run, and on macOS `gram setup` or opening `gram.app`, open Help & Troubleshooting. So does any request while a setup check is failing. Otherwise the Linux app launcher, which runs `gram settings`, opens General. `gram settings` takes no section name.
 
 With the keyboard, `Tab` and `Shift+Tab` move between controls. The sidebar is one stop: the arrow keys change the section. `Space` presses the focused control.
 

@@ -135,7 +135,7 @@ The `macos_tray` test runs an AppKit status item on the main thread. It checks a
    - Click the icon. Make sure that the menu lists **Open Settings**, **Always-on**, **Mute sounds** or **Unmute sounds**, and **Quit gram**.
    - Click **Mute sounds**. Make sure that the orb becomes hollow when Setup checks pass and `~/.config/gram/config.toml` shows `sounds = false`. Click **Unmute sounds** to restore the filled orb.
    - Click **Always-on**. Make sure that the checkmark and `[always_on] enabled` change. With a remote Provider selected for Corrections, make sure that the menu item names the Provider.
-   - Click **Open Settings**. Make sure that Settings opens or comes to the front. When setup needs attention, close Settings and click **Open Settings (setup needed)**. Make sure that Settings opens on Setup.
+   - Click **Open Settings**. Make sure that Settings opens or comes to the front. When setup needs attention, close Settings and click **Open Settings (setup needed)**. Make sure that Settings opens on **Help & Troubleshooting**.
    - Click **Quit gram**. Make sure that the icon, `~/Library/Application Support/gram/run/control.sock`, and any `llama-server` that gram started are gone.
    - Reopen gram in Finder. Make sure that Settings opens and the menu bar shows one gram icon.
 
@@ -180,7 +180,7 @@ CI starts the signed dev executable with no arguments in an isolated home and ch
 
 On a Mac with a disposable user account, install a signed bundle built with `scripts/mac-dev.sh --correction-assets`. Open the app in Finder. Use Setup to grant Accessibility, then make the first Fix in TextEdit using only the app and its shortcut. Confirm permission status changes in Setup. If macOS asks for a restart, reopen gram from Finder. Fix uses Accessibility and registered shortcuts. Setup does not request Input Monitoring.
 
-In the same disposable account, enable **Launch at login** in Settings → General. Log out and back in. Check that gram starts and that Setup opens. Store a test provider key and stage downloaded assets. Run the following from the installed bundle:
+In the same disposable account, enable **Launch at login** in Settings → General. Log out and back in. Check that gram starts and that Settings opens on **Help & Troubleshooting**. Store a test provider key and stage downloaded assets. Run the following from the installed bundle:
 
 ```sh
 /Applications/gram.app/Contents/MacOS/gram doctor
