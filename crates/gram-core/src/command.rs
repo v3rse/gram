@@ -17,8 +17,9 @@ use futures::{
 use crate::{
     AppliedCorrection, CaughtKey, Clock, Correction, CorrectionEngine, CorrectionError,
     CorrectionStream, Corrector, DownloadError, DownloadProgress, HotkeyOverrides, Invalidation,
-    Notice, PlatformAdapter, ReviewKeys, RewriteError, RewriteStream, Rewriter, SurfaceError,
-    SurfaceFrame, SurfacePlacement, SurfaceState, Tone, Trigger, UpdateFeed, UpdateReport,
+    Notice, PlatformAdapter, ReviewAction, ReviewKeys, RewriteError, RewriteStream, Rewriter,
+    SurfaceError, SurfaceFrame, SurfacePlacement, SurfaceState, Tone, Trigger, UpdateFeed,
+    UpdateReport,
     always_on::{AlwaysOn, AlwaysOnEvent, Checked, MoveOutcome, Pause},
     flow_log::FlowLog,
     focus::{Focused, focused_field},
@@ -156,6 +157,11 @@ pub enum Command {
     Invalidated(Invalidation),
     /// The shell drew a Review or Rewrite card. The card answers its keys only after this.
     SurfaceDrawn(SurfaceFrame),
+    /// A Review card button was clicked on `frame`.
+    ReviewAction {
+        frame: SurfaceFrame,
+        action: ReviewAction,
+    },
     /// Install the verified build Settings showed. Does nothing unless the offer
     /// still has this version and SHA-256.
     InstallUpdate {
@@ -498,6 +504,31 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                     )
                     .await;
                 }
+                // A Review button click answers only the drawn card identified by `frame`, and
+                // routes through the exact same step and close handlers as the keyboard shortcuts.
+                Event::Command(Command::ReviewAction { frame, action })
+                    if active
+                        .as_ref()
+                        .and_then(|flow| flow.review.as_ref())
+                        .is_some_and(|review| review.matches_drawn_card(frame)) =>
+                {
+                    match action {
+                        ReviewAction::Accept | ReviewAction::Skip => {
+                            review_step(
+                                &mut active,
+                                &self.platform,
+                                &self.clock,
+                                action == ReviewAction::Accept,
+                                &mut emit,
+                                &mut self.sounds,
+                            )
+                            .await;
+                        }
+                        ReviewAction::Close => {
+                            cancel_active_flow(&mut active, &self.rewriter, &mut emit);
+                        }
+                    }
+                }
                 Event::Command(
                     Command::Trigger(Trigger::Rewrite) | Command::CaughtKey(CaughtKey::Tab),
                 ) if active
@@ -568,16 +599,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                     }
                 }
                 Event::Command(Command::CaughtKey(CaughtKey::Escape)) => {
-                    if active.as_ref().is_some_and(|flow| {
-                        flow.prompt
-                            .as_ref()
-                            .is_some_and(|prompt| prompt.is_downloading())
-                    }) && let Some(rewriter) = &self.rewriter
-                    {
-                        rewriter.cancel_download();
-                    }
-                    active = None;
-                    emit(SurfaceState::Idle);
+                    cancel_active_flow(&mut active, &self.rewriter, &mut emit);
                 }
                 Event::Command(Command::CaughtKey(CaughtKey::Enter))
                     if active.as_ref().is_some_and(|flow| {
@@ -845,7 +867,9 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                         }
                     }
                 },
-                Event::Command(Command::CaughtKey(_) | Command::Invalidated(_)) => {}
+                Event::Command(
+                    Command::CaughtKey(_) | Command::Invalidated(_) | Command::ReviewAction { .. },
+                ) => {}
                 Event::KeysEnded => {
                     handle_keys_ended(
                         &mut active,
@@ -2021,6 +2045,23 @@ async fn review_state(
         placement: placement.expect("a Review card is placed"),
         card: review.card(keys),
     }
+}
+
+fn cancel_active_flow(
+    active: &mut Option<Flow<'_>>,
+    rewriter: &Option<Box<dyn Rewriter>>,
+    emit: &mut impl FnMut(SurfaceState),
+) {
+    if active.as_ref().is_some_and(|flow| {
+        flow.prompt
+            .as_ref()
+            .is_some_and(|prompt| prompt.is_downloading())
+    }) && let Some(rewriter) = rewriter
+    {
+        rewriter.cancel_download();
+    }
+    *active = None;
+    emit(SurfaceState::Idle);
 }
 
 /// Accept or skip the current Review step, then show the next one or the result.

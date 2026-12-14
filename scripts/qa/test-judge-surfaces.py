@@ -90,7 +90,7 @@ def draw_set(out, disc=True, cover_line=False, drop=None, low_contrast=None,
                         if state == 'many':
                             draw.text((88, 254), '+3 more', fill=from_fg)
                     elif state == 'review':
-                        draw.rounded_rectangle((66, 94 + shift, 460, 208 + shift), 10, fill=bg, outline=outline)
+                        draw.rounded_rectangle((66, 94 + shift, 460, 220 + shift), 10, fill=bg, outline=outline)
                         draw.text((76, 102), 'Review', fill=fg)
                         draw.text((128, 102), '1/2', fill=from_fg)
                         draw.text((76, 124), 'teh', fill=from_fg)
@@ -98,7 +98,13 @@ def draw_set(out, disc=True, cover_line=False, drop=None, low_contrast=None,
                         draw.text((122, 124), 'The', fill=fg)
                         draw.text((76, 150), 'teh', fill='#f0b860' if low_contrast != (mode, backdrop, state) else fg)
                         draw.text((102, 150), 'dog and recieve it', fill=from_fg)
-                        draw.text((76, 188), 'Enter accept', fill=from_fg)
+                        draw.rounded_rectangle((76, 184, 170, 210), 6, fill='#9ec4f6')
+                        draw.text((86, 192), 'Accept', fill='#11151d')
+                        draw.text((132, 192), 'Enter', fill='#11151d')
+                        draw.text((184, 192), 'Skip', fill=fg)
+                        draw.text((216, 192), 'Shift+Enter', fill=from_fg)
+                        draw.text((370, 192), 'Close', fill=fg)
+                        draw.text((410, 192), 'Esc', fill=from_fg)
                     elif state == 'streaming':
                         draw.rounded_rectangle((66, 94 + shift, 460, 260 + shift), 10, fill=bg, outline=outline)
                         draw.rounded_rectangle((78, 102, 194, 124), 11, fill='#b3c7e6')
@@ -113,7 +119,7 @@ def draw_set(out, disc=True, cover_line=False, drop=None, low_contrast=None,
                         v = max(0, int(round(255 * (1.0 - cut_alpha))))
                         draw.line([(310, 93), (420, 93)], fill=(v, v, v))
                     if hc_shadow and mode == 'high-contrast' and state == 'review':
-                        draw.rectangle((66, 210, 460, 218), fill='#909090')
+                        draw.rectangle((66, 222, 460, 230), fill='#909090')
                 image.save(Path(out) / f'{mode}-{backdrop}-{step}-{state}.png')
 
 

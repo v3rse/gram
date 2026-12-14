@@ -20,6 +20,13 @@ pub(crate) const REVIEW_LEASE: Duration = Duration::from_secs(60);
 const CONTEXT_CHARS: usize = 28;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReviewAction {
+    Accept,
+    Skip,
+    Close,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReviewMark {
     Pending,
     Accepted,
@@ -174,6 +181,11 @@ impl ReviewSession {
 
     pub(crate) fn is_drawn(&self) -> bool {
         self.drawn
+    }
+
+    /// Whether `frame` is the card currently showing and has been reported drawn.
+    pub(crate) fn matches_drawn_card(&self, frame: SurfaceFrame) -> bool {
+        self.drawn && self.frame == frame
     }
 
     pub(crate) fn is_done(&self) -> bool {

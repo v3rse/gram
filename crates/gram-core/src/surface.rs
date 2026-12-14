@@ -266,8 +266,8 @@ pub const CARD_MAX_WIDTH: f64 = 380.0;
 const CARD_ROW_HEIGHT: f64 = 24.0;
 const CARD_PADDING: f64 = 8.0;
 const CARD_GAP: f64 = 4.0;
-/// Review's card: the from → to line, a line of context, the progress dots and the keys.
-pub(crate) const REVIEW_CARD_HEIGHT: f64 = 96.0;
+/// Review's card: the from → to line, a line of context, the progress dots and the action buttons.
+pub const REVIEW_CARD_HEIGHT: f64 = 126.0;
 const REVIEW_CARD_MIN_WIDTH: f64 = 188.0;
 
 /// Surface bounds in the same logical screen coordinates as the field.

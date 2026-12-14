@@ -19,7 +19,7 @@ Run the private desktop suite in [0.3](#03-scripted-checks) first. Count a row a
 | Checklist | Coverage |
 | --- | --- |
 | 0.1–0.5 | **Automated** 0.3. **Manual** package install, service startup, desktop setup, and the tray on your bar. `check-settings.sh` checks the tray menu on a private D-Bus; `check-launcher-restart.sh` checks Quit then reopening from the launcher and `gram settings`. |
-| 1.1–1.5 | **Automated on fixtures** GTK 3, GTK 4, Qt 6 and Qt Quick writes, GTK 3 undo, Review and Always-on, and Qt 5 fallback Review. **Manual** the named editors, their shortcuts, and placement in their actual windows. |
+| 1.1–1.5 | **Automated on fixtures** GTK 3, GTK 4, Qt 6 and Qt Quick writes, GTK 3 undo, Review keys and clickable buttons (GTK 3 and Chromium, including click-through and double-click guard) and Always-on, and Qt 5 fallback Review. **Manual** the named editors, their shortcuts, real clicks on a live desktop, real Mac clicks, screen reader checks, and placement in their actual windows. |
 | 2.1, 2.2 | **Automated** by `check-chromium.sh` on this checklist's page. Chromium runs eight three-paragraph rounds and three 300-paragraph rounds. |
 | 2.3 | **Automated on fixtures** by `check-surfaces-judge`: pixel checks across white, black, and busy backdrops (including WCAG `>= 4.5:1` text contrast, `<= 2%` field-cut shadow alpha, high-contrast solid card with no outer shadow, and no 4 px gap dark seam) plus the `GRAM_QA_JUDGE` judge on the surfaces screenshots, against [`surfaces-rubric.md`](../scripts/qa/surfaces-rubric.md). Without a judge it reports `NEEDS REVIEW`: compare the contact sheet with the rubric. Known issues listed in the rubric report `EXPECTED FAILURE`. **Manual** contrast on actual Chromium fields. |
 | 2.4 | **Automated** by `check-typing-feel`: about 60 s of typing in Chromium with Always-on on, compared with 60 s off. No dropped keys, and key delay within the limits in `scripts/qa/typing-feel.py`. **Manual** how typing feels on your hardware. |
@@ -53,7 +53,7 @@ These are the words gram shows. They come from the code, so a different text is 
 | Fix, with typos | The busy orb, then a capsule: `2 fixed · Ctrl+Z undo` |
 | Fix, no typos | `Nothing to fix` |
 | `Ctrl+Z` while the capsule says `Ctrl+Z undo` | The original text is back in one step |
-| Review | A card at the field with `Review 1/2` and the orb on its corner, `from → to`, one dot per step, and the keys |
+| Review | A card at the field with `Review 1/2` and the orb on its corner, `from → to`, one dot per step, and clickable **Accept**, **Skip**, and **Close** buttons with their shortcuts |
 | Always-on, after a typing pause | A capsule: `2 to fix · Super+.`. The text does not change |
 | Fix in a blocked app (KeePassXC) | `off in KeePassXC` |
 | Fix in a password field | Nothing. The log gets a `refused flow=fix kind=password` line |
@@ -187,10 +187,10 @@ Do the steps below in each app. Start each app after gram is running. Use a fres
 
 **C. Review keeps focus.**
 1. Clear the field. Type **S1**.
-2. Press `Super+Shift+.`. A card opens with `Review 1/2`, the orb on its corner, and the first change.
-3. Press `Enter` to accept the first change. Press `Shift+Enter` to skip the second.
-4. Pass: the first change is in the field and the second is not. The capsule says `1 fixed · 1 skipped · Ctrl+Z undo`. Type a letter: it goes into the field, so focus never left the app.
-5. Do it once more and press `Esc` at the first step. Pass: the card closes and nothing changes.
+2. Press `Super+Shift+.`. A card opens with `Review 1/2`, the orb on its corner, the first change, and clickable **Accept**, **Skip**, and **Close** buttons with their shortcuts (`Enter`, `Shift+Enter`, `Esc`).
+3. Press `Enter` (or click **Accept**) for the first change. Press `Shift+Enter` (or click **Skip**) for the second.
+4. Pass: the first change is in the field and the second is not. The capsule says `1 fixed · 1 skipped · Ctrl+Z undo`. Type a letter: it goes into the field, so focus never left the app. Clicking non-button areas of the card passes through to the window.
+5. Do it once more and press `Esc` (or click **Close**) at the first step. Pass: the card closes and nothing changes.
 
 **D. Always-on.**
 1. Clear the field. Type **S2** and stop typing.
@@ -237,7 +237,7 @@ Close the **New Form** dialog. Use the **Filter** field at the top of the **Widg
 
 1. **A.** Type **S1** and press `Super+.`. Pass: the capsule sits outside the field and the field reads `The dog and receive it`.
 2. **B.** Pass: the capsule shows the outcome (`2 fixed`) **without** `Ctrl+Z undo`, because gram cannot hold the key here. Note what the app's own `Ctrl+Z` does. This is for information only.
-3. **C (fallback keys).** Clear the field, type **S1**, press `Super+Shift+.`. Pass: the card shows `Super+.` and `Super+Shift+.` as its keys. Press `Super+.` to accept the first step and `Super+Shift+.` to skip the second. The field gets only the first change. The capsule says `1 fixed · 1 skipped`. `Esc` goes to the app, not to gram.
+3. **C (fallback keys).** Clear the field, type **S1**, press `Super+Shift+.`. Pass: the card shows **Accept** (`Super+.`), **Skip** (`Super+Shift+.`), and **Close** (with no shortcut). Press `Super+.` (or click **Accept**) to accept the first step and `Super+Shift+.` (or click **Skip**) to skip the second. The field gets only the first change. The capsule says `1 fixed · 1 skipped`. `Esc` goes to the app, not to gram; clicking **Close** ends Review.
 4. **D.** Always-on: do step D above and note what happens. It is not required here.
 
 - [ ] A Read and locate  - [ ] B Replace (no undo cue)  - [ ] C Review fallback keys
