@@ -89,6 +89,62 @@ fn a_fix_beside_a_missing_word_or_full_stop_is_partial() {
 }
 
 #[test]
+fn a_split_or_joined_word_beside_another_mistake_is_its_own_edit() {
+    // Each output fixes one of two mistakes that sit side by side.
+    for (input, reference, outputs) in [
+        (
+            "we saw alot tody",
+            "we saw a lot today",
+            ["we saw a lot tody", "we saw alot today"],
+        ),
+        (
+            "it ran with out troble",
+            "it ran without trouble",
+            ["it ran without troble", "it ran with out trouble"],
+        ),
+        (
+            "smal in side pocket",
+            "small inside pocket",
+            ["small in side pocket", "smal inside pocket"],
+        ),
+        // Both sides have three words, so the words do not pair up in order.
+        (
+            "he kept alot in side",
+            "he kept a lot inside",
+            ["he kept a lot in side", "he kept alot inside"],
+        ),
+        // Two joined words side by side are two edits.
+        (
+            "we met some one out side",
+            "we met someone outside",
+            ["we met someone out side", "we met some one outside"],
+        ),
+        (
+            "an un-ruly kidd",
+            "an unruly kid",
+            ["an unruly kidd", "an un-ruly kid"],
+        ),
+    ] {
+        let row = serde_json::json!([{
+            "id": "beside", "kind": "error", "category": "mixed",
+            "input": input, "accept": [reference],
+        }]);
+        let items = parse_corpus(&row.to_string());
+        let item = &items[0].item;
+        for output in outputs {
+            let one = score_corpus_item(item, output, false);
+            assert_eq!((one.partial, one.wrong), (1, 0), "{input} -> {output}");
+            assert_eq!(one.words, edits(1, 1, 0), "{input} -> {output}");
+        }
+        let both = score_corpus_item(item, reference, false);
+        assert_eq!((both.exact, both.words), (1, edits(2, 0, 0)), "{input}");
+        // A different change to the same words is still wrong.
+        let other = score_corpus_item(item, &format!("{input} then"), false);
+        assert_eq!((other.wrong, other.words.extra), (1, 1), "{input}");
+    }
+}
+
+#[test]
 fn an_extra_edit_away_from_marked_errors_is_counted() {
     let items = parse_corpus(
         r#"[{"id": "far", "kind": "error", "category": "typing",
