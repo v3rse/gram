@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Live write check for gram-linux (GRAM-49): fix a word in GTK 3, GTK 4, Qt 6 widget and
 # Qt Quick fields, then check the field text, selection and caret. GTK text views are also
-# checked for kept formatting and native undo (the `rich` fixtures).
+# checked for kept formatting and native undo (the `rich` fixtures). Qt 6, and Qt 5 when its
+# headers are there, are checked for what the app's own Ctrl+Z does after a write (the `undo`
+# cases; docs/linux-writes.md records the answer).
 # From an Omarchy session: cargo build --locked -p gram --example write_check
 # Then run scripts/check-writes.sh target/debug/gram.
 # Needs GTK 3 and 4 headers, Qt 6 base, widgets and declarative (qml6), Hyprland, a private
@@ -151,13 +153,53 @@ C
 cat > "$scratch/qt.cpp" <<'CPP'
 #include <QApplication>
 #include <QLineEdit>
+#include <QPlainTextEdit>
 #include <QTextEdit>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <cstdio>
 #include <cstring>
+
+// `undo line|rich|plain TEXT`: one widget holding TEXT. The last line of
+// GRAM_FIXTURE_REPORT is always what it holds now.
+static int undo_fixture(QApplication &app, const char *kind, const QString &text) {
+    FILE *report = fopen(qgetenv("GRAM_FIXTURE_REPORT").constData(), "w");
+    auto put = [report](const QString &now) {
+        fprintf(report, "%s\n", now.toUtf8().constData());
+        fflush(report);
+    };
+    QWidget window;
+    QVBoxLayout layout(&window);
+    QWidget *edit;
+    if (!strcmp(kind, "line")) {
+        auto *line = new QLineEdit(text);
+        QObject::connect(line, &QLineEdit::textChanged, put);
+        edit = line;
+    } else if (!strcmp(kind, "rich")) {
+        auto *rich = new QTextEdit;
+        rich->setPlainText(text);
+        rich->moveCursor(QTextCursor::End);
+        QObject::connect(rich, &QTextEdit::textChanged, [rich, put] { put(rich->toPlainText()); });
+        edit = rich;
+    } else {
+        auto *plain = new QPlainTextEdit;
+        plain->setPlainText(text);
+        plain->moveCursor(QTextCursor::End);
+        QObject::connect(plain, &QPlainTextEdit::textChanged,
+                         [plain, put] { put(plain->toPlainText()); });
+        edit = plain;
+    }
+    layout.addWidget(edit);
+    put(text);
+    window.resize(400, 200);
+    window.show();
+    edit->setFocus();
+    return app.exec();
+}
 
 int main(int argc, char **argv) {
     QApplication app(argc, argv);
+    if (argc > 3 && !strcmp(argv[1], "undo")) return undo_fixture(app, argv[2], argv[3]);
     if (argc > 1 && !strcmp(argv[1], "multi")) {
         // A text edit inside a top-level window matches how Qt editors expose it in AT-SPI.
         QWidget window;
@@ -225,6 +267,13 @@ QML
 cc "$scratch/gtk.c" -o "$scratch/gtk3" $(pkg-config --cflags --libs gtk+-3.0)
 cc "$scratch/gtk.c" -o "$scratch/gtk4" $(pkg-config --cflags --libs gtk4)
 g++ -std=c++17 -fPIC "$scratch/qt.cpp" -o "$scratch/qt6" $(pkg-config --cflags --libs Qt6Widgets)
+qt_undo=(qt6)
+if pkg-config --exists Qt5Widgets; then
+    g++ -std=c++17 -fPIC "$scratch/qt.cpp" -o "$scratch/qt5" $(pkg-config --cflags --libs Qt5Widgets)
+    qt_undo+=(qt5)
+else
+    echo 'SKIPPED: qt5 undo: needs the Qt5 widgets headers'
+fi
 
 # --- Private desktop ------------------------------------------------------------
 cat > "$scratch/hyprland.lua" <<'LUA'
@@ -291,6 +340,63 @@ run_fixture() {
     ps_stop "$pid"
 }
 
+# The compositor drops the first key of each new virtual keyboard, hence the Shift tap.
+keys() { wtype -k Shift_L -s 150 "$@"; sleep 0.5; }
+ctrl_z() { keys -M ctrl -k z -m ctrl; }
+
+# run_undo <qt5|qt6> <line|rich|plain> <replace|delete> <text> <reply> <fixed>: the app's own Ctrl+Z after gram
+# wrote <fixed> over <text>. Qt's accessibility bridge sets a line edit's whole text, which
+# drops its undo history; the text edits change theirs through a cursor, which keeps it.
+run_undo() {
+    local qt=$1 kind=$2 change=$3 text=$4 reply=$5 fixed=$6 label=$1-$2-undo-$3 summary=ok
+    local report=$scratch/$label.report
+    ps_spawn env GRAM_FIXTURE_REPORT="$report" QT_QPA_PLATFORM=wayland "$scratch/$qt" \
+        undo "$kind" "$text" >"$scratch/$label.log" 2>&1
+    local pid=$PS_PID
+    for attempt in {1..100}; do
+        ps_hyprctl -j activewindow 2>/dev/null |
+            jq -e --argjson pid "$pid" '.pid == $pid' >/dev/null && break
+        sleep 0.1
+    done
+    sleep 2
+    now() { tail -n 1 "$report"; }
+    # The user's own edit first: it shows that Ctrl+Z works in this field.
+    keys -k End -k z
+    [[ $(now) == "${text}z" ]] || summary="typing gave: $(now)"
+    ctrl_z
+    [[ $summary != ok || $(now) == "$text" ]] || summary="Ctrl+Z did not undo typing: $(now)"
+    keys -k End -k z
+    if [[ $summary == ok ]]; then
+        local said
+        said=$("$gram" trigger fix 2>&1) || true
+        sleep 1
+        if [[ $said != "$reply" || $(now) != "${fixed}z" ]]; then
+            summary="gram said '$said' and the field reads: $(now)"
+        fi
+    fi
+    if [[ $summary == ok ]]; then
+        ctrl_z
+        if [[ $kind == line ]]; then
+            ctrl_z
+            [[ $(now) == "${fixed}z" ]] || summary="Ctrl+Z changed a line edit: $(now)"
+        else
+            # A replacement is two undo steps (remove, insert); a deletion is one.
+            if [[ $change == replace ]]; then
+                [[ -z $(now) ]] || summary="first Ctrl+Z gave: $(now)"
+                ctrl_z
+            fi
+            [[ $summary != ok || $(now) == "${text}z" ]] || summary="Ctrl+Z gave: $(now)"
+        fi
+    fi
+    if [[ $summary == ok ]]; then
+        printf '%s: PASS\n' "$label"
+    else
+        printf '%s: FAIL (%s)\n' "$label" "$summary"
+        failures=$((failures + 1))
+    fi
+    ps_stop "$pid"
+}
+
 quick=(env QT_QPA_PLATFORM=wayland QT_QUICK_BACKEND=software qml6 "$scratch/quick.qml" --)
 run_fixture gtk3-text-view fixed fix "$scratch/gtk3" view
 run_fixture gtk4-text-view fixed fix "$scratch/gtk4" view
@@ -308,6 +414,13 @@ run_fixture quick-text-area-newline newline none "${quick[@]}" area
 run_fixture quick-text-field fixed fix "${quick[@]}" field
 run_fixture quick-text-area-readonly refused none "${quick[@]}" readonly
 run_fixture quick-password refused none "${quick[@]}" password
+for qt in "${qt_undo[@]}"; do
+    for kind in line rich plain; do
+        run_undo "$qt" "$kind" replace 'We was waiting. Fix teh quick fox.' '2 fixed' \
+            'We were waiting. Fix the quick fox.'
+        run_undo "$qt" "$kind" delete 'We saw the the fox.' '1 fixed' 'We saw the fox.'
+    done
+done
 
 ((failures == 0)) || fail "$failures write check(s) failed."
 printf '%s\n' 'All write checks passed.'
