@@ -348,6 +348,15 @@ def find(name, role_name=None):
                     return node
 
 
+def focused_node():
+    for index in range(desktop.get_child_count()):
+        app = desktop.get_child_at_index(index)
+        if app is not None and app.get_process_id() == pid:
+            for node in walk(app):
+                if node.get_state_set().contains(Atspi.StateType.FOCUSED):
+                    return node
+
+
 def wait(description, condition):
     deadline = time.monotonic() + 40
     while time.monotonic() < deadline:
