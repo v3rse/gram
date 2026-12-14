@@ -31,8 +31,9 @@ Some words change only together with the punctuation beside them:
   send help` does not become `it broke. Please send help`, and `we met John` does not become
   `we met Then John`. There is one exception. If the only new mark is a comma before the added word,
   gram adds the word without the comma.
-- **A word beside such a word**, or the other end of a word that moved, is held back too. If gram
-  keeps the `not` in `can not, go`, it must also keep the `can`.
+- **A changed word beside such a word**, or the other end of a word that moved, is held back too. If gram
+  keeps the `not` in `can not, go`, it must also keep the `can`. A missing apostrophe (`cant`) is still
+  fixed.
 - **A short form keeps its mark.** `approx. ten` does not become `approximately. ten`.
 
 Rule 1 has no word list and works for any language. Rule 2 needs the list of English words in

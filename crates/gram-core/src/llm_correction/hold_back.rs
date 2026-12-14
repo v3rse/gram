@@ -156,6 +156,12 @@ impl Piece {
             && !is_respelling(&self.old_words, &self.new_words)
     }
 
+    /// The same letters, with or without a capital or an apostrophe.
+    fn only_gets_an_apostrophe(&self) -> bool {
+        let letters = |words: &[String]| words.concat().replace('\'', "");
+        letters(&self.old_words) == letters(&self.new_words)
+    }
+
     /// Whether a word that disappears here appears in `other`.
     fn has_a_word_moved_to(&self, other: &Piece) -> bool {
         self.old_words.iter().any(|word| {
@@ -326,14 +332,16 @@ fn hold_words_tied_to_punctuation(original: &str, pieces: &mut [Piece]) {
         if piece.held != Some(HoldReason::Punctuation) || !piece.adds_or_drops_words() {
             continue;
         }
-        // From `can not, go` to `can't go`: if `not` stays, so does `can`.
+        // From `can not, go` to `can't go`: if `not` stays, so does `can`. `cant` to `can't` is
+        // right with or without it.
         let beside = [at.checked_sub(1), Some(at + 1)]
             .into_iter()
             .flatten()
             .filter(|&other| {
-                words
-                    .get(other)
-                    .is_some_and(|&other| pieces[other].cluster == piece.cluster)
+                words.get(other).is_some_and(|&other| {
+                    let other = &pieces[other];
+                    other.cluster == piece.cluster && !other.only_gets_an_apostrophe()
+                })
             });
         // A word that moved is in one place only.
         let moved = (0..words.len()).filter(|&other| {

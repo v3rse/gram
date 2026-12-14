@@ -252,6 +252,12 @@ fn an_added_or_dropped_word_stays_with_its_punctuation() {
             "We went to the lake yesterday.",
         ),
     ]);
+    // The word beside it can still get its apostrophe.
+    check(&[(
+        "i cant, i have too much work",
+        "I can't because I have too much work",
+        "I can't, I have too much work",
+    )]);
     // A comma in front of the word is the only mark that can be left out on its own.
     check(&[(
         "it rained we left",
