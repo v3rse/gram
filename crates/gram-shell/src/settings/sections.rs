@@ -155,6 +155,22 @@ fn note(p: Palette, key: &str, line: String) -> El {
     text(line).key(key).font(DESCRIPTION).color(p.muted).wrap()
 }
 
+/// What leaves this machine, set apart from the settings around it.
+fn remote_notice(p: Palette, key: &str, lines: impl IntoIterator<Item = String>) -> El {
+    col()
+        .key(key)
+        .padding(10.0)
+        .gap(4.0)
+        .radius(8.0)
+        .fill(p.warning_bg)
+        .border(1.0, p.warning)
+        .children(
+            lines
+                .into_iter()
+                .map(|line| text(line).font(DESCRIPTION).color(p.text).wrap()),
+        )
+}
+
 /// One radio choice with its explanation, stacked in a radio group.
 fn choice(
     p: Palette,
@@ -255,14 +271,17 @@ fn shortcuts(title: &'static str, model: &Model, p: Palette) -> Option<El> {
 }
 
 fn writing_notice(_: &'static str, model: &Model, p: Palette) -> Option<El> {
-    let service = model.info.always_on_sends_to()?;
-    Some(col().pb(12.0).child(note(
-        p,
-        "writing-remote-note",
-        format!(
-            "Quiet hints sends text to {service} after each pause while Correction engine is Rewrite provider.",
-        ),
-    )))
+    let info = &model.info;
+    let mut lines = [info.corrections_notice(), info.rewrite_notice()]
+        .into_iter()
+        .flatten()
+        .peekable();
+    lines.peek()?;
+    Some(
+        col()
+            .pb(16.0)
+            .child(remote_notice(p, "writing-remote-note", lines)),
+    )
 }
 
 fn how_much_help(title: &'static str, model: &Model, p: Palette) -> Option<El> {
@@ -376,7 +395,7 @@ fn rewrite_where(title: &'static str, model: &Model, p: Palette) -> Option<El> {
         },
         provider => format!("Rewrite provider: {}.", provider.label()),
     };
-    Some(setting_row(
+    let row = setting_row(
         p,
         "rewrite-where",
         title,
@@ -389,7 +408,13 @@ fn rewrite_where(title: &'static str, model: &Model, p: Palette) -> Option<El> {
                 model.go_to(Page::Advanced);
             },
         ),
-    ))
+    );
+    let notice = model.info.rewrite_notice().map(|line| {
+        col()
+            .py(8.0)
+            .child(remote_notice(p, "rewrite-remote-note", [line]))
+    });
+    Some(col().child(row).children(notice))
 }
 
 fn tone(title: &'static str, _: &Model, p: Palette) -> Option<El> {
@@ -580,27 +605,27 @@ fn correction_engine(title: &'static str, model: &Model, p: Palette) -> Option<E
                     )
                 })),
         );
-    match selected {
-        CorrectionEngine::LocalLlm if !info.rewrite.model_installed => {
-            section = section.child(local_download_banner(p, download));
-        }
-        CorrectionEngine::Provider if info.rewrite.provider != RewriteChoice::Local => {
-            section = section.child(note(
-                p,
-                "correction-engine-note",
-                format!(
-                    "Corrections send text to {}. With Quiet hints on, text is sent when you pause.",
-                    info.rewrite.provider.label()
-                ),
-            ));
-        }
-        _ => {}
+    if selected == CorrectionEngine::LocalLlm && !info.rewrite.model_installed {
+        section = section.child(local_download_banner(p, download));
+    }
+    if let Some(line) = info.corrections_notice() {
+        section = section.child(remote_notice(p, "correction-engine-note", [line]));
     }
     Some(section)
 }
 
 fn provider(title: &'static str, model: &Model, p: Palette) -> Option<El> {
-    Some(col().pt(20.0).child(rewrite::providers(model, p, title)))
+    let notice = model
+        .info
+        .rewrite_notice()
+        .map(|line| remote_notice(p, "provider-remote-note", [line]));
+    Some(
+        col()
+            .pt(20.0)
+            .gap(8.0)
+            .child(rewrite::providers(model, p, title))
+            .children(notice),
+    )
 }
 
 fn provider_uses_endpoint(model: &Model) -> bool {

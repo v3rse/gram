@@ -235,6 +235,26 @@ impl SettingsInfo {
             && self.rewrite.provider != RewriteChoice::Local)
             .then(|| self.rewrite.provider.label())
     }
+
+    /// The notice for a Correction engine that sends text off this machine. It and
+    /// [`Self::rewrite_notice`] are the only wording of it: Advanced shows each next to its
+    /// choice, and Writing shows both at the top.
+    pub(crate) fn corrections_notice(&self) -> Option<String> {
+        self.always_on_sends_to().map(|service| {
+            format!("Corrections send text to {service}. With Quiet hints, gram also sends it each time you pause.")
+        })
+    }
+
+    /// The notice for a Rewrite Provider that is not on this machine.
+    pub(crate) fn rewrite_notice(&self) -> Option<String> {
+        let provider = self.rewrite.provider;
+        (provider != RewriteChoice::Local).then(|| {
+            format!(
+                "Rewrite sends the text you rewrite to {}.",
+                provider.label()
+            )
+        })
+    }
 }
 
 /// The offer Settings shows. The Install click carries both fields, so a click
@@ -2840,11 +2860,8 @@ pub(super) mod tests {
         let text = page_text(&rt);
         assert!(text.contains("Uses the Rewrite provider below (Anthropic), diff-guarded."));
         assert!(text.contains("Corrections send text to Anthropic"));
-        assert!(text.contains("With Quiet hints on"));
 
-        click(&mut rt, "nav-writing");
-        assert!(rt.find("writing-remote-note").is_some());
-        assert!(page_text(&rt).contains("Quiet hints sends text to Anthropic"));
+        assert!(rt.find("correction-engine-note").is_some());
 
         assert_eq!(
             saved.lock().unwrap().as_slice(),
@@ -2855,6 +2872,45 @@ pub(super) mod tests {
                 SettingsChange::CorrectionEngine(CorrectionEngine::Provider),
             ]
         );
+    }
+
+    #[test]
+    fn a_remote_provider_is_named_next_to_its_choice_and_on_writing() {
+        const CORRECTIONS: &str = "Corrections send text to OpenAI. With Quiet hints, gram also sends it each time you pause.";
+        const REWRITE: &str = "Rewrite sends the text you rewrite to OpenAI.";
+        let shown = |rt: &mut Runtime<Model>, section: &str| {
+            click(rt, &format!("nav-{section}"));
+            let text = page_text(rt);
+            (text.contains(CORRECTIONS), text.contains(REWRITE))
+        };
+        for (engine, provider, corrections, rewrite) in [
+            (CorrectionEngine::Fast, RewriteChoice::Local, false, false),
+            (CorrectionEngine::Fast, RewriteChoice::OpenAi, false, true),
+            (
+                CorrectionEngine::Provider,
+                RewriteChoice::Local,
+                false,
+                false,
+            ),
+            (
+                CorrectionEngine::Provider,
+                RewriteChoice::OpenAi,
+                true,
+                true,
+            ),
+        ] {
+            let mut info = model(None);
+            info.info.config.correction_engine = engine;
+            info.info.rewrite.provider = provider;
+            let mut rt = runtime(info);
+            let case = format!("{engine:?} {provider:?}");
+
+            assert_eq!(shown(&mut rt, "writing"), (corrections, rewrite), "{case}");
+            assert_eq!(shown(&mut rt, "advanced"), (corrections, rewrite), "{case}");
+            assert_eq!(rt.find("correction-engine-note").is_some(), corrections);
+            assert_eq!(rt.find("provider-remote-note").is_some(), rewrite);
+            assert_eq!(shown(&mut rt, "rewrite"), (false, rewrite), "{case}");
+        }
     }
 
     #[test]
