@@ -42,8 +42,7 @@ hl.layer_rule({ name = "gram_status", match = { namespace = "gram-status" }, no_
 LUA
 ps_start_hyprland "$scratch/hyprland.lua"
 ps_create_outputs 1
-# The whole run, with its fades and slow Fix, outlasts the default keyboard hold.
-ps_start_keyboard 180000
+ps_start_keyboard
 ps_start_a11y
 
 cc -x c - -o "$scratch/gram-flow-gtk" $(pkg-config --cflags --libs gtk+-3.0) <<'C'

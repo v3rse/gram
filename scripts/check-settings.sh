@@ -70,9 +70,8 @@ printf '<labwc_config><core><xwayland>false</xwayland></core></labwc_config>\n' 
 export PS_PARENT_CMD="env WLR_BACKENDS=headless WLR_RENDERER=gles2 WLR_LIBINPUT_NO_DEVICES=1 labwc --config-dir $scratch/labwc"
 ps_start_hyprland "$scratch/hypr/hyprland.lua"
 ps_create_outputs 1
-# The Settings checks can hold the session open for a while: a long keyboard hold,
-# plus a persistent virtual pointer so Hyprland advertises wl_pointer to Rune.
-ps_start_keyboard 1800000
+ps_start_keyboard
+# A persistent virtual pointer, so Hyprland advertises wl_pointer to Rune.
 cc -x c - -o "$scratch/hold-pointer" -lwayland-client <<'C'
 #include <string.h>
 #include <wayland-client.h>

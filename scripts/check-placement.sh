@@ -360,6 +360,7 @@ PY
 case_gtk() {
     local name=$1 fixture=$2 args=$3 x=$4 y=$5 w=$6 h=$7 expect=$8
     [[ -z ${ONLY:-} || $name =~ $ONLY ]] || return 0
+    ps_assert_keyboard
     ps_spawn "$scratch/$fixture" $args >"$scratch/$name.entry" 2>"$scratch/$name.err"
     local pid=$PS_PID
     for attempt in {1..100}; do
@@ -448,6 +449,7 @@ case_browser() {
     local name=$1 expect=$2
     shift 2
     [[ -z ${ONLY:-} || $name =~ $ONLY ]] || return 0
+    ps_assert_keyboard
     ps_spawn "$@" >"$scratch/$name.log" 2>&1
     local pid=$PS_PID
     local ok= shower=
