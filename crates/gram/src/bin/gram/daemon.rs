@@ -43,6 +43,9 @@ use crate::debug_corrector;
 use crate::tone_memory;
 
 #[cfg(test)]
+#[path = "../../../../gram-spelling/tests/support/corpus_score.rs"]
+mod corpus_score;
+#[cfg(test)]
 mod correction_benchmark;
 #[cfg(test)]
 #[path = "../../../../gram-spelling/tests/support/correction_score.rs"]

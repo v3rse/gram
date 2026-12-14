@@ -204,8 +204,8 @@ schema/label invariants, no identical sentences with existing `corrections/*.jso
 and typo fixtures (a few controls intentionally mirror `traps.json` idioms),
 scorer behavior on exact/missed/partial/extra-edit/rejected outcomes, collective
 `accept` variants on `email-3`, and `SpellingCorrector` clean-control behavior
-on every `cargo test` run. A human-written held-out set for #17 remains future
-work, since LLM-authored sentences can favor LLMs.
+on every `cargo test` run. LLM-authored sentences can favor LLMs, so #17 also has
+a [human-written evaluation set](#human-written-evaluation-set-17).
 
 ### Reproducing target checks
 
@@ -306,3 +306,181 @@ Notes and honest gaps:
   `everyday` runs (`GGML_VK_VISIBLE_DEVICES=`), and hosted `provider` tiers
   (`openai`, `anthropic`, `google`, `openrouter`, `opencode`, `ollama`,
   `llama_cpp`) were not run in this evaluation.
+
+## Human-written evaluation set (#17)
+
+This set holds only text that people wrote and people corrected, taken from
+published datasets. It has two splits. Each split has 155 items with errors and
+150 clean controls. The `dev` split is for tuning. The `sealed` split is only for
+final acceptance runs. The set was frozen on 2026-12-14, before any engine ran on
+it.
+
+The text is not in this repository, because some licences do not allow it. The
+maintainer keeps it in a private folder with a manifest. Only totals are
+published. Never put a sentence from the `sealed` split in a commit, an issue, a
+report or a prompt.
+
+### Sources
+
+| Source | Terms | What it holds | `dev` errors / controls | `sealed` errors / controls |
+| --- | --- | --- | ---: | ---: |
+| [GitHub Typo Corpus](https://github.com/mhagiwara/github-typo-corpus) 1.0.0 | Terms follow each repository. Only lines from repositories with an MIT, Apache-2.0, BSD or CC0 licence file at that commit | Documentation typos, each fixed by one commit | 45 / 0 | 45 / 0 |
+| [UD English EWT](https://github.com/UniversalDependencies/UD_English-EWT) `491be06` | CC BY-SA 4.0 for the annotations. Some of the text belongs to others | Reviews (`dev`); answers, blogs and newsgroups (`sealed`) | 45 / 0 | 45 / 0 |
+| [ErAConD](https://github.com/yuanxun-yx/eracond) `8401d36` | MIT | Chat turns that second-language speakers typed | 0 / 0 | 30 / 30 |
+| [Tatoeba](https://tatoeba.org/en/downloads) English, 2026-12-14 | CC BY 2.0 FR | Short sentences by self-reported native speakers, approved by another one | 0 / 90 | 0 / 75 |
+| [CWEB](https://github.com/SimonHFL/CWEB) `08d1da0` | CC BY-NC-SA 4.0 | Website text, two annotators | 35 / 45 | 35 / 45 |
+| [JFLEG](https://github.com/keisks/jfleg) `ee06ff8` | CC BY-NC-SA 4.0 | Learner essays, four annotators | 30 / 15 | 0 / 0 |
+
+CWEB and JFLEG allow only non-commercial use. They are in a separate file in each
+split, and their results are reported separately.
+
+These sources were checked and not used:
+
+- Write & Improve and FCE: the licence bars information derived from the data in
+  a product that is "licensed". That is unclear for an open-source app.
+- LOCNESS: the text may not go to third parties.
+- CoNLL-2014 test data and the GMEG corrections: no licence is stated.
+- Lang-8, NUCLE and GMEG Yahoo: they need a sign-up.
+- Holbrook: text from a published book, with no reuse terms.
+- Lists of misspelled words: they have no sentences.
+- The e-mails in EWT: they are private mail of named people.
+
+### How items were chosen
+
+Scripts chose the items with a fixed seed and written filters. Two runs gave
+identical files. No engine output was used.
+
+- In an error item, every human reference changes more than case and punctuation.
+- In a control, every human reference leaves the text as it was.
+- Items with links, contact details, credentials, markup or offensive words were
+  dropped.
+- The kinds of error take turns, and typing mistakes take two turns. So rare
+  kinds appear more often than in real typing. The totals are not a natural
+  error rate.
+- The splits share no source document, repository owner, commit author, Tatoeba
+  member, sentence or run of six words. They also share no sentence or run of six
+  words with the test fixtures in this repository.
+- Four sources publish no author ids. For these, a whole source or a whole group
+  of sites goes to one split. CWEB `.gov`, `.edu`, `.mil`, `.int` and `.museum`
+  sites are in `dev`. Its `.com`, `.org`, `.net` and `.info` sites are in `sealed`.
+
+The splits are therefore different in kind. Compare one source with the same
+source, not the `dev` total with the `sealed` total.
+
+### Checksums
+
+| File | SHA-256 |
+| --- | --- |
+| `dev/open.json` | `f5f95906ab7781cb6fffd8ab6196d05a79a910b96a92d64914d685f5bf89d094` |
+| `dev/noncommercial.json` | `c0547f36438a836abdbc0a4c30f852aa0923465d43a9feb17fda3917553f7ade` |
+| `sealed/open.json` | `456e1b179f0207fa8962a850c5440e9ac2a7221eefe192e4ad1dc9e3ace43abf` |
+| `sealed/noncommercial.json` | `afc7d09816fc2189a601f3a6527bbe7dc4a3aa744b33ae30e2e009e5bcfb44b7` |
+
+### Run an external corpus
+
+`external_correction_benchmark` reads the file named in `GRAM_BENCH_CORPUS`. It
+prints that file's SHA-256 and totals, and never its text. The file has the same
+format as `everyday.json`, plus a `source` name and optional `tags`. The test is
+ignored by default, so `cargo test` does not need the data.
+
+```sh
+scratch=$(mktemp -d)
+mkdir -m 700 "$scratch/run"
+XDG_RUNTIME_DIR="$scratch/run" \
+DBUS_SESSION_BUS_ADDRESS="unix:path=$scratch/nobus" \
+ORT_DISABLE_TELEMETRY=1 \
+GRAM_PROOFBIRD_DIR="$(uv run scripts/prepare-proofbird.py)" \
+GRAM_ONNX_RUNTIME="$(uv run scripts/prepare-proofbird.py --runtime)" \
+GRAM_BENCH_CORPUS=/path/to/corpus.json \
+cargo test --locked --release -p gram --bin gram external_correction_benchmark -- --ignored --nocapture --test-threads=1
+rm -rf "$scratch"
+```
+
+`GRAM_BENCH_ENGINE=local_llm` also works, with the variables in
+[Reproducing target checks](#reproducing-target-checks).
+
+The scorer is `crates/gram-spelling/tests/support/corpus_score.rs`. Its unit
+tests use invented sentences.
+
+- It compares the output with every human reference and uses the closest one.
+- **Exact:** the output equals a reference. **Partial:** some wanted edits, and no
+  others. **Missed:** no change. **Wrong:** at least one edit that the closest
+  reference does not have.
+- Case never counts in these numbers. Case-only edits have their own count.
+- Word edits and punctuation edits are counted separately.
+
+### Fast baseline
+
+Build `1235482` with the pinned Proofbird v2.0.0 int8 and Harper. The harness
+change does not touch the engine. Each edit cell shows matched / missed / extra.
+
+| Split | Source | Errors | Exact | Partial | Missed | Wrong | Word edits | Punctuation edits | Case-only edits |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `dev` | EWT reviews | 45 | 14 | 3 | 23 | 5 | 23 / 40 / 5 | 0 / 5 / 0 | 0 / 0 / 11 |
+| `dev` | GitHub Typo Corpus | 45 | 13 | 1 | 30 | 1 | 14 / 33 / 1 | 0 / 1 / 0 | 0 / 0 / 0 |
+| `dev` | **Open sources** | **90** | **27** | **4** | **53** | **6** | 37 / 73 / 6 | 0 / 6 / 0 | 0 / 0 / 11 |
+| `dev` | CWEB | 35 | 4 | 4 | 27 | 0 | 8 / 39 / 0 | 0 / 8 / 0 | 0 / 1 / 0 |
+| `dev` | JFLEG | 30 | 6 | 5 | 19 | 0 | 11 / 36 / 0 | 0 / 6 / 0 | 9 / 0 / 0 |
+| `dev` | **Non-commercial sources** | **65** | **10** | **9** | **46** | **0** | 19 / 75 / 0 | 0 / 14 / 0 | 9 / 1 / 0 |
+| `sealed` | ErAConD | 30 | 2 | 6 | 19 | 3 | 12 / 30 / 3 | 0 / 23 / 0 | 6 / 6 / 1 |
+| `sealed` | EWT answers, blogs, newsgroups | 45 | 8 | 4 | 26 | 7 | 21 / 45 / 8 | 0 / 4 / 0 | 0 / 0 / 7 |
+| `sealed` | GitHub Typo Corpus | 45 | 12 | 0 | 28 | 5 | 17 / 27 / 6 | 0 / 0 / 0 | 0 / 0 / 0 |
+| `sealed` | **Open sources** | **120** | **22** | **10** | **73** | **15** | 50 / 102 / 17 | 0 / 27 / 0 | 6 / 6 / 8 |
+| `sealed` | **Non-commercial sources** (CWEB) | **35** | **0** | **4** | **29** | **2** | 4 / 53 / 3 | 0 / 11 / 0 | 0 / 3 / 0 |
+
+Fast changed 1 of 150 controls in each split: one CWEB sentence in `dev` and one
+ErAConD turn in `sealed`. No control had a case-only change.
+
+Exact fixes by kind of error. The number in brackets is the count of wrong items:
+
+| Kind | `dev` open | `dev` non-commercial | `sealed` open | `sealed` non-commercial |
+| --- | ---: | ---: | ---: | ---: |
+| Typing mistake | 14 of 23 (2) | 5 of 12 (0) | 8 of 30 (6) | 0 of 6 (0) |
+| Apostrophe or contraction | 6 of 12 (0) | 3 of 7 (0) | 8 of 17 (1) | 0 of 4 (0) |
+| Word form (tense, number) | 4 of 11 (0) | 1 of 6 (0) | 4 of 14 (1) | 0 of 3 (0) |
+| Real word, wrong place | 0 of 12 (0) | 0 of 7 (0) | 0 of 15 (1) | 0 of 4 (0) |
+| Missing or extra word | 0 of 7 (0) | 0 of 7 (0) | 1 of 10 (1) | 0 of 4 (1) |
+| Split or joined word | 0 of 11 (3) | 1 of 6 (0) | 0 of 11 (2) | 0 of 3 (0) |
+| Word choice | 0 of 5 (0) | 0 of 6 (0) | 1 of 8 (0) | 0 of 3 (0) |
+| Several kinds in one sentence | 3 of 9 (1) | 0 of 14 (0) | 0 of 15 (3) | 0 of 8 (1) |
+
+Exact fixes by type of text. One item can be in more than one row:
+
+| Text | `dev` open | `dev` non-commercial | `sealed` open | `sealed` non-commercial |
+| --- | ---: | ---: | ---: | ---: |
+| Lowercase | 3 of 8 | 1 of 8 | 3 of 17 | none |
+| Informal | 6 of 12 | none | 2 of 9 | 0 of 1 |
+| Six words or fewer | 3 of 8 | 1 of 1 | 0 of 9 | 0 of 1 |
+| Has a contraction | 3 of 12 | 0 of 7 | 6 of 18 | 0 of 6 |
+| Has a negation | 8 of 20 | 5 of 19 | 6 of 36 | 0 of 5 |
+| Linked edits (side by side) | 3 of 5 | 0 of 7 | 1 of 9 | 0 of 4 |
+
+Timing under load, on battery in the power-saver profile (`AC=0`,
+`load(1m)` 4.55–5.14, Ryzen 5 PRO 5650U, six threads). Do not use it as evidence
+for or against the 1 s budget. These are single sentences, not paragraphs.
+
+| File | Cold load | First item | Warm item p50 / p95 | Peak RSS |
+| --- | ---: | ---: | ---: | ---: |
+| `dev/open` | 1,449 ms | 123.7 ms | 17.2 / 78.6 ms | 450 MiB |
+| `dev/noncommercial` | 1,337 ms | 41.7 ms | 19.9 / 66.1 ms | 446 MiB |
+| `sealed/open` | 940 ms | 24.0 ms | 18.0 / 68.8 ms | 450 MiB |
+| `sealed/noncommercial` | 899 ms | 37.9 ms | 19.2 / 48.6 ms | 401 MiB |
+
+### Gaps and limits
+
+- No published set with clear terms has chat between native speakers. ErAConD is
+  second-language speakers who type to a bot. EWT is native-style web text.
+- There are no lowercase clean controls. The annotators add capitals, so a
+  lowercase sentence never counts as clean. Only 36 of the 300 controls use
+  informal words.
+- EWT marks errors inside words only, and a GitHub commit fixes one thing in a
+  line. Their references can keep other errors, commas and lowercase letters. So
+  some "extra" and case-only edits there are good ones.
+- Annotators differ. A correct fix that no annotator chose counts as wrong, for
+  example `no one` where the reference has `no-one`.
+- All `dev` labels were read before the freeze. Two wrong ones were dropped, and
+  other problems became filters for both splits. `sealed` labels were not read, so
+  a few can be wrong. No label changed after the freeze.
+- Some models may have seen this text in training. All sources are public, and
+  EWT, JFLEG and Tatoeba are widely used.
+- With 155 items, one split cannot show a small difference between engines.
