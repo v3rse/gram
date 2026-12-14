@@ -208,6 +208,48 @@ fn fixtures(area: ScreenRect, stepped: bool) {
         },
     ];
     let card = placement.applied_card(changes.len());
+    let many_changes = vec![
+        AppliedCorrection {
+            before: "teh".into(),
+            after: "The".into(),
+        },
+        AppliedCorrection {
+            before: "recieve".into(),
+            after: "receive".into(),
+        },
+        AppliedCorrection {
+            before: "seperate".into(),
+            after: "separate".into(),
+        },
+        AppliedCorrection {
+            before: "occured".into(),
+            after: "occurred".into(),
+        },
+        AppliedCorrection {
+            before: "untill".into(),
+            after: "until".into(),
+        },
+        AppliedCorrection {
+            before: "definately".into(),
+            after: "definitely".into(),
+        },
+        AppliedCorrection {
+            before: "wich".into(),
+            after: "which".into(),
+        },
+        AppliedCorrection {
+            before: "becuase".into(),
+            after: "because".into(),
+        },
+    ];
+    let many_card = card.map(|base| ChangeCard {
+        rect: ScreenRect {
+            height: 160.0,
+            ..base.rect
+        },
+        rows: 5,
+        more: 3,
+    });
     let review = ReviewCard {
         frame: SurfaceFrame::new(),
         rect: placement.review_rect().expect("fixture holds Review"),
@@ -282,6 +324,18 @@ fn fixtures(area: ScreenRect, stepped: bool) {
                     undo_key: Some("Ctrl+Z".into()),
                 };
                 show("applied", Some(&applied), 4);
+                show("idle", Some(&SurfaceState::Idle), 2);
+                let many = SurfaceState::Applied {
+                    changes: many_changes.clone(),
+                    skipped: 0,
+                    shown_at: Instant::now(),
+                    placement: Some(placement),
+                    card: many_card,
+                    partial: false,
+                    interrupted: false,
+                    undo_key: Some("Ctrl+Z".into()),
+                };
+                show("many", Some(&many), 4);
                 show("idle", Some(&SurfaceState::Idle), 2);
                 let review = SurfaceState::Review {
                     placement,

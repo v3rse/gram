@@ -15,7 +15,7 @@ On Linux, saving `~/.config/gram/config.toml` (or `$XDG_CONFIG_HOME/gram/config.
 - `[hotkeys]` → `fix`, `review`, `rewrite` (apply in Hyprland via **Settings → General → Apply to Hyprland**)
 - Top-level arrays → `blocklist`, `dictionary`
 
-Environment variables applied at daemon/command start (no rebuild): `GRAM_LOG` (`trace`/`debug`/`info`/`warn`/`error`), `GRAM_REDUCED_MOTION=1`, and `GRAM_<PROVIDER>_API_KEY`.
+Environment variables applied at daemon/command start (no rebuild): `GRAM_LOG` (`trace`/`debug`/`info`/`warn`/`error`), `GRAM_REDUCED_MOTION=1`, `GRAM_HIGH_CONTRAST=1` (`RUNE_INCREASE_CONTRAST=1`), and `GRAM_<PROVIDER>_API_KEY`.
 
 ### Needs a rebuild
 

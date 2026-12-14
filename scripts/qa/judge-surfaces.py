@@ -40,7 +40,7 @@ EXPECTED_FAILURE = 79
 SIZE = (520, 320)
 # The line being typed, inside the backdrop (see the surfaces example).
 LINE = (60, 60, 460, 92)
-STATES = ('busy', 'streaming', 'ready', 'error', 'applied', 'review')
+STATES = ('busy', 'streaming', 'ready', 'error', 'applied', 'many', 'review')
 MODES = ('animated', 'reduced-motion', 'high-contrast')
 BACKDROPS = ('white', 'black', 'busy')
 # Rules the pixel checks can find without a judge.
@@ -63,24 +63,48 @@ SURFACE_BOXES = {
     'ready': (302, 94, 448, 116),
     'error': (135, 94, 448, 116),
     'applied': (80, 95, 460, 186),
+    'many': (80, 95, 460, 282),
     'review': (66, 94, 460, 208),
     'streaming': (66, 94, 460, 260),
 }
 
-# Text regions inside each surface, away from borders and dots.
+# Single-ink text regions inside each surface so muted, amber, arrow, and primary
+# inks are each checked against their local surrounding background.
 TEXT_REGIONS = {
     'ready': [('label', (324, 97, 442, 113))],
     'error': [('label', (158, 97, 442, 113))],
     'applied': [
         ('capsule', (258, 99, 416, 115)),
-        ('row1', (88, 130, 260, 152)),
-        ('row2', (88, 154, 290, 176)),
+        ('row1_from', (86, 130, 112, 152)),
+        ('row1_arrow', (114, 130, 128, 152)),
+        ('row1_to', (130, 130, 168, 152)),
+        ('row2_from', (86, 154, 136, 176)),
+        ('row2_arrow', (137, 154, 149, 176)),
+        ('row2_to', (150, 154, 210, 176)),
+    ],
+    'many': [
+        ('capsule', (258, 99, 416, 115)),
+        ('row1_from', (86, 130, 112, 152)),
+        ('row1_to', (130, 130, 168, 152)),
+        ('row2_from', (86, 154, 136, 176)),
+        ('row2_to', (150, 154, 210, 176)),
+        ('row3_from', (86, 178, 144, 200)),
+        ('row3_to', (158, 178, 224, 200)),
+        ('row4_from', (86, 202, 140, 224)),
+        ('row4_to', (154, 202, 224, 224)),
+        ('row5_from', (86, 226, 122, 248)),
+        ('row5_to', (136, 226, 176, 248)),
+        ('more', (86, 250, 152, 272)),
     ],
     'review': [
-        ('header', (76, 100, 240, 118)),
-        ('change', (76, 120, 240, 144)),
-        ('context', (76, 146, 300, 164)),
-        ('hint', (76, 184, 340, 202)),
+        ('header_title', (74, 100, 118, 118)),
+        ('header_step', (126, 100, 156, 118)),
+        ('change_from', (74, 120, 102, 144)),
+        ('change_arrow', (103, 120, 119, 144)),
+        ('change_to', (120, 120, 158, 144)),
+        ('context_mark', (74, 146, 98, 164)),
+        ('context_rest', (100, 146, 280, 164)),
+        ('hint', (74, 184, 340, 202)),
     ],
     'streaming': [
         ('chip_selected', (78, 103, 192, 123)),
@@ -183,9 +207,9 @@ def pixel_checks(path, mode, backdrop, state, backdrop_img, pair=None):
                 found.append(('glass', f'high-contrast {state} drew outside tight bounds {bounds}'))
         else:
             # On white, verify the field-facing cut stays <= 2% alpha (1 px above the pop-up,
-            # excluding the orb halo at x=424..452 on applied).
+            # excluding the orb halo at x=424..452 on applied/many).
             if backdrop == 'white':
-                if state == 'applied':
+                if state in ('applied', 'many'):
                     cut_y = et
                     xs = range(268, 424)
                 else:
@@ -198,7 +222,7 @@ def pixel_checks(path, mode, backdrop, state, backdrop_img, pair=None):
                         'covers-line',
                         f'field-facing cut at y={cut_y} has {alpha:.1%} shadow alpha (> 2%)',
                     ))
-                if state == 'applied':
+                if state in ('applied', 'many'):
                     # No dark seam in the 4 px gap between capsule (y=118) and change card (y=122).
                     gap_min = min(
                         min(image.getpixel((x, y)))

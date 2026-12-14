@@ -399,6 +399,8 @@ case_gtk() {
                 sleep 4
                 return
             fi
+        elif [[ $name == gtk3-scale-1.25 && -s $scratch/$name.layer ]]; then
+            echo "NOTE $name: skipping click-through check (wlrctl is not installed)"
         fi
         if [[ -n $out ]]; then
             sleep 1   # let the capsule finish its entrance

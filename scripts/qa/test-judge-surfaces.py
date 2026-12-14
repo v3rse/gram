@@ -17,7 +17,7 @@ from PIL import Image, ImageDraw
 
 HERE = Path(__file__).resolve().parent
 JUDGE = HERE / 'judge-surfaces.py'
-STATES = ('busy', 'streaming', 'ready', 'error', 'applied', 'review')
+STATES = ('busy', 'streaming', 'ready', 'error', 'applied', 'many', 'review')
 MODES = ('animated', 'reduced-motion', 'high-contrast')
 BACKDROPS = ('white', 'black', 'busy')
 
@@ -34,7 +34,7 @@ def make_backdrop(backdrop):
 
 
 def draw_set(out, disc=True, cover_line=False, drop=None, low_contrast=None,
-             cut_alpha=0.0, hc_shadow=False, seam=False):
+             dim_from=None, cut_alpha=0.0, hc_shadow=False, seam=False):
     """One screenshot per mode, backdrop and state, like check-surfaces.sh saves them."""
     for mode in MODES:
         for backdrop in BACKDROPS:
@@ -52,6 +52,10 @@ def draw_set(out, disc=True, cover_line=False, drop=None, low_contrast=None,
                     draw.rectangle((430, 103, 445, 106), fill='#909090' if backdrop == 'white' else '#a0a0a0')
                 else:
                     fg = '#555c68' if low_contrast == (mode, backdrop, state) else '#f5f8ff'
+                    from_fg = '#2e3542' if dim_from == (mode, backdrop, state) else (
+                        fg if low_contrast == (mode, backdrop, state) else '#cdd4e0'
+                    )
+                    arrow_fg = fg if low_contrast == (mode, backdrop, state) else '#6bd586'
                     bg = '#11151d' if mode == 'high-contrast' else '#1a202c'
                     outline = '#ffffff' if mode == 'high-contrast' else '#6c7688'
                     shift = -24 if cover_line else 0
@@ -61,20 +65,40 @@ def draw_set(out, disc=True, cover_line=False, drop=None, low_contrast=None,
                     elif state == 'error':
                         draw.rounded_rectangle((135, 94 + shift, 448, 116 + shift), 11, fill=bg, outline=outline)
                         draw.text((162, 98), 'Error retry', fill=fg)
-                    elif state == 'applied':
+                    elif state in ('applied', 'many'):
                         draw.rounded_rectangle((248, 96 + shift, 422, 117 + shift), 11, fill=bg, outline=outline)
-                        draw.text((262, 100), '2 fixed', fill=fg)
+                        draw.text((262, 100), '8 fixed' if state == 'many' else '2 fixed', fill=fg)
                         if seam and backdrop == 'white':
                             draw.rectangle((260, 119, 410, 120), fill='#808080')
-                        draw.rounded_rectangle((80, 122, 460, 186), 10, fill=bg, outline=outline)
-                        draw.text((92, 134), 'teh -> The', fill=fg)
-                        draw.text((92, 158), 'recieve -> receive', fill=fg)
+                        bottom = 282 if state == 'many' else 186
+                        draw.rounded_rectangle((80, 122, 460, bottom), 10, fill=bg, outline=outline)
+                        rows = [
+                            ('teh', 'The', 88, 116, 134),
+                            ('recieve', 'receive', 88, 139, 153),
+                        ]
+                        if state == 'many':
+                            rows += [
+                                ('seperate', 'separate', 88, 146, 160),
+                                ('occured', 'occurred', 88, 142, 156),
+                                ('untill', 'until', 88, 124, 138),
+                            ]
+                        for i, (fword, tword, fx, ax, tx) in enumerate(rows):
+                            ry = 134 + i * 24
+                            draw.text((fx, ry), fword, fill=from_fg)
+                            draw.text((ax, ry), '->', fill=arrow_fg)
+                            draw.text((tx, ry), tword, fill=fg)
+                        if state == 'many':
+                            draw.text((88, 254), '+3 more', fill=from_fg)
                     elif state == 'review':
                         draw.rounded_rectangle((66, 94 + shift, 460, 208 + shift), 10, fill=bg, outline=outline)
-                        draw.text((80, 102), 'Review 1/2', fill=fg)
-                        draw.text((80, 124), 'teh -> The', fill=fg)
-                        draw.text((80, 150), 'teh dog', fill=fg)
-                        draw.text((80, 188), 'Enter accept', fill=fg)
+                        draw.text((76, 102), 'Review', fill=fg)
+                        draw.text((128, 102), '1/2', fill=from_fg)
+                        draw.text((76, 124), 'teh', fill=from_fg)
+                        draw.text((105, 124), '->', fill=arrow_fg)
+                        draw.text((122, 124), 'The', fill=fg)
+                        draw.text((76, 150), 'teh', fill='#f0b860' if low_contrast != (mode, backdrop, state) else fg)
+                        draw.text((102, 150), 'dog and recieve it', fill=from_fg)
+                        draw.text((76, 188), 'Enter accept', fill=from_fg)
                     elif state == 'streaming':
                         draw.rounded_rectangle((66, 94 + shift, 460, 260 + shift), 10, fill=bg, outline=outline)
                         draw.rounded_rectangle((78, 102, 194, 124), 11, fill='#b3c7e6')
@@ -217,6 +241,14 @@ class JudgeTest(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn('FAIL glass on white', out)
         self.assertIn('dark seam', out)
+
+    def test_dim_muted_beside_bold_fails_without_a_judge(self):
+        for target in (('animated', 'white', 'applied'), ('animated', 'white', 'many'), ('animated', 'white', 'review')):
+            with tempfile.TemporaryDirectory() as tmp:
+                draw_set(tmp, disc=False, dim_from=target)
+                code, out = self.run_judge(tmp, known=False)
+                self.assertEqual(code, 1, out)
+                self.assertIn('FAIL text-contrast on white', out)
 
 
 if __name__ == '__main__':

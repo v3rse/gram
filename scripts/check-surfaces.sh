@@ -46,7 +46,7 @@ from PIL import Image, ImageChops
 
 fixture, shots = sys.argv[1:]
 states = ('idle', 'busy', 'streaming', 'idle', 'ready', 'idle', 'error', 'idle',
-          'applied', 'idle', 'review', 'idle')
+          'applied', 'idle', 'many', 'idle', 'review', 'idle')
 # Edges within the example's backdrop crop at scale 1. A four-pixel tolerance
 # allows for antialiasing while keeping each surface at its full size and position.
 expected_bounds = {
@@ -55,6 +55,7 @@ expected_bounds = {
     'ready': (302, 94, 448, 116),
     'error': (135, 94, 448, 116),
     'applied': (80, 95, 460, 186),
+    'many': (80, 95, 460, 282),
     'review': (66, 94, 460, 208),
 }
 

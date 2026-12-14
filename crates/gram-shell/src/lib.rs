@@ -50,7 +50,7 @@ const FADE: f32 = 0.11;
 const KEEP_WARM: Duration = Duration::from_secs(5 * 60);
 /// The orb's glow when motion is reduced or resting on an open pop-up.
 const STEADY_GLOW: f32 = 0.7;
-/// Transparent shadow padding on left/right sides of a pop-up (`blur * 1.5 + 1 - spread` for
+/// Transparent shadow padding on left/right sides of a pop-up (`blur * 1.5 + 1 + spread` for
 /// `blur = 8.0`, `spread = -1.0`).
 pub const SHADOW_MARGIN_SIDE: f64 = 12.0;
 /// Transparent shadow padding on the side away from the field (`5.0 + 12.0`).
@@ -136,6 +136,7 @@ pub fn run(start: impl FnOnce(Shell) + 'static) {
         let mut app = App::new(spec).windowless();
         let displays = displays.to_vec();
         let screens = Arc::new(Mutex::new(platform::current_screens(&displays)));
+        let high_contrast = Arc::new(AtomicBool::new(platform::prefers_high_contrast()));
         let overlay = Arc::new(
             app.overlay(
                 OverlaySpec::new(NAMESPACE, (1.0, 1.0), view)
@@ -149,7 +150,8 @@ pub fn run(start: impl FnOnce(Shell) + 'static) {
                     .compositor(DrawRenderer),
                 Visual {
                     reduced_motion: platform::prefers_reduced_motion(),
-                    high_contrast: platform::prefers_high_contrast(),
+                    high_contrast: high_contrast.load(Ordering::Relaxed),
+                    high_contrast_flag: Arc::clone(&high_contrast),
                     displays: displays.clone(),
                     screens: Arc::clone(&screens),
                     ..Visual::default()
@@ -166,6 +168,7 @@ pub fn run(start: impl FnOnce(Shell) + 'static) {
             overlay,
             displays,
             screens,
+            high_contrast,
             backdrop: Mutex::new(None),
         });
         [WindowSpec::from_app("gram", app)]
@@ -177,6 +180,8 @@ pub struct Shell {
     overlay: Arc<OverlayHandle<Visual>>,
     displays: Vec<Display>,
     screens: Arc<Mutex<Vec<platform::ScreenArea>>>,
+    /// Mirrors high-contrast detection kept current on the UI thread (safe for `NSWorkspace`).
+    high_contrast: Arc<AtomicBool>,
     /// Set only by the visual check: see [`Shell::show_backdrop`].
     backdrop: Mutex<Option<ScreenRect>>,
 }
@@ -375,8 +380,8 @@ impl Shell {
         } else {
             Halo::Full
         };
-        let shadow =
-            !platform::prefers_high_contrast() && !matches!(mode, Mode::Busy | Mode::Blank);
+        let shadow = !self.high_contrast.load(Ordering::Relaxed)
+            && !matches!(mode, Mode::Busy | Mode::Blank);
         let (canvas, layout) =
             Layout::from_placement_at_with_halo(placement, origin, card, backdrop, halo, shadow);
         self.overlay.set_placement(Some(canvas));
@@ -829,6 +834,7 @@ struct Visual {
     backdrop: Option<(f32, f32, Backdrop)>,
     displays: Vec<Display>,
     screens: Arc<Mutex<Vec<platform::ScreenArea>>>,
+    high_contrast_flag: Arc<AtomicBool>,
 }
 
 /// What the animation clock does for the surface on screen.
@@ -849,6 +855,8 @@ impl Visual {
     fn refresh_platform_state(&mut self) {
         self.reduced_motion = platform::prefers_reduced_motion();
         self.high_contrast = platform::prefers_high_contrast();
+        self.high_contrast_flag
+            .store(self.high_contrast, Ordering::Relaxed);
         if platform::has_native_macos_displays(&self.displays) {
             let next = platform::current_screens(&self.displays);
             if !next.is_empty() {
@@ -1575,7 +1583,7 @@ fn review_card(
                 .max_w(hint_w),
         );
 
-    glass_plate(
+    glass_surface(
         rect,
         10.0,
         GlassSpec {
@@ -1693,15 +1701,15 @@ pub(crate) fn glass_surface(rect: ScreenRect, radius: f32, spec: GlassSpec) -> E
         .absolute(rect.x as f32, rect.y as f32)
         .size(width, height)
         .radius(radius)
-        .fill(rgb(26, 33, 46, 0.80))
+        .fill(rgb(24, 30, 42, 0.87))
         .radial_gradient(
             [0.5, 0.5],
             [width * 0.56, height * 0.60],
             [
-                (0.0, rgb(18, 23, 33, 0.92)),
-                (0.58, rgb(20, 26, 37, 0.80)),
-                (0.86, rgb(24, 31, 44, 0.36)),
-                (1.0, rgb(26, 33, 46, 0.0)),
+                (0.0, rgb(18, 23, 33, 0.90)),
+                (0.58, rgb(20, 26, 37, 0.76)),
+                (0.86, rgb(24, 30, 42, 0.34)),
+                (1.0, rgb(24, 30, 42, 0.0)),
             ],
         );
     if spec.cast_shadow {
@@ -1714,14 +1722,17 @@ pub(crate) fn glass_surface(rect: ScreenRect, radius: f32, spec: GlassSpec) -> E
             inset: false,
         });
     }
-    let sheen = el().absolute(0.0, 0.0).size(width, height).linear_gradient(
-        166.0_f32.to_radians(),
-        [
-            (0.0, rgb(255, 255, 255, 0.13)),
-            (0.36, rgb(255, 255, 255, 0.03)),
-            (0.62, rgb(255, 255, 255, 0.0)),
-        ],
-    );
+    let sheen = el()
+        .absolute(0.0, 0.0)
+        .size(width, height.min(48.0))
+        .linear_gradient(
+            166.0_f32.to_radians(),
+            [
+                (0.0, rgb(255, 255, 255, 0.11)),
+                (0.36, rgb(255, 255, 255, 0.025)),
+                (0.62, rgb(255, 255, 255, 0.0)),
+            ],
+        );
     let top_rim = el()
         .absolute(0.0, 0.0)
         .size(width, height)
@@ -1765,10 +1776,6 @@ pub(crate) fn glass_surface(rect: ScreenRect, radius: f32, spec: GlassSpec) -> E
     )
 }
 
-fn glass_plate(rect: ScreenRect, radius: f32, spec: GlassSpec) -> El {
-    glass_surface(rect, radius, spec)
-}
-
 /// A capsule with its label. `has_orb` reserves space at the right end for the attached orb
 /// instead of showing a left dot; otherwise `tone` picks the dot.
 fn capsule(
@@ -1781,7 +1788,7 @@ fn capsule(
     high_contrast: bool,
 ) -> El {
     let radius = rect.height as f32 / 2.0;
-    let plate = glass_plate(
+    let plate = glass_surface(
         rect,
         radius,
         GlassSpec {
@@ -1868,7 +1875,7 @@ fn card(rect: ScreenRect, flash: &Flash, above: bool, high_contrast: bool) -> El
             .color(rgb(107, 213, 134, 1.0))
     };
     let top = PAD;
-    glass_plate(
+    glass_surface(
         rect,
         10.0,
         GlassSpec {
@@ -2889,5 +2896,35 @@ mod tests {
             ..Visual::default()
         };
         assert_eq!(calm.unreported(), Some(face.frame));
+    }
+
+    #[test]
+    fn glass_and_high_contrast_inks_meet_wcag_aa_on_white() {
+        let luminance = |color: rune::Color| 0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b;
+        let contrast = |a: rune::Color, b: rune::Color| {
+            let (la, lb) = (luminance(a), luminance(b));
+            (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+        };
+        // Over-white composite matching sRGB alpha blending at the edge of the glass card
+        // under the top sheen (worst-case bright corner behind row 1 muted "from" text).
+        let base_srgb = [24.0_f32, 30.0, 42.0].map(|c| c * 0.87 + 255.0 * 0.13);
+        let sheen_srgb = base_srgb.map(|c| c * (1.0 - 0.11) + 255.0 * 0.11);
+        let glass_edge = rgb(
+            sheen_srgb[0].round() as u8,
+            sheen_srgb[1].round() as u8,
+            sheen_srgb[2].round() as u8,
+            1.0,
+        );
+        assert!(
+            contrast(muted_ink(false), glass_edge) >= 4.5,
+            "muted ink under top sheen over white must meet 4.5:1"
+        );
+        assert!(
+            contrast(primary_ink(false), glass_edge) >= 4.5,
+            "primary ink under top sheen over white must meet 4.5:1"
+        );
+        let hc_bg = rgb(17, 21, 29, 1.0);
+        assert!(contrast(muted_ink(true), hc_bg) >= 4.5);
+        assert!(contrast(primary_ink(true), hc_bg) >= 4.5);
     }
 }

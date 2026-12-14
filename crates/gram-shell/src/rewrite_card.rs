@@ -1,7 +1,7 @@
 use gram_core::{CardKind, RewriteCard, Tone, platform::ScreenRect};
 use rune::{El, TextStyle, row, text};
 
-use super::{GlassSpec, blue, glass_plate, muted_ink, primary_ink, rgb};
+use super::{GlassSpec, blue, glass_surface, muted_ink, primary_ink, rgb};
 
 const INSET: f32 = 12.0;
 const ROW_HEIGHT: f32 = 18.0;
@@ -72,7 +72,7 @@ pub(super) fn view(
             .font(TextStyle::new(10.0, 500.0))
             .color(muted)
     };
-    glass_plate(
+    glass_surface(
         rect,
         10.0,
         GlassSpec {
@@ -124,7 +124,7 @@ fn consent_view(
         }
         _ => None,
     };
-    glass_plate(
+    glass_surface(
         rect,
         10.0,
         GlassSpec {
