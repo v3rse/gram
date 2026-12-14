@@ -134,7 +134,7 @@ On macOS, restart gram to register saved shortcuts. If a row still says "Not set
 - The shortcuts in `config.toml` change while Apply is checking. Apply them again.
 - Another Hyprland bind already uses a chord you changed. The message names it. A clash on a shortcut that already works stays a Setup warning.
 - gram's keys were never set up. Run Fix on Keys in Settings → Help & Troubleshooting first.
-- Your Hyprland config is an unmanaged `hyprland.conf`. Copy the bind lines from Setup instead.
+- Your Hyprland config is an unmanaged `hyprland.conf`. Copy the bind lines from Settings → Help & Troubleshooting instead.
 
 **Your edits to `hypr/gram.lua` are kept.** gram keeps a copy of the exact bytes it last wrote, in `~/.local/share/gram/hypr-gram.lua.written`. Apply, Setup's Fix Keys and `gram reset` rewrite or delete `gram.lua` only when it still matches that copy byte for byte. Any difference counts as your edit, including one changed shortcut or an added or removed line. A file without a matching copy is yours, even if it reads exactly as gram would write it. The one exception is an install from before this copy existed: with no copy at all, a `gram.lua` that is exactly the default file gram wrote then is recognised. If you edit the file while gram is asking to replace or remove it, gram leaves it and says so.
 

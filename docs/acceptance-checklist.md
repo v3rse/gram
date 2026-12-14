@@ -570,7 +570,7 @@ This section changes your shortcuts, then removes gram and installs it again.
 
 5. Pass, after the install:
    - `systemctl --user is-enabled gram.service` prints `enabled`, and `systemctl --user is-active gram.service` prints `active`.
-   - The Setup window opens by itself, once. The installer writes `~/.local/share/gram/first-run`, and the daemon opens Setup and deletes the marker when it starts. So the file is gone now; that is correct.
+   - The Setup window opens by itself, once. The installer writes `~/.local/share/gram/first-run`, and the daemon opens Settings on Help & Troubleshooting and deletes the marker when it starts. So the file is gone now; that is correct.
    - Close Setup and run `systemctl --user restart gram.service`. Setup does not open again.
 6. Run `gram setup` and answer `y` to each change.
 7. Pass: `gram doctor` shows `✓` on every check line. In Mousepad, **S1** with `Super+.` gives `2 fixed · Ctrl+Z undo`. `Super+Alt+F9` does nothing.

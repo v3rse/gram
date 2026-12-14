@@ -484,7 +484,7 @@ pub(crate) struct Model {
     pub(crate) idle_input: TextEdit,
     /// Why the last Dictionary, Blocklist or Rewrite entry was not accepted.
     pub(crate) list_error: Option<String>,
-    /// The open-window list is showing on the Privacy page.
+    /// The open-window list is showing in Privacy & Apps.
     pub(crate) picking: bool,
     /// Waiting for explicit user confirmation to save an API key in the plaintext file fallback.
     pub(crate) confirm_file_key: bool,
@@ -1775,6 +1775,19 @@ pub(super) mod tests {
             }
             assert_eq!(reached, wanted, "{id} remote={remote}");
         }
+    }
+
+    #[test]
+    fn a_long_shortcut_error_stays_inside_the_smallest_window() {
+        let mut info = model(None);
+        info.list_error = Some(
+            "gram's keys are not set up in Hyprland yet. Run Fix on Keys in Settings → Help & Troubleshooting."
+                .into(),
+        );
+        let mut rt = Runtime::new(info, view, MIN_SIZE, Env::new(true, 1.0));
+        rt.frame(0.0);
+        let [x, _, w, _] = rect(&rt, "general-error");
+        assert!(x + w <= MIN_SIZE.0 - CONTENT_PADDING + 0.5, "{x} + {w}");
     }
 
     #[test]

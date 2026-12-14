@@ -177,7 +177,8 @@ pub(super) fn error_line(p: Palette, key: &str, error: Option<&str>) -> El {
             .key(key)
             .role("alert")
             .font(UI)
-            .color(p.danger),
+            .color(p.danger)
+            .wrap(),
         None => el().h(0.0),
     }
 }
