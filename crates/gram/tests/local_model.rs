@@ -53,6 +53,12 @@ enum Body {
     Missing,
 }
 
+fn ok_head(length: usize) -> String {
+    format!("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {length}\r\n\r\n")
+}
+
+/// One request per connection. Every answer says `Connection: close`: without it the client
+/// keeps the connection for its next request, and that request fails if the close gets there late.
 async fn stub(routes: Vec<(&'static str, Body)>) -> (String, JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -82,18 +88,18 @@ async fn stub(routes: Vec<(&'static str, Body)>) -> (String, JoinHandle<()>) {
                 match body {
                     Body::Missing => {
                         let _ = conn
-                            .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+                            .write_all(
+                                b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+                            )
                             .await;
                     }
                     Body::Whole(bytes) => {
-                        let head =
-                            format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", bytes.len());
+                        let head = ok_head(bytes.len());
                         let _ = conn.write_all(head.as_bytes()).await;
                         let _ = conn.write_all(&bytes).await;
                     }
                     Body::Stall(bytes, sent) => {
-                        let head =
-                            format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", bytes.len());
+                        let head = ok_head(bytes.len());
                         let _ = conn.write_all(head.as_bytes()).await;
                         let _ = conn.write_all(&bytes[..sent]).await;
                         let _ = conn.flush().await;
@@ -280,19 +286,17 @@ async fn cancelling_leaves_nothing_half_downloaded() {
     let assets = files.assets(&base);
     let mut download = assets.download();
     // The runtime finishes, then two MiB of the model arrive and the server stalls.
+    let runtime_len = files.runtime.len() as u64;
     let mut seen = 0;
-    while let Some(item) = timeout(LIMIT, download.next()).await.unwrap() {
-        let progress = item.unwrap();
-        seen = progress.done;
-        if progress.done > files.runtime.len() as u64 + 1024 * 1024 {
-            break;
-        }
+    while seen <= runtime_len + 1024 * 1024 {
+        let item = timeout(LIMIT, download.next()).await.unwrap();
+        seen = item.expect("the model stalls before it ends").unwrap().done;
     }
-    assert!(seen > files.runtime.len() as u64);
-    assert!(
-        files_under(files.root.path()).len() > 2,
-        "the partial model is on disk while it downloads"
-    );
+    // Each byte is written before it is counted, so the partial file is complete up to `seen`.
+    let partial = files_under(assets.model_path().parent().unwrap());
+    assert_eq!(partial.len(), 1, "one temporary model file: {partial:?}");
+    assert_ne!(partial[0], assets.model_path());
+    assert_eq!(fs::metadata(&partial[0]).unwrap().len(), seen - runtime_len);
     drop(download);
 
     assert!(!assets.model_path().exists());

@@ -150,7 +150,7 @@ Logs go to `target/acceptance-logs/<check>.log`. The placement check uses two vi
 
 ### 0.4 Turn on Always-on
 
-Run `gram settings`. On the **Always-on** page, turn Always-on on. Keep the pause at `700` ms. This writes `enabled = true` under `[always_on]` in `~/.config/gram/config.toml`, and gram applies it at once.
+Run `gram settings`. Open **Writing** and choose **Quiet hints**. Keep the pause at **Normal** (700 ms). This writes `enabled = true` under `[always_on]` in `~/.config/gram/config.toml`, and gram applies it at once.
 
 ### 0.5 Tray icon (#4, #80, #100)
 
@@ -353,7 +353,7 @@ Sign in to both apps first.
 5. Pass: both apps are still signed in after the restart.
 6. In Signal, open **Note to Self** and type **S1** in the message box. Do not send it. Press `Super+.`. Pass: `2 fixed · Ctrl+Z undo`, and `Ctrl+Z` at the cue restores the text. Clear the box.
 
-If a Fix shows `Enable Text access for … in Settings → Setup` or `Restart … so gram can reach it`, follow it, and note that the single pass did not work.
+If a Fix shows `Enable Text access for … in Settings → Help & Troubleshooting` or `Restart … so gram can reach it`, follow it, and note that the single pass did not work.
 
 - [ ] **3.1 Signal** restart while signed in, Fix works.
 - [ ] **3.1 T3 Code** needs only one setup pass, restart while signed in.
@@ -490,12 +490,12 @@ KeePassXC is on the built-in Blocklist, so gram stops before it reads anything i
 gram stores API keys in the system keyring through the Secret Service. If the keyring is locked, gram asks it to unlock, and does not write the key to a file instead.
 
 1. Lock your keyring with your keyring tool (for example Seahorse: right-click **Login** → **Lock**).
-2. Run `gram settings`. On **Rewrite**, note the current Provider so you can put it back. Choose **OpenAI**. Type the fake key `gram-test-not-a-key` and press **Save key**.
+2. Run `gram settings`. On **Advanced**, note the current Rewrite provider so you can put it back. Choose **OpenAI**. Type the fake key `gram-test-not-a-key` and press **Save key**.
 3. Pass: your keyring asks you to unlock it. Unlock it. The page shows no error and says `stored in your system keyring`. That line can show before you save, too; step 7 is the proof that the key is in the keyring.
 4. Run `ls ~/.config/gram/`. Pass: there is **no** `secrets` file.
 5. Lock the keyring again. Type the fake key again and press **Save key**. When the keyring asks to unlock, cancel it.
 6. Pass: the page says `Your keyring is locked. Unlock it and try again.`, and `ls ~/.config/gram/` still shows no `secrets` file.
-7. Close Settings and run `gram settings` again with the keyring still locked. Pass: the **Rewrite** page shows the same locked message.
+7. Close Settings and run `gram settings` again with the keyring still locked. Pass: **Advanced** shows the same locked message.
 8. Unlock the keyring. Set the Provider back to what it was. The fake key stays in the keyring until `gram reset --purge`. It does no harm, or you can delete it in your keyring tool.
 
 If no keyring is available at all, Settings asks before it saves to a file (`No system keyring is available. Save this key in a file only you can read?`). That is the only time a `secrets` file is correct.
@@ -570,7 +570,7 @@ This section changes your shortcuts, then removes gram and installs it again.
 
 5. Pass, after the install:
    - `systemctl --user is-enabled gram.service` prints `enabled`, and `systemctl --user is-active gram.service` prints `active`.
-   - The Setup window opens by itself, once. The installer writes `~/.local/share/gram/first-run`, and the daemon opens Setup and deletes the marker when it starts. So the file is gone now; that is correct.
+   - The Setup window opens by itself, once. The installer writes `~/.local/share/gram/first-run`, and the daemon opens Settings on Help & Troubleshooting and deletes the marker when it starts. So the file is gone now; that is correct.
    - Close Setup and run `systemctl --user restart gram.service`. Setup does not open again.
 6. Run `gram setup` and answer `y` to each change.
 7. Pass: `gram doctor` shows `✓` on every check line. In Mousepad, **S1** with `Super+.` gives `2 fixed · Ctrl+Z undo`. `Super+Alt+F9` does nothing.

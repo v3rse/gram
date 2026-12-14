@@ -388,12 +388,10 @@ impl<H: SetupHost> OmarchySetup<H> {
     ) -> Result<(), String> {
         self.still_configured(shown)?;
         if self.uses_hyprland_conf() {
-            return Err(
-                "gram does not edit hyprland.conf. Copy the new bind lines from Setup.".into(),
-            );
+            return Err("gram does not edit hyprland.conf. Copy the new bind lines from Settings → Help & Troubleshooting.".into());
         }
         if !self.omarchy() || !has_require(&read(&self.hyprland_lua())?) {
-            return Err("gram's keys are not set up in Hyprland yet. Fix Keys on Setup.".into());
+            return Err("gram's keys are not set up in Hyprland yet. Run Fix on Keys in Settings → Help & Troubleshooting.".into());
         }
         let binds = self.host.live_binds().await?;
         // Asking takes time: the settings may have changed under the user's approval.

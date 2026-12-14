@@ -446,7 +446,7 @@ impl<'a> DownloadPrompt<'a> {
         } else {
             format!(
                 "Download {} (about {} MB) to rewrite on this computer? Or choose another \
-                 Provider in Settings → Rewrite.",
+                 Provider in Settings → Advanced.",
                 self.offer.name,
                 self.offer.bytes.div_ceil(1_000_000),
             )

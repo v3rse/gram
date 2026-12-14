@@ -29,20 +29,20 @@ dictionary = ["gram", "hyprland"]
 ```
 
 ```toml
-[general]            # Settings → General. A missing launch_at_login means on.
+[general]            # Settings → General; update_check is in Help & Troubleshooting. A missing launch_at_login means on.
 launch_at_login = true
 sounds = true
 update_check = true   # daily check; a new version installs only when you click Install
 
-[corrections]        # Settings → General (Correction engine)
-engine = "fast"      # "fast" (built-in offline tagger + spelling), "local_llm" (Qwen3.5-0.8B), or "provider" (Settings → Rewrite)
+[corrections]        # Settings → Advanced (Correction engine)
+engine = "fast"      # "fast" (built-in offline tagger + spelling), "local_llm" (Qwen3.5-0.8B), or "provider" (the Rewrite provider below)
 
-[always_on]          # Settings → Always-on
+[always_on]          # Settings → Writing (How much help, Pause before checking)
 enabled = false
 pause_ms = 700       # 500, 700 or 1200; anything else is an error
 ```
 
-Settings → Dictionary adds and removes `dictionary` words (one word each, stored lowercase). Settings → Privacy edits `blocklist`: type an app's class, or pick an open window (gram reads the window list only when you press the button). The first Blocklist edit writes the built-in list into the file with your change. Both take effect as soon as the file is saved. An explicit `blocklist` replaces the defaults, so existing saved lists do not gain new entries automatically. Add any missing app IDs to that list yourself. Matching ignores case but requires the whole ID; different bundle IDs need separate entries.
+Settings → Personal Dictionary adds and removes `dictionary` words (one word each, stored lowercase). Settings → Privacy & Apps → Pause gram in an app edits `blocklist`: type an app's class, or pick an open window (gram reads the window list only when you press the button). The first Blocklist edit writes the built-in list into the file with your change. Both take effect as soon as the file is saved. An explicit `blocklist` replaces the defaults, so existing saved lists do not gain new entries automatically. Add any missing app IDs to that list yourself. Matching ignores case but requires the whole ID; different bundle IDs need separate entries.
 
 The macOS defaults include 1Password 7 and 8, Apple Passwords, Keychain Access, Bitwarden, KeePassXC, and Enpass. The macOS IDs are based on vendor documentation and publicly reported app metadata: [1Password deployment](https://support.1password.com/deploy-1password/) and [1Password 7 diagnostics](https://support.1password.com/diagnostics-privacy/), [community-reported Apple Passwords Info.plist](https://github.com/f/awesome-deeplinks#passwords), [community-reported Keychain Access Info.plist inventory](https://github.com/wazuh/wazuh/issues/10401), [Bitwarden build settings](https://github.com/bitwarden/desktop/blob/master/electron-builder.json), [KeePassXC Info.plist](https://github.com/keepassxreboot/keepassxc/issues/8454), and [Enpass support](https://www.enpass.io/master-password-not-working/).
 
@@ -51,7 +51,7 @@ Local LLM checks [one sentence at a time](rewrite.md#the-local-llm-checks-one-se
 On Linux, developer builds with the `hex-spike` Cargo feature also accept `[corrections] engine = "hex"` in the configuration file. Set `GRAM_HEX_SPIKE_DIR` to the prepared typing model directory and `GRAM_ONNX_RUNTIME` to the same runtime library that Fast uses. See the [Hex benchmark](hex-correction-spike.md).
 
 ```toml
-[rewrite]            # Settings → Rewrite; see rewrite.md
+[rewrite]            # Settings → Advanced; see rewrite.md
 provider = "local"   # the default; "openai", "google", "openrouter", "ollama", "llama_cpp", "anthropic" or "opencode"
 endpoint = ""        # empty (the default) uses the Provider's default endpoint; "local" and "opencode" ignore it
 model = ""           # empty by default; set the model name your Provider accepts; "local" ignores it
@@ -67,7 +67,7 @@ rewrite = "Super+Alt+."
 
 `idle_minutes` applies to the local model that gram runs on your machine. It covers both the local Rewrite Provider (`provider = "local"`) and the Local LLM Correction engine (`[corrections] engine = "local_llm"`), whichever Rewrite Provider is chosen. It does not unload a model on another server, such as a remote API or an Ollama or llama.cpp server you run yourself.
 
-Settings → Rewrite chooses the Provider, the endpoint and model name, and the idle-unload time. It also takes an API key for a Provider that needs one. The key is not written here. gram stores it in the system keyring (Secret Service on Linux; login Keychain generic password under `io.github.v3rse.gram` on macOS), or, when no keyring is available, in a file only your user can read (`secrets`, mode `0600`, next to this file via `host::paths::secrets_path`). `GRAM_<PROVIDER>_API_KEY` overrides that stored key. A key typed into this file is ignored.
+Settings → Advanced chooses the Rewrite provider, the endpoint and model name, and the idle-unload time. It also takes an API key for a Provider that needs one. The key is not written here. gram stores it in the system keyring (Secret Service on Linux; login Keychain generic password under `io.github.v3rse.gram` on macOS), or, when no keyring is available, in a file only your user can read (`secrets`, mode `0600`, next to this file via `host::paths::secrets_path`). `GRAM_<PROVIDER>_API_KEY` overrides that stored key. A key typed into this file is ignored.
 
 With `provider = "opencode"`, the Model row says the model is optional and shows **OpenCode's default model** when the field is blank. Enter a `provider/model` name if you want to override the default. See [rewrite.md](rewrite.md).
 
@@ -79,7 +79,7 @@ Settings changes only the key you selected and keeps your other settings and com
 - If gram cannot read or validate the file, it keeps the last good settings in force or uses the defaults on startup. Settings shows the error without quoting the file.
 - Keys gram does not know are ignored and kept when gram saves the file.
 - Settings saves replace `config.toml` atomically, so a symlinked `config.toml` becomes a regular file; symlink the `~/.config/gram` directory instead if you manage dotfiles with symlinks.
-- API keys never live here. Settings → Rewrite stores them in the system keyring.
+- API keys never live here. Settings → Advanced stores them in the system keyring.
 
 ## Shortcuts (`[hotkeys]`)
 
@@ -133,14 +133,14 @@ On macOS, restart gram to register saved shortcuts. If a row still says "Not set
 - `hypr/gram.lua` has edits gram did not make.
 - The shortcuts in `config.toml` change while Apply is checking. Apply them again.
 - Another Hyprland bind already uses a chord you changed. The message names it. A clash on a shortcut that already works stays a Setup warning.
-- gram's keys were never set up. Run Fix Keys on the Setup page first.
-- Your Hyprland config is an unmanaged `hyprland.conf`. Copy the bind lines from Setup instead.
+- gram's keys were never set up. Run Fix on Keys in Settings → Help & Troubleshooting first.
+- Your Hyprland config is an unmanaged `hyprland.conf`. Copy the bind lines from Settings → Help & Troubleshooting instead.
 
 **Your edits to `hypr/gram.lua` are kept.** gram keeps a copy of the exact bytes it last wrote, in `~/.local/share/gram/hypr-gram.lua.written`. Apply, Setup's Fix Keys and `gram reset` rewrite or delete `gram.lua` only when it still matches that copy byte for byte. Any difference counts as your edit, including one changed shortcut or an added or removed line. A file without a matching copy is yours, even if it reads exactly as gram would write it. The one exception is an install from before this copy existed: with no copy at all, a `gram.lua` that is exactly the default file gram wrote then is recognised. If you edit the file while gram is asking to replace or remove it, gram leaves it and says so.
 
 When the file has edits:
 
-- The Keys card on Setup says so and offers no Fix button.
+- The Keys card in Settings → Help & Troubleshooting says so and offers no Fix button.
 - Apply refuses and leaves the file as it is.
 - `gram reset` keeps the file. It says that removing gram's `require` line from `hyprland.lua` stops Hyprland loading your binds in that file on the next reload.
 
@@ -164,13 +164,13 @@ The daemon shows an icon in the desktop's top bar or tray: StatusNotifierItem on
 
 The icon has three states:
 
-- **Needs setup.** The orb has an exclamation point. A check on the Setup page failed the last time gram ran it. gram runs the checks when it starts and while Settings is open.
+- **Needs setup.** The orb has an exclamation point. A setup check failed the last time gram ran it. gram runs the checks when it starts and while Settings is open.
 - **Muted.** The orb is hollow. Sounds are off and Setup checks pass.
 - **Active.** The orb is filled. Sounds are on and Setup checks pass.
 
 On Linux, click the icon to open Settings; on macOS, clicking the icon opens its menu. The menu has these items on both platforms:
 
-- **Open Settings**, or **Open Settings (setup needed)** while a check is failing.
+- **Open Settings**, or **Open Settings (setup needed)** while a check is failing. While a check is failing, Settings shows **Help & Troubleshooting**, also when the window is already open.
 - **Always-on** flips `[always_on] enabled`. If checks would go to a remote Provider, the item names it, for example **Always-on (sends text to Anthropic)**. The name follows the settings in force, also while the keyring is locked or a key cannot be read. If you change where Corrections go during an Always-on check, gram drops that check and checks again after you next pause. Text that already left stays sent.
 - **Mute sounds** or **Unmute sounds** does the same as `gram mute`.
 - **Quit gram** stops the daemon cleanly (removing its macOS control socket and stopping any supervised `llama-server`). On Linux it stays stopped until you next log in, open gram from your app launcher, run `gram settings`, or run `systemctl --user start gram`; on macOS, `gram settings` starts it again.
@@ -183,7 +183,27 @@ If gram cannot save a change because `config.toml` is not valid, it leaves the f
 
 `gram settings` (and the launcher entry, `data/gram.desktop`) opens the Settings window through the running daemon. If the daemon is stopped, it starts `gram.service`, waits for it, and then opens Settings. Closing the window destroys it.
 
-Settings → About shows the version, the licence (Apache-2.0) and the credits. `gram licenses` prints the third-party licence file, which the build generates from `cargo metadata` (every package gram is built from, with Proofbird's NOTICE, Rune's MIT notice and the Wikipedia CC BY-SA 4.0 credit). The release bundle (GRAM-44) ships that output as `THIRD_PARTY_LICENSES.txt`, plus ONNX Runtime's own `LICENSE` and `ThirdPartyNotices.txt`.
+The sidebar has seven sections:
+
+| Section | What it holds |
+| --- | --- |
+| General | Launch at login, sounds and the three shortcuts. |
+| Writing | **How much help**: **Only when asked** (Always-on off, the default) or **Quiet hints** (Always-on on). With Quiet hints, **Pause before checking**: **Short** (500 ms), **Normal** (700 ms, the default) or **Long** (1200 ms). |
+| Rewrite | Where Rewrites run, and where you pick a **Tone**. |
+| Personal Dictionary | The Dictionary words. |
+| Privacy & Apps | What gram never does, and **Pause gram in an app** (the Blocklist). |
+| Help & Troubleshooting | Setup status, **Run setup again** (Linux), the `gram report` command to copy, updates, version, licences and credits. |
+| Advanced | Correction engine, Rewrite provider, endpoint, model, API key, local model, idle unload and the settings file. |
+
+When the Correction engine or Rewrite sends text to a Provider that is not **Local**, Settings says so next to that choice in Advanced and at the top of Writing. The Rewrite section repeats the Rewrite notice.
+
+Settings opens on General. A first run, and on macOS `gram setup` or opening `gram.app`, open Help & Troubleshooting. So does any request while a setup check is failing. Otherwise the Linux app launcher, which runs `gram settings`, opens General. `gram settings` takes no section name.
+
+With the keyboard, `Tab` and `Shift+Tab` move between controls. The sidebar is one stop: the arrow keys change the section. `Space` presses the focused control.
+
+Text in Settings has a contrast of at least 4.5:1. Settings follows the system's light or dark mode, and uses a high-contrast palette with a GTK `HighContrast` theme on Linux, **Increase contrast** on macOS, or `GRAM_HIGH_CONTRAST=1`.
+
+Help & Troubleshooting shows the version, the licence (Apache-2.0) and the credits. `gram licenses` prints the third-party licence file, which the build generates from `cargo metadata` (every package gram is built from, with Proofbird's NOTICE, Rune's MIT notice and the Wikipedia CC BY-SA 4.0 credit). The release bundle (GRAM-44) ships that output as `THIRD_PARTY_LICENSES.txt`, plus ONNX Runtime's own `LICENSE` and `ThirdPartyNotices.txt`.
 
 ## Diagnostic log
 

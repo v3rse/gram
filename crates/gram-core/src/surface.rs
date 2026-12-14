@@ -161,7 +161,8 @@ impl SurfaceState {
                 }
                 Notice::UpdateFailed => "gram could not finish the update".into(),
                 Notice::EnableTextAccess(app) => {
-                    format!("Enable Text access for {app} in Settings → Setup").into()
+                    format!("Enable Text access for {app} in Settings → Help & Troubleshooting")
+                        .into()
                 }
                 Notice::RestartApp(app) => format!("Restart {app} so gram can reach it").into(),
             },
