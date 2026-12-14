@@ -1,10 +1,12 @@
 # Keep the Correction pipeline independent of the writing language
 
 - Status: accepted (2026-12-14)
-- First use: [Protect the writer's intent in Corrections (#173)](https://github.com/v3rse/gram/issues/173)
+- Planned first use: [Protect the writer's intent in Corrections (#173)](https://github.com/v3rse/gram/issues/173), which is parked
 - Builds on [ADR 0002](0002-guarded-taggers-for-corrections.md) and [ADR 0005](0005-optional-diff-guarded-llm-corrections.md)
 
 ## Decision
+
+This record sets a direction. The interface described here is not built yet.
 
 Use one validation interface for Fast, the local LLM and the configured Provider. Start with English. Adding a writing language should require its own linguistic checks, suitable engines and test cases. The code that applies, reviews and undoes Corrections should stay the same.
 
@@ -20,15 +22,15 @@ Validate the text that would actually reach the field. If a protection check rem
 
 ## Why
 
-The English tagger and spelling dictionary already specialize in English. The shared LLM diff also knows English contractions and calls code that preserves US and British forms. Adding verb lists and clause rules to each correction path would tie all engines to English and duplicate the same decisions.
+The English tagger and spelling dictionary already specialize in English. The shared LLM diff also knows English contractions and calls code that preserves US and British forms. Review links a change between `a` and `an` to the next word. Adding verb lists and clause rules to each correction path would tie all engines to English and duplicate the same decisions.
 
 Checking each edit alone can turn “with out teh coat” into “without out teh coat”. Counting negatives in a sentence also misses changes in meaning. “I will not call but I will write” and “I will call but I will not write” each contain one “not”. Rejecting every edit in a suspect sentence would lose independent fixes such as “teh” to “the”.
 
 ## First implementation
 
-For #173, put the English intent check behind the interface. Keep an ambiguous change such as “dint” to “did” out of automatic application. Allow “dont” to “don't” and retain a separate spelling fix when it is safe on its own. If the check cannot establish which edits are independent, leave the affected text alone.
+#173 is parked. When it restarts, put the English intent check behind the interface. Keep an ambiguous change such as “dint” to “did” out of automatic application. Allow “dont” to “don't” and retain a separate spelling fix when it is safe on its own. If the check cannot establish which edits are independent, leave the affected text alone.
 
-Move existing English spelling and writer-form rules behind this boundary as those paths change. Keep Fast offline. This decision adds no model call, language detector, Settings control or new language support. When language selection is available, an unsupported or uncertain passage must not silently fall back to automatic English corrections.
+Move existing English spelling, writer-form and article-linking rules behind this boundary as those paths change. Keep Fast offline. This decision adds no model call, language detector, Settings control or new language support. When language selection is available, an unsupported or uncertain passage must not silently fall back to automatic English corrections.
 
 ## Verification
 
