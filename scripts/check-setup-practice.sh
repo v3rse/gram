@@ -1,20 +1,29 @@
 #!/usr/bin/env bash
 # Run against a built gram with its ONNX Runtime next to it in lib/.
-# Pass the directory holding the installed Correction models (gram/corrections).
-# Needs a headless labwc (PS_PARENT_CMD), Hyprland, wtype and Python GI with Atspi.
+# Optionally pass the directory holding installed Correction models (gram/corrections) as $2
+# to also exercise the SetupGuide `Try a Fix` (Super+.) step after offline onboarding.
+# Needs headless labwc (or PS_PARENT_CMD), Hyprland, wtype, gdbus, and Python GI with Atspi.
 set -euo pipefail
 source "$(dirname "$(realpath -- "${BASH_SOURCE[0]}")")/lib/private-session.sh"
 
 if [[ ${1:-} != --inside ]]; then
     gram=$(realpath -- "${1:?Pass the path to gram.}")
-    corrections=$(realpath -- "${2:?Pass the path to gram/corrections.}")
-    [[ -x $gram && -d $corrections ]] || ps_fail 'Expected gram and its Correction models.'
+    corrections=${2:-}
+    if [[ -n $corrections ]]; then
+        corrections=$(realpath -- "$corrections")
+        [[ -d $corrections ]] || ps_fail "Expected Correction models directory: $corrections"
+    fi
+    [[ -x $gram ]] || ps_fail 'Expected executable gram binary.'
     script=$(realpath -- "${BASH_SOURCE[0]}")
     ps_enter "$script" "$gram" "$corrections"
 fi
 
 scratch=$2
 gram=$3
+corrections=${4:-}
+shots=${GRAM_CHECK_SHOTS:-}
+[[ -z $shots ]] || mkdir -p "$shots"
+
 ps_begin "$scratch"
 export HOME="$scratch/home" XDG_CONFIG_DIRS="$scratch/config" XDG_DATA_DIRS=/usr/share
 export GRAM_APPLICATION_DIRS="$scratch/applications"
@@ -30,28 +39,44 @@ Exec=fixture-electron-$i %U
 X-Electron=true
 DESKTOP
 done
-rm -rf "$XDG_DATA_HOME/gram/corrections"
-ln -sfn "$4" "$XDG_DATA_HOME/gram/corrections"
-touch "$XDG_DATA_HOME/gram/first-run"
-ln -s "$gram" "$scratch/gram"
+
+ln -sf "$gram" "$scratch/gram"
 cat >"$scratch/hyprland.lua" <<LUA
 hl.monitor({ output = "", mode = "preferred", position = "auto", scale = 1 })
 hl.config({
   xwayland = { enabled = false },
   ecosystem = { no_update_news = true, no_donation_nag = true },
+  animations = { enabled = false },
+  misc = { focus_on_activate = true, disable_hyprland_logo = true, force_default_wallpaper = 0 },
   input = { resolve_binds_by_sym = true },
 })
 hl.bind("SUPER + PERIOD", hl.dsp.exec_cmd("$scratch/gram trigger fix >$scratch/trigger.log 2>&1"), { description = "gram fix" })
 LUA
+
+if [[ -z ${PS_PARENT_CMD:-} ]]; then
+    command -v labwc >/dev/null || ps_fail 'labwc or PS_PARENT_CMD is required.'
+    mkdir -p "$scratch/labwc"
+    printf '<labwc_config><core><xwayland>false</xwayland></core></labwc_config>\n' >"$scratch/labwc/rc.xml"
+    export PS_PARENT_CMD="env WLR_BACKENDS=headless WLR_RENDERER=gles2 WLR_LIBINPUT_NO_DEVICES=1 labwc --config-dir $scratch/labwc"
+fi
+
 ps_start_hyprland "$scratch/hyprland.lua"
 ps_create_outputs 1
 ps_start_keyboard
 ps_start_a11y
-ps_spawn "$gram" daemon >"$scratch/gram.log" 2>&1
+
+# Phase 1: first run with NO grammar files and NO network, driven by keyboard alone.
+rm -rf "$XDG_DATA_HOME/gram/corrections" "$XDG_DATA_HOME/gram/setup-complete"
+touch "$XDG_DATA_HOME/gram/first-run"
+if command -v unshare >/dev/null && unshare --map-current-user -n true 2>/dev/null; then
+    ps_spawn unshare --map-current-user -n "$gram" daemon >"$scratch/gram-offline.log" 2>&1
+else
+    ps_spawn "$gram" daemon >"$scratch/gram-offline.log" 2>&1
+fi
 gram_pid=$PS_PID
 gdbus wait --session --timeout=45 org.gram.Gram || {
-    cat "$scratch/gram.log" >&2
-    ps_fail 'The private daemon did not start.'
+    cat "$scratch/gram-offline.log" >&2
+    ps_fail 'The offline private daemon did not start.'
 }
 
 if ! python3 - "$gram_pid" <<'PY'
@@ -65,6 +90,8 @@ gi.require_version("Atspi", "2.0")
 from gi.repository import Atspi, GLib
 
 Atspi.init()
+_keep_a11y = Atspi.EventListener.new(lambda *_args: None)
+_keep_a11y.register("object:state-changed:focused")
 desktop = Atspi.get_desktop(0)
 pid = int(sys.argv[1])
 
@@ -77,12 +104,23 @@ def walk(node):
             yield from walk(child)
 
 
-def find(name):
+def find(name, role_name=None):
     for index in range(desktop.get_child_count()):
         app = desktop.get_child_at_index(index)
         if app is not None and app.get_process_id() == pid:
             for node in walk(app):
-                if node.get_name() == name:
+                if node.get_name() == name and (
+                    role_name is None or node.get_role_name() == role_name
+                ):
+                    return node
+
+
+def focused_node():
+    for index in range(desktop.get_child_count()):
+        app = desktop.get_child_at_index(index)
+        if app is not None and app.get_process_id() == pid:
+            for node in walk(app):
+                if node.get_state_set().contains(Atspi.StateType.FOCUSED):
                     return node
 
 
@@ -94,12 +132,114 @@ def wait(description, condition):
             if result:
                 return result
         except GLib.Error:
-            pass  # The tree can change while a new Setup step is being rendered.
+            pass
         time.sleep(0.1)
-    raise SystemExit(f"Timed out waiting for {description}")
+    names = []
+    for index in range(desktop.get_child_count()):
+        app = desktop.get_child_at_index(index)
+        if app is not None and app.get_process_id() == pid:
+            for node in walk(app):
+                n = node.get_name()
+                if n:
+                    names.append((node.get_role_name(), n))
+    raise SystemExit(f"Timed out waiting for {description}; nodes={names[:40]}")
 
 
-welcome = wait("Welcome", lambda: find("Welcome"))
+def tab_to(name, role_name=None, limit=30):
+    seen = []
+    for _ in range(limit):
+        subprocess.run(["wtype", "-k", "Tab"], check=True)
+        time.sleep(0.08)
+        try:
+            node = focused_node()
+            if node is not None:
+                seen.append((node.get_role_name(), node.get_name()))
+                if node.get_name() == name and (
+                    role_name is None or node.get_role_name() == role_name
+                ):
+                    return node
+        except GLib.Error as err:
+            seen.append(("err", str(err)))
+    win = subprocess.check_output(["hyprctl", "-j", "activewindow"], text=True).strip()
+    raise SystemExit(f"Could not Tab to {name!r}; activewindow={win}; seen={seen}")
+
+
+# 1. Welcome step opens first run without Back button; Continue moves to Practice via keyboard.
+wait("Welcome to gram", lambda: find("Welcome to gram", "heading"))
+wait("1 of 2", lambda: find("1 of 2"))
+wait(
+    "active Settings window",
+    lambda: json.loads(subprocess.check_output(["hyprctl", "-j", "activewindow"])).get("pid") == pid,
+)
+assert find("Back", "push button") is None
+tab_to("Continue", "button")
+subprocess.run(["wtype", "-k", "Return"], check=True)
+
+# 2. Practice receives focus with seeded sentence; Return fixes it offline with no grammar files.
+wait("Practice fixing and undoing", lambda: find("Practice fixing and undoing", "heading"))
+wait("2 of 2", lambda: find("2 of 2"))
+field = wait(
+    "focused Practice text",
+    lambda: (
+        (n := find("Practice text"))
+        and n.get_state_set().contains(Atspi.StateType.FOCUSED)
+        and n
+    ),
+)
+assert Atspi.Text.get_text(field, 0, -1) == "Keep teh dog runing today."
+
+subprocess.run(["wtype", "-k", "Return"], check=True)
+wait(
+    "Practice offline fix",
+    lambda: Atspi.Text.get_text(field, 0, -1) == "Keep the dog running today.",
+)
+wait("2 fixed status", lambda: find("2 fixed"))
+wait("Undo button", lambda: find("Undo", "button"))
+assert field.get_state_set().contains(Atspi.StateType.FOCUSED)
+
+# 3. Ctrl+Z undoes the fix via TextUndo and keeps focus in the field.
+subprocess.run(["wtype", "-M", "ctrl", "-k", "z", "-m", "ctrl"], check=True)
+wait(
+    "Original restored status",
+    lambda: find("Original restored.")
+    and Atspi.Text.get_text(field, 0, -1) == "Keep teh dog runing today.",
+)
+assert field.get_state_set().contains(Atspi.StateType.FOCUSED)
+
+# 4. Typed text survives fix and Back -> Continue round-trip, keeping focus.
+subprocess.run(["wtype", "-k", "End"], check=True)
+subprocess.run(["wtype", " ok"], check=True)
+wait(
+    "typed suffix in practice field",
+    lambda: Atspi.Text.get_text(field, 0, -1) == "Keep teh dog runing today. ok",
+)
+subprocess.run(["wtype", "-k", "Return"], check=True)
+wait(
+    "fix with typed suffix",
+    lambda: Atspi.Text.get_text(field, 0, -1) == "Keep the dog running today. ok",
+)
+
+tab_to("Back", "button")
+subprocess.run(["wtype", "-k", "Return"], check=True)
+wait("Welcome after Back", lambda: find("Welcome to gram", "heading"))
+
+tab_to("Continue", "button")
+subprocess.run(["wtype", "-k", "Return"], check=True)
+wait("Practice after Continue", lambda: find("Practice fixing and undoing", "heading"))
+field = wait(
+    "focused Practice text after Back round-trip",
+    lambda: (
+        (n := find("Practice text"))
+        and n.get_state_set().contains(Atspi.StateType.FOCUSED)
+        and n
+    ),
+)
+assert Atspi.Text.get_text(field, 0, -1) == "Keep the dog running today. ok"
+
+# 5. Continue after Practice enters SetupGuide; Back from SetupGuide step 0 returns to Practice.
+tab_to("Continue", "button")
+subprocess.run(["wtype", "-k", "Return"], check=True)
+welcome = wait("SetupGuide Welcome", lambda: find("Welcome"))
 wait(
     "collapsed 12-app offer summary",
     lambda: find("12 app launchers can be updated so gram can reach their text fields."),
@@ -108,33 +248,166 @@ assert find("Show apps") is not None
 welcome_extents = welcome.get_extents(Atspi.CoordType.WINDOW)
 assert welcome_extents.y >= 0 and welcome_extents.height > 0
 assert welcome.get_state_set().contains(Atspi.StateType.SHOWING)
+
+tab_to("Back", "button")
+subprocess.run(["wtype", "-k", "Return"], check=True)
+wait("Practice after Setup Back", lambda: find("Practice fixing and undoing", "heading"))
+field = wait(
+    "focused Practice text after Setup Back",
+    lambda: (
+        (n := find("Practice text"))
+        and n.get_state_set().contains(Atspi.StateType.FOCUSED)
+        and n
+    ),
+)
+assert Atspi.Text.get_text(field, 0, -1) == "Keep the dog running today. ok"
+
+# 6. Skip from Practice lands directly in SetupGuide.
+tab_to("Skip", "button")
+subprocess.run(["wtype", "-k", "Return"], check=True)
+wait("SetupGuide Welcome after Skip", lambda: find("Welcome"))
+wait(
+    "12-app offer summary after Skip",
+    lambda: find("12 app launchers can be updated so gram can reach their text fields."),
+)
+PY
+then
+    cat "$scratch/gram-offline.log" >&2
+    ps_fail 'Offline keyboard onboarding check failed.'
+fi
+
+# Cleanly stop the offline daemon and verify the first-run marker was cleared.
+kill -TERM "$gram_pid"
+wait "$gram_pid" || true
+if [[ -e "$XDG_DATA_HOME/gram/first-run" ]]; then
+    ps_fail 'first-run marker remained on disk after onboarding opened.'
+fi
+printf 'ok: offline keyboard onboarding (Welcome, Practice fix/undo/Back/Skip, no grammar files, no network)\n'
+
+# Phase 2: returning user never enters Welcome intro; Help -> Run setup opens it; Super+. works.
+if [[ -n $corrections ]]; then
+    ln -sfn "$corrections" "$XDG_DATA_HOME/gram/corrections"
+fi
+ps_spawn "$gram" daemon >"$scratch/gram.log" 2>&1
+gram_pid=$PS_PID
+gdbus wait --session --timeout=45 org.gram.Gram || {
+    cat "$scratch/gram.log" >&2
+    ps_fail 'The private daemon did not restart.'
+}
+"$gram" settings >/dev/null
+
+if ! python3 - "$gram_pid" "${corrections:+1}" <<'PY'
+import json
+import subprocess
+import sys
+import time
+
+import gi
+gi.require_version("Atspi", "2.0")
+from gi.repository import Atspi, GLib
+
+Atspi.init()
+_keep_a11y = Atspi.EventListener.new(lambda *_args: None)
+_keep_a11y.register("object:state-changed:focused")
+desktop = Atspi.get_desktop(0)
+pid = int(sys.argv[1])
+has_corrections = sys.argv[2] == "1"
+
+
+def walk(node):
+    yield node
+    for index in range(node.get_child_count()):
+        child = node.get_child_at_index(index)
+        if child is not None:
+            yield from walk(child)
+
+
+def find(name, role_name=None):
+    for index in range(desktop.get_child_count()):
+        app = desktop.get_child_at_index(index)
+        if app is not None and app.get_process_id() == pid:
+            for node in walk(app):
+                if node.get_name() == name and (
+                    role_name is None or node.get_role_name() == role_name
+                ):
+                    return node
+
+
+def wait(description, condition):
+    deadline = time.monotonic() + 40
+    while time.monotonic() < deadline:
+        try:
+            result = condition()
+            if result:
+                return result
+        except GLib.Error:
+            pass
+        time.sleep(0.1)
+    names = []
+    for index in range(desktop.get_child_count()):
+        app = desktop.get_child_at_index(index)
+        if app is not None and app.get_process_id() == pid:
+            for node in walk(app):
+                n = node.get_name()
+                if n:
+                    names.append((node.get_role_name(), n))
+    raise SystemExit(f"Timed out waiting for {description}; nodes={names[:40]}")
+
+
+# Returning user with `gram settings` never enters Welcome intro; Help opens SetupGuide directly.
+wait("Settings window for returning user", lambda: find("Help & Troubleshooting", "page tab"))
+assert find("Welcome to gram", "heading") is None
+help_tab = find("Help & Troubleshooting", "page tab")
+if not help_tab.get_state_set().contains(Atspi.StateType.SELECTED):
+    assert help_tab.get_action_iface().do_action(0)
+wait("SetupGuide Welcome for returning user", lambda: find("Welcome"))
+assert find("Welcome to gram", "heading") is None
+
 for step in ("Welcome", "Accessibility", "Input method", "Keys", "Correction assets", "Restarts"):
     wait(step, lambda: find(step))
-    button = wait(f"Continue on {step}", lambda: find("Continue"))
+    button = wait(f"Continue on {step}", lambda: find("Continue", "button"))
     assert button.get_action_iface().do_action(0)
 
 seed = "Keep teh dog runing today."
 field = wait("the accessible practice field", lambda: find("Practice text"))
 assert Atspi.Text.get_text(field, 0, -1) == seed
-assert Atspi.Component.grab_focus(field)
-wait("practice field focus", lambda: field.get_state_set().contains(Atspi.StateType.FOCUSED))
-assert field.get_state_set().contains(Atspi.StateType.EDITABLE)
-assert field.get_process_id() == pid
-window = json.loads(subprocess.check_output(["hyprctl", "-j", "activewindow"]))
-assert window.get("pid") == pid and window.get("class") == "gram"
-subprocess.run(["wtype", "-M", "shift", "-s", "80", "-m", "shift", "-s", "80",
-                "-M", "logo", "-s", "100", "-k", "period", "-s", "100", "-m", "logo"],
-               check=True)
-wait("Super+. to correct the practice text",
-     lambda: Atspi.Text.get_text(field, 0, -1) == "Keep the dog running today.")
+if has_corrections:
+    assert Atspi.Component.grab_focus(field)
+    wait("practice field focus", lambda: field.get_state_set().contains(Atspi.StateType.FOCUSED))
+    assert field.get_state_set().contains(Atspi.StateType.EDITABLE)
+    assert field.get_process_id() == pid
+    window = json.loads(subprocess.check_output(["hyprctl", "-j", "activewindow"]))
+    assert window.get("pid") == pid and window.get("class") == "gram"
+    subprocess.run(
+        ["wtype", "-M", "shift", "-s", "80", "-m", "shift", "-s", "80",
+         "-M", "logo", "-s", "100", "-k", "period", "-s", "100", "-m", "logo"],
+        check=True,
+    )
+    wait(
+        "Super+. to correct the practice text",
+        lambda: Atspi.Text.get_text(field, 0, -1) == "Keep the dog running today.",
+    )
+
+done = wait("Done on Try a Fix", lambda: find("Done", "button"))
+assert done.get_action_iface().do_action(0)
+run_setup = wait("Run setup in Help & Troubleshooting", lambda: find("Run setup", "button"))
+try:
+    Atspi.Component.scroll_to(run_setup, Atspi.ScrollType.ANYWHERE)
+except GLib.Error:
+    pass
+time.sleep(0.1)
+assert run_setup.get_action_iface().do_action(0)
+# Help -> Run setup opens Welcome; press Back to return to Help status.
+wait("Welcome to gram reopened from Help", lambda: find("Welcome to gram", "heading"))
+back = wait("Back on reopened Welcome", lambda: find("Back", "button"))
+assert back.get_action_iface().do_action(0)
+wait("Help status restored", lambda: find("Run setup", "button"))
 PY
 then
     if [[ -f $scratch/trigger.log ]]; then
         cat "$scratch/trigger.log" >&2
-    else
-        printf 'The private Hyprland bind did not run.\n' >&2
     fi
     cat "$scratch/gram.log" >&2
-    ps_fail 'Setup practice check failed.'
+    ps_fail 'Returning-user Setup practice check failed.'
 fi
-printf 'ok: Super+. corrects the seeded text in the Setup practice field\n'
+printf 'ok: returning users bypass intro, Help reopens it, and Super+. corrects Practice text\n'

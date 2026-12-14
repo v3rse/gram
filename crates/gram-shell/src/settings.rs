@@ -462,6 +462,44 @@ pub(crate) fn request_first_run() {
     SHARED.lock().unwrap().pending_first_run = true;
 }
 
+/// Applies the offline spelling rules used by Practice without needing a running daemon.
+fn offline_practice_edits(passage: &str) -> Result<Option<gram_core::TextFix>, SurfaceError> {
+    let mut edits = Vec::new();
+    for (bad, good) in [("teh", "the"), ("runing", "running")] {
+        let mut search_from = 0;
+        while let Some(offset) = passage[search_from..].find(bad) {
+            let start = search_from + offset;
+            let end = start + bad.len();
+            let before_ok = start == 0
+                || !passage[..start]
+                    .chars()
+                    .next_back()
+                    .is_some_and(char::is_alphanumeric);
+            let after_ok = end == passage.len()
+                || !passage[end..]
+                    .chars()
+                    .next()
+                    .is_some_and(char::is_alphanumeric);
+            if before_ok && after_ok {
+                edits.push(gram_core::Correction::new(start..end, good));
+            }
+            search_from = end;
+        }
+    }
+    gram_core::apply_corrections_to_text(passage, edits)
+}
+
+/// Configures the standalone Settings preview to open at Welcome when
+/// `GRAM_SETTINGS_PREVIEW_ONBOARDING` is set.
+pub(crate) fn prepare_onboarding_preview() -> bool {
+    if std::env::var_os("GRAM_SETTINGS_PREVIEW_ONBOARDING").is_none() {
+        return false;
+    }
+    set_on_practice(Arc::new(offline_practice_edits));
+    request_first_run();
+    true
+}
+
 /// Tell the daemon the Settings window opened or closed, so it checks only while the window is up.
 pub(crate) fn settings_visibility(open: bool) {
     if let Some(send) = &SHARED.lock().unwrap().on_setup {
@@ -669,10 +707,13 @@ impl Model {
             .edit(self.practice.text.clone());
     }
 
-    fn enter_setup_from_intro(&mut self) {
+    fn enter_setup_from_intro(&mut self, tx: &mut Tx) {
         if !self.info.setup.steps.is_empty() && !self.info.setup.guided {
             self.info.setup.guided = true;
             self.info.setup.focus_index = 0;
+        }
+        if let Some(first) = self.info.setup.steps.first() {
+            tx.focus_when_shown(format!("continue-{}", first.id), false);
         }
         self.setup_action(SetupAction::RunAgain);
     }
@@ -734,7 +775,7 @@ impl Model {
                 tx.focus_when_shown("practice-field", true);
             }
             OnboardingStep::Setup if was_intro => {
-                self.enter_setup_from_intro();
+                self.enter_setup_from_intro(tx);
             }
             OnboardingStep::Setup => {}
         }
@@ -760,7 +801,7 @@ impl Model {
         let was_intro = self.onboarding.is_intro();
         self.onboarding.skip();
         if was_intro {
-            self.enter_setup_from_intro();
+            self.enter_setup_from_intro(tx);
         }
     }
 
@@ -3467,31 +3508,7 @@ pub(super) mod tests {
     }
 
     fn real_practice_fixer() -> OnPractice {
-        Arc::new(|passage| {
-            let mut edits = Vec::new();
-            for (bad, good) in [("teh", "the"), ("runing", "running")] {
-                let mut search_from = 0;
-                while let Some(offset) = passage[search_from..].find(bad) {
-                    let start = search_from + offset;
-                    let end = start + bad.len();
-                    let before_ok = start == 0
-                        || !passage[..start]
-                            .chars()
-                            .next_back()
-                            .is_some_and(char::is_alphanumeric);
-                    let after_ok = end == passage.len()
-                        || !passage[end..]
-                            .chars()
-                            .next()
-                            .is_some_and(char::is_alphanumeric);
-                    if before_ok && after_ok {
-                        edits.push(gram_core::Correction::new(start..end, good));
-                    }
-                    search_from = end;
-                }
-            }
-            gram_core::apply_corrections_to_text(passage, edits)
-        })
+        Arc::new(super::offline_practice_edits)
     }
 
     fn ctrl_z(rt: &mut Runtime<Model>) {

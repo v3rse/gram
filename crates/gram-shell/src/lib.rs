@@ -105,6 +105,7 @@ fn host_poll(_: &mut (), _: f64, _: &mut Tx) -> bool {
 pub fn run_settings_preview(info: SettingsInfo) {
     rune::set_app_id(APP_ID);
     icon::apply_app_icon();
+    let first_run = settings::prepare_onboarding_preview();
     // The preview has no platform to ask, so the picker lists sample windows.
     let sample = SettingsInfo {
         open_apps: Some(Ok(["firefox", "kitty", "org.example.Vault"]
@@ -118,7 +119,7 @@ pub fn run_settings_preview(info: SettingsInfo) {
     settings::set_on_list_apps(Arc::new(move || settings::publish(sample.clone())));
     settings::publish(info);
     settings::set_on_change(Arc::new(|_| Ok(())));
-    rune::run(settings::spec(false));
+    rune::run(settings::spec(first_run));
 }
 
 /// Run Rune's event loop on the main thread.
