@@ -383,6 +383,16 @@ pub(crate) const APPLY_HOTKEYS_LABEL: &str = if cfg!(target_os = "macos") {
     "Apply to Hyprland"
 };
 
+/// The desktop walks first-time users through setup one step at a time, and can again.
+pub(crate) const HAS_GUIDED_SETUP: bool = !cfg!(target_os = "macos");
+
+/// What a user types to build a report. On macOS, gram is inside its app bundle.
+pub(crate) const REPORT_COMMAND: &str = if cfg!(target_os = "macos") {
+    "/Applications/gram.app/Contents/MacOS/gram report"
+} else {
+    "gram report"
+};
+
 pub(crate) const APP_ID_PLACEHOLDER: &str = if cfg!(target_os = "macos") {
     "Bundle ID, such as com.apple.Notes"
 } else {

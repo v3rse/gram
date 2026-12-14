@@ -1,13 +1,14 @@
-//! The Settings window: a sidebar of pages beside a content panel, in the OpenCode look.
+//! The Settings window: a sidebar of sections beside a content panel, in the OpenCode look.
 //!
 //! The window is created when the user opens Settings and destroyed when they close it
 //! (ADR 0001). It edits `config.toml`: a change is handed to the daemon, which writes the file;
-//! the daemon's file watcher then applies it like any hand edit. General, Always-on, Privacy,
-//! Dictionary, Setup, About and Rewrite work.
+//! the daemon's file watcher then applies it like any hand edit. [`sections`] says which entry
+//! each sidebar section holds.
 
 mod hotkeys;
 mod pages;
 mod rewrite;
+mod sections;
 mod setup;
 
 use std::{
@@ -21,6 +22,8 @@ use gram_core::{
     Chord, Config, CorrectionEngine, HotkeyOverrides, HotkeyPolicy, Hotkeys, Pause, SetupView,
     Trigger,
 };
+pub(crate) use sections::Page;
+
 use rune::{
     AppSpec, Color, Cx, El, ScrollSpec, TextEdit, TextStyle, Tx, col, color::srgb_decode, el, row,
     text,
@@ -232,6 +235,26 @@ impl SettingsInfo {
             && self.rewrite.provider != RewriteChoice::Local)
             .then(|| self.rewrite.provider.label())
     }
+
+    /// The notice for a Correction engine that sends text off this machine. It and
+    /// [`Self::rewrite_notice`] are the only wording of it: Advanced shows each next to its
+    /// choice, and Writing shows both at the top.
+    pub(crate) fn corrections_notice(&self) -> Option<String> {
+        self.always_on_sends_to().map(|service| {
+            format!("Corrections send text to {service}. With Quiet hints, gram also sends it each time you pause.")
+        })
+    }
+
+    /// The notice for a Rewrite Provider that is not on this machine.
+    pub(crate) fn rewrite_notice(&self) -> Option<String> {
+        let provider = self.rewrite.provider;
+        (provider != RewriteChoice::Local).then(|| {
+            format!(
+                "Rewrite sends the text you rewrite to {}.",
+                provider.label()
+            )
+        })
+    }
 }
 
 /// The offer Settings shows. The Install click carries both fields, so a click
@@ -259,6 +282,8 @@ pub enum SetupAction {
     EnableTextAccess(gram_core::DesktopSetupApp),
     Advance,
     Back,
+    /// Start the guided steps again.
+    RunAgain,
     /// `seq` is the prompt that was on screen when the button was drawn.
     Allow(u64),
     Decline(u64),
@@ -376,6 +401,9 @@ pub type OnListApps = Arc<dyn Fn() + Send + Sync>;
 pub(crate) const SIZE: (f32, f32) = (980.0, 760.0);
 pub(crate) const MIN_SIZE: (f32, f32) = (860.0, 560.0);
 const SIDEBAR_WIDTH: f32 = 220.0;
+const CONTENT_PADDING: f32 = 32.0;
+/// Room inside the scroll view so it does not clip a control's focus ring.
+const RING_ROOM: f32 = 4.0;
 const REFRESH: Duration = Duration::from_millis(500);
 
 #[derive(Default)]
@@ -428,64 +456,16 @@ pub(crate) fn settings_visibility(open: bool) {
     }
 }
 
-pub(crate) fn show_setup() {
-    SHARED.lock().unwrap().show_setup = true;
+/// A request for a window that is already open. A first run, or a check that is failing ("setup
+/// needed" in the tray), moves it to Help & Troubleshooting; otherwise it stays where it is.
+pub(crate) fn show_setup(first_run: bool) {
+    let mut shared = SHARED.lock().unwrap();
+    shared.show_setup |= first_run || shared.info.setup.attention;
 }
 
-/// Settings opens on Setup when a check is failing, and on General otherwise.
+/// Settings opens on Help & Troubleshooting when a check is failing, and on General otherwise.
 pub(crate) fn opening_page(attention: bool) -> Page {
-    if attention {
-        Page::Setup
-    } else {
-        Page::General
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Page {
-    General,
-    AlwaysOn,
-    Privacy,
-    Rewrite,
-    Dictionary,
-    Setup,
-    About,
-}
-
-impl Page {
-    pub(crate) const ALL: [Page; 7] = [
-        Page::General,
-        Page::AlwaysOn,
-        Page::Privacy,
-        Page::Rewrite,
-        Page::Dictionary,
-        Page::Setup,
-        Page::About,
-    ];
-
-    pub(crate) fn title(self) -> &'static str {
-        match self {
-            Page::General => "General",
-            Page::AlwaysOn => "Always-on",
-            Page::Privacy => "Privacy",
-            Page::Rewrite => "Rewrite",
-            Page::Dictionary => "Dictionary",
-            Page::Setup => "Setup",
-            Page::About => "About",
-        }
-    }
-
-    fn description(self) -> &'static str {
-        match self {
-            Page::General => "Startup, sounds, updates and your gram keys.",
-            Page::AlwaysOn => "Let gram check a field when you pause typing.",
-            Page::Privacy => "Apps gram never reads, and what it never does.",
-            Page::Rewrite => "Choose where rewrites come from.",
-            Page::Dictionary => "Words gram treats as correct and never changes.",
-            Page::Setup => "Check that gram can reach the text fields you use.",
-            Page::About => "Version, licence and credits.",
-        }
-    }
+    if attention { Page::Help } else { Page::General }
 }
 
 pub(crate) struct Model {
@@ -504,7 +484,7 @@ pub(crate) struct Model {
     pub(crate) idle_input: TextEdit,
     /// Why the last Dictionary, Blocklist or Rewrite entry was not accepted.
     pub(crate) list_error: Option<String>,
-    /// The open-window list is showing on the Privacy page.
+    /// The open-window list is showing in Privacy & Apps.
     pub(crate) picking: bool,
     /// Waiting for explicit user confirmation to save an API key in the plaintext file fallback.
     pub(crate) confirm_file_key: bool,
@@ -541,6 +521,15 @@ impl Model {
             attempted_fix: HashSet::new(),
             recording: None,
         }
+    }
+
+    /// Show a section, and drop what was half done on the one left behind.
+    pub(crate) fn go_to(&mut self, page: Page) {
+        self.page = page;
+        self.list_error = None;
+        self.picking = false;
+        self.confirm_file_key = false;
+        self.recording = None;
     }
 
     fn setup_action(&self, action: SetupAction) {
@@ -807,7 +796,7 @@ fn poll(model: &mut Model, _: f64, tx: &mut Tx) -> bool {
     let mut shared = SHARED.lock().unwrap();
     let show_setup = std::mem::take(&mut shared.show_setup);
     if show_setup {
-        model.page = Page::Setup;
+        model.go_to(Page::Help);
     }
     if shared.version == model.seen {
         return show_setup;
@@ -856,19 +845,20 @@ fn rgba(hex: u32, alpha: f32) -> Color {
 }
 
 impl Palette {
-    pub(crate) fn new(dark: bool) -> Self {
-        if dark {
-            Self {
+    /// Text keeps a contrast of at least 4.5:1 in all four.
+    pub(crate) fn new(dark: bool, high_contrast: bool) -> Self {
+        match (dark, high_contrast) {
+            (true, false) => Self {
                 sidebar: rgb(0x080808),
                 panel: rgb(0x161616),
                 surface: rgb(0x1E1E1E),
                 input_bg: rgb(0x111111),
                 text: rgb(0xFAFAFA),
                 muted: rgb(0xAEAEAE),
-                faint: rgb(0x808080),
+                faint: rgb(0xA0A0A0),
                 border: rgba(0xFFFFFF, 0.10),
                 accent: rgb(0x3B5CF6),
-                accent_hover: rgb(0x4C6CF8),
+                accent_hover: rgb(0x2F4EE0),
                 accent_text: rgb(0xA2BCFF),
                 selected: rgba(0xFFFFFF, 0.07),
                 off: rgba(0xFFFFFF, 0.18),
@@ -877,28 +867,67 @@ impl Palette {
                 success_bg: rgba(0x34C759, 0.14),
                 warning: rgb(0xF5A623),
                 warning_bg: rgba(0xF5A623, 0.14),
-            }
-        } else {
-            Self {
+            },
+            (false, false) => Self {
                 sidebar: rgb(0xFAFAFA),
                 panel: rgb(0xFFFFFF),
                 surface: rgb(0xF5F5F7),
                 input_bg: rgb(0xFFFFFF),
                 text: rgb(0x161616),
-                muted: rgb(0x5C5C5C),
-                faint: rgb(0x808080),
+                muted: rgb(0x525252),
+                faint: rgb(0x606060),
                 border: rgba(0x000000, 0.10),
                 accent: rgb(0x3B5CF6),
                 accent_hover: rgb(0x2F4EE0),
-                accent_text: rgb(0x3B5CF6),
+                accent_text: rgb(0x2F4EE0),
                 selected: rgba(0x000000, 0.06),
                 off: rgba(0x000000, 0.20),
                 danger: rgb(0xB82D35),
-                success: rgb(0x1A7F37),
+                success: rgb(0x146C2E),
                 success_bg: rgba(0x1A7F37, 0.10),
-                warning: rgb(0x9A6700),
+                warning: rgb(0x855900),
                 warning_bg: rgba(0x9A6700, 0.12),
-            }
+            },
+            (true, true) => Self {
+                sidebar: rgb(0x000000),
+                panel: rgb(0x000000),
+                surface: rgb(0x000000),
+                input_bg: rgb(0x000000),
+                text: rgb(0xFFFFFF),
+                muted: rgb(0xFFFFFF),
+                faint: rgb(0xD6D6D6),
+                border: rgba(0xFFFFFF, 0.70),
+                accent: rgb(0x3B5CF6),
+                accent_hover: rgb(0x2F4EE0),
+                accent_text: rgb(0xC4D4FF),
+                selected: rgba(0xFFFFFF, 0.16),
+                off: rgba(0xFFFFFF, 0.38),
+                danger: rgb(0xFF9D9A),
+                success: rgb(0x6BE58A),
+                success_bg: rgba(0x34C759, 0.16),
+                warning: rgb(0xFFC457),
+                warning_bg: rgba(0xF5A623, 0.16),
+            },
+            (false, true) => Self {
+                sidebar: rgb(0xFFFFFF),
+                panel: rgb(0xFFFFFF),
+                surface: rgb(0xFFFFFF),
+                input_bg: rgb(0xFFFFFF),
+                text: rgb(0x000000),
+                muted: rgb(0x000000),
+                faint: rgb(0x2E2E2E),
+                border: rgba(0x000000, 0.70),
+                accent: rgb(0x2540D0),
+                accent_hover: rgb(0x1B31A8),
+                accent_text: rgb(0x1B31A8),
+                selected: rgba(0x000000, 0.10),
+                off: rgba(0x000000, 0.45),
+                danger: rgb(0x8F1D24),
+                success: rgb(0x0E5322),
+                success_bg: rgba(0x1A7F37, 0.10),
+                warning: rgb(0x5E3F00),
+                warning_bg: rgba(0x9A6700, 0.12),
+            },
         }
     }
 }
@@ -909,7 +938,10 @@ const DESCRIPTION: TextStyle = TextStyle::new(12.0, 440.0);
 const DISPLAY: TextStyle = TextStyle::new(18.0, 600.0);
 
 pub(crate) fn view(model: &Model, cx: &mut Cx<Model>) -> El {
-    let palette = Palette::new(cx.system_dark());
+    let high_contrast = crate::platform::high_contrast_env_override().unwrap_or_else(|| {
+        crate::platform::prefers_high_contrast() || cx.system_increased_contrast()
+    });
+    let palette = Palette::new(cx.system_dark(), high_contrast);
     row()
         .key("settings")
         .role("window")
@@ -949,76 +981,94 @@ fn sidebar(current: Page, attention: bool, p: Palette) -> El {
                 .child(crate::icon::brand_mark(20.0))
                 .child(text("gram").font(ITEM_TITLE).color(p.text).a11y_hidden()),
         )
-        .children(Page::ALL.map(|page| {
-            let selected = page == current;
-            row()
-                .key(format!("nav-{}", page.title()))
-                .role("tab")
-                .label(page.title())
-                .checked(selected)
-                .focusable(true)
-                .h(32.0)
-                .px(12.0)
-                .gap(8.0)
-                .items_center()
-                .radius(6.0)
-                .fill(if selected {
-                    p.selected
-                } else {
-                    Color::TRANSPARENT
-                })
-                .hover(p.selected)
-                .on_press(move |model: &mut Model| {
-                    model.page = page;
-                    model.list_error = None;
-                    model.picking = false;
-                    model.confirm_file_key = false;
-                    model.recording = None;
-                })
-                .child(
-                    text(page.title())
-                        .font(UI)
-                        .color(if selected { p.accent_text } else { p.muted })
-                        .a11y_hidden(),
-                )
-                .children((page == Page::Setup && attention).then(|| {
-                    el().key("setup-dot")
-                        .w(6.0)
-                        .h(6.0)
-                        .radius(3.0)
-                        .fill(p.danger)
-                }))
-        }))
+        .child(
+            col()
+                .key("sections")
+                .role("tablist")
+                .label("Sections")
+                .focus_group()
+                .gap(2.0)
+                .children(Page::ALL.map(|page| nav_entry(page, current, attention, p))),
+        )
+}
+
+fn nav_entry(page: Page, current: Page, attention: bool, p: Palette) -> El {
+    let section = page.section();
+    let selected = page == current;
+    let needs_setup = page == Page::Help && attention;
+    let mut entry = row()
+        .key(format!("nav-{}", section.id))
+        .role("tab")
+        .label(section.title)
+        .checked(selected)
+        .focusable(true)
+        .h(32.0)
+        .px(12.0)
+        .gap(8.0)
+        .items_center()
+        .radius(6.0)
+        .fill(if selected {
+            p.selected
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover(p.selected)
+        .on_press(move |model: &mut Model| model.go_to(page))
+        .child(
+            text(section.title)
+                .font(UI)
+                .color(if selected { p.accent_text } else { p.muted })
+                .a11y_hidden(),
+        )
+        .children(needs_setup.then(|| {
+            el().key("setup-dot")
+                .w(6.0)
+                .h(6.0)
+                .radius(3.0)
+                .fill(p.danger)
+        }));
+    if needs_setup {
+        entry = entry.description("Setup needed");
+    }
+    entry
 }
 
 fn content(model: &Model, p: Palette) -> El {
-    let page = model.page;
+    let section = model.page.section();
     let mut column = col()
         .key("content")
         .grow(1.0)
+        .shrink()
+        .min_w(0.0)
         .h_full()
         .fill(p.panel)
-        .padding(32.0)
-        .gap(24.0)
+        .padding(CONTENT_PADDING - RING_ROOM)
+        .gap(24.0 - RING_ROOM)
         .child(
             col()
+                .px(RING_ROOM)
+                .pt(RING_ROOM)
                 .gap(4.0)
                 .child(
-                    text(page.title())
+                    text(section.title)
                         .key("page-title")
+                        .role("heading")
+                        .level(1)
                         .font(DISPLAY)
                         .color(p.text),
                 )
                 .child(
-                    text(page.description())
+                    text(section.description)
                         .key("page-description")
                         .font(UI)
-                        .color(p.muted),
+                        .color(p.muted)
+                        .wrap(),
                 ),
         );
     if let Some(error) = &model.info.config_error {
         column = column.child(
             col()
+                .px(RING_ROOM)
                 .gap(2.0)
                 .child(
                     text(error.clone())
@@ -1035,177 +1085,22 @@ fn content(model: &Model, p: Palette) -> El {
                 ),
         );
     }
-    column.child(match page {
-        Page::General => general(model, p),
-        Page::AlwaysOn => always_on(&model.info, p),
-        Page::Privacy => pages::privacy(model, p),
-        Page::Dictionary => pages::dictionary(model, p),
-        Page::About => pages::about(p),
-        Page::Rewrite => rewrite::page(model, p),
-        Page::Setup => setup::page(model, p),
-    })
-}
-
-fn general(model: &Model, p: Palette) -> El {
-    let info = &model.info;
-    let config = &info.config;
-    let mut page = col()
-        .key("general")
-        .grow(1.0)
-        .min_h(0.0)
-        .child(correction_engine_row(p, info))
-        .child(toggle_row(
-            p,
-            "launch-at-login",
-            "Launch at login",
-            "Start gram when you sign in.",
-            config.launch_at_login,
-            SettingsChange::LaunchAtLogin,
-        ))
-        .child(toggle_row(
-            p,
-            "sounds",
-            "Sounds",
-            "Play a short sound when gram starts, finishes or fails.",
-            config.sounds,
-            SettingsChange::Sounds,
-        ))
-        .child(toggle_row(
-            p,
-            "update-check",
-            "Check for updates",
-            "gram checks once a day. A new version installs only when you click.",
-            config.update_check,
-            SettingsChange::UpdateCheck,
-        ));
-    if let Some(update) = &info.available_update {
-        let note = format!("gram {} passed the signature check.", update.version);
-        let offer = update.clone();
-        page = page.child(setting_row(
-            p,
-            "update-ready",
-            "Update",
-            &note,
-            button(p, "install-update".into(), "Install", move |model, _| {
-                model.change(SettingsChange::InstallUpdate(offer.clone()));
-            }),
-        ));
-    }
-    page = page.children(hotkeys::rows(model, p));
-    page.child(setting_row(
-        p,
-        "config-path",
-        "Settings file",
-        "gram applies edits to this file as you save.",
-        text(info.config_path.clone()).font(UI).color(p.muted),
-    ))
-    .child(pages::error_line(
-        p,
-        "general-error",
-        // While recording, the shortcut's own row shows why a key was refused.
-        model
-            .list_error
-            .as_deref()
-            .filter(|_| model.recording.is_none()),
-    ))
-    .scroll(ScrollSpec {
-        stick_bottom: false,
-    })
-}
-
-fn correction_engine_row(p: Palette, info: &SettingsInfo) -> El {
-    let selected = info.config.correction_engine;
-    let download = &info.rewrite.download;
-    let description = match selected {
-        #[cfg(feature = "hex-spike")]
-        CorrectionEngine::Hex => selected.label().to_owned(),
-        CorrectionEngine::Fast => "Built-in offline grammar and spelling (~60–250 ms).".to_owned(),
-        CorrectionEngine::LocalLlm if info.rewrite.model_installed => {
-            "Qwen3.5-0.8B on this computer, diff-guarded.".to_owned()
-        }
-        CorrectionEngine::LocalLlm => match download {
-            LocalDownloadState::Downloading { done, total } => {
-                format_download_progress(*done, *total)
-            }
-            LocalDownloadState::Failed(message) => format!("Download failed: {message}"),
-            LocalDownloadState::Idle => "Qwen3.5-0.8B is not downloaded yet.".to_owned(),
-        },
-        CorrectionEngine::Provider => format!(
-            "Uses {} from Rewrite, diff-guarded.",
-            info.rewrite.provider.label()
-        ),
-    };
-    let control = row()
-        .key("correction-engine-control")
-        .role("radiogroup")
-        .label("Correction engine")
-        .gap(2.0)
-        .padding(2.0)
-        .radius(8.0)
-        .border(1.0, p.border)
-        .children(CorrectionEngine::ALL.map(|engine| {
-            let on = engine == selected;
-            row()
-                .key(format!("correction-engine-{}", engine.id()))
-                .role("radio")
-                .label(engine.label())
-                .checked(on)
-                .focusable(true)
-                .h(28.0)
-                .px(12.0)
-                .items_center()
-                .radius(6.0)
-                .fill(if on { p.selected } else { Color::TRANSPARENT })
-                .hover(p.selected)
-                .on_press(move |model: &mut Model| {
-                    model.change(SettingsChange::CorrectionEngine(engine));
-                })
-                .child(
-                    text(engine.label())
-                        .font(UI)
-                        .color(if on { p.accent_text } else { p.muted })
-                        .a11y_hidden(),
-                )
-        }));
-    let mut section = col().key("correction-engine").child(
-        row()
-            .min_h(60.0)
-            .py(8.0)
-            .items_center()
-            .justify_between()
-            .gap(24.0)
-            .child(
-                col()
-                    .grow(1.0)
-                    .shrink()
-                    .min_w(0.0)
-                    .gap(2.0)
-                    .child(text("Correction engine").font(ITEM_TITLE).color(p.text))
-                    .child(text(description).font(DESCRIPTION).color(p.faint).wrap()),
+    column.child(
+        col()
+            .key(section.id)
+            .grow(1.0)
+            .min_h(0.0)
+            .padding(RING_ROOM)
+            .children(
+                section
+                    .entries
+                    .iter()
+                    .filter_map(|entry| (entry.draw)(entry.title, model, p)),
             )
-            .child(control),
-    );
-    match selected {
-        CorrectionEngine::LocalLlm if !info.rewrite.model_installed => {
-            section = section.child(local_download_banner(p, download));
-        }
-        CorrectionEngine::Provider if info.rewrite.provider != RewriteChoice::Local => {
-            section = section.child(
-                col().pb(10.0).child(
-                    text(format!(
-                        "Corrections send text to {}. If Always-on is on, text is sent when you pause.",
-                        info.rewrite.provider.label()
-                    ))
-                    .key("correction-engine-note")
-                    .font(DESCRIPTION)
-                    .color(p.muted)
-                    .wrap(),
-                ),
-            );
-        }
-        _ => {}
-    }
-    section.child(el().h(1.0).fill(p.border).a11y_hidden())
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            }),
+    )
 }
 
 pub(crate) fn format_download_progress(done: u64, total: u64) -> String {
@@ -1290,90 +1185,6 @@ fn local_download_banner(p: Palette, download: &LocalDownloadState) -> El {
                 |model: &mut Model, _: &mut Tx| model.download_local_model(),
             )),
     }
-}
-
-fn always_on(info: &SettingsInfo, p: Palette) -> El {
-    let config = &info.config;
-    let mut page = col()
-        .key("always-on")
-        .child(toggle_row(
-            p,
-            "always-on-toggle",
-            "Always-on",
-            "gram checks the field you are typing in when you pause.",
-            config.always_on,
-            SettingsChange::AlwaysOn,
-        ))
-        .child(setting_row(
-            p,
-            "always-on-pause",
-            "Pause before checking",
-            "How long you stop typing before gram looks.",
-            pause_control(p, config),
-        ));
-    if let Some(service) = info.always_on_sends_to() {
-        page = page.child(
-            col().pt(12.0).child(
-                text(format!(
-                    "Always-on sends text to {service} after each pause while Correction engine is Rewrite provider.",
-                ))
-                .key("always-on-remote-note")
-                .font(DESCRIPTION)
-                .color(p.muted)
-                .wrap(),
-            ),
-        );
-    }
-    page
-}
-
-fn pause_control(p: Palette, config: &Config) -> El {
-    let enabled = config.always_on;
-    row()
-        .key("pause-control")
-        .role("radiogroup")
-        .label("Pause before checking")
-        .gap(2.0)
-        .padding(2.0)
-        .radius(8.0)
-        .border(1.0, p.border)
-        .children(Pause::ALL.map(|pause| {
-            let selected = pause == config.pause;
-            let mut option = row()
-                .key(format!("pause-{}", pause.millis()))
-                .role("radio")
-                .label(format!("{} ms", pause.millis()))
-                .checked(selected)
-                .h(28.0)
-                .px(12.0)
-                .items_center()
-                .radius(6.0)
-                .fill(if selected {
-                    p.selected
-                } else {
-                    Color::TRANSPARENT
-                })
-                .child(
-                    text(format!("{} ms", pause.millis()))
-                        .font(UI)
-                        .color(match (selected, enabled) {
-                            (_, false) => p.faint,
-                            (true, _) => p.accent_text,
-                            _ => p.muted,
-                        })
-                        .a11y_hidden(),
-                );
-            if enabled {
-                option =
-                    option
-                        .focusable(true)
-                        .hover(p.selected)
-                        .on_press(move |model: &mut Model| {
-                            model.change(SettingsChange::Pause(pause));
-                        });
-            }
-            option
-        }))
 }
 
 fn toggle_row(
@@ -1468,18 +1279,23 @@ fn setting_row(p: Palette, key: &str, title: &str, description: &str, control: E
         .key(key)
         .child(
             row()
-                .h(60.0)
+                .min_h(60.0)
+                .py(8.0)
                 .items_center()
                 .justify_between()
                 .gap(24.0)
                 .child(
                     col()
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
                         .gap(2.0)
                         .child(text(title.to_owned()).font(ITEM_TITLE).color(p.text))
                         .child(
                             text(description.to_owned())
                                 .font(DESCRIPTION)
-                                .color(p.faint),
+                                .color(p.faint)
+                                .wrap(),
                         ),
                 )
                 .child(control),
@@ -1506,7 +1322,7 @@ pub(super) mod tests {
 
     use std::sync::MutexGuard;
 
-    use rune::{Env, Ime, Runtime};
+    use rune::{Env, Ime, Key, KeyEvent, Mods, Runtime};
 
     use super::*;
 
@@ -1599,6 +1415,11 @@ pub(super) mod tests {
     }
 
     pub(super) fn click(rt: &mut Runtime<Model>, key: &str) {
+        // A control below the fold of its section scrolls into view first.
+        rt.update(|_, tx| tx.scroll_into_view(key));
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
         let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no {key}"));
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
@@ -1610,38 +1431,21 @@ pub(super) mod tests {
 
     #[test]
     fn design_values_are_decoded_from_srgb() {
-        assert_eq!(Palette::new(true).sidebar.hex(), "#080808ff");
-        assert_eq!(Palette::new(false).panel.hex(), "#ffffffff");
-        assert_eq!(Palette::new(true).accent_text.hex(), "#a2bcffff");
+        assert_eq!(Palette::new(true, false).sidebar.hex(), "#080808ff");
+        assert_eq!(Palette::new(false, false).panel.hex(), "#ffffffff");
+        assert_eq!(Palette::new(true, false).accent_text.hex(), "#a2bcffff");
     }
 
     #[test]
-    fn the_sidebar_lists_the_seven_pages_in_order() {
-        let titles = Page::ALL.map(Page::title);
-        assert_eq!(
-            titles,
-            [
-                "General",
-                "Always-on",
-                "Privacy",
-                "Rewrite",
-                "Dictionary",
-                "Setup",
-                "About"
-            ]
-        );
-    }
-
-    #[test]
-    fn every_page_has_a_sidebar_entry_that_opens_it() {
+    fn every_section_has_a_sidebar_entry_that_opens_it() {
         let mut rt = runtime(model(None));
         for page in Page::ALL {
-            click(&mut rt, &format!("nav-{}", page.title()));
+            let id = page.section().id;
+            click(&mut rt, &format!("nav-{id}"));
             assert_eq!(rt.state.page, page);
-            assert_eq!(rt.find("general").is_some(), page == Page::General);
-            assert_eq!(rt.find("always-on").is_some(), page == Page::AlwaysOn);
-            assert_eq!(rt.find("setup").is_some(), page == Page::Setup);
-            assert_eq!(rt.find("rewrite").is_some(), page == Page::Rewrite);
+            for other in Page::ALL {
+                assert_eq!(rt.find(other.section().id).is_some(), other == page, "{id}");
+            }
         }
     }
 
@@ -1668,6 +1472,7 @@ pub(super) mod tests {
         };
         model.info.available_update = Some(offer.clone());
         let mut rt = runtime(model);
+        click(&mut rt, "nav-help");
         assert!(rt.find("update-ready").is_some());
         click(&mut rt, "install-update");
         assert_eq!(
@@ -1681,7 +1486,7 @@ pub(super) mod tests {
     fn a_first_run_opens_settings_on_setup() {
         let _lock = settings_lock();
         publish(SettingsInfo::default());
-        assert_eq!(Model::new(true).page, Page::Setup);
+        assert_eq!(Model::new(true).page, Page::Help);
         assert_eq!(Model::new(false).page, Page::General);
     }
 
@@ -1712,26 +1517,28 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn always_on_toggle_and_pause_write_only_the_changed_setting() {
+    fn how_much_help_and_pause_write_only_the_changed_setting() {
         let (model, saved) = recording(model(None));
         let mut rt = runtime(model);
-        click(&mut rt, "nav-Always-on");
+        click(&mut rt, "nav-writing");
+        assert!(rt.find("pause-500").is_none(), "no pause while asked only");
 
-        click(&mut rt, "pause-500");
+        click(&mut rt, "help-asked");
         assert!(
             saved.lock().unwrap().is_empty(),
-            "the pause is off while Always-on is off"
+            "picking the current choice writes nothing"
         );
 
-        click(&mut rt, "always-on-toggle-switch");
+        click(&mut rt, "help-quiet");
         click(&mut rt, "pause-1200");
+        click(&mut rt, "help-asked");
 
-        let saved = saved.lock().unwrap();
         assert_eq!(
-            *saved,
+            *saved.lock().unwrap(),
             [
                 SettingsChange::AlwaysOn(true),
                 SettingsChange::Pause(Pause::Ms1200),
+                SettingsChange::AlwaysOn(false),
             ]
         );
     }
@@ -1759,6 +1566,257 @@ pub(super) mod tests {
             "the window says the last good settings stay in force"
         );
         assert!(runtime(model(None)).find("config-error").is_none());
+    }
+
+    /// The WCAG contrast of `text` on `layers`, painted bottom up. Rune blends in sRGB.
+    fn contrast(text: Color, layers: &[Color]) -> f32 {
+        let encode = |v: f32| {
+            if v <= 0.003_130_8 {
+                v * 12.92
+            } else {
+                1.055 * v.powf(1.0 / 2.4) - 0.055
+            }
+        };
+        let channels = |c: Color| [c.r, c.g, c.b];
+        let under = layers.iter().fold([0.0_f32; 3], |under, layer| {
+            let top = channels(*layer);
+            std::array::from_fn(|i| encode(top[i]) * layer.a + under[i] * (1.0 - layer.a))
+        });
+        let luminance = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        let a = luminance(channels(text));
+        let b = luminance(under.map(srgb_decode));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn text_has_a_contrast_of_at_least_4_5_in_every_palette() {
+        let white = rgb(0xFFFFFF);
+        let mut low = Vec::new();
+        for (mode, dark, high) in [
+            ("light", false, false),
+            ("dark", true, false),
+            ("light high contrast", false, true),
+            ("dark high contrast", true, true),
+        ] {
+            let p = Palette::new(dark, high);
+            let grounds: [(&str, &[Color]); 10] = [
+                ("panel", &[p.panel]),
+                ("surface", &[p.surface]),
+                ("input", &[p.input_bg]),
+                ("sidebar", &[p.sidebar]),
+                ("selected on panel", &[p.panel, p.selected]),
+                (
+                    "hovered selection on panel",
+                    &[p.panel, p.selected, p.selected],
+                ),
+                ("selected on sidebar", &[p.sidebar, p.selected]),
+                ("selected on surface", &[p.surface, p.selected]),
+                ("notice on panel", &[p.panel, p.warning_bg]),
+                ("badge on surface", &[p.surface, p.warning_bg]),
+            ];
+            let mut pairs: Vec<(&str, Color, &str, Vec<Color>)> = Vec::new();
+            for (ground, layers) in grounds {
+                pairs.push(("text", p.text, ground, layers.to_vec()));
+                if !ground.starts_with("notice") && !ground.starts_with("badge") {
+                    pairs.push(("muted", p.muted, ground, layers.to_vec()));
+                    pairs.push(("faint", p.faint, ground, layers.to_vec()));
+                }
+            }
+            for (ground, layers) in [
+                ("selected on panel", vec![p.panel, p.selected]),
+                (
+                    "hovered selection on sidebar",
+                    vec![p.sidebar, p.selected, p.selected],
+                ),
+                ("surface", vec![p.surface]),
+            ] {
+                pairs.push(("accent text", p.accent_text, ground, layers));
+            }
+            for (name, color) in [
+                ("danger", p.danger),
+                ("warning", p.warning),
+                ("success", p.success),
+            ] {
+                pairs.push((name, color, "panel", vec![p.panel]));
+                pairs.push((name, color, "surface", vec![p.surface]));
+            }
+            pairs.push((
+                "warning",
+                p.warning,
+                "badge on surface",
+                vec![p.surface, p.warning_bg],
+            ));
+            pairs.push((
+                "success",
+                p.success,
+                "badge on surface",
+                vec![p.surface, p.success_bg],
+            ));
+            pairs.push(("button label", white, "accent", vec![p.accent]));
+            pairs.push(("button label", white, "accent hover", vec![p.accent_hover]));
+            for (name, color, ground, layers) in pairs {
+                let ratio = contrast(color, &layers);
+                println!("{mode}: {name} on {ground}: {ratio:.2}");
+                if ratio < 4.5 {
+                    low.push(format!("{mode}: {name} on {ground}: {ratio:.2}"));
+                }
+            }
+        }
+        assert!(low.is_empty(), "{}", low.join("\n"));
+    }
+
+    fn tap(rt: &mut Runtime<Model>, key: Key) {
+        rt.key(KeyEvent {
+            key,
+            mods: Mods::default(),
+        });
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+
+    fn focused(rt: &Runtime<Model>) -> rune::ElementInfo {
+        rt.elements()
+            .into_iter()
+            .find(|element| element.focused)
+            .expect("something has focus")
+    }
+
+    #[test]
+    fn the_sidebar_is_one_tab_stop_and_the_arrows_change_section() {
+        let mut rt = Runtime::new(model(None), view, MIN_SIZE, Env::new(true, 1.0));
+        rt.frame(0.0);
+
+        tap(&mut rt, Key::Tab);
+        assert_eq!(focused(&rt).key.as_deref(), Some("nav-general"));
+        for page in Page::ALL.into_iter().skip(1) {
+            tap(&mut rt, Key::Down);
+            assert_eq!(rt.state.page, page);
+            let tab = focused(&rt);
+            assert_eq!(tab.label.as_deref(), Some(page.section().title));
+            assert!(tab.focus_visible, "{}", page.section().id);
+        }
+        tap(&mut rt, Key::Up);
+        assert_eq!(rt.state.page, Page::Help);
+        tap(&mut rt, Key::Tab);
+        assert!(
+            !focused(&rt).key.is_some_and(|key| key.starts_with("nav-")),
+            "Tab leaves the sidebar for the section"
+        );
+    }
+
+    /// A state with a remote Provider, and one with the local model, changed shortcuts and the
+    /// window picker: between them, every control a section can show.
+    fn crowded(page: Page, remote: bool) -> Model {
+        let mut info = model(None);
+        info.page = page;
+        info.info.config.always_on = true;
+        info.info.config.dictionary = ["gram".to_owned(), "rune".to_owned()].into();
+        info.info.available_update = Some(AvailableUpdate {
+            version: "0.2.0".into(),
+            sha256_hex: "ab".repeat(32),
+        });
+        info.info.setup.steps = all_setup_steps();
+        if remote {
+            info.info.rewrite.provider = RewriteChoice::OpenAi;
+            info.info.rewrite.keyring_available = false;
+            info.confirm_file_key = true;
+            info.info.config.correction_engine = CorrectionEngine::Provider;
+        } else {
+            info.info.config.correction_engine = CorrectionEngine::LocalLlm;
+            info.info.rewrite.model_bytes = 1;
+            info.info
+                .config
+                .hotkeys
+                .set(Trigger::Fix, Chord::parse("Ctrl+Alt+G").unwrap());
+            info.picking = true;
+            info.info.open_apps = Some(Ok(open_apps(8)));
+        }
+        info
+    }
+
+    #[test]
+    fn tab_reaches_every_control_of_every_section_at_the_smallest_window() {
+        for (page, remote) in Page::ALL.into_iter().flat_map(|p| [(p, true), (p, false)]) {
+            let mut rt = Runtime::new(crowded(page, remote), view, MIN_SIZE, Env::new(true, 1.0));
+            for _ in 0..30 {
+                rt.frame(1.0 / 60.0);
+            }
+            let id = page.section().id;
+            let wanted: HashSet<String> = rt
+                .elements()
+                .into_iter()
+                .filter(|element| element.focusable && element.role != "tab")
+                .map(|element| element.path)
+                .collect();
+
+            let mut reached = HashSet::new();
+            for _ in 0..=wanted.len() {
+                tap(&mut rt, Key::Tab);
+                let control = focused(&rt);
+                if control.role == "tab" {
+                    continue;
+                }
+                let [x, y, w, h] = control.rect;
+                assert!(
+                    x >= 0.0 && y >= 0.0 && x + w <= MIN_SIZE.0 && y + h <= MIN_SIZE.1,
+                    "{id}: {:?} is off screen at {:?}",
+                    control.key,
+                    control.rect
+                );
+                assert!(
+                    control.visible[3] >= h - 0.5,
+                    "{id}: {:?} is clipped to {:?} from {:?}",
+                    control.key,
+                    control.visible,
+                    control.rect
+                );
+                reached.insert(control.path);
+            }
+            assert_eq!(reached, wanted, "{id} remote={remote}");
+        }
+    }
+
+    #[test]
+    fn a_long_shortcut_error_stays_inside_the_smallest_window() {
+        let mut info = model(None);
+        info.list_error = Some(
+            "gram's keys are not set up in Hyprland yet. Run Fix on Keys in Settings → Help & Troubleshooting."
+                .into(),
+        );
+        let mut rt = Runtime::new(info, view, MIN_SIZE, Env::new(true, 1.0));
+        rt.frame(0.0);
+        let [x, _, w, _] = rect(&rt, "general-error");
+        assert!(x + w <= MIN_SIZE.0 - CONTENT_PADDING + 0.5, "{x} + {w}");
+    }
+
+    #[test]
+    fn advanced_offers_one_download_for_the_local_model() {
+        let mut info = model(None);
+        info.page = Page::Advanced;
+        info.info.config.correction_engine = CorrectionEngine::LocalLlm;
+        info.info.rewrite.provider = RewriteChoice::Local;
+        let rt = runtime(info);
+        assert!(rt.find("download-model").is_some());
+        assert!(rt.find("general-download-model").is_none());
+    }
+
+    #[test]
+    fn a_long_endpoint_and_model_name_stay_inside_the_smallest_window() {
+        let mut info = model(None);
+        info.page = Page::Advanced;
+        info.info.rewrite.provider = RewriteChoice::OpenAi;
+        info.info.rewrite.endpoint = format!("https://{}.example/v1", "long".repeat(40));
+        info.info.rewrite.model = "model".repeat(40);
+        let mut rt = Runtime::new(info, view, MIN_SIZE, Env::new(true, 1.0));
+        rt.frame(0.0);
+        for key in ["endpoint-current", "model-current"] {
+            let [x, _, w, _] = rect(&rt, key);
+            assert!(
+                x + w <= MIN_SIZE.0 - CONTENT_PADDING + 0.5,
+                "{key}: {x} + {w}"
+            );
+        }
     }
 
     #[test]
@@ -1809,7 +1867,7 @@ pub(super) mod tests {
     fn a_dictionary_word_is_added_and_the_field_clears() {
         let (model, saved) = recording(model(None));
         let mut rt = runtime(model);
-        click(&mut rt, "nav-Dictionary");
+        click(&mut rt, "nav-dictionary");
         assert!(rt.find("dictionary-empty").is_some());
 
         type_into(&mut rt, "dictionary-input-field", "Hyprland");
@@ -1832,7 +1890,7 @@ pub(super) mod tests {
         let (mut model, saved) = recording(model(None));
         model.info.config.dictionary = ["gram".to_owned(), "rune".to_owned()].into();
         let mut rt = runtime(model);
-        click(&mut rt, "nav-Dictionary");
+        click(&mut rt, "nav-dictionary");
 
         click(&mut rt, "remove-word-gram");
 
@@ -1848,7 +1906,7 @@ pub(super) mod tests {
     fn a_dictionary_entry_with_spaces_or_nothing_is_refused_in_the_window() {
         let (model, saved) = recording(model(None));
         let mut rt = runtime(model);
-        click(&mut rt, "nav-Dictionary");
+        click(&mut rt, "nav-dictionary");
 
         click(&mut rt, "dictionary-add");
         assert!(rt.find("dictionary-error").is_some(), "empty");
@@ -1868,7 +1926,7 @@ pub(super) mod tests {
         let (mut model, saved) = recording(model(None));
         model.info.config.dictionary = ["gram".to_owned()].into();
         let mut rt = runtime(model);
-        click(&mut rt, "nav-Dictionary");
+        click(&mut rt, "nav-dictionary");
 
         type_into(&mut rt, "dictionary-input-field", "GRAM");
         click(&mut rt, "dictionary-add");
@@ -1880,7 +1938,7 @@ pub(super) mod tests {
     #[test]
     fn privacy_shows_each_default_app_once_and_states_the_fixed_rules() {
         let mut rt = runtime(model(None));
-        click(&mut rt, "nav-Privacy");
+        click(&mut rt, "nav-privacy");
 
         for app in ["keepassxc", "1password", "bitwarden"] {
             assert!(rt.find(&format!("blocked-{app}")).is_some(), "{app}");
@@ -1898,7 +1956,7 @@ pub(super) mod tests {
     fn blocking_by_class_writes_it_and_lists_the_app() {
         let (model, saved) = recording(model(None));
         let mut rt = runtime(model);
-        click(&mut rt, "nav-Privacy");
+        click(&mut rt, "nav-privacy");
 
         type_into(&mut rt, "app-input-field", "org.example.Vault");
         click(&mut rt, "app-add");
@@ -1915,7 +1973,7 @@ pub(super) mod tests {
     fn an_app_is_unblocked_under_every_one_of_its_ids() {
         let (model, saved) = recording(model(None));
         let mut rt = runtime(model);
-        click(&mut rt, "nav-Privacy");
+        click(&mut rt, "nav-privacy");
 
         click(&mut rt, "unblock-keepassxc");
 
@@ -1937,7 +1995,7 @@ pub(super) mod tests {
         let count = asked.clone();
         model.on_list_apps = Some(Arc::new(move || *count.lock().unwrap() += 1));
         let mut rt = runtime(model);
-        click(&mut rt, "nav-Privacy");
+        click(&mut rt, "nav-privacy");
 
         click(&mut rt, "app-pick");
         assert_eq!(*asked.lock().unwrap(), 1, "the list is read when asked for");
@@ -1977,7 +2035,7 @@ pub(super) mod tests {
         model.picking = true;
         model.info.open_apps = Some(Err("Cannot list open windows".into()));
         let mut rt = runtime(model);
-        click(&mut rt, "nav-Privacy");
+        click(&mut rt, "nav-privacy");
         click(&mut rt, "app-pick");
         rt.update(|model, _| model.info.open_apps = Some(Err("Cannot list open windows".into())));
         rt.frame(1.0 / 60.0);
@@ -1989,7 +2047,7 @@ pub(super) mod tests {
     fn about_shows_the_version_the_licence_and_the_credits() {
         let mut rt = runtime(model(None));
         assert!(rt.find("sidebar-brand").is_some());
-        click(&mut rt, "nav-About");
+        click(&mut rt, "nav-help");
 
         assert!(rt.find("about-brand").is_some());
         assert!(rt.find("version").is_some());
@@ -2051,7 +2109,7 @@ pub(super) mod tests {
         model.info.config.blocklist =
             ["org.alpha.editor".to_owned(), "org.beta.editor".to_owned()].into();
         let mut rt = runtime(model);
-        click(&mut rt, "nav-Privacy");
+        click(&mut rt, "nav-privacy");
 
         click(&mut rt, "unblock-org.alpha.editor");
 
@@ -2069,7 +2127,7 @@ pub(super) mod tests {
     fn a_window_class_with_spaces_or_capitals_is_one_id_for_saving_and_checking() {
         let (model, saved) = recording(model(None));
         let mut rt = runtime(model);
-        click(&mut rt, "nav-Privacy");
+        click(&mut rt, "nav-privacy");
 
         type_into(&mut rt, "app-input-field", "Visual Studio Code");
         click(&mut rt, "app-add");
@@ -2186,7 +2244,7 @@ pub(super) mod tests {
     fn a_dictionary_word_gram_cannot_protect_whole_is_refused_in_the_window() {
         let (model, saved) = recording(model(None));
         let mut rt = runtime(model);
-        click(&mut rt, "nav-Dictionary");
+        click(&mut rt, "nav-dictionary");
 
         type_into(&mut rt, "dictionary-input-field", "c++");
         click(&mut rt, "dictionary-add");
@@ -2217,8 +2275,34 @@ pub(super) mod tests {
         broken.setup.attention = true;
         publish(broken);
         let dotted = runtime(Model::new(false));
-        assert_eq!(dotted.state.page, Page::Setup);
+        assert_eq!(dotted.state.page, Page::Help);
         assert!(dotted.find("setup-dot").is_some());
+        publish(SettingsInfo::default());
+    }
+
+    #[test]
+    fn a_second_request_moves_an_open_window_to_help_only_when_setup_needs_it() {
+        let _lock = settings_lock();
+        let mut tx = Tx::default();
+        publish(SettingsInfo::default());
+        let mut model = Model::new(false);
+        model.go_to(Page::Advanced);
+
+        show_setup(false);
+        poll(&mut model, 0.0, &mut tx);
+        assert_eq!(model.page, Page::Advanced);
+
+        show_setup(true);
+        poll(&mut model, 0.0, &mut tx);
+        assert_eq!(model.page, Page::Help);
+
+        let mut broken = SettingsInfo::default();
+        broken.setup.attention = true;
+        publish(broken);
+        model.go_to(Page::Advanced);
+        show_setup(false);
+        poll(&mut model, 0.0, &mut tx);
+        assert_eq!(model.page, Page::Help);
         publish(SettingsInfo::default());
     }
 
@@ -2226,7 +2310,7 @@ pub(super) mod tests {
     fn setup_displays_manual_hyprland_binds_on_separate_lines_without_fix_button() {
         use gram_core::setup::StepState;
         let mut model = model(None);
-        model.page = Page::Setup;
+        model.page = Page::Help;
         let paste = [
             "bindd = SUPER, period, gram fix, exec, /home/user/.local/share/gram/versions/current/gram trigger fix",
             "bindd = SUPER SHIFT, period, gram review, exec, /home/user/.local/share/gram/versions/current/gram trigger review",
@@ -2282,7 +2366,7 @@ pub(super) mod tests {
             .unwrap();
         assert_eq!(rendered, guidance);
 
-        let setup = rect(&rt, "setup");
+        let setup = rect(&rt, "help");
         let keys_line = rect(&rt, "step-line-keys");
         assert!(
             keys_line[0] + keys_line[2] <= setup[0] + setup[2] + 0.5,
@@ -2293,12 +2377,7 @@ pub(super) mod tests {
             "manual Hyprland paste lines stay inside the window at MIN_SIZE: {keys_line:?}"
         );
 
-        let (x, y) = (setup[0] + setup[2] / 2.0, setup[1] + setup[3] / 2.0);
-        for _ in 0..80 {
-            rt.wheel(x, y, -120.0);
-            rt.frame(1.0 / 60.0);
-        }
-        let try_again = rect(&rt, "practice-again");
+        let try_again = wheel_to(&mut rt, "help", "practice-again");
         assert!(
             try_again[1] >= setup[1] && try_again[1] + try_again[3] <= setup[1] + setup[3] + 0.5,
             "Try again button is reachable by scrolling Setup at MIN_SIZE: {try_again:?} in {setup:?}"
@@ -2309,7 +2388,7 @@ pub(super) mod tests {
     fn macos_setup_opens_accessibility_settings_only_when_clicked() {
         use gram_core::setup::StepState;
         let mut model = model(None);
-        model.page = Page::Setup;
+        model.page = Page::Help;
         model.info.setup.steps = vec![step(
             "mac-accessibility",
             "Accessibility",
@@ -2334,7 +2413,7 @@ pub(super) mod tests {
     fn setup_can_request_correction_asset_repair() {
         use gram_core::setup::StepState;
         let mut model = model(None);
-        model.page = Page::Setup;
+        model.page = Page::Help;
         model.info.setup.steps = vec![step(
             "correction-assets",
             "Correction assets",
@@ -2360,7 +2439,7 @@ pub(super) mod tests {
         use gram_core::{AppRestart, PRACTICE_TEXT};
 
         let mut model = model(None);
-        model.page = Page::Setup;
+        model.page = Page::Help;
         model.info.setup = SetupView {
             guided: false,
             focus_index: 0,
@@ -2423,7 +2502,7 @@ pub(super) mod tests {
         use gram_core::setup::StepState;
 
         let mut model = model(None);
-        model.page = Page::Setup;
+        model.page = Page::Help;
         model.info.setup = SetupView {
             guided: true,
             focus_index: 1,
@@ -2474,7 +2553,7 @@ pub(super) mod tests {
         use gram_core::setup::StepState;
 
         let mut model = model(None);
-        model.page = Page::Setup;
+        model.page = Page::Help;
         model.info.setup = SetupView {
             guided: false,
             focus_index: 0,
@@ -2517,7 +2596,7 @@ pub(super) mod tests {
     #[test]
     fn setup_changes_without_pending_consent_does_not_say_permission_needed() {
         let mut model = model(None);
-        model.page = Page::Setup;
+        model.page = Page::Help;
         model.info.setup_changes = vec![ShownChange {
             path: Some("/home/u/.config/hypr/gram.lua".into()),
             preview: "-- gram binds".into(),
@@ -2536,7 +2615,7 @@ pub(super) mod tests {
         use gram_core::setup::StepState;
 
         let mut model = model(None);
-        model.page = Page::Setup;
+        model.page = Page::Help;
         model.info.setup = SetupView {
             guided: false,
             focus_index: 0,
@@ -2569,7 +2648,7 @@ pub(super) mod tests {
         use gram_core::setup::StepState;
 
         let mut model = model(None);
-        model.page = Page::Setup;
+        model.page = Page::Help;
         model.practice.text = "Keep the dog running today.".into();
         model.info.setup = SetupView {
             guided: false,
@@ -2588,7 +2667,7 @@ pub(super) mod tests {
     #[test]
     fn a_user_file_change_is_shown_and_needs_a_yes() {
         let mut model = model(None);
-        model.page = Page::Setup;
+        model.page = Page::Help;
         model.info.setup_changes = vec![ShownChange {
             path: Some("/home/u/.config/hypr/hyprland.lua".into()),
             preview: "require(\"hypr.gram\") -- # gram".into(),
@@ -2673,7 +2752,7 @@ pub(super) mod tests {
     #[test]
     fn first_run_welcome_stays_visible_above_a_long_app_offer_list() {
         let mut model = model(None);
-        model.page = Page::Setup;
+        model.page = Page::Help;
         model.info.setup = SetupView {
             guided: true,
             focus_index: 0,
@@ -2690,7 +2769,7 @@ pub(super) mod tests {
             rt.frame(1.0 / 60.0);
         }
 
-        let setup = rect(&rt, "setup");
+        let setup = rect(&rt, "help");
         for key in [
             "setup-step-counter",
             "step-welcome",
@@ -2742,11 +2821,7 @@ pub(super) mod tests {
         );
 
         let (x, y) = (setup[0] + setup[2] / 2.0, setup[1] + setup[3] / 2.0);
-        for _ in 0..120 {
-            rt.wheel(x, y, -120.0);
-            rt.frame(1.0 / 60.0);
-        }
-        let last_allow = rect(&rt, "desktop-app-12.desktop-allow");
+        let last_allow = wheel_to(&mut rt, "help", "desktop-app-12.desktop-allow");
         assert!(
             last_allow[1] >= setup[1] && last_allow[1] + last_allow[3] <= setup[1] + setup[3] + 0.5,
             "expanded app offers are reachable by scrolling ({last_allow:?} in {setup:?})"
@@ -2766,7 +2841,7 @@ pub(super) mod tests {
     #[test]
     fn completed_setup_keeps_app_offers_expanded_and_scrollable() {
         let mut model = model(None);
-        model.page = Page::Setup;
+        model.page = Page::Help;
         model.info.setup = SetupView {
             guided: false,
             focus_index: 0,
@@ -2787,17 +2862,27 @@ pub(super) mod tests {
             rt.find("desktop-app-01.desktop-allow").is_some(),
             "post-setup view shows app offers directly"
         );
-        let setup = rect(&rt, "setup");
-        let (x, y) = (setup[0] + setup[2] / 2.0, setup[1] + setup[3] / 2.0);
-        for _ in 0..200 {
-            rt.wheel(x, y, -120.0);
-            rt.frame(1.0 / 60.0);
-        }
-        let try_again = rect(&rt, "practice-again");
+        let setup = rect(&rt, "help");
+        let try_again = wheel_to(&mut rt, "help", "practice-again");
         assert!(
             try_again[1] >= setup[1] && try_again[1] + try_again[3] <= setup[1] + setup[3] + 0.5,
             "Practice box stays reachable by scrolling past a long offer list ({try_again:?} in {setup:?})"
         );
+    }
+
+    /// Wheel down over `viewport` until `key` shows in it, as a user would; returns its rect.
+    fn wheel_to(rt: &mut Runtime<Model>, viewport: &str, key: &str) -> [f32; 4] {
+        let view = rect(rt, viewport);
+        let (x, y) = (view[0] + view[2] / 2.0, view[1] + view[3] / 2.0);
+        for _ in 0..300 {
+            let target = rect(rt, key);
+            if target[1] >= view[1] && target[1] + target[3] <= view[1] + view[3] + 0.5 {
+                return target;
+            }
+            rt.wheel(x, y, -40.0);
+            rt.frame(1.0 / 60.0);
+        }
+        panic!("{key} never scrolled into {viewport}");
     }
 
     pub(super) fn page_text(rt: &Runtime<Model>) -> String {
@@ -2815,7 +2900,7 @@ pub(super) mod tests {
         info.info.rewrite.key_note = gram_core::NO_PASSWORD_NOTE.into();
         let (info, saved) = recording(info);
         let mut rt = runtime(info);
-        click(&mut rt, "nav-Rewrite");
+        click(&mut rt, "nav-advanced");
         click(&mut rt, "provider-openai");
         type_into(&mut rt, "api-key-field", "sk-typed-key");
         click(&mut rt, "save-key");
@@ -2839,7 +2924,7 @@ pub(super) mod tests {
     #[test]
     fn the_api_key_field_hides_the_key_on_screen_and_in_the_accessibility_tree() {
         let mut rt = runtime(model(None));
-        click(&mut rt, "nav-Rewrite");
+        click(&mut rt, "nav-advanced");
         click(&mut rt, "provider-openai");
         type_into(&mut rt, "api-key-field", "sk-typed-key");
 
@@ -2860,7 +2945,7 @@ pub(super) mod tests {
         let mut info = model(None);
         info.info.rewrite.provider = RewriteChoice::OpenCode;
         let mut rt = runtime(info);
-        click(&mut rt, "nav-Rewrite");
+        click(&mut rt, "nav-advanced");
 
         let text = page_text(&rt);
         assert!(
@@ -2884,7 +2969,7 @@ pub(super) mod tests {
     fn choosing_another_provider_clears_a_key_typed_for_the_previous_one() {
         let (model, saved) = recording(model(None));
         let mut rt = runtime(model);
-        click(&mut rt, "nav-Rewrite");
+        click(&mut rt, "nav-advanced");
         click(&mut rt, "provider-openai");
         type_into(&mut rt, "api-key-field", "sk-typed-key");
         click(&mut rt, "provider-anthropic");
@@ -2905,7 +2990,7 @@ pub(super) mod tests {
         model.info.rewrite.provider = RewriteChoice::OpenAi;
         model.on_change = Some(Arc::new(|_| Err("The key could not be stored.".into())));
         let mut rt = runtime(model);
-        click(&mut rt, "nav-Rewrite");
+        click(&mut rt, "nav-advanced");
         type_into(&mut rt, "api-key-field", "sk-typed-key");
         click(&mut rt, "save-key");
 
@@ -2931,11 +3016,12 @@ pub(super) mod tests {
         }));
         let mut rt = runtime(model);
 
+        click(&mut rt, "nav-help");
         click(&mut rt, "install-update");
         assert!(rt.find("config-error").is_none());
-        assert!(rt.find("general-error").is_some());
+        assert!(rt.find("update-error").is_some());
 
-        click(&mut rt, "nav-Rewrite");
+        click(&mut rt, "nav-advanced");
         click(&mut rt, "delete-model");
         assert!(rt.find("config-error").is_none());
         assert!(rt.find("rewrite-error").is_some());
@@ -2961,7 +3047,7 @@ pub(super) mod tests {
         info.info.rewrite.key_read_only = true;
         let rt = runtime(info);
         let mut rt = rt;
-        click(&mut rt, "nav-Rewrite");
+        click(&mut rt, "nav-advanced");
         assert!(rt.find("api-key-locked").is_some());
         assert!(rt.find("api-key-field").is_none());
         let text = page_text(&rt);
@@ -2976,7 +3062,7 @@ pub(super) mod tests {
         info.info.rewrite.model_bytes = 532_517_120;
         let (info, saved) = recording(info);
         let mut rt = runtime(info);
-        click(&mut rt, "nav-Rewrite");
+        click(&mut rt, "nav-advanced");
         let before = page_text(&rt);
         assert!(before.contains("Ready"));
         assert!(before.contains("MB"));
@@ -2994,7 +3080,7 @@ pub(super) mod tests {
     fn idle_unload_writes_only_the_minutes() {
         let (info, saved) = recording(model(None));
         let mut rt = runtime(info);
-        click(&mut rt, "nav-Rewrite");
+        click(&mut rt, "nav-advanced");
         assert!(rt.find("idle-current").is_some());
         type_into(&mut rt, "idle-input-field", "2");
         rt.update(|model, _| model.save_idle());
@@ -3013,7 +3099,7 @@ pub(super) mod tests {
         info.info.rewrite.key_line = gram_core::FILE_WARNING.into();
         let (info, saved) = recording(info);
         let mut rt = runtime(info);
-        click(&mut rt, "nav-Rewrite");
+        click(&mut rt, "nav-advanced");
         type_into(&mut rt, "api-key-field", "sk-typed-key");
         click(&mut rt, "save-key");
 
@@ -3053,6 +3139,7 @@ pub(super) mod tests {
         let (info, saved) = recording(info);
         let mut rt = runtime(info);
 
+        click(&mut rt, "nav-advanced");
         assert!(page_text(&rt).contains("Built-in offline grammar and spelling"));
 
         click(&mut rt, "correction-engine-local_llm");
@@ -3094,14 +3181,10 @@ pub(super) mod tests {
             CorrectionEngine::Provider
         );
         let text = page_text(&rt);
-        assert!(text.contains("Uses Anthropic from Rewrite, diff-guarded."));
+        assert!(text.contains("Uses the Rewrite provider below (Anthropic), diff-guarded."));
         assert!(text.contains("Corrections send text to Anthropic"));
-        assert!(text.contains("If Always-on is on"));
 
-        click(&mut rt, "nav-Always-on");
-        let always_on_text = page_text(&rt);
-        assert!(rt.find("always-on-remote-note").is_some());
-        assert!(always_on_text.contains("Always-on sends text to Anthropic"));
+        assert!(rt.find("correction-engine-note").is_some());
 
         assert_eq!(
             saved.lock().unwrap().as_slice(),
@@ -3115,6 +3198,45 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_remote_provider_is_named_next_to_its_choice_and_on_writing() {
+        const CORRECTIONS: &str = "Corrections send text to OpenAI. With Quiet hints, gram also sends it each time you pause.";
+        const REWRITE: &str = "Rewrite sends the text you rewrite to OpenAI.";
+        let shown = |rt: &mut Runtime<Model>, section: &str| {
+            click(rt, &format!("nav-{section}"));
+            let text = page_text(rt);
+            (text.contains(CORRECTIONS), text.contains(REWRITE))
+        };
+        for (engine, provider, corrections, rewrite) in [
+            (CorrectionEngine::Fast, RewriteChoice::Local, false, false),
+            (CorrectionEngine::Fast, RewriteChoice::OpenAi, false, true),
+            (
+                CorrectionEngine::Provider,
+                RewriteChoice::Local,
+                false,
+                false,
+            ),
+            (
+                CorrectionEngine::Provider,
+                RewriteChoice::OpenAi,
+                true,
+                true,
+            ),
+        ] {
+            let mut info = model(None);
+            info.info.config.correction_engine = engine;
+            info.info.rewrite.provider = provider;
+            let mut rt = runtime(info);
+            let case = format!("{engine:?} {provider:?}");
+
+            assert_eq!(shown(&mut rt, "writing"), (corrections, rewrite), "{case}");
+            assert_eq!(shown(&mut rt, "advanced"), (corrections, rewrite), "{case}");
+            assert_eq!(rt.find("correction-engine-note").is_some(), corrections);
+            assert_eq!(rt.find("provider-remote-note").is_some(), rewrite);
+            assert_eq!(shown(&mut rt, "rewrite"), (false, rewrite), "{case}");
+        }
+    }
+
+    #[test]
     fn rewrite_page_can_download_show_progress_and_cancel_local_model() {
         let mut info = model(None);
         info.info.rewrite.provider = RewriteChoice::Local;
@@ -3122,7 +3244,7 @@ pub(super) mod tests {
         let (info, saved) = recording(info);
         let mut rt = runtime(info);
 
-        click(&mut rt, "nav-Rewrite");
+        click(&mut rt, "nav-advanced");
         assert!(page_text(&rt).contains("Not downloaded"));
         assert!(rt.find("download-model").is_some());
 

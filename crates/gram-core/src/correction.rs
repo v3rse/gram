@@ -35,7 +35,7 @@ pub enum CorrectionEngine {
     Fast,
     /// Local Qwen3.5-0.8B via gram's `llama-server`, diff-guarded (offline, higher accuracy).
     LocalLlm,
-    /// Uses the Provider configured on Settings → Rewrite, diff-guarded.
+    /// Uses the Provider chosen in Settings → Advanced, diff-guarded.
     Provider,
     /// Spike-only guard on Fast word substitutions using the Hex typing model.
     #[cfg(feature = "hex-spike")]

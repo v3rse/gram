@@ -10,8 +10,8 @@
 - **Apply-and-undo** (`Super+.` by default) — Applies Corrections in place, including across paragraphs in supported Chromium and Electron editors, briefly shows what changed, and lets one undo revert the batch. The 4 s undo window starts when the write finishes. Once gram catches the undo key, the capsule says `Ctrl+Z undo`; wait for that cue before you press it.
 - **Review** (`Super+Shift+.` by default) — Walks through proposed Corrections one step at a time while focus stays in your text field.
 - **Rewrite** (`Super+Alt+.` by default) — Rewrites a selected passage in a chosen **Tone** (`Concise`, `Friendly`, or `Formal`) using a local model (`llama-server`) or your configured AI **Provider**.
-- **Always-on** *(opt-in, off by default)* — Watches the focused field and flags Corrections when you pause typing without changing text until you trigger gram. After a rate-limited Always-on check, gram skips checks for 30 seconds for the source that returned the rate limit (the Correction engine, or its Rewrite provider, model and endpoint). The capsule leaves when the app clears the field, focus moves away, or a re-check cannot confirm the count.
-- **Text access for apps** — Finds supported Electron and Chromium app launchers. If gram cannot reach one of these apps, it points you to **Settings → Setup** to enable or restore Text access. Setup skips launcher changes for known password managers, but [shared Electron settings can still apply](docs/chromium-electron.md#setup-finds-app-launchers). `gram reset` restores a launcher only if nothing changed it since gram wrote it; after an app update it [may ask you to remove two settings by hand](docs/chromium-electron.md#what-reset-does-with-a-launcher).
+- **Always-on** *(opt-in, off by default; **Quiet hints** in Settings → Writing)* — Watches the focused field and flags Corrections when you pause typing without changing text until you trigger gram. After a rate-limited Always-on check, gram skips checks for 30 seconds for the source that returned the rate limit (the Correction engine, or its Rewrite provider, model and endpoint). The capsule leaves when the app clears the field, focus moves away, or a re-check cannot confirm the count.
+- **Text access for apps** — Finds supported Electron and Chromium app launchers. If gram cannot reach one of these apps, it points you to **Settings → Help & Troubleshooting** to enable or restore Text access. Setup skips launcher changes for known password managers, but [shared Electron settings can still apply](docs/chromium-electron.md#setup-finds-app-launchers). `gram reset` restores a launcher only if nothing changed it since gram wrote it; after an app update it [may ask you to remove two settings by hand](docs/chromium-electron.md#what-reset-does-with-a-launcher).
 - **Tray / menu bar icon** — Shows whether gram is active, muted or needs setup. Its menu opens Settings, turns **Always-on** on or off, mutes or unmutes sounds, and quits gram.
 - **Privacy by default** — Password fields are never read in any app, apps on your **Blocklist** are never touched, **Protected text** (names, numbers, URLs, emails, code, Markdown marks, embedded-object placeholders (`U+FFFC`), and your **Dictionary**) is never altered, and ONNX Runtime telemetry is hard-disabled at process startup.
 
@@ -55,7 +55,7 @@ After a pacman upgrade, restart `gram.service` and `omarchy-fcitx5.service`. Run
 
 ### First Fix on macOS
 
-Use an asset-enabled `gram.app`. Copy the app to Applications and open it in Finder. In **Setup**, click **Open Accessibility Settings** and turn on gram. If gram is missing from the list, add `gram.app` with the **+** button. Return to gram, then follow **Try a Fix** in TextEdit. If the check still shows missing permission after you enable it, quit gram and reopen it.
+Use an asset-enabled `gram.app`. Copy the app to Applications and open it in Finder. Settings opens on **Help & Troubleshooting**. Click **Open Accessibility Settings** and turn on gram. If gram is missing from the list, add `gram.app` with the **+** button. Return to gram, then follow **Try a Fix** in TextEdit. If the check still shows missing permission after you enable it, quit gram and reopen it.
 
 Build an asset-enabled dev app with `scripts/mac-dev.sh --correction-assets` after installing `uv`. See the [macOS build and test guide](docs/onboarding.md#macos-dev-bundle-and-signing) for signing and verification.
 
@@ -102,15 +102,15 @@ See [`docs/onboarding.md`](docs/onboarding.md) for full prerequisites (Arch/Omar
 | `gram trigger fix` | Trigger **Apply-and-undo** Corrections on the focused field |
 | `gram trigger review` | Trigger step-by-step **Review** on the focused field |
 | `gram trigger rewrite` | Trigger **Rewrite** on the current selection |
-| `gram settings` | Open the Settings window and start gram when needed. |
+| `gram settings` | Open the Settings window and start gram when needed. Its sections are General, Writing, Rewrite, Personal Dictionary, Privacy & Apps, Help & Troubleshooting and Advanced ([details](docs/config.md#the-settings-window)). |
 | `gram mute` | Toggle feedback sounds in `config.toml` |
-| `gram setup [--yes]` | Run Linux setup or open the macOS Setup page. Changes that need macOS permission still ask for it. |
+| `gram setup [--yes]` | Run Linux setup, or open Settings → Help & Troubleshooting on macOS. Changes that need macOS permission still ask for it. |
 | `gram doctor` | Check setup without making changes. On macOS, check Accessibility, Correction assets, and the login item. |
 | `gram report` | Review setup checks and recent filtered logs, then choose whether to open a pre-filled GitHub issue. |
 | `gram reset [--purge] [--yes]` | Undo platform setup after confirmation. Linux uses `--purge` to remove local data. macOS includes the full cleanup in every reset. |
 | `gram version` / `gram target` / `gram licenses` | Print version, build target triple, or third-party license notices |
 
-On macOS, `gram setup` opens Settings → Setup. Run the commands from the installed bundle, for example `/Applications/gram.app/Contents/MacOS/gram doctor`. Run `reset` before moving the app to the Trash. It stops gram and clears its login item, Accessibility grant, Keychain entries, settings, logs, caches, and downloaded assets. The signed bundle contains its own Correction assets and goes to the Trash with the app.
+On macOS, `gram setup` opens Settings → Help & Troubleshooting. Run the commands from the installed bundle, for example `/Applications/gram.app/Contents/MacOS/gram doctor`. Run `reset` before moving the app to the Trash. It stops gram and clears its login item, Accessibility grant, Keychain entries, settings, logs, caches, and downloaded assets. The signed bundle contains its own Correction assets and goes to the Trash with the app.
 
 ### Development & CI
 

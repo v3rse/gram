@@ -355,7 +355,7 @@ async fn applying_needs_setup_first() {
         .await
         .unwrap_err();
 
-    assert!(error.contains("Setup"), "{error}");
+    assert!(error.contains("Help & Troubleshooting"), "{error}");
     assert_eq!(home.gram_lua(), "");
     assert_eq!(home.hyprland_lua(), USER_LUA);
     assert_eq!(home.reloads(), 0);

@@ -285,7 +285,7 @@ impl ConfiguredRewriter {
         self.local_correction(idle, Flow::Fix, text, prompt)
     }
 
-    /// Run a completion against whichever Provider is configured on Settings → Rewrite
+    /// Run a completion against whichever Provider is chosen in Settings → Advanced
     /// (used by the `Rewrite provider` Correction tier). Sets greedy decoding (`temperature: 0.0`)
     /// on local servers (`Local`, `Ollama`, `llama.cpp`) and omits `temperature` on remote APIs
     /// so models that reject `temperature: 0` (such as OpenAI reasoning models) keep working.

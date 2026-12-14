@@ -1,4 +1,4 @@
-//! The Dictionary, Privacy and About pages.
+//! The Personal Dictionary, the Blocklist and what Help says about gram.
 
 use gram_core::{Config, app_ids_match, friendly_app_name, is_protectable_word, known_app_name};
 use rune::{El, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input};
@@ -11,8 +11,6 @@ use super::{
 pub(super) const VERSION: &str = env!("CARGO_PKG_VERSION");
 const LICENCE: &str = "Apache-2.0";
 /// The tallest the open-window list grows before it scrolls: five rows.
-/// A list never shrinks below two rows, whatever else the page holds.
-const LIST_MIN_HEIGHT: f32 = 120.0;
 pub(super) const PICKER_MAX_HEIGHT: f32 = 5.0 * 34.0;
 
 /// One app on the Blocklist. Only IDs known to belong to one app (such as KeePassXC's short name
@@ -179,17 +177,10 @@ pub(super) fn error_line(p: Palette, key: &str, error: Option<&str>) -> El {
             .key(key)
             .role("alert")
             .font(UI)
-            .color(p.danger),
+            .color(p.danger)
+            .wrap(),
         None => el().h(0.0),
     }
-}
-
-fn scrolling(list: El) -> El {
-    list.scroll(ScrollSpec {
-        stick_bottom: false,
-    })
-    .grow(1.0)
-    .min_h(LIST_MIN_HEIGHT)
 }
 
 pub(super) fn dictionary(model: &Model, p: Palette) -> El {
@@ -222,9 +213,8 @@ pub(super) fn dictionary(model: &Model, p: Palette) -> El {
         ));
     }
     col()
-        .key("dictionary")
+        .key("dictionary-page")
         .gap(12.0)
-        .grow(1.0)
         .child(
             row()
                 .gap(8.0)
@@ -247,10 +237,11 @@ pub(super) fn dictionary(model: &Model, p: Palette) -> El {
             "dictionary-error",
             model.list_error.as_deref(),
         ))
-        .child(scrolling(list))
+        .child(list)
 }
 
-pub(super) fn privacy(model: &Model, p: Palette) -> El {
+/// The Blocklist: add an app by ID or from the open windows, or remove one.
+pub(super) fn blocklist(model: &Model, p: Palette) -> El {
     let config = &model.info.config;
     let mut list = col().key("blocklist").gap(0.0);
     let apps = blocked_apps(config);
@@ -282,22 +273,8 @@ pub(super) fn privacy(model: &Model, p: Palette) -> El {
     }
 
     let mut page = col()
-        .key("privacy")
+        .key("blocklist-controls")
         .gap(12.0)
-        .grow(1.0)
-        .child(rules(p))
-        .child(
-            col()
-                .gap(2.0)
-                .child(text("Blocklist").font(ITEM_TITLE).color(p.text))
-                .child(
-                    text(
-                        "gram never reads these apps, whether you press a key or Always-on is on.",
-                    )
-                    .font(DESCRIPTION)
-                    .color(p.faint),
-                ),
-        )
         .child(
             row()
                 .gap(8.0)
@@ -329,7 +306,7 @@ pub(super) fn privacy(model: &Model, p: Palette) -> El {
     if model.picking {
         page = page.child(picker(model, p));
     }
-    page.child(scrolling(list))
+    page.child(list)
 }
 
 fn picker(model: &Model, p: Palette) -> El {
@@ -410,7 +387,7 @@ fn picker(model: &Model, p: Palette) -> El {
 }
 
 /// What gram does whatever the Blocklist says. These cannot be changed.
-fn rules(p: Palette) -> El {
+pub(super) fn rules(p: Palette, title: &str) -> El {
     let rule = |key: &str, line: &str| {
         row()
             .key(key)
@@ -421,29 +398,28 @@ fn rules(p: Palette) -> El {
     col()
         .key("rules")
         .gap(4.0)
-        .child(text("Always true").font(ITEM_TITLE).color(p.text))
+        .child(
+            text(title.to_owned())
+                .role("heading")
+                .level(2)
+                .font(ITEM_TITLE)
+                .color(p.text),
+        )
         .child(rule(
             "rule-passwords",
             "Password fields are never read, in any app.",
         ))
         .child(rule(
             "rule-triggers",
-            "gram reads text only when you press a gram key, or while Always-on is on.",
+            "gram reads text only when you press a shortcut, or with Quiet hints.",
         ))
         .child(rule("rule-telemetry", "There is no telemetry."))
 }
 
+/// The brand, the version and the licence.
 pub(super) fn about(p: Palette) -> El {
-    let credit = |key: &str, title: &str, line: &str| {
-        col()
-            .key(key)
-            .gap(2.0)
-            .child(text(title.to_owned()).font(ITEM_TITLE).color(p.text))
-            .child(text(line.to_owned()).font(UI).color(p.muted).wrap())
-    };
     col()
         .key("about")
-        .gap(16.0)
         .child(
             row()
                 .key("about-brand")
@@ -458,56 +434,63 @@ pub(super) fn about(p: Palette) -> El {
                         .child(text("Writing assistant").font(UI).color(p.muted)),
                 ),
         )
-        .child(
-            col()
-                .child(setting_row(
-                    p,
-                    "about-version",
-                    "Version",
-                    "The gram you are running.",
-                    text(VERSION).key("version").font(UI).color(p.text),
-                ))
-                .child(setting_row(
-                    p,
-                    "about-licence",
-                    "Licence",
-                    "gram is free software.",
-                    text(LICENCE).key("licence").font(UI).color(p.text),
-                )),
-        )
-        .child(
-            col()
-                .key("credits")
-                .gap(12.0)
-                .child(text("Credits").font(ITEM_TITLE).color(p.text))
-                .child(credit(
-                    "credit-proofbird",
-                    "Proofbird",
-                    "Grammar Corrections come from the Proofbird GECToR model (English), \
-                     copyright 2026 Patrick Andrew Hartnett, under Apache-2.0. proofbird.app",
-                ))
-                .child(credit(
-                    "credit-wikipedia",
-                    "Wikipedia",
-                    "Proofbird was trained on text that includes Wikipedia (© Wikipedia \
-                     contributors, CC BY-SA 4.0). creativecommons.org/licenses/by-sa/4.0",
-                ))
-                .child(credit(
-                    "credit-spelling",
-                    "Harper and Rune",
-                    "Spelling comes from Harper (Apache-2.0). gram draws its windows with Rune (MIT).",
-                )),
-        )
         .child(setting_row(
             p,
-            "about-third-party",
-            "Third-party licences",
-            "The licences of every package gram is built from, with Proofbird's notice.",
-            button(
-                p,
-                "copy-licences".into(),
-                "Copy licences",
-                |_: &mut Model, tx: &mut Tx| tx.copy(THIRD_PARTY_LICENSES.to_owned()),
-            ),
+            "about-version",
+            "Version",
+            "The gram you are running.",
+            text(VERSION).key("version").font(UI).color(p.text),
         ))
+        .child(setting_row(
+            p,
+            "about-licence",
+            "Licence",
+            "gram is free software.",
+            text(LICENCE).key("licence").font(UI).color(p.text),
+        ))
+}
+
+pub(super) fn credits(p: Palette) -> El {
+    let credit = |key: &str, title: &str, line: &str| {
+        col()
+            .key(key)
+            .gap(2.0)
+            .child(text(title.to_owned()).font(ITEM_TITLE).color(p.text))
+            .child(text(line.to_owned()).font(UI).color(p.muted).wrap())
+    };
+    col()
+        .key("credits")
+        .gap(12.0)
+        .child(credit(
+            "credit-proofbird",
+            "Proofbird",
+            "Grammar Corrections come from the Proofbird GECToR model (English), \
+             copyright 2026 Patrick Andrew Hartnett, under Apache-2.0. proofbird.app",
+        ))
+        .child(credit(
+            "credit-wikipedia",
+            "Wikipedia",
+            "Proofbird was trained on text that includes Wikipedia (© Wikipedia \
+             contributors, CC BY-SA 4.0). creativecommons.org/licenses/by-sa/4.0",
+        ))
+        .child(credit(
+            "credit-spelling",
+            "Harper and Rune",
+            "Spelling comes from Harper (Apache-2.0). gram draws its windows with Rune (MIT).",
+        ))
+}
+
+pub(super) fn licences(p: Palette, title: &str) -> El {
+    setting_row(
+        p,
+        "about-third-party",
+        title,
+        "The licences of every package gram is built from, with Proofbird's notice.",
+        button(
+            p,
+            "copy-licences".into(),
+            "Copy licences",
+            |_: &mut Model, tx: &mut Tx| tx.copy(THIRD_PARTY_LICENSES.to_owned()),
+        ),
+    )
 }

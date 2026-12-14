@@ -133,6 +133,12 @@ impl<H: SetupHost + 'static> Session<H> {
         self.refresh().await;
     }
 
+    /// Show the guided steps again from the first one. Finishing them changes nothing else.
+    async fn run_again(&mut self) {
+        self.guide = SetupGuide::new(false);
+        self.refresh().await;
+    }
+
     async fn back(&mut self) {
         self.guide.back();
         self.refresh().await;
@@ -248,6 +254,9 @@ pub async fn serve<H: SetupHost + 'static>(
                     }
                     Request::Action(SetupAction::Advance) if fix.is_none() => session.advance().await,
                     Request::Action(SetupAction::Back) if fix.is_none() => session.back().await,
+                    Request::Action(SetupAction::RunAgain) if fix.is_none() => {
+                        session.run_again().await
+                    }
                     Request::Action(SetupAction::Fix(id)) if fix.is_none() => {
                         fix = Some(session.start_fix(id));
                     }

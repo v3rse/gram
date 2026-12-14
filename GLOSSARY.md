@@ -26,7 +26,7 @@ _Avoid_: manual mode
 
 ## Always-on
 
-The opt-in trigger mode where gram watches the focused field, checks the text when the user pauses typing, and shows that it found Corrections without changing anything. The user still triggers gram to apply or review them. Off by default.
+The opt-in trigger mode where gram watches the focused field, checks the text when the user pauses typing, and shows that it found Corrections without changing anything. The user still triggers gram to apply or review them. Off by default. Settings → Writing asks **How much help**: **Quiet hints** turns it on and **Only when asked** turns it off.
 
 _Avoid_: live mode, background checking, autocorrect
 
@@ -56,13 +56,13 @@ _Avoid_: locale, UI language, app language
 
 ## Dictionary
 
-The user's own list of words that gram treats as correct and never changes. Its words are **Protected text**.
+The user's own list of words that gram treats as correct and never changes. Its words are **Protected text**. Settings calls its section **Personal Dictionary**.
 
 _Avoid_: word list, custom words, vocabulary
 
 ## Blocklist
 
-The apps gram never reads, whether the user triggers it or **Always-on** is enabled. Password fields are never read in any app, whether or not the app is listed.
+The apps gram never reads, whether the user triggers it or **Always-on** is enabled. Password fields are never read in any app, whether or not the app is listed. Settings shows it in Privacy & Apps as **Pause gram in an app**.
 
 _Avoid_: denylist, excluded apps, ignore list
 
