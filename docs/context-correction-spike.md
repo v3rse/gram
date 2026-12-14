@@ -161,7 +161,8 @@ so compare the rows with each other. Do not read them as times on a quiet machin
 | Extra files | none | 10.9 MB | 57.7 MB model and 3.4 MB tokenizer |
 
 B met the 1 s limit in every round. C met it in three of four. The load rose to 19
-during the slow round, so repeat the test on a quiet machine before relying on C.
+during the slow round, so repeat the test on a quiet machine before relying on C. One
+later run at a load of 4 to 9 gave p50 / p95 of 249 / 355 ms for B and 507 / 700 ms for C.
 
 ## How the engine works
 
