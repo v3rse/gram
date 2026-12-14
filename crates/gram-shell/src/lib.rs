@@ -980,7 +980,7 @@ impl Visual {
                 self.review_click.moved |= drag.dx.abs() > 4.0 || drag.dy.abs() > 4.0;
                 let down_matches = self.review_click.down_frame.take() == Some(frame);
                 let inside = drag.x >= 0.0 && drag.x <= drag.w && drag.y >= 0.0 && drag.y <= drag.h;
-                let expect_press = inside && !drag.cancelled() && !self.review_click.moved;
+                let expect_press = !drag.cancelled() && !self.review_click.moved;
                 let mut fired = false;
                 if !drag.cancelled()
                     && inside
@@ -991,7 +991,7 @@ impl Visual {
                     tx.instant();
                     fired = true;
                 }
-                self.review_click.up_handled = expect_press.then_some(fired);
+                self.review_click.up_handled = expect_press.then_some(fired || !down_matches);
             }
         }
     }
@@ -1002,10 +1002,12 @@ impl Visual {
         action: ReviewAction,
         tx: &mut Tx,
     ) {
-        if self.review_click.up_handled.take().is_some() {
+        let up = self.review_click.up_handled.take();
+        if up == Some(true) {
             return;
         }
         if self.trigger_review_action(frame, action) {
+            self.review_click.run_answered |= up.is_some();
             tx.instant();
         }
     }
@@ -3390,7 +3392,10 @@ mod tests {
         assert_eq!(caught.rect.height, REVIEW_CARD_HEIGHT);
         assert_eq!(caught.accept_key, platform::format_key_hint("Enter"));
         assert_eq!(caught.skip_key, platform::format_key_hint("Shift+Enter"));
-        assert_eq!(caught.stop_key.as_deref(), Some("Esc"));
+        assert_eq!(
+            caught.stop_key.as_deref(),
+            Some(platform::format_key_hint("Esc").as_str())
+        );
 
         let fallback = ReviewFace::new(
             "Review 1/2".into(),
@@ -3734,6 +3739,80 @@ mod tests {
             sent.lock().unwrap().len(),
             3,
             "releasing a press started on an earlier card must not answer the swapped card"
+        );
+
+        // 4. Edge-pixel clicks (0.4 px inside the unscaled left edge, held across 6 frames while
+        //    press_scale shrinks the hit box) still fire on a single deliberate click, ignore a
+        //    fast double click across a card swap, and ignore a press-and-swap release.
+        let skip_rect = rt.hit_regions()[1];
+        let edge_x = skip_rect[0] + 0.4;
+        let edge_y = (skip_rect[1] + skip_rect[3]) / 2.0;
+
+        let face6 = make_face(0);
+        let face7 = make_face(1);
+        let face8 = make_face(0);
+        let face9 = make_face(1);
+        rt.update(|visual, _| {
+            visual.show(None, Mode::Review(Box::new(face6.clone())));
+            visual.last_drawn = Some(face6.frame);
+        });
+        rt.frame(0.60);
+        rt.pointer_down(edge_x, edge_y);
+        for _ in 0..6 {
+            rt.frame(1.0 / 60.0);
+        }
+        rt.pointer_up(edge_x, edge_y);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(
+            sent.lock().unwrap().as_slice(),
+            &[
+                (face1.frame, ReviewAction::Skip),
+                (face2.frame, ReviewAction::Skip),
+                (face3.frame, ReviewAction::Accept),
+                (face6.frame, ReviewAction::Skip),
+            ],
+            "single edge click held across press_scale animation must still fire"
+        );
+
+        rt.update(|visual, _| {
+            visual.show(None, Mode::Review(Box::new(face7.clone())));
+            visual.last_drawn = Some(face7.frame);
+        });
+        rt.frame(0.05);
+        rt.pointer_down(edge_x, edge_y);
+        for _ in 0..6 {
+            rt.frame(1.0 / 60.0);
+        }
+        rt.pointer_up(edge_x, edge_y);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(
+            sent.lock().unwrap().len(),
+            4,
+            "edge double click across card swap must not answer card 2"
+        );
+
+        rt.update(|visual, _| {
+            visual.show(None, Mode::Review(Box::new(face8.clone())));
+            visual.last_drawn = Some(face8.frame);
+        });
+        rt.frame(0.60);
+        rt.pointer_down(edge_x, edge_y);
+        for _ in 0..3 {
+            rt.frame(1.0 / 60.0);
+        }
+        rt.update(|visual, _| {
+            visual.show(None, Mode::Review(Box::new(face9.clone())));
+            visual.last_drawn = Some(face9.frame);
+        });
+        for _ in 0..3 {
+            rt.frame(1.0 / 60.0);
+        }
+        rt.pointer_up(edge_x, edge_y);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(
+            sent.lock().unwrap().len(),
+            4,
+            "edge release after card swap must not answer swapped card"
         );
     }
 
