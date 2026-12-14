@@ -18,17 +18,32 @@ from PIL import Image, ImageDraw
 HERE = Path(__file__).resolve().parent
 JUDGE = HERE / 'judge-surfaces.py'
 STATES = ('busy', 'streaming', 'ready', 'error', 'applied', 'review')
+MODES = ('animated', 'reduced-motion', 'high-contrast')
+BACKDROPS = ('white', 'black', 'busy')
 
 
-def draw_set(out, disc=True, cover_line=False, drop=None):
+def make_backdrop(backdrop):
+    if backdrop != 'busy':
+        return Image.new('RGB', (520, 320), backdrop)
+    image = Image.new('RGB', (520, 320))
+    draw = ImageDraw.Draw(image)
+    for x in range(520):
+        color = (250 - x // 5, 170 + (x % 60), 140 + x // 5)
+        draw.line([(x, 0), (x, 319)], fill=color)
+    return image
+
+
+def draw_set(out, disc=True, cover_line=False, drop=None, low_contrast=None,
+             cut_alpha=0.0, hc_shadow=False, seam=False):
     """One screenshot per mode, backdrop and state, like check-surfaces.sh saves them."""
-    for mode in ('animated', 'reduced-motion'):
-        for backdrop in ('white', 'black'):
-            ink = '#000' if backdrop == 'white' else '#fff'
+    for mode in MODES:
+        for backdrop in BACKDROPS:
+            base = make_backdrop(backdrop)
+            base.save(Path(out) / f'{mode}-{backdrop}-0-idle.png')
             for step, state in enumerate(STATES, start=1):
                 if drop == (mode, backdrop, state):
                     continue
-                image = Image.new('RGB', (520, 320), backdrop)
+                image = base.copy()
                 draw = ImageDraw.Draw(image)
                 if state == 'busy':
                     if disc and backdrop == 'white':
@@ -36,9 +51,45 @@ def draw_set(out, disc=True, cover_line=False, drop=None):
                     draw.rectangle((436, 97, 439, 112), fill='#909090' if backdrop == 'white' else '#a0a0a0')
                     draw.rectangle((430, 103, 445, 106), fill='#909090' if backdrop == 'white' else '#a0a0a0')
                 else:
-                    top = 70 if cover_line else 94
-                    draw.rounded_rectangle((80, top, 459, 183), 8, outline=ink, fill=backdrop)
-                    draw.text((96, 110), 'teh -> The', fill=ink)
+                    fg = '#555c68' if low_contrast == (mode, backdrop, state) else '#f5f8ff'
+                    bg = '#11151d' if mode == 'high-contrast' else '#1a202c'
+                    outline = '#ffffff' if mode == 'high-contrast' else '#6c7688'
+                    shift = -24 if cover_line else 0
+                    if state == 'ready':
+                        draw.rounded_rectangle((302, 94 + shift, 448, 116 + shift), 11, fill=bg, outline=outline)
+                        draw.text((328, 98), '2 to fix', fill=fg)
+                    elif state == 'error':
+                        draw.rounded_rectangle((135, 94 + shift, 448, 116 + shift), 11, fill=bg, outline=outline)
+                        draw.text((162, 98), 'Error retry', fill=fg)
+                    elif state == 'applied':
+                        draw.rounded_rectangle((248, 96 + shift, 422, 117 + shift), 11, fill=bg, outline=outline)
+                        draw.text((262, 100), '2 fixed', fill=fg)
+                        if seam and backdrop == 'white':
+                            draw.rectangle((260, 119, 410, 120), fill='#808080')
+                        draw.rounded_rectangle((80, 122, 460, 186), 10, fill=bg, outline=outline)
+                        draw.text((92, 134), 'teh -> The', fill=fg)
+                        draw.text((92, 158), 'recieve -> receive', fill=fg)
+                    elif state == 'review':
+                        draw.rounded_rectangle((66, 94 + shift, 460, 208 + shift), 10, fill=bg, outline=outline)
+                        draw.text((80, 102), 'Review 1/2', fill=fg)
+                        draw.text((80, 124), 'teh -> The', fill=fg)
+                        draw.text((80, 150), 'teh dog', fill=fg)
+                        draw.text((80, 188), 'Enter accept', fill=fg)
+                    elif state == 'streaming':
+                        draw.rounded_rectangle((66, 94 + shift, 460, 260 + shift), 10, fill=bg, outline=outline)
+                        draw.rounded_rectangle((78, 102, 194, 124), 11, fill='#b3c7e6')
+                        draw.text((100, 106), 'Concise', fill='#11151d')
+                        draw.rounded_rectangle((202, 102, 316, 124), 11, fill='#283040')
+                        draw.text((224, 106), 'Friendly', fill=fg)
+                        draw.rounded_rectangle((322, 102, 436, 124), 11, fill='#283040')
+                        draw.text((344, 106), 'Formal', fill=fg)
+                        draw.text((80, 136), 'A shorter sentence is', fill=fg)
+                        draw.text((80, 240), 'Tab next Tone', fill=fg)
+                    if cut_alpha > 0.0 and backdrop == 'white' and state in ('ready', 'review'):
+                        v = max(0, int(round(255 * (1.0 - cut_alpha))))
+                        draw.line([(310, 93), (420, 93)], fill=(v, v, v))
+                    if hc_shadow and mode == 'high-contrast' and state == 'review':
+                        draw.rectangle((66, 210, 460, 218), fill='#909090')
                 image.save(Path(out) / f'{mode}-{backdrop}-{step}-{state}.png')
 
 
@@ -137,6 +188,35 @@ class JudgeTest(unittest.TestCase):
         code, out = self.run_judge(self.dir, fake_judge(self.dir, 'echo PASS'))
         self.assertEqual(code, 1, out)
         self.assertIn('no longer fails', out)
+
+    def test_low_text_contrast_on_busy_fails_without_a_judge(self):
+        for target in (('animated', 'busy', 'review'), ('high-contrast', 'busy', 'ready')):
+            with tempfile.TemporaryDirectory() as tmp:
+                draw_set(tmp, disc=False, low_contrast=target)
+                code, out = self.run_judge(tmp, known=False)
+                self.assertEqual(code, 1, out)
+                self.assertIn('FAIL text-contrast on busy', out)
+
+    def test_field_cut_alpha_over_two_percent_fails_without_a_judge(self):
+        draw_set(self.dir, disc=False, cut_alpha=0.05)
+        code, out = self.run_judge(self.dir, known=False)
+        self.assertEqual(code, 1, out)
+        self.assertIn('FAIL covers-line on white', out)
+        self.assertIn('> 2%', out)
+
+    def test_high_contrast_outer_shadow_fails_without_a_judge(self):
+        draw_set(self.dir, disc=False, hc_shadow=True)
+        code, out = self.run_judge(self.dir, known=False)
+        self.assertEqual(code, 1, out)
+        self.assertIn('FAIL glass', out)
+        self.assertIn('high-contrast', out)
+
+    def test_dark_seam_above_change_card_fails_without_a_judge(self):
+        draw_set(self.dir, disc=False, seam=True)
+        code, out = self.run_judge(self.dir, known=False)
+        self.assertEqual(code, 1, out)
+        self.assertIn('FAIL glass on white', out)
+        self.assertIn('dark seam', out)
 
 
 if __name__ == '__main__':
