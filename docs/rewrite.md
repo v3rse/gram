@@ -68,7 +68,7 @@ there, under that provider's terms. A live Rewrite through the running OpenCode
 took 3.4 s (`cargo run -p gram --example gram38_live opencode`).
 
 The daemon reads the settings at the start of each Rewrite request. A key
-placed in the TOML file has no effect. Set the key in Settings → Rewrite, or
+placed in the TOML file has no effect. Set the key in Settings → Advanced, or
 with `GRAM_<PROVIDER>_API_KEY` in the daemon's environment. The environment
 variable wins and Settings shows it as read-only. A key entered in Settings is
 stored in the system keyring (Secret Service on Linux; login Keychain generic
@@ -123,7 +123,7 @@ go back to the app, even if the daemon hangs.
 **First Rewrite.** If the model is not on disk, the card asks: "Download Qwen3.5-0.8B (about
 570 MB) to rewrite on this computer?" Enter downloads and Esc cancels. Only Enter and Esc act on
 this card (Tab does nothing), and Enter counts only after the card is on screen. The card says
-to choose another Provider in Settings → Rewrite. With another Provider chosen, gram never
+to choose another Provider in Settings → Advanced. With another Provider chosen, gram never
 asks and never downloads.
 
 **Download.** `crates/gram/src/provider/local/assets.rs` resolves runtime pins per target triple.
@@ -132,8 +132,8 @@ bytes) from Hugging Face and the pinned llama.cpp b12867 Vulkan release archive 
 bytes) from GitHub (about 570 MB total). On `aarch64-apple-darwin`, gram fetches the same GGUF and
 the [pinned llama.cpp b12867 macOS arm64 archive](correction-assets.md#release-inputs)
 (16,968,447 bytes, about 549 MB total with the model). Targets without a pin
-offer no download. You can start the download from **Settings → Rewrite**
-(or **Settings → General** when **Local LLM** is selected) or by pressing Enter on the first
+offer no download. You can start the download from **Settings → Advanced**
+(under **Rewrite provider**, or under **Correction engine** when the local AI model is selected) or by pressing Enter on the first
 Rewrite card. Each file is written to a temporary file and checked against its size and SHA-256
 before it is moved into place, and the archive is unpacked only after its check. A mismatch shows
 "Model download failed its SHA-256 check" and discards the file.
@@ -175,7 +175,7 @@ most; a Rewrite copies less and gains less. See
 - **At login.** Once the model is downloaded, the daemon loads it as it starts, so the first
   Rewrite does not wait for the load.
 - **Idle.** After 15 minutes with no Rewrite the server stops and its memory is freed. The next
-  Rewrite starts it again (about 3 s). Change the time in Settings → Rewrite, or with
+  Rewrite starts it again (about 3 s). Change the time in Settings → Advanced, or with
   `idle_minutes` under `[rewrite]`; `0` keeps it loaded. The same page shows whether the
   model is on disk and how large it is, and can delete it.
 - **Crash.** If `llama-server` dies, the Rewrite in flight shows "Rewrite provider unavailable".

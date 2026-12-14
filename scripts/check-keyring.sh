@@ -338,11 +338,12 @@ start_daemon() {
     gdbus wait --session --timeout=45 org.gram.Gram || fail 'gram daemon did not register org.gram.Gram.'
 }
 
+# The Rewrite Provider and its key are in Settings → Advanced.
 open_rewrite_settings() {
     "$gram" settings
     wait_until 'Settings window to open' class_are gram 1
     wait_until 'Settings first paint' window_painted
-    click_gram_node 'page tab' Rewrite
+    click_gram_node 'page tab' Advanced
     wait_gram_node 'radio button' OpenAI
 }
 

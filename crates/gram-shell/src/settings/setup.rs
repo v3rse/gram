@@ -1,4 +1,4 @@
-//! The Setup wizard and live status view.
+//! The setup wizard and live status view, in Settings → Help & Troubleshooting.
 //!
 //! First run walks one step at a time with plain-English explanations, a progress bar,
 //! and an optional "Technical details" toggle for exact flags and paths. Once completed,
@@ -8,7 +8,7 @@ use gram_core::{
     Trigger,
     setup::{StepReport, StepState},
 };
-use rune::{El, ScrollSpec, TextStyle, col, el, row, text, text_input};
+use rune::{El, TextStyle, col, el, row, text, text_input};
 
 use super::{
     DESCRIPTION, ITEM_TITLE, Model, Palette, SettingsInfo, SetupAction, UI, button, primary_button,
@@ -26,14 +26,7 @@ fn is_unsupported_platform(step: &StepReport) -> bool {
 
 pub(super) fn page(model: &Model, p: Palette) -> El {
     let view = &model.info.setup;
-    let mut column = col()
-        .key("setup")
-        .gap(16.0)
-        .grow(1.0)
-        .min_h(0.0)
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        });
+    let mut column = col().key("setup").gap(16.0);
     if !model.info.setup_changes.is_empty() {
         column = column.child(setup_changes(model, p));
     }
