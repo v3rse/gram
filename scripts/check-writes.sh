@@ -344,11 +344,11 @@ run_fixture() {
 keys() { wtype -k Shift_L -s 150 "$@"; sleep 0.5; }
 ctrl_z() { keys -M ctrl -k z -m ctrl; }
 
-# run_undo <qt5|qt6> <line|rich|plain> <text> <reply> <fixed>: the app's own Ctrl+Z after gram
+# run_undo <qt5|qt6> <line|rich|plain> <replace|delete> <text> <reply> <fixed>: the app's own Ctrl+Z after gram
 # wrote <fixed> over <text>. Qt's accessibility bridge sets a line edit's whole text, which
 # drops its undo history; the text edits change theirs through a cursor, which keeps it.
 run_undo() {
-    local qt=$1 kind=$2 text=$3 reply=$4 fixed=$5 label=$1-$2-undo-${4// /-} summary=ok
+    local qt=$1 kind=$2 change=$3 text=$4 reply=$5 fixed=$6 label=$1-$2-undo-$3 summary=ok
     local report=$scratch/$label.report
     ps_spawn env GRAM_FIXTURE_REPORT="$report" QT_QPA_PLATFORM=wayland "$scratch/$qt" \
         undo "$kind" "$text" >"$scratch/$label.log" 2>&1
@@ -381,7 +381,7 @@ run_undo() {
             [[ $(now) == "${fixed}z" ]] || summary="Ctrl+Z changed a line edit: $(now)"
         else
             # A replacement is two undo steps (remove, insert); a deletion is one.
-            if [[ ${#fixed} -ge ${#text} ]]; then
+            if [[ $change == replace ]]; then
                 [[ -z $(now) ]] || summary="first Ctrl+Z gave: $(now)"
                 ctrl_z
             fi
@@ -416,9 +416,9 @@ run_fixture quick-text-area-readonly refused none "${quick[@]}" readonly
 run_fixture quick-password refused none "${quick[@]}" password
 for qt in "${qt_undo[@]}"; do
     for kind in line rich plain; do
-        run_undo "$qt" "$kind" 'We was waiting. Fix teh quick fox.' '2 fixed' \
+        run_undo "$qt" "$kind" replace 'We was waiting. Fix teh quick fox.' '2 fixed' \
             'We were waiting. Fix the quick fox.'
-        run_undo "$qt" "$kind" 'We saw the the fox.' '1 fixed' 'We saw the fox.'
+        run_undo "$qt" "$kind" delete 'We saw the the fox.' '1 fixed' 'We saw the fox.'
     done
 done
 

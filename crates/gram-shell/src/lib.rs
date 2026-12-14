@@ -1722,9 +1722,10 @@ fn review_card(
         face.stop_key.as_deref(),
         actions_w,
     );
+    // Room for a stacked button; a one-line button stays where a 26 px row would put it.
     let actions = row()
-        .absolute(x, y)
-        .size(actions_w, 26.0)
+        .absolute(x, y - 2.0)
+        .size(actions_w, 30.0)
         .items_center()
         .gap(6.0)
         .child(review_button(
@@ -1843,7 +1844,9 @@ fn fit_review_shortcuts<'a>(
     const BASE_ROW_W: f32 = 180.0;
     const KEY_GAP: f32 = 6.0;
     const MIN_KEY_W: f32 = 18.0;
-    // The width of the word "Close".
+    // The widths of the button labels.
+    const ACCEPT_W: f32 = 41.0;
+    const SKIP_W: f32 = 23.0;
     const CLOSE_W: f32 = 33.0;
 
     let key_est = |s: &str| s.chars().count() as f32 * 5.5 + 2.0;
@@ -1911,12 +1914,17 @@ fn fit_review_shortcuts<'a>(
     let without_stop =
         || layout_for([Some(accept), Some(skip), None]).unwrap_or([None, None, None]);
     // Where gram cannot catch keys, Close's shortcut is a chord like the other two. Three do not
-    // fit on one line, and a cut chord names no key, so it goes under "Close" instead.
+    // fit on one line, and a cut chord names no key, so it goes under "Close". Longer chords,
+    // such as macOS's, or a narrower card put all three under their labels.
     if let Some(stop) = stop.filter(|stop| key_est(stop) > CLOSE_W) {
+        let line = actions_w - BASE_ROW_W;
         let beside = key_est(accept) + key_est(skip);
-        if beside + key_est(stop) > actions_w - BASE_ROW_W - 3.0 * KEY_GAP {
-            // Under "Close", only the part wider than the word takes room on the line.
-            if beside + key_est(stop) - CLOSE_W > actions_w - BASE_ROW_W - 2.0 * KEY_GAP {
+        if beside + key_est(stop) > line - 3.0 * KEY_GAP {
+            // Under a label, only the part wider than the label takes room on the line.
+            let wider = |key: &str, label: f32| (key_est(key) - label).max(0.0);
+            let close_only = beside + wider(stop, CLOSE_W) <= line - 2.0 * KEY_GAP;
+            let all = wider(accept, ACCEPT_W) + wider(skip, SKIP_W) + wider(stop, CLOSE_W);
+            if !close_only && all > line {
                 return without_stop();
             }
             let whole = |text, under| {
@@ -1926,7 +1934,11 @@ fn fit_review_shortcuts<'a>(
                     under,
                 })
             };
-            return [whole(accept, false), whole(skip, false), whole(stop, true)];
+            return [
+                whole(accept, !close_only),
+                whole(skip, !close_only),
+                whole(stop, true),
+            ];
         }
     }
 
@@ -1954,7 +1966,7 @@ fn review_button(
         .label(label)
         .focusable(false)
         .preserve_focus_on_press(true)
-        .h(26.0)
+        .h(if under { 30.0 } else { 26.0 })
         .px(if primary { 10.0 } else { 8.0 })
         .radius(7.0)
         .items_center()
@@ -3977,12 +3989,29 @@ mod tests {
                 ["Super+.", "Super+Shift+.", "Super+Alt+."].map(|key| Some(key.to_owned()))
             );
         }
-        // No room even so: Close's shortcut goes, and Accept and Skip keep theirs.
-        let keys = fit_review_shortcuts("Super+.", "Super+Shift+.", Some("Super+Alt+."), 310.0);
+        // No room even with every shortcut under its label: Close's goes, and Accept and
+        // Skip keep theirs.
+        let keys = fit_review_shortcuts(
+            "Super+.",
+            "Super+Shift+.",
+            Some("Super+Ctrl+Alt+Shift+PageDown"),
+            340.0,
+        );
         assert_eq!(
             keys.map(whole),
             [Some("Super+.".into()), Some("Super+Shift+.".into()), None]
         );
+        // macOS's default chords are longer, and so is a chord the user chose: all three go
+        // under their labels, and none is cut.
+        let mac = ["Ctrl+Alt+.", "Ctrl+Alt+Shift+.", "Ctrl+Alt+,"]
+            .map(|chord| platform::format_key_hint_for(chord, true));
+        let narrow = ["Super+.", "Super+Shift+.", "Super+Alt+."].map(String::from);
+        for (labels, actions_w) in [(&mac, 340.0), (&mac, 360.0), (&narrow, 310.0)] {
+            let [accept, skip, stop] = labels;
+            let keys = fit_review_shortcuts(accept, skip, Some(stop), actions_w);
+            assert_eq!(keys.map(|key| key.is_some_and(|key| key.under)), [true; 3]);
+            assert_eq!(keys.map(whole), labels.clone().map(Some));
+        }
         // `Esc` is as short as the word above it: nothing changes where keys are caught.
         let keys = fit_review_shortcuts("Enter", "Shift+Enter", Some("Esc"), 290.0);
         assert!(!keys[2].expect("Esc is shown").under);

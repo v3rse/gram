@@ -589,6 +589,8 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                         EventCode::Trigger,
                         Field::result(Outcome::Started),
                     );
+                    // A run of Rewrite presses ends at any other request.
+                    rewrite_held_until = None;
                     let previous = active.take();
                     let indicator = always_on.cancel();
                     if matches!(trigger, Trigger::Fix | Trigger::Review | Trigger::Rewrite) {

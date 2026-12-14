@@ -793,6 +793,25 @@ fn the_other_shortcuts_work_at_once_after_the_rewrite_shortcut_closed_review() {
 }
 
 #[test]
+fn another_shortcut_ends_the_hold_on_the_rewrite_shortcut() {
+    session_on(no_catch(), three(), |ctl| {
+        ctl.trigger(Trigger::Review);
+        ctl.draw();
+        ctl.trigger(Trigger::Rewrite);
+        // A new Review within the interval, then focus moves and Rewrite is pressed.
+        ctl.trigger(Trigger::Review);
+        ctl.draw();
+        let mut next = field(TEXT);
+        next.can_catch_keys = false;
+        ctl.adapter.set_focused_field(Some(next));
+        let before = ctl.surfaces.lock().unwrap().len();
+        ctl.trigger(Trigger::Rewrite);
+        let after = ctl.surfaces.lock().unwrap()[before..].to_vec();
+        assert!(after.len() > 1, "the Rewrite was held: {after:?}");
+    });
+}
+
+#[test]
 fn a_rewrite_press_at_the_lease_deadline_is_a_fresh_rewrite_not_an_answer() {
     let surfaces = session_on(no_catch(), three(), |ctl| {
         ctl.trigger(Trigger::Review);

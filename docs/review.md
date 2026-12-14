@@ -7,7 +7,7 @@ Start it with the Review shortcut (`Super+Shift+.` by default, see [config.md](c
 ## What the user sees
 
 * The card header reads "Review · i/N", with the status orb on the card's corner.
-* The card shows `from → to`, a line of context, one dot per step, and clickable **Accept**, **Skip**, and **Close** buttons, with their shortcuts beside them. The dots are green for accepted, dim for skipped and warm for the current step.
+* The card shows `from → to`, a line of context, one dot per step, and clickable **Accept**, **Skip**, and **Close** buttons, each with its shortcut beside or under its label. The dots are green for accepted, dim for skipped and warm for the current step.
 * Review needs the card. If the field has no room for it, or gram cannot place the field, Review shows "No room for the Review card" and the keys stay with the app.
 
 ## Keys
@@ -21,13 +21,13 @@ Start it with the Review shortcut (`Super+Shift+.` by default, see [config.md](c
 | | The Review shortcut (`Super+Shift+.` by default) | Skip. |
 | | The Rewrite shortcut (`Super+Alt+.` by default) | Close. What was accepted stays and nothing else changes. No Rewrite starts. The card shows all three keys. |
 
-Where gram cannot catch keys, `Esc` goes to the app, so the Rewrite shortcut closes Review instead. The **Close** button shows it only if the system uses it. If the shortcut is not set up, the button shows none; click it. The app's own `Ctrl+Z` may not undo an accepted change there, see [linux-writes.md](linux-writes.md#the-apps-own-undo-in-qt).
+Where gram cannot catch keys, `Esc` goes to the app, so the Rewrite shortcut closes Review instead. The **Close** button shows it only if the system uses it. If the shortcut is not set up, the button shows none; click it. When the three shortcuts do not fit on one line, Close's goes under its label. Longer shortcuts, such as the macOS defaults, or a narrow card put all three under their labels. The app's own `Ctrl+Z` may not undo an accepted change there, see [linux-writes.md](linux-writes.md#the-apps-own-undo-in-qt).
 
-The Rewrite shortcut closes only a card that is on screen. A press before the card is drawn, such as one made while an accepted change is being written, does nothing. After the press that closes Review, gram ignores more Rewrite presses until none has come for 500 ms, so a double press does not start a Rewrite.
+The Rewrite shortcut closes only a card that is on screen. A press before the card is drawn, such as one made while an accepted change is being written, does nothing. After the press that closes Review, gram ignores more Rewrite presses until none has come for 500 ms, so a double press does not start a Rewrite. Another gram shortcut ends that wait at once.
 
 Review ends by itself after a minute of no answer, or when focus leaves the field.
 
-The core asks the platform whether keys can be caught in this field (`can_catch_keys`) and then arms them. If arming fails, Review uses the trigger keys. The card buttons show the keys that work, truncating long custom shortcuts or dropping shortcuts only if a narrow card leaves no room.
+The core asks the platform whether keys can be caught in this field (`can_catch_keys`) and then arms them. If arming fails, Review uses the trigger keys. The card buttons show the keys that work, truncating long custom shortcuts or dropping shortcuts only if the card has no room for them.
 
 Other presses of the trigger keys follow the usual rule: where keys are caught, the Fix shortcut starts a Fix, the Review shortcut starts Review again and the Rewrite shortcut starts a Rewrite, and each cancels the Review that is open.
 
