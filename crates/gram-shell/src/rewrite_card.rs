@@ -1,7 +1,7 @@
 use gram_core::{CardKind, RewriteCard, Tone, platform::ScreenRect};
 use rune::{El, TextStyle, row, text};
 
-use super::{GlassSpec, blue, glass_plate, muted_ink, rgb};
+use super::{GlassSpec, blue, glass_plate, muted_ink, primary_ink, rgb};
 
 const INSET: f32 = 12.0;
 const ROW_HEIGHT: f32 = 18.0;
@@ -12,15 +12,16 @@ pub(super) fn view(
     streaming: bool,
     above: bool,
     has_orb: bool,
+    high_contrast: bool,
 ) -> El {
     let (width, height) = (rect.width as f32, rect.height as f32);
     let content_width = width - 2.0 * INSET;
     if card.kind != CardKind::Preview {
-        return consent_view(rect, card, above, has_orb);
+        return consent_view(rect, card, above, has_orb, high_contrast);
     }
     let chip_width = (content_width - 8.0) / 3.0;
-    let light = rgb(250, 245, 235, 1.0);
-    let muted = muted_ink();
+    let light = primary_ink(high_contrast);
+    let muted = muted_ink(high_contrast);
 
     let tones = row()
         .absolute(INSET, 8.0)
@@ -32,11 +33,17 @@ pub(super) fn view(
                 .radius(11.0)
                 .items_center()
                 .justify_center();
-            let chip = if selected {
-                chip.fill(blue())
-            } else {
-                chip.fill(rgb(255, 255, 255, 0.08))
-                    .border(1.0, rgb(255, 255, 255, 0.14))
+            let chip = match (selected, high_contrast) {
+                (true, true) => chip
+                    .fill(rgb(219, 236, 255, 1.0))
+                    .border(1.0, rgb(255, 255, 255, 1.0)),
+                (true, false) => chip.fill(blue()),
+                (false, true) => chip
+                    .fill(rgb(25, 31, 43, 1.0))
+                    .border(1.5, rgb(255, 255, 255, 0.90)),
+                (false, false) => chip
+                    .fill(rgb(255, 255, 255, 0.08))
+                    .border(1.0, rgb(255, 255, 255, 0.14)),
             };
             chip.child(
                 text(tone.label())
@@ -72,6 +79,7 @@ pub(super) fn view(
             above,
             cast_shadow: true,
             orb_glow: has_orb,
+            high_contrast,
         },
     )
     .child(tones)
@@ -94,11 +102,17 @@ pub(super) fn view(
 }
 
 /// The card that asks before a download, then shows how far it has got.
-fn consent_view(rect: ScreenRect, card: &RewriteCard, above: bool, has_orb: bool) -> El {
+fn consent_view(
+    rect: ScreenRect,
+    card: &RewriteCard,
+    above: bool,
+    has_orb: bool,
+    high_contrast: bool,
+) -> El {
     let (width, height) = (rect.width as f32, rect.height as f32);
     let content_width = width - 2.0 * INSET;
-    let light = rgb(250, 245, 235, 1.0);
-    let muted = muted_ink();
+    let light = primary_ink(high_contrast);
+    let muted = muted_ink(high_contrast);
     let hint = match (&card.kind, card.catches_keys) {
         (_, false) => "Keys unavailable in this field",
         (CardKind::Downloading(_), true) => "Esc cancel",
@@ -117,6 +131,7 @@ fn consent_view(rect: ScreenRect, card: &RewriteCard, above: bool, has_orb: bool
             above,
             cast_shadow: true,
             orb_glow: has_orb,
+            high_contrast,
         },
     )
     .children(card.text.split('\n').enumerate().map(|(index, line)| {
@@ -126,17 +141,17 @@ fn consent_view(rect: ScreenRect, card: &RewriteCard, above: bool, has_orb: bool
             .color(light)
     }))
     .children(progress.map(|fraction| {
-        rune::el()
+        let track = rune::el()
             .absolute(INSET, height - 26.0)
             .size(content_width, 3.0)
             .radius(1.5)
-            .fill(rgb(255, 255, 255, 0.14))
-            .child(
-                rune::el()
-                    .size(content_width * fraction.clamp(0.0, 1.0), 3.0)
-                    .radius(1.5)
-                    .fill(blue()),
-            )
+            .fill(rgb(255, 255, 255, if high_contrast { 0.35 } else { 0.14 }));
+        track.child(
+            rune::el()
+                .size(content_width * fraction.clamp(0.0, 1.0), 3.0)
+                .radius(1.5)
+                .fill(blue()),
+        )
     }))
     .child(
         text(hint)

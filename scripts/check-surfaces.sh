@@ -65,7 +65,7 @@ def capture():
     return Image.open(io.BytesIO(png)).convert('RGB')
 
 
-def visible(frame, backdrop, state):
+def visible(frame, backdrop, state, high_contrast=False):
     contrast = ImageChops.difference(frame, backdrop)
     bounds = contrast.point(lambda n: 255 if n >= 12 else 0).getbbox()
     if state == 'idle':
@@ -73,7 +73,7 @@ def visible(frame, backdrop, state):
     expected = expected_bounds[state]
     if bounds is None:
         return False
-    if state == 'busy':
+    if state == 'busy' or high_contrast:
         if any(abs(actual - wanted) > 4 for actual, wanted in zip(bounds, expected)):
             return False
     else:
@@ -94,9 +94,12 @@ def visible(frame, backdrop, state):
     return True
 
 
-def check_fixture(mode, reduced):
+def check_fixture(mode, reduced, high_contrast):
+    env = dict(os.environ,
+               GRAM_REDUCED_MOTION=str(int(reduced)),
+               GRAM_HIGH_CONTRAST=str(int(high_contrast)))
     with subprocess.Popen([fixture, 'fixtures-step'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                          env=dict(os.environ, GRAM_REDUCED_MOTION=str(int(reduced)))) as demo:
+                          env=env) as demo:
         try:
             for color in ('white', 'black', 'busy'):
                 backdrop = Image.new('RGB', (520, 320), color) if color in ('white', 'black') else None
@@ -122,7 +125,7 @@ def check_fixture(mode, reduced):
                         deadline = time.monotonic() + 10
                         while True:
                             frame = capture()
-                            if visible(frame, backdrop, state) or time.monotonic() >= deadline:
+                            if visible(frame, backdrop, state, high_contrast) or time.monotonic() >= deadline:
                                 break
                             time.sleep(0.1)
                         # The first matching bounds can still be part of an entrance.
@@ -131,7 +134,7 @@ def check_fixture(mode, reduced):
                             time.sleep(0.6)
                             frame = capture()
                     frame.save(Path(shots) / f'{mode}-{color}-{step}-{state}.png')
-                    if not visible(frame, backdrop, state):
+                    if not visible(frame, backdrop, state, high_contrast):
                         found = ImageChops.difference(frame, backdrop).point(
                             lambda n: 255 if n >= 12 else 0).getbbox()
                         raise RuntimeError(f'{label}: expected pixels missing from the settled frame '
@@ -141,7 +144,7 @@ def check_fixture(mode, reduced):
                         for _ in range(7):
                             time.sleep(0.17)
                             sample = capture()
-                            if not visible(sample, backdrop, state):
+                            if not visible(sample, backdrop, state, high_contrast):
                                 raise RuntimeError(f'{label}: busy orb disappeared during sampling')
                             delta = ImageChops.difference(frame, sample)
                             changed |= any(high >= 4 for _, high in delta.getextrema())
@@ -157,8 +160,12 @@ def check_fixture(mode, reduced):
                 demo.terminate()
 
 
-for mode, reduced in (('animated', False), ('reduced-motion', True)):
-    check_fixture(mode, reduced)
+for mode, reduced, high_contrast in (
+    ('animated', False, False),
+    ('reduced-motion', True, False),
+    ('high-contrast', False, True),
+):
+    check_fixture(mode, reduced, high_contrast)
 PY
 ps_spawn python3 "$scratch/check-surfaces.py" "$3" "$shots"
 wait "$PS_PID"

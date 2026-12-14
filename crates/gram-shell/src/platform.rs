@@ -222,11 +222,37 @@ pub(crate) fn prefers_reduced_motion() -> bool {
 /// `Some(bool)` when `GRAM_REDUCED_MOTION` is set in the environment, `None` otherwise.
 pub(crate) fn reduced_motion_env_override() -> Option<bool> {
     static ENV: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    *ENV.get_or_init(|| parse_env_bool("GRAM_REDUCED_MOTION"))
+}
+
+/// Checks `GRAM_HIGH_CONTRAST` / `RUNE_INCREASE_CONTRAST`, then the OS setting (`NSWorkspace`
+/// on macOS, GTK `HighContrast` theme on Linux).
+pub(crate) fn prefers_high_contrast() -> bool {
+    if let Some(overridden) = high_contrast_env_override() {
+        return overridden;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::increased_contrast()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        linux::gtk_high_contrast()
+    }
+}
+
+/// `Some(bool)` when `GRAM_HIGH_CONTRAST` (or `RUNE_INCREASE_CONTRAST`) is set, `None` otherwise.
+pub(crate) fn high_contrast_env_override() -> Option<bool> {
+    static ENV: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
     *ENV.get_or_init(|| {
-        std::env::var("GRAM_REDUCED_MOTION")
-            .ok()
-            .map(|val| matches!(val.trim(), "1" | "true" | "TRUE" | "yes" | "YES"))
+        parse_env_bool("GRAM_HIGH_CONTRAST").or_else(|| parse_env_bool("RUNE_INCREASE_CONTRAST"))
     })
+}
+
+fn parse_env_bool(name: &str) -> Option<bool> {
+    std::env::var(name)
+        .ok()
+        .map(|val| matches!(val.trim(), "1" | "true" | "TRUE" | "yes" | "YES"))
 }
 
 pub(crate) fn format_chord(chord: &Chord) -> String {
@@ -407,32 +433,42 @@ pub(crate) const CONSENT_DOWNLOAD_HINT: &str = if cfg!(target_os = "macos") {
 mod linux {
     use std::sync::OnceLock;
 
+    fn any_gtk_setting(mut check: impl FnMut(&str, &str) -> bool) -> bool {
+        let Some(home) = std::env::var_os("HOME") else {
+            return false;
+        };
+        let config_dir = std::env::var_os("XDG_CONFIG_HOME")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(home).join(".config"));
+        for sub in ["gtk-4.0/settings.ini", "gtk-3.0/settings.ini"] {
+            if let Ok(content) = std::fs::read_to_string(config_dir.join(sub))
+                && content.lines().any(|line| {
+                    line.trim()
+                        .split_once('=')
+                        .is_some_and(|(key, val)| check(key.trim(), val.trim()))
+                })
+            {
+                return true;
+            }
+        }
+        false
+    }
+
     pub(super) fn gtk_reduced_motion() -> bool {
         static REDUCED: OnceLock<bool> = OnceLock::new();
         *REDUCED.get_or_init(|| {
-            let Some(home) = std::env::var_os("HOME") else {
-                return false;
-            };
-            let config_dir = std::env::var_os("XDG_CONFIG_HOME")
-                .map(std::path::PathBuf::from)
-                .unwrap_or_else(|| std::path::PathBuf::from(home).join(".config"));
-            for sub in ["gtk-4.0/settings.ini", "gtk-3.0/settings.ini"] {
-                if let Ok(content) = std::fs::read_to_string(config_dir.join(sub))
-                    && content.lines().any(|line| {
-                        let trimmed = line.trim();
-                        trimmed
-                            .strip_prefix("gtk-enable-animations")
-                            .and_then(|rest| rest.trim_start().strip_prefix('='))
-                            .is_some_and(|val| {
-                                let val = val.trim();
-                                val == "0" || val.eq_ignore_ascii_case("false")
-                            })
-                    })
-                {
-                    return true;
-                }
-            }
-            false
+            any_gtk_setting(|key, val| {
+                key == "gtk-enable-animations" && (val == "0" || val.eq_ignore_ascii_case("false"))
+            })
+        })
+    }
+
+    pub(super) fn gtk_high_contrast() -> bool {
+        static HIGH_CONTRAST: OnceLock<bool> = OnceLock::new();
+        *HIGH_CONTRAST.get_or_init(|| {
+            any_gtk_setting(|key, val| {
+                key == "gtk-theme-name" && val.to_ascii_lowercase().contains("highcontrast")
+            })
         })
     }
 }
@@ -519,6 +555,21 @@ mod macos {
             let reduced: objc2::runtime::Bool =
                 msg_send![workspace, accessibilityDisplayShouldReduceMotion];
             reduced.as_bool()
+        }
+    }
+
+    /// Reads `[NSWorkspace sharedWorkspace].accessibilityDisplayShouldIncreaseContrast`.
+    pub(super) fn increased_contrast() -> bool {
+        // SAFETY: `NSWorkspace`'s shared instance lives for the process and
+        // `accessibilityDisplayShouldIncreaseContrast` returns an Objective-C `BOOL`.
+        unsafe {
+            let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+            if workspace.is_null() {
+                return false;
+            }
+            let increased: objc2::runtime::Bool =
+                msg_send![workspace, accessibilityDisplayShouldIncreaseContrast];
+            increased.as_bool()
         }
     }
 }
