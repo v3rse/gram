@@ -71,8 +71,20 @@ def visible(frame, backdrop, state):
     if state == 'idle':
         return bounds is None
     expected = expected_bounds[state]
-    if bounds is None or any(abs(actual - wanted) > 4 for actual, wanted in zip(bounds, expected)):
+    if bounds is None:
         return False
+    if state == 'busy':
+        if any(abs(actual - wanted) > 4 for actual, wanted in zip(bounds, expected)):
+            return False
+    else:
+        # Glass surfaces cast a small shadow away from the field (<= 12 px sides, <= 17 px
+        # below, 0 px above). On black the shadow blends in; on white/busy it widens bounds
+        # within those margins without ever crossing onto the typed line (y <= 92).
+        l, t, r, b = bounds
+        el, et, er, eb = expected
+        if not (el - 14 <= l <= el + 4 and et - 2 <= t <= et + 4
+                and er - 4 <= r <= er + 14 and eb - 4 <= b <= eb + 19):
+            return False
     if state in ('ready', 'error'):
         # A capsule fills its middle. Scattered glyphs can have the same outer bounds.
         left, top, right, bottom = expected
