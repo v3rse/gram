@@ -78,6 +78,8 @@ jobs:
           DBUS_SESSION_BUS_ADDRESS="unix:path=$scratch/nobus" \
             XDG_RUNTIME_DIR="$scratch/run" \
             cargo test --workspace --locked
+      - name: Check the disk image retry
+        run: scripts/check-hdiutil-retry.sh
       - name: Sign and verify a fixture release
         run: scripts/check-release-signature.sh target/signature-check
       - name: Check dependencies
@@ -120,7 +122,7 @@ jobs:
           test -f "${dmg[0]}"
           mount_dir="$RUNNER_TEMP/gram-dmg"
           mkdir -p "$mount_dir"
-          hdiutil attach "${dmg[0]}" -nobrowse -readonly -mountpoint "$mount_dir"
+          scripts/hdiutil-retry.sh attach "${dmg[0]}" -nobrowse -readonly -mountpoint "$mount_dir"
           trap 'hdiutil detach "$mount_dir" -quiet || true' EXIT
           codesign --verify --deep --strict --verbose=2 "$mount_dir/gram.app"
           "$mount_dir/gram.app/Contents/MacOS/gram" version
