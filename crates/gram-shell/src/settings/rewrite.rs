@@ -1,47 +1,26 @@
-//! Settings → Rewrite: the Provider, its key, and the local model's files.
+//! The Rewrite Provider, its key, and the local model's files. Settings → Advanced shows them.
 
-use rune::{Color, El, ScrollSpec, Tx, col, el, row, text};
+use rune::{Color, El, Tx, col, el, row, text};
 
 use super::{
     DESCRIPTION, ITEM_TITLE, LocalDownloadState, Model, Palette, RewriteChoice, UI, button,
     download_progress_bar, format_download_progress, pages, primary_button,
 };
 
-pub(super) fn page(model: &Model, p: Palette) -> El {
-    let provider = model.info.rewrite.provider;
-    let mut column = col()
-        .key("rewrite")
-        .gap(16.0)
-        .grow(1.0)
-        .min_h(0.0)
-        .child(providers(model, p));
-    column = match provider {
-        RewriteChoice::Local => column.child(local_model(model, p)).child(idle(model, p)),
-        RewriteChoice::OpenCode => column.child(opencode(p)).child(model_name(model, p)),
-        _ => column
-            .child(endpoint(model, p))
-            .child(model_name(model, p))
-            .child(api_key(model, p)),
-    };
-    column
-        .child(pages::error_line(
-            p,
-            "rewrite-error",
-            model.list_error.as_deref(),
-        ))
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        })
-}
-
-fn providers(model: &Model, p: Palette) -> El {
+pub(super) fn providers(model: &Model, p: Palette, title: &str) -> El {
     let selected = model.info.rewrite.provider;
     col()
         .key("providers")
         .role("radiogroup")
-        .label("Provider")
+        .label(title)
         .gap(2.0)
-        .child(text("Provider").font(ITEM_TITLE).color(p.text))
+        .child(
+            text(title.to_owned())
+                .role("heading")
+                .level(2)
+                .font(ITEM_TITLE)
+                .color(p.text),
+        )
         .children(RewriteChoice::ALL.map(|choice| {
             let on = choice == selected;
             row()
@@ -66,7 +45,7 @@ fn providers(model: &Model, p: Palette) -> El {
         }))
 }
 
-fn local_model(model: &Model, p: Palette) -> El {
+pub(super) fn local_model(model: &Model, p: Palette, title: &str) -> El {
     let view = &model.info.rewrite;
     let present = view.model_installed || view.model_bytes > 0;
     let mut control = row().gap(12.0).items_center();
@@ -172,7 +151,7 @@ fn local_model(model: &Model, p: Palette) -> El {
                     .shrink()
                     .min_w(0.0)
                     .gap(2.0)
-                    .child(text("Local model").font(ITEM_TITLE).color(p.text))
+                    .child(text(title.to_owned()).font(ITEM_TITLE).color(p.text))
                     .child(
                         text("Qwen3.5-0.8B and runtime (~570 MB), runs offline on this computer.")
                             .font(DESCRIPTION)
@@ -192,7 +171,7 @@ fn megabytes(bytes: u64) -> f64 {
     bytes as f64 / 1_000_000.0
 }
 
-fn idle(model: &Model, p: Palette) -> El {
+pub(super) fn idle(model: &Model, p: Palette, title: &str) -> El {
     let current = model.info.rewrite.idle_minutes;
     let shown = if current == 0 {
         "Never".to_owned()
@@ -202,7 +181,7 @@ fn idle(model: &Model, p: Palette) -> El {
     super::setting_row(
         p,
         "idle-unload",
-        "Idle unload",
+        title,
         "How long the local model may sit unused. 0 keeps it loaded.",
         row()
             .gap(8.0)
@@ -220,14 +199,15 @@ fn idle(model: &Model, p: Palette) -> El {
     )
 }
 
-fn opencode(p: Palette) -> El {
+pub(super) fn opencode(p: Palette) -> El {
     text("OpenCode uses the app signed in on this computer. gram does not store a key for it.")
         .key("opencode-note")
         .font(UI)
         .color(p.muted)
+        .wrap()
 }
 
-fn endpoint(model: &Model, p: Palette) -> El {
+pub(super) fn endpoint(model: &Model, p: Palette, title: &str) -> El {
     let current = if model.info.rewrite.endpoint.is_empty() {
         "Default endpoint".to_owned()
     } else {
@@ -236,7 +216,7 @@ fn endpoint(model: &Model, p: Palette) -> El {
     super::setting_row(
         p,
         "endpoint",
-        "Endpoint",
+        title,
         "Leave this empty to use the provider's own address.",
         col()
             .gap(6.0)
@@ -258,7 +238,7 @@ fn endpoint(model: &Model, p: Palette) -> El {
     )
 }
 
-fn model_name(model: &Model, p: Palette) -> El {
+pub(super) fn model_name(model: &Model, p: Palette, title: &str) -> El {
     let opencode = model.info.rewrite.provider == RewriteChoice::OpenCode;
     let current = if !model.info.rewrite.model.is_empty() {
         model.info.rewrite.model.clone()
@@ -275,7 +255,7 @@ fn model_name(model: &Model, p: Palette) -> El {
     super::setting_row(
         p,
         "model-name",
-        "Model",
+        title,
         description,
         col()
             .gap(6.0)
@@ -292,7 +272,7 @@ fn model_name(model: &Model, p: Palette) -> El {
     )
 }
 
-fn api_key(model: &Model, p: Palette) -> El {
+pub(super) fn api_key(model: &Model, p: Palette, title: &str) -> El {
     let view = &model.info.rewrite;
     let mut column = col().key("api-key-block").gap(6.0);
     if view.key_read_only {
@@ -380,7 +360,7 @@ fn api_key(model: &Model, p: Palette) -> El {
     super::setting_row(
         p,
         "api-key-row",
-        "API key",
+        title,
         "gram stores this outside the settings file.",
         column,
     )
