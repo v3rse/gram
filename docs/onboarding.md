@@ -101,7 +101,10 @@ rm -rf "$scratch"
 # 4. Release signature verification fixture
 scripts/check-release-signature.sh target/signature-check
 
-# 5. Dependency & license audit (if cargo-deny is installed)
+# 5. Disk image retry, with a fake hdiutil (no Mac needed)
+scripts/check-hdiutil-retry.sh
+
+# 6. Dependency & license audit (if cargo-deny is installed)
 cargo deny --locked --all-features check
 ```
 
@@ -164,7 +167,7 @@ The bundler renders [`packaging/macos/Info.plist`](../packaging/macos/Info.plist
   2. An existing valid `Apple Development:` certificate in the login keychain.
   3. Otherwise, it generates a 10-year self-signed `gram Dev` Code Signing certificate once in a `0700` temporary directory, imports it into the login keychain (`-T /usr/bin/codesign`), and adds user-domain Code Signing trust (`security add-trusted-cert -r trustRoot -p codeSign`, no `sudo`).
 - On the first run that creates `gram Dev`, macOS shows one standard GUI authorization prompt for user trust settings. Every later rebuild reuses the same certificate fingerprint without prompting. To remove it later, delete `gram Dev` from **Keychain Access → login → My Certificates**.
-- CI builds run `scripts/mac-dev.sh --ad-hoc --dmg` on `macos-15`, verify the mounted `.app` inside the `.dmg` with `codesign --verify --deep --strict`, and upload `gram-macos-dev-bundle` as an unsigned artifact. Do not use `--ad-hoc` for local Accessibility testing.
+- CI builds run `scripts/mac-dev.sh --ad-hoc --dmg` on `macos-15`, verify the mounted `.app` inside the `.dmg` with `codesign --verify --deep --strict`, and upload `gram-macos-dev-bundle` as an unsigned artifact. `hdiutil create`, `verify` and `attach` go through [`scripts/hdiutil-retry.sh`](../scripts/hdiutil-retry.sh), which retries `Resource busy` 3 times, 5 s apart, with a warning on the run for each retry. Any other error fails at once. Do not use `--ad-hoc` for local Accessibility testing.
 
 **Verify bundle launch and grant survival on a Mac:**
 
@@ -336,6 +339,7 @@ Before releasing, a person runs the manual steps on a live Omarchy desktop. Agen
 - **Launcher reset is exact or hands-off:** `gram reset` acts on a launcher only when it is a regular file that matches `<app>.desktop.gram-written` byte for byte and the saved copy named by `.gram-kind` is there. The one exception is a launcher from a released version that kept no record: reset acts on it only when it is byte-identical to that release's output for that app. Otherwise reset keeps everything and prints a notice ([ADR 0004](adr/0004-seamless-reversible-platform-setup.md)). After an app update, you may have to remove `ACCESSIBILITY_ENABLED=1` and `--force-renderer-accessibility` by hand. Do not add logic that unpicks a changed file, and do not change `legacy_overrides` in `desktop.rs`: it repeats released writers byte for byte.
 - **Shortcuts are user settings:** The Fix, Review and Rewrite chords are the platform adapter's `HotkeyPolicy` defaults with the user's `[hotkeys]` over them (`HotkeyPolicy::resolve`). Never hardcode `Super+.` or any other chord in a hint, error, notice, or label a user sees. Use the label the platform reports, or the resolved chord. Keep desktop-specific defaults and reserved chords out of `gram-core`. Test fixtures may use the defaults.
 - **Stub programs in tests:** Write a stub that a test runs with `write_executable` or `copy_executable` from `crates/test-support/executable.rs`, never with `fs::write` or `fs::copy`. Those let a program started by a parallel test inherit the open file, and Linux then refuses to run the stub ("text file busy"). A rename does not fix this.
+- **HTTP stubs in tests:** A stub that answers one request per connection sends `Connection: close`. Without it the client can reuse the connection just as the stub closes it, and the next request fails now and then.
 - **Tray tests need their own process:** `ksni` finds its bus in the environment. Each D-Bus check in `crates/gram/tests/tray.rs` starts a private `dbus-daemon` and runs in a child process that knows only that bus. The ignored `*_child` tests are those children and do nothing when run by hand.
 - **Live config reload:** The daemon watches `~/.config/gram/config.toml` and applies edits without a restart ([`docs/config.md`](config.md)). The file events are inotify on Linux and FSEvents on macOS (`crates/gram/src/host/watch.rs`). The macOS watcher can only be run on a Mac or on the `macos-15` CI job.
 - **macOS adapter:** `gram-macos` implements Focus, app identity, secure-field detection, UTF-16 offsets, Accessibility text access, guarded replace, field geometry and work areas, the notice anchor, the `AXObserver` focus watch, Undo capture, Keychain/file secrets and login items. Rune registers the global shortcuts. `gram daemon` starts on macOS, serves `trigger`/`settings`/`mute` over the control socket, and shuts down on `SIGTERM`, `SIGINT`, or **Quit gram**. Finder opens Settings on Help & Troubleshooting and starts the menu bar item. The macOS host handles `setup`, `doctor`, `report`, and `reset`. The dev bundler installs Correction assets before signing. See the [macOS design](adr/0006-macos-platform-adapter.md) for the native services and privacy rules.

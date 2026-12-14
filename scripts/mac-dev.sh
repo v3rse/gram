@@ -365,12 +365,12 @@ if [ "$build_dmg" -eq 1 ]; then
     ditto "$app_dir" "$dmg_stage/gram.app"
     ln -s /Applications "$dmg_stage/Applications"
     rm -f "$dmg_path"
-    hdiutil create \
+    "$repo/scripts/hdiutil-retry.sh" create \
         -volname "gram" \
         -srcfolder "$dmg_stage" \
         -ov \
         -format UDZO \
         "$dmg_path" >/dev/null
-    hdiutil verify "$dmg_path" >/dev/null
+    "$repo/scripts/hdiutil-retry.sh" verify "$dmg_path" >/dev/null
     printf 'mac-dev: created unsigned dmg %s\n' "$dmg_path"
 fi
