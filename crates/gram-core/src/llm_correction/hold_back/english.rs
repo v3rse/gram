@@ -12,5 +12,5 @@ pub(super) fn is_casual(word: &str) -> bool {
 /// `I`, `I'm` and the like, wherever they stand.
 pub(super) fn is_always_capital(word: &str) -> bool {
     word.strip_prefix('I')
-        .is_some_and(|rest| !rest.starts_with(char::is_alphanumeric))
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(['\'', '’']))
 }

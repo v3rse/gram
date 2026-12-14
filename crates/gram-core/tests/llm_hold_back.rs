@@ -133,6 +133,30 @@ fn fixes_words_beside_and_inside_punctuation() {
 }
 
 #[test]
+fn fixes_a_word_whose_full_stop_or_quote_changes_too() {
+    check(&[
+        ("The kid has!", "The kids have.", "The kids have!"),
+        (
+            "The dog was. Yes we left",
+            "The dogs were, yes we left",
+            "The dogs were. Yes we left",
+        ),
+        ("See u!", "See you.", "See you!"),
+        ("I am (ok) now.", "I am okay now.", "I am (okay) now."),
+        (
+            "He said 'teh car' crashed.",
+            "He said the car crashed.",
+            "He said 'the car' crashed.",
+        ),
+        (
+            "He said 'dont go' now.",
+            "He said don't go now.",
+            "He said 'don't go' now.",
+        ),
+    ]);
+}
+
+#[test]
 fn a_short_form_keeps_its_dots() {
     holds(&[
         ("We met at 5 p.m. yesterday.", "We met at 5 pm yesterday."),
@@ -164,6 +188,7 @@ fn a_held_back_full_stop_leaves_no_capital_behind() {
         ("We left. It rained.", "We left because it rained."),
         // A capital that takes more than one letter back.
         ("hava güzel iş var", "hava güzel. İş var"),
+        ("hava güzel ısparta", "hava güzel. Isparta"),
     ]);
     check(&[
         (

@@ -40,6 +40,8 @@ const RESPELLING_SIMILARITY: f64 = 0.6;
 /// Marks that never start a sentence, so a capital after one has another cause.
 const INSIDE_A_SENTENCE: [char; 7] = [',', '、', '،', '，', '-', '–', '—'];
 
+const COMMAS: [char; 4] = [',', '、', '،', '，'];
+
 const APOSTROPHES: [char; 5] = ['\'', '’', '‘', '`', '´'];
 
 /// Why gram holds an edit back.
@@ -180,7 +182,7 @@ impl Piece {
     /// mark that came along: `, and` becomes ` and`.
     fn without_comma(&self, original: &str) -> Option<String> {
         let (before, rest) = self.new.split_at(WORD.find(&self.new)?.start());
-        let space = before.trim_start_matches(INSIDE_A_SENTENCE);
+        let space = before.trim_start_matches(COMMAS);
         (self.old_words.is_empty()
             && !original[..self.range.start].ends_with(char::is_whitespace)
             && marks(self.old(original)).is_empty()
@@ -233,20 +235,40 @@ fn hold_punctuation_and_casual_words(original: &str, pieces: &mut [Piece]) {
 }
 
 /// If this text between words gains or loses one apostrophe and nothing else, whether that
-/// apostrophe stands at the end of a word (`players' shirts`).
+/// apostrophe stands at the end of a word (`players' shirts`) and does not close a quote.
 fn apostrophe_change(original: &str, piece: &Piece) -> Option<bool> {
     let (old, new) = (marks(piece.old(original)), marks(&piece.new));
     let count = |text: &str| text.matches('\'').count();
     if count(&old).abs_diff(count(&new)) != 1 || old.replace('\'', "") != new.replace('\'', "") {
         return None;
     }
-    let with_it = if old.len() > new.len() {
-        piece.old(original)
+    let before = &original[..piece.range.start];
+    let (with_it, ends_quote) = if old.len() > new.len() {
+        let line = before.rsplit('\n').next().unwrap_or(before);
+        let mut words = line.split_whitespace();
+        (
+            piece.old(original),
+            words.any(|word| word.starts_with(APOSTROPHES)),
+        )
     } else {
-        &piece.new
+        (piece.new.as_str(), false)
     };
-    let after_a_word = original[..piece.range.start].ends_with(char::is_alphanumeric);
-    Some(after_a_word && with_it.starts_with(APOSTROPHES))
+    let after_a_word = before.ends_with(char::is_alphanumeric);
+    Some(after_a_word && with_it.starts_with(APOSTROPHES) && !ends_quote)
+}
+
+/// Whether `short` is `long` with letters left out.
+fn is_short_for(short: &str, long: &str) -> bool {
+    let mut letters = long.chars();
+    short
+        .chars()
+        .all(|letter| letters.any(|other| other == letter))
+}
+
+/// Whether a word follows on the line. A dot at the end may be a full stop.
+fn has_more_on_line(original: &str, at: usize) -> bool {
+    let line = original[at..].lines().next().unwrap_or_default();
+    line.contains(char::is_alphanumeric)
 }
 
 /// Holds back words that depend on punctuation which was held back beside them.
@@ -265,29 +287,31 @@ fn hold_words_tied_to_punctuation(original: &str, pieces: &mut [Piece]) {
         if a.cluster != b.cluster {
             continue;
         }
-        let first = b.old(original).chars().next();
-        let lost = first.filter(|&mark| {
-            !mark.is_whitespace() && !INSIDE_A_SENTENCE.contains(&mark) && !b.new.starts_with(mark)
-        });
-        if b.held.is_some() && lost.is_some() && a.is_one_word_for_another() {
-            if lost == Some('.') && a.new.ends_with('.') {
+        let (before, after) = (a.old(original), b.old(original));
+        if b.held.is_some() && a.is_one_word_for_another() {
+            if a.new.ends_with('.') && after.starts_with('.') && !b.new.starts_with('.') {
                 // `ie.` to `i.e.`: the dot that stays is the last one of the new word.
                 a.new.pop();
                 b.new.insert(0, '.');
-                if raw_marks(b.old(original)) == raw_marks(&b.new) {
+                if raw_marks(after) == raw_marks(&b.new) {
                     b.held = None;
                 }
-            } else {
-                // The mark belongs to a short form: `approx. ten` to `approximately ten`.
+            } else if let Some(rest) = after.strip_prefix(['.', '/'])
+                && rest == b.new
+                && has_more_on_line(original, b.range.start + 1)
+                && is_short_for(&a.old_words[0], &a.new_words[0])
+            {
+                // Only the mark goes, so it belongs to the word: `approx. ten` to
+                // `approximately ten`.
                 hold(a);
             }
         }
-        // And `'til` to `until`.
+        // And `'til` to `until`, but not the first word in quotes.
         if a.held.is_some()
-            && b.is_word()
-            && b.old_words != b.new_words
-            && a.old(original).ends_with(APOSTROPHES)
+            && before.ends_with(APOSTROPHES)
             && !a.new.ends_with(APOSTROPHES)
+            && b.is_word()
+            && b.new_words.concat().ends_with(&b.old_words.concat())
         {
             hold(b);
         }
@@ -388,6 +412,10 @@ fn in_the_writers_case(old: &str, new: &str) -> Option<String> {
     }
     if key(old) == key(new) {
         return Some(old.to_owned());
+    }
+    if was.to_uppercase().eq(first.to_uppercase()) {
+        // The writer's own letter: in Turkish, `I` is the capital of `ı`.
+        return Some(format!("{was}{rest}"));
     }
     let mut letter = first.to_string();
     letter = if was.is_lowercase() {
