@@ -1428,6 +1428,8 @@ enum Event {
     Download(Option<Result<DownloadProgress, DownloadError>>),
 }
 
+// One job runs at a time, so the unused bytes of a small result do not add up.
+#[allow(clippy::large_enum_variant)]
 enum JobResult {
     /// The focused field passed the privacy checks. Its bounds are still to come.
     FieldFound(FieldId),
