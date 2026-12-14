@@ -29,11 +29,11 @@ use std::{
 };
 
 use gram_core::{
-    ChangeCard, Notice, ORB_HALO, ReviewAction, ReviewCard, ReviewMark, RewriteCard, SurfaceFrame,
-    SurfacePlacement, SurfaceState, platform::ScreenRect,
+    ChangeCard, Notice, ORB_HALO, REVIEW_CARD_HEIGHT, ReviewAction, ReviewCard, ReviewMark,
+    RewriteCard, SurfaceFrame, SurfacePlacement, SurfaceState, platform::ScreenRect,
 };
 use rune::{
-    App, AppHandle, AppSpec, Color, Compositor, Cx, Display, El, KeyPolicy, OverlayHandle,
+    App, AppHandle, AppSpec, Color, Compositor, Cursor, Cx, Display, El, KeyPolicy, OverlayHandle,
     OverlayInput, OverlayLevel, OverlayOptions, OverlayPlacement, OverlaySpec, RunOptions, Shadow,
     Spring, TextStyle, Tx, WindowHandle, WindowSpec, color::srgb_decode, compose::Frame, el, row,
     text,
@@ -684,7 +684,7 @@ enum Tone {
     Blue,
 }
 
-/// What Review's card shows: the change, its context, the progress dots and the keys.
+/// What Review's card shows: the change, its context, the progress dots and the buttons.
 #[derive(Clone)]
 struct ReviewFace {
     frame: SurfaceFrame,
@@ -697,21 +697,14 @@ struct ReviewFace {
     after: String,
     marks: Vec<ReviewMark>,
     current: usize,
-    hint: String,
+    accept_key: String,
+    skip_key: String,
+    stop_key: Option<String>,
 }
 
 impl ReviewFace {
     fn new(label: String, card: &ReviewCard, placement: SurfacePlacement) -> Self {
         let keys = &card.keys;
-        let accept = platform::format_key_hint(&keys.accept);
-        let skip = platform::format_key_hint(&keys.skip);
-        let hint = match &keys.stop {
-            Some(stop) => format!(
-                "{accept} accept · {skip} skip · {} stop",
-                platform::format_key_hint(stop)
-            ),
-            None => format!("{accept} accept · {skip} skip"),
-        };
         Self {
             frame: card.frame,
             label,
@@ -722,13 +715,15 @@ impl ReviewFace {
             after: card.context.after.clone(),
             marks: card.marks.clone(),
             current: card.index,
-            hint,
+            accept_key: platform::format_key_hint(&keys.accept),
+            skip_key: platform::format_key_hint(&keys.skip),
+            stop_key: keys.stop.as_deref().map(platform::format_key_hint),
         }
     }
 }
 
 fn review_card_rect(placement: SurfacePlacement, raw: ScreenRect) -> ScreenRect {
-    const HEIGHT: f64 = 114.0;
+    const HEIGHT: f64 = REVIEW_CARD_HEIGHT;
     let above = raw.y < placement.capsule.y;
     let y = if above {
         placement.capsule.bottom() - HEIGHT
@@ -1596,22 +1591,47 @@ fn review_card(
         });
     y += 16.0;
 
-    let hint_w = if above && has_orb {
+    let actions_w = if above && has_orb {
         (inner - 20.0).max(0.0)
     } else {
         inner
     };
-    let hint = row()
+    let show_keys = actions_w >= 290.0;
+    let actions = row()
         .absolute(x, y)
-        .size(hint_w, 16.0)
+        .size(actions_w, 26.0)
         .items_center()
-        .child(
-            text(&face.hint)
-                .font(TextStyle::new(10.0, 400.0))
-                .color(dim)
-                .truncate()
-                .max_w(hint_w),
-        );
+        .gap(6.0)
+        .child(review_button(
+            "review-accept",
+            "Accept",
+            show_keys.then_some(face.accept_key.as_str()),
+            true,
+            high_contrast,
+            face.frame,
+            ReviewAction::Accept,
+        ))
+        .child(review_button(
+            "review-skip",
+            "Skip",
+            show_keys.then_some(face.skip_key.as_str()),
+            false,
+            high_contrast,
+            face.frame,
+            ReviewAction::Skip,
+        ))
+        .child(el().grow(1.0))
+        .child(review_button(
+            "review-close",
+            "Close",
+            show_keys
+                .then_some(face.stop_key.as_deref())
+                .flatten(),
+            false,
+            high_contrast,
+            face.frame,
+            ReviewAction::Close,
+        ));
 
     glass_surface(
         rect,
@@ -1627,7 +1647,102 @@ fn review_card(
     .child(change)
     .child(context)
     .children(dots)
-    .child(hint)
+    .child(actions)
+}
+
+#[derive(Clone, Copy)]
+struct ReviewButtonPalette {
+    fill: Color,
+    hover: Color,
+    press: Color,
+    border: Option<(f32, Color)>,
+    label_ink: Color,
+    key_ink: Color,
+}
+
+fn review_button_palette(primary: bool, high_contrast: bool) -> ReviewButtonPalette {
+    match (primary, high_contrast) {
+        (true, false) => ReviewButtonPalette {
+            fill: blue(),
+            hover: rgb(255, 255, 255, 0.36),
+            press: rgb(20, 38, 72, 0.24),
+            border: None,
+            label_ink: rgb(17, 21, 29, 1.0),
+            key_ink: rgb(17, 21, 29, 0.88),
+        },
+        (true, true) => ReviewButtonPalette {
+            fill: rgb(219, 236, 255, 1.0),
+            hover: rgb(255, 255, 255, 0.55),
+            press: rgb(20, 38, 72, 0.28),
+            border: Some((1.0, rgb(255, 255, 255, 1.0))),
+            label_ink: rgb(17, 21, 29, 1.0),
+            key_ink: rgb(17, 21, 29, 1.0),
+        },
+        (false, false) => ReviewButtonPalette {
+            fill: rgb(255, 255, 255, 0.0),
+            hover: rgb(179, 199, 230, 0.14),
+            press: rgb(8, 12, 20, 0.48),
+            border: None,
+            label_ink: primary_ink(false),
+            key_ink: rgb(222, 228, 238, 1.0),
+        },
+        (false, true) => ReviewButtonPalette {
+            fill: rgb(25, 31, 43, 1.0),
+            hover: rgb(255, 255, 255, 0.16),
+            press: rgb(100, 130, 175, 0.35),
+            border: Some((1.5, rgb(255, 255, 255, 0.90))),
+            label_ink: primary_ink(true),
+            key_ink: muted_ink(true),
+        },
+    }
+}
+
+fn review_button(
+    key: &'static str,
+    label: &'static str,
+    shortcut: Option<&str>,
+    primary: bool,
+    high_contrast: bool,
+    frame: SurfaceFrame,
+    action: ReviewAction,
+) -> El {
+    let palette = review_button_palette(primary, high_contrast);
+    let mut btn = row()
+        .key(key)
+        .role("button")
+        .label(label)
+        .focusable(false)
+        .preserve_focus_on_press(true)
+        .h(26.0)
+        .px(if primary { 10.0 } else { 8.0 })
+        .radius(7.0)
+        .items_center()
+        .gap(6.0)
+        .fill(palette.fill)
+        .hover(palette.hover)
+        .press(palette.press)
+        .press_scale(0.97)
+        .cursor(Cursor::Pointer)
+        .on_press_tx(move |visual: &mut Visual, tx: &mut Tx| {
+            if visual.trigger_review_action(frame, action) {
+                tx.instant();
+            }
+        });
+    if let Some((width, color)) = palette.border {
+        btn = btn.border(width, color);
+    }
+    btn.child(
+        text(label)
+            .font(TextStyle::new(12.0, if primary { 600.0 } else { 540.0 }))
+            .color(palette.label_ink)
+            .a11y_hidden(),
+    )
+    .children(shortcut.map(|shortcut| {
+        text(shortcut)
+            .font(TextStyle::new(10.5, 500.0))
+            .color(palette.key_ink)
+            .a11y_hidden()
+    }))
 }
 
 fn entrance_scale(t: f32) -> f32 {
@@ -2971,5 +3086,109 @@ mod tests {
         let hc_bg = rgb(17, 21, 29, 1.0);
         assert!(contrast(muted_ink(true), hc_bg) >= 4.5);
         assert!(contrast(primary_ink(true), hc_bg) >= 4.5);
+
+        // Rune composites overlays in sRGB (`srgb_blend = true` by default).
+        let over_srgb = |fg: rune::Color, bg: rune::Color| {
+            let mix = |a: f32, b: f32| {
+                let sa = srgb_encode(a);
+                let sb = srgb_encode(b);
+                srgb_decode(sa * fg.a + sb * (1.0 - fg.a))
+            };
+            rune::Color {
+                r: mix(fg.r, bg.r),
+                g: mix(fg.g, bg.g),
+                b: mix(fg.b, bg.b),
+                a: 1.0,
+            }
+        };
+        let glass_bottom_srgb = [24.0_f32, 30.0, 42.0].map(|c| c * 0.87 + 255.0 * 0.13);
+        let glass_bottom = rgb(
+            glass_bottom_srgb[0].round() as u8,
+            glass_bottom_srgb[1].round() as u8,
+            glass_bottom_srgb[2].round() as u8,
+            1.0,
+        );
+        for high_contrast in [false, true] {
+            let card_bg = if high_contrast { hc_bg } else { glass_bottom };
+            for primary in [true, false] {
+                let p = review_button_palette(primary, high_contrast);
+                let rest_bg = over_srgb(p.fill, card_bg);
+                let hover_bg = over_srgb(p.hover, rest_bg);
+                let press_bg = over_srgb(p.press, hover_bg);
+                for (state_name, bg) in [
+                    ("resting", rest_bg),
+                    ("hover", hover_bg),
+                    ("pressed", press_bg),
+                ] {
+                    assert!(
+                        contrast(p.label_ink, bg) >= 4.5,
+                        "button label contrast failed ({state_name}, primary={primary}, hc={high_contrast})"
+                    );
+                    assert!(
+                        contrast(over_srgb(p.key_ink, bg), bg) >= 4.5,
+                        "button shortcut contrast failed ({state_name}, primary={primary}, hc={high_contrast})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn review_face_shows_current_field_shortcuts_and_omits_stop_when_uncatchable() {
+        let placement = SurfacePlacement {
+            work_area: rect(0.0, 0.0, 900.0, 600.0),
+            orb: Some(rect(428.0, 95.0, 20.0, 20.0)),
+            capsule: rect(352.0, 94.0, 96.0, 22.0),
+            card_slot: CardSlot {
+                right: 460.0,
+                left: 0.0,
+                above: false,
+                from_y: 116.0,
+                limit_y: 600.0,
+            },
+        };
+        let make_card = |keys| gram_core::ReviewCard {
+            frame: gram_core::SurfaceFrame::new(),
+            index: 0,
+            total: 2,
+            from: "teh".into(),
+            to: "the".into(),
+            context: gram_core::ReviewContext {
+                before: String::new(),
+                after: " dog".into(),
+            },
+            marks: vec![gram_core::ReviewMark::Pending, gram_core::ReviewMark::Pending],
+            rect: rect(80.0, 120.0, 380.0, REVIEW_CARD_HEIGHT),
+            keys,
+        };
+        let caught = ReviewFace::new(
+            "Review 1/2".into(),
+            &make_card(gram_core::ReviewKeys {
+                accept: "Enter".into(),
+                skip: "Shift+Enter".into(),
+                stop: Some("Esc".into()),
+            }),
+            placement,
+        );
+        assert_eq!(caught.rect.height, REVIEW_CARD_HEIGHT);
+        assert_eq!(caught.accept_key, platform::format_key_hint("Enter"));
+        assert_eq!(caught.skip_key, platform::format_key_hint("Shift+Enter"));
+        assert_eq!(caught.stop_key.as_deref(), Some("Esc"));
+
+        let fallback = ReviewFace::new(
+            "Review 1/2".into(),
+            &make_card(gram_core::ReviewKeys {
+                accept: "Super+.".into(),
+                skip: "Super+Shift+.".into(),
+                stop: None,
+            }),
+            placement,
+        );
+        assert_eq!(fallback.accept_key, platform::format_key_hint("Super+."));
+        assert_eq!(
+            fallback.skip_key,
+            platform::format_key_hint("Super+Shift+.")
+        );
+        assert_eq!(fallback.stop_key, None);
     }
 }
