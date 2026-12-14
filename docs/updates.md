@@ -1,6 +1,6 @@
 # Updates
 
-gram looks for a newer build once a day. It never installs one on its own. Settings → General has the check (on unless `update_check` is false) and, when a build has passed the signature check, an Install button.
+gram looks for a newer build once a day. It never installs one on its own. Settings → Help & Troubleshooting has the check (on unless `update_check` is false) and, when a build has passed the signature check, an Install button.
 
 ## What a release contains
 
