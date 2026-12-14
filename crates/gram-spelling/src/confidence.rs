@@ -192,7 +192,7 @@ static WORDS: LazyLock<HashMap<&'static str, f32>> = LazyLock::new(|| {
 });
 
 /// Log10 of the word's count, if it is in the list.
-fn frequency(word: &str) -> Option<f32> {
+pub(crate) fn frequency(word: &str) -> Option<f32> {
     WORDS.get(word).copied()
 }
 
@@ -245,6 +245,33 @@ pub(crate) fn choose(
         };
     }
     fuzzy_fused_compound(&typo_chars)
+}
+
+/// A word that the context spike must leave alone for the same reasons as `choose`.
+#[cfg(feature = "hex-spike")]
+pub(crate) fn is_settled(typo: &str) -> bool {
+    frequency(typo).is_some_and(|log| log >= KNOWN_WORD) || irregular_past(typo)
+}
+
+/// Edit cost of a listed word that is close enough to offer.
+#[cfg(feature = "hex-spike")]
+pub(crate) fn typo_cost(typo: &str, candidate: &str) -> Option<f32> {
+    frequency(candidate)?;
+    let letters = |word: &str| word.chars().collect::<Vec<_>>();
+    let cost = edit_cost(&letters(typo), &letters(candidate));
+    (cost <= MAX_COST).then_some(cost)
+}
+
+/// The commonest words of the list.
+#[cfg(feature = "hex-spike")]
+pub(crate) fn commonest(count: usize) -> std::collections::HashSet<&'static str> {
+    let mut words: Vec<_> = WORDS.iter().collect();
+    words.sort_by(|a, b| b.1.total_cmp(a.1).then_with(|| a.0.cmp(b.0)));
+    words
+        .into_iter()
+        .take(count)
+        .map(|(word, _)| *word)
+        .collect()
 }
 
 /// Explicit lookup for sentence-initial TitleCase typos (`Teh` -> `The`, `Eveytime` -> `Every time`).

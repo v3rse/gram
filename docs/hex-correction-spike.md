@@ -173,6 +173,8 @@ A follow-up can rank the spelling candidates that Harper already returns,
 including the ones Fast declines. Measure new catches and wrong edits on
 held-out text, and compare the warm p95 and memory of an INT8 export.
 
+The [context re-ranking spike](context-correction-spike.md) (#106) did this.
+
 ## What this means for #12
 
 Neither model replaces Proofbird for [#12](https://github.com/v3rse/gram/issues/12).

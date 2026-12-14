@@ -258,7 +258,7 @@ scripts/build-release.sh --fetch --out target/release-bundle
 
 `scripts/prepare-proofbird.py` caches downloaded weights in `~/.cache/gram/proofbird/<revision>/`. See [`docs/correction-assets.md`](correction-assets.md) for pinned SHA-256 checksums and [`docs/correction-benchmark.md`](correction-benchmark.md) for accuracy/latency benchmarks.
 
-The [Hex spike](hex-correction-spike.md#reproduce) uses `uv` and `gh` to prepare pinned assets for a headless Linux benchmark.
+The [Hex spike](hex-correction-spike.md#reproduce) uses `uv` and `gh` to prepare pinned assets for a headless Linux benchmark. The [context re-ranking spike](context-correction-spike.md#reproduce) does the same. Run its unit tests with `cargo test -p gram-core -p gram-spelling --features hex-spike`.
 
 ### Cut a Linux release
 

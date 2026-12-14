@@ -110,9 +110,9 @@ impl Corrector for CorrectionPipeline {
 type FollowUpFuture<'a> =
     Pin<Box<dyn Future<Output = Result<Vec<Correction>, CorrectionError>> + Send + 'a>>;
 
-struct MappedSpan {
-    original: Range<usize>,
-    rewritten: Range<usize>,
+pub(crate) struct MappedSpan {
+    pub(crate) original: Range<usize>,
+    pub(crate) rewritten: Range<usize>,
 }
 
 struct DirtySentence {
@@ -384,7 +384,7 @@ fn sentence_ranges(text: &str) -> Vec<Range<usize>> {
 
 /// Apply disjoint edits to `original` and record each `(original, rewritten)` span pair
 /// in ascending order so untouched gaps can be projected back to `original`.
-fn apply_edits(original: &str, edits: &[Correction]) -> (String, Vec<MappedSpan>) {
+pub(crate) fn apply_edits(original: &str, edits: &[Correction]) -> (String, Vec<MappedSpan>) {
     let mut sorted: Vec<&Correction> = edits.iter().collect();
     sorted.sort_by_key(|edit| (edit.range.start, edit.range.end));
     let mut out = String::with_capacity(original.len());
@@ -407,7 +407,10 @@ fn apply_edits(original: &str, edits: &[Correction]) -> (String, Vec<MappedSpan>
 
 /// Map a range in the rewritten string back to `original`, returning `None` if it overlaps or
 /// touches any previously applied edit.
-fn map_untouched_range(spans: &[MappedSpan], current: &Range<usize>) -> Option<Range<usize>> {
+pub(crate) fn map_untouched_range(
+    spans: &[MappedSpan],
+    current: &Range<usize>,
+) -> Option<Range<usize>> {
     if spans
         .iter()
         .any(|span| conflicts(&span.rewritten, current, true))

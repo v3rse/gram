@@ -1,3 +1,9 @@
 #[cfg(feature = "hex-spike")]
+pub mod context;
+#[cfg(feature = "hex-spike")]
+pub mod context_typing;
+#[cfg(feature = "hex-spike")]
 pub mod hex_typing;
 pub mod proofbird;
+#[cfg(feature = "hex-spike")]
+pub mod word_pairs;

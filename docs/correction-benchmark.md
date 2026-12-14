@@ -108,6 +108,7 @@ Protected literals):
 ## Model spikes
 
 - [Hex on-device models (#104)](hex-correction-spike.md) tests a typing-model guard on Fast and documents why the cleanup tagger does not fit Correction.
+- [Context re-ranking (#106)](context-correction-spike.md) lets a word-pair model or the Hex typing model choose among candidate words by the words around them.
 
 ## Local server speculation
 

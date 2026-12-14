@@ -1,4 +1,6 @@
 mod confidence;
+#[cfg(feature = "hex-spike")]
+pub mod context;
 
 use std::{
     collections::HashSet,

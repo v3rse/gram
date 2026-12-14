@@ -6,7 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-hex-spike = ["dep:regex", "gram-shell/hex-spike"]
+hex-spike = ["dep:regex", "gram-shell/hex-spike", "gram-spelling/hex-spike"]
 
 [dependencies]
 async-stream = "0.3.6"

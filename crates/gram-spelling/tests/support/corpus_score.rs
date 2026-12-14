@@ -318,6 +318,45 @@ fn split_words<'a>(
         .partition(|(start, end, new)| is_word(&input[*start..*end]) || is_word(new))
 }
 
+/// The closest reference and its edits: an exact match first, then the fewest differences.
+fn closest<'a>(
+    input: &[&str],
+    folded: &str,
+    references: &'a [String],
+    actual: &HashSet<Edit<'_>>,
+) -> (usize, HashSet<Edit<'a>>) {
+    references
+        .iter()
+        .map(|reference| fine_edits(input, &tokens(reference)))
+        .enumerate()
+        .min_by_key(|(index, expected)| {
+            let all = EditCounts::compare(expected, actual);
+            (
+                references[*index] != folded,
+                all.missed + all.extra,
+                usize::MAX - all.matched,
+            )
+        })
+        .unwrap()
+}
+
+/// Word edits that the closest reference wants and `output` lacks, as old and new words.
+/// For counting only: they hold text from the corpus.
+#[allow(dead_code)]
+pub fn missed_edits(item: &EverydayItem, output: &str) -> Vec<(Vec<String>, Vec<String>)> {
+    let (input, folded) = (fold(&item.input), fold(output));
+    let input_tokens = tokens(&input);
+    let actual = fine_edits(&input_tokens, &tokens(&folded));
+    let references: Vec<_> = item.accept.iter().map(|text| fold(text)).collect();
+    let (_, expected) = closest(&input_tokens, &folded, &references, &actual);
+    let owned = |tokens: &[&str]| tokens.iter().map(|token| (*token).to_owned()).collect();
+    split_words(&input_tokens, &expected)
+        .0
+        .difference(&actual)
+        .map(|(start, end, new)| (owned(&input_tokens[*start..*end]), owned(new)))
+        .collect()
+}
+
 pub fn score_corpus_item(item: &EverydayItem, output: &str, rejected: bool) -> CorpusCounts {
     let mut counts = CorpusCounts {
         rejected: usize::from(rejected),
@@ -339,21 +378,8 @@ pub fn score_corpus_item(item: &EverydayItem, output: &str, rejected: bool) -> C
         return counts;
     }
 
-    // The closest reference: an exact match first, then the fewest differences.
     let references: Vec<_> = item.accept.iter().map(|text| fold(text)).collect();
-    let (best, expected) = references
-        .iter()
-        .map(|reference| fine_edits(&input_tokens, &tokens(reference)))
-        .enumerate()
-        .min_by_key(|(index, expected)| {
-            let all = EditCounts::compare(expected, &actual);
-            (
-                references[*index] != folded,
-                all.missed + all.extra,
-                usize::MAX - all.matched,
-            )
-        })
-        .unwrap();
+    let (best, expected) = closest(&input_tokens, &folded, &references, &actual);
 
     counts.errors = 1;
     let (wanted_words, wanted_punctuation) = split_words(&input_tokens, &expected);

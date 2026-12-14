@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+hex-spike = ["gram-core/hex-spike"]
+
 [dependencies]
 gram-core.workspace = true
 harper-core = { git = "https://github.com/Automattic/harper", rev = "8ad653e68d1dd4a809b3d1124249cad8573a4731", default-features = false, features = ["concurrent"] }
@@ -14,3 +17,7 @@ futures = { version = "0.3.32", default-features = false, features = ["std"] }
 regex = "1.13"
 serde_json = "1"
 futures = { version = "0.3.32", default-features = false, features = ["executor"] }
+
+[[test]]
+name = "context"
+required-features = ["hex-spike"]
