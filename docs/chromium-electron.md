@@ -15,7 +15,7 @@ Text access, launcher setup, and its limits.
 
 ## Setup finds app launchers
 
-`gram setup`, `gram doctor`, and **Settings → Setup** scan `$XDG_DATA_HOME/applications` first, then each `applications` directory under `$XDG_DATA_DIRS`. A user entry wins over a system entry with the same ID. Setup skips `Hidden=true` entries and Omarchy web apps. It keeps `NoDisplay=true` entries, so a URI handler for the same app gets the same change. Entries that launch the same executable appear as one app, except apps that share a system `electron` runtime. Symlinked aliases are replaced before anything they point through, so one run covers a whole chain.
+`gram setup`, `gram doctor`, and **Settings → Help & Troubleshooting** scan `$XDG_DATA_HOME/applications` first, then each `applications` directory under `$XDG_DATA_DIRS`. A user entry wins over a system entry with the same ID. Setup skips `Hidden=true` entries and Omarchy web apps. It keeps `NoDisplay=true` entries, so a URI handler for the same app gets the same change. Entries that launch the same executable appear as one app, except apps that share a system `electron` runtime. Symlinked aliases are replaced before anything they point through, so one run covers a whole chain.
 
 Setup recognizes a short legacy list (Slack, Discord, Signal, Obsidian, Cursor, Notion, T3 Code), `X-Electron=true`, an `electron` or `electron<N>` runtime, or installed Electron resources. It does not match every `.AppImage`. For an unknown type-2 AppImage, optional `7z` reads the SquashFS listing read-only. gram never runs or extracts the image. Without `7z`, or when it fails, an unknown AppImage is skipped.
 
@@ -25,7 +25,7 @@ The exclusion covers launchers only. The session variables and `electron-flags.c
 
 Setup writes a user launcher override with `ACCESSIBILITY_ENABLED=1` and `--force-renderer-accessibility`. It keeps the original in a backup or source copy, keeps an exact copy of what it wrote in `<app>.desktop.gram-written`, and refreshes the desktop database after a batch, so MIME and `x-scheme-handler` aliases update. The change takes effect at the next launch.
 
-On the first trigger in a recognized app that has no AT-SPI tree, gram shows **Enable Text access for … in Settings → Setup**. If the launcher already has the flags, it shows **Restart … so gram can reach it** instead. Click the button next to the named app to approve its launcher changes (during the first-run guided wizard, **Text access for apps** sits below the current step collapsed under **Show apps** so the wizard stays visible). Open **Technical details** to inspect the paths and flags before you click. Quit the app completely, including its tray process, and open it once from the launcher. If a launcher that gram changed no longer has the settings (for example, after an app update), Settings shows **Restore Text access**. **Settings → Setup → Restarts** lists open apps whose window class matches a discovered launcher and that gram cannot read yet.
+On the first trigger in a recognized app that has no AT-SPI tree, gram shows **Enable Text access for … in Settings → Help & Troubleshooting**. If the launcher already has the flags, it shows **Restart … so gram can reach it** instead. Click the button next to the named app to approve its launcher changes (during the first-run guided wizard, **Text access for apps** sits below the current step collapsed under **Show apps** so the wizard stays visible). Open **Technical details** to inspect the paths and flags before you click. Quit the app completely, including its tray process, and open it once from the launcher. If a launcher that gram changed no longer has the settings (for example, after an app update), Settings shows **Restore Text access**. **Settings → Setup → Restarts** lists open apps whose window class matches a discovered launcher and that gram cannot read yet.
 
 ### What reset does with a launcher
 
@@ -133,7 +133,7 @@ If nothing happens, run `gram doctor`. It prints each check with a ✓ or a one-
 
 ## macOS
 
-Grant gram Accessibility permission in **Settings → Setup**. When gram needs to
+Grant gram Accessibility permission in **Settings → Help & Troubleshooting**. When gram needs to
 find the editor, it can enable renderer Accessibility in the frontmost app.
 It uses `AXEnhancedUserInterface` in supported Chromium browsers and
 `AXManualAccessibility` in supported Electron apps. gram leaves an existing

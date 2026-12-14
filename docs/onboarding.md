@@ -171,7 +171,7 @@ The bundler renders [`packaging/macos/Info.plist`](../packaging/macos/Info.plist
 1. Run `scripts/mac-dev.sh`.
 2. Inspect the signature: `codesign -dvv target/macos-dev/gram.app` (confirm `Identifier=io.github.v3rse.gram` and `Authority=gram Dev` or your `Apple Development:` certificate).
 3. Run `target/macos-dev/gram.app/Contents/MacOS/gram version` and `open -W -n target/macos-dev/gram.app --args version`.
-4. Open `target/macos-dev/gram.app` in Finder. Use **Open Accessibility Settings** in the Setup page. Add gram with **+** if necessary, then turn it on.
+4. Open `target/macos-dev/gram.app` in Finder. Use **Open Accessibility Settings** in Settings → Help & Troubleshooting. Add gram with **+** if necessary, then turn it on.
 5. Rebuild after a code change with `scripts/mac-dev.sh`, check `codesign -dvv target/macos-dev/gram.app` shows the same `Authority=` and `Identifier=`, and confirm `gram.app` stays enabled in **Privacy & Security → Accessibility**.
 
 ### macOS Setup and reset checks
@@ -215,7 +215,7 @@ TextEdit document.
 1. Install `uv` and run `scripts/mac-dev.sh --release --correction-assets`.
 2. Grant Accessibility to the signed app. Grant Input Monitoring if macOS asks.
 3. Run `open -n target/macos-dev/gram.app --args daemon`.
-4. In Settings → Rewrite, select the local Provider and download the model.
+4. In Settings → Advanced, select the local Provider and download the model.
 5. Disconnect Wi-Fi and Ethernet. Quit gram and restart the same signed bundle.
 6. Type `We was waiting.` in TextEdit. Press Ctrl+Option+Period and check for `We were waiting.`.
 7. Type `We are currently in the process of testing the new editor.` and select it.
@@ -308,11 +308,11 @@ The Lexical check (`check-lexical`, `scripts/check-chromium.sh … lexical`) typ
 
 The placement check (`scripts/check-placement.sh`) verifies exact 0 px visible pop-up geometry and shadow-expanded layer bounds clamped to `work_area` (with 0 px added on the field-facing side), checks pointer pass-through inside the expanded transparent margin (`gtk3-scale-1.25`), and opens the checklist page's `#tall` field in Firefox with a throwaway profile. The caret sits on line 40, first in the middle of the window and then near its bottom. The surfaces must sit next to the caret line, not over it, and inside the window. If a run of `ONLY=<regex>` matches no case, the check exits 77 (skip) instead of passing.
 
-The Settings check (`scripts/check-settings.sh`) finds every control through AT-SPI, by role, name and extents, and clicks the middle of what it finds. Colour probes (page selected, switch on or off, error line) take their points from those extents too. So a layout change, such as a new row above the page tabs, cannot move a click off its target. A page tab counts as selected only when AT-SPI reports it checked and it is drawn with its own fill, and a switch counts as on only when it is drawn in the accent colour. Since at-spi2-core 2.61, `org.a11y.Status.IsEnabled` is true only while some program has event listeners on the accessibility bus. In the private session gram's event watch is the only one, so `IsEnabled` drops to false each time a Fix or an Always-on watch ends. The Settings window (AccessKit) then hides its AT-SPI tree, so the script sets `IsEnabled` again before each lookup. The Always-on step needs the Correction assets, so run the check through `scripts/run-acceptance.sh`, which stages them.
+The Settings check (`scripts/check-settings.sh`) finds every control through AT-SPI, by role, name and extents, and clicks the middle of what it finds. Colour probes (page selected, switch on or off, error line) take their points from those extents too. So a layout change, such as a new row above the page tabs, cannot move a click off its target. The script also opens all seven sections, by pointer and with the arrow keys, and checks that **Open Settings (setup needed)** in the tray brings an open window to Help & Troubleshooting. A page tab counts as selected only when AT-SPI reports it checked and it is drawn with its own fill, and a switch counts as on only when it is drawn in the accent colour. Since at-spi2-core 2.61, `org.a11y.Status.IsEnabled` is true only while some program has event listeners on the accessibility bus. In the private session gram's event watch is the only one, so `IsEnabled` drops to false each time a Fix or an Always-on watch ends. The Settings window (AccessKit) then hides its AT-SPI tree, so the script sets `IsEnabled` again before each lookup. The Always-on step needs the Correction assets, so run the check through `scripts/run-acceptance.sh`, which stages them.
 
 The Setup practice check (`scripts/check-setup-practice.sh`) stages a fixed 12-launcher Electron roster via `GRAM_APPLICATION_DIRS` so it does not depend on which apps the host has installed, verifies that the first-run **Welcome** step stays visible above the collapsed app-offer list and reaches the **Practice text** field, then triggers Fix (`Super+.`) to correct the seeded typos.
 
-The Keyring check (`scripts/check-keyring.sh`) starts a private `gnome-keyring-daemon` and `gcr-prompter` on the private session bus with a throwaway login collection, drives **Settings → Rewrite** via AT-SPI, and verifies unlock-answered, unlock-cancelled, and no-keyring file-consent flows without touching the host keyring or `~/.config/gram/secrets`.
+The Keyring check (`scripts/check-keyring.sh`) starts a private `gnome-keyring-daemon` and `gcr-prompter` on the private session bus with a throwaway login collection, drives **Settings → Advanced** via AT-SPI, and verifies unlock-answered, unlock-cancelled, and no-keyring file-consent flows without touching the host keyring or `~/.config/gram/secrets`.
 
 The Reset and Reinstall check (`scripts/check-reset-reinstall.sh`) packs a release bundle from the freshly built `gram` binary and add-on, installs it into a throwaway `$HOME` with `scripts/install.sh` and a private `systemctl` stand-in, runs `gram setup --yes`, simulates a unit-restart re-login, verifies `gram reset --yes` removes installed/setup artifacts while keeping user settings and models, and checks the reinstall round trip with Fix and Undo.
 
