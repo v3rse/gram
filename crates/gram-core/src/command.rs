@@ -51,6 +51,9 @@ const UNDO_NOTICE_DURATION: Duration = Duration::from_secs(2);
 /// How often a visible surface re-reads where its field is. With the lookup's own
 /// time, a dragged window's surfaces settle within 200 ms.
 const FOLLOW_INTERVAL: Duration = Duration::from_millis(100);
+/// A Rewrite press this soon after the one that closed Review, or after the last press of that
+/// run, belongs to it. The shell's double-click interval.
+const DOUBLE_PRESS_INTERVAL: Duration = Duration::from_millis(500);
 /// How long a notice or error capsule stays before it fades. The spec asks for 4 to 6 seconds.
 const NOTICE_DURATION: Duration = Duration::from_secs(5);
 
@@ -295,6 +298,8 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
         let mut commands = pin!(commands);
         let mut active: Option<Flow<'_>> = None;
         let mut always_on = AlwaysOn::default();
+        // Set when the Rewrite shortcut closes Review: until then another press is ignored.
+        let mut rewrite_held_until: Option<Instant> = None;
         let mut updates = match self.update_feed.clone() {
             Some(feed) => UpdateRun::new(
                 self.update_version.clone(),
@@ -377,8 +382,8 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
         {
             // The lease is the card's life. A command that arrives at or after its deadline
             // comes after the timer, whatever order the two became ready in. Where gram cannot
-            // catch keys, the trigger keys answer the card, so check that the card's field
-            // still has focus: a trigger can be ready before the focus event is.
+            // catch keys, the trigger keys answer or close the card, so check that the card's
+            // field still has focus: a trigger can be ready before the focus event is.
             let restarts = matches!(event, Event::Command(Command::Trigger(_)));
             let now_time = self.clock.now();
             let lease_over = matches!(event, Event::Command(_))
@@ -396,11 +401,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                 .as_ref()
                 .and_then(|flow| flow.review.as_ref())
                 .filter(|review| {
-                    !review.catches_keys
-                        && matches!(
-                            event,
-                            Event::Command(Command::Trigger(Trigger::Fix | Trigger::Review))
-                        )
+                    !review.catches_keys && matches!(event, Event::Command(Command::Trigger(_)))
                 })
                 .map(|review| review.field().clone());
             let field_moved = match &fallback_field {
@@ -467,6 +468,31 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                             &mut self.sounds,
                         )
                         .await;
+                    }
+                }
+                // A second fast press of the shortcut that closed Review must not start a Rewrite.
+                Event::Command(Command::Trigger(Trigger::Rewrite))
+                    if active.is_none()
+                        && rewrite_held_until.is_some_and(|until| now_time < until) =>
+                {
+                    rewrite_held_until = Some(now_time + DOUBLE_PRESS_INTERVAL);
+                }
+                // Where gram cannot catch keys in the field, Esc goes to the app, so the Rewrite
+                // shortcut closes Review. A card not yet on screen is not closed, and the press
+                // starts nothing.
+                Event::Command(Command::Trigger(Trigger::Rewrite))
+                    if active
+                        .as_ref()
+                        .and_then(|flow| flow.review.as_ref())
+                        .is_some_and(|review| !review.catches_keys) =>
+                {
+                    if active
+                        .as_ref()
+                        .and_then(|flow| flow.review.as_ref())
+                        .is_some_and(ReviewSession::is_drawn)
+                    {
+                        cancel_active_flow(&mut active, &self.rewriter, &mut emit);
+                        rewrite_held_until = Some(now_time + DOUBLE_PRESS_INTERVAL);
                     }
                 }
                 // Where gram cannot catch keys in the field, the trigger keys answer Review.
@@ -2038,7 +2064,8 @@ async fn review_state(
         ReviewKeys {
             accept: hotkey_label(platform, &review.hotkeys, Trigger::Fix).await,
             skip: hotkey_label(platform, &review.hotkeys, Trigger::Review).await,
-            stop: None,
+            // Only a live shortcut: a configured one the system does not use closes nothing.
+            stop: platform.bind_label(Trigger::Rewrite).await.ok(),
         }
     };
     SurfaceState::Review {

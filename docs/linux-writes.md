@@ -17,8 +17,29 @@ GTK text views use the range edit because `SetTextContents` resets the whole
 app's native undo history. Inserting first means a failed write never loses the
 user's text. If the delete fails, gram deletes the inserted text again. If the
 field changes between the two calls, gram stops and leaves both words in place.
-Qt text widgets also use `SetTextContents`; whether that keeps their formatting
-and undo has not been checked.
+Qt text widgets also use `SetTextContents`. Whether that keeps their formatting
+has not been checked.
+
+## The app's own undo in Qt
+
+This is the app's `Ctrl+Z`, after gram's undo window has closed or where gram
+shows no `Ctrl+Z undo` cue. Qt 5 and Qt 6 behave the same:
+
+| Widget | Can the app's `Ctrl+Z` undo gram's write? |
+| --- | --- |
+| `QLineEdit` (one line, such as the filter field in Qt Designer) | No. The user's earlier undo history in the field is lost too. |
+| `QTextEdit`, `QPlainTextEdit` | Yes. A replacement takes two presses: the first empties the field and the second brings the old text back. A deletion takes one. |
+
+The reason is in Qt's accessibility bridge, not in gram. It turns
+`SetTextContents` into `replaceText` and `DeleteText` into `deleteText` on the
+widget. For a `QLineEdit`, both call `QLineEdit::setText`, and Qt documents that
+`setText` clears the undo history. For the text widgets, both edit through a
+`QTextCursor`, which records each removal and insertion as an undo step
+(`qaccessiblewidgets.cpp` and `simplewidgets.cpp` in Qt's `widgets/accessible`).
+
+So in a one-line Qt field where gram cannot catch keys, nothing undoes a Fix.
+Use Review there to choose each change first. The `undo` cases in
+`scripts/check-writes.sh` hold these answers.
 
 ## Length limits
 

@@ -672,6 +672,172 @@ fn the_fallback_still_ends_by_itself_and_leaves_the_text_alone() {
     });
 }
 
+/// A Qt5 field: gram cannot catch keys there, so the shortcuts answer Review.
+fn no_catch() -> FakePlatformAdapter {
+    let mut no_catch = field(TEXT);
+    no_catch.can_catch_keys = false;
+    let adapter = FakePlatformAdapter::new(no_catch);
+    adapter.set_bind_label(Trigger::Rewrite, "Super+Alt+.");
+    adapter
+}
+
+/// The interval within which a second Rewrite press belongs to the one that closed Review.
+const DOUBLE_PRESS: Duration = Duration::from_millis(500);
+
+#[test]
+fn without_key_catching_the_rewrite_shortcut_closes_review() {
+    let adapter = no_catch();
+    let surfaces = session_on(adapter, three(), |ctl| {
+        ctl.trigger(Trigger::Review);
+        assert_eq!(ctl.card().keys.stop.as_deref(), Some("Super+Alt+."));
+        ctl.draw();
+        ctl.trigger(Trigger::Fix);
+        ctl.draw();
+        ctl.trigger(Trigger::Review);
+        ctl.draw();
+        ctl.trigger(Trigger::Rewrite);
+        assert_eq!(ctl.last(), SurfaceState::Idle);
+        // What was accepted stays, and nothing else changes.
+        assert_eq!(ctl.text(), "the dog is runing and the cat sleeep");
+        assert_eq!(ctl.adapter.replace_count(), 1);
+    });
+    // No Rewrite started from that press: nothing follows the close.
+    assert_eq!(surfaces.last(), Some(&SurfaceState::Idle));
+}
+
+#[test]
+fn a_rewrite_shortcut_the_system_does_not_use_is_not_shown_on_close() {
+    let mut no_catch = field(TEXT);
+    no_catch.can_catch_keys = false;
+    session(no_catch, three(), |ctl| {
+        // Configured, but not live: the platform reports no bind.
+        let mut config = Config::default();
+        config
+            .hotkeys
+            .set(Trigger::Rewrite, Chord::parse("Super+Alt+R").unwrap());
+        ctl.send(Command::ConfigChanged(config));
+        ctl.trigger(Trigger::Review);
+        assert_eq!(ctl.card().keys.stop, None);
+    });
+}
+
+#[test]
+fn the_rewrite_shortcut_does_not_close_a_card_that_is_not_drawn() {
+    session_on(no_catch(), three(), |ctl| {
+        ctl.trigger(Trigger::Review);
+        let first = ctl.card().frame;
+        ctl.trigger(Trigger::Rewrite);
+        assert_eq!(ctl.card().frame, first, "the card stays, no Rewrite starts");
+
+        ctl.draw();
+        ctl.trigger(Trigger::Fix);
+        // The next card is not on screen yet.
+        let second = ctl.card().frame;
+        ctl.trigger(Trigger::Rewrite);
+        assert_eq!(ctl.card().frame, second);
+
+        ctl.draw();
+        ctl.trigger(Trigger::Rewrite);
+        assert_eq!(ctl.last(), SurfaceState::Idle);
+        assert_eq!(ctl.text(), "the dog is runing and the cat sleeep");
+    });
+}
+
+#[test]
+fn a_rewrite_press_queued_during_a_write_does_not_close_the_next_card() {
+    session_on(no_catch(), three(), |ctl| {
+        ctl.trigger(Trigger::Review);
+        ctl.draw();
+        let resume = ctl.adapter.pause_next_replace_reply();
+        ctl.trigger(Trigger::Fix);
+        ctl.trigger(Trigger::Rewrite);
+        resume.send(()).unwrap();
+        (ctl.settle)();
+        assert_eq!(ctl.card().index, 1);
+    });
+}
+
+#[test]
+fn a_second_fast_rewrite_press_does_not_start_a_rewrite() {
+    session_on(no_catch(), three(), |ctl| {
+        ctl.trigger(Trigger::Review);
+        ctl.draw();
+        ctl.trigger(Trigger::Rewrite);
+        let closed = ctl.surfaces.lock().unwrap().len();
+
+        // Each press of the run holds the next one off too.
+        for _ in 0..3 {
+            ctl.advance(DOUBLE_PRESS - Duration::from_millis(1));
+            ctl.trigger(Trigger::Rewrite);
+        }
+        assert_eq!(ctl.surfaces.lock().unwrap().len(), closed);
+
+        ctl.advance(DOUBLE_PRESS);
+        ctl.trigger(Trigger::Rewrite);
+        assert!(
+            ctl.surfaces.lock().unwrap().len() > closed,
+            "a later press is a Rewrite again"
+        );
+    });
+}
+
+#[test]
+fn the_other_shortcuts_work_at_once_after_the_rewrite_shortcut_closed_review() {
+    session_on(no_catch(), three(), |ctl| {
+        ctl.trigger(Trigger::Review);
+        ctl.draw();
+        ctl.trigger(Trigger::Rewrite);
+        ctl.trigger(Trigger::Review);
+        assert_eq!(ctl.card().index, 0);
+    });
+}
+
+#[test]
+fn a_rewrite_press_at_the_lease_deadline_is_a_fresh_rewrite_not_an_answer() {
+    let surfaces = session_on(no_catch(), three(), |ctl| {
+        ctl.trigger(Trigger::Review);
+        ctl.draw();
+        ctl.clock.advance(60 * SECOND);
+        ctl.trigger(Trigger::Rewrite);
+        assert_eq!(ctl.text(), TEXT);
+    });
+    // The old card is cleared for the new request, not closed by it.
+    assert!(surfaces.contains(&SurfaceState::Busy { placement: None }));
+    assert_ne!(surfaces.last(), Some(&SurfaceState::Idle));
+}
+
+#[test]
+fn a_rewrite_queued_ahead_of_the_focus_event_does_not_close_the_old_card() {
+    session_on(no_catch(), three(), |ctl| {
+        ctl.trigger(Trigger::Review);
+        ctl.draw();
+        let mut next = field(TEXT);
+        next.can_catch_keys = false;
+        ctl.adapter.set_focused_field(Some(next));
+        let before = ctl.surfaces.lock().unwrap().len();
+        ctl.trigger(Trigger::Rewrite);
+        let after = ctl.surfaces.lock().unwrap()[before..].to_vec();
+        // The same rule as a Fix: the old card is gone, and the press is a new request.
+        assert_eq!(after.first(), Some(&SurfaceState::Busy { placement: None }));
+        assert!(!after.contains(&SurfaceState::Idle), "{after:?}");
+    });
+}
+
+#[test]
+fn where_keys_are_caught_the_rewrite_shortcut_still_starts_a_rewrite() {
+    let adapter = FakePlatformAdapter::new(field(TEXT));
+    adapter.set_bind_label(Trigger::Rewrite, "Super+Alt+.");
+    let surfaces = session_on(adapter, three(), |ctl| {
+        ctl.trigger(Trigger::Review);
+        assert_eq!(ctl.card().keys.stop.as_deref(), Some("Esc"));
+        ctl.draw();
+        ctl.trigger(Trigger::Rewrite);
+        assert!(!matches!(ctl.last(), SurfaceState::Review { .. }));
+    });
+    assert!(surfaces.contains(&SurfaceState::Busy { placement: None }));
+    assert_ne!(surfaces.last(), Some(&SurfaceState::Idle));
+}
+
 #[test]
 fn a_new_trigger_key_still_starts_a_fix_where_keys_are_caught() {
     session(field(TEXT), three(), |ctl| {

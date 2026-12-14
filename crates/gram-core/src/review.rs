@@ -49,12 +49,12 @@ impl fmt::Debug for ReviewContext {
 }
 
 /// The keys the card shows. Where gram cannot catch keys in the field, they are the
-/// trigger keys and there is no way to stop with `Esc`.
+/// trigger keys: `Esc` goes to the app, so the Rewrite shortcut closes Review.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReviewKeys {
     pub accept: String,
     pub skip: String,
-    /// `None` when `Esc` goes to the app.
+    /// `None` when gram cannot catch keys and the system uses no Rewrite shortcut.
     pub stop: Option<String>,
 }
 
@@ -115,7 +115,7 @@ pub(crate) struct ReviewSession {
     /// The span of the passage, as read, that accepted Corrections cover.
     covered: Option<Range<usize>>,
     rect: ScreenRect,
-    /// Whether gram holds Review's keys. Without them `Super+.` and `Super+Shift+.` answer.
+    /// Whether gram holds Review's keys. Without them the trigger keys answer and close.
     pub(crate) catches_keys: bool,
     /// The configured shortcuts, for a card whose platform cannot say what is bound.
     pub(crate) hotkeys: Box<HotkeyOverrides>,

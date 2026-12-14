@@ -236,11 +236,12 @@ env -u QT_IM_MODULE QT_QPA_PLATFORM=wayland designer-qt5
 Close the **New Form** dialog. Use the **Filter** field at the top of the **Widget Box**. It is a one-line field.
 
 1. **A.** Type **S1** and press `Super+.`. Pass: the capsule sits outside the field and the field reads `The dog and receive it`.
-2. **B.** Pass: the capsule shows the outcome (`2 fixed`) **without** `Ctrl+Z undo`, because gram cannot hold the key here. Note what the app's own `Ctrl+Z` does. This is for information only.
-3. **C (fallback keys).** Clear the field, type **S1**, press `Super+Shift+.`. Pass: the card shows **Accept** (`Super+.`), **Skip** (`Super+Shift+.`), and **Close** (with no shortcut). Press `Super+.` (or click **Accept**) to accept the first step and `Super+Shift+.` (or click **Skip**) to skip the second. The field gets only the first change. The capsule says `1 fixed · 1 skipped`. `Esc` goes to the app, not to gram; clicking **Close** ends Review.
-4. **D.** Always-on: do step D above and note what happens. It is not required here.
+2. **B.** Pass: the capsule shows the outcome (`2 fixed`) **without** `Ctrl+Z undo`, because gram cannot hold the key here. The app's own `Ctrl+Z` does not undo the change in this one-line field, which is expected (see [linux-writes.md](linux-writes.md#the-apps-own-undo-in-qt)).
+3. **C (fallback keys).** Clear the field, type **S1**, press `Super+Shift+.`. Pass: the card shows **Accept** (`Super+.`), **Skip** (`Super+Shift+.`), and **Close** (`Super+Alt+.`). Press `Super+.` (or click **Accept**) to accept the first step and `Super+Shift+.` (or click **Skip**) to skip the second. The field gets only the first change. The capsule says `1 fixed · 1 skipped`.
+4. **C (close).** Clear the field, type **S1**, press `Super+Shift+.`, accept the first step, then press `Super+Alt+.`. Pass: the card closes, the first change stays, the second word is unchanged and no Rewrite starts. `Esc` goes to the app, not to gram; clicking **Close** also ends Review.
+5. **D.** Always-on: do step D above and note what happens. It is not required here.
 
-- [ ] A Read and locate  - [ ] B Replace (no undo cue)  - [ ] C Review fallback keys
+- [ ] A Read and locate  - [ ] B Replace (no undo cue)  - [ ] C Review fallback keys and close
 
   **Result:** ______ **Notes:** ______
 
