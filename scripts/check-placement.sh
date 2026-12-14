@@ -50,6 +50,44 @@ ps_create_outputs 2
 sleep 1
 ps_assert_headless
 ps_start_keyboard
+cc -x c - -o "$scratch/hold-pointer" -lwayland-client <<'C'
+#include <string.h>
+#include <wayland-client.h>
+static const struct wl_interface zwlr_vp_iface = {
+    "zwlr_virtual_pointer_v1", 2, 0, NULL, 0, NULL,
+};
+static const struct wl_interface *create_types[] = { &wl_seat_interface, &zwlr_vp_iface };
+static const struct wl_message mgr_requests[] = {
+    { "create_virtual_pointer", "?on", create_types },
+};
+static const struct wl_interface zwlr_vp_mgr_iface = {
+    "zwlr_virtual_pointer_manager_v1", 2, 1, mgr_requests, 0, NULL,
+};
+static struct wl_proxy *mgr = NULL;
+static void reg_global(void *d, struct wl_registry *r, uint32_t id, const char *iface, uint32_t ver) {
+    (void)d;
+    if (strcmp(iface, zwlr_vp_mgr_iface.name) == 0)
+        mgr = wl_registry_bind(r, id, &zwlr_vp_mgr_iface, ver < 2 ? ver : 2);
+}
+static void reg_remove(void *d, struct wl_registry *r, uint32_t id) { (void)d; (void)r; (void)id; }
+static const struct wl_registry_listener reg_listener = { reg_global, reg_remove };
+int main(void) {
+    struct wl_display *dpy = wl_display_connect(NULL);
+    if (!dpy) return 1;
+    struct wl_registry *reg = wl_display_get_registry(dpy);
+    wl_registry_add_listener(reg, &reg_listener, NULL);
+    wl_display_roundtrip(dpy);
+    if (!mgr) return 2;
+    struct wl_proxy *vp = wl_proxy_marshal_flags(
+        mgr, 0, &zwlr_vp_iface, wl_proxy_get_version(mgr), 0, NULL, NULL);
+    if (!vp) return 3;
+    wl_display_roundtrip(dpy);
+    while (wl_display_dispatch(dpy) != -1) {}
+    return 0;
+}
+C
+ps_spawn "$scratch/hold-pointer"
+sleep 0.2
 ps_start_a11y
 
 # A 26 px top bar on both displays, like Omarchy's.
@@ -94,11 +132,19 @@ cc -x c - -o "$scratch/fx-gtk3" $(pkg-config --cflags --libs gtk+-3.0) <<C
 $common
 static GtkAdjustment *scroll_to;
 static gboolean scroll_away(gpointer unused) { gtk_adjustment_set_value(scroll_to, 0); return FALSE; }
+static gboolean clicked(GtkWidget *w, GdkEventButton *ev, gpointer unused) {
+    (void)w; (void)unused;
+    printf("CLICK %d %d\n", (int)ev->x, (int)ev->y);
+    fflush(stdout);
+    return FALSE;
+}
 int main(int argc, char **argv) {
     gtk_init(&argc, &argv);
     int top = atoi(argv[1]);
     GtkWidget *window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     gtk_window_set_title(GTK_WINDOW(window), "gram placement fixture");
+    gtk_widget_add_events(window, GDK_BUTTON_PRESS_MASK);
+    g_signal_connect(window, "button-press-event", G_CALLBACK(clicked), NULL);
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     GtkWidget *entry = gtk_entry_new();
     gtk_entry_set_text(GTK_ENTRY(entry), "teh quick fox");
@@ -174,7 +220,7 @@ verify() {
 import json, sys
 name, window_f, entry_f, geom_f, layer_f, expect = sys.argv[1:7]
 window = json.load(open(window_f))
-entry = [int(v) for v in open(entry_f).read().split()[1:5]] if entry_f != '-' else None
+entry = [int(v) for v in open(entry_f).read().splitlines()[0].split()[1:5]] if entry_f != '-' else None
 geom = json.load(open(geom_f))
 layer = json.load(open(layer_f)) if layer_f != '-' else None
 problems = []
@@ -254,19 +300,56 @@ else:
         else:
             import math
             def canvas(card):
-                # The layer covers every surface of the shown state: apply capsule, orb + halo,
-                # and card.
+                # The tight visible surface bounds: apply capsule, orb + halo, and card.
                 rects = [r for r in (geom['apply'], geom['apply_orb_halo'], card) if r]
                 x = math.floor(min(r[0] for r in rects)); y = math.floor(min(r[1] for r in rects))
                 right = math.ceil(max(r[0] + r[2] for r in rects)); bottom = math.ceil(max(r[1] + r[3] for r in rects))
                 return [x, y, right - x, bottom - y]
+            def layer_with_shadow(card):
+                # Transparent shadow margin on the three sides away from the field, clamped to
+                # work_area; 0 px extra margin on the field-facing side.
+                rects = [r for r in (geom['apply'], geom['apply_orb_halo'], card) if r]
+                sm = geom['shadow_margin']
+                min_x = max(min(r[0] for r in rects) - sm['side'], work[0])
+                max_r = min(max(r[0] + r[2] for r in rects) + sm['side'], work[0] + work[2])
+                min_y = min(r[1] for r in rects)
+                max_b = max(r[1] + r[3] for r in rects)
+                if sm['above']:
+                    min_y = max(min_y - sm['away'], work[1])
+                else:
+                    max_b = min(max_b + sm['away'], work[1] + work[3])
+                x = math.floor(min_x); y = math.floor(min_y)
+                right = math.ceil(max_r); bottom = math.ceil(max_b)
+                return [x, y, right - x, bottom - y]
+            # (a) Visible rectangles equal the current geometry (14 px orb reserve & card placement).
+            ap, cb, crd = geom['apply'], geom['capsule'], geom['cards'][0]
+            if geom['orb'] is not None:
+                if abs((ap[0] + ap[2]) - (cb[0] + cb[2] - 14.0)) > 0.01 and ap[0] > work[0] + 0.01:
+                    problems.append(f'apply capsule {ap} lost 14 px orb reserve relative to {cb}')
+                halo = geom['apply_orb_halo']
+                if halo is not None and ap[0] > work[0] + 0.01:
+                    if abs((halo[0] + halo[2]) - (cb[0] + cb[2])) > 0.01:
+                        problems.append(f'orb halo {halo} right edge shifted from {cb}')
+                if crd is not None:
+                    gap = (ap[1] - (crd[1] + crd[3])) if geom['shadow_margin']['above'] else (crd[1] - (ap[1] + ap[3]))
+                    if abs(gap - 4.0) > 0.01:
+                        problems.append(f'card {crd} gap from apply {ap} is {gap}, expected 4.0')
+                    if crd[0] + crd[2] < cb[0] + cb[2] - 0.01:
+                        problems.append(f'card {crd} right edge sits left of capsule {cb}')
             got = [layer['x'], layer['y'], layer['w'], layer['h']]
-            # The Apply layer holds the change card. Every fixture holds exactly
-            # one typo, so the canvas must be the one-change card's: a card for
-            # two or three changes would mean the placement maths slipped.
-            wanted = canvas(geom['cards'][0])
+            tight = canvas(geom['cards'][0])
+            wanted = layer_with_shadow(geom['cards'][0])
             if got != wanted:
-                problems.append(f"layer {got} != placement with a card for one change {wanted}")
+                problems.append(f"layer {got} != placement + shadow margin {wanted} (visible {tight})")
+            # The expanded layer must still never cross the field or caret line.
+            if 'tall' in expect:
+                c, b = geom['caret'], geom['bounds']
+                if c is not None and b is not None:
+                    line = [b[0], c[1], b[2], c[3]]
+                    if inter(got, line):
+                        problems.append(f'layer {got} crosses the caret line {line}')
+            elif anchor and inter(got, anchor):
+                problems.append(f'layer {got} crosses the field {anchor}')
 print(('FAIL ' if problems else 'PASS ') + name + ('' if not problems else ': ' + '; '.join(problems)))
 sys.exit(1 if problems else 0)
 PY
@@ -293,13 +376,32 @@ case_gtk() {
     local layer=-
     if [[ $expect != hidden ]]; then
         "$bin/gram" trigger fix >/dev/null 2>&1 || true
-        for attempt in {1..30}; do
-            ps_hyprctl -j layers | jq -c '[.. | objects | select(.namespace? == "gram-status") | {x,y,w,h}] | first // empty' \
+        for attempt in {1..40}; do
+            ps_hyprctl -j layers | jq -c '[.. | objects | select(.namespace? == "gram-status" and .w > 150) | {x,y,w,h}] | first // empty' \
                 > "$scratch/$name.layer"
             [[ -s $scratch/$name.layer ]] && break
             sleep 0.1
         done
         [[ -s $scratch/$name.layer ]] && layer=$scratch/$name.layer
+        if [[ $name == gtk3-scale-1.25 && -s $scratch/$name.layer ]] && command -v wlrctl >/dev/null; then
+            # Click inside the expanded transparent shadow margin over the window to prove
+            # clicks still pass through gram-status to the app below.
+            read -r lx ly lw lh < <(jq -r '"\(.x) \(.y) \(.w) \(.h)"' "$scratch/$name.layer")
+            ps_hyprctl dispatch "hl.dsp.cursor.move({ x = $((lx + 4)), y = $((ly + lh - 4)) })" >/dev/null
+            wlrctl pointer move 1 0
+            wlrctl pointer move -1 0
+            wlrctl pointer click
+            sleep 0.2
+            if ! grep -q '^CLICK ' "$scratch/$name.entry"; then
+                echo "FAIL $name: click inside shadow margin ($((lx + 4)),$((ly + lh - 4))) did not pass through to $fixture" >&2
+                failed=$((failed + 1))
+                ps_stop "$pid"
+                sleep 4
+                return
+            fi
+        elif [[ $name == gtk3-scale-1.25 && -s $scratch/$name.layer ]]; then
+            echo "NOTE $name: skipping click-through check (wlrctl is not installed)"
+        fi
         if [[ -n $out ]]; then
             sleep 1   # let the capsule finish its entrance
             # Capture the window and a margin around it, in global logical coordinates.

@@ -20,6 +20,7 @@ use gram_core::{
     SurfaceState, Tone,
     platform::{FieldGeometry, ScreenRect},
 };
+use gram_shell::Backdrop;
 
 fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
@@ -154,8 +155,7 @@ fn main() {
     });
 }
 
-/// Idle, busy, streaming, ready, error, applied and review on a pure white, then a pure
-/// black backdrop.
+/// Idle, busy, streaming, ready, error, applied and review on white, black, and busy backdrops.
 fn fixtures(area: ScreenRect, stepped: bool) {
     let backdrop = ScreenRect {
         x: area.x + 40.0,
@@ -208,6 +208,48 @@ fn fixtures(area: ScreenRect, stepped: bool) {
         },
     ];
     let card = placement.applied_card(changes.len());
+    let many_changes = vec![
+        AppliedCorrection {
+            before: "teh".into(),
+            after: "The".into(),
+        },
+        AppliedCorrection {
+            before: "recieve".into(),
+            after: "receive".into(),
+        },
+        AppliedCorrection {
+            before: "seperate".into(),
+            after: "separate".into(),
+        },
+        AppliedCorrection {
+            before: "occured".into(),
+            after: "occurred".into(),
+        },
+        AppliedCorrection {
+            before: "untill".into(),
+            after: "until".into(),
+        },
+        AppliedCorrection {
+            before: "definately".into(),
+            after: "definitely".into(),
+        },
+        AppliedCorrection {
+            before: "wich".into(),
+            after: "which".into(),
+        },
+        AppliedCorrection {
+            before: "becuase".into(),
+            after: "because".into(),
+        },
+    ];
+    let many_card = card.map(|base| ChangeCard {
+        rect: ScreenRect {
+            height: 160.0,
+            ..base.rect
+        },
+        rows: 5,
+        more: 3,
+    });
     let review = ReviewCard {
         frame: SurfaceFrame::new(),
         rect: placement.review_rect().expect("fixture holds Review"),
@@ -229,7 +271,11 @@ fn fixtures(area: ScreenRect, stepped: bool) {
     gram_shell::run(move |shell| {
         thread::spawn(move || {
             thread::sleep(Duration::from_secs(1));
-            for (name, white) in [("white", true), ("black", false)] {
+            for (name, kind) in [
+                ("white", Backdrop::White),
+                ("black", Backdrop::Black),
+                ("busy", Backdrop::Busy),
+            ] {
                 let show = |state: &str, surface: Option<&SurfaceState>, seconds| {
                     if let Some(surface) = surface {
                         shell.present(surface);
@@ -242,7 +288,7 @@ fn fixtures(area: ScreenRect, stepped: bool) {
                         thread::sleep(Duration::from_secs(seconds));
                     }
                 };
-                shell.show_backdrop(area, backdrop, white);
+                shell.show_backdrop(area, backdrop, kind);
                 show("idle", None, 3);
                 let busy = SurfaceState::Busy {
                     placement: Some(placement),
@@ -278,6 +324,18 @@ fn fixtures(area: ScreenRect, stepped: bool) {
                     undo_key: Some("Ctrl+Z".into()),
                 };
                 show("applied", Some(&applied), 4);
+                show("idle", Some(&SurfaceState::Idle), 2);
+                let many = SurfaceState::Applied {
+                    changes: many_changes.clone(),
+                    skipped: 0,
+                    shown_at: Instant::now(),
+                    placement: Some(placement),
+                    card: many_card,
+                    partial: false,
+                    interrupted: false,
+                    undo_key: Some("Ctrl+Z".into()),
+                };
+                show("many", Some(&many), 4);
                 show("idle", Some(&SurfaceState::Idle), 2);
                 let review = SurfaceState::Review {
                     placement,

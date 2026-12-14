@@ -50,6 +50,11 @@ const FADE: f32 = 0.11;
 const KEEP_WARM: Duration = Duration::from_secs(5 * 60);
 /// The orb's glow when motion is reduced or resting on an open pop-up.
 const STEADY_GLOW: f32 = 0.7;
+/// Transparent shadow padding on left/right sides of a pop-up (`blur * 1.5 + 1 + spread` for
+/// `blur = 8.0`, `spread = -1.0`).
+pub const SHADOW_MARGIN_SIDE: f64 = 12.0;
+/// Transparent shadow padding on the side away from the field (`5.0 + 12.0`).
+pub const SHADOW_MARGIN_AWAY: f64 = 17.0;
 
 static OPEN_SETTINGS: Mutex<Option<bool>> = Mutex::new(None);
 static SETTINGS_OPEN: AtomicBool = AtomicBool::new(false);
@@ -131,6 +136,7 @@ pub fn run(start: impl FnOnce(Shell) + 'static) {
         let mut app = App::new(spec).windowless();
         let displays = displays.to_vec();
         let screens = Arc::new(Mutex::new(platform::current_screens(&displays)));
+        let high_contrast = Arc::new(AtomicBool::new(platform::prefers_high_contrast()));
         let overlay = Arc::new(
             app.overlay(
                 OverlaySpec::new(NAMESPACE, (1.0, 1.0), view)
@@ -144,6 +150,8 @@ pub fn run(start: impl FnOnce(Shell) + 'static) {
                     .compositor(DrawRenderer),
                 Visual {
                     reduced_motion: platform::prefers_reduced_motion(),
+                    high_contrast: high_contrast.load(Ordering::Relaxed),
+                    high_contrast_flag: Arc::clone(&high_contrast),
                     displays: displays.clone(),
                     screens: Arc::clone(&screens),
                     ..Visual::default()
@@ -160,6 +168,7 @@ pub fn run(start: impl FnOnce(Shell) + 'static) {
             overlay,
             displays,
             screens,
+            high_contrast,
             backdrop: Mutex::new(None),
         });
         [WindowSpec::from_app("gram", app)]
@@ -171,6 +180,8 @@ pub struct Shell {
     overlay: Arc<OverlayHandle<Visual>>,
     displays: Vec<Display>,
     screens: Arc<Mutex<Vec<platform::ScreenArea>>>,
+    /// Mirrors high-contrast detection kept current on the UI thread (safe for `NSWorkspace`).
+    high_contrast: Arc<AtomicBool>,
     /// Set only by the visual check: see [`Shell::show_backdrop`].
     backdrop: Mutex<Option<ScreenRect>>,
 }
@@ -369,8 +380,10 @@ impl Shell {
         } else {
             Halo::Full
         };
+        let shadow = !self.high_contrast.load(Ordering::Relaxed)
+            && !matches!(mode, Mode::Busy | Mode::Blank);
         let (canvas, layout) =
-            Layout::from_placement_at_with_halo(placement, origin, card, backdrop, halo);
+            Layout::from_placement_at_with_halo(placement, origin, card, backdrop, halo, shadow);
         self.overlay.set_placement(Some(canvas));
         self.overlay.update(move |visual, tx| {
             // Drive all surface open/close timing explicitly so Rune never stacks its
@@ -385,10 +398,10 @@ impl Shell {
         self.overlay.show();
     }
 
-    /// Fill `rect` with pure white or black under everything gram draws, so the `surfaces`
-    /// example can show each state on both. Later surfaces must lie inside `rect`.
+    /// Fill `rect` with white, black, or a busy backdrop under everything gram draws, so the
+    /// `surfaces` example can show each state on all three. Later surfaces must lie inside `rect`.
     #[doc(hidden)]
-    pub fn show_backdrop(&self, work_area: ScreenRect, rect: ScreenRect, white: bool) {
+    pub fn show_backdrop(&self, work_area: ScreenRect, rect: ScreenRect, backdrop: Backdrop) {
         *self.backdrop.lock().unwrap() = Some(rect);
         let origin = self.place_on(work_area);
         self.overlay.set_placement(Some(OverlayPlacement::Rect {
@@ -400,7 +413,7 @@ impl Shell {
         self.overlay.update(move |visual, tx| {
             tx.instant();
             visual.refresh_platform_state();
-            visual.backdrop = Some((rect.width as f32, rect.height as f32, white));
+            visual.backdrop = Some((rect.width as f32, rect.height as f32, backdrop));
             visual.set_mode(Mode::Blank);
         });
         self.overlay.show();
@@ -491,6 +504,7 @@ struct Layout {
     capsule: ScreenRect,
     orb: Option<ScreenRect>,
     card: Option<ScreenRect>,
+    above: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -526,7 +540,7 @@ impl Layout {
         card: Option<ScreenRect>,
         backdrop: Option<ScreenRect>,
     ) -> (OverlayPlacement, Self) {
-        Self::from_placement_at_with_halo(placement, origin, card, backdrop, Halo::None)
+        Self::from_placement_at_with_halo(placement, origin, card, backdrop, Halo::None, false)
     }
 
     fn from_placement_at_with_halo(
@@ -535,6 +549,7 @@ impl Layout {
         card: Option<ScreenRect>,
         backdrop: Option<ScreenRect>,
         halo: Halo,
+        shadow: bool,
     ) -> (OverlayPlacement, Self) {
         let capsule = placement.capsule;
         let orb = placement.orb.unwrap_or(capsule);
@@ -568,33 +583,33 @@ impl Layout {
                 orb
             };
         let card_bounds = card.unwrap_or(capsule);
+        let mut min_x = capsule.x.min(orb_bounds.x).min(card_bounds.x);
+        let mut min_y = capsule.y.min(orb_bounds.y).min(card_bounds.y);
+        let mut max_right = capsule
+            .right()
+            .max(orb_bounds.right())
+            .max(card_bounds.right());
+        let mut max_bottom = capsule
+            .bottom()
+            .max(orb_bounds.bottom())
+            .max(card_bounds.bottom());
+        if shadow {
+            let work = placement.work_area;
+            min_x = (min_x - SHADOW_MARGIN_SIDE).max(work.x);
+            max_right = (max_right + SHADOW_MARGIN_SIDE).min(work.right());
+            if placement.card_slot.above {
+                min_y = (min_y - SHADOW_MARGIN_AWAY).max(work.y);
+            } else {
+                max_bottom = (max_bottom + SHADOW_MARGIN_AWAY).min(work.bottom());
+            }
+        }
         let under = backdrop.unwrap_or(capsule);
         // Layer-shell margins are whole logical pixels, and at fractional scale
         // placements are not. Round the canvas outwards so it always covers them.
-        let x = capsule
-            .x
-            .min(orb_bounds.x)
-            .min(card_bounds.x)
-            .min(under.x)
-            .floor();
-        let y = capsule
-            .y
-            .min(orb_bounds.y)
-            .min(card_bounds.y)
-            .min(under.y)
-            .floor();
-        let right = capsule
-            .right()
-            .max(orb_bounds.right())
-            .max(card_bounds.right())
-            .max(under.right())
-            .ceil();
-        let bottom = capsule
-            .bottom()
-            .max(orb_bounds.bottom())
-            .max(card_bounds.bottom())
-            .max(under.bottom())
-            .ceil();
+        let x = min_x.min(under.x).floor();
+        let y = min_y.min(under.y).floor();
+        let right = max_right.max(under.right()).ceil();
+        let bottom = max_bottom.max(under.bottom()).ceil();
         let canvas = OverlayPlacement::Rect {
             x: (x - origin.0) as f32,
             y: (y - origin.1) as f32,
@@ -612,6 +627,7 @@ impl Layout {
                 capsule: local(capsule),
                 orb: placement.orb.map(local),
                 card: card.map(local),
+                above: placement.card_slot.above,
             },
         )
     }
@@ -812,10 +828,13 @@ struct Visual {
     outcome: Option<Instant>,
     /// The user asked for less motion: effects hold still.
     reduced_motion: bool,
-    /// The visual check's backdrop: width, height, and whether it is white.
-    backdrop: Option<(f32, f32, bool)>,
+    /// High contrast: solid card with clear borders and no shadow.
+    high_contrast: bool,
+    /// The visual check's backdrop: width, height, and style.
+    backdrop: Option<(f32, f32, Backdrop)>,
     displays: Vec<Display>,
     screens: Arc<Mutex<Vec<platform::ScreenArea>>>,
+    high_contrast_flag: Arc<AtomicBool>,
 }
 
 /// What the animation clock does for the surface on screen.
@@ -832,9 +851,12 @@ enum Pace {
 struct DrawRenderer;
 
 impl Visual {
-    /// Refresh macOS screen work areas and reduced motion on the UI thread when presenting.
+    /// Refresh macOS screen work areas, reduced motion, and high contrast on the UI thread.
     fn refresh_platform_state(&mut self) {
         self.reduced_motion = platform::prefers_reduced_motion();
+        self.high_contrast = platform::prefers_high_contrast();
+        self.high_contrast_flag
+            .store(self.high_contrast, Ordering::Relaxed);
         if platform::has_native_macos_displays(&self.displays) {
             let next = platform::current_screens(&self.displays);
             if !next.is_empty() {
@@ -1086,20 +1108,91 @@ fn view(visual: &Visual, cx: &mut Cx<Visual>) -> El {
         Some(overridden) => overridden,
         None => visual.reduced_motion || cx.system_reduced_motion(),
     };
-    let Some((width, height, white)) = visual.backdrop else {
-        return surfaces(visual, reduced_motion);
+    let high_contrast = match platform::high_contrast_env_override() {
+        Some(overridden) => overridden,
+        None => visual.high_contrast || cx.system_increased_contrast(),
     };
-    let shade = if white { 255 } else { 0 };
-    el().child(
-        el().absolute(0.0, 0.0)
-            .size(width, height)
-            .fill(rgb(shade, shade, shade, 1.0)),
-    )
-    .child(
-        surfaces(visual, reduced_motion)
+    let Some((width, height, backdrop)) = visual.backdrop else {
+        return surfaces(visual, reduced_motion, high_contrast);
+    };
+    el().child(backdrop_el(width, height, backdrop)).child(
+        surfaces(visual, reduced_motion, high_contrast)
             .absolute(0.0, 0.0)
             .size(width, height),
     )
+}
+
+/// Backdrop style for the `surfaces` visual fixture.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Backdrop {
+    White,
+    Black,
+    Busy,
+}
+
+fn backdrop_el(width: f32, height: f32, backdrop: Backdrop) -> El {
+    match backdrop {
+        Backdrop::White => el()
+            .absolute(0.0, 0.0)
+            .size(width, height)
+            .fill(rgb(255, 255, 255, 1.0)),
+        Backdrop::Black => el()
+            .absolute(0.0, 0.0)
+            .size(width, height)
+            .fill(rgb(0, 0, 0, 1.0)),
+        Backdrop::Busy => busy_backdrop(width, height),
+    }
+}
+
+fn busy_backdrop(width: f32, height: f32) -> El {
+    let step = 12.0 * std::f32::consts::SQRT_2;
+    let period = 2.0 * step;
+    let mut stripes = rune::Shape::new();
+    let mut d = 0.0;
+    while d < width + height + period {
+        let band = |start: f32, end: f32| {
+            vec![
+                [start, 0.0],
+                [end, 0.0],
+                [end - height, height],
+                [start - height, height],
+            ]
+        };
+        stripes = stripes
+            .fill(band(d, d + step), rgb(255, 255, 255, 0.18))
+            .fill(band(d + step, d + period), rgb(15, 23, 42, 0.07));
+        d += period;
+    }
+
+    let blob = |center: [f32; 2], radius_frac: f32, color: (u8, u8, u8, f32)| {
+        el().absolute(0.0, 0.0).size(width, height).radial_gradient(
+            center,
+            [width * radius_frac, height * radius_frac],
+            [
+                (0.0, rgb(color.0, color.1, color.2, color.3)),
+                (1.0, rgb(color.0, color.1, color.2, 0.0)),
+            ],
+        )
+    };
+
+    el().absolute(0.0, 0.0)
+        .size(width, height)
+        .clip_rounded(0.0)
+        .linear_gradient(
+            125.0_f32.to_radians(),
+            [
+                (0.0, rgb(253, 230, 138, 1.0)),
+                (0.34, rgb(252, 165, 165, 1.0)),
+                (0.68, rgb(147, 197, 253, 1.0)),
+                (1.0, rgb(134, 239, 172, 1.0)),
+            ],
+        )
+        .child(el().absolute(0.0, 0.0).size(width, height).shape(stripes))
+        .child(blob([0.14, 0.22], 0.42, (255, 107, 139, 0.60)))
+        .child(blob([0.86, 0.18], 0.44, (56, 189, 248, 0.65)))
+        .child(blob([0.72, 0.84], 0.46, (250, 204, 21, 0.67)))
+        .child(blob([0.24, 0.86], 0.44, (168, 85, 247, 0.60)))
 }
 
 /// What gram draws for the mode on screen.
@@ -1110,9 +1203,10 @@ struct Pose {
     orb_opacity: f32,
     elapsed: f32,
     reduced_motion: bool,
+    high_contrast: bool,
 }
 
-fn surfaces(visual: &Visual, reduced_motion: bool) -> El {
+fn surfaces(visual: &Visual, reduced_motion: bool, high_contrast: bool) -> El {
     let Some(layout) = &visual.layout else {
         return el();
     };
@@ -1123,6 +1217,7 @@ fn surfaces(visual: &Visual, reduced_motion: bool) -> El {
         orb_opacity: 1.0,
         elapsed: t,
         reduced_motion,
+        high_contrast,
     };
     match &visual.mode {
         Mode::Blank => el(),
@@ -1139,11 +1234,17 @@ fn surfaces(visual: &Visual, reduced_motion: bool) -> El {
         } => capsule_view(layout, label, *tone, *has_orb, pose),
         Mode::Found(label) => capsule_view(layout, label, Tone::Warm, false, pose),
         Mode::Review(face) => review_view(layout, face, pose),
-        Mode::Closing(closing) => closing_view(layout, closing, t, reduced_motion),
+        Mode::Closing(closing) => closing_view(layout, closing, t, reduced_motion, high_contrast),
     }
 }
 
-fn closing_view(layout: &Layout, closing: &Closing, t: f32, reduced_motion: bool) -> El {
+fn closing_view(
+    layout: &Layout,
+    closing: &Closing,
+    t: f32,
+    reduced_motion: bool,
+    high_contrast: bool,
+) -> El {
     if matches!(closing, Closing::Orb) {
         let Some(rect) = layout.orb else {
             return el();
@@ -1176,6 +1277,7 @@ fn closing_view(layout: &Layout, closing: &Closing, t: f32, reduced_motion: bool
             orb_opacity: 1.0,
             elapsed: 0.0,
             reduced_motion,
+            high_contrast,
         };
         return match closing {
             Closing::Applied(flash) => flash_view(layout, flash, pose),
@@ -1196,6 +1298,7 @@ fn closing_view(layout: &Layout, closing: &Closing, t: f32, reduced_motion: bool
         orb_opacity: opacity,
         elapsed: 0.0,
         reduced_motion,
+        high_contrast,
     };
     match closing {
         Closing::Applied(flash) => flash_view(layout, flash, pose),
@@ -1224,13 +1327,20 @@ fn origin_toward(rect: ScreenRect, orb: Option<ScreenRect>, fallback_above: bool
 }
 
 fn rewrite_view(layout: &Layout, card: &RewriteCard, streaming: bool, pose: Pose) -> El {
-    let opens_upward = layout.card.is_some_and(|rect| rect.y < layout.capsule.y);
+    let opens_upward = layout.above;
     let card_el = layout.card.map(|rect| {
         let (ox, oy) = origin_toward(rect, layout.orb, opens_upward);
-        rewrite_card::view(rect, card, streaming)
-            .origin(ox, oy)
-            .scale(pose.scale)
-            .opacity(pose.pop_opacity)
+        rewrite_card::view(
+            rect,
+            card,
+            streaming,
+            opens_upward,
+            layout.orb.is_some(),
+            pose.high_contrast,
+        )
+        .origin(ox, oy)
+        .scale(pose.scale)
+        .opacity(pose.pop_opacity)
     });
     let status = match layout.orb {
         Some(rect) => {
@@ -1241,21 +1351,37 @@ fn rewrite_view(layout: &Layout, card: &RewriteCard, streaming: bool, pose: Pose
             };
             orb(rect, kind, pose.elapsed, pose.reduced_motion).opacity(pose.orb_opacity)
         }
-        None => capsule(layout.capsule, "Rewrite", Some(Tone::Blue), false)
-            .scale(pose.scale)
-            .opacity(pose.pop_opacity),
+        None => capsule(
+            layout.capsule,
+            "Rewrite",
+            Some(Tone::Blue),
+            false,
+            layout.above,
+            true,
+            pose.high_contrast,
+        )
+        .scale(pose.scale)
+        .opacity(pose.pop_opacity),
     };
     el().children(card_el).child(status)
 }
 
 fn capsule_view(layout: &Layout, label: &str, tone: Tone, has_orb: bool, pose: Pose) -> El {
     let orb_rect = has_orb.then_some(layout.orb).flatten();
-    let (ox, oy) = origin_toward(layout.capsule, orb_rect, false);
+    let (ox, oy) = origin_toward(layout.capsule, orb_rect, layout.above);
     el().child(
-        capsule(layout.capsule, label, Some(tone), orb_rect.is_some())
-            .origin(ox, oy)
-            .scale(pose.scale)
-            .opacity(pose.pop_opacity),
+        capsule(
+            layout.capsule,
+            label,
+            Some(tone),
+            orb_rect.is_some(),
+            layout.above,
+            true,
+            pose.high_contrast,
+        )
+        .origin(ox, oy)
+        .scale(pose.scale)
+        .opacity(pose.pop_opacity),
     )
     .children(
         orb_rect.map(|rect| {
@@ -1266,13 +1392,19 @@ fn capsule_view(layout: &Layout, label: &str, tone: Tone, has_orb: bool, pose: P
 
 /// Review's card with the orb on its corner.
 fn review_view(layout: &Layout, face: &ReviewFace, pose: Pose) -> El {
-    let opens_upward = layout.card.is_some_and(|card| card.y < layout.capsule.y);
+    let opens_upward = layout.above;
     el().children(layout.card.map(|rect| {
         let (ox, oy) = origin_toward(rect, layout.orb, opens_upward);
-        review_card(rect, face, opens_upward, layout.orb.is_some())
-            .origin(ox, oy)
-            .scale(pose.scale)
-            .opacity(pose.pop_opacity)
+        review_card(
+            rect,
+            face,
+            opens_upward,
+            layout.orb.is_some(),
+            pose.high_contrast,
+        )
+        .origin(ox, oy)
+        .scale(pose.scale)
+        .opacity(pose.pop_opacity)
     }))
     .children(
         layout.orb.map(|rect| {
@@ -1282,21 +1414,21 @@ fn review_view(layout: &Layout, face: &ReviewFace, pose: Pose) -> El {
 }
 
 /// Header, "from → to", context, progress dots and keys, with room for the corner orb.
-fn review_card(rect: ScreenRect, face: &ReviewFace, above: bool, has_orb: bool) -> El {
+fn review_card(
+    rect: ScreenRect,
+    face: &ReviewFace,
+    above: bool,
+    has_orb: bool,
+    high_contrast: bool,
+) -> El {
     const PAD: f32 = 10.0;
     const DOT: f32 = 6.0;
     const PITCH: f32 = 12.0;
     let width = rect.width as f32;
     let inner = width - 2.0 * PAD;
-    let (x, mut y) = (rect.x as f32 + PAD, rect.y as f32 + 6.0);
-    let ink = rgb(250, 245, 235, 1.0);
-    let dim = rgb(250, 245, 235, 0.65);
-
-    let plate = el()
-        .absolute(rect.x as f32, rect.y as f32)
-        .size(width, rect.height as f32)
-        .radius(10.0)
-        .fill(rgb(17, 17, 20, 1.0));
+    let (x, mut y) = (PAD, 6.0);
+    let ink = primary_ink(high_contrast);
+    let dim = muted_ink(high_contrast);
 
     let header_w = if !above && has_orb {
         (inner - 20.0).max(0.0)
@@ -1310,11 +1442,12 @@ fn review_card(rect: ScreenRect, face: &ReviewFace, above: bool, has_orb: bool) 
             .items_center()
             .gap(6.0)
             .child(text("Review").font(TextStyle::new(11.0, 600.0)).color(ink))
-            .child(
-                el().size(3.0, 3.0)
-                    .radius(1.5)
-                    .fill(rgb(250, 245, 235, 0.45)),
-            )
+            .child(el().size(3.0, 3.0).radius(1.5).fill(rgb(
+                250,
+                245,
+                235,
+                if high_contrast { 0.85 } else { 0.55 },
+            )))
             .child(
                 text(step)
                     .font(TextStyle::new(11.0, 500.0))
@@ -1415,8 +1548,8 @@ fn review_card(rect: ScreenRect, face: &ReviewFace, above: bool, has_orb: bool) 
         .map(|(index, mark)| {
             let color = match mark {
                 ReviewMark::Accepted => green(),
-                ReviewMark::Skipped => rgb(250, 245, 235, 0.35),
-                ReviewMark::Pending => rgb(250, 245, 235, 0.18),
+                ReviewMark::Skipped => rgb(205, 212, 224, if high_contrast { 0.70 } else { 0.45 }),
+                ReviewMark::Pending => rgb(250, 245, 235, if high_contrast { 0.42 } else { 0.22 }),
             };
             let size = if index == face.current {
                 DOT + 2.0
@@ -1450,12 +1583,21 @@ fn review_card(rect: ScreenRect, face: &ReviewFace, above: bool, has_orb: bool) 
                 .max_w(hint_w),
         );
 
-    el().child(plate)
-        .child(header)
-        .child(change)
-        .child(context)
-        .children(dots)
-        .child(hint)
+    glass_surface(
+        rect,
+        10.0,
+        GlassSpec {
+            above,
+            cast_shadow: true,
+            orb_glow: has_orb,
+            high_contrast,
+        },
+    )
+    .child(header)
+    .child(change)
+    .child(context)
+    .children(dots)
+    .child(hint)
 }
 
 fn entrance_scale(t: f32) -> f32 {
@@ -1468,7 +1610,8 @@ fn entrance_scale(t: f32) -> f32 {
 
 /// The result capsule with the orb at its end, and the change card when shown.
 fn flash_view(layout: &Layout, flash: &Flash, pose: Pose) -> El {
-    let opens_upward = layout.card.is_some_and(|card| card.y < layout.capsule.y);
+    let opens_upward = layout.above;
+    let has_card = layout.card.is_some();
     let (cap_ox, cap_oy) = origin_toward(layout.capsule, layout.orb, opens_upward);
     el().child(
         capsule(
@@ -1476,6 +1619,9 @@ fn flash_view(layout: &Layout, flash: &Flash, pose: Pose) -> El {
             &flash.label,
             Some(Tone::Notice),
             layout.orb.is_some(),
+            opens_upward,
+            !has_card,
+            pose.high_contrast,
         )
         .origin(cap_ox, cap_oy)
         .scale(pose.scale)
@@ -1483,7 +1629,7 @@ fn flash_view(layout: &Layout, flash: &Flash, pose: Pose) -> El {
     )
     .children(layout.card.map(|rect| {
         let (ox, oy) = origin_toward(rect, layout.orb, opens_upward);
-        card(rect, flash)
+        card(rect, flash, opens_upward, pose.high_contrast)
             .origin(ox, oy)
             .scale(pose.scale)
             .opacity(pose.pop_opacity)
@@ -1495,24 +1641,179 @@ fn flash_view(layout: &Layout, flash: &Flash, pose: Pose) -> El {
     )
 }
 
+/// Shared glass surface options for capsules and cards.
+#[derive(Clone, Copy)]
+pub(crate) struct GlassSpec {
+    pub(crate) above: bool,
+    pub(crate) cast_shadow: bool,
+    pub(crate) orb_glow: bool,
+    pub(crate) high_contrast: bool,
+}
+
+fn glass_grain() -> &'static rune::Pixels {
+    static GRAIN: std::sync::OnceLock<rune::Pixels> = std::sync::OnceLock::new();
+    GRAIN.get_or_init(|| {
+        const SIDE: u32 = 384;
+        let mut rgba = Vec::with_capacity((SIDE * SIDE * 4) as usize);
+        let mut state: u64 = 0x517c_c1b7_2722_0a95;
+        for _ in 0..(SIDE * SIDE) {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let light = (state & 1) == 0;
+            let val = if light { 255u8 } else { 10u8 };
+            let alpha = if light {
+                ((state >> 8) % 7) as u8
+            } else {
+                ((state >> 8) % 6) as u8
+            };
+            rgba.extend_from_slice(&[val, val, val, alpha]);
+        }
+        let pixels = rune::Pixels::new();
+        pixels.set(SIDE, SIDE, rgba);
+        pixels
+    })
+}
+
+/// Shared glass surface: nearly opaque behind text, more see-through near the edges, thin
+/// light border, top highlight, soft shadow cast away from the field, and faint grain.
+/// In high contrast: solid card with clear double borders and no shadow.
+pub(crate) fn glass_surface(rect: ScreenRect, radius: f32, spec: GlassSpec) -> El {
+    let (width, height) = (rect.width as f32, rect.height as f32);
+    if spec.high_contrast {
+        let inner_w = (width - 2.0).max(0.0);
+        let inner_h = (height - 2.0).max(0.0);
+        let inner_r = (radius - 1.0).max(0.0);
+        return el()
+            .absolute(rect.x as f32, rect.y as f32)
+            .size(width, height)
+            .radius(radius)
+            .fill(rgb(17, 21, 29, 1.0))
+            .border(1.0, rgb(0, 0, 0, 1.0))
+            .child(
+                el().absolute(1.0, 1.0)
+                    .size(inner_w, inner_h)
+                    .radius(inner_r)
+                    .border(1.5, rgb(255, 255, 255, 1.0)),
+            );
+    }
+    let mut plate = el()
+        .absolute(rect.x as f32, rect.y as f32)
+        .size(width, height)
+        .radius(radius)
+        .fill(rgb(24, 30, 42, 0.87))
+        .radial_gradient(
+            [0.5, 0.5],
+            [width * 0.56, height * 0.60],
+            [
+                (0.0, rgb(18, 23, 33, 0.90)),
+                (0.58, rgb(20, 26, 37, 0.76)),
+                (0.86, rgb(24, 30, 42, 0.34)),
+                (1.0, rgb(24, 30, 42, 0.0)),
+            ],
+        );
+    if spec.cast_shadow {
+        plate = plate.box_shadow(Shadow {
+            x: 0.0,
+            y: if spec.above { -5.0 } else { 5.0 },
+            blur: 8.0,
+            spread: -1.0,
+            color: rgb(8, 18, 36, 0.25),
+            inset: false,
+        });
+    }
+    let sheen = el()
+        .absolute(0.0, 0.0)
+        .size(width, height.min(48.0))
+        .linear_gradient(
+            166.0_f32.to_radians(),
+            [
+                (0.0, rgb(255, 255, 255, 0.11)),
+                (0.36, rgb(255, 255, 255, 0.025)),
+                (0.62, rgb(255, 255, 255, 0.0)),
+            ],
+        );
+    let top_rim = el()
+        .absolute(0.0, 0.0)
+        .size(width, height)
+        .radius(radius)
+        .box_shadow(Shadow {
+            x: 0.0,
+            y: 1.0,
+            blur: 0.0,
+            spread: 0.0,
+            color: rgb(255, 255, 255, 0.22),
+            inset: true,
+        });
+    let orb_tint = spec.orb_glow.then(|| {
+        el().absolute(0.0, 0.0).size(width, height).radial_gradient(
+            [0.94, if spec.above { 1.0 } else { 0.0 }],
+            [width * 0.44, height * 0.80],
+            [
+                (0.0, rgb(116, 176, 255, 0.16)),
+                (1.0, rgb(116, 176, 255, 0.0)),
+            ],
+        )
+    });
+    let grain = el()
+        .absolute(0.0, 0.0)
+        .size(width, height)
+        .pixels_fit(glass_grain(), rune::SurfaceFit::Fill);
+    let border = el()
+        .absolute(0.0, 0.0)
+        .size(width, height)
+        .radius(radius)
+        .border_gradient(1.0, rgb(255, 255, 255, 0.34), rgb(255, 255, 255, 0.14));
+    plate.child(
+        el().absolute(0.0, 0.0)
+            .size(width, height)
+            .clip_rounded(radius)
+            .child(sheen)
+            .child(top_rim)
+            .children(orb_tint)
+            .child(grain)
+            .child(border),
+    )
+}
+
 /// A capsule with its label. `has_orb` reserves space at the right end for the attached orb
 /// instead of showing a left dot; otherwise `tone` picks the dot.
-fn capsule(rect: ScreenRect, label: &str, tone: Option<Tone>, has_orb: bool) -> El {
+fn capsule(
+    rect: ScreenRect,
+    label: &str,
+    tone: Option<Tone>,
+    has_orb: bool,
+    above: bool,
+    cast_shadow: bool,
+    high_contrast: bool,
+) -> El {
+    let radius = rect.height as f32 / 2.0;
+    let plate = glass_surface(
+        rect,
+        radius,
+        GlassSpec {
+            above,
+            cast_shadow,
+            orb_glow: has_orb,
+            high_contrast,
+        },
+    );
+    let ink = primary_ink(high_contrast);
     if has_orb {
-        return row()
-            .absolute(rect.x as f32, rect.y as f32)
-            .size(rect.width as f32, rect.height as f32)
-            .radius(rect.height as f32 / 2.0)
-            .fill(rgb(17, 17, 20, 1.0))
-            .items_center()
-            .child(el().size(12.0, 1.0))
-            .child(
-                text(label)
-                    .font(TextStyle::new(11.0, 500.0))
-                    .color(rgb(250, 245, 235, 1.0))
-                    .truncate()
-                    .max_w((rect.width as f32 - 28.0).max(0.0)),
-            );
+        return plate.child(
+            row()
+                .absolute(0.0, 0.0)
+                .size(rect.width as f32, rect.height as f32)
+                .items_center()
+                .child(el().size(12.0, 1.0))
+                .child(
+                    text(label)
+                        .font(TextStyle::new(11.0, 500.0))
+                        .color(ink)
+                        .truncate()
+                        .max_w((rect.width as f32 - 28.0).max(0.0)),
+                ),
+        );
     }
     let dot = match tone {
         Some(Tone::Error) => Some(rgb(232, 112, 104, 1.0)),
@@ -1522,33 +1823,33 @@ fn capsule(rect: ScreenRect, label: &str, tone: Option<Tone>, has_orb: bool) -> 
         Some(Tone::Plain) | None => None,
     };
     let applied = dot.is_some();
-    row()
-        .absolute(rect.x as f32, rect.y as f32)
-        .size(rect.width as f32, rect.height as f32)
-        .radius(rect.height as f32 / 2.0)
-        .fill(rgb(17, 17, 20, 1.0))
-        .items_center()
-        .justify_center()
-        .gap(6.0)
-        .children(dot.map(|dot| el().size(7.0, 7.0).radius(3.5).fill(dot)))
-        .child(
-            text(label)
-                .font(TextStyle::new(11.0, 500.0))
-                .color(rgb(250, 245, 235, 1.0))
-                .truncate()
-                .max_w((rect.width as f32 - if applied { 25.0 } else { 12.0 }).max(0.0)),
-        )
+    plate.child(
+        row()
+            .absolute(0.0, 0.0)
+            .size(rect.width as f32, rect.height as f32)
+            .items_center()
+            .justify_center()
+            .gap(6.0)
+            .children(dot.map(|dot| el().size(7.0, 7.0).radius(3.5).fill(dot)))
+            .child(
+                text(label)
+                    .font(TextStyle::new(11.0, 500.0))
+                    .color(ink)
+                    .truncate()
+                    .max_w((rect.width as f32 - if applied { 25.0 } else { 12.0 }).max(0.0)),
+            ),
+    )
 }
 
-/// One line per change, "from → to", on the same dark plate as the capsule.
-fn card(rect: ScreenRect, flash: &Flash) -> El {
+/// One line per change, "from → to", on the shared glass plate.
+fn card(rect: ScreenRect, flash: &Flash, above: bool, high_contrast: bool) -> El {
     const ROW: f32 = 24.0;
     const PAD: f32 = 8.0;
     let width = rect.width as f32;
     let text_width = (width - 2.0 * PAD - 20.0) / 2.0;
     let line = |y: f32, children: [El; 3]| {
         row()
-            .absolute(rect.x as f32 + PAD, y)
+            .absolute(PAD, y)
             .size(width - 2.0 * PAD, ROW)
             .items_center()
             .gap(6.0)
@@ -1557,14 +1858,14 @@ fn card(rect: ScreenRect, flash: &Flash) -> El {
     let from = |value: &str| {
         text(value)
             .font(TextStyle::new(12.0, 400.0))
-            .color(rgb(250, 245, 235, 0.55))
+            .color(muted_ink(high_contrast))
             .truncate()
             .max_w(text_width)
     };
     let to = |value: &str| {
         text(value)
             .font(TextStyle::new(12.0, 500.0))
-            .color(rgb(250, 245, 235, 1.0))
+            .color(primary_ink(high_contrast))
             .truncate()
             .max_w(text_width)
     };
@@ -1573,12 +1874,16 @@ fn card(rect: ScreenRect, flash: &Flash) -> El {
             .font(TextStyle::new(12.0, 400.0))
             .color(rgb(107, 213, 134, 1.0))
     };
-    let top = rect.y as f32 + PAD;
-    el().child(
-        el().absolute(rect.x as f32, rect.y as f32)
-            .size(width, rect.height as f32)
-            .radius(10.0)
-            .fill(rgb(17, 17, 20, 1.0)),
+    let top = PAD;
+    glass_surface(
+        rect,
+        10.0,
+        GlassSpec {
+            above,
+            cast_shadow: true,
+            orb_glow: false,
+            high_contrast,
+        },
     )
     .children(
         flash
@@ -1591,13 +1896,13 @@ fn card(rect: ScreenRect, flash: &Flash) -> El {
     )
     .children((flash.more > 0).then(|| {
         row()
-            .absolute(rect.x as f32 + PAD, top + flash.rows.len() as f32 * ROW)
+            .absolute(PAD, top + flash.rows.len() as f32 * ROW)
             .size(width - 2.0 * PAD, ROW)
             .items_center()
             .child(
                 text(format!("+{} more", flash.more))
                     .font(TextStyle::new(12.0, 400.0))
-                    .color(rgb(250, 245, 235, 0.55)),
+                    .color(muted_ink(high_contrast)),
             )
     }))
 }
@@ -1765,13 +2070,29 @@ fn green() -> Color {
     rgb(107, 213, 134, 1.0)
 }
 
-fn blue() -> Color {
+pub(crate) fn blue() -> Color {
     rgb(179, 199, 230, 1.0)
+}
+
+pub(crate) fn primary_ink(high_contrast: bool) -> Color {
+    if high_contrast {
+        rgb(255, 255, 255, 1.0)
+    } else {
+        rgb(250, 245, 235, 1.0)
+    }
+}
+
+pub(crate) fn muted_ink(high_contrast: bool) -> Color {
+    if high_contrast {
+        rgb(235, 240, 248, 1.0)
+    } else {
+        rgb(205, 212, 224, 1.0)
+    }
 }
 
 /// An sRGB colour, as the design values are written. Rune colours are linear light, so each
 /// channel is decoded; the raw value would draw too light.
-fn rgb(r: u8, g: u8, b: u8, a: f32) -> Color {
+pub(crate) fn rgb(r: u8, g: u8, b: u8, a: f32) -> Color {
     let channel = |value: u8| srgb_decode(f32::from(value) / 255.0);
     Color {
         r: channel(r),
@@ -1869,6 +2190,7 @@ mod tests {
                 capsule: rect(0.0, 0.0, 96.0, 22.0),
                 orb: Some(rect(76.0, 1.0, 20.0, 20.0)),
                 card: None,
+                above: false,
             }),
             ..Visual::default()
         };
@@ -1956,11 +2278,13 @@ mod tests {
             capsule,
             orb: Some(slot),
             card: None,
+            above: false,
         };
         let no_orb = Layout {
             capsule,
             orb: None,
             card: None,
+            above: false,
         };
         let flash = Flash {
             label: String::new(),
@@ -2087,6 +2411,7 @@ mod tests {
                 capsule: rect(0.0, 0.0, 100.0, 22.0),
                 orb: None,
                 card: None,
+                above: false,
             }),
             mode: Mode::Found("2 to fix · Super+.".into()),
             started: Some(Instant::now()),
@@ -2383,12 +2708,140 @@ mod tests {
         };
         // Field sits at y=400. Even with Busy halo padding, the bottom stays at 398 (2 px clear).
         let (OverlayPlacement::Rect { y, height, .. }, _) =
-            Layout::from_placement_at_with_halo(above, (0.0, 0.0), None, None, Halo::Busy)
+            Layout::from_placement_at_with_halo(above, (0.0, 0.0), None, None, Halo::Busy, false)
         else {
             panic!("expected rect");
         };
         assert_eq!(y, 373.0);
         assert_eq!(y + height, 398.0);
+    }
+
+    #[test]
+    fn shadow_margin_expands_only_the_three_non_field_sides_and_freezes_visible_rects() {
+        let work = rect(0.0, 26.0, 1280.0, 800.0);
+        let below = SurfacePlacement {
+            work_area: work,
+            orb: Some(rect(728.0, 257.0, 20.0, 20.0)),
+            capsule: rect(560.0, 256.0, 174.0, 22.0),
+            card_slot: CardSlot {
+                right: 760.0,
+                left: 0.0,
+                above: false,
+                from_y: 278.0,
+                limit_y: 826.0,
+            },
+        };
+        let card = Some(rect(380.0, 282.0, 380.0, 40.0));
+        let (
+            OverlayPlacement::Rect {
+                x: tx,
+                y: ty,
+                width: tw,
+                height: th,
+            },
+            tight,
+        ) = Layout::from_placement_at_with_halo(below, (0.0, 26.0), card, None, Halo::Full, false)
+        else {
+            panic!("expected rect");
+        };
+        let (
+            OverlayPlacement::Rect {
+                x: sx,
+                y: sy,
+                width: sw,
+                height: sh,
+            },
+            shadowed,
+        ) = Layout::from_placement_at_with_halo(below, (0.0, 26.0), card, None, Halo::Full, true)
+        else {
+            panic!("expected rect");
+        };
+        assert_eq!(sx, tx - SHADOW_MARGIN_SIDE as f32);
+        assert_eq!(
+            sy, ty,
+            "field-facing top edge must stay at the existing gap"
+        );
+        assert_eq!(sw, tw + 2.0 * SHADOW_MARGIN_SIDE as f32);
+        assert_eq!(sh, th + SHADOW_MARGIN_AWAY as f32);
+
+        // Visible rects keep identical screen coordinates.
+        assert_eq!(
+            (
+                shadowed.capsule.x + f64::from(sx),
+                shadowed.capsule.y + f64::from(sy)
+            ),
+            (
+                tight.capsule.x + f64::from(tx),
+                tight.capsule.y + f64::from(ty)
+            )
+        );
+        assert_eq!(
+            shadowed.card.unwrap().x + f64::from(sx),
+            tight.card.unwrap().x + f64::from(tx)
+        );
+        assert_eq!(
+            shadowed.card.unwrap().y + f64::from(sy),
+            tight.card.unwrap().y + f64::from(ty)
+        );
+
+        // Above the field: shadow expands upward only, leaving bottom edge at the existing gap.
+        let above = SurfacePlacement {
+            work_area: work,
+            orb: Some(rect(146.0, 467.0, 20.0, 20.0)),
+            capsule: rect(16.0, 466.0, 174.0, 22.0),
+            card_slot: CardSlot {
+                right: 425.0,
+                left: 0.0,
+                above: true,
+                from_y: 466.0,
+                limit_y: 26.0,
+            },
+        };
+        let above_card = Some(rect(45.0, 422.0, 380.0, 40.0));
+        let (
+            OverlayPlacement::Rect {
+                y: aty,
+                height: ath,
+                ..
+            },
+            _,
+        ) = Layout::from_placement_at_with_halo(
+            above,
+            (0.0, 26.0),
+            above_card,
+            None,
+            Halo::Full,
+            false,
+        )
+        else {
+            panic!("expected rect");
+        };
+        let (
+            OverlayPlacement::Rect {
+                x: asx,
+                y: asy,
+                height: ash,
+                ..
+            },
+            _,
+        ) = Layout::from_placement_at_with_halo(
+            above,
+            (0.0, 26.0),
+            above_card,
+            None,
+            Halo::Full,
+            true,
+        )
+        else {
+            panic!("expected rect");
+        };
+        assert_eq!(asx, 16.0 - SHADOW_MARGIN_SIDE as f32);
+        assert_eq!(asy, aty - SHADOW_MARGIN_AWAY as f32);
+        assert_eq!(
+            asy + ash,
+            aty + ath,
+            "field-facing bottom edge must not grow"
+        );
     }
 
     #[test]
@@ -2443,5 +2896,35 @@ mod tests {
             ..Visual::default()
         };
         assert_eq!(calm.unreported(), Some(face.frame));
+    }
+
+    #[test]
+    fn glass_and_high_contrast_inks_meet_wcag_aa_on_white() {
+        let luminance = |color: rune::Color| 0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b;
+        let contrast = |a: rune::Color, b: rune::Color| {
+            let (la, lb) = (luminance(a), luminance(b));
+            (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+        };
+        // Over-white composite matching sRGB alpha blending at the edge of the glass card
+        // under the top sheen (worst-case bright corner behind row 1 muted "from" text).
+        let base_srgb = [24.0_f32, 30.0, 42.0].map(|c| c * 0.87 + 255.0 * 0.13);
+        let sheen_srgb = base_srgb.map(|c| c * (1.0 - 0.11) + 255.0 * 0.11);
+        let glass_edge = rgb(
+            sheen_srgb[0].round() as u8,
+            sheen_srgb[1].round() as u8,
+            sheen_srgb[2].round() as u8,
+            1.0,
+        );
+        assert!(
+            contrast(muted_ink(false), glass_edge) >= 4.5,
+            "muted ink under top sheen over white must meet 4.5:1"
+        );
+        assert!(
+            contrast(primary_ink(false), glass_edge) >= 4.5,
+            "primary ink under top sheen over white must meet 4.5:1"
+        );
+        let hc_bg = rgb(17, 21, 29, 1.0);
+        assert!(contrast(muted_ink(true), hc_bg) >= 4.5);
+        assert!(contrast(primary_ink(true), hc_bg) >= 4.5);
     }
 }

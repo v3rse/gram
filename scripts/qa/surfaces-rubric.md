@@ -4,17 +4,19 @@ The surfaces judge (`scripts/qa/judge-surfaces.py`) checks every screenshot from
 `scripts/check-surfaces.sh` against these rules. Each rule has an ID. A judge that finds a
 violation names the ID.
 
-Each screenshot is one state of the `surfaces` example on a pure white or pure black
-backdrop, 520 x 320 px. The backdrop stands for the app window. An imagined one-line field
-sits at x 60, y 60, 400 x 32 px inside it: that is the line being typed. The field itself is
-not drawn.
+Each screenshot is one state of the `surfaces` example on a pure white, pure black, or busy
+colourful backdrop, 520 x 320 px, in `animated`, `reduced-motion`, or `high-contrast` mode.
+The backdrop stands for the app window. An imagined one-line field sits at x 60, y 60,
+400 x 32 px inside it: that is the line being typed. The field itself is not drawn.
 
 | ID | Rule |
 | --- | --- |
 | `orb-disc` | The orb is a luminous pixel orb with a soft halo and no hard dark box or dark disc on a white backdrop. On black, the orb and its halo stay clearly visible. |
-| `readable` | The text in the capsule, the change list, the Review card and the Rewrite card's tone picker is readable on white and on black: dark enough on white, light enough on black, and not faint. |
-| `covers-line` | No surface covers the line being typed (x 60–460, y 60–92). |
-| `inside` | Every surface stays fully inside the backdrop. Nothing is cut off at an edge. |
+| `readable` | The text in the capsule, the change list, the Review card and the Rewrite card's tone picker is readable on white, black and busy backdrops, and in high contrast: dark enough on light chips, light enough on dark glass/cards, and not faint. |
+| `text-contrast` | Measured on rendered pixels over white, black and the busy backdrop, in light, dark and high contrast, every pop-up text region has a WCAG contrast ratio of at least 4.5:1. |
+| `covers-line` | No surface covers the line being typed (x 60–460, y 60–92). Any field-facing shadow cut stays at or below 2% alpha. |
+| `inside` | Every surface and its shadow stay fully inside the backdrop. Nothing is cut off at an edge. High contrast adds no outer shadow. |
+| `glass` | Glass pop-ups show a frosted translucent edge, a thin light border, a top highlight, faint grain and a soft shadow cast away from the field with no dark seam in the 4 px gap above/below the change list. High contrast shows a solid card with clear borders and no shadow. |
 
 ## Judge protocol
 

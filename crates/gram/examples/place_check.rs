@@ -91,7 +91,8 @@ async fn main() -> Result<(), String> {
     let applied_placed = placement.and_then(|p| gram_shell::outcome_placement(&applied(p)));
     println!(
         "{{\"bounds\":{},\"visible\":{},\"caret\":{},\"window\":{},\"work_area\":{},\
-         \"capsule\":{},\"apply\":{},\"orb\":{},\"apply_orb_halo\":{},\"cards\":[{}]}}",
+         \"capsule\":{},\"apply\":{},\"orb\":{},\"apply_orb_halo\":{},\"cards\":[{}],\
+         \"shadow_margin\":{{\"side\":{},\"away\":{},\"above\":{}}}}}",
         json(geometry.bounds),
         json(geometry.visible_bounds),
         json(geometry.caret),
@@ -113,6 +114,9 @@ async fn main() -> Result<(), String> {
             })
             .collect::<Vec<_>>()
             .join(","),
+        gram_shell::SHADOW_MARGIN_SIDE,
+        gram_shell::SHADOW_MARGIN_AWAY,
+        applied_placed.is_some_and(|p| p.card_slot.above),
     );
     let Some(placement) = placement.filter(|_| show) else {
         return Ok(());
