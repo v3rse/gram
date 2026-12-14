@@ -408,20 +408,26 @@ tests use invented sentences.
   reference does not have.
 - Case never counts in these numbers. Case-only edits have their own count.
 - Word edits and punctuation edits are counted separately.
+- A split or joined word is one edit, also beside another mistake. Until #106 it merged
+  with its neighbour, so fixing only one of the two could count as wrong.
 
 ### Fast baseline
 
 Build `1235482` with the pinned Proofbird v2.0.0 int8 and Harper. The harness
 change does not touch the engine. Each edit cell shows matched / missed / extra.
 
+The `dev` rows were scored again after the split and joined word fix for #106. No item
+changed its result. Only the number of missed edits fell. The `sealed` rows still use the
+first scorer.
+
 | Split | Source | Errors | Exact | Partial | Missed | Wrong | Word edits | Punctuation edits | Case-only edits |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `dev` | EWT reviews | 45 | 14 | 3 | 23 | 5 | 23 / 40 / 5 | 0 / 5 / 0 | 0 / 0 / 11 |
+| `dev` | EWT reviews | 45 | 14 | 3 | 23 | 5 | 23 / 38 / 5 | 0 / 3 / 0 | 0 / 0 / 11 |
 | `dev` | GitHub Typo Corpus | 45 | 13 | 1 | 30 | 1 | 14 / 33 / 1 | 0 / 1 / 0 | 0 / 0 / 0 |
-| `dev` | **Open sources** | **90** | **27** | **4** | **53** | **6** | 37 / 73 / 6 | 0 / 6 / 0 | 0 / 0 / 11 |
-| `dev` | CWEB | 35 | 4 | 4 | 27 | 0 | 8 / 39 / 0 | 0 / 8 / 0 | 0 / 1 / 0 |
+| `dev` | **Open sources** | **90** | **27** | **4** | **53** | **6** | 37 / 71 / 6 | 0 / 4 / 0 | 0 / 0 / 11 |
+| `dev` | CWEB | 35 | 4 | 4 | 27 | 0 | 8 / 38 / 0 | 0 / 7 / 0 | 0 / 1 / 0 |
 | `dev` | JFLEG | 30 | 6 | 5 | 19 | 0 | 11 / 36 / 0 | 0 / 6 / 0 | 9 / 0 / 0 |
-| `dev` | **Non-commercial sources** | **65** | **10** | **9** | **46** | **0** | 19 / 75 / 0 | 0 / 14 / 0 | 9 / 1 / 0 |
+| `dev` | **Non-commercial sources** | **65** | **10** | **9** | **46** | **0** | 19 / 74 / 0 | 0 / 13 / 0 | 9 / 1 / 0 |
 | `sealed` | ErAConD | 30 | 2 | 6 | 19 | 3 | 12 / 30 / 3 | 0 / 23 / 0 | 6 / 6 / 1 |
 | `sealed` | EWT answers, blogs, newsgroups | 45 | 8 | 4 | 26 | 7 | 21 / 45 / 8 | 0 / 4 / 0 | 0 / 0 / 7 |
 | `sealed` | GitHub Typo Corpus | 45 | 12 | 0 | 28 | 5 | 17 / 27 / 6 | 0 / 0 / 0 | 0 / 0 / 0 |
