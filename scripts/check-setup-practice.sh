@@ -164,14 +164,26 @@ def tab_to(name, role_name=None, limit=30):
     raise SystemExit(f"Could not Tab to {name!r}; activewindow={win}; seen={seen}")
 
 
-# 1. Welcome step opens first run without Back button; Continue moves to Practice via keyboard.
+# 1. Welcome step opens first run without Back or sidebar; focus starts on Continue.
 wait("Welcome to gram", lambda: find("Welcome to gram", "heading"))
 wait("1 of 2", lambda: find("1 of 2"))
 wait(
     "active Settings window",
     lambda: json.loads(subprocess.check_output(["hyprctl", "-j", "activewindow"])).get("pid") == pid,
 )
-assert find("Back", "push button") is None
+assert find("Back", "button") is None
+assert find("Settings pages") is None
+assert find("General", "page tab") is None
+wait(
+    "Continue focused initially on Welcome",
+    lambda: (n := focused_node()) is not None and n.get_name() == "Continue",
+)
+# Tab only moves between Welcome controls and never lands on hidden sidebar tabs.
+for _ in range(3):
+    subprocess.run(["wtype", "-k", "Tab"], check=True)
+    time.sleep(0.08)
+    node = focused_node()
+    assert node is not None and node.get_name() in ("Skip", "Continue"), node.get_name()
 tab_to("Continue", "button")
 subprocess.run(["wtype", "-k", "Return"], check=True)
 
@@ -236,9 +248,10 @@ field = wait(
 )
 assert Atspi.Text.get_text(field, 0, -1) == "Keep the dog running today. ok"
 
-# 5. Continue after Practice enters SetupGuide; Back from SetupGuide step 0 returns to Practice.
+# 5. Continue after Practice brings the sidebar back + enters SetupGuide; Back from step 0 returns to Practice.
 tab_to("Continue", "button")
 subprocess.run(["wtype", "-k", "Return"], check=True)
+wait("Sidebar restored on SetupGuide", lambda: find("Settings pages") and find("Help & Troubleshooting", "page tab"))
 welcome = wait("SetupGuide Welcome", lambda: find("Welcome"))
 wait(
     "collapsed 12-app offer summary",
@@ -262,9 +275,11 @@ field = wait(
 )
 assert Atspi.Text.get_text(field, 0, -1) == "Keep the dog running today. ok"
 
-# 6. Skip from Practice lands directly in SetupGuide.
+# 6. Skip from Practice restores the sidebar and lands directly in SetupGuide.
+assert find("Settings pages") is None
 tab_to("Skip", "button")
 subprocess.run(["wtype", "-k", "Return"], check=True)
+wait("Sidebar restored on Skip", lambda: find("Settings pages") and find("Help & Troubleshooting", "page tab"))
 wait("SetupGuide Welcome after Skip", lambda: find("Welcome"))
 wait(
     "12-app offer summary after Skip",
@@ -397,11 +412,16 @@ except GLib.Error:
     pass
 time.sleep(0.1)
 assert run_setup.get_action_iface().do_action(0)
-# Help -> Run setup opens Welcome; press Back to return to Help status.
+# Help -> Run setup hides the sidebar, focuses Continue on Welcome, and Back restores both.
 wait("Welcome to gram reopened from Help", lambda: find("Welcome to gram", "heading"))
+assert find("Settings pages") is None
+wait(
+    "Continue focused on reopened Welcome",
+    lambda: (n := focused_node()) is not None and n.get_name() == "Continue",
+)
 back = wait("Back on reopened Welcome", lambda: find("Back", "button"))
 assert back.get_action_iface().do_action(0)
-wait("Help status restored", lambda: find("Run setup", "button"))
+wait("Help status and sidebar restored", lambda: find("Run setup", "button") and find("Settings pages"))
 PY
 then
     if [[ -f $scratch/trigger.log ]]; then

@@ -107,7 +107,7 @@ pub(super) fn page(model: &Model, p: Palette, high_contrast: bool, reduced_motio
         .key("onboarding")
         .w_full()
         .items_center()
-        .py(20.0)
+        .py(4.0)
         .child(sheet)
 }
 

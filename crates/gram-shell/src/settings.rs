@@ -27,7 +27,7 @@ pub(crate) use sections::Page;
 
 use rune::{
     AppSpec, Color, Cx, El, ScrollSpec, TextEdit, TextStyle, Tx, col, color::srgb_decode, el, row,
-    text,
+    spacer, text,
 };
 
 /// One gram key as read back from the system, for the General page.
@@ -549,6 +549,8 @@ pub(crate) struct Model {
     pub(crate) recording: Option<Trigger>,
     /// Override or cached reduced-motion preference.
     pub(crate) reduced_motion: bool,
+    /// Pending initial focus on Welcome's Continue button when the window mounts or reopens.
+    focus_welcome_continue: bool,
 }
 
 impl Model {
@@ -580,6 +582,7 @@ impl Model {
             attempted_fix: HashSet::new(),
             recording: None,
             reduced_motion: crate::platform::prefers_reduced_motion(),
+            focus_welcome_continue: start_intro,
         }
     }
 
@@ -786,10 +789,16 @@ impl Model {
             tx.instant();
         }
         self.sync_practice_text();
-        if self.onboarding.back() && self.onboarding.step() == OnboardingStep::Practice {
-            self.practice
-                .replace_text(self.onboarding.practice().text.clone());
-            tx.focus_when_shown("practice-field", true);
+        if self.onboarding.back() {
+            match self.onboarding.step() {
+                OnboardingStep::Welcome => tx.focus_when_shown("onboarding-continue", false),
+                OnboardingStep::Practice => {
+                    self.practice
+                        .replace_text(self.onboarding.practice().text.clone());
+                    tx.focus_when_shown("practice-field", true);
+                }
+                OnboardingStep::Setup => {}
+            }
         }
     }
 
@@ -812,6 +821,7 @@ impl Model {
         self.onboarding.run_again();
         self.reseed_practice();
         self.go_to(Page::Help);
+        tx.focus_when_shown("onboarding-continue", false);
     }
 
     pub(crate) fn setup_back(&mut self, tx: &mut Tx) {
@@ -997,11 +1007,16 @@ fn poll(model: &mut Model, _: f64, tx: &mut Tx) -> bool {
         model.onboarding = OnboardingFlow::new(true, false);
         model.reseed_practice();
         model.go_to(Page::Help);
+        model.focus_welcome_continue = true;
     } else if show_setup {
         model.go_to(Page::Help);
     }
+    let focus_welcome = std::mem::take(&mut model.focus_welcome_continue);
+    if focus_welcome && model.onboarding.is_intro() {
+        tx.focus_when_shown("onboarding-continue", false);
+    }
     if shared.version == model.seen {
-        return show_setup || start_intro;
+        return show_setup || start_intro || focus_welcome;
     }
     model.seen = shared.version;
     model.info = shared.info.clone();
@@ -1147,22 +1162,26 @@ pub(crate) fn view(model: &Model, cx: &mut Cx<Model>) -> El {
         || crate::platform::prefers_reduced_motion()
         || cx.system_reduced_motion();
     cx.reduced_motion(reduced_motion);
+    let in_intro = model.page == Page::Help && model.onboarding.is_intro();
     let palette = Palette::new(cx.system_dark(), high_contrast);
-    row()
+    let mut shell = row()
         .key("settings")
         .role("window")
         .w_full()
         .h_full()
-        .fill(palette.panel)
-        .child(sidebar(model.page, model.info.setup.attention, palette))
-        .child(
-            el().key("divider")
-                .w(1.0)
-                .h_full()
-                .fill(palette.border)
-                .a11y_hidden(),
-        )
-        .child(content(model, palette, high_contrast, reduced_motion))
+        .fill(palette.panel);
+    if !in_intro {
+        shell = shell
+            .child(sidebar(model.page, model.info.setup.attention, palette))
+            .child(
+                el().key("divider")
+                    .w(1.0)
+                    .h_full()
+                    .fill(palette.border)
+                    .a11y_hidden(),
+            );
+    }
+    shell.child(content(model, palette, high_contrast, reduced_motion))
 }
 
 fn sidebar(current: Page, attention: bool, p: Palette) -> El {
@@ -1301,7 +1320,9 @@ fn content(model: &Model, p: Palette, high_contrast: bool, reduced_motion: bool)
                 .grow(1.0)
                 .min_h(0.0)
                 .padding(RING_ROOM)
+                .child(spacer().grow(1.0).a11y_hidden())
                 .child(onboarding::page(model, p, high_contrast, reduced_motion))
+                .child(spacer().grow(1.6).a11y_hidden())
                 .scroll(ScrollSpec {
                     stick_bottom: false,
                 }),
@@ -1620,6 +1641,7 @@ pub(super) mod tests {
             attempted_fix: HashSet::new(),
             recording: None,
             reduced_motion: false,
+            focus_welcome_continue: false,
         }
     }
 
@@ -3558,7 +3580,25 @@ pub(super) mod tests {
         set_on_practice(real_practice_fixer());
         request_first_run();
 
-        let mut rt = runtime(Model::new(true));
+        let mut rt = Runtime::new(Model::new(true), view, SIZE, Env::new(true, 1.0));
+        rt.poll = Some(poll);
+        rt.frame(0.0);
+        assert_eq!(focused(&rt).key.as_deref(), Some("onboarding-continue"));
+        assert!(rt.find("sidebar").is_none());
+        assert!(rt.find("divider").is_none());
+        assert!(rt.find("nav-general").is_none());
+        assert!(rt.find("nav-help").is_none());
+        let welcome_sheet = element_rect(&rt, "onboarding-sheet");
+        let welcome_cx = welcome_sheet[0] + welcome_sheet[2] / 2.0;
+        let welcome_cy = welcome_sheet[1] + welcome_sheet[3] / 2.0;
+        assert!(
+            (welcome_cx - SIZE.0 / 2.0).abs() < 1.0,
+            "Welcome sheet not horizontally centered: {welcome_sheet:?}"
+        );
+        assert!(
+            welcome_sheet[1] > 80.0 && welcome_cy < SIZE.1 / 2.0,
+            "Welcome sheet should sit slightly above vertical middle: {welcome_sheet:?}"
+        );
         assert_eq!(rt.state.page, Page::Help);
         assert_eq!(rt.state.onboarding.step(), OnboardingStep::Welcome);
         assert!(rt.find("welcome-orb").is_some());
@@ -3578,6 +3618,7 @@ pub(super) mod tests {
         click(&mut rt, "onboarding-continue");
         assert_eq!(rt.state.onboarding.step(), OnboardingStep::Practice);
         assert_eq!(focused(&rt).key.as_deref(), Some("practice-field"));
+        assert!(rt.find("sidebar").is_none());
 
         let skip_practice = element_rect(&rt, "onboarding-skip");
         let continue_practice = element_rect(&rt, "onboarding-continue");
@@ -3660,18 +3701,31 @@ pub(super) mod tests {
         set_on_practice(real_practice_fixer());
         request_first_run();
 
-        let mut rt = runtime(Model::new(true));
-        // Tab from anywhere in Welcome reaches Continue and Skip, and Space activates Continue.
-        for _ in 0..20 {
+        let mut rt = Runtime::new(Model::new(true), view, SIZE, Env::new(true, 1.0));
+        rt.poll = Some(poll);
+        rt.frame(0.0);
+        // Focus starts on Continue, and Tab only visits visible intro controls (no hidden sidebar).
+        assert_eq!(focused(&rt).key.as_deref(), Some("onboarding-continue"));
+        let mut seen = Vec::new();
+        for _ in 0..6 {
             tap(&mut rt, Key::Tab);
-            if focused(&rt).key.as_deref() == Some("onboarding-continue") {
-                break;
-            }
+            let k = focused(&rt).key.expect("focused element");
+            assert!(
+                !k.starts_with("nav-"),
+                "hidden sidebar tab {k:?} reached via Tab"
+            );
+            seen.push(k);
+        }
+        assert!(seen.iter().any(|k| k == "onboarding-skip"));
+        assert!(seen.iter().any(|k| k == "onboarding-continue"));
+        if focused(&rt).key.as_deref() != Some("onboarding-continue") {
+            tap(&mut rt, Key::Tab);
         }
         assert_eq!(focused(&rt).key.as_deref(), Some("onboarding-continue"));
         tap(&mut rt, Key::Text(" ".into()));
         assert_eq!(rt.state.onboarding.step(), OnboardingStep::Practice);
         assert_eq!(focused(&rt).key.as_deref(), Some("practice-field"));
+        assert!(rt.find("sidebar").is_none());
 
         // Edit via keyboard, fix with Enter, undo with Ctrl+Z, advance via keyboard Continue to SetupGuide.
         rt.ime(Ime::Commit("!".into()));
@@ -3690,10 +3744,12 @@ pub(super) mod tests {
         assert_eq!(focused(&rt).key.as_deref(), Some("onboarding-continue"));
         tap(&mut rt, Key::Text(" ".into()));
         assert_eq!(rt.state.onboarding.step(), OnboardingStep::Setup);
+        assert!(rt.find("sidebar").is_some());
+        assert!(rt.find("nav-help").is_some());
         assert!(rt.find("setup").is_some());
         assert!(rt.find("setup-back").is_some());
 
-        // Back from SetupGuide step 0 returns to Practice with typed text and focus intact.
+        // Back from SetupGuide step 0 returns to Practice with typed text and focus intact, hiding sidebar again.
         for _ in 0..20 {
             tap(&mut rt, Key::Tab);
             if focused(&rt).key.as_deref() == Some("setup-back") {
@@ -3703,10 +3759,11 @@ pub(super) mod tests {
         assert_eq!(focused(&rt).key.as_deref(), Some("setup-back"));
         tap(&mut rt, Key::Text(" ".into()));
         assert_eq!(rt.state.onboarding.step(), OnboardingStep::Practice);
+        assert!(rt.find("sidebar").is_none());
         assert_eq!(rt.state.practice.text, "Keep teh dog runing today.!");
         assert_eq!(focused(&rt).key.as_deref(), Some("practice-field"));
 
-        // Back to Welcome, then Skip lands directly in today's SetupGuide.
+        // Back to Welcome (restores focus on Continue), then Skip restores sidebar + lands in SetupGuide.
         for _ in 0..10 {
             tap(&mut rt, Key::Tab);
             if focused(&rt).key.as_deref() == Some("onboarding-back") {
@@ -3716,8 +3773,10 @@ pub(super) mod tests {
         assert_eq!(focused(&rt).key.as_deref(), Some("onboarding-back"));
         tap(&mut rt, Key::Text(" ".into()));
         assert_eq!(rt.state.onboarding.step(), OnboardingStep::Welcome);
+        assert_eq!(focused(&rt).key.as_deref(), Some("onboarding-continue"));
+        assert!(rt.find("sidebar").is_none());
 
-        for _ in 0..20 {
+        for _ in 0..10 {
             tap(&mut rt, Key::Tab);
             if focused(&rt).key.as_deref() == Some("onboarding-skip") {
                 break;
@@ -3726,6 +3785,8 @@ pub(super) mod tests {
         assert_eq!(focused(&rt).key.as_deref(), Some("onboarding-skip"));
         tap(&mut rt, Key::Text(" ".into()));
         assert_eq!(rt.state.onboarding.step(), OnboardingStep::Setup);
+        assert!(rt.find("sidebar").is_some());
+        assert!(rt.find("nav-help").is_some());
         assert!(rt.find("setup").is_some());
         assert!(actions.lock().unwrap().contains(&SetupAction::RunAgain));
         publish(SettingsInfo::default());
@@ -3848,13 +3909,18 @@ pub(super) mod tests {
         assert_eq!(cli_setup.page, Page::Help);
         assert_eq!(cli_setup.onboarding.step(), OnboardingStep::Setup);
 
-        // Help & Troubleshooting "Run setup" reopens Welcome with Back enabled to return cleanly.
+        // Help & Troubleshooting "Run setup" hides the sidebar, opens Welcome focused on Continue,
+        // and Back restores both Help status and the sidebar.
         let mut rt = runtime(returning);
         click(&mut rt, "run-setup-again");
         assert_eq!(rt.state.onboarding.step(), OnboardingStep::Welcome);
+        assert!(rt.find("sidebar").is_none());
+        assert!(rt.find("nav-general").is_none());
+        assert_eq!(focused(&rt).key.as_deref(), Some("onboarding-continue"));
         assert!(rt.find("onboarding-back").is_some());
         click(&mut rt, "onboarding-back");
         assert_eq!(rt.state.onboarding.step(), OnboardingStep::Setup);
+        assert!(rt.find("sidebar").is_some());
         assert!(rt.find("run-setup-again").is_some());
         publish(SettingsInfo::default());
     }
