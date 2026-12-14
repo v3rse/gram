@@ -16,14 +16,17 @@ On the `dev` split, with Gemma 4 E2B:
 | Extra edits, words and punctuation together | 120 | 42 | 40 or fewer | **missed by 2** |
 | Wanted word edits found | 151 | 150 | 129 or more | met |
 | Exact items | 53 | 76 | 54 or more | met |
-| Fixes of a missing or wrong apostrophe | 21 | 21 | the same | met |
+| Matched fixes of an apostrophe, missing or wrong | 21 | 21 | the same | met |
 | Sentences where a rule adds or drops a "not" | | 0 | none | met |
 
 - **The rule for punctuation does most of the work.** Alone, it takes the extra edits from 120
   to 48 and the exact items from 53 to 75. It loses no wanted word edit.
 - **The shipped model does well too.** Qwen3.5-0.8B meets every condition that was set for it.
-- **What is left is mostly not noise.** 18 of the 42 remaining extra edits are good fixes that the
-  references do not have. See [Extra edits by kind](#extra-edits-by-kind).
+- **Nearly half of what is left is useful.** 18 of the 42 remaining extra edits are good fixes that
+  the references do not have. The other 24 are unwanted, and a few of them change the meaning. See
+  [Extra edits by kind](#extra-edits-by-kind).
+- **The rules still have faults.** Some leave a sentence half changed. See
+  [Known faults](#known-faults).
 - **`sealed` has not been run.** The numbers here are from the data that the rules were written on.
 
 The target stays as it was written. To use these rules, first decide on a new target, then run
@@ -79,12 +82,12 @@ it and decide which of those gram applies on its own. An edit can be held back i
 | 3. Dropped word | A word that says something disappears | `the the` to `the`, `discuss about` to `discuss`, a word that moved | Taking out "honestly" takes out something the writer said. | A list of grammar words, which may be dropped |
 | 4. Other word | A word gives way to an unrelated one, such as `awful` to `terrible` | Typos, word forms, `went` to `gone`, `in` to `at` | A fix keeps most letters of a word. A synonym does not. | Irregular verbs, and small words that people mix up |
 
-Three things keep the result in one piece:
+Three things keep most results in one piece. [Known faults](#known-faults) lists where they fail:
 
-- If a full stop is held back, the capital after it is too. "fine thanks" never becomes "fine
+- If a full stop is held back, the capital after it is too. "fine thanks" does not become "fine
   Thanks".
-- If a word is held back by rule 4, so is the article or verb that the model changed to suit its
-  own word. "A nice idea" never becomes "an nice idea".
+- If a word is held back by rule 4, so is an article or verb right beside it that the model changed
+  to suit its own word. "A nice idea" does not become "an nice idea".
 - Rules 2 to 4 leave alone any change that holds a "not", and any word that moved. These can
   belong to a change elsewhere in the sentence.
 
@@ -191,6 +194,21 @@ a run on that model first:
 | 4. Other word | Not without a measurement. A better model makes more fixes that change a whole word. |
 
 Rewrite does not use this code.
+
+## Known faults
+
+The review found these with invented sentences, on `b7be275`. They are not fixed. Fix them before
+any version of the rules ships.
+
+| As written | The model's answer | What gram would write | Fault |
+| --- | --- | --- | --- |
+| The kids outside are loud. | The baby outside is loud. | The kids outside **is** loud. | The verb is only held back right beside the held-back word. This is a new mistake. |
+| we met John yesterday | we met. Then John yesterday | we met **Then** John yesterday | An added word takes its capital from the name after it. |
+| it broke, send help | it broke. Please send help | the model's answer | Rule 1 misses punctuation that changes together with an added word. |
+| It was an old blue car. | It was a blue car. | the model's answer | Rule 3 misses a dropped word beside a changed article. |
+| You should call him. | You call him. | the model's answer | Rule 3 lets any grammar word go, also one that carries meaning. |
+| Close the teh door. | Close the door. | nothing changes | Rule 3 does not see that "teh" repeats "the". |
+| I live a London. | I live in London. | nothing changes | Rule 4 knows "in" for "at", but not "in" for "a". |
 
 ## Limits
 
