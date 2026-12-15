@@ -1,4 +1,4 @@
-//! The installer leaves a marker so the daemon opens Setup once.
+//! Linux uses an installer marker. macOS records the first explicit Setup request.
 
 use std::{fs, path::Path};
 
@@ -29,9 +29,54 @@ pub fn clear_at(path: &Path) {
     }
 }
 
+/// Called only when opening Setup, never for a background start or ordinary Settings.
+pub fn start_intro() -> bool {
+    if pending() {
+        return true;
+    }
+    #[cfg(target_os = "linux")]
+    { false }
+    #[cfg(target_os = "macos")]
+    {
+        let paths = crate::host::paths::config_path().zip(crate::host::paths::data_home());
+        paths.is_some_and(|(config, data)| mac_first_setup(&config, &data.join("gram/welcome-shown")))
+    }
+}
+
+#[cfg(any(test, target_os = "macos"))]
+fn mac_first_setup(config: &Path, seen: &Path) -> bool {
+    // Older versions have no marker. Keep saved profiles on the usual setup page.
+    // The daemon already holds the data directory lock. Never overwrite an existing entry.
+    matches!(config.try_exists(), Ok(false)) && fs::File::create_new(seen).is_ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mac_setup_shows_welcome_only_once_on_a_clean_profile() {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join("config.toml");
+        let seen = home.path().join("welcome-shown");
+        assert!(mac_first_setup(&config, &seen));
+        assert!(seen.is_file());
+        assert!(!mac_first_setup(&config, &seen));
+        assert!(!config.exists());
+    }
+
+    #[test]
+    fn mac_setup_respects_existing_settings_and_never_overwrites_a_marker() {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join("config.toml");
+        let seen = home.path().join("welcome-shown");
+        fs::write(&config, "").unwrap();
+        assert!(!mac_first_setup(&config, &seen));
+        fs::remove_file(&config).unwrap();
+        fs::write(&seen, "keep").unwrap();
+        assert!(!mac_first_setup(&config, &seen));
+        assert_eq!(fs::read_to_string(&seen).unwrap(), "keep");
+    }
 
     #[test]
     fn the_marker_stays_until_setup_opens() {

@@ -181,6 +181,8 @@ The bundler renders [`packaging/macos/Info.plist`](../packaging/macos/Info.plist
 
 CI starts the signed dev executable with no arguments in an isolated home and checks that the daemon accepts a Setup request. The CLI smoke tests check doctor output and a declined report. The reset tests check path boundaries and retry behavior. The Keychain test clears an isolated test service when the runner has an unlocked login keychain.
 
+On a fresh macOS account, open the signed bundle in Finder before granting Accessibility. Check that Welcome appears, fix the practice sentence offline, undo it with Cmd+Z, then continue to the permission card. Quit and reopen the app. It should open Help & Troubleshooting directly. Check that **Run setup** reopens Welcome. Repeat with a clean account and a running background daemon. Opening ordinary Settings should leave Welcome pending until the first Setup request.
+
 On a Mac with a disposable user account, install a signed bundle built with `scripts/mac-dev.sh --correction-assets`. Open the app in Finder. Use Settings → Help & Troubleshooting to grant Accessibility, then make the first Fix in TextEdit using only the app and its shortcut. Confirm permission status changes there. If macOS asks for a restart, reopen gram from Finder. Fix uses Accessibility and registered shortcuts. Setup does not request Input Monitoring.
 
 In the same disposable account, enable **Launch at login** in Settings → General. Log out and back in. Check that gram starts and that Settings opens on **Help & Troubleshooting**. Store a test provider key and stage downloaded assets. Run the following from the installed bundle:
