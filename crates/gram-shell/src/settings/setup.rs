@@ -506,15 +506,18 @@ fn step_card(model: &Model, p: Palette, step: &StepReport, guided: bool) -> El {
                 "Continue"
             };
             let advance_key = format!("continue-{}", step.id);
-            let advance_btn = if can_fix {
-                button(p, advance_key, label, |model, _| {
-                    model.setup_action(SetupAction::Advance);
-                })
-            } else {
-                primary_button(p, advance_key, label, |model, _| {
-                    model.setup_action(SetupAction::Advance);
-                })
-            };
+            let advance_btn = super::onboarding::press_on_enter(
+                if can_fix {
+                    button(p, advance_key, label, |model, _| {
+                        model.setup_action(SetupAction::Advance);
+                    })
+                } else {
+                    primary_button(p, advance_key, label, |model, _| {
+                        model.setup_action(SetupAction::Advance);
+                    })
+                },
+                |model, _| model.setup_action(SetupAction::Advance),
+            );
             right = right.child(advance_btn);
         }
         card = card.child(

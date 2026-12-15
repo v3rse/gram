@@ -3760,8 +3760,19 @@ pub(super) mod tests {
         assert!(rt.find("setup").is_some());
         assert!(rt.find("setup-back").is_some());
 
-        // Advancing to step 1 in SetupGuide and clicking Back stays in SetupGuide (with sidebar)
-        // and asks the daemon for SetupAction::Back rather than jumping back to Practice.
+        // Enter on SetupGuide Continue sends SetupAction::Advance, and advancing to step 1 then pressing
+        // Back stays in SetupGuide (with sidebar) and sends SetupAction::Back rather than jumping to Practice.
+        actions.lock().unwrap().clear();
+        for _ in 0..25 {
+            tap(&mut rt, Key::Tab);
+            if focused(&rt).key.as_deref() == Some("continue-welcome") {
+                break;
+            }
+        }
+        assert_eq!(focused(&rt).key.as_deref(), Some("continue-welcome"));
+        tap(&mut rt, Key::Enter);
+        assert_eq!(actions.lock().unwrap().as_slice(), &[SetupAction::Advance]);
+
         let mut step_two = first_run_info_with_steps();
         step_two.setup.focus_index = 1;
         publish(step_two);
