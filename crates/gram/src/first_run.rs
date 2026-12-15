@@ -35,11 +35,15 @@ pub fn start_intro() -> bool {
         return true;
     }
     #[cfg(target_os = "linux")]
-    { false }
+    {
+        false
+    }
     #[cfg(target_os = "macos")]
     {
         let paths = crate::host::paths::config_path().zip(crate::host::paths::data_home());
-        paths.is_some_and(|(config, data)| mac_first_setup(&config, &data.join("gram/welcome-shown")))
+        paths.is_some_and(|(config, data)| {
+            mac_first_setup(&config, &data.join("gram/welcome-shown"))
+        })
     }
 }
 
