@@ -224,9 +224,10 @@ The Local LLM tier sends one request for each sentence, in order. The first Corr
 therefore does not wait for the rest of the text. The times are in
 [Local LLM sentence by sentence](correction-benchmark.md#local-llm-sentence-by-sentence-111).
 
-* **What is sent.** The Correction prompt, the sentence before this one with its Corrections in
-  place, and the sentence itself. Alone, a sentence can look right when it is not: `I buy some
-  bread` after `I went to the market yesterday`. A previous sentence over 600 bytes is left out.
+* **What is sent.** The Correction prompt, the two sentences before this one with their
+  Corrections in place, and the sentence itself. Alone, a sentence can look right when it is not:
+  `I buy some bread` after `I went to the market yesterday`. With one sentence of context the
+  model still missed fixes that it made with the whole text. Context over 600 bytes is left out.
   gram uses only the Corrections inside the sentence it asked about.
 * **What a sentence is.** An abbreviation (`Dr.`, `e.g.`), an initial and the number of a list item
   do not end one. A line that the editor wrapped, a list without full stops, and Protected text
@@ -238,8 +239,8 @@ therefore does not wait for the rest of the text. The times are in
 * **If a sentence fails.** The others still work, and the capsule adds "Only part of this field was
   checked". If the server is gone or too slow, the run stops there. A run has 30 seconds in all.
 * **Cache.** gram keeps the model's answers, so it does not ask again about a sentence that did not
-  change. A changed sentence is checked again, and so is the one after it, because its context
-  changed. The cache is in memory only and holds at most 64 KiB of text. It is never written to
+  change. A changed sentence is checked again, and so are the two after it, because their
+  context changed. The cache is in memory only and holds at most 64 KiB of text. It is never written to
   disk or logged. Any settings change empties it, and so does quitting gram. An answer counts only
   for the same text, context, engine, model, prompt and Dictionary. gram does not know when the
   screen locks, so a lock does not empty it.

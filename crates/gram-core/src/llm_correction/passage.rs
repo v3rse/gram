@@ -8,10 +8,13 @@ use std::{collections::HashSet, ops::Range, sync::Arc};
 use super::{diff_llm_corrections, sentences::sentences};
 use crate::{Correction, CorrectionError, protected::ProtectedText};
 
-/// A longer previous sentence is not sent as context: it would cost more than it helps.
+/// How many sentences before this one are sent with it. With one, the model missed fixes in
+/// the seeded corpus that it made with the whole passage. Two gave the same fixes.
+const CONTEXT_SENTENCES: usize = 2;
+/// Context longer than this is left out: it would cost more than it helps.
 const MAX_CONTEXT_BYTES: usize = 600;
 
-/// One request to the model: a sentence, after the sentence before it.
+/// One request to the model: a sentence, after the sentences before it.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SentenceRequest {
     /// What to send, with the Correction prompt and nothing else.
@@ -24,15 +27,15 @@ pub struct SentenceRequest {
 
 /// A passage split into sentences, checked in order.
 ///
-/// Each request carries the sentence before it, with its Corrections in place. Alone, a sentence
-/// such as `I buy some bread` looks right even when the one before it says `yesterday`. That
-/// sentence is already corrected, so the model only has to copy it.
+/// Each request carries the two sentences before it, with their Corrections in place. Alone, a
+/// sentence such as `I buy some bread` looks right even when the one before it says `yesterday`.
+/// Those sentences are already corrected, so the model only has to copy them.
 pub struct Passage {
     text: String,
     dictionary: Arc<HashSet<String>>,
     sentences: std::vec::IntoIter<Range<usize>>,
-    /// The last sentence, as it reads with its Corrections, and where it was.
-    previous: Option<(Range<usize>, String)>,
+    /// The sentences asked about so far, as they read with their Corrections, and where they are.
+    previous: Vec<(Range<usize>, String)>,
 }
 
 impl Passage {
@@ -52,24 +55,34 @@ impl Passage {
             text,
             dictionary,
             sentences: pieces.into_iter(),
-            previous: None,
+            previous: Vec::new(),
         }
     }
 
     /// What to send next, or `None` when every sentence was asked about.
     pub fn next_request(&mut self) -> Option<SentenceRequest> {
         let range = self.sentences.next()?;
+        // The nearest sentences that fit, each with the space that follows it in the passage.
+        let mut context = Vec::new();
+        let mut bytes = 0;
+        for (before, corrected) in self.previous.iter().rev().take(CONTEXT_SENTENCES) {
+            let gap = &self.text[before.end..context.last().map_or(range.start, |(at, _, _)| *at)];
+            bytes += corrected.len() + gap.len();
+            if bytes > MAX_CONTEXT_BYTES {
+                break;
+            }
+            context.push((before.start, corrected.as_str(), gap));
+        }
         let mut input = String::new();
-        if let Some((before, corrected)) = self.previous.take()
-            && corrected.len() <= MAX_CONTEXT_BYTES
-        {
-            input.push_str(&corrected);
-            input.push_str(&self.text[before.end..range.start]);
+        for (_, corrected, gap) in context.iter().rev() {
+            input.push_str(corrected);
+            input.push_str(gap);
         }
         let sentence_at = input.len();
         input.push_str(&self.text[range.clone()]);
-        // Until an answer says otherwise, the next sentence follows this one as written.
-        self.previous = Some((range.clone(), self.text[range.clone()].to_owned()));
+        // Until an answer says otherwise, the next sentences follow this one as written.
+        self.previous
+            .push((range.clone(), self.text[range.clone()].to_owned()));
         Some(SentenceRequest {
             input,
             sentence_at,
@@ -118,7 +131,9 @@ impl Passage {
                 &edit.replacement,
             );
         }
-        self.previous = Some((range.clone(), corrected));
+        if let Some(last) = self.previous.last_mut() {
+            last.1 = corrected;
+        }
         Ok(edits)
     }
 }

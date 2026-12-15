@@ -933,7 +933,7 @@ mod by_sentence {
             [
                 "We was late today.",
                 "We were late today. He dont mind it.",
-                "He doesn't mind it. They was very tired.",
+                "We were late today. He doesn't mind it. They was very tired.",
             ]
         );
     }
@@ -958,14 +958,18 @@ mod by_sentence {
             rig.model.take(),
             [
                 "It rained all of Monday.",
-                // Its neighbour is new, so what would be sent is new too.
+                // Its neighbours are new, so what would be sent is new too.
                 "It rained all of Monday. We was late today.",
+                "It rained all of Monday. We were late today. He dont mind it.",
             ]
         );
 
         let edited = TEXT.replace("very tired", "so tired");
         rig.check(&edited).await;
-        assert_eq!(rig.model.take(), ["He doesn't mind it. They was so tired."]);
+        assert_eq!(
+            rig.model.take(),
+            ["We were late today. He doesn't mind it. They was so tired."]
+        );
     }
 
     #[tokio::test]

@@ -40,15 +40,16 @@ fn fixed(text: &str, dictionary: &[&str], model: impl FnMut(&str) -> String) -> 
 }
 
 #[test]
-fn each_sentence_is_sent_after_the_corrected_one_before_it() {
+fn each_sentence_is_sent_after_the_two_corrected_ones_before_it() {
     let (sent, answers) = run(
-        "I seen it yesterday. I buy some bread. It are good.",
+        "I seen it yesterday. I buy some bread. It are good. We eats it.",
         &[],
         |input| {
             input
                 .replace("seen", "saw")
                 .replace("buy", "bought")
                 .replace("It are", "It was")
+                .replace("We eats", "We ate")
         },
     );
     assert_eq!(
@@ -56,7 +57,8 @@ fn each_sentence_is_sent_after_the_corrected_one_before_it() {
         [
             "I seen it yesterday.",
             "I saw it yesterday. I buy some bread.",
-            "I bought some bread. It are good.",
+            "I saw it yesterday. I bought some bread. It are good.",
+            "I bought some bread. It was good. We eats it.",
         ]
     );
     assert_eq!(
@@ -65,6 +67,7 @@ fn each_sentence_is_sent_after_the_corrected_one_before_it() {
             Ok(vec![Correction::new(2..6, "saw")]),
             Ok(vec![Correction::new(23..26, "bought")]),
             Ok(vec![Correction::new(42..45, "was")]),
+            Ok(vec![Correction::new(55..59, "ate")]),
         ]
     );
 }
@@ -97,7 +100,10 @@ fn a_failed_sentence_leaves_the_others_and_is_context_as_written() {
             .replace("They was", "They were")
     });
     assert_eq!(answers[1], Err(CorrectionError::InvalidOutput));
-    assert_eq!(sent[2], "He dont mind it. They was late again.");
+    assert_eq!(
+        sent[2],
+        "We were early today. He dont mind it. They was late again."
+    );
     let edits = answers
         .into_iter()
         .filter_map(Result::ok)
@@ -148,10 +154,18 @@ fn the_whole_passage_decides_what_is_protected() {
 }
 
 #[test]
-fn a_long_previous_sentence_is_not_sent_again() {
+fn context_that_is_too_long_is_not_sent_again() {
     let long = format!("We {}walked home.", "very ".repeat(150));
-    let (sent, _) = run(&format!("{long} It dont rain now."), &[], str::to_owned);
-    assert_eq!(sent, [long.as_str(), "It dont rain now."]);
+    let text = format!("{long} It dont rain now. We go out.");
+    let (sent, _) = run(&text, &[], str::to_owned);
+    assert_eq!(
+        sent,
+        [
+            long.as_str(),
+            "It dont rain now.",
+            "It dont rain now. We go out."
+        ]
+    );
 }
 
 #[test]
