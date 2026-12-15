@@ -105,6 +105,14 @@ A missing or corrupt file stops startup with the file path and a reinstall messa
 `gram::correction_assets::CorrectionAssets::verify` to report the same checks
 from `gram doctor`.
 
+For the in-window **Welcome → Practice** onboarding flow,
+`gram::correction_assets::fix_practice_text` falls back to built-in Harper
+spelling (`CorrectionPipeline::spelling_only`) when Proofbird grammar weights or
+ONNX Runtime are missing so a clean offline profile can fix and undo the
+practice sentence before setup finishes. `CorrectionAssets::is_available()`
+stays `false` and live desktop Fix still requires verified Proofbird weights and
+ONNX Runtime.
+
 ## Live check
 
 Run `scripts/check-privacy.sh /path/to/gram` in an Omarchy session with the

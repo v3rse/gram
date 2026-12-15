@@ -711,14 +711,21 @@ impl Model {
     }
 
     fn enter_setup_from_intro(&mut self, tx: &mut Tx) {
-        if !self.info.setup.steps.is_empty() && !self.info.setup.guided {
+        if !cfg!(target_os = "macos")
+            && !self.info.setup.steps.is_empty()
+            && !self.info.setup.guided
+        {
             self.info.setup.guided = true;
             self.info.setup.focus_index = 0;
         }
-        if let Some(first) = self.info.setup.steps.first() {
+        if self.info.setup.guided
+            && let Some(first) = self.info.setup.steps.first()
+        {
             tx.focus_when_shown(format!("continue-{}", first.id), false);
         }
-        self.setup_action(SetupAction::RunAgain);
+        if !cfg!(target_os = "macos") {
+            self.setup_action(SetupAction::RunAgain);
+        }
     }
 
     pub(crate) fn fix_practice(&mut self, tx: &mut Tx) {
@@ -726,10 +733,9 @@ impl Model {
             tx.instant();
         }
         self.sync_practice_text();
-        if matches!(
-            self.onboarding.practice().phase,
-            PracticePhase::Fixed { .. }
-        ) {
+        if let PracticePhase::Fixed { undo, .. } = &self.onboarding.practice().phase
+            && undo.applies_to(&self.onboarding.practice().text)
+        {
             tx.focus("practice-field", false);
             return;
         }
@@ -3679,18 +3685,33 @@ pub(super) mod tests {
         assert_eq!(focused(&rt).key.as_deref(), Some("practice-field"));
         assert!(page_text(&rt).contains("Original restored."));
 
-        // If the user edits text after a fix, Undo refuses cleanly without overwriting the edit.
+        // If the user edits text after a fix, a subsequent Fix runs on the updated text instead of
+        // skipping, while Undo refuses cleanly without overwriting a manual edit.
         tap(&mut rt, Key::Enter);
         assert_eq!(
             rt.state.practice.text,
             "Keep the dog running today. right now"
         );
+        rt.ime(Ime::Commit(" teh".into()));
+        rt.frame(1.0 / 60.0);
+        tap(&mut rt, Key::Enter);
+        assert_eq!(
+            rt.state.practice.text,
+            "Keep the dog running today. right now the"
+        );
+        assert!(rt.find("practice-undo").is_some());
+        assert!(page_text(&rt).contains("1 fixed"));
+        // Repeat Fix with unchanged text still preserves Undo.
+        tap(&mut rt, Key::Enter);
+        assert!(rt.find("practice-undo").is_some());
+        assert!(page_text(&rt).contains("1 fixed"));
+
         rt.ime(Ime::Commit("!".into()));
         rt.frame(1.0 / 60.0);
         click(&mut rt, "practice-undo");
         assert_eq!(
             rt.state.practice.text,
-            "Keep the dog running today. right now!"
+            "Keep the dog running today. right now the!"
         );
         assert!(page_text(&rt).contains("Undo skipped. Text changed."));
 

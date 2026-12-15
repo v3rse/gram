@@ -2471,6 +2471,11 @@ pub struct TextUndo {
 }
 
 impl TextUndo {
+    /// Whether the field still holds the exact text that gram wrote.
+    pub fn applies_to(&self, current: &str) -> bool {
+        current == self.expected
+    }
+
     /// Restore the original text when the field still holds what gram wrote.
     pub fn apply(&self, current: &str) -> Result<String, PlatformError> {
         if current != self.expected {
