@@ -21,6 +21,7 @@
 # and your fcitx5 is never touched or replaced. The script takes the shared desktop lock
 # itself; don't wrap it in flock.
 #
+# GRAM_CHECK_SHOT=<file.png> keeps a screenshot of the Qt5 fallback card.
 # GRAM_CHECK_CASES="gtk3 qt5 chromium" picks the cases. GRAM_CHECK_LEASE=1 adds a 65 s run
 # that pauses the daemon and checks the add-on lets go of Enter on its own.
 set -euo pipefail
@@ -89,6 +90,14 @@ hl.config({
 })
 -- What Setup installs later (GRAM-41): surfaces appear without the compositor's fade.
 hl.layer_rule({ name = "gram_status", match = { namespace = "gram-status" }, no_anim = true })
+LUA
+# The default shortcuts, as Setup binds them. The Qt5 case presses them, and its card names them.
+# wtype's virtual keyboard has its own keycodes, so binds must match by key symbol.
+cat >> "$scratch/hyprland.lua" <<LUA
+hl.config({ input = { resolve_binds_by_sym = true } })
+hl.bind("SUPER + PERIOD", hl.dsp.exec_cmd("'$gram' trigger fix"), { description = "gram fix" })
+hl.bind("SUPER + SHIFT + PERIOD", hl.dsp.exec_cmd("'$gram' trigger review"), { description = "gram review" })
+hl.bind("SUPER + ALT + PERIOD", hl.dsp.exec_cmd("'$gram' trigger rewrite"), { description = "gram rewrite" })
 LUA
 ulimit -c 0
 ps_start_hyprland "$scratch/hyprland.lua"
@@ -457,6 +466,11 @@ escape() { keys -k Escape; }
 ctrl_z() { keys -M ctrl -k z -m ctrl; }
 review() { "$gram" trigger review >"$scratch/reply" 2>&1 || fail "gram trigger review failed: $(<"$scratch/reply")"; }
 fix() { "$gram" trigger fix >"$scratch/reply" 2>&1 || true; }
+# The same actions by their shortcuts, through the compositor's binds.
+fix_keys() { keys -M logo -k period -m logo; }
+skip_keys() { keys -M logo -M shift -k period -m shift -m logo; }
+# Two presses 100 ms apart: a double press of the Rewrite shortcut.
+rewrite_keys_twice() { keys -M logo -M alt -k period -s 100 -k period -m alt -m logo; }
 surface_count() { rg -c -F "surface: $1" "$scratch/gram.log" 2>/dev/null || echo 0; }
 wait_for_surface() { # wait_for_surface LABEL COUNT_BEFORE
     local attempt
@@ -583,7 +597,7 @@ lease_case() { # the add-on lets go of Enter on its own when the daemon stalls
     ok 'gtk3: the add-on let go of Enter after the 60 s lease with the daemon stalled'
 }
 
-fallback_case() { # Qt5: no key catching, so Super+. accepts and Super+Shift+. skips
+fallback_case() { # Qt5: no key catching, so the three shortcuts accept, skip and close
     open_fixture qt5
     gdbus call --session --dest org.gram.Addon --object-path /org/gram/Addon \
         --method org.gram.Addon3.CanCatch | rg -q 'false' ||
@@ -592,12 +606,38 @@ fallback_case() { # Qt5: no key catching, so Super+. accepts and Super+Shift+. s
     # Review armed nothing: Enter and Esc belong to the app.
     enter
     app_got_key 'Return|16777220' || fail 'Enter did not reach the Qt5 app during fallback Review.'
-    # Super+. is `gram trigger fix`; Super+Shift+. is `gram trigger review`.
-    await 'Review 2/2' result fix
+    escape
+    app_got_key '16777216' || fail 'Esc did not reach the Qt5 app during fallback Review.'
+    await 'Review 2/2' result fix_keys
     wait_for_text "$accepted_first"
-    await '1 fixed · 1 skipped' result review
+    sleep 0.5
+    await '1 fixed · 1 skipped' result skip_keys
     [[ $(field_text) == "$accepted_first" ]] || fail 'Skipping changed the Qt5 field.'
     ok 'qt5: with no key catching, Super+. accepted and Super+Shift+. skipped'
+
+    open_fixture qt5
+    await 'Review 1/2' result review
+    sleep 0.5
+    await 'Review 2/2' result fix_keys
+    wait_for_text "$accepted_first"
+    sleep 1
+    [[ -z ${GRAM_CHECK_SHOT:-} ]] || grim "$GRAM_CHECK_SHOT"
+    local idle surfaces
+    idle=$(surface_count idle)
+    surfaces=$(rg -c '^surface: ' "$scratch/gram.log")
+    rewrite_keys_twice
+    wait_for_surface idle "$idle"
+    sleep 1.5
+    [[ $(rg -c '^surface: ' "$scratch/gram.log") == "$((surfaces + 1))" ]] ||
+        fail "The Rewrite shortcut did more than close Review: $(rg '^surface: ' "$scratch/gram.log" | tail -n 4)"
+    [[ $(field_text) == "$accepted_first" ]] || fail "Closing changed the Qt5 field: $(field_text)"
+    ok 'qt5: a double press of Super+Alt+. closed Review, kept the accepted text and started no Rewrite'
+
+    # A one-line Qt field drops its undo history when gram writes it (docs/linux-writes.md).
+    ctrl_z
+    app_got_key 'ctrl\+90' || fail 'Ctrl+Z did not reach the Qt5 app.'
+    [[ $(field_text) == "$accepted_first" ]] || fail "The Qt5 app's Ctrl+Z changed the field: $(field_text)"
+    ok "qt5: the app's own Ctrl+Z does not undo gram's write in a one-line field"
     close_fixture
 }
 

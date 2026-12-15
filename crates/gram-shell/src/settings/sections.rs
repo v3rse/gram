@@ -464,10 +464,10 @@ fn setup_status(title: &'static str, model: &Model, p: Palette) -> Option<El> {
     )
 }
 
-/// The guided steps again. Only a desktop with guided steps offers it.
+/// The guided steps again, starting at Welcome and Practice.
 fn run_setup_again(title: &'static str, model: &Model, p: Palette) -> Option<El> {
     let view = &model.info.setup;
-    if !crate::platform::HAS_GUIDED_SETUP || view.guided || view.steps.is_empty() {
+    if model.onboarding.is_intro() || view.guided || view.steps.is_empty() {
         return None;
     }
     Some(col().pt(12.0).child(setting_row(
@@ -475,8 +475,8 @@ fn run_setup_again(title: &'static str, model: &Model, p: Palette) -> Option<El>
         "run-setup",
         title,
         "Walk through the setup steps one at a time.",
-        button(p, "run-setup-again".into(), "Run setup", |model, _| {
-            model.setup_action(super::SetupAction::RunAgain);
+        button(p, "run-setup-again".into(), "Run setup", |model, tx| {
+            model.onboarding_run_again(tx);
         }),
     )))
 }

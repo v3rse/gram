@@ -194,21 +194,7 @@ impl FixRun {
         if self.edits.is_empty() {
             return None;
         }
-        let mut changes = Vec::with_capacity(self.edits.len());
-        let mut inverse = Vec::with_capacity(self.edits.len());
-        let mut old_end = 0;
-        let mut new_end = 0;
-        for edit in self.edits {
-            let before = &self.original.text[edit.range.clone()];
-            let start = new_end + (edit.range.start - old_end);
-            new_end = start + edit.replacement.len();
-            old_end = edit.range.end;
-            inverse.push(Correction::new(start..new_end, before));
-            changes.push(AppliedCorrection {
-                before: before.to_owned(),
-                after: edit.replacement,
-            });
-        }
+        let (changes, inverse) = changes_and_inverse(&self.original.text, self.edits);
         let undo = Undo {
             field: self.field,
             expected: self.current,
@@ -216,4 +202,27 @@ impl FixRun {
         };
         Some((changes, undo))
     }
+}
+
+/// Describe normalized edits and locate their inverse in the updated text.
+pub(crate) fn changes_and_inverse(
+    original: &str,
+    edits: Vec<Correction>,
+) -> (Vec<AppliedCorrection>, Vec<Correction>) {
+    let mut changes = Vec::with_capacity(edits.len());
+    let mut inverse = Vec::with_capacity(edits.len());
+    let mut old_end = 0;
+    let mut new_end = 0;
+    for edit in edits {
+        let before = &original[edit.range.clone()];
+        let start = new_end + (edit.range.start - old_end);
+        new_end = start + edit.replacement.len();
+        old_end = edit.range.end;
+        inverse.push(Correction::new(start..new_end, before));
+        changes.push(AppliedCorrection {
+            before: before.to_owned(),
+            after: edit.replacement,
+        });
+    }
+    (changes, inverse)
 }

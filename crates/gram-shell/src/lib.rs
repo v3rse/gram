@@ -6,9 +6,9 @@ mod settings;
 
 pub use icon::{APP_ICON_NAME, APP_ICON_PNG, SYMBOLIC_ICON_NAME, SYMBOLIC_ICON_SVG};
 pub use settings::{
-    AvailableUpdate, KeyInfo, LocalDownloadState, OnChange, OnListApps, OnPublish, OnSetup,
-    OpenApp, RewriteChoice, RewriteView, SettingsChange, SettingsInfo, SetupAction, ShownChange,
-    THIRD_PARTY_LICENSES,
+    AvailableUpdate, KeyInfo, LocalDownloadState, OnChange, OnListApps, OnPractice, OnPublish,
+    OnSetup, OpenApp, RewriteChoice, RewriteView, SettingsChange, SettingsInfo, SetupAction,
+    ShownChange, THIRD_PARTY_LICENSES,
 };
 
 /// Replace what an open Settings window is showing. The daemon uses this after a change
@@ -35,8 +35,8 @@ use gram_core::{
 use rune::{
     App, AppHandle, AppSpec, Color, Compositor, Cursor, Cx, Display, El, KeyPolicy, OverlayHandle,
     OverlayInput, OverlayLevel, OverlayOptions, OverlayPlacement, OverlaySpec, RunOptions, Shadow,
-    Spring, TextStyle, Tx, WindowHandle, WindowSpec, color::srgb_decode, compose::Frame, el, row,
-    text,
+    Spring, TextStyle, Tx, WindowHandle, WindowSpec, col, color::srgb_decode, compose::Frame, el,
+    row, text,
 };
 
 const NAMESPACE: &str = "gram-status";
@@ -105,6 +105,7 @@ fn host_poll(_: &mut (), _: f64, _: &mut Tx) -> bool {
 pub fn run_settings_preview(info: SettingsInfo) {
     rune::set_app_id(APP_ID);
     icon::apply_app_icon();
+    let first_run = settings::prepare_onboarding_preview();
     // The preview has no platform to ask, so the picker lists sample windows.
     let sample = SettingsInfo {
         open_apps: Some(Ok(["firefox", "kitty", "org.example.Vault"]
@@ -118,7 +119,7 @@ pub fn run_settings_preview(info: SettingsInfo) {
     settings::set_on_list_apps(Arc::new(move || settings::publish(sample.clone())));
     settings::publish(info);
     settings::set_on_change(Arc::new(|_| Ok(())));
-    rune::run(settings::spec(false));
+    rune::run(settings::spec(first_run));
 }
 
 /// Run Rune's event loop on the main thread.
@@ -213,6 +214,12 @@ impl Shell {
         self.app.quit();
     }
 
+    /// Open the Settings window into the first-run Welcome flow once.
+    pub fn open_first_run(&self) {
+        settings::request_first_run();
+        self.open_settings(true);
+    }
+
     /// Open the Settings window, or raise it if it is already open.
     pub fn open_settings(&self, first_run: bool) {
         let mut request = OPEN_SETTINGS.lock().unwrap();
@@ -255,6 +262,11 @@ impl Shell {
     /// Set what the Setup page calls for a fix, a step change, or a consent answer.
     pub fn on_setup(&self, on_setup: OnSetup) {
         settings::set_on_setup(on_setup);
+    }
+
+    /// Set what the onboarding Practice step calls to fix its sentence in-window.
+    pub fn on_practice(&self, on_practice: OnPractice) {
+        settings::set_on_practice(on_practice);
     }
 
     /// Set what sees the info now and after each change, with or without a Settings window.
@@ -1720,9 +1732,10 @@ fn review_card(
         face.stop_key.as_deref(),
         actions_w,
     );
+    // Room for a stacked button; a one-line button stays where a 26 px row would put it.
     let actions = row()
-        .absolute(x, y)
-        .size(actions_w, 26.0)
+        .absolute(x, y - 2.0)
+        .size(actions_w, 30.0)
         .items_center()
         .gap(6.0)
         .child(review_button(
@@ -1825,8 +1838,11 @@ fn review_button_palette(primary: bool, high_contrast: bool) -> ReviewButtonPale
 struct FittedShortcut<'a> {
     text: &'a str,
     max_w: Option<f32>,
+    /// Drawn under the button's label instead of beside it.
+    under: bool,
 }
 
+/// The shortcuts the three buttons can show on their one line.
 fn fit_review_shortcuts<'a>(
     accept: &'a str,
     skip: &'a str,
@@ -1838,6 +1854,10 @@ fn fit_review_shortcuts<'a>(
     const BASE_ROW_W: f32 = 180.0;
     const KEY_GAP: f32 = 6.0;
     const MIN_KEY_W: f32 = 18.0;
+    // The widths of the button labels.
+    const ACCEPT_W: f32 = 41.0;
+    const SKIP_W: f32 = 23.0;
+    const CLOSE_W: f32 = 33.0;
 
     let key_est = |s: &str| s.chars().count() as f32 * 5.5 + 2.0;
     let layout_for = |slots: [Option<&'a str>; 3]| -> Option<[Option<FittedShortcut<'a>>; 3]> {
@@ -1852,7 +1872,13 @@ fn fit_review_shortcuts<'a>(
         let widths = slots.map(|s| s.map(key_est));
         let needed: f32 = widths.iter().flatten().sum();
         if needed <= avail {
-            return Some(slots.map(|s| s.map(|text| FittedShortcut { text, max_w: None })));
+            return Some(slots.map(|s| {
+                s.map(|text| FittedShortcut {
+                    text,
+                    max_w: None,
+                    under: false,
+                })
+            }));
         }
         // Keep short shortcuts untruncated and share any remaining budget across longer ones.
         let mut remaining = avail;
@@ -1880,20 +1906,54 @@ fn fit_review_shortcuts<'a>(
             slots[0].map(|text| FittedShortcut {
                 text,
                 max_w: caps[0],
+                under: false,
             }),
             slots[1].map(|text| FittedShortcut {
                 text,
                 max_w: caps[1],
+                under: false,
             }),
             slots[2].map(|text| FittedShortcut {
                 text,
                 max_w: caps[2],
+                under: false,
             }),
         ])
     };
 
+    let without_stop =
+        || layout_for([Some(accept), Some(skip), None]).unwrap_or([None, None, None]);
+    // Where gram cannot catch keys, Close's shortcut is a chord like the other two. Three do not
+    // fit on one line, and a cut chord names no key, so it goes under "Close". Longer chords,
+    // such as macOS's, or a narrower card put all three under their labels.
+    if let Some(stop) = stop.filter(|stop| key_est(stop) > CLOSE_W) {
+        let line = actions_w - BASE_ROW_W;
+        let beside = key_est(accept) + key_est(skip);
+        if beside + key_est(stop) > line - 3.0 * KEY_GAP {
+            // Under a label, only the part wider than the label takes room on the line.
+            let wider = |key: &str, label: f32| (key_est(key) - label).max(0.0);
+            let close_only = beside + wider(stop, CLOSE_W) <= line - 2.0 * KEY_GAP;
+            let all = wider(accept, ACCEPT_W) + wider(skip, SKIP_W) + wider(stop, CLOSE_W);
+            if !close_only && all > line {
+                return without_stop();
+            }
+            let whole = |text, under| {
+                Some(FittedShortcut {
+                    text,
+                    max_w: None,
+                    under,
+                })
+            };
+            return [
+                whole(accept, !close_only),
+                whole(skip, !close_only),
+                whole(stop, true),
+            ];
+        }
+    }
+
     layout_for([Some(accept), Some(skip), stop])
-        .or_else(|| stop.and_then(|_| layout_for([Some(accept), Some(skip), None])))
+        .or_else(|| stop.map(|_| without_stop()))
         .unwrap_or([None, None, None])
 }
 
@@ -1909,18 +1969,22 @@ fn review_button(
     action: ReviewAction,
 ) -> El {
     let palette = review_button_palette(primary, high_contrast);
-    let mut btn = row()
+    let under = shortcut.is_some_and(|shortcut| shortcut.under);
+    let mut btn = if under { col() } else { row() }
         .key(key)
         .role("button")
         .label(label)
         .focusable(false)
         .preserve_focus_on_press(true)
-        .h(26.0)
+        .h(if under { 30.0 } else { 26.0 })
         .px(if primary { 10.0 } else { 8.0 })
         .radius(7.0)
         .items_center()
-        .gap(6.0)
+        .gap(if under { 0.0 } else { 6.0 })
         .fill(palette.fill);
+    if under {
+        btn = btn.justify_center();
+    }
     if interactive {
         btn = btn
             .hit()
@@ -1945,8 +2009,9 @@ fn review_button(
             .a11y_hidden(),
     )
     .children(shortcut.map(|shortcut| {
+        let size = if shortcut.under { 9.5 } else { 10.5 };
         let mut el = text(shortcut.text)
-            .font(TextStyle::new(10.5, 500.0))
+            .font(TextStyle::new(size, 500.0))
             .color(palette.key_ink)
             .a11y_hidden();
         if let Some(max_w) = shortcut.max_w {
@@ -2266,7 +2331,7 @@ fn card(rect: ScreenRect, flash: &Flash, above: bool, high_contrast: bool) -> El
 /// The pixelated status orb's state: a compact, calm indicator that reads on both white
 /// and black fields.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum OrbKind {
+pub(crate) enum OrbKind {
     /// A Fix or Review check is running: a slow breathing glow.
     Busy,
     /// A Rewrite is streaming: the same orb shimmers a touch quicker.
@@ -2286,7 +2351,7 @@ const ORB_GRID: [[u8; 5]; 5] = [
     [0, 1, 2, 1, 0],
 ];
 
-fn orb(rect: ScreenRect, kind: OrbKind, elapsed: f32, reduced_motion: bool) -> El {
+pub(crate) fn orb(rect: ScreenRect, kind: OrbKind, elapsed: f32, reduced_motion: bool) -> El {
     let size = rect.width as f32;
     let glow = orb_glow(kind, elapsed, reduced_motion);
     let pulse = ((glow - 0.45) / 0.5).clamp(0.0, 1.0);
@@ -2422,7 +2487,7 @@ fn warm() -> Color {
     rgb(240, 184, 96, 1.0)
 }
 
-fn green() -> Color {
+pub(crate) fn green() -> Color {
     rgb(107, 213, 134, 1.0)
 }
 
@@ -3912,5 +3977,53 @@ mod tests {
         assert!(
             fitted_above[0].is_some() && fitted_above[1].is_some() && fitted_above[2].is_some()
         );
+    }
+
+    #[test]
+    fn a_close_chord_that_does_not_fit_the_line_goes_under_close_and_cuts_nothing() {
+        let whole = |fitted: Option<FittedShortcut<'_>>| {
+            fitted
+                .filter(|shortcut| shortcut.max_w.is_none())
+                .map(|shortcut| shortcut.text.to_owned())
+        };
+        // The default shortcuts, on a full card with and without the orb's reserve.
+        for actions_w in [340.0, 360.0] {
+            let keys =
+                fit_review_shortcuts("Super+.", "Super+Shift+.", Some("Super+Alt+."), actions_w);
+            assert_eq!(
+                keys.map(|key| key.is_some_and(|key| key.under)),
+                [false, false, true]
+            );
+            assert_eq!(
+                keys.map(whole),
+                ["Super+.", "Super+Shift+.", "Super+Alt+."].map(|key| Some(key.to_owned()))
+            );
+        }
+        // No room even with every shortcut under its label: Close's goes, and Accept and
+        // Skip keep theirs.
+        let keys = fit_review_shortcuts(
+            "Super+.",
+            "Super+Shift+.",
+            Some("Super+Ctrl+Alt+Shift+PageDown"),
+            340.0,
+        );
+        assert_eq!(
+            keys.map(whole),
+            [Some("Super+.".into()), Some("Super+Shift+.".into()), None]
+        );
+        // macOS's default chords are longer, and so is a chord the user chose: all three go
+        // under their labels, and none is cut.
+        let mac = ["Ctrl+Alt+.", "Ctrl+Alt+Shift+.", "Ctrl+Alt+,"]
+            .map(|chord| platform::format_key_hint_for(chord, true));
+        let narrow = ["Super+.", "Super+Shift+.", "Super+Alt+."].map(String::from);
+        for (labels, actions_w) in [(&mac, 340.0), (&mac, 360.0), (&narrow, 310.0)] {
+            let [accept, skip, stop] = labels;
+            let keys = fit_review_shortcuts(accept, skip, Some(stop), actions_w);
+            assert_eq!(keys.map(|key| key.is_some_and(|key| key.under)), [true; 3]);
+            assert_eq!(keys.map(whole), labels.clone().map(Some));
+        }
+        // `Esc` is as short as the word above it: nothing changes where keys are caught.
+        let keys = fit_review_shortcuts("Enter", "Shift+Enter", Some("Esc"), 290.0);
+        assert!(!keys[2].expect("Esc is shown").under);
     }
 }

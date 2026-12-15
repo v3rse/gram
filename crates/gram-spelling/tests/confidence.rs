@@ -270,3 +270,45 @@ fn fused_compound_typos_and_close_misspellings_are_split() {
         ]
     );
 }
+
+#[test]
+fn built_in_spelling_alone_fixes_and_undoes_practice_sentence() {
+    use std::time::Instant;
+
+    use futures::future::{self, BoxFuture};
+    use gram_core::{
+        Clock, CorrectionPipeline, PRACTICE_FIXED, PRACTICE_TEXT, fix_text, platform::PlatformError,
+    };
+
+    struct TestClock;
+    impl Clock for TestClock {
+        fn now(&self) -> Instant {
+            Instant::now()
+        }
+        fn sleep_until(&self, _: Instant) -> impl std::future::Future<Output = ()> + Send {
+            future::pending()
+        }
+        fn notify_at(&self, _: Instant) -> BoxFuture<'static, ()> {
+            Box::pin(future::pending())
+        }
+    }
+
+    let pipeline = CorrectionPipeline::spelling_only(SpellingCorrector::new());
+    assert!(!pipeline.is_available());
+
+    let fixed = block_on(fix_text(&pipeline, &TestClock, PRACTICE_TEXT))
+        .unwrap()
+        .expect("spelling alone must fix the practice sentence");
+    assert_eq!(fixed.text, PRACTICE_FIXED);
+    assert_eq!(fixed.changes.len(), 2);
+    assert_eq!(fixed.changes[0].before, "teh");
+    assert_eq!(fixed.changes[0].after, "the");
+    assert_eq!(fixed.changes[1].before, "runing");
+    assert_eq!(fixed.changes[1].after, "running");
+
+    assert_eq!(fixed.undo.apply(&fixed.text), Ok(PRACTICE_TEXT.to_owned()));
+    assert_eq!(
+        fixed.undo.apply("Keep the dog running tomorrow."),
+        Err(PlatformError::Changed)
+    );
+}

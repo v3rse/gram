@@ -200,6 +200,20 @@ async fn serve(
     }));
     let shared_corrector = corrector.clone();
     let dictionary = corrector.dictionary();
+    let practice_corrector = shared_corrector.clone();
+    let practice_dictionary = dictionary.clone();
+    let practice_runtime = tokio::runtime::Handle::current();
+    shell.on_practice(Arc::new(move |text| {
+        let loaded = practice_corrector.current();
+        tokio::task::block_in_place(|| {
+            practice_runtime.block_on(gram::correction_assets::fix_practice_text(
+                &loaded,
+                &practice_dictionary,
+                &SystemClock,
+                text,
+            ))
+        })
+    }));
     let status_corrector = shared_corrector.clone();
     let reload_corrector = shared_corrector.clone();
     let reload_log = log.clone();
@@ -430,10 +444,15 @@ async fn serve(
         EventCode::Setup,
         &[Field::step(Step::Startup), Field::result(Outcome::Ok)],
     );
-    if open_setup || first_run::pending() {
+    let is_first_run = first_run::pending();
+    if open_setup || is_first_run {
         setup_page.prepare_open().await;
-        shell.open_settings(true);
-        first_run::clear();
+        if is_first_run {
+            shell.open_first_run();
+            first_run::clear();
+        } else {
+            shell.open_settings(true);
+        }
     }
     // Keep the command loop alive after replying so the apply flash and undo
     // window can expire on the core's clock.

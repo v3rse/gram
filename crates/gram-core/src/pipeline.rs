@@ -58,6 +58,15 @@ impl CorrectionPipeline {
         }
     }
 
+    /// Runs the built-in spelling engine alone when Proofbird assets are not installed yet.
+    pub fn spelling_only(spelling: impl Corrector + 'static) -> Self {
+        Self {
+            proofbird: None,
+            spelling: Some(Box::new(spelling)),
+            dictionary: Dictionary::default(),
+        }
+    }
+
     /// A placeholder pipeline when Correction assets failed to load at startup.
     /// Every Correction request yields [`CorrectionError::Unavailable`], leaving
     /// Rewrites and Settings running.
@@ -90,19 +99,24 @@ impl CorrectionPipeline {
 
 impl Corrector for CorrectionPipeline {
     fn correct<'a>(&'a self, text: &'a str) -> CorrectionStream<'a> {
-        let Some(proofbird) = self.proofbird.as_deref() else {
+        let mut spelling = self.spelling.as_deref();
+        let stage = if let Some(proofbird) = self.proofbird.as_deref() {
+            Stage::Proofbird(proofbird.correct(text))
+        } else if let Some(only_spelling) = spelling.take() {
+            Stage::Spelling(only_spelling.correct(text))
+        } else {
             return Box::pin(stream::iter([Err(CorrectionError::Unavailable)]));
         };
         Box::pin(PipelineStream {
             text,
-            proofbird,
-            spelling: self.spelling.as_deref(),
+            proofbird: self.proofbird.as_deref(),
+            spelling,
             protected: ProtectedText::new(text, &self.dictionary.snapshot()),
             accepted: Vec::new(),
             applied: Vec::new(),
             spelling_ranges: Vec::new(),
             deferred_case: Vec::new(),
-            stage: Stage::Proofbird(proofbird.correct(text)),
+            stage,
         })
     }
 }
@@ -131,7 +145,7 @@ enum Stage<'a> {
 
 struct PipelineStream<'a> {
     text: &'a str,
-    proofbird: &'a dyn Corrector,
+    proofbird: Option<&'a dyn Corrector>,
     spelling: Option<&'a dyn Corrector>,
     protected: ProtectedText,
     accepted: Vec<(usize, Range<usize>)>,
@@ -247,6 +261,9 @@ impl Stream for PipelineStream<'_> {
                             return Poll::Ready(Some(Ok(edit)));
                         }
                         None => {
+                            let Some(proofbird) = this.proofbird else {
+                                return Poll::Ready(None);
+                            };
                             let dirty = std::mem::take(&mut this.spelling_ranges);
                             if dirty.is_empty() {
                                 return Poll::Ready(None);
@@ -257,7 +274,6 @@ impl Stream for PipelineStream<'_> {
                             if targets.is_empty() {
                                 return Poll::Ready(None);
                             }
-                            let proofbird = this.proofbird;
                             let future = Box::pin(async move {
                                 let mut projected = Vec::new();
                                 for target in targets {

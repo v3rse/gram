@@ -15,9 +15,9 @@ use futures::{
 };
 
 use crate::{
-    CaughtKey, Clock, Correction, CorrectionEngine, CorrectionPart, Corrector, DownloadError,
-    DownloadProgress, HotkeyOverrides, Invalidation, Notice, PlatformAdapter, ReviewAction,
-    ReviewKeys, RewriteError, RewriteStream, Rewriter, SurfaceError, SurfaceFrame,
+    AppliedCorrection, CaughtKey, Clock, Correction, CorrectionEngine, CorrectionPart, Corrector,
+    DownloadError, DownloadProgress, HotkeyOverrides, Invalidation, Notice, PlatformAdapter,
+    ReviewAction, ReviewKeys, RewriteError, RewriteStream, Rewriter, SurfaceError, SurfaceFrame,
     SurfacePlacement, SurfaceState, Tone, Trigger, UpdateFeed, UpdateReport,
     always_on::{AlwaysOn, AlwaysOnEvent, Checked, MoveOutcome, Pause},
     correction_run::{Check, FixRun, Run, within_deadline},
@@ -49,6 +49,9 @@ const UNDO_NOTICE_DURATION: Duration = Duration::from_secs(2);
 /// How often a visible surface re-reads where its field is. With the lookup's own
 /// time, a dragged window's surfaces settle within 200 ms.
 const FOLLOW_INTERVAL: Duration = Duration::from_millis(100);
+/// A Rewrite press this soon after the one that closed Review, or after the last press of that
+/// run, belongs to it. The shell's double-click interval.
+const DOUBLE_PRESS_INTERVAL: Duration = Duration::from_millis(500);
 /// How long a notice or error capsule stays before it fades. The spec asks for 4 to 6 seconds.
 const NOTICE_DURATION: Duration = Duration::from_secs(5);
 
@@ -293,6 +296,8 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
         let mut commands = pin!(commands);
         let mut active: Option<Flow<'_>> = None;
         let mut always_on = AlwaysOn::default();
+        // Set when the Rewrite shortcut closes Review: until then another press is ignored.
+        let mut rewrite_held_until: Option<Instant> = None;
         let mut updates = match self.update_feed.clone() {
             Some(feed) => UpdateRun::new(
                 self.update_version.clone(),
@@ -382,8 +387,8 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
         {
             // The lease is the card's life. A command that arrives at or after its deadline
             // comes after the timer, whatever order the two became ready in. Where gram cannot
-            // catch keys, the trigger keys answer the card, so check that the card's field
-            // still has focus: a trigger can be ready before the focus event is.
+            // catch keys, the trigger keys answer or close the card, so check that the card's
+            // field still has focus: a trigger can be ready before the focus event is.
             let restarts = matches!(event, Event::Command(Command::Trigger(_)));
             let now_time = self.clock.now();
             let lease_over = matches!(event, Event::Command(_))
@@ -401,11 +406,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                 .as_ref()
                 .and_then(|flow| flow.review.as_ref())
                 .filter(|review| {
-                    !review.catches_keys
-                        && matches!(
-                            event,
-                            Event::Command(Command::Trigger(Trigger::Fix | Trigger::Review))
-                        )
+                    !review.catches_keys && matches!(event, Event::Command(Command::Trigger(_)))
                 })
                 .map(|review| review.field().clone());
             let field_moved = match &fallback_field {
@@ -472,6 +473,31 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                             &mut self.sounds,
                         )
                         .await;
+                    }
+                }
+                // A second fast press of the shortcut that closed Review must not start a Rewrite.
+                Event::Command(Command::Trigger(Trigger::Rewrite))
+                    if active.is_none()
+                        && rewrite_held_until.is_some_and(|until| now_time < until) =>
+                {
+                    rewrite_held_until = Some(now_time + DOUBLE_PRESS_INTERVAL);
+                }
+                // Where gram cannot catch keys in the field, Esc goes to the app, so the Rewrite
+                // shortcut closes Review. A card not yet on screen is not closed, and the press
+                // starts nothing.
+                Event::Command(Command::Trigger(Trigger::Rewrite))
+                    if active
+                        .as_ref()
+                        .and_then(|flow| flow.review.as_ref())
+                        .is_some_and(|review| !review.catches_keys) =>
+                {
+                    if active
+                        .as_ref()
+                        .and_then(|flow| flow.review.as_ref())
+                        .is_some_and(ReviewSession::is_drawn)
+                    {
+                        cancel_active_flow(&mut active, &self.rewriter, &mut emit);
+                        rewrite_held_until = Some(now_time + DOUBLE_PRESS_INTERVAL);
                     }
                 }
                 // Where gram cannot catch keys in the field, the trigger keys answer Review.
@@ -575,6 +601,8 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                         EventCode::Trigger,
                         Field::result(Outcome::Started),
                     );
+                    // A run of Rewrite presses ends at any other request.
+                    rewrite_held_until = None;
                     let previous = active.take();
                     let indicator = always_on.cancel();
                     if matches!(trigger, Trigger::Fix | Trigger::Review | Trigger::Rewrite) {
@@ -2159,7 +2187,8 @@ async fn review_state(
         ReviewKeys {
             accept: hotkey_label(platform, &review.hotkeys, Trigger::Fix).await,
             skip: hotkey_label(platform, &review.hotkeys, Trigger::Review).await,
-            stop: None,
+            // Only a live shortcut: a configured one the system does not use closes nothing.
+            stop: platform.bind_label(Trigger::Rewrite).await.ok(),
         }
     };
     SurfaceState::Review {
@@ -2496,6 +2525,83 @@ fn set_undo_cue(flow: &mut Flow<'_>, cue: Option<String>, emit: &mut impl FnMut(
         *undo_key = cue;
         emit(flow.shown.clone().expect("the capsule just changed"));
     }
+}
+
+/// Inverse edits for an in-window text field, checked against the text gram wrote.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextUndo {
+    expected: String,
+    inverse: Vec<Correction>,
+}
+
+impl TextUndo {
+    /// Whether the field still holds the exact text that gram wrote.
+    pub fn applies_to(&self, current: &str) -> bool {
+        current == self.expected
+    }
+
+    /// Restore the original text when the field still holds what gram wrote.
+    pub fn apply(&self, current: &str) -> Result<String, PlatformError> {
+        if current != self.expected {
+            return Err(PlatformError::Changed);
+        }
+        let mut restored = current.to_owned();
+        for edit in self.inverse.iter().rev() {
+            if restored.get(edit.range.clone()).is_none() {
+                return Err(PlatformError::InvalidRange);
+            }
+            restored.replace_range(edit.range.clone(), &edit.replacement);
+        }
+        Ok(restored)
+    }
+}
+
+/// Outcome of running [`fix_text`] on an in-window text field.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextFix {
+    pub text: String,
+    pub changes: Vec<AppliedCorrection>,
+    pub undo: TextUndo,
+}
+
+/// Apply validated `corrections` to `passage` and build an exact [`TextUndo`].
+pub fn apply_corrections_to_text(
+    passage: &str,
+    corrections: Vec<Correction>,
+) -> Result<Option<TextFix>, SurfaceError> {
+    let edits = crate::correction::normalize_edits(passage, corrections)
+        .map_err(SurfaceError::Correction)?;
+    if edits.is_empty() {
+        return Ok(None);
+    }
+    let mut text = passage.to_owned();
+    for edit in edits.iter().rev() {
+        text.replace_range(edit.range.clone(), &edit.replacement);
+    }
+    let (changes, inverse) = crate::correction_run::changes_and_inverse(passage, edits);
+    Ok(Some(TextFix {
+        undo: TextUndo {
+            expected: text.clone(),
+            inverse,
+        },
+        text,
+        changes,
+    }))
+}
+
+/// Run the real Correction pipeline and build an exact [`TextUndo`] for an in-window field.
+pub async fn fix_text(
+    corrector: &impl Corrector,
+    clock: &impl Clock,
+    passage: &str,
+) -> Result<Option<TextFix>, SurfaceError> {
+    let request = corrector.prepare(passage.to_owned(), LogFlow::Fix);
+    let mut parts = within_deadline(request.parts, clock);
+    let mut corrections = Vec::new();
+    while let Some(part) = parts.next().await {
+        corrections.extend(part.map_err(SurfaceError::Correction)?);
+    }
+    apply_corrections_to_text(passage, corrections)
 }
 
 pub(crate) struct Undo {
