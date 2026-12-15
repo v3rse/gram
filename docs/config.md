@@ -85,6 +85,8 @@ Settings changes only the key you selected and keeps your other settings and com
 
 Three global shortcuts start the actions: `fix` (Apply-and-undo), `review` and `rewrite`. Each value is one chord: modifiers, `+`, and a key. For example, `Super+Shift+.`
 
+Where gram cannot catch keys in a field, the same three shortcuts answer an open Review: `fix` accepts, `review` skips and `rewrite` closes. See [`review.md`](review.md#keys).
+
 - Modifiers: `Super`, `Ctrl`, `Alt`, `Shift`. Aliases such as `cmd`, `control` and `option` also work.
 - Key: a letter or digit, a function key from `F1` to `F24`, or a name such as `period`, `Space` or `PageDown`.
 - Case and spaces do not matter. `super+alt+period` reads as `Super+Alt+.`.
