@@ -373,3 +373,54 @@ fn never_assembles_a_link_from_the_parts_it_keeps() {
     let written = apply(text, &hold_back_unwanted(text, edits).apply);
     assert!(!written.contains("shop.com"), "{written:?}");
 }
+
+#[test]
+fn a_clause_rewrite_stays_with_its_sentence_break() {
+    holds(&[(
+        "Call my sister, who knows the code.",
+        "Call my sister. She'll know the code.",
+    )]);
+    check(&[(
+        "Call my sister, who knows teh code.",
+        "Call my sister. She'll know the code.",
+        "Call my sister, who knows the code.",
+    )]);
+    applies(&[(
+        "Call my sister, who know the code.",
+        "Call my sister, who knows the code.",
+    )]);
+}
+
+#[test]
+fn a_casual_rewrite_stays_with_the_word_form_it_needs() {
+    holds(&[(
+        "We gotta finish this report soon.",
+        "We should've finished this report soon.",
+    )]);
+    check(&[(
+        "We gotta finish this reprot soon.",
+        "We should've finished this report soon.",
+        "We gotta finish this report soon.",
+    )]);
+    applies(&[(
+        "We gotta finsih this report soon.",
+        "We gotta finish this report soon.",
+    )]);
+}
+
+#[test]
+fn a_possessive_fix_cannot_take_a_closing_quote() {
+    holds(&[(
+        "She said ('go') earlier. The dogs' toys broke.",
+        "She said ('go) earlier. The dogs' toys broke.",
+    )]);
+    check(&[(
+        "She said ('go') earlier. The dogs toys broke.",
+        "She said ('go) earlier. The dogs' toys broke.",
+        "She said ('go') earlier. The dogs' toys broke.",
+    )]);
+    applies(&[(
+        "She said ('go') earlier. The dogs toys broke.",
+        "She said ('go') earlier. The dogs' toys broke.",
+    )]);
+}
