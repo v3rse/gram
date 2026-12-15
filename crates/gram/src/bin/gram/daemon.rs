@@ -170,6 +170,16 @@ fn fix_outcome(state: &SurfaceState) -> Option<(bool, String)> {
     })
 }
 
+/// A bundle launch can start the daemon or reach one that is already running.
+fn open_settings_window(shell: &gram_shell::Shell, setup: bool) {
+    if setup && first_run::start_intro() {
+        shell.open_first_run();
+        first_run::clear();
+    } else {
+        shell.open_settings(setup);
+    }
+}
+
 async fn serve(
     shell: &gram_shell::Shell,
     corrector: SharedCorrector,
@@ -444,15 +454,9 @@ async fn serve(
         EventCode::Setup,
         &[Field::step(Step::Startup), Field::result(Outcome::Ok)],
     );
-    let is_first_run = first_run::pending();
-    if open_setup || is_first_run {
+    if open_setup || first_run::pending() {
         setup_page.prepare_open().await;
-        if is_first_run {
-            shell.open_first_run();
-            first_run::clear();
-        } else {
-            shell.open_settings(true);
-        }
+        open_settings_window(shell, true);
     }
     // Keep the command loop alive after replying so the apply flash and undo
     // window can expire on the core's clock.
@@ -474,7 +478,7 @@ async fn serve(
             }
             refresh_rewrite(&view, platform, rewriter, shared_config).await;
             setup_page.prepare_open().await;
-            shell.open_settings(open_setup);
+            open_settings_window(shell, open_setup);
             desktop.focus_own_window().await;
             None::<Command>
         }
