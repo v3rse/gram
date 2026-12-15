@@ -6,12 +6,13 @@
 
 ## What it does
 
-- **Correction** — Fixes spelling, grammar, punctuation, and clarity in the focused text field. Defaults to Proofbird and Harper spelling, with optional diff-guarded local LLM (`Qwen3.5-0.8B`) or Rewrite **Provider** tiers. The local LLM fixes words and [leaves most punctuation as you typed it](docs/held-back-edits.md).
+- **Correction** — Fixes spelling, grammar, punctuation, and clarity in the focused text field. Defaults to Proofbird and Harper spelling, with optional diff-guarded local LLM (`Qwen3.5-0.8B`) or Rewrite **Provider** tiers. The local LLM checks one sentence at a time and reuses unchanged results in memory. It fixes words and [leaves most punctuation as you typed it](docs/held-back-edits.md). [The first fix arrives sooner on long passages, but the full check can take longer.](docs/correction-benchmark.md)
 - **Apply-and-undo** (`Super+.` by default) — Applies Corrections in place, including across paragraphs in supported Chromium and Electron editors, briefly shows what changed, and lets one undo revert the batch. The 4 s undo window starts when the write finishes. Once gram catches the undo key, the capsule says `Ctrl+Z undo`; wait for that cue before you press it.
 - **Review** (`Super+Shift+.` by default) — Walks through proposed Corrections one step at a time while focus stays in your text field.
 - **Rewrite** (`Super+Alt+.` by default) — Rewrites a selected passage in a chosen **Tone** (`Concise`, `Friendly`, or `Formal`) using a local model (`llama-server`) or your configured AI **Provider**.
 - **Always-on** *(opt-in, off by default; **Quiet hints** in Settings → Writing)* — Watches the focused field and flags Corrections when you pause typing without changing text until you trigger gram. After a rate-limited Always-on check, gram skips checks for 30 seconds for the source that returned the rate limit (the Correction engine, or its Rewrite provider, model and endpoint). The capsule leaves when the app clears the field, focus moves away, or a re-check cannot confirm the count.
 - **Text access for apps** — Finds supported Electron and Chromium app launchers. If gram cannot reach one of these apps, it points you to **Settings → Help & Troubleshooting** to enable or restore Text access. Setup skips launcher changes for known password managers, but [shared Electron settings can still apply](docs/chromium-electron.md#setup-finds-app-launchers). `gram reset` restores a launcher only if nothing changed it since gram wrote it; after an app update it [may ask you to remove two settings by hand](docs/chromium-electron.md#what-reset-does-with-a-launcher).
+- **First-run Welcome & Practice** — On Linux after installation, or when you first open gram.app on a clean macOS profile, fix and undo a sample sentence before granting permissions. Practice uses built-in spelling and works offline. Reopen it from **Settings → Help & Troubleshooting → Run setup**.
 - **Tray / menu bar icon** — Shows whether gram is active, muted or needs setup. Its menu opens Settings, turns **Always-on** on or off, mutes or unmutes sounds, and quits gram.
 - **Privacy by default** — Password fields are never read in any app, apps on your **Blocklist** are never touched, **Protected text** (names, numbers, URLs, emails, code, Markdown marks, embedded-object placeholders (`U+FFFC`), and your **Dictionary**) is never altered, and ONNX Runtime telemetry is hard-disabled at process startup.
 
@@ -99,7 +100,7 @@ See [`docs/onboarding.md`](docs/onboarding.md) for full prerequisites (Arch/Omar
 | Command | Description |
 | --- | --- |
 | `gram daemon` | Run the background daemon. Linux uses session D-Bus and macOS uses a private socket. |
-| `gram trigger fix` | Trigger **Apply-and-undo** Corrections on the focused field |
+| `gram trigger fix` | Trigger **Apply-and-undo** Corrections on the focused field and wait up to 35 seconds for the final reply |
 | `gram trigger review` | Trigger step-by-step **Review** on the focused field |
 | `gram trigger rewrite` | Trigger **Rewrite** on the current selection |
 | `gram settings` | Open the Settings window and start gram when needed. Its sections are General, Writing, Rewrite, Personal Dictionary, Privacy & Apps, Help & Troubleshooting and Advanced ([details](docs/config.md#the-settings-window)). |
@@ -140,7 +141,7 @@ crates/
 ├── gram-core/      # Platform-free state machine, CorrectionPipeline, Protected text guards, Review/Rewrite/Always-on logic, PlatformAdapter trait
 ├── gram-linux/     # Linux PlatformAdapter: AT-SPI2 Text access, Chromium/Electron support, dynamic app launcher setup, Hyprland geometry, fcitx5 D-Bus bridge, keyring, setup
 ├── gram-macos/     # macOS PlatformAdapter: app identity, guarded Accessibility edits, geometry/work areas, AXObserver focus watch, Undo capture, secrets, login items
-├── gram-shell/     # Rune field-edge surfaces (status orb, Review/Rewrite/change cards) and Settings window
+├── gram-shell/     # Rune field-edge surfaces (status orb, Review/Rewrite/change cards), Settings window, and first-run Welcome/Practice flow
 └── gram-spelling/  # Harper spelling and bundled word-frequency data
 addon/              # Thin C++17 fcitx5 module that reports focused input context and catches requested keys over D-Bus
 ```

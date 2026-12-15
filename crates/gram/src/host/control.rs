@@ -1,6 +1,10 @@
 //! Requests the running daemon handles for the CLI and the tray, independent of the transport.
 
-use std::future::Future;
+use std::{future::Future, time::Duration};
+
+const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
+/// Fix replies after the last write. Allow the full run plus the normal transport margin.
+const FIX_REPLY_TIMEOUT: Duration = gram_core::CORRECTION_DEADLINE.saturating_add(REPLY_TIMEOUT);
 
 #[cfg(target_os = "linux")]
 mod dbus;

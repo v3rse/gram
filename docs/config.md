@@ -46,7 +46,7 @@ Settings → Personal Dictionary adds and removes `dictionary` words (one word e
 
 The macOS defaults include 1Password 7 and 8, Apple Passwords, Keychain Access, Bitwarden, KeePassXC, and Enpass. The macOS IDs are based on vendor documentation and publicly reported app metadata: [1Password deployment](https://support.1password.com/deploy-1password/) and [1Password 7 diagnostics](https://support.1password.com/diagnostics-privacy/), [community-reported Apple Passwords Info.plist](https://github.com/f/awesome-deeplinks#passwords), [community-reported Keychain Access Info.plist inventory](https://github.com/wazuh/wazuh/issues/10401), [Bitwarden build settings](https://github.com/bitwarden/desktop/blob/master/electron-builder.json), [KeePassXC Info.plist](https://github.com/keepassxreboot/keepassxc/issues/8454), and [Enpass support](https://www.enpass.io/master-password-not-working/).
 
-The Local LLM and Rewrite provider tiers cap Correction output on providers that accept a request limit. When a provider rate-limits Fix or Review, gram shows **"Correction rate-limited"**. After a rate-limited Always-on check, gram skips checks for 30 seconds for the source that returned the rate limit (the Correction engine, or its Rewrite provider, model and endpoint) and resumes on a later typing pause. See [Correction requests](rewrite.md#correction-requests).
+Local LLM checks [one sentence at a time](rewrite.md#the-local-llm-checks-one-sentence-at-a-time), so its first Correction comes sooner. Rewrite provider sends the whole text in one request. The Local LLM and Rewrite provider tiers cap Correction output on providers that accept a request limit. When a provider rate-limits Fix or Review, gram shows **"Correction rate-limited"**. After a rate-limited Always-on check, gram skips checks for 30 seconds for the source that returned the rate limit (the Correction engine, or its Rewrite provider, model and endpoint) and resumes on a later typing pause. See [Correction requests](rewrite.md#correction-requests).
 
 With `engine = "local_llm"`, gram fixes words but does not fix most punctuation. It also keeps casual words such as `gonna`. See [what gram holds back](held-back-edits.md#what-gram-holds-back).
 
@@ -86,6 +86,8 @@ Settings changes only the key you selected and keeps your other settings and com
 ## Shortcuts (`[hotkeys]`)
 
 Three global shortcuts start the actions: `fix` (Apply-and-undo), `review` and `rewrite`. Each value is one chord: modifiers, `+`, and a key. For example, `Super+Shift+.`
+
+Where gram cannot catch keys in a field, the same three shortcuts answer an open Review: `fix` accepts, `review` skips and `rewrite` closes. See [`review.md`](review.md#keys).
 
 - Modifiers: `Super`, `Ctrl`, `Alt`, `Shift`. Aliases such as `cmd`, `control` and `option` also work.
 - Key: a letter or digit, a function key from `F1` to `F24`, or a name such as `period`, `Space` or `PageDown`.

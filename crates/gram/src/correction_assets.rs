@@ -4,10 +4,14 @@ use std::{
     io::{self, Read},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::{Arc, OnceLock},
     time::SystemTime,
 };
 
-use gram_core::{CorrectionPipeline, engines::proofbird::Proofbird};
+use gram_core::{
+    Clock, CorrectionPipeline, CorrectionStream, Corrector, Dictionary, SurfaceError, TextFix,
+    engines::proofbird::Proofbird, fix_text,
+};
 use gram_spelling::SpellingCorrector;
 use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
@@ -219,6 +223,35 @@ impl CorrectionAssets {
         })?;
         Ok(CorrectionPipeline::new(proofbird, SpellingCorrector::new()))
     }
+}
+
+struct SharedSpelling(Arc<SpellingCorrector>);
+
+impl Corrector for SharedSpelling {
+    fn correct<'a>(&'a self, text: &'a str) -> CorrectionStream<'a> {
+        self.0.correct(text)
+    }
+}
+
+/// Run the real Correction pipeline and Undo builder on an in-window practice field.
+///
+/// When Proofbird grammar assets are missing on a clean offline profile, this runs the
+/// built-in spelling engine alone through [`CorrectionPipeline::spelling_only`] while
+/// keeping [`CorrectionPipeline::is_available`] false so Setup still flags missing assets.
+pub async fn fix_practice_text(
+    loaded: &CorrectionPipeline,
+    dictionary: &Dictionary,
+    clock: &impl Clock,
+    passage: &str,
+) -> Result<Option<TextFix>, SurfaceError> {
+    if loaded.is_available() {
+        return fix_text(loaded, clock, passage).await;
+    }
+    static SPELLING: OnceLock<Arc<SpellingCorrector>> = OnceLock::new();
+    let spelling = Arc::clone(SPELLING.get_or_init(|| Arc::new(SpellingCorrector::new())));
+    let fallback = CorrectionPipeline::spelling_only(SharedSpelling(spelling))
+        .share_dictionary(dictionary.clone());
+    fix_text(&fallback, clock, passage).await
 }
 
 /// One pinned file expected on disk.

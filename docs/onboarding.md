@@ -101,7 +101,10 @@ rm -rf "$scratch"
 # 4. Release signature verification fixture
 scripts/check-release-signature.sh target/signature-check
 
-# 5. Dependency & license audit (if cargo-deny is installed)
+# 5. Disk image retry, with a fake hdiutil (no Mac needed)
+scripts/check-hdiutil-retry.sh
+
+# 6. Dependency & license audit (if cargo-deny is installed)
 cargo deny --locked --all-features check
 ```
 
@@ -164,7 +167,7 @@ The bundler renders [`packaging/macos/Info.plist`](../packaging/macos/Info.plist
   2. An existing valid `Apple Development:` certificate in the login keychain.
   3. Otherwise, it generates a 10-year self-signed `gram Dev` Code Signing certificate once in a `0700` temporary directory, imports it into the login keychain (`-T /usr/bin/codesign`), and adds user-domain Code Signing trust (`security add-trusted-cert -r trustRoot -p codeSign`, no `sudo`).
 - On the first run that creates `gram Dev`, macOS shows one standard GUI authorization prompt for user trust settings. Every later rebuild reuses the same certificate fingerprint without prompting. To remove it later, delete `gram Dev` from **Keychain Access → login → My Certificates**.
-- CI builds run `scripts/mac-dev.sh --ad-hoc --dmg` on `macos-15`, verify the mounted `.app` inside the `.dmg` with `codesign --verify --deep --strict`, and upload `gram-macos-dev-bundle` as an unsigned artifact. Do not use `--ad-hoc` for local Accessibility testing.
+- CI builds run `scripts/mac-dev.sh --ad-hoc --dmg` on `macos-15`, verify the mounted `.app` inside the `.dmg` with `codesign --verify --deep --strict`, and upload `gram-macos-dev-bundle` as an unsigned artifact. `hdiutil create`, `verify` and `attach` go through [`scripts/hdiutil-retry.sh`](../scripts/hdiutil-retry.sh), which retries `Resource busy` 3 times, 5 s apart, with a warning on the run for each retry. Any other error fails at once. Do not use `--ad-hoc` for local Accessibility testing.
 
 **Verify bundle launch and grant survival on a Mac:**
 
@@ -177,6 +180,8 @@ The bundler renders [`packaging/macos/Info.plist`](../packaging/macos/Info.plist
 ### macOS Setup and reset checks
 
 CI starts the signed dev executable with no arguments in an isolated home and checks that the daemon accepts a Setup request. The CLI smoke tests check doctor output and a declined report. The reset tests check path boundaries and retry behavior. The Keychain test clears an isolated test service when the runner has an unlocked login keychain.
+
+On a fresh macOS account, open the signed bundle in Finder before granting Accessibility. Check that Welcome appears, fix the practice sentence offline, undo it with Cmd+Z, then continue to the permission card. Quit and reopen the app. It should open Help & Troubleshooting directly. Check that **Run setup** reopens Welcome. Repeat with a clean account and a running background daemon. Opening ordinary Settings should leave Welcome pending until the first Setup request.
 
 On a Mac with a disposable user account, install a signed bundle built with `scripts/mac-dev.sh --correction-assets`. Open the app in Finder. Use Settings → Help & Troubleshooting to grant Accessibility, then make the first Fix in TextEdit using only the app and its shortcut. Confirm permission status changes there. If macOS asks for a restart, reopen gram from Finder. Fix uses Accessibility and registered shortcuts. Setup does not request Input Monitoring.
 
@@ -310,7 +315,7 @@ The placement check (`scripts/check-placement.sh`) verifies exact 0 px visible p
 
 The Settings check (`scripts/check-settings.sh`) finds every control through AT-SPI, by role, name and extents, and clicks the middle of what it finds. Colour probes (page selected, switch on or off, error line) take their points from those extents too. So a layout change, such as a new row above the page tabs, cannot move a click off its target. The script also opens all seven sections, by pointer and with the arrow keys, and checks that **Open Settings (setup needed)** in the tray brings an open window to Help & Troubleshooting. A page tab counts as selected only when AT-SPI reports it checked and it is drawn with its own fill, and a switch counts as on only when it is drawn in the accent colour. Since at-spi2-core 2.61, `org.a11y.Status.IsEnabled` is true only while some program has event listeners on the accessibility bus. In the private session gram's event watch is the only one, so `IsEnabled` drops to false each time a Fix or an Always-on watch ends. The Settings window (AccessKit) then hides its AT-SPI tree, so the script sets `IsEnabled` again before each lookup. The Always-on step needs the Correction assets, so run the check through `scripts/run-acceptance.sh`, which stages them.
 
-The Setup practice check (`scripts/check-setup-practice.sh`) stages a fixed 12-launcher Electron roster via `GRAM_APPLICATION_DIRS` so it does not depend on which apps the host has installed, verifies that the first-run **Welcome** step stays visible above the collapsed app-offer list and reaches the **Practice text** field, then triggers Fix (`Super+.`) to correct the seeded typos.
+The Setup practice check (`scripts/check-setup-practice.sh`) stages a fixed 12-launcher Electron roster via `GRAM_APPLICATION_DIRS` so it does not depend on which apps the host has installed. In Phase 1 it runs the daemon with no grammar files and no network (`unshare --map-current-user -n`) on a fresh first-run marker, walks **Welcome** → **Practice** → **SetupGuide** by keyboard alone (`wtype`) including offline fix (`Return`), `Ctrl+Z` undo, typed text and focus retention across **Back**, and **Skip** above the collapsed 12-app offer list; in Phase 2 it verifies returning users bypass the intro, **Help & Troubleshooting → Run setup** reopens it, and `Super+.` corrects the seeded **Try a Fix** text when grammar assets are passed.
 
 The Keyring check (`scripts/check-keyring.sh`) starts a private `gnome-keyring-daemon` and `gcr-prompter` on the private session bus with a throwaway login collection, drives **Settings → Advanced** via AT-SPI, and verifies unlock-answered, unlock-cancelled, and no-keyring file-consent flows without touching the host keyring or `~/.config/gram/secrets`.
 
@@ -328,6 +333,8 @@ Before releasing, a person runs the manual steps on a live Omarchy desktop. Agen
 
 ## 6. Key Gotchas & Invariants
 
+- **Slow Fix replies:** `gram trigger fix` waits for the final write, even when the first Correction appears immediately. Allow up to 35 seconds for the reply on Linux and macOS. Other commands keep their five-second reply timeout.
+
 - **ONNX Runtime telemetry:** `.cargo/config.toml` sets `ORT_DISABLE_TELEMETRY=1`, and `crates/gram/src/bin/gram/main.rs` sets it at process entry before spawning threads. `gram` refuses to load ONNX Runtime without it.
 - **Rune patches in root `Cargo.toml`:** `gram-shell` depends on a pinned revision of `anomalyco/rune`. The `[patch.crates-io]` table in the workspace `Cargo.toml` must stay aligned with that pinned revision.
 - **`sha2` dev optimization:** `[profile.dev.package.sha2] opt-level = 3` is intentional — hashing the ~530 MB local GGUF model in debug mode is otherwise unusably slow.
@@ -336,6 +343,7 @@ Before releasing, a person runs the manual steps on a live Omarchy desktop. Agen
 - **Launcher reset is exact or hands-off:** `gram reset` acts on a launcher only when it is a regular file that matches `<app>.desktop.gram-written` byte for byte and the saved copy named by `.gram-kind` is there. The one exception is a launcher from a released version that kept no record: reset acts on it only when it is byte-identical to that release's output for that app. Otherwise reset keeps everything and prints a notice ([ADR 0004](adr/0004-seamless-reversible-platform-setup.md)). After an app update, you may have to remove `ACCESSIBILITY_ENABLED=1` and `--force-renderer-accessibility` by hand. Do not add logic that unpicks a changed file, and do not change `legacy_overrides` in `desktop.rs`: it repeats released writers byte for byte.
 - **Shortcuts are user settings:** The Fix, Review and Rewrite chords are the platform adapter's `HotkeyPolicy` defaults with the user's `[hotkeys]` over them (`HotkeyPolicy::resolve`). Never hardcode `Super+.` or any other chord in a hint, error, notice, or label a user sees. Use the label the platform reports, or the resolved chord. Keep desktop-specific defaults and reserved chords out of `gram-core`. Test fixtures may use the defaults.
 - **Stub programs in tests:** Write a stub that a test runs with `write_executable` or `copy_executable` from `crates/test-support/executable.rs`, never with `fs::write` or `fs::copy`. Those let a program started by a parallel test inherit the open file, and Linux then refuses to run the stub ("text file busy"). A rename does not fix this.
+- **HTTP stubs in tests:** A stub that answers one request per connection sends `Connection: close`. Without it the client can reuse the connection just as the stub closes it, and the next request fails now and then.
 - **Tray tests need their own process:** `ksni` finds its bus in the environment. Each D-Bus check in `crates/gram/tests/tray.rs` starts a private `dbus-daemon` and runs in a child process that knows only that bus. The ignored `*_child` tests are those children and do nothing when run by hand.
 - **Live config reload:** The daemon watches `~/.config/gram/config.toml` and applies edits without a restart ([`docs/config.md`](config.md)). The file events are inotify on Linux and FSEvents on macOS (`crates/gram/src/host/watch.rs`). The macOS watcher can only be run on a Mac or on the `macos-15` CI job.
 - **macOS adapter:** `gram-macos` implements Focus, app identity, secure-field detection, UTF-16 offsets, Accessibility text access, guarded replace, field geometry and work areas, the notice anchor, the `AXObserver` focus watch, Undo capture, Keychain/file secrets and login items. Rune registers the global shortcuts. `gram daemon` starts on macOS, serves `trigger`/`settings`/`mute` over the control socket, and shuts down on `SIGTERM`, `SIGINT`, or **Quit gram**. Finder opens Settings on Help & Troubleshooting and starts the menu bar item. The macOS host handles `setup`, `doctor`, `report`, and `reset`. The dev bundler installs Correction assets before signing. See the [macOS design](adr/0006-macos-platform-adapter.md) for the native services and privacy rules.

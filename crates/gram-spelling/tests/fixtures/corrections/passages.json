@@ -1,0 +1,437 @@
+{
+ "latency": [
+  {
+   "sentences": 1,
+   "input": "She dont know where the spare key is kept."
+  },
+  {
+   "sentences": 1,
+   "input": "The new printer have stopped working agian."
+  },
+  {
+   "sentences": 1,
+   "input": "We was waiting outside for almost an hour."
+  },
+  {
+   "sentences": 1,
+   "input": "My uncle live in a small town near the coast."
+  },
+  {
+   "sentences": 1,
+   "input": "There is to many chairs in the meeting room."
+  },
+  {
+   "sentences": 1,
+   "input": "He forget to lock the gate before he leaved."
+  },
+  {
+   "sentences": 3,
+   "input": "The delivery have not arrived yet. I calls the depot twice this morning. They says it will come tomorow."
+  },
+  {
+   "sentences": 3,
+   "input": "Our heating stop working on Sunday night. The engineer come the next day and replace the valve. It have been fine since than."
+  },
+  {
+   "sentences": 3,
+   "input": "Yaw are planning a trip to the lake. He want to leave early on Saturday. The wether should be good untill the evening."
+  },
+  {
+   "sentences": 3,
+   "input": "The library close at six on Fridays. Please returns your books before then. A fine are charged for every late day."
+  },
+  {
+   "sentences": 8,
+   "input": "The market was busier then usual this morning. I arrive just after eight and it was already full. The fish seller remember me from last month. She give me a good price for two mackerel. Then I buys some onions and a bag of rice. The rice were heavier than I expected. A young man offer to carry it to the bus stop. I thanks him and gave him a few coins."
+  },
+  {
+   "sentences": 8,
+   "input": "We are painting the spare room this weekend. The walls has not been painted for ten years. My sister choose a pale green colour. I thinks it will look very calm. First we has to move the old wardrobe. It is so heavy that three people is needed. Our neighbour have offered to help us. We will order pizza for everyone who come."
+  },
+  {
+   "sentences": 8,
+   "input": "The team finish the first version on Thursday. It dont handle large files yet. Ama are working on that part now. She expect to be done by Tuesday. The tests takes about ten minutes to run. Two of them fails on the older machines. We needs a second person to look at the logs. Please let me know if you has time tomorrow."
+  }
+ ],
+ "neighbours": [
+  {
+   "id": "tense1",
+   "input": "I went to the market yesterday. I buy some bread and forget the milk.",
+   "want": [
+    [
+     "bought"
+    ],
+    [
+     "forgot"
+    ]
+   ]
+  },
+  {
+   "id": "pron1",
+   "input": "My sister called this morning. He said the train were late.",
+   "want": [
+    [
+     "was late"
+    ]
+   ]
+  },
+  {
+   "id": "there1",
+   "input": "The neighbours are away this week. There dog is staying with us.",
+   "want": [
+    [
+     "Their dog"
+    ]
+   ]
+  },
+  {
+   "id": "past2",
+   "input": "Last night we cooked dinner together. Then we watch a film and goes to bed.",
+   "want": [
+    [
+     "watched"
+    ],
+    [
+     "went"
+    ]
+   ]
+  },
+  {
+   "id": "its1",
+   "input": "We bought a new kettle. Its broken already, so we are sending it back.",
+   "want": [
+    [
+     "It's broken"
+    ]
+   ]
+  },
+  {
+   "id": "frag1",
+   "input": "The meeting ran long. Because nobody have prepared the numbers.",
+   "want": [
+    [
+     "had prepared"
+    ]
+   ]
+  },
+  {
+   "id": "num1",
+   "input": "Two parcels arrived today. One of them are for you.",
+   "want": [
+    [
+     "is for you"
+    ]
+   ]
+  },
+  {
+   "id": "cond1",
+   "input": "The garden needs water. If it dont rain tomorrow, we will waters it.",
+   "want": [
+    [
+     "doesn't rain"
+    ],
+    [
+     "water it"
+    ]
+   ]
+  },
+  {
+   "id": "ref1",
+   "input": "Kwame and Ama finished the report. They has sent it to the board.",
+   "want": [
+    [
+     "have sent"
+    ]
+   ]
+  },
+  {
+   "id": "tense3",
+   "input": "When I was young we lived by the sea. Every summer my father teach us to swim.",
+   "want": [
+    [
+     "taught"
+    ]
+   ]
+  },
+  {
+   "id": "abbr1",
+   "input": "Dr. Mensah will see you at 3 p.m. on Friday. Please brings your card.",
+   "want": [
+    [
+     "bring your"
+    ]
+   ]
+  },
+  {
+   "id": "your1",
+   "input": "Thanks for coming over. Your always welcome hear.",
+   "want": [
+    [
+     "You're always"
+    ],
+    [
+     "welcome here"
+    ]
+   ]
+  },
+  {
+   "id": "seq1",
+   "input": "First we tested the pump. Than we opened the valve, and the presure drop.",
+   "want": [
+    [
+     "Then we"
+    ],
+    [
+     "pressure"
+    ]
+   ]
+  },
+  {
+   "id": "who1",
+   "input": "I spoke to the manager. She say the refund are on its way.",
+   "want": [
+    [
+     "says",
+     "said"
+    ],
+    [
+     "refund is"
+    ]
+   ]
+  },
+  {
+   "id": "list1",
+   "input": "Here is the plan:\n1. Call the plumer.\n2. Order the new tap.\n3. Cleans the kitchen.",
+   "want": [
+    [
+     "plumber"
+    ],
+    [
+     "Clean the"
+    ]
+   ]
+  },
+  {
+   "id": "list2",
+   "input": "For the trip:\n- passports and tikets\n- a warm jaket\n- snacks for the train",
+   "want": [
+    [
+     "tickets"
+    ],
+    [
+     "jacket"
+    ]
+   ]
+  },
+  {
+   "id": "mail1",
+   "input": "Hi Esi,\n\nThanks for you're note. I has looked at the draft and it look good.\n\nBest,\nKofi",
+   "want": [
+    [
+     "your note"
+    ],
+    [
+     "have looked"
+    ],
+    [
+     "looks good"
+    ]
+   ]
+  },
+  {
+   "id": "mail2",
+   "input": "Hello team,\n\nThe launch are moved to Monday. Please updates your calenders. If you has questions, ask me.\n\nRegards,\nAbena",
+   "want": [
+    [
+     "is moved",
+     "has been moved",
+     "was moved"
+    ],
+    [
+     "update your"
+    ],
+    [
+     "calendars"
+    ],
+    [
+     "have questions",
+     "have any questions"
+    ]
+   ]
+  },
+  {
+   "id": "long1",
+   "input": "The train was late again. We waited on the platfrom for an hour. Nobody tell us why. In the end we takes a taxi home.",
+   "want": [
+    [
+     "platform"
+    ],
+    [
+     "told"
+    ],
+    [
+     "took"
+    ]
+   ]
+  },
+  {
+   "id": "wrap1",
+   "input": "The old bridge was closed for most of the winter because the\nsupports was rusting. It opens agian last week and traffic\nare flowing normally.",
+   "want": [
+    [
+     "were rusting"
+    ],
+    [
+     "again"
+    ],
+    [
+     "is flowing"
+    ]
+   ]
+  },
+  {
+   "id": "clean1",
+   "input": "She left early. The rest of us stayed until the end. It was a good evening.",
+   "want": []
+  },
+  {
+   "id": "clean2",
+   "input": "Mr. Owusu arrived at 9 a.m. The door was locked. He waited outside.",
+   "want": []
+  },
+  {
+   "id": "clean3",
+   "input": "I read the book last year. It was long. Would I read it again? Probably not.",
+   "want": []
+  },
+  {
+   "id": "clean4",
+   "input": "The shop opens at ten. Her brother works there. He likes it, mostly.",
+   "want": []
+  },
+  {
+   "id": "tense4",
+   "input": "We moved house in March. The boxes arrives a day late. My brother carry most of them upstairs, and I unpacks the kitchen.",
+   "want": [
+    [
+     "arrived"
+    ],
+    [
+     "carried"
+    ],
+    [
+     "unpacked"
+    ]
+   ]
+  },
+  {
+   "id": "pron2",
+   "input": "The twins start school tomorrow. They was awake half the night. There mother packed two lunches.",
+   "want": [
+    [
+     "They were"
+    ],
+    [
+     "Their mother"
+    ]
+   ]
+  },
+  {
+   "id": "link1",
+   "input": "Our guide knows the hills well. He have walked them for twenty years. Nobody know the paths better.",
+   "want": [
+    [
+     "He has"
+    ],
+    [
+     "Nobody knows"
+    ]
+   ]
+  },
+  {
+   "id": "order1",
+   "input": "I order a lamp last week. It come with a broken plug. The shop have agreed to replace it.",
+   "want": [
+    [
+     "ordered"
+    ],
+    [
+     "came"
+    ],
+    [
+     "shop has"
+    ]
+   ]
+  },
+  {
+   "id": "plain1",
+   "input": "the bus dont stop here anymore. we has to walk to the corner. its not far tho",
+   "want": [
+    [
+     "doesn't stop"
+    ],
+    [
+     "have to"
+    ],
+    [
+     "it's not"
+    ]
+   ]
+  },
+  {
+   "id": "quote1",
+   "input": "“Is the shop open?” she ask. The man shook his head. He say it close at noon on Sundays.",
+   "want": [
+    [
+     "asked",
+     "asks"
+    ],
+    [
+     "said",
+     "says"
+    ],
+    [
+     "closes",
+     "closed"
+    ]
+   ]
+  },
+  {
+   "id": "long2",
+   "input": "The choir meets on Tuesdays. Last week only six people comes. The director was not worried. She tell us that the exams was the reason. Next week everybody should be back. We sings two new songs then.",
+   "want": [
+    [
+     "came"
+    ],
+    [
+     "told",
+     "tells"
+    ],
+    [
+     "exams were"
+    ],
+    [
+     "will sing",
+     "sing two",
+     "are singing"
+    ]
+   ]
+  },
+  {
+   "id": "abbr2",
+   "input": "Mrs. Boateng work at Harbour Ltd. in Tema. She start there in 2019. Her office are on the third floor.",
+   "want": [
+    [
+     "works"
+    ],
+    [
+     "started",
+     "starts"
+    ],
+    [
+     "office is"
+    ]
+   ]
+  }
+ ]
+}

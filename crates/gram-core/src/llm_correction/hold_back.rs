@@ -76,6 +76,8 @@ pub fn hold_back_unwanted(original: &str, mut edits: Vec<Correction>) -> SortedC
     hold_punctuation_and_casual_words(original, &mut pieces);
     hold_words_tied_to_punctuation(original, &mut pieces);
     keep_first_letters(original, &mut pieces);
+    hold_linked_rewrites(original, &mut pieces);
+    validate_added_apostrophes(original, &mut pieces);
 
     let mut sorted = SortedCorrections::default();
     for (index, (_, edits)) in clusters.into_iter().enumerate() {
@@ -138,6 +140,8 @@ struct Piece {
     /// Which of the [`clusters`] it is a part of.
     cluster: usize,
     held: Option<HoldReason>,
+    /// The word was replaced to fit a sentence break that gram will leave out.
+    needs_sentence_break: bool,
     /// `new` is no longer what the model wrote: a capital or a mark went back.
     trimmed: bool,
     /// The marks that went back, to count them.
@@ -175,6 +179,27 @@ impl Piece {
     fn only_gets_an_apostrophe(&self) -> bool {
         let letters = |words: &[String]| words.concat().replace('\'', "");
         letters(&self.old_words) == letters(&self.new_words)
+    }
+
+    fn is_independent_spelling(&self) -> bool {
+        if self.only_gets_an_apostrophe() {
+            return true;
+        }
+        let ([old], [new]) = (self.old_words.as_slice(), self.new_words.as_slice()) else {
+            return false;
+        };
+        // A swap of two adjacent letters is a local typing slip. An added or removed letter
+        // can instead be part of an inflection that the surrounding rewrite needs.
+        let differences: Vec<_> = old
+            .chars()
+            .zip(new.chars())
+            .enumerate()
+            .filter(|&(_, (a, b))| a != b)
+            .take(3)
+            .collect();
+        old.chars().count() == new.chars().count()
+            && matches!(differences.as_slice(), [(i, (a, b)), (j, (c, d))]
+                if *j == i + 1 && a == d && b == c)
     }
 
     /// Whether a word that disappears here appears in `other`.
@@ -233,21 +258,61 @@ impl Piece {
     }
 }
 
-/// The two rules. Text between words is punctuation. A word is held back if the writer chose a
-/// casual one, or if it appears or disappears together with punctuation.
-fn hold_punctuation_and_casual_words(original: &str, pieces: &mut [Piece]) {
-    let mut in_quote = false;
+/// Renders the selected pieces and records their byte offsets in the resulting text.
+fn render_pieces(
+    original: &str,
+    pieces: &[Piece],
+    apply: impl Fn(&Piece) -> bool,
+) -> (String, Vec<usize>) {
+    let mut text = String::with_capacity(original.len());
+    let mut end = 0;
+    let mut starts = Vec::with_capacity(pieces.len());
     for piece in pieces {
+        text.push_str(&original[end..piece.range.start]);
+        starts.push(text.len());
+        text.push_str(if apply(piece) {
+            &piece.new
+        } else {
+            piece.old(original)
+        });
+        end = piece.range.end;
+    }
+    text.push_str(&original[end..]);
+    (text, starts)
+}
+
+/// Text between words is punctuation. A word stays as written if it is casual or if the
+/// model added or removed it along with punctuation.
+fn hold_punctuation_and_casual_words(original: &str, pieces: &mut [Piece]) {
+    // The writer's closing quotes stay put. If the model added a pair of quotes, both marks
+    // stay out. An original opening quote may be outside the diff or attached to a bracket.
+    let old_quotes = quote_pairs(original, &[]);
+    let (model, model_starts) = render_pieces(original, pieces, |_| true);
+    let new_pairs: Vec<_> = quote_pairs(&model, &[])
+        .into_iter()
+        .filter_map(|(open, close)| {
+            let i = model_starts
+                .partition_point(|&start| start <= open)
+                .checked_sub(1)?;
+            let piece = &pieces[i];
+            let is_new = open - model_starts[i] < piece.new.len()
+                && !piece.old(original).contains(APOSTROPHES);
+            is_new.then_some(close)
+        })
+        .collect();
+    for (piece, model_start) in pieces.iter_mut().zip(model_starts) {
         let old = piece.old(original);
         if old == piece.new {
             continue;
         }
         if !piece.is_word() {
             let is_word_fix = match apostrophe_change(original, piece) {
-                // The second half of a pair of quotes goes the way of the first.
                 Some(at_word_end) => {
-                    let closes_quote = std::mem::replace(&mut in_quote, !at_word_end);
-                    at_word_end && !closes_quote && !is_in_quote(original, piece)
+                    at_word_end
+                        && old_quotes
+                            .binary_search_by_key(&piece.range.start, |&(_, close)| close)
+                            .is_err()
+                        && new_pairs.binary_search(&model_start).is_err()
                 }
                 None => raw_marks(old) == raw_marks(&piece.new),
             };
@@ -294,17 +359,64 @@ fn apostrophe_change(original: &str, piece: &Piece) -> Option<bool> {
     Some(after_a_word && with_it.starts_with(APOSTROPHES))
 }
 
-/// Whether the model removed an apostrophe that closes a quote which the line opened before it.
-fn is_in_quote(original: &str, piece: &Piece) -> bool {
-    let before = &original[..piece.range.start];
-    let line = before.rsplit('\n').next().unwrap_or(before);
-    let words = || line.split_whitespace();
-    let opened = words().filter(|word| word.starts_with(APOSTROPHES)).count();
-    let closed = words()
-        .map(|word| word.trim_end_matches(['.', ',', '!', '?', ';', ':', ')']))
-        .filter(|word| word.ends_with(APOSTROPHES))
-        .count();
-    marks(piece.old(original)).contains('\'') && opened > closed
+/// Byte offsets of single-quote pairs. Report a tentative closer but leave the quote open,
+/// because the caller will omit that closer.
+fn quote_pairs(text: &str, tentative_closers: &[usize]) -> Vec<(usize, usize)> {
+    let mut pairs = Vec::new();
+    let mut chars = text.char_indices().peekable();
+    let mut open = None;
+    let mut after_word = false;
+    while let Some((at, ch)) = chars.next() {
+        if ch == '\n' {
+            open = None;
+        } else if APOSTROPHES.contains(&ch) {
+            let before_word = chars
+                .peek()
+                .is_some_and(|&(_, next)| next.is_alphanumeric());
+            match (after_word, before_word) {
+                (false, true) => open = Some(at),
+                (true, false) if let Some(start) = open => {
+                    pairs.push((start, at));
+                    if tentative_closers.binary_search(&at).is_err() {
+                        open = None;
+                    }
+                }
+                _ => {}
+            }
+        }
+        after_word = ch.is_alphanumeric();
+    }
+    pairs
+}
+
+/// Check the text gram would write. A missing quote in the model's answer could make a later
+/// possessive look like a closing quote. Restoring the writer's quote makes that fix safe again.
+fn validate_added_apostrophes(original: &str, pieces: &mut [Piece]) {
+    let added: Vec<_> = pieces
+        .iter()
+        .enumerate()
+        .filter(|(_, piece)| {
+            piece.held.is_none()
+                && !piece.is_word()
+                && piece.new.starts_with(APOSTROPHES)
+                && !piece.old(original).starts_with(APOSTROPHES)
+        })
+        .map(|(i, _)| i)
+        .collect();
+    if added.is_empty() {
+        return;
+    }
+    let (candidate, starts) = render_pieces(original, pieces, |piece| piece.held.is_none());
+    let tentative: Vec<_> = added.iter().map(|&i| starts[i]).collect();
+    let closes = quote_pairs(&candidate, &tentative);
+    for i in added {
+        if closes
+            .binary_search_by_key(&starts[i], |&(_, close)| close)
+            .is_ok()
+        {
+            pieces[i].held = Some(HoldReason::Punctuation);
+        }
+    }
 }
 
 /// Whether `short` is `long` with letters left out.
@@ -429,6 +541,7 @@ fn keep_first_letters(original: &str, pieces: &mut [Piece]) {
                 // From `my sister, who knows` to `my sister. She knows`: without the full stop,
                 // `she` does not fit.
                 piece.held = Some(HoldReason::Punctuation);
+                piece.needs_sentence_break = true;
                 held_until = None;
                 continue;
             }
@@ -455,6 +568,34 @@ fn keep_first_letters(original: &str, pieces: &mut [Piece]) {
             held_until = Some((end, ends(old) != ends(model)));
         } else if piece.is_word() {
             held_until = None;
+        }
+    }
+}
+
+/// Keep a run of changed words together if it rewrites a casual form or follows a new sentence
+/// break. A word that stays as written, or punctuation between the words, ends the run.
+fn hold_linked_rewrites(original: &str, pieces: &mut [Piece]) {
+    let part_of_rewrite = |piece: &Piece| {
+        if piece.is_word() {
+            piece.old(original) != piece.new
+        } else {
+            piece.old(original).trim().is_empty() && piece.new.trim().is_empty()
+        }
+    };
+    for group in pieces
+        .chunk_by_mut(|a, b| a.cluster == b.cluster && part_of_rewrite(a) && part_of_rewrite(b))
+    {
+        let reason = group.iter().find_map(|piece| {
+            piece
+                .held
+                .filter(|&reason| reason == HoldReason::CasualWord || piece.needs_sentence_break)
+        });
+        if let Some(reason) = reason {
+            for piece in group {
+                if piece.held.is_none() && piece.is_word() && !piece.is_independent_spelling() {
+                    piece.held = Some(reason);
+                }
+            }
         }
     }
 }
@@ -544,6 +685,7 @@ fn split(original: &str, edit: &Correction, index: usize) -> Vec<Piece> {
                 new_words: new_keys[b].to_vec(),
                 cluster: index,
                 held: None,
+                needs_sentence_break: false,
                 trimmed: false,
                 left_out: None,
             });

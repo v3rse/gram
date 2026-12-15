@@ -27,28 +27,24 @@ impl<C: Corrector> Corrector for DebugCorrector<C> {
     }
 
     fn correct<'a>(&'a self, text: &'a str) -> CorrectionStream<'a> {
-        self.correct_for(text, Flow::Fix)
+        self.inner.correct(text)
     }
 
-    fn correct_for<'a>(&'a self, text: &'a str, flow: Flow) -> CorrectionStream<'a> {
-        self.prepare(text, flow).corrections
-    }
-
-    fn prepare<'a>(&'a self, text: &'a str, flow: Flow) -> CorrectionRequest<'a> {
+    fn prepare(&self, text: String, flow: Flow) -> CorrectionRequest<'_> {
         let request = self.inner.prepare(text, flow);
         let Some(delay) = self.delay else {
             return request;
         };
-        let corrections = stream::once(async move {
+        let parts = stream::once(async move {
             eprintln!("gram test: Fix snapshot ready");
             Delay::new(delay).await;
-            request.corrections
+            request.parts
         })
         .flatten()
         .boxed();
         CorrectionRequest {
             source: request.source,
-            corrections,
+            parts,
         }
     }
 }

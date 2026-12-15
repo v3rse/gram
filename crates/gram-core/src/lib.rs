@@ -4,6 +4,7 @@ mod always_on;
 mod clock;
 mod command;
 mod correction;
+mod correction_run;
 pub mod engines;
 mod flow_log;
 mod focus;
@@ -11,6 +12,7 @@ mod folder_lock;
 mod hotkey;
 mod llm_correction;
 pub mod logline;
+mod onboarding;
 mod pipeline;
 pub mod platform;
 mod protected;
@@ -29,17 +31,23 @@ mod update;
 pub use always_on::Pause;
 pub use clock::Clock;
 pub use command::{
-    Command, Config, Core, DEFAULT_BLOCKLIST, app_ids_match, friendly_app_name, known_app_name,
+    Command, Config, Core, DEFAULT_BLOCKLIST, TextFix, TextUndo, app_ids_match,
+    apply_corrections_to_text, fix_text, friendly_app_name, known_app_name,
 };
 pub use correction::{
-    CORRECTION_INSTRUCTIONS, Correction, CorrectionEngine, CorrectionError, CorrectionRequest,
-    CorrectionStream, Corrector,
+    CORRECTION_INSTRUCTIONS, Correction, CorrectionEngine, CorrectionError, CorrectionPart,
+    CorrectionRequest, CorrectionStream, Corrector, PartStream,
 };
+pub use correction_run::CORRECTION_DEADLINE;
 pub use folder_lock::{ParentLock, lock_parent};
 pub use hotkey::{
     Chord, ChordError, HotkeyOverrides, HotkeyPolicy, HotkeySource, Hotkeys, HotkeysError,
 };
-pub use llm_correction::{HoldReason, SortedCorrections, diff_llm_corrections, hold_back_unwanted};
+pub use llm_correction::{
+    HoldReason, Passage, SentenceRequest, SortedCorrections, diff_llm_corrections,
+    hold_back_unwanted,
+};
+pub use onboarding::{OnboardingFlow, OnboardingStep, PracticePhase, PracticeState};
 pub use pipeline::{CorrectionPipeline, Dictionary};
 pub use platform::{CaughtKey, Invalidation, PlatformAdapter, ReplaceOutcome, Trigger};
 pub use protected::is_protectable_word;

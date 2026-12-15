@@ -49,12 +49,12 @@ impl fmt::Debug for ReviewContext {
 }
 
 /// The keys the card shows. Where gram cannot catch keys in the field, they are the
-/// trigger keys and there is no way to stop with `Esc`.
+/// trigger keys: `Esc` goes to the app, so the Rewrite shortcut closes Review.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReviewKeys {
     pub accept: String,
     pub skip: String,
-    /// `None` when `Esc` goes to the app.
+    /// `None` when gram cannot catch keys and the system uses no Rewrite shortcut.
     pub stop: Option<String>,
 }
 
@@ -91,7 +91,7 @@ impl fmt::Debug for ReviewCard {
 pub(crate) struct ReviewOutcome {
     pub changes: Vec<AppliedCorrection>,
     pub skipped: usize,
-    /// Only part of the field was read.
+    /// Only part of the field was read or checked.
     pub partial: bool,
     /// Puts every accepted Correction back in one guarded replace. `None` if nothing was accepted.
     pub undo: Option<Undo>,
@@ -105,6 +105,11 @@ pub(crate) struct ReviewSession {
     current: TextSnapshot,
     /// Where the reviewed passage starts in the snapshot's text.
     base: usize,
+    passage_len: usize,
+    /// Part of the passage was not checked.
+    missed: bool,
+    /// How many steps the card on screen counts.
+    shown_steps: usize,
     /// What Review asks about, in order. Ranges are relative to the passage as read.
     steps: Vec<Correction>,
     marks: Vec<ReviewMark>,
@@ -115,7 +120,7 @@ pub(crate) struct ReviewSession {
     /// The span of the passage, as read, that accepted Corrections cover.
     covered: Option<Range<usize>>,
     rect: ScreenRect,
-    /// Whether gram holds Review's keys. Without them `Super+.` and `Super+Shift+.` answer.
+    /// Whether gram holds Review's keys. Without them the trigger keys answer and close.
     pub(crate) catches_keys: bool,
     /// The configured shortcuts, for a card whose platform cannot say what is bound.
     pub(crate) hotkeys: Box<HotkeyOverrides>,
@@ -125,31 +130,24 @@ pub(crate) struct ReviewSession {
 }
 
 impl ReviewSession {
-    /// `corrections` are against `snapshot.text[base..]` and may be unordered.
+    /// A Review of `passage` in the snapshot's text, with no steps yet.
     pub(crate) fn new(
         field: FieldId,
         snapshot: TextSnapshot,
-        base: usize,
-        passage_len: usize,
-        corrections: Vec<Correction>,
+        passage: Range<usize>,
         rect: ScreenRect,
-    ) -> Result<Option<Self>, CorrectionError> {
-        let passage = snapshot
-            .text
-            .get(base..base + passage_len)
-            .ok_or(CorrectionError::InvalidOutput)?;
-        let steps = review_steps(passage, corrections)?;
-        if steps.is_empty() {
-            return Ok(None);
-        }
-        Ok(Some(Self {
+    ) -> Self {
+        Self {
             field,
             current: snapshot.clone(),
             original: snapshot,
-            base,
-            marks: vec![ReviewMark::Pending; steps.len()],
-            steps,
+            base: passage.start,
+            passage_len: passage.len(),
+            marks: Vec::new(),
+            steps: Vec::new(),
             position: 0,
+            missed: false,
+            shown_steps: 0,
             shift: 0,
             accepted: Vec::new(),
             covered: None,
@@ -158,7 +156,43 @@ impl ReviewSession {
             hotkeys: Box::default(),
             frame: SurfaceFrame::new(),
             drawn: false,
-        }))
+        }
+    }
+
+    /// Add the Corrections of the next part as steps after the ones there are. They are against
+    /// the passage as read and may be unordered.
+    pub(crate) fn add(&mut self, corrections: Vec<Correction>) -> Result<(), CorrectionError> {
+        let passage = &self.original.text[self.base..self.base + self.passage_len];
+        let steps = review_steps(passage, corrections)?;
+        let asked_to = self.steps.last().map_or(0, |step| step.range.end);
+        if steps
+            .first()
+            .is_some_and(|step| step.range.start < asked_to)
+        {
+            return Err(CorrectionError::InvalidOutput);
+        }
+        self.steps.extend(steps);
+        self.marks.resize(self.steps.len(), ReviewMark::Pending);
+        Ok(())
+    }
+
+    /// Whether the card on screen shows fewer steps than there are now.
+    pub(crate) fn has_grown(&self) -> bool {
+        self.steps.len() > self.shown_steps
+    }
+
+    pub(crate) fn has_steps(&self) -> bool {
+        !self.steps.is_empty()
+    }
+
+    /// Only part of the field was read.
+    pub(crate) fn truncated(&self) -> bool {
+        self.original.truncated
+    }
+
+    /// Some of the passage could not be checked.
+    pub(crate) fn mark_missed(&mut self) {
+        self.missed = true;
     }
 
     pub(crate) fn field(&self) -> &FieldId {
@@ -259,7 +293,8 @@ impl ReviewSession {
         (self.base as isize + offset as isize + self.shift) as usize
     }
 
-    pub(crate) fn card(&self, keys: ReviewKeys) -> ReviewCard {
+    pub(crate) fn card(&mut self, keys: ReviewKeys) -> ReviewCard {
+        self.shown_steps = self.steps.len();
         let index = self.position.min(self.steps.len() - 1);
         let step = &self.steps[index];
         let (start, end) = (self.shifted(step.range.start), self.shifted(step.range.end));
@@ -303,7 +338,7 @@ impl ReviewSession {
         ReviewOutcome {
             changes: self.accepted,
             skipped,
-            partial: self.original.truncated,
+            partial: self.original.truncated || self.missed,
             undo,
         }
     }

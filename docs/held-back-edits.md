@@ -38,6 +38,12 @@ Some words change only together with the punctuation beside them:
 - **A changed word beside such a word**, or the other end of a word that moved, is held back too. If gram
   keeps the `not` in `can not, go`, it must also keep the `can`. A missing apostrophe (`cant`) is still
   fixed. In the same way, `I kinda worry` does not become `I'm kinda worry`.
+- **A run of changed words can depend on a held-back rewrite.** If the writer keeps `who` after the
+  comma, gram keeps `knows` with it. If the writer keeps `gotta`, gram keeps `finish` with it.
+  Gram can still fix a separate typo or swap two adjacent letters in the same run. It can leave
+  a nearby spelling change unapplied when it cannot tell whether the change belongs to the rewrite.
+- **A closing quote stays with its opening quote.** Gram keeps the quotes in `('go')` and checks
+  the resulting text before it accepts a later apostrophe as a possessive fix.
 - **A short form keeps its mark.** `approx. ten` does not become `approximately. ten`.
 
 Rule 1 has no word list and works for any language. Rule 2 needs the list of English words in
@@ -48,11 +54,15 @@ capital.
 edit which goes through. A capital that goes back is not counted on its own. gram does not show
 held-back edits or offer them in Review yet. The benchmark counts them.
 
+The Local LLM runs these rules after each complete sentence passes the shared checks.
+Later requests use the text that gram would write as context.
+
 ## Results
 
 The `dev` split of the [human-written set](correction-benchmark.md#human-written-evaluation-set-17):
-155 items with errors and 150 clean controls. The answers are the ones that the experiment saved, so
-only the rules differ.
+155 items with errors and 150 clean controls. This replay uses the experiment's saved whole-text
+answers. The totals for exact items, wanted word edits, extra edits, and changed controls match
+the totals before the dependent-edit and quote fixes.
 
 | | Gemma 4 E2B unfiltered | Gemma 4 E2B | Qwen3.5-0.8B (shipped) unfiltered | Qwen3.5-0.8B (shipped) |
 | --- | ---: | ---: | ---: | ---: |
@@ -85,8 +95,8 @@ only the rules differ.
 - No rule was tuned on these results. The rules changed only to fix faults in invented sentences, and
   to bring back `ie` to `i.e.`, which the experiment already let through.
 - In no sentence did the rules change the number of negations from what the full answer has.
-- The 163 items from the repository's own fixtures move little. Gemma stays at 93 of 98 exact, and its
-  changed controls go from 2 to 0 of 65. Qwen goes from 67 to 66 exact and from 1 to 0 controls.
+- In the earlier run on 163 repository fixtures, Gemma stayed at 93 of 98 exact and changed 0 of 65
+  controls instead of 2. Qwen went from 67 to 66 exact and from 1 to 0 changed controls.
 - **`sealed` has not been run for these rules.** All the numbers above are from the data that the
   rules were written on.
 
@@ -102,12 +112,13 @@ only the rules differ.
 | 今天很高行你呢 | 今天很高兴，你呢 | 今天很高行你呢 | Without spaces between words, gram takes a whole line for one word. The typo stays with the comma. |
 
 In text with a line break inside a sentence, a new line can get a capital without the full stop
-before it.
+before it. The filter groups neighboring changes. An unchanged word between changes can hide
+a dependency.
 
 ## Reproduce
 
-With `GRAM_BENCH_ENGINE=local_llm`, `external_correction_benchmark` scores one set of answers twice,
-with and without the rules, and prints totals only. See
+With `GRAM_BENCH_ENGINE=local_llm`, `external_correction_benchmark` sends each item in one request.
+It scores the same answers with and without the rules, and prints totals only. See
 [Run an external corpus](correction-benchmark.md#run-an-external-corpus) and
 [Reproducing target checks](correction-benchmark.md#reproducing-target-checks) for the variables.
 Without `GRAM_BENCH_MODEL` it runs the shipped model.

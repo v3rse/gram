@@ -370,6 +370,12 @@ impl ConfiguredRewriter {
         }
     }
 
+    /// The file the local model runs from. Its folder names the pinned revision.
+    pub fn local_model(&self) -> Option<PathBuf> {
+        let local = self.inner.local.as_ref()?;
+        Some(local.assets().model_path().to_owned())
+    }
+
     /// Whether the local files are ready, and how many bytes they take.
     pub fn local_status(&self) -> (bool, u64) {
         match &self.inner.local {

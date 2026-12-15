@@ -19,14 +19,12 @@ use tokio::{
     task::JoinHandle,
 };
 
-use super::{ControlError, ControlHandler};
+use super::{ControlError, ControlHandler, FIX_REPLY_TIMEOUT, REPLY_TIMEOUT};
 
 const SOCKET_NAME: &str = "control.sock";
 const LOCK_NAME: &str = "control.lock";
 /// The size of `sun_path` on macOS, with the final NUL byte.
 const SOCKET_PATH_LIMIT: usize = 104;
-/// As long as the D-Bus client waits for a method reply.
-const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_REQUEST: u64 = 64;
 const MAX_REPLY: u64 = 64 * 1024;
 
@@ -165,7 +163,12 @@ impl Client {
             stream.take(MAX_REPLY).read_to_end(&mut reply).await?;
             io::Result::Ok(reply)
         };
-        tokio::time::timeout(REPLY_TIMEOUT, exchange)
+        let timeout = if command == "fix" {
+            FIX_REPLY_TIMEOUT
+        } else {
+            REPLY_TIMEOUT
+        };
+        tokio::time::timeout(timeout, exchange)
             .await
             .ok()
             .and_then(Result::ok)
@@ -316,6 +319,28 @@ mod tests {
         drop(StdListener::bind(scratch.path().join(SOCKET_NAME)).unwrap());
         assert_eq!(client.mute().await, Err(ControlError::NoDaemon));
         assert_eq!(Client::new(None).fix().await, Err(ControlError::NoDaemon));
+    }
+
+    #[tokio::test]
+    async fn fix_waits_for_a_slow_correction_run() {
+        let scratch = scratch();
+        let listener = UnixListener::bind(scratch.path().join(SOCKET_NAME)).unwrap();
+        let client = Client::new(Some(scratch.path()));
+        let daemon = async {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = String::new();
+            BufReader::new(&mut socket)
+                .read_line(&mut request)
+                .await
+                .unwrap();
+            assert_eq!(request, "fix\n");
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(7)).await;
+            tokio::time::resume();
+            let _ = socket.write_all(br#"[true,"2 fixed"]"#).await;
+        };
+        let (result, ()) = tokio::join!(biased; client.fix(), daemon);
+        assert_eq!(result, Ok((true, "2 fixed".into())));
     }
 
     #[tokio::test]

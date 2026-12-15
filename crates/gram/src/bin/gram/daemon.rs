@@ -53,6 +53,7 @@ mod correction_score;
 mod correctors;
 #[cfg(all(test, feature = "hex-spike"))]
 mod hex_benchmark;
+mod sentence_cache;
 
 use correctors::{RoutedCorrector, SharedCorrector};
 
@@ -169,6 +170,16 @@ fn fix_outcome(state: &SurfaceState) -> Option<(bool, String)> {
     })
 }
 
+/// A bundle launch can start the daemon or reach one that is already running.
+fn open_settings_window(shell: &gram_shell::Shell, setup: bool) {
+    if setup && first_run::start_intro() {
+        shell.open_first_run();
+        first_run::clear();
+    } else {
+        shell.open_settings(setup);
+    }
+}
+
 async fn serve(
     shell: &gram_shell::Shell,
     corrector: SharedCorrector,
@@ -199,6 +210,20 @@ async fn serve(
     }));
     let shared_corrector = corrector.clone();
     let dictionary = corrector.dictionary();
+    let practice_corrector = shared_corrector.clone();
+    let practice_dictionary = dictionary.clone();
+    let practice_runtime = tokio::runtime::Handle::current();
+    shell.on_practice(Arc::new(move |text| {
+        let loaded = practice_corrector.current();
+        tokio::task::block_in_place(|| {
+            practice_runtime.block_on(gram::correction_assets::fix_practice_text(
+                &loaded,
+                &practice_dictionary,
+                &SystemClock,
+                text,
+            ))
+        })
+    }));
     let status_corrector = shared_corrector.clone();
     let reload_corrector = shared_corrector.clone();
     let reload_log = log.clone();
@@ -431,8 +456,7 @@ async fn serve(
     );
     if open_setup || first_run::pending() {
         setup_page.prepare_open().await;
-        shell.open_settings(true);
-        first_run::clear();
+        open_settings_window(shell, true);
     }
     // Keep the command loop alive after replying so the apply flash and undo
     // window can expire on the core's clock.
@@ -454,7 +478,7 @@ async fn serve(
             }
             refresh_rewrite(&view, platform, rewriter, shared_config).await;
             setup_page.prepare_open().await;
-            shell.open_settings(open_setup);
+            open_settings_window(shell, open_setup);
             desktop.focus_own_window().await;
             None::<Command>
         }

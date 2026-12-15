@@ -451,3 +451,33 @@ fn followup_checks_only_dirty_sentences_and_survives_followup_errors() {
         std::task::Poll::Ready(None)
     );
 }
+
+#[test]
+fn spelling_only_pipeline_runs_with_protected_text_and_reports_unavailable_assets() {
+    use gram_core::{PRACTICE_FIXED, PRACTICE_TEXT, fix_text, platform::PlatformError};
+
+    let spelling = FakeCorrector::new([
+        Correction::new(5..8, "the"),
+        Correction::new(13..19, "running"),
+    ]);
+    let pipeline = CorrectionPipeline::spelling_only(spelling).with_dictionary(["teh".into()]);
+    assert!(!pipeline.is_available());
+
+    let fixed = block_on(fix_text(&pipeline, &FakeClock::default(), PRACTICE_TEXT))
+        .unwrap()
+        .expect("spelling-only pipeline should produce the remaining fix");
+    assert_eq!(fixed.text, "Keep teh dog running today.");
+    assert_eq!(fixed.undo.apply(&fixed.text), Ok(PRACTICE_TEXT.to_owned()));
+
+    pipeline.dictionary().replace(std::iter::empty());
+    let full = block_on(fix_text(&pipeline, &FakeClock::default(), PRACTICE_TEXT))
+        .unwrap()
+        .expect("both fixes apply when unprotected");
+    assert_eq!(full.text, PRACTICE_FIXED);
+    assert_eq!(full.changes.len(), 2);
+    assert_eq!(full.undo.apply(&full.text), Ok(PRACTICE_TEXT.to_owned()));
+    assert_eq!(
+        full.undo.apply("Keep the dog running tonight."),
+        Err(PlatformError::Changed)
+    );
+}

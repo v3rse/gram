@@ -218,6 +218,40 @@ Settings and the tray menu name the new destination at once, without waiting for
 the keyring. Text that already left stays sent. A Fix or Review that is running
 finishes with the settings it started with.
 
+### The local LLM checks one sentence at a time
+
+The Local LLM tier sends one request for each sentence, in order. The first Correction
+therefore does not wait for the rest of the text. The times are in
+[Local LLM sentence by sentence](correction-benchmark.md#local-llm-sentence-by-sentence-111).
+
+* **What is sent.** The Correction prompt, the two sentences before this one with their
+  Corrections in place, and the sentence itself. Alone, a sentence can look right when it is not:
+  `I buy some bread` after `I went to the market yesterday`. With one sentence of context the
+  model still missed fixes that it made with the whole text. Context over 600 bytes is left out.
+  gram uses only the Corrections inside the sentence it asked about.
+* **What a sentence is.** An abbreviation (`Dr.`, `e.g.`), an initial and the number of a list item
+  do not end one. A line that the editor wrapped, a list without full stops, and Protected text
+  that runs past a full stop stay in one piece. A greeting or sign-off goes with the sentence
+  beside it. The rules are for English and are in
+  `crates/gram-core/src/llm_correction/sentences.rs`.
+* **Checks.** Each answer passes the shared checks again in the whole text. Then gram
+  [holds back punctuation and casual-word changes](held-back-edits.md) before it offers
+  Corrections and uses them as context.
+* **If a sentence fails.** The others still work, and the capsule adds "Only part of this field was
+  checked". If the server is gone or too slow, the run stops there. A run has 30 seconds in all.
+* **Cache.** gram keeps the model's answers, so it does not ask again about a sentence that did not
+  change. A changed sentence is checked again, and so are the two after it, because their
+  context changed. The cache is in memory only and holds at most 64 KiB of text. It is never written to
+  disk or logged. Any settings change empties it, and so does quitting gram. An answer counts only
+  for the same text, context, engine, model, prompt and Dictionary. gram does not know when the
+  screen locks, so a lock does not empty it.
+
+**A Rewrite provider gets one request for the whole text**, as before, and its answers are not
+cached. One request for each sentence repeats the prompt and the context every time. That can cost
+more and reach a rate limit sooner, and gram cannot know the terms of every Provider. This also
+holds when the Provider is `local`, `ollama` or `llama_cpp`. To get the first Correction sooner
+on your own machine, choose **Local LLM** as the Correction engine.
+
 ### What LLM Corrections leave as written
 
 A model often changes text that is already right. gram puts these changes back

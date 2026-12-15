@@ -2,23 +2,24 @@
 //! that picks Fast or an LLM tier from the live config.
 
 use std::{
-    collections::HashSet,
     panic::AssertUnwindSafe,
     sync::{Arc, RwLock},
     task::Poll,
 };
 
-use futures::{StreamExt, stream};
+use futures::{StreamExt, TryStreamExt, stream};
 use gram::{
     config::{self, SharedConfig},
     provider::ConfiguredRewriter,
 };
 use gram_core::{
-    CORRECTION_INSTRUCTIONS, Correction, CorrectionEngine, CorrectionError, CorrectionPipeline,
-    CorrectionRequest, CorrectionStream, Corrector, Dictionary, RewriteError, RewriteStream,
-    diff_llm_corrections, hold_back_unwanted,
+    CORRECTION_INSTRUCTIONS, CorrectionEngine, CorrectionError, CorrectionPipeline,
+    CorrectionRequest, CorrectionStream, Corrector, Dictionary, PartStream, Passage, RewriteError,
+    RewriteStream, diff_llm_corrections,
     logline::{DiagnosticLog, EventCode, Field, Flow, Level, Outcome, ProviderId},
 };
+
+use super::sentence_cache::{Scope, SentenceCache};
 
 /// Hot-swappable handle to the Correction pipeline so Setup can repair and reload
 /// Correction assets after starting in degraded mode.
@@ -87,6 +88,7 @@ pub(crate) struct RoutedCorrector {
     fast: SharedCorrector,
     config: SharedConfig,
     rewriter: ConfiguredRewriter,
+    cache: SentenceCache,
     log: DiagnosticLog,
     #[cfg(feature = "hex-spike")]
     hex: Arc<tokio::sync::OnceCell<gram_core::engines::hex_typing::TypingLm>>,
@@ -98,10 +100,14 @@ impl RoutedCorrector {
         config: SharedConfig,
         rewriter: ConfiguredRewriter,
     ) -> Self {
+        let cache = SentenceCache::default();
+        let stale = cache.clone();
+        config.on_change(move || stale.clear());
         Self {
             fast,
             config,
             rewriter,
+            cache,
             log: DiagnosticLog::default(),
             #[cfg(feature = "hex-spike")]
             hex: Arc::default(),
@@ -142,22 +148,6 @@ fn correction_source(config: &config::ValidatedConfig) -> String {
     )
 }
 
-/// The edits in a model's `answer` that may reach the field. The local model also changes
-/// punctuation and casual words unasked, so those edits are held back. A Provider keeps them,
-/// because the rules were measured on local models only.
-fn checked_edits(
-    engine: CorrectionEngine,
-    text: &str,
-    answer: &str,
-    dictionary: &HashSet<String>,
-) -> Result<Vec<Correction>, CorrectionError> {
-    let edits = diff_llm_corrections(text, answer, dictionary)?;
-    Ok(match engine {
-        CorrectionEngine::LocalLlm => hold_back_unwanted(text, edits).apply,
-        _ => edits,
-    })
-}
-
 /// Polling a request is what hands the passage over. Once the config in force names another
 /// destination, fail without polling again, which drops the request.
 fn while_in_force(
@@ -179,18 +169,21 @@ impl Corrector for RoutedCorrector {
     }
 
     fn correct<'a>(&'a self, text: &'a str) -> CorrectionStream<'a> {
-        self.correct_for(text, Flow::Fix)
+        self.prepare(text.to_owned(), Flow::Fix)
+            .parts
+            .map(|part| match part {
+                Ok(edits) => edits.into_iter().map(Ok).collect(),
+                Err(error) => vec![Err(error)],
+            })
+            .flat_map(stream::iter)
+            .boxed()
     }
 
-    fn correct_for<'a>(&'a self, text: &'a str, flow: Flow) -> CorrectionStream<'a> {
-        self.prepare(text, flow).corrections
-    }
-
-    fn prepare<'a>(&'a self, text: &'a str, flow: Flow) -> CorrectionRequest<'a> {
+    fn prepare(&self, text: String, flow: Flow) -> CorrectionRequest<'_> {
         let config = self.config.get();
         CorrectionRequest {
             source: correction_source(&config),
-            corrections: self.answer(config, text, flow),
+            parts: self.answer(config, text, flow),
         }
     }
 }
@@ -223,25 +216,23 @@ impl RoutedCorrector {
     }
 
     /// Corrections from the engine and Rewrite settings in this one reading of the config.
-    fn answer<'a>(
-        &'a self,
-        config: config::ValidatedConfig,
-        text: &'a str,
-        flow: Flow,
-    ) -> CorrectionStream<'a> {
+    fn answer(&self, config: config::ValidatedConfig, text: String, flow: Flow) -> PartStream<'_> {
         let engine = config.core.correction_engine;
-        match engine {
+        let parts = match engine {
             #[cfg(feature = "hex-spike")]
-            CorrectionEngine::Hex => Box::pin(async_stream::try_stream! {
+            CorrectionEngine::Hex => stream::once(async move {
                 let hex = self.hex().await?;
-                let mut corrections = self.fast.correct(text);
+                let mut kept = Vec::new();
+                let mut corrections = self.fast.correct(&text);
                 while let Some(edit) = corrections.next().await {
                     let edit = edit?;
-                    if hex.keeps(text, &edit).await? {
-                        yield edit;
+                    if hex.keeps(&text, &edit).await? {
+                        kept.push(edit);
                     }
                 }
-            }),
+                Ok(kept)
+            })
+            .boxed(),
             CorrectionEngine::Fast => {
                 let level = if flow == Flow::AlwaysOn {
                     Level::Debug
@@ -258,62 +249,101 @@ impl RoutedCorrector {
                         Field::result(Outcome::Started),
                     ],
                 );
-                self.fast.correct(text)
+                stream::once(async move { self.fast.correct(&text).try_collect().await }).boxed()
             }
-            CorrectionEngine::LocalLlm | CorrectionEngine::Provider => {
-                if text.len() > LLM_CORRECTION_INPUT_LIMIT {
-                    return Box::pin(stream::iter([Err(CorrectionError::InvalidOutput)]));
-                }
-                let rewriter = self.rewriter.clone();
-                let dictionary = self.fast.dictionary();
-                let input = text.to_owned();
-                // Always-on runs unasked, so it may only send where Settings and the tray say.
-                let named = (flow == Flow::AlwaysOn)
-                    .then(|| (self.config.clone(), correction_source(&config)));
-                let corrections = async_stream::stream! {
-                    let mut chunks = rewriter.correction(
-                        engine,
-                        config.rewrite,
-                        flow,
-                        input.clone(),
-                        CORRECTION_INSTRUCTIONS.into(),
-                    );
-                    if let Some((shared, source)) = named {
-                        chunks = while_in_force(chunks, shared, source);
-                    }
-                    let mut output = String::new();
-                    while let Some(chunk) = chunks.next().await {
-                        match chunk {
-                            Ok(part) => {
-                                if output.len() + part.len() > 16_000 {
-                                    yield Err(CorrectionError::InvalidOutput);
-                                    return;
-                                }
-                                output.push_str(&part);
-                            }
-                            Err(error) => {
-                                yield Err(map_rewrite_error(error));
-                                return;
-                            }
-                        }
-                    }
-                    let words = dictionary.snapshot();
-                    match checked_edits(engine, &input, &output, &words) {
-                        Ok(edits) => {
-                            for edit in edits {
-                                yield Ok(edit);
-                            }
-                        }
-                        Err(error) => yield Err(error),
-                    }
+            CorrectionEngine::LocalLlm | CorrectionEngine::Provider
+                if text.len() > LLM_CORRECTION_INPUT_LIMIT =>
+            {
+                return stream::iter([Err(CorrectionError::InvalidOutput)]).boxed();
+            }
+            CorrectionEngine::LocalLlm => self.by_sentence(config, text, flow),
+            // One request for the passage. A request for each sentence could cost more and reach
+            // a rate limit sooner, and gram cannot tell for which Provider that is true.
+            CorrectionEngine::Provider => stream::once(async move {
+                let output = self.ask(&config, flow, text.clone()).await?;
+                diff_llm_corrections(&text, &output, &self.fast.dictionary().snapshot())
+            })
+            .boxed(),
+        };
+        AssertUnwindSafe(parts)
+            .catch_unwind()
+            .map(|result| result.unwrap_or(Err(CorrectionError::Unavailable)))
+            .boxed()
+    }
+
+    /// One request to the local model for each sentence, in order, and one part for each answer.
+    /// A cache hit requires the full request text, including up to two prior corrected sentences.
+    fn by_sentence(
+        &self,
+        config: config::ValidatedConfig,
+        text: String,
+        flow: Flow,
+    ) -> PartStream<'_> {
+        Box::pin(async_stream::stream! {
+            let dictionary = self.fast.dictionary().snapshot();
+            let answers = self.cache.run(Scope {
+                engine: config.core.correction_engine,
+                model: self.rewriter.local_model(),
+                prompt: CORRECTION_INSTRUCTIONS,
+                dictionary: dictionary.clone(),
+            });
+            let mut passage = Passage::new(text, dictionary);
+            while let Some(request) = passage.next_request() {
+                let known = answers.get(&request.input);
+                let fresh = known.is_none();
+                let output = match known {
+                    Some(answer) => Ok(answer),
+                    None => self.ask(&config, flow, request.input.clone()).await,
                 };
-                Box::pin(
-                    AssertUnwindSafe(corrections)
-                        .catch_unwind()
-                        .map(|result| result.unwrap_or(Err(CorrectionError::Unavailable))),
-                )
+                match output {
+                    Ok(output) => {
+                        let part = passage.answer(&request, &output);
+                        if fresh && part.is_ok() {
+                            answers.put(request.input, output);
+                        }
+                        yield part;
+                    }
+                    // The model gave no usable answer for this sentence. The next one still can.
+                    Err(CorrectionError::InvalidOutput) => {
+                        yield Err(CorrectionError::InvalidOutput);
+                    }
+                    // The server is gone or too slow, and it would be for every other sentence.
+                    Err(error) => {
+                        yield Err(error);
+                        return;
+                    }
+                }
             }
+        })
+    }
+
+    /// Send `input` to the LLM that `config` names and return its whole answer.
+    async fn ask(
+        &self,
+        config: &config::ValidatedConfig,
+        flow: Flow,
+        input: String,
+    ) -> Result<String, CorrectionError> {
+        let mut chunks = self.rewriter.correction(
+            config.core.correction_engine,
+            config.rewrite.clone(),
+            flow,
+            input,
+            CORRECTION_INSTRUCTIONS.into(),
+        );
+        // Always-on runs unasked, so it may only send where Settings and the tray say.
+        if flow == Flow::AlwaysOn {
+            chunks = while_in_force(chunks, self.config.clone(), correction_source(config));
         }
+        let mut output = String::new();
+        while let Some(chunk) = chunks.next().await {
+            let part = chunk.map_err(map_rewrite_error)?;
+            if output.len() + part.len() > 16_000 {
+                return Err(CorrectionError::InvalidOutput);
+            }
+            output.push_str(&part);
+        }
+        Ok(output)
     }
 }
 
@@ -427,28 +457,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn only_the_local_model_leaves_punctuation_and_casual_words_alone() {
-        let text = "im gonna leave tommorow";
-        let written = |engine| {
-            let answer = "I'm going to leave tomorrow.";
-            let edits = checked_edits(engine, text, answer, &HashSet::new()).unwrap();
-            let mut written = text.to_owned();
-            for edit in edits.into_iter().rev() {
-                written.replace_range(edit.range, &edit.replacement);
-            }
-            written
-        };
-        assert_eq!(
-            written(CorrectionEngine::LocalLlm),
-            "I'm gonna leave tomorrow"
-        );
-        assert_eq!(
-            written(CorrectionEngine::Provider),
-            "I'm going to leave tomorrow."
-        );
-    }
-
     #[tokio::test]
     async fn a_prepared_correction_is_answered_by_the_settings_its_source_names() {
         use futures::TryStreamExt;
@@ -488,7 +496,7 @@ mod tests {
         let fast = SharedCorrector::new(CorrectionPipeline::proofbird_only(Unused));
         let routed = RoutedCorrector::new(fast, shared.clone(), rewriter);
 
-        let request = routed.prepare("teh dog", Flow::Fix);
+        let request = routed.prepare("teh dog".into(), Flow::Fix);
         assert_eq!(request.source, routed.source());
 
         // The user picks another Provider before the request leaves. A Fix they asked for
@@ -498,7 +506,7 @@ mod tests {
         shared.set(next);
         assert_ne!(request.source, routed.source());
 
-        let error = request.corrections.try_collect::<Vec<_>>().await;
+        let error = request.parts.try_collect::<Vec<_>>().await;
         assert_eq!(error, Err(CorrectionError::RateLimited));
     }
 
@@ -532,7 +540,7 @@ mod tests {
     /// Run one request and report whether anything connected to the server.
     async fn sends(
         listener: tokio::net::TcpListener,
-        corrections: CorrectionStream<'_>,
+        parts: PartStream<'_>,
     ) -> (bool, Option<CorrectionError>) {
         use futures::TryStreamExt;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -548,7 +556,7 @@ mod tests {
                 .await
                 .unwrap();
         };
-        let answer = corrections.try_collect::<Vec<_>>();
+        let answer = parts.try_collect::<Vec<_>>();
         tokio::pin!(server, answer);
         let mut sent = false;
         loop {
@@ -563,9 +571,9 @@ mod tests {
     async fn always_on_sends_to_the_provider_still_in_force() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let (routed, _) = routed_to(listener.local_addr().unwrap(), |_| {});
-        let request = routed.prepare("teh dog", Flow::AlwaysOn);
+        let request = routed.prepare("teh dog".into(), Flow::AlwaysOn);
         assert_eq!(
-            sends(listener, request.corrections).await,
+            sends(listener, request.parts).await,
             (true, Some(CorrectionError::RateLimited))
         );
     }
@@ -574,10 +582,10 @@ mod tests {
     async fn always_on_sends_nothing_once_the_provider_changed() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let (routed, shared) = routed_to(listener.local_addr().unwrap(), |_| {});
-        let request = routed.prepare("teh dog", Flow::AlwaysOn);
+        let request = routed.prepare("teh dog".into(), Flow::AlwaysOn);
         choose_local(&shared);
         assert_eq!(
-            sends(listener, request.corrections).await,
+            sends(listener, request.parts).await,
             (false, Some(CorrectionError::Unavailable))
         );
     }
@@ -586,9 +594,9 @@ mod tests {
     async fn always_on_sends_nothing_if_the_provider_changes_while_its_key_is_read() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let (routed, _) = routed_to(listener.local_addr().unwrap(), choose_local);
-        let request = routed.prepare("teh dog", Flow::AlwaysOn);
+        let request = routed.prepare("teh dog".into(), Flow::AlwaysOn);
         assert_eq!(
-            sends(listener, request.corrections).await,
+            sends(listener, request.parts).await,
             (false, Some(CorrectionError::Unavailable))
         );
     }
@@ -642,7 +650,7 @@ mod tests {
             }
             *seen_body_server.lock().unwrap() = String::from_utf8_lossy(&request).into_owned();
             let sse = concat!(
-                "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"The people jump every time they're working with GrammarWord.\"},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"The people are going to jump every time they're working with GrammarWord at night.\"},\"finish_reason\":\"stop\"}]}\n\n",
                 "data: [DONE]\n\n"
             );
             let response = format!(
@@ -682,11 +690,11 @@ mod tests {
             .unwrap_err();
         assert_eq!(local_err, CorrectionError::Unavailable);
 
-        // 3. `Provider` streams from the configured Rewrite provider and applies diff + Dictionary.
+        // 3. `Provider` applies the diff and Dictionary without the Local LLM filter.
         let mut next = shared_config.get();
         next.core.correction_engine = CorrectionEngine::Provider;
         shared_config.set(next);
-        let input = "Teh people jumps eveytime their working with GramWord.";
+        let input = "Teh people gonna jump eveytime their working with GramWord at night";
         let provider_edits = routed.correct(input).try_collect::<Vec<_>>().await.unwrap();
         let mut out = input.to_owned();
         for edit in provider_edits.into_iter().rev() {
@@ -694,7 +702,7 @@ mod tests {
         }
         assert_eq!(
             out,
-            "The people jump every time they're working with GramWord."
+            "The people are going to jump every time they're working with GramWord at night."
         );
         let body = seen_body.lock().unwrap().clone();
         // The benchmarked plain prompt (docs/correction-benchmark.md), not a reworded one.
@@ -718,5 +726,395 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(oversize_err, CorrectionError::InvalidOutput);
+    }
+}
+
+/// The local LLM tier against a stand-in for `llama-server` on a Unix socket.
+#[cfg(test)]
+mod by_sentence {
+    use std::{fs, io, path::Path, sync::Mutex, time::Duration};
+
+    use futures::{FutureExt, future::BoxFuture};
+    use gram::{
+        SystemClock,
+        provider::local::{Asset, Launch, LocalAssets, LocalProvider, Running},
+    };
+    use gram_core::{Correction, CorrectionPart};
+    use sha2::{Digest, Sha256};
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::{TcpListener, UnixListener},
+    };
+
+    use super::*;
+
+    const TEXT: &str = "We was late today. He dont mind it. They was very tired.";
+
+    /// What the model was sent, and how it answers. `None` never answers.
+    #[derive(Clone)]
+    struct Model {
+        sent: Arc<Mutex<Vec<String>>>,
+        answer: fn(&str) -> Option<String>,
+    }
+
+    impl Model {
+        fn new(answer: fn(&str) -> Option<String>) -> Self {
+            Self {
+                sent: Arc::default(),
+                answer,
+            }
+        }
+
+        /// The requests since the last call.
+        fn take(&self) -> Vec<String> {
+            std::mem::take(&mut self.sent.lock().unwrap())
+        }
+
+        async fn serve(self, mut conn: impl AsyncReadExt + AsyncWriteExt + Unpin) {
+            let mut request = Vec::new();
+            let mut chunk = [0; 4096];
+            let body = loop {
+                let n = conn.read(&mut chunk).await.unwrap_or(0);
+                if n == 0 {
+                    return;
+                }
+                request.extend_from_slice(&chunk[..n]);
+                let Some(at) = request.windows(4).position(|w| w == b"\r\n\r\n") else {
+                    continue;
+                };
+                if let Ok(body) = serde_json::from_slice::<serde_json::Value>(&request[at + 4..]) {
+                    break body;
+                }
+            };
+            let input = body["messages"][1]["content"].as_str().unwrap().to_owned();
+            let answer = (self.answer)(&input);
+            self.sent.lock().unwrap().push(input);
+            let Some(answer) = answer else {
+                return std::future::pending().await;
+            };
+            let event = serde_json::json!({
+                "choices": [{ "index": 0, "delta": { "content": answer }, "finish_reason": "stop" }]
+            });
+            let body = format!("data: {event}\n\ndata: [DONE]\n\n");
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = conn.write_all(response.as_bytes()).await;
+        }
+    }
+
+    fn fix(input: &str) -> Option<String> {
+        Some(
+            input
+                .replace("We was", "We were")
+                .replace("He dont", "He doesn't")
+                .replace("They was", "They were"),
+        )
+    }
+
+    struct Server {
+        socket: std::path::PathBuf,
+        accepting: tokio::task::JoinHandle<()>,
+        _folder: tempfile::TempDir,
+    }
+
+    impl Drop for Server {
+        fn drop(&mut self) {
+            self.accepting.abort();
+        }
+    }
+
+    impl Running for Server {
+        fn socket(&self) -> &Path {
+            &self.socket
+        }
+
+        fn has_exited(&mut self) -> bool {
+            false
+        }
+    }
+
+    impl Launch for Model {
+        fn launch(&self) -> BoxFuture<'_, io::Result<Box<dyn Running>>> {
+            let model = self.clone();
+            async move {
+                let folder = tempfile::tempdir()?;
+                let socket = folder.path().join("llama.sock");
+                let listener = UnixListener::bind(&socket)?;
+                let accepting = tokio::spawn(async move {
+                    while let Ok((conn, _)) = listener.accept().await {
+                        tokio::spawn(model.clone().serve(conn));
+                    }
+                });
+                Ok(Box::new(Server {
+                    socket,
+                    accepting,
+                    _folder: folder,
+                }) as Box<dyn Running>)
+            }
+            .boxed()
+        }
+    }
+
+    struct Rig {
+        routed: RoutedCorrector,
+        config: SharedConfig,
+        model: Model,
+        files: tempfile::TempDir,
+    }
+
+    fn rig(answer: fn(&str) -> Option<String>) -> Rig {
+        let files = tempfile::tempdir().unwrap();
+        let runtime = files.path().join("runtime");
+        fs::create_dir(&runtime).unwrap();
+        fs::write(runtime.join("llama-server"), "stand-in").unwrap();
+        LocalAssets::write_runtime_manifest(&runtime).unwrap();
+        let weights = files.path().join("model.gguf");
+        fs::write(&weights, "weights").unwrap();
+        let asset = |bytes: &[u8]| Asset {
+            url: String::new(),
+            size: bytes.len() as u64,
+            sha256: format!("{:x}", Sha256::digest(bytes)),
+        };
+        let assets = LocalAssets::new(weights, runtime, asset(b"weights"), asset(b""));
+        let model = Model::new(answer);
+        let local = LocalProvider::new(assets, model.clone(), SystemClock);
+
+        let mut snapshot = config::ValidatedConfig::default();
+        snapshot.core.correction_engine = CorrectionEngine::LocalLlm;
+        let config = SharedConfig::new(snapshot);
+        let routed = RoutedCorrector::new(
+            SharedCorrector::unavailable(),
+            config.clone(),
+            ConfiguredRewriter::from_snapshot(config.clone(), Some(local)),
+        );
+        Rig {
+            routed,
+            config,
+            model,
+            files,
+        }
+    }
+
+    impl Rig {
+        async fn check(&self, text: &str) -> Vec<CorrectionPart> {
+            self.routed
+                .prepare(text.to_owned(), Flow::Fix)
+                .parts
+                .collect()
+                .await
+        }
+
+        async fn fixed(&self, text: &str) -> String {
+            let mut out = text.to_owned();
+            let parts = self.check(text).await;
+            for edit in parts.into_iter().flat_map(Result::unwrap).rev() {
+                out.replace_range(edit.range, &edit.replacement);
+            }
+            out
+        }
+    }
+
+    #[tokio::test]
+    async fn each_sentence_is_one_request_and_one_part_in_order() {
+        let rig = rig(fix);
+        let parts = rig.check(TEXT).await;
+        assert_eq!(
+            parts,
+            [
+                Ok(vec![Correction::new(3..6, "were")]),
+                Ok(vec![Correction::new(22..26, "doesn't")]),
+                Ok(vec![Correction::new(41..44, "were")]),
+            ]
+        );
+        assert_eq!(
+            rig.model.take(),
+            [
+                "We was late today.",
+                "We were late today. He dont mind it.",
+                "We were late today. He doesn't mind it. They was very tired.",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn local_sentence_parts_and_context_use_only_the_filtered_edits() {
+        let rig = rig(|input| {
+            Some(
+                input
+                    .replace("gotta finish this reprot", "should've finished this report")
+                    .replace("Im gonna leave tommorow", "I'm going to leave tomorrow."),
+            )
+        });
+        let text = "We gotta finish this reprot soon. Im gonna leave tommorow";
+        assert_eq!(
+            rig.fixed(text).await,
+            "We gotta finish this report soon. I'm gonna leave tomorrow"
+        );
+        assert_eq!(
+            rig.model.take(),
+            [
+                "We gotta finish this reprot soon.",
+                "We gotta finish this report soon. Im gonna leave tommorow",
+            ]
+        );
+        // A cache hit must produce the same filtered text and context.
+        assert_eq!(
+            rig.fixed(text).await,
+            "We gotta finish this report soon. I'm gonna leave tomorrow"
+        );
+        assert!(rig.model.take().is_empty());
+    }
+
+    #[tokio::test]
+    async fn only_the_edited_sentence_is_sent_again() {
+        let rig = rig(fix);
+        rig.check(TEXT).await;
+        rig.model.take();
+
+        rig.check(TEXT).await;
+        assert!(rig.model.take().is_empty(), "nothing changed");
+
+        // The edit moves the sentences after it, and they are still known.
+        let longer = format!("It rained all of Monday. {TEXT}");
+        let fixed = rig.fixed(&longer).await;
+        assert_eq!(
+            fixed,
+            "It rained all of Monday. We were late today. He doesn't mind it. They were very tired."
+        );
+        assert_eq!(
+            rig.model.take(),
+            [
+                "It rained all of Monday.",
+                // Its neighbours are new, so what would be sent is new too.
+                "It rained all of Monday. We was late today.",
+                "It rained all of Monday. We were late today. He dont mind it.",
+            ]
+        );
+
+        let edited = TEXT.replace("very tired", "so tired");
+        rig.check(&edited).await;
+        assert_eq!(
+            rig.model.take(),
+            ["We were late today. He doesn't mind it. They was so tired."]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_dictionary_word_protects_a_sentence_that_was_already_checked() {
+        let rig = rig(|input| Some(input.replace("gramword", "grammar word")));
+        let text = "We all use gramword daily.";
+        assert_eq!(rig.fixed(text).await, "We all use grammar word daily.");
+        rig.routed
+            .fast
+            .dictionary()
+            .replace(["gramword".to_owned()]);
+        assert_eq!(rig.fixed(text).await, text);
+    }
+
+    #[tokio::test]
+    async fn any_settings_change_empties_the_cache() {
+        let rig = rig(fix);
+        rig.check(TEXT).await;
+        rig.model.take();
+        let mut next = rig.config.get();
+        next.core.correction_engine = CorrectionEngine::Fast;
+        rig.config.set(next.clone());
+        next.core.correction_engine = CorrectionEngine::LocalLlm;
+        rig.config.set(next);
+        rig.check(TEXT).await;
+        assert_eq!(rig.model.take().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn one_failed_sentence_of_three_keeps_the_others_and_is_asked_again() {
+        let rig = rig(|input| {
+            if input.ends_with("mind it.") {
+                Some("I'm sorry, I cannot help with that request at all.".into())
+            } else {
+                fix(input)
+            }
+        });
+        let parts = rig.check(TEXT).await;
+        assert!(parts[0].is_ok() && parts[2].is_ok());
+        assert_eq!(parts[1], Err(CorrectionError::InvalidOutput));
+        rig.model.take();
+        rig.check(TEXT).await;
+        assert_eq!(rig.model.take(), ["We were late today. He dont mind it."]);
+    }
+
+    #[tokio::test]
+    async fn a_dropped_run_sends_nothing_more_and_caches_no_unfinished_answer() {
+        let rig = rig(|input| {
+            if input.ends_with("mind it.") {
+                None
+            } else {
+                fix(input)
+            }
+        });
+        let mut parts = rig.routed.prepare(TEXT.to_owned(), Flow::Fix).parts;
+        assert!(parts.next().await.unwrap().is_ok());
+        let waiting = tokio::time::timeout(Duration::from_millis(300), parts.next()).await;
+        assert!(
+            waiting.is_err(),
+            "the second sentence is still being checked"
+        );
+        drop(parts);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(rig.model.take().len(), 2, "the third was never sent");
+
+        // The finished sentence is known. The one that was cut off is asked about again.
+        let mut parts = rig.routed.prepare(TEXT.to_owned(), Flow::Fix).parts;
+        assert!(parts.next().await.unwrap().is_ok());
+        assert!(rig.model.take().is_empty());
+    }
+
+    #[tokio::test]
+    async fn always_on_sends_no_further_sentence_once_the_engine_changed() {
+        let rig = rig(fix);
+        let mut parts = rig.routed.prepare(TEXT.to_owned(), Flow::AlwaysOn).parts;
+        assert!(parts.next().await.unwrap().is_ok());
+        let mut next = rig.config.get();
+        next.core.correction_engine = CorrectionEngine::Fast;
+        rig.config.set(next);
+        assert_eq!(parts.next().await, Some(Err(CorrectionError::Unavailable)));
+        assert_eq!(parts.next().await, None);
+        assert_eq!(rig.model.take().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_missing_server_fails_once_and_not_for_every_sentence() {
+        let rig = rig(fix);
+        fs::remove_file(rig.files.path().join("model.gguf")).unwrap();
+        assert_eq!(rig.check(TEXT).await, [Err(CorrectionError::Unavailable)]);
+    }
+
+    #[tokio::test]
+    async fn a_provider_gets_the_whole_passage_in_one_request_and_no_cache() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+        let model = Model::new(fix);
+        let server = model.clone();
+        let accepting = tokio::spawn(async move {
+            while let Ok((conn, _)) = listener.accept().await {
+                tokio::spawn(server.clone().serve(conn));
+            }
+        });
+        let rig = rig(fix);
+        let mut next = rig.config.get();
+        next.core.correction_engine = CorrectionEngine::Provider;
+        next.rewrite.provider = gram_shell::RewriteChoice::LlamaCpp;
+        next.rewrite.endpoint = endpoint;
+        next.rewrite.model = "some-model".into();
+        rig.config.set(next);
+        for _ in 0..2 {
+            let parts = rig.check(TEXT).await;
+            assert_eq!(parts.len(), 1);
+            assert_eq!(parts[0].as_ref().unwrap().len(), 3);
+            assert_eq!(model.take(), [TEXT]);
+        }
+        assert!(rig.model.take().is_empty());
+        accepting.abort();
     }
 }
