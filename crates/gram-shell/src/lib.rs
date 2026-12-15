@@ -6,9 +6,9 @@ mod settings;
 
 pub use icon::{APP_ICON_NAME, APP_ICON_PNG, SYMBOLIC_ICON_NAME, SYMBOLIC_ICON_SVG};
 pub use settings::{
-    AvailableUpdate, KeyInfo, LocalDownloadState, OnChange, OnListApps, OnPublish, OnSetup,
-    OpenApp, RewriteChoice, RewriteView, SettingsChange, SettingsInfo, SetupAction, ShownChange,
-    THIRD_PARTY_LICENSES,
+    AvailableUpdate, KeyInfo, LocalDownloadState, OnChange, OnListApps, OnPractice, OnPublish,
+    OnSetup, OpenApp, RewriteChoice, RewriteView, SettingsChange, SettingsInfo, SetupAction,
+    ShownChange, THIRD_PARTY_LICENSES,
 };
 
 /// Replace what an open Settings window is showing. The daemon uses this after a change
@@ -105,6 +105,7 @@ fn host_poll(_: &mut (), _: f64, _: &mut Tx) -> bool {
 pub fn run_settings_preview(info: SettingsInfo) {
     rune::set_app_id(APP_ID);
     icon::apply_app_icon();
+    let first_run = settings::prepare_onboarding_preview();
     // The preview has no platform to ask, so the picker lists sample windows.
     let sample = SettingsInfo {
         open_apps: Some(Ok(["firefox", "kitty", "org.example.Vault"]
@@ -118,7 +119,7 @@ pub fn run_settings_preview(info: SettingsInfo) {
     settings::set_on_list_apps(Arc::new(move || settings::publish(sample.clone())));
     settings::publish(info);
     settings::set_on_change(Arc::new(|_| Ok(())));
-    rune::run(settings::spec(false));
+    rune::run(settings::spec(first_run));
 }
 
 /// Run Rune's event loop on the main thread.
@@ -213,6 +214,12 @@ impl Shell {
         self.app.quit();
     }
 
+    /// Open the Settings window into the first-run Welcome flow once.
+    pub fn open_first_run(&self) {
+        settings::request_first_run();
+        self.open_settings(true);
+    }
+
     /// Open the Settings window, or raise it if it is already open.
     pub fn open_settings(&self, first_run: bool) {
         let mut request = OPEN_SETTINGS.lock().unwrap();
@@ -255,6 +262,11 @@ impl Shell {
     /// Set what the Setup page calls for a fix, a step change, or a consent answer.
     pub fn on_setup(&self, on_setup: OnSetup) {
         settings::set_on_setup(on_setup);
+    }
+
+    /// Set what the onboarding Practice step calls to fix its sentence in-window.
+    pub fn on_practice(&self, on_practice: OnPractice) {
+        settings::set_on_practice(on_practice);
     }
 
     /// Set what sees the info now and after each change, with or without a Settings window.
@@ -2319,7 +2331,7 @@ fn card(rect: ScreenRect, flash: &Flash, above: bool, high_contrast: bool) -> El
 /// The pixelated status orb's state: a compact, calm indicator that reads on both white
 /// and black fields.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum OrbKind {
+pub(crate) enum OrbKind {
     /// A Fix or Review check is running: a slow breathing glow.
     Busy,
     /// A Rewrite is streaming: the same orb shimmers a touch quicker.
@@ -2339,7 +2351,7 @@ const ORB_GRID: [[u8; 5]; 5] = [
     [0, 1, 2, 1, 0],
 ];
 
-fn orb(rect: ScreenRect, kind: OrbKind, elapsed: f32, reduced_motion: bool) -> El {
+pub(crate) fn orb(rect: ScreenRect, kind: OrbKind, elapsed: f32, reduced_motion: bool) -> El {
     let size = rect.width as f32;
     let glow = orb_glow(kind, elapsed, reduced_motion);
     let pulse = ((glow - 0.45) / 0.5).clamp(0.0, 1.0);
@@ -2475,7 +2487,7 @@ fn warm() -> Color {
     rgb(240, 184, 96, 1.0)
 }
 
-fn green() -> Color {
+pub(crate) fn green() -> Color {
     rgb(107, 213, 134, 1.0)
 }
 
