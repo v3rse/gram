@@ -262,6 +262,18 @@ welcome_extents = welcome.get_extents(Atspi.CoordType.WINDOW)
 assert welcome_extents.y >= 0 and welcome_extents.height > 0
 assert welcome.get_state_set().contains(Atspi.StateType.SHOWING)
 
+# Advance to SetupGuide step 2 (Accessibility), press Back -> step 1 (still in SetupGuide with sidebar),
+# then press Back at step 1 -> returns to Practice keeping typed text and focus.
+tab_to("Continue", "button")
+subprocess.run(["wtype", "-k", "Return"], check=True)
+wait("SetupGuide step 2 Accessibility", lambda: find("Accessibility"))
+tab_to("Back", "button")
+subprocess.run(["wtype", "-k", "Return"], check=True)
+wait(
+    "SetupGuide step 1 after Back from step 2",
+    lambda: find("Welcome") and find("Settings pages") and find("Welcome to gram", "heading") is None,
+)
+
 tab_to("Back", "button")
 subprocess.run(["wtype", "-k", "Return"], check=True)
 wait("Practice after Setup Back", lambda: find("Practice fixing and undoing", "heading"))

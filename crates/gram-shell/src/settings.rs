@@ -21,7 +21,7 @@ use std::{
 
 use gram_core::{
     Chord, Config, CorrectionEngine, HotkeyOverrides, HotkeyPolicy, Hotkeys, OnboardingFlow,
-    OnboardingStep, Pause, SetupView, SurfaceError, TextFix, Trigger,
+    OnboardingStep, Pause, PracticePhase, SetupView, SurfaceError, TextFix, Trigger,
 };
 pub(crate) use sections::Page;
 
@@ -726,6 +726,13 @@ impl Model {
             tx.instant();
         }
         self.sync_practice_text();
+        if matches!(
+            self.onboarding.practice().phase,
+            PracticePhase::Fixed { .. }
+        ) {
+            tx.focus("practice-field", false);
+            return;
+        }
         let passage = self.onboarding.practice().text.clone();
         let outcome = match &self.on_practice {
             Some(run) => run(&passage),
@@ -838,7 +845,6 @@ impl Model {
             tx.focus_when_shown("practice-field", true);
             return;
         }
-        self.onboarding.back();
         self.setup_action(SetupAction::Back);
     }
 
@@ -3529,7 +3535,7 @@ pub(super) mod tests {
         );
     }
 
-    fn real_practice_fixer() -> OnPractice {
+    fn fake_practice_fixer() -> OnPractice {
         Arc::new(super::offline_practice_edits)
     }
 
@@ -3577,7 +3583,7 @@ pub(super) mod tests {
     fn first_run_welcome_and_practice_fix_undo_and_keep_text_and_focus_across_back() {
         let _lock = settings_lock();
         publish(first_run_info_with_steps());
-        set_on_practice(real_practice_fixer());
+        set_on_practice(fake_practice_fixer());
         request_first_run();
 
         let mut rt = Runtime::new(Model::new(true), view, SIZE, Env::new(true, 1.0));
@@ -3647,6 +3653,11 @@ pub(super) mod tests {
         assert!(rt.find("practice-undo").is_some());
         assert!(page_text(&rt).contains("2 fixed"));
 
+        // Pressing Enter again before editing keeps the Fixed pop-up and Undo intact.
+        tap(&mut rt, Key::Enter);
+        assert!(rt.find("practice-undo").is_some());
+        assert!(page_text(&rt).contains("2 fixed"));
+
         // Navigating Back to Welcome and forward again keeps the user's text, phase, and focus.
         click(&mut rt, "onboarding-back");
         assert_eq!(rt.state.onboarding.step(), OnboardingStep::Welcome);
@@ -3698,7 +3709,7 @@ pub(super) mod tests {
             recorded.lock().unwrap().push(action);
         }));
         publish(first_run_info_with_steps());
-        set_on_practice(real_practice_fixer());
+        set_on_practice(fake_practice_fixer());
         request_first_run();
 
         let mut rt = Runtime::new(Model::new(true), view, SIZE, Env::new(true, 1.0));
@@ -3749,6 +3760,26 @@ pub(super) mod tests {
         assert!(rt.find("setup").is_some());
         assert!(rt.find("setup-back").is_some());
 
+        // Advancing to step 1 in SetupGuide and clicking Back stays in SetupGuide (with sidebar)
+        // and asks the daemon for SetupAction::Back rather than jumping back to Practice.
+        let mut step_two = first_run_info_with_steps();
+        step_two.setup.focus_index = 1;
+        publish(step_two);
+        rt.update(|m, tx| {
+            poll(m, 0.0, tx);
+        });
+        rt.frame(0.0);
+        actions.lock().unwrap().clear();
+        click(&mut rt, "setup-back");
+        assert_eq!(rt.state.onboarding.step(), OnboardingStep::Setup);
+        assert!(rt.find("sidebar").is_some());
+        assert_eq!(actions.lock().unwrap().as_slice(), &[SetupAction::Back]);
+        publish(first_run_info_with_steps());
+        rt.update(|m, tx| {
+            poll(m, 0.0, tx);
+        });
+        rt.frame(0.0);
+
         // Back from SetupGuide step 0 returns to Practice with typed text and focus intact, hiding sidebar again.
         for _ in 0..20 {
             tap(&mut rt, Key::Tab);
@@ -3796,7 +3827,7 @@ pub(super) mod tests {
     fn onboarding_reduced_motion_high_contrast_and_min_size() {
         let _lock = settings_lock();
         publish(first_run_info_with_steps());
-        set_on_practice(real_practice_fixer());
+        set_on_practice(fake_practice_fixer());
 
         for (name, dark, high_contrast) in [
             ("light", false, false),
