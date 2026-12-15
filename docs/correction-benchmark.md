@@ -145,6 +145,74 @@ machine on AC before quoting them.
 To repeat the check, start two servers with the launch arguments in `ProcessLauncher`, one with
 the three flags, send the same passages at temperature 0, and compare the replies.
 
+## Local LLM sentence by sentence (#111)
+
+The local LLM used to check the whole passage in one request, so the first
+Correction waited for the last word.
+
+**Target, set before the build.** On the benchmark laptop, with the shipped
+Qwen3.5-0.8B warm:
+
+- The first Correction of a 1, 3 or 8 sentence passage is ready in under 1 s
+  (p50), counted from the request to the end of the first sentence that has one.
+- A sentence that did not change is not sent to the model again.
+- No fewer fixes and no more unwanted changes than with the whole passage.
+
+**Method.**
+
+- Invented passages of 1, 3 and 8 sentences. Each sentence contains a
+  mistake. First-Correction times only include runs that produced a Correction.
+  Completion times include every run.
+- Two times per run: request to first Correction, and request to the end of the
+  last sentence. The harness sends unrelated text between warm trials and
+  clears gram's cache before each fresh sentence run. Cold runs start with no
+  `llama-server` and include the model load.
+- The old and new paths run in turn against the same server, so both see the same
+  load. GPU and CPU are separate runs of the same binary.
+- Accuracy: the `dev` split of the human-written set, plus invented passages in
+  which a sentence needs its neighbour. Whole passage against sentence by
+  sentence, through the same guards.
+
+**Measured on the #111 branch at `39e2c5e`.** The warm model met the
+first-Correction target in five of six cases. Three sentences on CPU took
+1,000.86 ms at the median. On eight sentences the first Correction arrived
+sooner, but the whole run took more than twice as long on both backends.
+
+Times are in milliseconds. “First” and “End” are medians for the whole-passage
+and sentence paths. “Repeat” and “Last edit” are median completion times on
+the sentence path with the cache warm. The count shows runs with a Correction
+out of all runs for each path. With so few runs, p95 is the slowest sample.
+
+| Backend | Sentences | Count | First whole | First sentence | First sentence p95 | End whole | End sentence | Repeat | Last edit |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| GPU | 1 | 10/12 | 596.81 | 610.94 | 719.00 | 588.72 | 583.12 | 0.41 | 623.25 |
+| GPU | 3 | 8/8 | 1324.53 | 532.34 | 1598.65 | 1324.53 | 2391.00 | 1.81 | 897.92 |
+| GPU | 8 | 6/6 | 2833.40 | 703.86 | 1386.25 | 2833.40 | 6544.89 | 4.10 | 979.83 |
+| CPU | 1 | 10/12 | 585.44 | 593.10 | 638.18 | 579.37 | 585.58 | 0.36 | 632.72 |
+| CPU | 3 | 8/8 | 1431.67 | 1000.86 | 1640.21 | 1431.67 | 2517.42 | 1.10 | 1043.29 |
+| CPU | 8 | 6/6 | 2907.62 | 756.29 | 1398.67 | 2907.62 | 7039.63 | 2.75 | 1084.34 |
+
+The first Correction can come from a later sentence. The timer stops when
+the engine returns an edit, before the desktop shows it. For eight sentences
+with a cold model, the median first Correction on the sentence path took
+3.01 s on GPU and 3.07 s on CPU (two runs each). The warm target excludes
+model startup. With a warm model, the median time to finish eight sentences
+was 6.54 s on GPU and 7.04 s on CPU. `gram trigger fix` waits up to 35 seconds
+for the final reply, including five seconds beyond the 30-second run deadline.
+Test `gram trigger fix` end to end before release.
+
+On the human-written development split, the sentence path fixed 53 of 155
+items exactly and changed 5 of 150 clean controls. On the neighbour fixtures,
+it found 46 of 60 wanted fixes against 45 for the whole passage. Both paths
+left the four clean passages unchanged. These runs exclude the proposed
+punctuation filter and the held-out split.
+
+To repeat the measurements, use the isolated local model setup below with
+`GRAM_BENCH_ENGINE=local_llm` and `GRAM_BENCH_WARM_ROUNDS=2`. Run
+`cargo test --locked --release -p gram --bin gram passage_correction_benchmark -- --ignored --nocapture --test-threads=1`.
+Set `GRAM_BENCH_FILTER` to `1`, `3`, `8` or `neighbours` for one group.
+Use the same power profile for both paths and run other heavy jobs separately.
+
 ## Spelling confidence (GRAM-51)
 
 The spelling engine no longer takes Harper's first suggestion. It ranks

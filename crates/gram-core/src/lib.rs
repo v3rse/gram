@@ -4,6 +4,7 @@ mod always_on;
 mod clock;
 mod command;
 mod correction;
+mod correction_run;
 pub mod engines;
 mod flow_log;
 mod focus;
@@ -34,14 +35,15 @@ pub use command::{
     apply_corrections_to_text, fix_text, friendly_app_name, known_app_name,
 };
 pub use correction::{
-    CORRECTION_INSTRUCTIONS, Correction, CorrectionEngine, CorrectionError, CorrectionRequest,
-    CorrectionStream, Corrector,
+    CORRECTION_INSTRUCTIONS, Correction, CorrectionEngine, CorrectionError, CorrectionPart,
+    CorrectionRequest, CorrectionStream, Corrector, PartStream,
 };
+pub use correction_run::CORRECTION_DEADLINE;
 pub use folder_lock::{ParentLock, lock_parent};
 pub use hotkey::{
     Chord, ChordError, HotkeyOverrides, HotkeyPolicy, HotkeySource, Hotkeys, HotkeysError,
 };
-pub use llm_correction::diff_llm_corrections;
+pub use llm_correction::{Passage, SentenceRequest, diff_llm_corrections};
 pub use onboarding::{OnboardingFlow, OnboardingStep, PracticePhase, PracticeState};
 pub use pipeline::{CorrectionPipeline, Dictionary};
 pub use platform::{CaughtKey, Invalidation, PlatformAdapter, ReplaceOutcome, Trigger};

@@ -1,6 +1,9 @@
 use std::{fmt, ops::Range};
 
-use futures::stream::BoxStream;
+use futures::{
+    StreamExt, TryStreamExt,
+    stream::{self, BoxStream},
+};
 
 /// An edit in UTF-8 byte offsets relative to the original input to the Corrector.
 #[derive(Clone, PartialEq, Eq)]
@@ -117,27 +120,25 @@ pub(crate) fn normalize_edits(
     Ok(corrections)
 }
 
+/// The Corrections for one part of a passage, such as a sentence. The part is finished: nothing
+/// that arrives later changes or joins them. An error means that this part was not checked.
+pub type CorrectionPart = Result<Vec<Correction>, CorrectionError>;
+
+/// The parts of a passage, in order. Ranges are against the whole passage.
+pub type PartStream<'a> = BoxStream<'a, CorrectionPart>;
+
 /// A Correction request bound to what answers it.
 pub struct CorrectionRequest<'a> {
     /// The [`Corrector::source`] that answers this request.
     pub source: String,
     /// Nothing is sent until this is polled.
-    pub corrections: CorrectionStream<'a>,
+    pub parts: PartStream<'a>,
 }
 
 /// Produces independent Corrections against the original input. Dropping the
 /// stream must cancel the work for that request.
 pub trait Corrector: Send + Sync {
     fn correct<'a>(&'a self, text: &'a str) -> CorrectionStream<'a>;
-
-    /// Like [`correct`](Self::correct), carrying which flow triggered it for diagnostics.
-    fn correct_for<'a>(
-        &'a self,
-        text: &'a str,
-        _flow: crate::logline::Flow,
-    ) -> CorrectionStream<'a> {
-        self.correct(text)
-    }
 
     /// Names what answers Corrections now, such as a Provider and its model. A rate limit
     /// holds back Always-on only for the source that returned it.
@@ -146,11 +147,13 @@ pub trait Corrector: Send + Sync {
     }
 
     /// Bind a request to one reading of the settings, so that its `source` names what
-    /// really answers it. Override this if the source can change.
-    fn prepare<'a>(&'a self, text: &'a str, flow: crate::logline::Flow) -> CorrectionRequest<'a> {
+    /// really answers it. Override this if the source can change, or if the Corrector can
+    /// finish one part of the passage before the next. By default the passage is one part.
+    /// `flow` says what triggered it, for diagnostics.
+    fn prepare(&self, text: String, _flow: crate::logline::Flow) -> CorrectionRequest<'_> {
         CorrectionRequest {
             source: self.source(),
-            corrections: self.correct_for(text, flow),
+            parts: stream::once(async move { self.correct(&text).try_collect().await }).boxed(),
         }
     }
 }

@@ -10,6 +10,8 @@ Start it with the Review shortcut (`Super+Shift+.` by default, see [config.md](c
 * The card shows `from → to`, a line of context, one dot per step, and clickable **Accept**, **Skip**, and **Close** buttons, each with its shortcut beside or under its label. The dots are green for accepted, dim for skipped and warm for the current step.
 * Review needs the card. If the field has no room for it, or gram cannot place the field, Review shows "No room for the Review card" and the keys stay with the app.
 
+With the Local LLM engine, sentences are checked one at a time, so the first card shows while the rest of the text is still being checked. The total and the dots on the card grow as more steps are found, for example from "1/1" to "1/3". The card keeps its place and its keys. If the user answers faster than the model, the busy orb shows until the next step, with `Esc` caught where gram can catch keys. Where it cannot, a trigger key pressed during that wait does nothing. It is still one Review, with one result and one undo. Fast and a Rewrite provider check the whole text first, so their total is right from the start.
+
 ## Keys
 
 | Where gram can catch keys in the field | Key | Effect |
@@ -54,6 +56,7 @@ After the last step the keys become `Ctrl+Z` and `Esc` for 4 s, as for Apply-and
 
 * Each accepted step is its own guarded replace. gram checks that the field still holds the text it last wrote, writes, then moves later ranges by the length change.
 * If the field changed meanwhile, gram writes nothing, shows "Text changed. Press again." and ends Review. What was accepted before stays.
+* If part of the text could not be checked, the result adds "Only part of this field was checked".
 * At the end the Apply card lists only the accepted changes, as "N fixed · M skipped", with the capsule adding "· Ctrl+Z undo" while gram holds that key. Where gram cannot catch keys, the capsule shows only the outcome. If every step was skipped, gram says "No changes · M skipped".
 * `Ctrl+Z` within 4 s puts the original text back over the span the accepted steps cover, in one guarded replace, and leaves everything outside it alone.
 * `Esc` stops at once and shows no Apply card. What was accepted stays; the app's own undo applies.
@@ -64,7 +67,7 @@ A step is one Correction, except that an article change (`a` ↔ `an`, in any ca
 
 ## Tests
 
-* Core seam: `crates/gram-core/tests/review.rs`.
+* Core seam: `crates/gram-core/tests/review.rs`. Steps that arrive one sentence at a time: `crates/gram-core/tests/correction_run.rs`.
 * Dependent Corrections on real examples (needs the pinned model, see `docs/correction-benchmark.md`): `cargo test --release -p gram-spelling --test review_dependencies -- --ignored --nocapture`.
 * Live: `scripts/check-review.sh target/debug/gram target/addon` (needs `labwc` as the private parent compositor).
 

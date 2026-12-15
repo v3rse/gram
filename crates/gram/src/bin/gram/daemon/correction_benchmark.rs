@@ -4,10 +4,11 @@ use std::{
     time::Instant,
 };
 
-use futures::TryStreamExt;
+use futures::{StreamExt, TryStreamExt};
 use gram::provider::local::{Asset, LocalAssets, LocalProvider, ProcessLauncher};
 use gram_core::{
-    CorrectionEngine, CorrectionError, CorrectionPipeline, Corrector, engines::proofbird::Proofbird,
+    CORRECTION_INSTRUCTIONS, CorrectionEngine, CorrectionError, CorrectionPipeline, Corrector,
+    diff_llm_corrections, engines::proofbird::Proofbird, logline::Flow,
 };
 use gram_spelling::SpellingCorrector;
 use serde_json::Value;
@@ -34,11 +35,40 @@ const TRAPS: &str =
 const EVERYDAY: &str =
     include_str!("../../../../../gram-spelling/tests/fixtures/corrections/everyday.json");
 
+const PASSAGES: &str =
+    include_str!("../../../../../gram-spelling/tests/fixtures/corrections/passages.json");
+
 struct BenchHarness {
     engine: String,
     model_label: String,
     local_engine: bool,
     corrector: RoutedCorrector,
+    rewriter: ConfiguredRewriter,
+    config: SharedConfig,
+}
+
+impl BenchHarness {
+    /// Empty the sentence cache, as any settings change does.
+    fn forget(&self) {
+        self.config.set(self.config.get());
+    }
+
+    /// Check one text, and say whether any answer was unusable. `GRAM_BENCH_WHOLE=1` sends the
+    /// whole passage in one request, as before #111.
+    async fn check(&self, input: &str) -> (String, bool) {
+        let run = if env::var_os("GRAM_BENCH_WHOLE").is_some() {
+            assert!(self.local_engine, "GRAM_BENCH_WHOLE needs local_llm");
+            check_whole(&self.rewriter, input).await
+        } else {
+            check_parts(&self.corrector, input).await
+        };
+        (run.output, run.failed > 0)
+    }
+
+    /// Ask about another text, so the server has nothing left of the last one to reuse.
+    async fn other_text(&self) {
+        check_whole(&self.rewriter, "Somethng else entirely goes hear now.").await;
+    }
 }
 
 async fn setup_harness() -> BenchHarness {
@@ -86,11 +116,8 @@ async fn setup_harness() -> BenchHarness {
         let proofbird = Proofbird::load(&assets, &runtime, threads).unwrap();
         SharedCorrector::new(CorrectionPipeline::new(proofbird, SpellingCorrector::new()))
     };
-    let corrector = RoutedCorrector::new(
-        fast,
-        config.clone(),
-        ConfiguredRewriter::from_snapshot(config, local),
-    );
+    let rewriter = ConfiguredRewriter::from_snapshot(config.clone(), local);
+    let corrector = RoutedCorrector::new(fast, config.clone(), rewriter.clone());
     println!(
         "{engine} ({model_label}): cold load {:.2} ms",
         load_start.elapsed().as_secs_f64() * 1_000.0
@@ -101,6 +128,8 @@ async fn setup_harness() -> BenchHarness {
         model_label,
         local_engine,
         corrector,
+        rewriter,
+        config,
     }
 }
 
@@ -204,7 +233,7 @@ async fn run_everyday(harness: &BenchHarness) {
 
     for (index, item) in items.iter().enumerate() {
         let start = Instant::now();
-        let (output, was_rejected) = check(&harness.corrector, &item.input).await;
+        let (output, was_rejected) = harness.check(&item.input).await;
         let ms = start.elapsed().as_secs_f64() * 1_000.0;
         if index == 0 {
             first_ms = Some(ms);
@@ -243,6 +272,71 @@ async fn everyday_correction_benchmark() {
     run_everyday(&harness).await;
 }
 
+/// What one check of a passage gave, and when.
+struct Timed {
+    output: String,
+    /// Request to the first Correction. `None` if there was none.
+    first_ms: Option<f64>,
+    /// Request to the end of the last sentence.
+    last_ms: f64,
+    /// Sentences, or whole passages, that gave no usable answer.
+    failed: usize,
+}
+
+/// The path from before #111: one request for the whole passage.
+async fn check_whole(rewriter: &ConfiguredRewriter, input: &str) -> Timed {
+    let start = Instant::now();
+    let answer = rewriter
+        .complete_local(input.to_owned(), CORRECTION_INSTRUCTIONS.into())
+        .try_collect::<String>()
+        .await
+        .expect("the local model answers");
+    let edits = diff_llm_corrections(input, &answer, &std::collections::HashSet::new());
+    let ms = start.elapsed().as_secs_f64() * 1_000.0;
+    let failed = usize::from(edits.is_err());
+    let edits = edits.unwrap_or_default();
+    Timed {
+        first_ms: (!edits.is_empty()).then_some(ms),
+        last_ms: ms,
+        output: apply(input, edits),
+        failed,
+    }
+}
+
+/// The path gram uses. The local LLM answers one sentence at a time.
+async fn check_parts(corrector: &impl Corrector, input: &str) -> Timed {
+    let start = Instant::now();
+    let mut parts = corrector.prepare(input.to_owned(), Flow::Fix).parts;
+    let (mut edits, mut first_ms, mut failed) = (Vec::new(), None, 0);
+    while let Some(part) = parts.next().await {
+        match part {
+            Ok(found) => {
+                if !found.is_empty() {
+                    first_ms.get_or_insert(start.elapsed().as_secs_f64() * 1_000.0);
+                }
+                edits.extend(found);
+            }
+            Err(CorrectionError::InvalidOutput) => failed += 1,
+            Err(error) => panic!("Correction failed: {error:?}"),
+        }
+    }
+    Timed {
+        output: apply(input, edits),
+        first_ms,
+        last_ms: start.elapsed().as_secs_f64() * 1_000.0,
+        failed,
+    }
+}
+
+fn apply(input: &str, mut edits: Vec<gram_core::Correction>) -> String {
+    edits.sort_by_key(|edit| (edit.range.start, edit.range.end));
+    let mut output = input.to_owned();
+    for edit in edits.into_iter().rev() {
+        output.replace_range(edit.range, &edit.replacement);
+    }
+    output
+}
+
 /// Scores a corpus file kept outside the repo. Prints totals, never its text.
 #[tokio::test]
 #[ignore = "requires GRAM_BENCH_CORPUS, pinned assets and a private runtime directory; see docs/correction-benchmark.md"]
@@ -258,7 +352,7 @@ async fn external_correction_benchmark() {
     let mut warm_ms = Vec::new();
     for (index, row) in items.iter().enumerate() {
         let start = Instant::now();
-        let (output, was_rejected) = check(&harness.corrector, &row.item.input).await;
+        let (output, was_rejected) = harness.check(&row.item.input).await;
         let ms = start.elapsed().as_secs_f64() * 1_000.0;
         if index == 0 {
             println!("first item check: {ms:.2} ms");
@@ -297,7 +391,7 @@ async fn full_correction_benchmark() {
         let input = sample["input"].as_str().unwrap();
         let reference = sample["reference"].as_str().unwrap();
         let start = Instant::now();
-        let (output, was_rejected) = check(&harness.corrector, input).await;
+        let (output, was_rejected) = harness.check(input).await;
         rejected += usize::from(was_rejected);
         if index == 0 {
             println!(
@@ -327,14 +421,14 @@ async fn full_correction_benchmark() {
     for sample in samples(PROBES) {
         let input = sample["input"].as_str().unwrap();
         let reference = sample["reference"].as_str().unwrap();
-        let (output, was_rejected) = check(&harness.corrector, input).await;
+        let (output, was_rejected) = harness.check(input).await;
         rejected += usize::from(was_rejected);
         probe_fixed += usize::from(output == reference);
         probe_wrong += usize::from(output != input && output != reference);
     }
     let trap_texts: Vec<String> = serde_json::from_str(TRAPS).unwrap();
     for input in &trap_texts {
-        let (output, was_rejected) = check(&harness.corrector, input).await;
+        let (output, was_rejected) = harness.check(input).await;
         rejected += usize::from(was_rejected);
         traps += usize::from(output != *input);
     }
@@ -359,7 +453,7 @@ async fn full_correction_benchmark() {
         for _ in 0..rounds {
             for input in &paragraphs {
                 let start = Instant::now();
-                let (_, was_rejected) = check(&harness.corrector, input).await;
+                let (_, was_rejected) = harness.check(input).await;
                 warm_rejected += usize::from(was_rejected);
                 elapsed.push(start.elapsed().as_secs_f64() * 1_000.0);
             }
@@ -374,19 +468,137 @@ fn samples(fixture: &str) -> Vec<Value> {
     serde_json::from_str(fixture).unwrap()
 }
 
-async fn check(corrector: &impl Corrector, input: &str) -> (String, bool) {
-    let result = corrector.correct(input).try_collect::<Vec<_>>().await;
-    let mut edits = match result {
-        Ok(edits) => edits,
-        Err(CorrectionError::InvalidOutput) => return (input.to_owned(), true),
-        Err(error) => panic!("Correction failed: {error:?}"),
-    };
-    edits.sort_by_key(|edit| (edit.range.start, edit.range.end));
-    let mut output = input.to_owned();
-    for edit in edits.into_iter().rev() {
-        output.replace_range(edit.range, &edit.replacement);
+/// Time to the first and the last Correction, and fixes that need a neighbouring sentence.
+#[tokio::test]
+#[ignore = "requires pinned assets and a private runtime directory; see docs/correction-benchmark.md"]
+async fn passage_correction_benchmark() {
+    let harness = setup_harness().await;
+    assert!(harness.local_engine, "set GRAM_BENCH_ENGINE=local_llm");
+    let rounds =
+        env::var("GRAM_BENCH_WARM_ROUNDS").map_or(3, |value| value.parse::<usize>().unwrap());
+    let fixture: Value = serde_json::from_str(PASSAGES).unwrap();
+    let latency = fixture["latency"].as_array().unwrap();
+    let filter = env::var("GRAM_BENCH_FILTER").unwrap_or_default();
+    for sentences in [1, 3, 8] {
+        if !filter.is_empty() && filter != sentences.to_string() {
+            continue;
+        }
+        println!("before {sentences}: {}", machine_conditions());
+        let inputs: Vec<_> = latency
+            .iter()
+            .filter(|row| row["sentences"] == sentences)
+            .map(|row| row["input"].as_str().unwrap())
+            .collect();
+        // The model is loaded again for each run here, so the time includes the load.
+        let (mut whole, mut parts) = (Vec::new(), Vec::new());
+        for input in inputs.iter().take(rounds) {
+            harness.rewriter.stop_local();
+            whole.push(check_whole(&harness.rewriter, input).await);
+            harness.rewriter.stop_local();
+            harness.forget();
+            parts.push(check_parts(&harness.corrector, input).await);
+        }
+        report(
+            &format!("{sentences} sentences, cold, whole passage"),
+            &whole,
+        );
+        report(&format!("{sentences} sentences, cold, by sentence"), &parts);
+
+        let (mut whole, mut parts) = (Vec::new(), Vec::new());
+        let (mut again, mut edited) = (Vec::new(), Vec::new());
+        for round in 0..rounds {
+            for input in &inputs {
+                // In turn, so both see the same load, and each goes first as often.
+                for turn in 0..2 {
+                    harness.other_text().await;
+                    if (round + turn) % 2 == 0 {
+                        harness.forget();
+                        parts.push(check_parts(&harness.corrector, input).await);
+                    } else {
+                        whole.push(check_whole(&harness.rewriter, input).await);
+                    }
+                }
+                again.push(check_parts(&harness.corrector, input).await);
+                harness.other_text().await;
+                // One more word at the end, so only the last sentence is new.
+                let longer = format!("{} now.", input.trim_end_matches(['.', '!', '?']));
+                edited.push(check_parts(&harness.corrector, &longer).await);
+            }
+        }
+        report(
+            &format!("{sentences} sentences, warm, whole passage"),
+            &whole,
+        );
+        report(&format!("{sentences} sentences, warm, by sentence"), &parts);
+        report(&format!("{sentences} sentences, nothing changed"), &again);
+        report(&format!("{sentences} sentences, last one edited"), &edited);
+        println!("after {sentences}: {}", machine_conditions());
     }
-    (output, false)
+    if !filter.is_empty() && filter != "neighbours" {
+        return;
+    }
+    let (mut whole, mut parts) = (Neighbours::default(), Neighbours::default());
+    for row in fixture["neighbours"].as_array().unwrap() {
+        let input = row["input"].as_str().unwrap();
+        harness.forget();
+        whole.record(row, "whole", check_whole(&harness.rewriter, input).await);
+        parts.record(row, "parts", check_parts(&harness.corrector, input).await);
+    }
+    println!("neighbours, whole passage: {whole}");
+    println!("neighbours, by sentence: {parts}");
+}
+
+fn report(label: &str, runs: &[Timed]) {
+    let failed: usize = runs.iter().map(|run| run.failed).sum();
+    println!("{label}: {} runs, {failed} failed answers", runs.len());
+    print_latency(
+        "  first Correction",
+        runs.iter().filter_map(|run| run.first_ms).collect(),
+    );
+    print_latency("  end", runs.iter().map(|run| run.last_ms).collect());
+}
+
+/// Fixes in invented passages where a sentence needs the one beside it.
+#[derive(Default)]
+struct Neighbours {
+    wanted: usize,
+    found: usize,
+    clean: usize,
+    clean_changed: usize,
+    failed: usize,
+}
+
+impl Neighbours {
+    fn record(&mut self, row: &Value, path: &str, run: Timed) {
+        let want = row["want"].as_array().unwrap();
+        self.failed += run.failed;
+        self.wanted += want.len();
+        if want.is_empty() {
+            self.clean += 1;
+            self.clean_changed += usize::from(run.output != row["input"].as_str().unwrap());
+        }
+        for choices in want {
+            let found = choices
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|choice| run.output.contains(choice.as_str().unwrap()));
+            self.found += usize::from(found);
+            if !found {
+                println!("  {} {path}: no {choices}", row["id"]);
+            }
+        }
+    }
+}
+
+impl std::fmt::Display for Neighbours {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}/{} wanted fixes, {}/{} clean passages changed, {} failed answers",
+            self.found, self.wanted, self.clean_changed, self.clean, self.failed
+        )
+    }
 }
 
 fn machine_conditions() -> String {

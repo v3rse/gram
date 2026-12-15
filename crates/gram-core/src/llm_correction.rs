@@ -42,7 +42,11 @@ const SINGLE_WORD_MIN_SIMILARITY: f64 = 0.30;
 /// character similarity is low.
 const MAX_CHURN_RATIO: f64 = 0.60;
 
+mod passage;
+mod sentences;
 mod writer_forms;
+
+pub use passage::{Passage, SentenceRequest};
 
 /// Meta-commentary preambles that never belong in copy-edited output unless already present.
 const META_PREAMBLES: &[&str] = &[
@@ -465,6 +469,8 @@ pub fn diff_llm_corrections(
     }
 
     let normalized = normalize_edits(original, accepted)?;
+    // Every LLM Correction leaves the diff here, whole passage or one sentence. A step that holds
+    // back edits that are safe but unwanted (docs/held-back-edits.md) would go right after it.
     Ok(drop_edits_assembling_structured_literals(
         original, normalized,
     ))

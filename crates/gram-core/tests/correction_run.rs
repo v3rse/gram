@@ -1,0 +1,544 @@
+//! A Fix or Review whose Corrections arrive one finished part at a time (#111).
+
+use std::{
+    pin::pin,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use futures::{FutureExt, channel::mpsc};
+use gram_core::platform::{FieldGeometry, ScreenRect};
+use gram_core::testing::{FakeClock, FakeCorrector, FakeField, FakePlatformAdapter, TimedPart};
+use gram_core::{
+    CaughtKey, Command, Config, Core, Correction, CorrectionError, CorrectionPart, ReviewCard,
+    SurfaceError, SurfaceState, Trigger,
+};
+
+const SECOND: Duration = Duration::from_secs(1);
+const TEXT: &str = "We was late. He dont mind. They was tired.";
+const FIXED: &str = "We were late. He doesn't mind. They were tired.";
+const PARTIAL: &str = "Only part of this field was checked";
+
+fn first() -> CorrectionPart {
+    Ok(vec![Correction::new(3..6, "were")])
+}
+
+fn second() -> CorrectionPart {
+    Ok(vec![Correction::new(16..20, "doesn't")])
+}
+
+fn third() -> CorrectionPart {
+    Ok(vec![Correction::new(32..35, "were")])
+}
+
+/// One part each second.
+fn each_second(parts: impl IntoIterator<Item = CorrectionPart>) -> Vec<TimedPart> {
+    parts.into_iter().map(|part| (SECOND, part)).collect()
+}
+
+fn field(text: &str) -> FakeField {
+    let rect = |x, y, width, height| ScreenRect {
+        x,
+        y,
+        width,
+        height,
+    };
+    let bounds = rect(40.0, 300.0, 900.0, 40.0);
+    let mut field = FakeField::new(text);
+    field.geometry = Some(FieldGeometry {
+        bounds: Some(bounds),
+        visible_bounds: Some(bounds),
+        caret: None,
+        window: rect(0.0, 0.0, 1000.0, 600.0),
+        work_area: rect(0.0, 0.0, 1000.0, 600.0),
+    });
+    field
+}
+
+struct Ctl<'a> {
+    commands: &'a mpsc::UnboundedSender<Command>,
+    settle: &'a mut dyn FnMut(),
+    adapter: FakePlatformAdapter,
+    corrector: FakeCorrector,
+    clock: FakeClock,
+    surfaces: Arc<Mutex<Vec<SurfaceState>>>,
+}
+
+impl Ctl<'_> {
+    fn send(&mut self, command: Command) {
+        self.commands.unbounded_send(command).unwrap();
+        (self.settle)();
+    }
+
+    fn trigger(&mut self, trigger: Trigger) {
+        self.send(Command::Trigger(trigger));
+    }
+
+    /// Let the next part arrive.
+    fn next_part(&mut self) {
+        self.clock.advance(SECOND);
+        (self.settle)();
+    }
+
+    fn press(&mut self, key: CaughtKey) {
+        assert!(self.adapter.press_key(key), "{key:?} should be caught");
+        (self.settle)();
+    }
+
+    fn answer(&mut self, key: CaughtKey) {
+        let frame = self.card().frame;
+        self.send(Command::SurfaceDrawn(frame));
+        self.press(key);
+    }
+
+    fn text(&self) -> String {
+        self.adapter.field_text().unwrap()
+    }
+
+    fn last(&self) -> SurfaceState {
+        self.surfaces.lock().unwrap().last().unwrap().clone()
+    }
+
+    fn label(&self) -> String {
+        self.last().label().unwrap_or_default().into_owned()
+    }
+
+    fn card(&self) -> ReviewCard {
+        match self.last() {
+            SurfaceState::Review { card, .. } => card,
+            other => panic!("expected Review, got {other:?}"),
+        }
+    }
+}
+
+fn session(field: FakeField, parts: Vec<TimedPart>, script: impl FnOnce(&mut Ctl<'_>)) {
+    let clock = FakeClock::default();
+    let adapter = FakePlatformAdapter::new(field);
+    let corrector = FakeCorrector::in_parts(clock.clone(), parts);
+    let mut core = Core::new(adapter.clone(), corrector.clone(), clock.clone());
+    let (commands, inbox) = mpsc::unbounded();
+    let surfaces = Arc::new(Mutex::new(Vec::new()));
+    let log = surfaces.clone();
+    let mut run = pin!(core.run(inbox, move |surface| log.lock().unwrap().push(surface)));
+    let mut settle = || assert!(run.as_mut().now_or_never().is_none());
+    script(&mut Ctl {
+        commands: &commands,
+        settle: &mut settle,
+        adapter,
+        corrector,
+        clock,
+        surfaces,
+    });
+}
+
+#[test]
+fn a_fix_writes_each_sentence_when_it_is_done_and_one_undo_restores_all() {
+    session(
+        field(TEXT),
+        each_second([first(), second(), third()]),
+        |ctl| {
+            ctl.trigger(Trigger::Fix);
+            assert_eq!(ctl.text(), TEXT);
+            ctl.next_part();
+            assert_eq!(ctl.text(), "We were late. He dont mind. They was tired.");
+            assert!(matches!(ctl.last(), SurfaceState::Busy { .. }), "not done");
+            ctl.next_part();
+            ctl.next_part();
+            assert_eq!(ctl.text(), FIXED);
+            assert_eq!(ctl.label(), "3 fixed");
+
+            ctl.press(CaughtKey::Undo);
+            assert_eq!(ctl.text(), TEXT);
+            assert_eq!(ctl.adapter.replace_count(), 4, "three writes, one undo");
+        },
+    );
+}
+
+#[test]
+fn linked_corrections_in_one_part_land_in_one_write() {
+    let text = "I ate a aple. He dont mind.";
+    let pair = Ok(vec![
+        Correction::new(6..7, "an"),
+        Correction::new(8..12, "apple"),
+    ]);
+    session(field(text), each_second([pair, Ok(vec![])]), |ctl| {
+        ctl.trigger(Trigger::Fix);
+        ctl.next_part();
+        assert_eq!(ctl.text(), "I ate an apple. He dont mind.");
+        assert_eq!(ctl.adapter.replace_count(), 1);
+    });
+}
+
+#[test]
+fn a_selection_keeps_its_offsets_through_every_part() {
+    let mut selected = field(TEXT);
+    selected.selection = Some(13..TEXT.len());
+    let parts = each_second([
+        Ok(vec![Correction::new(3..7, "doesn't")]),
+        Ok(vec![Correction::new(19..22, "were")]),
+    ]);
+    session(selected, parts, |ctl| {
+        ctl.trigger(Trigger::Fix);
+        ctl.next_part();
+        ctl.next_part();
+        assert_eq!(ctl.text(), "We was late. He doesn't mind. They were tired.");
+        assert_eq!(ctl.corrector.requests()[0].text, &TEXT[13..]);
+        ctl.press(CaughtKey::Undo);
+        assert_eq!(ctl.text(), TEXT);
+    });
+}
+
+#[test]
+fn typing_during_the_run_stops_it_and_nothing_stale_is_written() {
+    session(
+        field(TEXT),
+        each_second([first(), second(), third()]),
+        |ctl| {
+            ctl.trigger(Trigger::Fix);
+            ctl.next_part();
+            let typed = "We were late. He dont mind. They was tired. Bye";
+            ctl.adapter.set_field_text(typed);
+            ctl.next_part();
+            assert_eq!(ctl.text(), typed);
+            assert_eq!(ctl.label(), "1 fixed · Stopped early");
+            assert!(ctl.corrector.requests()[0].cancelled, "the check went on");
+            // A late answer has nowhere to go.
+            ctl.next_part();
+            assert_eq!(ctl.text(), typed);
+            // The undo does not overwrite what the user typed either.
+            ctl.press(CaughtKey::Undo);
+            assert_eq!(ctl.text(), typed);
+            assert_eq!(ctl.label(), "Undo skipped. Text changed.");
+        },
+    );
+}
+
+#[test]
+fn typing_before_the_first_write_says_the_text_changed() {
+    session(field(TEXT), each_second([first(), second()]), |ctl| {
+        ctl.trigger(Trigger::Fix);
+        ctl.adapter.set_field_text("Something else.");
+        ctl.next_part();
+        assert_eq!(ctl.text(), "Something else.");
+        assert_eq!(ctl.label(), "Text changed. Press again.");
+    });
+}
+
+#[test]
+fn escape_stops_the_run_and_still_offers_the_undo() {
+    session(
+        field(TEXT),
+        each_second([first(), second(), third()]),
+        |ctl| {
+            ctl.trigger(Trigger::Fix);
+            ctl.next_part();
+            ctl.press(CaughtKey::Escape);
+            assert_eq!(ctl.label(), "1 fixed · Stopped early");
+            assert!(ctl.corrector.requests()[0].cancelled);
+            ctl.next_part();
+            assert_eq!(ctl.adapter.replace_count(), 1);
+            ctl.press(CaughtKey::Undo);
+            assert_eq!(ctl.text(), TEXT);
+        },
+    );
+}
+
+#[test]
+fn escape_before_the_first_write_changes_nothing() {
+    session(field(TEXT), each_second([Ok(vec![]), second()]), |ctl| {
+        ctl.trigger(Trigger::Fix);
+        ctl.next_part();
+        ctl.press(CaughtKey::Escape);
+        assert_eq!(ctl.last(), SurfaceState::Idle);
+        ctl.next_part();
+        assert_eq!(ctl.text(), TEXT);
+        assert!(ctl.corrector.requests()[0].cancelled);
+    });
+}
+
+#[test]
+fn losing_focus_after_a_write_stops_the_run() {
+    session(field(TEXT), each_second([first(), second()]), |ctl| {
+        ctl.trigger(Trigger::Fix);
+        ctl.next_part();
+        // An event from another object leaves the run alone.
+        ctl.adapter.signal_focus_change();
+        (ctl.settle)();
+        assert!(!ctl.corrector.requests()[0].cancelled);
+
+        ctl.adapter.set_focused_field(Some(field("Another field.")));
+        (ctl.settle)();
+        assert_eq!(ctl.last(), SurfaceState::Idle);
+        ctl.next_part();
+        assert_eq!(ctl.text(), "Another field.");
+        assert_eq!(ctl.adapter.replace_count(), 1);
+        assert!(ctl.corrector.requests()[0].cancelled);
+    });
+}
+
+#[test]
+fn focus_lost_without_an_event_is_caught_by_the_next_write() {
+    session(field(TEXT), each_second([first(), second()]), |ctl| {
+        ctl.trigger(Trigger::Fix);
+        ctl.next_part();
+        ctl.adapter.lose_focus_without_event();
+        ctl.next_part();
+        assert_eq!(ctl.adapter.replace_count(), 1);
+        assert!(ctl.corrector.requests()[0].cancelled);
+    });
+}
+
+#[test]
+fn a_new_trigger_cancels_the_rest_of_the_run() {
+    session(field(TEXT), each_second([first(), second()]), |ctl| {
+        ctl.trigger(Trigger::Fix);
+        ctl.next_part();
+        ctl.trigger(Trigger::Fix);
+        let requests = ctl.corrector.requests();
+        assert!(requests[0].cancelled);
+        assert_eq!(
+            requests[1].text,
+            "We were late. He dont mind. They was tired."
+        );
+    });
+}
+
+#[test]
+fn one_failed_sentence_of_three_keeps_the_other_two_and_says_so() {
+    let parts = each_second([first(), Err(CorrectionError::InvalidOutput), third()]);
+    session(field(TEXT), parts, |ctl| {
+        ctl.trigger(Trigger::Fix);
+        for _ in 0..3 {
+            ctl.next_part();
+        }
+        assert_eq!(ctl.text(), "We were late. He dont mind. They were tired.");
+        assert_eq!(ctl.label(), format!("2 fixed · {PARTIAL}"));
+        ctl.press(CaughtKey::Undo);
+        assert_eq!(ctl.text(), TEXT);
+    });
+}
+
+#[test]
+fn a_failed_sentence_is_never_reported_as_nothing_to_fix() {
+    let parts = each_second([Ok(vec![]), Err(CorrectionError::InvalidOutput), Ok(vec![])]);
+    for trigger in [Trigger::Fix, Trigger::Review] {
+        session(field(TEXT), parts.clone(), |ctl| {
+            ctl.trigger(trigger);
+            for _ in 0..3 {
+                ctl.next_part();
+            }
+            assert_eq!(ctl.label(), PARTIAL);
+        });
+    }
+    // Nothing could be checked at all: say why.
+    let parts = each_second([Err(CorrectionError::Unavailable)]);
+    for trigger in [Trigger::Fix, Trigger::Review] {
+        session(field(TEXT), parts.clone(), |ctl| {
+            ctl.trigger(trigger);
+            ctl.next_part();
+            assert!(matches!(
+                ctl.last(),
+                SurfaceState::Error {
+                    error: SurfaceError::Correction(CorrectionError::Unavailable),
+                    ..
+                }
+            ));
+        });
+    }
+}
+
+#[test]
+fn parts_in_reverse_order_never_write_to_the_wrong_place() {
+    session(field(TEXT), each_second([third(), first()]), |ctl| {
+        ctl.trigger(Trigger::Fix);
+        ctl.next_part();
+        ctl.next_part();
+        assert_eq!(ctl.text(), "We was late. He dont mind. They were tired.");
+        assert_eq!(ctl.label(), format!("1 fixed · {PARTIAL}"));
+    });
+    // Inside one part the order does not matter.
+    let both = Ok(vec![
+        Correction::new(32..35, "were"),
+        Correction::new(3..6, "were"),
+    ]);
+    session(field(TEXT), each_second([both]), |ctl| {
+        ctl.trigger(Trigger::Fix);
+        ctl.next_part();
+        assert_eq!(ctl.text(), "We were late. He dont mind. They were tired.");
+    });
+}
+
+#[test]
+fn a_run_that_takes_too_long_keeps_what_it_did() {
+    let parts = vec![(SECOND, first()), (60 * SECOND, second())];
+    session(field(TEXT), parts, |ctl| {
+        ctl.trigger(Trigger::Fix);
+        ctl.next_part();
+        ctl.clock.advance(30 * SECOND);
+        (ctl.settle)();
+        assert_eq!(ctl.label(), format!("1 fixed · {PARTIAL}"));
+        ctl.press(CaughtKey::Undo);
+        assert_eq!(ctl.text(), TEXT);
+    });
+}
+
+#[test]
+fn a_write_the_app_only_half_applied_ends_the_run() {
+    let both = Ok(vec![
+        Correction::new(3..6, "were"),
+        Correction::new(16..20, "doesn't"),
+    ]);
+    session(field(TEXT), each_second([both, third()]), |ctl| {
+        ctl.trigger(Trigger::Fix);
+        ctl.adapter.limit_next_replace(1);
+        ctl.next_part();
+        assert_eq!(ctl.label(), "1 fixed · Stopped early");
+        ctl.next_part();
+        assert_eq!(ctl.adapter.replace_count(), 1);
+        ctl.press(CaughtKey::Undo);
+        assert_eq!(ctl.text(), TEXT);
+    });
+}
+
+#[test]
+fn review_shows_the_first_card_while_the_rest_is_checked() {
+    session(
+        field(TEXT),
+        each_second([first(), second(), third()]),
+        |ctl| {
+            ctl.trigger(Trigger::Review);
+            assert!(matches!(ctl.last(), SurfaceState::Busy { .. }));
+            ctl.next_part();
+            let card = ctl.card();
+            assert_eq!((card.index, card.total), (0, 1));
+            assert_eq!((card.from.as_str(), card.to.as_str()), ("was", "were"));
+
+            // The count grows on the same card, so a key or click still answers it.
+            ctl.send(Command::SurfaceDrawn(card.frame));
+            ctl.next_part();
+            assert_eq!((ctl.card().index, ctl.card().total), (0, 2));
+            assert_eq!(ctl.card().frame, card.frame);
+            ctl.press(CaughtKey::Enter);
+            assert_eq!(ctl.text(), "We were late. He dont mind. They was tired.");
+
+            ctl.next_part();
+            assert_eq!((ctl.card().index, ctl.card().total), (1, 3));
+            ctl.answer(CaughtKey::ShiftEnter);
+            ctl.answer(CaughtKey::Enter);
+            assert_eq!(ctl.text(), "We were late. He dont mind. They were tired.");
+            assert_eq!(ctl.label(), "2 fixed · 1 skipped");
+            ctl.press(CaughtKey::Undo);
+            assert_eq!(ctl.text(), TEXT);
+        },
+    );
+}
+
+#[test]
+fn an_answer_faster_than_the_model_waits_for_the_next_step() {
+    session(
+        field(TEXT),
+        each_second([first(), Ok(vec![]), third()]),
+        |ctl| {
+            ctl.trigger(Trigger::Review);
+            ctl.next_part();
+            ctl.answer(CaughtKey::Enter);
+            assert!(matches!(ctl.last(), SurfaceState::Busy { .. }));
+            let (keys, _) = ctl.adapter.key_lease().unwrap();
+            assert_eq!(keys, [CaughtKey::Escape], "Enter belongs to the app");
+
+            ctl.next_part();
+            assert!(matches!(ctl.last(), SurfaceState::Busy { .. }));
+            ctl.next_part();
+            assert_eq!((ctl.card().index, ctl.card().total), (1, 2));
+            ctl.answer(CaughtKey::Enter);
+            assert_eq!(ctl.label(), "2 fixed");
+            ctl.press(CaughtKey::Undo);
+            assert_eq!(ctl.text(), TEXT);
+        },
+    );
+}
+
+#[test]
+fn review_ends_with_its_result_when_the_rest_is_clean_or_failed() {
+    for (rest, label) in [
+        (Ok(vec![]), "1 fixed".to_owned()),
+        (
+            Err(CorrectionError::InvalidOutput),
+            format!("1 fixed · {PARTIAL}"),
+        ),
+    ] {
+        // Answered before the check ended.
+        session(field(TEXT), each_second([first(), rest.clone()]), |ctl| {
+            ctl.trigger(Trigger::Review);
+            ctl.next_part();
+            ctl.answer(CaughtKey::Enter);
+            ctl.next_part();
+            assert_eq!(ctl.label(), label);
+        });
+        // Answered after it.
+        session(field(TEXT), each_second([first(), rest]), |ctl| {
+            ctl.trigger(Trigger::Review);
+            ctl.next_part();
+            ctl.next_part();
+            ctl.answer(CaughtKey::Enter);
+            assert_eq!(ctl.label(), label);
+        });
+    }
+}
+
+#[test]
+fn escape_closes_a_review_that_waits_and_keeps_what_was_accepted() {
+    session(field(TEXT), each_second([first(), second()]), |ctl| {
+        ctl.trigger(Trigger::Review);
+        ctl.next_part();
+        ctl.answer(CaughtKey::Enter);
+        ctl.press(CaughtKey::Escape);
+        assert_eq!(ctl.last(), SurfaceState::Idle);
+        assert!(ctl.corrector.requests()[0].cancelled);
+        ctl.next_part();
+        assert_eq!(ctl.text(), "We were late. He dont mind. They was tired.");
+    });
+}
+
+#[test]
+fn without_key_catching_a_press_between_cards_starts_no_fix() {
+    let mut no_catch = field(TEXT);
+    no_catch.can_catch_keys = false;
+    session(no_catch, each_second([first(), second()]), |ctl| {
+        ctl.trigger(Trigger::Review);
+        ctl.next_part();
+        let frame = ctl.card().frame;
+        ctl.send(Command::SurfaceDrawn(frame));
+        ctl.trigger(Trigger::Fix);
+        assert!(matches!(ctl.last(), SurfaceState::Busy { .. }));
+        // A double press: the next card is not there yet.
+        ctl.trigger(Trigger::Fix);
+        assert_eq!(ctl.corrector.requests().len(), 1);
+        ctl.next_part();
+        assert_eq!((ctl.card().index, ctl.card().total), (1, 2));
+        assert_eq!(ctl.text(), "We were late. He dont mind. They was tired.");
+    });
+}
+
+#[test]
+fn always_on_counts_every_part_and_a_failed_one_hides_no_others() {
+    let parts = each_second([first(), Err(CorrectionError::InvalidOutput), third()]);
+    session(field(TEXT), parts, |ctl| {
+        ctl.send(Command::ConfigChanged(
+            Config::default().with_always_on(true),
+        ));
+        ctl.adapter.signal_focus_change();
+        (ctl.settle)();
+        for _ in 0..5 {
+            ctl.next_part();
+        }
+        assert!(
+            matches!(ctl.last(), SurfaceState::ToFix { count: 2, .. }),
+            "{:?}",
+            ctl.last()
+        );
+        assert_eq!(ctl.adapter.replace_count(), 0);
+        let notices = ctl.surfaces.lock().unwrap().len();
+        assert_eq!(notices, 1, "one capsule, once the count is final");
+    });
+}

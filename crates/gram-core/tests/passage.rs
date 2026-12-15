@@ -1,0 +1,187 @@
+//! Checking a passage with an LLM one sentence at a time.
+
+use std::{collections::HashSet, sync::Arc};
+
+use gram_core::{Correction, CorrectionError, Passage};
+
+fn passage(text: &str, dictionary: &[&str]) -> Passage {
+    let words: HashSet<String> = dictionary.iter().map(|word| (*word).to_owned()).collect();
+    Passage::new(text.to_owned(), Arc::new(words))
+}
+
+fn apply(text: &str, mut edits: Vec<Correction>) -> String {
+    edits.sort_by_key(|edit| edit.range.start);
+    let mut out = text.to_owned();
+    for edit in edits.into_iter().rev() {
+        out.replace_range(edit.range, &edit.replacement);
+    }
+    out
+}
+
+/// Ask about every sentence. `model` gets what would be sent and answers it.
+fn run(
+    text: &str,
+    dictionary: &[&str],
+    mut model: impl FnMut(&str) -> String,
+) -> (Vec<String>, Vec<Result<Vec<Correction>, CorrectionError>>) {
+    let mut passage = passage(text, dictionary);
+    let (mut sent, mut answers) = (Vec::new(), Vec::new());
+    while let Some(request) = passage.next_request() {
+        let output = model(&request.input);
+        answers.push(passage.answer(&request, &output));
+        sent.push(request.input);
+    }
+    (sent, answers)
+}
+
+fn fixed(text: &str, dictionary: &[&str], model: impl FnMut(&str) -> String) -> String {
+    let (_, answers) = run(text, dictionary, model);
+    apply(text, answers.into_iter().flat_map(Result::unwrap).collect())
+}
+
+#[test]
+fn each_sentence_is_sent_after_the_two_corrected_ones_before_it() {
+    let (sent, answers) = run(
+        "I seen it yesterday. I buy some bread. It are good. We eats it.",
+        &[],
+        |input| {
+            input
+                .replace("seen", "saw")
+                .replace("buy", "bought")
+                .replace("It are", "It was")
+                .replace("We eats", "We ate")
+        },
+    );
+    assert_eq!(
+        sent,
+        [
+            "I seen it yesterday.",
+            "I saw it yesterday. I buy some bread.",
+            "I saw it yesterday. I bought some bread. It are good.",
+            "I bought some bread. It was good. We eats it.",
+        ]
+    );
+    assert_eq!(
+        answers,
+        [
+            Ok(vec![Correction::new(2..6, "saw")]),
+            Ok(vec![Correction::new(23..26, "bought")]),
+            Ok(vec![Correction::new(42..45, "was")]),
+            Ok(vec![Correction::new(55..59, "ate")]),
+        ]
+    );
+}
+
+#[test]
+fn a_change_to_the_context_is_not_a_correction() {
+    // The model rewrites the sentence it was only shown.
+    let text = "The old pump is loud. It dont stop at night.";
+    let mut asked = 0;
+    let out = fixed(text, &[], |input| {
+        asked += 1;
+        if asked == 1 {
+            input.to_owned()
+        } else {
+            "The old pumps are loud. It doesn't stop at night.".to_owned()
+        }
+    });
+    assert_eq!(out, "The old pump is loud. It doesn't stop at night.");
+}
+
+#[test]
+fn a_failed_sentence_leaves_the_others_and_is_context_as_written() {
+    let text = "We was early today. He dont mind it. They was late again.";
+    let (sent, answers) = run(text, &[], |input| {
+        if input.ends_with("mind it.") {
+            return "I'm sorry, I cannot help with that request at all.".to_owned();
+        }
+        input
+            .replace("We was", "We were")
+            .replace("They was", "They were")
+    });
+    assert_eq!(answers[1], Err(CorrectionError::InvalidOutput));
+    assert_eq!(
+        sent[2],
+        "We were early today. He dont mind it. They was late again."
+    );
+    let edits = answers
+        .into_iter()
+        .filter_map(Result::ok)
+        .flatten()
+        .collect();
+    assert_eq!(
+        apply(text, edits),
+        "We were early today. He dont mind it. They were late again."
+    );
+}
+
+#[test]
+fn protected_text_across_a_sentence_border_is_one_piece_and_stays() {
+    for text in [
+        "Run `stop teh server. Then strat it` before lunch today.",
+        "```\nstop teh server.\nThen strat it.\n```\nIt dont work for me.",
+        "Read [teh notes. They is short](https://example.com/teh) before lunch.",
+        "Please **stop teh server. Then strat it** before lunch today.",
+    ] {
+        let out = fixed(text, &[], |input| {
+            input
+                .replace("teh", "the")
+                .replace("strat", "start")
+                .replace("They is", "They are")
+        });
+        assert_eq!(out, text, "Protected text changed");
+    }
+    let (sent, _) = run(
+        "Run `stop teh server. Then strat it` before lunch today.",
+        &[],
+        str::to_owned,
+    );
+    assert_eq!(sent.len(), 1);
+}
+
+#[test]
+fn the_whole_passage_decides_what_is_protected() {
+    // The chat line starts in the first sentence, so the last one keeps its lower case too.
+    let text = "lol that was so fun. we left very late. i think so too";
+    let out = fixed(text, &[], |input| input.replace("i think", "I think"));
+    assert_eq!(out, text);
+
+    let text = "We use Gramword at work. I opened gramword yesterday.";
+    let out = fixed(text, &["gramword"], |input| {
+        input.replace("gramword", "grammar word")
+    });
+    assert_eq!(out, text);
+}
+
+#[test]
+fn context_that_is_too_long_is_not_sent_again() {
+    let long = format!("We {}walked home.", "very ".repeat(150));
+    let text = format!("{long} It dont rain now. We go out.");
+    let (sent, _) = run(&text, &[], str::to_owned);
+    assert_eq!(
+        sent,
+        [
+            long.as_str(),
+            "It dont rain now.",
+            "It dont rain now. We go out."
+        ]
+    );
+}
+
+#[test]
+fn text_without_words_is_not_sent() {
+    let (sent, _) = run("2024\n\n---\n\n12.50", &[], str::to_owned);
+    assert!(sent.is_empty(), "{sent:?}");
+}
+
+#[test]
+fn abbreviations_lists_and_line_endings_keep_their_ranges() {
+    let text = "Dr. Mensah are here at 9 a.m. today.\r\n\r\nPlan for today:\r\n1. Call teh plumber.\r\n2. Buy teh tap.\r\n";
+    let out = fixed(text, &[], |input| {
+        input.replace("teh", "the").replace("are here", "is here")
+    });
+    assert_eq!(
+        out,
+        text.replace("teh", "the").replace("are here", "is here")
+    );
+}
