@@ -196,8 +196,10 @@ The first Correction can come from a later sentence. The timer stops when
 the engine returns an edit, before the desktop shows it. For eight sentences
 with a cold model, the median first Correction on the sentence path took
 3.01 s on GPU and 3.07 s on CPU (two runs each). The warm target excludes
-model startup. The eight-sentence completion medians exceed the five-second
-client reply timeout. Test `gram trigger fix` end to end before release.
+model startup. With a warm model, the median time to finish eight sentences
+was 6.54 s on GPU and 7.04 s on CPU. `gram trigger fix` waits up to 35 seconds
+for the final reply, including five seconds beyond the 30-second run deadline.
+Test `gram trigger fix` end to end before release.
 
 On the human-written development split, the sentence path fixed 53 of 155
 items exactly and changed 5 of 150 clean controls. On the neighbour fixtures,

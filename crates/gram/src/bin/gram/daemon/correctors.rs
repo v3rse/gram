@@ -272,7 +272,7 @@ impl RoutedCorrector {
     }
 
     /// One request to the local model for each sentence, in order, and one part for each answer.
-    /// A sentence that was asked about before, after the same sentence, comes from the cache.
+    /// A cache hit requires the full request text, including up to two prior corrected sentences.
     fn by_sentence(
         &self,
         config: config::ValidatedConfig,
