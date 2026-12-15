@@ -109,7 +109,7 @@ Protected literals):
 
 - [Hex on-device models (#104)](hex-correction-spike.md) tests a typing-model guard on Fast and documents why the cleanup tagger does not fit Correction.
 - [Context re-ranking (#106)](context-correction-spike.md) let a word-pair model or the Hex typing model choose among candidate words by the words around them. The gain on `dev` did not hold on `sealed`, so neither was built.
-- [Holding back model edits (#197)](held-back-edits.md) tested four rules that stop the local model's unwanted edits. Two of them are built for `local_llm` (#203): punctuation and casual words stay as typed. With Gemma 4 E2B on `dev`, they cut the extra edits from 120 to 47 and kept all 151 wanted word edits. The `local_llm` results elsewhere on this page are from before these rules.
+- [Holding back model edits (#197)](held-back-edits.md) tested four rules that stop the local model's unwanted edits. Two of them are built for `local_llm` (#203): punctuation and casual words stay as typed. With Gemma 4 E2B on `dev`, they cut the extra edits from 120 to 46 and kept all 151 wanted word edits. The `local_llm` results elsewhere on this page are from before these rules.
 
 ## Local server speculation
 

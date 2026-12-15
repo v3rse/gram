@@ -153,6 +153,18 @@ fn fixes_a_word_whose_full_stop_or_quote_changes_too() {
             "He said don't go now.",
             "He said 'don't go' now.",
         ),
+        // A quote that is closed has no say in the next sentence.
+        (
+            "She said 'go' earlier. The dogs toys broke.",
+            "She said go earlier. The dogs' toys broke.",
+            "She said 'go' earlier. The dogs' toys broke.",
+        ),
+        // The missing space is a slip, the mark is not.
+        (
+            "Wait!What happened?",
+            "Wait. What happened?",
+            "Wait! What happened?",
+        ),
     ]);
 }
 
@@ -186,6 +198,11 @@ fn a_held_back_full_stop_leaves_no_capital_behind() {
         ("all good thanks", "all good. Thanks"),
         ("It was dark. But warm.", "It was dark, but warm."),
         ("We left. It rained.", "We left because it rained."),
+        // `she` needs the full stop that gram leaves out.
+        (
+            "Call my sister, who knows the code.",
+            "Call my sister. She knows the code.",
+        ),
         // A capital that takes more than one letter back.
         ("hava güzel iş var", "hava güzel. İş var"),
         ("hava güzel ısparta", "hava güzel. Isparta"),
@@ -275,6 +292,11 @@ fn keeps_a_casual_word_the_writer_chose() {
         ),
         ("You gotta try the soup.", "You have to try the soup."),
         ("The film was kinda long.", "The film was rather long."),
+        // `I'm` came with `worried`.
+        (
+            "I kinda worry about losing my keys.",
+            "I'm a little worried about losing my keys.",
+        ),
     ]);
     check(&[(
         "i dont wanna recieve the prize",
@@ -314,25 +336,29 @@ fn works_on_other_languages() {
 #[test]
 fn counts_each_held_back_edit_with_its_reason() {
     use HoldReason::{CasualWord, Punctuation};
-    let text = "we're gonna leave, its late";
-    let edits =
-        diff_llm_corrections(text, "We're going to leave. It's late.", &HashSet::new()).unwrap();
-    let sorted = hold_back_unwanted(text, edits);
-    assert_eq!(apply(text, &sorted.apply), "We're gonna leave, it's late");
-    let held: Vec<_> = sorted
-        .held_back
-        .iter()
-        .map(|(reason, edit)| (*reason, edit.replacement.as_str()))
-        .collect();
+    let held = |text: &str, model: &str| -> Vec<_> {
+        let edits = diff_llm_corrections(text, model, &HashSet::new()).unwrap();
+        let held = hold_back_unwanted(text, edits).held_back.into_iter();
+        held.map(|(reason, edit)| (reason, edit.replacement))
+            .collect()
+    };
     assert_eq!(
-        held,
+        held(
+            "we're gonna leave, its late",
+            "We're going to leave. It's late."
+        ),
         [
-            (CasualWord, "going to"),
-            (Punctuation, ". "),
-            (Punctuation, ".")
+            (CasualWord, "going to".to_owned()),
+            (Punctuation, ". ".to_owned()),
+            (Punctuation, ".".to_owned()),
         ]
     );
-    assert_eq!(hold_back_unwanted(text, Vec::new()), Default::default());
+    // Also a comma that is left out of an edit which goes through.
+    assert_eq!(
+        held("it rained we left", "it rained, so we left"),
+        [(Punctuation, ",".to_owned())]
+    );
+    assert_eq!(hold_back_unwanted("fine", Vec::new()), Default::default());
 }
 
 #[test]

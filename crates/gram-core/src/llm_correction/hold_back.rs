@@ -37,6 +37,9 @@ static NO_MARK: LazyLock<Regex> = LazyLock::new(|| {
 /// From here on, a changed word is the same word spelled or inflected another way.
 const RESPELLING_SIMILARITY: f64 = 0.6;
 
+/// Below this, two words have nothing to do with each other.
+const UNRELATED_SIMILARITY: f64 = 0.5;
+
 /// Marks that never start a sentence, so a capital after one has another cause.
 const INSIDE_A_SENTENCE: [char; 7] = [',', '、', '،', '，', '-', '–', '—'];
 
@@ -85,6 +88,10 @@ pub fn hold_back_unwanted(original: &str, mut edits: Vec<Correction>) -> SortedC
                 let held = Correction::new(part.range.clone(), part.new.as_str());
                 sorted.held_back.push((reason, held));
             }
+            let left_out = part.left_out.clone();
+            sorted
+                .held_back
+                .extend(left_out.map(|marks| (HoldReason::Punctuation, marks)));
         }
         if parts.iter().any(|part| part.held.is_some() || part.trimmed) {
             sorted.apply.extend(join(original, &parts));
@@ -131,8 +138,10 @@ struct Piece {
     /// Which of the [`clusters`] it is a part of.
     cluster: usize,
     held: Option<HoldReason>,
-    /// `new` lost a comma or a capital that the model wrote.
+    /// `new` is no longer what the model wrote: a capital or a mark went back.
     trimmed: bool,
+    /// The marks that went back, to count them.
+    left_out: Option<Correction>,
 }
 
 impl Piece {
@@ -154,6 +163,12 @@ impl Piece {
         self.old_words.len() == 1
             && self.new_words.len() == 1
             && !is_respelling(&self.old_words, &self.new_words)
+    }
+
+    /// Not a typo, and not a short form such as `u` for `you`.
+    fn is_unrelated_word(&self) -> bool {
+        let (old, new) = (self.old_words.concat(), self.new_words.concat());
+        char_similarity(&old, &new) < UNRELATED_SIMILARITY && !is_short_for(&old, &new)
     }
 
     /// The same letters, with or without a capital or an apostrophe.
@@ -184,6 +199,25 @@ impl Piece {
         inside(old) != inside(&self.new) && !is_contraction
     }
 
+    /// Writes `new` instead of what the model wrote, which has other marks.
+    fn leave_out_marks(&mut self, new: String) {
+        let model = std::mem::replace(&mut self.new, new);
+        self.left_out = Some(Correction::new(self.range.clone(), raw_marks(&model)));
+        self.trimmed = true;
+    }
+
+    /// The writer's own mark with the space that the model put behind another one: `Wait!What` to
+    /// `Wait. What` is a missing space too.
+    fn with_missing_space(&self, original: &str) -> Option<String> {
+        let old = self.old(original);
+        let space = &self.new[self.new.trim_end().len()..];
+        // Several marks, as in `wait...what`, are a matter of style.
+        (matches!(old, "," | ";" | ":" | "." | "!" | "?")
+            && !space.is_empty()
+            && original[self.range.end..].starts_with(char::is_alphanumeric))
+        .then(|| format!("{old}{space}"))
+    }
+
     /// Added words without the comma that the model put in front of them, if that is the only
     /// mark that came along: `, and` becomes ` and`.
     fn without_comma(&self, original: &str) -> Option<String> {
@@ -209,17 +243,20 @@ fn hold_punctuation_and_casual_words(original: &str, pieces: &mut [Piece]) {
             continue;
         }
         if !piece.is_word() {
-            piece.held = match apostrophe_change(original, piece) {
+            let is_word_fix = match apostrophe_change(original, piece) {
                 // The second half of a pair of quotes goes the way of the first.
                 Some(at_word_end) => {
-                    let is_word_fix = at_word_end && !in_quote;
-                    in_quote = !at_word_end;
-                    (!is_word_fix).then_some(HoldReason::Punctuation)
+                    let closes_quote = std::mem::replace(&mut in_quote, !at_word_end);
+                    at_word_end && !closes_quote && !is_in_quote(original, piece)
                 }
-                None => {
-                    (raw_marks(old) != raw_marks(&piece.new)).then_some(HoldReason::Punctuation)
-                }
+                None => raw_marks(old) == raw_marks(&piece.new),
             };
+            if !is_word_fix {
+                match piece.with_missing_space(original) {
+                    Some(marks) => piece.leave_out_marks(marks),
+                    None => piece.held = Some(HoldReason::Punctuation),
+                }
+            }
             continue;
         }
         // `i.e.` is the spelling of `ie`, but `US` for `U.S.` is a matter of style. So are the two
@@ -233,7 +270,7 @@ fn hold_punctuation_and_casual_words(original: &str, pieces: &mut [Piece]) {
             piece.held = Some(HoldReason::Punctuation);
         } else if piece.changes_marks_between_words(original) {
             match piece.without_comma(original) {
-                Some(words) => (piece.new, piece.trimmed) = (words, true),
+                Some(words) => piece.leave_out_marks(words),
                 None => piece.held = Some(HoldReason::Punctuation),
             }
         }
@@ -241,26 +278,33 @@ fn hold_punctuation_and_casual_words(original: &str, pieces: &mut [Piece]) {
 }
 
 /// If this text between words gains or loses one apostrophe and nothing else, whether that
-/// apostrophe stands at the end of a word (`players' shirts`) and does not close a quote.
+/// apostrophe stands at the end of a word (`players' shirts`).
 fn apostrophe_change(original: &str, piece: &Piece) -> Option<bool> {
     let (old, new) = (marks(piece.old(original)), marks(&piece.new));
     let count = |text: &str| text.matches('\'').count();
     if count(&old).abs_diff(count(&new)) != 1 || old.replace('\'', "") != new.replace('\'', "") {
         return None;
     }
-    let before = &original[..piece.range.start];
-    let (with_it, ends_quote) = if old.len() > new.len() {
-        let line = before.rsplit('\n').next().unwrap_or(before);
-        let mut words = line.split_whitespace();
-        (
-            piece.old(original),
-            words.any(|word| word.starts_with(APOSTROPHES)),
-        )
+    let with_it = if old.len() > new.len() {
+        piece.old(original)
     } else {
-        (piece.new.as_str(), false)
+        &piece.new
     };
-    let after_a_word = before.ends_with(char::is_alphanumeric);
-    Some(after_a_word && with_it.starts_with(APOSTROPHES) && !ends_quote)
+    let after_a_word = original[..piece.range.start].ends_with(char::is_alphanumeric);
+    Some(after_a_word && with_it.starts_with(APOSTROPHES))
+}
+
+/// Whether the model removed an apostrophe that closes a quote which the line opened before it.
+fn is_in_quote(original: &str, piece: &Piece) -> bool {
+    let before = &original[..piece.range.start];
+    let line = before.rsplit('\n').next().unwrap_or(before);
+    let words = || line.split_whitespace();
+    let opened = words().filter(|word| word.starts_with(APOSTROPHES)).count();
+    let closed = words()
+        .map(|word| word.trim_end_matches(['.', ',', '!', '?', ';', ':', ')']))
+        .filter(|word| word.ends_with(APOSTROPHES))
+        .count();
+    marks(piece.old(original)).contains('\'') && opened > closed
 }
 
 /// Whether `short` is `long` with letters left out.
@@ -279,10 +323,10 @@ fn has_more_on_line(original: &str, at: usize) -> bool {
 
 /// Holds back words that depend on punctuation which was held back beside them.
 fn hold_words_tied_to_punctuation(original: &str, pieces: &mut [Piece]) {
-    let hold = |piece: &mut Piece| {
+    let hold = |piece: &mut Piece, reason: HoldReason| {
         let changes = piece.held.is_none() && piece.old(original) != piece.new;
         if changes {
-            piece.held = Some(HoldReason::Punctuation);
+            piece.held = Some(reason);
         }
         changes
     };
@@ -309,7 +353,7 @@ fn hold_words_tied_to_punctuation(original: &str, pieces: &mut [Piece]) {
             {
                 // Only the mark goes, so it belongs to the word: `approx. ten` to
                 // `approximately ten`.
-                hold(a);
+                hold(a, HoldReason::Punctuation);
             }
         }
         // And `'til` to `until`, but not the first word in quotes.
@@ -319,7 +363,7 @@ fn hold_words_tied_to_punctuation(original: &str, pieces: &mut [Piece]) {
             && b.is_word()
             && b.new_words.concat().ends_with(&b.old_words.concat())
         {
-            hold(b);
+            hold(b, HoldReason::Punctuation);
         }
     }
     // A word that stays out or stays in can take others with it.
@@ -329,9 +373,16 @@ fn hold_words_tied_to_punctuation(original: &str, pieces: &mut [Piece]) {
     let mut waiting: Vec<usize> = (0..words.len()).collect();
     while let Some(at) = waiting.pop() {
         let piece = &pieces[words[at]];
-        if piece.held != Some(HoldReason::Punctuation) || !piece.adds_or_drops_words() {
-            continue;
-        }
+        let reason = match piece.held {
+            Some(HoldReason::Punctuation) if piece.adds_or_drops_words() => HoldReason::Punctuation,
+            // From `I kinda worry` to `I'm rather worried`: `I'm` came with `worried`.
+            Some(HoldReason::CasualWord)
+                if !piece.old_words.iter().all(|word| english::is_casual(word)) =>
+            {
+                HoldReason::CasualWord
+            }
+            _ => continue,
+        };
         // From `can not, go` to `can't go`: if `not` stays, so does `can`. `cant` to `can't` is
         // right with or without it.
         let beside = [at.checked_sub(1), Some(at + 1)]
@@ -349,7 +400,7 @@ fn hold_words_tied_to_punctuation(original: &str, pieces: &mut [Piece]) {
             piece.has_a_word_moved_to(other) || other.has_a_word_moved_to(piece)
         });
         for other in beside.chain(moved).collect::<Vec<_>>() {
-            if hold(&mut pieces[words[other]]) {
+            if hold(&mut pieces[words[other]], reason) {
                 waiting.push(other);
             }
         }
@@ -359,15 +410,26 @@ fn hold_words_tied_to_punctuation(original: &str, pieces: &mut [Piece]) {
 /// After a held-back full stop, the next word keeps its first letter as written, so `fine thanks`
 /// never becomes `fine Thanks`.
 fn keep_first_letters(original: &str, pieces: &mut [Piece]) {
+    // Where the held-back marks end, and whether they end a sentence in one version only.
     let mut held_until = None;
     for piece in pieces {
-        let follows = held_until.is_some_and(|end| {
+        let follows = held_until.filter(|&(end, _)| {
             // A new line can start with a capital without a full stop before it.
             !original[end..piece.range.start].contains(|c: char| c.is_alphanumeric() || c == '\n')
         });
-        if follows && piece.held.is_none() && piece.is_word() {
+        if let Some((_, moves_end)) = follows
+            && piece.held.is_none()
+            && piece.is_word()
+        {
             if piece.new_words.is_empty() {
-                held_until = Some(piece.range.end);
+                held_until = Some((piece.range.end, moves_end));
+                continue;
+            }
+            if moves_end && piece.is_one_word_for_another() && piece.is_unrelated_word() {
+                // From `my sister, who knows` to `my sister. She knows`: without the full stop,
+                // `she` does not fit.
+                piece.held = Some(HoldReason::Punctuation);
+                held_until = None;
                 continue;
             }
             match in_the_writers_case(piece.old(original), &piece.new) {
@@ -378,10 +440,19 @@ fn keep_first_letters(original: &str, pieces: &mut [Piece]) {
                 None => piece.held = Some(HoldReason::Punctuation),
             }
         }
-        if piece.held == Some(HoldReason::Punctuation)
-            && moves_sentence_start(piece.old(original), &piece.new)
+        let old = piece.old(original);
+        // What the model wrote here, if gram writes something else.
+        let model = match (&piece.held, &piece.left_out) {
+            (Some(HoldReason::Punctuation), _) => Some(piece.new.as_str()),
+            (None, Some(marks)) if !piece.is_word() => Some(marks.replacement.as_str()),
+            _ => None,
+        };
+        if let Some(model) = model
+            && moves_sentence_start(old, model)
         {
-            held_until = Some(piece.range.start + piece.old(original).trim_end().len());
+            let ends = |text: &str| marks(text).contains(['.', '!', '?', ';', '。', '！', '？']);
+            let end = piece.range.start + old.trim_end().len();
+            held_until = Some((end, ends(old) != ends(model)));
         } else if piece.is_word() {
             held_until = None;
         }
@@ -474,6 +545,7 @@ fn split(original: &str, edit: &Correction, index: usize) -> Vec<Piece> {
                 cluster: index,
                 held: None,
                 trimmed: false,
+                left_out: None,
             });
             at = to;
         }

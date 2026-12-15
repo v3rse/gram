@@ -272,14 +272,14 @@ async fn external_correction_benchmark() {
         let start = Instant::now();
         let input = &row.item.input;
         let mut edits = harness.corrector.correct(input).try_collect().await;
+        let model_edits = harness.local_engine.then(|| edits.clone());
+        let mut held = Vec::new();
         if harness.local_engine {
-            let (output, was_rejected) = apply(input, edits.clone());
-            unfiltered.record(row, &output, was_rejected);
-            let sorted = edits.map(|edits| hold_back_unwanted(input, edits));
-            for (reason, _) in sorted.iter().flat_map(|sorted| &sorted.held_back) {
-                *held_back.entry(*reason).or_default() += 1;
-            }
-            edits = sorted.map(|sorted| sorted.apply);
+            edits = edits.map(|edits| {
+                let sorted = hold_back_unwanted(input, edits);
+                held = sorted.held_back;
+                sorted.apply
+            });
         }
         let (output, was_rejected) = apply(input, edits);
         let ms = start.elapsed().as_secs_f64() * 1_000.0;
@@ -289,6 +289,13 @@ async fn external_correction_benchmark() {
             warm_ms.push(ms);
         }
         report.record(row, &output, was_rejected);
+        if let Some(edits) = model_edits {
+            let (output, was_rejected) = apply(input, edits);
+            unfiltered.record(row, &output, was_rejected);
+        }
+        for (reason, _) in held {
+            *held_back.entry(reason).or_default() += 1;
+        }
     }
     let label = format!(
         "{} ({}) external corpus, {} items, sha256={sha256}",

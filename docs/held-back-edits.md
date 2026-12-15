@@ -26,22 +26,27 @@ and the full stop is not added.
 Some words change only together with the punctuation beside them:
 
 - **A capital after a held-back full stop** goes back to what the writer typed. `fine thanks` does
-  not become `fine Thanks`. `I`, `NASA` and the start of a new line keep their capital.
+  not become `fine Thanks`. `I`, `NASA` and the start of a new line keep their capital. If the next
+  word becomes another word, it stays too. From `my sister, who knows` to `my sister. She knows`,
+  nothing changes.
 - **An added or dropped word that changes the punctuation around it** is held back with it. `it broke,
   send help` does not become `it broke. Please send help`, and `we met John` does not become
   `we met Then John`. There is one exception. If the only new mark is a comma before the added word,
   gram adds the word without the comma.
+- **A missing space** is added behind the writer's own mark. `Wait!What` becomes `Wait! What`, also if
+  the model wrote `Wait. What`.
 - **A changed word beside such a word**, or the other end of a word that moved, is held back too. If gram
   keeps the `not` in `can not, go`, it must also keep the `can`. A missing apostrophe (`cant`) is still
-  fixed.
+  fixed. In the same way, `I kinda worry` does not become `I'm kinda worry`.
 - **A short form keeps its mark.** `approx. ten` does not become `approximately. ten`.
 
 Rule 1 has no word list and works for any language. Rule 2 needs the list of English words in
 `crates/gram-core/src/llm_correction/hold_back/english.rs`. The same file says that `I` is always a
 capital.
 
-`hold_back_unwanted` returns each held-back edit with its reason. gram does not show them or offer
-them in Review yet. The benchmark counts them.
+`hold_back_unwanted` returns each held-back edit with its reason, also a mark that is left out of an
+edit which goes through. A capital that goes back is not counted on its own. gram does not show
+held-back edits or offer them in Review yet. The benchmark counts them.
 
 ## Results
 
@@ -57,24 +62,25 @@ only the rules differ.
 | Wrong items | 68 | 37 | 39 | 25 |
 | Wanted word edits found | 151 | 151 | 101 | 100 |
 | Wanted punctuation edits found | 9 | 2 | 3 | 0 |
-| Extra word edits | 49 | 47 | 46 | 44 |
+| Extra word edits | 49 | 46 | 46 | 44 |
 | Extra punctuation edits | 71 | 0 | 25 | 0 |
 | Clean controls changed | 15 | 3 | 5 | 2 |
 | Apostrophe fixes | 21 | 21 | 10 | 10 |
-| Edits held back (rule 1, rule 2) | | 84, 3 | | 33, 0 |
+| Edits held back (rule 1, rule 2) | | 86, 3 | | 34, 0 |
 
 | | Exact, open (90) | Exact, non-commercial (65) | Extra, open | Extra, non-commercial |
 | --- | ---: | ---: | ---: | ---: |
-| Gemma 4 E2B | 32 to 54 | 21 to 21 | 90 to 24 | 30 to 23 |
+| Gemma 4 E2B | 32 to 54 | 21 to 21 | 90 to 23 | 30 to 23 |
 | Qwen3.5-0.8B | 35 to 42 | 17 to 17 | 58 to 35 | 13 to 9 |
 
 - **The price is punctuation.** Gemma finds 9 wanted punctuation edits and gram now applies 2. Both
   are the dots of an abbreviation.
 - **Qwen loses one wanted word edit in the count only.** With less changed in that sentence, another
   reference became the closest one.
-- **A few numbers differ from the same two rules in the experiment.** Gemma has 47 extra edits instead
+- **A few numbers differ from the same two rules in the experiment.** Gemma has 46 extra edits instead
   of 48, and 37 wrong items instead of 38. The experiment let a punctuation edit through in which an
-  apostrophe became a full stop. Qwen has 44 extra word edits instead of 46. In one, the model put a
+  apostrophe became a full stop. It also let a word through that became another word after a full
+  stop which is now held back. Qwen has 44 extra word edits instead of 46. In one, the model put a
   comma in place of a word. In the other, a changed word depended on punctuation that was held back.
 - No rule was tuned on these results. The rules changed only to fix faults in invented sentences, and
   to bring back `ie` to `i.e.`, which the experiment already let through.
