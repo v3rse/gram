@@ -100,7 +100,7 @@ See [`docs/onboarding.md`](docs/onboarding.md) for full prerequisites (Arch/Omar
 | Command | Description |
 | --- | --- |
 | `gram daemon` | Run the background daemon. Linux uses session D-Bus and macOS uses a private socket. |
-| `gram trigger fix` | Trigger **Apply-and-undo** Corrections on the focused field |
+| `gram trigger fix` | Trigger **Apply-and-undo** Corrections on the focused field and wait up to 35 seconds for the final reply |
 | `gram trigger review` | Trigger step-by-step **Review** on the focused field |
 | `gram trigger rewrite` | Trigger **Rewrite** on the current selection |
 | `gram settings` | Open the Settings window and start gram when needed. Its sections are General, Writing, Rewrite, Personal Dictionary, Privacy & Apps, Help & Troubleshooting and Advanced ([details](docs/config.md#the-settings-window)). |

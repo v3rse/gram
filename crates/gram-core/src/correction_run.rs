@@ -20,7 +20,7 @@ use crate::{
 };
 
 /// How long a run may take before gram cancels it and releases keys.
-const CORRECTION_DEADLINE: Duration = Duration::from_secs(30);
+pub const CORRECTION_DEADLINE: Duration = Duration::from_secs(30);
 
 /// End the run with a timeout at the deadline. What arrived before it stays good.
 pub(crate) fn within_deadline<'a>(parts: PartStream<'a>, clock: &'a impl Clock) -> PartStream<'a> {

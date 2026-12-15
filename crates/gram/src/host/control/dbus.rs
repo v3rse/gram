@@ -3,7 +3,7 @@ use std::time::Duration;
 use futures::StreamExt;
 use zbus::{Connection, Error, connection::Builder, fdo::DBusProxy, proxy::CacheProperties};
 
-use super::{ControlError, ControlHandler};
+use super::{ControlError, ControlHandler, FIX_REPLY_TIMEOUT, REPLY_TIMEOUT};
 
 const BUS_NAME: &str = "org.gram.Gram";
 const OBJECT_PATH: &str = "/org/gram/Gram";
@@ -70,17 +70,17 @@ pub async fn register(
         .map_err(|_| "Cannot claim gram's D-Bus name")
 }
 
-async fn client_session() -> Result<Connection, ControlError> {
+async fn client_session(timeout: Duration) -> Result<Connection, ControlError> {
     Builder::session()
         .map_err(|_| ControlError::NoDaemon)?
-        .method_timeout(Duration::from_secs(5))
+        .method_timeout(timeout)
         .build()
         .await
         .map_err(|_| ControlError::NoDaemon)
 }
 
-async fn client() -> Result<GramControlProxy<'static>, ControlError> {
-    let session = client_session().await?;
+async fn client(timeout: Duration) -> Result<GramControlProxy<'static>, ControlError> {
+    let session = client_session(timeout).await?;
     GramControlProxy::builder(&session)
         .cache_properties(CacheProperties::No)
         .build()
@@ -90,7 +90,7 @@ async fn client() -> Result<GramControlProxy<'static>, ControlError> {
 
 /// Wait until a daemon claims `org.gram.Gram` on the session bus, or until `timeout` expires.
 pub async fn wait_for_daemon(timeout: Duration) -> Result<(), ControlError> {
-    let session = client_session().await?;
+    let session = client_session(REPLY_TIMEOUT).await?;
     let dbus = DBusProxy::new(&session)
         .await
         .map_err(|_| ControlError::NoDaemon)?;
@@ -116,23 +116,39 @@ pub async fn wait_for_daemon(timeout: Duration) -> Result<(), ControlError> {
 }
 
 pub async fn fix() -> Result<(bool, String), ControlError> {
-    client().await?.fix().await.map_err(classify)
+    client(FIX_REPLY_TIMEOUT)
+        .await?
+        .fix()
+        .await
+        .map_err(classify)
 }
 
 pub async fn review() -> Result<bool, ControlError> {
-    client().await?.review().await.map_err(classify)
+    client(REPLY_TIMEOUT)
+        .await?
+        .review()
+        .await
+        .map_err(classify)
 }
 
 pub async fn rewrite() -> Result<bool, ControlError> {
-    client().await?.rewrite().await.map_err(classify)
+    client(REPLY_TIMEOUT)
+        .await?
+        .rewrite()
+        .await
+        .map_err(classify)
 }
 
 pub async fn open_settings() -> Result<bool, ControlError> {
-    client().await?.open_settings().await.map_err(classify)
+    client(REPLY_TIMEOUT)
+        .await?
+        .open_settings()
+        .await
+        .map_err(classify)
 }
 
 pub async fn mute() -> Result<(bool, String), ControlError> {
-    client().await?.mute().await.map_err(classify)
+    client(REPLY_TIMEOUT).await?.mute().await.map_err(classify)
 }
 
 fn classify(error: Error) -> ControlError {

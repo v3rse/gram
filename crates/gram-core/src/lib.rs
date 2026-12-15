@@ -38,6 +38,7 @@ pub use correction::{
     CORRECTION_INSTRUCTIONS, Correction, CorrectionEngine, CorrectionError, CorrectionPart,
     CorrectionRequest, CorrectionStream, Corrector, PartStream,
 };
+pub use correction_run::CORRECTION_DEADLINE;
 pub use folder_lock::{ParentLock, lock_parent};
 pub use hotkey::{
     Chord, ChordError, HotkeyOverrides, HotkeyPolicy, HotkeySource, Hotkeys, HotkeysError,
