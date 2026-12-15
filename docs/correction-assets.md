@@ -109,9 +109,10 @@ For the in-window **Welcome → Practice** onboarding flow,
 `gram::correction_assets::fix_practice_text` falls back to built-in Harper
 spelling (`CorrectionPipeline::spelling_only`) when Proofbird grammar weights or
 ONNX Runtime are missing so a clean offline profile can fix and undo the
-practice sentence before setup finishes. `CorrectionAssets::is_available()`
-stays `false` and live desktop Fix still requires verified Proofbird weights and
-ONNX Runtime.
+practice sentence before setup finishes. `CorrectionPipeline::is_available()`
+stays `false` and the default **Fast** Correction engine on the live desktop
+still requires verified Proofbird weights and ONNX Runtime (configured LLM
+Rewrite **Provider** tiers remain separate).
 
 ## Live check
 

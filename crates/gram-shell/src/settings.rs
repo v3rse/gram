@@ -3779,52 +3779,54 @@ pub(super) mod tests {
         assert!(rt.find("sidebar").is_some());
         assert!(rt.find("nav-help").is_some());
         assert!(rt.find("setup").is_some());
-        assert!(rt.find("setup-back").is_some());
+        if !cfg!(target_os = "macos") {
+            assert!(rt.find("setup-back").is_some());
 
-        // Enter on SetupGuide Continue sends SetupAction::Advance, and advancing to step 1 then pressing
-        // Back stays in SetupGuide (with sidebar) and sends SetupAction::Back rather than jumping to Practice.
-        actions.lock().unwrap().clear();
-        for _ in 0..25 {
-            tap(&mut rt, Key::Tab);
-            if focused(&rt).key.as_deref() == Some("continue-welcome") {
-                break;
+            // Enter on SetupGuide Continue sends SetupAction::Advance, and advancing to step 1 then pressing
+            // Back stays in SetupGuide (with sidebar) and sends SetupAction::Back rather than jumping to Practice.
+            actions.lock().unwrap().clear();
+            for _ in 0..25 {
+                tap(&mut rt, Key::Tab);
+                if focused(&rt).key.as_deref() == Some("continue-welcome") {
+                    break;
+                }
             }
-        }
-        assert_eq!(focused(&rt).key.as_deref(), Some("continue-welcome"));
-        tap(&mut rt, Key::Enter);
-        assert_eq!(actions.lock().unwrap().as_slice(), &[SetupAction::Advance]);
+            assert_eq!(focused(&rt).key.as_deref(), Some("continue-welcome"));
+            tap(&mut rt, Key::Enter);
+            assert_eq!(actions.lock().unwrap().as_slice(), &[SetupAction::Advance]);
 
-        let mut step_two = first_run_info_with_steps();
-        step_two.setup.focus_index = 1;
-        publish(step_two);
-        rt.update(|m, tx| {
-            poll(m, 0.0, tx);
-        });
-        rt.frame(0.0);
-        actions.lock().unwrap().clear();
-        click(&mut rt, "setup-back");
-        assert_eq!(rt.state.onboarding.step(), OnboardingStep::Setup);
-        assert!(rt.find("sidebar").is_some());
-        assert_eq!(actions.lock().unwrap().as_slice(), &[SetupAction::Back]);
-        publish(first_run_info_with_steps());
-        rt.update(|m, tx| {
-            poll(m, 0.0, tx);
-        });
-        rt.frame(0.0);
+            let mut step_two = first_run_info_with_steps();
+            step_two.setup.focus_index = 1;
+            publish(step_two);
+            rt.update(|m, tx| {
+                poll(m, 0.0, tx);
+            });
+            rt.frame(0.0);
+            actions.lock().unwrap().clear();
+            click(&mut rt, "setup-back");
+            assert_eq!(rt.state.onboarding.step(), OnboardingStep::Setup);
+            assert!(rt.find("sidebar").is_some());
+            assert_eq!(actions.lock().unwrap().as_slice(), &[SetupAction::Back]);
+            publish(first_run_info_with_steps());
+            rt.update(|m, tx| {
+                poll(m, 0.0, tx);
+            });
+            rt.frame(0.0);
 
-        // Back from SetupGuide step 0 returns to Practice with typed text and focus intact, hiding sidebar again.
-        for _ in 0..20 {
-            tap(&mut rt, Key::Tab);
-            if focused(&rt).key.as_deref() == Some("setup-back") {
-                break;
+            // Back from SetupGuide step 0 returns to Practice with typed text and focus intact, hiding sidebar again.
+            for _ in 0..20 {
+                tap(&mut rt, Key::Tab);
+                if focused(&rt).key.as_deref() == Some("setup-back") {
+                    break;
+                }
             }
+            assert_eq!(focused(&rt).key.as_deref(), Some("setup-back"));
+            tap(&mut rt, Key::Text(" ".into()));
+            assert_eq!(rt.state.onboarding.step(), OnboardingStep::Practice);
+            assert!(rt.find("sidebar").is_none());
+            assert_eq!(rt.state.practice.text, "Keep teh dog runing today.!");
+            assert_eq!(focused(&rt).key.as_deref(), Some("practice-field"));
         }
-        assert_eq!(focused(&rt).key.as_deref(), Some("setup-back"));
-        tap(&mut rt, Key::Text(" ".into()));
-        assert_eq!(rt.state.onboarding.step(), OnboardingStep::Practice);
-        assert!(rt.find("sidebar").is_none());
-        assert_eq!(rt.state.practice.text, "Keep teh dog runing today.!");
-        assert_eq!(focused(&rt).key.as_deref(), Some("practice-field"));
 
         // Back to Welcome (restores focus on Continue), then Skip restores sidebar + lands in SetupGuide.
         for _ in 0..10 {
@@ -3839,6 +3841,7 @@ pub(super) mod tests {
         assert_eq!(focused(&rt).key.as_deref(), Some("onboarding-continue"));
         assert!(rt.find("sidebar").is_none());
 
+        actions.lock().unwrap().clear();
         for _ in 0..10 {
             tap(&mut rt, Key::Tab);
             if focused(&rt).key.as_deref() == Some("onboarding-skip") {
@@ -3851,7 +3854,51 @@ pub(super) mod tests {
         assert!(rt.find("sidebar").is_some());
         assert!(rt.find("nav-help").is_some());
         assert!(rt.find("setup").is_some());
-        assert!(actions.lock().unwrap().contains(&SetupAction::RunAgain));
+        if cfg!(target_os = "macos") {
+            assert!(!actions.lock().unwrap().contains(&SetupAction::RunAgain));
+        } else {
+            assert!(actions.lock().unwrap().contains(&SetupAction::RunAgain));
+        }
+        publish(SettingsInfo::default());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_unguided_intro_skip_and_continue_land_without_run_again() {
+        let _lock = settings_lock();
+        let actions = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&actions);
+        set_on_setup(Arc::new(move |action| {
+            recorded.lock().unwrap().push(action);
+        }));
+        let mut unguided = first_run_info_with_steps();
+        unguided.setup.guided = false;
+        publish(unguided);
+
+        // Help -> Run setup -> Continue through Welcome and Practice keeps macOS unguided cards
+        // and sends no RunAgain.
+        let mut rt = runtime(Model::new(false));
+        click(&mut rt, "run-setup-again");
+        assert_eq!(rt.state.onboarding.step(), OnboardingStep::Welcome);
+        click(&mut rt, "onboarding-continue");
+        assert_eq!(rt.state.onboarding.step(), OnboardingStep::Practice);
+        actions.lock().unwrap().clear();
+        click(&mut rt, "onboarding-continue");
+        assert_eq!(rt.state.onboarding.step(), OnboardingStep::Setup);
+        assert!(rt.find("sidebar").is_some());
+        assert!(!rt.state.info.setup.guided);
+        assert!(rt.find("setup-back").is_none());
+        assert!(!actions.lock().unwrap().contains(&SetupAction::RunAgain));
+
+        // Skip from Welcome also keeps macOS unguided cards and sends no RunAgain.
+        click(&mut rt, "run-setup-again");
+        assert_eq!(rt.state.onboarding.step(), OnboardingStep::Welcome);
+        actions.lock().unwrap().clear();
+        click(&mut rt, "onboarding-skip");
+        assert_eq!(rt.state.onboarding.step(), OnboardingStep::Setup);
+        assert!(rt.find("sidebar").is_some());
+        assert!(!rt.state.info.setup.guided);
+        assert!(!actions.lock().unwrap().contains(&SetupAction::RunAgain));
         publish(SettingsInfo::default());
     }
 
