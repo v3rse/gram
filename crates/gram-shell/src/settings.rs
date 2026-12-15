@@ -3729,7 +3729,9 @@ pub(super) mod tests {
         set_on_setup(Arc::new(move |action| {
             recorded.lock().unwrap().push(action);
         }));
-        publish(first_run_info_with_steps());
+        let mut info = first_run_info_with_steps();
+        info.setup.guided = !cfg!(target_os = "macos");
+        publish(info);
         set_on_practice(fake_practice_fixer());
         request_first_run();
 
@@ -3826,6 +3828,16 @@ pub(super) mod tests {
             assert!(rt.find("sidebar").is_none());
             assert_eq!(rt.state.practice.text, "Keep teh dog runing today.!");
             assert_eq!(focused(&rt).key.as_deref(), Some("practice-field"));
+        } else {
+            // macOS lands on status cards with no guided Back button.
+            // Start a fresh intro to exercise Practice → Back → Skip by keyboard.
+            assert!(rt.find("setup-back").is_none());
+            assert!(!actions.lock().unwrap().contains(&SetupAction::RunAgain));
+            request_first_run();
+            rt.frame(0.0);
+            assert_eq!(focused(&rt).key.as_deref(), Some("onboarding-continue"));
+            tap(&mut rt, Key::Text(" ".into()));
+            assert_eq!(rt.state.onboarding.step(), OnboardingStep::Practice);
         }
 
         // Back to Welcome (restores focus on Continue), then Skip restores sidebar + lands in SetupGuide.
@@ -3878,6 +3890,7 @@ pub(super) mod tests {
         // Help -> Run setup -> Continue through Welcome and Practice keeps macOS unguided cards
         // and sends no RunAgain.
         let mut rt = runtime(Model::new(false));
+        click(&mut rt, "nav-help");
         click(&mut rt, "run-setup-again");
         assert_eq!(rt.state.onboarding.step(), OnboardingStep::Welcome);
         click(&mut rt, "onboarding-continue");
