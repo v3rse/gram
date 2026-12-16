@@ -166,7 +166,7 @@ def tab_to(name, role_name=None, limit=30):
 
 # 1. Welcome step opens first run without Back or sidebar; focus starts on Continue.
 wait("Welcome to gram", lambda: find("Welcome to gram", "heading"))
-wait("1 of 4", lambda: find("1 of 4"))
+wait("1 of 5", lambda: find("1 of 5"))
 wait(
     "active Settings window",
     lambda: json.loads(subprocess.check_output(["hyprctl", "-j", "activewindow"])).get("pid") == pid,
@@ -189,7 +189,7 @@ subprocess.run(["wtype", "-k", "Return"], check=True)
 
 # 2. Practice receives focus with seeded sentence; Return fixes it offline with no grammar files.
 wait("Practice fixing and undoing", lambda: find("Practice fixing and undoing", "heading"))
-wait("2 of 4", lambda: find("2 of 4"))
+wait("2 of 5", lambda: find("2 of 5"))
 field = wait(
     "focused Practice text",
     lambda: (
@@ -471,8 +471,14 @@ for target in ("Back", "Skip", "Continue"):
     subprocess.run(["wtype", "-k", "Tab"], check=True)
     wait(f"{target} focus", lambda: (n := focused_node()) and n.get_name() == target)
 subprocess.run(["wtype", "-k", "Return"], check=True)
-wait("Help status after saving assistance", lambda: find("Run setup", "button") and find("Settings pages"))
+wait("final shortcut after saving assistance", lambda: find("You’re all set", "heading"))
+wait("Fix shortcut label", lambda: find("Super+."))
+wait("Done focus", lambda: (n := focused_node()) and n.get_name() == "Done")
 assert tomllib.loads(config.read_text())["always_on"]["enabled"] is True
+saved = config.read_bytes()
+subprocess.run(["wtype", "-k", "Return"], check=True)
+wait("Help status after Done", lambda: find("Run setup", "button") and find("Settings pages"))
+assert config.read_bytes() == saved
 
 run_setup = wait("Run setup in Help & Troubleshooting", lambda: find("Run setup", "button"))
 try:
@@ -499,4 +505,4 @@ then
     cat "$scratch/gram.log" >&2
     ps_fail 'Returning-user Setup practice check failed.'
 fi
-printf 'ok: returning users bypass intro, Linux resumes assistance after close, and Continue saves the choice\n'
+printf 'ok: Linux resumes assistance after close, Continue saves the choice, and Done returns to Help\n'

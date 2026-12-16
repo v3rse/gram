@@ -36,7 +36,7 @@ fn first_run_walks_welcome_practice_and_wraps_setup_guide() {
 
     let mut flow = OnboardingFlow::new(true, false);
     assert_eq!(flow.step(), OnboardingStep::Welcome);
-    assert_eq!(flow.step_position(), Some((1, 4)));
+    assert_eq!(flow.step_position(), Some((1, 5)));
     assert!(flow.shows_sheet());
     assert!(!flow.can_go_back());
     assert!(flow.can_skip());
@@ -44,7 +44,7 @@ fn first_run_walks_welcome_practice_and_wraps_setup_guide() {
 
     flow.advance(report.steps.len());
     assert_eq!(flow.step(), OnboardingStep::Practice);
-    assert_eq!(flow.step_position(), Some((2, 4)));
+    assert_eq!(flow.step_position(), Some((2, 5)));
     assert!(flow.can_go_back());
 
     // Continuing after Practice lands in today's SetupGuide at its first step.
