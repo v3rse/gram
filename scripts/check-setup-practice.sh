@@ -166,7 +166,7 @@ def tab_to(name, role_name=None, limit=30):
 
 # 1. Welcome step opens first run without Back or sidebar; focus starts on Continue.
 wait("Welcome to gram", lambda: find("Welcome to gram", "heading"))
-wait("1 of 2", lambda: find("1 of 2"))
+wait("1 of 4", lambda: find("1 of 4"))
 wait(
     "active Settings window",
     lambda: json.loads(subprocess.check_output(["hyprctl", "-j", "activewindow"])).get("pid") == pid,
@@ -189,7 +189,7 @@ subprocess.run(["wtype", "-k", "Return"], check=True)
 
 # 2. Practice receives focus with seeded sentence; Return fixes it offline with no grammar files.
 wait("Practice fixing and undoing", lambda: find("Practice fixing and undoing", "heading"))
-wait("2 of 2", lambda: find("2 of 2"))
+wait("2 of 4", lambda: find("2 of 4"))
 field = wait(
     "focused Practice text",
     lambda: (
@@ -325,9 +325,12 @@ gdbus wait --session --timeout=45 org.gram.Gram || {
 
 if ! python3 - "$gram_pid" "${corrections:+1}" <<'PY'
 import json
+import os
+from pathlib import Path
 import subprocess
 import sys
 import time
+import tomllib
 
 import gi
 gi.require_version("Atspi", "2.0")
@@ -443,6 +446,34 @@ wait(
 back = wait("Back on reopened Welcome", lambda: find("Back", "button"))
 assert back.get_action_iface().do_action(0)
 wait("Help status and sidebar restored", lambda: find("Run setup", "button") and find("Settings pages"))
+
+def press(name):
+    button = wait(name, lambda: find(name, "button"))
+    assert button.get_action_iface().do_action(0)
+
+
+press("Run setup")
+wait("Welcome to gram", lambda: find("Welcome to gram", "heading"))
+press("Continue")
+wait("Practice", lambda: find("Practice fixing and undoing", "heading"))
+press("Continue")
+for step in ("Welcome", "Accessibility", "Input method", "Keys", "Correction assets", "Restarts", "Try it"):
+    wait(step, lambda: find(step))
+    press("Continue")
+
+wait("assistance", lambda: find("How much help do you want?", "heading"))
+config = Path(os.environ["XDG_CONFIG_HOME"]) / "gram" / "config.toml"
+before = config.read_bytes() if config.exists() else None
+wait("Only when asked focus", lambda: (n := focused_node()) and n.get_name() == "Only when asked")
+subprocess.run(["wtype", "-k", "Down"], check=True)
+wait("Quiet hints preview", lambda: find("2 to fix"))
+assert (config.read_bytes() if config.exists() else None) == before
+for target in ("Back", "Skip", "Continue"):
+    subprocess.run(["wtype", "-k", "Tab"], check=True)
+    wait(f"{target} focus", lambda: (n := focused_node()) and n.get_name() == target)
+subprocess.run(["wtype", "-k", "Return"], check=True)
+wait("Help status after saving assistance", lambda: find("Run setup", "button") and find("Settings pages"))
+assert tomllib.loads(config.read_text())["always_on"]["enabled"] is True
 PY
 then
     if [[ -f $scratch/trigger.log ]]; then
@@ -451,4 +482,4 @@ then
     cat "$scratch/gram.log" >&2
     ps_fail 'Returning-user Setup practice check failed.'
 fi
-printf 'ok: returning users bypass intro, Help reopens it, and Super+. corrects Practice text\n'
+printf 'ok: returning users bypass intro, Help reopens it, and Continue saves the assistance choice\n'

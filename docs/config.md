@@ -199,6 +199,8 @@ The sidebar has seven sections:
 
 When the Correction engine or Rewrite sends text to a Provider that is not **Local**, Settings says so next to that choice in Advanced and at the top of Writing. The Rewrite section repeats the Rewrite notice.
 
+Onboarding starts its assistance preview from your saved choice. **Only when asked** is the default for a fresh profile. **Continue** saves a changed choice to `[always_on].enabled`. **Skip** or closing the window discards the preview choice. You can change this setting later in **Writing**.
+
 Settings opens on General. A first run, and on macOS `gram setup` or opening `gram.app`, open Help & Troubleshooting. So does any request while a setup check is failing. Otherwise the Linux app launcher, which runs `gram settings`, opens General. `gram settings` takes no section name.
 
 With the keyboard, `Tab` and `Shift+Tab` move between controls. The sidebar is one stop: the arrow keys change the section. `Space` presses the focused control.

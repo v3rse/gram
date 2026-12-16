@@ -156,7 +156,7 @@ fn note(p: Palette, key: &str, line: String) -> El {
 }
 
 /// What leaves this machine, set apart from the settings around it.
-fn remote_notice(p: Palette, key: &str, lines: impl IntoIterator<Item = String>) -> El {
+pub(super) fn remote_notice(p: Palette, key: &str, lines: impl IntoIterator<Item = String>) -> El {
     col()
         .key(key)
         .padding(10.0)
@@ -172,13 +172,13 @@ fn remote_notice(p: Palette, key: &str, lines: impl IntoIterator<Item = String>)
 }
 
 /// One radio choice with its explanation, stacked in a radio group.
-fn choice(
+pub(super) fn choice(
     p: Palette,
     key: String,
     title: &str,
     description: &str,
     on: bool,
-    press: impl Fn(&mut Model) + 'static,
+    press: impl Fn(&mut Model, &mut rune::Tx) + 'static,
 ) -> El {
     let dot = el()
         .size(14.0, 14.0)
@@ -211,7 +211,7 @@ fn choice(
         .border(1.0, if on { p.accent } else { p.border })
         .fill(if on { p.selected } else { Color::TRANSPARENT })
         .hover(p.selected)
-        .on_press(press)
+        .on_press_tx(press)
         .child(dot)
         .child(
             col()
@@ -284,13 +284,14 @@ fn writing_notice(_: &'static str, model: &Model, p: Palette) -> Option<El> {
     )
 }
 
+pub(super) const ONLY_WHEN_ASKED: &str = "Only when asked";
+pub(super) const QUIET_HINTS: &str = "Quiet hints";
+
 fn how_much_help(title: &'static str, model: &Model, p: Palette) -> Option<El> {
     let on = model.info.config.always_on;
     let pick = |value: bool| {
-        move |model: &mut Model| {
-            if model.info.config.always_on != value {
-                model.change(SettingsChange::AlwaysOn(value));
-            }
+        move |model: &mut Model, _: &mut rune::Tx| {
+            model.set_assistance(value);
         }
     };
     Some(
@@ -307,7 +308,7 @@ fn how_much_help(title: &'static str, model: &Model, p: Palette) -> Option<El> {
                     .child(choice(
                         p,
                         "help-asked".into(),
-                        "Only when asked",
+                        ONLY_WHEN_ASKED,
                         "gram stays quiet until you press a shortcut.",
                         !on,
                         pick(false),
@@ -315,7 +316,7 @@ fn how_much_help(title: &'static str, model: &Model, p: Palette) -> Option<El> {
                     .child(choice(
                         p,
                         "help-quiet".into(),
-                        "Quiet hints",
+                        QUIET_HINTS,
                         "gram checks the field you are typing in when you pause, and shows a small hint.",
                         on,
                         pick(true),
@@ -467,7 +468,7 @@ fn setup_status(title: &'static str, model: &Model, p: Palette) -> Option<El> {
 /// The guided steps again, starting at Welcome and Practice.
 fn run_setup_again(title: &'static str, model: &Model, p: Palette) -> Option<El> {
     let view = &model.info.setup;
-    if model.onboarding.is_intro() || view.guided || view.steps.is_empty() {
+    if model.onboarding.shows_sheet() || view.guided || view.steps.is_empty() {
         return None;
     }
     Some(col().pt(12.0).child(setting_row(
@@ -599,7 +600,7 @@ fn correction_engine(title: &'static str, model: &Model, p: Palette) -> Option<E
                         name(engine),
                         &description(engine),
                         engine == selected,
-                        move |model: &mut Model| {
+                        move |model: &mut Model, _| {
                             model.change(SettingsChange::CorrectionEngine(engine));
                         },
                     )

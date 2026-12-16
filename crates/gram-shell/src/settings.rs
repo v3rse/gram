@@ -549,8 +549,10 @@ pub(crate) struct Model {
     pub(crate) recording: Option<Trigger>,
     /// Override or cached reduced-motion preference.
     pub(crate) reduced_motion: bool,
-    /// macOS shows its Accessibility check as the last onboarding step.
+    /// macOS shows its Accessibility check in the onboarding sheet.
     guided_accessibility_setup: bool,
+    /// Explicit choice for this run of onboarding, pending Continue.
+    assistance_draft: Option<bool>,
     /// Pending initial focus on Welcome's Continue button when the window mounts or reopens.
     focus_welcome_continue: bool,
 }
@@ -585,6 +587,7 @@ impl Model {
             recording: None,
             reduced_motion: crate::platform::prefers_reduced_motion(),
             guided_accessibility_setup: cfg!(target_os = "macos"),
+            assistance_draft: None,
             focus_welcome_continue: start_intro,
         }
     }
@@ -720,12 +723,36 @@ impl Model {
     }
 
     fn in_onboarding(&self) -> bool {
-        self.page == Page::Help && (self.onboarding.is_intro() || self.in_accessibility_setup())
+        self.page == Page::Help && (self.onboarding.shows_sheet() || self.in_accessibility_setup())
     }
 
     fn exit_onboarding(&mut self, tx: &mut Tx) {
+        self.assistance_draft = None;
         self.onboarding.exit_to_setup();
         tx.focus_when_shown("nav-help", false);
+    }
+
+    fn set_assistance(&mut self, quiet: bool) -> bool {
+        self.info.config.always_on == quiet || self.change(SettingsChange::AlwaysOn(quiet))
+    }
+
+    fn preview_assistance(&self) -> bool {
+        self.assistance_draft.unwrap_or(self.info.config.always_on)
+    }
+
+    fn show_assistance(&mut self, tx: &mut Tx) {
+        if self.reduced_motion {
+            tx.instant();
+        }
+        self.onboarding.show_assistance();
+        tx.focus_when_shown(onboarding::assistance_key(self.preview_assistance()), true);
+    }
+
+    fn finish_assistance(&mut self, tx: &mut Tx) {
+        if !self.guided_accessibility_setup {
+            self.setup_action(SetupAction::Advance);
+        }
+        self.exit_onboarding(tx);
     }
 
     fn enter_setup_from_intro(&mut self, tx: &mut Tx) {
@@ -797,11 +824,20 @@ impl Model {
             tx.instant();
         }
         self.sync_practice_text();
-        if self.in_accessibility_setup() {
-            self.exit_onboarding(tx);
+        if self.onboarding.step() == OnboardingStep::Assistance {
+            if self
+                .assistance_draft
+                .is_none_or(|quiet| self.set_assistance(quiet))
+            {
+                self.finish_assistance(tx);
+            }
             return;
         }
-        let was_intro = self.onboarding.is_intro();
+        if self.in_accessibility_setup() {
+            self.show_assistance(tx);
+            return;
+        }
+        let was_intro = self.onboarding.shows_sheet();
         let step_count = self.info.setup.steps.len();
         self.onboarding.advance(step_count);
         match self.onboarding.step() {
@@ -815,6 +851,7 @@ impl Model {
                 self.enter_setup_from_intro(tx);
             }
             OnboardingStep::Setup => {}
+            OnboardingStep::Assistance => unreachable!(),
         }
     }
 
@@ -831,10 +868,18 @@ impl Model {
                         .replace_text(self.onboarding.practice().text.clone());
                     tx.focus_when_shown("practice-field", true);
                 }
+                OnboardingStep::Setup if self.in_accessibility_setup() => {
+                    tx.focus_when_shown("onboarding-continue", true);
+                }
                 OnboardingStep::Setup if self.guided_accessibility_setup => {
                     tx.focus_when_shown("nav-help", false);
                 }
-                OnboardingStep::Setup => {}
+                OnboardingStep::Setup => {
+                    if let Some(step) = self.info.setup.focused_step() {
+                        tx.focus_when_shown(format!("continue-{}", step.id), true);
+                    }
+                }
+                OnboardingStep::Assistance => unreachable!(),
             }
         }
     }
@@ -844,11 +889,15 @@ impl Model {
             tx.instant();
         }
         self.sync_practice_text();
+        if self.onboarding.step() == OnboardingStep::Assistance {
+            self.finish_assistance(tx);
+            return;
+        }
         if self.guided_accessibility_setup {
             self.exit_onboarding(tx);
             return;
         }
-        let was_intro = self.onboarding.is_intro();
+        let was_intro = self.onboarding.shows_sheet();
         self.onboarding.skip();
         if was_intro {
             self.enter_setup_from_intro(tx);
@@ -860,6 +909,7 @@ impl Model {
             tx.instant();
         }
         self.onboarding.run_again();
+        self.assistance_draft = None;
         self.reseed_practice();
         self.go_to(Page::Help);
         tx.focus_when_shown("onboarding-continue", false);
@@ -880,6 +930,22 @@ impl Model {
             return;
         }
         self.setup_action(SetupAction::Back);
+    }
+
+    fn setup_leads_to_assistance(&self) -> bool {
+        !self.guided_accessibility_setup
+            && self.onboarding.step() == OnboardingStep::Setup
+            && self.onboarding.can_go_back()
+            && self.info.setup.guided
+            && self.info.setup.focus_index + 1 == self.info.setup.steps.len()
+    }
+
+    fn setup_advance(&mut self, tx: &mut Tx) {
+        if self.setup_leads_to_assistance() && self.info.setup_changes.is_empty() {
+            self.show_assistance(tx);
+        } else {
+            self.setup_action(SetupAction::Advance);
+        }
     }
 
     pub(crate) fn add_dictionary_word(&mut self) {
@@ -1045,6 +1111,7 @@ fn poll(model: &mut Model, _: f64, tx: &mut Tx) -> bool {
             tx.instant();
         }
         model.onboarding = OnboardingFlow::new(true, false);
+        model.assistance_draft = None;
         model.reseed_practice();
         model.go_to(Page::Help);
         model.focus_welcome_continue = true;
@@ -1052,7 +1119,7 @@ fn poll(model: &mut Model, _: f64, tx: &mut Tx) -> bool {
         model.go_to(Page::Help);
     }
     let focus_welcome = std::mem::take(&mut model.focus_welcome_continue);
-    if focus_welcome && model.onboarding.is_intro() {
+    if focus_welcome && model.onboarding.step() == OnboardingStep::Welcome {
         tx.focus_when_shown("onboarding-continue", false);
     }
     if shared.version == model.seen {
@@ -1689,6 +1756,7 @@ pub(super) mod tests {
             recording: None,
             reduced_motion: false,
             guided_accessibility_setup: cfg!(target_os = "macos"),
+            assistance_draft: None,
             focus_welcome_continue: false,
         }
     }
@@ -3990,12 +4058,18 @@ pub(super) mod tests {
         assert!(rt.find("fix-mac-accessibility").is_none());
         assert_eq!(focused(&rt).key.as_deref(), Some("onboarding-continue"));
         click(&mut rt, "onboarding-continue");
+        assert!(rt.find("onboarding-asked").is_some());
+        click(&mut rt, "onboarding-back");
+        assert_eq!(focused(&rt).key.as_deref(), Some("onboarding-continue"));
+        assert!(page_text(&rt).contains("Accessibility is on."));
+        click(&mut rt, "onboarding-continue");
+        click(&mut rt, "onboarding-continue");
         assert!(rt.find("sidebar").is_some());
         assert!(rt.find("setup").is_some());
 
         info.setup.steps = vec![missing()];
         show(&mut rt, &info);
-        for steps_before_skip in 0..=2 {
+        for steps_before_skip in 0..=3 {
             click(&mut rt, "run-setup-again");
             assert!(page_text(&rt).contains("Welcome to gram"));
             for _ in 0..steps_before_skip {
@@ -4011,6 +4085,128 @@ pub(super) mod tests {
         assert_eq!(focused(&rt).key.as_deref(), Some("nav-help"));
         assert_eq!(actions.lock().unwrap().len(), 2);
         publish(SettingsInfo::default());
+    }
+
+    #[test]
+    fn assistance_keyboard_preview_saves_only_on_continue_and_survives_back() {
+        for macos in [false, true] {
+            let writes = Arc::new(Mutex::new(Vec::new()));
+            let actions = Arc::new(Mutex::new(Vec::new()));
+            let mut model = model(None);
+            model.page = Page::Help;
+            model.guided_accessibility_setup = macos;
+            model.onboarding = OnboardingFlow::new(true, false);
+            model.onboarding.advance(0);
+            model.onboarding.advance(0);
+            if !macos {
+                model.info.setup = first_run_info_with_steps().setup;
+                model.info.setup.focus_index = 1;
+            }
+            model.on_change = Some({
+                let writes = Arc::clone(&writes);
+                Arc::new(move |change| {
+                    let mut writes = writes.lock().unwrap();
+                    writes.push(change);
+                    if writes.len() == 1 {
+                        Err("Could not save settings.".into())
+                    } else {
+                        Ok(())
+                    }
+                })
+            });
+            model.on_setup = Some({
+                let actions = Arc::clone(&actions);
+                Arc::new(move |action| actions.lock().unwrap().push(action))
+            });
+            let mut rt = runtime(model);
+            let setup_continue = if macos {
+                "onboarding-continue"
+            } else {
+                "continue-accessibility"
+            };
+            click(&mut rt, setup_continue);
+            assert_eq!(focused(&rt).key.as_deref(), Some("onboarding-asked"));
+            assert!(rt.find("assistance-waiting").is_some());
+            assert!(rt.find("assistance-hint").is_none());
+            assert!(page_text(&rt).contains(gram_core::PRACTICE_TEXT));
+            tap(&mut rt, Key::Down);
+            assert_eq!(focused(&rt).key.as_deref(), Some("onboarding-quiet"));
+            assert!(rt.find("assistance-hint").is_some());
+            assert!(rt.find("assistance-waiting").is_none());
+            assert!(rt.find("sidebar").is_none());
+            assert!(!rt.state.info.config.always_on);
+            assert!(writes.lock().unwrap().is_empty());
+            assert!(actions.lock().unwrap().is_empty());
+
+            tap(&mut rt, Key::Tab);
+            assert_eq!(focused(&rt).key.as_deref(), Some("onboarding-back"));
+            tap(&mut rt, Key::Enter);
+            assert_eq!(focused(&rt).key.as_deref(), Some(setup_continue));
+            tap(&mut rt, Key::Enter);
+            assert_eq!(focused(&rt).key.as_deref(), Some("onboarding-quiet"));
+            assert!(rt.find("assistance-hint").is_some());
+            for key in ["onboarding-back", "onboarding-skip", "onboarding-continue"] {
+                tap(&mut rt, Key::Tab);
+                assert_eq!(focused(&rt).key.as_deref(), Some(key));
+            }
+            tap(&mut rt, Key::Enter);
+            assert!(page_text(&rt).contains("Could not save settings."));
+            assert!(rt.find("assistance-hint").is_some());
+            assert!(!rt.state.info.config.always_on);
+            assert!(actions.lock().unwrap().is_empty());
+
+            tap(&mut rt, Key::Enter);
+            assert!(rt.find("sidebar").is_some());
+            assert!(rt.state.info.config.always_on);
+            assert_eq!(
+                writes.lock().unwrap().as_slice(),
+                [
+                    SettingsChange::AlwaysOn(true),
+                    SettingsChange::AlwaysOn(true)
+                ]
+            );
+            assert_eq!(actions.lock().unwrap().len(), usize::from(!macos));
+        }
+    }
+
+    #[test]
+    fn assistance_uses_saved_choice_and_skip_or_close_discards_preview() {
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        for skip in [false, true] {
+            let mut model = model(None);
+            model.page = Page::Help;
+            model.guided_accessibility_setup = true;
+            model.info.config.always_on = true;
+            model.info.config.correction_engine = CorrectionEngine::Provider;
+            model.info.rewrite.provider = RewriteChoice::OpenAi;
+            model.onboarding = OnboardingFlow::new(true, false);
+            model.onboarding.advance(0);
+            model.onboarding.advance(0);
+            model.on_change = Some({
+                let writes = Arc::clone(&writes);
+                Arc::new(move |change| {
+                    writes.lock().unwrap().push(change);
+                    Ok(())
+                })
+            });
+
+            let mut rt = runtime(model);
+            click(&mut rt, "onboarding-continue");
+            assert_eq!(focused(&rt).key.as_deref(), Some("onboarding-quiet"));
+            assert!(rt.find("assistance-hint").is_some());
+            assert!(page_text(&rt).contains("Corrections send text to OpenAI."));
+            click(&mut rt, "onboarding-asked");
+            assert!(rt.find("assistance-waiting").is_some());
+            assert!(rt.state.info.config.always_on);
+            if skip {
+                click(&mut rt, "onboarding-skip");
+                assert!(rt.find("sidebar").is_some());
+                assert!(rt.state.info.config.always_on);
+                assert_eq!(rt.state.assistance_draft, None);
+            }
+            drop(rt);
+            assert!(writes.lock().unwrap().is_empty());
+        }
     }
 
     #[test]
