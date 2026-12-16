@@ -748,7 +748,7 @@ impl Model {
         tx.focus_when_shown(onboarding::assistance_key(self.preview_assistance()), true);
     }
 
-    fn finish_assistance(&mut self, tx: &mut Tx) {
+    fn finish_onboarding(&mut self, tx: &mut Tx) {
         if !self.guided_accessibility_setup {
             self.setup_action(SetupAction::Advance);
         }
@@ -824,14 +824,21 @@ impl Model {
             tx.instant();
         }
         self.sync_practice_text();
-        if self.onboarding.step() == OnboardingStep::Assistance {
-            if self
-                .assistance_draft
-                .is_none_or(|quiet| self.set_assistance(quiet))
-            {
-                self.finish_assistance(tx);
+        match self.onboarding.step() {
+            OnboardingStep::Assistance => {
+                if self
+                    .assistance_draft
+                    .is_some_and(|quiet| !self.set_assistance(quiet))
+                {
+                    return;
+                }
+                self.assistance_draft = None;
             }
-            return;
+            OnboardingStep::Shortcut => {
+                self.finish_onboarding(tx);
+                return;
+            }
+            _ => {}
         }
         if self.in_accessibility_setup() {
             self.show_assistance(tx);
@@ -852,6 +859,7 @@ impl Model {
             }
             OnboardingStep::Setup => {}
             OnboardingStep::Assistance => unreachable!(),
+            OnboardingStep::Shortcut => tx.focus_when_shown("onboarding-continue", true),
         }
     }
 
@@ -879,7 +887,13 @@ impl Model {
                         tx.focus_when_shown(format!("continue-{}", step.id), true);
                     }
                 }
-                OnboardingStep::Assistance => unreachable!(),
+                OnboardingStep::Assistance => {
+                    tx.focus_when_shown(
+                        onboarding::assistance_key(self.preview_assistance()),
+                        true,
+                    );
+                }
+                OnboardingStep::Shortcut => unreachable!(),
             }
         }
     }
@@ -889,8 +903,11 @@ impl Model {
             tx.instant();
         }
         self.sync_practice_text();
-        if self.onboarding.step() == OnboardingStep::Assistance {
-            self.finish_assistance(tx);
+        if matches!(
+            self.onboarding.step(),
+            OnboardingStep::Assistance | OnboardingStep::Shortcut
+        ) {
+            self.finish_onboarding(tx);
             return;
         }
         if self.guided_accessibility_setup {
@@ -4064,12 +4081,14 @@ pub(super) mod tests {
         assert!(page_text(&rt).contains("Accessibility is on."));
         click(&mut rt, "onboarding-continue");
         click(&mut rt, "onboarding-continue");
+        assert_eq!(rt.state.onboarding.step(), OnboardingStep::Shortcut);
+        click(&mut rt, "onboarding-continue");
         assert!(rt.find("sidebar").is_some());
         assert!(rt.find("setup").is_some());
 
         info.setup.steps = vec![missing()];
         show(&mut rt, &info);
-        for steps_before_skip in 0..=3 {
+        for steps_before_skip in 0..=4 {
             click(&mut rt, "run-setup-again");
             assert!(page_text(&rt).contains("Welcome to gram"));
             for _ in 0..steps_before_skip {
@@ -4156,16 +4175,85 @@ pub(super) mod tests {
             assert!(actions.lock().unwrap().is_empty());
 
             tap(&mut rt, Key::Enter);
-            assert!(rt.find("sidebar").is_some());
+            assert_eq!(rt.state.onboarding.step(), OnboardingStep::Shortcut);
+            assert!(rt.find("sidebar").is_none());
+            assert_eq!(focused(&rt).key.as_deref(), Some("onboarding-continue"));
+            assert!(page_text(&rt).contains("5 of 5"));
+            assert!(page_text(&rt).contains("Assistance: Quiet hints"));
             assert!(rt.state.info.config.always_on);
+            assert!(actions.lock().unwrap().is_empty());
+
+            for key in ["onboarding-back", "onboarding-skip", "onboarding-continue"] {
+                tap(&mut rt, Key::Tab);
+                assert_eq!(focused(&rt).key.as_deref(), Some(key));
+            }
+            tap(&mut rt, Key::Tab);
+            tap(&mut rt, Key::Enter);
+            assert_eq!(focused(&rt).key.as_deref(), Some("onboarding-quiet"));
+            assert!(rt.find("assistance-hint").is_some());
+            click(&mut rt, "onboarding-asked");
+            click(&mut rt, "onboarding-continue");
+            assert!(page_text(&rt).contains("Assistance: Only when asked"));
+            tap(&mut rt, Key::Enter);
+            assert!(rt.find("sidebar").is_some());
+            assert_eq!(focused(&rt).key.as_deref(), Some("nav-help"));
             assert_eq!(
                 writes.lock().unwrap().as_slice(),
                 [
                     SettingsChange::AlwaysOn(true),
-                    SettingsChange::AlwaysOn(true)
+                    SettingsChange::AlwaysOn(true),
+                    SettingsChange::AlwaysOn(false),
                 ]
             );
-            assert_eq!(actions.lock().unwrap().len(), usize::from(!macos));
+            assert_eq!(
+                actions.lock().unwrap().as_slice(),
+                if macos {
+                    &[][..]
+                } else {
+                    &[SetupAction::Advance][..]
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn onboarding_shortcut_uses_current_config_and_binding_status() {
+        // The policies carry the Linux and macOS defaults into the same Rune view.
+        let mac_policy = HotkeyPolicy {
+            default_chords: ["Ctrl+Alt+.", "Ctrl+Alt+Shift+.", "Ctrl+Alt+,"],
+            ..POLICY
+        };
+        for policy in [POLICY, mac_policy] {
+            let mut model = model(None);
+            model.page = Page::Help;
+            model.info.hotkey_policy = Some(policy);
+            model.info.keys[0].label = Some(policy.default_chords[0].into());
+            model.onboarding.show_assistance();
+            model.onboarding.advance(0);
+            let mut rt = runtime(model);
+            let default = crate::platform::format_chord(policy.defaults().get(Trigger::Fix));
+            assert!(page_text(&rt).contains(&default));
+            assert!(page_text(&rt).contains("Active on your system."));
+
+            let custom = gram_core::Chord::parse("Ctrl+Shift+F8").unwrap();
+            assert!(policy.check(&custom).is_ok());
+            rt.update(|model, _| {
+                model.info.config.hotkeys.set(Trigger::Fix, custom);
+            });
+            rt.frame(0.0);
+            assert!(page_text(&rt).contains("Ctrl+Shift+F8"));
+            assert!(page_text(&rt).contains(&format!("Your system still has {default} bound.")));
+
+            rt.update(|model, _| model.info.keys[0].label = None);
+            rt.frame(0.0);
+            assert!(page_text(&rt).contains("Not set up on your system."));
+            rt.update(|model, _| model.info.keys[0].unreadable = true);
+            rt.frame(0.0);
+            assert!(page_text(&rt).contains("Cannot check: your system did not answer."));
+            rt.update(|model, _| model.info.hotkey_policy = None);
+            rt.frame(0.0);
+            assert!(page_text(&rt).contains("Shortcut settings are unavailable."));
+            assert!(!page_text(&rt).contains("Ctrl+Shift+F8"));
         }
     }
 

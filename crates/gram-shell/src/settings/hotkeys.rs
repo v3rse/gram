@@ -171,6 +171,10 @@ fn status(model: &Model, hotkeys: &Hotkeys, trigger: Trigger, key: Option<&KeyIn
             .clone()
             .unwrap_or_else(|| crate::platform::HOTKEY_RECORDING_PROMPT.into());
     }
+    binding_status(hotkeys, key)
+}
+
+pub(super) fn binding_status(hotkeys: &Hotkeys, key: Option<&KeyInfo>) -> String {
     match key {
         Some(key) if key.unreadable => "Cannot check: your system did not answer.".into(),
         Some(key) if is_live(key, hotkeys) => "Active on your system.".into(),

@@ -471,8 +471,14 @@ for target in ("Back", "Skip", "Continue"):
     subprocess.run(["wtype", "-k", "Tab"], check=True)
     wait(f"{target} focus", lambda: (n := focused_node()) and n.get_name() == target)
 subprocess.run(["wtype", "-k", "Return"], check=True)
-wait("Help status after saving assistance", lambda: find("Run setup", "button") and find("Settings pages"))
+wait("final shortcut after saving assistance", lambda: find("You’re all set", "heading"))
+wait("Fix shortcut label", lambda: find("Super+."))
+wait("Done focus", lambda: (n := focused_node()) and n.get_name() == "Done")
 assert tomllib.loads(config.read_text())["always_on"]["enabled"] is True
+saved = config.read_bytes()
+subprocess.run(["wtype", "-k", "Return"], check=True)
+wait("Help status after Done", lambda: find("Run setup", "button") and find("Settings pages"))
+assert config.read_bytes() == saved
 
 run_setup = wait("Run setup in Help & Troubleshooting", lambda: find("Run setup", "button"))
 try:
@@ -499,4 +505,4 @@ then
     cat "$scratch/gram.log" >&2
     ps_fail 'Returning-user Setup practice check failed.'
 fi
-printf 'ok: returning users bypass intro, Linux resumes assistance after close, and Continue saves the choice\n'
+printf 'ok: Linux resumes assistance after close, Continue saves the choice, and Done returns to Help\n'

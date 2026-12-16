@@ -2,7 +2,7 @@
 //!
 //! Wraps [`SetupGuide`] so Welcome and Practice run before any OS permission or
 //! grammar download, then hands off to today's platform setup checks without
-//! replacing them. The assistance choice follows platform setup.
+//! replacing them. The assistance choice and Fix shortcut follow platform setup.
 
 use crate::{
     AppRestart, AppliedCorrection, CorrectionError, PRACTICE_TEXT, SetupGuide, SetupReport,
@@ -18,6 +18,7 @@ pub enum OnboardingStep {
     /// Today's guided setup or completed status list managed by [`SetupGuide`].
     Setup,
     Assistance,
+    Shortcut,
 }
 
 /// Outcome shown under the practice field.
@@ -204,10 +205,11 @@ impl OnboardingFlow {
     /// 1-based position in onboarding. Platform setup supplies its own indicator.
     pub fn step_position(&self) -> Option<(usize, usize)> {
         match self.step {
-            OnboardingStep::Welcome => Some((1, 4)),
-            OnboardingStep::Practice => Some((2, 4)),
+            OnboardingStep::Welcome => Some((1, 5)),
+            OnboardingStep::Practice => Some((2, 5)),
             OnboardingStep::Setup => None,
-            OnboardingStep::Assistance => Some((4, 4)),
+            OnboardingStep::Assistance => Some((4, 5)),
+            OnboardingStep::Shortcut => Some((5, 5)),
         }
     }
 
@@ -219,7 +221,9 @@ impl OnboardingFlow {
     pub fn can_go_back(&self) -> bool {
         match self.step {
             OnboardingStep::Welcome => self.reopened,
-            OnboardingStep::Practice | OnboardingStep::Assistance => true,
+            OnboardingStep::Practice | OnboardingStep::Assistance | OnboardingStep::Shortcut => {
+                true
+            }
             OnboardingStep::Setup => {
                 !self.guide.completed() && (self.guide.index() > 0 || self.entered_from_intro)
             }
@@ -228,7 +232,10 @@ impl OnboardingFlow {
 
     pub fn can_skip(&self) -> bool {
         match self.step {
-            OnboardingStep::Welcome | OnboardingStep::Practice | OnboardingStep::Assistance => true,
+            OnboardingStep::Welcome
+            | OnboardingStep::Practice
+            | OnboardingStep::Assistance
+            | OnboardingStep::Shortcut => true,
             OnboardingStep::Setup => !self.guide.completed(),
         }
     }
@@ -246,7 +253,8 @@ impl OnboardingFlow {
             OnboardingStep::Setup => {
                 self.guide.advance(setup_step_count);
             }
-            OnboardingStep::Assistance => self.exit_to_setup(),
+            OnboardingStep::Assistance => self.step = OnboardingStep::Shortcut,
+            OnboardingStep::Shortcut => self.exit_to_setup(),
         }
     }
 
@@ -262,7 +270,7 @@ impl OnboardingFlow {
                 self.step = OnboardingStep::Setup;
                 self.guide = SetupGuide::new(false);
             }
-            OnboardingStep::Setup | OnboardingStep::Assistance => {
+            OnboardingStep::Setup | OnboardingStep::Assistance | OnboardingStep::Shortcut => {
                 self.exit_to_setup();
             }
         }
@@ -293,6 +301,10 @@ impl OnboardingFlow {
             }
             OnboardingStep::Assistance => {
                 self.step = OnboardingStep::Setup;
+                true
+            }
+            OnboardingStep::Shortcut => {
+                self.step = OnboardingStep::Assistance;
                 true
             }
             OnboardingStep::Setup => {

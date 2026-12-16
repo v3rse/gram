@@ -1,9 +1,9 @@
-//! First-run Welcome, in-window Practice, macOS Accessibility, and assistance choice.
+//! First-run Welcome, in-window Practice, macOS Accessibility, assistance, and shortcut.
 //!
 //! Linux hands off to the existing SetupGuide after Practice.
 
 use gram_core::{
-    AppliedCorrection, OnboardingStep, PRACTICE_TEXT, PracticePhase, platform::ScreenRect,
+    AppliedCorrection, OnboardingStep, PRACTICE_TEXT, PracticePhase, Trigger, platform::ScreenRect,
 };
 use rune::{Color, El, Key, KeyEvent, Shadow, TextStyle, Tx, col, el, row, text, text_input};
 
@@ -103,6 +103,7 @@ pub(super) fn page(model: &Model, p: Palette, high_contrast: bool, reduced_motio
         OnboardingStep::Practice => practice_sheet(model, p, high_contrast, reduced_motion),
         OnboardingStep::Setup => accessibility_sheet(model, p, reduced_motion),
         OnboardingStep::Assistance => assistance_sheet(model, p, high_contrast, reduced_motion),
+        OnboardingStep::Shortcut => shortcut_sheet(model, p, reduced_motion),
     };
 
     col()
@@ -132,7 +133,7 @@ fn frame(model: &Model, p: Palette, header: El, body: El) -> El {
 }
 
 fn step_position_label(model: &Model, p: Palette) -> El {
-    let (current, total) = model.onboarding.step_position().unwrap_or((3, 4));
+    let (current, total) = model.onboarding.step_position().unwrap_or((3, 5));
     let label = format!("{current} of {total}");
     text(label)
         .key("onboarding-step-position")
@@ -148,9 +149,8 @@ pub(super) fn assistance_key(quiet: bool) -> &'static str {
     }
 }
 
-fn assistance_sheet(model: &Model, p: Palette, high_contrast: bool, reduced_motion: bool) -> El {
-    let quiet = model.preview_assistance();
-    let header = row()
+fn sheet_header(model: &Model, p: Palette, title: &'static str, reduced_motion: bool) -> El {
+    row()
         .items_center()
         .justify_between()
         .gap(12.0)
@@ -160,7 +160,7 @@ fn assistance_sheet(model: &Model, p: Palette, high_contrast: bool, reduced_moti
                 .gap(10.0)
                 .child(orb_box(24.0, OrbKind::Steady, reduced_motion))
                 .child(
-                    text("How much help do you want?")
+                    text(title)
                         .key("onboarding-heading")
                         .role("heading")
                         .level(1)
@@ -168,7 +168,12 @@ fn assistance_sheet(model: &Model, p: Palette, high_contrast: bool, reduced_moti
                         .color(p.text),
                 ),
         )
-        .child(step_position_label(model, p));
+        .child(step_position_label(model, p))
+}
+
+fn assistance_sheet(model: &Model, p: Palette, high_contrast: bool, reduced_motion: bool) -> El {
+    let quiet = model.preview_assistance();
+    let header = sheet_header(model, p, "How much help do you want?", reduced_motion);
     let options = [
         (
             false,
@@ -237,6 +242,79 @@ fn assistance_sheet(model: &Model, p: Palette, high_contrast: bool, reduced_moti
     )
 }
 
+fn shortcut_sheet(model: &Model, p: Palette, reduced_motion: bool) -> El {
+    let (label, status) = if let Some(hotkeys) = model.info.hotkeys() {
+        let key = model
+            .info
+            .keys
+            .iter()
+            .find(|key| key.trigger == Trigger::Fix);
+        (
+            crate::platform::format_chord(hotkeys.get(Trigger::Fix)),
+            super::hotkeys::binding_status(&hotkeys, key),
+        )
+    } else {
+        (
+            "Unavailable".into(),
+            "Shortcut settings are unavailable.".into(),
+        )
+    };
+    let assistance = if model.info.config.always_on {
+        QUIET_HINTS
+    } else {
+        ONLY_WHEN_ASKED
+    };
+    let card = col()
+        .key("onboarding-shortcut-card")
+        .padding(12.0)
+        .gap(6.0)
+        .radius(8.0)
+        .fill(p.input_bg)
+        .border(1.0, p.border)
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap(12.0)
+                .child(
+                    text("Fix the current text field")
+                        .font(ITEM_TITLE)
+                        .color(p.text)
+                        .wrap(),
+                )
+                .child(
+                    text(label)
+                        .key("onboarding-fix-key")
+                        .font(ITEM_TITLE)
+                        .color(p.text),
+                ),
+        )
+        .child(
+            text(status)
+                .key("onboarding-fix-status")
+                .font(DESCRIPTION)
+                .color(p.muted)
+                .wrap(),
+        );
+    let body = col()
+        .w_full()
+        .gap(12.0)
+        .child(text("One shortcut to remember.").font(UI).color(p.muted))
+        .child(card)
+        .child(
+            text(format!("Assistance: {assistance}"))
+                .font(DESCRIPTION)
+                .color(p.muted),
+        );
+    frame(
+        model,
+        p,
+        sheet_header(model, p, "You’re all set", reduced_motion),
+        body,
+    )
+}
+
 fn assistance_preview(p: Palette, quiet: bool, high_contrast: bool) -> El {
     let status = if quiet {
         let label = "2 to fix";
@@ -297,25 +375,7 @@ fn assistance_preview(p: Palette, quiet: bool, high_contrast: bool) -> El {
 }
 
 fn accessibility_sheet(model: &Model, p: Palette, reduced_motion: bool) -> El {
-    let header = row()
-        .items_center()
-        .justify_between()
-        .gap(12.0)
-        .child(
-            row()
-                .items_center()
-                .gap(10.0)
-                .child(orb_box(24.0, OrbKind::Steady, reduced_motion))
-                .child(
-                    text("Set up gram")
-                        .key("onboarding-heading")
-                        .role("heading")
-                        .level(1)
-                        .font(STEP_TITLE)
-                        .color(p.text),
-                ),
-        )
-        .child(step_position_label(model, p));
+    let header = sheet_header(model, p, "Set up gram", reduced_motion);
     let body = col()
         .w_full()
         .gap(12.0)
@@ -674,6 +734,11 @@ fn footer(model: &Model, p: Palette) -> El {
         el().w(0.0).a11y_hidden()
     };
 
+    let primary_label = if model.onboarding.step() == OnboardingStep::Shortcut {
+        "Done"
+    } else {
+        "Continue"
+    };
     let right = row()
         .items_center()
         .gap(8.0)
@@ -684,9 +749,14 @@ fn footer(model: &Model, p: Palette) -> El {
             |model, tx| model.onboarding_skip(tx),
         ))
         .child(press_on_enter(
-            primary_button(p, "onboarding-continue".into(), "Continue", |model, tx| {
-                model.onboarding_advance(tx);
-            }),
+            primary_button(
+                p,
+                "onboarding-continue".into(),
+                primary_label,
+                |model, tx| {
+                    model.onboarding_advance(tx);
+                },
+            ),
             |model, tx| model.onboarding_advance(tx),
         ));
 
