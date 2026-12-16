@@ -2790,15 +2790,16 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn setup_can_request_correction_asset_repair() {
+    fn setup_can_retry_correction_asset_repair_after_an_offline_failure() {
         use gram_core::setup::StepState;
         let mut model = model(None);
         model.page = Page::Help;
+        model.info.setup.guided = true;
         model.info.setup.steps = vec![step(
             "correction-assets",
             "Correction assets",
             StepState::NeedsFix {
-                guidance: "Model is missing".into(),
+                guidance: "Missing config.json".into(),
             },
         )];
         let actions = Arc::new(Mutex::new(Vec::new()));
@@ -2806,11 +2807,41 @@ pub(super) mod tests {
         model.on_setup = Some(Arc::new(move |action| sink.lock().unwrap().push(action)));
 
         let mut rt = runtime(model);
+        assert!(actions.lock().unwrap().is_empty());
         click(&mut rt, "fix-correction-assets");
+        rt.update(|model, _| {
+            model.info.setup.steps[0].state = StepState::NeedsFix {
+                guidance: "Cannot install config.json: curl exited with exit status: 6".into(),
+            };
+        });
+        rt.frame(1.0 / 60.0);
+        let visible = page_text(&rt);
+        assert!(visible.contains("Practice works offline."));
+        assert!(visible.contains("try again when you reconnect"));
+        assert!(visible.contains("curl exited with exit status: 6"));
+        assert!(rt.find("continue-correction-assets").is_some());
+
+        rt.update(|_, tx| tx.focus_when_shown("fix-correction-assets", true));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(focused(&rt).key.as_deref(), Some("fix-correction-assets"));
+        tap(&mut rt, Key::Enter);
+        click(&mut rt, "continue-correction-assets");
         assert_eq!(
             actions.lock().unwrap().as_slice(),
-            &[SetupAction::Fix("correction-assets".into())]
+            &[
+                SetupAction::Fix("correction-assets".into()),
+                SetupAction::Fix("correction-assets".into()),
+                SetupAction::Advance,
+            ]
         );
+
+        rt.update(|model, _| {
+            model.info.setup.steps[0].state = StepState::Ready { warning: None };
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(page_text(&rt).contains("installed and ready"));
+        assert!(rt.find("fix-correction-assets").is_none());
+        assert!(rt.find("continue-correction-assets").is_some());
     }
 
     #[test]
