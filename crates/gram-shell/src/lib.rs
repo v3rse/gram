@@ -84,6 +84,7 @@ fn host_poll(_: &mut (), _: f64, _: &mut Tx) -> bool {
                 None => {
                     let app = App::new(settings::spec(first_run))
                         .float_on_open()
+                        .on_focus(settings::Model::writing_window_focus)
                         .on_close(|_, _| {
                             SETTINGS.with(|window| window.borrow_mut().take());
                             set_settings_open(false);

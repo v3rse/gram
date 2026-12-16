@@ -393,8 +393,8 @@ const ON_ANTHROPIC: &str =
     "[corrections]\nengine = \"provider\"\n[rewrite]\nprovider = \"anthropic\"\n";
 const ON_OPENAI: &str = "[corrections]\nengine = \"provider\"\n[rewrite]\nprovider = \"openai\"\n";
 const ON_LOCAL: &str = "[corrections]\nengine = \"provider\"\n[rewrite]\nprovider = \"local\"\n";
-const NAMES_ANTHROPIC: &str = "Always-on (sends text to Anthropic)";
-const NAMES_OPENAI: &str = "Always-on (sends text to OpenAI)";
+const NAMES_ANTHROPIC: &str = "Quiet hints (sends text to Anthropic)";
+const NAMES_OPENAI: &str = "Quiet hints (sends text to OpenAI)";
 
 #[tokio::test]
 async fn the_menu_names_the_provider_after_a_restart() {
@@ -458,7 +458,7 @@ async fn a_failed_key_save_keeps_the_name_of_the_provider_still_in_force() {
 async fn the_menu_changes_before_the_key_store_answers() {
     let daemon = Daemon::start(ON_LOCAL);
     daemon.refresh().await;
-    assert_eq!(daemon.menu(), "Always-on");
+    assert_eq!(daemon.menu(), "Quiet hints");
     // An unlock prompt can hold the read for minutes. No refresh has finished here.
     daemon.change(ON_ANTHROPIC);
     assert_eq!(daemon.menu(), NAMES_ANTHROPIC);

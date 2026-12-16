@@ -32,7 +32,7 @@ pub(super) fn press_on_enter<F: Fn(&mut Model, &mut Tx) + 'static>(el: El, on_pr
     })
 }
 
-fn orb_box(size: f32, kind: OrbKind, reduced_motion: bool) -> El {
+pub(super) fn orb_box(size: f32, kind: OrbKind, reduced_motion: bool) -> El {
     let side = f64::from(size);
     el().size(size, size).a11y_hidden().child(crate::orb(
         ScreenRect {
@@ -68,7 +68,7 @@ fn popup_border(high_contrast: bool) -> Color {
     }
 }
 
-fn is_undo_shortcut(event: &KeyEvent) -> bool {
+pub(super) fn is_undo_shortcut(event: &KeyEvent) -> bool {
     if event.mods.shift || event.mods.alt {
         return false;
     }

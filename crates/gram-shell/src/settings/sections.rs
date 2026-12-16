@@ -145,6 +145,13 @@ const SECTIONS: [Section; 7] = [
                 pause,
             )
             .when(|m| m.info.config.always_on),
+            entry(
+                "writing-practice",
+                "Try it here",
+                "Practice checking, fixing and undoing text on this computer.",
+                "practice demo offline assistance",
+                super::writing::view,
+            ),
         ],
     },
     Section {
@@ -420,6 +427,7 @@ pub(super) fn choice(
         .items_center()
         .radius(8.0)
         .border(1.0, if on { p.accent } else { p.border })
+        .focus_ring(2.0, 1.0, p.accent_text)
         .fill(if on { p.selected } else { Color::TRANSPARENT })
         .hover(p.selected)
         .on_press_tx(press)
@@ -509,6 +517,10 @@ fn how_much_help(title: &'static str, model: &Model, p: Palette) -> Option<El> {
         col()
             .key("how-much-help")
             .gap(8.0)
+            .padding(12.0)
+            .radius(10.0)
+            .fill(p.surface)
+            .border(1.0, p.border)
             .child(subhead(p, "how-much-help-heading", title))
             .child(
                 col()
@@ -773,10 +785,11 @@ fn correction_engine(title: &'static str, model: &Model, p: Palette) -> Option<E
         #[cfg(feature = "hex-spike")]
         CorrectionEngine::Hex => engine.label(),
     };
-    let description = |engine: CorrectionEngine| match engine {
+    let description = |engine: CorrectionEngine| {
+        match engine {
         CorrectionEngine::Fast => "Built-in offline grammar and spelling (~60–250 ms).".to_owned(),
         CorrectionEngine::LocalLlm if info.rewrite.model_installed => {
-            "Qwen3.5-0.8B on this computer, diff-guarded.".to_owned()
+            "Qwen3.5-0.8B runs on this computer. gram checks its answer and applies only small corrections.".to_owned()
         }
         CorrectionEngine::LocalLlm => match download {
             LocalDownloadState::Downloading { done, total } => {
@@ -786,11 +799,12 @@ fn correction_engine(title: &'static str, model: &Model, p: Palette) -> Option<E
             LocalDownloadState::Idle => "Qwen3.5-0.8B is not downloaded yet.".to_owned(),
         },
         CorrectionEngine::Provider => format!(
-            "Uses the Rewrite provider below ({}), diff-guarded.",
+            "Uses the Rewrite provider below ({}). gram checks its answer and applies only small corrections.",
             info.rewrite.provider.label()
         ),
         #[cfg(feature = "hex-spike")]
         CorrectionEngine::Hex => engine.label().to_owned(),
+    }
     };
     let mut section = col()
         .key("correction-engine")
@@ -874,13 +888,25 @@ fn rewrite_error(_: &'static str, model: &Model, p: Palette) -> Option<El> {
 }
 
 fn settings_file(title: &'static str, model: &Model, p: Palette) -> Option<El> {
-    Some(setting_row(
-        p,
-        "config-path",
-        title,
-        "gram applies edits to this file as you save.",
-        text(model.info.config_path.clone()).font(UI).color(p.muted),
-    ))
+    Some(
+        col()
+            .key("config-path")
+            .py(12.0)
+            .gap(4.0)
+            .child(subhead(p, "settings-file-heading", title))
+            .child(note(
+                p,
+                "settings-file-description",
+                "gram applies edits to this file as you save.".into(),
+            ))
+            .child(
+                text(model.info.config_path.clone())
+                    .key("settings-file-path")
+                    .font(UI)
+                    .color(p.text)
+                    .wrap_anywhere(),
+            ),
+    )
 }
 
 #[cfg(test)]

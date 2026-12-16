@@ -6,6 +6,9 @@
 
 use crate::setup::{SetupReport, StepReport, StepState};
 
+/// The Rune accessibility ID of the Linux Setup field that tests the installed Fix shortcut.
+pub const SETUP_SHORTCUT_PRACTICE_FIELD: &str = "setup-shortcut-practice-field";
+
 /// The sentence in the practice field. It holds two seeded mistakes.
 pub const PRACTICE_TEXT: &str = "Keep teh dog runing today.";
 /// The expected sentence after gram fixes [`PRACTICE_TEXT`].

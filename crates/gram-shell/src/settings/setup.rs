@@ -686,7 +686,7 @@ fn practice_box(model: &Model, p: Palette) -> El {
                 .child(
                     text_input(&model.practice, ITEM_TITLE)
                         .single_line()
-                        .key("practice-field")
+                        .key(gram_core::SETUP_SHORTCUT_PRACTICE_FIELD)
                         .label("Practice text")
                         .grow(1.0)
                         .shrink()

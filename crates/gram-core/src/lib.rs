@@ -59,8 +59,8 @@ pub use secrets::{
 };
 pub use setup::{SetupMode, SetupReport, StepReport, reset_setup, run_setup};
 pub use setup_page::{
-    AppRestart, DesktopSetupApp, DesktopSetupChange, PRACTICE_FIXED, PRACTICE_TEXT, SetupGuide,
-    SetupView, compose,
+    AppRestart, DesktopSetupApp, DesktopSetupChange, PRACTICE_FIXED, PRACTICE_TEXT,
+    SETUP_SHORTCUT_PRACTICE_FIELD, SetupGuide, SetupView, compose,
 };
 pub use sound::Sound;
 pub use surface::{

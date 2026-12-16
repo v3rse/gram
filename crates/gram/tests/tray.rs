@@ -85,7 +85,7 @@ fn the_menu_follows_the_settings() {
         labels(&working()),
         [
             "Open Settings",
-            "[ ] Always-on",
+            "[ ] Quiet hints",
             "Mute sounds",
             "-",
             "Quit gram"
@@ -100,7 +100,7 @@ fn the_menu_follows_the_settings() {
         }),
         [
             "Open Settings (setup needed)",
-            "[x] Always-on",
+            "[x] Quiet hints",
             "Unmute sounds",
             "-",
             "Quit gram"
@@ -132,15 +132,16 @@ fn the_tray_shows_what_settings_shows() {
 fn always_on_names_the_service_that_would_get_the_text() {
     let mut info = SettingsInfo::default();
     info.rewrite.provider = RewriteChoice::Anthropic;
-    assert!(labels(&TrayState::from(&info)).contains(&"[ ] Always-on".into()));
+    assert!(labels(&TrayState::from(&info)).contains(&"[ ] Quiet hints".into()));
 
     info.config.correction_engine = CorrectionEngine::Provider;
     assert!(
-        labels(&TrayState::from(&info)).contains(&"[ ] Always-on (sends text to Anthropic)".into())
+        labels(&TrayState::from(&info))
+            .contains(&"[ ] Quiet hints (sends text to Anthropic)".into())
     );
 
     info.rewrite.provider = RewriteChoice::Local;
-    assert!(labels(&TrayState::from(&info)).contains(&"[ ] Always-on".into()));
+    assert!(labels(&TrayState::from(&info)).contains(&"[ ] Quiet hints".into()));
 }
 
 /// Records each request. `saves` is whether config.toml can be changed.
@@ -415,7 +416,7 @@ mod sni {
             .unwrap();
         choose(&menu, "Mute sounds").await;
         assert_eq!(next(&mut calls).await, "mute");
-        choose(&menu, "Always-on").await;
+        choose(&menu, "Quiet hints").await;
         assert_eq!(next(&mut calls).await, "always-on");
         choose(&menu, "Open Settings").await;
         assert_eq!(next(&mut calls).await, "settings");

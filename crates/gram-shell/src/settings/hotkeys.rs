@@ -8,7 +8,7 @@ use gram_core::{Chord, Hotkeys, Trigger};
 use rune::{El, Key, KeyEvent, Tx, col, row, text};
 
 use super::{
-    DESCRIPTION, KeyInfo, Model, Palette, SettingsChange, SetupAction, UI, button, primary_button,
+    DESCRIPTION, KeyInfo, Model, Palette, SettingsChange, SetupAction, button, primary_button,
     setting_row,
 };
 
@@ -209,12 +209,12 @@ fn key_row(model: &Model, p: Palette, hotkeys: &Hotkeys, trigger: Trigger) -> El
     let mut control = row()
         .gap(12.0)
         .items_center()
-        .child(
-            text(shown)
-                .key(format!("key-label-{name}"))
-                .font(UI)
-                .color(if recording { p.accent_text } else { p.text }),
-        )
+        .child(super::keycap(
+            p,
+            format!("key-label-{name}"),
+            shown,
+            recording,
+        ))
         .child(record);
     if let Some(line) = key.and_then(|key| key.bind_line.clone()) {
         control = control.child(button(
