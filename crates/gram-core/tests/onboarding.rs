@@ -36,22 +36,22 @@ fn first_run_walks_welcome_practice_and_wraps_setup_guide() {
 
     let mut flow = OnboardingFlow::new(true, false);
     assert_eq!(flow.step(), OnboardingStep::Welcome);
-    assert_eq!(flow.step_position(), Some((1, 2)));
-    assert!(flow.is_intro());
+    assert_eq!(flow.step_position(), Some((1, 4)));
+    assert!(flow.shows_sheet());
     assert!(!flow.can_go_back());
     assert!(flow.can_skip());
     assert!(!flow.back());
 
     flow.advance(report.steps.len());
     assert_eq!(flow.step(), OnboardingStep::Practice);
-    assert_eq!(flow.step_position(), Some((2, 2)));
+    assert_eq!(flow.step_position(), Some((2, 4)));
     assert!(flow.can_go_back());
 
     // Continuing after Practice lands in today's SetupGuide at its first step.
     flow.advance(report.steps.len());
     assert_eq!(flow.step(), OnboardingStep::Setup);
     assert_eq!(flow.step_position(), None);
-    assert!(!flow.is_intro());
+    assert!(!flow.shows_sheet());
     let view = flow.compose(&report, Ok(Vec::new()));
     assert!(view.guided);
     assert_eq!(view.focused_step().unwrap().id, "accessibility");
@@ -175,7 +175,7 @@ fn skip_lands_in_guided_setup_and_returning_users_never_reenter_welcome() {
     // A returning user starts in Setup status view, never Welcome or Practice.
     let mut returning = OnboardingFlow::new(false, true);
     assert_eq!(returning.step(), OnboardingStep::Setup);
-    assert!(!returning.is_intro());
+    assert!(!returning.shows_sheet());
     assert!(!returning.can_go_back());
     assert!(!returning.can_skip());
     assert!(!returning.compose(&report, Ok(Vec::new())).guided);

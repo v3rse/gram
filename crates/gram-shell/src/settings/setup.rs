@@ -516,7 +516,7 @@ fn step_card(model: &Model, p: Palette, step: &StepReport, guided: bool) -> El {
             right = right.child(fix);
         }
         if guided {
-            let label = if step.id == "try-it" {
+            let label = if step.id == "try-it" && !model.setup_leads_to_assistance() {
                 "Done"
             } else {
                 "Continue"
@@ -524,15 +524,11 @@ fn step_card(model: &Model, p: Palette, step: &StepReport, guided: bool) -> El {
             let advance_key = format!("continue-{}", step.id);
             let advance_btn = super::onboarding::press_on_enter(
                 if can_fix {
-                    button(p, advance_key, label, |model, _| {
-                        model.setup_action(SetupAction::Advance);
-                    })
+                    button(p, advance_key, label, Model::setup_advance)
                 } else {
-                    primary_button(p, advance_key, label, |model, _| {
-                        model.setup_action(SetupAction::Advance);
-                    })
+                    primary_button(p, advance_key, label, Model::setup_advance)
                 },
-                |model, _| model.setup_action(SetupAction::Advance),
+                Model::setup_advance,
             );
             right = right.child(advance_btn);
         }

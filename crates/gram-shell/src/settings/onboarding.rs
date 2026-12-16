@@ -1,4 +1,4 @@
-//! First-run Welcome, in-window Practice, and macOS Accessibility setup.
+//! First-run Welcome, in-window Practice, macOS Accessibility, and assistance choice.
 //!
 //! Linux hands off to the existing SetupGuide after Practice.
 
@@ -7,6 +7,7 @@ use gram_core::{
 };
 use rune::{Color, El, Key, KeyEvent, Shadow, TextStyle, Tx, col, el, row, text, text_input};
 
+use super::sections::{ONLY_WHEN_ASKED, QUIET_HINTS, choice, remote_notice};
 use super::{DESCRIPTION, ITEM_TITLE, Model, Palette, UI, button, primary_button, rgb, rgba};
 use crate::OrbKind;
 
@@ -101,6 +102,7 @@ pub(super) fn page(model: &Model, p: Palette, high_contrast: bool, reduced_motio
         OnboardingStep::Welcome => welcome_sheet(model, p, reduced_motion),
         OnboardingStep::Practice => practice_sheet(model, p, high_contrast, reduced_motion),
         OnboardingStep::Setup => accessibility_sheet(model, p, reduced_motion),
+        OnboardingStep::Assistance => assistance_sheet(model, p, high_contrast, reduced_motion),
     };
 
     col()
@@ -130,19 +132,168 @@ fn frame(model: &Model, p: Palette, header: El, body: El) -> El {
 }
 
 fn step_position_label(model: &Model, p: Palette) -> El {
-    let position = model.onboarding.step_position();
-    let label = if model.guided_accessibility_setup {
-        let current = position.map_or(3, |(current, _)| current);
-        format!("{current} of 3")
-    } else {
-        position
-            .map(|(current, total)| format!("{current} of {total}"))
-            .unwrap_or_default()
-    };
+    let (current, total) = model.onboarding.step_position().unwrap_or((3, 4));
+    let label = format!("{current} of {total}");
     text(label)
         .key("onboarding-step-position")
         .font(DESCRIPTION)
         .color(p.faint)
+}
+
+pub(super) fn assistance_key(quiet: bool) -> &'static str {
+    if quiet {
+        "onboarding-quiet"
+    } else {
+        "onboarding-asked"
+    }
+}
+
+fn assistance_sheet(model: &Model, p: Palette, high_contrast: bool, reduced_motion: bool) -> El {
+    let quiet = model.preview_assistance();
+    let header = row()
+        .items_center()
+        .justify_between()
+        .gap(12.0)
+        .child(
+            row()
+                .items_center()
+                .gap(10.0)
+                .child(orb_box(24.0, OrbKind::Steady, reduced_motion))
+                .child(
+                    text("How much help do you want?")
+                        .key("onboarding-heading")
+                        .role("heading")
+                        .level(1)
+                        .font(STEP_TITLE)
+                        .color(p.text),
+                ),
+        )
+        .child(step_position_label(model, p));
+    let options = [
+        (
+            false,
+            ONLY_WHEN_ASKED,
+            "Stay quiet until you press the shortcut to check the current text field.",
+        ),
+        (
+            true,
+            QUIET_HINTS,
+            "gram checks when you pause typing and shows a small hint, such as “2 to fix”. It never changes your text by itself.",
+        ),
+    ];
+    let radios = col()
+        .key("onboarding-assistance")
+        .role("radiogroup")
+        .label("Assistance level")
+        .gap(8.0)
+        .children(options.map(|(value, title, description)| {
+            let select = move |model: &mut Model, _: &mut Tx| model.assistance_draft = Some(value);
+            press_on_enter(
+                choice(
+                    p,
+                    assistance_key(value).into(),
+                    title,
+                    description,
+                    quiet == value,
+                    select,
+                )
+                .tab_index(if quiet == value { 0 } else { -1 }),
+                select,
+            )
+        }))
+        .on_key(|model: &mut Model, event: &KeyEvent, tx: &mut Tx| {
+            if !matches!(event.key, Key::Left | Key::Right | Key::Up | Key::Down)
+                || tx.key_repeat()
+                || event.mods.shift
+                || event.mods.ctrl
+                || event.mods.alt
+                || event.mods.cmd
+            {
+                return false;
+            }
+            let quiet = !model.preview_assistance();
+            model.assistance_draft = Some(quiet);
+            tx.focus_when_shown(assistance_key(quiet), true);
+            true
+        });
+    let mut body = col()
+        .w_full()
+        .gap(10.0)
+        .child(radios)
+        .child(assistance_preview(p, quiet, high_contrast));
+    if let Some(notice) = model.info.corrections_notice() {
+        body = body.child(remote_notice(p, "onboarding-remote-notice", [notice]));
+    }
+    frame(
+        model,
+        p,
+        header,
+        body.child(
+            text("Continue saves your choice. You can change it later in Settings.")
+                .font(DESCRIPTION)
+                .color(p.muted)
+                .wrap(),
+        ),
+    )
+}
+
+fn assistance_preview(p: Palette, quiet: bool, high_contrast: bool) -> El {
+    let status = if quiet {
+        let label = "2 to fix";
+        let rect = ScreenRect {
+            x: 0.0,
+            y: 2.0,
+            width: crate::label_width(label),
+            height: 22.0,
+        };
+        el().key("assistance-hint")
+            .role("status")
+            .label(label)
+            .size(rect.width as f32, 26.0)
+            .child(
+                crate::capsule(
+                    rect,
+                    label,
+                    Some(crate::Tone::Warm),
+                    false,
+                    false,
+                    false,
+                    high_contrast,
+                )
+                .a11y_hidden(),
+            )
+    } else {
+        row().h(26.0).items_center().child(
+            text("Waiting for your shortcut")
+                .key("assistance-waiting")
+                .role("status")
+                .font(DESCRIPTION)
+                .color(p.muted),
+        )
+    };
+    col()
+        .key("assistance-preview")
+        .role("group")
+        .label("Preview")
+        .w_full()
+        .gap(4.0)
+        .padding(10.0)
+        .radius(8.0)
+        .fill(p.input_bg)
+        .border(1.0, p.border)
+        .child(
+            text("Preview")
+                .font(DESCRIPTION)
+                .color(p.muted)
+                .a11y_hidden(),
+        )
+        .child(
+            text(PRACTICE_TEXT)
+                .key("assistance-sentence")
+                .font(ITEM_TITLE)
+                .color(p.text),
+        )
+        .child(status)
 }
 
 fn accessibility_sheet(model: &Model, p: Palette, reduced_motion: bool) -> El {

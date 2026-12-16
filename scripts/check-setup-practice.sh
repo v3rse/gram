@@ -166,7 +166,7 @@ def tab_to(name, role_name=None, limit=30):
 
 # 1. Welcome step opens first run without Back or sidebar; focus starts on Continue.
 wait("Welcome to gram", lambda: find("Welcome to gram", "heading"))
-wait("1 of 2", lambda: find("1 of 2"))
+wait("1 of 4", lambda: find("1 of 4"))
 wait(
     "active Settings window",
     lambda: json.loads(subprocess.check_output(["hyprctl", "-j", "activewindow"])).get("pid") == pid,
@@ -189,7 +189,7 @@ subprocess.run(["wtype", "-k", "Return"], check=True)
 
 # 2. Practice receives focus with seeded sentence; Return fixes it offline with no grammar files.
 wait("Practice fixing and undoing", lambda: find("Practice fixing and undoing", "heading"))
-wait("2 of 2", lambda: find("2 of 2"))
+wait("2 of 4", lambda: find("2 of 4"))
 field = wait(
     "focused Practice text",
     lambda: (
@@ -323,11 +323,14 @@ gdbus wait --session --timeout=45 org.gram.Gram || {
 }
 "$gram" settings >/dev/null
 
-if ! python3 - "$gram_pid" "${corrections:+1}" <<'PY'
+if ! python3 - "$gram_pid" "${corrections:+1}" "$gram" <<'PY'
 import json
+import os
+from pathlib import Path
 import subprocess
 import sys
 import time
+import tomllib
 
 import gi
 gi.require_version("Atspi", "2.0")
@@ -390,12 +393,20 @@ def wait(description, condition):
     raise SystemExit(f"Timed out waiting for {description}; nodes={names[:40]}")
 
 
+def show_help():
+    help_tab = wait("Settings window for returning user", lambda: find("Help & Troubleshooting", "page tab"))
+    assert find("Welcome to gram", "heading") is None
+    if not help_tab.get_state_set().contains(Atspi.StateType.SELECTED):
+        assert help_tab.get_action_iface().do_action(0)
+
+
+def press(name):
+    button = wait(name, lambda: find(name, "button"))
+    assert button.get_action_iface().do_action(0)
+
+
 # Returning user with `gram settings` never enters Welcome intro; Help opens SetupGuide directly.
-wait("Settings window for returning user", lambda: find("Help & Troubleshooting", "page tab"))
-assert find("Welcome to gram", "heading") is None
-help_tab = find("Help & Troubleshooting", "page tab")
-if not help_tab.get_state_set().contains(Atspi.StateType.SELECTED):
-    assert help_tab.get_action_iface().do_action(0)
+show_help()
 wait("SetupGuide Welcome for returning user", lambda: find("Welcome"))
 assert find("Welcome to gram", "heading") is None
 
@@ -424,8 +435,45 @@ if has_corrections:
         lambda: Atspi.Text.get_text(field, 0, -1) == "Keep the dog running today.",
     )
 
-done = wait("Done on Try a Fix", lambda: find("Done", "button"))
-assert done.get_action_iface().do_action(0)
+press("Continue")
+wait("assistance", lambda: find("How much help do you want?", "heading"))
+config = Path(os.environ["XDG_CONFIG_HOME"]) / "gram" / "config.toml"
+before = config.read_bytes() if config.exists() else None
+wait("Only when asked focus", lambda: (n := focused_node()) and n.get_name() == "Only when asked")
+subprocess.run(["wtype", "-k", "Down"], check=True)
+wait("Quiet hints preview", lambda: find("2 to fix"))
+assert (config.read_bytes() if config.exists() else None) == before
+
+window = json.loads(subprocess.check_output(["hyprctl", "-j", "activewindow"]))
+assert window.get("pid") == pid and window.get("class") == "gram"
+subprocess.run(
+    ["hyprctl", "dispatch", 'hl.dsp.window.close({ window = "address:' + window["address"] + '" })'],
+    check=True, stdout=subprocess.DEVNULL,
+)
+wait(
+    "Settings window closed",
+    lambda: all(
+        client["address"] != window["address"]
+        for client in json.loads(subprocess.check_output(["hyprctl", "-j", "clients"]))
+    ),
+)
+assert (config.read_bytes() if config.exists() else None) == before
+subprocess.run([sys.argv[3], "settings"], check=True, stdout=subprocess.DEVNULL)
+show_help()
+wait("last setup step after reopening", lambda: find("Try it"))
+press("Continue")
+wait("saved choice preview after reopening", lambda: find("Waiting for your shortcut"))
+wait("Only when asked focus after reopening", lambda: (n := focused_node()) and n.get_name() == "Only when asked")
+subprocess.run(["wtype", "-k", "Down"], check=True)
+wait("Quiet hints preview after reopening", lambda: find("2 to fix"))
+assert (config.read_bytes() if config.exists() else None) == before
+for target in ("Back", "Skip", "Continue"):
+    subprocess.run(["wtype", "-k", "Tab"], check=True)
+    wait(f"{target} focus", lambda: (n := focused_node()) and n.get_name() == target)
+subprocess.run(["wtype", "-k", "Return"], check=True)
+wait("Help status after saving assistance", lambda: find("Run setup", "button") and find("Settings pages"))
+assert tomllib.loads(config.read_text())["always_on"]["enabled"] is True
+
 run_setup = wait("Run setup in Help & Troubleshooting", lambda: find("Run setup", "button"))
 try:
     Atspi.Component.scroll_to(run_setup, Atspi.ScrollType.ANYWHERE)
@@ -451,4 +499,4 @@ then
     cat "$scratch/gram.log" >&2
     ps_fail 'Returning-user Setup practice check failed.'
 fi
-printf 'ok: returning users bypass intro, Help reopens it, and Super+. corrects Practice text\n'
+printf 'ok: returning users bypass intro, Linux resumes assistance after close, and Continue saves the choice\n'
