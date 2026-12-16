@@ -935,16 +935,16 @@ impl Model {
     fn setup_leads_to_assistance(&self) -> bool {
         !self.guided_accessibility_setup
             && self.onboarding.step() == OnboardingStep::Setup
-            && self.onboarding.can_go_back()
+            && !self.onboarding.guide().completed()
             && self.info.setup.guided
             && self.info.setup.focus_index + 1 == self.info.setup.steps.len()
     }
 
     fn setup_advance(&mut self, tx: &mut Tx) {
-        if self.setup_leads_to_assistance() && self.info.setup_changes.is_empty() {
-            self.show_assistance(tx);
-        } else {
+        if !self.setup_leads_to_assistance() {
             self.setup_action(SetupAction::Advance);
+        } else if self.info.setup_changes.is_empty() {
+            self.show_assistance(tx);
         }
     }
 
@@ -4167,6 +4167,59 @@ pub(super) mod tests {
             );
             assert_eq!(actions.lock().unwrap().len(), usize::from(!macos));
         }
+    }
+
+    #[test]
+    fn linux_resumes_assistance_on_the_last_step_after_reopening_settings() {
+        let _lock = settings_lock();
+        let actions = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&actions);
+        set_on_setup(Arc::new(move |action| {
+            recorded.lock().unwrap().push(action)
+        }));
+        let mut info = first_run_info_with_steps();
+        info.setup.focus_index = 1;
+        info.setup_changes.push(ShownChange {
+            path: None,
+            preview: "A setup change is still running.".into(),
+            needs_yes: false,
+            seq: 1,
+        });
+        publish(info.clone());
+        let mut model = Model::new(false);
+        model.page = Page::Help;
+        model.guided_accessibility_setup = false;
+        let mut rt = runtime(model);
+        assert_eq!(rt.state.onboarding.step(), OnboardingStep::Setup);
+        assert!(!rt.state.onboarding.can_go_back());
+
+        click(&mut rt, "continue-accessibility");
+        assert!(rt.find("step-accessibility").is_some());
+        assert!(actions.lock().unwrap().is_empty());
+
+        rt.update(|model, _| model.info.setup_changes.clear());
+        rt.frame(0.0);
+        click(&mut rt, "continue-accessibility");
+        assert_eq!(focused(&rt).key.as_deref(), Some("onboarding-asked"));
+        assert!(actions.lock().unwrap().is_empty());
+        tap(&mut rt, Key::Down);
+        assert!(rt.find("assistance-hint").is_some());
+        drop(rt);
+
+        info.setup_changes.clear();
+        publish(info);
+        let mut model = Model::new(false);
+        model.page = Page::Help;
+        model.guided_accessibility_setup = false;
+        let mut rt = runtime(model);
+        click(&mut rt, "continue-accessibility");
+        assert_eq!(focused(&rt).key.as_deref(), Some("onboarding-asked"));
+        assert!(rt.find("assistance-waiting").is_some());
+        assert!(actions.lock().unwrap().is_empty());
+        click(&mut rt, "onboarding-skip");
+        assert!(!rt.state.setup_leads_to_assistance());
+        assert_eq!(actions.lock().unwrap().as_slice(), [SetupAction::Advance]);
+        publish(SettingsInfo::default());
     }
 
     #[test]
