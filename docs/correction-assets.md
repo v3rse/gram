@@ -105,11 +105,12 @@ If a file is missing or corrupt, gram starts with Fast Correction unavailable.
 `gram doctor` checks the same files.
 
 On Linux, open **Settings → Help & Troubleshooting → Correction assets** and
-select **Repair files** to check and repair the installed files. Repair can
-download missing support files. If you are offline, continue setup and select
-**Repair files** again when you reconnect. If repair fails, **Technical details**
-shows the reason. If gram cannot restore the model or runtime from the local
-installation, reinstall gram from a release bundle.
+select **Repair files** to check and repair the installed files. Fast Correction
+checks text on your device. Repair can download missing support files. If you
+are offline, continue setup and select **Repair files** again when you reconnect.
+If repair fails, **Technical details** shows the reason. If gram cannot restore
+the model or runtime from the local installation, reinstall gram from a release
+bundle.
 
 For the in-window **Welcome → Practice** onboarding flow,
 `gram::correction_assets::fix_practice_text` falls back to built-in Harper

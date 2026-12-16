@@ -2816,6 +2816,7 @@ pub(super) mod tests {
         });
         rt.frame(1.0 / 60.0);
         let visible = page_text(&rt);
+        assert!(visible.contains("Fast Correction checks text on your device."));
         assert!(visible.contains("Practice works offline."));
         assert!(visible.contains("try again when you reconnect"));
         assert!(visible.contains("curl exited with exit status: 6"));

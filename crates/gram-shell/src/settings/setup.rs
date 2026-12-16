@@ -781,7 +781,7 @@ fn friendly_summary(step: &StepReport, shortcuts: &[String; 3]) -> String {
             "The offline grammar model is installed, with a note you can inspect below.".into()
         }
         (StepState::NeedsFix { .. }, CORRECTION_ASSETS) => {
-            "Fast Correction needs its grammar files. Repair can download missing support files. If you are offline, try again when you reconnect. Practice works offline.".into()
+            "Fast Correction checks text on your device. It needs grammar files. Repair can download missing support files. If you are offline, try again when you reconnect. Practice works offline.".into()
         }
         (StepState::Ready { .. }, "restarts") => {
             "All open apps are ready to work with gram.".into()
