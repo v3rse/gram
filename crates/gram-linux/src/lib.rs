@@ -216,6 +216,11 @@ impl LinuxPlatform {
         if self.hyprland.active_window().await?.as_ref() != Some(&target.window) {
             return Err(PlatformError::Changed);
         }
+        if target.window.pid == std::process::id()
+            && !self.atspi.is_setup_shortcut_practice(&target.field).await
+        {
+            return Err(PlatformError::Changed);
+        }
         self.atspi.validate(&target.field).await
     }
 }
@@ -274,6 +279,13 @@ impl PlatformAdapter for LinuxPlatform {
         }
         let mut field = None;
         if let Some(target) = lookup.field {
+            // The Linux Setup shortcut test exercises the actual desktop write path. Every
+            // other Settings field stays private, including search and Writing practice.
+            if window.pid == std::process::id()
+                && !self.atspi.is_setup_shortcut_practice(&target).await
+            {
+                return Ok(None);
+            }
             if !target.is_password {
                 let descendant = (target.blocks.is_empty() && target.object != target.focus_owner)
                     .then_some(&target.object);

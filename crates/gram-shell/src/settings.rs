@@ -1,4 +1,4 @@
-//! The Settings window: a sidebar of sections beside a content panel, in the OpenCode look.
+//! The Settings window: a sidebar of sections beside a content panel.
 //!
 //! The window is created when the user opens Settings and destroyed when they close it
 //! (ADR 0001). It edits `config.toml`: a change is handed to the daemon, which writes the file;
@@ -12,6 +12,7 @@ mod rewrite;
 mod search;
 mod sections;
 mod setup;
+mod writing;
 
 use std::{
     collections::HashSet,
@@ -493,10 +494,10 @@ fn offline_practice_edits(passage: &str) -> Result<Option<gram_core::TextFix>, S
 /// Configures the standalone Settings preview to open at Welcome when
 /// `GRAM_SETTINGS_PREVIEW_ONBOARDING` is set.
 pub(crate) fn prepare_onboarding_preview() -> bool {
+    set_on_practice(Arc::new(offline_practice_edits));
     if std::env::var_os("GRAM_SETTINGS_PREVIEW_ONBOARDING").is_none() {
         return false;
     }
-    set_on_practice(Arc::new(offline_practice_edits));
     request_first_run();
     true
 }
@@ -536,6 +537,7 @@ pub(crate) struct Model {
     pub(crate) endpoint_input: TextEdit,
     pub(crate) model_input: TextEdit,
     pub(crate) idle_input: TextEdit,
+    writing_practice: writing::Practice,
     search_input: TextEdit,
     search_destination: Option<&'static str>,
     /// Why the last Dictionary, Blocklist or Rewrite entry was not accepted.
@@ -582,6 +584,7 @@ impl Model {
             endpoint_input: TextEdit::new(""),
             model_input: TextEdit::new(""),
             idle_input: TextEdit::new(""),
+            writing_practice: writing::Practice::default(),
             search_input: TextEdit::new(""),
             search_destination: None,
             list_error: None,
@@ -1126,7 +1129,7 @@ impl Model {
     }
 }
 
-fn poll(model: &mut Model, _: f64, tx: &mut Tx) -> bool {
+fn poll(model: &mut Model, now: f64, tx: &mut Tx) -> bool {
     tx.wake_after(REFRESH);
     let mut shared = SHARED.lock().unwrap();
     if model.on_practice.is_none() && shared.on_practice.is_some() {
@@ -1151,7 +1154,9 @@ fn poll(model: &mut Model, _: f64, tx: &mut Tx) -> bool {
         tx.focus_when_shown("onboarding-continue", false);
     }
     if shared.version == model.seen {
-        return show_setup || start_intro || focus_welcome;
+        drop(shared);
+        let practice_changed = model.poll_writing_practice(now, tx);
+        return show_setup || start_intro || focus_welcome || practice_changed;
     }
     if model.in_accessibility_setup()
         && tx.focused() == Some("fix-mac-accessibility")
@@ -1162,13 +1167,15 @@ fn poll(model: &mut Model, _: f64, tx: &mut Tx) -> bool {
     }
     model.seen = shared.version;
     model.info = shared.info.clone();
+    drop(shared);
+    model.poll_writing_practice(now, tx);
     if !model.search_available() {
         model.search_input = TextEdit::new("");
     }
     true
 }
 
-/// Colours of the OpenCode settings look, dark or light.
+/// Settings colors for the active theme.
 #[derive(Clone, Copy)]
 pub(crate) struct Palette {
     pub(crate) sidebar: Color,
@@ -1181,6 +1188,7 @@ pub(crate) struct Palette {
     pub(crate) border: Color,
     pub(crate) accent: Color,
     pub(crate) accent_hover: Color,
+    pub(crate) accent_ink: Color,
     pub(crate) accent_text: Color,
     pub(crate) selected: Color,
     pub(crate) off: Color,
@@ -1211,17 +1219,18 @@ impl Palette {
     pub(crate) fn new(dark: bool, high_contrast: bool) -> Self {
         match (dark, high_contrast) {
             (true, false) => Self {
-                sidebar: rgb(0x080808),
-                panel: rgb(0x161616),
-                surface: rgb(0x1E1E1E),
-                input_bg: rgb(0x111111),
-                text: rgb(0xFAFAFA),
-                muted: rgb(0xAEAEAE),
-                faint: rgb(0xA0A0A0),
+                sidebar: rgb(0x131720),
+                panel: rgb(0x191D25),
+                surface: rgb(0x222833),
+                input_bg: rgb(0x191E27),
+                text: rgb(0xF5F7FB),
+                muted: rgb(0xB5BECD),
+                faint: rgb(0xA9B3C4),
                 border: rgba(0xFFFFFF, 0.10),
-                accent: rgb(0x3B5CF6),
-                accent_hover: rgb(0x2F4EE0),
-                accent_text: rgb(0xA2BCFF),
+                accent: rgb(0x245FC9),
+                accent_hover: rgb(0x194DAF),
+                accent_ink: rgb(0xFFFFFF),
+                accent_text: rgb(0xB6D6FF),
                 selected: rgba(0xFFFFFF, 0.07),
                 off: rgba(0xFFFFFF, 0.18),
                 danger: rgb(0xF17471),
@@ -1231,17 +1240,18 @@ impl Palette {
                 warning_bg: rgba(0xF5A623, 0.14),
             },
             (false, false) => Self {
-                sidebar: rgb(0xFAFAFA),
+                sidebar: rgb(0xF5F7FB),
                 panel: rgb(0xFFFFFF),
-                surface: rgb(0xF5F5F7),
+                surface: rgb(0xF2F5FA),
                 input_bg: rgb(0xFFFFFF),
-                text: rgb(0x161616),
-                muted: rgb(0x525252),
-                faint: rgb(0x606060),
+                text: rgb(0x191D25),
+                muted: rgb(0x4F5869),
+                faint: rgb(0x545F71),
                 border: rgba(0x000000, 0.10),
-                accent: rgb(0x3B5CF6),
-                accent_hover: rgb(0x2F4EE0),
-                accent_text: rgb(0x2F4EE0),
+                accent: rgb(0x245FC9),
+                accent_hover: rgb(0x194DAF),
+                accent_ink: rgb(0xFFFFFF),
+                accent_text: rgb(0x194DAF),
                 selected: rgba(0x000000, 0.06),
                 off: rgba(0x000000, 0.20),
                 danger: rgb(0xB82D35),
@@ -1259,8 +1269,9 @@ impl Palette {
                 muted: rgb(0xFFFFFF),
                 faint: rgb(0xD6D6D6),
                 border: rgba(0xFFFFFF, 0.70),
-                accent: rgb(0x3B5CF6),
-                accent_hover: rgb(0x2F4EE0),
+                accent: rgb(0x245FC9),
+                accent_hover: rgb(0x194DAF),
+                accent_ink: rgb(0xFFFFFF),
                 accent_text: rgb(0xC4D4FF),
                 selected: rgba(0xFFFFFF, 0.16),
                 off: rgba(0xFFFFFF, 0.38),
@@ -1281,6 +1292,7 @@ impl Palette {
                 border: rgba(0x000000, 0.70),
                 accent: rgb(0x2540D0),
                 accent_hover: rgb(0x1B31A8),
+                accent_ink: rgb(0xFFFFFF),
                 accent_text: rgb(0x1B31A8),
                 selected: rgba(0x000000, 0.10),
                 off: rgba(0x000000, 0.45),
@@ -1295,7 +1307,7 @@ impl Palette {
 }
 
 const UI: TextStyle = TextStyle::new(13.0, 440.0);
-const ITEM_TITLE: TextStyle = TextStyle::new(14.0, 500.0);
+const ITEM_TITLE: TextStyle = TextStyle::new(14.0, 570.0);
 const DESCRIPTION: TextStyle = TextStyle::new(12.0, 440.0);
 const DISPLAY: TextStyle = TextStyle::new(18.0, 600.0);
 
@@ -1347,7 +1359,7 @@ fn sidebar(model: &Model, p: Palette) -> El {
                 .gap(8.0)
                 .items_center()
                 .a11y_hidden()
-                .child(crate::icon::brand_mark(20.0))
+                .child(onboarding::orb_box(22.0, crate::OrbKind::Steady, true))
                 .child(text("gram").font(ITEM_TITLE).color(p.text).a11y_hidden()),
         )
         .children(model.search_available().then(|| search::field(model, p)))
@@ -1455,6 +1467,7 @@ fn content(model: &Model, p: Palette, high_contrast: bool, reduced_motion: bool)
                 .child(
                     text(error.clone())
                         .key("config-error")
+                        .wrap_anywhere()
                         .role("alert")
                         .font(UI)
                         .color(p.danger),
@@ -1654,11 +1667,27 @@ fn button(
         .h(28.0)
         .px(12.0)
         .items_center()
-        .radius(6.0)
+        .radius(7.0)
+        .focus_ring(2.0, 1.0, p.accent_text)
+        .fill(p.surface)
         .border(1.0, p.border)
         .hover(p.selected)
         .on_press_tx(on_press)
         .child(text(label.to_owned()).font(UI).color(p.text).a11y_hidden())
+}
+
+fn keycap(p: Palette, key: String, label: String, active: bool) -> El {
+    row()
+        .px(8.0)
+        .py(4.0)
+        .radius(6.0)
+        .fill(p.input_bg)
+        .border(1.0, if active { p.accent_text } else { p.border })
+        .child(text(label).key(key).font(DESCRIPTION).color(if active {
+            p.accent_text
+        } else {
+            p.text
+        }))
 }
 
 fn primary_button(
@@ -1675,14 +1704,15 @@ fn primary_button(
         .h(30.0)
         .px(14.0)
         .items_center()
-        .radius(6.0)
+        .radius(7.0)
+        .focus_ring(2.0, 1.0, p.accent_text)
         .fill(p.accent)
         .hover(p.accent_hover)
         .on_press_tx(on_press)
         .child(
             text(label.to_owned())
                 .font(UI)
-                .color(rgb(0xFFFFFF))
+                .color(p.accent_ink)
                 .a11y_hidden(),
         )
 }
@@ -1805,6 +1835,7 @@ pub(super) mod tests {
             endpoint_input: TextEdit::new(""),
             model_input: TextEdit::new(""),
             idle_input: TextEdit::new(""),
+            writing_practice: writing::Practice::default(),
             search_input: TextEdit::new(""),
             search_destination: None,
             list_error: None,
@@ -1853,9 +1884,9 @@ pub(super) mod tests {
 
     #[test]
     fn design_values_are_decoded_from_srgb() {
-        assert_eq!(Palette::new(true, false).sidebar.hex(), "#080808ff");
+        assert_eq!(Palette::new(true, false).sidebar.hex(), "#131720ff");
         assert_eq!(Palette::new(false, false).panel.hex(), "#ffffffff");
-        assert_eq!(Palette::new(true, false).accent_text.hex(), "#a2bcffff");
+        assert_eq!(Palette::new(true, false).accent_text.hex(), "#b6d6ffff");
     }
 
     #[test]
@@ -2012,7 +2043,6 @@ pub(super) mod tests {
 
     #[test]
     fn text_has_a_contrast_of_at_least_4_5_in_every_palette() {
-        let white = rgb(0xFFFFFF);
         let mut low = Vec::new();
         for (mode, dark, high) in [
             ("light", false, false),
@@ -2052,6 +2082,8 @@ pub(super) mod tests {
                     vec![p.sidebar, p.selected, p.selected],
                 ),
                 ("surface", vec![p.surface]),
+                ("keycap", vec![p.input_bg]),
+                ("practice status", vec![p.surface, p.selected]),
             ] {
                 pairs.push(("accent text", p.accent_text, ground, layers));
             }
@@ -2075,8 +2107,13 @@ pub(super) mod tests {
                 "badge on surface",
                 vec![p.surface, p.success_bg],
             ));
-            pairs.push(("button label", white, "accent", vec![p.accent]));
-            pairs.push(("button label", white, "accent hover", vec![p.accent_hover]));
+            pairs.push(("button label", p.accent_ink, "accent", vec![p.accent]));
+            pairs.push((
+                "button label",
+                p.accent_ink,
+                "accent hover",
+                vec![p.accent_hover],
+            ));
             for (name, color, ground, layers) in pairs {
                 let ratio = contrast(color, &layers);
                 println!("{mode}: {name} on {ground}: {ratio:.2}");
@@ -2839,6 +2876,42 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn long_settings_paths_and_error_words_wrap_at_minimum_size() {
+        let marker = "long".repeat(90);
+        for (page, key) in [
+            (Page::Advanced, "settings-file-path"),
+            (Page::Dictionary, "dictionary-error"),
+        ] {
+            let mut state = model(None);
+            state.page = page;
+            state.info.config_path = format!("/{marker}/config.toml");
+            state.list_error = Some(marker.clone());
+            let mut rt = Runtime::new(state, view, MIN_SIZE, Env::new(false, 1.0));
+            rt.frame(0.0);
+            let [x, _, w, h] = element_rect(&rt, key);
+            assert!(x + w <= MIN_SIZE.0 - CONTENT_PADDING + 0.5);
+            assert!(h > 32.0, "{key} must wrap within the settings pane");
+        }
+    }
+
+    #[test]
+    fn copy_command_copies_the_platform_report_command() {
+        let mut state = model(None);
+        state.page = Page::Help;
+        let mut rt = runtime(state);
+        let clipboard = rune::clipboard::memory();
+        rt.use_clipboard(&clipboard);
+        assert!(clipboard.text().is_none());
+
+        click(&mut rt, "copy-report");
+
+        assert_eq!(
+            clipboard.text().as_ref().map(|text| text.as_str()),
+            Some(crate::platform::REPORT_COMMAND)
+        );
+    }
+
+    #[test]
     fn settings_opens_on_setup_when_a_check_fails_and_dots_the_sidebar() {
         let _lock = settings_lock();
         publish(SettingsInfo::default());
@@ -3079,7 +3152,7 @@ pub(super) mod tests {
         assert!(rt.find("restart-Slack-done").is_none());
         assert!(rt.find("restart-Chromium-done").is_some());
         assert!(rt.find("restart-Firefox").is_none());
-        assert!(rt.find("practice-field").is_some());
+        assert!(rt.find(gram_core::SETUP_SHORTCUT_PRACTICE_FIELD).is_some());
         assert_eq!(rt.state.practice.text, PRACTICE_TEXT);
         assert!(
             rt.find("fix-restarts").is_none(),
@@ -3779,7 +3852,7 @@ pub(super) mod tests {
             model.info.rewrite.download = LocalDownloadState::Idle;
         });
         rt.frame(1.0 / 60.0);
-        assert!(page_text(&rt).contains("Qwen3.5-0.8B on this computer"));
+        assert!(page_text(&rt).contains("Qwen3.5-0.8B runs on this computer"));
         assert!(rt.find("correction-engine-note").is_none());
 
         click(&mut rt, "correction-engine-provider");
@@ -3788,7 +3861,7 @@ pub(super) mod tests {
             CorrectionEngine::Provider
         );
         let text = page_text(&rt);
-        assert!(text.contains("Uses the Rewrite provider below (Anthropic), diff-guarded."));
+        assert!(text.contains("Uses the Rewrite provider below (Anthropic). gram checks its answer and applies only small corrections."));
         assert!(text.contains("Corrections send text to Anthropic"));
 
         assert!(rt.find("correction-engine-note").is_some());

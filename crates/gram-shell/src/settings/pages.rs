@@ -77,7 +77,7 @@ pub(super) fn app_id(input: &str) -> Result<String, String> {
     Ok(input.to_owned())
 }
 
-/// A single-line field in the OpenCode look. `edit` picks the model's edit buffer.
+/// A single-line Settings field. `edit` picks the model's edit buffer.
 pub(super) fn field(
     p: Palette,
     key: &str,
@@ -178,7 +178,7 @@ pub(super) fn error_line(p: Palette, key: &str, error: Option<&str>) -> El {
             .role("alert")
             .font(UI)
             .color(p.danger)
-            .wrap(),
+            .wrap_anywhere(),
         None => el().h(0.0),
     }
 }

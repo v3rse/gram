@@ -173,7 +173,7 @@ The icon has three states:
 On Linux, click the icon to open Settings; on macOS, clicking the icon opens its menu. The menu has these items on both platforms:
 
 - **Open Settings**, or **Open Settings (setup needed)** while a check is failing. While a check is failing, Settings shows **Help & Troubleshooting**, also when the window is already open.
-- **Always-on** flips `[always_on] enabled`. If checks would go to a remote Provider, the item names it, for example **Always-on (sends text to Anthropic)**. The name follows the settings in force, also while the keyring is locked or a key cannot be read. If you change where Corrections go during an Always-on check, gram drops that check and checks again after you next pause. Text that already left stays sent.
+- **Quiet hints** flips `[always_on] enabled`. If checks would go to a remote Provider, the item names it, for example **Quiet hints (sends text to Anthropic)**. The name follows the settings in force, also while the keyring is locked or a key cannot be read. If you change where Corrections go during an Always-on check, gram drops that check and checks again after you next pause. Text that already left stays sent.
 - **Mute sounds** or **Unmute sounds** does the same as `gram mute`.
 - **Quit gram** stops the daemon cleanly (removing its macOS control socket and stopping any supervised `llama-server`). On Linux it stays stopped until you next log in, open gram from your app launcher, run `gram settings`, or run `systemctl --user start gram`; on macOS, `gram settings` starts it again.
 
@@ -212,6 +212,12 @@ Search uses public labels and descriptions. It does not read Dictionary words, a
 Text in Settings has a contrast of at least 4.5:1. Settings follows the system's light or dark mode, and uses a high-contrast palette with a GTK `HighContrast` theme on Linux, **Increase contrast** on macOS, or `GRAM_HIGH_CONTRAST=1`.
 
 Help & Troubleshooting shows the version, the licence (Apache-2.0) and the credits. `gram licenses` prints the third-party licence file, which the build generates from `cargo metadata` (every package gram is built from, with Proofbird's NOTICE, Rune's MIT notice and the Wikipedia CC BY-SA 4.0 credit). The release bundle (GRAM-44) ships that output as `THIRD_PARTY_LICENSES.txt`, plus ONNX Runtime's own `LICENSE` and `ThirdPartyNotices.txt`.
+
+### Practice in Writing
+
+Open **Writing → Try it here**. **Only when asked** waits for **Check now** or Enter. **Quiet hints** uses your chosen pause to show how many fixes are ready. Choose **Fix** or press Enter with the field focused to apply the suggestion. Choose **Undo** or press Ctrl+Z (Cmd+Z on macOS) in the field to restore the previous text. **Reset** restores the sample.
+
+Practice uses the built-in Correction engines on your computer, even when Corrections in other apps use a remote Provider. The practice text stays in the window. The Writing practice and search fields stay out of desktop Correction and Rewrite requests.
 
 ## Diagnostic log
 

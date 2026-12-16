@@ -33,7 +33,7 @@ Outside the daemon, only where they must be:
 
 - **Rust**: the spike's adapter is already Rust (`zbus`), and the tagger runtimes (`ort`, `tract`) and Harper are Rust. The user wants to learn Rust.
 - **Two seams**: text access (the map's standing rule) and drawing (core emits state, shell renders) keep `gram-core` free of OS and toolkit code, so a macOS port replaces only `gram-linux` and, if needed, `gram-shell`.
-- **Rune**: the only candidate with a layer-shell overlay (no focus, click-through) *and* a macOS non-activating panel built in. It draws the Hex pill that gram's look follows, and Hex proves it on Hyprland.
+- **Rune**: the only candidate with a layer-shell overlay (no focus, click-through) *and* a macOS non-activating panel built in. gram uses Rune for its own orb, Writing pop-ups and Settings.
 - **Thin C++ add-on**: fcitx5's add-on API is C++, so a C++ layer exists either way. fcitx5 handles every keystroke on the desktop, so gram bugs must not run inside it.
 - **LLM out of process**: a crash or out-of-memory stays out of the daemon, the model can be unloaded when idle, and `llama-server` speaks the same OpenAI-style API as bring-your-own providers. The cost is about 1 ms per call.
 - **CLI trigger**: works on any Hyprland setup today. The portal still needs a bind in Hyprland config, so it adds little for v1.

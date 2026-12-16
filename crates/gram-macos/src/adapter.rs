@@ -553,6 +553,10 @@ impl<B: AxBackend> MacAdapter<B> {
         let Some(running) = running else {
             return Ok(None);
         };
+        // Keep Settings text out of the platform Correction and Rewrite paths.
+        if u32::try_from(running.pid) == Ok(std::process::id()) {
+            return Ok(None);
+        }
         let app = app_identity(&running)?;
         if approved.is_some_and(|approved| approved.id != app.id) {
             return Err(PlatformError::Changed);
@@ -1219,6 +1223,19 @@ mod tests {
         let app = adapter.focused_app().unwrap().unwrap();
         assert_eq!(app.id, "com.apple.textedit");
         assert_eq!(app.name, "TextEdit");
+        assert!(backend.calls().is_empty());
+    }
+
+    #[test]
+    fn focus_skips_grams_own_fields_before_accessibility() {
+        let backend = FakeBackend::new(RunningApp {
+            pid: std::process::id().try_into().unwrap(),
+            ..textedit_app()
+        });
+        let adapter = MacAdapter::new(backend.clone());
+        let own_app = adapter.focused_app().unwrap().unwrap();
+        assert!(adapter.focus().unwrap().is_none());
+        assert!(adapter.focus_for_app(&own_app).unwrap().is_none());
         assert!(backend.calls().is_empty());
     }
 

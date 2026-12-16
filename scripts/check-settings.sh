@@ -211,7 +211,9 @@ window_painted() {
     read -r x y w h c < <(a11y_node landmark 'Settings pages') || return 1
     sb=$(pixel $((x + w / 2)) $((y + h - 100)))
     pn=$(pixel $((x + w + 16)) $((y + h / 2)))
-    [[ ($sb == 080808* && $pn == 161616*) || ($sb == FAFAFA* && $pn == FFFFFF*) ]]
+    sb=${sb^^}
+    pn=${pn^^}
+    [[ ($sb == 131720* && $pn == 191D25*) || ($sb == F5F7FB* && $pn == FFFFFF*) ]]
 }
 # The page tab is selected when it is checked in the tree and drawn with a fill of its own.
 page_selected() { # page_selected PAGE
@@ -295,7 +297,7 @@ has_error_text() {
 }
 # No error line in the tree. A tree that cannot be read yet does not count.
 no_error_text() { local status=0; a11y_node notification '' >/dev/null || status=$?; ((status == 1)); }
-# A switch is blue (accent) when on and grey with a white knob when off. The point is just
+# A switch is strongly blue (accent) when on and muted with a white knob when off. The point is just
 # inside its left edge, at its middle.
 switch_pixel() { # switch_pixel NAME
     local x y w h c
@@ -303,7 +305,7 @@ switch_pixel() { # switch_pixel NAME
     pixel $((x + 7)) $((y + h / 2))
 }
 switch_is_on() { local c; c=$(switch_pixel "$1") && (( 16#${c:4:2} > 192 && 16#${c:0:2} < 128 )); }
-switch_is_off() { local c; c=$(switch_pixel "$1") && [[ ${c:0:2} == "${c:2:2}" ]]; }
+switch_is_off() { local c; c=$(switch_pixel "$1") && (( 16#${c:4:2} - 16#${c:0:2} < 40 )); }
 # END HELPERS
 
 # A GTK3 entry; "other" gives it an app id the default Blocklist does not cover.
@@ -334,7 +336,7 @@ int main(int argc, char **argv) {
 C
 
 start_daemon() {
-    ps_spawn env GRAM_TRACE_SURFACES=1 "$gram" daemon >"$scratch/gram.log" 2>&1
+    ps_spawn env GRAM_TRACE_SURFACES=1 GRAM_OPENAI_API_KEY=fixture "$gram" daemon >"$scratch/gram.log" 2>&1
     gram_pid=$PS_PID
     gdbus wait --session --timeout=60 org.gram.Gram || fail 'gram daemon did not register org.gram.Gram'
 }
@@ -516,6 +518,71 @@ if rg -q -F 'fixturesearchprobe' "$scratch/gram.log" "$XDG_STATE_HOME/gram/gram.
 fi
 pass 'Search opens the selected setting, restores section navigation, and keeps queries out of logs and reports'
 
+# The configured Provider is a private loopback listener. Record connection attempts only.
+cat > "$scratch/provider-probe.py" <<'PY'
+import socket
+import sys
+from pathlib import Path
+
+with socket.socket() as listener:
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+    Path(sys.argv[1]).write_text(str(listener.getsockname()[1]))
+    while True:
+        connection, _ = listener.accept()
+        with connection, open(sys.argv[2], "a") as calls:
+            calls.write("connected\n")
+PY
+ps_spawn python3 -I "$scratch/provider-probe.py" "$scratch/provider-port" "$scratch/provider-calls"
+provider_pid=$PS_PID
+wait_until 'the Provider listener port' test -s "$scratch/provider-port"
+cat > "$config" <<TOML
+[always_on]
+enabled = false
+pause_ms = 700
+[corrections]
+engine = "provider"
+[rewrite]
+provider = "openai"
+endpoint = "http://127.0.0.1:$(<"$scratch/provider-port")/v1"
+model = "fixture"
+TOML
+click_node 'page tab' Writing
+wait_until 'the Provider warning' a11y_node '' 'Corrections send text to OpenAI. With Quiet hints, gram also sends it each time you pause.'
+click_node '' 'Writing practice text'
+wait_until 'focus on the practice field' a11y_node '' 'Writing practice text' 0 focused
+wtype ' fixturepracticeprobe'
+wait_until 'practice to wait for an explicit check' a11y_node '' 'Quiet until you ask.'
+wtype -k Return
+wait_until 'an explicit local suggestion' a11y_node '' '2 to fix'
+wtype -k Return
+wait_until 'the local Correction' a11y_node '' '2 fixed'
+wtype -M ctrl -k z -m ctrl
+wait_until 'the local Undo' a11y_node '' 'Original restored.'
+click_node 'radio button' 'Quiet hints'
+wait_until 'the local pause hint' a11y_node '' '2 to fix'
+click_node '' 'Writing practice text'
+wtype ' again'
+wait_until 'a fresh local hint after typing' a11y_node '' '2 to fix'
+trigger
+[[ $status != 0 && $reply == 'No text field here' ]] ||
+    fail "The global Fix reached gram's practice field (got: $reply)."
+click_node 'page tab' Writing
+wtype -M shift -k Tab -m shift
+wait_until 'focus on Settings search with a Provider configured' a11y_node '' 'Search settings' 0 focused
+wtype 'teh fixturesearchprobe'
+wait_until 'no matching settings' a11y_node '' 'No matching settings.'
+trigger
+[[ $status != 0 && $reply == 'No text field here' ]] ||
+    fail "The global Fix reached gram's search field (got: $reply)."
+printf 'n\n' | "$gram" report >"$scratch/settings-report.txt"
+[[ ! -s "$scratch/provider-calls" ]] || fail 'A Settings field contacted the Provider.'
+ps_stop "$provider_pid"
+if rg -q 'fixture(practice|search)probe' "$scratch/gram.log" "$XDG_STATE_HOME/gram/gram.log" "$scratch/settings-report.txt" "$config"; then
+    fail 'Settings field text appeared outside the window.'
+fi
+pass 'Practice checks, fixes and undoes locally with a Provider configured. Practice and search stay out of Provider requests, logs, reports and settings.'
+
 # 4. A hand edit applies with no restart: to the window, and to what gram does.
 printf '[general]\nsounds = false\n' >"$config"
 fresh_window
@@ -618,7 +685,7 @@ tray_is 3 'Mute sounds' || fail "The sounds item is $(tray_label 3)."
 tray_click 3
 wait_until 'the tray to mute sounds' config_has '^sounds = false$'
 wait_until 'the tray to offer Unmute' tray_is 3 'Unmute sounds'
-tray_is 2 'Always-on' || fail "The Always-on item is $(tray_label 2)."
+tray_is 2 'Quiet hints' || fail "The Quiet hints item is $(tray_label 2)."
 tray_click 2
 wait_until 'the tray to turn Always-on on' config_has '^enabled = true$'
 pass 'With no panel running, the tray menu opens Settings, mutes sounds and turns Always-on on'

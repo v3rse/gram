@@ -123,8 +123,8 @@ impl TrayState {
             ),
             MenuEntry::Check {
                 label: match self.always_on_sends_to {
-                    Some(service) => format!("Always-on (sends text to {service})"),
-                    None => "Always-on".into(),
+                    Some(service) => format!("Quiet hints (sends text to {service})"),
+                    None => "Quiet hints".into(),
                 },
                 checked: self.always_on,
                 action: TrayAction::ToggleAlwaysOn,

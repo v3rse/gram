@@ -582,6 +582,19 @@ impl Atspi {
         Ok(None)
     }
 
+    pub(crate) async fn is_setup_shortcut_practice(&self, field: &Field) -> bool {
+        if field.is_password || field.object != field.focus_owner {
+            return false;
+        }
+        let Ok(accessible) = self.accessible(&field.object).await else {
+            return false;
+        };
+        accessible
+            .accessible_id()
+            .await
+            .is_ok_and(|id| id == gram_core::SETUP_SHORTCUT_PRACTICE_FIELD)
+    }
+
     pub(crate) async fn validate(&self, field: &Field) -> PlatformResult<()> {
         if field.is_password {
             return Err(PlatformError::AccessDenied);

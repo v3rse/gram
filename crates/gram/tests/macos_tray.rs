@@ -173,7 +173,7 @@ mod macos {
                     has_target_and_action: true,
                 },
                 MenuItemSnapshot {
-                    title: "Always-on".into(),
+                    title: "Quiet hints".into(),
                     is_separator: false,
                     checked: false,
                     enabled: true,
@@ -232,7 +232,7 @@ mod macos {
         assert_eq!(setup.menu_items[0].title, "Open Settings (setup needed)");
         assert_eq!(
             setup.menu_items[1].title,
-            "Always-on (sends text to Anthropic)"
+            "Quiet hints (sends text to Anthropic)"
         );
         assert!(setup.menu_items[1].checked);
         assert_eq!(setup.menu_items[2].title, "Unmute sounds");

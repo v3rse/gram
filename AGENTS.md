@@ -1,6 +1,6 @@
 # gram
 
-A desktop app that replaces Grammarly. It helps you improve what you type in any text field without getting in your way. Bring your own AI subscription, or download a model and run it locally. Visual style follows the Hex STT aesthetic.
+A desktop app that replaces Grammarly. It helps you improve what you type in any text field without getting in your way. Bring your own AI subscription, or download a model and run it locally. Settings and Writing pop-ups share gram’s orb, accent colors and compact controls.
 
 ## Agent skills
 
