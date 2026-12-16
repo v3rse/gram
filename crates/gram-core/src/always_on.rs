@@ -19,7 +19,7 @@ use crate::{
     focus::{Focused, focused_field},
     hotkey::hotkey_label,
     logline::Flow,
-    platform::{FieldId, LocateTarget, PlatformAdapter, PlatformError},
+    platform::{FieldId, PlatformAdapter, PlatformError},
     surface::SurfacePlacement,
 };
 
@@ -355,10 +355,10 @@ async fn check(
         None => return Checked::Clear,
     }
     let placement = platform
-        .locate(&field, LocateTarget::Field)
+        .locate_surface(&field)
         .await
         .ok()
-        .and_then(SurfacePlacement::for_field);
+        .and_then(|(_, placement)| placement);
     let hotkey = hotkey_label(platform, &config.hotkeys, Trigger::Fix).await;
     Checked::ToFix(Shown {
         field,

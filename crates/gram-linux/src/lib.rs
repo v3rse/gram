@@ -26,7 +26,7 @@ use std::{
 
 use atspi_proxies::text::TextProxy;
 use gram_core::{
-    CaughtKey, HotkeyPolicy, Invalidation, PlatformAdapter, Trigger,
+    CaughtKey, HotkeyPolicy, Invalidation, PlatformAdapter, SurfacePlacement, Trigger,
     platform::{
         AppIdentity, EventStream, FieldGeometry, FieldId, FieldIdentity, Focus, FocusedField,
         GuardedReplace, KeyringStatus, LocateTarget, PlatformError, PlatformResult, ReplaceOutcome,
@@ -377,6 +377,15 @@ impl PlatformAdapter for LinuxPlatform {
         if requested != LocateTarget::Field {
             return Err(PlatformError::Unsupported);
         }
+        self.locate_surface(field)
+            .await
+            .map(|(geometry, _)| geometry)
+    }
+
+    async fn locate_surface(
+        &self,
+        field: &FieldId,
+    ) -> PlatformResult<(FieldGeometry, Option<SurfacePlacement>)> {
         let target = self.target_for(field).await?;
         self.atspi.validate(&target.field).await?;
         let (window, outputs, window_output) = self.hyprland.geometry(&target.window).await?;
@@ -395,21 +404,16 @@ impl PlatformAdapter for LinuxPlatform {
             .bounds
             .filter(|_| !bounds_switched_off())
             .map(to_screen);
-        // Firefox reports no field bounds. Its caret anchors the surfaces instead.
-        // A tall editor has bounds but may leave no room beside them, so the core
-        // wants its caret too.
-        let caret = match bounds {
-            Some(bounds) if wants_caret(target.field.is_chromium(), bounds, window) => {
-                optional_caret(self.atspi.caret_rect(&target.field, scale))
-                    .await
-                    .map(to_screen)
-            }
-            Some(_) => None,
-            None => self
-                .atspi
-                .caret_rect(&target.field, scale)
-                .await?
-                .map(to_screen),
+        // A corrected Qt 5 rectangle can have a usable caret even in a short
+        // field. Taller editors and fields without bounds may need it as well.
+        let caret = if view.corrected_bounds
+            || bounds.is_none_or(|bounds| wants_caret(target.field.is_chromium(), bounds, window))
+        {
+            optional_caret(self.atspi.caret_rect(&target.field, scale, view.qt_origin))
+                .await
+                .map(to_screen)
+        } else {
+            None
         };
         let clips: Vec<_> = view.clips.into_iter().map(to_screen).collect();
         let geometry = geometry::resolve(geometry::Measured {
@@ -422,8 +426,15 @@ impl PlatformAdapter for LinuxPlatform {
             clips: &clips,
         })
         .ok_or(PlatformError::Unavailable)?;
+        let qt = target.field.is_qt();
+        let pointer = if geometry::needs_pointer(geometry) {
+            self.hyprland.pointer().await.ok()
+        } else {
+            None
+        };
+        let placement = geometry::placement(geometry, view.corrected_bounds, qt, pointer);
         self.verify_focus(&target).await?;
-        Ok(geometry)
+        Ok((geometry, placement))
     }
 
     async fn watch(&self) -> PlatformResult<EventStream<Invalidation>> {

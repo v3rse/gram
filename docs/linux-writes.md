@@ -140,3 +140,23 @@ twice:
 Before each read, the helper checks that the monitor is still running. Then it sends
 a marker call with a unique name and waits until the monitor has written it. A dead
 or stalled monitor, or an empty recording, therefore fails the check.
+
+## Surface placement in Qt on Wayland
+
+A private Hyprland session used Qt Designer 5.15.19 and Omarchy Write 0.7.9
+(Qt 6.12.1). Hyprland gave gram the window rectangle and the pointer position
+for each app. The apps reported these accessibility coordinates.
+
+| App | Focused field | Caret |
+| --- | --- | --- |
+| Qt Designer, Widget Box Filter | The window-relative rectangle started at the dock's origin and was 99 px high. The screen-relative rectangle matched the 22 px input after subtracting the top-level window's accessibility origin. | The caret offset and character rectangle were available without a fcitx5 input context. The screen-relative rectangle matched the typed line after the same origin correction. |
+| Omarchy Write | Both coordinate requests gave the whole editor rectangle. It included blank space below the text and left a gutter beside the editor. | The caret offset was available. Character extents returned a zero-size rectangle, so gram had no position for the caret line. |
+
+For a short Qt 5 field with corrected bounds, gram uses the caret's horizontal
+position and keeps the full field clear. If a tall Qt editor gives bounds
+without a usable caret, gram looks for room beside the editor's start or beyond
+its top or bottom edge. It keeps the editor rectangle clear, including the space
+for the orb and shadow. If neither field bounds nor a caret provide a location,
+gram uses the pointer only inside the visible window and leaves space around it
+for the line the user clicked. With no accepted pointer position, gram uses the
+window fallback.

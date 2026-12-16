@@ -47,6 +47,9 @@ async fn open(address: &str) -> PlatformResult<Connection> {
 /// What AT-SPI says about where a field is, in logical window coordinates.
 pub(crate) struct FieldView {
     pub(crate) bounds: Option<ScreenRect>,
+    /// Origin used by Qt 5's Screen coordinates for fields in nested widgets.
+    pub(crate) qt_origin: Option<ScreenRect>,
+    pub(crate) corrected_bounds: bool,
     /// False when the app says the field is not on screen, for example scrolled away.
     pub(crate) showing: bool,
     /// Scrolling ancestors whose edges cut the field off.
@@ -70,6 +73,10 @@ impl Field {
     /// Chromium and Electron fields.
     pub(crate) fn is_chromium(&self) -> bool {
         self.toolkit == Toolkit::Chromium
+    }
+
+    pub(crate) fn is_qt(&self) -> bool {
+        matches!(self.toolkit, Toolkit::Qt5 | Toolkit::Qt6)
     }
 }
 
@@ -699,6 +706,18 @@ impl Atspi {
             .map_err(unavailable)?;
         let chromium = field.toolkit == Toolkit::Chromium;
 
+        // Qt 5's Window coordinates can start at a dock widget and inflate its
+        // child's height. Use one origin for the field, its clips and the caret.
+        let qt_origin = if field.toolkit == Toolkit::Qt5 {
+            self.extents_at(&field.window, CoordType::Screen)
+                .await
+                .ok()
+                .flatten()
+        } else {
+            None
+        };
+        let extents = |rect: ScreenRect| relative_to(rect, qt_origin);
+
         // The chain from the field's parent up to its window.
         let mut chain = Vec::new();
         let mut object = field.object.clone();
@@ -719,7 +738,15 @@ impl Atspi {
                 .get_role()
                 .await
                 .map_err(unavailable)?;
-            chain.push((role, self.extents(&object).await?));
+            let coordinates = if qt_origin.is_some() {
+                CoordType::Screen
+            } else {
+                CoordType::Window
+            };
+            chain.push((
+                role,
+                self.extents_at(&object, coordinates).await?.map(extents),
+            ));
             if object == field.window {
                 break;
             }
@@ -745,10 +772,23 @@ impl Atspi {
             }
         };
 
-        let bounds = self
-            .extents(&field.object)
-            .await?
-            .map(|rect| logical(rect, document.is_some()));
+        let window_bounds = self.extents_at(&field.object, CoordType::Window).await;
+        let screen_bounds = if qt_origin.is_some() {
+            self.extents_at(&field.object, CoordType::Screen)
+                .await
+                .ok()
+                .flatten()
+                .map(extents)
+        } else {
+            None
+        };
+        let corrected_bounds = screen_bounds.is_some()
+            && window_bounds.as_ref().ok().copied().flatten() != screen_bounds;
+        let bounds = match screen_bounds {
+            Some(rect) => Some(rect),
+            None => window_bounds?,
+        }
+        .map(|rect| logical(rect, document.is_some()));
         let mut clips = Vec::new();
         for (index, (role, rect)) in chain.iter().enumerate() {
             let Some(rect) = *rect else { continue };
@@ -765,12 +805,18 @@ impl Atspi {
         }
         Ok(FieldView {
             bounds,
+            qt_origin: qt_origin.filter(|_| screen_bounds.is_some()),
+            corrected_bounds,
             showing: states.contains(State::Showing),
             clips,
         })
     }
 
-    async fn extents(&self, object: &ObjectRefOwned) -> PlatformResult<Option<ScreenRect>> {
+    async fn extents_at(
+        &self,
+        object: &ObjectRefOwned,
+        coordinates: CoordType,
+    ) -> PlatformResult<Option<ScreenRect>> {
         let component = ComponentProxy::builder(&self.bus)
             .destination(object.name().ok_or(PlatformError::Unavailable)?.clone())
             .map_err(unavailable)?
@@ -781,7 +827,7 @@ impl Atspi {
             .await
             .map_err(unavailable)?;
         let (x, y, width, height) = component
-            .get_extents(CoordType::Window)
+            .get_extents(coordinates)
             .await
             .map_err(unavailable)?;
         Ok((width > 0 && height > 0).then_some(ScreenRect {
@@ -798,6 +844,7 @@ impl Atspi {
         &self,
         field: &Field,
         scale: f64,
+        qt_origin: Option<ScreenRect>,
     ) -> PlatformResult<Option<ScreenRect>> {
         let text = self.text(field).await?;
         let (Ok(offset), Ok(count)) = (text.caret_offset().await, text.character_count().await)
@@ -814,31 +861,38 @@ impl Atspi {
         if character < 0 {
             return Ok(None);
         }
+        let coordinates = if qt_origin.is_some() {
+            CoordType::Screen
+        } else {
+            CoordType::Window
+        };
         // Gecko answers its first query for a freshly focused field with an
         // empty rectangle. Ask again before giving up.
         for attempt in 0..CARET_ATTEMPTS {
             if attempt > 0 {
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
-            let Ok((x, y, width, height)) = text
-                .get_character_extents(character, CoordType::Window)
-                .await
+            let Ok((x, y, width, height)) =
+                text.get_character_extents(character, coordinates).await
             else {
                 return Ok(None);
             };
-            if height > 0 && width >= 0 && x >= 0 && y >= 0 {
+            if height > 0 && width >= 0 && (qt_origin.is_some() || x >= 0 && y >= 0) {
                 // Gecko reports these in device pixels.
                 let divisor = if field.toolkit == Toolkit::Gecko {
                     scale
                 } else {
                     1.0
                 };
-                return Ok(Some(ScreenRect {
-                    x: f64::from(if at_right { x + width } else { x }) / divisor,
-                    y: f64::from(y) / divisor,
-                    width: 1.0,
-                    height: f64::from(height) / divisor,
-                }));
+                return Ok(Some(relative_to(
+                    ScreenRect {
+                        x: (f64::from(x) + if at_right { f64::from(width) } else { 0.0 }) / divisor,
+                        y: f64::from(y) / divisor,
+                        width: 1.0,
+                        height: f64::from(height) / divisor,
+                    },
+                    qt_origin,
+                )));
             }
         }
         Ok(None)
@@ -975,6 +1029,14 @@ impl Atspi {
             .await
             .map_err(unavailable)
     }
+}
+
+fn relative_to(mut rect: ScreenRect, origin: Option<ScreenRect>) -> ScreenRect {
+    if let Some(origin) = origin {
+        rect.x -= origin.x;
+        rect.y -= origin.y;
+    }
+    rect
 }
 
 /// Select a range of characters, or put the caret there when the range is empty.

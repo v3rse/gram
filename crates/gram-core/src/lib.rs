@@ -65,8 +65,8 @@ pub use setup_page::{
 pub use sound::Sound;
 pub use surface::{
     AppliedCorrection, CAPSULE_ORB_GAP, CARD_MAX_WIDTH, CardSlot, ChangeCard, Notice, ORB_HALO,
-    ORB_RESERVE, ORB_SIZE, REVIEW_CARD_HEIGHT, SurfaceError, SurfaceFrame, SurfacePlacement,
-    SurfaceState,
+    ORB_RESERVE, ORB_SIZE, REVIEW_CARD_HEIGHT, SHADOW_MARGIN_SIDE, SurfaceError, SurfaceFrame,
+    SurfacePlacement, SurfaceState,
 };
 pub use update::{
     AnnouncedRelease, CHECK_INTERVAL, Manifest, ReleaseError, SIGNING_DOMAIN, UpdateFeed,

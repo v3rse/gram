@@ -12,7 +12,7 @@ use std::{env, time::Duration};
 #[cfg(target_os = "linux")]
 use gram_core::{
     AppliedCorrection, PlatformAdapter, SurfacePlacement, SurfaceState,
-    platform::{FieldGeometry, LocateTarget, ScreenRect},
+    platform::{FieldGeometry, ScreenRect},
 };
 #[cfg(target_os = "linux")]
 use gram_linux::LinuxPlatform;
@@ -27,7 +27,7 @@ fn json(rect: Option<ScreenRect>) -> String {
 }
 
 #[cfg(target_os = "linux")]
-async fn locate() -> Result<FieldGeometry, String> {
+async fn locate() -> Result<(FieldGeometry, Option<SurfacePlacement>), String> {
     let session = Builder::session()
         .map_err(|e| e.to_string())?
         .build()
@@ -43,7 +43,7 @@ async fn locate() -> Result<FieldGeometry, String> {
         .and_then(|focus| focus.field)
         .ok_or("no focused field")?;
     platform
-        .locate(&field.id, LocateTarget::Field)
+        .locate_surface(&field.id)
         .await
         .map_err(|e| e.to_string())
 }
@@ -86,8 +86,7 @@ fn orb_halo(placement: &SurfacePlacement) -> Option<gram_core::platform::ScreenR
 #[tokio::main]
 async fn main() -> Result<(), String> {
     let show = env::args().all(|arg| arg != "--no-show");
-    let geometry = locate().await?;
-    let placement = SurfacePlacement::for_field(geometry);
+    let (geometry, placement) = locate().await?;
     let applied_placed = placement.and_then(|p| gram_shell::outcome_placement(&applied(p)));
     println!(
         "{{\"bounds\":{},\"visible\":{},\"caret\":{},\"window\":{},\"work_area\":{},\

@@ -4,7 +4,7 @@ use std::{fmt, future::Future, ops::Range, path::PathBuf, time::Instant};
 
 use futures::stream::BoxStream;
 
-use crate::{Correction, HotkeyPolicy};
+use crate::{Correction, HotkeyPolicy, SurfacePlacement};
 
 pub type PlatformResult<T> = Result<T, PlatformError>;
 pub type EventStream<T> = BoxStream<'static, T>;
@@ -375,6 +375,19 @@ pub trait PlatformAdapter: Send + Sync {
         field: &FieldId,
         target: LocateTarget,
     ) -> impl Future<Output = PlatformResult<FieldGeometry>> + Send;
+    /// Locate the focused field and place its surfaces. An adapter can supply a
+    /// placement from platform-specific measurements when field geometry is incomplete.
+    fn locate_surface(
+        &self,
+        field: &FieldId,
+    ) -> impl Future<Output = PlatformResult<(FieldGeometry, Option<SurfacePlacement>)>> + Send
+    {
+        async move {
+            let geometry = self.locate(field, LocateTarget::Field).await?;
+            Ok((geometry, SurfacePlacement::for_field(geometry)))
+        }
+    }
+
     /// Bounds of the focused window and its work area, for feedback without a field.
     /// With no window, return the focused output's work area for both bounds.
     fn notice_anchor(
@@ -485,6 +498,13 @@ impl<P: PlatformAdapter> PlatformAdapter for std::sync::Arc<P> {
         target: LocateTarget,
     ) -> impl Future<Output = PlatformResult<FieldGeometry>> + Send {
         (**self).locate(field, target)
+    }
+    fn locate_surface(
+        &self,
+        field: &FieldId,
+    ) -> impl Future<Output = PlatformResult<(FieldGeometry, Option<SurfacePlacement>)>> + Send
+    {
+        (**self).locate_surface(field)
     }
     fn notice_anchor(
         &self,
