@@ -9,6 +9,7 @@ mod hotkeys;
 mod onboarding;
 mod pages;
 mod rewrite;
+mod search;
 mod sections;
 mod setup;
 
@@ -535,6 +536,8 @@ pub(crate) struct Model {
     pub(crate) endpoint_input: TextEdit,
     pub(crate) model_input: TextEdit,
     pub(crate) idle_input: TextEdit,
+    search_input: TextEdit,
+    search_destination: Option<&'static str>,
     /// Why the last Dictionary, Blocklist or Rewrite entry was not accepted.
     pub(crate) list_error: Option<String>,
     /// The open-window list is showing in Privacy & Apps.
@@ -579,6 +582,8 @@ impl Model {
             endpoint_input: TextEdit::new(""),
             model_input: TextEdit::new(""),
             idle_input: TextEdit::new(""),
+            search_input: TextEdit::new(""),
+            search_destination: None,
             list_error: None,
             picking: false,
             confirm_file_key: false,
@@ -595,6 +600,8 @@ impl Model {
     /// Show a section, and drop what was half done on the one left behind.
     pub(crate) fn go_to(&mut self, page: Page) {
         self.page = page;
+        self.search_input = TextEdit::new("");
+        self.search_destination = None;
         self.list_error = None;
         self.picking = false;
         self.confirm_file_key = false;
@@ -724,6 +731,10 @@ impl Model {
 
     fn in_onboarding(&self) -> bool {
         self.page == Page::Help && (self.onboarding.shows_sheet() || self.in_accessibility_setup())
+    }
+
+    fn search_available(&self) -> bool {
+        !(self.in_onboarding() || self.page == Page::Help && self.info.setup.guided)
     }
 
     fn exit_onboarding(&mut self, tx: &mut Tx) {
@@ -1151,6 +1162,9 @@ fn poll(model: &mut Model, _: f64, tx: &mut Tx) -> bool {
     }
     model.seen = shared.version;
     model.info = shared.info.clone();
+    if !model.search_available() {
+        model.search_input = TextEdit::new("");
+    }
     true
 }
 
@@ -1300,22 +1314,21 @@ pub(crate) fn view(model: &Model, cx: &mut Cx<Model>) -> El {
         .role("window")
         .w_full()
         .h_full()
-        .fill(palette.panel);
+        .fill(palette.panel)
+        .on_key(search::escape);
     if !in_intro {
-        shell = shell
-            .child(sidebar(model.page, model.info.setup.attention, palette))
-            .child(
-                el().key("divider")
-                    .w(1.0)
-                    .h_full()
-                    .fill(palette.border)
-                    .a11y_hidden(),
-            );
+        shell = shell.child(sidebar(model, palette)).child(
+            el().key("divider")
+                .w(1.0)
+                .h_full()
+                .fill(palette.border)
+                .a11y_hidden(),
+        );
     }
     shell.child(content(model, palette, high_contrast, reduced_motion))
 }
 
-fn sidebar(current: Page, attention: bool, p: Palette) -> El {
+fn sidebar(model: &Model, p: Palette) -> El {
     col()
         .key("sidebar")
         .role("navigation")
@@ -1337,6 +1350,7 @@ fn sidebar(current: Page, attention: bool, p: Palette) -> El {
                 .child(crate::icon::brand_mark(20.0))
                 .child(text("gram").font(ITEM_TITLE).color(p.text).a11y_hidden()),
         )
+        .children(model.search_available().then(|| search::field(model, p)))
         .child(
             col()
                 .key("sections")
@@ -1344,14 +1358,14 @@ fn sidebar(current: Page, attention: bool, p: Palette) -> El {
                 .label("Sections")
                 .focus_group()
                 .gap(2.0)
-                .children(Page::ALL.map(|page| nav_entry(page, current, attention, p))),
+                .children(Page::ALL.map(|page| nav_entry(page, model, p))),
         )
 }
 
-fn nav_entry(page: Page, current: Page, attention: bool, p: Palette) -> El {
+fn nav_entry(page: Page, model: &Model, p: Palette) -> El {
     let section = page.section();
-    let selected = page == current;
-    let needs_setup = page == Page::Help && attention;
+    let selected = page == model.page;
+    let needs_setup = page == Page::Help && model.info.setup.attention;
     let mut entry = row()
         .key(format!("nav-{}", section.id))
         .role("tab")
@@ -1386,12 +1400,17 @@ fn nav_entry(page: Page, current: Page, attention: bool, p: Palette) -> El {
     if needs_setup {
         entry = entry.description("Setup needed");
     }
+    if model.search_available() {
+        // Rune includes controls with their own keys in the macOS Tab order.
+        entry = entry.on_key(search::escape);
+    }
     entry
 }
 
 fn content(model: &Model, p: Palette, high_contrast: bool, reduced_motion: bool) -> El {
     let section = model.page.section();
     let in_intro = model.in_onboarding();
+    let searching = search::active(model);
     let mut column = col()
         .key("content")
         .grow(1.0)
@@ -1408,20 +1427,24 @@ fn content(model: &Model, p: Palette, high_contrast: bool, reduced_motion: bool)
                 .pt(RING_ROOM)
                 .gap(4.0)
                 .child(
-                    text(section.title)
-                        .key("page-title")
-                        .role("heading")
-                        .level(1)
-                        .font(DISPLAY)
-                        .color(p.text),
+                    text(if searching {
+                        "Search results"
+                    } else {
+                        section.title
+                    })
+                    .key("page-title")
+                    .role("heading")
+                    .level(1)
+                    .font(DISPLAY)
+                    .color(p.text),
                 )
-                .child(
+                .children((!searching).then(|| {
                     text(section.description)
                         .key("page-description")
                         .font(UI)
                         .color(p.muted)
-                        .wrap(),
-                ),
+                        .wrap()
+                })),
         );
     }
     if let Some(error) = &model.info.config_error {
@@ -1459,6 +1482,9 @@ fn content(model: &Model, p: Palette, high_contrast: bool, reduced_motion: bool)
                 }),
         );
     }
+    if searching {
+        return column.child(search::results(model, p));
+    }
     column.child(
         col()
             .key(section.id)
@@ -1469,7 +1495,20 @@ fn content(model: &Model, p: Palette, high_contrast: bool, reduced_motion: bool)
                 section
                     .entries
                     .iter()
-                    .filter_map(|entry| (entry.draw)(entry.title, model, p)),
+                    .filter(|entry| (entry.available)(model))
+                    .filter_map(|entry| {
+                        let drawn = (entry.draw)(entry.title, model, p)?;
+                        let mut anchor = col().key(search::destination_key(entry)).child(drawn);
+                        if model.search_destination == Some(entry.id) {
+                            anchor = anchor
+                                .role("group")
+                                .label(entry.title)
+                                .focusable(true)
+                                .focus_ring(2.0, 1.0, p.accent_text)
+                                .tab_index(-1);
+                        }
+                        Some(anchor)
+                    }),
             )
             .scroll(ScrollSpec {
                 stick_bottom: false,
@@ -1686,6 +1725,7 @@ pub(crate) fn spec(first_run: bool) -> AppSpec<Model> {
     AppSpec {
         min_size: Some(MIN_SIZE),
         poll: Some(poll),
+        on_key: Some(search::escape),
         ..AppSpec::new("gram settings", SIZE, init, view)
     }
 }
@@ -1765,6 +1805,8 @@ pub(super) mod tests {
             endpoint_input: TextEdit::new(""),
             model_input: TextEdit::new(""),
             idle_input: TextEdit::new(""),
+            search_input: TextEdit::new(""),
+            search_destination: None,
             list_error: None,
             picking: false,
             confirm_file_key: false,
@@ -1979,10 +2021,11 @@ pub(super) mod tests {
             ("dark high contrast", true, true),
         ] {
             let p = Palette::new(dark, high);
-            let grounds: [(&str, &[Color]); 10] = [
+            let grounds: [(&str, &[Color]); 11] = [
                 ("panel", &[p.panel]),
                 ("surface", &[p.surface]),
                 ("input", &[p.input_bg]),
+                ("selected on input", &[p.input_bg, p.selected]),
                 ("sidebar", &[p.sidebar]),
                 ("selected on panel", &[p.panel, p.selected]),
                 (
@@ -2068,6 +2111,8 @@ pub(super) mod tests {
         rt.frame(0.0);
 
         tap(&mut rt, Key::Tab);
+        assert_eq!(focused(&rt).key.as_deref(), Some("settings-search"));
+        tap(&mut rt, Key::Tab);
         assert_eq!(focused(&rt).key.as_deref(), Some("nav-general"));
         for page in Page::ALL.into_iter().skip(1) {
             tap(&mut rt, Key::Down);
@@ -2083,6 +2128,156 @@ pub(super) mod tests {
             !focused(&rt).key.is_some_and(|key| key.starts_with("nav-")),
             "Tab leaves the sidebar for the section"
         );
+    }
+
+    #[test]
+    fn search_opens_the_matching_setting_and_tabs_into_its_controls() {
+        let mut state = model(None);
+        state.page = Page::Dictionary;
+        let mut rt = Runtime::new(state, view, MIN_SIZE, Env::new(true, 1.0));
+        tap(&mut rt, Key::Tab);
+        tap(&mut rt, Key::Text(" HOTKEY fix ".into()));
+        assert_eq!(rt.state.page, Page::Dictionary);
+        assert_eq!(
+            rt.elements()
+                .into_iter()
+                .find(|row| row.key.as_deref() == Some("search-result-shortcuts"))
+                .unwrap()
+                .label
+                .as_deref(),
+            Some("Shortcuts, General")
+        );
+        assert!(rt.find("nav-dictionary").is_some());
+
+        tap(&mut rt, Key::Down);
+        assert_eq!(focused(&rt).key.as_deref(), Some("search-result-shortcuts"));
+        assert!(focused(&rt).focus_visible);
+        tap(&mut rt, Key::Enter);
+        assert_eq!(rt.state.page, Page::General);
+        assert!(rt.state.search_input.text.is_empty());
+        assert_eq!(
+            focused(&rt).key.as_deref(),
+            Some("settings-entry-shortcuts")
+        );
+        tap(&mut rt, Key::Tab);
+        assert_eq!(focused(&rt).key.as_deref(), Some("record-Fix"));
+
+        rt.update(|_, tx| tx.focus("settings-search", true));
+        tap(&mut rt, Key::Text("third-party".into()));
+        tap(&mut rt, Key::Enter);
+        assert_eq!(rt.state.page, Page::Help);
+        let destination = focused(&rt);
+        assert_eq!(destination.key.as_deref(), Some("settings-entry-licences"));
+        assert!(destination.visible[3] >= destination.rect[3] - 0.5);
+    }
+
+    #[test]
+    fn search_escape_and_clear_return_to_the_previous_section() {
+        let mut state = model(None);
+        state.page = Page::Writing;
+        let mut rt = Runtime::new(state, view, MIN_SIZE, Env::new(false, 1.0));
+        tap(&mut rt, Key::Tab);
+        tap(&mut rt, Key::Text("no such setting".into()));
+        assert!(rt.find("settings-search-empty").is_some());
+        tap(&mut rt, Key::Escape);
+        assert_eq!(rt.state.page, Page::Writing);
+        assert_eq!(focused(&rt).key.as_deref(), Some("nav-writing"));
+        assert!(rt.find("settings-search-empty").is_none());
+        assert!(rt.state.search_input.text.is_empty());
+
+        // An empty search field still uses Rune's ordinary Escape behavior.
+        rt.key(KeyEvent {
+            key: Key::Tab,
+            mods: Mods {
+                shift: true,
+                ..Mods::default()
+            },
+        });
+        rt.frame(0.0);
+        assert_eq!(focused(&rt).key.as_deref(), Some("settings-search"));
+        tap(&mut rt, Key::Escape);
+        assert!(!rt.has_focus());
+
+        tap(&mut rt, Key::Tab);
+        tap(&mut rt, Key::Text("spelling".into()));
+        tap(&mut rt, Key::Down);
+        assert_eq!(
+            focused(&rt).key.as_deref(),
+            Some("search-result-dictionary")
+        );
+        tap(&mut rt, Key::Down);
+        assert_eq!(
+            focused(&rt).key.as_deref(),
+            Some("search-result-correction-engine")
+        );
+        tap(&mut rt, Key::Escape);
+        assert_eq!(focused(&rt).key.as_deref(), Some("nav-writing"));
+
+        rt.update(|_, tx| tx.focus("settings-search", true));
+        tap(&mut rt, Key::Text("tone".into()));
+        tap(&mut rt, Key::Tab);
+        assert_eq!(focused(&rt).key.as_deref(), Some("clear-settings-search"));
+        tap(&mut rt, Key::Enter);
+        assert_eq!(focused(&rt).key.as_deref(), Some("nav-writing"));
+        tap(&mut rt, Key::Down);
+        assert_eq!(rt.state.page, Page::Rewrite);
+    }
+
+    #[test]
+    fn search_spans_all_sections_and_only_matches_public_copy() {
+        let mut state = model(None);
+        state.info.config.dictionary.insert("fixturelexeme".into());
+        state.info.config.blocklist.insert("fixtureappid".into());
+        state.info.open_apps = Some(Ok(vec![OpenApp {
+            id: "fixturewindowid".into(),
+            name: "fixturewindowtitle".into(),
+        }]));
+        state.info.rewrite.provider = RewriteChoice::OpenAi;
+        state.info.rewrite.endpoint = "https://fixtureendpoint.invalid".into();
+        state.info.rewrite.model = "fixturemodelname".into();
+        state.key_input = TextEdit::new("fixturekeyvalue");
+        state.info.keys[0].label = Some("fixturechord".into());
+        state.on_change = Some(Arc::new(|_| panic!("search must not save settings")));
+        let mut rt = Runtime::new(state, view, MIN_SIZE, Env::new(false, 1.0));
+        for (page, query, id) in [
+            (Page::General, "sign in", "launch-at-login"),
+            (Page::Writing, "quiet hints", "how-much-help"),
+            (Page::Rewrite, "friendly", "tone"),
+            (Page::Dictionary, "words gram treats", "dictionary"),
+            (Page::Privacy, "blocklist", "blocklist"),
+            (Page::Help, "diagnostic report", "report"),
+            (Page::Advanced, "credential", "api-key"),
+        ] {
+            rt.update(|model, _| model.search_input = TextEdit::new(query));
+            rt.frame(0.0);
+            let key = format!("search-result-{id}");
+            let result = rt
+                .elements()
+                .into_iter()
+                .find(|row| row.key.as_deref() == Some(key.as_str()))
+                .unwrap_or_else(|| panic!("missing result {id}"));
+            assert!(result.label.unwrap().ends_with(page.section().title));
+        }
+        for value in [
+            "fixturelexeme",
+            "fixtureappid",
+            "fixturewindowid",
+            "fixturewindowtitle",
+            "fixtureendpoint",
+            "fixturemodelname",
+            "fixturekeyvalue",
+            "fixturechord",
+        ] {
+            rt.update(|model, _| model.search_input = TextEdit::new(value));
+            rt.frame(0.0);
+            assert!(rt.find("settings-search-empty").is_some());
+        }
+        rt.update(|model, _| {
+            model.info.rewrite.provider = RewriteChoice::Local;
+            model.search_input = TextEdit::new("credential");
+        });
+        rt.frame(0.0);
+        assert!(rt.find("settings-search-empty").is_some());
     }
 
     /// A state with a remote Provider, and one with the local model, changed shortcuts and the

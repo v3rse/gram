@@ -48,16 +48,43 @@ pub(crate) struct Section {
 
 /// One setting, or one group that belongs together.
 pub(crate) struct Entry {
+    pub(crate) id: &'static str,
     pub(crate) title: &'static str,
-    /// Draws the entry under `title`, or nothing when it does not apply now.
+    /// Public copy only. A transient status line has no search description.
+    pub(crate) search: Option<SearchMetadata>,
+    pub(crate) available: fn(&Model) -> bool,
     pub(crate) draw: fn(&'static str, &Model, Palette) -> Option<El>,
 }
 
+pub(crate) struct SearchMetadata {
+    pub(crate) description: &'static str,
+    pub(crate) keywords: &'static str,
+}
+
 const fn entry(
+    id: &'static str,
     title: &'static str,
+    description: &'static str,
+    keywords: &'static str,
     draw: fn(&'static str, &Model, Palette) -> Option<El>,
 ) -> Entry {
-    Entry { title, draw }
+    Entry {
+        id,
+        title,
+        search: Some(SearchMetadata {
+            description,
+            keywords,
+        }),
+        available: |_| true,
+        draw,
+    }
+}
+
+impl Entry {
+    const fn when(mut self, available: fn(&Model) -> bool) -> Self {
+        self.available = available;
+        self
+    }
 }
 
 /// The sections in sidebar order, the order of [`Page`].
@@ -67,9 +94,27 @@ const SECTIONS: [Section; 7] = [
         title: "General",
         description: "Startup, sounds and your shortcuts.",
         entries: &[
-            entry("Launch at login", launch_at_login),
-            entry("Sounds", sounds),
-            entry("Shortcuts", shortcuts),
+            entry(
+                "launch-at-login",
+                "Launch at login",
+                "Start gram when you sign in.",
+                "autostart startup",
+                launch_at_login,
+            ),
+            entry(
+                "sounds",
+                "Sounds",
+                "Play a short sound when gram starts, finishes or fails.",
+                "audio mute",
+                sounds,
+            ),
+            entry(
+                "shortcuts",
+                "Shortcuts",
+                "Change or restore the Fix, Review and Rewrite shortcuts.",
+                "hotkey keyboard keybind key binding",
+                shortcuts,
+            ),
         ],
     },
     Section {
@@ -77,9 +122,29 @@ const SECTIONS: [Section; 7] = [
         title: "Writing",
         description: "How much gram helps while you write.",
         entries: &[
-            entry("Text sent to a Provider", writing_notice),
-            entry("How much help", how_much_help),
-            entry("Pause before checking", pause),
+            entry(
+                "provider-notice",
+                "Text sent to a Provider",
+                "See when gram sends text to a remote Provider.",
+                "online cloud network",
+                writing_notice,
+            )
+            .when(|m| m.info.corrections_notice().is_some() || m.info.rewrite_notice().is_some()),
+            entry(
+                "how-much-help",
+                "How much help",
+                "Choose Only when asked or Quiet hints.",
+                "always-on automatic assistance",
+                how_much_help,
+            ),
+            entry(
+                "pause",
+                "Pause before checking",
+                "How long to wait after you stop typing.",
+                "delay quiet hints idle",
+                pause,
+            )
+            .when(|m| m.info.config.always_on),
         ],
     },
     Section {
@@ -87,23 +152,53 @@ const SECTIONS: [Section; 7] = [
         title: "Rewrite",
         description: "A new version of a passage, when you ask for one.",
         entries: &[
-            entry("Where Rewrites run", rewrite_where),
-            entry("Tone", tone),
+            entry(
+                "rewrite-where",
+                "Where Rewrites run",
+                "See whether Rewrites run here or through a Provider.",
+                "local remote online offline",
+                rewrite_where,
+            ),
+            entry(
+                "tone",
+                "Tone",
+                "Pick Concise, Friendly or Formal on the Rewrite card.",
+                "style voice",
+                tone,
+            ),
         ],
     },
     Section {
         id: "dictionary",
         title: "Personal Dictionary",
         description: "Words gram treats as correct and never changes.",
-        entries: &[entry("Dictionary words", dictionary)],
+        entries: &[entry(
+            "dictionary",
+            "Dictionary words",
+            "Add or remove words that gram treats as correct.",
+            "personal spelling ignore vocabulary",
+            dictionary,
+        )],
     },
     Section {
         id: "privacy",
         title: "Privacy & Apps",
         description: "Apps gram never reads, and what it never does.",
         entries: &[
-            entry("Always true", rules),
-            entry("Pause gram in an app", pause_apps),
+            entry(
+                "privacy-rules",
+                "Always true",
+                "See what gram never reads or collects.",
+                "privacy protected password telemetry",
+                rules,
+            ),
+            entry(
+                "blocklist",
+                "Pause gram in an app",
+                "Choose apps gram never reads.",
+                "blocklist exclude disable application",
+                pause_apps,
+            ),
         ],
     },
     Section {
@@ -111,14 +206,64 @@ const SECTIONS: [Section; 7] = [
         title: "Help & Troubleshooting",
         description: "Setup status, reports, version and updates.",
         entries: &[
-            entry("Setup status", setup_status),
-            entry("Run setup again", run_setup_again),
-            entry("Create a report", report),
-            entry("Update", update_ready),
-            entry("Check for updates", update_check),
-            entry("About gram", about),
-            entry("Credits", credits),
-            entry("Third-party licences", licences),
+            entry(
+                "setup-status",
+                "Setup status",
+                "Check Text access and other setup steps.",
+                "permission accessibility troubleshooting repair",
+                setup_status,
+            ),
+            entry(
+                "run-setup",
+                "Run setup again",
+                "Walk through the setup steps one at a time.",
+                "onboarding welcome practice",
+                run_setup_again,
+            )
+            .when(can_run_setup_again),
+            entry(
+                "report",
+                "Create a report",
+                "Copy the command to create a diagnostic report.",
+                "logs diagnostics troubleshooting",
+                report,
+            ),
+            entry(
+                "install-update",
+                "Update",
+                "Install a verified update.",
+                "upgrade version",
+                update_ready,
+            )
+            .when(|m| m.info.available_update.is_some()),
+            entry(
+                "update-check",
+                "Check for updates",
+                "gram checks once a day. A new version installs only when you click.",
+                "automatic upgrade",
+                update_check,
+            ),
+            entry(
+                "about",
+                "About gram",
+                "See the installed version and project information.",
+                "version release github",
+                about,
+            ),
+            entry(
+                "credits",
+                "Credits",
+                "See the projects that helped build gram.",
+                "acknowledgments",
+                credits,
+            ),
+            entry(
+                "licences",
+                "Third-party licences",
+                "Read the notices for software and data gram uses.",
+                "license open source attribution",
+                licences,
+            ),
         ],
     },
     Section {
@@ -126,16 +271,82 @@ const SECTIONS: [Section; 7] = [
         title: "Advanced",
         description: "Correction engine, Providers, models and the settings file.",
         entries: &[
-            entry("Correction engine", correction_engine),
-            entry("Rewrite provider", provider),
-            entry("Endpoint", endpoint),
-            entry("Model", model_name),
-            entry("API key", api_key),
-            entry("OpenCode", opencode),
-            entry("Local model", local_model),
-            entry("Idle unload", idle_unload),
-            entry("Rewrite problem", rewrite_error),
-            entry("Settings file", settings_file),
+            entry(
+                "correction-engine",
+                "Correction engine",
+                "Choose how gram checks grammar and spelling.",
+                "fast local ai offline provider",
+                correction_engine,
+            ),
+            entry(
+                "rewrite-provider",
+                "Rewrite provider",
+                "Choose what runs Rewrites.",
+                "local remote service llm ai",
+                provider,
+            ),
+            entry(
+                "endpoint",
+                "Endpoint",
+                "Set the address used to reach the Provider.",
+                "url server api",
+                endpoint,
+            )
+            .when(|m| m.info.rewrite.provider.uses_endpoint()),
+            entry(
+                "model",
+                "Model",
+                "Set the model that the Provider uses.",
+                "model name llm",
+                model_name,
+            )
+            .when(|m| m.info.rewrite.provider != RewriteChoice::Local),
+            entry(
+                "api-key",
+                "API key",
+                "Save a key for the selected Provider.",
+                "token credential secret keyring",
+                api_key,
+            )
+            .when(|m| m.info.rewrite.provider.uses_key()),
+            entry(
+                "opencode",
+                "OpenCode",
+                "See how gram uses the OpenCode Provider.",
+                "subscription login",
+                opencode,
+            )
+            .when(|m| m.info.rewrite.provider == RewriteChoice::OpenCode),
+            entry(
+                "local-model",
+                "Local model",
+                "Download or delete the model on this computer.",
+                "offline disk storage weights",
+                local_model,
+            )
+            .when(|m| m.info.rewrite.provider == RewriteChoice::Local),
+            entry(
+                "idle-unload",
+                "Idle unload",
+                "Set how long the local model stays in memory.",
+                "timeout ram minutes",
+                idle_unload,
+            )
+            .when(|m| m.info.rewrite.provider == RewriteChoice::Local),
+            Entry {
+                id: "rewrite-error",
+                title: "Rewrite problem",
+                search: None,
+                available: |_| true,
+                draw: rewrite_error,
+            },
+            entry(
+                "settings-file",
+                "Settings file",
+                "Find the file that stores your settings.",
+                "config configuration toml path",
+                settings_file,
+            ),
         ],
     },
 ];
@@ -336,9 +547,6 @@ fn pause_name(pause: Pause) -> &'static str {
 
 fn pause(title: &'static str, model: &Model, p: Palette) -> Option<El> {
     let config: &Config = &model.info.config;
-    if !config.always_on {
-        return None;
-    }
     let control = row()
         .key("pause-control")
         .role("radiogroup")
@@ -465,12 +673,13 @@ fn setup_status(title: &'static str, model: &Model, p: Palette) -> Option<El> {
     )
 }
 
-/// The guided steps again, starting at Welcome and Practice.
-fn run_setup_again(title: &'static str, model: &Model, p: Palette) -> Option<El> {
+fn can_run_setup_again(model: &Model) -> bool {
     let view = &model.info.setup;
-    if model.onboarding.shows_sheet() || view.guided || view.steps.is_empty() {
-        return None;
-    }
+    !model.onboarding.shows_sheet() && !view.guided && !view.steps.is_empty()
+}
+
+/// The guided steps again, starting at Welcome and Practice.
+fn run_setup_again(title: &'static str, _: &Model, p: Palette) -> Option<El> {
     Some(col().pt(12.0).child(setting_row(
         p,
         "run-setup",
@@ -633,39 +842,28 @@ fn provider(title: &'static str, model: &Model, p: Palette) -> Option<El> {
     )
 }
 
-fn provider_uses_endpoint(model: &Model) -> bool {
-    model.info.rewrite.provider.uses_endpoint()
-}
-
 fn endpoint(title: &'static str, model: &Model, p: Palette) -> Option<El> {
-    provider_uses_endpoint(model).then(|| rewrite::endpoint(model, p, title))
+    Some(rewrite::endpoint(model, p, title))
 }
 
 fn model_name(title: &'static str, model: &Model, p: Palette) -> Option<El> {
-    (model.info.rewrite.provider != RewriteChoice::Local)
-        .then(|| rewrite::model_name(model, p, title))
+    Some(rewrite::model_name(model, p, title))
 }
 
 fn api_key(title: &'static str, model: &Model, p: Palette) -> Option<El> {
-    model
-        .info
-        .rewrite
-        .provider
-        .uses_key()
-        .then(|| rewrite::api_key(model, p, title))
+    Some(rewrite::api_key(model, p, title))
 }
 
-fn opencode(_: &'static str, model: &Model, p: Palette) -> Option<El> {
-    (model.info.rewrite.provider == RewriteChoice::OpenCode).then(|| rewrite::opencode(p))
+fn opencode(_: &'static str, _: &Model, p: Palette) -> Option<El> {
+    Some(rewrite::opencode(p))
 }
 
 fn local_model(title: &'static str, model: &Model, p: Palette) -> Option<El> {
-    (model.info.rewrite.provider == RewriteChoice::Local)
-        .then(|| rewrite::local_model(model, p, title))
+    Some(rewrite::local_model(model, p, title))
 }
 
 fn idle_unload(title: &'static str, model: &Model, p: Palette) -> Option<El> {
-    (model.info.rewrite.provider == RewriteChoice::Local).then(|| rewrite::idle(model, p, title))
+    Some(rewrite::idle(model, p, title))
 }
 
 fn rewrite_error(_: &'static str, model: &Model, p: Palette) -> Option<El> {
@@ -722,6 +920,7 @@ mod tests {
     #[test]
     fn every_entry_has_one_home() {
         let mut titles = HashSet::new();
+        let mut ids = HashSet::new();
         for section in &SECTIONS {
             for entry in section.entries {
                 assert!(
@@ -729,6 +928,7 @@ mod tests {
                     "{} is listed twice",
                     entry.title
                 );
+                assert!(ids.insert(entry.id), "duplicate entry key {}", entry.id);
             }
         }
     }
