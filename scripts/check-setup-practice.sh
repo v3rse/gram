@@ -166,7 +166,7 @@ def tab_to(name, role_name=None, limit=30):
 
 # 1. Welcome step opens first run without Back or sidebar; focus starts on Continue.
 wait("Welcome to gram", lambda: find("Welcome to gram", "heading"))
-wait("1 of 4", lambda: find("1 of 4"))
+wait("1 of 5", lambda: find("1 of 5"))
 wait(
     "active Settings window",
     lambda: json.loads(subprocess.check_output(["hyprctl", "-j", "activewindow"])).get("pid") == pid,
@@ -189,7 +189,7 @@ subprocess.run(["wtype", "-k", "Return"], check=True)
 
 # 2. Practice receives focus with seeded sentence; Return fixes it offline with no grammar files.
 wait("Practice fixing and undoing", lambda: find("Practice fixing and undoing", "heading"))
-wait("2 of 4", lambda: find("2 of 4"))
+wait("2 of 5", lambda: find("2 of 5"))
 field = wait(
     "focused Practice text",
     lambda: (
