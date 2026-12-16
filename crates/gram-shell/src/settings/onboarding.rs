@@ -1,7 +1,6 @@
-//! First-run onboarding steps: Welcome and in-window Practice (fix and undo).
+//! First-run Welcome, in-window Practice, and macOS Accessibility setup.
 //!
-//! Shown on first run and when reopened from Help & Troubleshooting. Continuing
-//! after Practice, or skipping any intro step, lands in today's `SetupGuide`.
+//! Linux hands off to the existing SetupGuide after Practice.
 
 use gram_core::{
     AppliedCorrection, OnboardingStep, PRACTICE_TEXT, PracticePhase, platform::ScreenRect,
@@ -85,7 +84,8 @@ fn is_undo_shortcut(event: &KeyEvent) -> bool {
 }
 
 pub(super) fn handle_practice_key(model: &mut Model, event: &KeyEvent, tx: &mut Tx) -> bool {
-    if is_undo_shortcut(event)
+    if model.onboarding.step() == OnboardingStep::Practice
+        && is_undo_shortcut(event)
         && matches!(
             model.onboarding.practice().phase,
             PracticePhase::Fixed { .. }
@@ -100,7 +100,7 @@ pub(super) fn page(model: &Model, p: Palette, high_contrast: bool, reduced_motio
     let sheet = match model.onboarding.step() {
         OnboardingStep::Welcome => welcome_sheet(model, p, reduced_motion),
         OnboardingStep::Practice => practice_sheet(model, p, high_contrast, reduced_motion),
-        OnboardingStep::Setup => el(),
+        OnboardingStep::Setup => accessibility_sheet(model, p, reduced_motion),
     };
 
     col()
@@ -130,15 +130,54 @@ fn frame(model: &Model, p: Palette, header: El, body: El) -> El {
 }
 
 fn step_position_label(model: &Model, p: Palette) -> El {
-    let label = model
-        .onboarding
-        .step_position()
-        .map(|(current, total)| format!("{current} of {total}"))
-        .unwrap_or_default();
+    let position = model.onboarding.step_position();
+    let label = if model.guided_accessibility_setup {
+        let current = position.map_or(3, |(current, _)| current);
+        format!("{current} of 3")
+    } else {
+        position
+            .map(|(current, total)| format!("{current} of {total}"))
+            .unwrap_or_default()
+    };
     text(label)
         .key("onboarding-step-position")
         .font(DESCRIPTION)
         .color(p.faint)
+}
+
+fn accessibility_sheet(model: &Model, p: Palette, reduced_motion: bool) -> El {
+    let header = row()
+        .items_center()
+        .justify_between()
+        .gap(12.0)
+        .child(
+            row()
+                .items_center()
+                .gap(10.0)
+                .child(orb_box(24.0, OrbKind::Steady, reduced_motion))
+                .child(
+                    text("Set up gram")
+                        .key("onboarding-heading")
+                        .role("heading")
+                        .level(1)
+                        .font(STEP_TITLE)
+                        .color(p.text),
+                ),
+        )
+        .child(step_position_label(model, p));
+    let body = col()
+        .w_full()
+        .gap(12.0)
+        .child(super::setup::accessibility_card(model, p))
+        .child(
+            text("gram never reads password fields.")
+                .key("onboarding-privacy")
+                .font(UI)
+                .color(p.muted)
+                .wrap(),
+        );
+
+    frame(model, p, header, body)
 }
 
 fn welcome_sheet(model: &Model, p: Palette, reduced_motion: bool) -> El {

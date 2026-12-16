@@ -256,9 +256,17 @@ impl OnboardingFlow {
                 self.guide = SetupGuide::new(false);
             }
             OnboardingStep::Setup => {
-                self.guide = SetupGuide::new(true);
+                self.exit_to_setup();
             }
         }
+    }
+
+    /// Leave onboarding for the live setup status page.
+    pub fn exit_to_setup(&mut self) {
+        self.step = OnboardingStep::Setup;
+        self.guide = SetupGuide::new(true);
+        self.reopened = false;
+        self.entered_from_intro = false;
     }
 
     /// Move to the previous step, keeping whatever the user typed in the practice field.
@@ -266,10 +274,7 @@ impl OnboardingFlow {
         match self.step {
             OnboardingStep::Welcome => {
                 if self.reopened {
-                    self.step = OnboardingStep::Setup;
-                    self.guide = SetupGuide::new(true);
-                    self.reopened = false;
-                    self.entered_from_intro = false;
+                    self.exit_to_setup();
                     true
                 } else {
                     false

@@ -10,7 +10,7 @@ fn accessibility_status(trusted: bool) -> SetupStatus {
         SetupStatus::Ready { warning: None }
     } else {
         SetupStatus::NeedsFix {
-            guidance: "Allow gram in System Settings → Privacy & Security → Accessibility so it can read and correct the focused field. Add gram.app if it is missing.".into(),
+            guidance: "gram needs Accessibility to read and fix text in other apps. Turn on gram in System Settings → Privacy & Security → Accessibility. Then return to gram. If gram is missing, add gram.app with +. If access stays off after you turn it on, quit and reopen gram.".into(),
         }
     }
 }
@@ -34,7 +34,7 @@ pub(crate) fn open_accessibility_settings() -> Result<(), gram_core::platform::S
         Ok(())
     } else {
         Err(gram_core::platform::SetupError::Failed(
-            "Open System Settings → Privacy & Security → Accessibility and allow gram.".into(),
+            "Could not open Accessibility settings. Try again, or open System Settings → Privacy & Security → Accessibility. Turn on gram or add gram.app with + if it is missing.".into(),
         ))
     }
 }
