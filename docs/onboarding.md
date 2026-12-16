@@ -327,6 +327,10 @@ The Settings check (`scripts/check-settings.sh`) finds every control through AT-
 
 The Setup practice check (`scripts/check-setup-practice.sh`) stages 12 Electron launchers via `GRAM_APPLICATION_DIRS`. It walks **Welcome** → **Practice** → **SetupGuide** by keyboard without grammar files. It checks offline fix, undo, **Back**, and **Skip**. On restart, it checks that returning users bypass Welcome and that **Help & Troubleshooting → Run setup** opens it again. It closes and reopens Settings to make sure that the Linux guide offers the saved assistance choice. It checks that **Continue** saves the choice and opens the final Fix shortcut sheet. **Done** returns to Help & Troubleshooting. If you pass grammar assets, the check also uses the Fix shortcut in **Try a Fix**.
 
+The Rune test `setup_can_retry_correction_asset_repair_after_an_offline_failure`
+simulates a failed repair in the Linux guide. It checks that the user can
+continue setup offline, retry with Enter, and see **Ready** after repair succeeds.
+
 The Keyring check (`scripts/check-keyring.sh`) starts a private `gnome-keyring-daemon` and `gcr-prompter` on the private session bus with a throwaway login collection, drives **Settings → Advanced** via AT-SPI, and verifies unlock-answered, unlock-cancelled, and no-keyring file-consent flows without touching the host keyring or `~/.config/gram/secrets`.
 
 The Reset and Reinstall check (`scripts/check-reset-reinstall.sh`) packs a release bundle from the freshly built `gram` binary and add-on, installs it into a throwaway `$HOME` with `scripts/install.sh` and a private `systemctl` stand-in, runs `gram setup --yes`, simulates a unit-restart re-login, verifies `gram reset --yes` removes installed/setup artifacts while keeping user settings and models, and checks the reinstall round trip with Fix and Undo.

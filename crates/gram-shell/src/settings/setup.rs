@@ -17,6 +17,7 @@ use super::{
 const STEP_TITLE: TextStyle = TextStyle::new(16.0, 600.0);
 const DESKTOP_SETUP_KEY: &str = "desktop-text-access";
 const MAC_ACCESSIBILITY: &str = "mac-accessibility";
+const CORRECTION_ASSETS: &str = "correction-assets";
 
 fn is_unsupported_platform(step: &StepReport) -> bool {
     matches!(
@@ -385,7 +386,10 @@ fn step_card(model: &Model, p: Palette, step: &StepReport, guided: bool) -> El {
 
     let fix_still_needed =
         model.attempted_fix.contains(&step.id) && matches!(step.state, StepState::NeedsFix { .. });
-    if fix_still_needed && step.id != MAC_ACCESSIBILITY && !is_unsupported_platform(step) {
+    if fix_still_needed
+        && !matches!(step.id.as_str(), MAC_ACCESSIBILITY | CORRECTION_ASSETS)
+        && !is_unsupported_platform(step)
+    {
         card = card.child(
             text("This step still needs attention. Review the details below.")
                 .key(format!("step-retry-note-{}", step.id))
@@ -475,7 +479,7 @@ fn step_card(model: &Model, p: Palette, step: &StepReport, guided: bool) -> El {
             (&step.state, step.id.as_str()),
             (
                 StepState::NeedsFix { .. },
-                "accessibility" | MAC_ACCESSIBILITY | "input-method" | "keys" | "correction-assets"
+                "accessibility" | MAC_ACCESSIBILITY | "input-method" | "keys" | CORRECTION_ASSETS
             )
         );
     if can_fix || guided {
@@ -510,6 +514,11 @@ fn step_card(model: &Model, p: Palette, step: &StepReport, guided: bool) -> El {
                     primary_button(p, key, label, request_fix.clone())
                 };
                 super::onboarding::press_on_enter(action, request_fix)
+            } else if step.id == CORRECTION_ASSETS {
+                super::onboarding::press_on_enter(
+                    primary_button(p, key, "Repair files", request_fix.clone()),
+                    request_fix,
+                )
             } else {
                 primary_button(p, key, "Fix", request_fix)
             };
@@ -765,14 +774,14 @@ fn friendly_summary(step: &StepReport, shortcuts: &[String; 3]) -> String {
         (StepState::NeedsFix { .. }, "keys") => {
             format!("Add gram's keyboard shortcuts ({fix}, {review}, {rewrite}) so you can trigger gram from any app. Click Fix to set them up.")
         }
-        (StepState::Ready { warning: None }, "correction-assets") => {
+        (StepState::Ready { warning: None }, CORRECTION_ASSETS) => {
             "The offline grammar and spelling model is installed and ready.".into()
         }
-        (StepState::Ready { warning: Some(_) }, "correction-assets") => {
+        (StepState::Ready { warning: Some(_) }, CORRECTION_ASSETS) => {
             "The offline grammar model is installed, with a note you can inspect below.".into()
         }
-        (StepState::NeedsFix { .. }, "correction-assets") => {
-            "gram checks spelling and grammar locally on your machine so your writing stays private. Click Fix to install the model.".into()
+        (StepState::NeedsFix { .. }, CORRECTION_ASSETS) => {
+            "Fast Correction checks text on your device. It needs grammar files. Repair can download missing support files. If you are offline, try again when you reconnect. Practice works offline.".into()
         }
         (StepState::Ready { .. }, "restarts") => {
             "All open apps are ready to work with gram.".into()
