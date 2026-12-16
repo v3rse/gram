@@ -5,7 +5,7 @@
 //! the page shows every step as a compact status card with the same practice box.
 
 use gram_core::{
-    Trigger,
+    SetupView, Trigger,
     setup::{StepReport, StepState},
 };
 use rune::{El, TextStyle, col, el, row, text, text_input};
@@ -16,6 +16,7 @@ use super::{
 
 const STEP_TITLE: TextStyle = TextStyle::new(16.0, 600.0);
 const DESKTOP_SETUP_KEY: &str = "desktop-text-access";
+const MAC_ACCESSIBILITY: &str = "mac-accessibility";
 
 fn is_unsupported_platform(step: &StepReport) -> bool {
     matches!(
@@ -63,6 +64,20 @@ pub(super) fn page(model: &Model, p: Palette) -> El {
         );
     }
     column
+}
+
+pub(super) fn accessibility_step(view: &SetupView) -> Option<&StepReport> {
+    view.steps.iter().find(|step| step.id == MAC_ACCESSIBILITY)
+}
+
+pub(super) fn accessibility_card(model: &Model, p: Palette) -> El {
+    match accessibility_step(&model.info.setup) {
+        Some(step) => step_card(model, p, step, false),
+        None => text("Checking Accessibility…")
+            .role("status")
+            .font(UI)
+            .color(p.muted),
+    }
 }
 
 fn desktop_setup(model: &Model, p: Palette) -> El {
@@ -370,7 +385,7 @@ fn step_card(model: &Model, p: Palette, step: &StepReport, guided: bool) -> El {
 
     let fix_still_needed =
         model.attempted_fix.contains(&step.id) && matches!(step.state, StepState::NeedsFix { .. });
-    if fix_still_needed && step.id != "mac-accessibility" && !is_unsupported_platform(step) {
+    if fix_still_needed && step.id != MAC_ACCESSIBILITY && !is_unsupported_platform(step) {
         card = card.child(
             text("This step still needs attention. Review the details below.")
                 .key(format!("step-retry-note-{}", step.id))
@@ -460,11 +475,7 @@ fn step_card(model: &Model, p: Palette, step: &StepReport, guided: bool) -> El {
             (&step.state, step.id.as_str()),
             (
                 StepState::NeedsFix { .. },
-                "accessibility"
-                    | "mac-accessibility"
-                    | "input-method"
-                    | "keys"
-                    | "correction-assets"
+                "accessibility" | MAC_ACCESSIBILITY | "input-method" | "keys" | "correction-assets"
             )
         );
     if can_fix || guided {
@@ -484,20 +495,25 @@ fn step_card(model: &Model, p: Palette, step: &StepReport, guided: bool) -> El {
         let mut right = row().gap(8.0).items_center();
         if can_fix {
             let id = step.id.clone();
-            right = right.child(primary_button(
-                p,
-                format!("fix-{}", step.id),
-                if step.id == "mac-accessibility" {
-                    "Open Accessibility Settings"
+            let open_accessibility = id == MAC_ACCESSIBILITY;
+            let request_fix = move |model: &mut Model, _: &mut rune::Tx| {
+                model.attempted_fix.insert(id.clone());
+                model.expanded_details.insert(id.clone());
+                model.setup_action(SetupAction::Fix(id.clone()));
+            };
+            let key = format!("fix-{}", step.id);
+            let fix = if open_accessibility {
+                let label = "Open Accessibility Settings";
+                let action = if model.in_accessibility_setup() {
+                    button(p, key, label, request_fix.clone())
                 } else {
-                    "Fix"
-                },
-                move |model, _| {
-                    model.attempted_fix.insert(id.clone());
-                    model.expanded_details.insert(id.clone());
-                    model.setup_action(SetupAction::Fix(id.clone()));
-                },
-            ));
+                    primary_button(p, key, label, request_fix.clone())
+                };
+                super::onboarding::press_on_enter(action, request_fix)
+            } else {
+                primary_button(p, key, "Fix", request_fix)
+            };
+            right = right.child(fix);
         }
         if guided {
             let label = if step.id == "try-it" {
@@ -534,21 +550,27 @@ fn step_card(model: &Model, p: Palette, step: &StepReport, guided: bool) -> El {
 }
 
 fn status_badge(step: &StepReport, p: Palette) -> El {
-    let (label, fg, bg) = match &step.state {
-        StepState::Ready { warning: None } => ("✓ Ready", p.success, p.success_bg),
-        StepState::Ready { warning: Some(_) } => ("✓ Ready", p.warning, p.warning_bg),
-        StepState::NeedsFix { .. } => ("Needs setup", p.warning, p.warning_bg),
-        StepState::Manual { .. } => ("Manual step", p.warning, p.warning_bg),
-        StepState::Blocked { .. } => ("Waiting", p.muted, p.selected),
+    let (label, fg, bg) = match (&step.state, step.id.as_str()) {
+        (StepState::Ready { warning: None }, _) => ("✓ Ready", p.success, p.success_bg),
+        (StepState::Ready { warning: Some(_) }, _) => ("✓ Ready", p.warning, p.warning_bg),
+        (StepState::NeedsFix { .. }, MAC_ACCESSIBILITY) => ("Access off", p.warning, p.warning_bg),
+        (StepState::NeedsFix { .. }, _) => ("Needs setup", p.warning, p.warning_bg),
+        (StepState::Manual { .. }, _) => ("Manual step", p.warning, p.warning_bg),
+        (StepState::Blocked { .. }, _) => ("Waiting", p.muted, p.selected),
     };
-    row()
+    let badge = row()
         .key(format!("step-badge-{}", step.id))
         .h(24.0)
         .px(10.0)
         .items_center()
         .radius(12.0)
         .fill(bg)
-        .child(text(label).font(DESCRIPTION).color(fg))
+        .child(text(label).font(DESCRIPTION).color(fg));
+    if step.id == MAC_ACCESSIBILITY {
+        badge.role("status")
+    } else {
+        badge
+    }
 }
 
 fn restarts_list(model: &Model, p: Palette) -> El {
@@ -720,6 +742,9 @@ fn friendly_summary(step: &StepReport, shortcuts: &[String; 3]) -> String {
         (StepState::Ready { warning: None }, "accessibility") => {
             "Apps can share their text fields with gram.".into()
         }
+        (StepState::Ready { .. }, MAC_ACCESSIBILITY) => {
+            "Accessibility is on. gram can now read the focused text field.".into()
+        }
         (StepState::Ready { warning: Some(_) }, "accessibility") => {
             "Accessibility is set up, with a note you can inspect below.".into()
         }
@@ -791,8 +816,7 @@ fn friendly_step_name(id: &str) -> &str {
 }
 
 fn technical_details(step: &StepReport) -> Option<String> {
-    if is_unsupported_platform(step)
-        || matches!(step.id.as_str(), "mac-accessibility" | "mac-try-it")
+    if is_unsupported_platform(step) || matches!(step.id.as_str(), MAC_ACCESSIBILITY | "mac-try-it")
     {
         return None;
     }

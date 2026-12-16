@@ -56,7 +56,9 @@ After a pacman upgrade, restart `gram.service` and `omarchy-fcitx5.service`. Run
 
 ### First Fix on macOS
 
-Use an asset-enabled `gram.app`. Copy the app to Applications and open it in Finder. Settings opens on **Help & Troubleshooting**. Click **Open Accessibility Settings** and turn on gram. If gram is missing from the list, add `gram.app` with the **+** button. Return to gram, then follow **Try a Fix** in TextEdit. If the check still shows missing permission after you enable it, quit gram and reopen it.
+Use an asset-enabled `gram.app`. Copy the app to Applications and open it in Finder. On a clean profile, fix and undo the sample sentence in **Practice**, then continue to **Set up gram**. Click **Open Accessibility Settings** and turn on gram. If gram is missing from the list, add `gram.app` with the **+** button. Return to gram and continue to **Help & Troubleshooting**, then follow **Try a Fix** in TextEdit.
+
+If you skip setup, you can grant access later in **Help & Troubleshooting**. If the check still shows **Access off** after you turn on gram, quit and reopen it.
 
 Build an asset-enabled dev app with `scripts/mac-dev.sh --correction-assets` after installing `uv`. See the [macOS build and test guide](docs/onboarding.md#macos-dev-bundle-and-signing) for signing and verification.
 

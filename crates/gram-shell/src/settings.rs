@@ -549,6 +549,8 @@ pub(crate) struct Model {
     pub(crate) recording: Option<Trigger>,
     /// Override or cached reduced-motion preference.
     pub(crate) reduced_motion: bool,
+    /// macOS shows its Accessibility check as the last onboarding step.
+    guided_accessibility_setup: bool,
     /// Pending initial focus on Welcome's Continue button when the window mounts or reopens.
     focus_welcome_continue: bool,
 }
@@ -582,6 +584,7 @@ impl Model {
             attempted_fix: HashSet::new(),
             recording: None,
             reduced_motion: crate::platform::prefers_reduced_motion(),
+            guided_accessibility_setup: cfg!(target_os = "macos"),
             focus_welcome_continue: start_intro,
         }
     }
@@ -710,11 +713,27 @@ impl Model {
             .edit(self.practice.text.clone());
     }
 
+    fn in_accessibility_setup(&self) -> bool {
+        self.guided_accessibility_setup
+            && self.onboarding.step() == OnboardingStep::Setup
+            && self.onboarding.can_go_back()
+    }
+
+    fn in_onboarding(&self) -> bool {
+        self.page == Page::Help && (self.onboarding.is_intro() || self.in_accessibility_setup())
+    }
+
+    fn exit_onboarding(&mut self, tx: &mut Tx) {
+        self.onboarding.exit_to_setup();
+        tx.focus_when_shown("nav-help", false);
+    }
+
     fn enter_setup_from_intro(&mut self, tx: &mut Tx) {
-        if !cfg!(target_os = "macos")
-            && !self.info.setup.steps.is_empty()
-            && !self.info.setup.guided
-        {
+        if self.guided_accessibility_setup {
+            tx.focus_when_shown("onboarding-continue", false);
+            return;
+        }
+        if !self.info.setup.steps.is_empty() && !self.info.setup.guided {
             self.info.setup.guided = true;
             self.info.setup.focus_index = 0;
         }
@@ -723,9 +742,7 @@ impl Model {
         {
             tx.focus_when_shown(format!("continue-{}", first.id), false);
         }
-        if !cfg!(target_os = "macos") {
-            self.setup_action(SetupAction::RunAgain);
-        }
+        self.setup_action(SetupAction::RunAgain);
     }
 
     pub(crate) fn fix_practice(&mut self, tx: &mut Tx) {
@@ -780,6 +797,10 @@ impl Model {
             tx.instant();
         }
         self.sync_practice_text();
+        if self.in_accessibility_setup() {
+            self.exit_onboarding(tx);
+            return;
+        }
         let was_intro = self.onboarding.is_intro();
         let step_count = self.info.setup.steps.len();
         self.onboarding.advance(step_count);
@@ -810,6 +831,9 @@ impl Model {
                         .replace_text(self.onboarding.practice().text.clone());
                     tx.focus_when_shown("practice-field", true);
                 }
+                OnboardingStep::Setup if self.guided_accessibility_setup => {
+                    tx.focus_when_shown("nav-help", false);
+                }
                 OnboardingStep::Setup => {}
             }
         }
@@ -820,6 +844,10 @@ impl Model {
             tx.instant();
         }
         self.sync_practice_text();
+        if self.guided_accessibility_setup {
+            self.exit_onboarding(tx);
+            return;
+        }
         let was_intro = self.onboarding.is_intro();
         self.onboarding.skip();
         if was_intro {
@@ -1030,6 +1058,13 @@ fn poll(model: &mut Model, _: f64, tx: &mut Tx) -> bool {
     if shared.version == model.seen {
         return show_setup || start_intro || focus_welcome;
     }
+    if model.in_accessibility_setup()
+        && tx.focused() == Some("fix-mac-accessibility")
+        && setup::accessibility_step(&shared.info.setup)
+            .is_some_and(|step| matches!(step.state, gram_core::setup::StepState::Ready { .. }))
+    {
+        tx.focus_when_shown("onboarding-continue", true);
+    }
     model.seen = shared.version;
     model.info = shared.info.clone();
     true
@@ -1174,7 +1209,7 @@ pub(crate) fn view(model: &Model, cx: &mut Cx<Model>) -> El {
         || crate::platform::prefers_reduced_motion()
         || cx.system_reduced_motion();
     cx.reduced_motion(reduced_motion);
-    let in_intro = model.page == Page::Help && model.onboarding.is_intro();
+    let in_intro = model.in_onboarding();
     let palette = Palette::new(cx.system_dark(), high_contrast);
     let mut shell = row()
         .key("settings")
@@ -1272,7 +1307,7 @@ fn nav_entry(page: Page, current: Page, attention: bool, p: Palette) -> El {
 
 fn content(model: &Model, p: Palette, high_contrast: bool, reduced_motion: bool) -> El {
     let section = model.page.section();
-    let in_intro = model.page == Page::Help && model.onboarding.is_intro();
+    let in_intro = model.in_onboarding();
     let mut column = col()
         .key("content")
         .grow(1.0)
@@ -1653,6 +1688,7 @@ pub(super) mod tests {
             attempted_fix: HashSet::new(),
             recording: None,
             reduced_motion: false,
+            guided_accessibility_setup: cfg!(target_os = "macos"),
             focus_welcome_continue: false,
         }
     }
@@ -3778,10 +3814,10 @@ pub(super) mod tests {
         assert_eq!(focused(&rt).key.as_deref(), Some("onboarding-continue"));
         tap(&mut rt, Key::Text(" ".into()));
         assert_eq!(rt.state.onboarding.step(), OnboardingStep::Setup);
-        assert!(rt.find("sidebar").is_some());
-        assert!(rt.find("nav-help").is_some());
-        assert!(rt.find("setup").is_some());
         if !cfg!(target_os = "macos") {
+            assert!(rt.find("sidebar").is_some());
+            assert!(rt.find("nav-help").is_some());
+            assert!(rt.find("setup").is_some());
             assert!(rt.find("setup-back").is_some());
 
             // Enter on SetupGuide Continue sends SetupAction::Advance, and advancing to step 1 then pressing
@@ -3829,15 +3865,13 @@ pub(super) mod tests {
             assert_eq!(rt.state.practice.text, "Keep teh dog runing today.!");
             assert_eq!(focused(&rt).key.as_deref(), Some("practice-field"));
         } else {
-            // macOS lands on status cards with no guided Back button.
-            // Start a fresh intro to exercise Practice → Back → Skip by keyboard.
-            assert!(rt.find("setup-back").is_none());
+            assert!(rt.find("sidebar").is_none());
+            assert!(rt.find("onboarding-back").is_some());
             assert!(!actions.lock().unwrap().contains(&SetupAction::RunAgain));
-            request_first_run();
-            rt.frame(0.0);
-            assert_eq!(focused(&rt).key.as_deref(), Some("onboarding-continue"));
-            tap(&mut rt, Key::Text(" ".into()));
+            click(&mut rt, "onboarding-back");
             assert_eq!(rt.state.onboarding.step(), OnboardingStep::Practice);
+            assert_eq!(rt.state.practice.text, "Keep teh dog runing today.!");
+            assert_eq!(focused(&rt).key.as_deref(), Some("practice-field"));
         }
 
         // Back to Welcome (restores focus on Continue), then Skip restores sidebar + lands in SetupGuide.
@@ -3874,45 +3908,156 @@ pub(super) mod tests {
         publish(SettingsInfo::default());
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
-    fn macos_unguided_intro_skip_and_continue_land_without_run_again() {
+    fn macos_onboarding_reuses_live_accessibility_and_requires_explicit_consent() {
+        use gram_core::setup::StepState;
+
         let _lock = settings_lock();
         let actions = Arc::new(Mutex::new(Vec::new()));
         let recorded = Arc::clone(&actions);
         set_on_setup(Arc::new(move |action| {
             recorded.lock().unwrap().push(action);
         }));
-        let mut unguided = first_run_info_with_steps();
-        unguided.setup.guided = false;
-        publish(unguided);
+        let permission = |state| step("mac-accessibility", "Accessibility", state);
+        let missing = || {
+            permission(StepState::NeedsFix {
+                guidance: "Turn on gram. If gram is missing, add gram.app with +.".into(),
+            })
+        };
+        let mut info = SettingsInfo::default();
+        info.setup.steps = vec![missing()];
+        publish(info.clone());
+        let mut model = Model::new(false);
+        model.guided_accessibility_setup = true;
+        model.on_practice = Some(fake_practice_fixer());
+        let mut rt = runtime(model);
+        let show = |rt: &mut Runtime<Model>, info: &SettingsInfo| {
+            publish(info.clone());
+            rt.update(|model, tx| {
+                poll(model, 0.0, tx);
+            });
+            rt.frame(0.0);
+        };
 
-        // Help -> Run setup -> Continue through Welcome and Practice keeps macOS unguided cards
-        // and sends no RunAgain.
-        let mut rt = runtime(Model::new(false));
         click(&mut rt, "nav-help");
         click(&mut rt, "run-setup-again");
-        assert_eq!(rt.state.onboarding.step(), OnboardingStep::Welcome);
         click(&mut rt, "onboarding-continue");
-        assert_eq!(rt.state.onboarding.step(), OnboardingStep::Practice);
-        actions.lock().unwrap().clear();
+        rt.ime(Ime::Commit("!".into()));
+        rt.frame(0.0);
+        tap(&mut rt, Key::Enter);
+        let typed = rt.state.practice.text.clone();
+        info.setup.steps.clear();
+        show(&mut rt, &info);
         click(&mut rt, "onboarding-continue");
-        assert_eq!(rt.state.onboarding.step(), OnboardingStep::Setup);
-        assert!(rt.find("sidebar").is_some());
-        assert!(!rt.state.info.setup.guided);
-        assert!(rt.find("setup-back").is_none());
-        assert!(!actions.lock().unwrap().contains(&SetupAction::RunAgain));
+        assert!(page_text(&rt).contains("Checking Accessibility"));
+        assert!(rt.find("sidebar").is_none());
+        assert!(rt.find("fix-mac-accessibility").is_none());
 
-        // Skip from Welcome also keeps macOS unguided cards and sends no RunAgain.
-        click(&mut rt, "run-setup-again");
-        assert_eq!(rt.state.onboarding.step(), OnboardingStep::Welcome);
-        actions.lock().unwrap().clear();
-        click(&mut rt, "onboarding-skip");
-        assert_eq!(rt.state.onboarding.step(), OnboardingStep::Setup);
+        info.setup.steps = vec![missing()];
+        show(&mut rt, &info);
+        ctrl_z(&mut rt);
+        click(&mut rt, "onboarding-back");
+        assert_eq!(rt.state.practice.text, typed);
+        assert!(rt.find("practice-undo").is_some());
+        assert_eq!(focused(&rt).key.as_deref(), Some("practice-field"));
+        click(&mut rt, "onboarding-continue");
+        assert!(page_text(&rt).contains("Access off"));
+        assert!(page_text(&rt).contains("add gram.app with +"));
+        assert!(page_text(&rt).contains("gram never reads password fields."));
+        assert!(actions.lock().unwrap().is_empty());
+
+        rt.update(|_, tx| tx.focus("fix-mac-accessibility", false));
+        rt.frame(0.0);
+        tap(&mut rt, Key::Enter);
+        assert_eq!(
+            *actions.lock().unwrap(),
+            [SetupAction::Fix("mac-accessibility".into())]
+        );
+
+        info.setup.steps = vec![permission(StepState::NeedsFix {
+            guidance: "Could not open Accessibility settings. Try again.".into(),
+        })];
+        show(&mut rt, &info);
+        assert!(page_text(&rt).contains("Try again."));
+        click(&mut rt, "fix-mac-accessibility");
+        assert_eq!(actions.lock().unwrap().len(), 2);
+
+        rt.update(|_, tx| tx.focus("fix-mac-accessibility", true));
+        rt.frame(0.0);
+        info.setup.steps = vec![permission(StepState::Ready { warning: None })];
+        show(&mut rt, &info);
+        assert!(page_text(&rt).contains("Accessibility is on."));
+        assert!(rt.find("fix-mac-accessibility").is_none());
+        assert_eq!(focused(&rt).key.as_deref(), Some("onboarding-continue"));
+        click(&mut rt, "onboarding-continue");
         assert!(rt.find("sidebar").is_some());
-        assert!(!rt.state.info.setup.guided);
-        assert!(!actions.lock().unwrap().contains(&SetupAction::RunAgain));
+        assert!(rt.find("setup").is_some());
+
+        info.setup.steps = vec![missing()];
+        show(&mut rt, &info);
+        for steps_before_skip in 0..=2 {
+            click(&mut rt, "run-setup-again");
+            assert!(page_text(&rt).contains("Welcome to gram"));
+            for _ in 0..steps_before_skip {
+                click(&mut rt, "onboarding-continue");
+            }
+            click(&mut rt, "onboarding-skip");
+            assert!(rt.find("sidebar").is_some());
+            assert!(rt.find("fix-mac-accessibility").is_some());
+        }
+        click(&mut rt, "run-setup-again");
+        click(&mut rt, "onboarding-back");
+        assert!(rt.find("setup").is_some());
+        assert_eq!(focused(&rt).key.as_deref(), Some("nav-help"));
+        assert_eq!(actions.lock().unwrap().len(), 2);
         publish(SettingsInfo::default());
+    }
+
+    #[test]
+    fn macos_onboarding_accessibility_fits_the_minimum_window() {
+        use gram_core::setup::StepState;
+
+        for dark in [false, true] {
+            for high_contrast in [false, true] {
+                for state in [
+                    StepState::NeedsFix {
+                        guidance: "gram needs Accessibility to read and fix text in other apps. Turn on gram in System Settings → Privacy & Security → Accessibility. Then return to gram. If gram is missing, add gram.app with +. If access stays off after you turn it on, quit and reopen gram.".into(),
+                    },
+                    StepState::NeedsFix {
+                        guidance: "Could not open Accessibility settings. Try again, or open System Settings → Privacy & Security → Accessibility. Turn on gram or add gram.app with + if it is missing.".into(),
+                    },
+                    StepState::Ready { warning: None },
+                ] {
+                    let mut model = model(None);
+                    model.page = Page::Help;
+                    model.guided_accessibility_setup = true;
+                    model.reduced_motion = true;
+                    model.onboarding = OnboardingFlow::new(true, false);
+                    model.onboarding.advance(0);
+                    model.onboarding.advance(0);
+                    model.info.setup.steps = vec![step("mac-accessibility", "Accessibility", state)];
+                    let mut rt = Runtime::new(model, view, MIN_SIZE, Env::new(dark, 1.0));
+                    rt.set_system_increased_contrast(high_contrast);
+                    rt.set_system_reduced_motion(true);
+                    rt.frame(0.0);
+
+                    for key in [
+                        "onboarding-heading",
+                        "step-mac-accessibility",
+                        "onboarding-privacy",
+                        "onboarding-back",
+                        "onboarding-skip",
+                        "onboarding-continue",
+                    ] {
+                        let [x, y, w, h] = element_rect(&rt, key);
+                        assert!(
+                            x >= 0.0 && y >= 0.0 && x + w <= MIN_SIZE.0 && y + h <= MIN_SIZE.1,
+                            "{key} is outside the minimum window: {:?}", [x, y, w, h]
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
