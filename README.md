@@ -18,6 +18,8 @@
 
 The three global shortcuts (Fix, Review and Rewrite) default to the keys shown above. Change them in Settings → General. Restore the defaults there. On Linux, `gram reset` also removes your custom shortcuts after it asks. Custom shortcuts are written to the `[hotkeys]` table of `config.toml`. See [`docs/config.md`](docs/config.md#shortcuts-hotkeys).
 
+Use **Search settings** in the sidebar to find a setting across all seven sections. For example, type `hotkey` to find **Shortcuts**. See [Settings keyboard navigation](docs/config.md#the-settings-window).
+
 ## Platform support
 
 | Platform | Status | What works |

@@ -150,6 +150,7 @@ gi.require_version("Atspi", "2.0")
 from gi.repository import Atspi, GLib
 
 pid, role, name, nth = int(sys.argv[1]), sys.argv[2], sys.argv[3], int(sys.argv[4])
+focused = sys.argv[5] == "focused"
 
 
 def walk(node):
@@ -169,11 +170,14 @@ try:
             continue
         seen = 0
         for node in walk(app):
-            if node.get_role_name() != role or (name and node.get_name() != name):
+            if (role and node.get_role_name() != role) or (name and node.get_name() != name):
+                continue
+            states = node.get_state_set()
+            if focused and not states.contains(Atspi.StateType.FOCUSED):
                 continue
             if seen == nth:
                 box = node.get_component_iface().get_extents(Atspi.CoordType.WINDOW)
-                checked = int(node.get_state_set().contains(Atspi.StateType.CHECKED))
+                checked = int(states.contains(Atspi.StateType.CHECKED))
                 print(box.x, box.y, box.width, box.height, checked)
                 sys.exit(0)
             seen += 1
@@ -190,9 +194,9 @@ a11y_enable() {
     gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus \
         --method org.freedesktop.DBus.Properties.Set org.a11y.Status IsEnabled '<true>' >/dev/null
 }
-a11y_node() { # a11y_node ROLE NAME [N]
+a11y_node() { # a11y_node ROLE NAME [N] [focused]
     a11y_enable || return 2
-    python3 -I "$scratch/atspi-node.py" "$gram_pid" "$1" "$2" "${3:-0}"
+    python3 -I "$scratch/atspi-node.py" "$gram_pid" "$1" "$2" "${3:-0}" "${4:-}"
 }
 a11y_centre() { # a11y_centre ROLE NAME [N]: the middle of a control, as X Y
     local x y w h c
@@ -484,6 +488,33 @@ wait_until 'the Down key to open Writing' page_selected Writing
 wtype -k Up
 wait_until 'the Up key to return to General' page_selected General
 pass 'All seven sections open from the sidebar, by pointer and by the arrow keys'
+
+# Search from a different section, then select the result and clear an empty search by keyboard.
+click_node 'page tab' Writing
+wtype -M shift -k Tab -m shift
+wait_until 'focus on Search settings' a11y_node '' 'Search settings' 0 focused
+wtype hotkey
+wait_until 'the shortcut search result' a11y_node '' 'Shortcuts, General'
+wtype -k Down
+wait_until 'focus on the shortcut result' a11y_node '' 'Shortcuts, General' 0 focused
+wtype -k Return
+wait_until 'opening the search result in General' general_selected
+wait_until 'the Shortcuts heading' a11y_node heading Shortcuts
+click_node 'page tab' Writing
+wtype -M shift -k Tab -m shift
+wait_until 'focus on Search settings again' a11y_node '' 'Search settings' 0 focused
+wtype fixturesearchprobe
+wait_until 'the empty search state' a11y_node '' 'No matching settings.'
+wtype -k Escape
+wait_until 'Writing after Escape' a11y_node heading Writing
+[[ $(window_count) == 1 ]] || fail 'Escape closed Settings during search.'
+wtype -k Up
+wait_until 'the arrow key to return to General after search' general_selected
+printf 'n\n' | "$gram" report >"$scratch/settings-report.txt"
+if rg -q -F 'fixturesearchprobe' "$scratch/gram.log" "$XDG_STATE_HOME/gram/gram.log" "$scratch/settings-report.txt"; then
+    fail 'Settings search text appeared in a log or report.'
+fi
+pass 'Search opens the selected setting, restores section navigation, and keeps queries out of logs and reports'
 
 # 4. A hand edit applies with no restart: to the window, and to what gram does.
 printf '[general]\nsounds = false\n' >"$config"

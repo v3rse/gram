@@ -203,7 +203,11 @@ Onboarding starts its assistance preview from your saved choice. **Only when ask
 
 Settings opens on General. A first run, and on macOS `gram setup` or opening `gram.app`, open Help & Troubleshooting. So does any request while a setup check is failing. Otherwise the Linux app launcher, which runs `gram settings`, opens General. `gram settings` takes no section name.
 
-With the keyboard, `Tab` and `Shift+Tab` move between controls. The sidebar is one stop: the arrow keys change the section. `Space` presses the focused control.
+Type in **Search settings** in the sidebar. Search matches names, descriptions and related words across all seven sections. For example, `hotkey` finds **Shortcuts**. Each result names its section. Choose a result to open the section and go to that setting. Search shows settings that are available with your current choices.
+
+`Tab` and `Shift+Tab` move between controls. From the search box, press `Down` to focus the first result, then use the arrow keys and `Enter` to choose one. `Enter` in the search box opens the first result. **Clear search** and `Esc` return focus to the section you were in. The seven section tabs share one stop. Use the arrow keys to change sections and `Space` to press a focused control.
+
+Search uses public labels and descriptions. It does not read Dictionary words, app names, or keys. Search text stays in the Settings window and is never added to logs or reports.
 
 Text in Settings has a contrast of at least 4.5:1. Settings follows the system's light or dark mode, and uses a high-contrast palette with a GTK `HighContrast` theme on Linux, **Increase contrast** on macOS, or `GRAM_HIGH_CONTRAST=1`.
 
