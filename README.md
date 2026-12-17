@@ -145,7 +145,7 @@ the local Rewrite downloads and tests Fix with
 crates/
 ├── gram/           # CLI and daemon (src/bin/gram), cfg-selected host seam (src/host), config watcher, providers (local llama-server, OpenAI, Anthropic, OpenCode), setup & report
 ├── gram-core/      # Platform-free state machine, CorrectionPipeline, Protected text guards, Review/Rewrite/Always-on logic, PlatformAdapter trait
-├── gram-linux/     # Linux PlatformAdapter: AT-SPI2 Text access, Chromium/Electron support, dynamic app launcher setup, Hyprland geometry, fcitx5 D-Bus bridge, keyring, setup
+├── gram-linux/     # Linux PlatformAdapter: AT-SPI2 Text access, Chromium/Electron support, dynamic app launcher setup, Hyprland geometry and surface anchors, fcitx5 D-Bus bridge, keyring, setup
 ├── gram-macos/     # macOS PlatformAdapter: app identity, guarded Accessibility edits, geometry/work areas, AXObserver focus watch, Undo capture, secrets, login items
 ├── gram-shell/     # Rune field-edge surfaces (status orb, Review/Rewrite/change cards), Settings window, and first-run Welcome/Practice flow
 └── gram-spelling/  # Harper spelling and bundled word-frequency data

@@ -26,8 +26,8 @@ use crate::{
     hotkey::hotkey_label,
     logline::{DiagnosticLog, EventCode, Field, Flow as LogFlow, Kind, Level, Outcome, Step},
     platform::{
-        EventStream, FieldId, GuardedReplace, LocateTarget, PlatformError, PlatformResult,
-        ReplaceGuard, ScreenRect, TextSnapshot,
+        EventStream, FieldId, GuardedReplace, PlatformError, PlatformResult, ReplaceGuard,
+        ScreenRect, TextSnapshot,
     },
     review::{REVIEW_LEASE, ReviewSession},
     rewrite::{DownloadPrompt, PREVIEW_LEASE, REQUEST_DEADLINE, RewriteDraft, RewriteInput},
@@ -1637,10 +1637,8 @@ pub(crate) async fn follow(
     field: FieldId,
 ) -> Followed {
     clock.sleep(FOLLOW_INTERVAL).await;
-    match platform.locate(&field, LocateTarget::Field).await {
-        Ok(geometry) => {
-            SurfacePlacement::for_field(geometry).map_or(Followed::Hidden, Followed::Placed)
-        }
+    match platform.locate_surface(&field).await {
+        Ok((_, placement)) => placement.map_or(Followed::Hidden, Followed::Placed),
         Err(PlatformError::Changed | PlatformError::NoField | PlatformError::AccessDenied) => {
             Followed::Lost
         }
@@ -1880,11 +1878,11 @@ async fn locate_field(
     platform: &impl PlatformAdapter,
     field: FieldId,
 ) -> Result<JobResult, SurfaceError> {
-    let geometry = platform.locate(&field, LocateTarget::Field).await.ok();
+    let located = platform.locate_surface(&field).await.ok();
     // `visible_bounds` of `None` means the field is out of sight, with or without
     // bounds or a caret to anchor to.
-    let field_hidden = geometry.is_some_and(|geometry| geometry.visible_bounds.is_none());
-    let placement = geometry.and_then(SurfacePlacement::for_field);
+    let field_hidden = located.is_some_and(|(geometry, _)| geometry.visible_bounds.is_none());
+    let placement = located.and_then(|(_, placement)| placement);
     Ok(JobResult::FieldLocated {
         field,
         placement,

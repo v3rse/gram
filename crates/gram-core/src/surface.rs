@@ -264,6 +264,8 @@ pub enum SurfaceError {
 
 /// The widest a card may be, in logical pixels.
 pub const CARD_MAX_WIDTH: f64 = 380.0;
+/// Transparent shadow padding on the left and right sides of a pop-up.
+pub const SHADOW_MARGIN_SIDE: f64 = 12.0;
 const CARD_ROW_HEIGHT: f64 = 24.0;
 const CARD_PADDING: f64 = 8.0;
 const CARD_GAP: f64 = 4.0;
@@ -553,6 +555,29 @@ impl SurfacePlacement {
             beside_field().or_else(at_caret)
         };
         near.or_else(|| place(Target::WindowBottom).map(roomy))
+    }
+
+    /// Centre surfaces near a point and keep them above or below the anchor's
+    /// full height. The card can use extra width when the point is at the left edge.
+    pub fn near_point(anchor: ScreenRect, area: ScreenRect, work_area: ScreenRect) -> Option<Self> {
+        let usable = area.intersection(work_area)?;
+        let mut placed = Self::beside(
+            Target::Caret(anchor.intersection(usable)?),
+            usable,
+            work_area,
+        )?;
+        placed.card_slot.right = placed
+            .card_slot
+            .right
+            .max((usable.x + REVIEW_CARD_MIN_WIDTH + ORB_RESERVE).min(usable.right()));
+        Some(placed)
+    }
+
+    /// Place surfaces outside a field even when there is too little room for a card.
+    pub fn outside_field(geometry: FieldGeometry) -> Option<Self> {
+        let usable = geometry.window.intersection(geometry.work_area)?;
+        let field = geometry.visible_bounds?.intersection(usable)?;
+        Self::beside(Target::Field(field), usable, geometry.work_area)
     }
 
     fn beside(target: Target, usable: ScreenRect, work_area: ScreenRect) -> Option<Self> {

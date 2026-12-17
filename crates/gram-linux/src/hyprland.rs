@@ -251,6 +251,17 @@ impl Hyprland {
         self.window_geometry(active).await
     }
 
+    /// Pointer position in global logical pixels.
+    pub(crate) async fn pointer(&self) -> PlatformResult<[f64; 2]> {
+        #[derive(Deserialize)]
+        struct Pointer {
+            x: f64,
+            y: f64,
+        }
+        let Pointer { x, y } = self.query(b"j/cursorpos").await?;
+        Ok([x, y])
+    }
+
     /// The focused window and its work area, or the focused output's work area
     /// for both when no window has focus.
     pub(crate) async fn notice_anchor(&self) -> PlatformResult<(ScreenRect, ScreenRect)> {

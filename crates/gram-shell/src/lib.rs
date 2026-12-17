@@ -50,9 +50,7 @@ const FADE: f32 = 0.11;
 const KEEP_WARM: Duration = Duration::from_secs(5 * 60);
 /// The orb's glow when motion is reduced or resting on an open pop-up.
 const STEADY_GLOW: f32 = 0.7;
-/// Transparent shadow padding on left/right sides of a pop-up (`blur * 1.5 + 1 + spread` for
-/// `blur = 8.0`, `spread = -1.0`).
-pub const SHADOW_MARGIN_SIDE: f64 = 12.0;
+pub use gram_core::SHADOW_MARGIN_SIDE;
 /// Transparent shadow padding on the side away from the field (`5.0 + 12.0`).
 pub const SHADOW_MARGIN_AWAY: f64 = 17.0;
 
