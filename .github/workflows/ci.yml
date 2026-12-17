@@ -18,6 +18,8 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Check contributor entry points
+        run: python3 scripts/check-contributor-links.py
       - name: Install gitleaks
         run: |
           cd "$RUNNER_TEMP"

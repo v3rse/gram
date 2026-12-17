@@ -1,5 +1,7 @@
 # Architecture
 
+For task-based entry points and safety rules, start with [developer onboarding](onboarding.md#1-read-first-5-minutes).
+
 `gram` is a Rust daemon paired with a [Rune](https://github.com/anomalyco/rune) UI shell behind two narrow seams ([ADR 0001](adr/0001-rust-daemon-with-rune-shell.md)). All product logic stays platform-independent so new OS backends plug into the same core without duplicating flows or UI. Linux is the shipping target. The workspace also builds the macOS adapter stub on Apple Silicon. [ADR 0006](adr/0006-macos-platform-adapter.md)
 
 > **Interactive diagrams:** Open [`docs/diagrams/app-stack-processes.html`](diagrams/app-stack-processes.html), [`docs/diagrams/port-seam.html`](diagrams/port-seam.html), [`docs/diagrams/text-access-routes.html`](diagrams/text-access-routes.html), and [`docs/diagrams/map-frontier.html`](diagrams/map-frontier.html) in a browser.
