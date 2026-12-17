@@ -6,11 +6,19 @@ This guide gets humans and coding agents from a fresh clone of `gram` to green t
 
 ## 1. Read First (5 minutes)
 
-Before writing code, read:
-1. [`GLOSSARY.md`](../GLOSSARY.md) — Use the exact domain terms (**Correction**, **Rewrite**, **Text access**, **Apply-and-undo**, **Review**, **Always-on**, **Protected text**, **Provider**, **Blocklist**, **Dictionary**, **Tone**, **Update**). Avoid the listed synonyms in code, docs, and tickets.
-2. [`docs/architecture.md`](architecture.md) — Crate boundaries, seams, runtime paths, and data flows.
-3. [`AGENTS.md`](../AGENTS.md) — Required for agents: git and PR rules, building-in-public rules, and issue conventions.
-4. Relevant ADRs in [`docs/adr/`](adr/) for the subsystem you are changing.
+For every task, read [`AGENTS.md`](../AGENTS.md) for branch, review, public hygiene and required documentation rules. Use [`GLOSSARY.md`](../GLOSSARY.md) for domain terms. Isolate Linux tests from the desktop D-Bus and runtime directory; use the [test commands](#fast-local-checks-matches-ci-checks-job). Follow the [desktop safety rules](#5-live--headless-desktop-checks): use private sessions for scripted desktop checks, never target other windows, and stop on credential prompts. Agents leave live release acceptance to people.
+
+Then follow the links that fit your task:
+
+| Task | Read |
+| --- | --- |
+| Build, lint or test | [Prerequisites](#2-prerequisites), [build and test](#4-build-lint-and-test), [invariants](#6-key-gotchas--invariants) |
+| Change a subsystem | [Subsystem reading map](#7-subsystem-reading-map), relevant [architecture sections](architecture.md#workspace-crates--components) and linked ADRs |
+| macOS | [macOS prerequisites](#macos-apple-silicon), [macOS checks](#macos-checks), [ADR 0006](adr/0006-macos-platform-adapter.md) |
+| Desktop QA | [Desktop checks and safety](#5-live--headless-desktop-checks), [ADR 0007](adr/0007-private-desktop-qa.md) |
+| Domain or architectural decision | [Domain guidance](agents/domain.md), [ADRs](adr/) |
+
+Check these entry-point links with `python3 scripts/check-contributor-links.py`.
 
 ## 2. Prerequisites
 

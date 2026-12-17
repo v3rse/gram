@@ -14,7 +14,7 @@ Default vocabulary: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-
 
 ### Implementing
 
-Before building anything, read [`docs/onboarding.md`](docs/onboarding.md) and [`docs/architecture.md`](docs/architecture.md): prerequisites, isolated testing, architecture seams, and the desktop safety rules.
+For every task, follow the [contributor entry points](docs/onboarding.md#1-read-first-5-minutes), including isolated testing and desktop safety. Use its task map to find the relevant build, platform, architecture and decision guides.
 
 If `AGENTS.local.md` exists next to this file, read it too. It holds a maintainer's local workflow notes and is never committed.
 
