@@ -59,6 +59,11 @@ use correctors::{RoutedCorrector, SharedCorrector};
 
 type FixReply = oneshot::Sender<(bool, String)>;
 
+/// Offers the configured Fix shortcut to the open Settings window. `Some((ok, label))`
+/// when its Writing practice field took the Fix locally; `None` when the desktop Fix
+/// should run instead. Blocks briefly while the window answers.
+type PracticeOffer = Arc<dyn Fn() -> Option<(bool, String)> + Send + Sync>;
+
 enum Request {
     Fix(FixReply),
     Review,
@@ -72,10 +77,18 @@ struct Gram {
     settings: mpsc::UnboundedSender<bool>,
     quit: mpsc::UnboundedSender<()>,
     config_path: Option<PathBuf>,
+    practice: Option<PracticeOffer>,
 }
 
 impl ControlHandler for Gram {
     async fn fix(&self) -> (bool, String) {
+        // The Settings window takes the Fix locally while its Writing practice field has
+        // the focus; the reply says what the window shows, and the desktop is not read.
+        if let Some(offer) = self.practice.clone()
+            && let Ok(Some(outcome)) = tokio::task::spawn_blocking(move || offer()).await
+        {
+            return outcome;
+        }
         let (reply, result) = oneshot::channel();
         if self.requests.unbounded_send(Request::Fix(reply)).is_err() {
             return (false, "Fix failed".into());
@@ -410,11 +423,17 @@ async fn serve(
         let _ = list_apps.unbounded_send(());
     }));
     let (quit, quit_requests) = mpsc::unbounded();
+    // The Fix shortcut reaches the Settings window first, and only its Writing practice
+    // field takes it: the correction runs on the local practice callback in the window.
+    let practice_fixer = shell.practice_fixer();
+    let practice: PracticeOffer =
+        Arc::new(move || practice_fixer.fix().and_then(|request| request.answered()));
     let service = Gram {
         requests: send,
         settings,
         quit: quit.clone(),
         config_path: config::default_path(),
+        practice: Some(practice),
     };
     desktop.serve_control(service.clone()).await?;
     let shutdown_task = tokio::spawn(async move {
@@ -428,7 +447,22 @@ async fn serve(
         async move { rewriter.warm_up().await }
     });
     let shortcuts = service.requests.clone();
+    // The platform's own shortcut registration (macOS) fires here, on the app's key
+    // thread: offer the Settings window the press without waiting on this thread, and
+    // queue the desktop Fix only when the window refuses it.
+    let shortcut_fixer = shell.practice_fixer();
     if gram::host::shortcuts::bind(&platform, shell, move |trigger| {
+        if trigger == Trigger::Fix
+            && let Some(request) = shortcut_fixer.fix()
+        {
+            let shortcuts = shortcuts.clone();
+            std::thread::spawn(move || {
+                if request.answered().is_none() {
+                    let _ = shortcuts.unbounded_send(Request::Shortcut(Trigger::Fix));
+                }
+            });
+            return;
+        }
         let _ = shortcuts.unbounded_send(Request::Shortcut(trigger));
     })
     .await
@@ -951,6 +985,7 @@ mod tests {
             settings,
             quit: mpsc::unbounded().0,
             config_path: None,
+            practice: None,
         };
         assert!(service.rewrite().await);
 
@@ -989,6 +1024,7 @@ mod tests {
             settings,
             quit: mpsc::unbounded().0,
             config_path: None,
+            practice: None,
         };
         let mut first = pin!(service.fix());
         assert!(first.as_mut().now_or_never().is_none());
@@ -1006,6 +1042,47 @@ mod tests {
         second_reply.send((true, "1 fixed".into())).unwrap();
         assert_eq!(first.await, (false, "Fix cancelled".into()));
         assert_eq!(second.await, (true, "1 fixed".into()));
+    }
+
+    #[tokio::test]
+    async fn a_fix_the_practice_field_takes_never_reaches_the_desktop() {
+        let (send, mut requests) = mpsc::unbounded();
+        let (settings, _settings_requests) = mpsc::unbounded();
+        let answered: PracticeOffer = Arc::new(|| Some((true, "2 fixed".to_owned())));
+        let service = Gram {
+            requests: send,
+            settings,
+            quit: mpsc::unbounded().0,
+            config_path: None,
+            practice: Some(answered),
+        };
+        assert_eq!(service.fix().await, (true, "2 fixed".into()));
+        assert!(requests.try_recv().is_err(), "no desktop Fix was queued");
+    }
+
+    #[tokio::test]
+    async fn a_refused_practice_fix_falls_through_to_the_desktop_fix() {
+        let (send, mut requests) = mpsc::unbounded();
+        let (settings, _settings_requests) = mpsc::unbounded();
+        let refused: PracticeOffer = Arc::new(|| None);
+        let service = Gram {
+            requests: send,
+            settings,
+            quit: mpsc::unbounded().0,
+            config_path: None,
+            practice: Some(refused),
+        };
+        // Drive the fix while the test listens: the refused probe queues the desktop
+        // request, and answering it completes the fix.
+        let fix = tokio::spawn(async move { service.fix().await });
+        let Some(Request::Fix(reply)) = requests.next().await else {
+            panic!("expected the desktop Fix request");
+        };
+        reply.send((false, "No text field here".into())).unwrap();
+        assert_eq!(
+            fix.await.unwrap_or_else(|_| panic!("the fix finished")),
+            (false, "No text field here".into())
+        );
     }
 
     #[test]
@@ -1078,6 +1155,7 @@ mod tests {
             settings,
             quit: mpsc::unbounded().0,
             config_path: None,
+            practice: None,
         };
         assert!(service.review().await);
         assert!(matches!(inbox.next().await, Some(Request::Review)));
@@ -1094,6 +1172,7 @@ mod tests {
             settings,
             quit: mpsc::unbounded().0,
             config_path: Some(path.clone()),
+            practice: None,
         };
 
         let (first, second) = tokio::join!(service.mute(), service.mute());
@@ -1111,6 +1190,7 @@ mod tests {
             settings: mpsc::unbounded().0,
             quit,
             config_path: None,
+            practice: None,
         };
         let run = async |quit| {
             let mut core = Core::new(
@@ -1143,6 +1223,7 @@ mod tests {
             settings,
             quit: mpsc::unbounded().0,
             config_path: Some(path.clone()),
+            practice: None,
         };
 
         assert_eq!(

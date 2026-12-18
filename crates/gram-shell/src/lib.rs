@@ -184,6 +184,48 @@ pub struct Shell {
     backdrop: Mutex<Option<ScreenRect>>,
 }
 
+/// Hands the configured Fix shortcut to the open Settings window, from any thread.
+///
+/// The window answers only from its own poll, and only when its Writing practice field
+/// has the focus: the correction stays inside the window, on the local practice callback,
+/// and nothing reaches desktop text capture, a Provider, or a log. With no Settings
+/// window open, or another field focused, the caller runs the desktop Fix instead.
+#[derive(Clone)]
+pub struct PracticeFixer {
+    app: AppHandle<()>,
+}
+
+impl PracticeFixer {
+    /// Offer one press of the configured Fix shortcut. `None` at once when no Settings
+    /// window is open, so the desktop Fix runs without waiting.
+    pub fn fix(&self) -> Option<PracticeFix> {
+        if !SETTINGS_OPEN.load(Ordering::Relaxed) {
+            return None;
+        }
+        let (send, reply) = std::sync::mpsc::channel();
+        settings::queue_practice_fix(send);
+        self.app.wake();
+        Some(PracticeFix { reply })
+    }
+}
+
+/// An offered Fix shortcut, waiting for the Settings window's answer.
+pub struct PracticeFix {
+    reply: std::sync::mpsc::Receiver<settings::PracticeFixOutcome>,
+}
+
+/// How long a caller waits for the Settings window's answer. Anything later belongs to a
+/// press the window already refused as stale; see `settings::queue_practice_fix`.
+const PRACTICE_FIX_WAIT: Duration = Duration::from_millis(1500);
+
+impl PracticeFix {
+    /// Block for the window's answer. `Some((ok, label))`: the Writing practice took the
+    /// Fix locally and shows the outcome. `None`: the desktop Fix should run.
+    pub fn answered(self) -> settings::PracticeFixOutcome {
+        self.reply.recv_timeout(PRACTICE_FIX_WAIT).ok().flatten()
+    }
+}
+
 impl Shell {
     /// Ask Rune's app loop to register a shortcut for the lifetime of this shell.
     #[cfg(target_os = "macos")]
@@ -225,6 +267,13 @@ impl Shell {
         *request.get_or_insert(false) |= first_run;
         drop(request);
         self.app.wake();
+    }
+
+    /// A handle for offering the configured Fix shortcut to the open Settings window.
+    pub fn practice_fixer(&self) -> PracticeFixer {
+        PracticeFixer {
+            app: self.app.clone(),
+        }
     }
 
     /// Tell an open or future Settings window about the config file.
