@@ -45,9 +45,11 @@ shots=${GRAM_CHECK_SHOTS:-}
 ps_begin "$scratch"
 config=$XDG_CONFIG_HOME/gram/config.toml
 
-# Lua config, like Omarchy's. The binds are the lines Settings offers to copy.
+# Lua config, like Omarchy's. The binds are the lines Settings offers to copy; the Fix
+# chords run the real binary so a keypress exercises the configured shortcut end to end.
 mkdir -p "$scratch/hypr"
-cat > "$scratch/hypr/hyprland.lua" <<'LUA'
+ln -sf "$gram" "$scratch/gram"
+cat > "$scratch/hypr/hyprland.lua" <<LUA
 hl.monitor({ output = "", mode = "preferred", position = "auto", scale = 1 })
 hl.monitor({ output = "WAYLAND-1", disabled = true })
 hl.config({
@@ -56,10 +58,12 @@ hl.config({
   animations = { enabled = false },
   -- As Omarchy sets it: a raised window takes focus.
   misc = { focus_on_activate = true, disable_hyprland_logo = true, force_default_wallpaper = 0 },
+  input = { resolve_binds_by_sym = true },
 })
-hl.bind("SUPER + PERIOD", hl.dsp.exec_cmd("true"), { description = "gram fix" })
+hl.bind("SUPER + PERIOD", hl.dsp.exec_cmd("$scratch/gram trigger fix >$scratch/fix-shortcut.log 2>&1"), { description = "gram fix" })
 hl.bind("SUPER + SHIFT + PERIOD", hl.dsp.exec_cmd("true"), { description = "gram review" })
 hl.bind("SUPER + ALT + PERIOD", hl.dsp.exec_cmd("true"), { description = "gram rewrite" })
+hl.bind("SUPER + COMMA", hl.dsp.exec_cmd("$scratch/gram trigger fix >$scratch/fix-shortcut.log 2>&1"), { description = "gram fix custom" })
 LUA
 # Aquamarine needs a GPU allocator even when Hyprland uses a headless output. A private
 # headless labwc supplies it without Hyprland connecting to your Wayland socket.
@@ -559,14 +563,40 @@ wtype -k Return
 wait_until 'the local Correction' a11y_node '' '2 fixed'
 wtype -M ctrl -k z -m ctrl
 wait_until 'the local Undo' a11y_node '' 'Original restored.'
+# Only when asked: one press of the configured shortcut checks and applies.
+: >"$scratch/fix-shortcut.log"
+wtype -M logo -s 100 -k period -s 100 -m logo
+wait_until 'the Fix shortcut in Only when asked' \
+    bash -c "[[ \$(<'$scratch/fix-shortcut.log') == '2 fixed' ]]"
+wait_until 'the Only when asked shortcut Correction' a11y_node '' '2 fixed'
+wtype -M ctrl -k z -m ctrl
+wait_until 'Undo after the Only when asked shortcut' a11y_node '' 'Original restored.'
 click_node 'radio button' 'Quiet hints'
 wait_until 'the local pause hint' a11y_node '' '2 to fix'
 click_node '' 'Writing practice text'
 wtype ' again'
 wait_until 'a fresh local hint after typing' a11y_node '' '2 to fix'
-trigger
-[[ $status != 0 && $reply == 'No text field here' ]] ||
-    fail "The global Fix reached gram's practice field (got: $reply)."
+# The configured Fix shortcut takes the focused practice field locally: the bind runs the
+# real trigger command, and the reply is the window's own outcome, never the desktop's.
+: >"$scratch/fix-shortcut.log"
+wtype -M logo -s 100 -k period -s 100 -m logo
+wait_until 'the configured Fix shortcut to answer locally' \
+    bash -c "[[ \$(<'$scratch/fix-shortcut.log') == '2 fixed' ]]"
+wait_until 'the shortcut Correction under the practice field' a11y_node '' '2 fixed'
+wtype -M ctrl -k z -m ctrl
+wait_until 'Undo after the shortcut fix' a11y_node '' 'Original restored.'
+wait_until 'the practice field to keep focus after Undo' \
+    a11y_node '' 'Writing practice text' 0 focused
+# A custom Fix chord behaves the same, on text the user just typed.
+wtype ' teh'
+wait_until 'a fresh hint after more typing' a11y_node '' '3 to fix'
+: >"$scratch/fix-shortcut.log"
+wtype -M logo -s 100 -k comma -s 100 -m logo
+wait_until 'the custom Fix chord to answer locally' \
+    bash -c "[[ \$(<'$scratch/fix-shortcut.log') == '3 fixed' ]]"
+wait_until 'the custom chord Correction under the practice field' a11y_node '' '3 fixed'
+wtype -M ctrl -k z -m ctrl
+wait_until 'Undo after the custom chord' a11y_node '' 'Original restored.'
 click_node 'page tab' Writing
 wtype -M shift -k Tab -m shift
 wait_until 'focus on Settings search with a Provider configured' a11y_node '' 'Search settings' 0 focused
@@ -581,7 +611,7 @@ ps_stop "$provider_pid"
 if rg -q 'fixture(practice|search)probe' "$scratch/gram.log" "$XDG_STATE_HOME/gram/gram.log" "$scratch/settings-report.txt" "$config"; then
     fail 'Settings field text appeared outside the window.'
 fi
-pass 'Practice checks, fixes and undoes locally with a Provider configured. Practice and search stay out of Provider requests, logs, reports and settings.'
+pass 'The configured Fix shortcut fixes the Writing practice locally (default and custom chords, both modes) and undoes; search still refuses the desktop Fix. Practice and search stay out of Provider requests, logs, reports and settings.'
 
 # 4. A hand edit applies with no restart: to the window, and to what gram does.
 printf '[general]\nsounds = false\n' >"$config"

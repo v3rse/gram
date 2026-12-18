@@ -18,7 +18,7 @@ use std::{
     collections::HashSet,
     fmt,
     sync::{Arc, LazyLock, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use gram_core::{
@@ -419,9 +419,21 @@ struct Shared {
     on_setup: Option<OnSetup>,
     on_practice: Option<OnPractice>,
     on_publish: Option<OnPublish>,
+    /// One offered Fix shortcut, waiting for the Settings window's poll.
+    practice_fix: Option<PracticeFixRequest>,
     version: u64,
     show_setup: bool,
     pending_first_run: bool,
+}
+
+/// How long an offered Fix shortcut stays answerable. The window drops anything older,
+/// so a press whose reply window has passed never applies late and is not forwarded.
+const PRACTICE_FIX_STALE: Duration = Duration::from_secs(1);
+
+/// A Fix shortcut the daemon offered to the Settings window.
+struct PracticeFixRequest {
+    queued_at: Instant,
+    reply: std::sync::mpsc::Sender<super::PracticeFixAnswer>,
 }
 
 static SHARED: LazyLock<Mutex<Shared>> = LazyLock::new(Mutex::default);
@@ -458,6 +470,19 @@ pub(crate) fn set_on_setup(on_setup: OnSetup) {
 
 pub(crate) fn set_on_practice(on_practice: OnPractice) {
     SHARED.lock().unwrap().on_practice = Some(on_practice);
+}
+
+/// Queue the configured Fix shortcut for the Settings window's poll. A request still
+/// waiting from an earlier press is dropped at once, so that press does not run on a
+/// field focused after its key went down.
+pub(crate) fn queue_practice_fix(reply: std::sync::mpsc::Sender<super::PracticeFixAnswer>) {
+    let mut shared = SHARED.lock().unwrap();
+    if let Some(stale) = shared.practice_fix.replace(PracticeFixRequest {
+        queued_at: Instant::now(),
+        reply,
+    }) {
+        let _ = stale.reply.send(super::PracticeFixAnswer::Drop);
+    }
 }
 
 pub(crate) fn request_first_run() {
@@ -1137,6 +1162,7 @@ fn poll(model: &mut Model, now: f64, tx: &mut Tx) -> bool {
     }
     let show_setup = std::mem::take(&mut shared.show_setup);
     let start_intro = std::mem::take(&mut shared.pending_first_run);
+    let practice_fix = shared.practice_fix.take();
     if start_intro {
         if model.reduced_motion {
             tx.instant();
@@ -1155,8 +1181,11 @@ fn poll(model: &mut Model, now: f64, tx: &mut Tx) -> bool {
     }
     if shared.version == model.seen {
         drop(shared);
+        // An offered Fix shortcut, answered with no lock held. A fresh miss is forwarded
+        // to the desktop Fix. A stale press is dropped.
+        let practice_shortcut = answer_practice_fix(model, practice_fix, tx);
         let practice_changed = model.poll_writing_practice(now, tx);
-        return show_setup || start_intro || focus_welcome || practice_changed;
+        return show_setup || start_intro || focus_welcome || practice_shortcut || practice_changed;
     }
     if model.in_accessibility_setup()
         && tx.focused() == Some("fix-mac-accessibility")
@@ -1168,10 +1197,34 @@ fn poll(model: &mut Model, now: f64, tx: &mut Tx) -> bool {
     model.seen = shared.version;
     model.info = shared.info.clone();
     drop(shared);
+    answer_practice_fix(model, practice_fix, tx);
     model.poll_writing_practice(now, tx);
     if !model.search_available() {
         model.search_input = TextEdit::new("");
     }
+    true
+}
+
+/// Answer an offered Fix shortcut. Returns whether the answer changed what the window
+/// draws, so a poll that had nothing else still repaints.
+fn answer_practice_fix(
+    model: &mut Model,
+    request: Option<PracticeFixRequest>,
+    tx: &mut Tx,
+) -> bool {
+    let Some(request) = request else {
+        return false;
+    };
+    let outcome = if request.queued_at.elapsed() > PRACTICE_FIX_STALE {
+        // Focus may have moved since the key went down. Drop the press.
+        super::PracticeFixAnswer::Drop
+    } else {
+        match model.shortcut_fix_writing_practice(tx) {
+            Some((ok, label)) => super::PracticeFixAnswer::Taken(ok, label),
+            None => super::PracticeFixAnswer::Forward,
+        }
+    };
+    let _ = request.reply.send(outcome);
     true
 }
 
@@ -2462,6 +2515,64 @@ pub(super) mod tests {
             Some("config.toml is not valid (line 2)")
         );
         assert!(!poll(&mut model, 0.0, &mut tx));
+    }
+
+    #[test]
+    fn an_offered_fix_shortcut_is_answered_from_the_next_poll() {
+        let _lock = settings_lock();
+        let mut state = model(None);
+        state.page = Page::Writing;
+        state.on_practice = Some(Arc::new(|_| {
+            Err(gram_core::SurfaceError::Correction(
+                gram_core::CorrectionError::Unavailable,
+            ))
+        }));
+        let mut rt = runtime(state);
+        rt.poll = Some(poll);
+        rt.update(|_, tx| tx.focus_when_shown("writing-practice-field", true));
+        for _ in 0..10 {
+            rt.frame(1.0 / 60.0);
+        }
+        let (send, reply) = std::sync::mpsc::channel();
+        queue_practice_fix(send);
+        assert!(reply.try_recv().is_err(), "the request waits for the poll");
+        for _ in 0..3 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(
+            reply
+                .recv_timeout(Duration::from_secs(1))
+                .unwrap_or_else(|_| panic!("the poll answered")),
+            crate::PracticeFixAnswer::Taken(false, "Correction engine unavailable".into())
+        );
+    }
+
+    #[test]
+    fn a_stale_or_replaced_fix_shortcut_request_is_refused_not_applied() {
+        let _lock = settings_lock();
+        let mut model = model(None);
+        model.page = Page::Writing;
+        // A stale press must not run the correction at all.
+        model.on_practice = Some(Arc::new(|_| {
+            panic!("a refused press must not check the practice text")
+        }));
+        let mut tx = Tx::default();
+        tx.focus("writing-practice-field", true);
+
+        // A second press replaces the first, which is refused at once.
+        let (first, first_reply) = std::sync::mpsc::channel();
+        queue_practice_fix(first);
+        let (second, second_reply) = std::sync::mpsc::channel();
+        queue_practice_fix(second);
+        assert_eq!(first_reply.try_recv(), Ok(crate::PracticeFixAnswer::Drop));
+
+        std::thread::sleep(PRACTICE_FIX_STALE + Duration::from_millis(60));
+        poll(&mut model, 0.0, &mut tx);
+        assert_eq!(
+            second_reply.recv_timeout(Duration::from_secs(1)).ok(),
+            Some(crate::PracticeFixAnswer::Drop),
+            "a stale press is dropped and does not reach the desktop"
+        );
     }
 
     fn type_into(rt: &mut Runtime<Model>, field: &str, text: &str) {

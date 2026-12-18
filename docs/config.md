@@ -215,7 +215,7 @@ Help & Troubleshooting shows the version, the licence (Apache-2.0) and the credi
 
 ### Practice in Writing
 
-Open **Writing → Try it here**. **Only when asked** waits for **Check now** or Enter. **Quiet hints** uses your chosen pause to show how many fixes are ready. Choose **Fix** or press Enter with the field focused to apply the suggestion. Choose **Undo** or press Ctrl+Z (Cmd+Z on macOS) in the field to restore the previous text. **Reset** restores the sample.
+Open **Writing → Try it here**. **Only when asked** waits for **Check now** or Enter. **Quiet hints** uses your chosen pause to show how many fixes are ready. Choose **Fix**, press Enter, or press your Fix shortcut with the field focused to apply the suggestion. Choose **Undo** or press Ctrl+Z (Cmd+Z on macOS) in the field to restore the previous text. **Reset** restores the sample.
 
 Practice uses the built-in Correction engines on your computer, even when Corrections in other apps use a remote Provider. The practice text stays in the window. The Writing practice and search fields stay out of desktop Correction and Rewrite requests.
 

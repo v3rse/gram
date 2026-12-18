@@ -118,6 +118,48 @@ impl Model {
         self.edit_writing_practice(tx);
         tx.focus("writing-practice-field", true);
     }
+
+    /// The configured Fix shortcut, offered while gram's own window is the focused one.
+    /// The practice field takes it locally and answers with the outcome the window shows,
+    /// so the daemon never reads the field over the desktop. `None` refuses: another
+    /// control has the focus, so a fresh press runs the desktop Fix on the field that
+    /// has the focus now. A stale press is dropped before this runs.
+    pub(super) fn shortcut_fix_writing_practice(&mut self, tx: &mut Tx) -> Option<(bool, String)> {
+        let eligible = self.writing_practice.window_focused
+            && self.page == Page::Writing
+            && !self.in_onboarding()
+            && !super::search::active(self)
+            && tx.focused() == Some("writing-practice-field");
+        if !eligible {
+            return None;
+        }
+        self.fix_writing_practice(tx);
+        let phase = &self.writing_practice.state.phase;
+        let failed = matches!(phase, PracticePhase::Failed(_));
+        let label = phase
+            .status_label()
+            .unwrap_or_else(|| "Nothing to fix".into());
+        Some((!failed, label))
+    }
+
+    /// Apply the practice correction once: a hint already shown goes first, otherwise the
+    /// text is checked before it is applied. One press of the configured Fix shortcut
+    /// does what Enter does twice, and a field gram already fixed keeps its Undo.
+    fn fix_writing_practice(&mut self, tx: &mut Tx) {
+        let fixed = matches!(
+            self.writing_practice.state.phase,
+            PracticePhase::Fixed { .. }
+        );
+        if self.writing_practice.suggestion.is_none() && !fixed {
+            self.check_writing_practice();
+        }
+        let practice = &mut self.writing_practice;
+        if let Some(fix) = practice.suggestion.take() {
+            practice.state.apply_fix(Ok(Some(fix)));
+            practice.input.replace_text(practice.state.text.clone());
+        }
+        tx.focus("writing-practice-field", true);
+    }
 }
 
 pub(super) fn view(title: &'static str, model: &Model, p: Palette) -> Option<El> {
@@ -279,6 +321,144 @@ mod tests {
     fn key(rt: &mut Runtime<Model>, key: Key, mods: Mods) {
         rt.key(KeyEvent { key, mods });
         frame(rt, 0.05);
+    }
+
+    fn undo(rt: &mut Runtime<Model>) {
+        key(
+            rt,
+            Key::Command('z'),
+            Mods {
+                ctrl: !cfg!(target_os = "macos"),
+                cmd: cfg!(target_os = "macos"),
+                ..Mods::default()
+            },
+        );
+    }
+
+    #[test]
+    fn the_configured_fix_shortcut_fixes_the_practice_locally() {
+        let mut state = model(None);
+        state.page = Page::Writing;
+        // A remote Provider is selected: the shortcut still checks only on this computer.
+        state.info.config.correction_engine = CorrectionEngine::Provider;
+        state.info.rewrite.provider = RewriteChoice::OpenAi;
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        state.on_practice = Some(Arc::new({
+            let calls = Arc::clone(&calls);
+            move |text| {
+                calls.lock().unwrap().push(text.to_owned());
+                super::super::offline_practice_edits(text)
+            }
+        }));
+        let mut rt = Runtime::new(state, super::super::view, MIN_SIZE, Env::new(false, 1.0));
+        rt.poll = Some(Model::poll_writing_practice);
+        rt.update(|_, tx| tx.focus_when_shown("writing-practice-field", true));
+        frame(&mut rt, 0.3);
+
+        // Another control's focus refuses the press, so the desktop Fix runs instead.
+        rt.update(|_, tx| tx.focus("writing-practice-reset", true));
+        frame(&mut rt, 0.1);
+        rt.update(|model, tx| assert_eq!(model.shortcut_fix_writing_practice(tx), None));
+        assert!(calls.lock().unwrap().is_empty());
+
+        // Only when asked: one press checks and applies, where Enter takes two.
+        rt.update(|_, tx| tx.focus("writing-practice-field", true));
+        frame(&mut rt, 0.1);
+        rt.update(|model, tx| {
+            assert_eq!(
+                model.shortcut_fix_writing_practice(tx),
+                Some((true, "2 fixed".into()))
+            );
+        });
+        frame(&mut rt, 0.1);
+        assert_eq!(rt.state.writing_practice.input.text, PRACTICE_FIXED);
+        assert_eq!(calls.lock().unwrap().as_slice(), [PRACTICE_TEXT]);
+
+        // A repeat press on the fixed field keeps its Undo instead of checking again.
+        rt.update(|model, tx| {
+            assert_eq!(
+                model.shortcut_fix_writing_practice(tx),
+                Some((true, "2 fixed".into()))
+            );
+        });
+        assert_eq!(calls.lock().unwrap().len(), 1);
+        undo(&mut rt);
+        assert_eq!(rt.state.writing_practice.input.text, PRACTICE_TEXT);
+        assert!(page_text(&rt).contains("Original restored."));
+
+        // Quiet hints: the press applies the shown hint without checking again.
+        rt.update(|model, _| {
+            model.info.config.always_on = true;
+            model.info.config.pause = Pause::Ms1200;
+        });
+        frame(&mut rt, 0.3);
+        rt.paste(" now");
+        frame(&mut rt, 1.4);
+        assert!(page_text(&rt).contains("2 to fix"));
+        rt.update(|model, tx| {
+            assert_eq!(
+                model.shortcut_fix_writing_practice(tx),
+                Some((true, "2 fixed".into()))
+            );
+        });
+        assert_eq!(
+            calls.lock().unwrap().len(),
+            2,
+            "the hint was applied as shown"
+        );
+        assert!(rt.state.writing_practice.input.text.contains("running"));
+
+        // An unfocused window refuses the press for the desktop Fix.
+        rt.update(|model, tx| model.writing_window_focus(false, tx));
+        rt.update(|model, tx| assert_eq!(model.shortcut_fix_writing_practice(tx), None));
+        rt.update(|model, tx| model.writing_window_focus(true, tx));
+
+        // So does the guided setup, whose own practice field uses the desktop path.
+        rt.update(|model, _| {
+            model.onboarding = gram_core::OnboardingFlow::new(true, false);
+            model.go_to(Page::Help);
+        });
+        rt.update(|model, tx| assert_eq!(model.shortcut_fix_writing_practice(tx), None));
+        rt.update(|model, _| {
+            model.onboarding = gram_core::OnboardingFlow::new(false, true);
+            model.go_to(Page::Writing);
+        });
+
+        // And so does an active search, which keeps its own privacy rules.
+        rt.update(|_, tx| tx.focus("settings-search", true));
+        frame(&mut rt, 0.1);
+        rt.paste("hotkey");
+        frame(&mut rt, 0.1);
+        rt.update(|model, tx| assert_eq!(model.shortcut_fix_writing_practice(tx), None));
+        assert_eq!(
+            calls.lock().unwrap().len(),
+            2,
+            "no refused press checked the text"
+        );
+        // The configured remote engine was never consulted: the press stayed local.
+        assert_eq!(
+            rt.state.info.config.correction_engine,
+            CorrectionEngine::Provider
+        );
+        assert_eq!(rt.state.info.rewrite.provider, RewriteChoice::OpenAi);
+    }
+
+    #[test]
+    fn the_practice_shortcut_answers_a_local_correction_failure() {
+        let mut state = model(None);
+        state.page = Page::Writing;
+        let mut rt = Runtime::new(state, super::super::view, MIN_SIZE, Env::new(false, 1.0));
+        rt.update(|_, tx| tx.focus_when_shown("writing-practice-field", true));
+        frame(&mut rt, 0.3);
+        // No practice callback is installed: the press reports the local failure itself.
+        rt.update(|model, tx| {
+            assert_eq!(
+                model.shortcut_fix_writing_practice(tx),
+                Some((false, "Correction engine unavailable".into()))
+            );
+        });
+        frame(&mut rt, 0.1);
+        assert!(page_text(&rt).contains("Correction engine unavailable"));
     }
 
     #[test]
