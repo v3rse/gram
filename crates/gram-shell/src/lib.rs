@@ -184,12 +184,25 @@ pub struct Shell {
     backdrop: Mutex<Option<ScreenRect>>,
 }
 
+/// What the Settings window decided about one offered Fix shortcut.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PracticeFixAnswer {
+    /// The Writing practice field took the press and shows this outcome.
+    Taken(bool, String),
+    /// The practice field did not have the focus. Run the desktop Fix now.
+    Forward,
+    /// The press is stale or was replaced. Do not run the desktop Fix: a field focused
+    /// after the key went down must not receive it.
+    Drop,
+}
+
 /// Hands the configured Fix shortcut to the open Settings window, from any thread.
 ///
 /// The window answers only from its own poll, and only when its Writing practice field
 /// has the focus: the correction stays inside the window, on the local practice callback,
 /// and nothing reaches desktop text capture, a Provider, or a log. With no Settings
-/// window open, or another field focused, the caller runs the desktop Fix instead.
+/// window open, or another field focused, the caller runs the desktop Fix instead. A
+/// stale or replaced press is [`PracticeFixAnswer::Drop`] and is not forwarded.
 #[derive(Clone)]
 pub struct PracticeFixer {
     app: AppHandle<()>,
@@ -211,18 +224,19 @@ impl PracticeFixer {
 
 /// An offered Fix shortcut, waiting for the Settings window's answer.
 pub struct PracticeFix {
-    reply: std::sync::mpsc::Receiver<settings::PracticeFixOutcome>,
+    reply: std::sync::mpsc::Receiver<PracticeFixAnswer>,
 }
 
-/// How long a caller waits for the Settings window's answer. Anything later belongs to a
-/// press the window already refused as stale; see `settings::queue_practice_fix`.
+/// How long a caller waits for the Settings window's answer. A timeout is a stale press:
+/// drop it instead of forwarding it. See `settings::queue_practice_fix`.
 const PRACTICE_FIX_WAIT: Duration = Duration::from_millis(1500);
 
 impl PracticeFix {
-    /// Block for the window's answer. `Some((ok, label))`: the Writing practice took the
-    /// Fix locally and shows the outcome. `None`: the desktop Fix should run.
-    pub fn answered(self) -> settings::PracticeFixOutcome {
-        self.reply.recv_timeout(PRACTICE_FIX_WAIT).ok().flatten()
+    /// Block for the window's answer. A missing reply is [`PracticeFixAnswer::Drop`].
+    pub fn answered(self) -> PracticeFixAnswer {
+        self.reply
+            .recv_timeout(PRACTICE_FIX_WAIT)
+            .unwrap_or(PracticeFixAnswer::Drop)
     }
 }
 

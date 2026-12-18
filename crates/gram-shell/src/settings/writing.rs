@@ -122,8 +122,8 @@ impl Model {
     /// The configured Fix shortcut, offered while gram's own window is the focused one.
     /// The practice field takes it locally and answers with the outcome the window shows,
     /// so the daemon never reads the field over the desktop. `None` refuses: another
-    /// control has the focus (or the request went stale), so the desktop Fix runs on
-    /// whatever field really has the focus instead.
+    /// control has the focus, so a fresh press runs the desktop Fix on the field that
+    /// has the focus now. A stale press is dropped before this runs.
     pub(super) fn shortcut_fix_writing_practice(&mut self, tx: &mut Tx) -> Option<(bool, String)> {
         let eligible = self.writing_practice.window_focused
             && self.page == Page::Writing

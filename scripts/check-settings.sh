@@ -563,6 +563,14 @@ wtype -k Return
 wait_until 'the local Correction' a11y_node '' '2 fixed'
 wtype -M ctrl -k z -m ctrl
 wait_until 'the local Undo' a11y_node '' 'Original restored.'
+# Only when asked: one press of the configured shortcut checks and applies.
+: >"$scratch/fix-shortcut.log"
+wtype -M logo -s 100 -k period -s 100 -m logo
+wait_until 'the Fix shortcut in Only when asked' \
+    bash -c "[[ \$(<'$scratch/fix-shortcut.log') == '2 fixed' ]]"
+wait_until 'the Only when asked shortcut Correction' a11y_node '' '2 fixed'
+wtype -M ctrl -k z -m ctrl
+wait_until 'Undo after the Only when asked shortcut' a11y_node '' 'Original restored.'
 click_node 'radio button' 'Quiet hints'
 wait_until 'the local pause hint' a11y_node '' '2 to fix'
 click_node '' 'Writing practice text'
