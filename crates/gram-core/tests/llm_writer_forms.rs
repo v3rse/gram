@@ -220,6 +220,26 @@ fn keeps_agreement_with_a_collective_noun_in_both_directions() {
 }
 
 #[test]
+fn keeps_collective_agreement_in_deferred_cases() {
+    unchanged(&[
+        ("The team are ready.", "The team is ready."),
+        (
+            "The man who saw the team are kind.",
+            "The man who saw the team is kind.",
+        ),
+        ("Are this team ready?", "Is this team ready?"),
+    ]);
+}
+
+#[test]
+fn group_and_person_names_get_no_collective_agreement_protection() {
+    accepted(&[(
+        "Arsenal are playing and Maya are watching.",
+        "Arsenal is playing and Maya is watching.",
+    )]);
+}
+
+#[test]
 fn still_fixes_agreement_that_a_collective_noun_does_not_excuse() {
     accepted(&[
         ("We was waiting.", "We were waiting."),

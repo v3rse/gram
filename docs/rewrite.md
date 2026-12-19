@@ -281,8 +281,19 @@ setting, and they do not change the Fast engine.
 * **Collective nouns** come from a fixed list (`team`, `staff`, `family` and
   others). The noun must be the subject, so `The members of the team is` and
   `The man leading the team are` are still corrected. `its` and `their` stay too
-  when they follow such a subject. Names of groups, such as a company or a sports
-  club, are not covered.
+  when they follow such a subject.
+
+  The guard keeps `are` in `The man who saw the team are kind` even if the model
+  proposes `is`. In this sentence, `the man` is the subject of `is`. The guard
+  allows a new clause after `saw`, as in `I saw the team are ready`. The guard
+  also keeps `are` in `Are this team ready?`. The question rule treats `this`
+  like `the`. A singular noun phrase such as `this team` can take a plural verb
+  in British English when the writer means the members.
+
+  Group names stay outside this guard. For example, a model can change
+  `Arsenal are playing` to `Arsenal is playing`. Both group names and personal
+  names use capitals. Protecting agreement based on capitals alone would also
+  block fixes such as `Maya are watching` to `Maya is watching`.
 * **Repeats** come from a fixed list (`that`, `had`, `very`, `really` and others).
   Any other doubled word counts as a typing slip. gram therefore also keeps an
   accidental `that that`.
