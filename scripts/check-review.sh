@@ -366,13 +366,13 @@ open_fixture() {
     if [[ $kind != qt5 ]]; then
         for attempt in {1..100}; do
             if gdbus call --session --dest org.gram.Addon --object-path /org/gram/Addon \
-                --method org.gram.Addon3.CanCatch | rg -q 'true'; then
+                --method org.gram.Addon3.CanCatch 2>"$scratch/addon-error" | rg -q 'true'; then
                 break
             fi
             sleep 0.1
         done
         gdbus call --session --dest org.gram.Addon --object-path /org/gram/Addon \
-            --method org.gram.Addon3.CanCatch | rg -q 'true' ||
+            --method org.gram.Addon3.CanCatch 2>"$scratch/addon-error" | rg -q 'true' ||
             fail "The add-on never saw a focused input context in the $kind fixture."
     fi
     if [[ $kind == chromium ]]; then
@@ -595,7 +595,7 @@ lease_case() { # the add-on lets go of Enter on its own when the daemon stalls
 fallback_case() { # Qt5: no key catching, so the three shortcuts accept, skip and close
     open_fixture qt5
     gdbus call --session --dest org.gram.Addon --object-path /org/gram/Addon \
-        --method org.gram.Addon3.CanCatch | rg -q 'false' ||
+        --method org.gram.Addon3.CanCatch 2>"$scratch/addon-error" | rg -q 'false' ||
         fail 'The add-on can catch keys in the Qt5 field, so this is not the fallback case.'
     await 'Review 1/2' result review
     # Review armed nothing: Enter and Esc belong to the app.

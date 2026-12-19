@@ -189,7 +189,7 @@ class=$(ps_hyprctl -j activewindow | jq -er --argjson pid "$fixture_pid" 'select
 if trigger "$fixture_pid" || [[ $(<"$scratch/reply") != "off in ${class##*.}" ]]; then
     fail 'The Blocklist notice did not use the friendly app name.'
 fi
-printf '%s\n' "Blocklist notice reads \"off in ${class##*.}\" (friendly name)."
+printf '%s\n' 'The Blocklist notice showed the friendly app name.'
 
 # Restart just this daemon with a cancellable delay after the field is read.
 ps_stop "$gram_pid"

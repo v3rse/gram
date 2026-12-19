@@ -320,11 +320,11 @@ launch_page() {
     if [[ $field == long ]]; then wait_for_title 'near=*'; else wait_for_title 'T:*'; fi
     for _ in {1..300}; do
         gdbus call --session --dest org.gram.Addon --object-path /org/gram/Addon \
-            --method org.gram.Addon3.CanCatch | rg -q true && break
+            --method org.gram.Addon3.CanCatch 2>"$scratch/addon-error" | rg -q true && break
         sleep 0.1
     done
     gdbus call --session --dest org.gram.Addon --object-path /org/gram/Addon \
-        --method org.gram.Addon3.CanCatch | rg -q true ||
+        --method org.gram.Addon3.CanCatch 2>"$scratch/addon-error" | rg -q true ||
         fail "$kind: the add-on never saw an input context for the page's field."
     # Wait for Chromium's renderer accessibility tree to publish the focused editable node.
     python3 - "$app_pid" <<'PY' || fail "$kind: AT-SPI never exposed the focused editable field."

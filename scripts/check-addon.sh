@@ -72,7 +72,7 @@ ps_start_a11y
 ps_spawn fcitx5 --disable clipboard,notificationitem,superwhisper >"$scratch/fcitx5.log" 2>&1
 gdbus wait --session --timeout=15 org.gram.Addon ||
     fail 'fcitx5 did not load the gram add-on.'
-# What crosses the add-on's D-Bus interface (fixture metadata and key names only).
+# Record the add-on traffic in the private directory. Failure output uses headers only.
 ps_spawn stdbuf -oL dbus-monitor --session "destination='org.gram.Addon'" "interface='org.gram.Addon3'" \
     >"$scratch/addon-bus" 2>&1
 
@@ -141,7 +141,7 @@ new_fixture() {
     # fcitx5 must have the field's input context before keys can be caught.
     for attempt in {1..100}; do
         if gdbus call --session --dest org.gram.Addon --object-path /org/gram/Addon \
-            --method org.gram.Addon3.CanCatch | rg -q 'true'; then
+            --method org.gram.Addon3.CanCatch 2>"$scratch/addon-error" | rg -q 'true'; then
             return
         fi
         sleep 0.1
@@ -187,7 +187,7 @@ original='teh dog and recieve it'
 # The add-on version matches the file the daemon was built against.
 new_fixture
 version=$(gdbus call --session --dest org.gram.Addon --object-path /org/gram/Addon \
-    --method org.gram.Addon3.Version | cut -d "'" -f2)
+    --method org.gram.Addon3.Version 2>"$scratch/addon-error" | cut -d "'" -f2)
 [[ $version == "$(<"$(dirname "$0")/../addon/VERSION")" ]] ||
     fail 'Unexpected add-on version.'
 
@@ -207,11 +207,11 @@ fix
 wait_for_text "$fixed"
 wait_for_undo_arm
 reply=$(gdbus call --session --dest org.gram.Addon --object-path /org/gram/Addon \
-    --method org.gram.Addon3.Arm '[]' 0)
+    --method org.gram.Addon3.Arm '[]' 0 2>"$scratch/addon-error")
 [[ $reply == "((false, 'unauthorized caller'),)" ]] || fail 'An unauthorized Arm did not return the expected refusal.'
 echo 'An unauthorized Arm was refused.'
 reply=$(gdbus call --session --dest org.gram.Addon --object-path /org/gram/Addon \
-    --method org.gram.Addon3.FocusedContext)
+    --method org.gram.Addon3.FocusedContext 2>"$scratch/addon-error")
 [[ $reply == "((false, 'unauthorized caller', false, false, uint32 0, uint32 0),)" ]] ||
     fail 'An unauthorized FocusedContext did not return the expected refusal.'
 
