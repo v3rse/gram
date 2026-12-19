@@ -91,29 +91,33 @@ gram/
 
 ### Fast local checks (matches CI `checks` job)
 
+CI runs formatting, both shell fixtures, and the dependency audit before it
+installs the Linux build libraries. Failures in those checks stop the job
+before Clippy or workspace tests compile code.
+
 ```sh
 # 1. Formatting
 cargo fmt --all --check
 
-# 2. Clippy (all workspace targets, warnings denied)
+# 2. Disk image retry, with a fake hdiutil (no Mac needed)
+scripts/check-hdiutil-retry.sh
+
+# 3. Release signature verification fixture
+scripts/check-release-signature.sh target/signature-check
+
+# 4. Dependency and license audit (if cargo-deny is installed)
+cargo deny --locked --all-features check
+
+# 5. Clippy (all workspace targets, warnings denied)
 cargo clippy --workspace --all-targets --locked -- -D warnings
 
-# 3. Workspace tests — ALWAYS isolate D-Bus so tests never talk to your live desktop session
+# 6. Workspace tests — ALWAYS isolate D-Bus so tests never talk to your live desktop session
 scratch=$(mktemp -d)
 mkdir -p "$scratch/run" && chmod 700 "$scratch/run"
 DBUS_SESSION_BUS_ADDRESS="unix:path=$scratch/nobus" \
   XDG_RUNTIME_DIR="$scratch/run" \
   cargo test --workspace --locked
 rm -rf "$scratch"
-
-# 4. Release signature verification fixture
-scripts/check-release-signature.sh target/signature-check
-
-# 5. Disk image retry, with a fake hdiutil (no Mac needed)
-scripts/check-hdiutil-retry.sh
-
-# 6. Dependency & license audit (if cargo-deny is installed)
-cargo deny --locked --all-features check
 ```
 
 > **Why isolate D-Bus for `cargo test`?**

@@ -62,24 +62,11 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-      - name: Install system libraries
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libxkbcommon-dev dbus-daemon
+      # Run checks that do not compile the workspace before native build setup.
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install --no-self-update
       - name: Format
         run: cargo fmt --all --check
-      - name: Lint
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: Test
-        run: |
-          scratch="$RUNNER_TEMP/gram-test-dbus"
-          mkdir -p "$scratch/run"
-          chmod 700 "$scratch/run"
-          DBUS_SESSION_BUS_ADDRESS="unix:path=$scratch/nobus" \
-            XDG_RUNTIME_DIR="$scratch/run" \
-            cargo test --workspace --locked
       - name: Check the disk image retry
         run: scripts/check-hdiutil-retry.sh
       - name: Sign and verify a fixture release
@@ -95,6 +82,20 @@ jobs:
           tar -xzf "$archive.tar.gz"
           cd "$GITHUB_WORKSPACE"
           PATH="$RUNNER_TEMP/$archive:$PATH" cargo deny --locked --all-features check
+      - name: Install system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libxkbcommon-dev dbus-daemon
+      - name: Lint
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Test
+        run: |
+          scratch="$RUNNER_TEMP/gram-test-dbus"
+          mkdir -p "$scratch/run"
+          chmod 700 "$scratch/run"
+          DBUS_SESSION_BUS_ADDRESS="unix:path=$scratch/nobus" \
+            XDG_RUNTIME_DIR="$scratch/run" \
+            cargo test --workspace --locked
 
   macos:
     needs: changes
