@@ -30,7 +30,7 @@ use std::{
 
 use gram_core::{
     ChangeCard, Notice, ORB_HALO, REVIEW_CARD_HEIGHT, ReviewAction, ReviewCard, ReviewMark,
-    RewriteCard, SurfaceFrame, SurfacePlacement, SurfaceState, platform::ScreenRect,
+    RewriteAction, RewriteCard, SurfaceFrame, SurfacePlacement, SurfaceState, platform::ScreenRect,
 };
 use rune::{
     App, AppHandle, AppSpec, Color, Compositor, Cursor, Cx, Display, El, KeyPolicy, OverlayHandle,
@@ -312,6 +312,17 @@ impl Shell {
     pub fn on_review_action(&self, callback: impl Fn(SurfaceFrame, ReviewAction) + Send + 'static) {
         self.overlay.update_if(move |visual, _| {
             visual.on_review_action = Some(Box::new(callback));
+            false
+        });
+    }
+
+    /// Call `callback` when a Rewrite card's button is clicked.
+    pub fn on_rewrite_action(
+        &self,
+        callback: impl Fn(SurfaceFrame, RewriteAction) + Send + 'static,
+    ) {
+        self.overlay.update_if(move |visual, _| {
+            visual.on_rewrite_action = Some(Box::new(callback));
             false
         });
     }
@@ -900,9 +911,15 @@ enum Mode {
     Found(String),
 }
 
+#[derive(Clone, Copy)]
+enum CardAction {
+    Review(ReviewAction),
+    Rewrite(RewriteAction),
+}
+
 #[derive(Clone, Copy, Default)]
-struct ReviewClickState {
-    /// Drawn Review frame where the active primary pointer press went down.
+struct CardClickState {
+    /// Drawn card frame where the active primary pointer press went down.
     down_frame: Option<SurfaceFrame>,
     /// True once a click in the current `Drag::clicks` run has answered a card.
     run_answered: bool,
@@ -922,9 +939,10 @@ struct Visual {
     overlay: Weak<OverlayHandle<Self>>,
     on_drawn: Option<Box<dyn Fn(SurfaceFrame) + Send>>,
     on_review_action: Option<Box<dyn Fn(SurfaceFrame, ReviewAction) + Send>>,
+    on_rewrite_action: Option<Box<dyn Fn(SurfaceFrame, RewriteAction) + Send>>,
     last_drawn: Option<SurfaceFrame>,
-    acted_review_frame: Option<SurfaceFrame>,
-    review_click: ReviewClickState,
+    acted_card_frame: Option<SurfaceFrame>,
+    card_click: CardClickState,
     /// When the Apply or Rewrite on screen appeared, to know its capsule from a new one.
     outcome: Option<Instant>,
     /// The user asked for less motion: effects hold still.
@@ -941,6 +959,7 @@ struct Visual {
 fn overlay_input_for(mode: &Mode) -> OverlayInput {
     match mode {
         Mode::Review(_) => OverlayInput::Regions,
+        Mode::Rewrite(card, _) if !card.catches_keys => OverlayInput::Regions,
         _ => OverlayInput::None,
     }
 }
@@ -1010,82 +1029,88 @@ impl Visual {
         }
     }
 
-    fn is_review_frame_ready(&self, frame: SurfaceFrame) -> bool {
-        let active_frame = match &self.mode {
-            Mode::Review(face) => Some(face.frame),
+    fn is_card_frame_ready(&self, frame: SurfaceFrame, action: CardAction) -> bool {
+        let active_frame = match (&self.mode, action) {
+            (Mode::Review(face), CardAction::Review(_)) => Some(face.frame),
+            (Mode::Rewrite(card, _), CardAction::Rewrite(_)) if !card.catches_keys => {
+                Some(card.frame)
+            }
             _ => None,
         };
         active_frame == Some(frame)
             && self.last_drawn == Some(frame)
-            && self.acted_review_frame != Some(frame)
+            && self.acted_card_frame != Some(frame)
     }
 
-    /// Forward a button click for `frame` at most once per shown, drawn Review card, ignoring
-    /// pre-draw clicks, stale frames, double clicks, and cards that are already closing or
-    /// dismissed.
-    fn trigger_review_action(&mut self, frame: SurfaceFrame, action: ReviewAction) -> bool {
-        if !self.is_review_frame_ready(frame) {
+    /// Forward one answer for a drawn card. Ignore presses on old or closing cards.
+    fn trigger_card_action(&mut self, frame: SurfaceFrame, action: CardAction) -> bool {
+        if !self.is_card_frame_ready(frame, action) {
             return false;
         }
-        self.acted_review_frame = Some(frame);
-        if let Some(callback) = &self.on_review_action {
-            callback(frame, action);
+        self.acted_card_frame = Some(frame);
+        match action {
+            CardAction::Review(action) => {
+                if let Some(callback) = &self.on_review_action {
+                    callback(frame, action);
+                }
+            }
+            CardAction::Rewrite(action) => {
+                if let Some(callback) = &self.on_rewrite_action {
+                    callback(frame, action);
+                }
+            }
         }
         true
     }
 
-    fn handle_review_button_drag(
+    fn handle_card_button_drag(
         &mut self,
         frame: SurfaceFrame,
-        action: ReviewAction,
+        action: CardAction,
         drag: &rune::Drag,
         tx: &mut Tx,
     ) {
         match drag.phase {
             rune::Phase::Down => {
                 if drag.clicks <= 1 {
-                    self.review_click.run_answered = false;
+                    self.card_click.run_answered = false;
                 }
-                let can_arm = !self.review_click.run_answered && self.is_review_frame_ready(frame);
-                self.review_click.down_frame = can_arm.then_some(frame);
-                self.review_click.moved = false;
-                self.review_click.up_handled = None;
+                let can_arm =
+                    !self.card_click.run_answered && self.is_card_frame_ready(frame, action);
+                self.card_click.down_frame = can_arm.then_some(frame);
+                self.card_click.moved = false;
+                self.card_click.up_handled = None;
             }
             rune::Phase::Move => {
-                self.review_click.moved |= drag.dx.abs() > 4.0 || drag.dy.abs() > 4.0;
+                self.card_click.moved |= drag.dx.abs() > 4.0 || drag.dy.abs() > 4.0;
             }
             rune::Phase::Up => {
-                self.review_click.moved |= drag.dx.abs() > 4.0 || drag.dy.abs() > 4.0;
-                let down_matches = self.review_click.down_frame.take() == Some(frame);
+                self.card_click.moved |= drag.dx.abs() > 4.0 || drag.dy.abs() > 4.0;
+                let down_matches = self.card_click.down_frame.take() == Some(frame);
                 let inside = drag.x >= 0.0 && drag.x <= drag.w && drag.y >= 0.0 && drag.y <= drag.h;
-                let expect_press = !drag.cancelled() && !self.review_click.moved;
+                let expect_press = !drag.cancelled() && !self.card_click.moved;
                 let mut fired = false;
                 if !drag.cancelled()
                     && inside
                     && down_matches
-                    && self.trigger_review_action(frame, action)
+                    && self.trigger_card_action(frame, action)
                 {
-                    self.review_click.run_answered = true;
+                    self.card_click.run_answered = true;
                     tx.instant();
                     fired = true;
                 }
-                self.review_click.up_handled = expect_press.then_some(fired || !down_matches);
+                self.card_click.up_handled = expect_press.then_some(fired || !down_matches);
             }
         }
     }
 
-    fn handle_review_button_press(
-        &mut self,
-        frame: SurfaceFrame,
-        action: ReviewAction,
-        tx: &mut Tx,
-    ) {
-        let up = self.review_click.up_handled.take();
+    fn handle_card_button_press(&mut self, frame: SurfaceFrame, action: CardAction, tx: &mut Tx) {
+        let up = self.card_click.up_handled.take();
         if up == Some(true) {
             return;
         }
-        if self.trigger_review_action(frame, action) {
-            self.review_click.run_answered |= up.is_some();
+        if self.trigger_card_action(frame, action) {
+            self.card_click.run_answered |= up.is_some();
             tx.instant();
         }
     }
@@ -1195,8 +1220,8 @@ impl Visual {
             matches!(self.mode, Mode::Rewrite(..)) && matches!(mode, Mode::Rewrite(..));
         self.mode = mode;
         if overlay_input_for(&self.mode) != old_input {
-            if !matches!(self.mode, Mode::Review(_)) {
-                self.review_click = ReviewClickState::default();
+            if matches!(old_input, OverlayInput::Regions) {
+                self.card_click = CardClickState::default();
             }
             self.sync_input();
         }
@@ -1219,8 +1244,8 @@ impl Visual {
     /// Take the visible surface away. Returns when to wake next, or `None` if nothing
     /// was on screen.
     fn leave(&mut self) -> Option<Duration> {
-        if matches!(self.mode, Mode::Review(_)) {
-            self.review_click = ReviewClickState::default();
+        if matches!(overlay_input_for(&self.mode), OverlayInput::Regions) {
+            self.card_click = CardClickState::default();
             if let Some(overlay) = self.overlay.upgrade() {
                 overlay.set_input(OverlayInput::None);
             }
@@ -1447,7 +1472,7 @@ fn surfaces(visual: &Visual, reduced_motion: bool, high_contrast: bool) -> El {
             None => el(),
         },
         Mode::Applied(flash) => flash_view(layout, flash, pose),
-        Mode::Rewrite(card, streaming) => rewrite_view(layout, card, *streaming, pose),
+        Mode::Rewrite(card, streaming) => rewrite_view(layout, card, *streaming, pose, true),
         Mode::Capsule {
             label,
             tone,
@@ -1503,7 +1528,9 @@ fn closing_view(
         return match closing {
             Closing::Applied(flash) => flash_view(layout, flash, pose),
             Closing::Review(face) => review_view(layout, face, pose, false),
-            Closing::Rewrite(card, streaming) => rewrite_view(layout, card, *streaming, pose),
+            Closing::Rewrite(card, streaming) => {
+                rewrite_view(layout, card, *streaming, pose, false)
+            }
             Closing::Capsule {
                 label,
                 tone,
@@ -1524,7 +1551,7 @@ fn closing_view(
     match closing {
         Closing::Applied(flash) => flash_view(layout, flash, pose),
         Closing::Review(face) => review_view(layout, face, pose, false),
-        Closing::Rewrite(card, streaming) => rewrite_view(layout, card, *streaming, pose),
+        Closing::Rewrite(card, streaming) => rewrite_view(layout, card, *streaming, pose, false),
         Closing::Capsule {
             label,
             tone,
@@ -1547,7 +1574,13 @@ fn origin_toward(rect: ScreenRect, orb: Option<ScreenRect>, fallback_above: bool
     }
 }
 
-fn rewrite_view(layout: &Layout, card: &RewriteCard, streaming: bool, pose: Pose) -> El {
+fn rewrite_view(
+    layout: &Layout,
+    card: &RewriteCard,
+    streaming: bool,
+    pose: Pose,
+    interactive: bool,
+) -> El {
     let opens_upward = layout.above;
     let card_el = layout.card.map(|rect| {
         let (ox, oy) = origin_toward(rect, layout.orb, opens_upward);
@@ -1558,6 +1591,7 @@ fn rewrite_view(layout: &Layout, card: &RewriteCard, streaming: bool, pose: Pose
             opens_upward,
             layout.orb.is_some(),
             pose.high_contrast,
+            interactive,
         )
         .origin(ox, oy)
         .scale(pose.scale)
@@ -1806,7 +1840,7 @@ fn review_card(
         .size(actions_w, 30.0)
         .items_center()
         .gap(6.0)
-        .child(review_button(
+        .child(card_button(
             "review-accept",
             "Accept",
             accept_hint,
@@ -1814,9 +1848,9 @@ fn review_card(
             high_contrast,
             interactive,
             face.frame,
-            ReviewAction::Accept,
+            CardAction::Review(ReviewAction::Accept),
         ))
-        .child(review_button(
+        .child(card_button(
             "review-skip",
             "Skip",
             skip_hint,
@@ -1824,10 +1858,10 @@ fn review_card(
             high_contrast,
             interactive,
             face.frame,
-            ReviewAction::Skip,
+            CardAction::Review(ReviewAction::Skip),
         ))
         .child(el().grow(1.0))
-        .child(review_button(
+        .child(card_button(
             "review-close",
             "Close",
             close_hint,
@@ -1835,7 +1869,7 @@ fn review_card(
             high_contrast,
             interactive,
             face.frame,
-            ReviewAction::Close,
+            CardAction::Review(ReviewAction::Close),
         ));
 
     glass_surface(
@@ -2026,7 +2060,7 @@ fn fit_review_shortcuts<'a>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn review_button(
+fn card_button(
     key: &'static str,
     label: &'static str,
     shortcut: Option<FittedShortcut<'_>>,
@@ -2034,7 +2068,7 @@ fn review_button(
     high_contrast: bool,
     interactive: bool,
     frame: SurfaceFrame,
-    action: ReviewAction,
+    action: CardAction,
 ) -> El {
     let palette = review_button_palette(primary, high_contrast);
     let under = shortcut.is_some_and(|shortcut| shortcut.under);
@@ -2061,10 +2095,10 @@ fn review_button(
             .press_scale(0.97)
             .cursor(Cursor::Pointer)
             .on_drag(move |visual: &mut Visual, drag, tx| {
-                visual.handle_review_button_drag(frame, action, drag, tx);
+                visual.handle_card_button_drag(frame, action, drag, tx);
             })
             .on_press_tx(move |visual: &mut Visual, tx: &mut Tx| {
-                visual.handle_review_button_press(frame, action, tx);
+                visual.handle_card_button_press(frame, action, tx);
             });
     }
     if let Some((width, color)) = palette.border {
@@ -2755,6 +2789,170 @@ mod tests {
             ..Visual::default()
         };
         assert_eq!(moving.pace(0.0), Pace::Animate);
+    }
+
+    #[test]
+    fn rewrite_uses_pointer_regions_only_when_pre_edit_keys_are_unavailable() {
+        let mut card = RewriteCard {
+            frame: SurfaceFrame::new(),
+            kind: gram_core::CardKind::Preview,
+            rect: rect(0.0, 0.0, 188.0, 94.0),
+            text: "Shorter".into(),
+            page: 1,
+            pages: 1,
+            tone: gram_core::Tone::Concise,
+            capped: false,
+            catches_keys: true,
+        };
+        assert_eq!(
+            overlay_input_for(&Mode::Rewrite(Box::new(card.clone()), false)),
+            OverlayInput::None
+        );
+        // macOS only catches Undo, after the write.
+        card.catches_keys = false;
+        assert_eq!(
+            overlay_input_for(&Mode::Rewrite(Box::new(card), false)),
+            OverlayInput::Regions
+        );
+    }
+
+    #[test]
+    fn rewrite_buttons_answer_only_the_drawn_card() {
+        use rune::{Env, Runtime};
+
+        let rect = rect(12.0, 0.0, 188.0, 94.0);
+        let first = RewriteCard {
+            frame: SurfaceFrame::new(),
+            kind: gram_core::CardKind::Preview,
+            rect,
+            text: "First page".into(),
+            page: 1,
+            pages: 2,
+            tone: gram_core::Tone::Concise,
+            capped: true,
+            catches_keys: false,
+        };
+        let last = RewriteCard {
+            frame: SurfaceFrame::new(),
+            page: 2,
+            text: "Last page".into(),
+            ..first.clone()
+        };
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let tx = Arc::clone(&sent);
+        let visual = Visual {
+            layout: Some(Layout {
+                capsule: rect,
+                orb: None,
+                card: Some(rect),
+                above: false,
+            }),
+            mode: Mode::Rewrite(Box::new(first.clone()), false),
+            on_rewrite_action: Some(Box::new(move |frame, action| {
+                tx.lock().unwrap().push((frame, action));
+            })),
+            reduced_motion: true,
+            ..Visual::default()
+        };
+        let mut rt = Runtime::new(visual, view, (212.0, 112.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let regions = rt.hit_regions();
+        assert_eq!(regions.len(), 2);
+        assert!(
+            regions
+                .iter()
+                .all(|r| r[0] >= 12.0 && r[2] <= 200.0 && r[1] >= 69.0 && r[3] <= 94.0)
+        );
+
+        let (x, y) = rt.find("rewrite-primary").unwrap();
+        let click = |rt: &mut Runtime<Visual>| {
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(1.0 / 60.0);
+        };
+        click(&mut rt);
+        assert!(sent.lock().unwrap().is_empty(), "the page was not reported");
+
+        rt.frame(0.60);
+        rt.state.last_drawn = Some(first.frame);
+        click(&mut rt);
+        assert_eq!(
+            *sent.lock().unwrap(),
+            [(first.frame, RewriteAction::NextPage)]
+        );
+
+        rt.update(|visual, _| {
+            visual.show(None, Mode::Rewrite(Box::new(last.clone()), false));
+            visual.last_drawn = Some(last.frame);
+        });
+        rt.frame(0.10);
+        click(&mut rt);
+        assert_eq!(
+            sent.lock().unwrap().len(),
+            1,
+            "double-click accepted the next page"
+        );
+
+        rt.frame(0.60);
+        click(&mut rt);
+        assert_eq!(
+            *sent.lock().unwrap(),
+            [
+                (first.frame, RewriteAction::NextPage),
+                (last.frame, RewriteAction::Accept)
+            ]
+        );
+
+        let offer = SurfaceFrame::new();
+        let progress = SurfaceFrame::new();
+        for (frame, kind, button, action, regions) in [
+            (
+                offer,
+                gram_core::CardKind::Offer(gram_core::DownloadOffer {
+                    name: "Test model".into(),
+                    bytes: 42_000_000,
+                }),
+                "rewrite-primary",
+                RewriteAction::Download,
+                2,
+            ),
+            (
+                progress,
+                gram_core::CardKind::Downloading(gram_core::DownloadProgress { done: 1, total: 2 }),
+                "rewrite-dismiss",
+                RewriteAction::Dismiss,
+                1,
+            ),
+        ] {
+            rt.update(|visual, _| {
+                visual.show(
+                    None,
+                    Mode::Rewrite(
+                        Box::new(RewriteCard {
+                            kind,
+                            frame,
+                            ..last.clone()
+                        }),
+                        false,
+                    ),
+                );
+                visual.last_drawn = Some(frame);
+            });
+            rt.frame(0.60);
+            assert_eq!(rt.hit_regions().len(), regions);
+            let (x, y) = rt.find(button).unwrap();
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(1.0 / 60.0);
+            assert_eq!(sent.lock().unwrap().last(), Some(&(frame, action)));
+        }
+
+        rt.update(|visual, _| {
+            visual.reduced_motion = false;
+            visual.leave();
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(rt.hit_regions().is_empty());
     }
 
     #[test]
@@ -3451,17 +3649,19 @@ mod tests {
             tx.lock().unwrap().push((frame, action));
         }));
         // Clicks before the card is reported drawn do nothing and do not lock out later clicks.
-        assert!(!calm.trigger_review_action(face.frame, ReviewAction::Accept));
+        assert!(!calm.trigger_card_action(face.frame, CardAction::Review(ReviewAction::Accept)));
         calm.report(face.frame);
-        assert!(calm.trigger_review_action(face.frame, ReviewAction::Accept));
-        assert!(!calm.trigger_review_action(face.frame, ReviewAction::Accept));
-        assert!(!calm.trigger_review_action(SurfaceFrame::new(), ReviewAction::Skip));
+        assert!(calm.trigger_card_action(face.frame, CardAction::Review(ReviewAction::Accept)));
+        assert!(!calm.trigger_card_action(face.frame, CardAction::Review(ReviewAction::Accept)));
+        assert!(
+            !calm.trigger_card_action(SurfaceFrame::new(), CardAction::Review(ReviewAction::Skip))
+        );
         assert_eq!(
             sent.lock().unwrap().as_slice(),
             &[(face.frame, ReviewAction::Accept)]
         );
         calm.leave();
-        assert!(!calm.trigger_review_action(face.frame, ReviewAction::Close));
+        assert!(!calm.trigger_card_action(face.frame, CardAction::Review(ReviewAction::Close)));
     }
 
     #[test]
@@ -3721,8 +3921,8 @@ mod tests {
             ("review-skip", ReviewAction::Skip),
             ("review-close", ReviewAction::Close),
         ] {
-            rt.state.acted_review_frame = None;
-            rt.state.review_click = ReviewClickState::default();
+            rt.state.acted_card_frame = None;
+            rt.state.card_click = CardClickState::default();
             let (bx, by) = rt.find(key).unwrap();
             rt.pointer_down(bx, by);
             rt.pointer_up(bx, by);

@@ -89,15 +89,21 @@ hl.bind("SUPER + ALT + PERIOD", hl.dsp.exec_cmd("gram trigger rewrite"), { descr
 Keep the description: gram finds the bind by it to show the key in its error capsule.
 
 Near the left edge, gram can hide the orb to fit the Rewrite card. The status
-capsule stays clear of the Tone buttons when the orb is hidden.
+capsule stays clear of the Tone choices when the orb is hidden.
 
-The card previews your selection or the field text, up to 4,000 UTF-8 bytes. Tab or the same shortcut
-cycles the Tone. If the preview takes multiple pages, Shift+Enter advances to
-the next page once the current page is visible. Enter replaces the text once
-the card shows the last page of the completed Rewrite. Esc closes the card.
-Ctrl+Z restores the original for four seconds after a replacement; the capsule
-says `Rewritten · Ctrl+Z undo` while gram holds that key. If gram cannot
-catch it, the capsule says only `Rewritten`.
+The card previews your selection or the field text, up to 4,000 UTF-8 bytes.
+Press the Rewrite shortcut again to cycle the Tone.
+
+- If gram can catch keys in the field, press Tab to cycle the Tone or Shift+Enter
+  for the next page. Press Enter to accept the completed preview on its last page.
+  Press Esc to dismiss the card.
+- On macOS and in other fields where gram cannot catch those keys, click
+  **Next page** to continue, **Accept** on the last page, or **Dismiss** to close
+  the card. The editor keeps focus and receives keys such as Return as usual.
+
+gram checks that the original field, text and selection still match before it
+applies the Rewrite. For four seconds after a replacement, Ctrl+Z on Linux or
+Cmd+Z on macOS restores the original if the capsule shows the undo key.
 In Chromium editors with separate paragraph blocks, accept a Rewrite within one
 paragraph at a time. gram refuses a replacement that would overwrite a block break or insert a newline.
 
@@ -108,7 +114,7 @@ last. gram stores it for all apps in `$XDG_STATE_HOME/gram/last-tone` (or
 If the Provider fails, the error capsule says why: unavailable, timed out,
 authentication failed, rate-limited, or invalid output. gram never tries another
 Provider. Provider output skips the Protected-text guard; you see all of it
-before Enter writes it.
+before you accept it.
 
 For providers that require a key, a locked keyring prompts you to unlock it and
 try again. If the keyring is unavailable and no file fallback key exists, the
@@ -116,19 +122,19 @@ capsule reports that the keyring is unavailable. These notices are distinct from
 a missing key. Ollama and llama.cpp can run without a key when the keyring is
 locked or unavailable; a key supplied through the environment still takes precedence.
 
-gram holds the Enter, Tab and Esc keys only while the card is on screen: for
-30 seconds of streaming, then 60 seconds for you to decide. After that the keys
-go back to the app, even if the daemon hangs.
+Where key capture is available, gram holds the card keys while the card is on
+screen. The request has 30 seconds to stream, then the preview gives you 60
+seconds to decide. After that the keys go back to the app, even if the daemon hangs.
 
 ## Local Provider
 
 `provider = "local"` is the default. Nothing is downloaded until you agree.
 
-**First Rewrite.** If the model is not on disk, the card asks: "Download Qwen3.5-0.8B (about
-570 MB) to rewrite on this computer?" Enter downloads and Esc cancels. Only Enter and Esc act on
-this card (Tab does nothing), and Enter counts only after the card is on screen. The card says
-to choose another Provider in Settings → Advanced. With another Provider chosen, gram never
-asks and never downloads.
+**First Rewrite.** If the model is missing, the card shows the model name and
+download size. Click **Download** or **Cancel** when the card shows buttons.
+If the field supports key capture, press Enter to download or Esc to cancel.
+The card accepts consent after it appears on screen. To use another Provider,
+choose it in Settings → Advanced.
 
 **Download.** `crates/gram/src/provider/local/assets.rs` resolves runtime pins per target triple.
 On `x86_64-unknown-linux-gnu`, gram fetches two files over HTTPS: the pinned Qwen3.5-0.8B Q4_K_M GGUF (532,517,120
@@ -137,15 +143,16 @@ bytes) from GitHub (about 570 MB total). On `aarch64-apple-darwin`, gram fetches
 the [pinned llama.cpp b12867 macOS arm64 archive](correction-assets.md#release-inputs)
 (16,968,447 bytes, about 549 MB total with the model). Targets without a pin
 offer no download. You can start the download from **Settings → Advanced**
-(under **Rewrite provider**, or under **Correction engine** when the local AI model is selected) or by pressing Enter on the first
-Rewrite card. Each file is written to a temporary file and checked against its size and SHA-256
+(under **Rewrite provider**, or under **Correction engine** when the local AI model is selected)
+or by agreeing on the first Rewrite card. Each file is written to a temporary file and checked against its size and SHA-256
 before it is moved into place, and the archive is unpacked only after its check. A mismatch shows
 "Model download failed its SHA-256 check" and discards the file.
 
 Downloads run in the daemon background so focusing another field or closing Settings only detaches
 the view—progress continues in Settings, and pressing the Rewrite key again re-attaches directly
-to the live progress card. Pressing Esc on the downloading card or clicking **Cancel** in Settings
-aborts the transfer and removes temporary files. When a download finishes while the Rewrite card
+to the live progress card. To stop the transfer and remove temporary files,
+click **Cancel** on the progress card or in Settings. If the progress card
+shows the Esc hint, press Esc to cancel there. When a download finishes while the Rewrite card
 is attached, gram runs the Rewrite you asked for without another key press. A file that is already
 in place is kept, so a second try fetches only what is missing.
 

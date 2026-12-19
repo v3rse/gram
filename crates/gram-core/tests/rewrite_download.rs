@@ -13,7 +13,8 @@ use std::{
 use futures::{FutureExt, StreamExt, channel::mpsc, stream};
 use gram_core::{
     CardKind, CaughtKey, Clock, Command, Core, DownloadError, DownloadOffer, DownloadProgress,
-    DownloadStream, RewriteStream, Rewriter, SurfaceError, SurfaceState, Tone, Trigger,
+    DownloadStream, RewriteAction, RewriteStream, Rewriter, SurfaceError, SurfaceState, Tone,
+    Trigger,
     platform::{FieldGeometry, ScreenRect},
     testing::{FakeClock, FakeCorrector, FakeField, FakePlatformAdapter},
 };
@@ -159,6 +160,58 @@ fn last_card(surfaces: &Mutex<Vec<SurfaceState>>) -> gram_core::RewriteCard {
 
 fn draw(step: &mut dyn FnMut(Option<Command>), surfaces: &Mutex<Vec<SurfaceState>>) {
     step(Some(Command::SurfaceDrawn(last_card(surfaces).frame)));
+}
+
+#[test]
+fn download_without_pre_edit_capture_requires_the_drawn_offers_button() {
+    let fixture = Fixture::new();
+    fixture.adapter.set_can_catch_keys(false);
+    fixture.run(|step, surfaces| {
+        step(Some(Command::Trigger(Trigger::Rewrite)));
+        let offer = last_card(surfaces);
+        assert!(!offer.catches_keys);
+        assert!(offer.text.contains("570 MB"));
+        let click = |frame, action| Some(Command::RewriteAction { frame, action });
+        step(click(offer.frame, RewriteAction::Download));
+        draw(step, surfaces);
+        step(Some(Command::Trigger(Trigger::Rewrite)));
+        assert!(!fixture.adapter.press_key(CaughtKey::Enter));
+        assert!(!fixture.adapter.press_key(CaughtKey::Escape));
+        step(click(offer.frame, RewriteAction::Accept));
+        assert_eq!(fixture.provider.downloads.load(Ordering::SeqCst), 0);
+
+        step(click(offer.frame, RewriteAction::Download));
+        let progress = last_card(surfaces);
+        assert!(matches!(progress.kind, CardKind::Downloading(_)));
+        draw(step, surfaces);
+        step(click(offer.frame, RewriteAction::Download));
+        step(click(offer.frame, RewriteAction::Dismiss));
+        assert_eq!(fixture.provider.downloads.load(Ordering::SeqCst), 1);
+        assert!(!fixture.provider.cancelled.load(Ordering::SeqCst));
+        assert_eq!(fixture.adapter.replace_count(), 0);
+        step(click(progress.frame, RewriteAction::Dismiss));
+        assert!(fixture.provider.cancelled.load(Ordering::SeqCst));
+        assert!(fixture.provider.dropped.load(Ordering::SeqCst));
+        assert_eq!(surfaces.lock().unwrap().last(), Some(&SurfaceState::Idle));
+    });
+}
+
+#[test]
+fn an_offer_button_cannot_start_a_download_after_focus_moved() {
+    let fixture = Fixture::new();
+    fixture.adapter.set_can_catch_keys(false);
+    fixture.run(|step, surfaces| {
+        step(Some(Command::Trigger(Trigger::Rewrite)));
+        let offer = last_card(surfaces);
+        draw(step, surfaces);
+        fixture.adapter.lose_focus_without_event();
+        step(Some(Command::RewriteAction {
+            frame: offer.frame,
+            action: RewriteAction::Download,
+        }));
+        assert_eq!(fixture.provider.downloads.load(Ordering::SeqCst), 0);
+        assert_eq!(surfaces.lock().unwrap().last(), Some(&SurfaceState::Idle));
+    });
 }
 
 #[test]

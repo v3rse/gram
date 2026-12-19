@@ -21,6 +21,7 @@ pub(crate) const MIN_CARD_HEIGHT: f64 = 94.0;
 const CHROME_HEIGHT: f64 = 76.0;
 /// Space around the consent card's text: a top inset and a line of key hints.
 const CONSENT_CHROME_HEIGHT: f64 = 42.0;
+const CONSENT_BUTTON_CHROME_HEIGHT: f64 = 54.0;
 const ROW_HEIGHT: f64 = 18.0;
 const TEXT_INSET: f64 = 12.0;
 const COLUMN_WIDTH: f64 = 10.0;
@@ -154,9 +155,18 @@ pub trait Rewriter: Send + Sync {
 pub enum CardKind {
     /// The Provider's output, page by page.
     Preview,
-    /// Asks whether to download. Enter downloads, Esc cancels.
+    /// Asks whether to download.
     Offer(DownloadOffer),
     Downloading(DownloadProgress),
+}
+
+/// An explicit action on a Rewrite card when the field does not offer key capture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RewriteAction {
+    Accept,
+    NextPage,
+    Dismiss,
+    Download,
 }
 
 /// The text and controls displayed by the Rewrite card.
@@ -312,6 +322,10 @@ impl<'a> RewriteDraft<'a> {
         }
     }
 
+    pub fn matches_drawn_card(&self, frame: SurfaceFrame, now: Instant) -> bool {
+        self.drawn && self.frame == frame && now < self.deadline
+    }
+
     pub fn is_ready(&self) -> bool {
         self.stream.is_none()
     }
@@ -408,7 +422,11 @@ impl<'a> DownloadPrompt<'a> {
         self.drawn |= self.frame == frame;
     }
 
-    /// Enter counts only once the user could read what it agrees to, and before the lease expires.
+    pub fn matches_drawn_card(&self, frame: SurfaceFrame, now: Instant) -> bool {
+        self.drawn && self.frame == frame && (self.is_downloading() || now < self.deadline)
+    }
+
+    /// Consent counts only once the offer was drawn and before the lease expires.
     pub fn can_start(&self, now: Instant) -> bool {
         self.drawn && self.download.is_none() && now < self.deadline
     }
@@ -420,6 +438,18 @@ impl<'a> DownloadPrompt<'a> {
     pub fn start(&mut self, download: DownloadStream<'a>) {
         self.download = Some(download);
         self.progress.done = 0;
+        // The progress card has its own Cancel button. A queued offer action cannot answer it.
+        self.await_draw();
+    }
+
+    pub fn use_pointer_controls(&mut self) {
+        self.input.catches_keys = false;
+        self.await_draw();
+    }
+
+    fn await_draw(&mut self) {
+        self.frame = SurfaceFrame::new();
+        self.drawn = false;
     }
 
     /// Record progress. Returns true when the card needs to be drawn again.
@@ -442,7 +472,17 @@ impl<'a> DownloadPrompt<'a> {
     pub fn card(&self, tone: Tone) -> RewriteCard {
         let message = if self.is_downloading() {
             let percent = self.progress.done * 100 / self.progress.total.max(1);
-            format!("Downloading {}… {percent}%", self.offer.name)
+            if self.input.catches_keys {
+                format!("Downloading {}… {percent}%", self.offer.name)
+            } else {
+                format!("{}\nDownloading {percent}%", self.offer.name)
+            }
+        } else if !self.input.catches_keys {
+            format!(
+                "{}\nAbout {} MB",
+                self.offer.name,
+                self.offer.bytes.div_ceil(1_000_000),
+            )
         } else {
             format!(
                 "Download {} (about {} MB) to rewrite on this computer? Or choose another \
@@ -452,13 +492,18 @@ impl<'a> DownloadPrompt<'a> {
             )
         };
         let columns = card_columns(self.rect);
-        let room = card_rows(self.rect, CONSENT_CHROME_HEIGHT);
+        let chrome = if self.input.catches_keys {
+            CONSENT_CHROME_HEIGHT
+        } else {
+            CONSENT_BUTTON_CHROME_HEIGHT
+        };
+        let room = card_rows(self.rect, chrome);
         let mut lines = preview_lines(&message, columns);
         lines.truncate(room);
         let rect = card_rect(
             self.rect,
             self.above,
-            CONSENT_CHROME_HEIGHT + lines.len() as f64 * ROW_HEIGHT,
+            chrome + lines.len() as f64 * ROW_HEIGHT,
         );
         RewriteCard {
             frame: self.frame,

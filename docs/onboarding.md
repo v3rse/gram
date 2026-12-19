@@ -248,8 +248,17 @@ TextEdit document.
 5. Disconnect Wi-Fi and Ethernet. Quit gram and restart the same signed bundle.
 6. Type `We was waiting.` in TextEdit. Press Ctrl+Option+Period and check for `We were waiting.`.
 7. Type `We are currently in the process of testing the new editor.` and select it.
-8. Press Ctrl+Option+Comma. Check that the Rewrite preview appears and Enter applies it.
-9. Run the linked Correction benchmark on AC power and record the results.
+8. Press Ctrl+Option+Comma. If the preview has multiple pages, click **Next page** until you reach the last page.
+9. Click **Accept**. Make sure that TextEdit keeps focus and only the selection changes, with no added newline.
+10. Open the preview again and click **Dismiss**. Make sure that the field stays unchanged.
+11. Run the linked Correction benchmark on AC power and record the results.
+
+For the [physical Mac acceptance check](https://github.com/v3rse/gram/issues/43),
+use a fresh test profile with the local Provider and no model. Trigger Rewrite
+and click **Cancel** on the offer. Make sure that no download starts. Trigger
+Rewrite again and click **Download**. Make sure that progress appears and
+**Cancel** stops the transfer. With a completed preview open, change the
+selection and click **Accept**. Make sure that gram leaves the text unchanged.
 
 ### Live macOS shortcut and undo checks
 

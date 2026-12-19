@@ -50,8 +50,8 @@ pub use platform::{CaughtKey, Invalidation, PlatformAdapter, ReplaceOutcome, Tri
 pub use protected::is_protectable_word;
 pub use review::{ReviewAction, ReviewCard, ReviewContext, ReviewKeys, ReviewMark, review_steps};
 pub use rewrite::{
-    CardKind, DownloadError, DownloadOffer, DownloadProgress, DownloadStream, RewriteCard,
-    RewriteError, RewriteStream, Rewriter, Tone,
+    CardKind, DownloadError, DownloadOffer, DownloadProgress, DownloadStream, RewriteAction,
+    RewriteCard, RewriteError, RewriteStream, Rewriter, Tone,
 };
 pub use secrets::{
     ApiKeys, FILE_WARNING, KEYRING_STORED, KeyPlace, KeyReport, KeyedProvider, NO_PASSWORD_NOTE,

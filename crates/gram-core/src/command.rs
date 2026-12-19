@@ -17,8 +17,8 @@ use futures::{
 use crate::{
     AppliedCorrection, CaughtKey, Clock, Correction, CorrectionEngine, CorrectionPart, Corrector,
     DownloadError, DownloadProgress, HotkeyOverrides, Invalidation, Notice, PlatformAdapter,
-    ReviewAction, ReviewKeys, RewriteError, RewriteStream, Rewriter, SurfaceError, SurfaceFrame,
-    SurfacePlacement, SurfaceState, Tone, Trigger, UpdateFeed, UpdateReport,
+    ReviewAction, ReviewKeys, RewriteAction, RewriteError, RewriteStream, Rewriter, SurfaceError,
+    SurfaceFrame, SurfacePlacement, SurfaceState, Tone, Trigger, UpdateFeed, UpdateReport,
     always_on::{AlwaysOn, AlwaysOnEvent, Checked, MoveOutcome, Pause},
     correction_run::{Check, FixRun, Run, within_deadline},
     flow_log::FlowLog,
@@ -156,12 +156,17 @@ pub enum Command {
     CaughtKey(CaughtKey),
     ConfigChanged(Config),
     Invalidated(Invalidation),
-    /// The shell drew a Review or Rewrite card. The card answers its keys only after this.
+    /// The shell drew a Review or Rewrite card. The card answers only after this.
     SurfaceDrawn(SurfaceFrame),
     /// A Review card button was clicked on `frame`.
     ReviewAction {
         frame: SurfaceFrame,
         action: ReviewAction,
+    },
+    /// A button on a drawn Rewrite card in a field without pre-edit key capture.
+    RewriteAction {
+        frame: SurfaceFrame,
+        action: RewriteAction,
     },
     /// Install the verified build Settings showed. Does nothing unless the offer
     /// still has this version and SHA-256.
@@ -427,6 +432,25 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                     SurfaceState::Idle
                 });
             }
+            let event = match event {
+                Event::Command(Command::RewriteAction { frame, action }) => {
+                    let Some(field) = active
+                        .as_ref()
+                        .and_then(|flow| flow.rewrite_button_field(frame, action, now_time))
+                    else {
+                        continue;
+                    };
+                    // The click can arrive before the focus notification. Detach if focus
+                    // moved, including from an in-progress download.
+                    if !still_focused(&self.platform, &self.config, field).await {
+                        active = None;
+                        emit(SurfaceState::Idle);
+                        continue;
+                    }
+                    Event::RewriteButton(action)
+                }
+                event => event,
+            };
             match event {
                 Event::Checked(result) => update::note(&mut updates, result),
                 Event::Command(Command::InstallUpdate {
@@ -592,8 +616,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                     flow.job = request_timeout(&self.clock, deadline).boxed();
                     emit(rewrite_state(flow, tone));
                 }
-                // The consent card answers only to Enter and Esc. A second Rewrite request must
-                // not cancel a download the user just agreed to.
+                // A second Rewrite request must not act on the consent or progress card.
                 Event::Command(Command::Trigger(Trigger::Rewrite))
                     if active.as_ref().is_some_and(|flow| flow.prompt.is_some()) => {}
                 Event::Command(Command::Trigger(trigger)) => {
@@ -661,7 +684,11 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                         cancel_active_flow(&mut active, &self.rewriter, &mut emit);
                     }
                 }
+                Event::RewriteButton(RewriteAction::Dismiss) => {
+                    cancel_active_flow(&mut active, &self.rewriter, &mut emit);
+                }
                 Event::Command(Command::CaughtKey(CaughtKey::Enter))
+                | Event::RewriteButton(RewriteAction::Download)
                     if active.as_ref().is_some_and(|flow| {
                         flow.prompt
                             .as_ref()
@@ -682,6 +709,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                     emit(rewrite_state(flow, self.rewrite_tone));
                 }
                 Event::Command(Command::CaughtKey(CaughtKey::Enter))
+                | Event::RewriteButton(RewriteAction::Accept)
                     if active.as_ref().is_some_and(|flow| {
                         flow.rewrite
                             .as_ref()
@@ -791,7 +819,8 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                         emit(SurfaceState::Idle);
                     }
                 }
-                Event::Command(Command::CaughtKey(CaughtKey::ShiftEnter)) => {
+                Event::Command(Command::CaughtKey(CaughtKey::ShiftEnter))
+                | Event::RewriteButton(RewriteAction::NextPage) => {
                     if let Some(flow) = &mut active
                         && let Some(draft) = &mut flow.rewrite
                         && draft.next_page(self.clock.now())
@@ -929,8 +958,12 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                     }
                 },
                 Event::Command(
-                    Command::CaughtKey(_) | Command::Invalidated(_) | Command::ReviewAction { .. },
-                ) => {}
+                    Command::CaughtKey(_)
+                    | Command::Invalidated(_)
+                    | Command::ReviewAction { .. }
+                    | Command::RewriteAction { .. },
+                )
+                | Event::RewriteButton(_) => {}
                 Event::KeysEnded => {
                     handle_keys_ended(
                         &mut active,
@@ -1328,7 +1361,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                                     flow.prompt = Some(prompt);
                                     emit(rewrite_state(flow, self.rewrite_tone));
                                 } else {
-                                    // Nothing downloads until the user presses Enter on this card.
+                                    // Nothing downloads until the user answers this offer.
                                     let deadline = self.clock.now() + PREVIEW_LEASE;
                                     flow.prompt = Some(DownloadPrompt::new(
                                         input, rect, above, offer, deadline,
@@ -1461,6 +1494,27 @@ struct Flow<'a> {
     closing: bool,
 }
 
+impl Flow<'_> {
+    fn rewrite_button_field(
+        &self,
+        frame: SurfaceFrame,
+        action: RewriteAction,
+        now: Instant,
+    ) -> Option<&FieldId> {
+        if let Some(draft) = &self.rewrite {
+            return (action != RewriteAction::Download
+                && !draft.input.catches_keys
+                && draft.matches_drawn_card(frame, now))
+            .then_some(&draft.input.field);
+        }
+        let prompt = self.prompt.as_ref()?;
+        (matches!(action, RewriteAction::Download | RewriteAction::Dismiss)
+            && !prompt.input.catches_keys
+            && prompt.matches_drawn_card(frame, now))
+        .then_some(&prompt.input.field)
+    }
+}
+
 struct Arming<'a> {
     capture: BoxFuture<'a, PlatformResult<EventStream<CaughtKey>>>,
     /// A failed first try is followed by a focus check and one more.
@@ -1483,6 +1537,7 @@ enum Event {
     /// The next part of the passage was checked. `None` after the last one.
     Part(Option<CorrectionPart>),
     Rewrite(Option<Result<String, RewriteError>>),
+    RewriteButton(RewriteAction),
     Download(Option<Result<DownloadProgress, DownloadError>>),
 }
 
@@ -1744,7 +1799,7 @@ async fn handle_keys_ended<'a>(
                     flow.job = lease_timer(clock, deadline).boxed();
                 }
             } else if downloading {
-                prompt.input.catches_keys = false;
+                prompt.use_pointer_controls();
                 emit(rewrite_state(flow, tone));
             } else {
                 *active = None;

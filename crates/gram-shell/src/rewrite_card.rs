@@ -1,7 +1,7 @@
-use gram_core::{CardKind, RewriteCard, Tone, platform::ScreenRect};
+use gram_core::{CardKind, RewriteAction, RewriteCard, Tone, platform::ScreenRect};
 use rune::{El, TextStyle, row, text};
 
-use super::{GlassSpec, blue, glass_surface, muted_ink, primary_ink, rgb};
+use super::{CardAction, GlassSpec, blue, card_button, glass_surface, muted_ink, primary_ink, rgb};
 
 const INSET: f32 = 12.0;
 const ROW_HEIGHT: f32 = 18.0;
@@ -13,11 +13,12 @@ pub(super) fn view(
     above: bool,
     has_orb: bool,
     high_contrast: bool,
+    interactive: bool,
 ) -> El {
     let (width, height) = (rect.width as f32, rect.height as f32);
     let content_width = width - 2.0 * INSET;
     if card.kind != CardKind::Preview {
-        return consent_view(rect, card, above, has_orb, high_contrast);
+        return consent_view(rect, card, above, has_orb, high_contrast, interactive);
     }
     let chip_width = (content_width - 8.0) / 3.0;
     let light = primary_ink(high_contrast);
@@ -56,9 +57,7 @@ pub(super) fn view(
             )
         }));
 
-    let hint = if !card.catches_keys {
-        "Keys unavailable in this field".into()
-    } else if card.page < card.pages {
+    let hint = if card.page < card.pages {
         crate::platform::rewrite_next_hint(card.page, card.pages)
     } else if streaming {
         crate::platform::REWRITE_STREAMING_HINT.into()
@@ -72,7 +71,7 @@ pub(super) fn view(
             .font(TextStyle::new(10.0, 500.0))
             .color(muted)
     };
-    glass_surface(
+    let body = glass_surface(
         rect,
         10.0,
         GlassSpec {
@@ -93,12 +92,24 @@ pub(super) fn view(
             .absolute(INSET, 38.0 + index as f32 * ROW_HEIGHT)
             .font(TextStyle::new(12.0, 400.0).mono().lh(ROW_HEIGHT))
             .color(light)
-    }))
-    .children(
-        card.capped
-            .then(|| label("Read limit reached", height - 33.0)),
-    )
-    .child(label(&hint, height - 18.0))
+    }));
+    if card.catches_keys {
+        return body
+            .children(
+                card.capped
+                    .then(|| label("Read limit reached", height - 33.0)),
+            )
+            .child(label(&hint, height - 18.0));
+    }
+
+    let page = match (card.pages > 1, card.capped) {
+        (true, true) => format!("{}/{}  ·  Read limit reached", card.page, card.pages),
+        (true, false) => format!("{}/{}", card.page, card.pages),
+        (false, true) => "Read limit reached".into(),
+        (false, false) => String::new(),
+    };
+    body.children((!page.is_empty()).then(|| label(&page, height - 37.0)))
+        .child(buttons(card, streaming, height, high_contrast, interactive))
 }
 
 /// The card that asks before a download, then shows how far it has got.
@@ -108,14 +119,14 @@ fn consent_view(
     above: bool,
     has_orb: bool,
     high_contrast: bool,
+    interactive: bool,
 ) -> El {
     let (width, height) = (rect.width as f32, rect.height as f32);
     let content_width = width - 2.0 * INSET;
     let light = primary_ink(high_contrast);
     let muted = muted_ink(high_contrast);
-    let hint = match (&card.kind, card.catches_keys) {
-        (_, false) => "Keys unavailable in this field",
-        (CardKind::Downloading(_), true) => "Esc cancel",
+    let hint = match card.kind {
+        CardKind::Downloading(_) => "Esc cancel",
         _ => crate::platform::CONSENT_DOWNLOAD_HINT,
     };
     let progress = match &card.kind {
@@ -124,7 +135,7 @@ fn consent_view(
         }
         _ => None,
     };
-    glass_surface(
+    let body = glass_surface(
         rect,
         10.0,
         GlassSpec {
@@ -142,7 +153,7 @@ fn consent_view(
     }))
     .children(progress.map(|fraction| {
         let track = rune::el()
-            .absolute(INSET, height - 26.0)
+            .absolute(INSET, height - if card.catches_keys { 26.0 } else { 31.0 })
             .size(content_width, 3.0)
             .radius(1.5)
             .fill(rgb(255, 255, 255, if high_contrast { 0.35 } else { 0.14 }));
@@ -152,12 +163,69 @@ fn consent_view(
                 .radius(1.5)
                 .fill(blue()),
         )
-    }))
-    .child(
-        text(hint)
-            .absolute(INSET, height - 18.0)
-            .max_w(content_width)
-            .font(TextStyle::new(10.0, 500.0))
-            .color(muted),
-    )
+    }));
+    if card.catches_keys {
+        body.child(
+            text(hint)
+                .absolute(INSET, height - 18.0)
+                .max_w(content_width)
+                .font(TextStyle::new(10.0, 500.0))
+                .color(muted),
+        )
+    } else {
+        body.child(buttons(card, false, height, high_contrast, interactive))
+    }
+}
+
+fn buttons(
+    card: &RewriteCard,
+    streaming: bool,
+    height: f32,
+    high_contrast: bool,
+    interactive: bool,
+) -> El {
+    let button = |key, label, action| {
+        card_button(
+            key,
+            label,
+            None,
+            action != RewriteAction::Dismiss,
+            high_contrast,
+            interactive,
+            card.frame,
+            CardAction::Rewrite(action),
+        )
+        .h(22.0)
+    };
+    // Keep the primary hit target in the same slot across pages so Rune counts a
+    // second click over Accept as part of the same click sequence as Next page.
+    let primary = match &card.kind {
+        CardKind::Preview if streaming => None,
+        CardKind::Preview if card.page < card.pages => Some(button(
+            "rewrite-primary",
+            "Next page",
+            RewriteAction::NextPage,
+        )),
+        CardKind::Preview => Some(button("rewrite-primary", "Accept", RewriteAction::Accept)),
+        CardKind::Offer(_) => Some(button(
+            "rewrite-primary",
+            "Download",
+            RewriteAction::Download,
+        )),
+        CardKind::Downloading(_) => None,
+    };
+    let dismiss = if card.kind == CardKind::Preview {
+        "Dismiss"
+    } else {
+        "Cancel"
+    };
+    row()
+        .absolute(INSET, height - 25.0)
+        .gap(6.0)
+        .child(primary.unwrap_or_else(rune::el).w(78.0).justify_center())
+        .child(
+            button("rewrite-dismiss", dismiss, RewriteAction::Dismiss)
+                .w(62.0)
+                .justify_center(),
+        )
 }

@@ -2,8 +2,8 @@ use std::{pin::pin, sync::Mutex, time::Duration};
 
 use futures::{FutureExt, StreamExt, channel::mpsc, stream};
 use gram_core::{
-    CaughtKey, Clock, Command, Core, RewriteStream, Rewriter, SurfaceFrame, SurfaceState, Tone,
-    Trigger,
+    CaughtKey, Clock, Command, Core, RewriteAction, RewriteStream, Rewriter, SurfaceFrame,
+    SurfaceState, Tone, Trigger,
     platform::{FieldGeometry, ScreenRect},
     testing::{FakeClock, FakeCorrector, FakeField, FakePlatformAdapter},
 };
@@ -222,6 +222,129 @@ fn run_with(
         },
         &surfaces,
     );
+}
+
+#[test]
+fn without_pre_edit_capture_only_the_drawn_final_page_can_be_accepted() {
+    let mut field = placed("This is really long!");
+    field.selection = Some(8..19);
+    field.can_catch_keys = false;
+    field.geometry.as_mut().unwrap().window.height = 280.0;
+    let adapter = FakePlatformAdapter::new(field);
+    let clock = FakeClock::default();
+    let revised = "Shorter words ".repeat(120);
+    let output = revised.clone();
+    run_with(
+        &adapter,
+        &clock,
+        FakeRewrite(move |passage, _| {
+            assert_eq!(passage, "really long");
+            stream::iter([Ok(output.clone())]).boxed()
+        }),
+        |step, surfaces| {
+            step(Some(Command::Trigger(Trigger::Rewrite)));
+            let first = rewrite_frame(surfaces);
+            let pages = match surfaces.lock().unwrap().last().unwrap() {
+                SurfaceState::Rewrite {
+                    card,
+                    streaming: false,
+                    ..
+                } => {
+                    assert!(!card.catches_keys);
+                    assert_eq!(card.page, 1);
+                    card.pages
+                }
+                other => panic!("expected a completed preview, got {other:?}"),
+            };
+            assert!(pages > 1);
+            let click = |frame, action| Some(Command::RewriteAction { frame, action });
+            step(click(first, RewriteAction::NextPage));
+            assert_eq!(rewrite_frame(surfaces), first, "first page is undrawn");
+            step(Some(Command::SurfaceDrawn(first)));
+            for key in [
+                CaughtKey::Enter,
+                CaughtKey::ShiftEnter,
+                CaughtKey::Escape,
+                CaughtKey::Tab,
+            ] {
+                assert!(!adapter.press_key(key));
+            }
+            step(click(first, RewriteAction::Accept));
+            assert_eq!(adapter.replace_count(), 0, "first page cannot accept");
+            for page in 2..=pages {
+                let prev = rewrite_frame(surfaces);
+                step(click(prev, RewriteAction::NextPage));
+                let next = rewrite_frame(surfaces);
+                assert_ne!(prev, next);
+                step(click(prev, RewriteAction::NextPage));
+                step(click(next, RewriteAction::Accept));
+                assert!(
+                    matches!(surfaces.lock().unwrap().last(), Some(SurfaceState::Rewrite { card, .. }) if card.page == page)
+                );
+                assert_eq!(adapter.replace_count(), 0, "the current page is undrawn");
+                step(Some(Command::SurfaceDrawn(next)));
+            }
+            let last = rewrite_frame(surfaces);
+            step(click(first, RewriteAction::Accept));
+            assert_eq!(adapter.replace_count(), 0, "the old page is stale");
+            step(click(last, RewriteAction::Accept));
+            step(click(last, RewriteAction::Accept));
+            assert_eq!(adapter.replace_count(), 1);
+            assert_eq!(adapter.field_text().unwrap(), format!("This is {revised}!"));
+        },
+    );
+}
+
+#[test]
+fn pointer_answers_respect_dismissal_focus_selection_and_preview_expiry() {
+    for action in ["dismiss", "focus", "selection", "expiry"] {
+        let mut field = placed("This is really long!");
+        field.selection = Some(8..19);
+        field.can_catch_keys = false;
+        let adapter = FakePlatformAdapter::new(field);
+        let clock = FakeClock::default();
+        run_with(&adapter, &clock, SelectedPassage, |step, surfaces| {
+            step(Some(Command::Trigger(Trigger::Rewrite)));
+            let frame = rewrite_frame(surfaces);
+            step(Some(Command::SurfaceDrawn(frame)));
+            match action {
+                "dismiss" => step(Some(Command::RewriteAction {
+                    frame,
+                    action: RewriteAction::Dismiss,
+                })),
+                "focus" => adapter.set_focused_field(Some(placed("Another field"))),
+                "selection" => adapter.set_field_selection(Some(0..4)),
+                "expiry" => clock.advance(Duration::from_secs(60)),
+                _ => unreachable!(),
+            }
+            // The command can be processed before a pending focus notification or timer.
+            step(Some(Command::RewriteAction {
+                frame,
+                action: RewriteAction::Accept,
+            }));
+            assert_eq!(adapter.replace_count(), usize::from(action == "selection"));
+            assert_eq!(
+                adapter.field_text().as_deref(),
+                Some(if action == "focus" {
+                    "Another field"
+                } else {
+                    "This is really long!"
+                }),
+            );
+            let states = surfaces.lock().unwrap();
+            if action == "selection" {
+                assert!(matches!(
+                    states.last(),
+                    Some(SurfaceState::Notice {
+                        notice: gram_core::Notice::TextChanged,
+                        ..
+                    })
+                ));
+            } else {
+                assert_eq!(states.last(), Some(&SurfaceState::Idle));
+            }
+        });
+    }
 }
 
 #[test]
