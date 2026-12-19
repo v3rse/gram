@@ -916,6 +916,36 @@ fn losing_focus_ends_review_without_further_changes() {
 }
 
 #[test]
+fn silent_focus_loss_dismisses_review_and_invalidates_its_drawn_card() {
+    let mut fixture = field(TEXT);
+    fixture.can_catch_keys = false;
+    let mut moved = fixture.geometry.unwrap();
+    moved.bounds.as_mut().unwrap().y += 50.0;
+    moved.visible_bounds = moved.bounds;
+    session(fixture, three(), |ctl| {
+        ctl.trigger(Trigger::Review);
+        ctl.adapter.set_field_geometry(moved);
+        ctl.advance(Duration::from_millis(100));
+        assert!(matches!(ctl.last(), SurfaceState::Review { .. }));
+        ctl.draw();
+        let frame = ctl.card().frame;
+
+        ctl.adapter.lose_focus_without_event();
+        ctl.advance(Duration::from_millis(100));
+        assert_eq!(ctl.last(), SurfaceState::Idle);
+
+        ctl.adapter.set_focused_field(Some(field(TEXT)));
+        ctl.send(Command::ReviewAction {
+            frame,
+            action: ReviewAction::Accept,
+        });
+        assert_eq!(ctl.text(), TEXT);
+        assert_eq!(ctl.adapter.replace_count(), 0);
+        assert_eq!(ctl.last(), SurfaceState::Idle);
+    });
+}
+
+#[test]
 fn a_clean_field_says_nothing_to_fix() {
     session(field("all good here"), [], |ctl| {
         ctl.trigger(Trigger::Review);

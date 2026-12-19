@@ -290,6 +290,41 @@ fn focus_lost_without_an_event_is_caught_by_the_next_write() {
 }
 
 #[test]
+fn a_fix_follows_the_field_and_stops_before_the_next_part_on_silent_focus_loss() {
+    let mut fixture = field(TEXT);
+    fixture.can_catch_keys = false;
+    let mut moved = fixture.geometry.unwrap();
+    moved.bounds.as_mut().unwrap().y += 50.0;
+    moved.visible_bounds = moved.bounds;
+    session(fixture, each_second([first(), second()]), |ctl| {
+        ctl.trigger(Trigger::Fix);
+        let before = ctl.last();
+        ctl.adapter.set_field_geometry(moved);
+        ctl.clock.advance(Duration::from_millis(100));
+        (ctl.settle)();
+        assert!(matches!(
+            ctl.last(),
+            SurfaceState::Busy { placement: Some(_) }
+        ));
+        assert_ne!(ctl.last(), before);
+
+        ctl.next_part();
+        assert_eq!(ctl.adapter.replace_count(), 1);
+        ctl.adapter.lose_focus_without_event();
+        ctl.clock.advance(Duration::from_millis(100));
+        (ctl.settle)();
+        assert_eq!(ctl.last(), SurfaceState::Idle);
+        assert!(ctl.corrector.requests()[0].cancelled);
+
+        ctl.adapter.set_focused_field(Some(field("Another field.")));
+        ctl.next_part();
+        assert_eq!(ctl.text(), "Another field.");
+        assert_eq!(ctl.adapter.replace_count(), 1);
+        assert_eq!(ctl.last(), SurfaceState::Idle);
+    });
+}
+
+#[test]
 fn a_new_trigger_cancels_the_rest_of_the_run() {
     session(field(TEXT), each_second([first(), second()]), |ctl| {
         ctl.trigger(Trigger::Fix);
