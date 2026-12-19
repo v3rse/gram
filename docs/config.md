@@ -12,10 +12,18 @@ The macOS daemon uses the same live config loading and FSEvents folder watcher.
 For every user-visible default, timer, timeout, and whether each setting tunes live here or needs a rebuild, see [defaults-inventory.md](defaults-inventory.md).
 
 ```toml
-# Apps gram never reads (the Blocklist). Match the app's platform ID, ignoring case.
-# Leave the key out to use the built-in list below.
-# An empty list blocks nothing (password fields are still never read).
+# Optional saved Blocklist. Leave it out to use all current defaults.
 blocklist = [
+  "keepassxc", "org.keepassxc.keepassxc",
+  "1password", "com.onepassword.onepassword",
+  "bitwarden", "com.bitwarden.desktop",
+  "com.1password.1password", "com.agilebits.onepassword7",
+  "com.apple.Passwords", "com.apple.keychainaccess",
+  "in.sinew.Enpass-Desktop",
+]
+
+# Built-in IDs already considered for this saved list.
+blocklist_defaults = [
   "keepassxc", "org.keepassxc.keepassxc",
   "1password", "com.onepassword.onepassword",
   "bitwarden", "com.bitwarden.desktop",
@@ -42,9 +50,23 @@ enabled = false
 pause_ms = 700       # 500, 700 or 1200; anything else is an error
 ```
 
-Settings → Personal Dictionary adds and removes `dictionary` words (one word each, stored lowercase). Settings → Privacy & Apps → Pause gram in an app edits `blocklist`: type an app's class, or pick an open window (gram reads the window list only when you press the button). The first Blocklist edit writes the built-in list into the file with your change. Both take effect as soon as the file is saved. An explicit `blocklist` replaces the defaults, so existing saved lists do not gain new entries automatically. Add any missing app IDs to that list yourself. Matching ignores case but requires the whole ID; different bundle IDs need separate entries.
+Settings → Personal Dictionary adds and removes `dictionary` words. gram stores each word in lowercase.
+
+## Blocklist upgrades
+
+The Blocklist lists apps that gram never reads. In Settings → Privacy & Apps → Pause gram in an app, type an app ID or pick an open window. gram reads the window list only when you press the button. Matching uses the whole platform ID and ignores case. Keep each bundle ID that you want to block.
+
+When you save a Blocklist change in Settings, gram writes the effective list to `blocklist` and records the built-in IDs in `blocklist_defaults`. On upgrade, gram adds built-in IDs that are missing from both lists. An ID that appears only in `blocklist_defaults` stays unblocked. Password fields always stay protected.
+
+For older saved lists, gram treats the first six IDs in the example as already considered. An older list can omit a later ID because gram had yet to ship it or because you removed it. gram restores those protections when the file has no record of the choice. This also applies to an older empty list. Privacy & Apps shows a note when gram adds these protections. Remove an app there to keep it unblocked.
+
+If you edit the file directly, add an app ID to `blocklist` to block it. To unblock a built-in ID, remove it from `blocklist` and list it in `blocklist_defaults`. To start with all other defaults, copy both example arrays first. To unblock all current defaults, set `blocklist = []` and keep every current built-in ID in `blocklist_defaults`. Future defaults can still apply.
+
+Reading the file keeps its contents as written. Other Settings changes leave both lists alone. If you roll back after a Blocklist save, the older version reads the effective list saved at that point. If you roll back before that save, it reads the previous list without any protections that this upgrade added in memory.
 
 The macOS defaults include 1Password 7 and 8, Apple Passwords, Keychain Access, Bitwarden, KeePassXC, and Enpass. The macOS IDs are based on vendor documentation and publicly reported app metadata: [1Password deployment](https://support.1password.com/deploy-1password/) and [1Password 7 diagnostics](https://support.1password.com/diagnostics-privacy/), [community-reported Apple Passwords Info.plist](https://github.com/f/awesome-deeplinks#passwords), [community-reported Keychain Access Info.plist inventory](https://github.com/wazuh/wazuh/issues/10401), [Bitwarden build settings](https://github.com/bitwarden/desktop/blob/master/electron-builder.json), [KeePassXC Info.plist](https://github.com/keepassxreboot/keepassxc/issues/8454), and [Enpass support](https://www.enpass.io/master-password-not-working/).
+
+## Correction and Rewrite settings
 
 Local LLM checks [one sentence at a time](rewrite.md#the-local-llm-checks-one-sentence-at-a-time), so its first Correction comes sooner. Rewrite provider sends the whole text in one request. The Local LLM and Rewrite provider tiers cap Correction output on providers that accept a request limit. When a provider rate-limits Fix or Review, gram shows **"Correction rate-limited"**. After a rate-limited Always-on check, gram skips checks for 30 seconds for the source that returned the rate limit (the Correction engine, or its Rewrite provider, model and endpoint) and resumes on a later typing pause. See [Correction requests](rewrite.md#correction-requests).
 
@@ -71,7 +93,7 @@ Settings → Advanced chooses the Rewrite provider, the endpoint and model name,
 
 With `provider = "opencode"`, the Model row says the model is optional and shows **OpenCode's default model** when the field is blank. Enter a `provider/model` name if you want to override the default. See [rewrite.md](rewrite.md).
 
-Settings changes only the key you selected and keeps your other settings and comments. A successful save wakes the same daemon watcher used for hand edits, tray toggles and CLI changes. The watcher reads the file as it exists at that point, and Settings shows the result once the daemon applies it. A save notification arriving late cannot put an older copy of the settings back into force.
+Settings applies the selected change and keeps your other settings and their comments. A successful save wakes the same daemon watcher used for hand edits, tray toggles and CLI changes. The watcher reads the file as it exists at that point, and Settings shows the result once the daemon applies it. A save notification arriving late cannot put an older copy of the settings back into force.
 
 `launch_at_login` controls the `gram.service` systemd user unit on Linux and the `SMAppService.mainApp` login item on macOS. The default is on for Linux and off for macOS. Settings → General enables or disables launch at login and does not start or stop a gram that is already running. On Linux, the installer enables the unit. ADR 0001 puts the active install at `~/.local/share/gram/versions/current` (the spec text says `~/.local/share/gram/current`; the ADR wins). `gram doctor` prints that path.
 

@@ -13,7 +13,7 @@ On Linux, saving `~/.config/gram/config.toml` (or `$XDG_CONFIG_HOME/gram/config.
 - `[rewrite]` → `provider` (`"local"`, `"openai"`, `"google"`, `"openrouter"`, `"ollama"`, `"llama_cpp"`, `"anthropic"`, `"opencode"`), `endpoint`, `model`, `idle_minutes` (`0` disables unload)
 - `[general]` → `launch_at_login`, `sounds` (or run `gram mute`), `update_check`
 - `[hotkeys]` → `fix`, `review`, `rewrite` (apply in Hyprland via **Settings → General → Apply to Hyprland**)
-- Top-level arrays → `blocklist`, `dictionary`
+- Top-level arrays → `blocklist`, `blocklist_defaults`, `dictionary`
 
 Environment variables applied at daemon/command start (no rebuild): `GRAM_LOG` (`trace`/`debug`/`info`/`warn`/`error`), `GRAM_REDUCED_MOTION=1`, `GRAM_HIGH_CONTRAST=1` (`RUNE_INCREASE_CONTRAST=1`), and `GRAM_<PROVIDER>_API_KEY`.
 

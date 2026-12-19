@@ -303,6 +303,15 @@ pub(super) fn blocklist(model: &Model, p: Palette) -> El {
             "blocklist-error",
             model.list_error.as_deref(),
         ));
+    if model.info.blocklist_defaults_added {
+        page = page.child(
+            text("This upgrade added apps to your Blocklist. Remove an app to let gram read it.")
+                .key("blocklist-upgrade-note")
+                .font(UI)
+                .color(p.muted)
+                .wrap(),
+        );
+    }
     if model.picking {
         page = page.child(picker(model, p));
     }

@@ -30,6 +30,8 @@ The daemon applies Settings saves and hand edits through the same file watcher. 
 
 In **Settings → Writing**, use **Try it here** to check, fix and undo sample text on your computer. Your Fix shortcut works in that field and stays on this computer.
 
+New Blocklist defaults apply on upgrade. If you remove a built-in entry in **Settings → Privacy & Apps**, gram keeps that choice. [Blocklist upgrades](docs/config.md#blocklist-upgrades)
+
 Use **Search settings** in the sidebar to find a setting across all seven sections. For example, type `hotkey` to find **Shortcuts**. See [Settings keyboard navigation](docs/config.md#the-settings-window).
 
 ## Platform support
