@@ -14,8 +14,8 @@
 # Or run via scripts/run-acceptance.sh --only '^check-keyring$'.
 #
 # Needs Hyprland (Lua config), labwc (or PS_PARENT_CMD), grim, jq, at-spi2-core,
-# dbus, gdbus, wtype, wlrctl, gnome-keyring-daemon, /usr/lib/gcr-prompter, and
-# Python GI with Atspi.
+# dbus, gdbus, wtype, wlrctl, gnome-keyring-daemon, /usr/lib/gcr-prompter,
+# cc with Wayland headers, magick, and Python GI with Atspi.
 set -euo pipefail
 source "$(dirname "$(realpath -- "${BASH_SOURCE[0]}")")/lib/private-session.sh"
 
@@ -25,8 +25,10 @@ fail() {
         {
             [[ -n ${gram_pid:-} ]] && ps -fp "$gram_pid"
             echo '-- clients'
-            ps_hyprctl -j clients
-            tail -v -n 20 "$scratch"/{labwc,hyprland,gram,gk1,gk2,gcr}.log \
+            if [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]]; then
+                (ps_hyprctl -j clients)
+            fi
+            tail -v -n 20 "$scratch"/{parent,hyprland,gram,gk1,gk2,gcr}.log \
                 "$XDG_STATE_HOME/gram/gram.log"
         } >&2 2>/dev/null || true
     fi
@@ -50,10 +52,12 @@ export HOME="$scratch/home"
 export GRAM_SYSTEM_ROOT=""
 mkdir -m 700 -p "$HOME" "$HOME/.config/gram" "$scratch/ctl" "$XDG_CONFIG_HOME/gram" "$XDG_DATA_HOME/keyrings"
 
-for cmd in labwc Hyprland grim jq wtype wlrctl gdbus gnome-keyring-daemon; do
+for cmd in labwc Hyprland grim jq wtype wlrctl gdbus gnome-keyring-daemon cc magick python3; do
     command -v "$cmd" >/dev/null 2>&1 || fail "Missing prerequisite: $cmd"
 done
 [[ -x /usr/lib/gcr-prompter ]] || fail 'Missing prerequisite: /usr/lib/gcr-prompter'
+python3 -I -c 'import gi; gi.require_version("Atspi", "2.0"); from gi.repository import Atspi, GLib' \
+    || fail 'Missing prerequisite: Python GI with Atspi 2.0 and GLib'
 
 mkdir -p "$scratch/hypr"
 cat > "$scratch/hypr/hyprland.lua" <<'LUA'
