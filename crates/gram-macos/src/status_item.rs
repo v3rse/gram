@@ -290,23 +290,23 @@ impl StatusItem {
         initial: Presentation,
         on_click: impl Fn(isize) + Send + 'static,
     ) -> Result<Self, TrayError> {
-        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-        // Keep the handle across the await so cancellation also removes an item that
-        // the main queue created before this task could receive the result.
-        let item = Self { id };
         let (ready, result) = oneshot::channel();
         on_main(move |mtm| {
             if ready.is_closed() {
                 return;
             }
             let created = StatusBarItem::new(mtm, &initial, Box::new(on_click)).map(|controller| {
+                let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
                 ITEMS.with(|items| items.borrow_mut().insert(id, controller));
+                Self { id }
             });
+            // The reply owns the handle until the task takes it. If the task stopped during
+            // creation, the failed send drops the handle here and removes the item immediately.
             let _ = ready.send(created);
         });
 
         match tokio::time::timeout(INIT_TIMEOUT, result).await {
-            Ok(Ok(created)) => created.map(|()| item),
+            Ok(Ok(created)) => created,
             Ok(Err(_)) => Err(TrayError("macOS menu bar initialization was cancelled")),
             Err(_) => Err(TrayError("Timed out initializing macOS menu bar item")),
         }
@@ -335,13 +335,16 @@ impl Drop for StatusItem {
 }
 
 /// Wait for removals already queued by dropped handles before AppKit exits.
-/// A stalled main queue must not block daemon shutdown.
-pub async fn wait_for_removals() {
+/// Return false if the main queue does not respond within one second.
+pub async fn wait_for_removals() -> bool {
     let (ready, result) = oneshot::channel();
     DispatchQueue::main().exec_async(move || {
         let _ = ready.send(());
     });
-    let _ = tokio::time::timeout(Duration::from_secs(1), result).await;
+    matches!(
+        tokio::time::timeout(Duration::from_secs(1), result).await,
+        Ok(Ok(()))
+    )
 }
 
 #[doc(hidden)]
@@ -372,6 +375,7 @@ pub fn inspect_active_item(_mtm: MainThreadMarker) -> Option<StatusItemSnapshot>
         ITEMS.with(|items| {
             let items = items.borrow();
             let controller = items.values().next()?;
+            assert_eq!(items.len(), 1, "more than one macOS menu bar item");
             let visible = controller.status_item.isVisible();
             let button = &controller.button;
             let tooltip = button.toolTip().map(|tip| tip.to_string());
