@@ -41,8 +41,7 @@ const BUSY_ESCAPE_LEASE: Duration = Duration::from_secs(10);
 /// How long Esc stays caught before gram renews the lease. A download can outlast any one lease,
 /// but the lease must expire if the daemon hangs.
 const DOWNLOAD_LEASE: Duration = Duration::from_secs(2 * 60);
-/// How long gram still listens for a key kept inside an undo window whose capture
-/// answered only after it.
+/// How long after the Undo window gram waits for an in-flight capture and its keys.
 const LATE_KEY_WAIT: Duration = Duration::from_millis(500);
 /// How long the undo-skipped notice stays before it fades.
 const UNDO_NOTICE_DURATION: Duration = Duration::from_secs(2);
@@ -318,6 +317,24 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
         };
 
         while let Some(event) = poll_fn(|cx| {
+            if let Some(flow) = &mut active
+                && flow.undo.is_some()
+            {
+                // Capture may have kept a key before replying. Give that reply and any
+                // caught key a turn before a trigger or focus event can drop the Undo.
+                if let Some(arming) = &mut flow.arming
+                    && let Poll::Ready(captured) = arming.capture.as_mut().poll(cx)
+                {
+                    let retry = arming.retry;
+                    flow.arming = None;
+                    return Poll::Ready(Some(Event::Armed { captured, retry }));
+                }
+                if let Some(keys) = &mut flow.keys
+                    && let Poll::Ready(Some(key)) = keys.as_mut().poll_next(cx)
+                {
+                    return Poll::Ready(Some(Event::Command(Command::CaughtKey(key))));
+                }
+            }
             if let Poll::Ready(command) = commands.as_mut().poll_next(cx) {
                 return Poll::Ready(command.map(Event::Command));
             }
@@ -332,13 +349,6 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
             };
             if let Some(event) = poll_field_input(&mut flow.watch, &mut flow.keys, cx) {
                 return Poll::Ready(Some(event));
-            }
-            if let Some(arming) = &mut flow.arming
-                && let Poll::Ready(captured) = arming.capture.as_mut().poll(cx)
-            {
-                let retry = arming.retry;
-                flow.arming = None;
-                return Poll::Ready(Some(Event::Armed { captured, retry }));
             }
             if let Some(follow) = &mut flow.follow
                 && let Poll::Ready(placement) = follow.as_mut().poll(cx)
@@ -985,14 +995,12 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                         // The add-on may have kept a key before this late answer.
                         Ok(keys) if late => {
                             if !flow.closing {
-                                close_undo(flow, &mut emit);
+                                close_undo(flow, &self.clock, &mut emit);
                             }
-                            flow.keys = Some(keys.boxed());
-                            flow.job =
-                                let_go(&self.clock, self.clock.now() + LATE_KEY_WAIT).boxed();
+                            flow.keys = Some(keys.fuse().boxed());
                         }
                         Ok(keys) if flow.placement.is_some() => {
-                            flow.keys = Some(keys.boxed());
+                            flow.keys = Some(keys.fuse().boxed());
                             set_undo_cue(flow, Some(self.platform.undo_label()), &mut emit);
                         }
                         // Nothing is held and the capsule is already gone.
@@ -1405,9 +1413,8 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                         }
                         Ok(JobResult::UndoExpired) => {
                             if flow.arming.is_some() {
-                                // The add-on may be intercepting while its answer is on
-                                // the way, so hear it out.
-                                close_undo(flow, &mut emit);
+                                // The add-on may have kept a key while its reply was in flight.
+                                close_undo(flow, &self.clock, &mut emit);
                             } else {
                                 active = None;
                                 emit(SurfaceState::Idle);
@@ -2584,12 +2591,13 @@ async fn let_go(clock: &impl Clock, at: Instant) -> Result<JobResult, SurfaceErr
     Ok(JobResult::LetGo)
 }
 
-/// Take the capsule away but keep the pending Undo until the capture has answered.
-fn close_undo(flow: &mut Flow<'_>, emit: &mut impl FnMut(SurfaceState)) {
+/// Hide the capsule and leave a bounded time for a pending capture to deliver keys.
+fn close_undo<'a>(flow: &mut Flow<'a>, clock: &'a impl Clock, emit: &mut impl FnMut(SurfaceState)) {
+    let (_, deadline) = flow.undo.as_ref().expect("a closing Undo has a deadline");
     flow.closing = true;
     flow.follow = None;
     flow.shown = None;
-    flow.job = futures::future::pending().boxed();
+    flow.job = let_go(clock, *deadline + LATE_KEY_WAIT).boxed();
     emit(SurfaceState::Idle);
 }
 

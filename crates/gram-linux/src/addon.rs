@@ -39,7 +39,6 @@ pub fn expected_version() -> &'static str {
 )]
 trait AddonBus {
     fn version(&self) -> zbus::Result<String>;
-    fn focused_context(&self) -> zbus::Result<(bool, String, bool, bool, u32, u32)>;
     fn focused_id(&self) -> zbus::Result<String>;
     fn arm_in(
         &self,
@@ -125,7 +124,8 @@ impl Addon {
 
     /// Whether keys can be caught in the field that is focused now.
     pub(crate) async fn can_catch(&self) -> bool {
-        matches!(self.proxy.focused_context().await, Ok((true, ..)))
+        // Older add-ons report context metadata but cannot bind capture to it.
+        self.focused_id().await.is_ok()
     }
 
     /// The input context focused now, to arm with [`Addon::catch`] once the field in it
@@ -416,11 +416,6 @@ mod tests {
             "9.9.9".into()
         }
 
-        fn focused_context(&self) -> (bool, String, bool, bool, u32, u32) {
-            let focused = !self.0.lock().unwrap().refuse;
-            (focused, "fake".into(), focused, false, 0, 0)
-        }
-
         fn focused_id(&self) -> String {
             let state = self.0.lock().unwrap();
             match state.refuse {
@@ -615,6 +610,37 @@ mod tests {
             .await
             .expect("stream must end when org.gram.Addon changes owner");
         assert_eq!(ended, None);
+    }
+
+    #[tokio::test]
+    async fn an_older_add_on_cannot_report_safe_key_capture() {
+        struct LegacyAddon;
+
+        #[interface(name = "org.gram.Addon3")]
+        impl LegacyAddon {
+            fn version(&self) -> String {
+                "0.4.4".into()
+            }
+
+            fn focused_context(&self) -> (bool, String, bool, bool, u32, u32) {
+                (true, "fake".into(), true, false, 0, 0)
+            }
+        }
+
+        let Some(bus) = PrivateBus::start() else {
+            return;
+        };
+        let server = bus.connection().await;
+        server
+            .object_server()
+            .at("/org/gram/Addon", LegacyAddon)
+            .await
+            .unwrap();
+        server.request_name("org.gram.Addon").await.unwrap();
+        let addon = Addon::connect(&bus.connection().await).await.unwrap();
+
+        assert_eq!(addon.version().await.as_deref(), Some("0.4.4"));
+        assert!(!addon.can_catch().await);
     }
 
     #[tokio::test]

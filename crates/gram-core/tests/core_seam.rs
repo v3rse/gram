@@ -1702,6 +1702,81 @@ fn cue_of(surfaces: &[SurfaceState]) -> Option<String> {
 }
 
 #[test]
+fn a_caught_key_runs_before_a_focus_event_and_a_new_trigger() {
+    // Undo restores the typo, so the new Fix writes again. Esc keeps the first fix.
+    for (key, writes) in [(CaughtKey::Undo, 3), (CaughtKey::Escape, 1)] {
+        let adapter = FakePlatformAdapter::new(wide_field(100.0, "teh dog"));
+        let corrector = FakeCorrector::new([Correction::new(0..3, "the")]);
+        let mut core = Core::new(adapter.clone(), corrector, FakeClock::default());
+        let (commands, inbox) = mpsc::unbounded();
+        let mut surfaces = Vec::new();
+        {
+            let mut run = pin!(core.run(inbox, |surface| surfaces.push(surface)));
+            commands
+                .unbounded_send(Command::Trigger(Trigger::Fix))
+                .unwrap();
+            assert!(run.as_mut().now_or_never().is_none());
+            assert!(!adapter.press_key(CaughtKey::Enter));
+            assert!(adapter.press_key(key));
+            adapter.signal_focus_change();
+            commands
+                .unbounded_send(Command::Trigger(Trigger::Fix))
+                .unwrap();
+            assert!(run.as_mut().now_or_never().is_none());
+        }
+        assert_eq!(adapter.replace_count(), writes, "{key:?}");
+        assert_eq!(adapter.field_text().as_deref(), Some("the dog"));
+        let surfaces = settled(surfaces);
+        let applied = surfaces
+            .iter()
+            .position(|state| matches!(state, SurfaceState::Applied { .. }))
+            .unwrap();
+        assert_eq!(surfaces[applied + 1], SurfaceState::Idle, "{key:?}");
+    }
+}
+
+#[test]
+fn a_caught_undo_does_not_write_to_a_new_field_with_matching_text() {
+    for reply_pending in [false, true] {
+        with_delayed_capture(reply_pending, |adapter, _, reply, settle, surfaces| {
+            reply.send(()).unwrap();
+            if !reply_pending {
+                settle();
+            }
+            assert!(adapter.press_key(CaughtKey::Undo));
+            adapter.set_focused_field(Some(wide_field(100.0, "the dog")));
+            settle();
+
+            // The key got its turn, but the replace guard rejected the new field.
+            assert_eq!(adapter.replace_count(), 2, "reply pending: {reply_pending}");
+            assert_eq!(adapter.field_text().as_deref(), Some("the dog"));
+            assert_eq!(surfaces().last(), Some(&SurfaceState::Idle));
+            assert!(!adapter.press_key(CaughtKey::Undo));
+        });
+    }
+}
+
+#[test]
+fn a_missing_undo_arm_reply_is_dropped_after_the_grace_period() {
+    with_delayed_capture(true, |adapter, clock, reply, settle, surfaces| {
+        clock.advance(Duration::from_secs(4));
+        settle();
+        assert_eq!(surfaces().last(), Some(&SurfaceState::Idle));
+        assert!(!reply.is_canceled());
+
+        clock.advance(Duration::from_millis(500));
+        settle();
+        assert!(
+            reply.is_canceled(),
+            "the closing flow still holds the arm call"
+        );
+        assert!(adapter.key_lease().is_none());
+        assert!(!adapter.press_key(CaughtKey::Undo));
+        assert_eq!(adapter.field_text().as_deref(), Some("the dog"));
+    });
+}
+
+#[test]
 fn a_slow_key_capture_never_delays_the_capsule_and_adds_the_cue_when_held() {
     with_delayed_capture(false, |adapter, clock, resume, settle, surfaces| {
         assert_eq!(cue_of(&surfaces()).as_deref(), Some("1 fixed"));
@@ -1763,7 +1838,7 @@ fn a_key_capture_slower_than_the_undo_window_leaves_nothing_behind() {
 #[test]
 fn a_key_kept_before_the_capture_replies_still_undoes() {
     // The reply arrives inside the window, then only after it.
-    for reply_after in [Duration::from_secs(1), Duration::from_secs(5)] {
+    for reply_after in [Duration::from_secs(1), Duration::from_millis(4250)] {
         with_delayed_capture(true, |adapter, clock, resume, settle, surfaces| {
             assert_eq!(cue_of(&surfaces()).as_deref(), Some("1 fixed"));
             assert!(adapter.press_key(CaughtKey::Undo), "already intercepted");
