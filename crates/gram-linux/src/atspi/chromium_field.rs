@@ -18,6 +18,10 @@ use crate::chromium::{self, CommitRequest, FieldPosition};
 
 mod selection;
 
+fn has_unplaced_selection(selection: Option<&Range<usize>>, editor_selected: bool) -> bool {
+    editor_selected && selection.is_none()
+}
+
 /// Keep large composers below the accessibility bus's outstanding request limit.
 async fn query_blocks<'a, T, U, F>(
     blocks: &'a [T],
@@ -191,11 +195,15 @@ impl ChromiumField<'_> {
             let selection = selection.filter(|range| !range.is_empty());
             // In an ungrouped editor, a child can report only a caret even
             // though the focused outer editor still holds a selection.
-            if selection.is_none() && self.field.object != self.field.focus_owner {
-                let outer = self.atspi.text_for(&self.field.focus_owner).await?;
-                if text_selection(&outer).await?.is_some() {
-                    return Ok(None);
-                }
+            let editor_selected =
+                if selection.is_none() && self.field.object != self.field.focus_owner {
+                    let outer = self.atspi.text_for(&self.field.focus_owner).await?;
+                    text_selection(&outer).await?.is_some()
+                } else {
+                    false
+                };
+            if has_unplaced_selection(selection.as_ref(), editor_selected) {
+                return Ok(None);
             }
             let count = self.editor.character_count().await.map_err(unavailable)?;
             return Ok(Some(FieldPosition {
@@ -443,6 +451,13 @@ impl BlockLayout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_outer_editor_selection_requires_a_selection_in_the_child() {
+        assert!(has_unplaced_selection(None, true));
+        assert!(!has_unplaced_selection(None, false));
+        assert!(!has_unplaced_selection(Some(&(2..5)), true));
+    }
 
     /// "teh dog", an empty paragraph, then "and recieve it":
     /// blocks 0..7, 8..8 and 9..23 of the joined field.

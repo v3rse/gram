@@ -352,7 +352,7 @@ The privacy checks scan both captured daemon output and `$XDG_STATE_HOME/gram/gr
 Failure output shows known log metadata and add-on method names.
 Raw replies, field text, window titles, and D-Bus bodies stay in the private session.
 
-The Chromium check verifies zero edits when Fix runs with only a paragraph break selected, with and without lists. It also uses the release checklist's test page for eight three-paragraph undo rounds and three 300-paragraph rounds in Chromium. Each 300-paragraph round starts in a fresh browser profile.
+See the header of [`scripts/check-chromium.sh`](../scripts/check-chromium.sh) for the private Chromium check cases.
 
 The cases that use gram's Undo wait for its key capture and fail early if the Undo window already closed.
 They wait for a successful Undo in the state log before they check the page for the restored text.

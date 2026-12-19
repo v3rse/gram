@@ -27,6 +27,7 @@
 #     Plane, in one paragraph and across paragraphs
 #   * gram's undo restores all of three paragraphs with the caret in the first, and every
 #     Correction in a field of 300 paragraphs, in the same page used for manual acceptance
+#   * Fix and undo work with a caret or a selection within a paragraph beside a list
 #   * Fix changes nothing when only the break between two paragraphs is selected, with or without a list
 #   * Fix gives up quickly when that selection appears after its first edit
 #   * a field of more than 4000 bytes: only the text near the caret is corrected, and the
@@ -164,7 +165,8 @@ cat >"$scratch/page.html" <<'HTML'
 <script>
   const [which = 'short', selection] = (location.hash.slice(1) || 'short').split(':');
   let field = document.getElementById(which);
-  if (which === 'blocks' && selection === 'listbreak') {
+  const withList = which === 'blocks' && selection?.startsWith('list');
+  if (withList) {
     field.insertAdjacentHTML('beforeend', '<ul><li>teh list item</li></ul>');
   }
   if (which === 'bigdom') {
@@ -190,7 +192,7 @@ cat >"$scratch/page.html" <<'HTML'
       document.title = which === 'blocks'
         ? 'T:' + ps.join('|') + '|code=' + code + '|link=' + link
         : 'T:' + ps.join('|');
-      if (selection === 'listbreak') document.title += '|list=' + field.querySelector('ul').textContent;
+      if (withList) document.title += '|list=' + field.querySelector('ul > li')?.textContent;
     } else {
       const bold = field.querySelector('strong')?.textContent ?? '';
       document.title = which === 'rich' ? 'T:' + v + '|bold=' + bold : 'T:' + v;
@@ -212,6 +214,9 @@ cat >"$scratch/page.html" <<'HTML'
       } else if (selection === 'break' || selection === 'listbreak') {
         getSelection().setBaseAndExtent(first.lastChild, first.lastChild.length,
           second.firstChild, 0);
+      } else if (selection === 'listselection') {
+        const text = second.firstChild;
+        getSelection().setBaseAndExtent(text, 0, text, text.data.indexOf(' and '));
       } else {
         getSelection().collapse(second.firstChild, second.firstChild.length);
       }
@@ -478,6 +483,27 @@ check_blocks() {
     pass "$kind: Fix and gram undo worked across paragraphs with $description."
 }
 
+check_list_paragraph() {
+    local kind=$1 mode=$2
+    local first='I can recieve it. teh first cargo check and recieve it.'
+    local suffix=' here.|code=cargo check|link=https://example.test/|list=teh list item'
+    local corrected=$fixed count=2 description='a caret'
+    if [[ $mode == listselection ]]; then
+        corrected='The dog and recieve it'
+        count=1
+        description='a selection'
+    fi
+    launch_page "$kind" "blocks:$mode"
+    wait_for_title "T:$first|$original$suffix"
+    fix
+    rg -q "$count fixed" "$scratch/reply" || fail "$kind: unexpected Fix reply for $description beside a list."
+    wait_for_title "T:$first|$corrected$suffix"
+    gram_undo "$kind: $description beside a list" "$count"
+    wait_for_title "T:$first|$original$suffix"
+    qa_assert_no_field_text -e 'recieve' -e 'teh dog' -e 'teh list item' "$scratch/reply"
+    pass "$kind: Fix and gram undo worked with $description in a paragraph beside a list."
+}
+
 # Only the break between two paragraphs is selected: no block holds any of the selection,
 # so Fix must not treat it as a caret and correct text around it.
 check_break() {
@@ -500,6 +526,7 @@ check_break() {
         fail "$kind: Fix sent an edit while only a paragraph break was selected."
     ((status != 0)) && rg -q 'Text changed' "$scratch/reply" ||
         fail "$kind: unexpected reply for a selected paragraph break."
+    qa_assert_no_field_text -e 'recieve' -e 'teh dog' -e 'teh list item' "$scratch/reply"
     pass "$kind: Fix changed nothing while only a paragraph break was selected in $fixture."
 }
 
@@ -641,6 +668,8 @@ run_kind() {
     check_rich "$1"
     check_blocks "$1" caret
     check_blocks "$1" across
+    check_list_paragraph "$1" listcaret
+    check_list_paragraph "$1" listselection
     check_break "$1" break
     check_break "$1" listbreak
     check_late_break "$1"

@@ -94,6 +94,9 @@ inside one block still apply to a cross-block selection.
 
 If only the outer editor reports a selection, Fix refuses the edit. This also
 applies when gram reads one active child because the editor contains a list.
+The private Chromium check verifies Fix and Undo with a caret or a selection
+inside a paragraph beside a list. It also checks that selecting only the break
+between paragraphs sends no edit.
 
 Chromium reports a selection's offsets wrongly after a character outside the
 Basic Multilingual Plane, such as an emoji. `chromium_field::selection` corrects
