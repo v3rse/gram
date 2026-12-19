@@ -1,7 +1,7 @@
 use std::{fs, path::PathBuf};
 
 use gram::config::{self, ConfigWatcher, Update};
-use gram_core::{Config, Pause};
+use gram_core::{Config, DEFAULT_BLOCKLIST, Pause};
 use gram_shell::SettingsChange;
 
 fn dir(name: &str) -> PathBuf {
@@ -18,8 +18,16 @@ fn missing_keys_fall_back_to_the_defaults() {
     assert_eq!(config.launch_at_login, cfg!(target_os = "linux"));
 }
 
+const MACOS_BLOCKLIST_EXPANSION: [&str; 5] = [
+    "com.1password.1password",
+    "com.agilebits.onepassword7",
+    "com.apple.Passwords",
+    "com.apple.keychainaccess",
+    "in.sinew.Enpass-Desktop",
+];
+
 #[test]
-fn blocklist_replaces_the_default_and_dictionary_is_lowercased() {
+fn legacy_custom_only_blocklist_inherits_new_defaults_and_dictionary_is_lowercased() {
     let config = config::parse(
         r#"
         blocklist = ["Org.Example.Vault"]
@@ -28,7 +36,14 @@ fn blocklist_replaces_the_default_and_dictionary_is_lowercased() {
     )
     .unwrap();
 
-    assert_eq!(config.blocklist, ["Org.Example.Vault".to_owned()].into());
+    assert_eq!(
+        config.blocklist,
+        MACOS_BLOCKLIST_EXPANSION
+            .into_iter()
+            .chain(["Org.Example.Vault"])
+            .map(String::from)
+            .collect()
+    );
     assert_eq!(
         config.dictionary,
         ["gram".to_owned(), "hyprland".to_owned()].into()
@@ -36,9 +51,57 @@ fn blocklist_replaces_the_default_and_dictionary_is_lowercased() {
 }
 
 #[test]
-fn an_empty_blocklist_is_kept_empty() {
-    let config = config::parse("blocklist = []").unwrap();
-    assert!(config.blocklist.is_empty());
+fn old_blocklists_keep_inclusions_and_known_omissions() {
+    let text = concat!(
+        "blocklist = [\"KEEPASSXC\", \"org.keepassxc.keepassxc\", \"1password\", ",
+        "\"com.onepassword.onepassword\", \"com.bitwarden.desktop\", \"Org.Example.Vault\"]",
+    );
+    let config = config::parse(text).unwrap();
+    assert!(config.blocklist.contains("KEEPASSXC"));
+    assert!(!config.blocklist.contains("keepassxc"));
+    assert!(config.blocks("org.example.vault"));
+    assert!(!config.blocks("bitwarden"));
+    for id in MACOS_BLOCKLIST_EXPANSION {
+        assert!(config.blocks(id), "{id}");
+    }
+}
+
+#[test]
+fn an_empty_legacy_list_inherits_only_new_unseen_defaults() {
+    let legacy = config::parse("blocklist = []").unwrap();
+    assert_eq!(
+        legacy.blocklist,
+        MACOS_BLOCKLIST_EXPANSION
+            .into_iter()
+            .map(String::from)
+            .collect()
+    );
+
+    let chosen = config::parse(&format!(
+        "blocklist = []\nblocklist_defaults = {DEFAULT_BLOCKLIST:?}"
+    ))
+    .unwrap();
+    assert!(chosen.blocklist.is_empty());
+}
+
+#[test]
+fn a_manual_opt_out_keeps_other_legacy_choices_on_each_load() {
+    let path = dir("blocklist-explicit-opt-out").join("config.toml");
+    let text = r#"
+blocklist = ["Org.Example.Vault", "KEEPASSXC", "COM.APPLE.KEYCHAINACCESS"]
+blocklist_defaults = ["COM.APPLE.PASSWORDS"]
+"#;
+    fs::write(&path, text).unwrap();
+    let first = config::load_snapshot(&path).unwrap();
+    assert!(!first.core.blocks("com.apple.Passwords"));
+    assert!(!first.core.blocks("bitwarden"));
+    assert!(first.core.blocks("keepassxc"));
+    assert!(first.core.blocks("org.example.vault"));
+    assert!(first.core.blocklist.contains("COM.APPLE.KEYCHAINACCESS"));
+    assert!(!first.core.blocklist.contains("com.apple.keychainaccess"));
+    assert!(first.core.blocks("in.sinew.Enpass-Desktop"));
+    assert_eq!(config::load_snapshot(&path).unwrap(), first);
+    assert_eq!(fs::read_to_string(&path).unwrap(), text);
 }
 
 #[test]
@@ -385,15 +448,13 @@ mod lists {
     #[test]
     fn a_hand_written_blocklist_gains_an_app_once() {
         let existing = "# apps I never want read\nblocklist = [\"vault\"]\n";
-        let (_, text) = saved(
+        let (path, text) = saved(
             "blocklist-append",
             Some(existing),
             SettingsChange::AddBlockedApp("Signal".into()),
         );
-        assert_eq!(
-            text,
-            "# apps I never want read\nblocklist = [\"vault\", \"signal\"]\n"
-        );
+        assert!(text.starts_with("# apps I never want read\nblocklist = [\"vault\","));
+        assert!(config::load(&path).unwrap().blocks("signal"));
         let (_, unchanged) = saved(
             "blocklist-duplicate",
             Some(existing),
@@ -404,9 +465,12 @@ mod lists {
 
     #[test]
     fn removing_blocked_apps_matches_ignoring_case_and_can_empty_the_list() {
+        let existing = format!(
+            "blocklist = [\"Vault\", \"org.example.vault\", \"signal\"]\nblocklist_defaults = {DEFAULT_BLOCKLIST:?}\n"
+        );
         let (path, _) = saved(
             "blocklist-remove",
-            Some("blocklist = [\"Vault\", \"org.example.vault\", \"signal\"]\n"),
+            Some(&existing),
             SettingsChange::RemoveBlockedApps(vec!["vault".into(), "org.example.vault".into()]),
         );
         assert_eq!(
@@ -420,6 +484,55 @@ mod lists {
         )
         .unwrap();
         assert!(config::load(&path).unwrap().blocklist.is_empty());
+    }
+
+    #[test]
+    fn a_blocklist_save_keeps_the_effective_list_for_older_readers() {
+        #[derive(serde::Deserialize)]
+        struct OlderFile {
+            blocklist: std::collections::HashSet<String>,
+        }
+
+        let original = concat!(
+            "# Apps I blocked\nblocklist = [\"Org.Example.Vault\"] # Keep this note\n",
+            "blocklist_defaults = [\"COM.APPLE.KEYCHAINACCESS\"] # Keep this too\n",
+            "\n[general]\nsounds = true # Other setting\n",
+        );
+        let (path, _) = saved(
+            "blocklist-rollback",
+            Some(original),
+            SettingsChange::AddBlockedApp("Org.Example.Editor".into()),
+        );
+        config::save(
+            &path,
+            SettingsChange::RemoveBlockedApps(vec!["COM.APPLE.PASSWORDS".into()]),
+        )
+        .unwrap();
+        let updated = fs::read_to_string(&path).unwrap();
+        let older = toml::from_str::<OlderFile>(&updated).unwrap();
+        let latest = config::load_snapshot(&path).unwrap();
+        assert_eq!(older.blocklist, latest.core.blocklist);
+        assert!(older.blocklist.contains("Org.Example.Vault"));
+        assert!(older.blocklist.contains("org.example.editor"));
+        assert!(latest.core.blocks("in.sinew.Enpass-Desktop"));
+        assert!(!latest.core.blocks("com.apple.Passwords"));
+        assert!(!latest.core.blocks("com.apple.keychainaccess"));
+        assert!(!latest.core.blocks("keepassxc"));
+        for line in [
+            "# Apps I blocked",
+            "# Keep this note",
+            "# Keep this too",
+            "sounds = true # Other setting",
+        ] {
+            assert!(updated.contains(line), "missing {line}");
+        }
+
+        config::save(
+            &path,
+            SettingsChange::AddBlockedApp("Com.Apple.Passwords".into()),
+        )
+        .unwrap();
+        assert!(config::load(&path).unwrap().blocks("com.apple.Passwords"));
     }
 
     #[test]

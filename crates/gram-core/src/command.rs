@@ -95,7 +95,7 @@ const KNOWN_APPS: [(&str, &str); 11] = [
     ("in.sinew.Enpass-Desktop", "Enpass"),
 ];
 
-/// The apps on the Blocklist until the user changes it, in the order Settings writes them.
+/// The built-in Blocklist IDs, in the order Settings writes them.
 pub const DEFAULT_BLOCKLIST: [&str; KNOWN_APPS.len()] = [
     KNOWN_APPS[0].0,
     KNOWN_APPS[1].0,

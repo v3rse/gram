@@ -760,6 +760,9 @@ fn publish_config_update(
     };
 
     let mut view = view.lock().unwrap();
+    if !matches!(&update, WatchUpdate::Update(Update::Invalid(_))) {
+        view.blocklist_defaults_added = watcher.current().blocklist_defaults_added;
+    }
     let command = match update {
         WatchUpdate::Update(Update::Changed(config)) => {
             view.config_error = None;
@@ -780,7 +783,7 @@ fn publish_config_update(
             rewrite_page::put_in_force(&mut view, shared_config, watcher.current().clone());
             None
         }
-        WatchUpdate::RewriteOnly => {
+        WatchUpdate::SnapshotOnly => {
             rewrite_page::put_in_force(&mut view, shared_config, watcher.current().clone());
             None
         }
@@ -903,6 +906,39 @@ mod tests {
     #[test]
     fn config_save_order_applies_an_uncontended_save() {
         check_config_save_order(false);
+    }
+
+    #[test]
+    fn config_publication_clears_the_upgrade_note_without_changing_the_effective_blocklist() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.toml");
+        fs::write(&path, "blocklist = [\"Org.Example.Vault\"]\n").unwrap();
+        let mut watcher = ConfigWatcher::new(path.clone());
+        let view = Mutex::new(SettingsInfo::default());
+        let shared = SharedConfig::default();
+        let dictionary = Dictionary::default();
+        let mut poll = || publish_config_update(&mut watcher, &view, &shared, &dictionary);
+
+        assert!(matches!(poll(), (true, Some(Command::ConfigChanged(_)))));
+        let before = view.lock().unwrap().clone();
+        assert!(before.blocklist_defaults_added);
+        assert!(before.config.blocks("com.apple.Passwords"));
+
+        let mut saved: Vec<_> = before.config.blocklist.iter().collect();
+        saved.sort();
+        fs::write(
+            &path,
+            format!(
+                "blocklist = {saved:?}\nblocklist_defaults = {:?}\n",
+                gram_core::DEFAULT_BLOCKLIST
+            ),
+        )
+        .unwrap();
+        assert!(matches!(poll(), (true, None)));
+        let after = view.lock().unwrap();
+        assert_eq!(after.config, before.config);
+        assert!(!after.blocklist_defaults_added);
+        assert!(!shared.get().blocklist_defaults_added);
     }
 
     fn check_config_save_order(concurrent_edit: bool) {

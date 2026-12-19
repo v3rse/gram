@@ -203,6 +203,8 @@ pub struct SettingsInfo {
     /// in force.
     pub config_error: Option<String>,
     pub config: Config,
+    /// The saved list gained a built-in privacy protection since the last Blocklist edit.
+    pub blocklist_defaults_added: bool,
     pub keys: Vec<KeyInfo>,
     /// The platform's shortcut rules. Without them the page offers no shortcuts to change.
     pub hotkey_policy: Option<HotkeyPolicy>,
@@ -1875,6 +1877,7 @@ pub(super) mod tests {
                 config_path: "/home/u/.config/gram/config.toml".into(),
                 config_error: error.map(String::from),
                 config: Config::default(),
+                blocklist_defaults_added: false,
                 hotkey_policy: Some(POLICY),
                 keys: vec![
                     KeyInfo {
@@ -2699,10 +2702,22 @@ pub(super) mod tests {
         for rule in ["rule-passwords", "rule-triggers", "rule-telemetry"] {
             assert!(rt.find(rule).is_some(), "{rule}");
         }
+        assert!(rt.find("blocklist-upgrade-note").is_none());
         assert!(
             rt.find("app-picker").is_none(),
             "the picker opens on request"
         );
+    }
+
+    #[test]
+    fn privacy_explains_new_defaults_in_a_saved_blocklist() {
+        let mut model = model(None);
+        model.info.blocklist_defaults_added = true;
+        let mut rt = runtime(model);
+        click(&mut rt, "nav-privacy");
+
+        assert!(rt.find("blocklist-upgrade-note").is_some());
+        assert!(rt.find("unblock-apple passwords").is_some());
     }
 
     #[test]

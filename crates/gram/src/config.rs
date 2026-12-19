@@ -1,8 +1,8 @@
 //! `~/.config/gram/config.toml`: the source of truth for the Blocklist and the Dictionary.
 //!
-//! The file holds only what the user chose. A key that is missing means the default; keys gram
-//! does not know are ignored and kept when gram saves. Errors never quote the file, which may
-//! hold the user's words.
+//! A key that is missing means the default. Blocklist edits record which defaults the user
+//! has seen so later defaults can apply without bringing back removed entries. Keys gram does
+//! not know are ignored and kept when gram saves. Errors never quote the file.
 
 use std::{
     ffi::OsString,
@@ -24,6 +24,17 @@ use toml_edit::{Array, DocumentMut, Item, Table, Value};
 
 use crate::host::watch::watch_folder;
 
+// Defaults shipped before #163. A saved list recorded omissions from this set, but had no
+// version marker. Freeze the set so an older omission never becomes a new default.
+const LEGACY_BLOCKLIST_DEFAULTS: [&str; 6] = [
+    "keepassxc",
+    "org.keepassxc.keepassxc",
+    "1password",
+    "com.onepassword.onepassword",
+    "bitwarden",
+    "com.bitwarden.desktop",
+];
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigError(String);
 
@@ -38,6 +49,7 @@ impl std::error::Error for ConfigError {}
 #[derive(Deserialize)]
 struct File {
     blocklist: Option<Vec<String>>,
+    blocklist_defaults: Option<Vec<String>>,
     dictionary: Option<Vec<String>>,
     general: Option<General>,
     always_on: Option<AlwaysOn>,
@@ -88,6 +100,8 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
 pub struct ValidatedConfig {
     pub core: Config,
     pub rewrite: RewriteFields,
+    /// The effective Blocklist includes defaults absent from a saved list.
+    pub blocklist_defaults_added: bool,
 }
 
 impl Default for ValidatedConfig {
@@ -95,6 +109,7 @@ impl Default for ValidatedConfig {
         Self {
             core: default_core(),
             rewrite: RewriteFields::default(),
+            blocklist_defaults_added: false,
         }
     }
 }
@@ -167,7 +182,19 @@ pub fn parse_snapshot_with(
         })
     })?;
     let mut config = default_core();
-    if let Some(blocklist) = file.blocklist {
+    let mut blocklist_defaults_added = false;
+    if let Some(mut blocklist) = file.blocklist {
+        let seen = file.blocklist_defaults.unwrap_or_default();
+        for id in DEFAULT_BLOCKLIST {
+            let already_known = LEGACY_BLOCKLIST_DEFAULTS
+                .into_iter()
+                .chain(seen.iter().map(String::as_str))
+                .any(|entry| app_ids_match(entry, id));
+            if !already_known && !blocklist.iter().any(|entry| app_ids_match(entry, id)) {
+                blocklist.push(id.to_owned());
+                blocklist_defaults_added = true;
+            }
+        }
         config.blocklist = blocklist.into_iter().collect();
     }
     if let Some(dictionary) = file.dictionary {
@@ -206,6 +233,7 @@ pub fn parse_snapshot_with(
     Ok(ValidatedConfig {
         core: config,
         rewrite,
+        blocklist_defaults_added,
     })
 }
 
@@ -395,24 +423,22 @@ fn save_locked(path: &Path, change: SettingsChange) -> Result<(), ConfigError> {
         }
         SettingsChange::AddDictionaryWord(word) => {
             let word = dictionary_word(&word)?.to_lowercase();
-            edit_list(&mut document, "dictionary", &[], |entries| {
+            edit_list(&mut document, "dictionary", |entries| {
                 add_entry(entries, word)
             })?
         }
         SettingsChange::RemoveDictionaryWord(word) => {
             let word = word.trim().to_lowercase();
-            edit_list(&mut document, "dictionary", &[], |entries| {
+            edit_list(&mut document, "dictionary", |entries| {
                 remove_entries(entries, &[word])
             })?
         }
         SettingsChange::AddBlockedApp(app) => {
             let app = app_id(&app)?.to_lowercase();
-            edit_list(&mut document, "blocklist", &DEFAULT_BLOCKLIST, |entries| {
-                add_entry(entries, app)
-            })?
+            edit_blocklist(&mut document, &current, |entries| add_entry(entries, app))?
         }
         SettingsChange::RemoveBlockedApps(apps) => {
-            edit_list(&mut document, "blocklist", &DEFAULT_BLOCKLIST, |entries| {
+            edit_blocklist(&mut document, &current, |entries| {
                 remove_entries(entries, &apps)
             })?
         }
@@ -553,28 +579,50 @@ fn app_id(input: &str) -> Result<&str, ConfigError> {
     Ok(input)
 }
 
-/// Edit the top-level list of strings `key`. A missing key starts as `built_in`, so the first
-/// edit of the Blocklist keeps the apps gram blocks without being told. `edit` says whether it
-/// changed anything; if not, the file is left as it is. Returns whether the file must be written.
+/// Write the effective list for older gram versions and record the current defaults alongside it.
+/// A new entry that came from the defaults is saved only when the user makes a Blocklist change.
+fn edit_blocklist(
+    document: &mut DocumentMut,
+    current: &Config,
+    edit: impl FnOnce(&mut Array) -> bool,
+) -> Result<bool, ConfigError> {
+    let edited = edit_list(document, "blocklist", |entries| {
+        for id in DEFAULT_BLOCKLIST {
+            if current.blocks(id) {
+                add_entry(entries, id.to_owned());
+            }
+        }
+        edit(entries)
+    })?;
+    if edited {
+        edit_list(document, "blocklist_defaults", |entries| {
+            let before = entries.len();
+            for id in DEFAULT_BLOCKLIST {
+                add_entry(entries, id.to_owned());
+            }
+            before != entries.len()
+        })?;
+    }
+    Ok(edited)
+}
+
+/// Edit a top-level list of strings. When the edit makes no change, leave the document as it is.
 fn edit_list(
     document: &mut DocumentMut,
     key: &str,
-    built_in: &[&str],
     edit: impl FnOnce(&mut Array) -> bool,
 ) -> Result<bool, ConfigError> {
     let not_a_list = || ConfigError(format!("{key} in config.toml is not a list"));
     let mut array = match document.get(key) {
         Some(item) => item.as_array().ok_or_else(not_a_list)?.clone(),
-        None => built_in.iter().copied().collect(),
+        None => Array::new(),
     };
-    let missing = document.get(key).is_none();
     if !edit(&mut array) {
         return Ok(false);
     }
     match document.get_mut(key) {
         Some(item) => *item.as_array_mut().ok_or_else(not_a_list)? = array,
         None => {
-            debug_assert!(missing);
             document.insert(key, Item::Value(Value::Array(array)));
         }
     }
@@ -639,7 +687,7 @@ pub enum Update {
     Changed(Config),
     /// The file is not valid; the previous config stays in force. Sent once per bad content.
     Invalid(ConfigError),
-    /// The file is valid again. Core settings are unchanged, but Rewrite settings may differ.
+    /// The file is valid again. Settings outside the core may differ.
     Restored,
 }
 
@@ -647,8 +695,8 @@ pub enum Update {
 pub enum WatchUpdate {
     /// Core settings changed, failed validation, or became valid again.
     Update(Update),
-    /// Only `[rewrite]` changed while core settings stayed identical.
-    RewriteOnly,
+    /// Settings outside the core changed, such as a Provider or the Blocklist upgrade note.
+    SnapshotOnly,
 }
 
 /// Notices edits to the file by comparing its content, so editors that replace the file work.
@@ -684,7 +732,7 @@ impl ConfigWatcher {
     pub fn poll(&mut self) -> Option<Update> {
         match self.poll_snapshot()? {
             WatchUpdate::Update(update) => Some(update),
-            WatchUpdate::RewriteOnly => None,
+            WatchUpdate::SnapshotOnly => None,
         }
     }
 
@@ -714,7 +762,7 @@ impl ConfigWatcher {
                 } else if was_invalid {
                     Some(WatchUpdate::Update(Update::Restored))
                 } else {
-                    Some(WatchUpdate::RewriteOnly)
+                    Some(WatchUpdate::SnapshotOnly)
                 }
             }
             Err(error) => Some(WatchUpdate::Update(Update::Invalid(error))),
