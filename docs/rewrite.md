@@ -286,9 +286,9 @@ setting, and they do not change the Fast engine.
   The guard keeps `are` in `The man who saw the team are kind` even if the model
   proposes `is`. In this sentence, `the man` is the subject of `is`. The guard
   allows a new clause after `saw`, as in `I saw the team are ready`. The guard
-  also keeps `are` in `Are this team ready?`. The question rule treats `this`
-  like `the`. A singular noun phrase such as `this team` can take a plural verb
-  in British English when the writer means the members.
+  also leaves the error in `Are this team ready?`. The question rule treats
+  `this` like `the`, so both questions match the rule that protects the valid
+  British form `Are the team ready?`.
 
   Group names stay outside this guard. For example, a model can change
   `Arsenal are playing` to `Arsenal is playing`. Both group names and personal

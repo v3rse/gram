@@ -128,6 +128,7 @@ fn still_fixes_typos_that_look_like_a_spelling_variant() {
 #[test]
 fn keeps_agreement_with_a_collective_noun_in_both_directions() {
     let pairs = [
+        ("The team are ready.", "The team is ready."),
         ("The team are playing well.", "The team is playing well."),
         ("The committee have agreed.", "The committee has agreed."),
         ("The staff were late.", "The staff was late."),
@@ -220,9 +221,8 @@ fn keeps_agreement_with_a_collective_noun_in_both_directions() {
 }
 
 #[test]
-fn keeps_collective_agreement_in_deferred_cases() {
+fn leaves_deferred_agreement_errors_uncorrected() {
     unchanged(&[
-        ("The team are ready.", "The team is ready."),
         (
             "The man who saw the team are kind.",
             "The man who saw the team is kind.",
