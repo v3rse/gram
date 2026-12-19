@@ -88,6 +88,23 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libxkbcommon-dev dbus-daemon
+      - name: Identify the Linux cache environment
+        id: cache-platform
+        run: |
+          test -n "${ImageVersion:-}" || exit 0
+          native_version=$(dpkg-query -W -f='${Version}' libxkbcommon-dev)
+          printf 'key=ubuntu-24.04-%s-%s\n' "$ImageVersion" "$native_version" >> "$GITHUB_OUTPUT"
+      - name: Cache Rust dependencies
+        if: ${{ steps.cache-platform.outputs.key != '' }}
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: gram-ci-rust-v1
+          key: ${{ steps.cache-platform.outputs.key }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml', '.cargo/config.toml') }}
+          # With both keys identical, the action cannot fall back to another lockfile.
+          add-rust-environment-hash-key: false
+          cache-bin: false
+          cache-workspace-crates: false
+          save-if: ${{ github.repository == 'v3rse/gram' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Lint
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test
@@ -111,6 +128,22 @@ jobs:
           persist-credentials: false
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install --no-self-update
+      - name: Identify the macOS cache environment
+        id: cache-platform
+        run: |
+          test -n "${ImageVersion:-}" || exit 0
+          printf 'key=macos-15-%s-%s\n' "$ImageVersion" "$MACOSX_DEPLOYMENT_TARGET" >> "$GITHUB_OUTPUT"
+      - name: Cache Rust dependencies
+        if: ${{ steps.cache-platform.outputs.key != '' }}
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: gram-ci-rust-v1
+          key: ${{ steps.cache-platform.outputs.key }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml', '.cargo/config.toml') }}
+          # With both keys identical, the action cannot fall back to another lockfile.
+          add-rust-environment-hash-key: false
+          cache-bin: false
+          cache-workspace-crates: false
+          save-if: ${{ github.repository == 'v3rse/gram' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Lint
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Install OpenSSL 3 for the signature test
