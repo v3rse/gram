@@ -182,6 +182,39 @@ where
     }
 }
 
+#[cfg(any(test, target_os = "macos"))]
+async fn run_ax_write(
+    write: impl FnOnce(&write::WriteGate) -> PlatformResult<ReplaceOutcome> + Send + 'static,
+) -> PlatformResult<ReplaceOutcome> {
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        return write(&write::WriteGate::default());
+    };
+    let gate = std::sync::Arc::new(write::WriteGate::default());
+    let worker_gate = gate.clone();
+    let task = runtime.spawn_blocking(move || {
+        worker_gate.check()?;
+        write(&worker_gate)
+    });
+    let mut pending = AxWriteTask { gate, task };
+    (&mut pending.task)
+        .await
+        .map_err(|_| PlatformError::Unavailable)?
+}
+
+#[cfg(any(test, target_os = "macos"))]
+struct AxWriteTask {
+    gate: std::sync::Arc<write::WriteGate>,
+    task: tokio::task::JoinHandle<PlatformResult<ReplaceOutcome>>,
+}
+
+#[cfg(any(test, target_os = "macos"))]
+impl Drop for AxWriteTask {
+    fn drop(&mut self) {
+        self.gate.cancel();
+        self.task.abort();
+    }
+}
+
 impl PlatformAdapter for MacPlatform {
     async fn read(&self, field: &FieldId) -> PlatformResult<TextSnapshot> {
         #[cfg(target_os = "macos")]
@@ -243,13 +276,16 @@ impl PlatformAdapter for MacPlatform {
             let expected = request.expected.clone();
             let guard = request.guard;
             let edits = request.edits.to_vec();
-            run_blocking(move || {
-                inner.replace(GuardedReplace {
-                    field: &field,
-                    expected: &expected,
-                    guard,
-                    edits: &edits,
-                })
+            run_ax_write(move |gate| {
+                inner.replace_cancellable(
+                    GuardedReplace {
+                        field: &field,
+                        expected: &expected,
+                        guard,
+                        edits: &edits,
+                    },
+                    gate,
+                )
             })
             .await
         }

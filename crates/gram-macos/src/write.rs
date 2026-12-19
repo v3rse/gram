@@ -15,11 +15,13 @@
 
 use std::{
     ops::Range,
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 
-use gram_core::platform::{
-    GuardedReplace, PlatformError, PlatformResult, ReplaceGuard, ReplaceOutcome,
+use gram_core::{
+    Correction,
+    platform::{GuardedReplace, PlatformError, PlatformResult, ReplaceGuard, ReplaceOutcome},
 };
 
 use crate::{
@@ -37,17 +39,62 @@ enum RangeAttempt {
 pub(crate) const MAX_KEY_UNITS: usize = 20;
 const KEY_SETTLE: Duration = Duration::from_millis(500);
 
+#[derive(Default)]
+pub(crate) struct WriteGate(AtomicBool);
+
+impl WriteGate {
+    #[cfg(any(test, target_os = "macos"))]
+    pub(crate) fn cancel(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn check(&self) -> PlatformResult<()> {
+        if self.0.load(Ordering::SeqCst) {
+            return Err(PlatformError::Unavailable);
+        }
+        Ok(())
+    }
+
+    fn admit(&self) -> PlatformResult<()> {
+        // The atomic read-modify-write orders admission against cancellation.
+        // An admitted native call can still run if the caller is cancelled after this point.
+        self.0
+            .compare_exchange(false, false, Ordering::SeqCst, Ordering::SeqCst)
+            .map(|_| ())
+            .map_err(|_| PlatformError::Unavailable)
+    }
+}
+
+struct WriteTarget<'a, E> {
+    field: Target<E>,
+    gate: &'a WriteGate,
+}
+
+impl<E> WriteTarget<'_, E> {
+    fn verify<B: AxBackend<Element = E>>(
+        &self,
+        adapter: &MacAdapter<B>,
+    ) -> PlatformResult<VerifiedTarget<'_, E>> {
+        self.gate.check()?;
+        adapter.verify_writable(&self.field)
+    }
+}
+
 /// Apply `request` to the focused macOS element behind full focus, security, and
 /// snapshot-comparison guards.
 pub(crate) fn replace<B: AxBackend>(
     adapter: &MacAdapter<B>,
     request: GuardedReplace<'_>,
+    gate: &WriteGate,
 ) -> PlatformResult<ReplaceOutcome> {
     // Check target identity, focus, Accessibility trust, and secure-field guards FIRST so
     // a write targeting a password field or stale FieldId always fails closed with zero
     // content reads or writes, even if the caller never read a valid snapshot.
-    let target = adapter.target_for(request.field)?;
-    let verified = adapter.verify_writable(&target)?;
+    let target = WriteTarget {
+        field: adapter.target_for(request.field)?,
+        gate,
+    };
+    let verified = target.verify(adapter)?;
 
     validate_request(&request, verified.multiline)?;
 
@@ -55,7 +102,7 @@ pub(crate) fn replace<B: AxBackend>(
     let initial_raw_range = read_selected_range(adapter.backend(), verified.element)?;
     // Re-verify immediately after reading so a mid-read focus or secure-input change
     // discards the read before making any write decision.
-    adapter.verify_writable(&target)?;
+    target.verify(adapter)?;
 
     if current_text != request.expected.text {
         return Err(PlatformError::Changed);
@@ -175,14 +222,14 @@ fn validate_key_edit(original: &str, replacement: &str) -> PlatformResult<()> {
 /// or selection ends the operation. Missing attributes cannot confirm a key.
 fn check_web_state<B: AxBackend>(
     adapter: &MacAdapter<B>,
-    target: &Target<B::Element>,
+    target: &WriteTarget<'_, B::Element>,
     element: &B::Element,
     expected: (&str, Utf16Range),
     waiting_on: Option<(&str, Utf16Range)>,
 ) -> PlatformResult<()> {
     let deadline = Instant::now() + KEY_SETTLE;
     loop {
-        adapter.verify_writable(target)?;
+        target.verify(adapter)?;
         let text = match adapter.backend().value_string(element) {
             AttrResult::Value(text) => text,
             AttrResult::Denied => return Err(PlatformError::AccessDenied),
@@ -190,7 +237,7 @@ fn check_web_state<B: AxBackend>(
         };
         let range =
             read_selected_range(adapter.backend(), element)?.ok_or(PlatformError::Changed)?;
-        adapter.verify_writable(target)?;
+        target.verify(adapter)?;
         let state = (text.as_str(), range);
         if state == expected {
             return Ok(());
@@ -206,7 +253,7 @@ fn check_web_state<B: AxBackend>(
 /// records whether any key was posted for this Correction.
 fn replace_by_key<B: AxBackend>(
     adapter: &MacAdapter<B>,
-    target: &Target<B::Element>,
+    target: &WriteTarget<'_, B::Element>,
     element: &B::Element,
     mut before: String,
     mut bytes: Range<usize>,
@@ -237,7 +284,7 @@ fn replace_by_key<B: AxBackend>(
             .map_err(|error| (error, posted))?;
         adapter
             .backend()
-            .post_editor_key(target.pid, element, &units)
+            .post_editor_key(target.field.pid, element, &units, || target.gate.admit())
             .map_err(|error| (error, posted))?;
         check_web_state(
             adapter,
@@ -363,13 +410,29 @@ fn usize_range_to_utf16(range: &Range<usize>) -> Option<Utf16Range> {
     Some(Utf16Range { location, length })
 }
 
+#[derive(Default)]
+struct EditProjection {
+    original_end: usize,
+    updated_end: usize,
+}
+
+impl EditProjection {
+    // The edits are validated in ascending order against the original text.
+    fn next_range(&mut self, edit: &Correction) -> Range<usize> {
+        let start = self.updated_end + (edit.range.start - self.original_end);
+        self.original_end = edit.range.end;
+        self.updated_end = start + edit.replacement.len();
+        start..start + edit.range.len()
+    }
+}
+
 fn best_effort_restore_selection<B: AxBackend>(
     adapter: &MacAdapter<B>,
-    target: &Target<B::Element>,
+    target: &WriteTarget<'_, B::Element>,
     expected_text: &str,
     range: Range<usize>,
 ) {
-    let Ok(verified) = adapter.verify_writable(target) else {
+    let Ok(verified) = target.verify(adapter) else {
         return;
     };
     if offsets::utf16_range_to_bytes(expected_text, range.clone()).is_err() {
@@ -388,7 +451,7 @@ fn best_effort_restore_selection<B: AxBackend>(
     if read_selected_range(adapter.backend(), verified.element).ok() == Some(Some(target_range)) {
         return;
     }
-    if adapter.verify_writable(target).is_err() {
+    if target.verify(adapter).is_err() || target.gate.admit().is_err() {
         return;
     }
     let _ = adapter
@@ -398,15 +461,17 @@ fn best_effort_restore_selection<B: AxBackend>(
 
 fn best_effort_restore_raw_selection<B: AxBackend>(
     adapter: &MacAdapter<B>,
-    target: &Target<B::Element>,
+    target: &WriteTarget<'_, B::Element>,
     expected_text: &str,
     expected_current: Utf16Range,
     original: Utf16Range,
 ) {
-    if original == expected_current {
+    if original == expected_current
+        || offsets::cf_range_to_bytes(expected_text, original.location, original.length).is_err()
+    {
         return;
     }
-    let Ok(verified) = adapter.verify_writable(target) else {
+    let Ok(verified) = target.verify(adapter) else {
         return;
     };
     if read_current_text(adapter.backend(), verified.element)
@@ -420,7 +485,7 @@ fn best_effort_restore_raw_selection<B: AxBackend>(
     {
         return;
     }
-    if adapter.verify_writable(target).is_err() {
+    if target.verify(adapter).is_err() || target.gate.admit().is_err() {
         return;
     }
     let _ = adapter
@@ -430,21 +495,21 @@ fn best_effort_restore_raw_selection<B: AxBackend>(
 
 fn check_current_text<B: AxBackend>(
     adapter: &MacAdapter<B>,
-    target: &Target<B::Element>,
+    target: &WriteTarget<'_, B::Element>,
     element: &B::Element,
     expected: &str,
 ) -> PlatformResult<()> {
-    adapter.verify_writable(target)?;
+    target.verify(adapter)?;
     if read_current_text(adapter.backend(), element)? != expected {
         return Err(PlatformError::Changed);
     }
-    adapter.verify_writable(target)?;
+    target.verify(adapter)?;
     Ok(())
 }
 
 fn replace_by_selected_text<B: AxBackend>(
     adapter: &MacAdapter<B>,
-    target: &Target<B::Element>,
+    target: &WriteTarget<'_, B::Element>,
     verified: &VerifiedTarget<'_, B::Element>,
     request: &GuardedReplace<'_>,
     initial_raw_range: Option<Utf16Range>,
@@ -455,15 +520,11 @@ fn replace_by_selected_text<B: AxBackend>(
     let mut window = request.expected.text.clone();
     let mut applied = 0usize;
     let mut wrote_any = false;
-    let mut old_end = 0usize;
-    let mut new_end = 0usize;
+    let mut projection = EditProjection::default();
     let mut web_selection = initial_raw_range;
 
     for correction in request.edits {
-        let start = new_end + (correction.range.start - old_end);
-        let end = start + correction.range.len();
-        old_end = correction.range.end;
-        new_end = start + correction.replacement.len();
+        let Range { start, end } = projection.next_range(correction);
 
         if window[start..end] == correction.replacement {
             applied += 1;
@@ -496,7 +557,17 @@ fn replace_by_selected_text<B: AxBackend>(
             return RangeAttempt::Done(finish_definite_error(applied, wrote_any, error));
         }
 
-        match backend.set_selected_text_range(verified.element, target_range) {
+        if let Err(error) = target.gate.admit() {
+            return RangeAttempt::Done(finish_definite_error(applied, wrote_any, error));
+        }
+        let response = backend.set_selected_text_range(verified.element, target_range);
+        if response != AttrResult::Value(())
+            && !wrote_any
+            && let Some(original) = initial_raw_range
+        {
+            best_effort_restore_raw_selection(adapter, target, &window, target_range, original);
+        }
+        match response {
             AttrResult::Value(()) => {}
             AttrResult::Missing => {
                 if !wrote_any && !verified.web_editor {
@@ -578,7 +649,7 @@ fn replace_by_selected_text<B: AxBackend>(
 
         let mut use_keys = !selected_text_settable;
         if selected_text_settable {
-            if let Err(error) = adapter.verify_writable(target) {
+            if let Err(error) = target.verify(adapter).and_then(|_| target.gate.admit()) {
                 return RangeAttempt::Done(finish_definite_error(applied, wrote_any, error));
             }
             let response = backend.set_selected_text(verified.element, &correction.replacement);
@@ -600,10 +671,10 @@ fn replace_by_selected_text<B: AxBackend>(
             }
 
             // Verify focus and non-secure status before reading AXValue back.
-            let actual = adapter
-                .verify_writable(target)
+            let actual = target
+                .verify(adapter)
                 .and_then(|_| read_current_text(backend, verified.element))
-                .and_then(|actual| adapter.verify_writable(target).map(|_| actual));
+                .and_then(|actual| target.verify(adapter).map(|_| actual));
             let actual = match actual {
                 Ok(text) => text,
                 Err(error) => {
@@ -699,7 +770,7 @@ fn replace_by_selected_text<B: AxBackend>(
 #[allow(clippy::too_many_arguments)]
 fn replace_by_value<B: AxBackend>(
     adapter: &MacAdapter<B>,
-    target: &Target<B::Element>,
+    target: &WriteTarget<'_, B::Element>,
     verified: &VerifiedTarget<'_, B::Element>,
     request: &GuardedReplace<'_>,
     initial_raw_range: Option<Utf16Range>,
@@ -727,13 +798,9 @@ fn replace_by_value<B: AxBackend>(
     // Compute the adjusted caret/selection across the whole batch in UTF-16 units.
     if saved_range.is_some() {
         let mut sim = request.expected.text.clone();
-        let mut old_end = 0usize;
-        let mut new_end = 0usize;
+        let mut projection = EditProjection::default();
         for correction in request.edits {
-            let start = new_end + (correction.range.start - old_end);
-            let end = start + correction.range.len();
-            old_end = correction.range.end;
-            new_end = start + correction.replacement.len();
+            let Range { start, end } = projection.next_range(correction);
             if sim[start..end] == correction.replacement {
                 continue;
             }
@@ -747,7 +814,7 @@ fn replace_by_value<B: AxBackend>(
     }
 
     // Re-verify focus, security, text, and selection immediately before writing AXValue.
-    adapter.verify_writable(target)?;
+    target.verify(adapter)?;
     let current_text = read_current_text(backend, verified.element)?;
     if current_text != request.expected.text {
         return Err(PlatformError::Changed);
@@ -765,7 +832,8 @@ fn replace_by_value<B: AxBackend>(
             ReplaceGuard::Snapshot,
         )?;
     }
-    adapter.verify_writable(target)?;
+    target.verify(adapter)?;
+    target.gate.admit()?;
 
     let write_res = backend.set_value_string(verified.element, &updated);
     if write_res == AttrResult::Denied {
@@ -781,14 +849,14 @@ fn replace_by_value<B: AxBackend>(
         return Err(PlatformError::AccessDenied);
     }
 
-    if let Err(err) = adapter.verify_writable(target) {
+    if let Err(err) = target.verify(adapter) {
         return Ok(ReplaceOutcome::unconfirmed(0, err));
     }
     let actual = match read_current_text(backend, verified.element) {
         Ok(text) => text,
         Err(err) => return Ok(ReplaceOutcome::unconfirmed(0, err)),
     };
-    if let Err(err) = adapter.verify_writable(target) {
+    if let Err(err) = target.verify(adapter) {
         return Ok(ReplaceOutcome::unconfirmed(0, err));
     }
 
@@ -839,8 +907,11 @@ fn finish_definite_error(
 mod tests {
     use std::{
         collections::HashMap,
+        future::Future,
         ops::Range,
-        sync::{Arc, Mutex},
+        sync::{Arc, Mutex, mpsc},
+        task::{Context, Poll},
+        time::Duration,
     };
 
     use gram_core::{
@@ -949,7 +1020,7 @@ mod tests {
         calls: Vec<Call>,
         /// Custom behavior for `set_selected_text_range`.
         ignore_set_range: bool,
-        set_range_result: Option<AttrResult<()>>,
+        fail_first_set_range: Option<(AttrResult<()>, bool /* mutate_anyway */)>,
         /// Custom behavior for `set_selected_text` (per call index, 0-based).
         selected_text_calls: usize,
         fail_selected_text_at: Option<(usize, AttrResult<()>, bool /* mutate_anyway */)>,
@@ -962,6 +1033,7 @@ mod tests {
         on_after_selected_text: Option<(usize, Hook)>,
         on_before_set_value: Option<Hook>,
         on_after_set_value: Option<Hook>,
+        on_before_key_admission: Option<Hook>,
         key_events: usize,
         on_after_key: Option<fn(&mut FakeState)>,
     }
@@ -990,7 +1062,7 @@ mod tests {
                 nodes,
                 calls: Vec::new(),
                 ignore_set_range: false,
-                set_range_result: None,
+                fail_first_set_range: None,
                 selected_text_calls: 0,
                 fail_selected_text_at: None,
                 set_value_result: None,
@@ -1000,6 +1072,7 @@ mod tests {
                 on_after_selected_text: None,
                 on_before_set_value: None,
                 on_after_set_value: None,
+                on_before_key_admission: None,
                 key_events: 0,
                 on_after_key: None,
             })))
@@ -1182,10 +1255,11 @@ mod tests {
             let call_idx = s.set_range_calls;
             s.set_range_calls += 1;
             s.calls.push(Call::SetSelectedTextRange(range));
-            if let Some(res) = s.set_range_result.clone() {
-                return res;
-            }
-            if !s.ignore_set_range {
+            let (response, mutate) = s
+                .fail_first_set_range
+                .take()
+                .unwrap_or((AttrResult::Value(()), true));
+            if mutate && !s.ignore_set_range {
                 if let Some(node) = s.nodes.get_mut(element) {
                     node.selection = AttrResult::Value(range);
                 } else {
@@ -1198,7 +1272,7 @@ mod tests {
                 let (_, hook) = s.on_after_set_range.take().unwrap();
                 hook(&mut s);
             }
-            AttrResult::Value(())
+            response
         }
 
         fn set_selected_text(&self, element: &u64, text: &str) -> AttrResult<()> {
@@ -1284,11 +1358,20 @@ mod tests {
             AttrResult::Value(())
         }
 
-        fn post_editor_key(&self, pid: i32, element: &u64, units: &[u16]) -> PlatformResult<()> {
+        fn post_editor_key(
+            &self,
+            pid: i32,
+            element: &u64,
+            units: &[u16],
+            admit: impl FnOnce() -> PlatformResult<()>,
+        ) -> PlatformResult<()> {
             let mut state = self.state();
             assert_eq!(pid, 4242);
             assert_eq!(state.focused, AttrResult::Value(*element));
             assert!(units.len() <= MAX_KEY_UNITS);
+            if let Some(hook) = state.on_before_key_admission.take() {
+                hook(&mut state);
+            }
             let inserted = String::from_utf16(units).expect("must not split a surrogate pair");
             let node = state.nodes.get_mut(element).unwrap();
             let AttrResult::Value(selection) = node.selection else {
@@ -1300,6 +1383,7 @@ mod tests {
             };
             let bytes = offsets::cf_range_to_bytes(current, selection.location, selection.length)
                 .expect("valid selection");
+            admit()?;
             current.replace_range(bytes, &inserted);
             node.selection = AttrResult::Value(Utf16Range {
                 location: selection.location + units.len() as isize,
@@ -1322,6 +1406,221 @@ mod tests {
         let field = adapter.focus().unwrap().unwrap().field.unwrap().id;
         let snapshot = adapter.read(&field).unwrap();
         (field, snapshot)
+    }
+
+    fn write_word(
+        adapter: &MacAdapter<FakeBackend>,
+        field: &FieldId,
+        snapshot: &TextSnapshot,
+        gate: &super::WriteGate,
+    ) -> PlatformResult<ReplaceOutcome> {
+        adapter.replace_cancellable(
+            GuardedReplace {
+                field,
+                expected: snapshot,
+                guard: ReplaceGuard::Snapshot,
+                edits: &[Correction::new(0..3, "the")],
+            },
+            gate,
+        )
+    }
+
+    #[test]
+    fn dropping_polled_replace_cannot_leave_a_queued_write() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        let backend = FakeBackend::new("AXTextField", "teh cat", Some((0, 0)));
+        let adapter = MacAdapter::new(backend.clone());
+        let (field, snapshot) = focus_and_read(&adapter);
+        backend.clear_calls();
+        let (occupied, started) = mpsc::channel();
+        let (release, released) = mpsc::channel();
+        let blocker = runtime.spawn_blocking(move || {
+            occupied.send(()).unwrap();
+            released.recv_timeout(Duration::from_secs(5)).unwrap();
+        });
+        started.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        let first_poll = {
+            let _guard = runtime.enter();
+            let mut replace = std::pin::pin!(crate::run_ax_write(move |gate| {
+                write_word(&adapter, &field, &snapshot, gate)
+            }));
+            replace
+                .as_mut()
+                .poll(&mut Context::from_waker(futures::task::noop_waker_ref()))
+        };
+        release.send(()).unwrap();
+        runtime.block_on(blocker).unwrap();
+        // The pool has one worker. This drains any queued replacement before the assertion.
+        runtime.block_on(runtime.spawn_blocking(|| ())).unwrap();
+
+        assert_eq!(first_poll, Poll::Pending);
+        assert!(backend.calls().is_empty(), "queued work ran after drop");
+        assert_eq!(backend.text(), "teh cat");
+    }
+
+    fn cancel_stalled_replace(
+        backend: &FakeBackend,
+        stall: impl FnOnce(&mut FakeState, Hook),
+    ) -> PlatformResult<ReplaceOutcome> {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .build()
+            .unwrap();
+        let adapter = MacAdapter::new(backend.clone());
+        let (field, snapshot) = focus_and_read(&adapter);
+        let (entered, started) = mpsc::channel();
+        let (release, released) = mpsc::channel();
+        stall(
+            &mut backend.state(),
+            Box::new(move |_| {
+                entered.send(()).unwrap();
+                released.recv_timeout(Duration::from_secs(10)).unwrap();
+            }),
+        );
+        let (finished, result) = mpsc::channel();
+        let replace = runtime.spawn(crate::run_ax_write(move |gate| {
+            let outcome = write_word(&adapter, &field, &snapshot, gate);
+            finished.send(outcome).unwrap();
+            outcome
+        }));
+        started.recv_timeout(Duration::from_secs(5)).unwrap();
+        let (stopped, shutdown) = mpsc::channel();
+        let shutdown_thread = std::thread::spawn(move || {
+            replace.abort();
+            let outcome = runtime.block_on(replace);
+            runtime.shutdown_timeout(Duration::from_millis(20));
+            stopped.send(outcome).unwrap();
+        });
+        let stopped_while_paused = shutdown.recv_timeout(Duration::from_secs(5));
+        release.send(()).unwrap();
+        shutdown_thread.join().unwrap();
+        assert!(stopped_while_paused.unwrap().unwrap_err().is_cancelled());
+        result.recv_timeout(Duration::from_secs(5)).unwrap()
+    }
+
+    #[test]
+    fn shutdown_during_a_pre_write_read_prevents_range_and_value_writes() {
+        for (range_settable, stale_focus) in [(true, false), (false, false), (false, true)] {
+            let backend = FakeBackend::new("AXTextField", "teh cat", Some((4, 3)));
+            let outcome = cancel_stalled_replace(&backend, |state, pause| {
+                state.nodes.get_mut(&3).unwrap().range_settable = AttrResult::Value(range_settable);
+                // Let the initial snapshot check finish. Pause the next value read,
+                // immediately before the range setter or the whole-value fallback.
+                state.on_initial_value_read = Some(Box::new(move |state| {
+                    state.on_initial_value_read = Some(Box::new(move |state| {
+                        pause(state);
+                        if stale_focus {
+                            state.focused = AttrResult::Missing;
+                        }
+                    }));
+                }));
+            });
+            assert_eq!(outcome, Err(PlatformError::Unavailable));
+            assert!(backend.write_calls().is_empty());
+            assert_eq!(backend.text(), "teh cat");
+        }
+    }
+
+    #[test]
+    fn cancellation_during_a_setter_prevents_restore_and_fallback() {
+        let backend = FakeBackend::new("AXTextField", "teh cat", Some((4, 3)));
+        let outcome = cancel_stalled_replace(&backend, |state, pause| {
+            state.fail_first_set_range = Some((AttrResult::Missing, true));
+            state.on_after_set_range = Some((0, pause));
+        });
+        assert_eq!(outcome, Err(PlatformError::Unavailable));
+        let attempted = Utf16Range {
+            location: 0,
+            length: 3,
+        };
+        assert_eq!(
+            backend.write_calls(),
+            [Call::SetSelectedTextRange(attempted)]
+        );
+        assert_eq!(backend.text(), "teh cat");
+        assert_eq!(backend.selection(), Some(attempted));
+    }
+
+    #[test]
+    fn cancellation_before_key_admission_prevents_posting() {
+        let backend = FakeBackend::web_editor("teh cat");
+        let outcome = cancel_stalled_replace(&backend, |state, pause| {
+            state.on_before_key_admission = Some(pause);
+        });
+        assert_eq!(outcome, Err(PlatformError::Unavailable));
+        assert_eq!(backend.state().key_events, 0);
+        assert_eq!(backend.text(), "teh cat");
+    }
+
+    #[test]
+    fn replace_completes_on_a_current_thread_runtime_and_without_tokio() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        for runtime in [Some(runtime), None] {
+            let backend = FakeBackend::new("AXTextField", "teh cat", Some((0, 0)));
+            let adapter = MacAdapter::new(backend.clone());
+            let (field, snapshot) = focus_and_read(&adapter);
+            let replace =
+                crate::run_ax_write(move |gate| write_word(&adapter, &field, &snapshot, gate));
+            let outcome = match runtime {
+                Some(runtime) => runtime.block_on(replace),
+                None => futures::executor::block_on(replace),
+            };
+            assert_eq!(outcome, Ok(ReplaceOutcome::complete(1)));
+            assert_eq!(backend.text(), "the cat");
+        }
+    }
+
+    #[test]
+    fn failed_first_range_set_restores_only_the_exact_attempted_selection() {
+        let original = Utf16Range {
+            location: 4,
+            length: 0,
+        };
+        let attempted = Utf16Range {
+            location: 0,
+            length: 3,
+        };
+        let moved = Utf16Range {
+            location: 5,
+            length: 0,
+        };
+        for (mutate, replacement_range, expected, restore) in [
+            (true, None, original, true),
+            (false, None, original, false),
+            (true, Some(moved), moved, false),
+        ] {
+            let backend = FakeBackend::new("AXTextField", "teh cat", Some((4, 0)));
+            let adapter = MacAdapter::new(backend.clone());
+            backend.state().fail_first_set_range = Some((AttrResult::Error, mutate));
+            if let Some(range) = replacement_range {
+                backend.state().on_after_set_range = Some((
+                    0,
+                    Box::new(move |state| {
+                        state.nodes.get_mut(&3).unwrap().selection = AttrResult::Value(range);
+                    }),
+                ));
+            }
+
+            let (field, snapshot) = focus_and_read(&adapter);
+            assert_eq!(
+                write_word(&adapter, &field, &snapshot, &super::WriteGate::default()),
+                Err(PlatformError::Unavailable)
+            );
+            assert_eq!(backend.text(), "teh cat");
+            assert_eq!(backend.selection(), Some(expected));
+            let mut writes = vec![Call::SetSelectedTextRange(attempted)];
+            if restore {
+                writes.push(Call::SetSelectedTextRange(original));
+            }
+            assert_eq!(backend.write_calls(), writes);
+        }
     }
 
     #[test]
@@ -1602,9 +1901,9 @@ mod tests {
 
     #[test]
     fn falls_back_to_ax_value_when_selected_text_not_settable_or_missing_on_first_edit() {
-        // Case 1: AXSelectedText not settable -> goes straight to AXValue and adjusts caret.
-        let original = "😀 teh fox";
-        let backend = FakeBackend::new("AXTextField", original, Some((10, 0)));
+        // Case 1: AXSelectedText not settable -> AXValue adjusts the caret for both edits.
+        let original = "😀 teh foxx";
+        let backend = FakeBackend::new("AXTextField", original, Some((11, 0)));
         backend
             .state()
             .nodes
@@ -1614,7 +1913,10 @@ mod tests {
         let adapter = MacAdapter::new(backend.clone());
         let (field, snapshot) = focus_and_read(&adapter);
 
-        let edits = [Correction::new(word(original, "teh"), "their")];
+        let edits = [
+            Correction::new(word(original, "teh"), "their"),
+            Correction::new(word(original, "foxx"), "fox"),
+        ];
         let outcome = adapter
             .replace(GuardedReplace {
                 field: &field,
@@ -1623,7 +1925,7 @@ mod tests {
                 edits: &edits,
             })
             .unwrap();
-        assert_eq!(outcome, ReplaceOutcome::complete(1));
+        assert_eq!(outcome, ReplaceOutcome::complete(2));
         assert_eq!(backend.text(), "😀 their fox");
         assert_eq!(
             backend.selection(),
@@ -1692,6 +1994,38 @@ mod tests {
                 .write_calls()
                 .iter()
                 .any(|c| matches!(c, Call::SetSelectedText(_)))
+        );
+    }
+
+    #[test]
+    fn missing_first_range_restores_selection_before_value_fallback() {
+        let backend = FakeBackend::new("AXTextField", "teh cat", Some((4, 3)));
+        let adapter = MacAdapter::new(backend.clone());
+        backend.state().fail_first_set_range = Some((AttrResult::Missing, true));
+
+        let (field, snapshot) = focus_and_read(&adapter);
+        assert_eq!(
+            write_word(&adapter, &field, &snapshot, &super::WriteGate::default()),
+            Ok(ReplaceOutcome::complete(1))
+        );
+        assert_eq!(backend.text(), "the cat");
+        assert_eq!(
+            backend.write_calls(),
+            [
+                Call::SetSelectedTextRange(Utf16Range {
+                    location: 0,
+                    length: 3
+                }),
+                Call::SetSelectedTextRange(Utf16Range {
+                    location: 4,
+                    length: 3
+                }),
+                Call::SetValueString("the cat".into()),
+                Call::SetSelectedTextRange(Utf16Range {
+                    location: 4,
+                    length: 3
+                }),
+            ]
         );
     }
 
@@ -2005,6 +2339,11 @@ mod tests {
                 edits: &edits,
             }),
             Ok(ReplaceOutcome::unconfirmed(0, PlatformError::Changed))
+        );
+        assert_eq!(backend.text(), "the fo");
+        assert_eq!(
+            backend.write_calls(),
+            vec![Call::SetValueString("the fox".into())]
         );
     }
 

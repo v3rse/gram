@@ -138,11 +138,13 @@ pub trait AxBackend: Send + Sync {
     }
     /// Send one UTF-16 chunk to the verified process. Empty units mean Backspace
     /// over a verified nonempty selection. Errors mean no event was posted.
+    /// Ask for admission after checking the target and before posting either event.
     fn post_editor_key(
         &self,
         _pid: i32,
         _element: &Self::Element,
         _units: &[u16],
+        _admit: impl FnOnce() -> PlatformResult<()>,
     ) -> PlatformResult<()> {
         Err(PlatformError::Unsupported)
     }
@@ -789,8 +791,16 @@ impl<B: AxBackend> MacAdapter<B> {
     /// Apply a guarded batch of Corrections to `request.field`. Serialize batches so
     /// one request cannot change another request's selection between key chunks.
     pub fn replace(&self, request: GuardedReplace<'_>) -> PlatformResult<ReplaceOutcome> {
+        self.replace_cancellable(request, &write::WriteGate::default())
+    }
+
+    pub(crate) fn replace_cancellable(
+        &self,
+        request: GuardedReplace<'_>,
+        gate: &write::WriteGate,
+    ) -> PlatformResult<ReplaceOutcome> {
         let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
-        write::replace(self, request)
+        write::replace(self, request, gate)
     }
 
     /// Bounds of `field` (or a range of it), its window and its screen's work area, while

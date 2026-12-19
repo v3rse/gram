@@ -79,12 +79,33 @@ Every write path runs the same fail-closed checks:
 outcomes into the same notices as Linux ("Undo skipped. Text changed.", "Undo partly
 applied.", "Undo could not be verified.").
 
-## Known limit
+## Cancellation and write limits
+
+The daemon runs focus, read and replace calls on blocking workers. Dropping the caller
+cancels its replace without waiting for a stalled Accessibility call. Before each
+Accessibility setter or pair of key events, the worker checks cancellation after the
+focus and text guards. This atomic check is the point at which the write can proceed.
+If cancellation comes after the check, that operation can still reach macOS. gram
+cannot recall a request or event that it already sent.
+
+If the first call to set the selection fails, gram tries to restore the prior selection.
+It requires a valid prior range, a writable field with unchanged text, and a current
+range that exactly matches the range gram tried to set. A different range can come from
+the control normalizing it or from the user moving the selection. Cancellation stops
+further edits, fallback and selection restore. It can leave a selection that gram
+already set.
 
 Because macOS Accessibility cannot make "re-read and compare, then write" atomic across
 processes, a keystroke typed in the instant between gram's pre-write check and
 `AXUIElementSetAttributeValue` or event delivery can collide with the write. If the
 read-back shows a mismatch, gram stops and reports an unconfirmed result.
+
+If a control accepts a whole-value write and returns less text than gram sent, gram reports
+`ReplaceOutcome::unconfirmed(0, PlatformError::Changed)`. It records no
+confirmed edit for Undo, and the shorter text can remain in the field. The Linux backend
+can confirm a rollback in its length-limit probe. macOS cannot tell from the read-back
+whether the control truncated the value or the user edited it, so it leaves the value
+as read.
 
 ## Verification
 
@@ -95,10 +116,16 @@ read-back shows a mismatch, gram stops and reports an unconfirmed result.
   changed-text refusal, Undo, Review, `U+FFFC`, and secure-field refusal).
   The web editor cases cover Unicode, deletions, line-break refusal, and
   focus or text changes between chunks.
+  The fake backend also exercises cancellation with a busy worker pool, a stalled
+  pre-write read, and a setter in progress. It checks first-range selection restore and
+  a truncated whole-value write.
 - **Live macOS AppKit check (requires a real Mac with Accessibility granted):**
   `cargo test -p gram-macos --test macos_ax -- --nocapture` exercises `MacPlatform::replace`
   and Undo against the native AppKit `examples/ax_fixture.rs` (`NSTextField`, `NSTextView`,
   and `NSSecureTextField`). Headless CI runners skip the live fixture tests when
   `AXIsProcessTrusted()` is false or WindowServer cannot activate the fixture window.
+  Profiling Accessibility round trips per edit and checking that controls return the
+  exact UTF-16 range gram sets still require a real Mac. Run both fixture tests with
+  Accessibility granted and confirm that neither prints `SKIP:`.
 - **Live Chromium and Electron:** See the [macOS app matrix](chromium-electron.md#macos)
   for browser and Electron checks pending on a maintainer's Mac.
