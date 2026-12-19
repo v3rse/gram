@@ -97,12 +97,11 @@ CI runs formatting, the shell fixtures, and the dependency audit before it
 installs the Linux build libraries. Failures in those checks stop the job
 before Clippy or workspace tests compile code.
 
-The [#18 cache pilot](https://github.com/v3rse/gram/issues/18) measures Cargo
-dependency caching in the Linux `checks` and macOS `macos` jobs. Its cache
-entries belong to the pilot pull request and use keys tied to the runner image,
-Rust pin, and Cargo inputs. The seed run saves after a successful build. Warm
-runs restore the entry. Control runs look up the same key without downloading
-it. Both jobs run the full suite in every mode.
+The Linux `checks` and macOS `macos` jobs cache builds of Cargo dependencies.
+Each platform and job has its own key, which includes the runner image, Rust
+pin, and Cargo inputs. Successful push runs on `v3rse/gram`'s `main` branch
+can save entries. Pull request runs can restore an exact match. On a miss,
+Cargo builds from scratch. Both jobs run their full checks on hits and misses.
 
 ```sh
 # 1. Formatting
