@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, BufReader},
+    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader},
     net::{TcpListener, TcpStream},
     time::timeout,
 };
@@ -31,6 +31,11 @@ pub async fn request(listener: TcpListener) -> (TcpStream, String, serde_json::V
 /// without a body (a GET) returns `null` for the body.
 pub async fn request_on(listener: &TcpListener) -> (TcpStream, String, serde_json::Value) {
     let (conn, _) = timeout(LIMIT, listener.accept()).await.unwrap().unwrap();
+    read_request(conn).await
+}
+
+/// Reads the same HTTP request over TCP or the local provider's Unix socket.
+pub async fn read_request<S: AsyncRead + Unpin>(conn: S) -> (S, String, serde_json::Value) {
     let mut conn = BufReader::new(conn);
     let mut headers = String::new();
     let mut length = 0;
