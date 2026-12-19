@@ -25,11 +25,11 @@
 # GRAM_CHECK_CASES="gtk3 qt5 chromium" picks the cases. GRAM_CHECK_LEASE=1 adds a 65 s run
 # that pauses the daemon and checks the add-on lets go of Enter on its own.
 set -euo pipefail
-[[ -z ${GRAM_CHECK_TRACE:-} ]] || set -x
 
 here=$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")
 # shellcheck source=scripts/lib/private-session.sh
 source "$here/lib/private-session.sh"
+source "$here/lib/check-logs.sh"
 
 if [[ ${1:-} != --inside ]]; then
     gram=$(realpath -- "${1:-target/debug/gram}")
@@ -58,13 +58,8 @@ resume_daemon() {
 trap 'resume_daemon; ps_cleanup' EXIT
 fail() {
     if [[ -n ${scratch:-} && -d $scratch ]]; then
-        {
-            echo '--- gram.log ---'; tail -n 30 "$scratch/gram.log"
-            echo '--- clicks ---'; cat "$scratch/clicks"
-            echo '--- layers ---'; ps_hyprctl -j layers
-            echo '--- keys ---'; cat "$scratch/keys"
-            echo '--- addon-bus ---'; tail -n 45 "$scratch/addon-bus"
-        } >&2 2>/dev/null || true
+        qa_log_tails 20 >&2 2>/dev/null || true
+        qa_addon_bus_tail 45 >&2 2>/dev/null || true
     fi
     ps_fail "$*"
 }
@@ -113,11 +108,11 @@ mkdir -p "$XDG_DATA_HOME/fcitx5/addon"
 cp "$addon/gram.conf" "$XDG_DATA_HOME/fcitx5/addon/gram.conf"
 ps_spawn fcitx5 --disable clipboard,notificationitem,superwhisper >"$scratch/fcitx5.log" 2>&1
 gdbus wait --session --timeout=15 org.gram.Addon || fail 'fcitx5 did not load the gram add-on.'
-# What crosses the add-on's D-Bus interface (key names and metadata only).
+# Record the add-on traffic in the private directory. Failure output uses headers only.
 ps_spawn stdbuf -oL dbus-monitor --session "destination='org.gram.Addon'" "interface='org.gram.Addon3'" \
     >"$scratch/addon-bus" 2>&1
 
-export RUST_LOG=trace GRAM_TRACE_SURFACES=1
+export GRAM_LOG=trace GRAM_TRACE_SURFACES=1
 ps_spawn "$gram" daemon >"$scratch/gram.log" 2>&1
 daemon_pid=$PS_PID
 gdbus wait --session --timeout=60 org.gram.Gram || fail 'The gram daemon did not start.'
@@ -455,7 +450,7 @@ wait_for_text() {
         [[ $(field_text) == "$1" ]] && return
         sleep 0.1
     done
-    fail "Expected the $kind field to read '$1', found '$(field_text)'."
+    fail "The $kind field did not reach the expected state."
 }
 # The compositor drops the first key of each new virtual keyboard, so every call starts
 # with a throwaway Shift tap that the fixtures' key logs ignore.
@@ -464,7 +459,7 @@ enter() { keys -k Return; }
 shift_enter() { keys -M shift -k Return -m shift; }
 escape() { keys -k Escape; }
 ctrl_z() { keys -M ctrl -k z -m ctrl; }
-review() { "$gram" trigger review >"$scratch/reply" 2>&1 || fail "gram trigger review failed: $(<"$scratch/reply")"; }
+review() { "$gram" trigger review >"$scratch/reply" 2>&1 || fail 'gram trigger review failed.'; }
 fix() { "$gram" trigger fix >"$scratch/reply" 2>&1 || true; }
 # The same actions by their shortcuts, through the compositor's binds.
 fix_keys() { keys -M logo -k period -m logo; }
@@ -629,14 +624,14 @@ fallback_case() { # Qt5: no key catching, so the three shortcuts accept, skip an
     wait_for_surface idle "$idle"
     sleep 1.5
     [[ $(rg -c '^surface: ' "$scratch/gram.log") == "$((surfaces + 1))" ]] ||
-        fail "The Rewrite shortcut did more than close Review: $(rg '^surface: ' "$scratch/gram.log" | tail -n 4)"
-    [[ $(field_text) == "$accepted_first" ]] || fail "Closing changed the Qt5 field: $(field_text)"
+        fail 'The Rewrite shortcut did more than close Review.'
+    [[ $(field_text) == "$accepted_first" ]] || fail 'Closing changed the Qt5 field.'
     ok 'qt5: a double press of Super+Alt+. closed Review, kept the accepted text and started no Rewrite'
 
     # A one-line Qt field drops its undo history when gram writes it (docs/linux-writes.md).
     ctrl_z
     app_got_key 'ctrl\+90' || fail 'Ctrl+Z did not reach the Qt5 app.'
-    [[ $(field_text) == "$accepted_first" ]] || fail "The Qt5 app's Ctrl+Z changed the field: $(field_text)"
+    [[ $(field_text) == "$accepted_first" ]] || fail "The Qt5 app's Ctrl+Z changed the field."
     ok "qt5: the app's own Ctrl+Z does not undo gram's write in a one-line field"
     close_fixture
 }
@@ -816,7 +811,7 @@ click_case() { # click_case KIND: click Accept, Skip, Close, double-click, and c
     wait_for_surface 'Review 2/2' "$shown2"
     wait_for_text "$accepted_first"
     sleep 0.4
-    [[ $(field_text) == "$accepted_first" ]] || fail "Double-clicking Accept answered card 2 in $kind: $(field_text)"
+    [[ $(field_text) == "$accepted_first" ]] || fail "Double-clicking Accept answered card 2 in $kind."
     focus_stays
     local clicks_before
     clicks_before=$(app_clicks)

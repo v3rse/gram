@@ -82,6 +82,8 @@ jobs:
             cargo test --workspace --locked
       - name: Check the disk image retry
         run: scripts/check-hdiutil-retry.sh
+      - name: Check desktop log and Undo fixtures
+        run: bash scripts/qa/test-check-logs.sh
       - name: Sign and verify a fixture release
         run: scripts/check-release-signature.sh target/signature-check
       - name: Check dependencies

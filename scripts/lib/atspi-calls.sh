@@ -166,7 +166,6 @@ ac_check_setup_only() {
         ($1 == "org.a11y.atspi.Registry" && $2 ~ /^(RegisterEvent|DeregisterEvent)$/) ||
         ($1 == "org.a11y.atspi.Socket" && $2 == "Embed"))' <<<"$calls")
     if [[ -n $bad ]]; then
-        printf '%s\n' "$bad" >&2
         fail "gram made an accessibility call other than event-watch setup while $what was focused."
     fi
 }
@@ -177,13 +176,11 @@ ac_check_private() {
     local calls=$1 what=$2 bad
     bad=$(awk -F '\t' 'length($0) && ($1 == "" || $1 ~ /^org\.a11y\.atspi\.(Text|EditableText|Value)/)' <<<"$calls")
     if [[ -n $bad ]]; then
-        printf '%s\n' "$bad" >&2
         fail "gram read text through AT-SPI, or made a call it cannot check, while $what was focused."
     fi
     bad=$(awk -F '\t' '$1 == "org.freedesktop.DBus.Properties" &&
         !($2 == "Get" && $3 == "org.a11y.atspi.Accessible" && $4 == "Parent")' <<<"$calls")
     if [[ -n $bad ]]; then
-        printf '%s\n' "$bad" >&2
         fail "gram made a property call other than Accessible.Parent while $what was focused."
     fi
 }

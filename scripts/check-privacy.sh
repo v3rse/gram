@@ -9,6 +9,7 @@
 # It runs a private session that cannot reach yours, so nothing opens on your desktop.
 set -euo pipefail
 source "$(dirname "$(realpath -- "${BASH_SOURCE[0]}")")/lib/private-session.sh"
+source "$(dirname "$(realpath -- "${BASH_SOURCE[0]}")")/lib/check-logs.sh"
 source "$(dirname "$(realpath -- "${BASH_SOURCE[0]}")")/lib/atspi-calls.sh"
 
 model_path=gram/corrections/proofbird/1b999f25dd798388efa517dd0ab7c8746b90b75c
@@ -16,7 +17,7 @@ model_path=gram/corrections/proofbird/1b999f25dd798388efa517dd0ab7c8746b90b75c
 fail() {
     printf '%s\n' "$*" >&2
     if [[ -n ${scratch:-} && -d $scratch ]]; then
-        { echo '-- reply'; cat "$scratch/reply"; echo '-- gram.log (tail)'; tail -20 "$scratch/gram.log"; } >&2 2>/dev/null || true
+        qa_log_tails 20 >&2 2>/dev/null || true
     fi
     exit 1
 }
@@ -82,7 +83,7 @@ int main(int argc, char **argv) {
 }
 C
 
-export RUST_LOG=trace
+export GRAM_LOG=trace
 ps_spawn "$gram" daemon >"$scratch/gram.log" 2>&1
 gram_pid=$PS_PID
 gdbus wait --session --timeout=30 org.gram.Gram || fail 'The daemon did not start.'
@@ -102,9 +103,7 @@ trigger() {
     wait_for_window "$1"
     local status=0
     "$gram" trigger fix >"$scratch/reply" 2>&1 || status=$?
-    if rg -Fq -e 'teh' -e 'quick fox' "$scratch/gram.log" "$scratch/reply"; then
-        fail 'Fixture text appeared in gram output.'
-    fi
+    qa_assert_no_field_text -e 'teh' -e 'quick fox' "$scratch/reply"
     return "$status"
 }
 
@@ -119,6 +118,8 @@ check_normal_entry() {
     trigger "$plain_pid" || fail 'The normal GTK entry could not be corrected.'
     [[ $(<"$scratch/reply") == '2 fixed' && -f $XDG_RUNTIME_DIR/fixed ]] ||
         fail 'The normal GTK entry did not get both the grammar and spelling Corrections.'
+    grep -Eq ' TRACE read flow=fix result=started$' "$XDG_STATE_HOME/gram/gram.log" ||
+        fail 'The normal GTK entry produced no read trace in the state log.'
     calls=$(ac_calls "$first_call" "$plain_pid")
     awk -F '\t' '$2 == "GetText" { found = 1 } END { exit !found }' <<<"$calls" ||
         fail 'The monitor missed the normal GTK read.'
@@ -175,7 +176,6 @@ fi
 # the event watch that dismisses its notice, and call no application.
 calls=$(ac_calls "$first_call" "$keepass_pid")
 if [[ -n $calls ]]; then
-    printf '%s\n' "$calls" >&2
     fail 'gram made an accessibility call to KeePassXC.'
 fi
 calls=$(ac_calls "$focused")
