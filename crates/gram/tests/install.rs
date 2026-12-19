@@ -11,7 +11,7 @@ mod executable;
 use executable::{copy_executable, write_executable as exe};
 use std::{
     fs,
-    os::unix::fs::symlink,
+    os::unix::{fs::symlink, process::ExitStatusExt},
     path::{Path, PathBuf},
     process::Command,
     sync::atomic::{AtomicU64, Ordering},
@@ -43,7 +43,13 @@ fi
 wants="${XDG_CONFIG_HOME}/systemd/user/graphical-session.target.wants"
 active="${XDG_CONFIG_HOME}/systemd/user/${unit}.active"
 case $cmd in
-    daemon-reload) exit 0 ;;
+    daemon-reload)
+        if [ -f "$HOME/interrupt-after-switch" ] &&
+           [ "$(cat "$XDG_DATA_HOME/gram/versions/current/.archive-sha256")" = "$(cat "$HOME/interrupt-after-switch")" ]; then
+            rm "$HOME/interrupt-after-switch"
+            kill -KILL "$PPID"
+        fi
+        ;;
     enable)
         mkdir -p "$wants"
         ln -sfn "../$unit" "$wants/$unit"
@@ -63,6 +69,9 @@ case $cmd in
         ;;
     stop) rm -f "$active" ;;
     restart)
+        if [ "$unit" = gram.service ]; then
+            cat "$XDG_DATA_HOME/gram/versions/current/.archive-sha256" >> "$HOME/restart-digests"
+        fi
         if [ -f "${active}.restart-fails" ]; then
             echo "simulated restart failure" >&2
             exit 1
@@ -79,6 +88,11 @@ case $cmd in
             fi
             kill "$pid" 2>/dev/null || true
             rm -f "${active}.pid"
+        fi
+        if [ -f "${active}.restart-fails-once" ]; then
+            rm -f "$active" "${active}.restart-fails-once"
+            echo "simulated restart failure after stopping the unit" >&2
+            exit 1
         fi
         mkdir -p "$(dirname "$active")"
         : > "$active"
@@ -479,6 +493,13 @@ fn rerunning_the_same_version_keeps_the_running_install() {
     let checksum = sha256(&archive);
     let output = trial.run(&archive, &checksum);
     assert!(output.status.success(), "{}", output_text(&output));
+    fs::write(
+        trial
+            .config()
+            .join("systemd/user/omarchy-fcitx5.service.active"),
+        "",
+    )
+    .unwrap();
     let version = trial.data().join("gram/versions/0.1.0");
     fs::write(version.join("canary"), "keep").unwrap();
 
@@ -1446,7 +1467,7 @@ fn a_failed_restart_rolls_back_and_leaves_the_old_build_in_place() {
     fs::write(
         trial
             .config()
-            .join("systemd/user/gram.service.active.restart-fails"),
+            .join("systemd/user/gram.service.active.restart-fails-once"),
         "",
     )
     .unwrap();
@@ -1455,7 +1476,7 @@ fn a_failed_restart_rolls_back_and_leaves_the_old_build_in_place() {
     let output = trial.run(&other, &sha256(&other));
     assert!(!output.status.success(), "{}", output_text(&output));
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("Could not restart"),
+        String::from_utf8_lossy(&output.stderr).contains("Could not restart gram."),
         "{}",
         output_text(&output)
     );
@@ -1464,9 +1485,68 @@ fn a_failed_restart_rolls_back_and_leaves_the_old_build_in_place() {
         "old build"
     );
     assert!(!tree.join("extra").exists());
-    assert!(daemon.alive(), "the old daemon was not stopped");
+    assert!(!daemon.alive(), "the failed restart stopped the old daemon");
+    assert!(
+        trial
+            .config()
+            .join("systemd/user/gram.service.active")
+            .is_file(),
+        "rollback started the service again"
+    );
+    assert_eq!(
+        fs::read_to_string(trial.home.join("restart-digests")).unwrap(),
+        format!("{}\n{}\n", sha256(&other), sha256(&first)),
+        "the failed restart targets the new build and rollback restarts the previous build"
+    );
     assert!(!trial.data().join("gram/versions/0.1.0.previous").exists());
     assert_installed_current(&trial, "0.1.0");
+}
+
+#[test]
+fn reinstalling_after_an_interrupted_switch_restarts_the_old_daemon() {
+    let trial = Trial::new("interrupted-switch");
+    let first = bundle(&trial.home, "0.1.0");
+    let output = trial.run(&first, &sha256(&first));
+    assert!(output.status.success(), "{}", output_text(&output));
+    let mut daemon = FakeRunner::start(&trial.data().join("gram/versions/0.1.0"));
+    managed_by_gram_service(&trial, &daemon);
+
+    let second = other_bytes(&trial, "0.1.0");
+    let checksum = sha256(&second);
+    fs::write(trial.home.join("interrupt-after-switch"), &checksum).unwrap();
+    let interrupted = trial.run(&second, &checksum);
+    assert_eq!(
+        interrupted.status.signal(),
+        Some(9),
+        "{}",
+        output_text(&interrupted)
+    );
+    assert_installed_current(&trial, "0.1.0");
+    assert!(
+        trial.data().join("gram/versions/current/extra").is_file(),
+        "the new files are active"
+    );
+    assert!(
+        daemon.alive(),
+        "the old daemon is still running after the switch"
+    );
+
+    let output = trial.run(&second, &checksum);
+    assert!(output.status.success(), "{}", output_text(&output));
+    assert!(!daemon.alive(), "reinstallation restarted the service");
+    assert_eq!(
+        fs::read_to_string(trial.home.join("restart-digests")).unwrap(),
+        format!("{checksum}\n")
+    );
+    assert_installed(&trial, "0.1.0");
+
+    let output = trial.run(&second, &checksum);
+    assert!(output.status.success(), "{}", output_text(&output));
+    assert_eq!(
+        fs::read_to_string(trial.home.join("restart-digests")).unwrap(),
+        format!("{checksum}\n"),
+        "a healthy repeat install does not restart the service again"
+    );
 }
 
 #[test]
@@ -1513,7 +1593,15 @@ fn a_fcitx5_restart_that_fails_is_reported_and_the_install_stands() {
     fs::write(&unit, "").unwrap();
     fs::write(format!("{}.restart-fails", unit.display()), "").unwrap();
 
-    let second = bundle(&trial.home, "0.2.0");
+    // Stand in for a process that still maps the old add-on.
+    let tree = trial.data().join("gram/versions/0.1.0");
+    let _fcitx = FakeRunner::start(&tree.join("lib"));
+    // An earlier leftover is still in use, so this install needs a numbered name.
+    let prior = trial.data().join("gram/versions/0.1.0.previous");
+    fs::create_dir(&prior).unwrap();
+    let _prior_process = FakeRunner::start(&prior);
+
+    let second = other_bytes(&trial, "0.1.0");
     let output = trial.run(&second, &sha256(&second));
     assert!(output.status.success(), "{}", output_text(&output));
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -1521,7 +1609,20 @@ fn a_fcitx5_restart_that_fails_is_reported_and_the_install_stands() {
         stdout.contains("systemctl --user restart omarchy-fcitx5.service"),
         "{stdout}"
     );
-    assert_installed(&trial, "0.2.0");
+    assert!(
+        stdout.contains("omarchy-fcitx5.service did not restart"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("gram or fcitx5"), "{stdout}");
+    assert!(stdout.contains("0.1.0.previous.1"), "{stdout}");
+    assert!(
+        trial
+            .data()
+            .join("gram/versions/0.1.0.previous.1/lib/daemon")
+            .is_file()
+    );
+    assert_installed_current(&trial, "0.1.0");
+    assert!(tree.join("extra").is_file(), "the new build stays active");
 }
 
 #[test]

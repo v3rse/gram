@@ -156,9 +156,9 @@ Every download in the script is HTTPS only, including redirects, and has a size 
 
 When `gram.service` is running and the install changes the build (a newer version, or the same version from other bytes), the script restarts it, as Install on click does. It does this last, after every file is in place:
 
-1. Everything is installed first. The old build's files stay on disk while the old daemon runs. A newer version goes in its own directory. The same version from other bytes moves the old directory aside to `versions/<version>.previous`.
+1. The installer puts the files in place first. A newer version goes in its own directory. If the archive changes but the version stays the same, the installer moves the old directory to `versions/<version>.previous`. If that name is taken, it uses the first free `versions/<version>.previous.N`, starting at `1`.
 2. `systemctl --user restart gram.service`. If this fails, the script puts `current`, the old directory, and the unit and launcher files back, tries to restart the old build, and exits with an error.
 3. If `omarchy-fcitx5.service` is running, the script restarts it too, so fcitx5 loads the new add-on. When it is not running (not an Omarchy setup), the script leaves fcitx5 alone. If this restart fails, the install stands and the script prints the command to run.
-4. The script removes a moved-aside directory only when no process of yours runs from it or has a file of it mapped. An open Settings window, for example, keeps its directory. The script says so, and the next install removes the directory once nothing uses it.
+4. The script keeps a moved-aside directory while a process runs from it or has one of its files mapped. For example, an open Settings window or fcitx5 with the old add-on loaded can keep it. The installer lists the retained directories and removes them on a later run once nothing uses them.
 
-The script signals no process itself. It asks systemd to restart the two units by name. Running the same bundle again over the running build restarts nothing and says so. A first install, or an install while gram is stopped, only starts `gram.service`.
+The script asks systemd to restart the two units by name. If the installer stops after it switches `current` but before the restart, rerun it with the same bundle to finish the switch. A repeat install after a completed switch skips the restarts when gram is already running. A first install, or an install while gram is stopped, starts only `gram.service`.

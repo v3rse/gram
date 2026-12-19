@@ -580,10 +580,8 @@ main() {
     # The tree records the archive it came from. A tree is reused only for the same digest.
     printf '%s\n' "$actual" > "$partial/.archive-sha256"
 
-    # The same build as the running one changes nothing, so its tree is kept and
-    # gram is not restarted. A newer version is a sibling directory. The same
-    # version from other bytes moves the old tree aside. Either way the old
-    # files stay until the restart below has stopped the daemon that uses them.
+    # Keep the active tree if it already contains this archive. The service
+    # can still be running an older build if a previous install was interrupted.
     if [ "$running" -eq 1 ] && [ "$current_version" = "$version" ] && [ -d "$dest" ] \
         && [ "$(cat "$dest/.archive-sha256" 2>/dev/null || true)" = "$actual" ]; then
         rm -rf "$partial"
@@ -612,6 +610,11 @@ main() {
     rollback_needed=1
 
     if [ "$tree" = "$partial" ]; then
+        # Carry this marker into place with the new tree. If the installer is
+        # killed after switching current, a retry still knows to restart gram.
+        if [ "$running" -eq 1 ]; then
+            : > "$partial/.restart-pending"
+        fi
         if [ -d "$dest" ] || [ -L "$dest" ]; then
             # Move the old tree aside and point current at it before the new
             # tree takes the version name, so current never dangles.
@@ -710,7 +713,7 @@ main() {
         if ! systemd_user --user start gram.service; then
             die "Could not start gram. gram was not installed."
         fi
-    elif [ "$reused" -eq 1 ]; then
+    elif [ "$reused" -eq 1 ] && [ ! -f "$dest/.restart-pending" ]; then
         restart_note="gram $version was already running from this build. Nothing was restarted."
     else
         # The running daemon still uses the old build. Restart it, as the
@@ -735,6 +738,7 @@ main() {
     printf '%s\n' "$version" > "$complete_marker.tmp"
     mv -f "$complete_marker.tmp" "$complete_marker"
     rollback_needed=0
+    rm -f "$dest/.restart-pending"
     # The daemon that used the old build has been restarted, so its files can go.
     # A process that still runs from them (such as an open Settings window) keeps them.
     kept=$(sweep_aside)
@@ -746,7 +750,7 @@ main() {
         printf '%s\n' "$restart_note"
     fi
     if [ -n "$kept" ]; then
-        printf '%s\n' "A running gram still uses an older build, so it was kept:$kept. Close that gram and run the installer again to remove it."
+        printf '%s\n' "Running processes, such as gram or fcitx5, still use older build files:$kept. Close or restart those processes, then run the installer again to remove the files."
     fi
 }
 

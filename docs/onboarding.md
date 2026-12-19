@@ -123,6 +123,8 @@ rm -rf "$scratch"
 > **Why isolate D-Bus for `cargo test`?**
 > Several tests verify daemon/AT-SPI/keyring failure paths and D-Bus registration. Running without an isolated `DBUS_SESSION_BUS_ADDRESS` and `XDG_RUNTIME_DIR` can collide with a running `gram daemon` or your desktop keyring.
 
+The Linux installer tests cover an interrupted switch, a retry with the same bundle, and service restart failures. They use temporary homes and a fake systemd command. See the [installer restart behavior](updates.md#installing-over-a-running-gram).
+
 Run only the Rewrite evaluation tests with `cargo test -p gram --example rewrite_eval --locked --offline`.
 Use the Linux isolation above. The tests use a fake provider and synthetic passages.
 See the [Rewrite evaluation guide](rewrite-evaluation.md) for running and rating a baseline.
