@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+env:
+  # Temporary measurement switch for the #18 draft. Use warm or control after seeding.
+  GRAM_CACHE_PILOT_MODE: seed
+
 jobs:
   # This repository is public: reject secrets, real home paths and AI
   # attribution lines before they land.
@@ -88,6 +92,25 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libxkbcommon-dev dbus-daemon
+      - name: Identify the Linux cache environment
+        if: ${{ github.event_name == 'pull_request' && github.base_ref == 'main' && github.head_ref == 't3/ci-dependency-cache-18' && github.event.pull_request.head.repo.full_name == github.repository }}
+        id: cache-platform
+        run: |
+          test -n "${ImageVersion:-}" || exit 0
+          native_version=$(dpkg-query -W -f='${Version}' libxkbcommon-dev)
+          printf 'key=ubuntu-24.04-%s-%s\n' "$ImageVersion" "$native_version" >> "$GITHUB_OUTPUT"
+      - name: Cache Rust dependencies
+        if: ${{ steps.cache-platform.outputs.key != '' }}
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: gram-ci-pilot-18-pr-${{ github.event.pull_request.number }}
+          key: ${{ steps.cache-platform.outputs.key }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml', '.cargo/config.toml') }}
+          # With both keys identical, the action cannot fall back to another lockfile.
+          add-rust-environment-hash-key: false
+          cache-bin: false
+          cache-workspace-crates: false
+          lookup-only: ${{ env.GRAM_CACHE_PILOT_MODE == 'control' }}
+          save-if: ${{ env.GRAM_CACHE_PILOT_MODE == 'seed' && github.run_attempt == '1' }}
       - name: Lint
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test
@@ -111,6 +134,24 @@ jobs:
           persist-credentials: false
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install --no-self-update
+      - name: Identify the macOS cache environment
+        if: ${{ github.event_name == 'pull_request' && github.base_ref == 'main' && github.head_ref == 't3/ci-dependency-cache-18' && github.event.pull_request.head.repo.full_name == github.repository }}
+        id: cache-platform
+        run: |
+          test -n "${ImageVersion:-}" || exit 0
+          printf 'key=macos-15-%s-%s\n' "$ImageVersion" "$MACOSX_DEPLOYMENT_TARGET" >> "$GITHUB_OUTPUT"
+      - name: Cache Rust dependencies
+        if: ${{ steps.cache-platform.outputs.key != '' }}
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: gram-ci-pilot-18-pr-${{ github.event.pull_request.number }}
+          key: ${{ steps.cache-platform.outputs.key }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml', '.cargo/config.toml') }}
+          # With both keys identical, the action cannot fall back to another lockfile.
+          add-rust-environment-hash-key: false
+          cache-bin: false
+          cache-workspace-crates: false
+          lookup-only: ${{ env.GRAM_CACHE_PILOT_MODE == 'control' }}
+          save-if: ${{ env.GRAM_CACHE_PILOT_MODE == 'seed' && github.run_attempt == '1' }}
       - name: Lint
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Install OpenSSL 3 for the signature test
