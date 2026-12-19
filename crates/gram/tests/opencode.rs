@@ -4,7 +4,10 @@ use std::{fs, os::unix::fs::PermissionsExt, path::Path, time::Duration};
 
 use common::{LIMIT, lower, request_on, stub};
 use futures::StreamExt;
-use gram::provider::{ConfiguredRewriter, OpenCode};
+use gram::{
+    daemon_log::DaemonLog,
+    provider::{ConfiguredRewriter, OpenCode},
+};
 use gram_core::{RewriteError, Rewriter, Tone};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -360,6 +363,9 @@ async fn sends_nothing_when_the_service_is_not_the_one_in_the_file() {
         let (listener, url) = stub().await;
         let dir = tempfile::tempdir().unwrap();
         let service = service(dir.path(), &url);
+        let config = dir.path().join("config.toml");
+        fs::write(&config, "[rewrite]\nprovider = 'opencode'\n").unwrap();
+        let log = dir.path().join("gram.log");
         let server = tokio::spawn(async move {
             let (mut conn, headers, _) = request_on(&listener).await;
             assert!(headers.starts_with("GET /api/info HTTP/1.1"), "{headers}");
@@ -372,9 +378,13 @@ async fn sends_nothing_when_the_service_is_not_the_one_in_the_file() {
                     .is_err()
             );
         });
-        let provider = OpenCode::new(&service, "p/m", LIMIT).unwrap();
-        assert_eq!(first(&provider).await, Some(Err(RewriteError::Unavailable)));
+        let provider = ConfiguredRewriter::new(Some(config), None)
+            .with_opencode_service(service)
+            .with_log(DaemonLog::new(log.clone()).sink());
+        let mut output = provider.rewrite("A sample passage".into(), Tone::Concise);
+        assert_eq!(output.next().await, Some(Err(RewriteError::Unavailable)));
         server.await.unwrap();
+        assert!(!log.exists(), "the identity probe was logged as a Rewrite");
     }
 }
 
@@ -435,6 +445,7 @@ async fn config_selects_opencode_and_never_falls_back() {
     let dir = tempfile::tempdir().unwrap();
     let service = service(dir.path(), &url);
     let config = dir.path().join("config.toml");
+    let log = dir.path().join("gram.log");
     fs::write(
         &config,
         "[rewrite]\nprovider = \"opencode\"\nmodel = \"opencode-go/fast\"\n",
@@ -449,10 +460,18 @@ async fn config_selects_opencode_and_never_falls_back() {
     });
     let rewriter = ConfiguredRewriter::new(Some(config.clone()), None)
         .with_opencode_service(service)
-        .with_keys(|_| panic!("OpenCode needs no key from gram"));
+        .with_keys(|_| panic!("OpenCode needs no key from gram"))
+        .with_log(DaemonLog::new(log.clone()).sink());
     let mut output = rewriter.rewrite("A sample passage".into(), Tone::Concise);
     assert_eq!(output.next().await, Some(Ok("Done".into())));
     server.await.unwrap();
+    assert_eq!(
+        fs::read_to_string(log)
+            .unwrap()
+            .matches("INFO provider flow=rewrite provider=opencode result=started")
+            .count(),
+        1
+    );
 
     // With OpenCode stopped, the Rewrite fails; it does not try another Provider.
     let gone = dir.path().join("gone.json");

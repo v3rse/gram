@@ -480,7 +480,7 @@ mod tests {
             let settings = Arc::clone(&settings);
             move |change| {
                 settings.lock().unwrap().push(change);
-                Ok(())
+                Ok(super::super::SettingsSave::Applied)
             }
         }));
         let mut rt = Runtime::new(state, super::super::view, MIN_SIZE, Env::new(false, 1.0));

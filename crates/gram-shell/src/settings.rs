@@ -342,6 +342,20 @@ pub enum SettingsChange {
     InstallUpdate(AvailableUpdate),
 }
 
+impl SettingsChange {
+    pub fn writes_config(&self) -> bool {
+        !matches!(
+            self,
+            Self::StoreApiKey(_, _)
+                | Self::StoreApiKeyInFile(_, _)
+                | Self::DownloadLocalModel
+                | Self::CancelLocalModelDownload
+                | Self::DeleteLocalModel
+                | Self::InstallUpdate(_)
+        )
+    }
+}
+
 impl fmt::Debug for SettingsChange {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -397,8 +411,14 @@ impl fmt::Debug for SettingsChange {
     }
 }
 
-/// Writes one change to `config.toml`. The error is shown in the window.
-pub type OnChange = Arc<dyn Fn(SettingsChange) -> Result<(), String> + Send + Sync>;
+/// The result of saving a Settings change. The daemon publishes file settings when it reloads.
+pub enum SettingsSave {
+    Applied,
+    AwaitingReload,
+}
+
+/// Saves a Settings change. The error is shown in the window.
+pub type OnChange = Arc<dyn Fn(SettingsChange) -> Result<SettingsSave, String> + Send + Sync>;
 
 /// Asks the daemon for the apps with an open window. It answers through [`SettingsInfo`].
 pub type OnListApps = Arc<dyn Fn() + Send + Sync>;
@@ -643,28 +663,26 @@ impl Model {
         }
     }
 
-    /// Hand an edited config or side-effecting action to the daemon. Config edits update the
-    /// shown snapshot at once; actions report their own errors on the active page instead of
-    /// the config banner. Returns whether the handler accepted it.
+    /// Hand an edited config or side-effecting action to the daemon. File edits show the
+    /// snapshot the daemon publishes after reloading. Returns whether the handler accepted it.
     fn change(&mut self, change: SettingsChange) -> bool {
-        let is_config_write = !matches!(
-            change,
-            SettingsChange::StoreApiKey(_, _)
-                | SettingsChange::StoreApiKeyInFile(_, _)
-                | SettingsChange::DownloadLocalModel
-                | SettingsChange::CancelLocalModelDownload
-                | SettingsChange::DeleteLocalModel
-                | SettingsChange::InstallUpdate(_)
-        );
-        if let Some(write) = &self.on_change
-            && let Err(error) = write(change.clone())
-        {
-            if is_config_write {
-                self.info.config_error = Some(error);
-            } else {
-                self.list_error = Some(error);
+        let is_config_write = change.writes_config();
+        if let Some(write) = &self.on_change {
+            match write(change.clone()) {
+                Ok(SettingsSave::AwaitingReload) => {
+                    self.info.config_error = None;
+                    return true;
+                }
+                Ok(SettingsSave::Applied) => {}
+                Err(error) => {
+                    if is_config_write {
+                        self.info.config_error = Some(error);
+                    } else {
+                        self.list_error = Some(error);
+                    }
+                    return false;
+                }
             }
-            return false;
         }
         let config = &mut self.info.config;
         match change {
@@ -1839,6 +1857,17 @@ pub(super) mod tests {
         reserved: |chord| (chord.to_string() == "Ctrl+C").then_some("copying"),
     };
 
+    #[test]
+    fn a_saved_provider_change_keeps_disclosing_the_provider_in_force() {
+        let mut model = model(None);
+        model.info.config.correction_engine = CorrectionEngine::Provider;
+        model.info.rewrite.provider = RewriteChoice::OpenAi;
+        model.on_change = Some(Arc::new(|_| Ok(SettingsSave::AwaitingReload)));
+
+        assert!(model.change(SettingsChange::RewriteProvider(RewriteChoice::Local)));
+        assert_eq!(model.info.always_on_sends_to(), Some("OpenAI"));
+    }
+
     pub(super) fn model(error: Option<&str>) -> Model {
         Model {
             page: Page::General,
@@ -1910,7 +1939,7 @@ pub(super) mod tests {
         let sink = saved.clone();
         model.on_change = Some(Arc::new(move |config| {
             sink.lock().unwrap().push(config);
-            Ok(())
+            Ok(SettingsSave::Applied)
         }));
         (model, saved)
     }
@@ -3804,7 +3833,7 @@ pub(super) mod tests {
         model.on_change = Some(Arc::new(|change| match change {
             SettingsChange::DeleteLocalModel => Err("Could not delete the model.".into()),
             SettingsChange::InstallUpdate(_) => Err("Update failed.".into()),
-            _ => Ok(()),
+            _ => Ok(SettingsSave::Applied),
         }));
         let mut rt = runtime(model);
 
@@ -4541,7 +4570,7 @@ pub(super) mod tests {
                     if writes.len() == 1 {
                         Err("Could not save settings.".into())
                     } else {
-                        Ok(())
+                        Ok(SettingsSave::Applied)
                     }
                 })
             });
@@ -4811,7 +4840,7 @@ pub(super) mod tests {
                 let writes = Arc::clone(&writes);
                 Arc::new(move |change| {
                     writes.lock().unwrap().push(change);
-                    Ok(())
+                    Ok(SettingsSave::Applied)
                 })
             });
 

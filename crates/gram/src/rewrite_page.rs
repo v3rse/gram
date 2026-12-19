@@ -193,13 +193,11 @@ pub fn disclose(info: &mut SettingsInfo, config: &ValidatedConfig) {
     page.idle_minutes = fields.idle_minutes;
 }
 
-/// Put `next` into force. This is the daemon's only write to `shared`, so the next request
-/// and the name the user sees change together, without waiting for the key store.
-pub fn put_in_force(view: &Mutex<SettingsInfo>, shared: &SharedConfig, next: ValidatedConfig) {
-    let mut info = view.lock().unwrap();
-    disclose(&mut info, &next);
+/// Put the watcher's snapshot into force and update the disclosed destination before
+/// any key store lookup. The daemon publishes the completed view under the same lock.
+pub fn put_in_force(info: &mut SettingsInfo, shared: &SharedConfig, next: ValidatedConfig) {
+    disclose(info, &next);
     shared.set(next);
-    publish_settings(info.clone());
 }
 
 /// Fill the Rewrite page from the config in force and the key store, and publish it.

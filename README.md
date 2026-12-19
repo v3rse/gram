@@ -26,6 +26,8 @@ On macOS, and in Linux fields where gram cannot capture keys, click **Accept** o
 
 The three global shortcuts (Fix, Review and Rewrite) default to the keys shown above. Change them in Settings → General. Restore the defaults there. On Linux, `gram reset` also removes your custom shortcuts after it asks. Custom shortcuts are written to the `[hotkeys]` table of `config.toml`. See [`docs/config.md`](docs/config.md#shortcuts-hotkeys).
 
+The daemon applies Settings saves and hand edits through the same file watcher. If the file changes again before the daemon reads it, the newer valid settings take effect.
+
 In **Settings → Writing**, use **Try it here** to check, fix and undo sample text on your computer. Your Fix shortcut works in that field and stays on this computer.
 
 Use **Search settings** in the sidebar to find a setting across all seven sections. For example, type `hotkey` to find **Shortcuts**. See [Settings keyboard navigation](docs/config.md#the-settings-window).

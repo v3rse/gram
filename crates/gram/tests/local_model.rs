@@ -20,6 +20,7 @@ use std::{
 use futures::{FutureExt, StreamExt, future::BoxFuture};
 use gram::{
     SystemClock,
+    daemon_log::DaemonLog,
     provider::{
         ConfiguredRewriter,
         local::{Asset, Launch, LocalAssets, LocalProvider, Running},
@@ -567,7 +568,9 @@ async fn local_correction_requests_cap_output_proportionally() {
     let (provider, root) = provider(&launcher, &SystemClock);
     let config = root.path().join("config.toml");
     fs::write(&config, "").unwrap();
-    let rewriter = ConfiguredRewriter::new(Some(config), Some(provider));
+    let log = root.path().join("gram.log");
+    let rewriter = ConfiguredRewriter::new(Some(config), Some(provider))
+        .with_log(DaemonLog::new(log.clone()).sink());
 
     let short = "Café";
     let longer = "The café is on the other side of the street.";
@@ -581,6 +584,23 @@ async fn local_correction_requests_cap_output_proportionally() {
         let chunks: Vec<_> = response.collect().await;
         assert_eq!(chunks, [Ok("Hello".into()), Ok(" world".into())]);
     }
+
+    let log = fs::read_to_string(log).unwrap();
+    assert_eq!(
+        log.matches("INFO provider flow=fix engine=local_llm provider=local result=started")
+            .count(),
+        2
+    );
+    assert_eq!(
+        log.matches("INFO provider flow=fix engine=provider provider=local result=started")
+            .count(),
+        1
+    );
+    assert_eq!(
+        log.matches("INFO provider flow=rewrite provider=local result=started")
+            .count(),
+        1
+    );
 
     let bodies = launcher.bodies.lock().unwrap();
     assert_eq!(bodies[0]["max_tokens"], 64 + short.len().div_ceil(2));
@@ -1356,22 +1376,25 @@ async fn missing_runtime_library_or_manifest_marks_runtime_uninstalled() {
 #[tokio::test]
 async fn a_corrupt_runtime_library_is_removed_and_never_started() {
     let launcher = FakeLauncher::new();
-    let clock = FakeClock::default();
-    let (provider, root) = provider(&launcher, &clock);
+    let (provider, root) = provider(&launcher, &SystemClock);
     // Same byte length as "lib", wrong content.
     let lib = root.path().join("runtime/libllama.so");
     fs::write(&lib, b"bad").unwrap();
     assert!(provider.assets().installed());
 
-    let chunks: Vec<_> = provider
-        .rewrite(FIFTEEN, "text".into(), Tone::Concise)
+    let log = root.path().join("gram.log");
+    let rewriter = ConfiguredRewriter::new(Some(root.path().join("config.toml")), Some(provider))
+        .with_log(DaemonLog::new(log.clone()).sink());
+    let chunks: Vec<_> = rewriter
+        .complete_local("text".into(), "Proofread".into())
         .collect()
         .await;
     assert_eq!(chunks, [Err(RewriteError::Unavailable)]);
     assert!(!root.path().join("runtime").exists());
-    assert!(!provider.assets().installed());
-    assert!(provider.download_offer().is_some());
+    assert!(!rewriter.local_status().0);
+    assert!(rewriter.download_offer().is_some());
     assert_eq!(launcher.launches.load(Ordering::SeqCst), 0);
+    assert!(!log.exists(), "the model was never ready for dispatch");
 }
 
 #[tokio::test]

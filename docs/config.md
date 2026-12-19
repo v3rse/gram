@@ -1,6 +1,6 @@
 # config.toml
 
-`~/.config/gram/config.toml` is the source of truth for gram's settings. The daemon reads it at start and applies every edit as soon as it is saved. No restart. It watches the folder, not the file, so it uses no CPU while the file is quiet; an editor that saves by replacing the file works too.
+`~/.config/gram/config.toml` is the source of truth for gram's settings. The daemon reads it at start and reloads after saves without a restart. It watches the folder so editors that replace the file work too. The watcher waits for changes without polling.
 
 | | Linux | macOS |
 | --- | --- | --- |
@@ -71,7 +71,7 @@ Settings → Advanced chooses the Rewrite provider, the endpoint and model name,
 
 With `provider = "opencode"`, the Model row says the model is optional and shows **OpenCode's default model** when the field is blank. Enter a `provider/model` name if you want to override the default. See [rewrite.md](rewrite.md).
 
-Settings changes only the key you selected and keeps your other settings and comments. The daemon applies the change the same way it applies a hand edit.
+Settings changes only the key you selected and keeps your other settings and comments. A successful save wakes the same daemon watcher used for hand edits, tray toggles and CLI changes. The watcher reads the file as it exists at that point, and Settings shows the result once the daemon applies it. A save notification arriving late cannot put an older copy of the settings back into force.
 
 `launch_at_login` controls the `gram.service` systemd user unit on Linux and the `SMAppService.mainApp` login item on macOS. The default is on for Linux and off for macOS. Settings → General enables or disables launch at login and does not start or stop a gram that is already running. On Linux, the installer enables the unit. ADR 0001 puts the active install at `~/.local/share/gram/versions/current` (the spec text says `~/.local/share/gram/current`; the ADR wins). `gram doctor` prints that path.
 

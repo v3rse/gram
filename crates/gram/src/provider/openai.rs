@@ -6,6 +6,8 @@ use gram_core::{RewriteError, RewriteStream, Rewriter, Tone};
 use reqwest::{Client, Response, StatusCode, Url, header};
 use serde::Deserialize;
 
+use super::{ProviderStart, send_completion};
+
 const MAX_EVENT_BYTES: usize = 64 * 1024;
 
 /// Chat Completions transport shared by the OpenAI-compatible Providers.
@@ -71,7 +73,7 @@ impl OpenAiCompatible {
     }
 
     pub(super) fn request(&self, text: String, tone: Tone) -> RewriteStream<'static> {
-        self.request_with_instructions(text, instructions(tone), None)
+        self.request_with_instructions(text, instructions(tone), None, None)
     }
 
     pub(super) fn request_with_instructions(
@@ -79,6 +81,7 @@ impl OpenAiCompatible {
         text: String,
         prompt: String,
         output_limit: Option<(&'static str, usize)>,
+        start: Option<ProviderStart>,
     ) -> RewriteStream<'static> {
         let mut body = serde_json::json!({
             "model": self.model,
@@ -103,7 +106,7 @@ impl OpenAiCompatible {
             request = request.header(header::AUTHORIZATION, key.clone());
         }
         stream::once(async move {
-            let response = request.send().await.map_err(transport_error)?;
+            let response = send_completion(request, start).await?;
             check_response(&response)?;
             Ok(stream::try_unfold(
                 Completion::new(response),

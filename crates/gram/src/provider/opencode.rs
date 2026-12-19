@@ -12,7 +12,11 @@ use gram_core::{RewriteError, RewriteStream, Rewriter, Tone};
 use reqwest::{Client, RequestBuilder, Response, StatusCode, Url};
 use serde::Deserialize;
 
-use super::openai::{client, instructions, status_error, transport_error};
+use super::{
+    ProviderStart,
+    openai::{client, instructions, status_error, transport_error},
+    send_completion,
+};
 
 const MAX_BODY_BYTES: usize = 1024 * 1024;
 // OpenCode accepts any user name; this is the one its own clients send.
@@ -91,13 +95,14 @@ impl OpenCode {
     }
 
     pub(super) fn request(&self, text: String, tone: Tone) -> RewriteStream<'static> {
-        self.request_with_instructions(text, instructions(tone))
+        self.request_with_instructions(text, instructions(tone), None)
     }
 
     pub(super) fn request_with_instructions(
         &self,
         text: String,
         system_prompt: String,
+        start: Option<ProviderStart>,
     ) -> RewriteStream<'static> {
         // The route has no system prompt: the instructions go in the prompt,
         // and the passage is marked as data.
@@ -121,7 +126,7 @@ impl OpenCode {
             // A file proves nothing about who listens on its URL now. Send the
             // passage only to the OpenCode that wrote it.
             confirm_identity(identity, pid).await?;
-            let response = request.send().await.map_err(transport_error)?;
+            let response = send_completion(request, start).await?;
             let status = response.status();
             let body = read_body(response).await?;
             if status != StatusCode::OK {
