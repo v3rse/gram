@@ -320,7 +320,7 @@ The [Hex spike](hex-correction-spike.md#reproduce) uses `uv` and `gh` to prepare
 Tag-triggered releases run in [`.github/workflows/release.yml`](../.github/workflows/release.yml) (never on pull requests). The workflow builds the Linux x86-64 tarball, signs the `gram-release-v2` platform-bound manifest in the protected `release` GitHub environment using `GRAM_SIGNING_KEY`, writes checksums, and creates a **draft** GitHub Release.
 
 Maintainer manual steps (full guide in [`docs/updates.md`](updates.md#cutting-a-linux-release)):
-1. One-time: generate the Ed25519 key offline, commit only `data/update-public-key`, and store the private key in the `release` environment's `GRAM_SIGNING_KEY` secret.
+1. Use the existing signing key that matches `data/update-public-key`. Follow the [release environment setup](updates.md#one-time-repository-setup-maintainer) if needed.
 2. Push tag `v<version>` on `main` matching `gram version`, approve the `release` environment jobs, and smoke-test the draft release (install, upgrade over a running gram, which the installer restarts, and `gram reset` on a clean Linux machine) before publishing.
 3. For Arch / AUR (`packaging/arch/PKGBUILD`, `pkgname=gram-writing-bin` because Arch's `extra/gram` is an unrelated code editor; confirm the final AUR name before upload), run `updpkgsums`, `makepkg --printsrcinfo > .SRCINFO`, verify `makepkg -si`, and push to AUR. Pacman manages updates (`.package-managed` disables the in-app self-updater; source distro builds can set `GRAM_DISABLE_SELF_UPDATE=1`), and `gram-writing-bin.install` prints the post-install (`systemctl --user enable --now gram.service` and `gram setup`), post-upgrade, and pre-remove (`gram reset`) steps.
 
