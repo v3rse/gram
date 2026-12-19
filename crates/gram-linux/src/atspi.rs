@@ -1139,6 +1139,13 @@ async fn read_text_with_offsets(
 }
 
 pub(crate) async fn text_selection(proxy: &TextProxy<'_>) -> PlatformResult<Option<(i32, i32)>> {
+    if !has_text_selection(proxy).await? {
+        return Ok(None);
+    }
+    proxy.get_selection(0).await.map(Some).map_err(unavailable)
+}
+
+async fn has_text_selection(proxy: &TextProxy<'_>) -> PlatformResult<bool> {
     // The generated proxy spells this member GetNselections. The
     // AT-SPI interface (and GTK) use a capital S.
     match proxy
@@ -1147,8 +1154,8 @@ pub(crate) async fn text_selection(proxy: &TextProxy<'_>) -> PlatformResult<Opti
         .await
         .map_err(unavailable)?
     {
-        0 => Ok(None),
-        1 => proxy.get_selection(0).await.map(Some).map_err(unavailable),
+        0 => Ok(false),
+        1 => Ok(true),
         _ => Err(PlatformError::Unsupported),
     }
 }

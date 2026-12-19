@@ -12,17 +12,20 @@
 //! selection. See `GetSelectionWithText` in Chromium's
 //! `ui/accessibility/platform/ax_platform_node_auralinux.cc`.
 
-use std::ops::Range;
+use std::{future::Future, ops::Range};
 
 use atspi_proxies::text::TextProxy;
 use gram_core::platform::{PlatformError, PlatformResult};
 
-use super::super::{read_range, text_selection};
+use super::super::{has_text_selection, read_range, text_selection};
+use crate::chromium::SelectionRead;
 
 /// What one Chromium text node reports as selected.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Selected {
     Nothing,
+    /// There is a selection, and the caller only asked whether it exists.
+    Present,
     /// Characters within the node, already corrected.
     Range(Range<usize>),
     /// The node has a selection, but Chromium cannot report where it is.
@@ -30,8 +33,26 @@ pub(super) enum Selected {
 }
 
 /// Read what `proxy`, a Chromium text node, has selected.
-pub(super) async fn read(proxy: &TextProxy<'_>) -> PlatformResult<Selected> {
-    let Some((a, b)) = text_selection(proxy).await? else {
+pub(super) async fn read(proxy: &TextProxy<'_>, mode: SelectionRead) -> PlatformResult<Selected> {
+    // After a commit we only need to know whether the selection cleared.
+    if mode == SelectionRead::Collapsed {
+        return Ok(if has_text_selection(proxy).await? {
+            Selected::Present
+        } else {
+            Selected::Nothing
+        });
+    }
+    read_offsets(text_selection(proxy).await?, |range| {
+        read_range(proxy, range)
+    })
+    .await
+}
+
+async fn read_offsets<F: Future<Output = PlatformResult<String>>>(
+    offsets: Option<(i32, i32)>,
+    read_text: impl FnOnce(Range<usize>) -> F,
+) -> PlatformResult<Selected> {
+    let Some((a, b)) = offsets else {
         return Ok(Selected::Nothing);
     };
     let start = usize::try_from(a.min(b)).map_err(|_| PlatformError::Changed)?;
@@ -41,7 +62,7 @@ pub(super) async fn read(proxy: &TextProxy<'_>) -> PlatformResult<Selected> {
     if start == end {
         return Ok(Selected::Unreadable);
     }
-    let prefix = read_range(proxy, 0..end).await?;
+    let prefix = read_text(0..end).await?;
     if prefix.chars().count() != end {
         return Err(PlatformError::Changed);
     }
@@ -62,6 +83,13 @@ fn decode(prefix: &str, reported: Range<usize>) -> Range<usize> {
     start..prefix.encode_utf16().count()
 }
 
+/// A nonempty range gram asked Chromium to select in one node.
+#[derive(Clone)]
+pub(super) struct RequestedSelection {
+    pub(super) block: usize,
+    pub(super) range: Range<usize>,
+}
+
 /// The selection of one node, or `None` when it cannot be placed.
 ///
 /// `requested` is the range gram itself last selected in this node. When Chromium cannot
@@ -71,14 +99,18 @@ fn decode(prefix: &str, reported: Range<usize>) -> Range<usize> {
 pub(super) fn resolve(
     selected: Selected,
     caret: i32,
-    requested: Option<&Range<usize>>,
+    block: usize,
+    requested: Option<&RequestedSelection>,
 ) -> Option<Option<Range<usize>>> {
     match selected {
         Selected::Nothing => Some(None),
+        Selected::Present => None,
         Selected::Range(range) => Some(Some(range)),
         Selected::Unreadable => requested
-            .filter(|range| usize::try_from(caret).ok() == Some(range.end))
-            .map(|range| Some(range.clone())),
+            .filter(|request| {
+                request.block == block && usize::try_from(caret).ok() == Some(request.range.end)
+            })
+            .map(|request| Some(request.range.clone())),
     }
 }
 
@@ -119,6 +151,38 @@ mod tests {
         "",
     ];
 
+    #[tokio::test]
+    async fn a_counted_empty_range_is_unreadable_without_reading_text() {
+        let no_read = |_| async { panic!("no prefix should be read") };
+        assert_eq!(read_offsets(None, no_read).await, Ok(Selected::Nothing));
+        assert_eq!(
+            read_offsets(Some((0, 0)), no_read).await,
+            Ok(Selected::Unreadable)
+        );
+    }
+
+    #[tokio::test]
+    async fn reversed_offsets_after_emoji_use_the_same_prefix_and_range() {
+        assert_eq!(
+            read_offsets(Some((14, 11)), |range| async move {
+                assert_eq!(range, 0..14);
+                Ok(prefix(TEXTS[0], range.end))
+            })
+            .await,
+            Ok(Selected::Range(12..15))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_short_or_long_prefix_is_a_changed_field() {
+        for count in [13, 15] {
+            assert_eq!(
+                read_offsets(Some((11, 14)), |_| async { Ok(prefix(TEXTS[0], count)) }).await,
+                Err(PlatformError::Changed)
+            );
+        }
+    }
+
     #[test]
     fn a_selection_after_an_emoji_is_reported_one_character_early() {
         // "teh" is characters 12..15. Chromium reports 11..14.
@@ -157,20 +221,27 @@ mod tests {
 
     #[test]
     fn an_unreadable_selection_is_gram_s_own_only_when_the_caret_is_at_its_end() {
-        let own = 5..7;
+        let own = RequestedSelection {
+            block: 1,
+            range: 5..7,
+        };
         assert_eq!(
-            resolve(Selected::Unreadable, 7, Some(&own)),
+            resolve(Selected::Unreadable, 7, 1, Some(&own)),
             Some(Some(5..7))
         );
         // The caret moved, gram selected nothing, or the user did: it cannot be placed.
-        assert_eq!(resolve(Selected::Unreadable, 6, Some(&own)), None);
-        assert_eq!(resolve(Selected::Unreadable, -1, Some(&own)), None);
-        assert_eq!(resolve(Selected::Unreadable, 7, None), None);
+        assert_eq!(resolve(Selected::Unreadable, 6, 1, Some(&own)), None);
+        assert_eq!(resolve(Selected::Unreadable, -1, 1, Some(&own)), None);
+        assert_eq!(resolve(Selected::Unreadable, 7, 1, None), None);
+        // Offsets and carets are local. Matching numbers in another block say nothing
+        // about whether that block shows the range gram selected.
+        assert_eq!(resolve(Selected::Unreadable, 7, 0, Some(&own)), None);
+        assert_eq!(resolve(Selected::Present, 7, 1, Some(&own)), None);
         // A readable selection or none is taken as it is.
         assert_eq!(
-            resolve(Selected::Range(1..3), 7, Some(&own)),
+            resolve(Selected::Range(1..3), 7, 1, Some(&own)),
             Some(Some(1..3))
         );
-        assert_eq!(resolve(Selected::Nothing, 7, Some(&own)), Some(None));
+        assert_eq!(resolve(Selected::Nothing, 7, 1, Some(&own)), Some(None));
     }
 }
