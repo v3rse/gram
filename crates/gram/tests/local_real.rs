@@ -50,7 +50,10 @@ async fn real_download() {
     let hashed = Instant::now();
     assert!(assets.verify_model());
     println!("verify_model took {:?}", hashed.elapsed());
-    assert!(assets.verify_runtime());
+    assert!(
+        assets.verify_runtime(),
+        "the staged llama-server runtime does not match its install manifest (files, sizes, digests and symlinks)"
+    );
 }
 
 #[cfg(target_os = "linux")]
