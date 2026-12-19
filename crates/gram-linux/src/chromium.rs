@@ -1,7 +1,7 @@
 //! Chromium and Electron fields.
 //!
-//! Reading goes through AT-SPI like everywhere else, but gram looks at no more than
-//! [`READ_CAP`] bytes. That is what Chromium's input method side sees, and it is
+//! Gram reads the correction window through AT-SPI and limits it to [`READ_CAP`] bytes.
+//! That is what Chromium's input method side sees, and it is
 //! the limit the spec sets. Writing cannot use AT-SPI: Chromium's fields have no
 //! `EditableText`. gram selects the range through AT-SPI and asks the fcitx5
 //! add-on to commit the new text. Each Correction has its own edit. gram can
@@ -53,11 +53,20 @@ impl Route {
     }
 }
 
+/// Whether a guard needs the exact selection or is waiting for it to clear.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SelectionRead {
+    Exact,
+    Collapsed,
+}
+
 /// What the replace steps need from a field.
 pub(crate) trait CommitField {
     async fn verify_focus(&self) -> PlatformResult<()>;
-    /// `None` while the selection cannot be placed in the field's text.
-    async fn position(&self) -> PlatformResult<Option<FieldPosition>>;
+    /// `None` while the selection cannot be placed, or is still present in `Collapsed` mode.
+    async fn position(&self, selection: SelectionRead) -> PlatformResult<Option<FieldPosition>>;
+    /// Discard the selection gram requested for the edit that just settled.
+    fn clear_requested_selection(&self);
     async fn read_range(&self, range: Range<usize>) -> PlatformResult<String>;
     async fn select(&self, range: Range<usize>) -> PlatformResult<()>;
     async fn begin_write(&self) -> PlatformResult<u64>;
@@ -373,20 +382,20 @@ impl SnapshotGuard<'_> {
         field: &impl CommitField,
         expected: &str,
     ) -> PlatformResult<FieldPosition> {
-        self.look(field, expected)
+        self.look(field, expected, SelectionRead::Exact)
             .await?
             .ok_or(PlatformError::Changed)
     }
 
-    /// Like [`check`](Self::check), but `None` while the selection cannot be placed, for
-    /// waiting on a selection gram itself is moving.
+    /// Like [`check`](Self::check), but lets the caller retry if the position is unavailable.
     async fn look(
         self,
         field: &impl CommitField,
         expected: &str,
+        selection: SelectionRead,
     ) -> PlatformResult<Option<FieldPosition>> {
         field.verify_focus().await?;
-        let Some(state) = field.position().await? else {
+        let Some(state) = field.position(selection).await? else {
             return Ok(None);
         };
         let end = self
@@ -467,10 +476,20 @@ impl SnapshotGuard<'_> {
     ) -> PlatformResult<Instant> {
         let deadline = Instant::now() + SETTLE_BUDGET;
         let mut wait = Settle::until(deadline);
+        let mut pending_revision = None;
         while wait.look_again().await {
-            field.write_revision(request.token).await?;
+            let revision = field.write_revision(request.token).await?;
+            // The add-on needs new surrounding text before it can commit. Keep checking
+            // focus, but only read the exact range when we can try the write.
+            if revision < request.min_revision || pending_revision == Some(revision) {
+                field.verify_focus().await?;
+                continue;
+            }
             // The selection gram just set can show in only part of the field at first.
-            let Some(state) = self.look(field, request.expected).await? else {
+            let Some(state) = self
+                .look(field, request.expected, SelectionRead::Exact)
+                .await?
+            else {
                 continue;
             };
             if state.count != before.count {
@@ -482,7 +501,7 @@ impl SnapshotGuard<'_> {
                         *in_doubt = true;
                         return Ok(deadline);
                     }
-                    Delivery::Pending => {}
+                    Delivery::Pending => pending_revision = Some(revision),
                     Delivery::Unknown(error) => {
                         *in_doubt = true;
                         return Err(error);
@@ -515,8 +534,11 @@ impl SnapshotGuard<'_> {
         let mut wait = Settle::until(deadline);
         while wait.look_again().await {
             field.write_revision(token).await?;
-            match self.check(field, expected).await {
-                Ok(state) if state.count == count && state.range() == range => return Ok(state),
+            match self.look(field, expected, SelectionRead::Collapsed).await {
+                Ok(Some(state)) if state.count == count && state.range() == range => {
+                    field.clear_requested_selection();
+                    return Ok(state);
+                }
                 Ok(_) | Err(PlatformError::Changed) => {}
                 Err(error) => return Err(error),
             }
@@ -672,7 +694,7 @@ mod tests {
     }
 
     async fn fake_snapshot(fake: &Fake) -> TextSnapshot {
-        let position = fake.position().await.unwrap().unwrap();
+        let position = fake.position(SelectionRead::Exact).await.unwrap().unwrap();
         capped(&fake.text(), position.caret, position.selection).await
     }
 
@@ -837,6 +859,14 @@ mod tests {
         caret_only_reads: usize,
         /// After each select, the reads show this caret with gram's selection.
         caret_after_select: Option<usize>,
+        reads_after_commit: usize,
+        position_reads: usize,
+        revision: u64,
+        revision_reads: usize,
+        surrounding_delay: usize,
+        selection_on_revision: Option<Range<usize>>,
+        selection_on_position: Option<(usize, Range<usize>)>,
+        requested: Option<Range<usize>>,
     }
 
     impl Fake {
@@ -866,6 +896,14 @@ mod tests {
                     caret_shows_first: 0,
                     caret_only_reads: 0,
                     caret_after_select: None,
+                    reads_after_commit: 0,
+                    position_reads: 0,
+                    revision: 2,
+                    revision_reads: 0,
+                    surrounding_delay: 0,
+                    selection_on_revision: None,
+                    selection_on_position: None,
+                    requested: None,
                 }),
             }
         }
@@ -901,12 +939,20 @@ mod tests {
             }
         }
 
-        async fn position(&self) -> PlatformResult<Option<FieldPosition>> {
+        async fn position(&self, mode: SelectionRead) -> PlatformResult<Option<FieldPosition>> {
             let takes = self.state.lock().unwrap().position_takes;
             if !takes.is_zero() {
                 tokio::time::sleep(takes).await;
             }
             let mut state = self.state.lock().unwrap();
+            state.position_reads += 1;
+            if state
+                .selection_on_position
+                .as_ref()
+                .is_some_and(|(read, _)| *read == state.position_reads)
+            {
+                state.selection = state.selection_on_position.take().map(|(_, range)| range);
+            }
             if state.unplaced_reads > 0 {
                 state.unplaced_reads -= 1;
                 return Ok(None);
@@ -931,6 +977,9 @@ mod tests {
             } else {
                 state.selection.clone()
             };
+            if mode == SelectionRead::Collapsed && selection.is_some() {
+                return Ok(None);
+            }
             Ok(Some(FieldPosition {
                 count: state.text.chars().count(),
                 caret: state.caret,
@@ -938,8 +987,15 @@ mod tests {
             }))
         }
 
+        fn clear_requested_selection(&self) {
+            self.state.lock().unwrap().requested = None;
+        }
+
         async fn read_range(&self, range: Range<usize>) -> PlatformResult<String> {
-            let state = self.state.lock().unwrap();
+            let mut state = self.state.lock().unwrap();
+            if state.writes != 0 {
+                state.reads_after_commit += 1;
+            }
             Ok(state.text
                 [byte_offset(&state.text, range.start)..byte_offset(&state.text, range.end)]
                 .into())
@@ -952,6 +1008,8 @@ mod tests {
                 .push(format!("select {}..{}", range.start, range.end));
             state.caret = state.caret_after_select.unwrap_or(range.end);
             state.selection = (!range.is_empty()).then_some(range);
+            state.requested = state.selection.clone();
+            state.revision += 1;
             state.caret_only_reads = state.caret_shows_first;
             if state.unfocus_on_select_after == Some(state.writes) {
                 state.focused = false;
@@ -972,15 +1030,25 @@ mod tests {
 
         async fn write_revision(&self, _token: u64) -> PlatformResult<u64> {
             self.verify_focus().await?;
-            let state = self.state.lock().unwrap();
+            let mut state = self.state.lock().unwrap();
             if state.interrupt_after == Some(state.writes) {
                 return Err(PlatformError::Changed);
             }
-            Ok(2)
+            state.revision_reads += 1;
+            if state.surrounding_delay != 0 && state.revision_reads - 1 == state.surrounding_delay {
+                state.revision += 1;
+                if let Some(selection) = state.selection_on_revision.take() {
+                    state.selection = Some(selection);
+                }
+            }
+            Ok(state.revision)
         }
 
         async fn try_commit(&self, request: &CommitRequest<'_>) -> PlatformResult<Delivery> {
             let mut state = self.state.lock().unwrap();
+            if state.revision_reads <= state.surrounding_delay {
+                return Ok(Delivery::Pending);
+            }
             let from = byte_offset(&state.text, request.range.start);
             let to = byte_offset(&state.text, request.range.end);
             let removed = &state.text[from..to];
@@ -1062,7 +1130,11 @@ mod tests {
         // The Fix snapshot: only the break between paragraphs is selected, then it
         // collapses to a caret.
         fake.state.lock().unwrap().unplaced_reads = 1;
-        let read = snapshot(|| fake.position(), |range| fake.read_range(range)).await;
+        let read = snapshot(
+            || fake.position(SelectionRead::Exact),
+            |range| fake.read_range(range),
+        )
+        .await;
         assert_eq!(read.err(), Some(PlatformError::Changed));
 
         // The last look before writing is a first read too.
@@ -1289,7 +1361,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_commit_whose_selection_collapses_late_is_waited_for() {
-        let fake = Fake::new("teh dog and recieve it", 22);
+        let fake = Fake::new("teh dog and recieve it", 17);
         fake.state.lock().unwrap().clear_selection_after_reads = 2;
         let expected = fake_snapshot(&fake).await;
 
@@ -1306,6 +1378,7 @@ mod tests {
             Ok(ReplaceOutcome::complete(2)),
         );
         assert_eq!(fake.text(), "The dog and receive it");
+        assert_eq!(fake.state.lock().unwrap().requested, None);
     }
 
     #[tokio::test]
@@ -1492,6 +1565,130 @@ mod tests {
             replace_one(&fake, &expected, 0..3, "the").await,
             unconfirmed
         );
+    }
+
+    #[tokio::test]
+    async fn settling_does_not_read_text_while_a_selection_remains() {
+        let fake = Fake::new("teh dog", 3);
+        let expected = fake_snapshot(&fake).await;
+        fake.state.lock().unwrap().clear_selection_after_reads = 3;
+
+        assert_eq!(
+            replace_one(&fake, &expected, 0..3, "the").await,
+            Ok(ReplaceOutcome::complete(1))
+        );
+        assert_eq!(fake.text(), "the dog");
+        let state = fake.state.lock().unwrap();
+        assert_eq!(state.reads_after_commit, 1);
+        assert_eq!(state.requested, None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_pending_commit_rechecks_the_range_only_when_surrounding_text_advances() {
+        for (delay, min_revision, change, sent, reads) in [
+            (24, 2, None, true, 2),
+            (24, 3, None, true, 1),
+            (4, 2, Some(0..3), false, 2),
+            (usize::MAX, 2, None, false, 1),
+            (usize::MAX, 3, None, false, 0),
+        ] {
+            let fake = Fake::new("teh dog", 3);
+            {
+                let mut state = fake.state.lock().unwrap();
+                state.selection = Some(1..3);
+                state.surrounding_delay = delay;
+                state.selection_on_revision = change;
+            }
+            let guard = SnapshotGuard {
+                start: 0,
+                truncated: false,
+                guard: ReplaceGuard::Snapshot,
+                selection: None,
+            };
+            let picked = FieldPosition {
+                count: 7,
+                caret: 3,
+                selection: Some(1..3),
+            };
+            let request = CommitRequest {
+                token: 1,
+                min_revision,
+                count: 7,
+                start: 0,
+                range: 1..3,
+                expected: "teh dog",
+                replacement: "he",
+            };
+            let mut in_doubt = false;
+            let result = guard
+                .commit(&fake, &picked, &picked, &request, &mut in_doubt)
+                .await;
+
+            assert_eq!(result.is_ok(), sent);
+            assert_eq!(in_doubt, sent);
+            assert_eq!(fake.text(), if sent { "the dog" } else { "teh dog" });
+            let state = fake.state.lock().unwrap();
+            if sent {
+                assert_eq!(state.revision_reads, 25);
+            }
+            assert_eq!(state.position_reads, reads);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn accessibility_can_move_the_selection_without_a_new_surrounding_revision() {
+        let guard = SnapshotGuard {
+            start: 0,
+            truncated: false,
+            guard: ReplaceGuard::Snapshot,
+            selection: None,
+        };
+        let request = CommitRequest {
+            token: 1,
+            min_revision: 2,
+            count: 7,
+            start: 0,
+            range: 1..3,
+            expected: "teh dog",
+            replacement: "he",
+        };
+        let before = FieldPosition {
+            count: 7,
+            caret: 3,
+            selection: Some(0..3),
+        };
+        let picked = FieldPosition {
+            selection: Some(1..3),
+            ..before
+        };
+        for (next, sent) in [(Some(1..3), true), (Some(0..8), false), (None, false)] {
+            let fake = Fake::new("teh dog", 3);
+            let changes = next.is_some();
+            {
+                let mut state = fake.state.lock().unwrap();
+                state.selection = before.selection.clone();
+                state.selection_on_position = next.map(|range| (3, range));
+            }
+            let start = Instant::now();
+            let mut in_doubt = false;
+            let result = guard
+                .commit(&fake, &before, &picked, &request, &mut in_doubt)
+                .await;
+
+            assert_eq!(
+                result.map(|_| ()),
+                sent.then_some(()).ok_or(PlatformError::Changed)
+            );
+            assert_eq!(in_doubt, sent);
+            assert_eq!(fake.text(), if sent { "the dog" } else { "teh dog" });
+            let state = fake.state.lock().unwrap();
+            assert_eq!(state.revision, request.min_revision);
+            if changes {
+                assert_eq!(state.position_reads, 3);
+            } else {
+                assert_eq!(start.elapsed(), SETTLE_BUDGET);
+            }
+        }
     }
 
     #[tokio::test]

@@ -25,6 +25,9 @@
 #   * Fix and undo cover multiple paragraphs with a caret or a selection across blocks
 #   * Fix and undo work after emoji and other characters outside the Basic Multilingual
 #     Plane, in one paragraph and across paragraphs
+#   * a user selection after an emoji limits Fix to the selected word in either direction
+#   * Fix refuses a user selection when Chromium cannot report its offsets
+#   * a selection across an empty paragraph limits Fix to the selected text in both directions
 #   * gram's undo restores all of three paragraphs with the caret in the first, and every
 #     Correction in a field of 300 paragraphs, in the same page used for manual acceptance
 #   * Fix and undo work with a caret or a selection within a paragraph beside a list
@@ -158,9 +161,12 @@ cat >"$scratch/page.html" <<'HTML'
   ><p>I can recieve it. teh first <code>cargo check</code> and recieve it.</p
   ><p>teh dog and recieve it <a href="https://example.test/">here</a>.</p></div>
 <div id="emoji" contenteditable="true" role="textbox">I love it 😂😂😂 teh 👩‍💻 dog 🇩🇪 and recieve it</div>
+<textarea id="emoji-selection" rows="4" cols="60"></textarea>
 <div id="emojiblocks" contenteditable="true" role="textbox" aria-multiline="true"
   ><p>I love it 😀 teh end 👋🏽 and recieve it.</p
   ><p>teh dog and recieve it.</p></div>
+<div id="emptyblocks" contenteditable="true" role="textbox" aria-multiline="true"
+  ><p>I can recieve it.</p><p><br></p><p>teh dog and recieve it.</p></div>
 <div id="bigdom" style="display:none"><div id="msgs"></div><div id="biged" contenteditable="true" role="textbox" aria-multiline="true"><p dir="ltr"><span>teh dog and recieve it</span></p></div></div>
 <script>
   const [which = 'short', selection] = (location.hash.slice(1) || 'short').split(':');
@@ -185,7 +191,7 @@ cat >"$scratch/page.html" <<'HTML'
     const v = field.value ?? field.textContent;
     if (which === 'long') {
       document.title = 'near=' + v.slice(3500, 3515) + '|far=' + v.slice(-15) + '|len=' + v.length;
-    } else if (which === 'blocks' || which === 'emojiblocks') {
+    } else if (which === 'blocks' || which === 'emojiblocks' || which === 'emptyblocks') {
       const ps = [...field.querySelectorAll('p')].map(p => p.textContent);
       const code = field.querySelector('code')?.textContent ?? '';
       const link = field.querySelector('a')?.getAttribute('href') ?? '';
@@ -201,11 +207,24 @@ cat >"$scratch/page.html" <<'HTML'
   function positionCaret() {
     if (which === 'long') {
       field.setSelectionRange(3508, 3508);
+    } else if (which === 'emoji-selection') {
+      const start = field.value.indexOf('teh');
+      field.setSelectionRange(start + Number(selection === 'unreadable'), start + 3,
+        selection === 'reverse' ? 'backward' : 'forward');
     } else if (which === 'rich' || which === 'emoji') {
       getSelection().collapse(field, field.childNodes.length);
     } else if (which === 'emojiblocks') {
       const last = field.querySelectorAll('p')[1];
       getSelection().collapse(last.firstChild, last.firstChild.length);
+    } else if (which === 'emptyblocks') {
+      const [first, , last] = field.querySelectorAll('p');
+      const start = first.firstChild.data.indexOf('recieve');
+      const end = last.firstChild.data.indexOf(' and');
+      if (selection === 'reverse') {
+        getSelection().setBaseAndExtent(last.firstChild, end, first.firstChild, start);
+      } else {
+        getSelection().setBaseAndExtent(first.firstChild, start, last.firstChild, end);
+      }
     } else if (which === 'blocks') {
       const [first, second] = field.querySelectorAll('p');
       if (selection === 'across') {
@@ -227,6 +246,10 @@ cat >"$scratch/page.html" <<'HTML'
   }
   if (which === 'long') {
     field.value = filler + 'teh dog ' + filler + 'and recieve it';
+  } else if (which === 'emoji-selection') {
+    field.value = selection === 'unreadable'
+      ? '😀😀😀 teh dog and recieve it'
+      : 'I love it 😀 teh dog and recieve it';
   }
   field.addEventListener('input', report);
   field.addEventListener('keydown', (event) => {
@@ -583,6 +606,51 @@ check_emoji_blocks() {
     pass "$kind: Fix and gram undo worked across paragraphs when one has emoji."
 }
 
+check_emoji_selection() {
+    local kind=$1 direction=$2
+    local before='T:I love it 😀 teh dog and recieve it'
+    local after='T:I love it 😀 the dog and recieve it'
+    launch_page "$kind" "emoji-selection:$direction"
+    wait_for_title "$before"
+    fix
+    rg -q '1 fixed' "$scratch/reply" || fail "$kind: expected one Fix inside the $direction selection."
+    wait_for_title "$after"
+    gram_undo "$kind: $direction emoji selection" 1
+    wait_for_title "$before"
+    pass "$kind: Fix and gram undo respected the $direction selection after an emoji."
+}
+
+check_unreadable_selection() {
+    local kind=$1 status=0 commits
+    local before='T:😀😀😀 teh dog and recieve it'
+    launch_page "$kind" emoji-selection:unreadable
+    wait_for_title "$before"
+    commits=$(rg -c 'member=GuardedCommit' "$scratch/addon-bus" || true)
+    "$gram" trigger fix >"$scratch/reply" 2>&1 || status=$?
+    ((status != 0)) && rg -q 'Text changed' "$scratch/reply" ||
+        fail "$kind: unexpected reply for an unreadable user selection."
+    [[ $(window_title) == "$before" ]] ||
+        fail "$kind: Fix changed the field with an unreadable selection."
+    [[ $(rg -c 'member=GuardedCommit' "$scratch/addon-bus" || true) == "$commits" ]] ||
+        fail "$kind: Fix sent an edit with an unreadable selection."
+    pass "$kind: Fix refused an unreadable user selection without sending an edit."
+}
+
+check_empty_middle_paragraph() {
+    local kind=$1 direction=$2
+    local before='T:I can recieve it.||teh dog and recieve it.'
+    local after='T:I can receive it.||The dog and recieve it.'
+    launch_page "$kind" "emptyblocks:$direction"
+    wait_for_title "$before"
+    fix
+    rg -q '2 fixed' "$scratch/reply" ||
+        fail "$kind: expected two Corrections across the empty paragraph."
+    wait_for_title "$after"
+    gram_undo "$kind: $direction selection across an empty paragraph" 2
+    wait_for_title "$before"
+    pass "$kind: Fix and gram undo respected the $direction selection across an empty paragraph."
+}
+
 # The caret sits in the first paragraph, so gram's undo moves its selection from one
 # paragraph to the next for every Correction it takes back.
 check_three() {
@@ -675,6 +743,11 @@ run_kind() {
     check_late_break "$1"
     check_emoji "$1"
     check_emoji_blocks "$1"
+    check_emoji_selection "$1" forward
+    check_emoji_selection "$1" reverse
+    check_unreadable_selection "$1"
+    check_empty_middle_paragraph "$1" forward
+    check_empty_middle_paragraph "$1" reverse
     check_three "$1"
     check_lines "$1" 1
     if [[ $1 == chromium ]]; then

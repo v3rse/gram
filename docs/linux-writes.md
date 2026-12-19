@@ -100,7 +100,11 @@ between paragraphs sends no edit.
 
 Chromium reports a selection's offsets wrongly after a character outside the
 Basic Multilingual Plane, such as an emoji. `chromium_field::selection` corrects
-them from the text before the selection. See the limits in
+them from a fresh read of the text before the reported selection end. That
+read grows with the selection offset and can exceed the 4000-byte correction
+window. The write guard skips it while the add-on waits for new surrounding
+text and while a sent edit still has a selection. Once the edit settles, gram
+discards the range it requested for that edit. See the limits in
 [chromium-electron.md](chromium-electron.md#limits).
 
 ## Live check

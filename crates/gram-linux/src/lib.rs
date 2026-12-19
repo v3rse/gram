@@ -589,8 +589,15 @@ impl CommitField for Committed<'_> {
         self.field.verify_structure().await
     }
 
-    async fn position(&self) -> PlatformResult<Option<FieldPosition>> {
-        self.field.position().await
+    async fn position(
+        &self,
+        selection: chromium::SelectionRead,
+    ) -> PlatformResult<Option<FieldPosition>> {
+        self.field.position(selection).await
+    }
+
+    fn clear_requested_selection(&self) {
+        self.field.clear_requested_selection();
     }
 
     async fn read_range(&self, range: Range<usize>) -> PlatformResult<String> {
