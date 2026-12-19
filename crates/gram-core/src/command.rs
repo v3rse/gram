@@ -1166,6 +1166,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                             field_hidden,
                         }) if flow.trigger == Trigger::Review => {
                             flow.field_hidden = field_hidden;
+                            let placement = placement.map(SurfacePlacement::for_card);
                             flow.placement = placement;
                             flow.field = Some(field.clone());
                             let Some((placement, rect)) = placement
@@ -1226,6 +1227,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                             field_hidden,
                         }) if flow.trigger == Trigger::Rewrite => {
                             flow.field_hidden = field_hidden;
+                            let placement = placement.map(SurfacePlacement::for_card);
                             flow.placement = placement;
                             flow.field = Some(field.clone());
                             if let Some(rect) =

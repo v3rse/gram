@@ -6,7 +6,7 @@ Start it with the Review shortcut (`Super+Shift+.` by default, see [config.md](c
 
 ## What the user sees
 
-* The card header reads "Review · i/N", with the status orb on the card's corner.
+* The card header reads "Review · i/N", with the status orb on the card's corner when there is room. Near the left edge, gram can hide the orb to fit the card.
 * The card shows `from → to`, a line of context, one dot per step, and clickable **Accept**, **Skip**, and **Close** buttons, each with its shortcut beside or under its label. The dots are green for accepted, dim for skipped and warm for the current step.
 * Review needs the card. If the field has no room for it, or gram cannot place the field, Review shows "No room for the Review card" and the keys stay with the app.
 

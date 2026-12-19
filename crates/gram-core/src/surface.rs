@@ -271,14 +271,14 @@ const CARD_PADDING: f64 = 8.0;
 const CARD_GAP: f64 = 4.0;
 /// Review's card: the from → to line, a line of context, the progress dots and the action buttons.
 pub const REVIEW_CARD_HEIGHT: f64 = 126.0;
-const REVIEW_CARD_MIN_WIDTH: f64 = 188.0;
+const INTERACTIVE_CARD_MIN_WIDTH: f64 = 188.0;
 
 /// Surface bounds in the same logical screen coordinates as the field.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SurfacePlacement {
     pub work_area: ScreenRect,
     /// The pixelated status orb's square, shown while busy or attached to a card or result
-    /// capsule. `None` when the field is too narrow to hold one without overlapping its text.
+    /// capsule. `None` when the field is too narrow or a card needs the orb reserve.
     pub orb: Option<ScreenRect>,
     pub capsule: ScreenRect,
     /// Where a card may open, from the capsule's side of the field.
@@ -314,7 +314,7 @@ impl CardSlot {
     pub(crate) fn review_rect(self) -> Option<ScreenRect> {
         let width = CARD_MAX_WIDTH.min(self.right - self.left);
         let room = (self.limit_y - self.from_y).abs() - CARD_GAP;
-        if width < REVIEW_CARD_MIN_WIDTH || room < REVIEW_CARD_HEIGHT {
+        if width < INTERACTIVE_CARD_MIN_WIDTH || room < REVIEW_CARD_HEIGHT {
             return None;
         }
         let y = if self.above {
@@ -333,7 +333,7 @@ impl CardSlot {
     pub(crate) fn rewrite_rect(self) -> Option<ScreenRect> {
         let width = CARD_MAX_WIDTH.min(self.right - self.left);
         let height = (self.limit_y - self.from_y).abs() - CARD_GAP;
-        if width < 188.0 || height < crate::rewrite::MIN_CARD_HEIGHT {
+        if width < INTERACTIVE_CARD_MIN_WIDTH || height < crate::rewrite::MIN_CARD_HEIGHT {
             return None;
         }
         let y = if self.above {
@@ -388,12 +388,21 @@ impl CardSlot {
 }
 
 impl SurfacePlacement {
+    /// Omit the orb when its reserve alone would make a usable card too narrow.
+    pub(crate) fn for_card(mut self) -> Self {
+        let width = self.card_slot.right - self.card_slot.left;
+        if (INTERACTIVE_CARD_MIN_WIDTH..INTERACTIVE_CARD_MIN_WIDTH + ORB_RESERVE).contains(&width) {
+            self.orb = None;
+        }
+        self
+    }
+
     /// Place Review's card with `ORB_RESERVE` on the right when an orb is attached: shift left
     /// first while staying inside `card_slot.left`, then narrow only past `left`.
     pub fn review_rect(self) -> Option<ScreenRect> {
         let rect = self.card_slot.review_rect()?;
         if self.orb.is_some() {
-            fit_orb_card(self.card_slot, rect, REVIEW_CARD_MIN_WIDTH)
+            fit_orb_card(self.card_slot, rect, INTERACTIVE_CARD_MIN_WIDTH)
         } else {
             Some(rect)
         }
@@ -404,7 +413,7 @@ impl SurfacePlacement {
     pub fn rewrite_rect(self) -> Option<ScreenRect> {
         let rect = self.card_slot.rewrite_rect()?;
         if self.orb.is_some() {
-            fit_orb_card(self.card_slot, rect, 188.0)
+            fit_orb_card(self.card_slot, rect, INTERACTIVE_CARD_MIN_WIDTH)
         } else {
             Some(rect)
         }
@@ -569,7 +578,7 @@ impl SurfacePlacement {
         placed.card_slot.right = placed
             .card_slot
             .right
-            .max((usable.x + REVIEW_CARD_MIN_WIDTH + ORB_RESERVE).min(usable.right()));
+            .max((usable.x + INTERACTIVE_CARD_MIN_WIDTH + ORB_RESERVE).min(usable.right()));
         Some(placed)
     }
 
@@ -779,7 +788,7 @@ mod tests {
     }
 
     #[test]
-    fn narrow_work_area_narrows_orb_cards_only_when_no_shift_room_and_drops_when_too_narrow() {
+    fn narrow_work_area_preserves_card_width_and_omits_orb_when_needed() {
         // 210 px work area has no room to shift left, so the 210 px card narrows to 196 (>= 188).
         let snug = rect(0.0, 0.0, 210.0, 400.0);
         let field_snug = rect(0.0, 100.0, 210.0, 34.0);
@@ -789,12 +798,12 @@ mod tests {
         assert_eq!(review.width, 210.0 - ORB_RESERVE);
         assert_eq!(review.right() + ORB_RESERVE, snug.right());
 
-        // 200 px leaves only 186 px after ORB_RESERVE (< REVIEW_CARD_MIN_WIDTH 188), so no card opens.
+        // At 200 px the card fits without its orb reserve.
         let tiny = rect(0.0, 0.0, 200.0, 400.0);
         let field_tiny = rect(0.0, 100.0, 200.0, 34.0);
         let placed_tiny = SurfacePlacement::for_field(geom(field_tiny, tiny, tiny)).unwrap();
-        assert_eq!(placed_tiny.review_rect(), None);
-        assert_eq!(placed_tiny.rewrite_rect(), None);
+        assert!(placed_tiny.for_card().review_rect().is_some());
+        assert!(placed_tiny.for_card().rewrite_rect().is_some());
 
         // Capsule with attached orb clamps width to `tiny.width - ORB_RESERVE` so orb + halo fit.
         let wide_applied = placed_tiny.with_orb_capsule_width(300.0);
@@ -802,6 +811,49 @@ mod tests {
         assert_eq!(wide_applied.capsule.x, 0.0);
         assert_eq!(wide_applied.capsule.width, tiny.width - ORB_RESERVE);
         assert_eq!(orb.right() + ORB_HALO, tiny.right());
+    }
+
+    #[test]
+    fn card_reserve_fallback_covers_edges_and_narrow_fields() {
+        let area = rect(0.0, 0.0, 900.0, 600.0);
+        for y in [100.0, 470.0] {
+            for right in 180..=210 {
+                for width in [24.0, 120.0] {
+                    let field = rect(right as f64 - width, y, width, 24.0);
+                    let original = SurfacePlacement::for_field(geom(field, area, area)).unwrap();
+                    let placed = original.for_card();
+                    for (before, after) in [
+                        (original.review_rect(), placed.review_rect()),
+                        (original.rewrite_rect(), placed.rewrite_rect()),
+                    ] {
+                        assert_eq!(
+                            after.is_some(),
+                            right >= 188,
+                            "right={right}, width={width}"
+                        );
+                        if before.is_some() {
+                            assert_eq!(before, after);
+                            assert_eq!(original, placed);
+                        }
+                        if let Some(card) = after {
+                            assert!(
+                                card.width >= INTERACTIVE_CARD_MIN_WIDTH
+                                    && card.x >= area.x
+                                    && card.right() <= area.right()
+                            );
+                            assert!(card.bottom() <= field.y || card.y >= field.bottom());
+                        }
+                    }
+                    if original.orb.is_some()
+                        && original.review_rect().is_none()
+                        && original.card_slot.review_rect().is_some()
+                    {
+                        assert!(placed.orb.is_none());
+                        assert!(placed.review_rect().is_some() && placed.rewrite_rect().is_some());
+                    }
+                }
+            }
+        }
     }
 
     #[test]

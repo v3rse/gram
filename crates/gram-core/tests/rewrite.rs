@@ -43,6 +43,34 @@ impl Rewriter for SelectedPassage {
 }
 
 #[test]
+fn narrow_card_opens_without_orb_through_command() {
+    let mut field = placed("This is really long!");
+    field.selection = Some(8..19);
+    let bounds = ScreenRect {
+        x: 0.0,
+        y: 100.0,
+        width: 200.0,
+        height: 24.0,
+    };
+    let geometry = field.geometry.as_mut().unwrap();
+    geometry.bounds = Some(bounds);
+    geometry.visible_bounds = Some(bounds);
+    let adapter = FakePlatformAdapter::new(field);
+    let clock = FakeClock::default();
+    let mut core = Core::new(adapter, FakeCorrector::scripted(clock.clone(), []), clock)
+        .with_rewriter(SelectedPassage);
+    let (send, receive) = mpsc::unbounded();
+    let surfaces = Mutex::new(Vec::new());
+    let mut run = pin!(core.run(receive, |state| surfaces.lock().unwrap().push(state)));
+    send.unbounded_send(Command::Trigger(Trigger::Rewrite))
+        .unwrap();
+    assert!(run.as_mut().now_or_never().is_none());
+    assert!(surfaces.lock().unwrap().iter().any(
+        |state| matches!(state, SurfaceState::Rewrite { placement, .. } if placement.orb.is_none())
+    ));
+}
+
+#[test]
 fn previews_each_chunk_then_replaces_only_the_selection_and_can_undo() {
     let mut field = placed("This is really long!");
     field.selection = Some(8..19);

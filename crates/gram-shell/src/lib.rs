@@ -812,6 +812,9 @@ fn review_card_rect(placement: SurfacePlacement, raw: ScreenRect) -> ScreenRect 
 }
 
 fn rewrite_card_rect(placement: SurfacePlacement, raw: ScreenRect) -> ScreenRect {
+    if placement.orb.is_none() {
+        return raw;
+    }
     if placement.card_slot.above {
         let height = (placement.capsule.bottom() - raw.y).max(raw.height);
         ScreenRect { height, ..raw }
@@ -3030,6 +3033,28 @@ mod tests {
         assert_eq!((x, y, width, height), (112.0, 115.0, 96.0, 24.0));
         assert_eq!(layout.capsule, rect(0.0, 1.25, 96.0, 22.0));
         assert_eq!(layout.orb, Some(rect(59.5, 0.25, 20.0, 20.0)));
+    }
+
+    #[test]
+    fn rewrite_without_orb_keeps_capsule_outside_tone_row() {
+        for above in [false, true] {
+            let placement = SurfacePlacement {
+                work_area: rect(0.0, 0.0, 900.0, 600.0),
+                orb: None,
+                capsule: rect(100.0, if above { 300.0 } else { 100.0 }, 96.0, 22.0),
+                card_slot: CardSlot {
+                    right: 200.0,
+                    left: 0.0,
+                    above,
+                    from_y: if above { 300.0 } else { 122.0 },
+                    limit_y: if above { 0.0 } else { 600.0 },
+                },
+            };
+            let raw = placement.rewrite_rect().unwrap();
+            let card = rewrite_card_rect(placement, raw);
+            assert_eq!(card, raw);
+            assert!(card.bottom() <= placement.capsule.y || card.y >= placement.capsule.bottom());
+        }
     }
 
     #[test]
