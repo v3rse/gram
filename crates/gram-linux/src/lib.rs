@@ -432,7 +432,13 @@ impl PlatformAdapter for LinuxPlatform {
         } else {
             None
         };
-        let placement = geometry::placement(geometry, view.corrected_bounds, qt, pointer);
+        let placement = geometry::placement(geometry, view.corrected_bounds, qt, pointer).map(
+            |mut placement| {
+                // focus and verify_focus only allow the shortcut practice field in Settings.
+                placement.inline_applied = target.window.pid == std::process::id();
+                placement
+            },
+        );
         self.verify_focus(&target).await?;
         Ok((geometry, placement))
     }

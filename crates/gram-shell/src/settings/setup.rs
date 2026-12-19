@@ -561,6 +561,7 @@ fn status_badge(step: &StepReport, p: Palette) -> El {
         (StepState::NeedsFix { .. }, MAC_ACCESSIBILITY) => ("Access off", p.warning, p.warning_bg),
         (StepState::NeedsFix { .. }, _) => ("Needs setup", p.warning, p.warning_bg),
         (StepState::Manual { .. }, _) => ("Manual step", p.warning, p.warning_bg),
+        (StepState::Blocked { .. }, "try-it") => ("Setup incomplete", p.warning, p.warning_bg),
         (StepState::Blocked { .. }, _) => ("Waiting", p.muted, p.selected),
     };
     let badge = row()
@@ -702,8 +703,9 @@ fn practice_box(model: &Model, p: Palette) -> El {
                 .justify_between()
                 .gap(12.0)
                 .child(if is_fixed {
-                    text("✓ Fixed! gram is working.")
+                    text("✓ Sample fixed.")
                         .key("practice-fixed")
+                        .role("status")
                         .font(DESCRIPTION)
                         .color(p.success)
                 } else if model.practice.text == gram_core::PRACTICE_TEXT {
@@ -793,10 +795,7 @@ fn friendly_summary(step: &StepReport, shortcuts: &[String; 3]) -> String {
             "Test gram right here before closing setup.".into()
         }
         (StepState::Blocked { waiting_on }, "try-it") => {
-            format!(
-                "Finish {} first, then test {fix} in the practice box below.",
-                friendly_step_name(waiting_on)
-            )
+            format!("Finish {} to complete setup.", friendly_step_name(waiting_on))
         }
         (StepState::Blocked { waiting_on }, _) => {
             format!("Finish {} first, then this step will check automatically.", friendly_step_name(waiting_on))

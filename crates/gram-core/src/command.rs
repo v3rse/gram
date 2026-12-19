@@ -888,7 +888,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                     match always_on.moved(followed, &self.platform, &self.clock) {
                         Some(MoveOutcome::Redraw(shown)) => emit(SurfaceState::ToFix {
                             count: shown.count,
-                            hotkey: shown.hotkey,
+                            hotkey: shown.hotkey.clone(),
                             shown_at: self.clock.now(),
                             placement: shown.placement,
                         }),

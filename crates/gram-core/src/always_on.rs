@@ -66,8 +66,8 @@ pub(crate) enum AlwaysOnEvent {
     Moved(Followed),
 }
 
-pub(crate) enum MoveOutcome {
-    Redraw(Shown),
+pub(crate) enum MoveOutcome<'a> {
+    Redraw(&'a Shown),
     Hide,
 }
 
@@ -230,7 +230,7 @@ impl<'a> AlwaysOn<'a> {
         followed: Followed,
         platform: &'a impl PlatformAdapter,
         clock: &'a impl Clock,
-    ) -> Option<MoveOutcome> {
+    ) -> Option<MoveOutcome<'_>> {
         if followed == Followed::Lost {
             return self.hide().then_some(MoveOutcome::Hide);
         }
@@ -245,7 +245,7 @@ impl<'a> AlwaysOn<'a> {
             return None;
         }
         shown.placement = placement;
-        Some(MoveOutcome::Redraw(shown.clone()))
+        Some(MoveOutcome::Redraw(shown))
     }
 
     pub(crate) fn poll(
