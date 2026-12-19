@@ -56,6 +56,7 @@ fn main() {
     };
     let placement = SurfacePlacement {
         work_area: rect(0),
+        inline_applied: false,
         orb: Some(rect(4)),
         capsule: rect(8),
         card_slot: CardSlot {

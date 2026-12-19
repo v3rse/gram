@@ -277,6 +277,8 @@ const INTERACTIVE_CARD_MIN_WIDTH: f64 = 188.0;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SurfacePlacement {
     pub work_area: ScreenRect,
+    /// Settings already shows the result of a Fix on its shortcut test field.
+    pub inline_applied: bool,
     /// The pixelated status orb's square, shown while busy or attached to a card or result
     /// capsule. `None` when the field is too narrow or a card needs the orb reserve.
     pub orb: Option<ScreenRect>,
@@ -509,6 +511,7 @@ impl SurfacePlacement {
         };
         Some(Self {
             work_area,
+            inline_applied: false,
             orb: None,
             capsule,
             // Notices carry no change list, so the slot has no room.
@@ -672,6 +675,7 @@ impl SurfacePlacement {
         };
         Some(Self {
             work_area,
+            inline_applied: false,
             orb,
             capsule,
             card_slot,

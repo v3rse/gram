@@ -352,7 +352,7 @@ impl Shell {
                 changes,
                 card,
                 ..
-            } => {
+            } if !placement.inline_applied => {
                 let label = platform::surface_capsule_label(state).unwrap();
                 (
                     outcome_placement(state).unwrap_or(*placement),
@@ -524,7 +524,10 @@ impl Shell {
 /// reads it to know the layer's size. `None` for other states, or without a placement.
 pub fn outcome_placement(state: &SurfaceState) -> Option<SurfacePlacement> {
     let placement = match state {
-        SurfaceState::Applied { placement, .. } => (*placement)?,
+        SurfaceState::Applied {
+            placement: Some(placement),
+            ..
+        } if !placement.inline_applied => *placement,
         SurfaceState::Rewritten { placement, .. } => *placement,
         _ => return None,
     };
@@ -2825,6 +2828,7 @@ mod tests {
         let orb = rect(876.0, 301.0, 20.0, 20.0);
         let placement = SurfacePlacement {
             work_area: area,
+            inline_applied: false,
             orb: Some(orb),
             capsule: rect(800.0, 300.0, 96.0, 22.0),
             card_slot: CardSlot {
@@ -2864,6 +2868,7 @@ mod tests {
         let area = rect(0.0, 0.0, 600.0, 400.0);
         let placement = SurfacePlacement {
             work_area: area,
+            inline_applied: false,
             orb: None,
             capsule: rect(0.0, 100.0, 96.0, 22.0),
             card_slot: CardSlot {
@@ -2929,6 +2934,7 @@ mod tests {
         };
         let placement = SurfacePlacement {
             work_area: area,
+            inline_applied: false,
             orb: None,
             capsule,
             card_slot: gram_core::CardSlot {
@@ -3007,6 +3013,7 @@ mod tests {
     fn the_canvas_covers_fractional_placements_on_whole_pixels() {
         let placement = SurfacePlacement {
             work_area: rect(1536.0, 26.0, 1706.0, 934.0),
+            inline_applied: false,
             orb: Some(rect(1707.5, 141.25, 20.0, 20.0)),
             capsule: rect(1648.0, 142.25, 96.0, 22.0),
             card_slot: CardSlot {
@@ -3040,6 +3047,7 @@ mod tests {
         for above in [false, true] {
             let placement = SurfacePlacement {
                 work_area: rect(0.0, 0.0, 900.0, 600.0),
+                inline_applied: false,
                 orb: None,
                 capsule: rect(100.0, if above { 300.0 } else { 100.0 }, 96.0, 22.0),
                 card_slot: CardSlot {
@@ -3062,6 +3070,7 @@ mod tests {
         assert_eq!(orb_glow(OrbKind::Steady, 0.2, false), STEADY_GLOW);
         let below = SurfacePlacement {
             work_area: rect(0.0, 0.0, 900.0, 600.0),
+            inline_applied: false,
             orb: Some(rect(428.0, 95.0, 20.0, 20.0)),
             capsule: rect(352.0, 94.0, 96.0, 22.0),
             card_slot: CardSlot {
@@ -3079,6 +3088,7 @@ mod tests {
 
         let above = SurfacePlacement {
             work_area: rect(0.0, 0.0, 900.0, 600.0),
+            inline_applied: false,
             orb: Some(rect(428.0, 295.0, 20.0, 20.0)),
             capsule: rect(352.0, 294.0, 96.0, 22.0),
             card_slot: CardSlot {
@@ -3097,6 +3107,31 @@ mod tests {
     fn leaving_when_nothing_shows_changes_nothing() {
         let mut visual = Visual::default();
         assert_eq!(visual.leave(), None);
+    }
+
+    #[test]
+    fn setup_shortcut_result_has_no_overlay_placement() {
+        let placement = SurfacePlacement::for_work_area(rect(0.0, 0.0, 900.0, 600.0)).unwrap();
+        for inline_applied in [false, true] {
+            let state = SurfaceState::Applied {
+                changes: vec![gram_core::AppliedCorrection {
+                    before: "teh".into(),
+                    after: "the".into(),
+                }],
+                skipped: 0,
+                shown_at: Instant::now(),
+                placement: Some(SurfacePlacement {
+                    inline_applied,
+                    ..placement
+                }),
+                card: None,
+                partial: false,
+                interrupted: false,
+                undo_key: Some("Ctrl+Z".into()),
+            };
+            assert_eq!(outcome_placement(&state).is_none(), inline_applied);
+            assert_eq!(state.label().as_deref(), Some("1 fixed"));
+        }
     }
 
     #[test]
@@ -3174,6 +3209,7 @@ mod tests {
         // sits on capsule.right() with halo inside work_area.
         let left_edge = SurfacePlacement {
             work_area: rect(0.0, 0.0, 600.0, 400.0),
+            inline_applied: false,
             orb: Some(rect(76.0, 101.0, 20.0, 20.0)),
             capsule: rect(0.0, 100.0, 96.0, 22.0),
             card_slot: CardSlot {
@@ -3204,6 +3240,7 @@ mod tests {
         let work = rect(0.0, 0.0, 900.0, 600.0);
         let above = SurfacePlacement {
             work_area: work,
+            inline_applied: false,
             orb: Some(rect(428.0, 377.0, 20.0, 20.0)),
             capsule: rect(352.0, 376.0, 96.0, 22.0),
             card_slot: CardSlot {
@@ -3229,6 +3266,7 @@ mod tests {
         let work = rect(0.0, 26.0, 1280.0, 800.0);
         let below = SurfacePlacement {
             work_area: work,
+            inline_applied: false,
             orb: Some(rect(728.0, 257.0, 20.0, 20.0)),
             capsule: rect(560.0, 256.0, 174.0, 22.0),
             card_slot: CardSlot {
@@ -3295,6 +3333,7 @@ mod tests {
         // Above the field: shadow expands upward only, leaving bottom edge at the existing gap.
         let above = SurfacePlacement {
             work_area: work,
+            inline_applied: false,
             orb: Some(rect(146.0, 467.0, 20.0, 20.0)),
             capsule: rect(16.0, 466.0, 174.0, 22.0),
             card_slot: CardSlot {
@@ -3356,6 +3395,7 @@ mod tests {
     fn invisible_first_review_frame_is_not_reported_until_opaque() {
         let placement = SurfacePlacement {
             work_area: rect(0.0, 0.0, 900.0, 600.0),
+            inline_applied: false,
             orb: Some(rect(428.0, 95.0, 20.0, 20.0)),
             capsule: rect(352.0, 94.0, 96.0, 22.0),
             card_slot: CardSlot {
@@ -3503,6 +3543,7 @@ mod tests {
     fn review_face_shows_current_field_shortcuts_and_omits_stop_when_uncatchable() {
         let placement = SurfacePlacement {
             work_area: rect(0.0, 0.0, 900.0, 600.0),
+            inline_applied: false,
             orb: Some(rect(428.0, 95.0, 20.0, 20.0)),
             capsule: rect(352.0, 94.0, 96.0, 22.0),
             card_slot: CardSlot {
@@ -3571,6 +3612,7 @@ mod tests {
         let area = rect(0.0, 0.0, 900.0, 600.0);
         let placement = SurfacePlacement {
             work_area: area,
+            inline_applied: false,
             orb: Some(rect(428.0, 95.0, 20.0, 20.0)),
             capsule: rect(352.0, 94.0, 96.0, 22.0),
             card_slot: CardSlot {

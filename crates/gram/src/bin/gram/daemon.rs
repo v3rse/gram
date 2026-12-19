@@ -1120,6 +1120,7 @@ mod tests {
         };
         let placement = SurfacePlacement {
             work_area: rect,
+            inline_applied: false,
             orb: None,
             capsule: rect,
             card_slot: gram_core::CardSlot {
