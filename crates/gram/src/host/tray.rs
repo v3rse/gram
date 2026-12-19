@@ -1,6 +1,7 @@
 //! The tray icon: what it shows and what its menu does, whatever protocol the desktop's tray
 //! speaks. Clicks go to the [`ControlHandler`], so the menu runs the same code as the CLI.
 
+use gram_core::logline::{DiagnosticLog, EventCode, Field, Level, Outcome, Step};
 use gram_shell::{SYMBOLIC_ICON_NAME, SettingsInfo};
 
 use super::control::ControlHandler;
@@ -160,6 +161,33 @@ pub async fn perform(action: TrayAction, handler: &impl ControlHandler) {
     };
     if !saved {
         handler.open_settings().await;
+    }
+}
+
+/// Run the tray in its own task. Log failures and macOS startup confirmation.
+pub async fn serve_logged(
+    states: tokio::sync::watch::Receiver<TrayState>,
+    handler: impl ControlHandler,
+    log: DiagnosticLog,
+) {
+    #[cfg(target_os = "linux")]
+    let result = serve(states, handler).await;
+    #[cfg(target_os = "macos")]
+    let result = serve(states, handler, || {
+        log.record(
+            Level::Info,
+            EventCode::Setup,
+            &[Field::step(Step::Tray), Field::result(Outcome::Ok)],
+        );
+    })
+    .await;
+
+    if result.is_err() {
+        log.record(
+            Level::Warn,
+            EventCode::Error,
+            &[Field::step(Step::Tray), Field::result(Outcome::Failed)],
+        );
     }
 }
 

@@ -164,6 +164,8 @@ On Linux, sounds play through PipeWire's `pw-play` (the `pipewire-audio` package
 
 The daemon shows an icon in the desktop's top bar or tray: StatusNotifierItem on Linux (for panels such as Waybar and Omarchy's Quickshell bar, which paint it in the bar's foreground colour) and an `NSStatusItem` template icon on macOS (rendered automatically for light and dark menu bars). It has no key in `config.toml`.
 
+If AppKit does not start the menu bar item within five seconds, the daemon keeps running and logs a tray failure. Restart the daemon to try again.
+
 The icon has three states:
 
 - **Needs setup.** The orb has an exclamation point. A setup check failed the last time gram ran it. gram runs the checks when it starts and while Settings is open.

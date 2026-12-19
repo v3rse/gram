@@ -1,6 +1,6 @@
 //! macOS `gram daemon` smoke test: starts the real daemon in an isolated `HOME`, talks to it
-//! over the private control socket via the CLI, verifies single-instance locking, and shuts it
-//! down cleanly with `SIGTERM`.
+//! over the private control socket via the CLI, verifies menu bar startup and single-instance
+//! locking, and shuts it down cleanly with `SIGTERM`.
 
 #![cfg(target_os = "macos")]
 
@@ -36,6 +36,7 @@ impl DaemonGuard {
             .args(args)
             .env("HOME", home)
             .env("TMPDIR", tmpdir)
+            .env("GRAM_LOG", "info")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -102,6 +103,30 @@ impl Drop for DaemonGuard {
     }
 }
 
+fn wait_for_tray(home: &Path) {
+    let log_path = home.join("Library/Logs/gram/gram.log");
+    let deadline = Instant::now() + START_TIMEOUT;
+    loop {
+        let log = match fs::read_to_string(&log_path) {
+            Ok(log) => log,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => panic!("read daemon log: {error}"),
+        };
+        assert!(
+            !log.contains("step=tray result=failed"),
+            "macOS menu bar startup failed: {log}"
+        );
+        if log.contains("step=tray result=ok") {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for macOS menu bar startup: {log}"
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
+}
+
 fn run_gram(home: &Path, args: &[&str]) -> (ExitStatus, String, String) {
     run_program(Path::new(env!("CARGO_BIN_EXE_gram")), home, args)
 }
@@ -133,6 +158,7 @@ fn macos_daemon_starts_answers_cli_and_shuts_down_cleanly() {
         .join("Library/Application Support/gram/run/control.sock");
     let mut daemon = DaemonGuard::spawn(home.path(), &tmpdir);
     daemon.wait_ready(&socket);
+    wait_for_tray(home.path());
 
     // A second daemon in the same HOME is refused by the control lock.
     let (_, doctor, _) = run_gram(home.path(), &["doctor"]);
@@ -181,17 +207,6 @@ fn macos_daemon_starts_answers_cli_and_shuts_down_cleanly() {
         "trigger fix returned no daemon reply"
     );
 
-    let log_path = home.path().join("Library/Logs/gram/gram.log");
-    let log = fs::read_to_string(&log_path).expect("daemon wrote gram.log");
-    assert!(
-        log.contains("step=startup result=ok"),
-        "expected startup ok in log: {log}"
-    );
-    assert!(
-        !log.contains("step=tray result=failed"),
-        "expected macOS menu bar item to start cleanly: {log}"
-    );
-
     // Clean shutdown on SIGTERM exits 0 and removes the control socket.
     let stop_status = daemon.stop_gracefully();
     assert!(
@@ -202,6 +217,17 @@ fn macos_daemon_starts_answers_cli_and_shuts_down_cleanly() {
         !socket.exists(),
         "control socket {} was not cleaned up on shutdown",
         socket.display()
+    );
+    let log = fs::read_to_string(home.path().join("Library/Logs/gram/gram.log"))
+        .expect("daemon wrote gram.log");
+    assert!(
+        log.contains("step=startup result=ok"),
+        "expected startup ok in log: {log}"
+    );
+    assert_eq!(
+        log.matches("step=tray result=ok").count(),
+        1,
+        "expected one macOS menu bar startup: {log}"
     );
 
     let (after_status, _after_out, after_err) = run_gram(home.path(), &["trigger", "fix"]);

@@ -53,9 +53,11 @@ fn presentation(state: &TrayState) -> Presentation {
 }
 
 /// Show the menu bar item until the tray state channel closes or the task is aborted.
+/// Call `on_ready` after AppKit creates the item and installs its menu.
 pub async fn serve(
     mut states: watch::Receiver<TrayState>,
     handler: impl ControlHandler,
+    on_ready: impl FnOnce(),
 ) -> Result<(), TrayError> {
     let initial = presentation(&states.borrow_and_update());
     let (clicks, mut clicked) = mpsc::unbounded_channel();
@@ -65,6 +67,7 @@ pub async fn serve(
         }
     })
     .await?;
+    on_ready();
 
     loop {
         tokio::select! {

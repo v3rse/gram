@@ -31,7 +31,8 @@ mod macos {
     use objc2::MainThreadMarker;
     use objc2_app_kit::NSApplication;
     use objc2_core_foundation::{CFRunLoop, kCFRunLoopDefaultMode};
-    use tokio::sync::{mpsc, watch};
+    use tokio::runtime::{Builder, Runtime};
+    use tokio::sync::{mpsc, oneshot, watch};
 
     const TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -119,11 +120,19 @@ mod macos {
     }
 
     pub fn run() {
-        println!("running 1 test");
+        println!("running 2 tests");
         let mtm = MainThreadMarker::new().expect("a harness = false test runs on the main thread");
         let _app = NSApplication::sharedApplication(mtm);
+        let runtime = Runtime::new().expect("tokio runtime");
 
-        let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
+        states_menu_and_teardown(mtm, &runtime);
+        println!("test macos_status_item_states_menu_and_teardown ... ok");
+        late_startup_and_shutdown(mtm, &runtime);
+        println!("test macos_status_item_late_startup_and_shutdown ... ok");
+        println!("test result: ok. 2 passed; 0 failed; 0 ignored");
+    }
+
+    fn states_menu_and_teardown(mtm: MainThreadMarker, runtime: &Runtime) {
         let (daemon, mut seen, saves) = FakeDaemon::new();
 
         // Keep HOME short for the 104-byte Unix socket path limit on macOS.
@@ -143,7 +152,7 @@ mod macos {
             always_on_sends_to: None,
         };
         let (state_tx, state_rx) = watch::channel(initial);
-        let tray_task = runtime.spawn(tray::serve(state_rx, daemon.clone()));
+        let tray_task = runtime.spawn(tray::serve(state_rx, daemon, || {}));
 
         let mut active = wait_snapshot(mtm, |_| true);
         assert!(active.visible);
@@ -256,18 +265,98 @@ mod macos {
         drop(state_tx);
         runtime.block_on(tray_task).unwrap().unwrap();
         pump_until(|| inspect_active_item(mtm).is_none().then_some(()));
+    }
 
-        let (_state_tx, state_rx) = watch::channel(TrayState {
-            sounds: true,
-            ..TrayState::default()
+    fn late_startup_and_shutdown(mtm: MainThreadMarker, runtime: &Runtime) {
+        let (daemon, mut seen, _) = FakeDaemon::new();
+        let (_state_tx, state_rx) = watch::channel(TrayState::default());
+
+        // Do not turn the AppKit loop until the worker reaches the real startup timeout.
+        // Tokio advances its paused clock when it has nothing else to run.
+        let delayed_state = state_rx.clone();
+        let delayed_daemon = daemon.clone();
+        std::thread::spawn(move || {
+            let clock = Builder::new_current_thread()
+                .enable_time()
+                .start_paused(true)
+                .build()
+                .unwrap();
+            let error = clock
+                .block_on(tray::serve(delayed_state, delayed_daemon, || {
+                    panic!("timed-out tray reported startup");
+                }))
+                .unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "Timed out initializing macOS menu bar item"
+            );
+        })
+        .join()
+        .unwrap();
+        assert_drained_and_removed(mtm, runtime);
+
+        // Poll once to queue creation, then leave the reply unread. Shut down while the
+        // native item exists but the worker still has not acquired its handle.
+        let (queued, pending) = oneshot::channel();
+        let pending_state = state_rx.clone();
+        let pending_daemon = daemon.clone();
+        let startup = runtime.spawn(async move {
+            let tray = tray::serve(pending_state, pending_daemon, || {
+                panic!("cancelled tray reported startup");
+            });
+            tokio::pin!(tray);
+            std::future::poll_fn(|cx| {
+                assert!(tray.as_mut().poll(cx).is_pending());
+                std::task::Poll::Ready(())
+            })
+            .await;
+            queued.send(()).unwrap();
+            std::future::pending::<()>().await;
+            tray.await
         });
-        let tray_task = runtime.spawn(tray::serve(state_rx, daemon));
+        runtime
+            .block_on(async { tokio::time::timeout(TIMEOUT, pending).await })
+            .unwrap()
+            .unwrap();
         wait_snapshot(mtm, |snapshot| snapshot.visible);
-        tray_task.abort();
-        assert!(runtime.block_on(tray_task).unwrap_err().is_cancelled());
-        pump_until(|| inspect_active_item(mtm).is_none().then_some(()));
+        startup.abort();
+        assert!(runtime.block_on(startup).unwrap_err().is_cancelled());
+        assert_drained_and_removed(mtm, runtime);
+        assert!(!activate_menu_item(mtm, 0));
+        assert_eq!(seen.try_recv(), Err(mpsc::error::TryRecvError::Empty));
 
-        println!("test macos_status_item_states_menu_and_teardown ... ok");
-        println!("test result: ok. 1 passed; 0 failed; 0 ignored");
+        // Starting fresh creates one item and one call for one action.
+        let (ready, started) = oneshot::channel();
+        let restart_daemon = daemon.clone();
+        let restart = runtime.spawn(async move {
+            tray::serve(state_rx, restart_daemon, || ready.send(()).unwrap())
+                .await
+                .unwrap();
+        });
+        wait_snapshot(mtm, |snapshot| snapshot.visible);
+        runtime
+            .block_on(async { tokio::time::timeout(TIMEOUT, started).await })
+            .unwrap()
+            .unwrap();
+        assert!(activate_menu_item(mtm, 0));
+        assert_eq!(recv_call(&mut seen), "settings");
+        // The next action passes through the same queue, after any duplicate Settings call.
+        assert!(activate_menu_item(mtm, 4));
+        assert_eq!(recv_call(&mut seen), "quit");
+        let stop = runtime.spawn(tray::stop(restart));
+        pump_until(|| stop.is_finished().then_some(()));
+        runtime.block_on(stop).unwrap();
+        assert!(inspect_active_item(mtm).is_none());
+        assert_eq!(seen.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+    }
+
+    fn assert_drained_and_removed(mtm: MainThreadMarker, runtime: &Runtime) {
+        let removals = runtime.spawn(gram_macos::status_item::wait_for_removals());
+        pump_until(|| removals.is_finished().then_some(()));
+        assert!(
+            runtime.block_on(removals).unwrap(),
+            "main queue did not drain"
+        );
+        assert!(inspect_active_item(mtm).is_none(), "late menu bar item");
     }
 }
