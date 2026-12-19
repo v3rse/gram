@@ -8,7 +8,7 @@ use std::{
     time::SystemTime,
 };
 
-use futures::{StreamExt, channel::mpsc, stream};
+use futures::{StreamExt, channel::mpsc, future, stream};
 use gram::{
     SystemClock, apps,
     config::{self, ConfigWatcher, SharedConfig, Update, WatchUpdate},
@@ -35,7 +35,7 @@ use gram_core::{
     UpdateReport,
     logline::{DiagnosticLog, EventCode, Field, Kind, Level, Outcome, Step},
 };
-use gram_shell::{KeyInfo, PracticeFixAnswer, SettingsInfo};
+use gram_shell::{KeyInfo, PracticeFixAnswer, SettingsInfo, SettingsSave};
 use tokio::sync::{oneshot, watch};
 
 #[cfg(debug_assertions)]
@@ -656,6 +656,7 @@ fn config_updates(
     install: mpsc::UnboundedSender<gram_shell::AvailableUpdate>,
 ) -> (Option<Command>, impl stream::Stream<Item = Command> + Send) {
     let path = config::default_path();
+    let (saved, settings_saves) = mpsc::unbounded();
     if let Some(path) = path.clone() {
         // A key is stored outside the file. Every other control writes one key in it.
         // The Settings window calls this from the UI thread, which is a runtime worker,
@@ -669,7 +670,7 @@ fn config_updates(
         shell.on_settings_change(Arc::new(move |change| {
             if let gram_shell::SettingsChange::InstallUpdate(update) = change {
                 return if install.unbounded_send(update).is_ok() {
-                    Ok(())
+                    Ok(SettingsSave::Applied)
                 } else {
                     Err("gram cannot install an update right now.".into())
                 };
@@ -680,18 +681,20 @@ fn config_updates(
             let cache = cache.clone();
             let view = view.clone();
             let path = path.clone();
+            let saved = saved.clone();
+            let writes_config = change.writes_config();
             tokio::task::block_in_place(|| {
                 handle.block_on(async move {
                     let result =
                         rewrite_page::apply(change, &path, platform.clone(), &rewriter, &cache)
                             .await;
-                    if result.is_ok()
-                        && let Ok(snapshot) = config::load_snapshot(&path)
-                    {
-                        rewrite_page::put_in_force(&view, &shared_config, snapshot);
+                    if writes_config {
+                        result?;
+                        let _ = saved.unbounded_send(());
+                        return Ok(SettingsSave::AwaitingReload);
                     }
                     refresh_rewrite(&view, &platform, &rewriter, &shared_config).await;
-                    result
+                    result.map(|()| SettingsSave::Applied)
                 })
             })
         }));
@@ -704,77 +707,33 @@ fn config_updates(
         shell.set_settings_info(view.clone());
     }
     let policy = platform.hotkey_policy();
-    let mut watcher = path.map(|path| {
-        let wakes = config::file_events(&path);
-        (ConfigWatcher::new(path).with_hotkey_policy(policy), wakes)
-    });
+    let file_wakes = stream::iter(path.as_deref().map(config::file_events)).flatten();
+    let mut watcher = path.map(|path| ConfigWatcher::new(path).with_hotkey_policy(policy));
     let initial = watcher
         .as_mut()
-        .and_then(|(watcher, _)| apply_watch_update(watcher, &view, &shared_config))
-        .and_then(|update| {
-            publish_config_update(shell, &view, &shared_config, &dictionary, update)
-        });
-    let changes = stream::unfold(watcher, |watcher| async move {
-        let (mut watcher, mut wakes) = watcher?;
-        loop {
-            // Each wake means the file may have changed; the watcher compares content.
-            wakes.next().await?;
-            if let Some(event) = watcher.poll_snapshot() {
-                return Some(((event, watcher.current().clone()), Some((watcher, wakes))));
+        .and_then(|watcher| publish_config_update(watcher, &view, &shared_config, &dictionary).1);
+    // Both sources queue wakes, without carrying copies of the saved settings. The core
+    // polls this stream, so one task reads the file and applies each validated snapshot.
+    let changes = stream::select(file_wakes, settings_saves).filter_map(move |()| {
+        let command = watcher.as_mut().and_then(|watcher| {
+            let (updated, command) =
+                publish_config_update(watcher, &view, &shared_config, &dictionary);
+            if updated {
+                // A slow key or model lookup must not delay the core config command.
+                let view = view.clone();
+                let platform = platform.clone();
+                let rewriter = rewriter.clone();
+                let shared_config = shared_config.clone();
+                tokio::spawn(async move {
+                    refresh_rewrite(&view, &platform, &rewriter, &shared_config).await;
+                    rewriter.warm_up().await;
+                });
             }
-        }
-    })
-    .filter_map(move |(event, current)| {
-        let view = view.clone();
-        let platform = platform.clone();
-        let rewriter = rewriter.clone();
-        let shared_config = shared_config.clone();
-        let command = match event {
-            WatchUpdate::Update(update) => {
-                if matches!(update, Update::Changed(_) | Update::Restored) {
-                    rewrite_page::put_in_force(&view, &shared_config, current);
-                }
-                publish_config_update(shell, &view, &shared_config, &dictionary, update)
-            }
-            WatchUpdate::RewriteOnly => {
-                rewrite_page::put_in_force(&view, &shared_config, current);
-                None
-            }
-        };
-        async move {
-            // The toggle reaches the core before the Rewrite page is refreshed.
-            // A slow key or model lookup must not keep yesterday's check running.
-            let view = view.clone();
-            let platform = platform.clone();
-            let rewriter = rewriter.clone();
-            let shared_config = shared_config.clone();
-            tokio::spawn(async move {
-                refresh_rewrite(&view, &platform, &rewriter, &shared_config).await;
-                rewriter.warm_up().await;
-            });
             command
-        }
+        });
+        future::ready(command)
     });
     (initial, changes)
-}
-
-fn apply_watch_update(
-    watcher: &mut ConfigWatcher,
-    view: &Mutex<SettingsInfo>,
-    shared: &SharedConfig,
-) -> Option<Update> {
-    match watcher.poll_snapshot()? {
-        WatchUpdate::Update(update) => {
-            if matches!(update, Update::Changed(_) | Update::Restored) {
-                rewrite_page::put_in_force(view, shared, watcher.current().clone());
-            }
-            Some(update)
-        }
-        WatchUpdate::RewriteOnly => {
-            rewrite_page::put_in_force(view, shared, watcher.current().clone());
-            None
-        }
-    }
 }
 
 /// Fill the Rewrite page for the config in force. The key variables come from the environment.
@@ -791,36 +750,43 @@ async fn refresh_rewrite(
 }
 
 fn publish_config_update(
-    shell: &gram_shell::Shell,
+    watcher: &mut ConfigWatcher,
     view: &Mutex<SettingsInfo>,
     shared_config: &SharedConfig,
     dictionary: &Dictionary,
-    update: Update,
-) -> Option<Command> {
+) -> (bool, Option<Command>) {
+    let Some(update) = watcher.poll_snapshot() else {
+        return (false, None);
+    };
+
     let mut view = view.lock().unwrap();
     let command = match update {
-        Update::Changed(config) => {
+        WatchUpdate::Update(Update::Changed(config)) => {
             view.config_error = None;
             if view.config.hotkeys != config.hotkeys {
                 view.hotkeys_error = None;
             }
             view.config = config.clone();
-            // A Settings save can have put a newer config in force than this event's.
-            rewrite_page::disclose(&mut view, &shared_config.get());
             dictionary.replace(config.dictionary.iter().cloned());
+            rewrite_page::put_in_force(&mut view, shared_config, watcher.current().clone());
             Some(Command::ConfigChanged(config))
         }
-        Update::Invalid(error) => {
+        WatchUpdate::Update(Update::Invalid(error)) => {
             view.config_error = Some(error.to_string());
             None
         }
-        Update::Restored => {
+        WatchUpdate::Update(Update::Restored) => {
             view.config_error = None;
+            rewrite_page::put_in_force(&mut view, shared_config, watcher.current().clone());
+            None
+        }
+        WatchUpdate::RewriteOnly => {
+            rewrite_page::put_in_force(&mut view, shared_config, watcher.current().clone());
             None
         }
     };
-    shell.set_settings_info(view.clone());
-    command
+    gram_shell::publish_settings(view.clone());
+    (true, command)
 }
 
 /// Each gram key as the desktop reports it.
@@ -929,14 +895,108 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn config_save_order_keeps_a_newer_file_in_force() {
+        check_config_save_order(true);
+    }
+
+    #[test]
+    fn config_save_order_applies_an_uncontended_save() {
+        check_config_save_order(false);
+    }
+
+    fn check_config_save_order(concurrent_edit: bool) {
+        use gram_shell::{RewriteChoice, SettingsChange};
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.toml");
+        let mut watcher = ConfigWatcher::new(path.clone());
+        let view = Mutex::new(SettingsInfo::default());
+        let shared = SharedConfig::default();
+        let dictionary = Dictionary::default();
+        let mut poll = || publish_config_update(&mut watcher, &view, &shared, &dictionary);
+        assert!(matches!(poll(), (true, Some(Command::ConfigChanged(_)))));
+
+        config::save(
+            &path,
+            SettingsChange::RewriteProvider(RewriteChoice::OpenAi),
+        )
+        .unwrap();
+        if concurrent_edit {
+            fs::write(
+                &path,
+                "blocklist = [\"private-chat\"]\ndictionary = [\"PrivateWord\"]\n[rewrite]\nprovider = \"local\"\n",
+            )
+            .unwrap();
+        }
+        // In the race, the file event wins over the Settings save wake. In the clean
+        // case, the save wake alone applies the edit before the file event arrives.
+        let (updated, command) = poll();
+        assert!(updated);
+        assert!(matches!(poll(), (false, None)));
+
+        let expected = config::load_snapshot(&path).unwrap();
+        assert_eq!(shared.get(), expected);
+        let info = view.lock().unwrap();
+        assert_eq!(info.config, expected.core);
+        assert_eq!(info.rewrite.provider, expected.rewrite.provider);
+        if concurrent_edit {
+            assert!(matches!(command, Some(Command::ConfigChanged(core)) if core == expected.core));
+            assert!(dictionary.snapshot().contains("privateword"));
+        } else {
+            assert!(
+                command.is_none(),
+                "a provider-only edit needs no core command"
+            );
+        }
+    }
+
+    #[test]
+    fn config_publication_keeps_last_good_settings_and_applies_a_repaired_provider() {
+        use gram_shell::RewriteChoice;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.toml");
+        let mut watcher = ConfigWatcher::new(path.clone());
+        let view = Mutex::new(SettingsInfo::default());
+        let shared = SharedConfig::default();
+        let dictionary = Dictionary::default();
+        let mut poll = || publish_config_update(&mut watcher, &view, &shared, &dictionary);
+
+        fs::write(&path, "blocklist = [\"private-chat\"]\n").unwrap();
+        assert!(matches!(poll(), (true, Some(Command::ConfigChanged(_)))));
+        let last_good = shared.get();
+
+        fs::write(&path, "blocklist = []\n[rewrite]\nprovider = 'unknown'\n").unwrap();
+        assert!(matches!(poll(), (true, None)));
+        assert!(view.lock().unwrap().config_error.is_some());
+        assert_eq!(shared.get(), last_good);
+
+        fs::write(
+            &path,
+            "blocklist = [\"private-chat\"]\n[rewrite]\nprovider = 'openai'\n",
+        )
+        .unwrap();
+        assert!(matches!(poll(), (true, None)));
+        let info = view.lock().unwrap();
+        assert!(info.config_error.is_none());
+        assert_eq!(info.config, last_good.core);
+        assert_eq!(info.rewrite.provider, RewriteChoice::OpenAi);
+        assert_eq!(shared.get().rewrite.provider, RewriteChoice::OpenAi);
+    }
+
     #[tokio::test]
     async fn a_rewrite_queued_at_startup_cannot_read_or_send_text_from_a_blocked_app() {
         let config_dir = tempfile::tempdir().unwrap();
         let path = config_dir.path().join("config.toml");
         fs::write(&path, "blocklist = [\"private-chat\"]\n").unwrap();
-        let Some(Update::Changed(config)) = ConfigWatcher::new(path).poll() else {
-            panic!("expected a startup Blocklist");
-        };
+        let (_, initial_config) = publish_config_update(
+            &mut ConfigWatcher::new(path),
+            &Mutex::new(SettingsInfo::default()),
+            &SharedConfig::default(),
+            &Dictionary::default(),
+        );
+        assert!(initial_config.is_some(), "expected a startup Blocklist");
 
         let area = ScreenRect {
             x: 0.0,
@@ -986,13 +1046,8 @@ mod tests {
         assert!(service.rewrite().await);
 
         let pending = Mutex::new(None);
-        let commands = daemon_commands(
-            Some(Command::ConfigChanged(config)),
-            requests,
-            stream::pending(),
-            &pending,
-            false,
-        );
+        let commands =
+            daemon_commands(initial_config, requests, stream::pending(), &pending, false);
         let mut surfaces = Vec::new();
         assert!(
             core.run(commands, |state| surfaces.push(state))

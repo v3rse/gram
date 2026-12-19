@@ -639,7 +639,7 @@ pub enum Update {
     Changed(Config),
     /// The file is not valid; the previous config stays in force. Sent once per bad content.
     Invalid(ConfigError),
-    /// The file is valid again and holds the config already in force, so only the error goes.
+    /// The file is valid again. Core settings are unchanged, but Rewrite settings may differ.
     Restored,
 }
 

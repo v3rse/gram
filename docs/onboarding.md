@@ -91,32 +91,36 @@ gram/
 
 ### Fast local checks (matches CI `checks` job)
 
+CI runs formatting, the shell fixtures, and the dependency audit before it
+installs the Linux build libraries. Failures in those checks stop the job
+before Clippy or workspace tests compile code.
+
 ```sh
 # 1. Formatting
 cargo fmt --all --check
 
-# 2. Clippy (all workspace targets, warnings denied)
+# 2. Disk image retry, with a fake hdiutil (no Mac needed)
+scripts/check-hdiutil-retry.sh
+
+# 3. Desktop log and Undo fixtures, without a desktop
+bash scripts/qa/test-check-logs.sh
+
+# 4. Release signature verification fixture
+scripts/check-release-signature.sh target/signature-check
+
+# 5. Dependency and license audit (if cargo-deny is installed)
+cargo deny --locked --all-features check
+
+# 6. Clippy (all workspace targets, warnings denied)
 cargo clippy --workspace --all-targets --locked -- -D warnings
 
-# 3. Workspace tests — ALWAYS isolate D-Bus so tests never talk to your live desktop session
+# 7. Workspace tests — ALWAYS isolate D-Bus so tests never talk to your live desktop session
 scratch=$(mktemp -d)
 mkdir -p "$scratch/run" && chmod 700 "$scratch/run"
 DBUS_SESSION_BUS_ADDRESS="unix:path=$scratch/nobus" \
   XDG_RUNTIME_DIR="$scratch/run" \
   cargo test --workspace --locked
 rm -rf "$scratch"
-
-# 4. Release signature verification fixture
-scripts/check-release-signature.sh target/signature-check
-
-# 5. Disk image retry, with a fake hdiutil (no Mac needed)
-scripts/check-hdiutil-retry.sh
-
-# 6. Desktop log and Undo fixtures, without a desktop
-bash scripts/qa/test-check-logs.sh
-
-# 7. Dependency & license audit (if cargo-deny is installed)
-cargo deny --locked --all-features check
 ```
 
 > **Why isolate D-Bus for `cargo test`?**
@@ -398,7 +402,7 @@ Before releasing, a person runs the manual steps on a live Omarchy desktop. Agen
 - **Stub programs in tests:** Write a stub that a test runs with `write_executable` or `copy_executable` from `crates/test-support/executable.rs`, never with `fs::write` or `fs::copy`. Those let a program started by a parallel test inherit the open file, and Linux then refuses to run the stub ("text file busy"). A rename does not fix this.
 - **HTTP stubs in tests:** A stub that answers one request per connection sends `Connection: close`. Without it the client can reuse the connection just as the stub closes it, and the next request fails now and then.
 - **Tray tests need their own process:** `ksni` finds its bus in the environment. Each D-Bus check in `crates/gram/tests/tray.rs` starts a private `dbus-daemon` and runs in a child process that knows only that bus. The ignored `*_child` tests are those children and do nothing when run by hand.
-- **Live config reload:** The daemon watches `~/.config/gram/config.toml` and applies edits without a restart ([`docs/config.md`](config.md)). The file events are inotify on Linux and FSEvents on macOS (`crates/gram/src/host/watch.rs`). The macOS watcher can only be run on a Mac or on the `macos-15` CI job.
+- **Live config reload:** The daemon watches `~/.config/gram/config.toml` and applies edits without a restart ([`docs/config.md`](config.md)). Keep publication in the daemon's watcher. A Settings save wakes it to reread the file, so a delayed save cannot supersede a newer edit. The file events are inotify on Linux and FSEvents on macOS (`crates/gram/src/host/watch.rs`). The macOS watcher can only be run on a Mac or on the `macos-15` CI job.
 - **macOS adapter:** `gram-macos` implements Focus, app identity, secure-field detection, UTF-16 offsets, Accessibility text access, guarded replace, field geometry and work areas, the notice anchor, the `AXObserver` focus watch, Undo capture, Keychain/file secrets and login items. Rune registers the global shortcuts. `gram daemon` starts on macOS, serves `trigger`/`settings`/`mute` over the control socket, and shuts down on `SIGTERM`, `SIGINT`, or **Quit gram**. Finder opens Settings on Help & Troubleshooting and starts the menu bar item. The macOS host handles `setup`, `doctor`, `report`, and `reset`. The dev bundler installs Correction assets before signing. See the [macOS design](adr/0006-macos-platform-adapter.md) for the native services and privacy rules.
 - **Disk hygiene:** Debug + release Rust builds plus seeded targets can exceed 15–20 GB. Run `cargo clean` (or clean `target/`) when wrapping up heavy workstreams.
 - **Git workflow:** One issue, one short-lived branch, one small PR to `main` that says `Closes #N`. Never push directly to `main`, never force-push. CI (`fmt`, `clippy`, `test` on Ubuntu and macOS, `signature`, `cargo-deny`, `hygiene`) must be green before merging. CI runs on pull requests and on pushes to `main`, not on other branch pushes. When a change touches only `docs/`, top-level `*.md` files or the GitHub issue and PR templates, [`scripts/ci-changes.sh`](../scripts/ci-changes.sh) (the `changes` job) tells CI to skip `checks`, `macos` and `release-bundle`; `hygiene` always runs. Skipped jobs count as passed. If the `changes` job itself fails, every job runs. Agent-written PRs open as drafts and are marked ready, with auto-merge, only after a review from a different model family approves the latest commit (see `AGENTS.md`).

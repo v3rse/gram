@@ -355,9 +355,9 @@ impl Daemon {
     /// A config edit, as the daemon's watcher applies one.
     fn change(&self, config: &str) {
         let next = snapshot(config);
-        let core = next.core.clone();
-        rewrite_page::put_in_force(&self.view, &self.shared, next);
-        self.view.lock().unwrap().config = core;
+        let mut view = self.view.lock().unwrap();
+        view.config = next.core.clone();
+        rewrite_page::put_in_force(&mut view, &self.shared, next);
     }
 
     async fn refresh(&self) {
@@ -469,9 +469,9 @@ async fn a_slow_key_read_does_not_bring_back_the_old_name() {
     let daemon = Daemon::start(ON_ANTHROPIC);
     let (view, shared) = (daemon.view.clone(), daemon.shared.clone());
     // The Provider changes while gram waits for the Anthropic key.
-    daemon
-        .adapter
-        .on_secret_read(move || rewrite_page::put_in_force(&view, &shared, snapshot(ON_OPENAI)));
+    daemon.adapter.on_secret_read(move || {
+        rewrite_page::put_in_force(&mut view.lock().unwrap(), &shared, snapshot(ON_OPENAI));
+    });
     daemon.refresh().await;
     assert_eq!(daemon.menu(), NAMES_OPENAI);
     // Nothing read for Anthropic is shown beside OpenAI.

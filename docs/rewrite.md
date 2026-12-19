@@ -229,6 +229,13 @@ Settings and the tray menu name the new destination at once, without waiting for
 the keyring. Text that already left stays sent. A Fix or Review that is running
 finishes with the settings it started with.
 
+For LLM-backed flows, the diagnostic log records `provider result=started` when gram
+begins the completion request, after validation and any local server startup or OpenCode identity check.
+The line records a dispatch attempt. A cancelled request that never reached that
+point leaves no start line. The log carries the Provider name and flow, with no
+passage, key, model name or endpoint. For Fast, the same event marks the start of
+local Correction work.
+
 ### The local LLM checks one sentence at a time
 
 The Local LLM tier sends one request for each sentence, in order. The first Correction
@@ -281,8 +288,19 @@ setting, and they do not change the Fast engine.
 * **Collective nouns** come from a fixed list (`team`, `staff`, `family` and
   others). The noun must be the subject, so `The members of the team is` and
   `The man leading the team are` are still corrected. `its` and `their` stay too
-  when they follow such a subject. Names of groups, such as a company or a sports
-  club, are not covered.
+  when they follow such a subject.
+
+  The guard keeps `are` in `The man who saw the team are kind` even if the model
+  proposes `is`. In this sentence, `the man` is the subject of `is`. The guard
+  allows a new clause after `saw`, as in `I saw the team are ready`. The guard
+  also leaves the error in `Are this team ready?`. The question rule treats
+  `this` like `the`, so both questions match the rule that protects the valid
+  British form `Are the team ready?`.
+
+  Group names stay outside this guard. For example, a model can change
+  `Arsenal are playing` to `Arsenal is playing`. Both group names and personal
+  names use capitals. Protecting agreement based on capitals alone would also
+  block fixes such as `Maya are watching` to `Maya is watching`.
 * **Repeats** come from a fixed list (`that`, `had`, `very`, `really` and others).
   Any other doubled word counts as a typing slip. gram therefore also keeps an
   accidental `that that`.

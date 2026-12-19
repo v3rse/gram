@@ -16,7 +16,7 @@ pub use assets::{Asset, LocalAssets};
 pub use download::DownloadSnapshot;
 pub use server::{Launch, Lease, ProcessLauncher, Running, Supervisor};
 
-use super::openai::OpenAiCompatible;
+use super::{ProviderStart, openai::OpenAiCompatible};
 
 /// How long the server may sit unused before it is stopped.
 pub const DEFAULT_IDLE: Duration = Duration::from_secs(15 * 60);
@@ -153,7 +153,7 @@ impl<C: Clock + Clone + Send + Sync + 'static> LocalProvider<C> {
         text: String,
         prompt: String,
     ) -> RewriteStream<'static> {
-        self.complete_with_limit(idle, text, prompt, None)
+        self.complete_with_limit(idle, text, prompt, None, None)
     }
 
     pub(super) fn complete_with_limit(
@@ -162,6 +162,7 @@ impl<C: Clock + Clone + Send + Sync + 'static> LocalProvider<C> {
         text: String,
         prompt: String,
         output_limit: Option<usize>,
+        start: Option<ProviderStart>,
     ) -> RewriteStream<'static> {
         if !self.assets.installed() {
             return stream::iter([Err(RewriteError::Unavailable)]).boxed();
@@ -183,6 +184,7 @@ impl<C: Clock + Clone + Send + Sync + 'static> LocalProvider<C> {
                     text,
                     prompt,
                     output_limit.map(|limit| ("max_tokens", limit)),
+                    start,
                 )
                 .then(move |item| {
                     let lease = lease.clone();
