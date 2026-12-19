@@ -99,6 +99,36 @@ impl SpellingCorrector {
     }
 }
 
+/// Whether Harper records this capitalization independently of sentence position.
+pub fn has_lexical_capital(word: &str) -> bool {
+    if !word.starts_with(char::is_uppercase) {
+        return false;
+    }
+    let word = word.replace('’', "'");
+    let dictionary = FstDictionary::curated();
+    let letters: Vec<_> = word.chars().collect();
+    dictionary
+        .get_word_metadata_exact(&letters)
+        .is_some_and(|meta| {
+            meta.is_pronoun() || !dictionary.contains_exact_word_str(&word.to_lowercase())
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::has_lexical_capital;
+
+    #[test]
+    fn recognizes_caps_that_english_uses_inside_a_sentence() {
+        for word in ["I", "I’m", "London"] {
+            assert!(has_lexical_capital(word), "{word}");
+        }
+        for word in ["And", "A", "Teh", "london"] {
+            assert!(!has_lexical_capital(word), "{word}");
+        }
+    }
+}
+
 fn is_all_lowercase(word: &str) -> bool {
     word.chars()
         .all(|letter| letter.is_alphabetic() && letter.is_lowercase())

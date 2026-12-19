@@ -6,6 +6,8 @@ Start it with the Review shortcut (`Super+Shift+.` by default, see [config.md](c
 
 When a selection cuts through a word or Protected text, Fix and Review skip edits to the fragment. For example, selecting the end of a link and the words after it still lets you fix a typo in those words. Select the whole word to check its spelling.
 
+If a selection starts in the middle of a sentence, Fast uses the surrounding field text to recognize that position. It can still correct spelling and capitals that a word needs in that position, such as the capital in `I`. Only the selected text goes to the correction engine.
+
 ## What the user sees
 
 * The card header reads "Review · i/N", with the status orb on the card's corner when there is room. Near the left edge, gram can hide the orb to fit the card.

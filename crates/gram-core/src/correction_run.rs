@@ -22,7 +22,7 @@ use crate::{
 /// How long a run may take before gram cancels it and releases keys.
 pub const CORRECTION_DEADLINE: Duration = Duration::from_secs(30);
 
-/// Use the field only to locate cut spans. No extra context leaves Core.
+/// Locate cut spans and the sentence position from the field. Only selected bytes go to engines.
 pub(crate) fn passage_parts<'a>(
     corrector: &'a impl crate::Corrector,
     field: &str,
@@ -31,11 +31,14 @@ pub(crate) fn passage_parts<'a>(
     flow: crate::logline::Flow,
 ) -> PartStream<'a> {
     let text = &field[passage.clone()];
-    let edges = crate::protected::SelectionEdges::new(field, passage, dictionary);
+    let edges = crate::protected::SelectionEdges::new(field, passage.clone(), dictionary);
     if edges.covers(text.len()) {
         return stream::once(async { Ok(Vec::new()) }).boxed();
     }
-    let parts = corrector.prepare(text.to_owned(), flow).parts;
+    let start = crate::english::selection_start(field, passage);
+    let parts = corrector
+        .prepare_with_start(text.to_owned(), flow, start)
+        .parts;
     if edges.is_empty() {
         return parts;
     }
@@ -260,7 +263,97 @@ pub(crate) fn changes_and_inverse(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CorrectionRequest, CorrectionStream, Corrector, logline::Flow};
+    use crate::{
+        CorrectionPipeline, CorrectionRequest, CorrectionStream, Corrector, logline::Flow,
+        testing::FakeCorrector,
+    };
+
+    #[test]
+    fn fast_selection_corrects_spelling_without_inventing_a_sentence_start() {
+        let grammar = FakeCorrector::new([Correction::new(0..3, "And")]);
+        let spelling = FakeCorrector::new([Correction::new(4..11, "receive")]);
+        let fast = CorrectionPipeline::new(grammar.clone(), spelling.clone());
+
+        for (prefix, selected, suffix, capital) in [
+            ("teh dog ", "and recieve it ", "here.", false),
+            ("", "and recieve it", ". teh dog here.", true),
+            ("I waited. ", "and recieve it", " here.", true),
+        ] {
+            let mut expected = vec![Correction::new(4..11, "receive")];
+            if capital {
+                expected.push(Correction::new(0..3, "And"));
+            }
+            let field = format!("{prefix}{selected}{suffix}");
+            let first_request = grammar.requests().len();
+            let parts = passage_parts(
+                &fast,
+                &field,
+                prefix.len()..prefix.len() + selected.len(),
+                &Default::default(),
+                Flow::Fix,
+            );
+            assert_eq!(
+                futures::executor::block_on(parts.collect::<Vec<_>>()),
+                [Ok(expected)]
+            );
+            let mut checked_again = selected.replace("recieve", "receive");
+            if capital {
+                checked_again.replace_range(..3, "And");
+            }
+            let requests = grammar.requests();
+            assert_eq!(requests[first_request].text, selected);
+            assert_eq!(requests[first_request + 1].text, checked_again);
+            assert_eq!(spelling.requests().last().unwrap().text, selected);
+        }
+    }
+
+    #[test]
+    fn fast_selection_keeps_lexical_capitals_and_protects_dictionary_words() {
+        let text = "I heard i ordered gramword from london. ";
+        let selected = 8..text.len();
+        let grammar = FakeCorrector::new([
+            Correction::new(0..1, "I"),
+            Correction::new(10..18, "Gramword"),
+            Correction::new(24..30, "London"),
+        ]);
+        let fast = CorrectionPipeline::proofbird_only(grammar)
+            .with_dictionary(["gramword".to_owned()])
+            .with_lexical_capitals(|word| matches!(word, "I" | "Gramword"));
+        let parts = passage_parts(&fast, text, selected, &Default::default(), Flow::Fix);
+        assert_eq!(
+            futures::executor::block_on(parts.collect::<Vec<_>>()),
+            [Ok(vec![
+                Correction::new(0..1, "I"),
+                Correction::new(24..30, "London"),
+            ])]
+        );
+    }
+
+    #[test]
+    fn fast_selection_preserves_spelling_when_case_and_spelling_share_a_replacement() {
+        let field = "I got the mesage yesterday";
+        let fast = CorrectionPipeline::proofbird_only(FakeCorrector::new([Correction::new(
+            0..6,
+            "Message",
+        )]));
+        let parts = passage_parts(&fast, field, 10..16, &Default::default(), Flow::Fix);
+        assert_eq!(
+            futures::executor::block_on(parts.collect::<Vec<_>>()),
+            [Ok(vec![Correction::new(0..6, "message")])]
+        );
+    }
+
+    #[test]
+    fn fast_selection_drops_the_first_capital_in_a_hyphenated_word() {
+        let field = "I saw a well-known dog.";
+        let fast =
+            CorrectionPipeline::proofbird_only(FakeCorrector::new([Correction::new(0..4, "Well")]));
+        let parts = passage_parts(&fast, field, 8..18, &Default::default(), Flow::Fix);
+        assert_eq!(
+            futures::executor::block_on(parts.collect::<Vec<_>>()),
+            [Ok(vec![])]
+        );
+    }
 
     #[test]
     fn cut_spans_never_widen_a_request_or_leak_into_later_parts() {

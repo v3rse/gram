@@ -135,6 +135,15 @@ pub struct CorrectionRequest<'a> {
     pub parts: PartStream<'a>,
 }
 
+/// What the field snapshot tells us about the start of the requested passage.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PassageStart {
+    /// A sentence start, or no available evidence that the first word continues a sentence.
+    #[default]
+    Standalone,
+    MidSentence,
+}
+
 /// Produces independent Corrections against the original input. Dropping the
 /// stream must cancel the work for that request.
 pub trait Corrector: Send + Sync {
@@ -155,5 +164,15 @@ pub trait Corrector: Send + Sync {
             source: self.source(),
             parts: stream::once(async move { self.correct(&text).try_collect().await }).boxed(),
         }
+    }
+
+    /// Prepare a Correction using only the selected text and a sentence position hint.
+    fn prepare_with_start(
+        &self,
+        text: String,
+        flow: crate::logline::Flow,
+        _start: PassageStart,
+    ) -> CorrectionRequest<'_> {
+        self.prepare(text, flow)
     }
 }

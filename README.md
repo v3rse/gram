@@ -17,6 +17,7 @@
 - **Privacy by default** — Password fields are never read in any app, apps on your **Blocklist** are never touched, **Protected text** (names, numbers, URLs, emails, code, Markdown marks, embedded-object placeholders (`U+FFFC`), and your **Dictionary**) is never altered, and ONNX Runtime telemetry is hard-disabled at process startup.
 
 If you select part of a word, link, email address or code span, Fix and Review leave the cut fragment alone. They can still correct other words in your selection.
+Fast uses the sentence position when it checks a selection. It can correct spelling in the middle of a sentence and still add a missing capital at a sentence start.
 
 When focus leaves the active field, gram dismisses the Fix orb or the Review or Rewrite card and stops pending work.
 

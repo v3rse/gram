@@ -14,8 +14,8 @@ use gram::{
 };
 use gram_core::{
     CORRECTION_INSTRUCTIONS, CorrectionEngine, CorrectionError, CorrectionPipeline,
-    CorrectionRequest, CorrectionStream, Corrector, Dictionary, PartStream, Passage, RewriteError,
-    RewriteStream, diff_llm_corrections,
+    CorrectionRequest, CorrectionStream, Corrector, Dictionary, PartStream, Passage, PassageStart,
+    RewriteError, RewriteStream, diff_llm_corrections,
     logline::{DiagnosticLog, EventCode, Field, Flow, Level, Outcome, ProviderId},
 };
 
@@ -64,11 +64,21 @@ impl SharedCorrector {
 
 impl Corrector for SharedCorrector {
     fn correct<'a>(&'a self, text: &'a str) -> CorrectionStream<'a> {
+        self.correct_with_start(text, PassageStart::Standalone)
+    }
+}
+
+impl SharedCorrector {
+    fn correct_with_start<'a>(
+        &'a self,
+        text: &'a str,
+        start: PassageStart,
+    ) -> CorrectionStream<'a> {
         let pipeline = self.current();
         // Keep inference inside the returned stream so canceling a check releases
         // the engine future and its session lock.
         let corrections = async_stream::stream! {
-            let mut stream = pipeline.correct(text);
+            let mut stream = pipeline.correct_with_start(text, start);
             while let Some(item) = stream.next().await {
                 yield item;
             }
@@ -180,10 +190,19 @@ impl Corrector for RoutedCorrector {
     }
 
     fn prepare(&self, text: String, flow: Flow) -> CorrectionRequest<'_> {
+        self.prepare_with_start(text, flow, PassageStart::Standalone)
+    }
+
+    fn prepare_with_start(
+        &self,
+        text: String,
+        flow: Flow,
+        start: PassageStart,
+    ) -> CorrectionRequest<'_> {
         let config = self.config.get();
         CorrectionRequest {
             source: correction_source(&config),
-            parts: self.answer(config, text, flow),
+            parts: self.answer(config, text, flow, start),
         }
     }
 }
@@ -216,7 +235,13 @@ impl RoutedCorrector {
     }
 
     /// Corrections from the engine and Rewrite settings in this one reading of the config.
-    fn answer(&self, config: config::ValidatedConfig, text: String, flow: Flow) -> PartStream<'_> {
+    fn answer(
+        &self,
+        config: config::ValidatedConfig,
+        text: String,
+        flow: Flow,
+        start: PassageStart,
+    ) -> PartStream<'_> {
         let engine = config.core.correction_engine;
         let parts = match engine {
             #[cfg(feature = "hex-spike")]
@@ -249,7 +274,10 @@ impl RoutedCorrector {
                         Field::result(Outcome::Started),
                     ],
                 );
-                self.fast.correct(&text).try_collect().await
+                self.fast
+                    .correct_with_start(&text, start)
+                    .try_collect()
+                    .await
             })
             .boxed(),
             CorrectionEngine::LocalLlm | CorrectionEngine::Provider
