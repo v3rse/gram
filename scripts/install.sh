@@ -270,7 +270,7 @@ rollback() {
         rm -f "$data/gram/first-run"
     fi
     if [ "${changed_enable:-0}" -eq 1 ]; then
-        if [ "${was_enabled:-0}" -eq 1 ]; then
+        if [ "$rollback_enabled" -eq 1 ]; then
             "$systemctl" --user enable gram.service >/dev/null 2>&1 || true
         else
             "$systemctl" --user disable gram.service >/dev/null 2>&1 || true
@@ -556,6 +556,7 @@ main() {
     if systemd_user --user is-enabled gram.service; then
         was_enabled=1
     fi
+    rollback_enabled=$was_enabled
     complete_marker=$data/gram/install-complete
     installed_before=0
     if [ -f "$complete_marker" ] && [ -f "$unit_dest" ]; then
@@ -580,10 +581,8 @@ main() {
     # The tree records the archive it came from. A tree is reused only for the same digest.
     printf '%s\n' "$actual" > "$partial/.archive-sha256"
 
-    # The same build as the running one changes nothing, so its tree is kept and
-    # gram is not restarted. A newer version is a sibling directory. The same
-    # version from other bytes moves the old tree aside. Either way the old
-    # files stay until the restart below has stopped the daemon that uses them.
+    # Keep the active tree if it already contains this archive. The service
+    # can still be running an older build if a previous install was interrupted.
     if [ "$running" -eq 1 ] && [ "$current_version" = "$version" ] && [ -d "$dest" ] \
         && [ "$(cat "$dest/.archive-sha256" 2>/dev/null || true)" = "$actual" ]; then
         rm -rf "$partial"
@@ -601,20 +600,38 @@ main() {
         die "Could not install Correction assets. The previous gram install was left in place."
     fi
 
-    mkdir -p "$backup"
-    save_target "$bin_dir/gram" "$backup/bin_gram"
-    save_target "$descriptor" "$backup/descriptor"
-    save_target "$desktop_dest" "$backup/desktop"
-    save_target "$unit_dest" "$backup/service"
-    for rel in $ICON_REL_PATHS; do
-        save_target "$data/icons/hicolor/$rel" "$backup/icons/$rel"
-    done
+    if [ "$reused" -eq 1 ] && [ -d "$dest/.restart-pending" ]; then
+        # A retry starts with current and the installed files already switched.
+        # Roll back to the snapshot from before the original switch.
+        pending=$dest/.restart-pending
+        prev_current=$(cat "$pending/current")
+        had_current=$(cat "$pending/had-current")
+        aside_name=$(cat "$pending/aside")
+        if [ -n "$aside_name" ]; then
+            aside=$versions/$aside_name
+        else
+            created_dest=1
+        fi
+        rollback_enabled=$(cat "$pending/was-enabled")
+        if [ "$was_enabled" -ne "$rollback_enabled" ]; then
+            changed_enable=1
+        fi
+        # Rollback removes the replacement tree. Keep its snapshot in work.
+        cp -a "$pending/backup" "$backup"
+    else
+        mkdir -p "$backup"
+        save_target "$bin_dir/gram" "$backup/bin_gram"
+        save_target "$descriptor" "$backup/descriptor"
+        save_target "$desktop_dest" "$backup/desktop"
+        save_target "$unit_dest" "$backup/service"
+        for rel in $ICON_REL_PATHS; do
+            save_target "$data/icons/hicolor/$rel" "$backup/icons/$rel"
+        done
+    fi
     rollback_needed=1
 
     if [ "$tree" = "$partial" ]; then
         if [ -d "$dest" ] || [ -L "$dest" ]; then
-            # Move the old tree aside and point current at it before the new
-            # tree takes the version name, so current never dangles.
             # An older leftover may still be in use, so it is never reused or
             # removed here. This run takes the next free name.
             aside=$versions/$version.previous
@@ -623,6 +640,18 @@ main() {
                 n=$((n + 1))
                 aside=$versions/$version.previous.$n
             done
+        fi
+        if [ "$running" -eq 1 ]; then
+            # Move the rollback snapshot into place with the replacement tree.
+            pending=$partial/.restart-pending
+            mkdir -m 700 "$pending"
+            cp -a "$backup" "$pending/backup"
+            printf '%s\n' "$prev_current" > "$pending/current"
+            printf '%s\n' "$had_current" > "$pending/had-current"
+            printf '%s\n' "${aside##*/}" > "$pending/aside"
+            printf '%s\n' "$rollback_enabled" > "$pending/was-enabled"
+        fi
+        if [ -n "$aside" ]; then
             mv "$dest" "$aside"
             if [ "$current_version" = "$version" ]; then
                 ln -sfn "${aside##*/}" "$versions/current"
@@ -710,7 +739,7 @@ main() {
         if ! systemd_user --user start gram.service; then
             die "Could not start gram. gram was not installed."
         fi
-    elif [ "$reused" -eq 1 ]; then
+    elif [ "$reused" -eq 1 ] && [ ! -d "$dest/.restart-pending" ]; then
         restart_note="gram $version was already running from this build. Nothing was restarted."
     else
         # The running daemon still uses the old build. Restart it, as the
@@ -735,6 +764,7 @@ main() {
     printf '%s\n' "$version" > "$complete_marker.tmp"
     mv -f "$complete_marker.tmp" "$complete_marker"
     rollback_needed=0
+    rm -rf "$dest/.restart-pending"
     # The daemon that used the old build has been restarted, so its files can go.
     # A process that still runs from them (such as an open Settings window) keeps them.
     kept=$(sweep_aside)
@@ -746,7 +776,7 @@ main() {
         printf '%s\n' "$restart_note"
     fi
     if [ -n "$kept" ]; then
-        printf '%s\n' "A running gram still uses an older build, so it was kept:$kept. Close that gram and run the installer again to remove it."
+        printf '%s\n' "Running processes, such as gram or fcitx5, still use older build files:$kept. Close or restart those processes, then run the installer again to remove the files."
     fi
 }
 

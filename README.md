@@ -58,7 +58,7 @@ GRAM_BUNDLE=target/release-bundle/gram-0.1.0-x86_64-unknown-linux-gnu.tar.gz \
 gram setup
 ```
 
-Run the same command to update. If `gram.service` is running, the installer restarts it (and `omarchy-fcitx5.service`, when that runs) so the new build is the one running. It prints what it restarted. Files that a running process still uses are never deleted. See [`docs/updates.md`](docs/updates.md#installing-over-a-running-gram).
+Run the same command to update. When a running gram switches builds, the installer restarts `gram.service` and any running `omarchy-fcitx5.service`. If the switch is interrupted, rerun the same bundle to finish it. A repeat install after a completed switch skips the restarts. The installer keeps old files while running processes use them. See [`docs/updates.md`](docs/updates.md#installing-over-a-running-gram).
 
 For Arch Linux packaging (installs the Linux x86-64 release bundle as `gram-writing-bin`; pacman handles updates), see [`packaging/arch/PKGBUILD`](packaging/arch/PKGBUILD) and [`docs/updates.md`](docs/updates.md#cutting-a-linux-release). After installing via pacman, enable and start the user daemon, then run Setup:
 

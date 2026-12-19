@@ -184,6 +184,7 @@ The fcitx5 add-on uses surrounding text to verify AT-SPI edits. See [the missing
 | `~/.config/gram/config.toml` | Source of truth for user settings (hot-reloaded; see `host/watch`) |
 | `~/.local/bin/gram` | Symlink to `~/.local/share/gram/versions/current/gram` |
 | `~/.local/share/gram/versions/<ver>/` | Installed release bundles (`current` symlink points to active version; previous version kept for rollback) |
+| `~/.local/share/gram/versions/<ver>/.restart-pending/` | Saves the installer rollback files until a pending service restart completes. |
 | `~/.local/share/gram/hypr-gram.lua.written` | Exact copy of the `hypr/gram.lua` gram last wrote, to tell user edits apart |
 | `~/.local/share/gram/corrections/` | Installed Proofbird int8 weights and ONNX Runtime library |
 | `~/.local/share/gram/rewrite/` | Downloaded local `llama-server` runtime and GGUF models |
