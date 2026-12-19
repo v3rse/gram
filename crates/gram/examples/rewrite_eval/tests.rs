@@ -671,9 +671,9 @@ fn a_run_made_from_other_fixtures_is_refused() {
     let mut stale = manifest(&development, "fake-model");
     stale.fixture_sha256 = "0".repeat(64);
     records::write_run(dir.path(), &stale, &[]).unwrap();
-    let error = records::open_run(dir.path())
-        .err()
-        .expect("stale run is refused");
+    let Err(error) = records::open_run(dir.path()) else {
+        panic!("run with a stale fixture hash was accepted");
+    };
     assert!(error.contains("fixtures changed"), "{error}");
 }
 
@@ -876,9 +876,7 @@ fn pairs_hide_the_run_randomize_order_and_tie_identical_answers() {
 fn pairs_refuse_runs_that_are_not_like_for_like() {
     let (baseline, mut candidate) = pair_runs();
     candidate.manifest.fixture_sha256 = "1".repeat(64);
-    let error = blind::plan_pairs(&baseline, &candidate, 220)
-        .err()
-        .expect("refused");
+    let error = blind::plan_pairs(&baseline, &candidate, 220).expect_err("refused");
     assert!(error.contains("not like-for-like"), "{error}");
     let (baseline, mut candidate) = pair_runs();
     candidate.manifest.tones.pop();
@@ -994,10 +992,9 @@ async fn the_local_run_refuses_to_start_without_an_installed_model() {
         &[],
     )
     .unwrap();
-    let error = crate::local::provider(&args)
-        .await
-        .err()
-        .expect("nothing to run");
+    let Err(error) = crate::local::provider(&args).await else {
+        panic!("local provider started without installed assets");
+    };
     assert!(
         error.contains("never downloads") || error.contains("pin"),
         "{error}"
