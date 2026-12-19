@@ -10,16 +10,9 @@ use std::{ops::Range, sync::LazyLock};
 
 use regex::Regex;
 
-static GAP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").unwrap());
+use crate::english::is_abbreviation;
 
-/// Abbreviations that a capital letter often follows inside a sentence (`Dr. Mensah`).
-const ABBREVIATIONS: &[&str] = &[
-    "approx", "apt", "ave", "capt", "cf", "co", "col", "corp", "dept", "dr", "eg", "est", "ext",
-    "fig", "figs", "gen", "gov", "hon", "ie", "inc", "jr", "lt", "ltd", "maj", "messrs", "mr",
-    "mrs", "ms", "mt", "prof", "rep", "rev", "sen", "sgt", "sr", "st", "vol", "vs",
-];
-/// Abbreviations only in front of a number, because they are also words (`No. 5`, not `No.`).
-const NUMBER_ABBREVIATIONS: &[&str] = &["art", "ch", "no", "nos", "pp", "sec"];
+static GAP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").unwrap());
 
 /// A line this long without an end mark was probably wrapped by the editor.
 const WRAPPED_LINE_CHARS: usize = 50;
@@ -115,25 +108,6 @@ fn is_list_marker(word: &str) -> bool {
     word.strip_suffix(['.', ')']).is_some_and(|number| {
         (1..=3).contains(&number.len()) && number.bytes().all(|b| b.is_ascii_digit())
     })
-}
-
-/// `word` ends with a full stop. Does that stop belong to an abbreviation?
-fn is_abbreviation(word: &str, after: &str) -> bool {
-    let stem = word
-        .trim_end_matches('.')
-        .trim_start_matches(['"', '\'', '“', '‘', '(', '['])
-        .to_lowercase();
-    // `9 a.m. The door` ends a sentence. `9 a.m. on Friday` did not get this far.
-    if matches!(stem.as_str(), "a.m" | "p.m") {
-        return false;
-    }
-    // Initials: `J. Mensah`, `U.S. Army`. `I` is a word.
-    if stem != "i" && stem.split('.').all(|part| part.chars().count() == 1) {
-        return stem.chars().next().is_some_and(char::is_alphabetic);
-    }
-    ABBREVIATIONS.contains(&stem.as_str())
-        || (NUMBER_ABBREVIATIONS.contains(&stem.as_str())
-            && after.starts_with(|c: char| c.is_ascii_digit()))
 }
 
 #[cfg(test)]

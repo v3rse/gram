@@ -7,11 +7,15 @@ use std::{
     task::{Context, Poll},
 };
 
-use futures::{Stream, TryStreamExt, stream};
+use futures::{Stream, StreamExt, TryStreamExt, stream};
 use regex::Regex;
 
 use crate::protected::ProtectedText;
-use crate::{Correction, CorrectionError, CorrectionStream, Corrector};
+use crate::{
+    Correction, CorrectionError, CorrectionRequest, CorrectionStream, Corrector, PassageStart,
+    english::{initial_word, keep_continuation_case},
+    logline::Flow,
+};
 
 static WHITESPACE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").unwrap());
 
@@ -40,6 +44,7 @@ pub struct CorrectionPipeline {
     proofbird: Option<Box<dyn Corrector>>,
     spelling: Option<Box<dyn Corrector>>,
     dictionary: Dictionary,
+    has_lexical_capital: fn(&str) -> bool,
 }
 
 impl CorrectionPipeline {
@@ -55,6 +60,7 @@ impl CorrectionPipeline {
             proofbird: Some(Box::new(proofbird)),
             spelling: None,
             dictionary: Dictionary::default(),
+            has_lexical_capital: |_| false,
         }
     }
 
@@ -64,6 +70,7 @@ impl CorrectionPipeline {
             proofbird: None,
             spelling: Some(Box::new(spelling)),
             dictionary: Dictionary::default(),
+            has_lexical_capital: |_| false,
         }
     }
 
@@ -75,6 +82,7 @@ impl CorrectionPipeline {
             proofbird: None,
             spelling: None,
             dictionary: Dictionary::default(),
+            has_lexical_capital: |_| false,
         }
     }
 
@@ -92,6 +100,12 @@ impl CorrectionPipeline {
         self
     }
 
+    /// Recognize capital forms that the language needs within a sentence.
+    pub fn with_lexical_capitals(mut self, has_lexical_capital: fn(&str) -> bool) -> Self {
+        self.has_lexical_capital = has_lexical_capital;
+        self
+    }
+
     pub fn dictionary(&self) -> Dictionary {
         self.dictionary.clone()
     }
@@ -99,6 +113,31 @@ impl CorrectionPipeline {
 
 impl Corrector for CorrectionPipeline {
     fn correct<'a>(&'a self, text: &'a str) -> CorrectionStream<'a> {
+        self.correct_with_start(text, PassageStart::Standalone)
+    }
+
+    fn prepare_with_start(
+        &self,
+        text: String,
+        _: Flow,
+        start: PassageStart,
+    ) -> CorrectionRequest<'_> {
+        CorrectionRequest {
+            source: self.source(),
+            parts: stream::once(async move {
+                self.correct_with_start(&text, start).try_collect().await
+            })
+            .boxed(),
+        }
+    }
+}
+
+impl CorrectionPipeline {
+    pub fn correct_with_start<'a>(
+        &'a self,
+        text: &'a str,
+        start: PassageStart,
+    ) -> CorrectionStream<'a> {
         let mut spelling = self.spelling.as_deref();
         let stage = if let Some(proofbird) = self.proofbird.as_deref() {
             Stage::Proofbird(proofbird.correct(text))
@@ -112,6 +151,10 @@ impl Corrector for CorrectionPipeline {
             proofbird: self.proofbird.as_deref(),
             spelling,
             protected: ProtectedText::new(text, &self.dictionary.snapshot()),
+            first_word: (start == PassageStart::MidSentence)
+                .then(|| initial_word(text))
+                .flatten(),
+            has_lexical_capital: self.has_lexical_capital,
             accepted: Vec::new(),
             applied: Vec::new(),
             spelling_ranges: Vec::new(),
@@ -148,6 +191,8 @@ struct PipelineStream<'a> {
     proofbird: Option<&'a dyn Corrector>,
     spelling: Option<&'a dyn Corrector>,
     protected: ProtectedText,
+    first_word: Option<Range<usize>>,
+    has_lexical_capital: fn(&str) -> bool,
     accepted: Vec<(usize, Range<usize>)>,
     applied: Vec<Correction>,
     spelling_ranges: Vec<Range<usize>>,
@@ -165,10 +210,16 @@ impl Stream for PipelineStream<'_> {
                 Stage::Proofbird(stream) => match stream.as_mut().poll_next(cx) {
                     Poll::Pending => return Poll::Pending,
                     Poll::Ready(Some(Err(error))) => return Poll::Ready(Some(Err(error))),
-                    Poll::Ready(Some(Ok(edit))) => {
+                    Poll::Ready(Some(Ok(mut edit))) => {
                         let Some(original) = this.text.get(edit.range.clone()) else {
                             return Poll::Ready(Some(Err(CorrectionError::InvalidOutput)));
                         };
+                        keep_continuation_case(
+                            &mut edit,
+                            original,
+                            this.first_word.as_ref(),
+                            this.has_lexical_capital,
+                        );
                         if original == edit.replacement
                             || this.protected.touches(&edit.range)
                             || this.accepted.iter().any(|(earlier, range)| {
@@ -211,6 +262,12 @@ impl Stream for PipelineStream<'_> {
                         let Some(original) = this.text.get(edit.range.clone()) else {
                             return Poll::Ready(Some(Err(CorrectionError::InvalidOutput)));
                         };
+                        keep_continuation_case(
+                            &mut edit,
+                            original,
+                            this.first_word.as_ref(),
+                            this.has_lexical_capital,
+                        );
                         if original == edit.replacement
                             || this.protected.touches_hard(&edit.range)
                             || this.accepted.iter().any(|(earlier, range)| {
@@ -317,11 +374,17 @@ impl Stream for PipelineStream<'_> {
                     }
                     Poll::Ready(Ok(edits)) => {
                         let mut emitted = Vec::new();
-                        for edit in edits {
+                        for mut edit in edits {
                             let Some(original) = this.text.get(edit.range.clone()) else {
                                 this.stage = Stage::EmitFollowUp(Vec::new().into_iter());
                                 return Poll::Ready(Some(Err(CorrectionError::InvalidOutput)));
                             };
+                            keep_continuation_case(
+                                &mut edit,
+                                original,
+                                this.first_word.as_ref(),
+                                this.has_lexical_capital,
+                            );
                             if original == edit.replacement
                                 || this.protected.touches(&edit.range)
                                 || this.accepted.iter().any(|(earlier, range)| {

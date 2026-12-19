@@ -221,7 +221,8 @@ impl CorrectionAssets {
                 "Cannot load Proofbird with ONNX Runtime. Check that this build supports this system ({error:?})."
             )
         })?;
-        Ok(CorrectionPipeline::new(proofbird, SpellingCorrector::new()))
+        Ok(CorrectionPipeline::new(proofbird, SpellingCorrector::new())
+            .with_lexical_capitals(gram_spelling::has_lexical_capital))
     }
 }
 
