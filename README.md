@@ -34,6 +34,7 @@ Use **Search settings** in the sidebar to find a setting across all seven sectio
 | macOS 14+ on Apple Silicon | Build, test, and dev bundle | Finder launch, menu bar item, Accessibility setup, `gram doctor`, `gram report`, `gram reset`, global shortcuts, and [guarded Accessibility edits](docs/macos-writes.md). Build the signed dev bundle with the offline Correction assets for Fix. The local Rewrite provider downloads the arm64 runtime after consent. See the [Chromium and Electron checks](docs/chromium-electron.md#macos) for the current app matrix. [ADR 0006](docs/adr/0006-macos-platform-adapter.md) |
 
 The tray and macOS menu bar icon show a filled Pixel Orb when active, a hollow orb when sounds are muted, and an exclamation point beside the orb when gram needs setup.
+If macOS menu bar startup times out, gram keeps running. Restart the daemon to try again.
 
 ## Quick Start
 
