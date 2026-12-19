@@ -20,7 +20,7 @@ With the Local LLM engine, sentences are checked one at a time, so the first car
 |---|---|---|
 | Yes (GTK, Chromium, Electron, Firefox, Qt6) | `Enter` | Accept. The Correction lands in the field at once. |
 | | `Shift+Enter` | Skip. |
-| | `Esc` | Stop. What was accepted stays and nothing else changes. |
+| | `Esc` | Stop, including while gram checks the text before showing a card. Previously accepted changes stay in the field. |
 | No (for example a Qt5 field, and every field on macOS) | The Fix shortcut (`Super+.` by default) | Accept. |
 | | The Review shortcut (`Super+Shift+.` by default) | Skip. |
 | | The Rewrite shortcut (`Super+Alt+.` by default) | Close. What was accepted stays and nothing else changes. No Rewrite starts. The card shows all three keys. |

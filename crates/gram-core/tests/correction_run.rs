@@ -10,8 +10,9 @@ use futures::{FutureExt, channel::mpsc};
 use gram_core::platform::{FieldGeometry, ScreenRect};
 use gram_core::testing::{FakeClock, FakeCorrector, FakeField, FakePlatformAdapter, TimedPart};
 use gram_core::{
-    CaughtKey, Command, Config, Core, Correction, CorrectionError, CorrectionPart, ReviewCard,
-    SurfaceError, SurfaceState, Trigger,
+    CaughtKey, Command, Config, Core, Correction, CorrectionError, CorrectionPart,
+    CorrectionRequest, CorrectionStream, Corrector, Notice, ReviewCard, SurfaceError, SurfaceState,
+    Trigger, logline::Flow,
 };
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -541,4 +542,193 @@ fn always_on_counts_every_part_and_a_failed_one_hides_no_others() {
         let notices = ctl.surfaces.lock().unwrap().len();
         assert_eq!(notices, 1, "one capsule, once the count is final");
     });
+}
+
+/// Inject an input from inside a single poll, after Core checked for keys but
+/// before it has seen the result. No timers or thread scheduling are involved.
+#[derive(Clone, Copy)]
+enum During {
+    Key,
+    Command,
+    NewTrigger,
+    NonCancelling,
+    Later,
+    Focus,
+    SeveralEvents,
+    TextChanged,
+    FocusLost,
+}
+
+const FIRST_FIXED: &str = "We were late. He dont mind. They was tired.";
+const TYPED: &str = "I typed something else.";
+
+struct InputOnResult {
+    platform: FakePlatformAdapter,
+    commands: mpsc::UnboundedSender<Command>,
+    during: During,
+}
+impl Corrector for InputOnResult {
+    fn correct<'a>(&'a self, _: &'a str) -> CorrectionStream<'a> {
+        unreachable!()
+    }
+    fn prepare(&self, _: String, _: Flow) -> CorrectionRequest<'_> {
+        use std::task::Poll;
+        let mut n = 0;
+        let parts = futures::stream::poll_fn(move |cx| {
+            n += 1;
+            let later = matches!(self.during, During::Later);
+            if later && n == 1 {
+                return Poll::Ready(Some(first()));
+            }
+            if later && n == 2 {
+                // The check peeks once after the first write to see if the stream ended.
+                cx.waker().wake_by_ref();
+                return Poll::Pending;
+            }
+            let result_poll = if later { 3 } else { 1 };
+            if n > result_poll {
+                return Poll::Ready(None);
+            }
+            if later {
+                assert_eq!(self.platform.field_text().unwrap(), FIRST_FIXED);
+            }
+            match self.during {
+                During::Command => self
+                    .commands
+                    .unbounded_send(Command::CaughtKey(CaughtKey::Escape))
+                    .unwrap(),
+                During::NewTrigger => self
+                    .commands
+                    .unbounded_send(Command::Trigger(Trigger::Rewrite))
+                    .unwrap(),
+                During::NonCancelling | During::SeveralEvents => {
+                    let config = Config {
+                        sounds: false,
+                        ..Config::default()
+                    };
+                    self.commands
+                        .unbounded_send(Command::ConfigChanged(config))
+                        .unwrap();
+                    if matches!(self.during, During::SeveralEvents) {
+                        self.platform.signal_focus_change();
+                        assert!(self.platform.press_key(CaughtKey::Escape));
+                    }
+                }
+                During::Focus => self.platform.signal_focus_change(),
+                During::TextChanged => self.platform.set_field_text(TYPED),
+                During::FocusLost => self.platform.set_focused_field(Some(field(TYPED))),
+                During::Key | During::Later => {
+                    assert!(self.platform.press_key(CaughtKey::Escape));
+                }
+            }
+            Poll::Ready(Some(if later { second() } else { first() }))
+        });
+        CorrectionRequest {
+            source: self.source(),
+            parts: Box::pin(parts),
+        }
+    }
+}
+fn run_during(during: During, how: Trigger) -> (FakePlatformAdapter, Vec<SurfaceState>) {
+    let platform = FakePlatformAdapter::new(field(TEXT));
+    let (commands, inbox) = mpsc::unbounded();
+    let mut core = Core::new(
+        platform.clone(),
+        InputOnResult {
+            platform: platform.clone(),
+            commands: commands.clone(),
+            during,
+        },
+        FakeClock::default(),
+    );
+    let mut shown = Vec::new();
+    {
+        let mut run = pin!(core.run(inbox, |s| shown.push(s)));
+        commands.unbounded_send(Command::Trigger(how)).unwrap();
+        assert!(run.as_mut().now_or_never().is_none());
+        if matches!(during, During::Later) {
+            assert_eq!(platform.field_text().unwrap(), FIRST_FIXED);
+            assert_eq!(platform.replace_count(), 1);
+            assert!(platform.press_key(CaughtKey::Undo));
+            assert!(run.as_mut().now_or_never().is_none());
+        }
+    }
+    (platform, shown)
+}
+
+#[test]
+fn during_lookup_escape_before_first_write() {
+    let (p, _) = run_during(During::Key, Trigger::Fix);
+    assert_eq!(p.field_text().unwrap(), TEXT);
+    assert_eq!(p.replace_count(), 0);
+}
+#[test]
+fn during_lookup_close_before_review() {
+    let (p, shown) = run_during(During::Key, Trigger::Review);
+    assert_eq!(p.replace_count(), 0);
+    assert!(
+        !shown
+            .iter()
+            .any(|s| matches!(s, SurfaceState::Review { .. }))
+    );
+}
+#[test]
+fn during_lookup_cancel_command() {
+    let (p, _) = run_during(During::Command, Trigger::Fix);
+    assert_eq!(p.field_text().unwrap(), TEXT);
+    assert_eq!(p.replace_count(), 0);
+}
+#[test]
+fn during_lookup_new_trigger_takes_priority() {
+    let (p, _) = run_during(During::NewTrigger, Trigger::Fix);
+    assert_eq!(p.field_text().unwrap(), TEXT);
+    assert_eq!(p.replace_count(), 0);
+}
+#[test]
+fn during_lookup_keep_a_result_across_settings_refresh() {
+    let (p, _) = run_during(During::NonCancelling, Trigger::Fix);
+    assert_eq!(p.field_text().unwrap(), FIRST_FIXED);
+    assert_eq!(p.replace_count(), 1);
+}
+#[test]
+fn during_lookup_cancel_later_part_keeps_undo() {
+    let (p, _) = run_during(During::Later, Trigger::Fix);
+    assert_eq!(p.field_text().unwrap(), TEXT);
+}
+
+#[test]
+fn during_lookup_unrelated_focus_keeps_the_result() {
+    let (_, shown) = run_during(During::Focus, Trigger::Review);
+    assert!(matches!(shown.last(), Some(SurfaceState::Review { .. })));
+}
+
+#[test]
+fn during_lookup_escape_still_wins_after_unrelated_events() {
+    let (p, _) = run_during(During::SeveralEvents, Trigger::Fix);
+    assert_eq!(p.field_text().unwrap(), TEXT);
+    assert_eq!(p.replace_count(), 0);
+}
+
+#[test]
+fn during_lookup_changed_text_still_blocks_the_write() {
+    let (p, shown) = run_during(During::TextChanged, Trigger::Fix);
+    assert_eq!(p.field_text().unwrap(), TYPED);
+    assert!(matches!(
+        shown.last(),
+        Some(SurfaceState::Notice {
+            notice: Notice::TextChanged,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn during_lookup_lost_focus_still_blocks_the_card() {
+    let (p, shown) = run_during(During::FocusLost, Trigger::Review);
+    assert_eq!(p.field_text().unwrap(), TYPED);
+    assert!(
+        !shown
+            .iter()
+            .any(|s| matches!(s, SurfaceState::Review { .. }))
+    );
 }
