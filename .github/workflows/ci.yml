@@ -10,7 +10,7 @@ permissions:
 
 env:
   # Temporary measurement switch for the #18 draft. Use warm or control after seeding.
-  GRAM_CACHE_PILOT_MODE: control
+  GRAM_CACHE_PILOT_MODE: warm
 
 jobs:
   # This repository is public: reject secrets, real home paths and AI
