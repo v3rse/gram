@@ -327,9 +327,12 @@ mod macos {
 
         // Starting fresh creates one item and one call for one action.
         let (ready, started) = oneshot::channel();
-        let restart = runtime.spawn(tray::serve(state_rx, daemon.clone(), || {
-            ready.send(()).unwrap();
-        }));
+        let restart_daemon = daemon.clone();
+        let restart = runtime.spawn(async move {
+            tray::serve(state_rx, restart_daemon, || ready.send(()).unwrap())
+                .await
+                .unwrap();
+        });
         wait_snapshot(mtm, |snapshot| snapshot.visible);
         runtime
             .block_on(async { tokio::time::timeout(TIMEOUT, started).await })
