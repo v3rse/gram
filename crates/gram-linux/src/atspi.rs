@@ -48,7 +48,9 @@ async fn open(address: &str) -> PlatformResult<Connection> {
 pub(crate) struct FieldView {
     pub(crate) bounds: Option<ScreenRect>,
     /// Origin used by Qt 5's Screen coordinates for fields in nested widgets.
-    pub(crate) qt_origin: Option<ScreenRect>,
+    qt_origin: Option<ScreenRect>,
+    /// Bounds of Chromium's root web viewport, in logical window coordinates.
+    chromium_viewport: Option<ScreenRect>,
     pub(crate) corrected_bounds: bool,
     /// False when the app says the field is not on screen, for example scrolled away.
     pub(crate) showing: bool,
@@ -70,11 +72,6 @@ pub(crate) struct Field {
 }
 
 impl Field {
-    /// Chromium and Electron fields.
-    pub(crate) fn is_chromium(&self) -> bool {
-        self.toolkit == Toolkit::Chromium
-    }
-
     pub(crate) fn is_qt(&self) -> bool {
         matches!(self.toolkit, Toolkit::Qt5 | Toolkit::Qt6)
     }
@@ -771,6 +768,16 @@ impl Atspi {
                 rect
             }
         };
+        // Character extents are relative to the root web frame, even when the
+        // field is in an iframe. Use the outermost document's window extents.
+        let chromium_viewport = document
+            .and_then(|index| {
+                chain[index..]
+                    .iter()
+                    .rfind(|(role, _)| *role == Role::DocumentWeb)
+            })
+            .and_then(|(_, rect)| *rect)
+            .map(|rect| logical(rect, true));
 
         let window_bounds = self.extents_at(&field.object, CoordType::Window).await;
         let screen_bounds = if qt_origin.is_some() {
@@ -806,6 +813,7 @@ impl Atspi {
         Ok(FieldView {
             bounds,
             qt_origin: qt_origin.filter(|_| screen_bounds.is_some()),
+            chromium_viewport,
             corrected_bounds,
             showing: states.contains(State::Showing),
             clips,
@@ -844,13 +852,31 @@ impl Atspi {
         &self,
         field: &Field,
         scale: f64,
-        qt_origin: Option<ScreenRect>,
+        view: &FieldView,
     ) -> PlatformResult<Option<ScreenRect>> {
-        let text = self.text(field).await?;
+        let chromium = field.toolkit == Toolkit::Chromium;
+        if chromium && view.chromium_viewport.is_none() {
+            return Ok(None);
+        }
+        let text = if field.blocks.is_empty() {
+            self.text(field).await?
+        } else {
+            // The outer editor's offsets refer to whole paragraph placeholders.
+            let block = self
+                .descend_active_block(&field.root, field.object.clone())
+                .await?;
+            if block == field.object {
+                return Ok(None);
+            }
+            self.text_for(&block).await?
+        };
         let (Ok(offset), Ok(count)) = (text.caret_offset().await, text.character_count().await)
         else {
             return Ok(None);
         };
+        if chromium && !(0..=count).contains(&offset) {
+            return Ok(None);
+        }
         // The caret sits on the left edge of the next character, or on the
         // right edge of the last one at the end of the text.
         let (character, at_right) = if offset < count {
@@ -861,7 +887,16 @@ impl Atspi {
         if character < 0 {
             return Ok(None);
         }
-        let coordinates = if qt_origin.is_some() {
+        if chromium
+            && !text
+                .get_text(character, character + 1)
+                .await
+                .is_ok_and(|text| !text.is_empty() && text != "\u{fffc}")
+        {
+            // An unresolved embedded object has bounds for the whole object.
+            return Ok(None);
+        }
+        let coordinates = if view.qt_origin.is_some() {
             CoordType::Screen
         } else {
             CoordType::Window
@@ -877,22 +912,38 @@ impl Atspi {
             else {
                 return Ok(None);
             };
-            if height > 0 && width >= 0 && (qt_origin.is_some() || x >= 0 && y >= 0) {
-                // Gecko reports these in device pixels.
-                let divisor = if field.toolkit == Toolkit::Gecko {
+            if height > 0
+                && width >= 0
+                && (chromium || view.qt_origin.is_some() || x >= 0 && y >= 0)
+            {
+                // Chromium web frames and Gecko report these in device pixels.
+                let divisor = if chromium || field.toolkit == Toolkit::Gecko {
                     scale
                 } else {
                     1.0
                 };
-                return Ok(Some(relative_to(
+                let mut caret = relative_to(
                     ScreenRect {
                         x: (f64::from(x) + if at_right { f64::from(width) } else { 0.0 }) / divisor,
                         y: f64::from(y) / divisor,
                         width: 1.0,
                         height: f64::from(height) / divisor,
                     },
-                    qt_origin,
-                )));
+                    view.qt_origin,
+                );
+                if let Some(viewport) = view.chromium_viewport {
+                    caret.x += viewport.x;
+                    caret.y += viewport.y;
+                    let Some(caret) = caret.intersection(viewport) else {
+                        return Ok(None);
+                    };
+                    // Character extents can refer to a line hidden by a scroller.
+                    return Ok(view
+                        .clips
+                        .iter()
+                        .try_fold(caret, |caret, &clip| caret.intersection(clip)));
+                }
+                return Ok(Some(caret));
             }
         }
         Ok(None)

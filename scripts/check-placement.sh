@@ -243,6 +243,27 @@ if 'chromium' in expect and geom['bounds']:
     # The input is 360 px wide plus border and 40 px high. At scale 1.25 Chromium's own
     # numbers are device pixels, so a missing conversion would give about 457 x 57.
     if not (355 <= b[2] <= 375 and 38 <= b[3] <= 50): problems.append(f'bounds {b} are not logical pixels')
+if 'viewport' in expect:
+    browser = json.JSONDecoder().raw_decode(window['title'].removeprefix('gram-caret '))[0]
+    top = browser['outerHeight'] - browser['viewportHeight']
+    if browser['dpr'] != 1.25 or top < 40:
+        problems.append(f'expected 125% scale with browser chrome, got {browser}')
+    mode = name.removeprefix('chromium-viewport-')
+    if mode == 'scrolled' and browser['scroll'] <= 200:
+        problems.append('the fixture did not scroll the editor')
+    if mode == 'clipped' and browser['y'] + 24 > browser['clipTop']:
+        problems.append('the fixture did not scroll the caret out of view')
+    if not geom['bounds'] or not vis:
+        problems.append('expected both the field bounds and their visible part')
+    if 'tall' in expect:
+        c = geom['caret']
+        wanted = [window['at'][0] + browser['x'], window['at'][1] + top + browser['y']]
+        if c is None or not close(c[:2], wanted, 4):
+            problems.append(f'caret {c} does not match the fixture line at {wanted}')
+        if c and cap and abs((cap[0] + cap[2] / 2) - (c[0] + c[2] / 2)) > 1:
+            problems.append(f'capsule {cap} is not centred on the caret {c}')
+    elif geom['caret'] is not None:
+        problems.append(f"expected field placement, got caret {geom['caret']}")
 if expect == 'hidden':
     if cap is not None: problems.append(f'capsule {cap} shown for a hidden field')
 else:
@@ -461,7 +482,8 @@ case_browser() {
         if "${force[@]}" "$bin/examples/place_check" --no-show > "$scratch/$name.geom" 2>"$scratch/$name.err"; then
             # Gecko reports a field's bounds some seconds after start. A tall field is
             # only checked once gram has both its bounds and the caret.
-            [[ $expect != *tall* ]] || jq -e '.bounds and .caret' "$scratch/$name.geom" >/dev/null || continue
+            [[ $expect != *tall* || $expect == *viewport* ]] ||
+                jq -e '.bounds and .caret' "$scratch/$name.geom" >/dev/null || continue
             ok=1
             break
         fi
@@ -599,6 +621,18 @@ HTML
             chromium --ozone-platform=wayland --force-renderer-accessibility --password-store=basic \
             --user-data-dir="$scratch/chrome$scroll" --no-first-run --no-default-browser-check \
             --app="file://$scratch/clip$scroll.html"
+    done
+    fixture="$scratch/chromium-caret.html"
+    cp -- "$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")/fixtures/chromium-caret.html" "$fixture"
+    for mode in first scrolled clipped empty short rich; do
+        case $mode in
+            first | scrolled | rich) expect='viewport tall' ;;
+            *) expect='viewport fallback' ;;
+        esac
+        case_browser "chromium-viewport-$mode" "$expect" env ACCESSIBILITY_ENABLED=1 \
+            chromium --ozone-platform=wayland --force-renderer-accessibility --password-store=basic \
+            --user-data-dir="$scratch/viewport-$mode" --no-first-run --no-default-browser-check \
+            "file://$fixture#$mode"
     done
 else
     echo 'SKIP chromium cases: chromium is not installed'

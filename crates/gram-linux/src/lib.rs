@@ -407,15 +407,14 @@ impl PlatformAdapter for LinuxPlatform {
             .map(to_screen);
         // A corrected Qt 5 rectangle can have a usable caret even in a short
         // field. Taller editors and fields without bounds may need it as well.
-        let caret = if view.corrected_bounds
-            || bounds.is_none_or(|bounds| wants_caret(target.field.is_chromium(), bounds, window))
-        {
-            optional_caret(self.atspi.caret_rect(&target.field, scale, view.qt_origin))
-                .await
-                .map(to_screen)
-        } else {
-            None
-        };
+        let caret =
+            if view.corrected_bounds || bounds.is_none_or(|bounds| wants_caret(bounds, window)) {
+                optional_caret(self.atspi.caret_rect(&target.field, scale, &view))
+                    .await
+                    .map(to_screen)
+            } else {
+                None
+            };
         let clips: Vec<_> = view.clips.into_iter().map(to_screen).collect();
         let geometry = geometry::resolve(geometry::Measured {
             window,
@@ -723,10 +722,9 @@ fn trace_capture(keys: &[CaughtKey]) {
 const CARET_DEADLINE: Duration = Duration::from_millis(300);
 
 /// Whether to ask for the caret of a field that has bounds. Short fields skip the extra
-/// calls. Chromium and Electron measure character extents from another origin than field
-/// bounds, so their fields keep the bounds until #20 normalises the two.
-fn wants_caret(chromium: bool, bounds: ScreenRect, window: ScreenRect) -> bool {
-    !chromium && bounds.height * 3.0 >= window.height
+/// calls.
+fn wants_caret(bounds: ScreenRect, window: ScreenRect) -> bool {
+    bounds.height * 3.0 >= window.height
 }
 
 /// A caret lookup that only refines the placement: a failure or a slow app means none.
@@ -754,13 +752,8 @@ mod tests {
 
     #[test]
     fn only_a_field_a_third_of_the_window_high_asks_for_the_caret() {
-        assert!(!wants_caret(false, rect(199.0), rect(600.0)));
-        assert!(wants_caret(false, rect(200.0), rect(600.0)));
-    }
-
-    #[test]
-    fn a_tall_chromium_field_keeps_its_bounds() {
-        assert!(!wants_caret(true, rect(600.0), rect(600.0)));
+        assert!(!wants_caret(rect(199.0), rect(600.0)));
+        assert!(wants_caret(rect(200.0), rect(600.0)));
     }
 
     #[tokio::test]

@@ -13,6 +13,16 @@ Text access, launcher setup, and its limits.
 * **Undo.** Press `Ctrl+Z` within four seconds to undo the whole batch through gram, as long as the field still holds the expected text. After four seconds, the app handles a new `Ctrl+Z` press. In rich editors, the app can give separate Corrections separate undo steps. [Chromium accessibility selection code](https://chromium.googlesource.com/chromium/src/+/9f771c84231a80894401b400f1a0d9ce34db6019/third_party/blink/renderer/modules/accessibility/ax_selection.cc#407)
 * **Which route.** gram-linux asks the app for its toolkit name. Chromium and Electron write through the add-on. Other apps use toolkit editing when available. The core asks for one guarded batch in either case.
 
+### Caret placement in tall editors
+
+The capsule can follow the typing position in a tall Chromium or Electron
+editor. The viewport is the part of the window that displays the page.
+For a window-relative AT-SPI query, Chromium measures characters from the
+viewport's origin. gram converts the character position and viewport offset
+to logical pixels before clipping the caret to the viewport and scroll containers.
+If the viewport or a visible caret is unavailable, gram uses the usual field
+placement.
+
 ## Setup finds app launchers
 
 `gram setup`, `gram doctor`, and **Settings → Help & Troubleshooting** scan `$XDG_DATA_HOME/applications` first, then each `applications` directory under `$XDG_DATA_DIRS`. A user entry wins over a system entry with the same ID. Setup skips `Hidden=true` entries and Omarchy web apps. It keeps `NoDisplay=true` entries, so a URI handler for the same app gets the same change. Entries that launch the same executable appear as one app, except apps that share a system `electron` runtime. Symlinked aliases are replaced before anything they point through, so one run covers a whole chain.
