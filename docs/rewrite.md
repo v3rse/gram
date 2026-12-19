@@ -88,8 +88,10 @@ hl.bind("SUPER + ALT + PERIOD", hl.dsp.exec_cmd("gram trigger rewrite"), { descr
 
 Keep the description: gram finds the bind by it to show the key in its error capsule.
 
-The card previews your selection
-or the field text, up to 4,000 UTF-8 bytes. Tab or the same shortcut
+Near the left edge, gram can hide the orb to fit the Rewrite card. The status
+capsule stays clear of the Tone buttons when the orb is hidden.
+
+The card previews your selection or the field text, up to 4,000 UTF-8 bytes. Tab or the same shortcut
 cycles the Tone. If the preview takes multiple pages, Shift+Enter advances to
 the next page once the current page is visible. Enter replaces the text once
 the card shows the last page of the completed Rewrite. Esc closes the card.
@@ -283,5 +285,3 @@ setting, and they do not change the Fast engine.
   lower case.
 
 The rules are in `crates/gram-core/src/llm_correction/writer_forms.rs`.
-
-When the orb reserve would leave too little room for the card, gram shows the card without the orb.

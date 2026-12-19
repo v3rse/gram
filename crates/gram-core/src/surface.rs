@@ -271,7 +271,7 @@ const CARD_PADDING: f64 = 8.0;
 const CARD_GAP: f64 = 4.0;
 /// Review's card: the from → to line, a line of context, the progress dots and the action buttons.
 pub const REVIEW_CARD_HEIGHT: f64 = 126.0;
-const REVIEW_CARD_MIN_WIDTH: f64 = 188.0;
+const INTERACTIVE_CARD_MIN_WIDTH: f64 = 188.0;
 
 /// Surface bounds in the same logical screen coordinates as the field.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -314,7 +314,7 @@ impl CardSlot {
     pub(crate) fn review_rect(self) -> Option<ScreenRect> {
         let width = CARD_MAX_WIDTH.min(self.right - self.left);
         let room = (self.limit_y - self.from_y).abs() - CARD_GAP;
-        if width < REVIEW_CARD_MIN_WIDTH || room < REVIEW_CARD_HEIGHT {
+        if width < INTERACTIVE_CARD_MIN_WIDTH || room < REVIEW_CARD_HEIGHT {
             return None;
         }
         let y = if self.above {
@@ -333,7 +333,7 @@ impl CardSlot {
     pub(crate) fn rewrite_rect(self) -> Option<ScreenRect> {
         let width = CARD_MAX_WIDTH.min(self.right - self.left);
         let height = (self.limit_y - self.from_y).abs() - CARD_GAP;
-        if width < 188.0 || height < crate::rewrite::MIN_CARD_HEIGHT {
+        if width < INTERACTIVE_CARD_MIN_WIDTH || height < crate::rewrite::MIN_CARD_HEIGHT {
             return None;
         }
         let y = if self.above {
@@ -389,11 +389,9 @@ impl CardSlot {
 
 impl SurfacePlacement {
     /// Omit the orb when its reserve alone would make a usable card too narrow.
-    pub fn for_card(mut self) -> Self {
-        if self.orb.is_some()
-            && self.card_slot.right - self.card_slot.left >= REVIEW_CARD_MIN_WIDTH
-            && self.card_slot.right - self.card_slot.left < REVIEW_CARD_MIN_WIDTH + ORB_RESERVE
-        {
+    pub(crate) fn for_card(mut self) -> Self {
+        let width = self.card_slot.right - self.card_slot.left;
+        if (INTERACTIVE_CARD_MIN_WIDTH..INTERACTIVE_CARD_MIN_WIDTH + ORB_RESERVE).contains(&width) {
             self.orb = None;
         }
         self
@@ -404,7 +402,7 @@ impl SurfacePlacement {
     pub fn review_rect(self) -> Option<ScreenRect> {
         let rect = self.card_slot.review_rect()?;
         if self.orb.is_some() {
-            fit_orb_card(self.card_slot, rect, REVIEW_CARD_MIN_WIDTH)
+            fit_orb_card(self.card_slot, rect, INTERACTIVE_CARD_MIN_WIDTH)
         } else {
             Some(rect)
         }
@@ -415,7 +413,7 @@ impl SurfacePlacement {
     pub fn rewrite_rect(self) -> Option<ScreenRect> {
         let rect = self.card_slot.rewrite_rect()?;
         if self.orb.is_some() {
-            fit_orb_card(self.card_slot, rect, 188.0)
+            fit_orb_card(self.card_slot, rect, INTERACTIVE_CARD_MIN_WIDTH)
         } else {
             Some(rect)
         }
@@ -580,7 +578,7 @@ impl SurfacePlacement {
         placed.card_slot.right = placed
             .card_slot
             .right
-            .max((usable.x + REVIEW_CARD_MIN_WIDTH + ORB_RESERVE).min(usable.right()));
+            .max((usable.x + INTERACTIVE_CARD_MIN_WIDTH + ORB_RESERVE).min(usable.right()));
         Some(placed)
     }
 
@@ -828,13 +826,18 @@ mod tests {
                         (original.review_rect(), placed.review_rect()),
                         (original.rewrite_rect(), placed.rewrite_rect()),
                     ] {
+                        assert_eq!(
+                            after.is_some(),
+                            right >= 188,
+                            "right={right}, width={width}"
+                        );
                         if before.is_some() {
                             assert_eq!(before, after);
                             assert_eq!(original, placed);
                         }
                         if let Some(card) = after {
                             assert!(
-                                card.width >= REVIEW_CARD_MIN_WIDTH
+                                card.width >= INTERACTIVE_CARD_MIN_WIDTH
                                     && card.x >= area.x
                                     && card.right() <= area.right()
                             );

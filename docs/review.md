@@ -6,7 +6,7 @@ Start it with the Review shortcut (`Super+Shift+.` by default, see [config.md](c
 
 ## What the user sees
 
-* The card header reads "Review · i/N", with the status orb on the card's corner.
+* The card header reads "Review · i/N", with the status orb on the card's corner when there is room. Near the left edge, gram can hide the orb to fit the card.
 * The card shows `from → to`, a line of context, one dot per step, and clickable **Accept**, **Skip**, and **Close** buttons, each with its shortcut beside or under its label. The dots are green for accepted, dim for skipped and warm for the current step.
 * Review needs the card. If the field has no room for it, or gram cannot place the field, Review shows "No room for the Review card" and the keys stay with the app.
 
@@ -76,5 +76,3 @@ A step is one Correction, except that an article change (`a` ↔ `an`, in any ca
 `scripts/check-review.sh` runs on `scripts/lib/private-session.sh` (a private headless `labwc` + nested Hyprland). It verifies key-caught Review in GTK3 and Chromium, fallback trigger-key Review in Qt5 (real key presses through the private compositor's binds, including closing by the Rewrite shortcut and the Qt5 app's own `Ctrl+Z`), and clicking the **Accept**, **Skip**, and **Close** buttons (plus double-click safety and click-through on non-button areas) in GTK3 and Chromium while focus, caret, and selection stay in the field. In the Chromium case the page copies the keys, clicks, selection, and whether the textarea has focus into the window title, so the check reads real evidence from the browser.
 
 Pending, to run on a person's live hardware: clicking the buttons on a real Linux desktop, clicking on a real Mac, the Firefox case (GRAM-48; no fixture here), the screen reader check, and a look at the card and capsule on a real screen ("1 fixed · 1 skipped" must fit its capsule).
-
-When the orb reserve would leave too little room for the card, gram shows the card without the orb.
