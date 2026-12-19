@@ -14,14 +14,13 @@
 # Set GRAM_CHECK_SHOT=<file.png> to keep a screenshot of the change-list card.
 set -euo pipefail
 source "$(dirname "$(realpath -- "${BASH_SOURCE[0]}")")/lib/private-session.sh"
-[[ -z ${GRAM_CHECK_TRACE:-} ]] || set -x
+source "$(dirname "$(realpath -- "${BASH_SOURCE[0]}")")/lib/check-logs.sh"
 
 fail() {
     printf '%s\n' "$*" >&2
     if [[ -n ${scratch:-} && -d $scratch ]]; then
-        for log in gram.log fcitx5.log keys texts addon-bus; do
-            { echo "-- $log (tail)"; tail -15 "$scratch/$log"; } >&2 2>/dev/null || true
-        done
+        qa_log_tails 20 >&2 2>/dev/null || true
+        qa_addon_bus_tail 15 >&2 2>/dev/null || true
     fi
     exit 1
 }
@@ -73,7 +72,7 @@ ps_start_a11y
 ps_spawn fcitx5 --disable clipboard,notificationitem,superwhisper >"$scratch/fcitx5.log" 2>&1
 gdbus wait --session --timeout=15 org.gram.Addon ||
     fail 'fcitx5 did not load the gram add-on.'
-# What crosses the add-on's D-Bus interface (fixture metadata and key names only).
+# Record the add-on traffic in the private directory. Failure output uses headers only.
 ps_spawn stdbuf -oL dbus-monitor --session "destination='org.gram.Addon'" "interface='org.gram.Addon3'" \
     >"$scratch/addon-bus" 2>&1
 
@@ -121,7 +120,7 @@ int main(int argc, char **argv) {
 }
 C
 
-export RUST_LOG=trace
+export GRAM_LOG=trace
 ps_spawn env GRAM_TRACE_SURFACES=1 "$gram" daemon >"$scratch/gram.log" 2>&1
 daemon_pid=$PS_PID
 gdbus wait --session --timeout=60 org.gram.Gram
@@ -142,7 +141,7 @@ new_fixture() {
     # fcitx5 must have the field's input context before keys can be caught.
     for attempt in {1..100}; do
         if gdbus call --session --dest org.gram.Addon --object-path /org/gram/Addon \
-            --method org.gram.Addon3.CanCatch | rg -q 'true'; then
+            --method org.gram.Addon3.CanCatch 2>"$scratch/addon-error" | rg -q 'true'; then
             return
         fi
         sleep 0.1
@@ -158,14 +157,14 @@ keys() { wtype -k Shift_L -s 150 "$@"; sleep 0.4; }
 ctrl_z() { keys -M ctrl -k z -m ctrl; }
 fix() {
     undo_before=$(held Undo)
-    "$gram" trigger fix >"$scratch/reply" 2>&1 || fail "Fix failed: $(<"$scratch/reply")"
+    "$gram" trigger fix >"$scratch/reply" 2>&1 || fail 'Fix failed.'
 }
 wait_for_text() {
     for attempt in {1..30}; do
         [[ $(last_text) == "$1" ]] && return
         sleep 0.1
     done
-    fail "Expected the field to read '$1', found '$(last_text)'."
+    fail 'The add-on fixture did not reach the expected field state.'
 }
 # The daemon prints "capture: held [..]" only once the add-on has armed those keys.
 held() { # held KEY: how often gram has armed a set that holds KEY
@@ -188,9 +187,9 @@ original='teh dog and recieve it'
 # The add-on version matches the file the daemon was built against.
 new_fixture
 version=$(gdbus call --session --dest org.gram.Addon --object-path /org/gram/Addon \
-    --method org.gram.Addon3.Version | cut -d "'" -f2)
+    --method org.gram.Addon3.Version 2>"$scratch/addon-error" | cut -d "'" -f2)
 [[ $version == "$(<"$(dirname "$0")/../addon/VERSION")" ]] ||
-    fail "Unexpected add-on version $version."
+    fail 'Unexpected add-on version.'
 
 # 0. Optional screenshot of the card. Rendering is slow on a loaded machine, so wait
 # for it; the flash lasts 4 s.
@@ -208,13 +207,13 @@ fix
 wait_for_text "$fixed"
 wait_for_undo_arm
 reply=$(gdbus call --session --dest org.gram.Addon --object-path /org/gram/Addon \
-    --method org.gram.Addon3.Arm '[]' 0)
-[[ $reply == "((false, 'unauthorized caller'),)" ]] || fail "An unauthorized Arm returned $reply."
+    --method org.gram.Addon3.Arm '[]' 0 2>"$scratch/addon-error")
+[[ $reply == "((false, 'unauthorized caller'),)" ]] || fail 'An unauthorized Arm did not return the expected refusal.'
 echo 'An unauthorized Arm was refused.'
 reply=$(gdbus call --session --dest org.gram.Addon --object-path /org/gram/Addon \
-    --method org.gram.Addon3.FocusedContext)
+    --method org.gram.Addon3.FocusedContext 2>"$scratch/addon-error")
 [[ $reply == "((false, 'unauthorized caller', false, false, uint32 0, uint32 0),)" ]] ||
-    fail "An unauthorized FocusedContext returned $reply."
+    fail 'An unauthorized FocusedContext did not return the expected refusal.'
 
 # 2. Ctrl+Z inside the window puts the original back in one step; the app never sees the key.
 before=$(text_count)
@@ -269,7 +268,7 @@ wait_for_text "$fixed"
 wait_for_undo_arm
 keys -k End -k x
 typed=$(last_text)
-[[ $typed == "${fixed}x" ]] || fail "The fixture did not take typing ('$typed')."
+[[ $typed == "${fixed}x" ]] || fail 'The fixture did not take typing.'
 ctrl_z
 ! rg -q 'ctrl\+z' "$scratch/keys" || fail 'Ctrl+Z reached the app while gram refused undo.'
 [[ $(last_text) == "$typed" ]] || fail 'Undo overwrote text typed after the Apply.'

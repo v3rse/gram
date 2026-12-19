@@ -7,7 +7,7 @@
 ## What it does
 
 - **Correction** — Fixes spelling, grammar, punctuation, and clarity in the focused text field. Defaults to Proofbird and Harper spelling, with optional diff-guarded local LLM (`Qwen3.5-0.8B`) or Rewrite **Provider** tiers. The local LLM checks one sentence at a time and reuses unchanged results in memory. [The first fix arrives sooner on long passages, but the full check can take longer.](docs/correction-benchmark.md)
-- **Apply-and-undo** (`Super+.` by default) — Applies Corrections in place, including across paragraphs in supported Chromium and Electron editors, briefly shows what changed, and lets one undo revert the batch. The 4 s undo window starts when the write finishes. Once gram catches the undo key, the capsule says `Ctrl+Z undo`; wait for that cue before you press it. If gram catches `Esc` while it checks the text, it stops before the next write and still offers Undo for earlier changes.
+- **Apply-and-undo** (`Super+.` by default) — Applies Corrections in place, including across paragraphs in supported Chromium and Electron editors, briefly shows what changed, and lets one undo revert the batch. The 4 s undo window starts when the write finishes. Press the undo shortcut when its cue appears, while the original field still has focus. On Linux, the cue requires a compatible fcitx5 add-on. If gram catches `Esc` while it checks the text, it stops before the next write and still offers Undo for earlier changes.
 - **Review** (`Super+Shift+.` by default) — Walks through proposed Corrections one step at a time while focus stays in your text field. If gram catches `Esc` while it checks the text, it stops before showing the pending suggestion.
 - **Rewrite** (`Super+Alt+.` by default) — Rewrites a selected passage in a chosen **Tone** (`Concise`, `Friendly`, or `Formal`) using a local model (`llama-server`) or your configured AI **Provider**.
 - **Always-on** *(opt-in, off by default; **Quiet hints** in Settings → Writing)* — Watches the focused field and flags Corrections when you pause typing without changing text until you trigger gram. After a rate-limited Always-on check, gram skips checks for 30 seconds for the source that returned the rate limit (the Correction engine, or its Rewrite provider, model and endpoint). The capsule leaves when the app clears the field, focus moves away, or a re-check cannot confirm the count.
@@ -25,6 +25,8 @@ Near the left edge of the screen, gram can hide the orb to make room for a Revie
 On macOS, and in Linux fields where gram cannot capture keys, click **Accept** or **Dismiss** in the [Rewrite card](docs/rewrite.md). Use **Next page** if the preview spans pages.
 
 The three global shortcuts (Fix, Review and Rewrite) default to the keys shown above. Change them in Settings → General. Restore the defaults there. On Linux, `gram reset` also removes your custom shortcuts after it asks. Custom shortcuts are written to the `[hotkeys]` table of `config.toml`. See [`docs/config.md`](docs/config.md#shortcuts-hotkeys).
+
+The daemon applies Settings saves and hand edits through the same file watcher. If the file changes again before the daemon reads it, the newer valid settings take effect.
 
 In **Settings → Writing**, use **Try it here** to check, fix and undo sample text on your computer. Your Fix shortcut works in that field and stays on this computer.
 
@@ -144,8 +146,8 @@ On macOS, `gram setup` opens Settings → Help & Troubleshooting. Run the comman
 
 CI lints and tests the workspace on Ubuntu 24.04 and Apple Silicon `macos-15`.
 It builds the macOS dev app and unsigned disk image. A separate job verifies
-the local Rewrite downloads and tests Fix with
-[offline model assets](docs/correction-assets.md#macos-dev-bundle).
+the local Rewrite downloads and tests offline Fix with the
+[Correction assets inside the signed app](docs/correction-assets.md#macos-dev-bundle).
 
 ## Architecture Overview
 

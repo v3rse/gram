@@ -83,11 +83,15 @@ Modifiers must match exactly: `Ctrl+Enter` is not `enter`.
 ### Order of events
 
 1. The daemon subscribes to `KeyCaught` and `Disarmed`.
-2. While a surface is open, the daemon reads `FocusedId`, checks that the same window and field are still focused, and then calls `ArmIn` with that context. Arming is its last step: nothing that can fail or stall comes after it, so every key the add-on keeps reaches gram, even one sent before the daemon has read the reply.
+2. The daemon requires a nonempty `FocusedId` to report key capture as available. An older add-on without that method, such as 0.4.4, reports capture as unavailable. To capture keys, the daemon reads `FocusedId`, checks that the original field still has focus, then calls `ArmIn` with that context. The signal subscriptions are already open when the add-on starts to intercept keys.
 3. The user presses an armed key. The add-on sends `KeyCaught` and, only if the send reached the bus, keeps the key from the app.
-4. The daemon calls `Disarm` when the surface closes or when an in-flight `Arm` call is canceled.
+4. The daemon calls `Disarm` when it drops capture. If `ArmIn` is still in flight, cleanup waits until the call returns or times out. The add-on enforces its key deadline on its own.
 
-For Apply-and-undo, the undo window is four seconds from the end of the write, and the daemon arms `undo` with a deadline 250 ms before that window closes. A key the add-on keeps therefore reaches gram in time, and gram undoes any `undo` key it receives while it still has the Undo. Later presses go to the app. If the reply to `ArmIn` itself arrives after the window, gram takes the capsule away and still listens for 500 ms for a key kept earlier. For Review, it arms `enter`, `shift-enter` and `escape` for 60 seconds and arms them again after every accept or skip. See `docs/review.md`. The change card lists as many Corrections as fit. If space runs out, the last available row shows `+N more`.
+The undo window is four seconds from the end of the write. The add-on releases the undo keys 250 ms before the window closes. Later presses go to the app. If a caught key and a focus event or trigger are ready together, gram handles the key first. Undo writes only when the original field still has focus and its text matches.
+
+If the `ArmIn` reply is pending when the window closes, gram hides the capsule. It gives the reply and any key the add-on kept up to 500 ms past the end of the window. If the reply never arrives, gram drops the pending Undo so Always-on can resume.
+
+For Review, gram arms `enter`, `shift-enter` and `escape` for 60 seconds and arms them again after every accept or skip. See `docs/review.md`. The change card lists as many Corrections as fit. If space runs out, the last available row shows `+N more`.
 
 ## Versions
 

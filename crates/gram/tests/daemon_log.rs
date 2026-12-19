@@ -8,11 +8,11 @@ use std::{
 };
 
 use futures::{FutureExt, StreamExt, channel::mpsc, stream};
-use gram::{daemon_log::DaemonLog, provider::ConfiguredRewriter};
+use gram::{config, daemon_log::DaemonLog, provider::ConfiguredRewriter};
 use gram_core::{
-    CaughtKey, Command, Core, Correction, RewriteError, RewriteStream, Rewriter, SurfaceError,
-    SurfaceState, Tone, Trigger,
-    logline::{EventCode, Field, FieldKey, Level, parse_line},
+    CaughtKey, Command, Core, Correction, CorrectionEngine, RewriteError, RewriteStream, Rewriter,
+    SurfaceError, SurfaceState, Tone, Trigger,
+    logline::{EventCode, Field, FieldKey, Flow, Level, parse_line},
     platform::{FieldGeometry, ScreenRect},
     testing::{FakeClock, FakeCorrector, FakeField, FakePlatformAdapter},
 };
@@ -236,10 +236,48 @@ async fn configured_provider_auth_failure_keeps_the_request_and_key_out_of_the_l
     server.await.unwrap();
 
     let log = fs::read_to_string(path).unwrap();
-    assert!(log.contains("INFO provider flow=rewrite provider=openai result=started"));
+    assert_eq!(
+        log.matches("INFO provider flow=rewrite provider=openai result=started")
+            .count(),
+        1
+    );
     assert!(log.contains("ERROR provider flow=rewrite kind=auth"));
     assert!(!log.contains(WORD));
     assert!(!log.contains(KEY));
+}
+
+#[tokio::test]
+async fn dropping_a_prepared_provider_stream_does_not_log_started() {
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let (_listener, url) = common::stub().await;
+    let config = dir.path().join("config.toml");
+    fs::write(
+        &config,
+        format!("[rewrite]\nprovider = 'openai'\nendpoint = '{url}/v1'\nmodel = 'stub'\n"),
+    )
+    .unwrap();
+    let rewrite = config::load_snapshot(&config).unwrap().rewrite;
+    let path = dir.path().join("gram/gram.log");
+    let rewriter = ConfiguredRewriter::new(Some(config), None)
+        .with_keys(|_| Some(KEY.into()))
+        .with_log(
+            DaemonLog::new(path.clone())
+                .with_min_level(Level::Trace)
+                .sink(),
+        );
+
+    drop(rewriter.rewrite(WORD.into(), Tone::Concise));
+    for flow in [Flow::Fix, Flow::Review, Flow::AlwaysOn] {
+        drop(rewriter.correction(
+            CorrectionEngine::Provider,
+            rewrite.clone(),
+            flow,
+            WORD.into(),
+            "Proofread".into(),
+        ));
+    }
+
+    assert!(!path.exists(), "an unpolled request was logged");
 }
 
 #[tokio::test]
@@ -289,7 +327,11 @@ async fn validation_failure_does_not_log_provider_started() {
     run.await.unwrap();
 
     let log = fs::read_to_string(path).unwrap();
-    assert!(!log.contains("DEBUG provider"), "{log}");
+    assert!(
+        !log.lines()
+            .any(|line| line.contains(" provider ") && line.contains("result=started")),
+        "{log}"
+    );
     assert!(
         log.contains("ERROR provider flow=rewrite kind=auth"),
         "{log}"

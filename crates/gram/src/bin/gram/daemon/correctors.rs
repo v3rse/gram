@@ -233,7 +233,7 @@ impl RoutedCorrector {
                 Ok(kept)
             })
             .boxed(),
-            CorrectionEngine::Fast => {
+            CorrectionEngine::Fast => stream::once(async move {
                 let level = if flow == Flow::AlwaysOn {
                     Level::Debug
                 } else {
@@ -249,8 +249,9 @@ impl RoutedCorrector {
                         Field::result(Outcome::Started),
                     ],
                 );
-                stream::once(async move { self.fast.correct(&text).try_collect().await }).boxed()
-            }
+                self.fast.correct(&text).try_collect().await
+            })
+            .boxed(),
             CorrectionEngine::LocalLlm | CorrectionEngine::Provider
                 if text.len() > LLM_CORRECTION_INPUT_LIMIT =>
             {
@@ -352,6 +353,40 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
+
+    #[tokio::test]
+    async fn fast_logs_started_only_when_the_engine_runs() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("daemon.log");
+        let config = SharedConfig::default();
+        let corrector = RoutedCorrector::new(
+            SharedCorrector::unavailable(),
+            config.clone(),
+            ConfiguredRewriter::from_snapshot(config, None),
+        )
+        .with_log(gram::daemon_log::DaemonLog::new(path.clone()).sink());
+
+        drop(corrector.prepare("A draft".into(), Flow::Review));
+        let started = "INFO provider flow=review engine=fast provider=fast result=started";
+        assert!(
+            !std::fs::read_to_string(&path)
+                .unwrap_or_default()
+                .contains(started)
+        );
+
+        corrector
+            .prepare("A draft".into(), Flow::Review)
+            .parts
+            .next()
+            .await;
+        assert_eq!(
+            std::fs::read_to_string(path)
+                .unwrap()
+                .matches(started)
+                .count(),
+            1
+        );
+    }
 
     #[tokio::test]
     async fn shared_corrector_recovers_on_reload_and_keeps_dictionary() {

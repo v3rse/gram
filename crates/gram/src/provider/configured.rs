@@ -4,7 +4,7 @@ use futures::{StreamExt, stream};
 use gram_core::{
     CorrectionEngine, DownloadOffer, DownloadProgress, DownloadStream, RewriteError, RewriteStream,
     Rewriter, Tone,
-    logline::{DiagnosticLog, EventCode, Field, Flow, Level, Outcome, ProviderId},
+    logline::{DiagnosticLog, Flow, ProviderId},
     platform::PlatformError,
 };
 use gram_shell::RewriteChoice;
@@ -12,6 +12,7 @@ use reqwest::Client;
 use tokio::sync::watch;
 
 use super::{
+    ProviderStart,
     anthropic::Anthropic,
     local::{DownloadSnapshot, LocalProvider},
     openai::{OpenAiCompatible, client},
@@ -180,10 +181,15 @@ impl ConfiguredRewriter {
         engine: Option<CorrectionEngine>,
     ) -> Result<RewriteStream<'_>, RewriteError> {
         let chosen = Self::choose(rewrite);
-        let provider_id = match &chosen {
-            Chosen::Local { .. } => ProviderId::Local,
-            Chosen::Remote(provider, _) => log_id(*provider),
-        };
+        let start = Some(ProviderStart {
+            log: self.log.clone(),
+            flow,
+            engine,
+            provider: match &chosen {
+                Chosen::Local { .. } => ProviderId::Local,
+                Chosen::Remote(provider, _) => log_id(*provider),
+            },
+        });
         let output_limit = engine.map(|_| correction_token_limit(&text));
         let stream = match chosen {
             Chosen::Local { idle } => {
@@ -193,7 +199,7 @@ impl ConfiguredRewriter {
                     .as_ref()
                     .filter(|local| local.assets().installed())
                     .ok_or(RewriteError::Unavailable)?;
-                local.complete_with_limit(idle, text, prompt, output_limit)
+                local.complete_with_limit(idle, text, prompt, output_limit, start)
             }
             Chosen::Remote(provider, rewrite) => {
                 let output_limit = output_limit.map(|limit| limit + REASONING_HEADROOM);
@@ -210,7 +216,7 @@ impl ConfiguredRewriter {
                     if provider == RewriteChoice::Anthropic {
                         let key = key.ok_or(RewriteError::Auth)?;
                         Anthropic::with_client(client, endpoint, &model, &key)?
-                            .request_with_instructions(text, prompt, output_limit)
+                            .request_with_instructions(text, prompt, output_limit, start)
                     } else {
                         let mut openai = OpenAiCompatible::with_client(
                             client,
@@ -232,6 +238,7 @@ impl ConfiguredRewriter {
                             text,
                             prompt,
                             output_limit.map(|limit| (limit_field, limit)),
+                            start,
                         )
                     }
                 } else {
@@ -241,37 +248,10 @@ impl ConfiguredRewriter {
                         .as_deref()
                         .ok_or(RewriteError::Unavailable)?;
                     OpenCode::with_client(client, service, &model)?
-                        .request_with_instructions(text, prompt)
+                        .request_with_instructions(text, prompt, start)
                 }
             }
         };
-        let level = if flow == Flow::AlwaysOn {
-            Level::Debug
-        } else {
-            Level::Info
-        };
-        if let Some(engine) = engine {
-            self.log.record(
-                level,
-                EventCode::Provider,
-                &[
-                    Field::flow(flow),
-                    Field::engine(engine),
-                    Field::provider(provider_id),
-                    Field::result(Outcome::Started),
-                ],
-            );
-        } else {
-            self.log.record(
-                level,
-                EventCode::Provider,
-                &[
-                    Field::flow(flow),
-                    Field::provider(provider_id),
-                    Field::result(Outcome::Started),
-                ],
-            );
-        }
         Ok(stream)
     }
 
@@ -343,23 +323,14 @@ impl ConfiguredRewriter {
         else {
             return stream::iter([Err(RewriteError::Unavailable)]).boxed();
         };
-        let level = if flow == Flow::AlwaysOn {
-            Level::Debug
-        } else {
-            Level::Info
-        };
-        self.log.record(
-            level,
-            EventCode::Provider,
-            &[
-                Field::flow(flow),
-                Field::engine(CorrectionEngine::LocalLlm),
-                Field::provider(ProviderId::Local),
-                Field::result(Outcome::Started),
-            ],
-        );
+        let start = Some(ProviderStart {
+            log: self.log.clone(),
+            flow,
+            engine: Some(CorrectionEngine::LocalLlm),
+            provider: ProviderId::Local,
+        });
         let limit = correction_token_limit(&text);
-        local.complete_with_limit(idle, text, prompt, Some(limit))
+        local.complete_with_limit(idle, text, prompt, Some(limit), start)
     }
 
     /// The local provider, when the settings choose it.

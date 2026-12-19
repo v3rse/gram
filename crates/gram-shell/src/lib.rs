@@ -7,12 +7,11 @@ mod settings;
 pub use icon::{APP_ICON_NAME, APP_ICON_PNG, SYMBOLIC_ICON_NAME, SYMBOLIC_ICON_SVG};
 pub use settings::{
     AvailableUpdate, KeyInfo, LocalDownloadState, OnChange, OnListApps, OnPractice, OnPublish,
-    OnSetup, OpenApp, RewriteChoice, RewriteView, SettingsChange, SettingsInfo, SetupAction,
-    ShownChange, THIRD_PARTY_LICENSES,
+    OnSetup, OpenApp, RewriteChoice, RewriteView, SettingsChange, SettingsInfo, SettingsSave,
+    SetupAction, ShownChange, THIRD_PARTY_LICENSES,
 };
 
-/// Replace what an open Settings window is showing. The daemon uses this after a change
-/// that does not go through the config file, such as storing an API key.
+/// Replace what an open or future Settings window is showing.
 pub fn publish_settings(info: SettingsInfo) {
     settings::publish(info);
 }
@@ -117,7 +116,7 @@ pub fn run_settings_preview(info: SettingsInfo) {
     };
     settings::set_on_list_apps(Arc::new(move || settings::publish(sample.clone())));
     settings::publish(info);
-    settings::set_on_change(Arc::new(|_| Ok(())));
+    settings::set_on_change(Arc::new(|_| Ok(SettingsSave::Applied)));
     rune::run(settings::spec(first_run));
 }
 

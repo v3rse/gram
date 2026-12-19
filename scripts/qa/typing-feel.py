@@ -108,7 +108,7 @@ def main():
                 time.sleep(0.05)
                 length, times = field_state()
             if length is None:
-                print(f'FAIL: the page title shows no field state: {title()[:200]!r}')
+                print('FAIL: the page title shows no field state.')
                 return 1
             if length != expected:
                 dropped[state] += abs(expected - length)

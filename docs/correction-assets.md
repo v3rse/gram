@@ -49,20 +49,32 @@ in a developer cache.
 ## macOS dev bundle
 
 Install `uv` and run `scripts/mac-dev.sh --correction-assets` on Apple Silicon.
-The bundler stages the checked Proofbird files in `Contents/Resources/proofbird/`
-and the dylib in `Contents/Frameworks/` before signing the app.
+The bundler stages these files before signing `gram.app`.
+
+| Bundle path | Contents |
+| --- | --- |
+| `Contents/Resources/proofbird/` | Proofbird weights, configuration, tokenizer, verb vocabulary, and notice |
+| `Contents/Frameworks/libonnxruntime.1.32.0.dylib` | ONNX Runtime CPU library from the pinned wheel |
+| `Contents/Resources/` | gram's license and notice, plus `ONNXRuntime-LICENSE` and `ONNXRuntime-ThirdPartyNotices.txt` |
+
+Add `--dmg` to package the signed app with these files in an unsigned disk
+image. Local Rewrite stores its downloaded model and runtime in the user
+data directory.
 
 Microsoft's wheel already carries an ad-hoc signature on the dylib. The
-bundler checks the hash and the existing signature, then signs only the outer
-app with the selected dev identity (ad-hoc in CI). It checks that signing
-preserved the dylib's bytes and verifies the whole bundle. At startup,
+bundler checks the staged library's file type, size, SHA-256, and existing
+signature. It clears extended attributes and signs the app with the selected
+dev identity (ad-hoc in CI). The app gets a new signature. The dylib must
+remain a regular file with the same size and SHA-256. The bundler then checks
+the signature of the whole bundle. At startup,
 `CorrectionAssets::load` checks the same dylib SHA-256 and checks every model
 file before it loads ONNX Runtime. A missing or changed file leaves Correction
 unavailable. Rebuild the bundle to restore its sealed assets.
 
-The `macos-assets` CI job builds this bundle. It uses the regular downloader
-to stage and verify Rewrite assets in an isolated data directory. It then blocks
-IP connections and applies a Fix to a fixture field with the real Correction engine.
+The `macos-assets` CI job pins `uv` to 0.13.12 and builds this bundle once.
+It uses the regular downloader to stage and verify Rewrite assets in an
+isolated data directory. It then blocks IP connections and applies a Fix to a
+fixture field with the real Correction engine.
 The maintainer's Mac is needed for the
 [offline Rewrite smoke, live desktop checks, and Correction benchmark](onboarding.md#offline-fix-and-rewrite-on-macos).
 

@@ -69,6 +69,8 @@ jobs:
         run: cargo fmt --all --check
       - name: Check the disk image retry
         run: scripts/check-hdiutil-retry.sh
+      - name: Check desktop log and Undo fixtures
+        run: bash scripts/qa/test-check-logs.sh
       - name: Sign and verify a fixture release
         run: scripts/check-release-signature.sh target/signature-check
       - name: Check dependencies
@@ -151,9 +153,20 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-      - name: Install uv and the pinned Rust toolchain
+      - name: Test bundle staging with small fixtures
+        run: python3 -B scripts/fixtures/test-prepare-proofbird.py
+      - name: Install uv 0.13.12
         run: |
-          brew install uv
+          cd "$RUNNER_TEMP"
+          archive=uv-aarch64-apple-darwin
+          curl --fail --silent --show-error --location \
+            "https://github.com/astral-sh/uv/releases/download/0.13.12/$archive.tar.gz" \
+            --output "$archive.tar.gz"
+          shasum -a 256 --check <<< "d905e1a64548255c3ed1235fc933e5f7d0d5b7351d2b458c715d47577fe1412c  $archive.tar.gz"
+          tar -xzf "$archive.tar.gz"
+          printf '%s\n' "$RUNNER_TEMP/$archive" >> "$GITHUB_PATH"
+      - name: Install the pinned Rust toolchain
+        run: |
           rustup toolchain install --no-self-update
       - name: Verify the Rewrite downloads and run offline Fix
         run: scripts/check-macos-assets.sh --ad-hoc

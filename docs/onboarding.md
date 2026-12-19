@@ -91,7 +91,7 @@ gram/
 
 ### Fast local checks (matches CI `checks` job)
 
-CI runs formatting, both shell fixtures, and the dependency audit before it
+CI runs formatting, the shell fixtures, and the dependency audit before it
 installs the Linux build libraries. Failures in those checks stop the job
 before Clippy or workspace tests compile code.
 
@@ -102,16 +102,19 @@ cargo fmt --all --check
 # 2. Disk image retry, with a fake hdiutil (no Mac needed)
 scripts/check-hdiutil-retry.sh
 
-# 3. Release signature verification fixture
+# 3. Desktop log and Undo fixtures, without a desktop
+bash scripts/qa/test-check-logs.sh
+
+# 4. Release signature verification fixture
 scripts/check-release-signature.sh target/signature-check
 
-# 4. Dependency and license audit (if cargo-deny is installed)
+# 5. Dependency and license audit (if cargo-deny is installed)
 cargo deny --locked --all-features check
 
-# 5. Clippy (all workspace targets, warnings denied)
+# 6. Clippy (all workspace targets, warnings denied)
 cargo clippy --workspace --all-targets --locked -- -D warnings
 
-# 6. Workspace tests — ALWAYS isolate D-Bus so tests never talk to your live desktop session
+# 7. Workspace tests — ALWAYS isolate D-Bus so tests never talk to your live desktop session
 scratch=$(mktemp -d)
 mkdir -p "$scratch/run" && chmod 700 "$scratch/run"
 DBUS_SESSION_BUS_ADDRESS="unix:path=$scratch/nobus" \
@@ -179,6 +182,10 @@ scripts/mac-dev.sh --correction-assets
 
 The bundler renders [`packaging/macos/Info.plist`](../packaging/macos/Info.plist) (including `NSAccessibilityUsageDescription` and `LSMinimumSystemVersion` `14.0`), builds `Contents/Resources/gram.icns` with `iconutil` from `assets/icon/hicolor/` and the 1024 px slot in `assets/icon/gram.icns`, strips extended attributes, signs the bundle, and verifies it with `codesign --verify --deep --strict`.
 
+With `--correction-assets`, the bundler places Proofbird in `Contents/Resources/proofbird/`
+and ONNX Runtime in `Contents/Frameworks/` before it signs the app.
+See the [macOS asset layout](correction-assets.md#macos-dev-bundle) for the license files and signing checks.
+
 **Stable signing identity (required so Accessibility grants survive rebuilds):**
 
 - macOS ties Privacy & Security → Accessibility grants to the bundle identifier (`io.github.v3rse.gram`) and code-signing designated requirement. An ad-hoc signature (`-`) changes on every compile and invalidates the grant, so dev builds never fall back to ad-hoc signing.
@@ -229,11 +236,16 @@ If you run reset from a script, pass `--yes` after reviewing what it removes. An
 
 ### Offline Fix and Rewrite on macOS
 
-Run `scripts/check-macos-assets.sh` to repeat the `macos-assets` CI job.
-Install `uv` first. The script builds a signed fixture app and downloads the
-pinned model and runtime into throwaway directories. It then uses
+Run `python3 -B scripts/fixtures/test-prepare-proofbird.py` with Python 3.11
+or later to check staging with small local files. The fixture covers a clean
+build, a rerun, and repair of stale or incomplete staging.
+
+On Apple Silicon, install `uv` and run `scripts/check-macos-assets.sh` for the
+real asset check. CI uses `uv` 0.13.12 and `--ad-hoc` for the bundle.
+The script builds one signed fixture app and downloads the pinned Rewrite
+model and runtime into a temporary directory. It then uses
 `sandbox-exec` to block IP traffic while allowing the local Unix socket.
-The test applies Fix to a fixture field. CI uses `--ad-hoc` for the bundle.
+The test applies Fix to a fixture field.
 
 On the hosted runner, `llama-server` started but the Rewrite request hit its
 30-second deadline. The maintainer's Mac is needed for the offline Rewrite
@@ -241,8 +253,9 @@ smoke, Accessibility with a local dev certificate, and the
 [Correction benchmark](correction-benchmark.md#apple-silicon-macos).
 Run `scripts/check-macos-assets.sh --rewrite` on that Mac. It downloads the
 assets first, then calls the local Provider without IP access. Its signed
-bundle supervises the real `llama-server`. The test expects a nonempty reply
-that changes the fixture text.
+bundle supervises the real `llama-server`. The test expects a shorter reply
+about testing the new editor. You can place `--rewrite` before or after the
+bundle options.
 
 For the live Fix and Rewrite checks, use a disposable account and a plain-text
 TextEdit document.
@@ -336,9 +349,18 @@ fields and Blocklisted apps, in `scripts/lib/atspi-calls.sh`. gram may make no
 monitor stops or misses a marker call. See
 [linux-writes.md](linux-writes.md#privacy-rule-for-reads).
 
+The Always-on, privacy, flow guard, add-on, Review, and Chromium checks set `GRAM_LOG=trace`.
+The privacy checks scan both captured daemon output and `$XDG_STATE_HOME/gram/gram.log`.
+Failure output shows known log metadata and add-on method names.
+Raw replies, field text, window titles, and D-Bus bodies stay in the private session.
+
 The Chromium check verifies zero edits when Fix runs with only a paragraph break selected, with and without lists. It also uses the release checklist's test page for eight three-paragraph undo rounds and three 300-paragraph rounds in Chromium. Each 300-paragraph round starts in a fresh browser profile.
 
-Both cases wait for gram to catch `Ctrl+Z` and report that the undo finished. They check the restored text in the page. A long undo can take over 20 seconds under load. If the Correction engine hits its 30-second limit, the long-field check verifies that the field is unchanged before retrying. It tries up to five times. [#19](https://github.com/v3rse/gram/issues/19)
+The cases that use gram's Undo wait for its key capture and fail early if the Undo window already closed.
+They wait for a successful Undo in the state log before they check the page for the restored text.
+A long Undo can take over 20 seconds under load.
+If the Correction engine hits its 30-second limit, the long-field check makes sure that the field stayed unchanged before retrying.
+It tries up to five times. [#19](https://github.com/v3rse/gram/issues/19)
 
 The surfaces check captures idle, busy, streaming (the Rewrite card and its tones), ready, error, applied (the 2-row change list), many (8 changes with `+3 more`) and review across white, black, and busy backdrops in `animated`, `reduced-motion`, and `high-contrast` modes after the first frames settle. It samples the busy orb in every mode. The log names the screenshots under `target/acceptance-logs/surfaces-*/`. Run just this check after building with `scripts/run-acceptance.sh --no-build --no-stage-assets --only '^check-surfaces'`.
 
@@ -392,7 +414,7 @@ Before releasing, a person runs the manual steps on a live Omarchy desktop. Agen
 - **Stub programs in tests:** Write a stub that a test runs with `write_executable` or `copy_executable` from `crates/test-support/executable.rs`, never with `fs::write` or `fs::copy`. Those let a program started by a parallel test inherit the open file, and Linux then refuses to run the stub ("text file busy"). A rename does not fix this.
 - **HTTP stubs in tests:** A stub that answers one request per connection sends `Connection: close`. Without it the client can reuse the connection just as the stub closes it, and the next request fails now and then.
 - **Tray tests need their own process:** `ksni` finds its bus in the environment. Each D-Bus check in `crates/gram/tests/tray.rs` starts a private `dbus-daemon` and runs in a child process that knows only that bus. The ignored `*_child` tests are those children and do nothing when run by hand.
-- **Live config reload:** The daemon watches `~/.config/gram/config.toml` and applies edits without a restart ([`docs/config.md`](config.md)). The file events are inotify on Linux and FSEvents on macOS (`crates/gram/src/host/watch.rs`). The macOS watcher can only be run on a Mac or on the `macos-15` CI job.
+- **Live config reload:** The daemon watches `~/.config/gram/config.toml` and applies edits without a restart ([`docs/config.md`](config.md)). Keep publication in the daemon's watcher. A Settings save wakes it to reread the file, so a delayed save cannot supersede a newer edit. The file events are inotify on Linux and FSEvents on macOS (`crates/gram/src/host/watch.rs`). The macOS watcher can only be run on a Mac or on the `macos-15` CI job.
 - **macOS adapter:** `gram-macos` implements Focus, app identity, secure-field detection, UTF-16 offsets, Accessibility text access, guarded replace, field geometry and work areas, the notice anchor, the `AXObserver` focus watch, Undo capture, Keychain/file secrets and login items. Rune registers the global shortcuts. `gram daemon` starts on macOS, serves `trigger`/`settings`/`mute` over the control socket, and shuts down on `SIGTERM`, `SIGINT`, or **Quit gram**. Finder opens Settings on Help & Troubleshooting and starts the menu bar item. The macOS host handles `setup`, `doctor`, `report`, and `reset`. The dev bundler installs Correction assets before signing. See the [macOS design](adr/0006-macos-platform-adapter.md) for the native services and privacy rules.
 - **Disk hygiene:** Debug + release Rust builds plus seeded targets can exceed 15–20 GB. Run `cargo clean` (or clean `target/`) when wrapping up heavy workstreams.
 - **Git workflow:** One issue, one short-lived branch, one small PR to `main` that says `Closes #N`. Never push directly to `main`, never force-push. CI (`fmt`, `clippy`, `test` on Ubuntu and macOS, `signature`, `cargo-deny`, `hygiene`) must be green before merging. CI runs on pull requests and on pushes to `main`, not on other branch pushes. When a change touches only `docs/`, top-level `*.md` files or the GitHub issue and PR templates, [`scripts/ci-changes.sh`](../scripts/ci-changes.sh) (the `changes` job) tells CI to skip `checks`, `macos` and `release-bundle`; `hygiene` always runs. Skipped jobs count as passed. If the `changes` job itself fails, every job runs. Agent-written PRs open as drafts and are marked ready, with auto-merge, only after a review from a different model family approves the latest commit (see `AGENTS.md`).

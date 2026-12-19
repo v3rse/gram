@@ -21,6 +21,7 @@ import os
 from pathlib import Path
 import platform
 import shutil
+import stat
 import tempfile
 import urllib.request
 
@@ -37,11 +38,13 @@ CHECKSUMS = {
 RUNTIME_PINS = {
     "x86_64-unknown-linux-gnu": {
         "library": "libonnxruntime.so.1.32.0",
+        "size": 34_824_680,
         "sha256": "6c1585d1bbf45b0712ea4a21b705c5fcb4ba04ff2e30f1fbf81a49faf658638f",
     },
     # Keep Microsoft's embedded ad-hoc signature and hash the dylib as shipped.
     "aarch64-apple-darwin": {
         "library": "libonnxruntime.1.32.0.dylib",
+        "size": 35_272_344,
         "sha256": "fa585fabbea65b823b9a8f7e27d46aee3989d1be7e36b528203d3a1fd613aae7",
     },
 }
@@ -54,12 +57,20 @@ def detect_target():
         return "x86_64-unknown-linux-gnu"
     if system == "Darwin" and machine in ("arm64", "aarch64"):
         return "aarch64-apple-darwin"
-    raise SystemExit(f"No ONNX Runtime pin is configured for {system} {machine}")
+    missing_runtime_pin(f"{system} {machine}")
+
+
+def missing_runtime_pin(platform_name):
+    supported = ", ".join(sorted(RUNTIME_PINS))
+    raise SystemExit(
+        f"The ONNX Runtime asset manifest has no entry for {platform_name}. "
+        f"Supported targets: {supported}."
+    )
 
 
 def resolve_runtime_pin(target):
     if target not in RUNTIME_PINS:
-        raise SystemExit(f"No ONNX Runtime pin is configured for target {target}")
+        missing_runtime_pin(target)
     return RUNTIME_PINS[target]
 
 
@@ -68,18 +79,32 @@ def file_sha256(path):
         return hashlib.file_digest(source, "sha256").hexdigest()
 
 
-def verified(path, name):
-    return path.is_file() and file_sha256(path) == CHECKSUMS[name]
+def verify_file(path, sha256, *, size=None):
+    metadata = path.lstat()
+    if not stat.S_ISREG(metadata.st_mode):
+        raise ValueError(f"Expected a regular file: {path}")
+    if size is not None and metadata.st_size != size:
+        raise ValueError(f"Size mismatch for {path}: expected {size}, got {metadata.st_size}")
+    actual = file_sha256(path)
+    if actual != sha256:
+        raise ValueError(f"SHA-256 mismatch for {path}: expected {sha256}, got {actual}")
 
 
-def stage(destination, write):
-    if verified(destination, destination.name):
+def verify_proofbird(path):
+    verify_file(path, CHECKSUMS[path.name])
+
+
+def stage(destination, write, verify=verify_proofbird):
+    try:
+        verify(destination)
+    except (FileNotFoundError, ValueError):
+        pass
+    else:
         return
     with tempfile.TemporaryDirectory(dir=destination.parent) as temp:
         staging = Path(temp) / destination.name
         write(staging)
-        if not verified(staging, destination.name):
-            raise ValueError(f"SHA-256 mismatch for {destination.name}")
+        verify(staging)
         staging.replace(destination)
 
 
@@ -95,13 +120,10 @@ def runtime_path(target):
     pin = resolve_runtime_pin(target)
     package = distribution("onnxruntime").locate_file("onnxruntime")
     library = package / "capi" / pin["library"]
-    if not library.is_file():
-        raise SystemExit(f"The {target} ONNX Runtime CPU library is missing: {library}")
-    actual = file_sha256(library)
-    if actual != pin["sha256"]:
-        raise SystemExit(
-            f"SHA-256 mismatch for {library}: expected {pin['sha256']}, got {actual}"
-        )
+    try:
+        verify_file(library, pin["sha256"], size=pin["size"])
+    except (OSError, ValueError) as error:
+        raise SystemExit(f"Cannot use the ONNX Runtime CPU library for {target}. {error}") from None
     return library
 
 
@@ -126,24 +148,32 @@ def prepare():
 
 
 def stage_macos_bundle(contents):
-    if detect_target() != "aarch64-apple-darwin":
+    target = detect_target()
+    if target != "aarch64-apple-darwin":
         raise SystemExit("Staging macOS Correction assets requires Apple Silicon macOS")
-    library = runtime_path("aarch64-apple-darwin")
+    pin = resolve_runtime_pin(target)
+    library = runtime_path(target)
     prepared = prepare()
-    model = contents / "Resources" / "proofbird"
-    model.mkdir(parents=True)
+    resources = contents / "Resources"
+    model = resources / "proofbird"
+    frameworks = contents / "Frameworks"
+    for folder in (contents, resources, model, frameworks):
+        if folder.is_symlink():
+            raise SystemExit(f"Cannot stage Correction assets in a symlinked directory: {folder}")
+        folder.mkdir(parents=folder == contents, exist_ok=True)
+
     stage(model / "NOTICE", fetch)
     for name in ("config.json", "tokenizer.json", "verb-form-vocab.txt", "model.per-tensor.onnx"):
         stage(model / name, lambda staging: shutil.copyfile(prepared / name, staging))
 
-    frameworks = contents / "Frameworks"
-    frameworks.mkdir()
     staged_library = frameworks / library.name
-    shutil.copyfile(library, staged_library)
-    if file_sha256(staged_library) != RUNTIME_PINS["aarch64-apple-darwin"]["sha256"]:
-        raise SystemExit(f"SHA-256 mismatch for {staged_library}")
+    stage(
+        staged_library,
+        lambda staging: shutil.copyfile(library, staging),
+        lambda path: verify_file(path, pin["sha256"], size=pin["size"]),
+    )
     for name in ("LICENSE", "ThirdPartyNotices.txt"):
-        shutil.copyfile(library.parent.parent / name, contents / "Resources" / f"ONNXRuntime-{name}")
+        shutil.copyfile(library.parent.parent / name, resources / f"ONNXRuntime-{name}")
     print(staged_library)
 
 
