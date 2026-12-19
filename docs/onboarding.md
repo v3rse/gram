@@ -57,6 +57,8 @@ CI builds and tests on the arm64 `macos-15` runner. Intel Macs and universal bui
 - **`uv`** — Needed by `scripts/prepare-proofbird.py` and `scripts/build-release.sh --fetch` to fetch/quantize Proofbird ONNX assets.
 - **`cargo-deny`** — Runs the license/advisory check (`cargo deny --locked --all-features check`). CI pins `0.22.2`.
 - **`labwc` + `Hyprland` + `wtype` + `grim`** — Needed for scripted private-session checks (`scripts/run-acceptance.sh` and `scripts/check-*.sh`). `check-settings.sh`, `check-keyring.sh`, `check-review.sh`, and `check-placement.sh`'s click-through check also need `wlrctl`, and `check-keyring.sh` needs `gnome-keyring-daemon` and `/usr/lib/gcr-prompter` (`gnome-keyring` + `gcr`).
+- **`cc` with Wayland client headers, `magick` (ImageMagick), and Python GI with Atspi 2.0 and GLib** — Needed by `scripts/check-keyring.sh`.
+- **`desktop-file-validate` (`desktop-file-utils`)** — Needed by `scripts/check-reset-reinstall.sh`.
 - **Python with Pillow** — Needed for the surface screenshot check and its judge. Install `python-pillow` on Arch.
 - **`npm` + `firefox`** — Optional. The Lexical composer check stages a pinned Lexical from npm once (`scripts/qa/prepare-lexical.sh`); without npm it skips. The placement check's tall-field cases need Firefox; without it they skip.
 - **`7z` (7-Zip)** — Optional. Lets Setup recognize an unknown type-2 Electron AppImage from its SquashFS metadata without running it. Install `7zip` on Arch and Ubuntu 24.04. [Arch package](https://archlinux.org/packages/extra/x86_64/7zip/), [Ubuntu package](https://packages.ubuntu.com/noble/7zip).
@@ -394,6 +396,7 @@ With grammar assets, the practice check expects **Sample fixed** inside **Try it
 The Keyring check (`scripts/check-keyring.sh`) starts a private `gnome-keyring-daemon` and `gcr-prompter` on the private session bus with a throwaway login collection, drives **Settings → Advanced** via AT-SPI, and verifies unlock-answered, unlock-cancelled, and no-keyring file-consent flows without touching the host keyring or `~/.config/gram/secrets`.
 
 The Reset and Reinstall check (`scripts/check-reset-reinstall.sh`) packs a release bundle from the freshly built `gram` binary and add-on, installs it into a throwaway `$HOME` with `scripts/install.sh` and a private `systemctl` stand-in, runs `gram setup --yes`, simulates a unit-restart re-login, verifies `gram reset --yes` removes installed/setup artifacts while keeping user settings and models, and checks the reinstall round trip with Fix and Undo.
+The check stages only Proofbird metadata in its private cache before the first installation. It checks that the weights are absent before installation and match the bundle weights afterward.
 
 Before releasing, a person runs the manual steps on a live Omarchy desktop. Agents run only the private suite for release acceptance. The release checklist lists what the scripts cover. The QA ADR describes the plan for CI. [Acceptance checklist](acceptance-checklist.md#automated-coverage) · [ADR 0007](adr/0007-private-desktop-qa.md)
 

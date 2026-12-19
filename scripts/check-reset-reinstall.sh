@@ -28,8 +28,10 @@ fail() {
     printf 'FAIL: %s\n' "$*" >&2
     if [[ -n ${scratch:-} && -d $scratch ]]; then
         {
-            ps_hyprctl -j clients
-            tail -v -n 20 "$scratch"/systemd/*.log "$scratch"/{labwc,hyprland}.log \
+            if [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]]; then
+                (ps_hyprctl -j clients)
+            fi
+            tail -v -n 20 "$scratch"/systemd/*.log "$scratch"/{parent,hyprland}.log \
                 "$XDG_STATE_HOME/gram/gram.log"
         } >&2 2>/dev/null || true
     fi
@@ -86,7 +88,8 @@ scratch=$1
 bundle=$2
 repo=$3
 proofbird_dir=$4
-ps_begin "$scratch"
+# This check needs its own asset cache so the installer can copy the weights.
+GRAM_PROOFBIRD_DIR= ps_begin "$scratch"
 
 export HOME="$scratch/home"
 export GRAM_SYSTEM_ROOT=""
@@ -391,15 +394,21 @@ verify_fix_and_undo() {
 }
 
 rev="1b999f25dd798388efa517dd0ab7c8746b90b75c"
-# Pre-stage only the 3 small metadata files if needed? No — install.sh fetches them
-# or verifies them; keep $XDG_DATA_HOME/gram clean before first install so install.sh
-# installs model.per-tensor.onnx from the bundle itself.
+model_dir="$XDG_DATA_HOME/gram/corrections/proofbird/$rev"
+weights="$model_dir/model.per-tensor.onnx"
+# Stage metadata for offline verification. Leave the weights for the bundle installer.
+mkdir -p "$model_dir"
+cp -- "$proofbird_dir"/{config.json,tokenizer.json,verb-form-vocab.txt} "$model_dir/"
+[[ ! -e $weights && ! -L $weights ]] || fail 'Correction weights are already present before first install.'
 
 # 1. First install into throwaway $HOME.
 systemctl --user start omarchy-fcitx5.service
 systemctl --user is-active omarchy-fcitx5.service || fail 'Private omarchy-fcitx5.service did not stay active.'
 
 GRAM_BUNDLE="$bundle" sh "$repo/scripts/install.sh"
+[[ -f $weights && ! -L $weights ]] && cmp -s -- "$proofbird_dir/model.per-tensor.onnx" "$weights" ||
+    fail 'First install did not copy the bundle weights into the private model cache.'
+pass 'First install copied the bundle weights into the private model cache'
 systemctl --user is-enabled gram.service || fail 'gram.service was not enabled on install.'
 systemctl --user is-active gram.service || fail 'gram.service is not active after install.'
 gdbus wait --session --timeout=45 org.gram.Gram || fail 'gram daemon did not register on private bus.'
@@ -422,8 +431,6 @@ desktop-file-validate "$XDG_DATA_HOME/applications/gram.desktop" || fail 'instal
 [[ -f $XDG_DATA_HOME/icons/hicolor/scalable/apps/gram.svg ]] || fail 'gram.svg icon missing.'
 [[ -f $XDG_DATA_HOME/icons/hicolor/symbolic/apps/gram.tray-symbolic.svg ]] || fail 'tray icon missing.'
 [[ -f $XDG_CONFIG_HOME/systemd/user/gram.service ]] || fail 'gram.service unit missing.'
-[[ -f $XDG_DATA_HOME/gram/corrections/proofbird/$rev/model.per-tensor.onnx ]] ||
-    fail 'model.per-tensor.onnx was not installed by install.sh.'
 pass 'First install via install.sh created all files, enabled/started gram.service, and opened Setup once'
 
 # 2. Non-interactive Setup (`gram setup --yes`).
@@ -509,7 +516,7 @@ done
 [[ -f $XDG_CONFIG_HOME/gram/config.toml ]] || fail 'config.toml was deleted by non-purge reset.'
 ! grep -qF '[hotkeys]' "$XDG_CONFIG_HOME/gram/config.toml" || fail '[hotkeys] remained in config.toml after reset.'
 grep -qF 'pause_ms = 1200' "$XDG_CONFIG_HOME/gram/config.toml" || fail '[always_on] setting was lost on reset.'
-[[ -f $XDG_DATA_HOME/gram/corrections/proofbird/$rev/model.per-tensor.onnx ]] ||
+[[ -f $weights ]] ||
     fail 'Correction weights were deleted by non-purge reset.'
 pass 'gram reset --yes removed install, units, desktop/flag/key files, and [hotkeys] while keeping user settings'
 
