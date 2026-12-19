@@ -3,9 +3,8 @@
 // A thin module with no gram logic. It does three jobs for the gram daemon:
 //
 //   1. Report whether gram's keys can be caught in the focused input context.
-//   2. While the daemon has armed a set of keys, catch exactly those keys in
-//      that one input context, send each to the daemon, and keep the app from
-//      seeing it. Every other key, and every key while disarmed, passes through.
+//   2. Catch armed keys in their input context and send them to the daemon.
+//      Keep repeats of a caught Undo in that context until Z is released.
 //   3. Commit text the daemon sends, replacing the field's selection. Chromium
 //      and Electron fields have no AT-SPI editing, so this is how gram writes
 //      there. The add-on checks the input context, text and selection before
@@ -83,6 +82,10 @@ std::optional<GramKey> parseKey(const std::string &name) {
     return std::nullopt;
 }
 
+bool isZ(const fcitx::Key &key) {
+    return key.sym() == FcitxKey_z || key.sym() == FcitxKey_Z;
+}
+
 std::optional<GramKey> classify(const fcitx::Key &key) {
     using fcitx::KeyState;
     // check() compares the key symbol and the exact modifier set, so
@@ -100,8 +103,10 @@ std::optional<GramKey> classify(const fcitx::Key &key) {
     if (key.check(FcitxKey_Escape)) {
         return GramKey::Escape;
     }
-    if (key.check(FcitxKey_z, KeyState::Ctrl) ||
-        key.check(FcitxKey_Z, KeyState::Ctrl)) {
+    // Include modifiers that Key::check ignores, such as AltGr.
+    const auto modifiers = key.states() &
+        fcitx::KeyStates{KeyState::SimpleMask, KeyState::Mod5, KeyState::Hyper2};
+    if (isZ(key) && modifiers == KeyState::Ctrl) {
         return GramKey::Undo;
     }
     return std::nullopt;
@@ -293,6 +298,9 @@ public:
                 if (armed_ && armed_->owner == oldOwner) {
                     release();
                 }
+                if (heldUndo_ && heldUndo_->owner == oldOwner) {
+                    heldUndo_.reset();
+                }
                 if (write_ && write_->owner == oldOwner) {
                     write_.reset();
                 }
@@ -323,6 +331,12 @@ private:
         unsigned keys;
         fcitx::ICUUID target;
         uint64_t deadline;
+    };
+
+    struct HeldUndo {
+        std::string owner;
+        fcitx::ICUUID target;
+        int keycode;
     };
 
     struct Write {
@@ -541,8 +555,35 @@ private:
         }
     }
 
+    bool isHeldUndoRepeat(const fcitx::KeyEvent &event, bool repeat) {
+        auto *context = event.inputContext();
+        const auto key = event.rawKey();
+        if (!heldUndo_ || context->uuid() != heldUndo_->target ||
+            key.code() != heldUndo_->keycode || (!key.code() && !isZ(key))) {
+            return false;
+        }
+        // A release can arrive after the Control modifier has been cleared.
+        // A fresh press also clears the hold if the frontend missed the release.
+        if (event.isRelease() || !repeat) {
+            heldUndo_.reset();
+            return false;
+        }
+        return context->hasFocus() &&
+               !(context->capabilityFlags() & fcitx::CapabilityFlag::PasswordOrSensitive) &&
+               classify(key) == GramKey::Undo;
+    }
+
     void onKey(fcitx::KeyEvent &event) {
-        if (write_ && !event.isRelease() && event.inputContext()->uuid() == write_->target) {
+        auto *context = event.inputContext();
+        const auto rawKey = event.rawKey();
+        const bool repeat = rawKey.states().test(fcitx::KeyState::Repeat);
+        // The daemon can disarm before Undo finishes. Check the held key before
+        // interrupting the write or consulting the current capture.
+        if (isHeldUndoRepeat(event, repeat)) {
+            event.filterAndAccept();
+            return;
+        }
+        if (write_ && !event.isRelease() && context->uuid() == write_->target) {
             write_.reset();
         }
         if (!armed_) {
@@ -555,14 +596,14 @@ private:
         if (event.isRelease()) {
             return;
         }
-        auto *context = event.inputContext();
         if (context->uuid() != armed_->target || !context->hasFocus() ||
             (context->capabilityFlags() &
              fcitx::CapabilityFlag::PasswordOrSensitive)) {
             return;
         }
-        const auto key = classify(event.rawKey());
-        if (!key || !(armed_->keys & static_cast<unsigned>(*key))) {
+        const auto key = classify(rawKey);
+        if (!key || !(armed_->keys & static_cast<unsigned>(*key)) ||
+            (*key == GramKey::Undo && repeat)) {
             return;
         }
         // Swallow the key only if it reached the bus. The daemon decides what
@@ -571,11 +612,17 @@ private:
         message.setDestination(armed_->owner);
         message << std::string(keyName(*key));
         if (message.send()) {
+            if (*key == GramKey::Undo) {
+                heldUndo_ = HeldUndo{armed_->owner, context->uuid(), rawKey.code()};
+            }
             event.filterAndAccept();
         }
     }
 
     void onFocusOut(fcitx::FocusOutEvent &event) {
+        if (heldUndo_ && event.inputContext()->uuid() == heldUndo_->target) {
+            heldUndo_.reset();
+        }
         if (write_ && event.inputContext()->uuid() == write_->target) {
             write_.reset();
         }
@@ -609,6 +656,7 @@ private:
     fcitx::dbus::Bus *bus_;
     fcitx::dbus::ServiceWatcher watcher_;
     std::optional<Arming> armed_;
+    std::optional<HeldUndo> heldUndo_;
     std::optional<Write> write_;
     uint64_t nextWrite_ = 0;
     // The daemon's unique bus name, from the service watcher.
