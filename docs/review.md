@@ -76,3 +76,5 @@ A step is one Correction, except that an article change (`a` ↔ `an`, in any ca
 `scripts/check-review.sh` runs on `scripts/lib/private-session.sh` (a private headless `labwc` + nested Hyprland). It verifies key-caught Review in GTK3 and Chromium, fallback trigger-key Review in Qt5 (real key presses through the private compositor's binds, including closing by the Rewrite shortcut and the Qt5 app's own `Ctrl+Z`), and clicking the **Accept**, **Skip**, and **Close** buttons (plus double-click safety and click-through on non-button areas) in GTK3 and Chromium while focus, caret, and selection stay in the field. In the Chromium case the page copies the keys, clicks, selection, and whether the textarea has focus into the window title, so the check reads real evidence from the browser.
 
 Pending, to run on a person's live hardware: clicking the buttons on a real Linux desktop, clicking on a real Mac, the Firefox case (GRAM-48; no fixture here), the screen reader check, and a look at the card and capsule on a real screen ("1 fixed · 1 skipped" must fit its capsule).
+
+When the orb reserve would leave too little room for the card, gram shows the card without the orb.

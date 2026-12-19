@@ -281,3 +281,5 @@ setting, and they do not change the Fast engine.
   lower case.
 
 The rules are in `crates/gram-core/src/llm_correction/writer_forms.rs`.
+
+When the orb reserve would leave too little room for the card, gram shows the card without the orb.

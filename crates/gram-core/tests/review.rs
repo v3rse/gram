@@ -940,6 +940,26 @@ fn review_covers_the_selection_when_there_is_one() {
 }
 
 #[test]
+fn narrow_card_opens_without_orb_through_command() {
+    let mut f = field(TEXT);
+    let area = rect(0.0, 0.0, 900.0, 600.0);
+    let bounds = rect(0.0, 100.0, 200.0, 24.0);
+    f.geometry = Some(FieldGeometry {
+        bounds: Some(bounds),
+        visible_bounds: Some(bounds),
+        caret: None,
+        window: area,
+        work_area: area,
+    });
+    session(f, three(), |ctl| {
+        ctl.trigger(Trigger::Review);
+        assert!(
+            matches!(ctl.last(), SurfaceState::Review { placement, .. } if placement.orb.is_none())
+        );
+    });
+}
+
+#[test]
 fn a_field_with_no_room_for_the_card_gets_a_notice_and_keeps_its_keys() {
     let mut cramped = field(TEXT);
     let tight = rect(0.0, 0.0, 400.0, 70.0);
