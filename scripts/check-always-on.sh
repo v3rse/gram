@@ -14,15 +14,13 @@
 # It never changes the power profile; it records it so you can read the numbers in context.
 set -euo pipefail
 source "$(dirname "$(realpath -- "${BASH_SOURCE[0]}")")/lib/private-session.sh"
+source "$(dirname "$(realpath -- "${BASH_SOURCE[0]}")")/lib/check-logs.sh"
 source "$(dirname "$(realpath -- "${BASH_SOURCE[0]}")")/lib/atspi-calls.sh"
-[[ -n ${GRAM_XTRACE:-} ]] && set -x
 
 fail() {
     printf '%s\n' "$*" >&2
     if [[ -n ${scratch:-} && -d $scratch ]]; then
-        { echo '-- gram.log (tail)'; tail -20 "$scratch/gram.log"; } >&2 2>/dev/null || true
-        grim "${GRAM_SCRATCH:-$HOME/Projects/gram-scratch}/ao-fail.png" 2>/dev/null || true
-        cp "$scratch/signals" "${GRAM_SCRATCH:-$HOME/Projects/gram-scratch}/ao-signals.txt" 2>/dev/null || true
+        qa_log_tails 20 >&2 2>/dev/null || true
     fi
     exit 1
 }
@@ -133,7 +131,7 @@ HTML
 
 mkdir -p "$XDG_CONFIG_HOME/gram"
 printf '[always_on]\nenabled = true\npause_ms = 700\n' >"$XDG_CONFIG_HOME/gram/config.toml"
-export RUST_LOG=trace GRAM_TRACE_SURFACES=1
+export GRAM_LOG=trace GRAM_TRACE_SURFACES=1
 ps_spawn "$gram" daemon >"$scratch/gram.log" 2>&1
 gram_pid=$PS_PID
 gdbus wait --session --timeout=60 org.gram.Gram
@@ -141,9 +139,6 @@ gdbus wait --session --timeout=60 org.gram.Gram
 # One monitor, in full format, records every method call with its arguments. Every check
 # below reads it from a mark taken before its step launches a fixture.
 ac_start "$scratch/calls" "$gram_pid"
-ps_spawn stdbuf -oL dbus-monitor --profile --address "$AT_SPI_BUS_ADDRESS" \
-    "type='signal',member='StateChanged'" "type='signal',member='TextChanged'" \
-    >"$scratch/signals" 2>&1
 
 wait_for_window() {
     for attempt in {1..150}; do
@@ -297,9 +292,7 @@ functional() {
         fail 'gram wrote through AT-SPI while only Always-on was on.'
     fi
     echo 'No write or clipboard call reached the field.'
-    if rg -Fq -e 'teh dog' -e 'teh cat' "$scratch/gram.log"; then
-        fail 'Field text appeared in gram output.'
-    fi
+    qa_assert_no_field_text -e 'teh dog' -e 'teh cat'
     ps_stop "$other_pid"
     fixture_pid=$main_pid
 }

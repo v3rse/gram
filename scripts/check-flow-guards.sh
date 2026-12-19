@@ -11,11 +11,12 @@
 # GRAM_CHECK_SHOT can save a PNG of the "Text changed" capsule.
 set -euo pipefail
 source "$(dirname "$(realpath -- "${BASH_SOURCE[0]}")")/lib/private-session.sh"
+source "$(dirname "$(realpath -- "${BASH_SOURCE[0]}")")/lib/check-logs.sh"
 
 fail() {
     printf '%s\n' "$*" >&2
     if [[ -n ${scratch:-} && -d $scratch ]]; then
-        { echo '-- reply'; cat "$scratch/reply"; echo '-- gram.log (tail)'; tail -20 "$scratch/gram.log"; } >&2 2>/dev/null || true
+        qa_log_tails 20 >&2 2>/dev/null || true
     fi
     exit 1
 }
@@ -92,7 +93,7 @@ int main(int argc, char **argv) {
 C
 
 start_gram() {
-    ps_spawn env GRAM_TEST_FIX_DELAY_MS=$1 RUST_LOG=trace "$gram" daemon >"$scratch/gram.log" 2>&1
+    ps_spawn env GRAM_TEST_FIX_DELAY_MS=$1 GRAM_LOG=trace "$gram" daemon >"$scratch/gram.log" 2>&1
     gram_pid=$PS_PID
     gdbus wait --session --timeout=60 org.gram.Gram
 }
@@ -113,9 +114,7 @@ trigger() {
     wait_for_window "$1"
     local status=0
     "$gram" trigger fix >"$scratch/reply" 2>&1 || status=$?
-    if rg -Fq -e 'quick fox' "$scratch/gram.log" "$scratch/reply"; then
-        fail 'Fixture text appeared in gram output.'
-    fi
+    qa_assert_no_field_text -e 'quick fox' "$scratch/reply"
     return "$status"
 }
 
@@ -148,12 +147,6 @@ check_capsule() {
         fi
         sleep 0.1
     done
-    {
-        echo '-- layers'
-        ps_hyprctl -j layers
-        echo '-- ocr'
-        ocr_capsule
-    } >&2 2>/dev/null || true
     fail "The rendered capsule did not say \"$1\"."
 }
 
@@ -181,6 +174,7 @@ ps_hyprctl -j activewindow | jq -e 'length == 0' >/dev/null ||
 if "$gram" trigger fix >"$scratch/reply" 2>&1 || [[ $(<"$scratch/reply") != 'No text field here' ]]; then
     fail 'The desktop without a window did not say "No text field here".'
 fi
+qa_assert_no_field_text -e 'quick fox' "$scratch/reply"
 check_capsule 'No text field here'
 printf '%s\n' 'The empty workspace says "No text field here".'
 
@@ -195,7 +189,7 @@ class=$(ps_hyprctl -j activewindow | jq -er --argjson pid "$fixture_pid" 'select
 if trigger "$fixture_pid" || [[ $(<"$scratch/reply") != "off in ${class##*.}" ]]; then
     fail 'The Blocklist notice did not use the friendly app name.'
 fi
-printf '%s\n' "Blocklist notice reads \"off in ${class##*.}\" (friendly name)."
+printf '%s\n' 'The Blocklist notice showed the friendly app name.'
 
 # Restart just this daemon with a cancellable delay after the field is read.
 ps_stop "$gram_pid"
@@ -220,6 +214,7 @@ trigger "$fixture_pid" || fail 'The second Fix request did not run.'
 if wait "$first_fix" || [[ $(<"$scratch/first-reply") != 'Fix cancelled' ]]; then
     fail 'The first Fix request did not resolve as cancelled.'
 fi
+qa_assert_no_field_text -e 'quick fox' "$scratch/first-reply"
 [[ $(<"$scratch/reply") == '1 fixed' ]] || fail 'The second Fix did not apply the correction.'
 printf '%s\n' 'A second Fix cancels the first request and applies the correction.'
 
@@ -237,9 +232,7 @@ if wait "$slow_fix" || [[ $(<"$scratch/reply") != 'Text changed. Press again.' ]
     fail 'Typing during Fix did not produce "Text changed. Press again.".'
 fi
 [[ -f $scratch/new-text-kept ]] || fail 'The GTK entry did not keep the new text.'
-if rg -Fq 'quick fox' "$scratch/gram.log" "$scratch/reply" "$scratch/first-reply"; then
-    fail 'Fixture text appeared in gram output.'
-fi
+qa_assert_no_field_text -e 'quick fox' -e 'while gram waited' "$scratch/reply" "$scratch/first-reply"
 check_capsule 'Text changed. Press again.'
 if [[ -n ${GRAM_CHECK_SHOT:-} ]]; then
     cp -- "$scratch/capsule.png" "$GRAM_CHECK_SHOT"

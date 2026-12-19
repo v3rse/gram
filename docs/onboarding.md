@@ -91,7 +91,7 @@ gram/
 
 ### Fast local checks (matches CI `checks` job)
 
-CI runs formatting, both shell fixtures, and the dependency audit before it
+CI runs formatting, the shell fixtures, and the dependency audit before it
 installs the Linux build libraries. Failures in those checks stop the job
 before Clippy or workspace tests compile code.
 
@@ -102,16 +102,19 @@ cargo fmt --all --check
 # 2. Disk image retry, with a fake hdiutil (no Mac needed)
 scripts/check-hdiutil-retry.sh
 
-# 3. Release signature verification fixture
+# 3. Desktop log and Undo fixtures, without a desktop
+bash scripts/qa/test-check-logs.sh
+
+# 4. Release signature verification fixture
 scripts/check-release-signature.sh target/signature-check
 
-# 4. Dependency and license audit (if cargo-deny is installed)
+# 5. Dependency and license audit (if cargo-deny is installed)
 cargo deny --locked --all-features check
 
-# 5. Clippy (all workspace targets, warnings denied)
+# 6. Clippy (all workspace targets, warnings denied)
 cargo clippy --workspace --all-targets --locked -- -D warnings
 
-# 6. Workspace tests — ALWAYS isolate D-Bus so tests never talk to your live desktop session
+# 7. Workspace tests — ALWAYS isolate D-Bus so tests never talk to your live desktop session
 scratch=$(mktemp -d)
 mkdir -p "$scratch/run" && chmod 700 "$scratch/run"
 DBUS_SESSION_BUS_ADDRESS="unix:path=$scratch/nobus" \
@@ -344,9 +347,18 @@ fields and Blocklisted apps, in `scripts/lib/atspi-calls.sh`. gram may make no
 monitor stops or misses a marker call. See
 [linux-writes.md](linux-writes.md#privacy-rule-for-reads).
 
+The Always-on, privacy, flow guard, add-on, Review, and Chromium checks set `GRAM_LOG=trace`.
+The privacy checks scan both captured daemon output and `$XDG_STATE_HOME/gram/gram.log`.
+Failure output shows known log metadata and add-on method names.
+Raw replies, field text, window titles, and D-Bus bodies stay in the private session.
+
 The Chromium check verifies zero edits when Fix runs with only a paragraph break selected, with and without lists. It also uses the release checklist's test page for eight three-paragraph undo rounds and three 300-paragraph rounds in Chromium. Each 300-paragraph round starts in a fresh browser profile.
 
-Both cases wait for gram to catch `Ctrl+Z` and report that the undo finished. They check the restored text in the page. A long undo can take over 20 seconds under load. If the Correction engine hits its 30-second limit, the long-field check verifies that the field is unchanged before retrying. It tries up to five times. [#19](https://github.com/v3rse/gram/issues/19)
+The cases that use gram's Undo wait for its key capture and fail early if the Undo window already closed.
+They wait for a successful Undo in the state log before they check the page for the restored text.
+A long Undo can take over 20 seconds under load.
+If the Correction engine hits its 30-second limit, the long-field check makes sure that the field stayed unchanged before retrying.
+It tries up to five times. [#19](https://github.com/v3rse/gram/issues/19)
 
 The surfaces check captures idle, busy, streaming (the Rewrite card and its tones), ready, error, applied (the 2-row change list), many (8 changes with `+3 more`) and review across white, black, and busy backdrops in `animated`, `reduced-motion`, and `high-contrast` modes after the first frames settle. It samples the busy orb in every mode. The log names the screenshots under `target/acceptance-logs/surfaces-*/`. Run just this check after building with `scripts/run-acceptance.sh --no-build --no-stage-assets --only '^check-surfaces'`.
 

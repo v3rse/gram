@@ -43,6 +43,8 @@
 #   typing   Typing feel with Always-on (checklist 2.4): see scripts/qa/typing-feel.py.
 set -euo pipefail
 source "$(dirname "$(realpath -- "${BASH_SOURCE[0]}")")/lib/private-session.sh"
+source "$(dirname "$(realpath -- "${BASH_SOURCE[0]}")")/lib/check-logs.sh"
+source "$(dirname "$(realpath -- "${BASH_SOURCE[0]}")")/lib/chromium-undo.sh"
 
 if [[ ${1:-} != --inside ]]; then
     gram=$(realpath -- "${1:-target/debug/gram}")
@@ -92,16 +94,10 @@ ps_begin "$scratch"
 
 fail() {
     printf 'FAIL: %s\n' "$*" >&2
-    local log
-    for log in gram.log fcitx5.log hyprland.log parent.log chromium.log; do
-        { echo "-- $log (tail)"; tail -20 "$scratch/$log"; } >&2 2>/dev/null || true
-    done
-    { echo "-- state/gram.log (tail)"; tail -30 "$XDG_STATE_HOME/gram/gram.log"; } >&2 2>/dev/null || true
-    { echo "-- addon-bus (tail)"; tail -80 "$scratch/addon-bus"; } >&2 2>/dev/null || true
-    if [[ -f $scratch/reply ]]; then
-        { echo "-- reply"; cat "$scratch/reply"; } >&2 2>/dev/null || true
+    if [[ -n ${scratch:-} && -d $scratch ]]; then
+        qa_log_tails 20 >&2 2>/dev/null || true
+        qa_addon_bus_tail 80 >&2 2>/dev/null || true
     fi
-    { echo "-- window_title"; window_title; } >&2 2>/dev/null || true
     exit 1
 }
 pass() { printf 'ok: %s\n' "$*"; }
@@ -286,7 +282,7 @@ wait_for_title() {
         [[ $title == $pattern ]] && return
         sleep 0.1
     done
-    fail "Expected the field to show '$pattern', found '$(window_title)'."
+    fail "${FUNCNAME[1]}: the browser field did not reach the expected state."
 }
 
 # launch_page KIND FIELD: start the page in a fresh private browser, wait until its field
@@ -324,11 +320,11 @@ launch_page() {
     if [[ $field == long ]]; then wait_for_title 'near=*'; else wait_for_title 'T:*'; fi
     for _ in {1..300}; do
         gdbus call --session --dest org.gram.Addon --object-path /org/gram/Addon \
-            --method org.gram.Addon3.CanCatch | rg -q true && break
+            --method org.gram.Addon3.CanCatch 2>"$scratch/addon-error" | rg -q true && break
         sleep 0.1
     done
     gdbus call --session --dest org.gram.Addon --object-path /org/gram/Addon \
-        --method org.gram.Addon3.CanCatch | rg -q true ||
+        --method org.gram.Addon3.CanCatch 2>"$scratch/addon-error" | rg -q true ||
         fail "$kind: the add-on never saw an input context for the page's field."
     # Wait for Chromium's renderer accessibility tree to publish the focused editable node.
     python3 - "$app_pid" <<'PY' || fail "$kind: AT-SPI never exposed the focused editable field."
@@ -403,38 +399,13 @@ wait_held() { # wait_held KEY BEFORE: gram armed KEY again since BEFORE
     fail "gram never held $1."
 }
 fix() {
-    undo_before=$(held Undo)
-    "$gram" trigger fix >"$scratch/reply" 2>&1 || fail "Fix failed: $(<"$scratch/reply")"
+    mark_undo
+    "$gram" trigger fix >"$scratch/reply" 2>&1 || fail 'Fix failed.'
 }
 
 # The daemon answers a Fix and ends an undo when it is done, however slow a busy machine
 # makes that. Only a daemon that hangs gets as far as this many seconds.
 hang_guard=300
-
-# gram_undo KIND COUNT: press Ctrl+Z, wait until gram says that its undo is over, and fail
-# unless gram undid COUNT Corrections. The field can look half restored until then, so a
-# look at it after a fixed time cannot tell a slow undo from a partial one.
-gram_undo() {
-    local kind=$1 count=$2 traced logged over deadline
-    traced=$(wc -l <"$scratch/gram.log")
-    logged=$(wc -l <"$XDG_STATE_HOME/gram/gram.log")
-    deadline=$((SECONDS + hang_guard))
-    ctrl_z
-    # While the undo runs, gram can only redraw the Fix capsule. The next surface is the end:
-    # "idle" after a whole undo, or the notice or error that says what went wrong.
-    while over=$(tail -n "+$((traced + 1))" "$scratch/gram.log" |
-        awk '/^surface: / && !/^surface: [0-9]+ fixed/ && !seen++') && [[ -z $over ]]; do
-        ps_owns "$gram_pid" || fail "$kind: the gram daemon stopped during its undo."
-        (( SECONDS < deadline )) || fail "$kind: gram never said that its undo was over."
-        sleep 0.1
-    done
-    [[ $over == 'surface: idle' ]] || fail "$kind: gram did not undo all $count Corrections: $over"
-    # The capsule also goes idle when nobody pressed Ctrl+Z in time. gram writes this line
-    # before the surface changes, and only if it undid something.
-    tail -n "+$((logged + 1))" "$XDG_STATE_HOME/gram/gram.log" |
-        rg "replace flow=fix count=$count result=ok\$" >/dev/null ||
-        fail "$kind: gram went idle without undoing $count Corrections. Did Ctrl+Z reach the app instead?"
-}
 
 original='teh dog and recieve it'
 fixed='The dog and receive it'
@@ -447,18 +418,17 @@ check_short() {
 
     # 1. Fix corrects the field.
     fix
-    rg -q '2 fixed' "$scratch/reply" || fail "$kind: unexpected Fix reply: $(<"$scratch/reply")"
+    rg -q '2 fixed' "$scratch/reply" || fail "$kind: unexpected Fix reply."
     wait_for_title "T:$fixed"
     pass "$kind: Fix corrected the field."
 
     # 2. gram's own Ctrl+Z inside four seconds puts the original back.
-    wait_held Undo "$undo_before"
-    ctrl_z
+    gram_undo "$kind: short field" 2
     wait_for_title "T:$original"
     pass "$kind: Ctrl+Z inside 4 s restored the original."
 
     [[ -f $XDG_STATE_HOME/gram/gram.log ]] || fail "$kind: gram state log was not created."
-    ! rg -q 'recieve|teh dog' "$scratch/gram.log" "$XDG_STATE_HOME/gram/gram.log" || fail "$kind: field text appeared in gram's log."
+    qa_assert_no_field_text -e 'recieve' -e 'teh dog' "$scratch/reply"
 }
 
 check_deletion() {
@@ -467,7 +437,7 @@ check_deletion() {
     type_text "$repeated"
     wait_for_title "T:$repeated"
     fix
-    rg -q '1 fixed' "$scratch/reply" || fail "$kind: unexpected deletion reply: $(<"$scratch/reply")"
+    rg -q '1 fixed' "$scratch/reply" || fail "$kind: unexpected deletion reply."
     wait_for_title "T:$corrected"
     sleep 5
     ctrl_z
@@ -481,8 +451,7 @@ check_rich() {
     wait_for_title "T:$original|bold=dog"
     fix
     wait_for_title "T:$fixed|bold=dog"
-    wait_held Undo "$undo_before"
-    ctrl_z
+    gram_undo "$kind: rich field" 2
     wait_for_title "T:$original|bold=dog"
     pass "$kind: Fix and gram undo kept the formatting between Corrections."
 }
@@ -502,10 +471,9 @@ check_blocks() {
     launch_page "$kind" "blocks:$mode"
     wait_for_title "$original_blocks"
     fix
-    rg -q "$count fixed" "$scratch/reply" || fail "$kind: unexpected multi-block Fix reply: $(<"$scratch/reply")"
+    rg -q "$count fixed" "$scratch/reply" || fail "$kind: unexpected multi-block Fix reply."
     wait_for_title "$fixed_blocks"
-    wait_held Undo "$undo_before"
-    ctrl_z
+    gram_undo "$kind: blocks ($mode)" "$count"
     wait_for_title "$original_blocks"
     pass "$kind: Fix and gram undo worked across paragraphs with $description."
 }
@@ -527,11 +495,11 @@ check_break() {
     "$gram" trigger fix >"$scratch/reply" 2>&1 || status=$?
     sleep 1
     [[ $(window_title) == "$original_blocks" ]] ||
-        fail "$kind: Fix edited text outside a selected paragraph break in $fixture: $(window_title)"
+        fail "$kind: Fix edited text outside a selected paragraph break in $fixture."
     [[ $(rg -c 'member=GuardedCommit' "$scratch/addon-bus" || true) == "$commits" ]] ||
         fail "$kind: Fix sent an edit while only a paragraph break was selected."
     ((status != 0)) && rg -q 'Text changed' "$scratch/reply" ||
-        fail "$kind: unexpected reply for a selected paragraph break: $(<"$scratch/reply")"
+        fail "$kind: unexpected reply for a selected paragraph break."
     pass "$kind: Fix changed nothing while only a paragraph break was selected in $fixture."
 }
 
@@ -546,11 +514,11 @@ check_late_break() {
     before=$(rg -c 'member=GuardedCommit' "$scratch/addon-bus" || true)
     started=$(date +%s%N)
     reply=$(gdbus call --session --timeout=40 --dest org.gram.Gram --object-path /org/gram/Gram \
-        --method org.gram.Gram.Fix) || fail "$kind: the daemon request did not complete."
+        --method org.gram.Gram.Fix 2>"$scratch/fix-error") || fail "$kind: the daemon request did not complete."
     elapsed=$(( ($(date +%s%N) - started) / 1000000 ))
     sleep 1
     after=$(rg -c 'member=GuardedCommit' "$scratch/addon-bus" || true)
-    [[ $reply == *'Text changed'* ]] || fail "$kind: unexpected reply for a late paragraph break: $reply"
+    [[ $reply == *'Text changed'* ]] || fail "$kind: unexpected reply for a late paragraph break."
     (( ${after:-0} - ${before:-0} == 1 )) ||
         fail "$kind: expected one edit before the late paragraph break, saw $(( ${after:-0} - ${before:-0} ))."
     (( elapsed < 4000 )) || fail "$kind: Fix took $elapsed ms to give up on a late paragraph break."
@@ -567,10 +535,9 @@ check_emoji() {
     launch_page "$kind" emoji
     wait_for_title "T:$before"
     fix
-    rg -q '2 fixed' "$scratch/reply" || fail "$kind: unexpected emoji Fix reply: $(<"$scratch/reply")"
+    rg -q '2 fixed' "$scratch/reply" || fail "$kind: unexpected emoji Fix reply."
     wait_for_title "T:$after"
-    wait_held Undo "$undo_before"
-    ctrl_z
+    gram_undo "$kind: emoji" 2
     wait_for_title "T:$before"
     pass "$kind: Fix and gram undo worked after emoji, a ZWJ sequence and a flag."
 }
@@ -582,10 +549,9 @@ check_emoji_blocks() {
     launch_page "$kind" emojiblocks
     wait_for_title "$before"
     fix
-    rg -q '4 fixed' "$scratch/reply" || fail "$kind: unexpected emoji paragraphs Fix reply: $(<"$scratch/reply")"
+    rg -q '4 fixed' "$scratch/reply" || fail "$kind: unexpected emoji paragraphs Fix reply."
     wait_for_title "$after"
-    wait_held Undo "$undo_before"
-    ctrl_z
+    gram_undo "$kind: emoji paragraphs" 4
     wait_for_title "$before"
     pass "$kind: Fix and gram undo worked across paragraphs when one has emoji."
 }
@@ -602,9 +568,8 @@ check_three() {
     for round in {1..8}; do
         wait_for_title "$before"
         fix
-        rg -q '3 fixed' "$scratch/reply" || fail "$kind: unexpected three-paragraph Fix reply in round $round: $(<"$scratch/reply")"
+        rg -q '3 fixed' "$scratch/reply" || fail "$kind: unexpected three-paragraph Fix reply in round $round."
         wait_for_title "$after"
-        wait_held Undo "$undo_before"
         gram_undo "$kind: three paragraphs, round $round" 3
         wait_for_title "$before"
     done
@@ -620,19 +585,18 @@ check_lines() {
     wait_for_title "$before"
     partial_before=$(rg -c '^surface: .*Only part of this field was checked' "$scratch/gram.log" || true)
     # A Fix here can take longer than the CLI's five-second wait, so ask the daemon.
-    undo_before=$(held Undo)
+    mark_undo
     # On a busy machine the Correction engine can miss gram's 30 s limit. gram has then edited
     # nothing, and this case is about the undo, so ask again a few times.
     for _ in {1..5}; do
         reply=$(gdbus call --session --timeout="$hang_guard" --dest org.gram.Gram --object-path /org/gram/Gram \
-            --method org.gram.Gram.Fix) || fail "$kind: the 300-line daemon request did not complete."
+            --method org.gram.Gram.Fix 2>"$scratch/fix-error") || fail "$kind: the 300-line daemon request did not complete."
         [[ $reply == *'Correction timed out'* ]] || break
-        [[ $(window_title) == "$before" ]] || fail "$kind: a Fix that timed out changed the field: $(window_title)"
+        [[ $(window_title) == "$before" ]] || fail "$kind: a Fix that timed out changed the field."
         echo "note: $kind: the Correction engine timed out; asking again."
     done
-    [[ $reply == *'3 fixed'* ]] || fail "$kind: unexpected 300-paragraph Fix reply in round $round: $reply"
+    [[ $reply == *'3 fixed'* ]] || fail "$kind: unexpected 300-paragraph Fix reply in round $round."
     wait_for_title "$after"
-    wait_held Undo "$undo_before"
     partial_after=$(rg -c '^surface: .*Only part of this field was checked' "$scratch/gram.log" || true)
     (( ${partial_after:-0} > ${partial_before:-0} )) || fail "$kind: missing partial-field cue in round $round."
     gram_undo "$kind: 300 paragraphs, round $round" 3
@@ -646,7 +610,7 @@ check_bigdom() {
     launch_page "$kind" bigdom
     wait_for_title "T:$original"
     fix
-    rg -q '2 fixed' "$scratch/reply" || fail "$kind: unexpected bigdom Fix reply: $(<"$scratch/reply")"
+    rg -q '2 fixed' "$scratch/reply" || fail "$kind: unexpected bigdom Fix reply."
     wait_for_title "T:$fixed"
     pass "$kind: Fix found and corrected the composer in a 2,500+ node DOM via AT-SPI Collection."
 }
@@ -660,8 +624,8 @@ check_long() {
     # Ask the same daemon method and give it time to reach its own Correction deadline.
     local reply
     reply=$(gdbus call --session --timeout=40 --dest org.gram.Gram --object-path /org/gram/Gram \
-        --method org.gram.Gram.Fix) || fail "$kind: long-field daemon request did not complete."
-    [[ $reply == "(true,"* ]] || fail "$kind: the long-field daemon request was refused: $reply"
+        --method org.gram.Gram.Fix 2>"$scratch/fix-error") || fail "$kind: long-field daemon request did not complete."
+    [[ $reply == "(true,"* ]] || fail "$kind: the long-field daemon request was refused."
     # The typo at the caret is fixed; the typo at the far end is not, and the field is
     # otherwise untouched ("teh" -> "the" keeps the length).
     wait_for_title 'near=the dog*|far= and recieve it|len=7022'
@@ -707,15 +671,14 @@ check_lexical() {
     # Ask the daemon, not the CLI: gram waits for Lexical to show each edit, which can take
     # longer than the CLI's five-second wait.
     local reply started elapsed
-    undo_before=$(held Undo)
+    mark_undo
     started=$(date +%s%N)
     reply=$(gdbus call --session --timeout="$hang_guard" --dest org.gram.Gram --object-path /org/gram/Gram \
-        --method org.gram.Gram.Fix) || fail "$kind: the Lexical Fix request did not complete."
+        --method org.gram.Gram.Fix 2>"$scratch/fix-error") || fail "$kind: the Lexical Fix request did not complete."
     elapsed=$(( ($(date +%s%N) - started) / 1000000 ))
-    [[ $reply == *'4 fixed'* ]] || fail "$kind: unexpected Lexical Fix reply after $elapsed ms: $reply"
+    [[ $reply == *'4 fixed'* ]] || fail "$kind: unexpected Lexical Fix reply after $elapsed ms."
     wait_for_title "T:$f1|$f2"
     pass "$kind: Fix corrected both Lexical paragraphs and kept the break ($elapsed ms)."
-    wait_held Undo "$undo_before"
     gram_undo "$kind: Lexical" 4
     wait_for_title "T:$s1|$s2"
     pass "$kind: one Ctrl+Z restored both Lexical paragraphs."
