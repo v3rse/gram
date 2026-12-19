@@ -560,7 +560,13 @@ impl AxBackend for SysBackend {
         app.set_attribute(attribute.name(), CFBoolean::new(enabled).as_ref())
     }
 
-    fn post_editor_key(&self, pid: i32, element: &AxElement, units: &[u16]) -> PlatformResult<()> {
+    fn post_editor_key(
+        &self,
+        pid: i32,
+        element: &AxElement,
+        units: &[u16],
+        admit: impl FnOnce() -> PlatformResult<()>,
+    ) -> PlatformResult<()> {
         // 0x33 is kVK_Delete (Backspace). Unicode text supplies its own key string.
         let code = if units.is_empty() { 0x33 } else { 0 };
         let down =
@@ -584,6 +590,7 @@ impl AxBackend for SysBackend {
         if self.is_secure_input_enabled() || !self.is_trusted() {
             return Err(PlatformError::AccessDenied);
         }
+        admit()?;
         CGEvent::post_to_pid(pid, Some(&down));
         CGEvent::post_to_pid(pid, Some(&up));
         Ok(())
