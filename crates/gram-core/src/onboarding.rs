@@ -5,8 +5,8 @@
 //! replacing them. The assistance choice and Fix shortcut follow platform setup.
 
 use crate::{
-    AppRestart, AppliedCorrection, CorrectionError, PRACTICE_TEXT, SetupGuide, SetupReport,
-    SetupView, SurfaceError, TextFix, TextUndo, compose,
+    AppRestart, AppliedCorrection, PRACTICE_TEXT, SetupGuide, SetupReport, SetupView, SurfaceError,
+    TextFix, TextUndo, compose,
 };
 
 /// One step in the onboarding flow.
@@ -141,14 +141,7 @@ impl PracticeState {
 
 fn practice_error(error: SurfaceError) -> String {
     match error {
-        SurfaceError::Correction(CorrectionError::Unavailable) => {
-            "Correction engine unavailable".into()
-        }
-        SurfaceError::Correction(CorrectionError::RateLimited) => "Correction rate-limited".into(),
-        SurfaceError::Correction(CorrectionError::InvalidOutput) => {
-            "Correction engine returned invalid edits".into()
-        }
-        SurfaceError::Correction(CorrectionError::Timeout) => "Correction timed out".into(),
+        SurfaceError::Correction(reason) => reason.message().into(),
         SurfaceError::Platform(reason) => reason.message().into(),
         SurfaceError::Rewrite(reason) => reason.message().into(),
         SurfaceError::Download(reason) => reason.message().into(),

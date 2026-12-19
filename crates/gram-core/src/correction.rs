@@ -5,6 +5,8 @@ use futures::{
     stream::{self, BoxStream},
 };
 
+use crate::platform::PlatformError;
+
 /// An edit in UTF-8 byte offsets relative to the original input to the Corrector.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Correction {
@@ -87,9 +89,22 @@ with no introduction or explanation.";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CorrectionError {
     Unavailable,
+    KeyringLocked,
     RateLimited,
     InvalidOutput,
     Timeout,
+}
+
+impl CorrectionError {
+    pub(crate) fn message(self) -> &'static str {
+        match self {
+            Self::Unavailable => "Correction engine unavailable",
+            Self::KeyringLocked => PlatformError::KeyringLocked.message(),
+            Self::RateLimited => "Correction rate-limited",
+            Self::InvalidOutput => "Correction engine returned invalid edits",
+            Self::Timeout => "Correction timed out",
+        }
+    }
 }
 
 pub type CorrectionStream<'a> = BoxStream<'a, Result<Correction, CorrectionError>>;

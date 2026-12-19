@@ -282,6 +282,9 @@ impl Kind {
             },
             Self::Correction(error) => match error {
                 CorrectionError::Unavailable => "corrector_unavailable",
+                CorrectionError::KeyringLocked => {
+                    Self::Platform(PlatformError::KeyringLocked).as_str()
+                }
                 CorrectionError::InvalidOutput => "invalid_correction",
                 CorrectionError::RateLimited => "rate_limited",
                 CorrectionError::Timeout => "timeout",

@@ -1,6 +1,6 @@
 use std::{env, path::PathBuf, sync::Arc, time::Duration};
 
-use futures::{StreamExt, stream};
+use futures::{StreamExt, TryStreamExt, stream};
 use gram_core::{
     CorrectionEngine, DownloadOffer, DownloadProgress, DownloadStream, RewriteError, RewriteStream,
     Rewriter, Tone,
@@ -122,17 +122,17 @@ impl ConfiguredRewriter {
         self
     }
 
-    fn key(&self, variable: &str, required: bool) -> Result<Option<String>, RewriteError> {
-        let key = match (self.keys)(variable) {
-            Err(PlatformError::KeyringLocked | PlatformError::KeyringUnavailable) if !required => {
-                None
+    /// Return the key and whether a locked keyring prevented an optional lookup.
+    fn key(&self, variable: &str, required: bool) -> Result<(Option<String>, bool), RewriteError> {
+        match (self.keys)(variable) {
+            Ok(Some(key)) if !key.trim().is_empty() => Ok((Some(key), false)),
+            Ok(_) if !required => Ok((None, false)),
+            Ok(_) => Err(RewriteError::Auth),
+            Err(PlatformError::KeyringLocked) if !required => Ok((None, true)),
+            Err(PlatformError::KeyringUnavailable | PlatformError::Unavailable) if !required => {
+                Ok((None, false))
             }
-            result => result.map_err(RewriteError::KeyStore)?,
-        };
-        match key {
-            Some(key) if !key.trim().is_empty() => Ok(Some(key)),
-            _ if !required => Ok(None),
-            _ => Err(RewriteError::Auth),
+            Err(error) => Err(RewriteError::KeyStore(error)),
         }
     }
 
@@ -207,7 +207,7 @@ impl ConfiguredRewriter {
                 // OpenCode may leave the model out to use its own default.
                 let model = rewrite.model;
                 if let Some((default_endpoint, variable, key_required)) = defaults(provider) {
-                    let key = self.key(variable, key_required)?;
+                    let (key, keyring_locked) = self.key(variable, key_required)?;
                     let endpoint = if rewrite.endpoint.is_empty() {
                         default_endpoint
                     } else {
@@ -234,12 +234,26 @@ impl ConfiguredRewriter {
                         } else {
                             "max_tokens"
                         };
-                        openai.request_with_instructions(
+                        let completion = openai.request_with_instructions(
                             text,
                             prompt,
                             output_limit.map(|limit| (limit_field, limit)),
                             start,
-                        )
+                        );
+                        // The server might accept the request without a key. Give an unlock
+                        // hint only if it actually rejects authentication.
+                        if keyring_locked {
+                            completion
+                                .map_err(|error| match error {
+                                    RewriteError::Auth => {
+                                        RewriteError::KeyStore(PlatformError::KeyringLocked)
+                                    }
+                                    error => error,
+                                })
+                                .boxed()
+                        } else {
+                            completion
+                        }
                     }
                 } else {
                     // The stateless OpenCode API accepts a prompt and a model, with no token cap.

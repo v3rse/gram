@@ -170,16 +170,7 @@ impl SurfaceState {
                 SurfaceError::Platform(reason) => reason.message().into(),
                 SurfaceError::Rewrite(reason) => reason.message().into(),
                 SurfaceError::Download(reason) => reason.message().into(),
-                SurfaceError::Correction(CorrectionError::Unavailable) => {
-                    "Correction engine unavailable".into()
-                }
-                SurfaceError::Correction(CorrectionError::RateLimited) => {
-                    "Correction rate-limited".into()
-                }
-                SurfaceError::Correction(CorrectionError::InvalidOutput) => {
-                    "Correction engine returned invalid edits".into()
-                }
-                SurfaceError::Correction(CorrectionError::Timeout) => "Correction timed out".into(),
+                SurfaceError::Correction(reason) => reason.message().into(),
             },
         })
     }

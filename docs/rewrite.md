@@ -116,11 +116,14 @@ authentication failed, rate-limited, or invalid output. gram never tries another
 Provider. Provider output skips the Protected-text guard; you see all of it
 before you accept it.
 
-For providers that require a key, a locked keyring prompts you to unlock it and
-try again. If the keyring is unavailable and no file fallback key exists, the
-capsule reports that the keyring is unavailable. These notices are distinct from
-a missing key. Ollama and llama.cpp can run without a key when the keyring is
-locked or unavailable; a key supplied through the environment still takes precedence.
+For Providers that require a key, Rewrite, Fix, and Review ask you to unlock a
+locked keyring and try again. If the keyring is unavailable and no file fallback
+key exists, Rewrite reports that the keyring is unavailable.
+
+Ollama and llama.cpp try the request without a key if key storage fails.
+If the Provider rejects authentication and the keyring was locked, the capsule
+asks you to unlock it and try again. Other Provider failures keep their usual
+notices. A key supplied through the environment still takes precedence.
 
 Where key capture is available, gram holds the card keys while the card is on
 screen. The request has 30 seconds to stream, then the preview gives you 60
