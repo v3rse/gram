@@ -19,10 +19,13 @@ use tokio::{
 
 #[test]
 fn the_compiled_release_key_is_the_one_the_build_parsed() {
-    // The build reads GRAM_UPDATE_PUBLIC_KEY, else the repo file, with the same parser.
-    let text = option_env!("GRAM_UPDATE_PUBLIC_KEY")
-        .unwrap_or(include_str!("../../../data/update-public-key"));
-    assert_eq!(public_key(), gram::public_key::parse_public_key(text));
+    use gram::public_key::parse_public_key;
+
+    let committed_key = parse_public_key(include_str!("../../../data/update-public-key"))
+        .expect("data/update-public-key must contain the release public key");
+    let expected_key =
+        option_env!("GRAM_UPDATE_PUBLIC_KEY").map_or(Some(committed_key), parse_public_key);
+    assert_eq!(public_key(), expected_key);
 }
 
 #[test]

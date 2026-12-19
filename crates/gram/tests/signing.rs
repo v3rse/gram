@@ -304,8 +304,7 @@ fn the_key_check_passes_only_when_the_packaged_binary_holds_the_signing_key() {
 
 #[test]
 fn a_key_check_signed_with_a_key_gram_does_not_hold_fails() {
-    // The fixture key is never the compiled-in release key. With no key compiled in
-    // (the placeholder), gram says so; with the real key, the signature does not match.
+    // The fixture key differs from the compiled release key, so gram rejects the signature.
     // The old shell check passed when a PEM had a comment above it. This one asks the binary.
     let dir = scratch("keycheck-real");
     let (pem, _) = fixture_key(&dir, "release");
