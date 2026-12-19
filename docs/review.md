@@ -4,6 +4,8 @@ Review shows one Correction at a time. The user accepts or skips each one, and f
 
 Start it with the Review shortcut (`Super+Shift+.` by default, see [config.md](config.md#shortcuts-hotkeys)), which runs `gram trigger review`. The daemon runs the same Correction pipeline as Fix on the selection, or on the whole field. Review changes nothing until the user accepts a step.
 
+When a selection cuts through a word or Protected text, Fix and Review skip edits to the fragment. For example, selecting the end of a link and the words after it still lets you fix a typo in those words. Select the whole word to check its spelling.
+
 ## What the user sees
 
 * The card header reads "Review · i/N", with the status orb on the card's corner when there is room. Near the left edge, gram can hide the orb to fit the card.

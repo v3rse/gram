@@ -1206,8 +1206,13 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                             passage,
                             review_rect,
                         }) => {
-                            let text = snapshot.text[passage.clone()].to_owned();
-                            let request = self.corrector.prepare(text, flow.trigger.into());
+                            let parts = crate::correction_run::passage_parts(
+                                &self.corrector,
+                                &snapshot.text,
+                                passage.clone(),
+                                &self.config.dictionary,
+                                flow.trigger.into(),
+                            );
                             let run = match review_rect {
                                 Some(rect) => {
                                     let mut review =
@@ -1217,7 +1222,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                                 }
                                 None => Run::Fix(FixRun::new(field, snapshot, passage)),
                             };
-                            let parts = within_deadline(request.parts, &self.clock);
+                            let parts = within_deadline(parts, &self.clock);
                             flow.check = Some(Check::new(parts, run));
                             flow.job = futures::future::pending().boxed();
                         }
