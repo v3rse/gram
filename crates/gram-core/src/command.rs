@@ -325,18 +325,8 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
             let Some(flow) = &mut active else {
                 return Poll::Pending;
             };
-            if let Some(watch) = &mut flow.watch
-                && let Poll::Ready(Some(invalidation)) = watch.as_mut().poll_next(cx)
-            {
-                return Poll::Ready(Some(Event::Command(Command::Invalidated(invalidation))));
-            }
-            if let Some(keys) = &mut flow.keys
-                && let Poll::Ready(key) = keys.as_mut().poll_next(cx)
-            {
-                return Poll::Ready(Some(match key {
-                    Some(key) => Event::Command(Command::CaughtKey(key)),
-                    None => Event::KeysEnded,
-                }));
+            if let Some(event) = poll_field_input(&mut flow.watch, &mut flow.keys, cx) {
+                return Poll::Ready(Some(event));
             }
             if let Some(arming) = &mut flow.arming
                 && let Poll::Ready(captured) = arming.capture.as_mut().poll(cx)
@@ -359,6 +349,18 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                 return Poll::Ready(Some(Event::Job(result)));
             }
             if let Some(check) = &mut flow.check {
+                // A local check can do substantial work in one poll. An Escape or a new
+                // command may have arrived in that time. Leave the part in the stream
+                // until input has had its turn, so unrelated events cannot lose a part.
+                if std::task::ready!(check.parts.as_mut().poll_peek(cx)).is_none() {
+                    return Poll::Ready(Some(Event::Part(None)));
+                }
+                if let Poll::Ready(command) = commands.as_mut().poll_next(cx) {
+                    return Poll::Ready(command.map(Event::Command));
+                }
+                if let Some(event) = poll_field_input(&mut flow.watch, &mut flow.keys, cx) {
+                    return Poll::Ready(Some(event));
+                }
                 return check
                     .parts
                     .as_mut()
@@ -1401,6 +1403,27 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
             }
         }
     }
+}
+
+fn poll_field_input(
+    watch: &mut Option<BoxStream<'_, Invalidation>>,
+    keys: &mut Option<BoxStream<'_, CaughtKey>>,
+    cx: &mut std::task::Context<'_>,
+) -> Option<Event> {
+    if let Some(watch) = watch
+        && let Poll::Ready(Some(invalidation)) = watch.as_mut().poll_next(cx)
+    {
+        return Some(Event::Command(Command::Invalidated(invalidation)));
+    }
+    if let Some(keys) = keys
+        && let Poll::Ready(key) = keys.as_mut().poll_next(cx)
+    {
+        return Some(match key {
+            Some(key) => Event::Command(Command::CaughtKey(key)),
+            None => Event::KeysEnded,
+        });
+    }
+    None
 }
 
 struct Flow<'a> {
