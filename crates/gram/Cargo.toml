@@ -64,3 +64,8 @@ objc2-core-foundation = { version = "0.3.2", default-features = false, features 
 [[test]]
 name = "macos_tray"
 harness = false
+
+# The offline Rewrite evaluation. Its tests run with the workspace tests.
+[[example]]
+name = "rewrite_eval"
+test = true

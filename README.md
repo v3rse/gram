@@ -127,6 +127,7 @@ On macOS, `gram setup` opens Settings → Help & Troubleshooting. Run the comman
 | `cargo clippy --workspace --all-targets --locked -- -D warnings` | Lint all workspace targets |
 | `DBUS_SESSION_BUS_ADDRESS="unix:path=/tmp/gram-nobus" XDG_RUNTIME_DIR="/tmp/gram-run" cargo test --workspace --locked` | Run workspace unit & integration tests isolated from your desktop D-Bus |
 | `cargo test --workspace --locked` | Run workspace tests on macOS with OpenSSL 3 on `PATH` |
+| `cargo test -p gram --example rewrite_eval --locked --offline` | Test [Rewrite evaluation](docs/rewrite-evaluation.md) with a fake provider and synthetic passages |
 | `cargo deny --locked --all-features check` | Audit crate licenses, advisories, and bans |
 | `scripts/build-release.sh --fetch --out target/release-bundle` | Package the Linux x86-64 release bundle |
 | `scripts/mac-dev.sh [--correction-assets] [--dmg]` | Build and sign the macOS dev bundle. Optionally add Correction assets or create an unsigned disk image. |
