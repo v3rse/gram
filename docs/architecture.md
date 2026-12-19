@@ -38,7 +38,8 @@ For task-based entry points and safety rules, start with [developer onboarding](
 
 ### 1. `crates/gram-core` — Domain & State Machine
 - Zero OS or UI toolkit dependencies.
-- Owns `Core`, `Command`, `SurfaceState`, `SurfacePlacement` (platform-neutral placement math keeping half-outside attached orbs and their soft halo within field/`work_area` bounds and clear of the field while leaving orb-less capsules unchanged). For Review and Rewrite, `SurfacePlacement::for_card` drops the orb when its 14 px margin would take the card below its 188 px minimum width. The core also owns `CorrectionPipeline`, `Protected text` filtering (including hard-protected `U+FFFC` embedded-object placeholders), `diff_llm_corrections`, `Review` step grouping (including `a`/`an` dependent steps), `Rewrite` streaming, `Always-on` pause detection with a 30-second rate-limit cooldown per Corrector source, `Setup` planning, and `Update` manifest/signature verification. Always-on hide rules also live here so macOS shares them: the capsule hides when the focused field clears, when `follow` sees a lost or changed field, or when a re-check fails, hits a rate limit, or is held on cooldown.
+- Owns `Core`, `Command`, `SurfaceState`, `SurfacePlacement` (platform-neutral placement math keeping half-outside attached orbs and their soft halo within field/`work_area` bounds and clear of the field while leaving orb-less capsules unchanged). For Review and Rewrite, `SurfacePlacement::for_card` drops the orb when its 14 px margin would take the card below its 188 px minimum width. The core also owns `CorrectionPipeline`, `Protected text` filtering (including hard-protected `U+FFFC` embedded-object placeholders), `diff_llm_corrections`, `Review` step grouping (including `a`/`an` dependent steps), `Rewrite` streaming, `Always-on` pause detection with a 30-second rate-limit cooldown per Corrector source, `Setup` planning, and `Update` manifest/signature verification.
+- Always-on hides its capsule when the field clears or a re-check fails, hits a rate limit, or waits for a cooldown. It also hides when `follow` reports a lost field or a focus notification leads to `FocusChecked(false)`.
 - Owns **`Chord`**, **`Hotkeys`** and **`HotkeyOverrides`** (`crates/gram-core/src/hotkey.rs`): parsing chords, the user's choices, and the check that no two actions share one. It holds no desktop's rules: each adapter supplies a **`HotkeyPolicy`** (defaults and reserved chords) through `PlatformAdapter::hotkey_policy`, and the daemon passes it to config parsing and Settings.
 - Owns `lock_parent` (`folder_lock.rs`), the `flock` on a folder that Linux and macOS processes take before they swap a file in it.
 - Defines the **`PlatformAdapter`** seam (`crates/gram-core/src/platform/`) covering the four **Text access** jobs (read, locate, guarded replace, watch) plus focus/app identity, key catching, secrets, and setup.
@@ -124,6 +125,10 @@ For task-based entry points and safety rules, start with [developer onboarding](
 - Reports focused input-context changes and catches only the specific keys the daemon asks for (e.g., Review accept/skip, undo, Rewrite tone/accept) while focus stays in the app. See [`docs/addon-dbus.md`](addon-dbus.md).
 
 ## Core Flows
+
+Core checks the original field on a timer during a visible Fix, Review or Rewrite flow. If the lookup reports lost focus, Core closes the surface and drops pending work and key capture. The check works even when the adapter sends no focus event. Movement within the same field keeps the flow active. Fix still follows the field as it moves.
+
+On Linux, the lookup checks the active window before reaching its AT-SPI field. This lets gram detect a closed window after its accessibility objects disappear.
 
 1. **Correction (`On-request` or `Always-on`)**
    - `gram trigger fix` (or an `Always-on` pause event) sends a `Command` to `Core`.

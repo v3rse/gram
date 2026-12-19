@@ -863,6 +863,45 @@ fn an_unrelated_focus_event_keeps_rewrite_and_undo_while_real_focus_loss_cancels
 }
 
 #[test]
+fn silent_focus_loss_dismisses_a_streaming_rewrite_and_drops_the_stream() {
+    let mut fixture = placed("Original");
+    fixture.can_catch_keys = false;
+    let mut moved = fixture.geometry.unwrap();
+    moved.bounds.as_mut().unwrap().y += 50.0;
+    moved.visible_bounds = moved.bounds;
+    let adapter = FakePlatformAdapter::new(fixture);
+    let clock = FakeClock::default();
+    let (chunks, pending) = mpsc::unbounded();
+    let pending = Mutex::new(Some(pending));
+    chunks.unbounded_send(Ok("Revised".into())).unwrap();
+    run_with(
+        &adapter,
+        &clock,
+        FakeRewrite(move |_, _| pending.lock().unwrap().take().unwrap().boxed()),
+        |step, surfaces| {
+            step(Some(Command::Trigger(Trigger::Rewrite)));
+            adapter.set_field_geometry(moved);
+            clock.advance(Duration::from_millis(100));
+            step(None);
+            assert!(matches!(
+                surfaces.lock().unwrap().last(),
+                Some(SurfaceState::Rewrite {
+                    streaming: true,
+                    ..
+                })
+            ));
+
+            adapter.lose_focus_without_event();
+            clock.advance(Duration::from_millis(100));
+            step(None);
+            assert_eq!(surfaces.lock().unwrap().last(), Some(&SurfaceState::Idle));
+            assert!(chunks.is_closed());
+            assert_eq!(adapter.replace_count(), 0);
+        },
+    );
+}
+
+#[test]
 fn key_capture_restart_re_arms_rewrite_keys_or_closes_the_card_when_unavailable() {
     let adapter = FakePlatformAdapter::new(placed("Original"));
     let clock = FakeClock::default();

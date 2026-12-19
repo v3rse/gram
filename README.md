@@ -18,6 +18,8 @@
 
 If you select part of a word, link, email address or code span, Fix and Review leave the cut fragment alone. They can still correct other words in your selection.
 
+When focus leaves the active field, gram dismisses the Fix orb or the Review or Rewrite card and stops pending work.
+
 Near the left edge of the screen, gram can hide the orb to make room for a Review or Rewrite card.
 
 On macOS, and in Linux fields where gram cannot capture keys, click **Accept** or **Dismiss** in the [Rewrite card](docs/rewrite.md). Use **Next page** if the preview spans pages.
