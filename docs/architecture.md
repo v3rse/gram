@@ -144,6 +144,7 @@ For task-based entry points and safety rules, start with [developer onboarding](
    - A part that fails does not stop the others. The result then says that only part of the field was checked. An error shows only if nothing could be checked.
 2. **Rewrite**
    - `gram trigger rewrite` reads the active selection, checks `Blocklist` / password guards, streams a rewrite in the remembered **Tone** (`Concise`, `Friendly`, `Formal`) from `ConfiguredRewriter`, and previews it in the Rewrite card until the user accepts, changes tone, or cancels.
+   - When the adapter reports no pre-edit key capture, Rune gives only the Rewrite buttons pointer input. The overlay keeps keyboard focus in the editor. Core checks the drawn frame and focused field before acting on a button. Accept uses the same guarded replacement as captured Enter.
 
 ## Text Access Setup on Linux
 

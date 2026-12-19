@@ -288,6 +288,13 @@ impl FakePlatformAdapter {
         state.invalidate(Invalidation::Text);
     }
 
+    /// Simulate moving the selection without changing the text or the focused field.
+    pub fn set_field_selection(&self, selection: Option<Range<usize>>) {
+        let mut state = self.state();
+        let field = state.field.as_mut().expect("expected a focused test field");
+        field.fixture.selection = selection;
+    }
+
     pub fn hold_next_replace(&self) -> oneshot::Sender<()> {
         let (release, pending) = oneshot::channel();
         self.state().pending_replace = Some(pending);

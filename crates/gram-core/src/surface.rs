@@ -27,7 +27,7 @@ pub const ORB_RESERVE: f64 = ORB_SIZE / 2.0 + ORB_HALO;
 const PARTIAL_CHECK: &str = "Only part of this field was checked";
 
 /// Names one showing of a Review or Rewrite card. The shell reports it back once that card
-/// is on screen, and only then does the core catch the card's answer keys.
+/// is on screen. The core uses that report to gate keys and button actions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SurfaceFrame(u64);
 

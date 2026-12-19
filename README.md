@@ -20,6 +20,8 @@ If you select part of a word, link, email address or code span, Fix and Review l
 
 Near the left edge of the screen, gram can hide the orb to make room for a Review or Rewrite card.
 
+On macOS, click **Accept** or **Dismiss** in the [Rewrite card](docs/rewrite.md). Use **Next page** if the preview spans pages.
+
 The three global shortcuts (Fix, Review and Rewrite) default to the keys shown above. Change them in Settings → General. Restore the defaults there. On Linux, `gram reset` also removes your custom shortcuts after it asks. Custom shortcuts are written to the `[hotkeys]` table of `config.toml`. See [`docs/config.md`](docs/config.md#shortcuts-hotkeys).
 
 In **Settings → Writing**, use **Try it here** to check, fix and undo sample text on your computer. Your Fix shortcut works in that field and stays on this computer.

@@ -10,10 +10,10 @@ use std::{
     time::Instant,
 };
 
-use futures::{FutureExt, StreamExt, channel::mpsc};
+use futures::{FutureExt, StreamExt, channel::mpsc, stream};
 use gram_core::{
     Command, Config, Core, Correction, CorrectionPipeline, HotkeyPolicy, Invalidation, Notice,
-    PlatformAdapter, SurfaceState, Trigger,
+    PlatformAdapter, RewriteAction, RewriteStream, Rewriter, SurfaceState, Tone, Trigger,
     platform::{
         AppIdentity, CaughtKey, EventStream, FieldGeometry, FieldId, FieldIdentity, Focus,
         GuardedReplace, KeyringStatus, LocateTarget, PlatformError, PlatformResult, ReplaceOutcome,
@@ -48,6 +48,7 @@ struct State {
     on_after_value_read: Option<(usize, Hook)>,
     value_reads: usize,
     key_tx: Option<mpsc::UnboundedSender<CaughtKey>>,
+    undo_only: bool,
 }
 
 #[derive(Clone)]
@@ -107,6 +108,7 @@ impl HarnessBackend {
             on_after_value_read: None,
             value_reads: 0,
             key_tx: None,
+            undo_only: false,
         })))
     }
 
@@ -380,17 +382,26 @@ impl PlatformAdapter for CoreHarness {
     }
 
     async fn can_catch_keys(&self, _: &FieldId) -> PlatformResult<bool> {
-        Ok(true)
+        Ok(!self.backend.state().undo_only)
     }
 
     async fn catch_keys(
         &self,
         _: &FieldId,
-        _: &[CaughtKey],
+        keys: &[CaughtKey],
         _: Option<Instant>,
     ) -> PlatformResult<EventStream<CaughtKey>> {
+        let mut state = self.backend.state();
+        if state.undo_only
+            && !matches!(
+                keys,
+                [CaughtKey::Undo] | [CaughtKey::Undo, CaughtKey::Escape]
+            )
+        {
+            return Err(PlatformError::Unsupported);
+        }
         let (tx, rx) = mpsc::unbounded();
-        self.backend.state().key_tx = Some(tx);
+        state.key_tx = Some(tx);
         Ok(rx.boxed())
     }
 
@@ -434,6 +445,70 @@ impl PlatformAdapter for CoreHarness {
 fn word(text: &str, needle: &str) -> Range<usize> {
     let start = text.find(needle).unwrap();
     start..start + needle.len()
+}
+
+#[test]
+fn core_rewrite_button_replaces_the_mac_selection_and_arms_only_post_edit_undo() {
+    struct Shorten;
+    impl Rewriter for Shorten {
+        fn rewrite(&self, passage: String, _: Tone) -> RewriteStream<'_> {
+            assert_eq!(passage, "really long");
+            stream::iter([Ok("short".into())]).boxed()
+        }
+    }
+
+    let original = "😀 truly really long!";
+    let backend = HarnessBackend::new("AXTextArea", original, Some((9, 11)));
+    // macOS offers no capture while a card is open. It can arm Undo after the write.
+    backend.state().undo_only = true;
+    let harness = CoreHarness {
+        adapter: MacAdapter::new(backend.clone()),
+        backend: backend.clone(),
+    };
+    let mut core =
+        Core::new(harness, FakeCorrector::new([]), FakeClock::default()).with_rewriter(Shorten);
+    let (commands, inbox) = mpsc::unbounded();
+    let last = Mutex::new(SurfaceState::Idle);
+    let mut run = pin!(core.run(inbox, |state| *last.lock().unwrap() = state));
+    commands
+        .unbounded_send(Command::Trigger(Trigger::Rewrite))
+        .unwrap();
+    assert!(run.as_mut().now_or_never().is_none());
+    let frame = match &*last.lock().unwrap() {
+        SurfaceState::Rewrite {
+            card,
+            streaming: false,
+            ..
+        } => {
+            assert!(!card.catches_keys);
+            card.frame
+        }
+        other => panic!("expected a completed Rewrite preview, got {other:?}"),
+    };
+    commands
+        .unbounded_send(Command::SurfaceDrawn(frame))
+        .unwrap();
+    assert!(run.as_mut().now_or_never().is_none());
+    assert!(backend.state().key_tx.is_none());
+    assert_eq!(backend.text(), original);
+
+    commands
+        .unbounded_send(Command::RewriteAction {
+            frame,
+            action: RewriteAction::Accept,
+        })
+        .unwrap();
+    assert!(run.as_mut().now_or_never().is_none());
+    assert_eq!(backend.text(), "😀 truly short!");
+    assert_eq!(backend.state().focused, Some(3));
+    assert_eq!(
+        last.lock().unwrap().capsule_label().as_deref(),
+        Some("Rewritten · Cmd+Z undo")
+    );
+
+    backend.send_key(CaughtKey::Undo);
+    assert!(run.as_mut().now_or_never().is_none());
+    assert_eq!(backend.text(), original);
 }
 
 #[test]

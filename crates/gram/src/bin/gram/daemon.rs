@@ -533,8 +533,12 @@ async fn serve(
     shell.on_drawn(move |frame| {
         let _ = drawn_tx.unbounded_send(Command::SurfaceDrawn(frame));
     });
+    let review_tx = ui_tx.clone();
     shell.on_review_action(move |frame, action| {
-        let _ = ui_tx.unbounded_send(Command::ReviewAction { frame, action });
+        let _ = review_tx.unbounded_send(Command::ReviewAction { frame, action });
+    });
+    shell.on_rewrite_action(move |frame, action| {
+        let _ = ui_tx.unbounded_send(Command::RewriteAction { frame, action });
     });
     let installs = install_recv.map(|update| Command::InstallUpdate {
         version: update.version,
