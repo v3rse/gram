@@ -119,21 +119,13 @@ impl FocusTracker {
         focus_owner: &ObjectRefOwned,
         active_descendant: Option<&ObjectRefOwned>,
     ) {
-        let _ = self.try_sync_focused(epoch, focus_owner, active_descendant);
-    }
-
-    fn try_sync_focused(
-        &self,
-        epoch: u64,
-        focus_owner: &ObjectRefOwned,
-        active_descendant: Option<&ObjectRefOwned>,
-    ) -> Option<()> {
-        let owner = Source::from_object_ref(focus_owner)?;
+        let Some(owner) = Source::from_object_ref(focus_owner) else {
+            return;
+        };
         let descendant = active_descendant
             .and_then(Source::from_object_ref)
             .filter(|child| child.sender == owner.sender);
         self.sync_focused_source(epoch, owner, descendant);
-        Some(())
     }
 
     fn sync_focused_source(&self, epoch: u64, owner: Source, descendant: Option<Source>) {

@@ -1032,16 +1032,23 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                 }
                 Event::Moved(followed) => {
                     let flow = active.as_mut().expect("only active flows follow");
-                    let field = flow.field.clone().expect("a followed flow has a field");
-                    flow.follow = Some(follow(&self.platform, &self.clock, field).boxed());
                     let placement = match followed {
                         Followed::Placed(placement) => Some(placement),
                         // The field scrolled or clipped out of sight: take the surface away.
                         Followed::Hidden => None,
                         // A failed lookup leaves the surface where it is.
-                        Followed::Lost | Followed::Unknown => continue,
+                        Followed::Unknown => flow.placement,
+                        Followed::Lost => {
+                            active = None;
+                            emit(SurfaceState::Idle);
+                            continue;
+                        }
                     };
-                    if flow.placement != placement
+                    let field = flow.field.clone().expect("a followed flow has a field");
+                    flow.follow = Some(follow(&self.platform, &self.clock, field).boxed());
+                    // Review and Rewrite use the card drawn at the original placement.
+                    if flow.trigger == Trigger::Fix
+                        && flow.placement != placement
                         && let Some(shown) = flow.shown.take()
                     {
                         let was_hidden = flow.placement.is_none();
@@ -1221,6 +1228,8 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                                 continue;
                             };
                             flow.watch = Some(subscribe(self.platform.watch()));
+                            flow.follow =
+                                Some(follow(&self.platform, &self.clock, field.clone()).boxed());
                             flow.keys = placement.orb.map(|_| {
                                 catch_keys(
                                     &self.platform,
@@ -1274,6 +1283,9 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                                 placement.and_then(|placement| placement.rewrite_rect())
                             {
                                 flow.watch = Some(subscribe(self.platform.watch()));
+                                flow.follow = Some(
+                                    follow(&self.platform, &self.clock, field.clone()).boxed(),
+                                );
                                 flow.job =
                                     prepare_rewrite(&self.platform, field, rect, flow.log).boxed();
                             } else {
@@ -1483,8 +1495,7 @@ struct Flow<'a> {
     /// A notice or error is on screen and the flow only waits for it to fade.
     lingering: bool,
     field_hidden: bool,
-    /// Re-reads the field's position while the orb or capsule is visible, so
-    /// they follow a dragged window and leave when the field scrolls out of sight.
+    /// Checks for silent focus loss. Fix also follows the field's position.
     follow: Option<BoxFuture<'a, Followed>>,
     /// The orb or capsule on screen, redrawn when the field moves.
     shown: Option<SurfaceState>,

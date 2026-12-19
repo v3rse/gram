@@ -387,8 +387,9 @@ impl PlatformAdapter for LinuxPlatform {
         field: &FieldId,
     ) -> PlatformResult<(FieldGeometry, Option<SurfacePlacement>)> {
         let target = self.target_for(field).await?;
-        self.atspi.validate(&target.field).await?;
+        // Check the window first. A closed window's AT-SPI objects can already be gone.
         let (window, outputs, window_output) = self.hyprland.geometry(&target.window).await?;
+        self.atspi.validate(&target.field).await?;
         // Apps measure in logical pixels; a few parts measure in device pixels.
         let scale = outputs
             .iter()
