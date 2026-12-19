@@ -23,7 +23,7 @@ Run the private desktop suite in [0.3](#03-scripted-checks) first. Count a row a
 | 2.1, 2.2 | **Automated** by `check-chromium.sh` on this checklist's page. Chromium runs eight three-paragraph rounds and three 300-paragraph rounds. |
 | 2.3 | **Automated on fixtures** by `check-surfaces-judge`: pixel checks across white, black, and busy backdrops (including WCAG `>= 4.5:1` text contrast, `<= 2%` field-cut shadow alpha, high-contrast solid card with no outer shadow, and no 4 px gap dark seam) plus the `GRAM_QA_JUDGE` judge on the surfaces screenshots, against [`surfaces-rubric.md`](../scripts/qa/surfaces-rubric.md). Without a judge it reports `NEEDS REVIEW`: compare the contact sheet with the rubric. Known issues listed in the rubric report `EXPECTED FAILURE`. **Manual** contrast on actual Chromium fields. |
 | 2.4 | **Automated** by `check-typing-feel`: about 60 s of typing in Chromium with Always-on on, compared with 60 s off. No dropped keys, and key delay within the limits in `scripts/qa/typing-feel.py`. **Manual** how typing feels on your hardware. |
-| 2.5 | **Automated** by `check-placement.sh` (`firefox-tall-middle`, `firefox-tall-bottom`) in Firefox with a throwaway profile. **Manual** Firefox with your own profile. |
+| 2.5 | **Automated** by `check-placement.sh` in Firefox (`firefox-tall-middle`, `firefox-tall-bottom`) and Chromium at 125% scale (`chromium-viewport-*`). Both browsers use throwaway profiles. **Manual** placement in your own browser and Electron windows. |
 | 3.1 | **Manual** restart with live sign-ins. |
 | 3.2 | **Automated on a fixture** by `check-lexical`: a Lexical composer set up like T3 Code's, in Chromium. **Manual** the T3 Code composer itself. |
 | 4.1, 4.2 | **Automated on fixtures** the white, black, and busy screenshot checks (animated, reduced-motion, and high-contrast), settled busy-orb motion, and the judge in 2.3. **Manual** the opening and closing motion of capsules and cards. Shell unit tests cover their motion rules. |
@@ -319,7 +319,7 @@ The CPU numbers come from the scripted run in [section 5](#5-chromium-accessibil
 
   **Result:** ______ **Notes:** ______
 
-### 2.5 Firefox tall editor anchors to the caret (GRAM-75)
+### 2.5 Tall editors anchor to the caret (GRAM-75)
 
 ```sh
 firefox --new-window "file://$PWD/scripts/fixtures/acceptance-fields.html#tall"
@@ -331,9 +331,11 @@ Wait a few seconds after the page opens: Firefox reports field bounds late.
 2. Press `Super+.`. Pass: the orb and capsule appear next to the line you typed, not at the top or bottom of the field. The line is not covered.
 3. Scroll so the caret line is near the bottom of the window. Repeat. Pass: the surfaces stay inside the window and the display.
 
-Chromium and Electron tall editors use the field bounds for now, not the caret ([#20](https://github.com/v3rse/gram/issues/20)). Do not mark Chromium as a fail for that.
+Repeat with the same page in Chromium. For Electron, repeat in a tall editor
+in the app. When gram cannot locate a visible caret, it uses the usual field
+placement.
 
-- [ ] **2.5** Firefox anchors to the caret.
+- [ ] **2.5** Firefox, Chromium and Electron anchor to the visible caret in tall editors.
 
   **Result:** ______ **Notes:** ______
 
