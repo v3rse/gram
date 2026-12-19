@@ -229,6 +229,13 @@ Settings and the tray menu name the new destination at once, without waiting for
 the keyring. Text that already left stays sent. A Fix or Review that is running
 finishes with the settings it started with.
 
+For LLM-backed flows, the diagnostic log records `provider result=started` when gram
+begins the completion request, after validation and any local server startup or OpenCode identity check.
+The line records a dispatch attempt. A cancelled request that never reached that
+point leaves no start line. The log carries the Provider name and flow, with no
+passage, key, model name or endpoint. For Fast, the same event marks the start of
+local Correction work.
+
 ### The local LLM checks one sentence at a time
 
 The Local LLM tier sends one request for each sentence, in order. The first Correction
