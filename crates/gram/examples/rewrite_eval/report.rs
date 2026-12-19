@@ -169,17 +169,9 @@ pub fn run_report(
     for (what, number) in &failures {
         out.push_str(&format!("- {what}: {number}\n"));
     }
-    let copies: usize = run
-        .reconciled
-        .slots
-        .iter()
-        .map(|slot| match &slot.cell {
-            crate::records::Cell::Answered { copies, .. } => *copies,
-            _ => 0,
-        })
-        .sum();
     out.push_str(&format!(
-        "- Identical duplicate lines collapsed: {copies}\n- Records for passages or tones this set does not have, outside the grid: {}\n",
+        "- Identical duplicate lines collapsed: {}\n- Records for passages or tones this set does not have, outside the grid: {}\n",
+        run.reconciled.duplicates,
         run.reconciled.unexpected.len()
     ));
     for slot in &run.reconciled.slots {

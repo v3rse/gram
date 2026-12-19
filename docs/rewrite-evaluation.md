@@ -57,7 +57,10 @@ Save or remove the run directory before you commit.
 
 ### The primary number and its denominator
 
-The headline figure is **sendable unchanged, of all requested rewrites**. Its denominator is every passage times every tone. Failed, incomplete, empty, missing, conflicting and unrated answers stay in it and count against the result. They are also reported separately:
+The headline figure is **sendable unchanged, of all requested rewrites**.
+An answer counts as sendable only if the reviewer also marks its meaning `ok`.
+The denominator includes every passage times every tone.
+Failed, incomplete, empty, missing, conflicting and unrated answers count against the result.
 
 | Kind | Meaning |
 | --- | --- |
@@ -68,7 +71,7 @@ The headline figure is **sendable unchanged, of all requested rewrites**. Its de
 | Conflicting | Several different records for one passage and tone. Not scored. |
 | Identical duplicates | Matching text, status and error count once. The report uses the first record's timing. |
 
-Records for passages or tones the set does not have are listed and stay outside the grid.
+The report counts records for unknown passages or tones outside the grid.
 
 ### Latency
 

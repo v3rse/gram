@@ -489,6 +489,7 @@ async fn damaged_records(development: &FixtureSet) -> Vec<Record> {
     conflicting.text.push_str(" (second attempt)");
     records.remove(missing);
     records.push(copy);
+    records.push(conflicting.clone());
     records.push(conflicting);
     records.push(answer("nope-1", Tone::Concise, "not in this set"));
     records
@@ -544,7 +545,7 @@ async fn failures_are_reported_separately_and_the_denominator_stays() {
         "- Concise · Failed · deadline: 1",
         "- Friendly · Incomplete · bad_output: 1",
         "- Friendly · Incomplete · deadline: 1",
-        "- Identical duplicate lines collapsed: 1",
+        "- Identical duplicate lines collapsed: 2",
         "outside the grid: 1",
         "- Conflict: dev-05 · Concise has 2 different records and is not scored",
     ] {

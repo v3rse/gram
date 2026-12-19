@@ -158,11 +158,7 @@ pub enum Category {
 
 #[derive(Clone, Debug)]
 pub enum Cell {
-    /// `copies` counts extra identical lines in the file.
-    Answered {
-        record: Record,
-        copies: usize,
-    },
+    Answered(Record),
     Missing,
     Conflict(Vec<Record>),
 }
@@ -177,7 +173,7 @@ pub struct Slot {
 impl Slot {
     pub fn category(&self) -> Category {
         match &self.cell {
-            Cell::Answered { record, .. } => match record.status {
+            Cell::Answered(record) => match record.status {
                 Status::Ok => Category::Ok,
                 Status::Failed => Category::Failed,
                 Status::Incomplete => Category::Incomplete,
@@ -190,7 +186,7 @@ impl Slot {
 
     pub fn record(&self) -> Option<&Record> {
         match &self.cell {
-            Cell::Answered { record, .. } => Some(record),
+            Cell::Answered(record) => Some(record),
             _ => None,
         }
     }
@@ -207,6 +203,8 @@ pub struct Reconciled {
     pub slots: Vec<Slot>,
     /// Records for a passage or tone this set does not have. Outside the denominator.
     pub unexpected: Vec<Record>,
+    /// Extra records with the same task, tone, text, status and error.
+    pub duplicates: usize,
 }
 
 pub fn reconcile(tasks: &[Task], records: Vec<Record>) -> Reconciled {
@@ -224,19 +222,24 @@ pub fn reconcile(tasks: &[Task], records: Vec<Record>) -> Reconciled {
         }
     }
     let mut slots = Vec::new();
+    let mut duplicates = 0;
     for task in tasks {
         for tone in Tone::ALL {
             let cell = match grouped.remove(&(task.id.clone(), tone.label().to_owned())) {
                 None => Cell::Missing,
-                Some(mut group) => {
-                    let first = group[0].clone();
-                    if group.iter().all(|record| record.same_answer(&first)) {
-                        Cell::Answered {
-                            copies: group.len() - 1,
-                            record: group.swap_remove(0),
+                Some(group) => {
+                    let mut distinct: Vec<Record> = Vec::new();
+                    for record in group {
+                        if distinct.iter().any(|first| record.same_answer(first)) {
+                            duplicates += 1;
+                        } else {
+                            distinct.push(record);
                         }
+                    }
+                    if distinct.len() == 1 {
+                        Cell::Answered(distinct.swap_remove(0))
                     } else {
-                        Cell::Conflict(group)
+                        Cell::Conflict(distinct)
                     }
                 }
             };
@@ -247,7 +250,11 @@ pub fn reconcile(tasks: &[Task], records: Vec<Record>) -> Reconciled {
             });
         }
     }
-    Reconciled { slots, unexpected }
+    Reconciled {
+        slots,
+        unexpected,
+        duplicates,
+    }
 }
 
 /// A finished run on disk, checked against the fixtures it was made from.
