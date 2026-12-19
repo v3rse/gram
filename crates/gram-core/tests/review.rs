@@ -1837,3 +1837,82 @@ fn review_button_click_at_or_after_lease_deadline_does_not_answer_card() {
         assert_eq!(ctl.adapter.replace_count(), 0);
     });
 }
+
+#[test]
+fn fix_and_review_leave_cut_words_and_protected_fragments_alone() {
+    for text in [
+        "🙂 https://example.test/mesage",
+        "🙂 mesage@example.test",
+        "🙂 `mesage`",
+        "🙂 some_mesage",
+        "🙂 mesage-suffix",
+        "🙂 émesage",
+        "🙂 mesage\u{301}",
+        "🙂 mesage2",
+    ] {
+        for trigger in [Trigger::Fix, Trigger::Review] {
+            let start = text.find("mesage").unwrap();
+            let mut selected = field(text);
+            selected.selection = Some(start..start + 6);
+            session(selected, [Correction::new(0..6, "message")], |ctl| {
+                ctl.send(Command::ConfigChanged(Config {
+                    dictionary: ["mesage2".to_string()].into(),
+                    ..Config::default()
+                }));
+                ctl.trigger(trigger);
+                assert!(!matches!(ctl.last(), SurfaceState::Review { .. }), "{text}");
+                assert_eq!(ctl.adapter.replace_count(), 0, "{text}");
+                assert_eq!(ctl.text(), text);
+            });
+        }
+    }
+}
+
+#[test]
+fn fix_and_review_keep_a_typo_between_two_cut_spans_and_undo_it() {
+    let text = "🙂 https://example.test/mesage and teh mesage@example.test";
+    let selected_text = "mesage and teh mesage";
+    let start = text.find(selected_text).unwrap();
+    for trigger in [Trigger::Fix, Trigger::Review] {
+        let mut selected = field(text);
+        selected.selection = Some(start..start + selected_text.len());
+        let edits = [
+            Correction::new(0..6, "Message"),
+            Correction::new(11..14, "the"),
+            Correction::new(15..21, "message"),
+        ];
+        session(selected, edits, |ctl| {
+            ctl.trigger(trigger);
+            if matches!(trigger, Trigger::Review) {
+                assert_eq!(ctl.card().from, "teh");
+                ctl.press(CaughtKey::Enter);
+            }
+            assert_eq!(ctl.text(), text.replace("teh", "the"));
+            ctl.press(CaughtKey::Undo);
+            assert_eq!(ctl.text(), text);
+        });
+    }
+}
+
+#[test]
+fn a_cut_word_holds_its_linked_article_and_boundary_insertion() {
+    for trigger in [Trigger::Fix, Trigger::Review] {
+        let text = "Pick a aple-scented candle.";
+        let mut selected = field(text);
+        selected.selection = Some(5..11);
+        session(
+            selected,
+            [
+                Correction::new(0..1, "an"),
+                Correction::new(2..6, "apple"),
+                Correction::new(6..6, "!"),
+            ],
+            |ctl| {
+                ctl.trigger(trigger);
+                assert!(!matches!(ctl.last(), SurfaceState::Review { .. }));
+                assert_eq!(ctl.adapter.replace_count(), 0);
+                assert_eq!(ctl.text(), text);
+            },
+        );
+    }
+}

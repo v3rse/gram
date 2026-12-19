@@ -151,6 +151,45 @@ impl ProtectedText {
     }
 }
 
+/// Fragments that lose their protection when the corrector sees only the selection.
+/// Ranges are relative to the selection, just like edits in every streamed part.
+pub(crate) struct SelectionEdges(Vec<Range<usize>>);
+
+impl SelectionEdges {
+    pub(crate) fn new(field: &str, selection: Range<usize>, dictionary: &HashSet<String>) -> Self {
+        if selection.len() == field.len() {
+            return Self(Vec::new());
+        }
+        let protected = ProtectedText::new(field, dictionary);
+        let clipped = protected
+            .hard
+            .into_iter()
+            .chain(WORD.find_iter(field).map(|word| word.range()))
+            .filter(|span| {
+                (span.start < selection.start && selection.start < span.end)
+                    || (span.start < selection.end && selection.end < span.end)
+            })
+            .map(|span| {
+                span.start.saturating_sub(selection.start)
+                    ..span.end.min(selection.end) - selection.start
+            })
+            .collect();
+        Self(merge_spans(clipped))
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(crate) fn covers(&self, len: usize) -> bool {
+        self.0.first() == Some(&(0..len))
+    }
+
+    pub(crate) fn touches(&self, edit: &Range<usize>) -> bool {
+        spans_touch(&self.0, edit)
+    }
+}
+
 fn merge_spans(mut spans: Vec<Range<usize>>) -> Vec<Range<usize>> {
     // Union spans so one binary search covers even nested Markdown and URLs.
     spans.sort_unstable_by_key(|range| range.start);

@@ -22,6 +22,36 @@ use crate::{
 /// How long a run may take before gram cancels it and releases keys.
 pub const CORRECTION_DEADLINE: Duration = Duration::from_secs(30);
 
+/// Use the field only to locate cut spans. No extra context leaves Core.
+pub(crate) fn passage_parts<'a>(
+    corrector: &'a impl crate::Corrector,
+    field: &str,
+    passage: Range<usize>,
+    dictionary: &std::collections::HashSet<String>,
+    flow: crate::logline::Flow,
+) -> PartStream<'a> {
+    let text = &field[passage.clone()];
+    let edges = crate::protected::SelectionEdges::new(field, passage, dictionary);
+    if edges.covers(text.len()) {
+        return stream::once(async { Ok(Vec::new()) }).boxed();
+    }
+    let parts = corrector.prepare(text.to_owned(), flow).parts;
+    if edges.is_empty() {
+        return parts;
+    }
+
+    let text = text.to_owned();
+    parts
+        .map(move |part| {
+            // Keep linked changes together even for Fix. For example, withholding a
+            // spelling change must also withhold its dependent article change.
+            let mut steps = crate::review_steps(&text, part?)?;
+            steps.retain(|step| !edges.touches(&step.range));
+            Ok(steps)
+        })
+        .boxed()
+}
+
 /// End the run with a timeout at the deadline. What arrived before it stays good.
 pub(crate) fn within_deadline<'a>(parts: PartStream<'a>, clock: &'a impl Clock) -> PartStream<'a> {
     let timer = clock.sleep_until(clock.now() + CORRECTION_DEADLINE).boxed();
@@ -225,4 +255,44 @@ pub(crate) fn changes_and_inverse(
         });
     }
     (changes, inverse)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{CorrectionRequest, CorrectionStream, Corrector, logline::Flow};
+
+    #[test]
+    fn cut_spans_never_widen_a_request_or_leak_into_later_parts() {
+        struct SelectedOnly;
+        impl Corrector for SelectedOnly {
+            fn correct<'a>(&'a self, _: &'a str) -> CorrectionStream<'a> {
+                unreachable!()
+            }
+
+            fn prepare(&self, text: String, _: Flow) -> CorrectionRequest<'_> {
+                assert_eq!(text, "teh mesage");
+                CorrectionRequest {
+                    source: String::new(),
+                    parts: stream::iter([
+                        Ok(vec![Correction::new(0..3, "the")]),
+                        Ok(vec![Correction::new(4..10, "message")]),
+                    ])
+                    .boxed(),
+                }
+            }
+        }
+
+        let field = "only teh mesage@example.test";
+        let check = |range| {
+            let parts = passage_parts(&SelectedOnly, field, range, &Default::default(), Flow::Fix);
+            futures::executor::block_on(parts.collect::<Vec<_>>())
+        };
+        // A request for this fragment alone would fail the assertion in prepare.
+        assert_eq!(check(9..15), [Ok(vec![])]);
+        assert_eq!(
+            check(5..15),
+            [Ok(vec![Correction::new(0..3, "the")]), Ok(vec![])]
+        );
+    }
 }

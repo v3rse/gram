@@ -16,6 +16,8 @@
 - **Tray / menu bar icon** — Shows whether gram is active, muted or needs setup. Its menu opens Settings, turns **Quiet hints** on or off, mutes or unmutes sounds, and quits gram.
 - **Privacy by default** — Password fields are never read in any app, apps on your **Blocklist** are never touched, **Protected text** (names, numbers, URLs, emails, code, Markdown marks, embedded-object placeholders (`U+FFFC`), and your **Dictionary**) is never altered, and ONNX Runtime telemetry is hard-disabled at process startup.
 
+If you select part of a word, link, email address or code span, Fix and Review leave the cut fragment alone. They can still correct other words in your selection.
+
 Near the left edge of the screen, gram can hide the orb to make room for a Review or Rewrite card.
 
 The three global shortcuts (Fix, Review and Rewrite) default to the keys shown above. Change them in Settings → General. Restore the defaults there. On Linux, `gram reset` also removes your custom shortcuts after it asks. Custom shortcuts are written to the `[hotkeys]` table of `config.toml`. See [`docs/config.md`](docs/config.md#shortcuts-hotkeys).
