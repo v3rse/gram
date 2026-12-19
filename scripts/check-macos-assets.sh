@@ -5,10 +5,35 @@ set -euo pipefail
 repo=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 cd "$repo"
 check=fix_from_dev_bundle
-if [ "${1:-}" = --rewrite ]; then
-    check=rewrite_with_bundled_supervisor
-    shift
-fi
+bundle_args=(--correction-assets)
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --rewrite)
+            check=rewrite_with_bundled_supervisor
+            shift
+            ;;
+        --binary|--identity|--dmg-out)
+            if [ "$#" -lt 2 ]; then
+                printf 'check-macos-assets: %s requires a value\n' "$1" >&2
+                exit 1
+            fi
+            bundle_args+=("$1" "$2")
+            shift 2
+            ;;
+        --out)
+            printf 'check-macos-assets: the fixture uses a temporary output directory\n' >&2
+            exit 1
+            ;;
+        -h|--help)
+            printf '%s\n' 'Usage: scripts/check-macos-assets.sh [--rewrite] [mac-dev.sh options except --out]'
+            exit 0
+            ;;
+        *)
+            bundle_args+=("$1")
+            shift
+            ;;
+    esac
+done
 scratch=$(mktemp -d /tmp/gram-assets.XXXXXX)
 trap 'rm -rf "$scratch"' EXIT
 
@@ -17,7 +42,7 @@ export XDG_CACHE_HOME="$scratch/cache"
 export TMPDIR="$scratch/tmp"
 mkdir -p "$TMPDIR"
 
-scripts/mac-dev.sh --correction-assets --out "$scratch" "$@"
+scripts/mac-dev.sh "${bundle_args[@]}" --out "$scratch"
 cargo test --locked -p gram --test local_real -- --ignored --exact real_download
 cargo test --locked -p gram --test macos_assets --no-run
 

@@ -177,6 +177,10 @@ scripts/mac-dev.sh --correction-assets
 
 The bundler renders [`packaging/macos/Info.plist`](../packaging/macos/Info.plist) (including `NSAccessibilityUsageDescription` and `LSMinimumSystemVersion` `14.0`), builds `Contents/Resources/gram.icns` with `iconutil` from `assets/icon/hicolor/` and the 1024 px slot in `assets/icon/gram.icns`, strips extended attributes, signs the bundle, and verifies it with `codesign --verify --deep --strict`.
 
+With `--correction-assets`, the bundler places Proofbird in `Contents/Resources/proofbird/`
+and ONNX Runtime in `Contents/Frameworks/` before it signs the app.
+See the [macOS asset layout](correction-assets.md#macos-dev-bundle) for the license files and signing checks.
+
 **Stable signing identity (required so Accessibility grants survive rebuilds):**
 
 - macOS ties Privacy & Security → Accessibility grants to the bundle identifier (`io.github.v3rse.gram`) and code-signing designated requirement. An ad-hoc signature (`-`) changes on every compile and invalidates the grant, so dev builds never fall back to ad-hoc signing.
@@ -227,11 +231,16 @@ If you run reset from a script, pass `--yes` after reviewing what it removes. An
 
 ### Offline Fix and Rewrite on macOS
 
-Run `scripts/check-macos-assets.sh` to repeat the `macos-assets` CI job.
-Install `uv` first. The script builds a signed fixture app and downloads the
-pinned model and runtime into throwaway directories. It then uses
+Run `python3 -B scripts/fixtures/test-prepare-proofbird.py` with Python 3.11
+or later to check staging with small local files. The fixture covers a clean
+build, a rerun, and repair of stale or incomplete staging.
+
+On Apple Silicon, install `uv` and run `scripts/check-macos-assets.sh` for the
+real asset check. CI uses `uv` 0.13.12 and `--ad-hoc` for the bundle.
+The script builds one signed fixture app and downloads the pinned Rewrite
+model and runtime into a temporary directory. It then uses
 `sandbox-exec` to block IP traffic while allowing the local Unix socket.
-The test applies Fix to a fixture field. CI uses `--ad-hoc` for the bundle.
+The test applies Fix to a fixture field.
 
 On the hosted runner, `llama-server` started but the Rewrite request hit its
 30-second deadline. The maintainer's Mac is needed for the offline Rewrite
@@ -239,8 +248,9 @@ smoke, Accessibility with a local dev certificate, and the
 [Correction benchmark](correction-benchmark.md#apple-silicon-macos).
 Run `scripts/check-macos-assets.sh --rewrite` on that Mac. It downloads the
 assets first, then calls the local Provider without IP access. Its signed
-bundle supervises the real `llama-server`. The test expects a nonempty reply
-that changes the fixture text.
+bundle supervises the real `llama-server`. The test expects a shorter reply
+about testing the new editor. You can place `--rewrite` before or after the
+bundle options.
 
 For the live Fix and Rewrite checks, use a disposable account and a plain-text
 TextEdit document.

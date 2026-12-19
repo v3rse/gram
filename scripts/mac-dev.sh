@@ -337,14 +337,18 @@ if [ "$correction_assets" -eq 1 ]; then
     runtime=$(uv run "$repo/scripts/prepare-proofbird.py" --stage-macos-bundle "$staging/Contents")
     cp "$repo/NOTICE" "$repo/LICENSE" "$staging/Contents/Resources/"
     codesign --verify --strict "$runtime"
-    runtime_hash=$(shasum -a 256 "$runtime")
+    runtime_size=$(stat -f %z "$runtime")
+    runtime_hash=$(shasum -a 256 < "$runtime")
 fi
 xattr -cr "$staging"
 
 # Sign the enclosing app only. The pinned dylib already carries Microsoft's signature.
 codesign --force --sign "$sign_id" "$staging"
 if [ "$correction_assets" -eq 1 ]; then
-    [ "$(shasum -a 256 "$runtime")" = "$runtime_hash" ] || die "Signing changed the pinned dylib."
+    [ -f "$runtime" ] && [ ! -L "$runtime" ] &&
+        [ "$(stat -f %z "$runtime")" = "$runtime_size" ] &&
+        [ "$(shasum -a 256 < "$runtime")" = "$runtime_hash" ] ||
+        die "Signing changed the pinned dylib."
 fi
 codesign --verify --deep --strict --verbose=2 "$staging"
 rm -rf "$app_dir"

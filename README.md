@@ -144,8 +144,8 @@ On macOS, `gram setup` opens Settings → Help & Troubleshooting. Run the comman
 
 CI lints and tests the workspace on Ubuntu 24.04 and Apple Silicon `macos-15`.
 It builds the macOS dev app and unsigned disk image. A separate job verifies
-the local Rewrite downloads and tests Fix with
-[offline model assets](docs/correction-assets.md#macos-dev-bundle).
+the local Rewrite downloads and tests offline Fix with the
+[Correction assets inside the signed app](docs/correction-assets.md#macos-dev-bundle).
 
 ## Architecture Overview
 

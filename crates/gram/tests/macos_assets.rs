@@ -99,6 +99,17 @@ async fn rewrite_with_bundled_supervisor() {
         .await
         .expect("local Rewrite over a Unix socket");
     let output = chunks.concat();
-    assert!(!output.trim().is_empty());
-    assert_ne!(output.trim(), input);
+    let words: Vec<_> = output
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .filter(|word| !word.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    assert!(
+        words.len() < input.split_whitespace().count()
+            && words
+                .iter()
+                .any(|word| matches!(word.as_str(), "test" | "testing" | "tests"))
+            && words.windows(2).any(|pair| pair == ["new", "editor"]),
+        "expected a shorter rewrite about testing the new editor, got {output:?}"
+    );
 }
