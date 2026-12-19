@@ -13,9 +13,10 @@
 # yours, so nothing opens on your desktop and no window of yours is touched.
 # It never changes the power profile; it records it so you can read the numbers in context.
 set -euo pipefail
-source "$(dirname "$(realpath -- "${BASH_SOURCE[0]}")")/lib/private-session.sh"
-source "$(dirname "$(realpath -- "${BASH_SOURCE[0]}")")/lib/check-logs.sh"
-source "$(dirname "$(realpath -- "${BASH_SOURCE[0]}")")/lib/atspi-calls.sh"
+scripts_dir=$(dirname "$(realpath -- "${BASH_SOURCE[0]}")")
+source "$scripts_dir/lib/private-session.sh"
+source "$scripts_dir/lib/check-logs.sh"
+source "$scripts_dir/lib/atspi-calls.sh"
 
 fail() {
     printf '%s\n' "$*" >&2
@@ -174,20 +175,6 @@ expect_no_surface() {
     fi
 }
 
-warm_pixels() {
-    grim "$scratch/shot.png" && python3 - "$scratch/shot.png" <<'PY'
-import sys
-from PIL import Image
-data = Image.open(sys.argv[1]).convert("RGB").tobytes()
-count = sum(
-    1
-    for i in range(0, len(data), 3)
-    if data[i] > 220 and 165 < data[i + 1] < 205 and 80 < data[i + 2] < 115
-)
-print(count)
-PY
-}
-
 launch_gtk() {
     ps_spawn "$scratch/gram-ao-gtk" "$1"
     fixture_pid=$PS_PID
@@ -246,7 +233,8 @@ functional() {
     # Hyprland's own start-up warnings sit where the capsule goes; clear them first.
     ps_hyprctl dismissnotify >/dev/null 2>&1 || true
     sleep 2
-    warm=$(warm_pixels)
+    warm=$(python3 -I "$scripts_dir/qa/warm-pixels.py" "$scratch/shot.png") ||
+        fail 'Could not capture a screenshot for the warm capsule check.'
     if ((warm < 12)); then
         cp "$scratch/shot.png" "${GRAM_SCRATCH:-$HOME/Projects/gram-scratch}/ao-fail.png"
         fail "The warm capsule was not painted ($warm warm pixels)."

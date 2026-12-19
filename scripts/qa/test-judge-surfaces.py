@@ -168,6 +168,7 @@ class JudgeTest(unittest.TestCase):
         code, out = self.run_judge(self.dir)
         self.assertEqual(code, 78, out)
         self.assertIn('expected (#101) orb-disc on white', out)
+        self.assertIn('RESULT: NEEDS REVIEW', out)
         self.assertTrue((Path(self.dir) / 'contact-sheet.png').exists())
 
     def test_known_disc_is_an_expected_failure(self):
@@ -215,9 +216,12 @@ class JudgeTest(unittest.TestCase):
 
     def test_fixed_disc_asks_to_drop_the_expectation(self):
         draw_set(self.dir, disc=False)
-        code, out = self.run_judge(self.dir, fake_judge(self.dir, 'echo PASS'))
-        self.assertEqual(code, 1, out)
-        self.assertIn('no longer fails', out)
+        for judge in (None, fake_judge(self.dir, 'echo PASS')):
+            with self.subTest(judge=judge):
+                code, out = self.run_judge(self.dir, judge)
+                self.assertEqual(code, 1, out)
+                self.assertIn('FAIL orb-disc on white no longer fails', out)
+                self.assertIn('RESULT: FAIL', out)
 
     def test_low_text_contrast_on_busy_fails_without_a_judge(self):
         for target in (('animated', 'busy', 'review'), ('high-contrast', 'busy', 'ready')):
