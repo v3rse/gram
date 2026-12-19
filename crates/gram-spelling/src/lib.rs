@@ -114,21 +114,6 @@ pub fn has_lexical_capital(word: &str) -> bool {
         })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::has_lexical_capital;
-
-    #[test]
-    fn recognizes_caps_that_english_uses_inside_a_sentence() {
-        for word in ["I", "I’m", "London"] {
-            assert!(has_lexical_capital(word), "{word}");
-        }
-        for word in ["And", "A", "Teh", "london"] {
-            assert!(!has_lexical_capital(word), "{word}");
-        }
-    }
-}
-
 fn is_all_lowercase(word: &str) -> bool {
     word.chars()
         .all(|letter| letter.is_alphabetic() && letter.is_lowercase())
@@ -190,5 +175,20 @@ impl Corrector for SpellingCorrector {
             .map_ok(|edits| stream::iter(edits.into_iter().map(Ok)))
             .try_flatten()
             .boxed()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::has_lexical_capital;
+
+    #[test]
+    fn recognizes_caps_that_english_uses_inside_a_sentence() {
+        for word in ["I", "I’m", "London"] {
+            assert!(has_lexical_capital(word), "{word}");
+        }
+        for word in ["And", "A", "Teh", "london"] {
+            assert!(!has_lexical_capital(word), "{word}");
+        }
     }
 }
