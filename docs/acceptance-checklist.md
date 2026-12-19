@@ -119,7 +119,7 @@ GRAM_BUNDLE=target/release-bundle/gram-0.1.0-x86_64-unknown-linux-gnu.tar.gz sh 
 
 The installer reads the checksum from the `.sha256` file next to the bundle. It prints `Installed gram 0.1.0` and two paths. It enables and starts `gram.service`, and links `~/.local/bin/gram`.
 
-If gram is already installed and running, the installer restarts `gram.service` (and `omarchy-fcitx5.service` when that runs) and prints `Restarted gram.service. gram 0.1.0 is running.` You do not restart anything by hand. If it prints that a running gram still uses an older build, close that gram window and run the installer again. After an install over a running gram, check that `gram settings` shows the new build and Input method has no "Needs setup" notice.
+When a running gram switches builds, the installer restarts `gram.service` and any running `omarchy-fcitx5.service`. It prints `Restarted gram.service. gram 0.1.0 is running.` If the installer lists older build files that gram or fcitx5 still uses, close or restart the processes that use those files. Then run the installer again. After an install over a running gram, make sure that `gram settings` shows the new build and Input method has no "Needs setup" notice.
 
 Then run Setup and answer `y` to each change:
 

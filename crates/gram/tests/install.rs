@@ -1550,6 +1550,55 @@ fn reinstalling_after_an_interrupted_switch_restarts_the_old_daemon() {
 }
 
 #[test]
+fn a_failed_restart_on_retry_restores_the_build_from_before_the_interruption() {
+    for version in ["0.1.0", "0.2.0"] {
+        let trial = Trial::new("interrupted-rollback");
+        let first = bundle(&trial.home, "0.1.0");
+        let old_digest = sha256(&first);
+        let output = trial.run(&first, &old_digest);
+        assert!(output.status.success(), "{}", output_text(&output));
+        let unit = trial.config().join("systemd/user/gram.service");
+        let old_unit = fs::read(&unit).unwrap();
+        let mut daemon = FakeRunner::start(&trial.data().join("gram/versions/0.1.0"));
+        managed_by_gram_service(&trial, &daemon);
+
+        let replacement = trial.home.join("replacement");
+        fs::create_dir(&replacement).unwrap();
+        let second = bundle_mut(&replacement, version, |tree| {
+            let unit = tree.join("share/gram.service");
+            let template = fs::read_to_string(&unit).unwrap();
+            fs::write(unit, format!("{template}\n# replacement\n")).unwrap();
+        });
+        let checksum = sha256(&second);
+        fs::write(trial.home.join("interrupt-after-switch"), &checksum).unwrap();
+        let interrupted = trial.run(&second, &checksum);
+        assert_eq!(
+            interrupted.status.signal(),
+            Some(9),
+            "{}",
+            output_text(&interrupted)
+        );
+        assert!(
+            fs::read_to_string(&unit)
+                .unwrap()
+                .ends_with("# replacement\n")
+        );
+        assert!(daemon.alive());
+
+        fs::write(unit.with_extension("service.active.restart-fails-once"), "").unwrap();
+        let failed = trial.run(&second, &checksum);
+        assert!(!failed.status.success(), "{}", output_text(&failed));
+        assert!(String::from_utf8_lossy(&failed.stderr).contains("Could not restart gram."));
+        assert_eq!(
+            fs::read_to_string(trial.home.join("restart-digests")).unwrap(),
+            format!("{checksum}\n{old_digest}\n")
+        );
+        assert_eq!(fs::read(&unit).unwrap(), old_unit);
+        assert_installed(&trial, "0.1.0");
+    }
+}
+
+#[test]
 fn omarchy_fcitx5_is_restarted_only_when_it_runs() {
     let trial = Trial::new("fcitx5");
     let first = bundle(&trial.home, "0.1.0");
