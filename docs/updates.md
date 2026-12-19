@@ -40,18 +40,11 @@ The check uses `ed25519-dalek` 2.2 (`verify_strict`) and `curve25519-dalek` 4.1.
 
 ## The signing key
 
-The private key stays with you. It is not in this repository and it is not written by the build unless you pass it in.
+Release builds use the public key in `data/update-public-key`. Reuse its matching private key to sign each release. Keep the private key out of the repository and CI logs.
 
-Generate a key once, on your own machine:
+Published versions verify updates with the public key compiled into them. They reject updates signed with a different key. Key rotation changes the signing key pair and requires a separate plan to move existing installations to the new key.
 
-```sh
-openssl genpkey -algorithm Ed25519 -out gram-release-key.pem
-openssl pkey -in gram-release-key.pem -pubout -out data/update-public-key
-```
-
-Commit `data/update-public-key` (the public key only). Lines that start with `#` in that file are comments. Keep `gram-release-key.pem` off the repo, off CI logs, and off any machine you do not trust with releases.
-
-Put the same private key in the secret `GRAM_SIGNING_KEY` of the GitHub environment `release`, and protect that environment (required reviewers, tags `v*` only). Release work is split across two workflows with strict privilege separation:
+The GitHub `release` environment supplies the matching private key through `GRAM_SIGNING_KEY`. Release work is split across two workflows with strict privilege separation:
 
 - `.github/workflows/ci.yml` runs on pushes and pull requests without access to the signing key (`checks`, `macos`, `hygiene`, and an unsigned `release-bundle` build on pushes to `main`).
 - `.github/workflows/release.yml` runs **only** on pushes of `v*` tags (never on pull requests) in five isolated jobs:
@@ -80,9 +73,8 @@ GRAM_SIGNING_KEY="$(cat gram-release-key.pem)" scripts/sign-release.sh target/re
 
 ### One-time repository setup (maintainer)
 
-1. Generate the Ed25519 signing key pair offline on a trusted machine (`openssl genpkey` / `openssl pkey -pubout` above). Commit only `data/update-public-key`. Never commit the private key.
-2. In GitHub repository settings, create an environment named `release`, require maintainer review, and restrict deployment branches/tags to `v*` tags.
-3. Add the PEM private key as the `GRAM_SIGNING_KEY` secret inside the `release` environment.
+1. In GitHub repository settings, create an environment named `release`, require maintainer review, and restrict deployments to `v*` tags.
+2. Set `GRAM_SIGNING_KEY` in the `release` environment to the existing PEM private key that matches `data/update-public-key`.
 
 ### Release procedure
 
