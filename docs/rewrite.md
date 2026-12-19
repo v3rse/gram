@@ -4,6 +4,8 @@ With no `[rewrite]` settings, Rewrite uses the **local** Provider: Qwen3.5-0.8B 
 `llama-server` that gram runs on your machine. See [Local Provider](#local-provider). To use
 another Provider, choose it as follows.
 
+To compare Rewrite answers on synthetic passages, see the [offline evaluation guide](rewrite-evaluation.md).
+
 Choose a Provider and model in `$XDG_CONFIG_HOME/gram/config.toml`, or in
 `~/.config/gram/config.toml` when `XDG_CONFIG_HOME` is unset.
 

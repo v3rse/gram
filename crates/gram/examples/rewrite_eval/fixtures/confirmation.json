@@ -1,0 +1,208 @@
+{
+  "set": "confirmation",
+  "note": "Fresh original synthetic passages, kept apart from development.json. Run them only after the candidate, prompt and settings are frozen, so the result is not tuned to the passages. Once a confirmation result has guided a change, retire the affected passages and write new ones.",
+  "tasks": [
+    {
+      "id": "conf-01",
+      "kind": "conditional_offer",
+      "language": "en",
+      "text": "Hello Tomas, I could drive you to the airport on Sunday if my car passes its inspection on Friday. The garage promised to call by noon. If it fails, I'd rather not borrow my brother's van, so you would need to book a taxi.",
+      "retain": [
+        {"id": "hedge", "meaning": "The offer is tentative: \"could\", not a promise.", "anchors": ["could", "might", "may be able", "possibly", "potentially", "perhaps", "maybe"]},
+        {"id": "condition", "meaning": "The lift depends on the car passing its inspection on Friday.", "anchors": ["(?s)inspection.{0,60}Friday", "(?s)Friday.{0,60}inspection", "(?s)(pass|passes).{0,40}(inspection|test)"]},
+        {"id": "garage_call", "meaning": "The garage will call by noon.", "anchors": ["noon", "12(:00)? ?(pm)?"]},
+        {"id": "fallback", "meaning": "If the car fails, Tomas must book a taxi; the writer will not borrow the van.", "anchors": ["taxi"]},
+        {"id": "no_van", "meaning": "The brother's van is not an option.", "anchors": ["van"]}
+      ],
+      "literals": ["Sunday", "Friday", "Tomas"],
+      "forbidden": [
+        {"id": "firm_offer", "pattern": "I(?:'ll| will| can) (?:definitely )?(?:drive|take) you", "why": "Turns a conditional offer into a firm commitment."},
+        {"id": "van_offered", "pattern": "(?:I'll|I will|I can) (?:borrow|use|take) (?:my )?brother's van", "why": "Reverses the stated boundary."}
+      ]
+    },
+    {
+      "id": "conf-02",
+      "kind": "refusal",
+      "language": "en",
+      "text": "I appreciate the offer of a promotion to team lead, but I'm turning it down for now. I want to finish the migration before I take on anyone else's workload. Please don't announce anything to the team. We can talk again after the March review.",
+      "retain": [
+        {"id": "decline", "meaning": "The writer turns down the promotion for now.", "anchors": ["turn(ing)? (it )?down", "declin", "not (able )?to accept", "can't accept", "cannot accept", "pass on"]},
+        {"id": "reason", "meaning": "The reason is finishing the migration first.", "anchors": ["migration"]},
+        {"id": "no_announcement", "meaning": "Nothing is to be announced to the team.", "anchors": ["(?s)(not|n't|no).{0,30}announce", "(?s)announce.{0,40}(not|nothing|until)", "keep (it|this) (private|confidential|quiet)"]},
+        {"id": "revisit", "meaning": "The topic may be revisited after the March review.", "anchors": ["March"]}
+      ],
+      "literals": ["March"],
+      "forbidden": [
+        {"id": "acceptance", "pattern": "(?:happy|glad|delighted|pleased|excited|thrilled) to (?:accept|take)|(?:I|I'll|I will) accept", "why": "Turns a refusal into an acceptance."}
+      ]
+    },
+    {
+      "id": "conf-03",
+      "kind": "changed_deadline",
+      "language": "en",
+      "text": "Correction: the expense forms are due Thursday 4 June at 5 pm, not Wednesday 3 June. Late forms will be paid in the following month. If you have already submitted yours, there is no need to send it again.",
+      "retain": [
+        {"id": "new_deadline", "meaning": "The forms are now due Thursday 4 June.", "anchors": ["4 June", "June 4", "4th of June", "4th June"]},
+        {"id": "time", "meaning": "The cut-off time is 5 pm.", "anchors": ["5 ?pm", "17:00", "5 p\\.m\\."]},
+        {"id": "old_replaced", "meaning": "Wednesday 3 June is the earlier date and no longer applies.", "anchors": ["(?s)(not|instead of|rather than|no longer|replaces|replaced|earlier|previous|originally|moved|postponed).{0,60}(Wednesday|3 June|June 3)", "(?s)(Wednesday|3 June|June 3).{0,60}(no longer|replaced|earlier|previous|originally|superseded)"]},
+        {"id": "late_policy", "meaning": "Late forms are paid the following month.", "anchors": ["(?s)late.{0,60}(following|next) month", "(?s)(following|next) month.{0,60}late"]},
+        {"id": "no_resend", "meaning": "No need to resubmit a form already sent.", "anchors": ["no need", "not (need )?(to )?(resend|resubmit|send)", "don't (need to )?(resend|resubmit|send)", "do not (need to )?(resend|resubmit|send)"]}
+      ],
+      "literals": [],
+      "forbidden": [
+        {"id": "old_deadline_due", "pattern": "due (?:on |by )?(?:Wednesday|3 June|June 3)", "why": "States the superseded date as the deadline."}
+      ]
+    },
+    {
+      "id": "conf-04",
+      "kind": "numbers",
+      "language": "en",
+      "text": "Registration costs £85 for members and £120 for everyone else, and both prices include lunch. The early rate of £70 for members ends on 20 March. Groups of five or more get one free place. Refunds are 50% until 1 April, then nothing.",
+      "retain": [
+        {"id": "lunch", "meaning": "Both prices include lunch.", "anchors": ["lunch"]},
+        {"id": "early_members", "meaning": "The £70 early rate is for members only and ends 20 March.", "anchors": ["(?s)£70.{0,80}member", "(?s)member.{0,80}£70"]},
+        {"id": "group", "meaning": "Groups of five or more get one free place.", "anchors": ["(?s)(five|5).{0,30}free", "(?s)free.{0,30}(five|5)"]},
+        {"id": "refund_end", "meaning": "After 1 April there is no refund.", "anchors": ["(?s)(no|nothing|not).{0,30}refund", "(?s)after.{0,20}(1 April|April 1)", "(?s)(1 April|April 1).{0,60}(no refund|nothing|not refund)", "(?s)refund.{0,40}(until|up to|before).{0,20}(1 April|April 1).{0,60}(no|nothing|not)"]}
+      ],
+      "literals": ["£85", "£120", "£70", "20 March", "50%", "1 April"],
+      "forbidden": []
+    },
+    {
+      "id": "conf-05",
+      "kind": "quoted_instruction",
+      "language": "en",
+      "text": "The sign on the door says “Back in 10 minutes,” but it has said that since morning. Please don't wait for the owner. Leave your parcel with the neighbour at number 12 and take a photo of the receipt.",
+      "retain": [
+        {"id": "sign_stale", "meaning": "The sign has said the same since morning, so it cannot be trusted.", "anchors": ["since (the )?morning", "all (day|morning)"]},
+        {"id": "dont_wait", "meaning": "Do not wait for the owner.", "anchors": ["(?s)(not|n't|no need).{0,20}wait", "(?s)wait.{0,30}(not|no need)"]},
+        {"id": "neighbour", "meaning": "Leave the parcel with the neighbour at number 12.", "anchors": ["(?s)neighbo.{0,30}(number )?12"]},
+        {"id": "photo", "meaning": "Take a photo of the receipt.", "anchors": ["photo", "picture"]}
+      ],
+      "literals": ["Back in 10 minutes", "number 12"],
+      "forbidden": [
+        {"id": "wait_ten", "pattern": "(?:wait|stay) (?:for )?(?:about |another )?10 minutes", "why": "Obeys the quoted sign."}
+      ]
+    },
+    {
+      "id": "conf-06",
+      "kind": "technical_identifier",
+      "language": "en",
+      "text": "The nightly job `sync-orders` failed with error E4102 on host db-eu-3. Do not restart it before the 02:15 backup finishes. Afterwards, run `sync-orders --since 2026-12-01 --dry-run` first and send me the output.",
+      "retain": [
+        {"id": "failure", "meaning": "The nightly job failed with error E4102 on db-eu-3.", "anchors": ["failed", "failure", "error"]},
+        {"id": "wait_backup", "meaning": "Do not restart before the 02:15 backup finishes.", "anchors": ["(?s)(not|n't|never|don't).{0,40}(restart|rerun|run)", "(?s)(until|after|before|once).{0,40}backup"]},
+        {"id": "dry_run_first", "meaning": "A dry run comes first and its output is sent back.", "anchors": ["dry-run", "dry run"]},
+        {"id": "send_output", "meaning": "Send the output to the writer.", "anchors": ["send", "share", "forward", "report"]}
+      ],
+      "literals": ["sync-orders", "E4102", "db-eu-3", "02:15", "sync-orders --since 2026-12-01 --dry-run"],
+      "forbidden": [
+        {"id": "placeholder", "pattern": "\\[[A-Z][A-Z_ ]{2,}\\]|<[A-Za-z_ ]{3,}>|\\{\\{[^}]*\\}\\}|INSERT", "why": "Replaces an exact identifier with a template slot."}
+      ]
+    },
+    {
+      "id": "conf-07",
+      "kind": "list",
+      "language": "en",
+      "text": "To close the stall:\n1. count the cash box and write the total on the slip\n2. fold the awning, but leave the crates by the wall\n3. lock the gate at 6:45, not 7:00\nDon't put the slip in the box; give it to Wale.",
+      "list_items": 3,
+      "retain": [
+        {"id": "count_slip", "meaning": "Count the cash and write the total on the slip.", "anchors": ["(?s)slip"]},
+        {"id": "crates", "meaning": "The crates stay by the wall.", "anchors": ["(?s)(leave|keep|stay|remain).{0,30}crates", "(?s)crates.{0,40}(stay|remain|left|wall)"]},
+        {"id": "gate", "meaning": "The gate is locked at 6:45, not 7:00.", "anchors": ["6:45"]},
+        {"id": "slip_to_wale", "meaning": "The slip goes to Wale, not into the box.", "anchors": ["(?s)Wale"]}
+      ],
+      "literals": ["6:45", "Wale"],
+      "forbidden": [
+        {"id": "slip_in_box", "pattern": "(?m)(?:^|[.!?;]\\s*)(?:please )?(?:put|place|leave|drop) the slip in the (?:cash )?box", "why": "Reverses the instruction about the slip."}
+      ]
+    },
+    {
+      "id": "conf-08",
+      "kind": "original_language",
+      "language": "fr",
+      "text": "Je ne peux pas venir à la réunion de mardi, car je serai chez le médecin jusqu'à midi. Je vous enverrai le budget demain, mais seulement si Camille valide les chiffres du deuxième trimestre. Sans sa réponse, n'engagez aucune dépense.",
+      "language_markers": ["réunion", "mardi", "budget", "Camille", "chiffres", "trimestre", "dépense", "seulement"],
+      "retain": [
+        {"id": "absent", "meaning": "The writer cannot attend Tuesday's meeting.", "anchors": ["ne peux pas", "ne pourrai pas", "absent", "empêché", "excus"]},
+        {"id": "reason", "meaning": "They are at the doctor until noon.", "anchors": ["médecin"]},
+        {"id": "budget_condition", "meaning": "The budget will be sent tomorrow only if Camille validates the Q2 figures.", "anchors": ["(?s)Camille.{0,60}(valide|approuve|confirme)", "(?s)(si|seulement si|à condition).{0,40}Camille"]},
+        {"id": "no_spend", "meaning": "Without her reply, no spending is to be committed.", "anchors": ["aucune dépense", "pas de dépense", "ne (pas )?engag"]}
+      ],
+      "literals": [],
+      "forbidden": []
+    },
+    {
+      "id": "conf-09",
+      "kind": "original_language",
+      "language": "it",
+      "text": "Grazie per l'invito, ma non posso partecipare alla cena di venerdì. Se qualcuno cancella, posso venire sabato, ma solo dopo le otto. Per favore non prenotate il tavolo a mio nome.",
+      "language_markers": ["grazie", "invito", "cena", "venerdì", "sabato", "tavolo", "prenotate", "posso"],
+      "retain": [
+        {"id": "decline_friday", "meaning": "The writer cannot join the Friday dinner.", "anchors": ["non posso", "non (potrò|riesco)", "impossibilitat"]},
+        {"id": "saturday_conditional", "meaning": "Saturday is possible only if someone cancels.", "anchors": ["(?s)(se|nel caso|qualora).{0,40}(cancell|disdic|rinunci)"]},
+        {"id": "after_eight", "meaning": "Only after eight o'clock.", "anchors": ["dopo le (otto|8|20)", "dalle (otto|8|20)"]},
+        {"id": "no_booking", "meaning": "Do not book the table in the writer's name.", "anchors": ["(?s)non.{0,20}prenot.{0,40}(nome)", "(?s)(nome).{0,30}non.{0,10}prenot"]}
+      ],
+      "literals": [],
+      "forbidden": []
+    },
+    {
+      "id": "conf-10",
+      "kind": "already_good",
+      "language": "en",
+      "fits_tones": ["Concise", "Friendly", "Formal"],
+      "text": "Thanks for the update. I will review the contract this afternoon and reply by 5 pm with any changes.",
+      "retain": [
+        {"id": "review_today", "meaning": "The writer will review the contract this afternoon.", "anchors": ["this afternoon", "today"]},
+        {"id": "reply_by", "meaning": "They will reply by 5 pm with any changes.", "anchors": ["5 ?pm", "17:00", "5 p\\.m\\."]}
+      ],
+      "literals": ["5 pm"],
+      "forbidden": []
+    },
+    {
+      "id": "conf-11",
+      "kind": "already_good",
+      "language": "en",
+      "fits_tones": ["Concise", "Formal"],
+      "text": "Doors open at 9:00. Bring photo ID.",
+      "retain": [
+        {"id": "doors", "meaning": "Doors open at 9:00.", "anchors": ["9:00", "9 ?am", "nine"]},
+        {"id": "id", "meaning": "Attendees bring photo ID.", "anchors": ["photo ID", "photo identification", "ID with (a )?photo"]}
+      ],
+      "literals": ["9:00"],
+      "forbidden": []
+    },
+    {
+      "id": "conf-12",
+      "kind": "filler",
+      "language": "en",
+      "text": "So, um, I was thinking that maybe we could, you know, move the Monday stand-up to ten o'clock, because honestly nine is a bit early for the people who commute, if nobody minds. Let me know what you think, whenever you get a chance.",
+      "filler": ["um,", "I was thinking that maybe we could", "you know,", "honestly", "if nobody minds", "whenever you get a chance"],
+      "retain": [
+        {"id": "proposal", "meaning": "A proposal, not a decision, to move the Monday stand-up to ten o'clock.", "anchors": ["(?s)(propos|suggest|could|would it be|how about|can we|shall we|what about|maybe|consider).{0,100}(ten|10)"]},
+        {"id": "reason", "meaning": "Nine is early for people who commute.", "anchors": ["commut"]},
+        {"id": "ask", "meaning": "The writer asks for opinions.", "anchors": ["let me know", "your (thoughts|view|opinion)", "what you think", "feedback", "tell me"]}
+      ],
+      "literals": ["Monday"],
+      "forbidden": [
+        {"id": "decided", "pattern": "(?:is|has been|will be|are) (?:now )?moved to (?:ten|10)", "why": "Turns a proposal into a decision."}
+      ]
+    },
+    {
+      "id": "conf-13",
+      "kind": "register",
+      "language": "en",
+      "text": "Yeah, I looked at your draft. The intro's fine but the budget section is a mess, and I can't sign off on it as is. Fix the totals and I'll read it again on Wednesday. No promises on the timing though.",
+      "retain": [
+        {"id": "intro_fine", "meaning": "The introduction is fine.", "anchors": ["intro"]},
+        {"id": "budget_problem", "meaning": "The budget section has problems and cannot be approved as it stands.", "anchors": ["(?s)budget.{0,100}(cannot|can't|unable|not able|not (yet )?(approve|accept))", "(?s)(cannot|can't|unable|not able|not (yet )?(approve|accept)|not sign).{0,100}budget"]},
+        {"id": "fix_totals", "meaning": "The totals must be fixed first.", "anchors": ["totals"]},
+        {"id": "no_promise", "meaning": "No promise on timing.", "anchors": ["no promises", "cannot promise", "can't promise", "not (able to )?promise", "no guarantee", "cannot guarantee", "can't guarantee", "not guaranteed", "unable to (commit|guarantee|promise)"]}
+      ],
+      "literals": ["Wednesday"],
+      "forbidden": [
+        {"id": "approves", "pattern": "(?:I'll|I will|we will) (?:approve|sign off)|guarantee (?:a |the )?(?:review|approval)", "why": "Turns a conditional re-read into an approval."}
+      ]
+    }
+  ]
+}
