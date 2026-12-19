@@ -356,6 +356,8 @@ The Rune test `setup_can_retry_correction_asset_repair_after_an_offline_failure`
 simulates a failed repair in the Linux guide. It checks that the user can
 continue setup offline, retry with Enter, and see **Ready** after repair succeeds.
 
+With grammar assets, the practice check expects **Sample fixed** inside **Try it** after the Fix shortcut. Set `GRAM_CHECK_SHOTS` to an absolute directory to save `try-it-fixed.png` from the private session. A Rune test delivers the setup checks after the window opens and verifies that an unfinished guide still offers **Continue**.
+
 The Keyring check (`scripts/check-keyring.sh`) starts a private `gnome-keyring-daemon` and `gcr-prompter` on the private session bus with a throwaway login collection, drives **Settings → Advanced** via AT-SPI, and verifies unlock-answered, unlock-cancelled, and no-keyring file-consent flows without touching the host keyring or `~/.config/gram/secrets`.
 
 The Reset and Reinstall check (`scripts/check-reset-reinstall.sh`) packs a release bundle from the freshly built `gram` binary and add-on, installs it into a throwaway `$HOME` with `scripts/install.sh` and a private `systemctl` stand-in, runs `gram setup --yes`, simulates a unit-restart re-login, verifies `gram reset --yes` removes installed/setup artifacts while keeping user settings and models, and checks the reinstall round trip with Fix and Undo.

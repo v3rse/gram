@@ -405,6 +405,24 @@ def press(name):
     assert button.get_action_iface().do_action(0)
 
 
+def reopen_settings():
+    window = json.loads(subprocess.check_output(["hyprctl", "-j", "activewindow"]))
+    assert window.get("pid") == pid and window.get("class") == "gram"
+    subprocess.run(
+        ["hyprctl", "dispatch", 'hl.dsp.window.close({ window = "address:' + window["address"] + '" })'],
+        check=True, stdout=subprocess.DEVNULL,
+    )
+    wait(
+        "Settings window closed",
+        lambda: all(
+            client["address"] != window["address"]
+            for client in json.loads(subprocess.check_output(["hyprctl", "-j", "clients"]))
+        ),
+    )
+    subprocess.run([sys.argv[3], "settings"], check=True, stdout=subprocess.DEVNULL)
+    show_help()
+
+
 # Returning user with `gram settings` never enters Welcome intro; Help opens SetupGuide directly.
 show_help()
 wait("SetupGuide Welcome for returning user", lambda: find("Welcome"))
@@ -434,6 +452,18 @@ if has_corrections:
         "Super+. to correct the practice text",
         lambda: Atspi.Text.get_text(field, 0, -1) == "Keep the dog running today.",
     )
+    wait("inline sample result", lambda: find("✓ Sample fixed."))
+    assert find("Waiting") is None
+    wait("Continue after a successful Fix", lambda: find("Continue", "button"))
+    if shots := os.environ.get("GRAM_CHECK_SHOTS"):
+        window = json.loads(subprocess.check_output(["hyprctl", "-j", "activewindow"]))
+        assert window.get("pid") == pid and window.get("class") == "gram"
+        x, y = window["at"]
+        width, height = window["size"]
+        subprocess.run(
+            ["grim", "-g", f"{x},{y} {width}x{height}", str(Path(shots) / "try-it-fixed.png")],
+            check=True,
+        )
 
 press("Continue")
 wait("assistance", lambda: find("How much help do you want?", "heading"))
@@ -444,22 +474,8 @@ subprocess.run(["wtype", "-k", "Down"], check=True)
 wait("Quiet hints preview", lambda: find("2 to fix"))
 assert (config.read_bytes() if config.exists() else None) == before
 
-window = json.loads(subprocess.check_output(["hyprctl", "-j", "activewindow"]))
-assert window.get("pid") == pid and window.get("class") == "gram"
-subprocess.run(
-    ["hyprctl", "dispatch", 'hl.dsp.window.close({ window = "address:' + window["address"] + '" })'],
-    check=True, stdout=subprocess.DEVNULL,
-)
-wait(
-    "Settings window closed",
-    lambda: all(
-        client["address"] != window["address"]
-        for client in json.loads(subprocess.check_output(["hyprctl", "-j", "clients"]))
-    ),
-)
+reopen_settings()
 assert (config.read_bytes() if config.exists() else None) == before
-subprocess.run([sys.argv[3], "settings"], check=True, stdout=subprocess.DEVNULL)
-show_help()
 wait("last setup step after reopening", lambda: find("Try it"))
 press("Continue")
 wait("saved choice preview after reopening", lambda: find("Waiting for your shortcut"))
@@ -479,6 +495,10 @@ saved = config.read_bytes()
 subprocess.run(["wtype", "-k", "Return"], check=True)
 wait("Help status after Done", lambda: find("Run setup", "button") and find("Settings pages"))
 assert config.read_bytes() == saved
+
+reopen_settings()
+wait("completed setup status after reopening", lambda: find("Run setup", "button"))
+assert find("Continue", "button") is None
 
 run_setup = wait("Run setup in Help & Troubleshooting", lambda: find("Run setup", "button"))
 try:

@@ -592,7 +592,8 @@ impl Model {
         let mut shared = SHARED.lock().unwrap();
         let practice_text = shared.info.setup.practice.clone();
         let start_intro = std::mem::take(&mut shared.pending_first_run);
-        let setup_completed = !shared.info.setup.guided;
+        // The default snapshot has no steps while the setup checks are still running.
+        let setup_completed = !shared.info.setup.steps.is_empty() && !shared.info.setup.guided;
         Self {
             page: opening_page(first_run || start_intro || shared.info.setup.attention),
             info: shared.info.clone(),
@@ -4666,6 +4667,78 @@ pub(super) mod tests {
             assert!(page_text(&rt).contains("Shortcut settings are unavailable."));
             assert!(!page_text(&rt).contains("Ctrl+Shift+F8"));
         }
+    }
+
+    #[test]
+    fn reopen_before_setup_refresh_keeps_continue_on_try_it() {
+        use gram_core::setup::StepState;
+
+        let _lock = settings_lock();
+        let actions = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&actions);
+        set_on_setup(Arc::new(move |action| {
+            recorded.lock().unwrap().push(action);
+        }));
+        // The first setup refresh has not published yet. `guided` is still false
+        // only because the page is empty, not because setup finished.
+        publish(SettingsInfo::default());
+        let mut model = Model::new(false);
+        model.page = Page::Help;
+        model.guided_accessibility_setup = false;
+
+        let mut arrived = SettingsInfo::default();
+        arrived.setup.guided = true;
+        arrived.setup.steps = vec![step("try-it", "Try it", StepState::Ready { warning: None })];
+        // The refresh lands after the window has already read the first snapshot.
+        publish(arrived);
+
+        let mut rt = Runtime::new(model, view, SIZE, Env::new(true, 1.0));
+        rt.poll = Some(poll);
+        rt.frame(0.0);
+
+        let next = rt
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("continue-try-it"))
+            .expect("Try it has no next action");
+        assert_eq!(
+            next.label.as_deref(),
+            Some("Continue"),
+            "an unfinished guide still offers Continue after the setup state arrives"
+        );
+        click(&mut rt, "continue-try-it");
+        assert_eq!(focused(&rt).key.as_deref(), Some("onboarding-asked"));
+        assert!(
+            actions.lock().unwrap().is_empty(),
+            "Continue opens the assistance choice instead of finishing the guide"
+        );
+        publish(SettingsInfo::default());
+    }
+
+    #[test]
+    fn completed_linux_setup_without_intro_shows_status_after_refresh() {
+        let _lock = settings_lock();
+        let mut completed = first_run_info_with_steps();
+        completed.setup.guided = false;
+        for open_before_refresh in [false, true] {
+            publish(if open_before_refresh {
+                SettingsInfo::default()
+            } else {
+                completed.clone()
+            });
+            let mut model = Model::new(false);
+            model.page = Page::Help;
+            model.guided_accessibility_setup = false;
+            publish(completed.clone());
+
+            let mut rt = Runtime::new(model, view, SIZE, Env::new(true, 1.0));
+            rt.poll = Some(poll);
+            rt.frame(0.0);
+            assert!(rt.find("step-accessibility").is_some());
+            assert!(rt.find("continue-accessibility").is_none());
+            assert!(rt.find("run-setup-again").is_some());
+        }
+        publish(SettingsInfo::default());
     }
 
     #[test]
