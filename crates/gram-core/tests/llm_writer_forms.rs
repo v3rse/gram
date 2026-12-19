@@ -128,6 +128,7 @@ fn still_fixes_typos_that_look_like_a_spelling_variant() {
 #[test]
 fn keeps_agreement_with_a_collective_noun_in_both_directions() {
     let pairs = [
+        ("The team are ready.", "The team is ready."),
         ("The team are playing well.", "The team is playing well."),
         ("The committee have agreed.", "The committee has agreed."),
         ("The staff were late.", "The staff was late."),
@@ -217,6 +218,25 @@ fn keeps_agreement_with_a_collective_noun_in_both_directions() {
             "The team is fixing the bug in its code.",
         ),
     ]);
+}
+
+#[test]
+fn leaves_deferred_agreement_errors_uncorrected() {
+    unchanged(&[
+        (
+            "The man who saw the team are kind.",
+            "The man who saw the team is kind.",
+        ),
+        ("Are this team ready?", "Is this team ready?"),
+    ]);
+}
+
+#[test]
+fn group_and_person_names_get_no_collective_agreement_protection() {
+    accepted(&[(
+        "Arsenal are playing and Maya are watching.",
+        "Arsenal is playing and Maya is watching.",
+    )]);
 }
 
 #[test]
