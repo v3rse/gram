@@ -12,7 +12,7 @@ use gram::rewrite_page;
 use gram_core::platform::{PlatformError, SecretStore};
 use gram_core::testing::FakePlatformAdapter;
 use gram_core::{FILE_WARNING, KEYRING_STORED, NO_PASSWORD_NOTE};
-use gram_core::{PlatformAdapter, Rewriter, Tone};
+use gram_core::{PlatformAdapter, RewriteError, Rewriter, Tone};
 use gram_shell::{RewriteChoice, SettingsChange, SettingsInfo};
 use tokio::io::AsyncWriteExt;
 
@@ -83,20 +83,25 @@ async fn rewrite_distinguishes_a_locked_keyring_from_a_missing_key() {
 #[tokio::test]
 async fn key_optional_rewrite_providers_run_without_an_accessible_keyring() {
     for provider in ["ollama", "llama_cpp"] {
-        for locked in [true, false] {
+        for error in [
+            PlatformError::KeyringLocked,
+            PlatformError::KeyringUnavailable,
+            PlatformError::Unavailable,
+        ] {
             let adapter = FakePlatformAdapter::default();
+            let locked = error == PlatformError::KeyringLocked;
             adapter.set_keyring_available(locked);
             adapter.set_keyring_locked(locked);
             let (listener, endpoint) = common::stub().await;
-            let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join("config.toml");
-            std::fs::write(
-            &path,
-            format!("[rewrite]\nprovider = \"{provider}\"\nmodel = \"test\"\nendpoint = \"{endpoint}/v1\"\n"),
-        )
-        .unwrap();
-            let rewriter = ConfiguredRewriter::new(Some(path), None)
-                .with_key_lookup(rewrite_page::KeyCache::default().lookup(adapter, |_| None));
+            let lookup = rewrite_page::KeyCache::default().lookup(adapter, |_| None);
+            let rewriter = optional_rewriter(provider, &endpoint).with_key_lookup(move |name| {
+                if error == PlatformError::Unavailable {
+                    // A generic Secret Service failure at the storage lookup boundary.
+                    Err(error)
+                } else {
+                    lookup(name)
+                }
+            });
             let server = tokio::spawn(async move {
                 let (mut conn, headers, _) = common::request(listener).await;
                 assert!(!headers.to_ascii_lowercase().contains("authorization:"));
@@ -109,13 +114,77 @@ async fn key_optional_rewrite_providers_run_without_an_accessible_keyring() {
                 .rewrite("private text".into(), Tone::Concise)
                 .next()
                 .await;
-            assert_eq!(
-                result,
-                Some(Ok("Done".into())),
-                "{provider}, locked={locked}"
-            );
+            assert_eq!(result, Some(Ok("Done".into())), "{provider}, {error:?}");
             server.await.unwrap();
         }
+    }
+}
+
+fn optional_rewriter(provider: &str, endpoint: &str) -> ConfiguredRewriter {
+    let snapshot = parse_snapshot(&format!(
+        "[rewrite]\nprovider = \"{provider}\"\nmodel = \"test\"\nendpoint = \"{endpoint}/v1\"\n"
+    ))
+    .unwrap();
+    ConfiguredRewriter::from_snapshot(SharedConfig::new(snapshot), None)
+}
+
+#[tokio::test]
+async fn key_optional_rewrite_uses_the_unlock_hint_only_after_auth_fails_with_locked_storage() {
+    for (lookup, status, expected) in [
+        (
+            Err(PlatformError::KeyringLocked),
+            "401 Unauthorized",
+            RewriteError::KeyStore(PlatformError::KeyringLocked),
+        ),
+        (
+            Err(PlatformError::KeyringLocked),
+            "429 Too Many Requests",
+            RewriteError::RateLimited,
+        ),
+        (
+            Err(PlatformError::KeyringLocked),
+            "503 Service Unavailable",
+            RewriteError::Unavailable,
+        ),
+        (
+            Err(PlatformError::KeyringUnavailable),
+            "401 Unauthorized",
+            RewriteError::Auth,
+        ),
+        (
+            Err(PlatformError::Unavailable),
+            "403 Forbidden",
+            RewriteError::Auth,
+        ),
+        (Ok(None), "401 Unauthorized", RewriteError::Auth),
+        (Ok(Some(KEY)), "401 Unauthorized", RewriteError::Auth),
+    ] {
+        let (listener, endpoint) = common::stub().await;
+        let server = tokio::spawn(async move {
+            let (mut conn, headers, _) = common::request(listener).await;
+            assert_eq!(
+                common::lower(&headers).contains("authorization: bearer "),
+                matches!(lookup, Ok(Some(_)))
+            );
+            let body = "{\"error\":\"response detail must stay private\"}";
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            conn.write_all(response.as_bytes()).await.unwrap();
+        });
+        let rewriter = optional_rewriter("llama_cpp", &endpoint)
+            .with_key_lookup(move |_| lookup.map(|key| key.map(str::to_owned)));
+        assert_eq!(
+            rewriter
+                .rewrite("A draft.".into(), Tone::Concise)
+                .next()
+                .await,
+            Some(Err(expected)),
+            "locked={}, {status}",
+            lookup == Err(PlatformError::KeyringLocked)
+        );
+        server.await.unwrap();
     }
 }
 

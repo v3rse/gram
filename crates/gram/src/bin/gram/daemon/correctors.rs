@@ -17,6 +17,7 @@ use gram_core::{
     CorrectionRequest, CorrectionStream, Corrector, Dictionary, PartStream, Passage, PassageStart,
     RewriteError, RewriteStream, diff_llm_corrections,
     logline::{DiagnosticLog, EventCode, Field, Flow, Level, Outcome, ProviderId},
+    platform::PlatformError,
 };
 
 use super::sentence_cache::{Scope, SentenceCache};
@@ -135,6 +136,7 @@ fn map_rewrite_error(error: RewriteError) -> CorrectionError {
         RewriteError::Timeout => CorrectionError::Timeout,
         RewriteError::BadOutput => CorrectionError::InvalidOutput,
         RewriteError::RateLimited => CorrectionError::RateLimited,
+        RewriteError::KeyStore(PlatformError::KeyringLocked) => CorrectionError::KeyringLocked,
         RewriteError::Unavailable | RewriteError::Auth | RewriteError::KeyStore(_) => {
             CorrectionError::Unavailable
         }
@@ -1149,6 +1151,120 @@ mod by_sentence {
             assert_eq!(model.take(), [TEXT]);
         }
         assert!(rig.model.take().is_empty());
+        accepting.abort();
+    }
+
+    #[tokio::test]
+    async fn key_storage_failures_reach_fix_and_review_surfaces() {
+        use futures::channel::mpsc;
+        use gram_core::{
+            Command, Core, SurfaceState, Trigger,
+            platform::{FieldGeometry, PlatformError, ScreenRect},
+            testing::{FakeClock, FakeField, FakePlatformAdapter},
+        };
+        use gram_shell::RewriteChoice;
+
+        const DRAFT: &str = "We was late today.";
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+        let model = Model::new(fix);
+        let server = model.clone();
+        let accepting = tokio::spawn(async move {
+            while let Ok((conn, _)) = listener.accept().await {
+                tokio::spawn(server.clone().serve(conn));
+            }
+        });
+
+        let rect = |x, y, width, height| ScreenRect {
+            x,
+            y,
+            width,
+            height,
+        };
+        let bounds = rect(40.0, 300.0, 900.0, 40.0);
+        let mut field = FakeField::new(DRAFT);
+        field.geometry = Some(FieldGeometry {
+            bounds: Some(bounds),
+            visible_bounds: Some(bounds),
+            caret: None,
+            window: rect(0.0, 0.0, 1000.0, 600.0),
+            work_area: rect(0.0, 0.0, 1000.0, 600.0),
+        });
+
+        for trigger in [Trigger::Fix, Trigger::Review] {
+            for (provider, lookup, error_label) in [
+                (
+                    RewriteChoice::OpenAi,
+                    Err(PlatformError::KeyringLocked),
+                    Some("Your keyring is locked. Unlock it and try again."),
+                ),
+                (
+                    RewriteChoice::OpenAi,
+                    Ok(None),
+                    Some("Correction engine unavailable"),
+                ),
+                (RewriteChoice::OpenAi, Ok(Some("test-key")), None),
+                (
+                    RewriteChoice::LlamaCpp,
+                    Err(PlatformError::Unavailable),
+                    None,
+                ),
+                (
+                    RewriteChoice::LlamaCpp,
+                    Err(PlatformError::KeyringLocked),
+                    None,
+                ),
+            ] {
+                let mut snapshot = config::ValidatedConfig::default();
+                snapshot.core.correction_engine = CorrectionEngine::Provider;
+                snapshot.rewrite.provider = provider;
+                snapshot.rewrite.endpoint = endpoint.clone();
+                snapshot.rewrite.model = "test".into();
+                let config = SharedConfig::new(snapshot);
+                let rewriter = ConfiguredRewriter::from_snapshot(config.clone(), None)
+                    .with_key_lookup(move |_| lookup.map(|key| key.map(str::to_owned)));
+                let routed = RoutedCorrector::new(SharedCorrector::unavailable(), config, rewriter);
+                let adapter = FakePlatformAdapter::new(field.clone());
+                let mut core = Core::new(adapter.clone(), routed, FakeClock::default());
+                let (commands, inbox) = mpsc::unbounded();
+                let (emit, mut surfaces) = mpsc::unbounded();
+                commands.unbounded_send(Command::Trigger(trigger)).unwrap();
+                let surface = tokio::time::timeout(Duration::from_secs(3), async {
+                    let mut settled = surfaces.by_ref().filter(|state| {
+                        std::future::ready(!matches!(
+                            state,
+                            SurfaceState::Idle | SurfaceState::Busy { .. }
+                        ))
+                    });
+                    tokio::select! {
+                        _ = core.run(inbox, |state| emit.unbounded_send(state).unwrap()) => {
+                            panic!("core stopped before the result");
+                        }
+                        state = settled.next() => state.unwrap(),
+                    }
+                })
+                .await
+                .unwrap();
+                let expected_label = error_label.unwrap_or(match trigger {
+                    Trigger::Fix => "1 fixed",
+                    Trigger::Review => "Review 1/1",
+                    Trigger::Rewrite => unreachable!(),
+                });
+                assert_eq!(
+                    surface.label().as_deref(),
+                    Some(expected_label),
+                    "{trigger:?} with {provider:?} and lookup error {:?}",
+                    lookup.err()
+                );
+                let expected_text = if trigger == Trigger::Fix && error_label.is_none() {
+                    "We were late today."
+                } else {
+                    DRAFT
+                };
+                assert_eq!(adapter.field_text().as_deref(), Some(expected_text));
+            }
+        }
+        assert_eq!(model.take(), [DRAFT; 6]);
         accepting.abort();
     }
 }
