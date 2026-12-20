@@ -279,7 +279,7 @@ pub struct SurfacePlacement {
 }
 
 /// Room for a card. The card hangs from the capsule, on the side away from
-/// the field, and its right edge lines up with the field's right edge.
+/// the field. Its right edge normally lines up with the field's right edge.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CardSlot {
     pub right: f64,
@@ -381,6 +381,28 @@ impl CardSlot {
 }
 
 impl SurfacePlacement {
+    /// Give a Review card its minimum width when its anchor is near the left edge.
+    pub(crate) fn for_review(mut self, geometry: FieldGeometry) -> Self {
+        let min_right = self.card_slot.left + INTERACTIVE_CARD_MIN_WIDTH;
+        // The shell draws Review flush with the capsule on the field side.
+        let clears_anchor = |anchor: ScreenRect| {
+            if self.card_slot.above {
+                self.capsule.bottom() <= anchor.y
+            } else {
+                self.capsule.y >= anchor.bottom()
+            }
+        };
+        if self.card_slot.right < min_right
+            && min_right <= geometry.window.right().min(self.work_area.right())
+            && geometry.bounds.or(geometry.caret).is_some()
+            && geometry.visible_bounds.is_some_and(clears_anchor)
+        {
+            self.card_slot.right = min_right;
+            self.orb = None;
+        }
+        self.for_card()
+    }
+
     /// Omit the orb when its reserve alone would make a usable card too narrow.
     pub(crate) fn for_card(mut self) -> Self {
         let width = self.card_slot.right - self.card_slot.left;

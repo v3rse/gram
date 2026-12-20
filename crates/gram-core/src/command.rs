@@ -1208,7 +1208,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                     let flow = active.as_mut().expect("only active flows run jobs");
                     match result {
                         Ok(JobResult::FieldFound(field)) => {
-                            flow.job = locate_field(&self.platform, field).boxed();
+                            flow.job = locate_field(&self.platform, field, flow.trigger).boxed();
                         }
                         Ok(JobResult::FieldLocated {
                             field,
@@ -1216,7 +1216,6 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                             field_hidden,
                         }) if flow.trigger == Trigger::Review => {
                             flow.field_hidden = field_hidden;
-                            let placement = placement.map(SurfacePlacement::for_card);
                             flow.placement = placement;
                             flow.field = Some(field.clone());
                             let Some((placement, rect)) = placement
@@ -1980,12 +1979,18 @@ pub fn friendly_app_name(name: &str) -> String {
 async fn locate_field(
     platform: &impl PlatformAdapter,
     field: FieldId,
+    trigger: Trigger,
 ) -> Result<JobResult, SurfaceError> {
     let located = platform.locate_surface(&field).await.ok();
     // `visible_bounds` of `None` means the field is out of sight, with or without
     // bounds or a caret to anchor to.
     let field_hidden = located.is_some_and(|(geometry, _)| geometry.visible_bounds.is_none());
-    let placement = located.and_then(|(_, placement)| placement);
+    let placement = located.and_then(|(geometry, placement)| {
+        placement.map(|placement| match trigger {
+            Trigger::Review => placement.for_review(geometry),
+            _ => placement,
+        })
+    });
     Ok(JobResult::FieldLocated {
         field,
         placement,
