@@ -4,7 +4,10 @@ use std::{
 };
 
 use futures::{TryStreamExt, executor::block_on};
-use gram_core::{Correction, Corrector, engines::proofbird::Proofbird};
+use gram_core::{
+    Correction, CorrectionPipeline, Corrector, apply_corrections_to_text,
+    engines::proofbird::Proofbird,
+};
 
 #[test]
 #[ignore = "requires pinned Proofbird assets; see docs/correction-benchmark.md"]
@@ -31,6 +34,27 @@ fn proofbird_reports_independent_utf8_corrections_against_the_input() {
             Correction::new(have..have + 4, "has"),
         ]
     );
+}
+
+#[test]
+#[ignore = "requires pinned Proofbird assets; see docs/correction-benchmark.md"]
+fn fast_preserves_sentence_final_too_with_pinned_proofbird() {
+    let pipeline = CorrectionPipeline::proofbird_only(load(2));
+    for (input, expected) in [
+        ("They came too.", "They came too."),
+        ("I want too leave.", "I want to leave."),
+        ("I would like to.", "I would like to."),
+        ("It is too hot.", "It is too hot."),
+        ("They came, too.", "They came, too."),
+    ] {
+        let edits = block_on(pipeline.correct(input).try_collect()).unwrap();
+        let result = apply_corrections_to_text(input, edits).unwrap();
+        assert_eq!(
+            result.as_ref().map_or(input, |fix| fix.text.as_str()),
+            expected,
+            "{input}"
+        );
+    }
 }
 
 fn load(threads: usize) -> Proofbird {

@@ -1,4 +1,4 @@
-//! English checks for sentence boundaries and capitalization.
+//! English checks for sentence boundaries, capitalization and edits that can change meaning.
 
 use std::ops::Range;
 
@@ -73,6 +73,34 @@ pub(crate) fn keep_continuation_case(
     edit.replacement = first.to_lowercase().chain(chars).collect();
 }
 
+/// At a sentence ending, "too" can mean "also". Proofbird cannot establish that
+/// the writer meant a final "to" instead, so leave that word as written.
+pub(crate) fn changes_final_too(text: &str, original: &str, edit: &Correction) -> bool {
+    if !original.eq_ignore_ascii_case("too") || !edit.replacement.eq_ignore_ascii_case("to") {
+        return false;
+    }
+
+    let before = text[..edit.range.start].trim_end_matches(['\'', '’']);
+    if before.ends_with(|ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '-')) {
+        return false;
+    }
+
+    let after = text[edit.range.end..].trim_start_matches(CLOSING_MARKS);
+    if after.trim().is_empty() {
+        return true;
+    }
+    let tail = after.trim_start_matches(['.', '!', '?', '…']);
+    if tail.len() == after.len() {
+        return false;
+    }
+    let tail = tail.trim_start_matches(CLOSING_MARKS);
+    // An ellipsis followed by more text can be a pause before the next word.
+    tail.trim().is_empty()
+        || (!after.starts_with("..")
+            && !after.starts_with('…')
+            && tail.starts_with(char::is_whitespace))
+}
+
 /// Abbreviations that a capital letter often follows inside a sentence (`Dr. Mensah`).
 const ABBREVIATIONS: &[&str] = &[
     "approx", "apt", "ave", "capt", "cf", "co", "col", "corp", "dept", "dr", "eg", "est", "ext",
@@ -123,6 +151,32 @@ mod tests {
                 expected,
                 "{field}"
             );
+        }
+    }
+
+    #[test]
+    fn final_too_requires_a_whole_word_and_an_ending() {
+        for (marked, blocked) in [
+            ("They came |too|.", true),
+            ("They came |too|. We stayed.", true),
+            ("They came |too|  \n", true),
+            ("“They came |too|?” she asked.", true),
+            ("(They came |too|).", true),
+            ("They came |TOO|!", true),
+            ("They came |too|…", true),
+            ("I want |too| leave.", false),
+            ("I want |too|\nleave.", false),
+            ("I want |too|... leave.", false),
+            ("I want |too|… leave.", false),
+            ("I said “|too|” out loud.", false),
+            ("Visit |too|.example.", false),
+            ("A tat|too|.", false),
+        ] {
+            let (before, rest) = marked.split_once('|').unwrap();
+            let (word, after) = rest.split_once('|').unwrap();
+            let text = format!("{before}{word}{after}");
+            let edit = Correction::new(before.len()..before.len() + word.len(), "to");
+            assert_eq!(changes_final_too(&text, word, &edit), blocked, "{text}");
         }
     }
 }
