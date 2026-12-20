@@ -40,6 +40,7 @@ enum Call {
     SetSelectedTextRange,
     SetSelectedText,
     SetValueString,
+    PostEditorKey,
 }
 
 #[derive(Clone)]
@@ -129,7 +130,10 @@ impl RecordingBackend {
             .filter(|c| {
                 matches!(
                     c,
-                    Call::SetSelectedTextRange | Call::SetSelectedText | Call::SetValueString
+                    Call::SetSelectedTextRange
+                        | Call::SetSelectedText
+                        | Call::SetValueString
+                        | Call::PostEditorKey
                 )
             })
             .count()
@@ -138,6 +142,11 @@ impl RecordingBackend {
 
 impl AxBackend for RecordingBackend {
     type Element = u64;
+
+    fn post_editor_key(&self, _: i32, _: &u64, _: &[u16]) -> PlatformResult<()> {
+        self.0.lock().unwrap().calls.push(Call::PostEditorKey);
+        Err(PlatformError::Unsupported)
+    }
 
     fn is_trusted(&self) -> bool {
         self.0.lock().unwrap().trusted
@@ -597,12 +606,12 @@ fn secure_event_input_stops_at_core_password_guard_with_zero_ax_calls() {
 }
 
 #[test]
-fn editable_field_reads_utf16_selection_and_core_drops_protected_url_correction() {
+fn web_editor_reads_utf16_selection_and_core_drops_protected_url_correction() {
     let backend = RecordingBackend::new(RunningApp {
         pid: 802,
-        bundle_id: Some("com.apple.TextEdit".into()),
-        localized_name: Some("TextEdit".into()),
-        executable_name: Some("TextEdit".into()),
+        bundle_id: Some("com.google.Chrome".into()),
+        localized_name: Some("Google Chrome".into()),
+        executable_name: Some("Google Chrome".into()),
         regular: true,
     });
     let text = "😀 visit https://exmaple.com today";
@@ -610,13 +619,18 @@ fn editable_field_reads_utf16_selection_and_core_drops_protected_url_correction(
     let url_end = url_start + "https://exmaple.com".len();
     {
         let mut s = backend.0.lock().unwrap();
+        let mut web_area = s.nodes[&2].clone();
+        web_area.role = "AXWebArea";
+        web_area.subrole = None;
+        web_area.parent = Some(2);
+        s.nodes.insert(4, web_area);
         s.nodes.insert(
             3,
             Node {
                 pid: 802,
-                role: "AXTextField",
+                role: "AXTextArea",
                 subrole: None,
-                parent: Some(2),
+                parent: Some(4),
                 enabled: true,
                 settable: true,
                 value: text.into(),

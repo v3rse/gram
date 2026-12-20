@@ -153,18 +153,19 @@ or quit gram normally. See [Electron's Accessibility guide](https://www.electron
 When the app cannot measure a text range, gram tries the caret and then the
 editor's frame. If neither is available, gram uses the visible window.
 
-If a web editor supports range selection but cannot replace the selection
-through Accessibility, gram can send Unicode keyboard events to that app.
-In stable VS Code's web text areas, gram chooses this path before the first
-write because the Accessibility setter can report success without changing
-the text. The keyboard path refuses edits that cross or insert a line break
-and replacement text that contains tabs or other control characters. It uses no clipboard.
-gram checks the field, text and selection before each event and checks the
-result before sending another. See [macOS writes](macos-writes.md).
+gram uses Unicode keyboard events in editable fields inside an `AXWebArea`
+in recognized Chromium and Electron apps. Chrome and VS Code can report
+success for an Accessibility selected-text write without changing the text.
+gram selects the keyboard path before the first edit. It requires a readable
+selection and confirms that the editor accepted the requested range. It
+refuses edits that cross or insert a line break and replacement text that
+contains tabs or other control characters. It uses no clipboard. gram checks
+the field, text, and selection before and after each event.
+See [macOS writes](macos-writes.md).
 
 The macOS CI job runs live AppKit fixtures for guarded edits, geometry, and
 password-field checks. Portable fixtures cover web editor activation and
-restoration, bounds, and the keyboard fallback. The CI runner could not bring
+restoration, bounds, and guarded keyboard writes. The CI runner could not bring
 the disposable Chrome window to the foreground. The app matrix needs a
 maintainer check on a Mac.
 

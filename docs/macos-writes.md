@@ -11,8 +11,8 @@ write state machine lives in `crates/gram-macos/src/write.rs`, behind the portab
 
 | Strategy | When used | Accessibility calls |
 | --- | --- | --- |
-| Range replace (preferred) | Both `AXSelectedTextRange` and `AXSelectedText` are settable | Per edit, in ascending offset order: `AXUIElementSetAttributeValue(AXSelectedTextRange)` with a UTF-16 `CFRange`, then `AXUIElementSetAttributeValue(AXSelectedText)` with the replacement string |
-| Web editor keyboard write | A known Chromium or Electron web editor accepts `AXSelectedTextRange` and `AXSelectedText` is unavailable or explicitly unsupported, or the field is a web text area in stable VS Code | `CGEventKeyboardSetUnicodeString` and `CGEventPostToPid` with cleared modifiers. A deletion sends Backspace over the verified selection. |
+| Accessibility range replace | Outside the Chromium or Electron web editor path, when both `AXSelectedTextRange` and `AXSelectedText` are settable | Per edit, in ascending offset order: `AXUIElementSetAttributeValue(AXSelectedTextRange)` with a UTF-16 `CFRange`, then `AXUIElementSetAttributeValue(AXSelectedText)` with the replacement string |
+| Web editor keyboard write | A focused editable field in a recognized Chromium or Electron app has a same-process `AXWebArea` ancestor and accepts `AXSelectedTextRange` | `CGEventKeyboardSetUnicodeString` and `CGEventPostToPid` with cleared modifiers. A deletion sends Backspace over the verified selection. |
 | Whole-value fallback | Outside the Chromium or Electron web editor path, when the range write is unavailable before any text changed | One `AXUIElementSetAttributeValue(AXValue)` with the full updated text |
 
 Range replace edits one Correction at a time in ascending offset order so formatting,
@@ -28,12 +28,12 @@ The keyboard path requires a readable value and selection. It refuses to
 type line breaks, tabs or other control characters and to delete a line break.
 Each event carries up to 20 UTF-16 units. gram reads the value and selection
 before and after each event. If the editor shows a different state, gram stops.
-A partly typed Correction cannot count toward Undo. An ambiguous AX write
-stops the batch without sending keys.
+A partly typed Correction cannot count toward Undo. An unconfirmed write
+stops the batch.
 
-Stable VS Code can report success for `AXSelectedText` while the text stays the
-same. In its web text areas, gram picks the keyboard path before sending any
-edit. The selection, text, and focus checks still apply.
+Chrome and VS Code can report success for `AXSelectedText` while the text stays
+the same. gram picks the keyboard path for recognized web editors before any
+edit. If the editor does not accept the requested selection, gram stops.
 
 ## Guards and privacy invariants
 
@@ -50,21 +50,20 @@ Every write path runs the same fail-closed checks:
    `ReplaceGuard::Snapshot` is set) is re-read and compared against `expected` before any
    write. Undo uses `ReplaceGuard::TextOnly` so a moved caret or selection does not block
    Undo, while any text edit refuses Undo with `PlatformError::Changed`.
-4. **Re-verification between select and replace:** In range mode, after setting
-   `AXSelectedTextRange` and before writing `AXSelectedText`, gram re-verifies focus and
+4. **Re-verification between select and replace:** After setting
+   `AXSelectedTextRange` and before writing text or sending a key, gram re-verifies focus and
    secure-input state, confirms `AXValue` is still unchanged, and confirms
    `AXSelectedTextRange` actually landed on the requested UTF-16 `CFRange`. If focus moved,
    Secure Event Input activated, text changed, or selection jumped elsewhere, gram stops
-   before calling `AXSelectedText`.
+   before sending the edit.
 5. **Post-write confirmation:** After each write, gram re-verifies focus and secure-input
    state before reading `AXValue` back (so a sudden switch to a password field never reads
    from it), then checks that `AXValue` equals the expected post-edit text.
 6. **UTF-16 offsets & line breaks:** All `CFRange` offsets are converted through
    `crates/gram-macos/src/offsets.rs`, rejecting negative values, overflows, out-of-bounds
-   offsets, and split UTF-16 surrogate pairs. Single-line roles (`AXTextField`,
-   `AXSearchField`, `AXComboBox`) reject `\n` and `\r` in replacements; multiline
-   `AXTextArea` allows them. Embedded-object placeholders (`U+FFFC`) are never deleted,
-   replaced, or inserted.
+   offsets, and split UTF-16 surrogate pairs. Native multiline fields allow line breaks.
+   Single-line fields and the keyboard path refuse them. gram preserves embedded-object
+   placeholders (`U+FFFC`) outside edits and refuses any edit that touches one.
 7. **No clipboard:** The macOS clipboard (`NSPasteboard`) is never touched.
 
 ## What a write reports

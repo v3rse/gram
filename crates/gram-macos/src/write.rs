@@ -55,7 +55,9 @@ pub(crate) fn replace<B: AxBackend>(
     let initial_raw_range = read_selected_range(adapter.backend(), verified.element)?;
     // Re-verify immediately after reading so a mid-read focus or secure-input change
     // discards the read before making any write decision.
-    adapter.verify_writable(&target)?;
+    if adapter.verify_writable(&target)?.web_editor != verified.web_editor {
+        return Err(PlatformError::Changed);
+    }
 
     if current_text != request.expected.text {
         return Err(PlatformError::Changed);
@@ -108,34 +110,28 @@ pub(crate) fn replace<B: AxBackend>(
         false
     };
 
-    // VS Code's web text area can report AXSelectedText success without editing.
-    // Choose keys before any text write so an uncertain AX edit is never retried.
-    let use_ax_selected_text = selected_text_settable
-        && !(verified.web_editor && verified.multiline && target.app.id == "com.microsoft.vscode");
-
+    // Chromium and Electron can report AXSelectedText success without editing.
+    // Choose keys before any write, while preserving capability-query errors above.
     if verified.web_editor {
-        if !range_settable || initial_raw_range.is_none() {
+        if !range_settable || saved_range.is_none() {
             return Err(PlatformError::Unsupported);
         }
-        if !use_ax_selected_text {
-            for edit in request.edits {
-                let original = &request.expected.text[edit.range.clone()];
-                if original != edit.replacement {
-                    validate_key_edit(original, &edit.replacement)?;
-                }
+        for edit in request.edits {
+            let original = &request.expected.text[edit.range.clone()];
+            if original != edit.replacement {
+                validate_key_edit(original, &edit.replacement)?;
             }
         }
     }
 
-    if range_settable && (use_ax_selected_text || verified.web_editor) {
-        match replace_by_selected_text(
+    if range_settable && (selected_text_settable || verified.web_editor) {
+        match replace_by_range(
             adapter,
             &target,
             &verified,
             &request,
             initial_raw_range,
             saved_range.clone(),
-            use_ax_selected_text,
         ) {
             RangeAttempt::Done(outcome) => return outcome,
             RangeAttempt::FallbackToAxValue { selection_mutated } => {
@@ -187,7 +183,9 @@ fn check_web_state<B: AxBackend>(
 ) -> PlatformResult<()> {
     let deadline = Instant::now() + KEY_SETTLE;
     loop {
-        adapter.verify_writable(target)?;
+        if !adapter.verify_writable(target)?.web_editor {
+            return Err(PlatformError::Changed);
+        }
         let text = match adapter.backend().value_string(element) {
             AttrResult::Value(text) => text,
             AttrResult::Denied => return Err(PlatformError::AccessDenied),
@@ -195,7 +193,9 @@ fn check_web_state<B: AxBackend>(
         };
         let range =
             read_selected_range(adapter.backend(), element)?.ok_or(PlatformError::Changed)?;
-        adapter.verify_writable(target)?;
+        if !adapter.verify_writable(target)?.web_editor {
+            return Err(PlatformError::Changed);
+        }
         let state = (text.as_str(), range);
         if state == expected {
             return Ok(());
@@ -218,7 +218,6 @@ fn replace_by_key<B: AxBackend>(
     mut selection: Utf16Range,
     mut remaining: &str,
 ) -> Result<(), (PlatformError, bool)> {
-    validate_key_edit(&before[bytes.clone()], remaining).map_err(|error| (error, false))?;
     let mut posted = false;
     loop {
         let mut units = Vec::with_capacity(MAX_KEY_UNITS);
@@ -447,14 +446,13 @@ fn check_current_text<B: AxBackend>(
     Ok(())
 }
 
-fn replace_by_selected_text<B: AxBackend>(
+fn replace_by_range<B: AxBackend>(
     adapter: &MacAdapter<B>,
     target: &Target<B::Element>,
     verified: &VerifiedTarget<'_, B::Element>,
     request: &GuardedReplace<'_>,
     initial_raw_range: Option<Utf16Range>,
     mut saved_range: Option<Range<usize>>,
-    mut selected_text_settable: bool,
 ) -> RangeAttempt {
     let backend = adapter.backend();
     let mut window = request.expected.text.clone();
@@ -581,8 +579,7 @@ fn replace_by_selected_text<B: AxBackend>(
             length: 0,
         };
 
-        let mut use_keys = !selected_text_settable;
-        if selected_text_settable {
+        if !verified.web_editor {
             if let Err(error) = adapter.verify_writable(target) {
                 return RangeAttempt::Done(finish_definite_error(applied, wrote_any, error));
             }
@@ -618,9 +615,6 @@ fn replace_by_selected_text<B: AxBackend>(
 
             if actual != next_window {
                 match response {
-                    AttrResult::Missing if actual == window && verified.web_editor => {
-                        use_keys = true;
-                    }
                     AttrResult::Missing if actual == window && !wrote_any => {
                         return RangeAttempt::FallbackToAxValue {
                             selection_mutated: Some(target_range),
@@ -647,36 +641,25 @@ fn replace_by_selected_text<B: AxBackend>(
                     }
                 }
             }
-        }
-
-        if use_keys {
-            if let Err((error, posted)) = replace_by_key(
-                adapter,
-                target,
-                verified.element,
-                window.clone(),
-                start..end,
-                target_range,
-                &correction.replacement,
-            ) {
-                if posted {
-                    return RangeAttempt::Done(Ok(ReplaceOutcome::unconfirmed(applied, error)));
-                }
-                if error == PlatformError::Unsupported
-                    && !wrote_any
-                    && let Some(original) = initial_raw_range
-                {
-                    best_effort_restore_raw_selection(
-                        adapter,
-                        target,
-                        &window,
-                        target_range,
-                        original,
-                    );
-                }
-                return RangeAttempt::Done(finish_definite_error(applied, wrote_any, error));
+        } else if let Err((error, posted)) = replace_by_key(
+            adapter,
+            target,
+            verified.element,
+            window.clone(),
+            start..end,
+            target_range,
+            &correction.replacement,
+        ) {
+            if posted {
+                return RangeAttempt::Done(Ok(ReplaceOutcome::unconfirmed(applied, error)));
             }
-            selected_text_settable = false;
+            if error == PlatformError::Unsupported
+                && !wrote_any
+                && let Some(original) = initial_raw_range
+            {
+                best_effort_restore_raw_selection(adapter, target, &window, target_range, original);
+            }
+            return RangeAttempt::Done(finish_definite_error(applied, wrote_any, error));
         }
 
         web_selection = Some(end_caret);
@@ -2024,6 +2007,47 @@ mod tests {
     }
 
     #[test]
+    fn chromium_web_editors_use_keys_before_trying_ax_selected_text() {
+        for (role, value_settable) in [
+            ("AXTextArea", true),
+            ("AXTextArea", false),
+            ("AXTextField", true),
+        ] {
+            let backend = FakeBackend::web_editor("😀 teh fox");
+            {
+                let mut state = backend.state();
+                let field = state.nodes.get_mut(&3).unwrap();
+                field.role = role;
+                field.value_settable = value_settable;
+                field.selected_text_settable = AttrResult::Value(true);
+                state.fail_selected_text_at = Some((0, AttrResult::Value(()), false));
+            }
+            let adapter = MacAdapter::new(backend.clone());
+            let (field, snapshot) = focus_and_read(&adapter);
+            let edits = [Correction::new(word(&snapshot.text, "teh"), "thé")];
+
+            assert_eq!(
+                adapter.replace(GuardedReplace {
+                    field: &field,
+                    expected: &snapshot,
+                    guard: ReplaceGuard::Snapshot,
+                    edits: &edits,
+                }),
+                Ok(ReplaceOutcome::complete(1)),
+                "{role}, value settable: {value_settable}"
+            );
+            assert_eq!(backend.text(), "😀 thé fox");
+            assert_eq!(backend.state().key_events, 1);
+            assert!(
+                backend
+                    .write_calls()
+                    .iter()
+                    .all(|call| matches!(call, Call::SetSelectedTextRange(_)))
+            );
+        }
+    }
+
+    #[test]
     fn vscode_web_text_area_uses_keys_before_trying_ax_selected_text() {
         let backend = FakeBackend::vscode_editor("😀 teh fox");
         let adapter = MacAdapter::new(backend.clone());
@@ -2053,10 +2077,10 @@ mod tests {
     #[test]
     fn other_controls_still_use_ax_selected_text_when_available() {
         for (bundle, role, in_web_area) in [
-            ("com.google.Chrome", "AXTextArea", true),
-            ("com.microsoft.VSCode", "AXTextField", true),
+            ("com.google.Chrome", "AXTextField", false),
             ("com.microsoft.VSCode", "AXTextArea", false),
-            ("com.microsoft.VSCodeInsiders", "AXTextArea", true),
+            ("com.apple.TextEdit", "AXTextArea", false),
+            ("com.apple.Safari", "AXTextArea", true),
         ] {
             let backend = FakeBackend::web_editor("teh fox");
             {
@@ -2127,7 +2151,61 @@ mod tests {
     }
 
     #[test]
-    fn web_fallback_refuses_line_breaks_before_writing() {
+    fn web_keyboard_refuses_untrusted_selection_or_capability_errors() {
+        let valid = AttrResult::Value(Utf16Range {
+            location: 0,
+            length: 0,
+        });
+        let split_surrogate = AttrResult::Value(Utf16Range {
+            location: 1,
+            length: 0,
+        });
+        for (selection, selected_text_settable, error) in [
+            (
+                AttrResult::Missing,
+                AttrResult::Value(true),
+                PlatformError::Unsupported,
+            ),
+            (
+                split_surrogate,
+                AttrResult::Value(true),
+                PlatformError::Unsupported,
+            ),
+            (
+                valid.clone(),
+                AttrResult::Denied,
+                PlatformError::AccessDenied,
+            ),
+            (valid, AttrResult::Error, PlatformError::Unavailable),
+        ] {
+            let backend = FakeBackend::web_editor("😀 teh fox");
+            let adapter = MacAdapter::new(backend.clone());
+            let (field, snapshot) = focus_and_read(&adapter);
+            {
+                let mut state = backend.state();
+                let node = state.nodes.get_mut(&3).unwrap();
+                node.selection = selection;
+                node.selected_text_settable = selected_text_settable;
+            }
+            let edits = [Correction::new(word(&snapshot.text, "teh"), "the")];
+
+            assert_eq!(
+                adapter.replace(GuardedReplace {
+                    field: &field,
+                    expected: &snapshot,
+                    guard: ReplaceGuard::TextOnly,
+                    edits: &edits,
+                }),
+                Err(error),
+            );
+            assert!(backend.write_calls().is_empty());
+            assert_eq!(backend.state().key_events, 0);
+            assert_eq!(backend.text(), snapshot.text);
+        }
+    }
+
+    #[test]
+    fn web_keyboard_refuses_line_breaks_before_writing() {
         for backend in [
             FakeBackend::web_editor("teh fox"),
             FakeBackend::vscode_editor("teh fox"),
@@ -2153,10 +2231,11 @@ mod tests {
     }
 
     #[test]
-    fn web_fallback_checks_each_chunk_and_stops_on_focus_or_text_change() {
+    fn web_keyboard_stops_when_focus_text_or_web_ancestry_changes() {
         for hook in [
             (|s: &mut FakeState| s.focused = AttrResult::Value(2)) as fn(&mut FakeState),
             |s| s.nodes.get_mut(&3).unwrap().value = AttrResult::Value("user typed".into()),
+            |s| s.nodes.get_mut(&3).unwrap().parent = Some(2),
         ] {
             let backend = FakeBackend::web_editor("teh fox");
             let adapter = MacAdapter::new(backend.clone());
@@ -2177,7 +2256,7 @@ mod tests {
     }
 
     #[test]
-    fn web_fallback_applies_unicode_and_deletion_without_overwriting_the_field() {
+    fn web_keyboard_applies_unicode_and_deletion_without_overwriting_the_field() {
         let backend = FakeBackend::web_editor("😀 teh fox");
         let adapter = MacAdapter::new(backend.clone());
         let (field, snapshot) = focus_and_read(&adapter);
