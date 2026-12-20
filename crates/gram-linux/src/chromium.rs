@@ -478,12 +478,20 @@ impl SnapshotGuard<'_> {
         let mut wait = Settle::until(deadline);
         let mut pending_revision = None;
         while wait.look_again().await {
-            let revision = field.write_revision(request.token).await?;
+            let mut revision = field.write_revision(request.token).await?;
             // The add-on needs new surrounding text before it can commit. Keep checking
             // focus, but only read the exact range when we can try the write.
             if revision < request.min_revision || pending_revision == Some(revision) {
                 field.verify_focus().await?;
-                continue;
+                if wait.looks > 1 {
+                    continue;
+                }
+                // The initial selection update can arrive during the focus check.
+                // Check once more before the first pause, then use the usual polling.
+                revision = field.write_revision(request.token).await?;
+                if revision < request.min_revision {
+                    continue;
+                }
             }
             // The selection gram just set can show in only part of the field at first.
             let Some(state) = self
@@ -1581,6 +1589,47 @@ mod tests {
         let state = fake.state.lock().unwrap();
         assert_eq!(state.reads_after_commit, 1);
         assert_eq!(state.requested, None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_revision_that_advances_during_the_first_focus_check_can_commit_without_a_pause() {
+        let fake = Fake::new("teh dog", 3);
+        {
+            let mut state = fake.state.lock().unwrap();
+            state.selection = Some(1..3);
+            state.surrounding_delay = 1;
+        }
+        let guard = SnapshotGuard {
+            start: 0,
+            truncated: false,
+            guard: ReplaceGuard::Snapshot,
+            selection: None,
+        };
+        let picked = FieldPosition {
+            count: 7,
+            caret: 3,
+            selection: Some(1..3),
+        };
+        let request = CommitRequest {
+            token: 1,
+            min_revision: 3,
+            count: 7,
+            start: 0,
+            range: 1..3,
+            expected: "teh dog",
+            replacement: "he",
+        };
+        let start = Instant::now();
+        let mut in_doubt = false;
+        guard
+            .commit(&fake, &picked, &picked, &request, &mut in_doubt)
+            .await
+            .unwrap();
+
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        assert!(in_doubt);
+        assert_eq!(fake.text(), "the dog");
+        assert_eq!(fake.state.lock().unwrap().position_reads, 1);
     }
 
     #[tokio::test(start_paused = true)]
