@@ -117,6 +117,30 @@ fn proofbird_followup_cannot_change_final_too_after_spelling() {
 }
 
 #[test]
+fn proofbird_followup_keeps_the_context_before_a_title() {
+    struct FollowupGrammar;
+
+    impl Corrector for FollowupGrammar {
+        fn correct<'a>(&'a self, text: &'a str) -> gram_core::CorrectionStream<'a> {
+            let edit = (text == "Did Dr. Wren sent the forms?").then(|| {
+                let start = text.find("sent").unwrap();
+                Correction::new(start..start + 4, "send")
+            });
+            Box::pin(futures::stream::iter(edit.map(Ok)))
+        }
+    }
+
+    let text = "Did Dr. Wren sent teh forms? Please wait.";
+    let start = text.find("teh").unwrap();
+    let spelling = Correction::new(start..start + 3, "the");
+    let pipeline = CorrectionPipeline::new(FollowupGrammar, FakeCorrector::new([spelling.clone()]));
+    let edits: Vec<_> = block_on(pipeline.correct(text).try_collect()).unwrap();
+
+    let start = text.find("sent").unwrap();
+    assert_eq!(edits, [spelling, Correction::new(start..start + 4, "send")]);
+}
+
+#[test]
 fn adjacent_corrections_from_proofbird_remain_separate() {
     let grammar = FakeCorrector::new(vec![
         Correction::new(0..1, "an"),

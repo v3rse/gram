@@ -1,11 +1,15 @@
 //! English checks for sentence boundaries, capitalization and edits that can change meaning.
 
-use std::ops::Range;
+use std::{ops::Range, sync::LazyLock};
+
+use regex::Regex;
 
 use crate::{
     Correction, PassageStart,
     text::{TOKEN, WORD},
 };
+
+static WHITESPACE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").unwrap());
 
 const OPENING_MARKS: &[char] = &['"', '\'', '“', '‘', '(', '['];
 const CLOSING_MARKS: &[char] = &['"', '\'', '”', '’', ')', ']', '*', '_'];
@@ -144,9 +148,55 @@ pub(crate) fn is_abbreviation(word: &str, after: &str) -> bool {
             && after.starts_with(|c: char| c.is_ascii_digit()))
 }
 
+/// Sentence ranges shared by Proofbird and the spelling follow-up.
+pub(crate) fn fast_sentences(text: &str) -> Vec<Range<usize>> {
+    let mut ranges = Vec::new();
+    let mut start = 0;
+    for gap in WHITESPACE.find_iter(text) {
+        let prefix = &text[start..gap.start()];
+        let following = &text[gap.end()..];
+        let before = prefix.as_bytes().last();
+        let after = following.as_bytes().first();
+        let abbreviation = before == Some(&b'.')
+            && after.is_some()
+            && prefix
+                .split_whitespace()
+                .next_back()
+                .is_some_and(|word| is_abbreviation(word, following));
+        let sentence_break = matches!(before, Some(b'.' | b'!' | b'?'))
+            && after.is_none_or(u8::is_ascii_uppercase)
+            && !abbreviation;
+        if sentence_break || gap.as_str().contains(['\n', '\r']) {
+            ranges.push(start..gap.start());
+            start = gap.end();
+        }
+    }
+    ranges.push(start..text.len());
+    ranges
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fast_sentences_keep_titles_and_initials_with_their_names() {
+        let text =
+            "Did Dr. J. Wren send it? The meeting ended at 9 a.m. We left.\r\nDr. Finch stayed.";
+        let parts: Vec<_> = fast_sentences(text)
+            .into_iter()
+            .map(|range| &text[range])
+            .collect();
+        assert_eq!(
+            parts,
+            [
+                "Did Dr. J. Wren send it?",
+                "The meeting ended at 9 a.m.",
+                "We left.",
+                "Dr. Finch stayed.",
+            ]
+        );
+    }
 
     #[test]
     fn selection_position_uses_the_field_prefix_and_leading_marks() {
