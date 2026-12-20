@@ -13,7 +13,7 @@ use regex::Regex;
 use crate::protected::ProtectedText;
 use crate::{
     Correction, CorrectionError, CorrectionRequest, CorrectionStream, Corrector, PassageStart,
-    english::{initial_word, keep_continuation_case},
+    english::{changes_final_too, initial_word, keep_continuation_case},
     logline::Flow,
 };
 
@@ -222,6 +222,7 @@ impl Stream for PipelineStream<'_> {
                         );
                         if original == edit.replacement
                             || this.protected.touches(&edit.range)
+                            || changes_final_too(this.text, original, &edit)
                             || this.accepted.iter().any(|(earlier, range)| {
                                 conflicts(range, &edit.range, *earlier != 0)
                             })
@@ -387,6 +388,7 @@ impl Stream for PipelineStream<'_> {
                             );
                             if original == edit.replacement
                                 || this.protected.touches(&edit.range)
+                                || changes_final_too(this.text, original, &edit)
                                 || this.accepted.iter().any(|(earlier, range)| {
                                     conflicts(range, &edit.range, *earlier != 2)
                                 })

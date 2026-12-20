@@ -91,6 +91,26 @@ fn guarded_proposals_do_not_reserve_their_ranges() {
 }
 
 #[test]
+fn proofbird_followup_cannot_change_final_too_after_spelling() {
+    struct FollowupGrammar;
+
+    impl Corrector for FollowupGrammar {
+        fn correct<'a>(&'a self, text: &'a str) -> gram_core::CorrectionStream<'a> {
+            let edit = text.contains("guests").then(|| {
+                let start = text.find("too").unwrap();
+                Correction::new(start..start + 3, "to")
+            });
+            Box::pin(futures::stream::iter(edit.map(Ok)))
+        }
+    }
+
+    let typo = Correction::new(4..9, "guests");
+    let pipeline = CorrectionPipeline::new(FollowupGrammar, FakeCorrector::new([typo.clone()]));
+    let edits: Vec<_> = block_on(pipeline.correct("The guets came too.").try_collect()).unwrap();
+    assert_eq!(edits, [typo]);
+}
+
+#[test]
 fn adjacent_corrections_from_proofbird_remain_separate() {
     let grammar = FakeCorrector::new(vec![
         Correction::new(0..1, "an"),
