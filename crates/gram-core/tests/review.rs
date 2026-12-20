@@ -1020,6 +1020,77 @@ fn narrow_card_opens_without_orb_through_command() {
 }
 
 #[test]
+fn review_opens_by_a_thin_anchor_near_the_left_edge() {
+    let display = rect(0.0, 25.0, 1680.0, 1000.0);
+    for (x, has_bounds) in [(627.0, true), (627.0, false), (114.0, true), (114.0, false)] {
+        let line = rect(x, 150.0, 1.0, 18.0);
+        let mut f = field(TEXT);
+        f.geometry = Some(FieldGeometry {
+            bounds: has_bounds.then_some(line),
+            visible_bounds: Some(line),
+            caret: (!has_bounds).then_some(line),
+            window: display,
+            work_area: display,
+        });
+        session(f, three(), |ctl| {
+            ctl.trigger(Trigger::Review);
+            let card = ctl.card();
+            assert!(card.rect.width >= 188.0);
+            assert_eq!(card.rect.intersection(display), Some(card.rect));
+            assert!(card.rect.y >= line.bottom());
+            if x == 627.0 {
+                assert_eq!(card.rect.width, 380.0);
+            }
+            ctl.draw();
+            ctl.click(ReviewAction::Skip);
+            assert_eq!(ctl.card().index, 1);
+            assert_eq!(ctl.adapter.replace_count(), 0);
+            ctl.draw();
+            ctl.click(ReviewAction::Accept);
+            assert_eq!(ctl.adapter.replace_count(), 1);
+            assert_eq!(ctl.text(), "teh dog is running and the cat sleeep");
+        });
+    }
+}
+
+#[test]
+fn review_fits_an_offset_work_area_and_keeps_keys_when_it_cannot_fit() {
+    let window = rect(-250.0, -180.0, 250.0, 600.0);
+    let line = rect(-216.0, 360.0, 1.0, 18.0);
+    for (width, bounds, fits) in [
+        (188.0, line, true),
+        (187.0, line, false),
+        (188.0, rect(-216.0, window.y, 1.0, window.height), false),
+    ] {
+        let work_area = ScreenRect { width, ..window };
+        let mut f = field(TEXT);
+        f.geometry = Some(FieldGeometry {
+            bounds: Some(bounds),
+            visible_bounds: Some(bounds),
+            caret: None,
+            window,
+            work_area,
+        });
+        session(f, three(), |ctl| {
+            ctl.trigger(Trigger::Review);
+            if fits {
+                let card = ctl.card();
+                assert_eq!(card.rect.width, width);
+                assert_eq!(card.rect.intersection(work_area), Some(card.rect));
+                assert!(card.rect.bottom() <= line.y);
+            } else {
+                assert_eq!(
+                    ctl.last().label().as_deref(),
+                    Some("No room for the Review card")
+                );
+                assert!(ctl.adapter.key_lease().is_none());
+            }
+            assert_eq!(ctl.adapter.replace_count(), 0);
+        });
+    }
+}
+
+#[test]
 fn a_field_with_no_room_for_the_card_gets_a_notice_and_keeps_its_keys() {
     let mut cramped = field(TEXT);
     let tight = rect(0.0, 0.0, 400.0, 70.0);
