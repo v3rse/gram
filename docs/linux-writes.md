@@ -98,6 +98,13 @@ The private Chromium check verifies Fix and Undo with a caret or a selection
 inside a paragraph beside a list. It also checks that selecting only the break
 between paragraphs sends no edit.
 
+After gram moves the selection, the add-on needs a new revision of the
+surrounding text. If the first read still shows the old revision, gram checks
+focus and reads the revision once more before pausing. The new revision can
+arrive during that focus check. If it is still pending, gram waits between
+further reads. Gram still checks the exact text and selection before the
+add-on sends the edit.
+
 Chromium reports a selection's offsets wrongly after a character outside the
 Basic Multilingual Plane, such as an emoji. `chromium_field::selection` corrects
 them from a fresh read of the text before the reported selection end. That
