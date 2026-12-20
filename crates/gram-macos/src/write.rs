@@ -108,11 +108,16 @@ pub(crate) fn replace<B: AxBackend>(
         false
     };
 
+    // VS Code's web text area can report AXSelectedText success without editing.
+    // Choose keys before any text write so an uncertain AX edit is never retried.
+    let use_ax_selected_text = selected_text_settable
+        && !(verified.web_editor && verified.multiline && target.app.id == "com.microsoft.vscode");
+
     if verified.web_editor {
         if !range_settable || initial_raw_range.is_none() {
             return Err(PlatformError::Unsupported);
         }
-        if !selected_text_settable {
+        if !use_ax_selected_text {
             for edit in request.edits {
                 let original = &request.expected.text[edit.range.clone()];
                 if original != edit.replacement {
@@ -122,7 +127,7 @@ pub(crate) fn replace<B: AxBackend>(
         }
     }
 
-    if range_settable && (selected_text_settable || verified.web_editor) {
+    if range_settable && (use_ax_selected_text || verified.web_editor) {
         match replace_by_selected_text(
             adapter,
             &target,
@@ -130,7 +135,7 @@ pub(crate) fn replace<B: AxBackend>(
             &request,
             initial_raw_range,
             saved_range.clone(),
-            selected_text_settable,
+            use_ax_selected_text,
         ) {
             RangeAttempt::Done(outcome) => return outcome,
             RangeAttempt::FallbackToAxValue { selection_mutated } => {
@@ -1016,6 +1021,16 @@ mod tests {
                 let field = state.nodes.get_mut(&3).unwrap();
                 field.parent = Some(4);
                 field.selected_text_settable = AttrResult::Value(false);
+            }
+            backend
+        }
+
+        fn vscode_editor(text: &str) -> Self {
+            let backend = Self::web_editor(text);
+            {
+                let mut state = backend.state();
+                state.frontmost.as_mut().unwrap().bundle_id = Some("com.microsoft.VSCode".into());
+                state.nodes.get_mut(&3).unwrap().selected_text_settable = AttrResult::Value(true);
             }
             backend
         }
@@ -2009,12 +2024,55 @@ mod tests {
     }
 
     #[test]
-    fn web_fallback_refuses_line_breaks_before_writing() {
-        for replacement in ["a\nb", "a\rb", "a\t b", "a\u{2028}b", "a\u{2029}b"] {
+    fn vscode_web_text_area_uses_keys_before_trying_ax_selected_text() {
+        let backend = FakeBackend::vscode_editor("😀 teh fox");
+        let adapter = MacAdapter::new(backend.clone());
+        let (field, snapshot) = focus_and_read(&adapter);
+        backend.state().fail_selected_text_at = Some((0, AttrResult::Value(()), false));
+        let edits = [Correction::new(word(&snapshot.text, "teh"), "thé")];
+
+        assert_eq!(
+            adapter.replace(GuardedReplace {
+                field: &field,
+                expected: &snapshot,
+                guard: ReplaceGuard::Snapshot,
+                edits: &edits,
+            }),
+            Ok(ReplaceOutcome::complete(1))
+        );
+        assert_eq!(backend.text(), "😀 thé fox");
+        assert_eq!(backend.state().key_events, 1);
+        assert!(
+            backend
+                .write_calls()
+                .iter()
+                .all(|call| matches!(call, Call::SetSelectedTextRange(_)))
+        );
+    }
+
+    #[test]
+    fn other_controls_still_use_ax_selected_text_when_available() {
+        for (bundle, role, in_web_area) in [
+            ("com.google.Chrome", "AXTextArea", true),
+            ("com.microsoft.VSCode", "AXTextField", true),
+            ("com.microsoft.VSCode", "AXTextArea", false),
+            ("com.microsoft.VSCodeInsiders", "AXTextArea", true),
+        ] {
             let backend = FakeBackend::web_editor("teh fox");
+            {
+                let mut state = backend.state();
+                state.frontmost.as_mut().unwrap().bundle_id = Some(bundle.into());
+                let field = state.nodes.get_mut(&3).unwrap();
+                field.role = role;
+                if !in_web_area {
+                    field.parent = Some(2);
+                }
+                field.selected_text_settable = AttrResult::Value(true);
+            }
             let adapter = MacAdapter::new(backend.clone());
             let (field, snapshot) = focus_and_read(&adapter);
-            let edits = [Correction::new(0..3, replacement)];
+            let edits = [Correction::new(0..3, "the")];
+
             assert_eq!(
                 adapter.replace(GuardedReplace {
                     field: &field,
@@ -2022,10 +2080,75 @@ mod tests {
                     guard: ReplaceGuard::Snapshot,
                     edits: &edits,
                 }),
-                Err(PlatformError::Unsupported)
+                Ok(ReplaceOutcome::complete(1))
             );
+            assert_eq!(backend.text(), "the fox");
+            assert_eq!(backend.state().selected_text_calls, 1);
+            assert_eq!(backend.state().key_events, 0);
+        }
+    }
+
+    #[test]
+    fn vscode_unconfirmed_key_stops_before_the_next_correction() {
+        let backend = FakeBackend::vscode_editor("😀 teh fox");
+        let adapter = MacAdapter::new(backend.clone());
+        let (field, snapshot) = focus_and_read(&adapter);
+        backend.state().on_after_key = Some(|state| {
+            let node = state.nodes.get_mut(&3).unwrap();
+            node.value = AttrResult::Value("😀 teh fox".into());
+            node.selection = AttrResult::Value(Utf16Range {
+                location: 3,
+                length: 3,
+            });
+        });
+        let edits = [
+            Correction::new(word(&snapshot.text, "teh"), "the"),
+            Correction::new(word(&snapshot.text, "fox"), "dog"),
+        ];
+
+        assert_eq!(
+            adapter.replace(GuardedReplace {
+                field: &field,
+                expected: &snapshot,
+                guard: ReplaceGuard::Snapshot,
+                edits: &edits,
+            }),
+            Ok(ReplaceOutcome::unconfirmed(0, PlatformError::Changed))
+        );
+        assert_eq!(backend.text(), snapshot.text);
+        assert_eq!(backend.state().key_events, 1);
+        assert_eq!(
+            backend.write_calls(),
+            vec![Call::SetSelectedTextRange(Utf16Range {
+                location: 3,
+                length: 3,
+            })]
+        );
+    }
+
+    #[test]
+    fn web_fallback_refuses_line_breaks_before_writing() {
+        for backend in [
+            FakeBackend::web_editor("teh fox"),
+            FakeBackend::vscode_editor("teh fox"),
+        ] {
+            let adapter = MacAdapter::new(backend.clone());
+            let (field, snapshot) = focus_and_read(&adapter);
+            for replacement in ["a\nb", "a\rb", "a\t b", "a\u{2028}b", "a\u{2029}b"] {
+                let edits = [Correction::new(0..3, replacement)];
+                assert_eq!(
+                    adapter.replace(GuardedReplace {
+                        field: &field,
+                        expected: &snapshot,
+                        guard: ReplaceGuard::Snapshot,
+                        edits: &edits,
+                    }),
+                    Err(PlatformError::Unsupported)
+                );
+            }
             assert!(backend.write_calls().is_empty());
-            assert_eq!(backend.text(), "teh fox");
+            assert_eq!(backend.state().key_events, 0);
+            assert_eq!(backend.text(), snapshot.text);
         }
     }
 

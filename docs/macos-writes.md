@@ -12,7 +12,7 @@ write state machine lives in `crates/gram-macos/src/write.rs`, behind the portab
 | Strategy | When used | Accessibility calls |
 | --- | --- | --- |
 | Range replace (preferred) | Both `AXSelectedTextRange` and `AXSelectedText` are settable | Per edit, in ascending offset order: `AXUIElementSetAttributeValue(AXSelectedTextRange)` with a UTF-16 `CFRange`, then `AXUIElementSetAttributeValue(AXSelectedText)` with the replacement string |
-| Web editor keyboard fallback | A known Chromium or Electron web editor accepts `AXSelectedTextRange` and `AXSelectedText` is unavailable or explicitly unsupported | `CGEventKeyboardSetUnicodeString` and `CGEventPostToPid` with cleared modifiers. A deletion sends Backspace over the verified selection. |
+| Web editor keyboard write | A known Chromium or Electron web editor accepts `AXSelectedTextRange` and `AXSelectedText` is unavailable or explicitly unsupported, or the field is a web text area in stable VS Code | `CGEventKeyboardSetUnicodeString` and `CGEventPostToPid` with cleared modifiers. A deletion sends Backspace over the verified selection. |
 | Whole-value fallback | Outside the Chromium or Electron web editor path, when the range write is unavailable before any text changed | One `AXUIElementSetAttributeValue(AXValue)` with the full updated text |
 
 Range replace edits one Correction at a time in ascending offset order so formatting,
@@ -24,12 +24,16 @@ when the field contains no `U+FFFC` embedded-object placeholder. Once the first 
 batch has been written in range mode, a later refusal stops the batch with partial-apply
 rather than switching to whole-value `AXValue`.
 
-The keyboard fallback requires a readable value and selection. It refuses to
+The keyboard path requires a readable value and selection. It refuses to
 type line breaks, tabs or other control characters and to delete a line break.
 Each event carries up to 20 UTF-16 units. gram reads the value and selection
 before and after each event. If the editor shows a different state, gram stops.
 A partly typed Correction cannot count toward Undo. An ambiguous AX write
 stops the batch without sending keys.
+
+Stable VS Code can report success for `AXSelectedText` while the text stays the
+same. In its web text areas, gram picks the keyboard path before sending any
+edit. The selection, text, and focus checks still apply.
 
 ## Guards and privacy invariants
 

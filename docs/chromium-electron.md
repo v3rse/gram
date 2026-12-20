@@ -155,8 +155,10 @@ editor's frame. If neither is available, gram uses the visible window.
 
 If a web editor supports range selection but cannot replace the selection
 through Accessibility, gram can send Unicode keyboard events to that app.
-The fallback refuses edits that cross or insert a line break and replacement
-text that contains tabs or other control characters. It uses no clipboard.
+In stable VS Code's web text areas, gram chooses this path before the first
+write because the Accessibility setter can report success without changing
+the text. The keyboard path refuses edits that cross or insert a line break
+and replacement text that contains tabs or other control characters. It uses no clipboard.
 gram checks the field, text and selection before each event and checks the
 result before sending another. See [macOS writes](macos-writes.md).
 
