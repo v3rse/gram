@@ -445,28 +445,33 @@ fn undo_leaves_the_text_around_the_accepted_span_alone() {
 
 #[test]
 fn fast_review_preserves_final_too_and_undoes_the_spelling_fix() {
-    let input = "They came too. Visit https://example.com and bring teh map.";
-    let link = input.find("example").unwrap();
-    let typo = input.find("teh").unwrap();
-    let pipeline = CorrectionPipeline::proofbird_only(FakeCorrector::new([
-        Correction::new(10..13, "to"),
-        Correction::new(link..link + "example".len(), "sample"),
-        Correction::new(typo..typo + 3, "the"),
-    ]));
-    session_with_corrector(FakePlatformAdapter::new(field(input)), pipeline, |ctl| {
-        ctl.trigger(Trigger::Review);
-        let card = ctl.card();
-        assert_eq!((card.index, card.total), (0, 1));
-        assert_eq!((card.from.as_str(), card.to.as_str()), ("teh", "the"));
-        assert_eq!(ctl.text(), input);
-        ctl.press(CaughtKey::Enter);
-        assert_eq!(
-            ctl.text(),
-            "They came too. Visit https://example.com and bring the map."
+    for ending in [".", "[1].", ".[1]"] {
+        let input = format!("They came too{ending} Visit https://example.com and bring teh map.");
+        let link = input.find("example").unwrap();
+        let typo = input.find("teh").unwrap();
+        let mut grammar = vec![
+            Correction::new(10..13, "to"),
+            Correction::new(link..link + "example".len(), "sample"),
+        ];
+        if let Some(number) = input.find('1') {
+            grammar.push(Correction::new(number..number + 1, "2"));
+        }
+        let pipeline = CorrectionPipeline::new(
+            FakeCorrector::new(grammar),
+            FakeCorrector::new([Correction::new(typo..typo + 3, "the")]),
         );
-        ctl.press(CaughtKey::Undo);
-        assert_eq!(ctl.text(), input);
-    });
+        session_with_corrector(FakePlatformAdapter::new(field(&input)), pipeline, |ctl| {
+            ctl.trigger(Trigger::Review);
+            let card = ctl.card();
+            assert_eq!((card.index, card.total), (0, 1), "{input}");
+            assert_eq!((card.from.as_str(), card.to.as_str()), ("teh", "the"));
+            assert_eq!(ctl.text(), input);
+            ctl.press(CaughtKey::Enter);
+            assert_eq!(ctl.text(), input.replace("teh", "the"));
+            ctl.press(CaughtKey::Undo);
+            assert_eq!(ctl.text(), input);
+        });
+    }
 }
 
 #[test]

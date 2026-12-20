@@ -166,6 +166,26 @@ fn composed_stack_meets_the_corpus_floor_and_latency_budget() {
     );
 }
 
+#[test]
+#[ignore = "requires pinned Proofbird assets; see docs/correction-benchmark.md"]
+fn fast_preserves_final_too_beside_numbered_citations() {
+    let pipeline = CorrectionPipeline::new(load(2), SpellingCorrector::new())
+        .with_lexical_capitals(gram_spelling::has_lexical_capital);
+    for (input, expected) in [
+        ("We agree too[1].", "We agree too[1]."),
+        ("We agree too.[1]", "We agree too.[1]"),
+        ("They came too[1].", "They came too[1]."),
+        ("I need too go.[1]", "I need to go.[1]"),
+        ("They came, too!", "They came, too!"),
+        (
+            "They came too.[1] Bring teh map.",
+            "They came too.[1] Bring the map.",
+        ),
+    ] {
+        assert_eq!(check(&pipeline, input).0, expected, "{input}");
+    }
+}
+
 fn load(threads: usize) -> Proofbird {
     let model =
         PathBuf::from(std::env::var_os("GRAM_PROOFBIRD_DIR").expect("prepare Proofbird assets"));

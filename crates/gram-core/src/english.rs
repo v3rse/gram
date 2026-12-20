@@ -85,7 +85,7 @@ pub(crate) fn changes_final_too(text: &str, original: &str, edit: &Correction) -
         return false;
     }
 
-    let after = text[edit.range.end..].trim_start_matches(CLOSING_MARKS);
+    let after = skip_closing_marks_and_citation(&text[edit.range.end..]);
     if after.trim().is_empty() {
         return true;
     }
@@ -93,12 +93,27 @@ pub(crate) fn changes_final_too(text: &str, original: &str, edit: &Correction) -
     if tail.len() == after.len() {
         return false;
     }
-    let tail = tail.trim_start_matches(CLOSING_MARKS);
+    let tail = skip_closing_marks_and_citation(tail);
     // An ellipsis followed by more text can be a pause before the next word.
     tail.trim().is_empty()
         || (!after.starts_with("..")
             && !after.starts_with('…')
             && tail.starts_with(char::is_whitespace))
+}
+
+// Skip a directly attached citation such as [12] when checking an English ending.
+fn skip_closing_marks_and_citation(text: &str) -> &str {
+    let text = text.trim_start_matches(CLOSING_MARKS);
+    let Some(citation) = text.strip_prefix('[') else {
+        return text;
+    };
+    let close = citation.trim_start_matches(|ch: char| ch.is_ascii_digit());
+    if close.len() == citation.len() {
+        return text;
+    }
+    close
+        .strip_prefix(']')
+        .map_or(text, |tail| tail.trim_start_matches(CLOSING_MARKS))
 }
 
 /// Abbreviations that a capital letter often follows inside a sentence (`Dr. Mensah`).
@@ -159,12 +174,21 @@ mod tests {
         for (marked, blocked) in [
             ("They came |too|.", true),
             ("They came |too|. We stayed.", true),
+            ("They came |too|[12]", true),
+            ("They came |too|[12]. We stayed.", true),
+            ("“They came |too|?”[12] We stayed.", true),
+            ("They came |too|.[12] We stayed.", true),
             ("They came |too|  \n", true),
             ("“They came |too|?” she asked.", true),
             ("(They came |too|).", true),
             ("They came |TOO|!", true),
             ("They came |too|…", true),
             ("I want |too| leave.", false),
+            ("I want |too|[12] leave.", false),
+            ("I want |too|.[draft] leave.", false),
+            ("I want |too|.[] leave.", false),
+            ("I want |too|.[1]leave.", false),
+            ("I want |too|…[12] leave.", false),
             ("I want |too|\nleave.", false),
             ("I want |too|... leave.", false),
             ("I want |too|… leave.", false),

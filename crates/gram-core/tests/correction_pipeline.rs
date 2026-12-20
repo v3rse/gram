@@ -104,10 +104,16 @@ fn proofbird_followup_cannot_change_final_too_after_spelling() {
         }
     }
 
-    let typo = Correction::new(4..9, "guests");
-    let pipeline = CorrectionPipeline::new(FollowupGrammar, FakeCorrector::new([typo.clone()]));
-    let edits: Vec<_> = block_on(pipeline.correct("The guets came too.").try_collect()).unwrap();
-    assert_eq!(edits, [typo]);
+    for input in [
+        "The guets came too.",
+        "The guets came too[1].",
+        "The guets came too.[1]",
+    ] {
+        let typo = Correction::new(4..9, "guests");
+        let pipeline = CorrectionPipeline::new(FollowupGrammar, FakeCorrector::new([typo.clone()]));
+        let edits: Vec<_> = block_on(pipeline.correct(input).try_collect()).unwrap();
+        assert_eq!(edits, [typo], "{input}");
+    }
 }
 
 #[test]

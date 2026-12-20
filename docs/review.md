@@ -8,7 +8,7 @@ When a selection cuts through a word or Protected text, Fix and Review skip edit
 
 If a selection starts in the middle of a sentence, Fast uses the surrounding field text to recognize that position. It can still correct spelling and capitals that a word needs in that position, such as the capital in `I`. Only the selected text goes to the correction engine.
 
-Fast leaves sentence-final “too” as written when Proofbird suggests “to”. Review still offers other fixes in the checked text, such as a separate typo.
+Fast leaves sentence-final “too” as written when Proofbird suggests “to”. This includes endings with an attached numbered citation, such as “too[1].” or “too.[1]”. Review still offers separate fixes, such as a nearby typo.
 
 ## What the user sees
 
