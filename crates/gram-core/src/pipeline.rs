@@ -3,21 +3,18 @@ use std::{
     future::Future,
     ops::Range,
     pin::Pin,
-    sync::{Arc, LazyLock, RwLock},
+    sync::{Arc, RwLock},
     task::{Context, Poll},
 };
 
 use futures::{Stream, StreamExt, TryStreamExt, stream};
-use regex::Regex;
 
 use crate::protected::ProtectedText;
 use crate::{
     Correction, CorrectionError, CorrectionRequest, CorrectionStream, Corrector, PassageStart,
-    english::{changes_final_too, initial_word, keep_continuation_case},
+    english::{changes_final_too, fast_sentences, initial_word, keep_continuation_case},
     logline::Flow,
 };
-
-static WHITESPACE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").unwrap());
 
 /// A shared handle to the words protected by the Correction pipeline.
 #[derive(Clone, Default)]
@@ -417,7 +414,7 @@ fn dirty_sentences(
     spelling_ranges: &[Range<usize>],
     applied: &[Correction],
 ) -> Vec<DirtySentence> {
-    sentence_ranges(text)
+    fast_sentences(text)
         .into_iter()
         .filter(|sentence| {
             spelling_ranges
@@ -443,24 +440,6 @@ fn dirty_sentences(
             }
         })
         .collect()
-}
-
-/// Split `text` into sentence ranges matching Proofbird's own sentence boundaries.
-fn sentence_ranges(text: &str) -> Vec<Range<usize>> {
-    let mut ranges = Vec::new();
-    let mut start = 0;
-    for gap in WHITESPACE.find_iter(text) {
-        let before = text.as_bytes()[..gap.start()].last();
-        let after = text.as_bytes().get(gap.end());
-        let sentence_break =
-            matches!(before, Some(b'.' | b'!' | b'?')) && after.is_none_or(u8::is_ascii_uppercase);
-        if sentence_break || gap.as_str().contains(['\n', '\r']) {
-            ranges.push(start..gap.start());
-            start = gap.end();
-        }
-    }
-    ranges.push(start..text.len());
-    ranges
 }
 
 /// Apply disjoint edits to `original` and record each `(original, rewritten)` span pair

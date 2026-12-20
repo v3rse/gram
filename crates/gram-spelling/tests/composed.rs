@@ -8,7 +8,10 @@ use std::{
 };
 
 use futures::{TryStreamExt, executor::block_on};
-use gram_core::{Correction, CorrectionPipeline, Corrector, engines::proofbird::Proofbird};
+use gram_core::{
+    Correction, CorrectionPipeline, Corrector, apply_corrections_to_text,
+    engines::proofbird::Proofbird, review_steps,
+};
 use gram_spelling::SpellingCorrector;
 use serde_json::Value;
 use std::path::PathBuf;
@@ -183,6 +186,48 @@ fn fast_preserves_final_too_beside_numbered_citations() {
         ),
     ] {
         assert_eq!(check(&pipeline, input).0, expected, "{input}");
+    }
+}
+
+#[test]
+#[ignore = "requires pinned Proofbird assets; see docs/correction-benchmark.md"]
+fn fast_keeps_grammar_context_across_internal_abbreviations() {
+    let pipeline = CorrectionPipeline::new(load(2), SpellingCorrector::new())
+        .with_lexical_capitals(gram_spelling::has_lexical_capital);
+    for (input, expected) in [
+        (
+            "Are Dr. Wren available this afternoon?",
+            "Is Dr. Wren available this afternoon?",
+        ),
+        (
+            "Does Dr. Wren know where the lab is?",
+            "Does Dr. Wren know where the lab is?",
+        ),
+        (
+            "Did J. Wren leave a message?",
+            "Did J. Wren leave a message?",
+        ),
+        (
+            "We have a meeting at 9 a.m. The door will be open.",
+            "We have a meeting at 9 a.m. The door will be open.",
+        ),
+        (
+            "The invoice came from Juniper Inc. It arrived on Monday.",
+            "The invoice came from Juniper Inc. It arrived on Monday.",
+        ),
+    ] {
+        let edits = block_on(pipeline.correct(input).try_collect::<Vec<_>>()).unwrap();
+        let steps = review_steps(input, edits.clone()).unwrap();
+        assert_eq!(steps.len(), usize::from(input != expected), "{input}");
+        for corrections in [edits, steps] {
+            match apply_corrections_to_text(input, corrections).unwrap() {
+                Some(fix) => {
+                    assert_eq!(fix.text, expected, "{input}");
+                    assert_eq!(fix.undo.apply(&fix.text).unwrap(), input);
+                }
+                None => assert_eq!(input, expected),
+            }
+        }
     }
 }
 

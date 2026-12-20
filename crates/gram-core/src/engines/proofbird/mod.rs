@@ -6,7 +6,7 @@ use std::{
     fs,
     ops::Range,
     path::{Path, PathBuf},
-    sync::{LazyLock, Mutex as BlockingMutex},
+    sync::Mutex as BlockingMutex,
 };
 
 use futures::{StreamExt, TryStreamExt, lock::Mutex, stream};
@@ -16,10 +16,11 @@ use ort::{
     session::{RunOptions, Session},
     value::Tensor,
 };
-use regex::Regex;
 use tokenizers::{Encoding, Tokenizer};
 
-use crate::{Correction, CorrectionError, CorrectionStream, Corrector, text::TOKEN};
+use crate::{
+    Correction, CorrectionError, CorrectionStream, Corrector, english::fast_sentences, text::TOKEN,
+};
 use decoder::Decoder;
 use projection::Projection;
 
@@ -28,7 +29,6 @@ static RUNTIME: BlockingMutex<Option<(PathBuf, Environment)>> = BlockingMutex::n
 const MAX_POSITIONS: usize = 512;
 const MAX_PASSES: usize = 5;
 const MIN_ERROR_PROBABILITY: f32 = 0.7;
-static WHITESPACE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").unwrap());
 
 /// Proofbird's CPU-only English tagger. One warm, cancellable ONNX session is
 /// reused across requests. Use the pinned per-tensor int8 model.
@@ -219,7 +219,7 @@ impl Corrector for Proofbird {
         // The stream does no inference until polled. Dropping it drops the
         // in-flight ORT future, which signals termination between kernels.
         Box::pin(
-            stream::iter(sentences(text))
+            stream::iter(fast_sentences(text))
                 .then(move |sentence| self.correct_sentence(text, sentence))
                 .map_ok(|edits| stream::iter(edits.into_iter().map(Ok)))
                 .try_flatten(),
@@ -250,23 +250,6 @@ pub(super) fn runtime_environment(library: &Path) -> Result<Environment, Correct
         .map_err(unavailable)?;
     *runtime = Some((path, environment.clone()));
     Ok(environment)
-}
-
-fn sentences(text: &str) -> Vec<Range<usize>> {
-    let mut ranges = Vec::new();
-    let mut start = 0;
-    for gap in WHITESPACE.find_iter(text) {
-        let before = text.as_bytes()[..gap.start()].last();
-        let after = text.as_bytes().get(gap.end());
-        let sentence_break =
-            matches!(before, Some(b'.' | b'!' | b'?')) && after.is_none_or(u8::is_ascii_uppercase);
-        if sentence_break || gap.as_str().contains(['\n', '\r']) {
-            ranges.push(start..gap.start());
-            start = gap.end();
-        }
-    }
-    ranges.push(start..text.len());
-    ranges
 }
 
 fn probability(row: &[f32], tag: usize) -> f32 {
