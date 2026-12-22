@@ -949,8 +949,17 @@ impl Atspi {
         Ok(None)
     }
 
-    pub(crate) async fn snapshot(&self, field: &Field) -> PlatformResult<TextSnapshot> {
+    pub(crate) async fn snapshot(
+        &self,
+        field: &Field,
+        record_caret: bool,
+    ) -> PlatformResult<TextSnapshot> {
         let proxy = self.text(field).await?;
+        let first_caret = if record_caret {
+            proxy.caret_offset().await.ok()
+        } else {
+            None
+        };
         let selection = text_selection(&proxy).await?;
         let (text, offsets) = read_text_with_offsets(&proxy, field.toolkit).await?;
         let selection = selection
@@ -959,10 +968,19 @@ impl Atspi {
             })
             .transpose()?
             .filter(|range| !range.is_empty());
+        let caret = if let Some(first) = first_caret
+            && offsets.byte(&text, first).is_ok()
+            && proxy.caret_offset().await.ok() == Some(first)
+        {
+            usize::try_from(first).ok()
+        } else {
+            None
+        };
         Ok(TextSnapshot {
             text,
             start: 0,
             selection,
+            caret,
             truncated: false,
         })
     }

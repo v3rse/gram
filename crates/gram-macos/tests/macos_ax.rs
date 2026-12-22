@@ -236,6 +236,7 @@ fn appkit_fixture_guarded_replace_undo_changed_refusal_and_secure_block() {
             text: expected_after.to_owned(),
             start: 0,
             selection: None,
+            caret: None,
             truncated: false,
         };
         let undo_outcome = block_on(platform.replace(GuardedReplace {
@@ -290,6 +291,7 @@ fn appkit_fixture_guarded_replace_undo_changed_refusal_and_secure_block() {
             text: expected_after.to_owned(),
             start: 0,
             selection: None,
+            caret: None,
             truncated: false,
         };
         let undo_outcome = block_on(platform.replace(GuardedReplace {
@@ -315,6 +317,7 @@ fn appkit_fixture_guarded_replace_undo_changed_refusal_and_secure_block() {
             text: String::new(),
             start: 0,
             selection: None,
+            caret: None,
             truncated: false,
         };
         let dummy_edits = [Correction::new(0..0, "x")];

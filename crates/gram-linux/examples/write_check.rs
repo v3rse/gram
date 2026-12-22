@@ -7,6 +7,8 @@
 //! * `fixed`: after `gram trigger fix`, "teh" became "the", still selected, with the caret kept.
 //! * `limit`: a length-limited entry refuses a longer word and keeps its text and caret.
 //! * `newline`: a multi-line field accepts a replacement that ends in a line break.
+//! * `position`: a caret move invalidates a snapshot, then a fresh write and undo succeed.
+//! * `commit-position`: the same check through the add-on on the private session bus.
 //! * `refused`: the focused field is read-only or a password field and is never read.
 
 #[cfg(target_os = "linux")]
@@ -14,16 +16,16 @@ use atspi_proxies::text::TextProxy;
 #[cfg(target_os = "linux")]
 use gram_core::{
     Correction, PlatformAdapter,
-    platform::{FieldId, GuardedReplace, ReplaceGuard},
+    platform::{FieldId, GuardedReplace, PlatformError, ReplaceGuard, ReplaceOutcome},
 };
 #[cfg(target_os = "linux")]
 use gram_linux::LinuxPlatform;
 #[cfg(target_os = "linux")]
 use zbus::proxy::CacheProperties;
 
-/// The caret offset, read straight from the fixture over the accessibility bus.
+/// Talk directly to the fixture over the private accessibility bus.
 #[cfg(target_os = "linux")]
-async fn caret(id: &FieldId) -> i32 {
+async fn fixture_text(id: &FieldId) -> TextProxy<'_> {
     // Field ids look like `<window>:<pid>:<bus name>:<object path>`.
     let (destination, path) =
         id.0.splitn(3, ':')
@@ -46,18 +48,32 @@ async fn caret(id: &FieldId) -> i32 {
         .build()
         .await
         .unwrap()
-        .caret_offset()
-        .await
-        .unwrap()
+}
+
+#[cfg(target_os = "linux")]
+async fn move_caret(proxy: &TextProxy<'_>, offset: i32) {
+    assert!(proxy.set_caret_offset(offset).await.unwrap());
+    for _ in 0..100 {
+        if proxy.caret_offset().await.unwrap() == offset {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("the fixture did not move its caret");
 }
 
 #[cfg(target_os = "linux")]
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     let mode = std::env::args().nth(1).expect("mode");
-    let platform = LinuxPlatform::connect(&zbus::Connection::session().await.unwrap())
-        .await
-        .unwrap();
+    let session = zbus::Connection::session().await.unwrap();
+    let position_check = matches!(mode.as_str(), "position" | "commit-position");
+    if mode == "commit-position" {
+        // The Chromium fixture replaces the daemon on the private bus. The
+        // add-on still authorizes only the owner of the daemon's name.
+        session.request_name("org.gram.Gram").await.unwrap();
+    }
+    let platform = LinuxPlatform::connect(&session).await.unwrap();
     let focus = platform.focus().await.unwrap().expect("a focused window");
 
     if mode == "refused" {
@@ -72,8 +88,13 @@ async fn main() {
     }
 
     let field = focus.field.expect("a focused field").id;
+    let proxy = fixture_text(&field).await;
+    if position_check {
+        // Start without a selection. The fixture has enough characters for both offsets.
+        move_caret(&proxy, 8).await;
+    }
     let before = platform.read(&field).await.unwrap();
-    let caret_before = caret(&field).await;
+    let caret_before = proxy.caret_offset().await.unwrap();
     let start = before
         .text
         .find("teh")
@@ -95,6 +116,50 @@ async fn main() {
         return;
     }
 
+    if position_check {
+        assert!(before.selection.is_none());
+        move_caret(&proxy, 7).await;
+        let edits = [Correction::new(range.clone(), "the")];
+        let stale = platform
+            .replace(GuardedReplace {
+                field: &field,
+                expected: &before,
+                guard: ReplaceGuard::Snapshot,
+                edits: &edits,
+            })
+            .await;
+        assert_eq!(stale, Err(PlatformError::Changed));
+        let current = platform.read(&field).await.unwrap();
+        assert!(current.text == before.text && current.selection.is_none());
+        assert_eq!(proxy.caret_offset().await.unwrap(), 7);
+
+        let fixed = platform
+            .replace(GuardedReplace {
+                field: &field,
+                expected: &current,
+                guard: ReplaceGuard::Snapshot,
+                edits: &edits,
+            })
+            .await;
+        assert_eq!(fixed, Ok(ReplaceOutcome::complete(1)));
+        let after = platform.read(&field).await.unwrap();
+        let mut wanted = before.text.clone();
+        wanted.replace_range(range.clone(), "the");
+        assert!(after.text == wanted);
+        move_caret(&proxy, 6).await;
+        let undo = platform
+            .replace(GuardedReplace {
+                field: &field,
+                expected: &after,
+                guard: ReplaceGuard::TextOnly,
+                edits: &[Correction::new(range, "teh")],
+            })
+            .await;
+        assert_eq!(undo, Ok(ReplaceOutcome::complete(1)));
+        assert!(platform.read(&field).await.unwrap().text == before.text);
+        return;
+    }
+
     let replacement = if mode == "newline" { "the\n" } else { "their" };
     let edits = [Correction::new(range.clone(), replacement)];
     let result = platform
@@ -112,7 +177,7 @@ async fn main() {
             assert!(result.is_err(), "a longer word must not fit");
             // TextSnapshot has no Debug, so a failure never prints field text.
             assert!(after == before, "the original text must be restored");
-            assert_eq!(caret(&field).await, caret_before);
+            assert_eq!(proxy.caret_offset().await.unwrap(), caret_before);
         }
         "newline" => {
             result.unwrap();

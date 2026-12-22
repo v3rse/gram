@@ -327,7 +327,7 @@ impl PlatformAdapter for LinuxPlatform {
                     .snapshot()
                     .await?
             }
-            Route::Toolkit => self.atspi.snapshot(&target.field).await?,
+            Route::Toolkit => self.atspi.snapshot(&target.field, true).await?,
         };
         self.verify_focus(&target).await?;
         Ok(snapshot)
@@ -644,7 +644,10 @@ impl GuardedField for LiveField<'_> {
     }
 
     async fn snapshot(&self) -> PlatformResult<TextSnapshot> {
-        self.platform.atspi.snapshot(&self.target.field).await
+        self.platform
+            .atspi
+            .snapshot(&self.target.field, false)
+            .await
     }
 
     async fn caret(&self) -> Option<i32> {

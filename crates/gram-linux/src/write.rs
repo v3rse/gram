@@ -182,7 +182,6 @@ async fn write_range(
     if !field.multiline() && replacement.contains(['\n', '\r']) {
         return Err(PlatformError::InvalidRange);
     }
-    let caret = field.caret().await;
     let current = field.snapshot().await?;
     if current.text != *text
         || guard == ReplaceGuard::Snapshot && current.selection != expected.selection
@@ -202,15 +201,33 @@ async fn write_range(
             Ok(count(&text[..range.start])?..count(&text[..range.end])?)
         })
         .transpose()?;
-    let cursor = Cursor {
-        caret: caret.filter(|offset| (0..=total).contains(offset)),
-        selection,
-    };
     let mut replaced = text.clone();
     replaced.replace_range(range.clone(), replacement);
     let replaced_len = count(&replaced)?;
 
     field.verify().await?;
+    // Check the position after the last focus lookup. The editor can move its
+    // caret or selection while that lookup or the snapshot read is pending.
+    if guard == ReplaceGuard::Snapshot {
+        let actual = field.selection().await.ok_or(PlatformError::Changed)?;
+        let actual = actual
+            .map(|(a, b)| a.min(b)..a.max(b))
+            .filter(|range| !range.is_empty());
+        if actual != selection {
+            return Err(PlatformError::Changed);
+        }
+    }
+    let caret = field
+        .caret()
+        .await
+        .filter(|offset| offsets.byte(text, *offset).is_ok());
+    if guard == ReplaceGuard::Snapshot
+        && (expected.caret.is_none()
+            || caret.and_then(|offset| usize::try_from(offset).ok()) != expected.caret)
+    {
+        return Err(PlatformError::Changed);
+    }
+    let cursor = Cursor { caret, selection };
     if original == replacement {
         return Ok(());
     }
@@ -433,6 +450,7 @@ mod tests {
         selection: Option<(i32, i32)>,
         calls: Vec<&'static str>,
         focused: bool,
+        during_verify: Option<Edit>,
         after_write: Option<Edit>,
         /// Runs after the first `insert` call, like a keystroke arriving then.
         after_insert: Option<Edit>,
@@ -503,6 +521,7 @@ mod tests {
                     self.offsets.byte(&state.text, a.min(b)).unwrap()
                         ..self.offsets.byte(&state.text, a.max(b)).unwrap()
                 }),
+                caret: usize::try_from(state.caret).ok(),
                 truncated: false,
             }
         }
@@ -518,7 +537,11 @@ mod tests {
         }
 
         async fn verify(&self) -> PlatformResult<()> {
-            if self.state.borrow().focused {
+            let mut state = self.state.borrow_mut();
+            if let Some(edit) = state.during_verify.take() {
+                edit(&mut state);
+            }
+            if state.focused {
                 Ok(())
             } else {
                 Err(PlatformError::Changed)
@@ -917,6 +940,40 @@ mod tests {
         assert_eq!(result, Err(PlatformError::Changed));
         assert_eq!(field.text(), "teh fox");
         assert_eq!(field.state.borrow().selection, Some((4, 7)));
+    }
+
+    #[tokio::test]
+    async fn a_caret_move_during_the_final_focus_check_refuses_a_text_view_write() {
+        let field = view("teh fox");
+        field.selected(7, None);
+        let expected = field.snapshot_now();
+        field.state.borrow_mut().during_verify = Some(Box::new(|state| state.caret = 6));
+
+        assert_eq!(
+            replace_range(&field, &expected, 0..3, "the").await,
+            Err(PlatformError::Changed)
+        );
+        assert!(!field.calls().contains(&"insert"));
+        assert_eq!(field.state.borrow().caret, 6);
+    }
+
+    #[tokio::test]
+    async fn missing_or_invalid_caret_refuses_a_snapshot_write() {
+        let field = Fake::new("🙂 teh fox", TextOffsets::Utf16, false);
+        field.selected(10, None);
+        let expected = field.snapshot_now();
+        let range = word(&expected.text, "teh");
+        for (saved, current) in [(None, 10), (expected.caret, -1), (Some(1), 1)] {
+            let mut expected = expected.clone();
+            expected.caret = saved;
+            field.selected(current, None);
+
+            assert_eq!(
+                replace_range(&field, &expected, range.clone(), "the").await,
+                Err(PlatformError::Changed)
+            );
+        }
+        assert!(!field.calls().contains(&"set_text"));
     }
 
     #[tokio::test]

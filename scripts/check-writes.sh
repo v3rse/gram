@@ -400,6 +400,7 @@ run_undo() {
 quick=(env QT_QPA_PLATFORM=wayland QT_QUICK_BACKEND=software qml6 "$scratch/quick.qml" --)
 run_fixture gtk3-text-view fixed fix "$scratch/gtk3" view
 run_fixture gtk4-text-view fixed fix "$scratch/gtk4" view
+run_fixture gtk4-text-view-position position none "$scratch/gtk4" view
 run_fixture gtk3-text-view-rich fixed fix-report "$scratch/gtk3" rich
 run_fixture gtk4-text-view-rich fixed fix-report "$scratch/gtk4" rich
 run_fixture gtk3-entry fixed fix "$scratch/gtk3" entry
