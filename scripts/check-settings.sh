@@ -602,7 +602,7 @@ no_node() { local status=0; a11y_node "$@" >/dev/null || status=$?; ((status == 
 ! config_has '^\[live_spelling\]' || fail 'Live spelling was saved before the opt-in.'
 click_node 'radio button' 'Only when asked'
 wait_until 'Only when asked before live spelling' config_has '^enabled = false$'
-click_node 'switch' 'Live spelling'
+click_node 'toggle button' 'Live spelling'
 wait_until 'the live spelling opt-in to save' config_has '^practice = true$'
 click_node '' 'Writing practice text'
 wtype -k End
@@ -616,7 +616,7 @@ wtype -k Return
 wait_until 'Enter to accept the live suggestion' a11y_node '' 'teh → the accepted'
 wtype -M ctrl -k z -m ctrl
 wait_until 'Undo to restore the word' no_node '' 'teh → the accepted'
-click_node 'switch' 'Live spelling'
+click_node 'toggle button' 'Live spelling'
 wait_until 'the live spelling opt-out to save' config_has '^practice = false$'
 pass 'Live spelling in the practice field is opt-in, suggests one word, keeps on Esc, accepts on Enter, undoes, and saves the choice.'
 click_node 'page tab' Writing
