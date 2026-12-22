@@ -144,7 +144,8 @@ commit. Undo still checks the editor and text after a caret move.
 Run `scripts/check-chromium.sh target/debug/gram target/addon position` in
 the private fixture suite. Build the `write_check` example first. This checks
 a stale caret, a fresh correction, and Undo in a textarea and a
-contenteditable field. The full Chromium suite covers Unicode selections and one-step Ctrl+Z.
+plain contenteditable field with Unicode text. The full Chromium suite covers
+Unicode selections and one-step Ctrl+Z.
 The adapter tests cover delayed commits.
 
 ## Limits

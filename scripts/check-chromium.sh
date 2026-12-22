@@ -149,9 +149,13 @@ if [[ $suite == typing ]]; then
     mkdir -p "$XDG_CONFIG_HOME/gram"
     printf '[always_on]\nenabled = false\npause_ms = 700\n' >"$XDG_CONFIG_HOME/gram/config.toml"
 fi
-ps_spawn env GRAM_TRACE_SURFACES=1 GRAM_LOG=trace "$gram" daemon >"$scratch/gram.log" 2>&1
-gram_pid=$PS_PID
-gdbus wait --session --timeout=60 org.gram.Gram || fail 'The gram daemon did not start.'
+# The position driver owns the daemon's name on the private bus so the add-on
+# applies its normal sender check to the driver.
+if [[ $suite != position ]]; then
+    ps_spawn env GRAM_TRACE_SURFACES=1 GRAM_LOG=trace "$gram" daemon >"$scratch/gram.log" 2>&1
+    gram_pid=$PS_PID
+    gdbus wait --session --timeout=60 org.gram.Gram || fail 'The gram daemon did not start.'
+fi
 
 # One page, with plain and rich fields. The page copies the field into its title, so the check reads
 # the field's text from the window title and needs no extra tools in the browser.
@@ -834,10 +838,10 @@ case $suite in
         launch_page chromium short
         type_text "$original"
         wait_for_title "T:$original"
-        "$(dirname -- "$gram")/examples/write_check" position || fail 'textarea position check failed.'
+        "$(dirname -- "$gram")/examples/write_check" commit-position || fail 'textarea position check failed.'
         pass 'textarea: stale caret refused, fresh correction and undo applied.'
-        launch_page chromium rich
-        "$(dirname -- "$gram")/examples/write_check" position || fail 'contenteditable position check failed.'
+        launch_page chromium emoji
+        "$(dirname -- "$gram")/examples/write_check" commit-position || fail 'contenteditable position check failed.'
         pass 'contenteditable: stale caret refused, fresh correction and undo applied.'
         ;;
     typing)

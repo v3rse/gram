@@ -8,6 +8,7 @@
 //! * `limit`: a length-limited entry refuses a longer word and keeps its text and caret.
 //! * `newline`: a multi-line field accepts a replacement that ends in a line break.
 //! * `position`: a caret move invalidates a snapshot, then a fresh write and undo succeed.
+//! * `commit-position`: the same check through the add-on on the private session bus.
 //! * `refused`: the focused field is read-only or a password field and is never read.
 
 #[cfg(target_os = "linux")]
@@ -65,9 +66,14 @@ async fn move_caret(proxy: &TextProxy<'_>, offset: i32) {
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     let mode = std::env::args().nth(1).expect("mode");
-    let platform = LinuxPlatform::connect(&zbus::Connection::session().await.unwrap())
-        .await
-        .unwrap();
+    let session = zbus::Connection::session().await.unwrap();
+    let position_check = matches!(mode.as_str(), "position" | "commit-position");
+    if mode == "commit-position" {
+        // The Chromium fixture replaces the daemon on the private bus. The
+        // add-on still authorizes only the owner of the daemon's name.
+        session.request_name("org.gram.Gram").await.unwrap();
+    }
+    let platform = LinuxPlatform::connect(&session).await.unwrap();
     let focus = platform.focus().await.unwrap().expect("a focused window");
 
     if mode == "refused" {
@@ -83,7 +89,7 @@ async fn main() {
 
     let field = focus.field.expect("a focused field").id;
     let proxy = fixture_text(&field).await;
-    if mode == "position" {
+    if position_check {
         // Start without a selection. The fixture has enough characters for both offsets.
         move_caret(&proxy, 8).await;
     }
@@ -110,7 +116,7 @@ async fn main() {
         return;
     }
 
-    if mode == "position" {
+    if position_check {
         assert!(before.selection.is_none());
         move_caret(&proxy, 7).await;
         let edits = [Correction::new(range.clone(), "the")];
