@@ -54,6 +54,11 @@ impl Model {
             .then_some(self.info.config.pause);
         let live_on = self.info.config.live_spelling_practice;
         let practice = &mut self.writing_practice;
+        // Undo's control, shortcut and write all judge Protected text with the current
+        // Dictionary, which a config reload can change at any time.
+        practice
+            .live
+            .set_dictionary(self.info.config.dictionary.iter().cloned());
         // Turning live spelling off or on starts it fresh, so off behaves as before.
         if practice.live_on != live_on {
             practice.live_on = live_on;
@@ -176,6 +181,19 @@ impl Model {
         self.accept_live(tx);
     }
 
+    /// Ctrl+Z (Cmd+Z) in the practice field. Returns whether it undid something; otherwise
+    /// the key goes on to the editor.
+    pub(super) fn undo_key_writing_practice(&mut self, tx: &mut Tx) -> bool {
+        if matches!(
+            self.writing_practice.state.phase,
+            PracticePhase::Fixed { .. }
+        ) {
+            self.undo_writing_practice(tx);
+            return true;
+        }
+        self.info.config.live_spelling_practice && self.undo_live(tx)
+    }
+
     fn keep_live_spelling(&mut self, tx: &mut Tx) {
         let practice = &mut self.writing_practice;
         if practice.live.keep() {
@@ -188,11 +206,18 @@ impl Model {
     }
 
     fn undo_live_spelling(&mut self, tx: &mut Tx) {
+        self.undo_live(tx);
+    }
+
+    /// Restore the word the last live Accept replaced. Returns whether it did.
+    fn undo_live(&mut self, tx: &mut Tx) -> bool {
         let practice = &mut self.writing_practice;
         practice
             .live
             .set_dictionary(self.info.config.dictionary.iter().cloned());
-        if let Some(text) = practice.live.undo() {
+        let restored = practice.live.undo();
+        let done = restored.is_some();
+        if let Some(text) = restored {
             practice.state.edit(text.clone());
             practice.state.phase = PracticePhase::Ready;
             practice.input.replace_text(text);
@@ -203,6 +228,7 @@ impl Model {
             }
         }
         tx.focus("writing-practice-field", true);
+        done
     }
 
     fn advance_writing_practice(&mut self, tx: &mut Tx) {
@@ -330,22 +356,7 @@ pub(super) fn view(title: &'static str, model: &Model, p: Palette) -> Option<El>
                 model.keep_live_spelling(tx);
                 return true;
             }
-            if onboarding::is_undo_shortcut(event) {
-                if matches!(
-                    model.writing_practice.state.phase,
-                    PracticePhase::Fixed { .. }
-                ) {
-                    model.undo_writing_practice(tx);
-                    return true;
-                }
-                if model.info.config.live_spelling_practice
-                    && model.writing_practice.live.undoable().is_some()
-                {
-                    model.undo_live_spelling(tx);
-                    return true;
-                }
-            }
-            false
+            onboarding::is_undo_shortcut(event) && model.undo_key_writing_practice(tx)
         });
     Some(
         col().pt(12.0).child(
@@ -534,6 +545,19 @@ fn actions(model: &Model, p: Palette) -> El {
                 .color(if pill { p.accent_text } else { p.muted })
                 .wrap(),
         );
+    // A live fix stays undoable by pointer beside a pending count, as Ctrl+Z allows.
+    let live_undo = (practice.suggestion.is_some()
+        && model.info.config.live_spelling_practice
+        && practice.live.undoable().is_some())
+    .then(|| {
+        let label = format!("Undo ({})", crate::platform::UNDO_KEY_HINT);
+        button(
+            p,
+            "writing-live-undo".into(),
+            &label,
+            Model::undo_live_spelling,
+        )
+    });
     let action = if fixed {
         let label = format!("Undo ({})", crate::platform::UNDO_KEY_HINT);
         Some(button(
@@ -562,6 +586,7 @@ fn actions(model: &Model, p: Palette) -> El {
         .items_center()
         .child(status)
         .child(el().grow(1.0))
+        .children(live_undo)
         .children(action)
         .child(button(
             p,
@@ -943,6 +968,85 @@ mod tests {
         crate::settings::tests::click(&mut rt, "writing-practice-action");
         assert!(page_text(&rt).contains("Nothing to fix"));
         assert!(rt.find("writing-live-undo").is_some());
+    }
+
+    #[test]
+    fn live_undo_follows_the_current_dictionary_and_leaves_ctrl_z_alone_when_it_cannot_run() {
+        let (mut rt, _, _) = live_rig(true);
+        rt.update(|_, tx| tx.focus("writing-practice-field", true));
+        frame(&mut rt, 0.1);
+        let start = rt.state.writing_practice.input.text.clone();
+        type_chars(&mut rt, " teh ");
+        key(&mut rt, Key::Enter, Mods::default());
+        assert_eq!(
+            rt.state.writing_practice.input.text,
+            format!("{start} the ")
+        );
+        assert!(rt.find("writing-live-undo").is_some());
+        // A config reload adds "teh" to the Dictionary: restoring it is no longer allowed.
+        rt.update(|model, _| {
+            model.info.config.dictionary.insert("teh".into());
+        });
+        frame(&mut rt, 0.1);
+        assert!(
+            rt.find("writing-live-undo").is_none(),
+            "no dead Undo control"
+        );
+        rt.update(|model, tx| {
+            assert!(
+                !model.undo_key_writing_practice(tx),
+                "Ctrl+Z passes through to the editor"
+            );
+        });
+        assert_eq!(
+            rt.state.writing_practice.input.text,
+            format!("{start} the ")
+        );
+        // Back out of the Dictionary: one Ctrl+Z restores the word.
+        rt.update(|model, _| {
+            model.info.config.dictionary.remove("teh");
+        });
+        frame(&mut rt, 0.1);
+        assert!(rt.find("writing-live-undo").is_some());
+        undo(&mut rt);
+        assert_eq!(
+            rt.state.writing_practice.input.text,
+            format!("{start} teh ")
+        );
+        assert!(rt.find("writing-live-undo").is_none());
+    }
+
+    #[test]
+    fn live_undo_stays_beside_a_pending_quiet_hints_count() {
+        for by_pointer in [true, false] {
+            let (mut rt, _, _) = live_rig(true);
+            rt.update(|model, _| {
+                model.info.config.always_on = true;
+                model.info.config.pause = Pause::Ms500;
+            });
+            rt.update(|_, tx| tx.focus("writing-practice-field", true));
+            frame(&mut rt, 0.1);
+            let start = rt.state.writing_practice.input.text.clone();
+            type_chars(&mut rt, " teh ");
+            key(&mut rt, Key::Enter, Mods::default());
+            frame(&mut rt, 0.7);
+            // The paused check found the sample's two typos; the live fix stays undoable.
+            assert!(page_text(&rt).contains("2 to fix"));
+            assert!(rt.find("writing-practice-action").is_some(), "Fix stays");
+            assert!(rt.find("writing-live-undo").is_some(), "live Undo stays");
+            if by_pointer {
+                crate::settings::tests::click(&mut rt, "writing-live-undo");
+            } else {
+                rt.update(|_, tx| tx.focus("writing-practice-field", true));
+                frame(&mut rt, 0.1);
+                undo(&mut rt);
+            }
+            assert_eq!(
+                rt.state.writing_practice.input.text,
+                format!("{start} teh ")
+            );
+            assert!(rt.find("writing-live-undo").is_none());
+        }
     }
 
     #[test]

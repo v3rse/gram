@@ -100,7 +100,10 @@ impl LiveSpelling {
     /// Use the current Personal Dictionary for the Protected text check before Accept and
     /// Undo write.
     pub fn set_dictionary(&mut self, words: impl IntoIterator<Item = String>) {
-        self.dictionary = words.into_iter().map(|word| word.to_lowercase()).collect();
+        let words: HashSet<String> = words.into_iter().map(|word| word.to_lowercase()).collect();
+        if words != self.dictionary {
+            self.dictionary = words;
+        }
     }
 
     /// Whether `range` of `text` touches Protected text under the current rules.
@@ -117,13 +120,23 @@ impl LiveSpelling {
     }
 
     /// The last accepted suggestion, as `(original, replacement)`, while Undo can restore it.
+    /// This is the one eligibility check for the Undo control, the shortcut and the write:
+    /// the fix is unchanged, the text around it is unchanged, and neither the current word
+    /// nor the restored one touches Protected text with the current Dictionary.
     pub fn undoable(&self) -> Option<(&str, &str)> {
         self.accepted
             .as_ref()
             .filter(|accepted| {
+                let range = &accepted.written.range;
+                let mut restored = self.text.clone();
+                restored.replace_range(range.clone(), &accepted.original);
                 is_whole(&self.text, &accepted.written)
                     && is_token(&self.text, &accepted.token)
-                    && !self.protected(&self.text, &accepted.written.range)
+                    && !self.protected(&self.text, range)
+                    && !self.protected(
+                        &restored,
+                        &(range.start..range.start + accepted.original.len()),
+                    )
             })
             .map(|accepted| (accepted.original.as_str(), accepted.written.word.as_str()))
     }
@@ -323,14 +336,6 @@ impl LiveSpelling {
     /// The restored word counts as kept. Returns the new text for the field.
     pub fn undo(&mut self) -> Option<String> {
         self.undoable()?;
-        let accepted = self.accepted.as_ref()?;
-        let mut restored_text = self.text.clone();
-        restored_text.replace_range(accepted.written.range.clone(), &accepted.original);
-        let restored_range =
-            accepted.written.range.start..accepted.written.range.start + accepted.original.len();
-        if self.protected(&restored_text, &restored_range) {
-            return None;
-        }
         let accepted = self.accepted.take()?;
         let next = self.replaced(&accepted.written.range, &accepted.original)?;
         let restored = Occurrence {
@@ -951,6 +956,24 @@ mod tests {
         type_text(&mut live, "gram teh ");
         assert_eq!(live.accept().as_deref(), Some("gram the "));
         assert_eq!(live.undo().as_deref(), Some("gram teh "));
+    }
+
+    #[test]
+    fn undo_is_advertised_only_when_it_can_run() {
+        // A Dictionary word added after Accept would make the restored word Protected text.
+        let mut live = LiveSpelling::new("");
+        type_text(&mut live, "teh ");
+        live.accept();
+        assert_eq!(live.undoable(), Some(("teh", "the")));
+        live.set_dictionary(["teh".to_owned()]);
+        assert_eq!(live.undoable(), None, "undoable must agree with undo");
+        assert_eq!(live.undo(), None);
+        assert_eq!(live.text(), "the ");
+        // Removing it again makes Undo available, in one step.
+        live.set_dictionary(Vec::new());
+        assert_eq!(live.undoable(), Some(("teh", "the")));
+        assert_eq!(live.undo().as_deref(), Some("teh "));
+        assert_eq!(live.undoable(), None);
     }
 
     #[test]
