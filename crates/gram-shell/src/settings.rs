@@ -2639,7 +2639,7 @@ pub(super) mod tests {
         }
         // Keep a live offer, then let Check now count the rest: the kept word is left out.
         for ch in " teh ".chars() {
-            rt.paste(&ch.to_string());
+            rt.paste(ch.encode_utf8(&mut [0; 4]));
             rt.frame(1.0 / 60.0);
         }
         assert!(rt.state.writing_practice.live.offer().is_some());
