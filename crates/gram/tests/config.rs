@@ -1040,3 +1040,34 @@ mod hotkeys {
         );
     }
 }
+
+#[test]
+fn live_spelling_in_practice_is_off_unless_saved_on() {
+    // Fresh and existing profiles keep it off.
+    assert!(!config::parse("").unwrap().live_spelling_practice);
+    assert!(
+        !config::parse("[always_on]\nenabled = true\n")
+            .unwrap()
+            .live_spelling_practice
+    );
+    assert!(
+        !config::parse("[live_spelling]\n")
+            .unwrap()
+            .live_spelling_practice
+    );
+    assert!(config::parse("[live_spelling]\npractice = \"yes\"\n").is_err());
+
+    let path = dir("live-spelling").join("config.toml");
+    fs::write(&path, "[always_on]\nenabled = true\n").unwrap();
+    config::save(&path, SettingsChange::LiveSpellingPractice(true)).unwrap();
+    let saved = config::load(&path).unwrap();
+    assert!(saved.live_spelling_practice);
+    assert!(saved.always_on, "other keys stay as they were");
+    assert!(
+        fs::read_to_string(&path)
+            .unwrap()
+            .contains("[live_spelling]\npractice = true\n")
+    );
+    config::save(&path, SettingsChange::LiveSpellingPractice(false)).unwrap();
+    assert!(!config::load(&path).unwrap().live_spelling_practice);
+}

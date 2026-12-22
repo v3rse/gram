@@ -597,6 +597,42 @@ wait_until 'the custom Fix chord to answer locally' \
 wait_until 'the custom chord Correction under the practice field' a11y_node '' '3 fixed'
 wtype -M ctrl -k z -m ctrl
 wait_until 'Undo after the custom chord' a11y_node '' 'Original restored.'
+# Live spelling is an opt-in for the practice field only, and checks on this computer.
+no_node() { local status=0; a11y_node "$@" >/dev/null || status=$?; ((status == 1)); }
+! config_has '^\[live_spelling\]' || fail 'Live spelling was saved before the opt-in.'
+click_node 'radio button' 'Only when asked'
+wait_until 'Only when asked before live spelling' config_has '^enabled = false$'
+click_node 'toggle button' 'Live spelling'
+wait_until 'the live spelling opt-in to save' config_has '^practice = true$'
+click_node '' 'Writing practice text'
+wtype -k End
+wtype ' teh '
+wait_until 'one live spelling suggestion' a11y_node '' 'teh → the'
+wtype -k Escape
+wait_until 'Esc to keep the word as typed' no_node '' 'teh → the'
+wtype 'teh '
+wait_until 'a suggestion for the same word elsewhere' a11y_node '' 'teh → the'
+wtype -k Return
+wait_until 'Enter to accept the live suggestion' a11y_node '' 'teh → the accepted'
+wtype -M ctrl -k z -m ctrl
+wait_until 'Undo to restore the word' no_node '' 'teh → the accepted'
+# The Fix shortcut accepts an offer, and its reply leaves the window without practice words.
+wtype 'teh '
+wait_until 'another live suggestion' a11y_node '' 'teh → the'
+: >"$scratch/fix-shortcut.log"
+wtype -M logo -s 100 -k period -s 100 -m logo
+wait_until 'the Fix shortcut to accept the live suggestion' \
+    bash -c "[[ \$(<'$scratch/fix-shortcut.log') == '1 fixed' ]]"
+! rg -q 'teh|the' "$scratch/fix-shortcut.log" || fail 'The Fix shortcut reply named practice words.'
+wait_until 'the accepted shortcut fix' a11y_node '' 'teh → the accepted'
+# Check now stays available with an offer open; it withdraws the offer and checks the text.
+wtype 'teh '
+wait_until 'a live suggestion beside the earlier Undo' a11y_node '' 'teh → the'
+click_node 'button' 'Check now'
+wait_until 'Check now to withdraw the live suggestion' no_node '' 'teh → the'
+click_node 'toggle button' 'Live spelling'
+wait_until 'the live spelling opt-out to save' config_has '^practice = false$'
+pass 'Live spelling in the practice field is opt-in, suggests one word, keeps on Esc, accepts on Enter or the Fix shortcut (reply without practice words), keeps Check now beside an offer, undoes, and saves the choice.'
 click_node 'page tab' Writing
 wtype -M shift -k Tab -m shift
 wait_until 'focus on Settings search with a Provider configured' a11y_node '' 'Search settings' 0 focused
@@ -611,7 +647,7 @@ ps_stop "$provider_pid"
 if rg -q 'fixture(practice|search)probe' "$scratch/gram.log" "$XDG_STATE_HOME/gram/gram.log" "$scratch/settings-report.txt" "$config"; then
     fail 'Settings field text appeared outside the window.'
 fi
-pass 'The configured Fix shortcut fixes the Writing practice locally (default and custom chords, both modes) and undoes; search still refuses the desktop Fix. Practice and search stay out of Provider requests, logs, reports and settings.'
+pass 'The configured Fix shortcut fixes the Writing practice locally (default and custom chords, both modes) and undoes; search still refuses the desktop Fix. Practice, live spelling and search stay out of Provider requests, logs, reports and settings.'
 
 # 4. A hand edit applies with no restart: to the window, and to what gram does.
 printf '[general]\nsounds = false\n' >"$config"

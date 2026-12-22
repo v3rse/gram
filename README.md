@@ -36,7 +36,7 @@ The three global shortcuts (Fix, Review and Rewrite) default to the keys shown a
 
 The daemon applies Settings saves and hand edits through the same file watcher. If the file changes again before the daemon reads it, the newer valid settings take effect.
 
-In **Settings → Writing**, use **Try it here** to check, fix and undo sample text on your computer. Your Fix shortcut works in that field and stays on this computer.
+In **Settings → Writing**, use **Try it here** to check, fix and undo sample text on your computer. Your Fix shortcut works in that field and stays on this computer. Turn on **Live spelling** there to try one spelling suggestion after each word; nothing changes until you accept, and it affects only that field.
 
 New Blocklist defaults apply on upgrade. If you remove a built-in entry in **Settings → Privacy & Apps**, gram keeps that choice. [Blocklist upgrades](docs/config.md#blocklist-upgrades)
 

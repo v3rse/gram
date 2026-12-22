@@ -11,6 +11,7 @@ mod flow_log;
 mod focus;
 mod folder_lock;
 mod hotkey;
+mod live_spelling;
 mod llm_correction;
 pub mod logline;
 mod onboarding;
@@ -44,6 +45,7 @@ pub use folder_lock::{ParentLock, lock_parent};
 pub use hotkey::{
     Chord, ChordError, HotkeyOverrides, HotkeyPolicy, HotkeySource, Hotkeys, HotkeysError,
 };
+pub use live_spelling::{LiveOffer, LiveRequest, LiveSpelling};
 pub use llm_correction::{Passage, SentenceRequest, diff_llm_corrections};
 pub use onboarding::{OnboardingFlow, OnboardingStep, PracticePhase, PracticeState};
 pub use pipeline::{CorrectionPipeline, Dictionary};

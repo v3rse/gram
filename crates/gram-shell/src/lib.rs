@@ -6,9 +6,9 @@ mod settings;
 
 pub use icon::{APP_ICON_NAME, APP_ICON_PNG, SYMBOLIC_ICON_NAME, SYMBOLIC_ICON_SVG};
 pub use settings::{
-    AvailableUpdate, KeyInfo, LocalDownloadState, OnChange, OnListApps, OnPractice, OnPublish,
-    OnSetup, OpenApp, RewriteChoice, RewriteView, SettingsChange, SettingsInfo, SettingsSave,
-    SetupAction, ShownChange, THIRD_PARTY_LICENSES,
+    AvailableUpdate, KeyInfo, LocalDownloadState, OnChange, OnListApps, OnPractice,
+    OnPracticeSpelling, OnPublish, OnSetup, OpenApp, RewriteChoice, RewriteView, SettingsChange,
+    SettingsInfo, SettingsSave, SetupAction, ShownChange, THIRD_PARTY_LICENSES,
 };
 
 /// Replace what an open or future Settings window is showing.
@@ -339,6 +339,11 @@ impl Shell {
     /// Set what the onboarding Practice step calls to fix its sentence in-window.
     pub fn on_practice(&self, on_practice: OnPractice) {
         settings::set_on_practice(on_practice);
+    }
+
+    /// Set what live spelling in Writing → Try it here calls to check the practice text.
+    pub fn on_practice_spelling(&self, on_practice_spelling: OnPracticeSpelling) {
+        settings::set_on_practice_spelling(on_practice_spelling);
     }
 
     /// Set what sees the info now and after each change, with or without a Settings window.

@@ -71,6 +71,9 @@ pub struct Config {
     /// Off by default. Always-on never writes to the field.
     pub always_on: bool,
     pub pause: Pause,
+    /// Suggest spelling fixes while typing in Writing → Try it here. Off by default. It
+    /// never reaches other apps and never runs a remote check.
+    pub live_spelling_practice: bool,
     /// Which model tier runs Corrections (`Fast`, `LocalLlm`, or `Provider`).
     pub correction_engine: CorrectionEngine,
     /// The global shortcuts the user chose; the platform's policy fills in the rest. The
@@ -119,6 +122,7 @@ impl Default for Config {
             update_check: true,
             always_on: false,
             pause: Pause::default(),
+            live_spelling_practice: false,
             correction_engine: CorrectionEngine::default(),
             hotkeys: HotkeyOverrides::default(),
         }
@@ -2660,6 +2664,26 @@ impl TextUndo {
             restored.replace_range(edit.range.clone(), &edit.replacement);
         }
         Ok(restored)
+    }
+
+    /// The edits that restore the original text, in UTF-8 bytes of the fixed text.
+    pub(crate) fn inverse(&self) -> &[Correction] {
+        &self.inverse
+    }
+
+    /// The corrections that turned the original text into the fixed one, in UTF-8 bytes
+    /// of the original text.
+    pub fn original_corrections(&self) -> Vec<Correction> {
+        let mut grown = 0isize;
+        self.inverse
+            .iter()
+            .map(|edit| {
+                let start = edit.range.start.saturating_add_signed(-grown);
+                let replacement = self.expected[edit.range.clone()].to_owned();
+                grown += edit.range.len() as isize - edit.replacement.len() as isize;
+                Correction::new(start..start + edit.replacement.len(), replacement)
+            })
+            .collect()
     }
 }
 
