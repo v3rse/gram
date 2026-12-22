@@ -1398,6 +1398,9 @@ mod tests {
         AppliedFix,
         /// That Fix undone ("Original restored.").
         Undone,
+        /// "Undo skipped. Text changed." No action in this field reaches it (see
+        /// `undo_skipped_cannot_arise_in_writing_practice`), so the case sets the phase.
+        UndoSkipped,
         /// A live offer open, nothing checked.
         LiveOffer,
         /// A live fix accepted, its Undo available.
@@ -1460,6 +1463,12 @@ mod tests {
                     assert!(page_text(&rt).contains("Original restored."));
                 }
             }
+            Before::UndoSkipped => {
+                rt.update(|model, tx| model.fix_writing_practice(tx));
+                rt.state.writing_practice.state.phase = PracticePhase::UndoSkipped;
+                frame(&mut rt, 0.1);
+                assert!(page_text(&rt).contains("Undo skipped. Text changed."));
+            }
             Before::LiveOffer => {
                 type_chars(&mut rt, " ");
                 assert!(page_text(&rt).contains("teh → the"));
@@ -1474,6 +1483,39 @@ mod tests {
         rt
     }
 
+    /// UndoSkipped needs Undo to run on a Fixed field whose text changed. In this field any
+    /// edit resets the phase to Ready, so Undo is no longer offered: the button goes and
+    /// Ctrl+Z reaches the editor. The onboarding practice is where UndoSkipped occurs.
+    #[test]
+    fn undo_skipped_cannot_arise_in_writing_practice() {
+        for (quiet, live) in [(false, false), (false, true), (true, false), (true, true)] {
+            let case = format!("quiet={quiet} live={live}");
+            let (mut rt, _, _) = live_rig(live);
+            rt.update(|model, _| {
+                model.info.config.always_on = quiet;
+                model.info.config.pause = Pause::Ms1200;
+            });
+            rt.update(|_, tx| tx.focus("writing-practice-field", true));
+            frame(&mut rt, 0.1);
+            rt.update(|model, tx| model.fix_writing_practice(tx));
+            frame(&mut rt, 0.1);
+            assert!(rt.find("writing-practice-undo").is_some(), "{case}");
+            type_chars(&mut rt, "x");
+            assert_eq!(
+                rt.state.writing_practice.state.phase,
+                PracticePhase::Ready,
+                "{case}"
+            );
+            assert!(rt.find("writing-practice-undo").is_none(), "{case}");
+            rt.update(|model, tx| assert!(!model.undo_key_writing_practice(tx), "{case}"));
+            assert_ne!(
+                rt.state.writing_practice.state.phase,
+                PracticePhase::UndoSkipped,
+                "{case}"
+            );
+        }
+    }
+
     #[test]
     fn turning_live_spelling_off_from_every_check_state() {
         use Before::*;
@@ -1485,6 +1527,7 @@ mod tests {
                 Failed,
                 AppliedFix,
                 Undone,
+                UndoSkipped,
                 LiveOffer,
                 LiveUndo,
             ] {
@@ -1520,6 +1563,15 @@ mod tests {
                     }
                     Undone => {
                         assert!(shown.contains("Original restored."), "{case}");
+                        continue;
+                    }
+                    UndoSkipped => {
+                        assert!(shown.contains("Undo skipped. Text changed."), "{case}");
+                        frame(&mut rt, 0.7);
+                        assert!(
+                            page_text(&rt).contains("Undo skipped. Text changed."),
+                            "{case}: an undo outcome is not a check result"
+                        );
                         continue;
                     }
                     // A live fix's Undo goes with live spelling; Ctrl+Z reaches the editor.
