@@ -1,10 +1,14 @@
-//! An editable preview of the saved assistance mode. Only the local Practice callback sees
-//! the text. A hint holds the proposed edit until the user applies it.
+//! An editable preview of the saved assistance mode. Only the local Practice callbacks see
+//! the text. A hint holds the proposed edit until the user applies it. With live spelling
+//! on, `gram_core::LiveSpelling` offers one fix for each finished word.
 
 use gram_core::{PRACTICE_TEXT, Pause, PracticePhase, PracticeState, TextFix};
-use rune::{El, TextEdit, Tx, col, el, row, text, text_input};
+use rune::{El, Key, Mods, TextEdit, Tx, col, el, row, text, text_input};
 
-use super::{DESCRIPTION, ITEM_TITLE, Model, Page, Palette, button, onboarding, primary_button};
+use super::{
+    DESCRIPTION, ITEM_TITLE, Model, Page, Palette, SettingsChange, button, onboarding,
+    primary_button,
+};
 
 pub(super) struct Practice {
     input: TextEdit,
@@ -14,6 +18,9 @@ pub(super) struct Practice {
     waiting_since: Option<f64>,
     mode: Option<Pause>,
     window_focused: bool,
+    pub(super) live: gram_core::LiveSpelling,
+    /// The live spelling setting the last poll saw.
+    live_on: bool,
 }
 
 impl Default for Practice {
@@ -25,6 +32,8 @@ impl Default for Practice {
             waiting_since: None,
             mode: None,
             window_focused: true,
+            live: gram_core::LiveSpelling::new(PRACTICE_TEXT),
+            live_on: false,
         }
     }
 }
@@ -32,6 +41,7 @@ impl Default for Practice {
 impl Model {
     pub(crate) fn writing_window_focus(&mut self, focused: bool, tx: &mut Tx) {
         self.writing_practice.window_focused = focused;
+        self.writing_practice.live.set_focused(focused);
         tx.wake_after(std::time::Duration::ZERO);
     }
 
@@ -42,7 +52,13 @@ impl Model {
             && !super::search::active(self)
             && self.info.config.always_on)
             .then_some(self.info.config.pause);
+        let live_on = self.info.config.live_spelling_practice;
         let practice = &mut self.writing_practice;
+        // Turning live spelling off or on starts it fresh, so off behaves as before.
+        if practice.live_on != live_on {
+            practice.live_on = live_on;
+            practice.live.reset(practice.state.text.clone());
+        }
         let mode_changed = practice.mode != mode;
         if mode_changed {
             practice.mode = mode;
@@ -55,7 +71,9 @@ impl Model {
         let (Some(pause), Some(since)) = (mode, practice.waiting_since) else {
             return mode_changed;
         };
-        if !matches!(practice.state.phase, PracticePhase::Ready) {
+        // One suggestion at a time: the paused check waits until the live offer is answered.
+        if !matches!(practice.state.phase, PracticePhase::Ready) || practice.live.offer().is_some()
+        {
             return mode_changed;
         }
         let due = since + pause.duration().as_secs_f64();
@@ -76,6 +94,11 @@ impl Model {
                 gram_core::CorrectionError::Unavailable,
             )),
         };
+        // A word the writer kept, or a live fix the writer undid, stays as typed.
+        let result = result.and_then(|fix| match fix {
+            Some(fix) => practice.live.without_kept(fix),
+            None => Ok(None),
+        });
         match result {
             Ok(Some(fix)) => practice.suggestion = Some(fix),
             outcome => practice.state.apply_fix(outcome),
@@ -91,11 +114,73 @@ impl Model {
         if self.info.config.always_on {
             tx.wake_after(self.info.config.pause.duration());
         }
+        // Follow every edit so kept words move with the text; ask only when opted in.
+        let request = practice.live.edit(&practice.state.text);
+        if let Some(request) = request.filter(|_| self.info.config.live_spelling_practice) {
+            let result = match &self.on_practice_spelling {
+                Some(spell) => spell(&request.text),
+                None => Err(gram_core::SurfaceError::Correction(
+                    gram_core::CorrectionError::Unavailable,
+                )),
+            };
+            practice.live.answer(&request, result);
+        }
+    }
+
+    fn live_offer_shown(&self) -> bool {
+        self.info.config.live_spelling_practice && self.writing_practice.live.offer().is_some()
+    }
+
+    /// Write the live suggestion into the field. Only an explicit Accept, Enter or Fix
+    /// shortcut gets here.
+    fn accept_live_spelling(&mut self, tx: &mut Tx) {
+        let practice = &mut self.writing_practice;
+        if let Some(text) = practice.live.accept() {
+            practice.state.edit(text.clone());
+            practice.state.phase = PracticePhase::Ready;
+            practice.input.replace_text(text);
+            practice.suggestion = None;
+            practice.waiting_since = Some(tx.clock());
+            if self.info.config.always_on {
+                tx.wake_after(self.info.config.pause.duration());
+            }
+        }
+        tx.focus("writing-practice-field", true);
+    }
+
+    fn keep_live_spelling(&mut self, tx: &mut Tx) {
+        let practice = &mut self.writing_practice;
+        if practice.live.keep() {
+            practice.waiting_since = Some(tx.clock());
+            if self.info.config.always_on {
+                tx.wake_after(self.info.config.pause.duration());
+            }
+        }
+        tx.focus("writing-practice-field", true);
+    }
+
+    fn undo_live_spelling(&mut self, tx: &mut Tx) {
+        let practice = &mut self.writing_practice;
+        if let Some(text) = practice.live.undo() {
+            practice.state.edit(text.clone());
+            practice.state.phase = PracticePhase::Ready;
+            practice.input.replace_text(text);
+            practice.suggestion = None;
+            practice.waiting_since = Some(tx.clock());
+            if self.info.config.always_on {
+                tx.wake_after(self.info.config.pause.duration());
+            }
+        }
+        tx.focus("writing-practice-field", true);
     }
 
     fn advance_writing_practice(&mut self, tx: &mut Tx) {
+        if self.live_offer_shown() {
+            return self.accept_live_spelling(tx);
+        }
         let practice = &mut self.writing_practice;
         if let Some(fix) = practice.suggestion.take() {
+            practice.live.follow_fix(&fix);
             practice.state.apply_fix(Ok(Some(fix)));
             practice.input.replace_text(practice.state.text.clone());
         } else if !matches!(practice.state.phase, PracticePhase::Fixed { .. }) {
@@ -106,14 +191,19 @@ impl Model {
 
     fn undo_writing_practice(&mut self, tx: &mut Tx) {
         let practice = &mut self.writing_practice;
+        if let PracticePhase::Fixed { undo, .. } = &practice.state.phase {
+            practice.live.follow_undo(undo);
+        }
         if practice.state.undo() {
             practice.input.replace_text(practice.state.text.clone());
         }
+        practice.live.edit(&practice.state.text);
         tx.focus("writing-practice-field", true);
     }
 
     fn reset_writing_practice(&mut self, tx: &mut Tx) {
         self.writing_practice.state.reset();
+        self.writing_practice.live.reset(PRACTICE_TEXT);
         self.writing_practice.input.replace_text(PRACTICE_TEXT);
         self.edit_writing_practice(tx);
         tx.focus("writing-practice-field", true);
@@ -132,6 +222,12 @@ impl Model {
             && tx.focused() == Some("writing-practice-field");
         if !eligible {
             return None;
+        }
+        if self.live_offer_shown() {
+            let offer = self.writing_practice.live.offer().cloned();
+            self.accept_live_spelling(tx);
+            return offer
+                .map(|offer| (true, format!("{} → {}", offer.original, offer.replacement)));
         }
         self.fix_writing_practice(tx);
         let phase = &self.writing_practice.state.phase;
@@ -155,6 +251,7 @@ impl Model {
         }
         let practice = &mut self.writing_practice;
         if let Some(fix) = practice.suggestion.take() {
+            practice.live.follow_fix(&fix);
             practice.state.apply_fix(Ok(Some(fix)));
             practice.input.replace_text(practice.state.text.clone());
         }
@@ -165,11 +262,19 @@ impl Model {
 pub(super) fn view(title: &'static str, model: &Model, p: Palette) -> Option<El> {
     let practice = &model.writing_practice;
     let enter = crate::platform::ENTER_KEY_HINT;
+    let live_on = model.info.config.live_spelling_practice;
+    let field_help = if live_on {
+        format!(
+            "Press {enter} to check or fix the text, or to accept a spelling suggestion. Press Esc to keep the word."
+        )
+    } else {
+        format!("Press {enter} to check or fix the text.")
+    };
     let field = text_input(&practice.input, ITEM_TITLE)
         .single_line()
         .key("writing-practice-field")
         .label("Writing practice text")
-        .description(format!("Press {enter} to check or fix the text."))
+        .description(field_help)
         .color(p.text)
         .caret(p.accent_text, p.selected)
         .px(10.0)
@@ -182,14 +287,25 @@ pub(super) fn view(title: &'static str, model: &Model, p: Palette) -> Option<El>
         .on_input_change(Model::edit_writing_practice)
         .on_submit(Model::advance_writing_practice)
         .on_input_key(|model: &mut Model, event, tx| {
-            if onboarding::is_undo_shortcut(event)
-                && matches!(
+            if event.key == Key::Escape && event.mods == Mods::default() && model.live_offer_shown()
+            {
+                model.keep_live_spelling(tx);
+                return true;
+            }
+            if onboarding::is_undo_shortcut(event) {
+                if matches!(
                     model.writing_practice.state.phase,
                     PracticePhase::Fixed { .. }
-                )
-            {
-                model.undo_writing_practice(tx);
-                return true;
+                ) {
+                    model.undo_writing_practice(tx);
+                    return true;
+                }
+                if model.info.config.live_spelling_practice
+                    && model.writing_practice.live.undoable().is_some()
+                {
+                    model.undo_live_spelling(tx);
+                    return true;
+                }
             }
             false
         });
@@ -221,13 +337,119 @@ pub(super) fn view(title: &'static str, model: &Model, p: Palette) -> Option<El>
                         .color(p.muted)
                         .wrap(),
                 )
+                .child(live_switch(model, p))
                 .child(field)
                 .child(actions(model, p)),
         ),
     )
 }
 
+/// The opt-in for live spelling. It covers this practice field only.
+fn live_switch(model: &Model, p: Palette) -> El {
+    let on = model.info.config.live_spelling_practice;
+    row()
+        .key("writing-live-spelling")
+        .gap(12.0)
+        .items_center()
+        .child(
+            col()
+                .grow(1.0)
+                .gap(2.0)
+                .child(text("Live spelling").font(ITEM_TITLE).color(p.text))
+                .child(
+                    text("Experiment for this field only. After each word, suggests a spelling fix that you accept or keep. Other apps are not affected.")
+                        .font(DESCRIPTION)
+                        .color(p.muted)
+                        .wrap(),
+                ),
+        )
+        .child(super::switch(
+            p,
+            "writing-live-spelling",
+            "Live spelling",
+            on,
+            SettingsChange::LiveSpellingPractice(!on),
+        ))
+}
+
+/// The live suggestion, or the Undo for the last accepted one.
+fn live_actions(model: &Model, p: Palette) -> Option<El> {
+    let practice = &model.writing_practice;
+    if !model.info.config.live_spelling_practice {
+        return None;
+    }
+    let (label, controls): (String, Vec<El>) = if let Some(offer) = practice.live.offer() {
+        (
+            format!("{} → {}", offer.original, offer.replacement),
+            vec![
+                primary_button(
+                    p,
+                    "writing-live-accept".into(),
+                    "Accept",
+                    Model::accept_live_spelling,
+                ),
+                button(
+                    p,
+                    "writing-live-keep".into(),
+                    "Keep",
+                    Model::keep_live_spelling,
+                ),
+            ],
+        )
+    } else if practice.suggestion.is_none()
+        && !matches!(practice.state.phase, PracticePhase::Fixed { .. })
+        && let Some((original, replacement)) = practice.live.undoable()
+    {
+        let undo = format!("Undo ({})", crate::platform::UNDO_KEY_HINT);
+        (
+            format!("{original} → {replacement} accepted"),
+            vec![button(
+                p,
+                "writing-live-undo".into(),
+                &undo,
+                Model::undo_live_spelling,
+            )],
+        )
+    } else {
+        return None;
+    };
+    Some(
+        row()
+            .gap(8.0)
+            .items_center()
+            .child(
+                row()
+                    .key("writing-practice-status")
+                    .items_center()
+                    .gap(8.0)
+                    .h(28.0)
+                    .px(10.0)
+                    .radius(14.0)
+                    .fill(p.selected)
+                    .child(el().size(6.0, 6.0).radius(3.0).fill(p.accent).a11y_hidden())
+                    .child(
+                        text(label)
+                            .role("status")
+                            .font(DESCRIPTION)
+                            .color(p.accent_text)
+                            .wrap(),
+                    ),
+            )
+            .child(el().grow(1.0))
+            .children(controls)
+            .child(button(
+                p,
+                "writing-practice-reset".into(),
+                "Reset",
+                Model::reset_writing_practice,
+            )),
+    )
+}
+
 fn actions(model: &Model, p: Palette) -> El {
+    if let Some(live) = live_actions(model, p) {
+        return live;
+    }
     let practice = &model.writing_practice;
     let fixed = matches!(practice.state.phase, PracticePhase::Fixed { .. });
     let pill = practice.suggestion.is_some() || fixed;
@@ -304,7 +526,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use gram_core::{CorrectionEngine, PRACTICE_FIXED};
-    use rune::{Env, Key, KeyEvent, Mods, Runtime};
+    use rune::{Env, KeyEvent, Runtime};
 
     use super::*;
     use crate::settings::{
@@ -441,6 +663,159 @@ mod tests {
             CorrectionEngine::Provider
         );
         assert_eq!(rt.state.info.rewrite.provider, RewriteChoice::OpenAi);
+    }
+
+    type Recorded<T> = Arc<Mutex<Vec<T>>>;
+
+    /// A Practice model with a recording local spelling engine and a recording save.
+    fn live_rig(live: bool) -> (Runtime<Model>, Recorded<String>, Recorded<SettingsChange>) {
+        let mut state = model(None);
+        state.page = Page::Writing;
+        state.info.config.live_spelling_practice = live;
+        // A remote Provider is selected: live spelling still checks only on this computer.
+        state.info.config.correction_engine = CorrectionEngine::Provider;
+        state.info.rewrite.provider = RewriteChoice::OpenAi;
+        state.on_practice = Some(Arc::new(super::super::offline_practice_edits));
+        let spelled = Arc::new(Mutex::new(Vec::new()));
+        state.on_practice_spelling = Some(Arc::new({
+            let spelled = Arc::clone(&spelled);
+            move |text| {
+                spelled.lock().unwrap().push(text.to_owned());
+                super::super::offline_practice_spelling(text)
+            }
+        }));
+        let saved = Arc::new(Mutex::new(Vec::new()));
+        state.on_change = Some(Arc::new({
+            let saved = Arc::clone(&saved);
+            move |change| {
+                saved.lock().unwrap().push(change);
+                Ok(super::super::SettingsSave::Applied)
+            }
+        }));
+        let mut rt = Runtime::new(state, super::super::view, MIN_SIZE, Env::new(false, 1.0));
+        rt.poll = Some(Model::poll_writing_practice);
+        rt.update(|_, tx| tx.focus_when_shown("writing-practice-field", true));
+        frame(&mut rt, 0.3);
+        (rt, spelled, saved)
+    }
+
+    fn type_chars(rt: &mut Runtime<Model>, typed: &str) {
+        for ch in typed.chars() {
+            rt.paste(ch.encode_utf8(&mut [0; 4]));
+            frame(rt, 0.02);
+        }
+    }
+
+    #[test]
+    fn live_spelling_is_off_by_default_and_asks_nothing() {
+        assert!(!Model::new(false).info.config.live_spelling_practice);
+        let (mut rt, spelled, saved) = live_rig(false);
+        type_chars(&mut rt, " teh ");
+        assert!(
+            spelled.lock().unwrap().is_empty(),
+            "no live check while off"
+        );
+        assert!(rt.state.writing_practice.live.offer().is_none());
+        assert!(page_text(&rt).contains("Live spelling"));
+        // The switch saves the opt-in, and only for this field.
+        crate::settings::tests::click(&mut rt, "writing-live-spelling-switch");
+        assert_eq!(
+            saved.lock().unwrap().as_slice(),
+            [SettingsChange::LiveSpellingPractice(true)]
+        );
+        assert!(rt.state.info.config.live_spelling_practice);
+        crate::settings::tests::click(&mut rt, "writing-live-spelling-switch");
+        assert!(!rt.state.info.config.live_spelling_practice);
+    }
+
+    #[test]
+    fn live_spelling_offers_one_fix_and_waits_for_the_writer() {
+        let (mut rt, spelled, _) = live_rig(true);
+        rt.update(|_, tx| tx.focus("writing-practice-field", true));
+        frame(&mut rt, 0.1);
+        let start = rt.state.writing_practice.input.text.clone();
+        type_chars(&mut rt, " teh");
+        // The first space finished the seeded "today.", which is clean.
+        assert_eq!(
+            spelled.lock().unwrap().len(),
+            1,
+            "\"teh\" is not finished yet"
+        );
+        assert!(rt.state.writing_practice.live.offer().is_none());
+        type_chars(&mut rt, " ");
+        assert_eq!(spelled.lock().unwrap().len(), 2);
+        assert!(page_text(&rt).contains("teh → the"));
+        assert_eq!(
+            rt.state.writing_practice.input.text,
+            format!("{start} teh ")
+        );
+
+        // Escape keeps the word, and the paused check leaves that occurrence alone.
+        key(&mut rt, Key::Escape, Mods::default());
+        assert!(rt.state.writing_practice.live.offer().is_none());
+        assert_eq!(
+            rt.state.writing_practice.input.text,
+            format!("{start} teh ")
+        );
+        key(&mut rt, Key::Enter, Mods::default());
+        assert!(
+            page_text(&rt).contains("2 to fix"),
+            "the kept word is left out"
+        );
+        key(&mut rt, Key::Enter, Mods::default());
+        assert_eq!(
+            rt.state.writing_practice.input.text,
+            format!("{PRACTICE_FIXED} teh ")
+        );
+
+        // The same word elsewhere is still offered. Enter accepts, and Undo restores it.
+        type_chars(&mut rt, "dog teh ");
+        assert!(page_text(&rt).contains("teh → the"));
+        key(&mut rt, Key::Enter, Mods::default());
+        assert_eq!(
+            rt.state.writing_practice.input.text,
+            format!("{PRACTICE_FIXED} teh dog the ")
+        );
+        assert!(page_text(&rt).contains("Undo"));
+        undo(&mut rt);
+        assert_eq!(
+            rt.state.writing_practice.input.text,
+            format!("{PRACTICE_FIXED} teh dog teh ")
+        );
+        // Clean words ask once and offer nothing.
+        let asked = spelled.lock().unwrap().len();
+        type_chars(&mut rt, "ok ");
+        assert_eq!(spelled.lock().unwrap().len(), asked + 1);
+        assert!(rt.state.writing_practice.live.offer().is_none());
+    }
+
+    #[test]
+    fn live_spelling_buttons_accept_keep_and_undo_by_pointer() {
+        let (mut rt, _, _) = live_rig(true);
+        rt.update(|_, tx| tx.focus("writing-practice-field", true));
+        frame(&mut rt, 0.1);
+        let start = rt.state.writing_practice.input.text.clone();
+        type_chars(&mut rt, " teh ");
+        crate::settings::tests::click(&mut rt, "writing-live-accept");
+        assert_eq!(
+            rt.state.writing_practice.input.text,
+            format!("{start} the ")
+        );
+        crate::settings::tests::click(&mut rt, "writing-live-undo");
+        assert_eq!(
+            rt.state.writing_practice.input.text,
+            format!("{start} teh ")
+        );
+        rt.update(|_, tx| tx.focus("writing-practice-field", true));
+        frame(&mut rt, 0.1);
+        type_chars(&mut rt, "runing ");
+        assert!(page_text(&rt).contains("runing → running"));
+        crate::settings::tests::click(&mut rt, "writing-live-keep");
+        assert!(rt.state.writing_practice.live.offer().is_none());
+        assert_eq!(
+            rt.state.writing_practice.input.text,
+            format!("{start} teh runing ")
+        );
     }
 
     #[test]

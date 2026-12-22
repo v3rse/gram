@@ -48,6 +48,9 @@ engine = "fast"      # "fast" (built-in offline tagger + spelling), "local_llm" 
 [always_on]          # Settings → Writing (How much help, Pause before checking)
 enabled = false
 pause_ms = 700       # 500, 700 or 1200; anything else is an error
+
+[live_spelling]      # Settings → Writing → Try it here (Live spelling)
+practice = false     # suggest spelling fixes while typing in the practice field only
 ```
 
 Settings → Personal Dictionary adds and removes `dictionary` words. gram stores each word in lowercase.
@@ -240,6 +243,8 @@ Help & Troubleshooting shows the version, the licence (Apache-2.0) and the credi
 ### Practice in Writing
 
 Open **Writing → Try it here**. **Only when asked** waits for **Check now** or Enter. **Quiet hints** uses your chosen pause to show how many fixes are ready. Choose **Fix**, press Enter, or press your Fix shortcut with the field focused to apply the suggestion. Choose **Undo** or press Ctrl+Z (Cmd+Z on macOS) in the field to restore the previous text. **Reset** restores the sample.
+
+**Live spelling** is an experiment for this field only. It is off by default, also for existing profiles, and saves `[live_spelling] practice`. When it is on, finishing a word with a space or punctuation runs the built-in spelling engine on your computer. A misspelled word shows one suggestion, such as **teh → the**. Nothing changes until you choose **Accept** or press Enter. **Keep** or Esc leaves the word as typed, and later checks, including the paused check, leave that occurrence alone. The same word elsewhere is still checked. After you accept, **Undo** or Ctrl+Z (Cmd+Z on macOS) restores the word while the fix is unchanged, and the restored word counts as kept. A word that was already checked and has not changed is not checked again. Turning it off restores the earlier behavior. It never changes text in other apps and never sends text to a Provider; a later opt-in will be needed before it reaches other apps.
 
 Practice uses the built-in Correction engines on your computer, even when Corrections in other apps use a remote Provider. The practice text stays in the window. The Writing practice and search fields stay out of desktop Correction and Rewrite requests.
 

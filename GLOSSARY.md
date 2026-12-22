@@ -30,6 +30,12 @@ The opt-in trigger mode where gram watches the focused field, checks the text wh
 
 _Avoid_: live mode, background checking, autocorrect
 
+## Live spelling
+
+An experiment in Settings → Writing → Try it here. After the user finishes a word, the built-in spelling engine checks it on the device and gram offers one suggestion for that word. Nothing changes until the user accepts. A word the user keeps, or a fix the user undoes, stays as typed for that occurrence only. Off by default, saved as `[live_spelling] practice`, and limited to the practice field. `gram_core::LiveSpelling` holds the state apart from the window.
+
+_Avoid_: autocorrect, live mode
+
 ## Apply-and-undo
 
 The flow where gram applies all Corrections without asking, briefly shows what changed, and lets one keystroke revert them all. The local LLM finishes one sentence at a time, and gram applies each when it is ready. It is still one change to revert.

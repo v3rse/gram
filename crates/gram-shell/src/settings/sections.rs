@@ -149,7 +149,7 @@ const SECTIONS: [Section; 7] = [
                 "writing-practice",
                 "Try it here",
                 "Practice checking, fixing and undoing text on this computer.",
-                "practice demo offline assistance",
+                "practice demo offline assistance live",
                 super::writing::view,
             ),
         ],

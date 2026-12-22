@@ -302,6 +302,10 @@ pub enum SetupAction {
 pub type OnSetup = Arc<dyn Fn(SetupAction) + Send + Sync>;
 /// Fixes the practice sentence inside gram's own window using the real Correction pipeline.
 pub type OnPractice = Arc<dyn Fn(&str) -> Result<Option<TextFix>, SurfaceError> + Send + Sync>;
+/// Checks the practice text with the local spelling engine alone, for live spelling in
+/// Writing → Try it here. Returns corrections in UTF-8 bytes of the text.
+pub type OnPracticeSpelling =
+    Arc<dyn Fn(&str) -> Result<Vec<gram_core::Correction>, SurfaceError> + Send + Sync>;
 /// Called with the info each time it changes, while it is locked. It must not block or publish.
 pub type OnPublish = Arc<dyn Fn(&SettingsInfo) + Send + Sync>;
 
@@ -312,6 +316,8 @@ pub enum SettingsChange {
     Sounds(bool),
     UpdateCheck(bool),
     AlwaysOn(bool),
+    /// Live spelling in Writing → Try it here only.
+    LiveSpellingPractice(bool),
     Pause(Pause),
     CorrectionEngine(CorrectionEngine),
     /// A new shortcut for one action.
@@ -365,6 +371,10 @@ impl fmt::Debug for SettingsChange {
             Self::Sounds(on) => formatter.debug_tuple("Sounds").field(on).finish(),
             Self::UpdateCheck(on) => formatter.debug_tuple("UpdateCheck").field(on).finish(),
             Self::AlwaysOn(on) => formatter.debug_tuple("AlwaysOn").field(on).finish(),
+            Self::LiveSpellingPractice(on) => formatter
+                .debug_tuple("LiveSpellingPractice")
+                .field(on)
+                .finish(),
             Self::Pause(pause) => formatter.debug_tuple("Pause").field(pause).finish(),
             Self::CorrectionEngine(engine) => formatter
                 .debug_tuple("CorrectionEngine")
@@ -440,6 +450,7 @@ struct Shared {
     on_list_apps: Option<OnListApps>,
     on_setup: Option<OnSetup>,
     on_practice: Option<OnPractice>,
+    on_practice_spelling: Option<OnPracticeSpelling>,
     on_publish: Option<OnPublish>,
     /// One offered Fix shortcut, waiting for the Settings window's poll.
     practice_fix: Option<PracticeFixRequest>,
@@ -494,6 +505,10 @@ pub(crate) fn set_on_practice(on_practice: OnPractice) {
     SHARED.lock().unwrap().on_practice = Some(on_practice);
 }
 
+pub(crate) fn set_on_practice_spelling(on_practice_spelling: OnPracticeSpelling) {
+    SHARED.lock().unwrap().on_practice_spelling = Some(on_practice_spelling);
+}
+
 /// Queue the configured Fix shortcut for the Settings window's poll. A request still
 /// waiting from an earlier press is dropped at once, so that press does not run on a
 /// field focused after its key went down.
@@ -538,10 +553,18 @@ fn offline_practice_edits(passage: &str) -> Result<Option<gram_core::TextFix>, S
     gram_core::apply_corrections_to_text(passage, edits)
 }
 
+/// The offline rules above as plain corrections, for live spelling in the preview.
+fn offline_practice_spelling(passage: &str) -> Result<Vec<gram_core::Correction>, SurfaceError> {
+    Ok(offline_practice_edits(passage)?
+        .map(|fix| fix.undo.original_corrections())
+        .unwrap_or_default())
+}
+
 /// Configures the standalone Settings preview to open at Welcome when
 /// `GRAM_SETTINGS_PREVIEW_ONBOARDING` is set.
 pub(crate) fn prepare_onboarding_preview() -> bool {
     set_on_practice(Arc::new(offline_practice_edits));
+    set_on_practice_spelling(Arc::new(offline_practice_spelling));
     if std::env::var_os("GRAM_SETTINGS_PREVIEW_ONBOARDING").is_none() {
         return false;
     }
@@ -576,6 +599,7 @@ pub(crate) struct Model {
     on_list_apps: Option<OnListApps>,
     on_setup: Option<OnSetup>,
     on_practice: Option<OnPractice>,
+    on_practice_spelling: Option<OnPracticeSpelling>,
     seen: u64,
     pub(crate) dictionary_input: TextEdit,
     pub(crate) app_input: TextEdit,
@@ -624,6 +648,7 @@ impl Model {
             on_list_apps: shared.on_list_apps.clone(),
             on_setup: shared.on_setup.clone(),
             on_practice: shared.on_practice.clone(),
+            on_practice_spelling: shared.on_practice_spelling.clone(),
             seen: shared.version,
             dictionary_input: TextEdit::new(""),
             app_input: TextEdit::new(""),
@@ -692,6 +717,7 @@ impl Model {
             SettingsChange::Sounds(on) => config.sounds = on,
             SettingsChange::UpdateCheck(on) => config.update_check = on,
             SettingsChange::AlwaysOn(on) => config.always_on = on,
+            SettingsChange::LiveSpellingPractice(on) => config.live_spelling_practice = on,
             SettingsChange::Pause(pause) => config.pause = pause,
             SettingsChange::CorrectionEngine(engine) => config.correction_engine = engine,
             SettingsChange::Hotkey(trigger, chord) => {
@@ -1180,6 +1206,9 @@ fn poll(model: &mut Model, now: f64, tx: &mut Tx) -> bool {
     let mut shared = SHARED.lock().unwrap();
     if model.on_practice.is_none() && shared.on_practice.is_some() {
         model.on_practice = shared.on_practice.clone();
+    }
+    if model.on_practice_spelling.is_none() && shared.on_practice_spelling.is_some() {
+        model.on_practice_spelling = shared.on_practice_spelling.clone();
     }
     let show_setup = std::mem::take(&mut shared.show_setup);
     let start_intro = std::mem::take(&mut shared.pending_first_run);
@@ -1913,6 +1942,7 @@ pub(super) mod tests {
             on_list_apps: None,
             on_setup: None,
             on_practice: None,
+            on_practice_spelling: None,
             seen: 0,
             dictionary_input: TextEdit::new(""),
             app_input: TextEdit::new(""),

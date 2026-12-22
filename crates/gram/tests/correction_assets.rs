@@ -151,3 +151,46 @@ async fn clean_offline_profile_fixes_and_undoes_practice_sentence_without_gramma
     assert_eq!(fixed.changes.len(), 2);
     assert_eq!(fixed.undo.apply(&fixed.text), Ok(PRACTICE_TEXT.to_owned()));
 }
+
+#[tokio::test]
+async fn live_practice_spelling_uses_the_local_engine_and_the_dictionary() {
+    use gram::SystemClock;
+    use gram::correction_assets::spell_practice_text;
+    use gram_core::Dictionary;
+
+    let text = "Keep teh dog runing";
+    let found = spell_practice_text(&Dictionary::default(), &SystemClock, text)
+        .await
+        .unwrap();
+    let words: Vec<_> = found
+        .iter()
+        .map(|c| (&text[c.range.clone()], c.replacement.as_str()))
+        .collect();
+    assert_eq!(words, [("teh", "the"), ("runing", "running")]);
+
+    // Clean text asks for nothing.
+    let clean = spell_practice_text(&Dictionary::default(), &SystemClock, "Keep the dog")
+        .await
+        .unwrap();
+    assert!(clean.is_empty());
+
+    // A Dictionary word is Protected text, so live spelling leaves it alone.
+    let dictionary = Dictionary::default();
+    dictionary.replace(["teh".to_owned()]);
+    let found = spell_practice_text(&dictionary, &SystemClock, text)
+        .await
+        .unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(&text[found[0].range.clone()], "runing");
+
+    // A literal path keeps its typo-like segment; the same word in prose is still fixed.
+    let text = "Set PATH=/opt/teh/bin then I sent teh file";
+    let found = spell_practice_text(&Dictionary::default(), &SystemClock, text)
+        .await
+        .unwrap();
+    let words: Vec<_> = found
+        .iter()
+        .map(|c| (c.range.start, c.replacement.as_str()))
+        .collect();
+    assert_eq!(words, [(text.rfind("teh").unwrap(), "the")]);
+}

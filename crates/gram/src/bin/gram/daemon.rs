@@ -238,6 +238,17 @@ async fn serve(
             ))
         })
     }));
+    let spelling_dictionary = dictionary.clone();
+    let spelling_runtime = tokio::runtime::Handle::current();
+    shell.on_practice_spelling(Arc::new(move |text| {
+        tokio::task::block_in_place(|| {
+            spelling_runtime.block_on(gram::correction_assets::spell_practice_text(
+                &spelling_dictionary,
+                &SystemClock,
+                text,
+            ))
+        })
+    }));
     let status_corrector = shared_corrector.clone();
     let reload_corrector = shared_corrector.clone();
     let reload_log = log.clone();

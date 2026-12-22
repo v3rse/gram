@@ -9,8 +9,8 @@ use std::{
 };
 
 use gram_core::{
-    Clock, CorrectionPipeline, CorrectionStream, Corrector, Dictionary, SurfaceError, TextFix,
-    engines::proofbird::Proofbird, fix_text,
+    Clock, Correction, CorrectionPipeline, CorrectionStream, Corrector, Dictionary, SurfaceError,
+    TextFix, engines::proofbird::Proofbird, fix_text,
 };
 use gram_spelling::SpellingCorrector;
 use sha2::{Digest, Sha256};
@@ -248,11 +248,31 @@ pub async fn fix_practice_text(
     if loaded.is_available() {
         return fix_text(loaded, clock, passage).await;
     }
-    static SPELLING: OnceLock<Arc<SpellingCorrector>> = OnceLock::new();
-    let spelling = Arc::clone(SPELLING.get_or_init(|| Arc::new(SpellingCorrector::new())));
-    let fallback = CorrectionPipeline::spelling_only(SharedSpelling(spelling))
+    let fallback = CorrectionPipeline::spelling_only(SharedSpelling(shared_spelling()))
         .share_dictionary(dictionary.clone());
     fix_text(&fallback, clock, passage).await
+}
+
+fn shared_spelling() -> Arc<SpellingCorrector> {
+    static SPELLING: OnceLock<Arc<SpellingCorrector>> = OnceLock::new();
+    Arc::clone(SPELLING.get_or_init(|| Arc::new(SpellingCorrector::new())))
+}
+
+/// Check `passage` with the built-in spelling engine alone, for live spelling in
+/// Writing → Try it here. It runs on this computer whatever engine is configured, and
+/// the pipeline keeps the Dictionary and Protected text out of its corrections.
+pub async fn spell_practice_text(
+    dictionary: &Dictionary,
+    clock: &impl Clock,
+    passage: &str,
+) -> Result<Vec<Correction>, SurfaceError> {
+    let spelling = CorrectionPipeline::spelling_only(SharedSpelling(shared_spelling()))
+        .with_lexical_capitals(gram_spelling::has_lexical_capital)
+        .share_dictionary(dictionary.clone());
+    Ok(fix_text(&spelling, clock, passage)
+        .await?
+        .map(|fix| fix.undo.original_corrections())
+        .unwrap_or_default())
 }
 
 /// One pinned file expected on disk.
