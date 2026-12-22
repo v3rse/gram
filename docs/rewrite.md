@@ -274,6 +274,10 @@ on your own machine, choose **Local LLM** as the Correction engine.
 
 ### What LLM Corrections leave as written
 
+The Local LLM and Rewrite provider Correction tiers use the same Protected text
+filter as Fast. Fix and Review drop proposed edits to recognized paths and
+shell literals such as `PATH=/opt/teh/bin`.
+
 A model often changes text that is already right. gram puts these changes back
 before Fix, Review or Always-on sees them. A real fix in the same sentence still
 applies. The rules cover the Local LLM and Rewrite provider tiers. They have no

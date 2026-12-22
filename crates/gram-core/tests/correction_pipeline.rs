@@ -111,7 +111,11 @@ fn fast_protects_literals_in_both_first_passes() {
             CorrectionPipeline::spelling_only(FakeCorrector::new(proposals)),
         ] {
             let edits: Vec<_> = block_on(pipeline.correct(&text).try_collect()).unwrap();
-            assert_eq!(edits, [prose_edit.clone()], "{literal}");
+            assert_eq!(
+                edits.as_slice(),
+                std::slice::from_ref(&prose_edit),
+                "{literal}"
+            );
             let fix = apply_corrections_to_text(&text, edits).unwrap().unwrap();
             assert_eq!(fix.text, format!("I sent the file.\n{literal}"));
             assert_eq!(fix.undo.apply(&fix.text).unwrap(), text);

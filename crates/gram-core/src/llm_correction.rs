@@ -3,9 +3,8 @@
 //!
 //! Keeps ADR 0002's trust guarantees when the user opts into an LLM-backed Correction tier:
 //! - Token-level Myers diff yields minimal, whole-word edits suitable for Review cards.
-//! - Every edit is filtered through [`ProtectedText`] (URLs, code, Markdown, emails, numbers,
-//!   proper names, and user Dictionary entries) and checked against introducing new numbers,
-//!   domains, URLs, or Markdown syntax.
+//! - Every edit is filtered through [`ProtectedText`], including recognized paths and shell
+//!   literals, and checked against introducing new numbers, domains, URLs, or Markdown syntax.
 //! - US/British spelling, agreement with a collective noun, deliberate repeats and chat casing
 //!   stay as written (see [`writer_forms`]).
 //! - Line breaks and paragraph structure are preserved verbatim.
