@@ -200,3 +200,57 @@ async fn live_practice_spelling_uses_the_local_engine_and_the_dictionary() {
         .unwrap();
     assert!(found.is_empty());
 }
+
+#[tokio::test]
+async fn live_practice_spelling_undoes_and_keeps_quoted_words_with_the_real_engine() {
+    use gram::SystemClock;
+    use gram::correction_assets::spell_practice_text;
+    use gram_core::{Dictionary, LiveSpelling, apply_corrections_to_text};
+
+    let dictionary = Dictionary::default();
+    for typed in [
+        "Keep 'teh' ",
+        "Keep \u{2018}teh\u{2019} ",
+        "Keep \"teh\" ",
+        "Keep 2teh ",
+        "I sent teh file ",
+    ] {
+        for keep in [false, true] {
+            let mut live = LiveSpelling::new("");
+            for ch in typed.chars() {
+                let next = format!("{}{ch}", live.text());
+                if let Some(request) = live.edit(&next) {
+                    let found = spell_practice_text(&dictionary, &SystemClock, &request.text).await;
+                    live.answer(&request, found);
+                }
+            }
+            let offer = live
+                .offer()
+                .cloned()
+                .unwrap_or_else(|| panic!("no offer: {typed}"));
+            assert_eq!(
+                (offer.original.as_str(), offer.replacement.as_str()),
+                ("teh", "the")
+            );
+            if keep {
+                assert!(live.keep());
+                let found = spell_practice_text(&dictionary, &SystemClock, live.text())
+                    .await
+                    .unwrap();
+                let fix = apply_corrections_to_text(live.text(), found).unwrap();
+                let left = fix.map(|fix| live.without_kept(fix).unwrap());
+                assert!(
+                    left.flatten().is_none_or(|fix| !fix.text.contains("the")),
+                    "Keep held for {typed}"
+                );
+            } else {
+                let fresh = spell_practice_text(&dictionary, &SystemClock, live.text()).await;
+                assert!(live.confirm(fresh), "{typed}");
+                let fixed = live.accept().unwrap();
+                assert_eq!(fixed, typed.replacen("teh", "the", 1));
+                assert_eq!(live.undoable(), Some(("teh", "the")), "{typed}");
+                assert_eq!(live.undo().as_deref(), Some(typed));
+            }
+        }
+    }
+}

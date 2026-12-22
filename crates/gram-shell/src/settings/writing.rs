@@ -56,9 +56,9 @@ impl Model {
         let practice = &mut self.writing_practice;
         // Undo's control, shortcut and write all judge Protected text with the current
         // Dictionary, which a config reload can change at any time.
-        practice
-            .live
-            .set_dictionary(self.info.config.dictionary.iter().cloned());
+        if live_on {
+            practice.live.sync_dictionary(&self.info.config.dictionary);
+        }
         // Turning live spelling off or on starts it fresh, so off behaves as before.
         if practice.live_on != live_on {
             practice.live_on = live_on;
@@ -149,9 +149,7 @@ impl Model {
     /// edit, and it must not touch Protected text. Returns whether it was written.
     fn accept_live(&mut self, tx: &mut Tx) -> bool {
         let practice = &mut self.writing_practice;
-        practice
-            .live
-            .set_dictionary(self.info.config.dictionary.iter().cloned());
+        practice.live.sync_dictionary(&self.info.config.dictionary);
         let fresh = match &self.on_practice_spelling {
             Some(spell) => spell(&practice.state.text),
             None => Err(gram_core::SurfaceError::Correction(
@@ -212,9 +210,7 @@ impl Model {
     /// Restore the word the last live Accept replaced. Returns whether it did.
     fn undo_live(&mut self, tx: &mut Tx) -> bool {
         let practice = &mut self.writing_practice;
-        practice
-            .live
-            .set_dictionary(self.info.config.dictionary.iter().cloned());
+        practice.live.sync_dictionary(&self.info.config.dictionary);
         let restored = practice.live.undo();
         let done = restored.is_some();
         if let Some(text) = restored {
@@ -229,6 +225,15 @@ impl Model {
         }
         tx.focus("writing-practice-field", true);
         done
+    }
+
+    /// Check now while a live offer is open: the offer is withdrawn, not kept, and the full
+    /// check runs on the text as it stands.
+    fn check_now_writing_practice(&mut self, tx: &mut Tx) {
+        self.writing_practice.live.withdraw();
+        self.writing_practice.suggestion = None;
+        self.check_writing_practice();
+        tx.focus("writing-practice-field", true);
     }
 
     fn advance_writing_practice(&mut self, tx: &mut Tx) {
@@ -428,9 +433,8 @@ fn live_actions(model: &Model, p: Palette) -> Option<El> {
         return None;
     }
     let (label, controls): (String, Vec<El>) = if let Some(offer) = practice.live.offer() {
-        (
-            format!("{} → {}", offer.original, offer.replacement),
-            vec![
+        (format!("{} → {}", offer.original, offer.replacement), {
+            let mut controls = vec![
                 primary_button(
                     p,
                     "writing-live-accept".into(),
@@ -443,8 +447,27 @@ fn live_actions(model: &Model, p: Palette) -> Option<El> {
                     "Keep",
                     Model::keep_live_spelling,
                 ),
-            ],
-        )
+            ];
+            // The earlier fix stays undoable by pointer, as Ctrl+Z allows.
+            if practice.live.undoable().is_some() {
+                let undo = format!("Undo ({})", crate::platform::UNDO_KEY_HINT);
+                controls.push(button(
+                    p,
+                    "writing-live-undo".into(),
+                    &undo,
+                    Model::undo_live_spelling,
+                ));
+            }
+            if !model.info.config.always_on {
+                controls.push(button(
+                    p,
+                    "writing-practice-check".into(),
+                    "Check now",
+                    Model::check_now_writing_practice,
+                ));
+            }
+            controls
+        })
     } else if practice.suggestion.is_none()
         && !matches!(practice.state.phase, PracticePhase::Fixed { .. })
         && let Some((original, replacement)) = practice.live.undoable()
@@ -1046,6 +1069,168 @@ mod tests {
                 format!("{start} teh ")
             );
             assert!(rt.find("writing-live-undo").is_none());
+        }
+    }
+
+    fn text_of(rt: &Runtime<Model>) -> String {
+        rt.state.writing_practice.input.text.clone()
+    }
+
+    #[test]
+    fn check_now_stays_available_while_a_live_offer_is_open() {
+        let (mut rt, _, _) = live_rig(true);
+        rt.update(|_, tx| tx.focus("writing-practice-field", true));
+        frame(&mut rt, 0.1);
+        let start = text_of(&rt);
+        type_chars(&mut rt, " teh ");
+        assert!(rt.state.writing_practice.live.offer().is_some());
+        crate::settings::tests::click(&mut rt, "writing-practice-check");
+        // The offer is withdrawn without a Keep: the full check counts that word too.
+        assert!(rt.state.writing_practice.live.offer().is_none());
+        assert_eq!(text_of(&rt), format!("{start} teh "));
+        assert!(page_text(&rt).contains("3 to fix"));
+    }
+
+    #[test]
+    fn a_later_offer_keeps_the_earlier_fix_undoable_by_pointer() {
+        let (mut rt, _, _) = live_rig(true);
+        rt.update(|_, tx| tx.focus("writing-practice-field", true));
+        frame(&mut rt, 0.1);
+        let start = text_of(&rt);
+        type_chars(&mut rt, " teh ");
+        key(&mut rt, Key::Enter, Mods::default());
+        type_chars(&mut rt, "dog runing ");
+        assert!(page_text(&rt).contains("runing → running"));
+        assert!(rt.find("writing-live-undo").is_some());
+        crate::settings::tests::click(&mut rt, "writing-live-undo");
+        assert_eq!(text_of(&rt), format!("{start} teh dog runing "));
+        assert!(
+            page_text(&rt).contains("runing → running"),
+            "the later offer stays"
+        );
+    }
+
+    #[test]
+    fn ctrl_z_reaches_the_editor_when_live_undo_cannot_run() {
+        let (mut rt, _, _) = live_rig(true);
+        rt.update(|_, tx| tx.focus("writing-practice-field", true));
+        frame(&mut rt, 0.1);
+        type_chars(&mut rt, " teh ");
+        key(&mut rt, Key::Enter, Mods::default());
+        type_chars(&mut rt, "ok");
+        let typed = text_of(&rt);
+        assert!(typed.ends_with(" the ok"));
+        rt.update(|model, _| {
+            model.info.config.dictionary.insert("teh".into());
+        });
+        frame(&mut rt, 0.1);
+        undo(&mut rt);
+        let after = text_of(&rt);
+        assert!(
+            !after.contains("today. teh"),
+            "live Undo did not write: {after}"
+        );
+        assert_ne!(after, typed, "the editor's own Undo ran");
+    }
+
+    /// Walk acceptance, a second offer, a Dictionary change, Keep, Undo and the full check,
+    /// in both help modes, by pointer and by keyboard.
+    #[test]
+    fn live_spelling_actions_combine_in_both_modes_by_pointer_and_keyboard() {
+        for quiet in [false, true] {
+            for by_pointer in [false, true] {
+                let case = format!("quiet={quiet} pointer={by_pointer}");
+                let (mut rt, _, _) = live_rig(true);
+                rt.update(|model, _| {
+                    model.info.config.always_on = quiet;
+                    model.info.config.pause = Pause::Ms1200;
+                });
+                rt.update(|_, tx| tx.focus("writing-practice-field", true));
+                frame(&mut rt, 0.1);
+                let start = text_of(&rt);
+                let field = |rt: &mut Runtime<Model>| {
+                    rt.update(|_, tx| tx.focus("writing-practice-field", true));
+                    frame(rt, 0.05);
+                };
+
+                // An offer: Accept and Keep, Check now only when asked, no Undo yet.
+                type_chars(&mut rt, " teh ");
+                assert!(rt.find("writing-live-accept").is_some(), "{case}");
+                assert!(rt.find("writing-live-keep").is_some(), "{case}");
+                assert_eq!(
+                    rt.find("writing-practice-check").is_some(),
+                    !quiet,
+                    "{case}"
+                );
+                assert!(rt.find("writing-live-undo").is_none(), "{case}");
+
+                // Accept.
+                if by_pointer {
+                    crate::settings::tests::click(&mut rt, "writing-live-accept");
+                    field(&mut rt);
+                } else {
+                    key(&mut rt, Key::Enter, Mods::default());
+                }
+                assert_eq!(text_of(&rt), format!("{start} the "), "{case}");
+                assert!(rt.find("writing-live-undo").is_some(), "{case}");
+
+                // A second offer keeps the first fix undoable.
+                type_chars(&mut rt, "runing ");
+                assert!(page_text(&rt).contains("runing → running"), "{case}");
+                assert!(rt.find("writing-live-undo").is_some(), "{case}");
+
+                // A Dictionary change makes that Undo ineligible: no control, no write.
+                rt.update(|model, _| {
+                    model.info.config.dictionary.insert("teh".into());
+                });
+                frame(&mut rt, 0.1);
+                assert!(rt.find("writing-live-undo").is_none(), "{case}");
+                rt.update(|model, tx| assert!(!model.undo_key_writing_practice(tx), "{case}"));
+                assert_eq!(text_of(&rt), format!("{start} the runing "), "{case}");
+                rt.update(|model, _| {
+                    model.info.config.dictionary.remove("teh");
+                });
+                frame(&mut rt, 0.1);
+
+                // Keep the second offer.
+                if by_pointer {
+                    crate::settings::tests::click(&mut rt, "writing-live-keep");
+                    field(&mut rt);
+                } else {
+                    key(&mut rt, Key::Escape, Mods::default());
+                }
+                assert!(rt.state.writing_practice.live.offer().is_none(), "{case}");
+                assert_eq!(text_of(&rt), format!("{start} the runing "), "{case}");
+
+                // Undo the first fix.
+                if by_pointer {
+                    crate::settings::tests::click(&mut rt, "writing-live-undo");
+                    field(&mut rt);
+                } else {
+                    undo(&mut rt);
+                }
+                assert_eq!(text_of(&rt), format!("{start} teh runing "), "{case}");
+                assert!(rt.find("writing-live-undo").is_none(), "{case}");
+
+                // The full check leaves both answered words alone: only the sample's two.
+                if quiet {
+                    frame(&mut rt, 1.4);
+                } else {
+                    crate::settings::tests::click(&mut rt, "writing-practice-action");
+                }
+                assert!(page_text(&rt).contains("2 to fix"), "{case}");
+                if by_pointer {
+                    crate::settings::tests::click(&mut rt, "writing-practice-action");
+                } else {
+                    field(&mut rt);
+                    key(&mut rt, Key::Enter, Mods::default());
+                }
+                assert_eq!(
+                    text_of(&rt),
+                    format!("{PRACTICE_FIXED} teh runing "),
+                    "{case}"
+                );
+            }
         }
     }
 

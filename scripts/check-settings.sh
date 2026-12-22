@@ -625,9 +625,14 @@ wait_until 'the Fix shortcut to accept the live suggestion' \
     bash -c "[[ \$(<'$scratch/fix-shortcut.log') == '1 fixed' ]]"
 ! rg -q 'teh|the' "$scratch/fix-shortcut.log" || fail 'The Fix shortcut reply named practice words.'
 wait_until 'the accepted shortcut fix' a11y_node '' 'teh → the accepted'
+# Check now stays available with an offer open; it withdraws the offer and checks the text.
+wtype 'teh '
+wait_until 'a live suggestion beside the earlier Undo' a11y_node '' 'teh → the'
+click_node 'button' 'Check now'
+wait_until 'Check now to withdraw the live suggestion' no_node '' 'teh → the'
 click_node 'toggle button' 'Live spelling'
 wait_until 'the live spelling opt-out to save' config_has '^practice = false$'
-pass 'Live spelling in the practice field is opt-in, suggests one word, keeps on Esc, accepts on Enter or the Fix shortcut (reply without practice words), undoes, and saves the choice.'
+pass 'Live spelling in the practice field is opt-in, suggests one word, keeps on Esc, accepts on Enter or the Fix shortcut (reply without practice words), keeps Check now beside an offer, undoes, and saves the choice.'
 click_node 'page tab' Writing
 wtype -M shift -k Tab -m shift
 wait_until 'focus on Settings search with a Provider configured' a11y_node '' 'Search settings' 0 focused

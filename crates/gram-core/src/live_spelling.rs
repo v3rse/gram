@@ -99,6 +99,13 @@ impl LiveSpelling {
 
     /// Use the current Personal Dictionary for the Protected text check before Accept and
     /// Undo write.
+    /// Copy `words` (stored lowercase, as the config keeps them) only when they changed.
+    pub fn sync_dictionary(&mut self, words: &HashSet<String>) {
+        if *words != self.dictionary {
+            self.set_dictionary(words.iter().cloned());
+        }
+    }
+
     pub fn set_dictionary(&mut self, words: impl IntoIterator<Item = String>) {
         let words: HashSet<String> = words.into_iter().map(|word| word.to_lowercase()).collect();
         if words != self.dictionary {
@@ -344,7 +351,6 @@ impl LiveSpelling {
             word: accepted.original,
         };
         let turned_down = accepted.written.word;
-        self.offer = None;
         self.checked
             .retain(|checked| checked.range != restored.range);
         self.checked.push(restored.clone());
@@ -526,17 +532,20 @@ fn is_boundary(ch: char) -> bool {
     ch.is_whitespace() || matches!(ch, '.' | ',' | '!' | '?' | ';' | ':' | ')')
 }
 
-/// Whether `occurrence` still sits in `text` as a whole word.
+/// Whether `occurrence` still sits in `text` as a whole word. Like the spelling engine,
+/// quotes, apostrophes and digits next to the letters end the word, so `'teh'` and
+/// `2teh` hold the word `teh`; another letter right beside it does not.
 fn is_whole(text: &str, occurrence: &Occurrence) -> bool {
+    let letter = |ch: char| ch.is_alphabetic() || is_mark(ch);
     text.get(occurrence.range.clone()) == Some(occurrence.word.as_str())
         && !text[..occurrence.range.start]
             .chars()
             .next_back()
-            .is_some_and(is_word_char)
+            .is_some_and(letter)
         && !text[occurrence.range.end..]
             .chars()
             .next()
-            .is_some_and(is_word_char)
+            .is_some_and(letter)
 }
 
 /// The word an insertion just finished: the insertion ends in a space or punctuation that
@@ -558,8 +567,10 @@ fn finished_word(text: &str, change: &Change) -> Option<Range<usize>> {
         return None;
     }
     let before = &text[..change.start + boundary_at];
+    // Closing punctuation and quotes after the word are not part of it: `"teh" ` and
+    // `teh).` both finish `teh`.
     let end = before
-        .trim_end_matches(|ch: char| is_boundary(ch) && !ch.is_whitespace())
+        .trim_end_matches(|ch: char| !ch.is_whitespace() && !is_word_char(ch))
         .len();
     let before = &before[..end];
     if !before.chars().next_back().is_some_and(is_word_char) {
@@ -974,6 +985,67 @@ mod tests {
         assert_eq!(live.undoable(), Some(("teh", "the")));
         assert_eq!(live.undo().as_deref(), Some("teh "));
         assert_eq!(live.undoable(), None);
+    }
+
+    /// Like `spell`, but treats quotes and digits as word edges, as the real engine does.
+    fn spell_quoted(text: &str) -> Result<Vec<Correction>, SurfaceError> {
+        let mut out = Vec::new();
+        for (start, _) in text.match_indices("teh") {
+            let end = start + 3;
+            let edge = |ch: Option<char>| !ch.is_some_and(char::is_alphabetic);
+            if edge(text[..start].chars().next_back()) && edge(text[end..].chars().next()) {
+                out.push(Correction::new(start..end, "the"));
+            }
+        }
+        Ok(out)
+    }
+
+    #[test]
+    fn quoted_and_digit_joined_words_can_be_undone_and_kept() {
+        for (typed, fixed) in [
+            ("Keep 'teh' ", "Keep 'the' "),
+            ("Keep \u{2018}teh\u{2019} ", "Keep \u{2018}the\u{2019} "),
+            ("Keep \"teh\" ", "Keep \"the\" "),
+            ("Keep 2teh ", "Keep 2the "),
+            ("Keep teh ", "Keep the "),
+        ] {
+            // Accept, then Undo in one step.
+            let mut live = LiveSpelling::new("");
+            for ch in typed.chars() {
+                let next = format!("{}{ch}", live.text());
+                if let Some(request) = live.edit(&next) {
+                    live.answer(&request, spell_quoted(&request.text));
+                }
+            }
+            assert!(live.offer().is_some(), "{typed}");
+            assert_eq!(live.accept().as_deref(), Some(fixed), "{typed}");
+            assert_eq!(live.undoable(), Some(("teh", "the")), "{typed}");
+            assert_eq!(live.undo().as_deref(), Some(typed), "{typed}");
+            // Keep: the full check does not propose the same edit again.
+            let mut live = LiveSpelling::new("");
+            for ch in typed.chars() {
+                let next = format!("{}{ch}", live.text());
+                if let Some(request) = live.edit(&next) {
+                    live.answer(&request, spell_quoted(&request.text));
+                }
+            }
+            assert!(live.keep(), "{typed}");
+            let fix = apply_corrections_to_text(live.text(), spell_quoted(live.text()).unwrap())
+                .unwrap()
+                .unwrap();
+            assert_eq!(live.without_kept(fix).unwrap(), None, "{typed}");
+        }
+    }
+
+    #[test]
+    fn undo_of_an_earlier_fix_leaves_a_later_offer_in_place() {
+        let mut live = LiveSpelling::new("");
+        type_text(&mut live, "teh ");
+        live.accept();
+        type_text(&mut live, "runing ");
+        assert_eq!(live.undo().as_deref(), Some("teh runing "));
+        assert_eq!(offered(&live), Some(("runing", "running")));
+        assert_eq!(live.accept().as_deref(), Some("teh running "));
     }
 
     #[test]
