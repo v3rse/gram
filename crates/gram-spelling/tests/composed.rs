@@ -191,6 +191,28 @@ fn fast_preserves_final_too_beside_numbered_citations() {
 
 #[test]
 #[ignore = "requires pinned Proofbird assets; see docs/correction-benchmark.md"]
+fn fast_preserves_literal_paths_in_the_applied_result() {
+    let pipeline = CorrectionPipeline::new(load(2), SpellingCorrector::new())
+        .with_lexical_capitals(gram_spelling::has_lexical_capital);
+    for (input, expected) in [
+        ("I sent teh file.", "I sent the file."),
+        ("PATH=/opt/teh/bin", "PATH=/opt/teh/bin"),
+        (
+            "I sent teh file (PATH=/opt/teh/bin).",
+            "I sent the file (PATH=/opt/teh/bin).",
+        ),
+    ] {
+        let edits = block_on(pipeline.correct(input).try_collect::<Vec<_>>()).unwrap();
+        let fix = apply_corrections_to_text(input, edits).unwrap();
+        assert_eq!(fix.as_ref().map_or(input, |fix| &fix.text), expected);
+        if let Some(fix) = fix {
+            assert_eq!(fix.undo.apply(&fix.text).unwrap(), input);
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires pinned Proofbird assets; see docs/correction-benchmark.md"]
 fn fast_keeps_grammar_context_across_internal_abbreviations() {
     let pipeline = CorrectionPipeline::new(load(2), SpellingCorrector::new())
         .with_lexical_capitals(gram_spelling::has_lexical_capital);

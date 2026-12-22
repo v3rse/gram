@@ -20,6 +20,7 @@ If you select part of a word, link, email address or code span, Fix and Review l
 Fast uses the sentence position when it checks a selection. It can correct spelling in the middle of a sentence and still add a missing capital at a sentence start.
 Fast keeps recognized titles and initials with the words around them when it checks English grammar. This gives it the whole question in “Does Dr. Wren know?”
 Fast leaves sentence-final “too” as written when Proofbird suggests “to”, including beside attached numbered citations such as “too[1].” or “too.[1]”. It can still correct “I want too leave.”
+Fast preserves shell assignments such as `PATH=/opt/teh/bin` and paths such as `./teh/file`. It can still fix a typo in the prose around them.
 
 When focus leaves the active field, gram dismisses the Fix orb or the Review or Rewrite card and stops pending work.
 

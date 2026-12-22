@@ -17,6 +17,39 @@ static STRUCTURED: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
+static SHELL_LITERALS: LazyLock<Regex> = LazyLock::new(|| {
+    let path_start = r"(?:[a-zA-Z]:[/\\]|\\\\|(?:\.{1,2}|~)?/)";
+    let component = r"(?:[\p{L}\p{M}\p{N}_.~@%+=-]|\\[[:punct:]\x20\t])+";
+    let value = r#"(?:'[^'\r\n]*'|"(?:[^"\\\r\n]|\\[^\r\n])*"|\\[^\r\n]|\$\{[a-zA-Z_][a-zA-Z_0-9]*\}|[\p{L}\p{M}\p{N}_.~@%+/:$*-])"#;
+    let assignment = format!(r"={value}(?:{value}|=)*");
+    // A single slash between bare words is ambiguous (for example, "and/or").
+    // Require another separator or a file extension for an unprefixed path.
+    Regex::new(&format!(
+        r#"(?mx)
+        ^[\x20\t]*(?P<command>\$[\x20\t]+[a-zA-Z_./~][^\r\n]*) |
+        (?:^|[\s(\[{{<,;:'"“‘])
+        (?P<token>
+            [a-zA-Z_][a-zA-Z_0-9]*\+?{assignment} |
+            "{path_start}[^"\r\n]+" | '{path_start}[^'\r\n]+' |
+            {path_start}{component}(?:[/\\]{component})*[/\\]? |
+            {component}/{component}(?:/{component})+/?
+                | {component}/{component}\.[\p{{L}}\p{{N}}]+ |
+            --[a-zA-Z][a-zA-Z_0-9-]*(?:{assignment})?
+        )"#
+    ))
+    .unwrap()
+});
+
+fn shell_literal_spans(text: &str) -> impl Iterator<Item = Range<usize>> {
+    SHELL_LITERALS.captures_iter(text).map(|capture| {
+        capture
+            .name("token")
+            .or_else(|| capture.name("command"))
+            .expect("every match captures a shell literal")
+            .range()
+    })
+}
+
 static MARKERS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"(?m)^[ \t]{0,3}(?:[#]{1,6}[ \t]+|>[ \t]*|[-+*][ \t]+|[0-9]+[.)][ \t]+)",
@@ -43,7 +76,7 @@ pub fn is_protectable_word(entry: &str) -> bool {
 pub(crate) struct ProtectedText {
     /// All protected spans, including standalone sentence-initial TitleCase words.
     all: Vec<Range<usize>>,
-    /// Hard-protected spans: URLs, emails, numbers, code, Markdown, user Dictionary,
+    /// Hard-protected spans: URLs, emails, numbers, shell literals, code, Markdown, user Dictionary,
     /// embedded-object placeholders, mid-sentence capitalized tokens, CamelCase/ALLCAPS,
     /// and multi-word names.
     hard: Vec<Range<usize>>,
@@ -55,6 +88,7 @@ impl ProtectedText {
             .find_iter(text)
             .map(|item| item.range())
             .collect();
+        hard.extend(shell_literal_spans(text));
         hard.extend(MARKERS.find_iter(text).map(|marker| marker.range()));
         hard.extend(
             text.match_indices('\u{fffc}')

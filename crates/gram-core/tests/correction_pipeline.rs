@@ -5,7 +5,7 @@ use std::{
 
 use futures::{TryStreamExt, executor::block_on};
 use gram_core::{
-    Correction, CorrectionError, CorrectionPipeline, Corrector,
+    Correction, CorrectionError, CorrectionPipeline, Corrector, apply_corrections_to_text,
     testing::{FakeClock, FakeCorrector, TimedCorrection},
 };
 
@@ -79,6 +79,83 @@ fn drops_whole_corrections_touching_protected_text() {
             Correction::new(span("was"), "were")
         ]
     );
+}
+
+#[test]
+fn fast_protects_literals_in_both_first_passes() {
+    for (literal, fragment) in [
+        ("PATH=/opt/teh/bin:/usr/bin", "teh"),
+        ("(./café/teh),", "teh"),
+        ("“~/cafe\u{301}/teh”", "teh"),
+        ("[../teh]", "teh"),
+        ("src/teh/file", "teh"),
+        ("config/teh.toml", "teh"),
+        (r"c:\Users\teh\bin", "teh"),
+        (r#"root="/opt/teh folder/bin""#, "folder"),
+        (r#""/opt/teh folder/bin""#, "folder"),
+        (r"/opt/teh\ folder/bin", "folder"),
+        ("export mode=teh", "teh"),
+        ("./tool --teh", "teh"),
+        ("./tool --mode=teh", "teh"),
+        ("`cargo chekc`", "chekc"),
+        ("$ npm run testr", "testr"),
+        ("(https://example.com/teh?a=1),", "teh"),
+    ] {
+        let text = format!("I sent teh file.\n{literal}");
+        let start = text.rfind(fragment).unwrap();
+        let literal_edit = Correction::new(start..start + fragment.len(), "changed");
+        let prose_edit = Correction::new(7..10, "the");
+        let proposals = [literal_edit, prose_edit.clone()];
+        for pipeline in [
+            CorrectionPipeline::proofbird_only(FakeCorrector::new(proposals.clone())),
+            CorrectionPipeline::spelling_only(FakeCorrector::new(proposals)),
+        ] {
+            let edits: Vec<_> = block_on(pipeline.correct(&text).try_collect()).unwrap();
+            assert_eq!(edits, [prose_edit.clone()], "{literal}");
+            let fix = apply_corrections_to_text(&text, edits).unwrap().unwrap();
+            assert_eq!(fix.text, format!("I sent the file.\n{literal}"));
+            assert_eq!(fix.undo.apply(&fix.text).unwrap(), text);
+        }
+    }
+}
+
+#[test]
+fn fast_still_corrects_prose_near_literal_like_punctuation() {
+    for text in [
+        "I sent teh file.",
+        "Use teh / other option.",
+        "Pick teh/other option.",
+        "Use teh = label.",
+        "This says teh—really.",
+        "Use /opt/bin, teh next file.",
+    ] {
+        let start = text.find("teh").unwrap();
+        let typo = Correction::new(start..start + 3, "the");
+        let pipeline = CorrectionPipeline::spelling_only(FakeCorrector::new([typo.clone()]));
+        let edits: Vec<_> = block_on(pipeline.correct(text).try_collect()).unwrap();
+        assert_eq!(edits, [typo], "{text}");
+    }
+}
+
+#[test]
+fn fast_followup_protects_original_literal_after_spelling_shifts_offsets() {
+    struct FollowupGrammar;
+
+    impl Corrector for FollowupGrammar {
+        fn correct<'a>(&'a self, text: &'a str) -> gram_core::CorrectionStream<'a> {
+            let edit = text.contains("received").then(|| {
+                let start = text.find("/opt/teh").unwrap() + "/opt/".len();
+                Correction::new(start..start + 3, "the")
+            });
+            Box::pin(futures::stream::iter(edit.map(Ok)))
+        }
+    }
+
+    let text = "I recieved the file at /opt/teh/bin.";
+    let typo = Correction::new(2..10, "received");
+    let pipeline = CorrectionPipeline::new(FollowupGrammar, FakeCorrector::new([typo.clone()]));
+    let edits: Vec<_> = block_on(pipeline.correct(text).try_collect()).unwrap();
+    assert_eq!(edits, [typo]);
 }
 
 #[test]

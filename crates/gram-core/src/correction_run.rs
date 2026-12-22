@@ -330,6 +330,28 @@ mod tests {
     }
 
     #[test]
+    fn fast_selection_protects_the_tail_of_a_shell_assignment() {
+        let prefix = "Open /opt/teh; keep PATH=/opt/";
+        let selected = "teh/bin beside teh file.";
+        let field = format!("{prefix}{selected}");
+        let prose_start = selected.rfind("teh").unwrap();
+        let typo = Correction::new(prose_start..prose_start + 3, "the");
+        let spelling = FakeCorrector::new([Correction::new(0..3, "the"), typo.clone()]);
+        let fast = CorrectionPipeline::spelling_only(spelling);
+        let parts = passage_parts(
+            &fast,
+            &field,
+            prefix.len()..field.len(),
+            &Default::default(),
+            Flow::Fix,
+        );
+        assert_eq!(
+            futures::executor::block_on(parts.collect::<Vec<_>>()),
+            [Ok(vec![typo])]
+        );
+    }
+
+    #[test]
     fn fast_selection_preserves_spelling_when_case_and_spelling_share_a_replacement() {
         let field = "I got the mesage yesterday";
         let fast = CorrectionPipeline::proofbird_only(FakeCorrector::new([Correction::new(

@@ -10,6 +10,8 @@ If a selection starts in the middle of a sentence, Fast uses the surrounding fie
 
 Fast leaves sentence-final “too” as written when Proofbird suggests “to”. This includes endings with an attached numbered citation, such as “too[1].” or “too.[1]”. Review still offers separate fixes, such as a nearby typo.
 
+Fix and Review preserve recognized paths, shell assignments such as `PATH=/opt/teh/bin`, and shell command lines that start with a `$` prompt. Put a bare command such as `cargo check` in backticks to mark it as code in prose.
+
 ## What the user sees
 
 * The card header reads "Review · i/N", with the status orb on the card's corner when there is room. Near the left edge, gram can extend the card to the right of a field or caret and omit the orb. The card still needs room above or below the anchor, inside the editor window and the current display's work area.
