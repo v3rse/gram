@@ -616,9 +616,18 @@ wtype -k Return
 wait_until 'Enter to accept the live suggestion' a11y_node '' 'teh → the accepted'
 wtype -M ctrl -k z -m ctrl
 wait_until 'Undo to restore the word' no_node '' 'teh → the accepted'
+# The Fix shortcut accepts an offer, and its reply leaves the window without practice words.
+wtype 'teh '
+wait_until 'another live suggestion' a11y_node '' 'teh → the'
+: >"$scratch/fix-shortcut.log"
+wtype -M logo -s 100 -k period -s 100 -m logo
+wait_until 'the Fix shortcut to accept the live suggestion' \
+    bash -c "[[ \$(<'$scratch/fix-shortcut.log') == '1 fixed' ]]"
+! rg -q 'teh|the' "$scratch/fix-shortcut.log" || fail 'The Fix shortcut reply named practice words.'
+wait_until 'the accepted shortcut fix' a11y_node '' 'teh → the accepted'
 click_node 'toggle button' 'Live spelling'
 wait_until 'the live spelling opt-out to save' config_has '^practice = false$'
-pass 'Live spelling in the practice field is opt-in, suggests one word, keeps on Esc, accepts on Enter, undoes, and saves the choice.'
+pass 'Live spelling in the practice field is opt-in, suggests one word, keeps on Esc, accepts on Enter or the Fix shortcut (reply without practice words), undoes, and saves the choice.'
 click_node 'page tab' Writing
 wtype -M shift -k Tab -m shift
 wait_until 'focus on Settings search with a Provider configured' a11y_node '' 'Search settings' 0 focused

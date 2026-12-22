@@ -28,6 +28,9 @@ pub struct LiveOffer {
     pub range: Range<usize>,
     pub original: String,
     pub replacement: String,
+    /// The whitespace-separated run around the word when the offer was made. Any change
+    /// to it withdraws the offer, because it can change what counts as Protected text.
+    token: Occurrence,
 }
 
 /// A spelling check that [`LiveSpelling::edit`] asks the caller to run.
@@ -71,12 +74,13 @@ impl LiveSpelling {
         }
     }
 
-    /// Start again on `text`, forgetting every kept word and pending result.
+    /// Start again on `text`, forgetting every kept word and pending result. The revision
+    /// keeps counting up, so a result for a request made before the reset is dropped.
     pub fn reset(&mut self, text: impl Into<String>) {
-        let focused = self.focused;
+        let (focused, revision) = (self.focused, self.revision);
         *self = Self::new(text);
         self.focused = focused;
-        self.revision += 1;
+        self.revision = revision + 1;
     }
 
     pub fn text(&self) -> &str {
@@ -91,6 +95,7 @@ impl LiveSpelling {
     pub fn undoable(&self) -> Option<(&str, &str)> {
         self.accepted
             .as_ref()
+            .filter(|accepted| is_whole(&self.text, &accepted.written))
             .map(|accepted| (accepted.original.as_str(), accepted.written.word.as_str()))
     }
 
@@ -105,28 +110,56 @@ impl LiveSpelling {
 
     /// Record the field's new text. Returns the check to run when a word was just finished
     /// by a space or punctuation and that occurrence was not already checked unchanged.
+    /// Prefer [`LiveSpelling::edit_at`] when the caret is known: the same text can come
+    /// from edits in different places.
     pub fn edit(&mut self, next: &str) -> Option<LiveRequest> {
+        let change = change_between(&self.text, next);
+        self.record(next, change)
+    }
+
+    /// Like [`LiveSpelling::edit`], with the caret's UTF-8 byte offset in `next` after the
+    /// edit. The edit is taken to end at the caret, so typing a word just before the same
+    /// word moves the tracked one instead of being mistaken for a change inside it.
+    pub fn edit_at(&mut self, next: &str, caret: usize) -> Option<LiveRequest> {
+        let change =
+            change_at(&self.text, next, caret).unwrap_or_else(|| change_between(&self.text, next));
+        self.record(next, change)
+    }
+
+    fn record(&mut self, next: &str, change: Change) -> Option<LiveRequest> {
         if next == self.text {
             return None;
         }
-        let change = change_between(&self.text, next);
         self.text = next.to_owned();
         self.revision += 1;
         let text = &self.text;
+        // Letters added right after a word change it. Letters typed right before it are
+        // usually a new word that a space will separate, so the occurrence waits; it only
+        // counts while it stands alone (see `is_kept`).
         let follow = |occurrence: &Occurrence| {
             let moved = shift(&occurrence.range, &change)?;
             let moved = Occurrence {
                 range: moved,
                 word: occurrence.word.clone(),
             };
-            is_whole(text, &moved).then_some(moved)
+            let extended = change.start == occurrence.range.end && !is_whole(text, &moved);
+            (text.get(moved.range.clone()) == Some(moved.word.as_str()) && !extended)
+                .then_some(moved)
         };
         self.kept = self.kept.iter().filter_map(follow).collect();
         self.checked = self.checked.iter().filter_map(follow).collect();
         self.offer = self.offer.take().and_then(|offer| {
             let range = shift(&offer.range, &change)?;
-            (text.get(range.clone()) == Some(offer.original.as_str()))
-                .then_some(LiveOffer { range, ..offer })
+            let token = Occurrence {
+                range: shift(&offer.token.range, &change)?,
+                word: offer.token.word.clone(),
+            };
+            (text.get(range.clone()) == Some(offer.original.as_str()) && is_token(text, &token))
+                .then_some(LiveOffer {
+                    range,
+                    token,
+                    ..offer
+                })
         });
         self.accepted = self.accepted.take().and_then(|accepted| {
             Some(Accepted {
@@ -171,10 +204,11 @@ impl LiveSpelling {
             (real && !self.is_kept(&range)).then(|| LiveOffer {
                 original: original.to_owned(),
                 replacement: correction.replacement,
+                token: token_around(&self.text, &range),
                 range,
             })
         })?;
-        self.accepted = None;
+        // A new offer leaves the last accepted fix undoable.
         self.offer = Some(offer);
         self.offer.as_ref()
     }
@@ -182,13 +216,16 @@ impl LiveSpelling {
     /// Apply the offer. Returns the new text for the field.
     pub fn accept(&mut self) -> Option<String> {
         let offer = self.offer.take()?;
-        let mut next = self.text.clone();
-        next.replace_range(offer.range.clone(), &offer.replacement);
+        if self.text.get(offer.range.clone()) != Some(offer.original.as_str())
+            || !is_token(&self.text, &offer.token)
+        {
+            return None;
+        }
+        let next = self.replaced(&offer.range, &offer.replacement)?;
         let written = Occurrence {
             range: offer.range.start..offer.range.start + offer.replacement.len(),
             word: offer.replacement.clone(),
         };
-        self.edit(&next);
         self.checked
             .retain(|checked| checked.range != written.range);
         self.checked.push(written.clone());
@@ -197,6 +234,12 @@ impl LiveSpelling {
             original: offer.original,
         });
         Some(next)
+    }
+
+    /// Drop the offer without keeping the word, for a writer who did not answer it. A later
+    /// check may suggest the same change again.
+    pub fn withdraw(&mut self) {
+        self.offer = None;
     }
 
     /// Keep the offered word as typed. Later checks leave this occurrence alone.
@@ -214,15 +257,14 @@ impl LiveSpelling {
     /// Restore the word the last acceptance replaced, while that replacement is unchanged.
     /// The restored word counts as kept. Returns the new text for the field.
     pub fn undo(&mut self) -> Option<String> {
+        self.undoable()?;
         let accepted = self.accepted.take()?;
-        let mut next = self.text.clone();
-        next.replace_range(accepted.written.range.clone(), &accepted.original);
+        let next = self.replaced(&accepted.written.range, &accepted.original)?;
         let restored = Occurrence {
             range: accepted.written.range.start
                 ..accepted.written.range.start + accepted.original.len(),
             word: accepted.original,
         };
-        self.edit(&next);
         self.offer = None;
         self.checked
             .retain(|checked| checked.range != restored.range);
@@ -249,14 +291,28 @@ impl LiveSpelling {
     fn follow(&mut self, mut corrections: Vec<Correction>, expected: &str) {
         corrections.sort_by_key(|correction| correction.range.start);
         for correction in corrections.iter().rev() {
-            let mut next = self.text.clone();
-            if next.get(correction.range.clone()).is_none() {
+            if self
+                .replaced(&correction.range, &correction.replacement)
+                .is_none()
+            {
                 break;
             }
-            next.replace_range(correction.range.clone(), &correction.replacement);
-            self.edit(&next);
         }
         self.edit(expected);
+    }
+
+    /// Replace `range` with `replacement` as one known change and return the new text.
+    fn replaced(&mut self, range: &Range<usize>, replacement: &str) -> Option<String> {
+        let mut next = self.text.clone();
+        next.get(range.clone())?;
+        next.replace_range(range.clone(), replacement);
+        let change = Change {
+            start: range.start,
+            old_end: range.end,
+            new_end: range.start + replacement.len(),
+        };
+        self.record(&next, change);
+        Some(next)
     }
 
     /// Drop the changes a full check proposes for kept words. `fix` must come from a check
@@ -276,7 +332,9 @@ impl LiveSpelling {
 
     fn is_kept(&self, range: &Range<usize>) -> bool {
         self.kept.iter().any(|kept| {
-            kept.range.start < range.end.max(range.start + 1) && range.start < kept.range.end
+            is_whole(&self.text, kept)
+                && kept.range.start < range.end.max(range.start + 1)
+                && range.start < kept.range.end
         })
     }
 }
@@ -308,6 +366,57 @@ fn change_between(old: &str, new: &str) -> Change {
         old_end: old.len() - suffix,
         new_end: new.len() - suffix,
     }
+}
+
+/// The change from `old` to `new` that ends at `caret`, when the texts allow one.
+fn change_at(old: &str, new: &str, caret: usize) -> Option<Change> {
+    let tail = new.get(caret..)?;
+    if !old.ends_with(tail) {
+        return None;
+    }
+    let old_end = old.len() - tail.len();
+    let limit = caret.min(old_end);
+    let start: usize = old[..old_end]
+        .chars()
+        .zip(new[..caret].chars())
+        .take_while(|(a, b)| a == b)
+        .map(|(a, _)| a.len_utf8())
+        .sum::<usize>()
+        .min(limit);
+    (old.is_char_boundary(start) && new.is_char_boundary(start)).then_some(Change {
+        start,
+        old_end,
+        new_end: caret,
+    })
+}
+
+/// The whitespace-separated run of text around `range`.
+fn token_around(text: &str, range: &Range<usize>) -> Occurrence {
+    let start = text[..range.start]
+        .char_indices()
+        .rev()
+        .find(|(_, ch)| ch.is_whitespace())
+        .map_or(0, |(index, ch)| index + ch.len_utf8());
+    let end = text[range.end..]
+        .find(char::is_whitespace)
+        .map_or(text.len(), |offset| range.end + offset);
+    Occurrence {
+        range: start..end,
+        word: text[start..end].to_owned(),
+    }
+}
+
+/// Whether `token` still sits in `text` as the same whitespace-separated run.
+fn is_token(text: &str, token: &Occurrence) -> bool {
+    text.get(token.range.clone()) == Some(token.word.as_str())
+        && !text[..token.range.start]
+            .chars()
+            .next_back()
+            .is_some_and(|ch| !ch.is_whitespace())
+        && !text[token.range.end..]
+            .chars()
+            .next()
+            .is_some_and(|ch| !ch.is_whitespace())
 }
 
 /// Move `range` through `change`, or `None` when the change touches it.
@@ -348,8 +457,8 @@ fn is_whole(text: &str, occurrence: &Occurrence) -> bool {
 }
 
 /// The word an insertion just finished: the insertion ends in a space or punctuation that
-/// directly follows a word. The word is the run of non-space text before the boundary,
-/// without its trailing punctuation.
+/// directly follows a word. The word is the run of word characters next to the boundary,
+/// so `teh,dog ` finishes only `dog`.
 fn finished_word(text: &str, change: &Change) -> Option<Range<usize>> {
     if change.new_end <= change.start || change.old_end != change.start {
         return None;
@@ -376,7 +485,7 @@ fn finished_word(text: &str, change: &Change) -> Option<Range<usize>> {
     let start = before
         .char_indices()
         .rev()
-        .find(|(_, ch)| ch.is_whitespace())
+        .find(|(_, ch)| !is_word_char(*ch))
         .map_or(0, |(index, ch)| index + ch.len_utf8());
     Some(start..end)
 }
@@ -606,6 +715,101 @@ mod tests {
         // Punctuation finishes a word, and is not part of it.
         let request = live.edit("teh dog runing.").unwrap();
         assert_eq!(&request.text[request.word.clone()], "runing");
+    }
+
+    #[test]
+    fn a_stale_offer_is_withdrawn_when_its_token_changes() {
+        // Appending to the token can make it Protected text, such as a domain.
+        let mut live = LiveSpelling::new("");
+        type_text(&mut live, "I sent teh.");
+        assert_eq!(offered(&live), Some(("teh", "the")));
+        live.edit("I sent teh.com");
+        assert_eq!(offered(&live), None);
+        assert_eq!(live.accept(), None);
+        assert_eq!(live.text(), "I sent teh.com");
+        // Joining the word to the next one withdraws it too.
+        let mut live = LiveSpelling::new("");
+        type_text(&mut live, "teh ");
+        live.edit("teh");
+        live.edit("tehx");
+        assert_eq!(offered(&live), None);
+        // Typing on after the space keeps it.
+        let mut live = LiveSpelling::new("");
+        type_text(&mut live, "teh dog");
+        assert_eq!(offered(&live), Some(("teh", "the")));
+    }
+
+    #[test]
+    fn typing_the_same_word_before_a_kept_one_keeps_both() {
+        let mut live = LiveSpelling::new("");
+        type_text(&mut live, "teh ");
+        live.keep();
+        // The writer moves to the start and types "teh " there.
+        let mut caret = 0;
+        for ch in "teh ".chars() {
+            let mut next = live.text().to_owned();
+            next.insert(caret, ch);
+            caret += ch.len_utf8();
+            if let Some(request) = live.edit_at(&next, caret) {
+                assert_eq!(request.word, 0..3);
+                live.answer(&request, spell(&request.text));
+            }
+        }
+        assert_eq!(live.text(), "teh teh ");
+        assert_eq!(live.offer().map(|offer| offer.range.clone()), Some(0..3));
+        live.keep();
+        let fix = apply_corrections_to_text(live.text(), spell(live.text()).unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(live.without_kept(fix).unwrap(), None);
+    }
+
+    #[test]
+    fn finishing_a_clean_word_after_punctuation_does_not_reoffer_the_earlier_one() {
+        let mut live = LiveSpelling::new("");
+        type_text(&mut live, "I sent teh,");
+        assert_eq!(offered(&live), Some(("teh", "the")));
+        live.set_focused(false);
+        live.set_focused(true);
+        let requests = type_text(&mut live, "dog ");
+        assert_eq!(requests.len(), 1);
+        assert_eq!(&requests[0].text[requests[0].word.clone()], "dog");
+        assert_eq!(offered(&live), None);
+    }
+
+    #[test]
+    fn a_later_offer_keeps_the_last_fix_undoable() {
+        let mut live = LiveSpelling::new("");
+        type_text(&mut live, "teh ");
+        live.accept();
+        type_text(&mut live, "runing ");
+        assert_eq!(offered(&live), Some(("runing", "running")));
+        assert_eq!(live.undoable(), Some(("teh", "the")));
+        live.keep();
+        assert_eq!(live.undo().as_deref(), Some("teh runing "));
+    }
+
+    #[test]
+    fn a_result_from_before_a_reset_is_dropped() {
+        let mut live = LiveSpelling::new("");
+        let old = live.edit("teh ").unwrap();
+        live.reset("");
+        let fresh = live.edit("teh ").unwrap();
+        assert_ne!(old, fresh);
+        assert_eq!(live.answer(&old, spell(&old.text)), None);
+        assert!(live.answer(&fresh, spell(&fresh.text)).is_some());
+    }
+
+    #[test]
+    fn withdrawing_does_not_keep_the_word() {
+        let mut live = LiveSpelling::new("");
+        type_text(&mut live, "teh ");
+        live.withdraw();
+        assert_eq!(offered(&live), None);
+        let fix = apply_corrections_to_text(live.text(), spell(live.text()).unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(live.without_kept(fix).unwrap().unwrap().text, "the ");
     }
 
     #[test]

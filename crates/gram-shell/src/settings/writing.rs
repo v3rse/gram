@@ -71,12 +71,17 @@ impl Model {
         let (Some(pause), Some(since)) = (mode, practice.waiting_since) else {
             return mode_changed;
         };
-        // One suggestion at a time: the paused check waits until the live offer is answered.
-        if !matches!(practice.state.phase, PracticePhase::Ready) || practice.live.offer().is_some()
-        {
+        if !matches!(practice.state.phase, PracticePhase::Ready) {
             return mode_changed;
         }
-        let due = since + pause.duration().as_secs_f64();
+        // One suggestion at a time: an unanswered live offer holds the paused check for one
+        // more pause. Then the check runs and replaces it; the word is not kept.
+        let holds = if practice.live.offer().is_some() {
+            2.0
+        } else {
+            1.0
+        };
+        let due = since + holds * pause.duration().as_secs_f64();
         if now < due {
             tx.wake_at(due);
             return mode_changed;
@@ -99,6 +104,7 @@ impl Model {
             Some(fix) => practice.live.without_kept(fix),
             None => Ok(None),
         });
+        practice.live.withdraw();
         match result {
             Ok(Some(fix)) => practice.suggestion = Some(fix),
             outcome => practice.state.apply_fix(outcome),
@@ -115,7 +121,9 @@ impl Model {
             tx.wake_after(self.info.config.pause.duration());
         }
         // Follow every edit so kept words move with the text; ask only when opted in.
-        let request = practice.live.edit(&practice.state.text);
+        let request = practice
+            .live
+            .edit_at(&practice.state.text, practice.input.focus);
         if let Some(request) = request.filter(|_| self.info.config.live_spelling_practice) {
             let result = match &self.on_practice_spelling {
                 Some(spell) => spell(&request.text),
@@ -224,10 +232,18 @@ impl Model {
             return None;
         }
         if self.live_offer_shown() {
-            let offer = self.writing_practice.live.offer().cloned();
+            // The reply leaves the window, so it names no practice words.
             self.accept_live_spelling(tx);
-            return offer
-                .map(|offer| (true, format!("{} → {}", offer.original, offer.replacement)));
+            let accepted = self.writing_practice.live.undoable().is_some();
+            return Some((
+                accepted,
+                if accepted {
+                    "1 fixed"
+                } else {
+                    "Nothing to fix"
+                }
+                .into(),
+            ));
         }
         self.fix_writing_practice(tx);
         let phase = &self.writing_practice.state.phase;
@@ -401,15 +417,21 @@ fn live_actions(model: &Model, p: Palette) -> Option<El> {
         && let Some((original, replacement)) = practice.live.undoable()
     {
         let undo = format!("Undo ({})", crate::platform::UNDO_KEY_HINT);
-        (
-            format!("{original} → {replacement} accepted"),
-            vec![button(
+        let mut controls = vec![button(
+            p,
+            "writing-live-undo".into(),
+            &undo,
+            Model::undo_live_spelling,
+        )];
+        if !model.info.config.always_on {
+            controls.push(primary_button(
                 p,
-                "writing-live-undo".into(),
-                &undo,
-                Model::undo_live_spelling,
-            )],
-        )
+                "writing-practice-action".into(),
+                "Check now",
+                Model::advance_writing_practice,
+            ));
+        }
+        (format!("{original} → {replacement} accepted"), controls)
     } else {
         return None;
     };
@@ -816,6 +838,47 @@ mod tests {
             rt.state.writing_practice.input.text,
             format!("{start} teh runing ")
         );
+    }
+
+    #[test]
+    fn live_spelling_answers_the_fix_shortcut_without_practice_words() {
+        let (mut rt, _, _) = live_rig(true);
+        rt.update(|_, tx| tx.focus("writing-practice-field", true));
+        frame(&mut rt, 0.1);
+        type_chars(&mut rt, " teh ");
+        assert!(rt.state.writing_practice.live.offer().is_some());
+        rt.update(|model, tx| {
+            assert_eq!(
+                model.shortcut_fix_writing_practice(tx),
+                Some((true, "1 fixed".into()))
+            );
+        });
+        assert!(rt.state.writing_practice.input.text.ends_with(" the "));
+        // Only when asked: Check now stays beside the live Undo for the remaining typos.
+        frame(&mut rt, 0.1);
+        assert!(rt.find("writing-live-undo").is_some());
+        crate::settings::tests::click(&mut rt, "writing-practice-action");
+        assert!(page_text(&rt).contains("2 to fix"));
+    }
+
+    #[test]
+    fn an_unanswered_live_offer_gives_way_to_the_paused_check() {
+        let (mut rt, _, _) = live_rig(true);
+        rt.update(|model, _| {
+            model.info.config.always_on = true;
+            model.info.config.pause = Pause::Ms500;
+        });
+        rt.update(|_, tx| tx.focus("writing-practice-field", true));
+        frame(&mut rt, 0.1);
+        type_chars(&mut rt, " teh ");
+        assert!(page_text(&rt).contains("teh → the"));
+        // One pause later the offer still holds the paused check back.
+        frame(&mut rt, 0.6);
+        assert!(page_text(&rt).contains("teh → the"));
+        // After one more pause the check runs; the word was not kept, so it is counted.
+        frame(&mut rt, 0.6);
+        assert!(rt.state.writing_practice.live.offer().is_none());
+        assert!(page_text(&rt).contains("3 to fix"));
     }
 
     #[test]
