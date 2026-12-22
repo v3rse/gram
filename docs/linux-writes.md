@@ -50,13 +50,30 @@ inserts one test character at the end. If the field refuses it, the field is at
 its limit and gram restores the original. If the field takes it, gram removes the
 test character and leaves the field as it is, and reports "Text changed".
 
-## Known limit
+## Caret and selection checks
 
-A keystroke typed in the instant between gram's last guard check and the
-`SetTextContents` call can be erased, because AT-SPI cannot make the check and
-the write atomic. The check after the write still sees a changed field, so gram
-reports "Text changed". gram does not route these toolkits through the
-input-method add-on to close that gap.
+The first write of a Fix or Review and the write for Rewrite use the snapshot
+from the original read. Linux checks the focused editor, text, selection, and
+caret. It refuses to write when the saved or current caret is unavailable or
+when any of those values change. The caret also tells gram which end of a
+selection is active. Undo checks the focused editor and text, so moving the
+caret after applying a correction still allows one Undo.
+
+For GTK and other AT-SPI writers, gram reads the caret and selection again
+after the last focus check, before it sends the first edit. AT-SPI has no
+atomic check-and-write call. A change after the final read can still race the
+write. A full-value write can overwrite input in that gap. A GTK text view
+also uses two calls for a replacement. If the text changes after the first
+call, gram can leave the inserted text in place to avoid deleting user text.
+
+A live offer is a correction saved for later acceptance. It must use the
+original snapshot, including the caret, when the user accepts. No Linux route
+can guarantee an atomic live-offer write. GTK text views, Chromium textareas,
+and plain Chromium contenteditable fields have fixture coverage for a
+caret-only move and a fresh correction with Undo. Treat them as guarded
+routes with the limits above and below. Rich, clipped, or partially mapped
+snapshots need their own evidence before use for live offers. A position that
+changes and returns to the same value between reads is invisible to the check.
 
 ## What a write reports
 
@@ -114,11 +131,13 @@ text and while a sent edit still has a selection. Once the edit settles, gram
 discards the range it requested for that edit. See the limits in
 [chromium-electron.md](chromium-electron.md#limits).
 
-## Live check
+## Private editor checks
 
 `scripts/check-writes.sh` runs fixtures for GTK 3 and 4, Qt widgets and Qt Quick in a
 private desktop. The `rich` GTK fixtures check that bold text outside the word and the
-user's earlier edit in native undo (GTK 4) survive a fix.
+user's earlier edit in native undo (GTK 4) survive a fix. The GTK 4 position
+fixture checks that a stale caret refuses the write, a fresh snapshot applies
+the correction, and a text-only Undo restores the original after another move.
 
 ### Privacy rule for reads
 

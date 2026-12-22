@@ -197,6 +197,7 @@ where
         text: text[first..last].to_owned(),
         start: start + text[..first].chars().count(),
         selection,
+        caret: Some(position.caret),
         truncated: start > 0 || end < position.count,
     })
 }
@@ -254,7 +255,9 @@ pub(crate) async fn replace(
         selection: request.expected.selection.as_ref(),
     };
     let mut window = request.expected.text.clone();
-    let mut current = guard.check_initial(field, &window).await?;
+    let mut current = guard
+        .check_initial(field, &window, request.expected.caret)
+        .await?;
     if request
         .edits
         .iter()
@@ -325,9 +328,10 @@ pub(crate) async fn replace(
             if applied > 0
                 && caret != current.caret
                 && field.write_revision(token).await.is_ok()
-                && guard.check(field, &window).await.is_ok_and(|state| {
-                    state.count == current.count && state.range() == current.range()
-                })
+                && guard
+                    .check(field, &window)
+                    .await
+                    .is_ok_and(|state| state.is_at(&current))
             {
                 let _ = field.select(caret..caret).await;
             }
@@ -360,15 +364,17 @@ impl SnapshotGuard<'_> {
         self,
         field: &impl CommitField,
         expected: &str,
+        caret: Option<usize>,
     ) -> PlatformResult<FieldPosition> {
         let state = self.check(field, expected).await?;
         if self.guard == ReplaceGuard::Snapshot
-            && !selection_matches(
-                state.selection.as_ref(),
-                self.start,
-                expected,
-                self.selection,
-            )
+            && (caret != Some(state.caret)
+                || !selection_matches(
+                    state.selection.as_ref(),
+                    self.start,
+                    expected,
+                    self.selection,
+                ))
         {
             return Err(PlatformError::Changed);
         }
@@ -430,12 +436,22 @@ impl SnapshotGuard<'_> {
         };
         let revision = field.write_revision(request.token).await?;
         let current = self.check(field, request.expected).await?;
-        if current.count != before.count || current.range() != before.range() {
+        if !current.is_at(before) {
             return Err(PlatformError::Changed);
         }
         let moved = current.range() != picked;
         request.min_revision = revision + u64::from(moved);
         if moved {
+            // The text and focus checks happen after the position read. Recheck
+            // the position before AT-SPI sets a new selection over the user's.
+            if self.guard == ReplaceGuard::Snapshot
+                && !field
+                    .position(SelectionRead::Exact)
+                    .await?
+                    .is_some_and(|state| state.is_at(before))
+            {
+                return Err(PlatformError::Changed);
+            }
             field.select(picked.clone()).await?;
         }
 
@@ -873,6 +889,8 @@ mod tests {
         revision_reads: usize,
         surrounding_delay: usize,
         selection_on_revision: Option<Range<usize>>,
+        caret_on_revision: Option<usize>,
+        caret_on_position: Option<(usize, usize)>,
         selection_on_position: Option<(usize, Range<usize>)>,
         requested: Option<Range<usize>>,
     }
@@ -910,6 +928,8 @@ mod tests {
                     revision_reads: 0,
                     surrounding_delay: 0,
                     selection_on_revision: None,
+                    caret_on_revision: None,
+                    caret_on_position: None,
                     selection_on_position: None,
                     requested: None,
                 }),
@@ -954,6 +974,12 @@ mod tests {
             }
             let mut state = self.state.lock().unwrap();
             state.position_reads += 1;
+            if let Some((read, caret)) = state.caret_on_position
+                && read == state.position_reads
+            {
+                state.caret = caret;
+                state.caret_on_position = None;
+            }
             if state
                 .selection_on_position
                 .as_ref()
@@ -1043,6 +1069,9 @@ mod tests {
                 return Err(PlatformError::Changed);
             }
             state.revision_reads += 1;
+            if let Some(caret) = state.caret_on_revision.take() {
+                state.caret = caret;
+            }
             if state.surrounding_delay != 0 && state.revision_reads - 1 == state.surrounding_delay {
                 state.revision += 1;
                 if let Some(selection) = state.selection_on_revision.take() {
@@ -1128,6 +1157,56 @@ mod tests {
             },
         )
         .await
+    }
+
+    #[tokio::test]
+    async fn a_caret_move_before_replace_refuses_even_when_the_text_matches() {
+        let fake = Fake::new("🙂 teh dog", 9);
+        let expected = fake_snapshot(&fake).await;
+        fake.state.lock().unwrap().caret = 8;
+
+        assert_eq!(
+            replace_one(&fake, &expected, 5..8, "the").await,
+            Err(PlatformError::Changed)
+        );
+        assert!(fake.calls().is_empty());
+        assert_eq!(fake.text(), "🙂 teh dog");
+        assert_eq!(fake.state.lock().unwrap().caret, 8);
+    }
+
+    #[tokio::test]
+    async fn a_selection_reversed_after_preflight_refuses_before_changing_it() {
+        let fake = Fake::new("teh dog", 3);
+        fake.state.lock().unwrap().selection = Some(0..3);
+        let expected = fake_snapshot(&fake).await;
+        fake.state.lock().unwrap().caret_on_revision = Some(0);
+
+        assert_eq!(
+            replace_one(&fake, &expected, 0..3, "the").await,
+            Err(PlatformError::Changed)
+        );
+        assert!(fake.calls().is_empty());
+        assert_eq!(fake.text(), "teh dog");
+        assert_eq!(fake.state.lock().unwrap().caret, 0);
+    }
+
+    #[tokio::test]
+    async fn a_caret_move_during_the_last_reads_refuses_before_selecting_the_edit() {
+        let fake = Fake::new("teh dog", 7);
+        let expected = fake_snapshot(&fake).await;
+        {
+            let mut state = fake.state.lock().unwrap();
+            // The initial check and the check inside apply_edit still see the saved caret.
+            state.caret_on_position = Some((state.position_reads + 3, 6));
+        }
+
+        assert_eq!(
+            replace_one(&fake, &expected, 0..3, "the").await,
+            Err(PlatformError::Changed)
+        );
+        assert!(fake.calls().is_empty());
+        assert_eq!(fake.text(), "teh dog");
+        assert_eq!(fake.state.lock().unwrap().caret, 6);
     }
 
     #[tokio::test]
@@ -1265,9 +1344,9 @@ mod tests {
 
                 assert_eq!(replace_one(&fake, &expected, 0..3, "the").await, refused);
 
-                // The budget, plus two reads before the wait, the one that overran it
+                // The budget, plus three reads before the wait, the one that overran it
                 // and the one that looks whether to give the selection back.
-                let limit = SETTLE_BUDGET + 4 * takes + SETTLE_STEP;
+                let limit = SETTLE_BUDGET + 5 * takes + SETTLE_STEP;
                 assert!(
                     started.elapsed() <= limit,
                     "{kind}: {:?}",

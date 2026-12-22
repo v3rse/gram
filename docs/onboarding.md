@@ -380,6 +380,13 @@ The typing-feel check (`check-typing-feel`, `scripts/check-chromium.sh … typin
 
 The Lexical check (`check-lexical`, `scripts/check-chromium.sh … lexical`) types S1, `Shift+Enter` and S2 into a Lexical composer set up like T3 Code's. It needs `4 fixed`, both paragraphs corrected with the break kept, and one `Ctrl+Z` that restores both. T3 Code itself is not started: it would need a signed-in profile.
 
+The Linux position fixtures check a stale caret, a fresh correction, and
+Undo after another caret move. The GTK 4 case runs in `scripts/check-writes.sh`.
+For Chromium, build `cargo build --locked -p gram-linux --example write_check`
+and run `scripts/check-chromium.sh target/debug/gram target/addon position`.
+The unit tests move the caret during a write check to exercise the gap between
+initial validation and the first native edit.
+
 The placement check (`scripts/check-placement.sh`) verifies exact 0 px visible pop-up geometry and shadow-expanded layer bounds clamped to `work_area` (with 0 px added on the field-facing side), checks pointer pass-through inside the expanded transparent margin (`gtk3-scale-1.25`), and opens the checklist page's `#tall` field in Firefox with a throwaway profile. The caret sits on line 40, first in the middle of the window and then near its bottom. The surfaces must sit next to the caret line, not over it, and inside the window. If a run of `ONLY=<regex>` matches no case, the check exits 77 (skip) instead of passing.
 
 The placement check also opens tall plain and rich text editors in Chromium at 125% scale.

@@ -782,6 +782,7 @@ impl<B: AxBackend> MacAdapter<B> {
             text,
             start: 0,
             selection,
+            caret: None,
             truncated: false,
         })
     }

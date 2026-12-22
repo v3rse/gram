@@ -1371,6 +1371,7 @@ mod tests {
             text: expected_after.to_owned(),
             start: 0,
             selection: None,
+            caret: None,
             truncated: false,
         };
         let inverse = [
@@ -1772,6 +1773,7 @@ mod tests {
             text: String::new(),
             start: 0,
             selection: None,
+            caret: None,
             truncated: false,
         };
         let dummy_edits = [Correction::new(0..3, "abc")];
