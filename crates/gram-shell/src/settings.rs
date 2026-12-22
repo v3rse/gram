@@ -1233,9 +1233,16 @@ fn poll(model: &mut Model, now: f64, tx: &mut Tx) -> bool {
         drop(shared);
         // An offered Fix shortcut, answered with no lock held. A fresh miss is forwarded
         // to the desktop Fix. A stale press is dropped.
+        // A live spelling toggle applies before a queued Fix shortcut is answered.
+        let live_toggled = model.apply_live_setting(now);
         let practice_shortcut = answer_practice_fix(model, practice_fix, tx);
         let practice_changed = model.poll_writing_practice(now, tx);
-        return show_setup || start_intro || focus_welcome || practice_shortcut || practice_changed;
+        return show_setup
+            || start_intro
+            || focus_welcome
+            || live_toggled
+            || practice_shortcut
+            || practice_changed;
     }
     if model.in_accessibility_setup()
         && tx.focused() == Some("fix-mac-accessibility")
@@ -1247,6 +1254,8 @@ fn poll(model: &mut Model, now: f64, tx: &mut Tx) -> bool {
     model.seen = shared.version;
     model.info = shared.info.clone();
     drop(shared);
+    // A live spelling opt-out in this update applies before a queued Fix shortcut.
+    model.apply_live_setting(now);
     answer_practice_fix(model, practice_fix, tx);
     model.poll_writing_practice(now, tx);
     if !model.search_available() {
@@ -2607,6 +2616,72 @@ pub(super) mod tests {
                 .recv_timeout(Duration::from_secs(1))
                 .unwrap_or_else(|_| panic!("the poll answered")),
             crate::PracticeFixAnswer::Taken(false, "Correction engine unavailable".into())
+        );
+    }
+
+    /// Live spelling turned off and a Fix shortcut queued before the same poll: the
+    /// shortcut must see the opt-out first, so it fixes what a fresh full check finds.
+    #[test]
+    fn a_fix_shortcut_in_the_same_poll_as_the_live_opt_out_ignores_live_keeps() {
+        let _lock = settings_lock();
+        let mut state = model(None);
+        state.page = Page::Writing;
+        state.info.config.live_spelling_practice = true;
+        state.on_practice = Some(Arc::new(offline_practice_edits));
+        state.on_practice_spelling = Some(Arc::new(offline_practice_spelling));
+        publish(state.info.clone());
+        state.seen = SHARED.lock().unwrap().version;
+        let mut rt = runtime(state);
+        rt.poll = Some(poll);
+        rt.update(|_, tx| tx.focus_when_shown("writing-practice-field", true));
+        for _ in 0..10 {
+            rt.frame(1.0 / 60.0);
+        }
+        // Keep a live offer, then let Check now count the rest: the kept word is left out.
+        for ch in " teh ".chars() {
+            rt.paste(&ch.to_string());
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(rt.state.writing_practice.live.offer().is_some());
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        });
+        rt.frame(1.0 / 60.0);
+        click(&mut rt, "writing-practice-action");
+        assert!(page_text(&rt).contains("2 to fix"));
+        rt.update(|_, tx| tx.focus("writing-practice-field", true));
+        rt.frame(1.0 / 60.0);
+
+        // Both reach Settings before its next poll.
+        let mut off = rt.state.info.clone();
+        off.config.live_spelling_practice = false;
+        publish(off);
+        let (send, reply) = std::sync::mpsc::channel();
+        queue_practice_fix(send);
+        for _ in 0..3 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(
+            reply.recv_timeout(Duration::from_secs(1)).ok(),
+            Some(crate::PracticeFixAnswer::Taken(true, "3 fixed".into()))
+        );
+        assert_eq!(
+            rt.state.writing_practice.input.text,
+            format!("{} the ", gram_core::PRACTICE_FIXED)
+        );
+        rt.key(KeyEvent {
+            key: Key::Command('z'),
+            mods: Mods {
+                ctrl: !cfg!(target_os = "macos"),
+                cmd: cfg!(target_os = "macos"),
+                ..Mods::default()
+            },
+        });
+        rt.frame(1.0 / 60.0);
+        assert_eq!(
+            rt.state.writing_practice.input.text,
+            format!("{} teh ", gram_core::PRACTICE_TEXT)
         );
     }
 

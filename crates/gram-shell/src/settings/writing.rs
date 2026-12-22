@@ -11,7 +11,7 @@ use super::{
 };
 
 pub(super) struct Practice {
-    input: TextEdit,
+    pub(super) input: TextEdit,
     state: PracticeState,
     suggestion: Option<TextFix>,
     /// Time of the last edit or the first frame in Quiet hints.
@@ -45,13 +45,12 @@ impl Model {
         tx.wake_after(std::time::Duration::ZERO);
     }
 
-    pub(super) fn poll_writing_practice(&mut self, now: f64, tx: &mut Tx) -> bool {
-        let mode = (self.writing_practice.window_focused
-            && self.page == Page::Writing
-            && !self.in_onboarding()
-            && !super::search::active(self)
-            && self.info.config.always_on)
-            .then_some(self.info.config.pause);
+    /// Bring live spelling in line with the saved setting: sync the Dictionary, and on a
+    /// toggle start live state fresh and drop check results that live Keeps may have
+    /// filtered. The Settings poll runs this before it answers a queued Fix shortcut, so
+    /// a shortcut that arrives with the opt-out never applies a filtered result.
+    /// Returns whether the setting changed.
+    pub(super) fn apply_live_setting(&mut self, now: f64) -> bool {
         let live_on = self.info.config.live_spelling_practice;
         let practice = &mut self.writing_practice;
         // Undo's control, shortcut and write all judge Protected text with the current
@@ -79,6 +78,18 @@ impl Model {
                 }
             }
         }
+        toggled
+    }
+
+    pub(super) fn poll_writing_practice(&mut self, now: f64, tx: &mut Tx) -> bool {
+        let mode = (self.writing_practice.window_focused
+            && self.page == Page::Writing
+            && !self.in_onboarding()
+            && !super::search::active(self)
+            && self.info.config.always_on)
+            .then_some(self.info.config.pause);
+        let toggled = self.apply_live_setting(now);
+        let practice = &mut self.writing_practice;
         let mode_changed = practice.mode != mode;
         if mode_changed {
             practice.mode = mode;
