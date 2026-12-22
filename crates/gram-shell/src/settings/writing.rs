@@ -140,13 +140,28 @@ impl Model {
     }
 
     /// Write the live suggestion into the field. Only an explicit Accept, Enter or Fix
-    /// shortcut gets here.
-    fn accept_live_spelling(&mut self, tx: &mut Tx) {
+    /// shortcut gets here. A fresh local check of the current text must still propose the
+    /// edit, and it must not touch Protected text. Returns whether it was written.
+    fn accept_live(&mut self, tx: &mut Tx) -> bool {
         let practice = &mut self.writing_practice;
-        if let Some(text) = practice.live.accept() {
+        practice
+            .live
+            .set_dictionary(self.info.config.dictionary.iter().cloned());
+        let fresh = match &self.on_practice_spelling {
+            Some(spell) => spell(&practice.state.text),
+            None => Err(gram_core::SurfaceError::Correction(
+                gram_core::CorrectionError::Unavailable,
+            )),
+        };
+        let written = practice
+            .live
+            .confirm(fresh)
+            .then(|| practice.live.accept())
+            .flatten();
+        if let Some(text) = &written {
             practice.state.edit(text.clone());
             practice.state.phase = PracticePhase::Ready;
-            practice.input.replace_text(text);
+            practice.input.replace_text(text.clone());
             practice.suggestion = None;
             practice.waiting_since = Some(tx.clock());
             if self.info.config.always_on {
@@ -154,6 +169,11 @@ impl Model {
             }
         }
         tx.focus("writing-practice-field", true);
+        written.is_some()
+    }
+
+    fn accept_live_spelling(&mut self, tx: &mut Tx) {
+        self.accept_live(tx);
     }
 
     fn keep_live_spelling(&mut self, tx: &mut Tx) {
@@ -169,6 +189,9 @@ impl Model {
 
     fn undo_live_spelling(&mut self, tx: &mut Tx) {
         let practice = &mut self.writing_practice;
+        practice
+            .live
+            .set_dictionary(self.info.config.dictionary.iter().cloned());
         if let Some(text) = practice.live.undo() {
             practice.state.edit(text.clone());
             practice.state.phase = PracticePhase::Ready;
@@ -233,8 +256,7 @@ impl Model {
         }
         if self.live_offer_shown() {
             // The reply leaves the window, so it names no practice words.
-            self.accept_live_spelling(tx);
-            let accepted = self.writing_practice.live.undoable().is_some();
+            let accepted = self.accept_live(tx);
             return Some((
                 accepted,
                 if accepted {
@@ -431,7 +453,13 @@ fn live_actions(model: &Model, p: Palette) -> Option<El> {
                 Model::advance_writing_practice,
             ));
         }
-        (format!("{original} → {replacement} accepted"), controls)
+        // A check run since shows its own outcome beside the Undo.
+        let label = practice
+            .state
+            .phase
+            .status_label()
+            .unwrap_or_else(|| format!("{original} → {replacement} accepted"));
+        (label, controls)
     } else {
         return None;
     };
@@ -879,6 +907,42 @@ mod tests {
         frame(&mut rt, 0.6);
         assert!(rt.state.writing_practice.live.offer().is_none());
         assert!(page_text(&rt).contains("3 to fix"));
+    }
+
+    #[test]
+    fn live_spelling_accept_respects_the_current_dictionary_and_check_now_shows_its_result() {
+        let (mut rt, _, _) = live_rig(true);
+        rt.update(|_, tx| tx.focus("writing-practice-field", true));
+        frame(&mut rt, 0.1);
+        let start = rt.state.writing_practice.input.text.clone();
+        type_chars(&mut rt, " teh ");
+        assert!(page_text(&rt).contains("teh → the"));
+        // "teh" became a Dictionary word after the offer: Accept writes nothing.
+        rt.update(|model, _| {
+            model.info.config.dictionary.insert("teh".into());
+        });
+        key(&mut rt, Key::Enter, Mods::default());
+        assert_eq!(
+            rt.state.writing_practice.input.text,
+            format!("{start} teh ")
+        );
+        assert!(rt.state.writing_practice.live.offer().is_none());
+
+        // Check now beside a live Undo shows its own outcome, also when nothing is left.
+        let (mut rt, _, _) = live_rig(true);
+        rt.update(|model, tx| {
+            model.writing_practice.input.replace_text("Keep the dog");
+            model.edit_writing_practice(tx);
+            tx.focus("writing-practice-field", true);
+        });
+        frame(&mut rt, 0.1);
+        type_chars(&mut rt, " teh ");
+        key(&mut rt, Key::Enter, Mods::default());
+        assert_eq!(rt.state.writing_practice.input.text, "Keep the dog the ");
+        assert!(page_text(&rt).contains("teh → the accepted"));
+        crate::settings::tests::click(&mut rt, "writing-practice-action");
+        assert!(page_text(&rt).contains("Nothing to fix"));
+        assert!(rt.find("writing-live-undo").is_some());
     }
 
     #[test]

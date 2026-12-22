@@ -193,4 +193,10 @@ async fn live_practice_spelling_uses_the_local_engine_and_the_dictionary() {
         .map(|c| (c.range.start, c.replacement.as_str()))
         .collect();
     assert_eq!(words, [(text.rfind("teh").unwrap(), "the")]);
+
+    // A finished inline code span is Protected text: Accept's fresh check finds nothing.
+    let found = spell_practice_text(&Dictionary::default(), &SystemClock, "Type `teh words`")
+        .await
+        .unwrap();
+    assert!(found.is_empty());
 }

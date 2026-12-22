@@ -10,9 +10,11 @@
 //! occurrence of the word. The occurrence moves with edits before it and ends when the
 //! word itself changes. The same word elsewhere is still checked.
 
-use std::ops::Range;
+use std::{collections::HashSet, ops::Range};
 
-use crate::{Correction, SurfaceError, TextFix, apply_corrections_to_text};
+use crate::{
+    Correction, SurfaceError, TextFix, apply_corrections_to_text, protected::ProtectedText,
+};
 
 /// One word in the text, in UTF-8 byte offsets.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,6 +51,16 @@ struct Accepted {
     /// The replacement as it sits in the current text.
     written: Occurrence,
     original: String,
+    /// The whitespace-separated run around the replacement. Undo is refused once it
+    /// changes, because the change can make it Protected text, such as a domain.
+    token: Occurrence,
+}
+
+/// A word the writer kept, with the exact replacement they turned down.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Kept {
+    occurrence: Occurrence,
+    replacement: String,
 }
 
 /// Live spelling state for one text field. See the module docs.
@@ -59,10 +71,12 @@ pub struct LiveSpelling {
     focused: bool,
     offer: Option<LiveOffer>,
     accepted: Option<Accepted>,
-    /// Occurrences the writer kept as typed. No check suggests a change to them.
-    kept: Vec<Occurrence>,
+    /// Edits the writer turned down. No check suggests that edit at that occurrence again.
+    kept: Vec<Kept>,
     /// Occurrences already checked live. An unchanged one is not checked again.
     checked: Vec<Occurrence>,
+    /// The Personal Dictionary, lowercase, for the Protected text check before a write.
+    dictionary: HashSet<String>,
 }
 
 impl LiveSpelling {
@@ -83,6 +97,17 @@ impl LiveSpelling {
         self.revision = revision + 1;
     }
 
+    /// Use the current Personal Dictionary for the Protected text check before Accept and
+    /// Undo write.
+    pub fn set_dictionary(&mut self, words: impl IntoIterator<Item = String>) {
+        self.dictionary = words.into_iter().map(|word| word.to_lowercase()).collect();
+    }
+
+    /// Whether `range` of `text` touches Protected text under the current rules.
+    fn protected(&self, text: &str, range: &Range<usize>) -> bool {
+        ProtectedText::new(text, &self.dictionary).touches_hard(range)
+    }
+
     pub fn text(&self) -> &str {
         &self.text
     }
@@ -95,7 +120,11 @@ impl LiveSpelling {
     pub fn undoable(&self) -> Option<(&str, &str)> {
         self.accepted
             .as_ref()
-            .filter(|accepted| is_whole(&self.text, &accepted.written))
+            .filter(|accepted| {
+                is_whole(&self.text, &accepted.written)
+                    && is_token(&self.text, &accepted.token)
+                    && !self.protected(&self.text, &accepted.written.range)
+            })
             .map(|accepted| (accepted.original.as_str(), accepted.written.word.as_str()))
     }
 
@@ -146,7 +175,16 @@ impl LiveSpelling {
             (text.get(moved.range.clone()) == Some(moved.word.as_str()) && !extended)
                 .then_some(moved)
         };
-        self.kept = self.kept.iter().filter_map(follow).collect();
+        self.kept = self
+            .kept
+            .iter()
+            .filter_map(|kept| {
+                Some(Kept {
+                    occurrence: follow(&kept.occurrence)?,
+                    replacement: kept.replacement.clone(),
+                })
+            })
+            .collect();
         self.checked = self.checked.iter().filter_map(follow).collect();
         self.offer = self.offer.take().and_then(|offer| {
             let range = shift(&offer.range, &change)?;
@@ -164,6 +202,10 @@ impl LiveSpelling {
         self.accepted = self.accepted.take().and_then(|accepted| {
             Some(Accepted {
                 written: follow(&accepted.written)?,
+                token: Occurrence {
+                    range: shift(&accepted.token.range, &change)?,
+                    word: accepted.token.word,
+                },
                 original: accepted.original,
             })
         });
@@ -201,7 +243,7 @@ impl LiveSpelling {
             let inside = request.word.start <= range.start && range.end <= request.word.end;
             let original = self.text.get(range.clone())?;
             let real = inside && !range.is_empty() && correction.replacement != original;
-            (real && !self.is_kept(&range)).then(|| LiveOffer {
+            (real && !self.is_kept(&range, &correction.replacement)).then(|| LiveOffer {
                 original: original.to_owned(),
                 replacement: correction.replacement,
                 token: token_around(&self.text, &range),
@@ -218,6 +260,7 @@ impl LiveSpelling {
         let offer = self.offer.take()?;
         if self.text.get(offer.range.clone()) != Some(offer.original.as_str())
             || !is_token(&self.text, &offer.token)
+            || self.protected(&self.text, &offer.range)
         {
             return None;
         }
@@ -230,10 +273,29 @@ impl LiveSpelling {
             .retain(|checked| checked.range != written.range);
         self.checked.push(written.clone());
         self.accepted = Some(Accepted {
+            token: token_around(&self.text, &written.range),
             written,
             original: offer.original,
         });
         Some(next)
+    }
+
+    /// Check the offer against a fresh check of the current text before accepting it. The
+    /// offer survives only if that check still proposes the same edit; otherwise it is
+    /// withdrawn, for example because the word became Protected text or a Dictionary word.
+    pub fn confirm(&mut self, result: Result<Vec<Correction>, SurfaceError>) -> bool {
+        let Some(offer) = &self.offer else {
+            return false;
+        };
+        let still = result.is_ok_and(|corrections| {
+            corrections.iter().any(|correction| {
+                correction.range == offer.range && correction.replacement == offer.replacement
+            })
+        });
+        if !still {
+            self.offer = None;
+        }
+        still
     }
 
     /// Drop the offer without keeping the word, for a writer who did not answer it. A later
@@ -247,9 +309,12 @@ impl LiveSpelling {
         let Some(offer) = self.offer.take() else {
             return false;
         };
-        self.kept.push(Occurrence {
-            range: offer.range,
-            word: offer.original,
+        self.kept.push(Kept {
+            occurrence: Occurrence {
+                range: offer.range,
+                word: offer.original,
+            },
+            replacement: offer.replacement,
         });
         true
     }
@@ -258,6 +323,14 @@ impl LiveSpelling {
     /// The restored word counts as kept. Returns the new text for the field.
     pub fn undo(&mut self) -> Option<String> {
         self.undoable()?;
+        let accepted = self.accepted.as_ref()?;
+        let mut restored_text = self.text.clone();
+        restored_text.replace_range(accepted.written.range.clone(), &accepted.original);
+        let restored_range =
+            accepted.written.range.start..accepted.written.range.start + accepted.original.len();
+        if self.protected(&restored_text, &restored_range) {
+            return None;
+        }
         let accepted = self.accepted.take()?;
         let next = self.replaced(&accepted.written.range, &accepted.original)?;
         let restored = Occurrence {
@@ -265,11 +338,15 @@ impl LiveSpelling {
                 ..accepted.written.range.start + accepted.original.len(),
             word: accepted.original,
         };
+        let turned_down = accepted.written.word;
         self.offer = None;
         self.checked
             .retain(|checked| checked.range != restored.range);
         self.checked.push(restored.clone());
-        self.kept.push(restored);
+        self.kept.push(Kept {
+            occurrence: restored,
+            replacement: turned_down,
+        });
         Some(next)
     }
 
@@ -325,16 +402,17 @@ impl LiveSpelling {
             .undo
             .original_corrections()
             .into_iter()
-            .filter(|correction| !self.is_kept(&correction.range))
+            .filter(|correction| !self.is_kept(&correction.range, &correction.replacement))
             .collect();
         apply_corrections_to_text(&self.text, corrections)
     }
 
-    fn is_kept(&self, range: &Range<usize>) -> bool {
+    /// Whether the writer turned down exactly this edit at this occurrence.
+    fn is_kept(&self, range: &Range<usize>, replacement: &str) -> bool {
         self.kept.iter().any(|kept| {
-            is_whole(&self.text, kept)
-                && kept.range.start < range.end.max(range.start + 1)
-                && range.start < kept.range.end
+            kept.occurrence.range == *range
+                && kept.replacement == replacement
+                && is_whole(&self.text, &kept.occurrence)
         })
     }
 }
@@ -810,6 +888,85 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(live.without_kept(fix).unwrap().unwrap().text, "the ");
+    }
+
+    #[test]
+    fn accept_needs_a_fresh_check_to_propose_the_same_edit() {
+        let mut live = LiveSpelling::new("");
+        type_text(&mut live, "Type `teh ");
+        assert_eq!(offered(&live), Some(("teh", "the")));
+        // Closing the code span later makes the word Protected text: the check stops
+        // proposing it, so the offer is withdrawn instead of accepted.
+        type_text(&mut live, "words`");
+        assert!(
+            offered(&live).is_some(),
+            "the token around the word is unchanged"
+        );
+        assert!(!live.confirm(Ok(Vec::new())));
+        assert_eq!(offered(&live), None);
+        assert_eq!(live.accept(), None);
+        // A fresh check that still proposes it confirms the offer.
+        let mut live = LiveSpelling::new("");
+        type_text(&mut live, "teh ");
+        assert!(live.confirm(spell(live.text())));
+        assert_eq!(live.accept().as_deref(), Some("the "));
+    }
+
+    #[test]
+    fn undo_is_refused_once_the_token_around_the_fix_changed() {
+        let mut live = LiveSpelling::new("");
+        type_text(&mut live, "teh.");
+        assert_eq!(live.accept().as_deref(), Some("the."));
+        live.edit("the.com");
+        assert_eq!(live.undoable(), None);
+        assert_eq!(live.undo(), None);
+        assert_eq!(live.text(), "the.com");
+    }
+
+    #[test]
+    fn accept_and_undo_respect_the_current_protected_context() {
+        // A code span closed after the offer protects the word, even if a stale result
+        // still proposes the edit.
+        let mut live = LiveSpelling::new("");
+        type_text(&mut live, "Type `teh ");
+        type_text(&mut live, "words`");
+        assert!(live.offer().is_some());
+        assert_eq!(live.accept(), None);
+        assert_eq!(live.text(), "Type `teh words`");
+        // A Dictionary word added after the offer is protected too.
+        let mut live = LiveSpelling::new("");
+        type_text(&mut live, "teh ");
+        live.set_dictionary(["Teh".to_owned()]);
+        assert_eq!(live.accept(), None);
+        // Undo refuses once the accepted word sits in a literal.
+        let mut live = LiveSpelling::new("");
+        type_text(&mut live, "Type `teh ");
+        assert_eq!(live.accept().as_deref(), Some("Type `the "));
+        live.edit("Type `the`");
+        assert_eq!(live.undoable(), None);
+        assert_eq!(live.undo(), None);
+        // A safe Accept and Undo still work.
+        let mut live = LiveSpelling::new("");
+        live.set_dictionary(["gram".to_owned()]);
+        type_text(&mut live, "gram teh ");
+        assert_eq!(live.accept().as_deref(), Some("gram the "));
+        assert_eq!(live.undo().as_deref(), Some("gram teh "));
+    }
+
+    #[test]
+    fn keep_turns_down_only_the_exact_edit() {
+        let mut live = LiveSpelling::new("");
+        type_text(&mut live, "teh ");
+        live.keep();
+        // A different replacement for the same word, or a wider edit, still comes through.
+        let other = apply_corrections_to_text(live.text(), vec![Correction::new(0..3, "ten")])
+            .unwrap()
+            .unwrap();
+        assert_eq!(live.without_kept(other).unwrap().unwrap().text, "ten ");
+        let wider = apply_corrections_to_text(live.text(), vec![Correction::new(0..4, "The")])
+            .unwrap()
+            .unwrap();
+        assert_eq!(live.without_kept(wider).unwrap().unwrap().text, "The");
     }
 
     #[test]
