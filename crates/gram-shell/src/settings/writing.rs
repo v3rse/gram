@@ -60,9 +60,15 @@ impl Model {
             practice.live.sync_dictionary(&self.info.config.dictionary);
         }
         // Turning live spelling off or on starts it fresh, so off behaves as before.
-        if practice.live_on != live_on {
+        let toggled = practice.live_on != live_on;
+        if toggled {
             practice.live_on = live_on;
             practice.live.reset(practice.state.text.clone());
+            // A pending result filtered by live Keeps is stale once live spelling is off.
+            // Quiet hints checks again after the pause; an applied Fix keeps its Undo.
+            if !live_on && practice.suggestion.take().is_some() {
+                practice.waiting_since = Some(now);
+            }
         }
         let mode_changed = practice.mode != mode;
         if mode_changed {
@@ -74,10 +80,10 @@ impl Model {
             practice.waiting_since = Some(now);
         }
         let (Some(pause), Some(since)) = (mode, practice.waiting_since) else {
-            return mode_changed;
+            return mode_changed || toggled;
         };
         if !matches!(practice.state.phase, PracticePhase::Ready) {
-            return mode_changed;
+            return mode_changed || toggled;
         }
         // One suggestion at a time: an unanswered live offer holds the paused check for one
         // more pause. Then the check runs and replaces it; the word is not kept.
@@ -89,7 +95,7 @@ impl Model {
         let due = since + holds * pause.duration().as_secs_f64();
         if now < due {
             tx.wake_at(due);
-            return mode_changed;
+            return mode_changed || toggled;
         }
         self.check_writing_practice();
         true
@@ -1231,6 +1237,140 @@ mod tests {
                     "{case}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn turning_live_spelling_off_discards_a_fix_filtered_by_keeps() {
+        for quiet in [true, false] {
+            let case = format!("quiet={quiet}");
+            let (mut rt, _, _) = live_rig(true);
+            rt.update(|model, _| {
+                model.info.config.always_on = quiet;
+                model.info.config.pause = Pause::Ms500;
+            });
+            rt.update(|_, tx| tx.focus("writing-practice-field", true));
+            frame(&mut rt, 0.1);
+            let start = text_of(&rt);
+            type_chars(&mut rt, " teh ");
+            key(&mut rt, Key::Escape, Mods::default());
+            if quiet {
+                frame(&mut rt, 0.7);
+            } else {
+                crate::settings::tests::click(&mut rt, "writing-practice-action");
+            }
+            assert!(
+                page_text(&rt).contains("2 to fix"),
+                "{case}: the kept word is left out"
+            );
+            crate::settings::tests::click(&mut rt, "writing-live-spelling-switch");
+            frame(&mut rt, 0.1);
+            assert!(
+                !page_text(&rt).contains("2 to fix"),
+                "{case}: the filtered count is gone"
+            );
+            if quiet {
+                // The normal paused check runs again and counts every word.
+                frame(&mut rt, 0.7);
+                assert!(page_text(&rt).contains("3 to fix"), "{case}");
+            } else {
+                // Only when asked waits for the writer.
+                frame(&mut rt, 0.7);
+                assert!(page_text(&rt).contains("Quiet until you ask."), "{case}");
+                crate::settings::tests::click(&mut rt, "writing-practice-action");
+                assert!(page_text(&rt).contains("3 to fix"), "{case}");
+            }
+            crate::settings::tests::click(&mut rt, "writing-practice-action");
+            assert_eq!(text_of(&rt), format!("{PRACTICE_FIXED} the "), "{case}");
+            assert_ne!(text_of(&rt), format!("{start} teh "));
+        }
+    }
+
+    #[test]
+    fn turning_live_spelling_off_keeps_undo_for_an_applied_fix() {
+        let (mut rt, _, _) = live_rig(true);
+        rt.update(|_, tx| tx.focus("writing-practice-field", true));
+        frame(&mut rt, 0.1);
+        let start = text_of(&rt);
+        key(&mut rt, Key::Enter, Mods::default());
+        key(&mut rt, Key::Enter, Mods::default());
+        assert_eq!(text_of(&rt), PRACTICE_FIXED);
+        crate::settings::tests::click(&mut rt, "writing-live-spelling-switch");
+        frame(&mut rt, 0.1);
+        assert!(rt.find("writing-practice-undo").is_some());
+        rt.update(|_, tx| tx.focus("writing-practice-field", true));
+        frame(&mut rt, 0.1);
+        undo(&mut rt);
+        assert_eq!(text_of(&rt), start);
+    }
+
+    /// Typing, pausing, accepting, keeping, Undo, switching modes, and turning live
+    /// spelling off and on, with pending and applied corrections.
+    #[test]
+    fn live_spelling_sequences_across_modes_and_toggles() {
+        for by_pointer in [false, true] {
+            let case = format!("pointer={by_pointer}");
+            let (mut rt, spelled, _) = live_rig(true);
+            rt.update(|model, _| {
+                model.info.config.always_on = true;
+                model.info.config.pause = Pause::Ms500;
+            });
+            rt.update(|_, tx| tx.focus("writing-practice-field", true));
+            frame(&mut rt, 0.1);
+            let field = |rt: &mut Runtime<Model>| {
+                rt.update(|_, tx| tx.focus("writing-practice-field", true));
+                frame(rt, 0.05);
+            };
+            // Type and accept in Quiet hints.
+            type_chars(&mut rt, " teh ");
+            if by_pointer {
+                crate::settings::tests::click(&mut rt, "writing-live-accept");
+                field(&mut rt);
+            } else {
+                key(&mut rt, Key::Enter, Mods::default());
+            }
+            assert!(text_of(&rt).ends_with("today. the "), "{case}");
+            // Pause: the count waits beside the live Undo.
+            frame(&mut rt, 0.7);
+            assert!(page_text(&rt).contains("2 to fix"), "{case}");
+            assert!(rt.find("writing-live-undo").is_some(), "{case}");
+            // Switch to Only when asked: the pending count goes, Undo and Check now stay.
+            rt.update(|model, _| model.info.config.always_on = false);
+            frame(&mut rt, 0.1);
+            assert!(rt.find("writing-live-undo").is_some(), "{case}");
+            assert!(rt.find("writing-practice-action").is_some(), "{case}");
+            // Keep a second offer, then Undo the first fix.
+            field(&mut rt);
+            type_chars(&mut rt, "runing ");
+            if by_pointer {
+                crate::settings::tests::click(&mut rt, "writing-live-keep");
+                crate::settings::tests::click(&mut rt, "writing-live-undo");
+                field(&mut rt);
+            } else {
+                key(&mut rt, Key::Escape, Mods::default());
+                undo(&mut rt);
+            }
+            assert!(text_of(&rt).ends_with("today. teh runing "), "{case}");
+            // Retyping the space after the restored words asks nothing new.
+            let asked = spelled.lock().unwrap().len();
+            key(&mut rt, Key::Backspace, Mods::default());
+            type_chars(&mut rt, " ");
+            assert_eq!(spelled.lock().unwrap().len(), asked, "{case}");
+            // Turn live spelling off: no offers, no live controls, typing asks nothing.
+            crate::settings::tests::click(&mut rt, "writing-live-spelling-switch");
+            field(&mut rt);
+            type_chars(&mut rt, "teh ");
+            assert_eq!(spelled.lock().unwrap().len(), asked, "{case}");
+            assert!(rt.find("writing-live-accept").is_none(), "{case}");
+            assert!(rt.find("writing-live-undo").is_none(), "{case}");
+            // The full check now counts every typo, kept ones included.
+            crate::settings::tests::click(&mut rt, "writing-practice-action");
+            assert!(page_text(&rt).contains("5 to fix"), "{case}");
+            // Turn it back on: fresh state, new words are checked again.
+            crate::settings::tests::click(&mut rt, "writing-live-spelling-switch");
+            field(&mut rt);
+            type_chars(&mut rt, "teh ");
+            assert!(page_text(&rt).contains("teh → the"), "{case}");
         }
     }
 

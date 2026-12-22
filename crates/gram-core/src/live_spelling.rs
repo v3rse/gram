@@ -529,7 +529,11 @@ fn is_mark(ch: char) -> bool {
 }
 
 fn is_boundary(ch: char) -> bool {
-    ch.is_whitespace() || matches!(ch, '.' | ',' | '!' | '?' | ';' | ':' | ')')
+    ch.is_whitespace()
+        || matches!(
+            ch,
+            '.' | ',' | '!' | '?' | ';' | ':' | ')' | '"' | '\u{201D}'
+        )
 }
 
 /// Whether `occurrence` still sits in `text` as a whole word. Like the spelling engine,
@@ -581,7 +585,15 @@ fn finished_word(text: &str, change: &Change) -> Option<Range<usize>> {
         .rev()
         .find(|(_, ch)| !is_word_char(*ch))
         .map_or(0, |(index, ch)| index + ch.len_utf8());
-    Some(start..end)
+    // The spelling engine's word: letters, with apostrophes only between them. Quotes and
+    // digits around it are not part of it, so `'teh'` and `2teh` finish `teh`, the same
+    // span that Keep, Undo and repeat suppression track.
+    let letter = |ch: char| ch.is_alphabetic() || is_mark(ch);
+    let run = &text[start..end];
+    let lead = run.find(letter)?;
+    let tail =
+        run.len() - run.rfind(letter)? - run[run.rfind(letter)?..].chars().next()?.len_utf8();
+    Some(start + lead..end - tail)
 }
 
 #[cfg(test)]
@@ -1046,6 +1058,72 @@ mod tests {
         assert_eq!(live.undo().as_deref(), Some("teh runing "));
         assert_eq!(offered(&live), Some(("runing", "running")));
         assert_eq!(live.accept().as_deref(), Some("teh running "));
+    }
+
+    /// Type `typed` at the end, answering with the engine-like stand-in; returns requests.
+    fn type_quoted(live: &mut LiveSpelling, typed: &str) -> usize {
+        let mut asked = 0;
+        for ch in typed.chars() {
+            let next = format!("{}{ch}", live.text());
+            if let Some(request) = live.edit(&next) {
+                asked += 1;
+                live.answer(&request, spell_quoted(&request.text));
+            }
+        }
+        asked
+    }
+
+    #[test]
+    fn a_prefix_before_a_checked_word_does_not_ask_again() {
+        let mut live = LiveSpelling::new("");
+        assert_eq!(type_quoted(&mut live, "Keep teh "), 2);
+        // The paused check replaced the offer; the writer then adds a digit before the word.
+        live.withdraw();
+        assert_eq!(live.edit_at("Keep 2teh ", 6), None);
+        assert_eq!(
+            type_quoted(&mut live, " "),
+            0,
+            "the occurrence did not change"
+        );
+        assert_eq!(live.offer(), None);
+        // A genuinely new word is still checked.
+        assert_eq!(type_quoted(&mut live, "teh "), 1);
+        assert!(live.offer().is_some());
+    }
+
+    #[test]
+    fn retyping_the_space_after_accept_and_undo_does_not_ask_again() {
+        for typed in [
+            "Keep 'teh' ",
+            "Keep \u{2018}teh\u{2019} ",
+            "Keep 2teh ",
+            "Keep teh ",
+        ] {
+            let mut live = LiveSpelling::new("");
+            type_quoted(&mut live, typed);
+            live.accept();
+            let restored = live.undo().unwrap();
+            assert_eq!(restored, typed);
+            let trimmed = &restored[..restored.len() - 1];
+            assert_eq!(live.edit(trimmed), None, "{typed}");
+            assert_eq!(type_quoted(&mut live, " "), 0, "{typed}");
+            assert_eq!(live.offer(), None, "{typed}");
+        }
+    }
+
+    #[test]
+    fn the_word_span_matches_the_engine() {
+        let mut live = LiveSpelling::new("");
+        let request = live.edit("Keep 'teh' ").unwrap();
+        assert_eq!(&request.text[request.word.clone()], "teh");
+        let request = live.edit("Keep 'teh' 2runing ").unwrap();
+        assert_eq!(&request.text[request.word.clone()], "runing");
+        // An apostrophe inside a word stays part of it.
+        let request = live.edit("Keep 'teh' 2runing don't ").unwrap();
+        assert_eq!(&request.text[request.word.clone()], "don't");
+        // A closing double quote finishes the word without a space.
+        let request = live.edit("Keep 'teh' 2runing don't \"teh\"").unwrap();
+        assert_eq!(&request.text[request.word.clone()], "teh");
     }
 
     #[test]

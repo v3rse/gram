@@ -254,3 +254,45 @@ async fn live_practice_spelling_undoes_and_keeps_quoted_words_with_the_real_engi
         }
     }
 }
+
+#[tokio::test]
+async fn live_practice_spelling_asks_once_per_unchanged_occurrence_with_the_real_engine() {
+    use gram::SystemClock;
+    use gram::correction_assets::spell_practice_text;
+    use gram_core::{Dictionary, LiveSpelling};
+
+    let dictionary = Dictionary::default();
+    for typed in [
+        "Keep 'teh' ",
+        "Keep \u{2018}teh\u{2019} ",
+        "Keep 2teh ",
+        "Keep teh ",
+    ] {
+        let mut live = LiveSpelling::new("");
+        let mut asked = 0;
+        for ch in typed.chars() {
+            let next = format!("{}{ch}", live.text());
+            if let Some(request) = live.edit(&next) {
+                asked += 1;
+                let found = spell_practice_text(&dictionary, &SystemClock, &request.text).await;
+                live.answer(&request, found);
+            }
+        }
+        assert_eq!(asked, 2, "{typed}");
+        let fresh = spell_practice_text(&dictionary, &SystemClock, live.text()).await;
+        assert!(live.confirm(fresh));
+        live.accept().unwrap();
+        let restored = live.undo().unwrap();
+        // Retyping only the trailing space asks nothing.
+        assert!(live.edit(&restored[..restored.len() - 1]).is_none());
+        assert!(live.edit(&restored).is_none(), "{typed}");
+        // A prefix before the checked word, then a space, asks nothing either.
+        let start = restored.find("teh").unwrap();
+        let mut prefixed = restored.clone();
+        prefixed.insert(start, '2');
+        if !restored.contains("2teh") {
+            assert!(live.edit_at(&prefixed, start + 1).is_none());
+            assert!(live.edit(&format!("{prefixed} ")).is_none(), "{typed}");
+        }
+    }
+}
