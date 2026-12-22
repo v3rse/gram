@@ -3,6 +3,7 @@
 #
 # From an Omarchy session:
 #   cargo build --locked -p gram
+#   cargo build --locked -p gram-linux --example write_check (for the position suite)
 #   cmake -S addon -B target/addon -G Ninja && cmake --build target/addon
 #   scripts/check-chromium.sh target/debug/gram target/addon
 #
@@ -44,6 +45,7 @@
 #            the break kept, and one Ctrl+Z restores both. scripts/qa/prepare-lexical.sh
 #            stages a pinned Lexical from npm first (or set GRAM_LEXICAL_DIR to a staged
 #            copy); without npm or the network the suite skips with exit 77.
+#   position  Stale caret, fresh correction and undo in a textarea and contenteditable.
 #   typing   Typing feel with Always-on (checklist 2.4): see scripts/qa/typing-feel.py.
 set -euo pipefail
 source "$(dirname "$(realpath -- "${BASH_SOURCE[0]}")")/lib/private-session.sh"
@@ -72,6 +74,12 @@ if [[ ${1:-} != --inside ]]; then
     lexical=
     case $suite in
         all | typing) ;;
+        position)
+            [[ -x $(dirname -- "$gram")/examples/write_check ]] || {
+                echo 'FAIL: Build the driver first with cargo build --locked -p gram-linux --example write_check.' >&2
+                exit 1
+            }
+            ;;
         lexical)
             lexical=${GRAM_LEXICAL_DIR:-}
             if [[ -z $lexical ]]; then
@@ -83,7 +91,7 @@ if [[ ${1:-} != --inside ]]; then
             lexical=$(realpath -- "$lexical")
             [[ -f $lexical/index.html ]] || { echo "FAIL: $lexical/index.html is missing." >&2; exit 1; }
             ;;
-        *) echo "FAIL: unknown suite '$suite' (all, lexical or typing)." >&2; exit 2 ;;
+        *) echo "FAIL: unknown suite '$suite' (all, lexical, position or typing)." >&2; exit 2 ;;
     esac
     ps_enter "$(realpath -- "${BASH_SOURCE[0]}")" "$gram" "$addon" "$electron" "$suite" "$lexical"
 fi
@@ -821,6 +829,16 @@ HTML
 case $suite in
     lexical)
         check_lexical chromium
+        ;;
+    position)
+        launch_page chromium short
+        type_text "$original"
+        wait_for_title "T:$original"
+        "$(dirname -- "$gram")/examples/write_check" position || fail 'textarea position check failed.'
+        pass 'textarea: stale caret refused, fresh correction and undo applied.'
+        launch_page chromium rich
+        "$(dirname -- "$gram")/examples/write_check" position || fail 'contenteditable position check failed.'
+        pass 'contenteditable: stale caret refused, fresh correction and undo applied.'
         ;;
     typing)
         check_typing

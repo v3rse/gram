@@ -532,6 +532,7 @@ impl PlatformAdapter for FakePlatformAdapter {
             text: field.text[..end].to_owned(),
             start: 0,
             selection,
+            caret: None,
             truncated: end < field.text.len(),
         })
     }

@@ -597,6 +597,7 @@ mod tests {
                 text: "hello".into(),
                 start: 0,
                 selection: None,
+                caret: None,
                 truncated: false,
             },
             range: 0..5,

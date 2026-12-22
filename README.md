@@ -16,6 +16,10 @@
 - **Tray / menu bar icon** — Shows whether gram is active, muted or needs setup. Its menu opens Settings, turns **Quiet hints** on or off, mutes or unmutes sounds, and quits gram.
 - **Privacy by default** — Password fields are never read in any app, apps on your **Blocklist** are never touched, **Protected text** (names, numbers, URLs, emails, code, Markdown marks, embedded-object placeholders (`U+FFFC`), and your **Dictionary**) is never altered, and ONNX Runtime telemetry is hard-disabled at process startup.
 
+On Linux, gram refuses the first correction write if the editor's text, focus,
+selection, or caret changed while it prepared the correction. You can move
+the caret after applying and still use gram's Undo. [Linux write limits](docs/linux-writes.md#caret-and-selection-checks)
+
 If you select part of a word, link, email address or code span, Fix and Review leave the cut fragment alone. They can still correct other words in your selection.
 Fast uses the sentence position when it checks a selection. It can correct spelling in the middle of a sentence and still add a missing capital at a sentence start.
 Fast keeps recognized titles and initials with the words around them when it checks English grammar. This gives it the whole question in “Does Dr. Wren know?”

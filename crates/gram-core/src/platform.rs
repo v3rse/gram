@@ -122,6 +122,9 @@ pub struct TextSnapshot {
     pub start: usize,
     /// UTF-8 byte range relative to `text`. An empty range means no selection.
     pub selection: Option<Range<usize>>,
+    /// Caret position from the start of the field, in adapter-defined units.
+    /// Callers pass it back unchanged. None means the adapter has no reliable position.
+    pub caret: Option<usize>,
     pub truncated: bool,
 }
 
@@ -130,7 +133,7 @@ pub struct TextSnapshot {
 pub struct GuardedReplace<'a> {
     pub field: &'a FieldId,
     pub expected: &'a TextSnapshot,
-    /// Whether the selection must still match `expected`. Undo uses
+    /// Whether the selection and any adapter-required caret must still match. Undo uses
     /// [`ReplaceGuard::TextOnly`] so a later caret move does not block it.
     pub guard: ReplaceGuard,
     pub edits: &'a [Correction],
@@ -156,7 +159,7 @@ impl GuardedReplace<'_> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ReplaceGuard {
-    /// Require both the original text and the original selection.
+    /// Require the original text, selection, and any adapter-required caret.
     Snapshot,
     /// Undo checks the new text. The user may have moved the selection since Apply.
     TextOnly,

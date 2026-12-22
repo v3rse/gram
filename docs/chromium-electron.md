@@ -125,6 +125,28 @@ If nothing happens, run `gram doctor`. It prints each check with a ✓ or a one-
 
 **T3 Code.** T3 Code can install `t3code.desktop` and `com.t3tools.T3Code.desktop` for the same AppImage. Setup groups them as one app and shows both pending changes under one Settings item. Approve once, quit every T3 Code process, and start it once from the launcher. Check both files for the flags and confirm `gram doctor` reports the app ready. The setup fixture checks both entries after one run. A restart check in a signed-in T3 Code session is pending.
 
+## Caret checks before a write
+
+The Linux adapter saves the caret with the original snapshot, in Chromium's
+AT-SPI character offsets. It checks the caret and selection again before
+selecting the correction. This also detects a reversal of the same selection.
+The adapter rechecks the selection it asked for before sending the edit.
+The fcitx5 add-on checks the active input context and surrounding text at
+commit time. See [the Linux write limits](linux-writes.md#caret-and-selection-checks).
+
+AT-SPI selection and Wayland input are separate. A change can arrive after
+the last accessibility read or before the input method sees new surrounding
+text. The add-on can guard only the state it received, and the editor still
+applies the commit separately. If a change races the request to set a
+selection, gram can lose the original position before it can refuse the
+commit. Undo still checks the editor and text after a caret move.
+
+Run `scripts/check-chromium.sh target/debug/gram target/addon position` in
+the private fixture suite. Build the `write_check` example first. This checks
+a stale caret, a fresh correction, and Undo in a textarea and a
+contenteditable field. The full Chromium suite covers Unicode selections and one-step Ctrl+Z.
+The adapter tests cover delayed commits.
+
 ## Limits
 
 * **Missing accessibility tree.** A Wayland client can send fcitx5 up to 4000 UTF-8 bytes and the cursor and selection offsets. It can omit the text and supplies the sensitive-field hint itself. Without AT-SPI, gram lacks independent field identity, password detection, and selection geometry. The add-on uses the surrounding text to verify edits that gram planned through AT-SPI. See the [Wayland text-input-v3 protocol](https://wayland.app/protocols/text-input-unstable-v3).
