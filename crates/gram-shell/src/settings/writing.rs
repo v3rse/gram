@@ -64,10 +64,19 @@ impl Model {
         if toggled {
             practice.live_on = live_on;
             practice.live.reset(practice.state.text.clone());
-            // A pending result filtered by live Keeps is stale once live spelling is off.
-            // Quiet hints checks again after the pause; an applied Fix keeps its Undo.
-            if !live_on && practice.suggestion.take().is_some() {
-                practice.waiting_since = Some(now);
+            // Once live spelling is off, a check result may have been filtered by live
+            // Keeps, so drop it: a pending count, "Nothing to fix" and a failure alike.
+            // Quiet hints checks again after the pause; Only when asked offers Check now.
+            // An applied Fix keeps its Undo, and an Undo's own outcome stays.
+            if !live_on {
+                let stale_phase = matches!(
+                    practice.state.phase,
+                    PracticePhase::Ready | PracticePhase::NothingToFix | PracticePhase::Failed(_)
+                );
+                if practice.suggestion.take().is_some() || stale_phase {
+                    practice.state.phase = PracticePhase::Ready;
+                    practice.waiting_since = Some(now);
+                }
             }
         }
         let mode_changed = practice.mode != mode;
@@ -1371,6 +1380,194 @@ mod tests {
             field(&mut rt);
             type_chars(&mut rt, "teh ");
             assert!(page_text(&rt).contains("teh → the"), "{case}");
+        }
+    }
+
+    /// Every check state the practice row can be in when live spelling is turned off.
+    #[derive(Clone, Copy, Debug)]
+    enum Before {
+        /// Keep removed the only correction: the check said "Nothing to fix".
+        EmptyAfterKeep,
+        /// A count that left a kept word out.
+        PendingAfterKeep,
+        /// A clean text checked with nothing kept.
+        Clean,
+        /// The last check failed.
+        Failed,
+        /// A full Fix applied, with its Undo.
+        AppliedFix,
+        /// That Fix undone ("Original restored.").
+        Undone,
+        /// A live offer open, nothing checked.
+        LiveOffer,
+        /// A live fix accepted, its Undo available.
+        LiveUndo,
+    }
+
+    /// Drive the practice field from "I sent teh" into `before`, in Quiet hints or not.
+    fn reach(before: Before, quiet: bool) -> Runtime<Model> {
+        let (mut rt, _, _) = live_rig(true);
+        rt.update(|model, tx| {
+            model.info.config.always_on = quiet;
+            model.info.config.pause = Pause::Ms500;
+            model.writing_practice.input.replace_text("I sent teh");
+            model.edit_writing_practice(tx);
+            tx.focus("writing-practice-field", true);
+        });
+        frame(&mut rt, 0.1);
+        let check = |rt: &mut Runtime<Model>| {
+            if quiet {
+                frame(rt, 0.7);
+            } else {
+                crate::settings::tests::click(rt, "writing-practice-action");
+            }
+        };
+        match before {
+            Before::EmptyAfterKeep => {
+                type_chars(&mut rt, " ");
+                key(&mut rt, Key::Escape, Mods::default());
+                check(&mut rt);
+                assert!(page_text(&rt).contains("Nothing to fix"));
+            }
+            Before::PendingAfterKeep => {
+                type_chars(&mut rt, " ");
+                key(&mut rt, Key::Escape, Mods::default());
+                type_chars(&mut rt, "runing");
+                check(&mut rt);
+                assert!(page_text(&rt).contains("1 to fix"));
+            }
+            Before::Clean => {
+                rt.update(|model, tx| {
+                    model.writing_practice.input.replace_text("I sent the");
+                    model.edit_writing_practice(tx);
+                });
+                check(&mut rt);
+                assert!(page_text(&rt).contains("Nothing to fix"));
+            }
+            Before::Failed => {
+                let engine = rt.state.on_practice.take();
+                rt.update(|model, tx| model.advance_writing_practice(tx));
+                frame(&mut rt, 0.1);
+                assert!(page_text(&rt).contains("Correction engine unavailable"));
+                rt.state.on_practice = engine;
+            }
+            Before::AppliedFix | Before::Undone => {
+                rt.update(|model, tx| model.fix_writing_practice(tx));
+                frame(&mut rt, 0.1);
+                assert_eq!(text_of(&rt), "I sent the");
+                if matches!(before, Before::Undone) {
+                    undo(&mut rt);
+                    assert!(page_text(&rt).contains("Original restored."));
+                }
+            }
+            Before::LiveOffer => {
+                type_chars(&mut rt, " ");
+                assert!(page_text(&rt).contains("teh → the"));
+            }
+            Before::LiveUndo => {
+                type_chars(&mut rt, " ");
+                key(&mut rt, Key::Enter, Mods::default());
+                assert_eq!(text_of(&rt), "I sent the ");
+                assert!(rt.find("writing-live-undo").is_some());
+            }
+        }
+        rt
+    }
+
+    #[test]
+    fn turning_live_spelling_off_from_every_check_state() {
+        use Before::*;
+        for quiet in [true, false] {
+            for before in [
+                EmptyAfterKeep,
+                PendingAfterKeep,
+                Clean,
+                Failed,
+                AppliedFix,
+                Undone,
+                LiveOffer,
+                LiveUndo,
+            ] {
+                let case = format!("quiet={quiet} {before:?}");
+                let mut rt = reach(before, quiet);
+                let text = text_of(&rt);
+                // The switch's own change, then less than one pause (500 ms) so no check has
+                // run again yet, but long enough for the old status to finish fading out.
+                rt.update(|model, _| {
+                    model.change(SettingsChange::LiveSpellingPractice(false));
+                });
+                frame(&mut rt, 0.3);
+                assert!(rt.find("writing-live-spelling-switch").is_some(), "{case}");
+                // No live controls, and the text is untouched by turning it off.
+                for gone in [
+                    "writing-live-accept",
+                    "writing-live-keep",
+                    "writing-live-undo",
+                ] {
+                    assert!(rt.find(gone).is_none(), "{case}: {gone}");
+                }
+                assert_eq!(text_of(&rt), text, "{case}");
+                let shown = page_text(&rt);
+                match before {
+                    // An applied Fix keeps its Undo; an Undo's outcome stays as it was.
+                    AppliedFix => {
+                        assert!(shown.contains("1 fixed"), "{case}");
+                        rt.update(|_, tx| tx.focus("writing-practice-field", true));
+                        frame(&mut rt, 0.1);
+                        undo(&mut rt);
+                        assert_eq!(text_of(&rt), "I sent teh", "{case}");
+                        continue;
+                    }
+                    Undone => {
+                        assert!(shown.contains("Original restored."), "{case}");
+                        continue;
+                    }
+                    // A live fix's Undo goes with live spelling; Ctrl+Z reaches the editor.
+                    LiveUndo => {
+                        rt.update(|model, tx| {
+                            assert!(!model.undo_key_writing_practice(tx), "{case}");
+                        });
+                    }
+                    _ => {}
+                }
+                // Every check result is gone: no stale count or "Nothing to fix".
+                for stale in ["to fix", "Nothing to fix", "Correction engine unavailable"] {
+                    assert!(
+                        !page_text(&rt).contains(stale),
+                        "{case}: {stale} in {}",
+                        page_text(&rt)
+                            .lines()
+                            .filter(|l| l.contains("fix") || l.contains("Quiet"))
+                            .collect::<Vec<_>>()
+                            .join(" | ")
+                    );
+                }
+                let expected = match before {
+                    PendingAfterKeep => "2 to fix",
+                    Clean | LiveUndo => "Nothing to fix",
+                    _ => "1 to fix",
+                };
+                if quiet {
+                    // The normal pause runs the check again, without more typing.
+                    frame(&mut rt, 0.7);
+                } else {
+                    assert!(page_text(&rt).contains("Quiet until you ask."), "{case}");
+                    frame(&mut rt, 0.7);
+                    assert!(!page_text(&rt).contains("to fix"), "{case}: waits");
+                    crate::settings::tests::click(&mut rt, "writing-practice-action");
+                }
+                assert!(page_text(&rt).contains(expected), "{case}: {expected}");
+                // Turning it back on works.
+                crate::settings::tests::click(&mut rt, "writing-live-spelling-switch");
+                rt.update(|model, tx| {
+                    model.writing_practice.input.replace_text("I sent teh");
+                    model.edit_writing_practice(tx);
+                    tx.focus("writing-practice-field", true);
+                });
+                frame(&mut rt, 0.1);
+                type_chars(&mut rt, " ");
+                assert!(page_text(&rt).contains("teh → the"), "{case}: on again");
+            }
         }
     }
 
