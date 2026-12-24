@@ -1,6 +1,9 @@
 //! Application and tray icon assets, plus the Rune Pixel Orb brand mark.
 
-use rune::{Color, El, color::srgb_decode, el};
+use gram_core::platform::ScreenRect;
+use rune::{El, el};
+
+use crate::{OrbKind, orb};
 
 /// Freedesktop icon theme name for gram's full-colour application icon (`Icon=gram`).
 pub const APP_ICON_NAME: &str = "gram";
@@ -32,58 +35,21 @@ pub(crate) fn apply_app_icon() {
     let _ = rune::set_app_icon(bytes);
 }
 
-/// Draw gram's Pixel Orb application icon at `size` logical pixels using Rune primitives,
-/// matching `assets/icon/gram.svg` (obsidian squircle + 5×5 diamond pixel grid).
+/// Draw the steady field-edge orb in a square with room for its halo.
 pub(crate) fn brand_mark(size: f32) -> El {
-    let scale = size / 512.0;
-    let radius = (112.0 * scale).max(4.0);
-    let border = (6.0 * scale).clamp(1.0, 2.0);
-    let cell = 54.0 * scale;
-    let cell_radius = (11.0 * scale).max(1.0);
-
-    // Coordinates match assets/icon/gram.svg (pitch 68, cell 54, origin 93).
-    const CELLS: [(f32, f32, u32); 13] = [
-        // Outer cardinal tips
-        (229.0, 93.0, 0x5C9AFF),
-        (93.0, 229.0, 0x5C9AFF),
-        (365.0, 229.0, 0x5C9AFF),
-        (229.0, 365.0, 0x5C9AFF),
-        // Diagonal shoulders
-        (161.0, 161.0, 0x7AB2FF),
-        (297.0, 161.0, 0x7AB2FF),
-        (161.0, 297.0, 0x7AB2FF),
-        (297.0, 297.0, 0x7AB2FF),
-        // Inner orthogonal ring
-        (229.0, 161.0, 0xB8D7FF),
-        (161.0, 229.0, 0xB8D7FF),
-        (297.0, 229.0, 0xB8D7FF),
-        (229.0, 297.0, 0xB8D7FF),
-        // Paper-cream core
-        (229.0, 229.0, 0xFAF5EB),
-    ];
-
-    el().size(size, size)
-        .radius(radius)
-        .fill(srgb(0x14151B, 1.0))
-        .border(border, srgb(0xFFFFFF, 0.14))
-        .a11y_hidden()
-        .children(CELLS.into_iter().map(|(x, y, hex)| {
-            el().absolute(x * scale, y * scale)
-                .size(cell, cell)
-                .radius(cell_radius)
-                .fill(srgb(hex, 1.0))
-                .a11y_hidden()
-        }))
-}
-
-fn srgb(hex: u32, alpha: f32) -> Color {
-    let channel = |shift: u32| srgb_decode(((hex >> shift) & 0xff) as f32 / 255.0);
-    Color {
-        r: channel(16),
-        g: channel(8),
-        b: channel(0),
-        a: alpha,
-    }
+    let body = f64::from(size * 0.75);
+    let inset = (f64::from(size) - body) / 2.0;
+    el().size(size, size).a11y_hidden().child(orb(
+        ScreenRect {
+            x: inset,
+            y: inset,
+            width: body,
+            height: body,
+        },
+        OrbKind::Steady,
+        0.0,
+        true,
+    ))
 }
 
 #[cfg(test)]
@@ -107,13 +73,19 @@ mod tests {
 
     #[test]
     fn canonical_svgs_have_no_fonts_and_symbolic_uses_only_current_color() {
-        let app_svg = fs::read_to_string(icon_dir().join("gram.svg")).unwrap();
-        assert!(app_svg.contains("viewBox=\"0 0 512 512\""));
-        assert!(!app_svg.contains("<text"), "app icon must not contain text");
-        assert!(
-            !app_svg.contains("font-family"),
-            "app icon must not reference fonts"
-        );
+        for (name, view_box) in [
+            ("gram.svg", "0 0 512 512"),
+            ("favicon.svg", "32 32 448 448"),
+        ] {
+            let svg = fs::read_to_string(icon_dir().join(name)).unwrap();
+            assert!(svg.contains(&format!("viewBox=\"{view_box}\"")), "{name}");
+            assert!(!svg.contains("<text"), "{name} must not contain text");
+            assert!(
+                !svg.contains("font-family"),
+                "{name} must not reference fonts"
+            );
+            assert!(!svg.contains("href="), "{name} must be self-contained");
+        }
 
         assert!(SYMBOLIC_ICON_SVG.contains("viewBox=\"0 0 16 16\""));
         assert!(SYMBOLIC_ICON_SVG.contains("fill=\"currentColor\""));

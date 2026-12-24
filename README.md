@@ -51,7 +51,7 @@ Use **Search settings** in the sidebar to find a setting across all seven sectio
 
 On macOS, gram uses [guarded keyboard input](docs/macos-writes.md#write-methods) in recognized Chromium and Electron web editors.
 
-The tray and macOS menu bar icon show a filled Pixel Orb when active, a hollow orb when sounds are muted, and an exclamation point beside the orb when gram needs setup.
+The launcher and Settings use the same luminous blue orb as the writing pop-ups. The tray and macOS menu bar icon show a filled Pixel Orb when active, a hollow orb when sounds are muted, and an exclamation point beside the orb when gram needs setup.
 If macOS menu bar startup times out, gram keeps running. Restart the daemon to try again.
 
 ## Quick Start
@@ -157,9 +157,10 @@ On macOS, `gram setup` opens Settings → Help & Troubleshooting. Run the comman
 | `scripts/run-acceptance.sh` | Run scripted acceptance checks inside a headless private session. The manual release checks are in [`docs/acceptance-checklist.md`](docs/acceptance-checklist.md). |
 
 CI lints and tests the workspace on Ubuntu 24.04 and Apple Silicon `macos-15`.
-It builds the macOS dev app and unsigned disk image. A separate job verifies
+Website-only changes run validation on Linux and skip the Mac build.
+The `macos` job builds the dev app and unsigned disk image. It also verifies
 the local Rewrite downloads and tests offline Fix with the
-[Correction assets inside the signed app](docs/correction-assets.md#macos-dev-bundle).
+[Correction assets inside a signed test bundle](docs/correction-assets.md#macos-dev-bundle).
 
 ## Architecture Overview
 
