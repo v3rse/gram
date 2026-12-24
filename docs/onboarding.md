@@ -13,6 +13,7 @@ Then follow the links that fit your task:
 | Task | Read |
 | --- | --- |
 | Build, lint or test | [Prerequisites](#2-prerequisites), [build and test](#4-build-lint-and-test), [invariants](#6-key-gotchas--invariants) |
+| Beta homepage | [Build and preview the static site](../site/README.md) |
 | Change a subsystem | [Subsystem reading map](#7-subsystem-reading-map), relevant [architecture sections](architecture.md#workspace-crates--components) and linked ADRs |
 | macOS | [macOS prerequisites](#macos-apple-silicon), [macOS checks](#macos-checks), [ADR 0006](adr/0006-macos-platform-adapter.md) |
 | Desktop QA | [Desktop checks and safety](#5-live--headless-desktop-checks), [ADR 0007](adr/0007-private-desktop-qa.md) |
