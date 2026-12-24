@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="gram is a desktop writing assistant for Linux and macOS. Try a spelling fix, see how gram handles your text, and check beta availability.">
+  <meta name="theme-color" content="#faf9f6">
+  <title>gram — A desktop writing assistant</title>
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="demo/gram-demo.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="masthead">
+    <div class="masthead-inner">
+      <a class="brand" href="./">
+        <img src="assets/gram.svg" alt="" width="34" height="34">
+        <span>gram</span>
+      </a>
+      <nav class="site-nav" aria-label="Main">
+        <a href="#how">How it works</a>
+        <a class="beta-link" href="#beta">Beta <span aria-hidden="true">↓</span></a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" tabindex="-1">
+    <section class="hero" aria-labelledby="headline">
+      <div class="hero-copy">
+        <h1 id="headline">Edit where you write.</h1>
+        <p>gram is a desktop writing assistant for Linux and macOS. Fix a typo, review each change, or rewrite a selection in the app you’re already using.</p>
+      </div>
+
+      <div class="demo-frame">
+        <gram-demo>
+          <figure class="practice">
+            <figcaption class="practice-heading">
+              <span>Writing practice</span>
+              <span class="practice-label">Scripted example</span>
+            </figcaption>
+            <div class="practice-canvas">
+              <div class="practice-paper">
+                <dl class="practice-text">
+                  <div>
+                    <dt>Before</dt>
+                    <dd>Can you send <span class="spelling-error">teh</span> notes?</dd>
+                  </div>
+                  <div>
+                    <dt>After accepting</dt>
+                    <dd>Can you send <strong>the</strong> notes?</dd>
+                  </div>
+                </dl>
+                <div class="practice-result" aria-hidden="true">
+                  <img src="assets/gram.svg" alt="" width="32" height="32">
+                  <span><del>teh</del> <span class="result-arrow">→</span> <ins>the</ins></span>
+                </div>
+              </div>
+              <p>Accept the change, keep the original word, or undo after accepting.</p>
+            </div>
+          </figure>
+        </gram-demo>
+      </div>
+    </section>
+
+    <section class="page-section wrap" id="how" aria-labelledby="how-title">
+      <h2 id="how-title">Three ways to edit</h2>
+      <div class="actions">
+        <div class="action">
+          <h3>Fix</h3>
+          <p>Apply spelling, grammar, and punctuation corrections in place. Undo the whole set when gram shows the Undo cue.</p>
+        </div>
+        <div class="action">
+          <h3>Review</h3>
+          <p>Go through proposed corrections one at a time. Accept or skip each change while your text field keeps focus.</p>
+        </div>
+        <div class="action">
+          <h3>Rewrite</h3>
+          <p>Select a passage and preview a concise, friendly, or formal version. Accept it to replace the selection.</p>
+        </div>
+      </div>
+      <p class="section-note">Use a <a href="https://github.com/v3rse/gram/blob/main/docs/config.md#shortcuts-hotkeys">shortcut</a> when you want help. Turn on <strong>Quiet hints</strong> if you want gram to flag corrections when you pause.</p>
+    </section>
+
+    <section class="privacy" id="privacy" aria-labelledby="privacy-title">
+      <div class="page-section wrap">
+        <h2 id="privacy-title">Where your words go</h2>
+        <div class="privacy-grid">
+          <div>
+            <h3>On your device</h3>
+            <p>Fix and Review use a local correction engine by default. Rewrite can run offline after you download the local model and its runtime.</p>
+          </div>
+          <div>
+            <h3>With an external provider</h3>
+            <p>If you choose an external provider for Rewrite or corrections, gram sends the text it needs for that request to the provider you configured.</p>
+          </div>
+        </div>
+        <p class="section-note">gram skips password fields and apps on your blocklist. <a href="https://github.com/v3rse/gram/blob/main/docs/config.md#blocklist-upgrades">Manage your blocklist</a> or <a href="https://github.com/v3rse/gram/blob/main/docs/rewrite.md">read about providers</a>.</p>
+      </div>
+    </section>
+
+    <section class="page-section wrap" id="beta" aria-labelledby="beta-title">
+      <div class="beta-intro">
+        <h2 id="beta-title">The v0.2.0 beta</h2>
+        <p>The beta download is not available yet. Check GitHub for release updates.</p>
+        <a class="primary-link" href="https://github.com/v3rse/gram/releases">View releases <span aria-hidden="true">↗</span></a>
+      </div>
+      <h3 class="setup-heading">Desktop setup</h3>
+      <div class="setup-grid">
+        <div>
+          <h4>Linux</h4>
+          <p>The documented setup targets x86-64 on Hyprland, including Omarchy. After installing, run <code>gram setup</code>. Try a Fix with <kbd>Super+.</kbd></p>
+          <a href="https://github.com/v3rse/gram#install-a-release-bundle-linux-x86-64-no-root">Linux setup guide <span aria-hidden="true">↗</span></a>
+        </div>
+        <div>
+          <h4>macOS</h4>
+          <p>The developer build runs on Apple Silicon with macOS 14 or later. Grant Accessibility access in setup, then try a Fix with <kbd>Control+Option+.</kbd></p>
+          <a href="https://github.com/v3rse/gram#first-fix-on-macos">macOS setup guide <span aria-hidden="true">↗</span></a>
+        </div>
+      </div>
+      <p class="section-note">Corrections support English. Text access varies by app and editor. Check the <a href="https://github.com/v3rse/gram/blob/main/docs/chromium-electron.md">Chromium and Electron guide</a> for tested editors and known limits.</p>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <div>
+        <h2>Feedback</h2>
+        <p>GitHub issues are public. Use a made-up example and leave out any private text.</p>
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/v3rse/gram/issues">Open the issue tracker <span aria-hidden="true">↗</span></a>
+        <a href="https://github.com/v3rse/gram">View source <span aria-hidden="true">↗</span></a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>
