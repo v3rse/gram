@@ -50,7 +50,7 @@ async function open(t, options = {}) {
 }
 
 const button = (page, name) => page.getByRole('button', { name, exact: true });
-const draft = (page) => page.getByRole('region', { name: 'Writing practice' }).locator('.draft');
+const draft = (page) => page.getByRole('group', { name: 'Sample draft' });
 const status = (page) => page.getByRole('status');
 
 async function proof(page, name) {

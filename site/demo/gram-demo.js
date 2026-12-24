@@ -200,7 +200,7 @@ template.innerHTML = `
 
     @media (forced-colors: active) {
       .word[data-mark='accepted'] { color: HighlightText; background: Highlight; }
-      .draft:focus-visible, button:focus-visible { outline-color: Highlight; }
+      .draft:focus-visible, .replay:focus-visible, button:focus-visible { outline-color: Highlight; }
       .orb { forced-color-adjust: none; }
     }
   </style>
@@ -213,7 +213,9 @@ template.innerHTML = `
       <p class="caption">Scripted example</p>
     </header>
     <div class="paper">
-      <p class="draft">Can you send <span class="word">teh</span><span class="ending"></span></p>
+      <div class="draft" role="group" aria-label="Sample draft" aria-describedby="draft-text">
+        <span id="draft-text">Can you send <span class="word">teh</span><span class="ending"></span></span>
+      </div>
       <div class="controls">
         <div class="status" role="status" aria-atomic="true">
           <p class="status-title"></p>
@@ -237,7 +239,7 @@ template.innerHTML = `
 const RESULTS = {
   idle: ['Try a spelling suggestion', 'Finish the sample draft to see the suggestion.'],
   offer: ['teh → the', 'Accept the fix or keep the original word.'],
-  accepted: ['Spelling fix accepted', 'Quiet hints checks after the pause.'],
+  accepted: ['teh → the accepted', 'Quiet hints checks after the pause.'],
   kept: ['Original word kept', 'Quiet hints checks after the pause.'],
   undone: ['Original word restored', 'Quiet hints checks after the pause.'],
 };
