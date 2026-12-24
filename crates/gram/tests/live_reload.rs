@@ -121,7 +121,11 @@ fn settings_edits_change_the_running_always_on_check_and_pause() {
 }
 
 mod file_events {
-    use std::{fs, path::PathBuf, time::Duration};
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+        time::Duration,
+    };
 
     use futures::{StreamExt, executor::block_on, future::Either, stream::Stream};
     use futures_timer::Delay;
@@ -148,19 +152,33 @@ mod file_events {
     const SOON: Duration = Duration::from_secs(3);
     const QUIET: Duration = Duration::from_millis(400);
 
-    /// Reads wakes until the folder is watched and quiet, so a test starts from a known point.
-    fn settle(events: &mut (impl Stream<Item = ()> + Unpin)) {
-        assert!(wakes(events, SOON), "one wake comes first");
-        while wakes(events, QUIET) {}
+    fn start_watching(path: &Path) -> impl Stream<Item = ()> + Unpin {
+        let mut events = file_events(path);
+        assert!(
+            wakes(&mut events, SOON),
+            "the initial read wakes the reader"
+        );
+        assert!(wakes(&mut events, SOON), "the watch is installed");
+        events
+    }
+
+    fn watch_new_file(path: &Path) -> impl Stream<Item = ()> + Unpin {
+        let mut events = start_watching(path);
+        // FSEvents can report a setup write late. Create the empty config after registration
+        // and consume its creation wake before testing what the next filesystem change does.
+        drop(fs::File::create_new(path).unwrap());
+        assert!(
+            wakes(&mut events, SOON),
+            "creating the config wakes the reader"
+        );
+        events
     }
 
     #[test]
     fn a_hand_edit_wakes_the_reader() {
         let dir = folder("watch-edit");
         let path = dir.join("config.toml");
-        fs::write(&path, "[always_on]\nenabled = false\n").unwrap();
-        let mut events = file_events(&path);
-        settle(&mut events);
+        let mut events = watch_new_file(&path);
 
         fs::write(&path, "[always_on]\nenabled = true\n").unwrap();
 
@@ -169,25 +187,32 @@ mod file_events {
 
     #[test]
     fn an_editor_that_replaces_the_file_wakes_the_reader() {
-        let dir = folder("watch-replace");
-        let path = dir.join("config.toml");
-        fs::write(&path, "sounds = true").unwrap();
-        let mut events = file_events(&path);
-        settle(&mut events);
+        let attempts = if cfg!(target_os = "macos") { 8 } else { 1 };
+        for attempt in 1..=attempts {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("config.toml");
+            let swap = dir.path().join(".config.toml.swp");
+            let mut events = watch_new_file(&path);
 
-        fs::write(dir.join(".config.toml.swp"), "x").unwrap();
-        assert!(!wakes(&mut events, QUIET), "other files do not wake it");
-        fs::rename(dir.join(".config.toml.swp"), &path).unwrap();
+            fs::write(&swap, "sounds = false\n").unwrap();
+            assert!(
+                !wakes(&mut events, QUIET),
+                "other files do not wake it (attempt {attempt})"
+            );
 
-        assert!(wakes(&mut events, SOON));
+            fs::rename(&swap, &path).unwrap();
+            assert!(
+                wakes(&mut events, SOON),
+                "replacement wakes the reader (attempt {attempt})"
+            );
+        }
     }
 
     #[test]
     fn a_missing_folder_is_made_and_watched() {
         let dir = folder("watch-missing").join("gram");
         let path = dir.join("config.toml");
-        let mut events = file_events(&path);
-        settle(&mut events);
+        let mut events = start_watching(&path);
 
         fs::write(&path, "[always_on]\nenabled = true\n").unwrap();
 
@@ -198,9 +223,7 @@ mod file_events {
     fn removing_the_file_wakes_the_reader() {
         let dir = folder("watch-remove");
         let path = dir.join("config.toml");
-        fs::write(&path, "[always_on]\nenabled = true\n").unwrap();
-        let mut events = file_events(&path);
-        settle(&mut events);
+        let mut events = watch_new_file(&path);
 
         fs::remove_file(&path).unwrap();
 
@@ -212,11 +235,11 @@ mod file_events {
         let root = folder("watch-moved");
         let dir = root.join("gram");
         let path = dir.join("config.toml");
-        let mut events = file_events(&path);
-        settle(&mut events);
+        let mut events = start_watching(&path);
 
         fs::rename(&dir, root.join("old")).unwrap();
-        settle(&mut events);
+        assert!(wakes(&mut events, SOON), "the old folder was lost");
+        assert!(wakes(&mut events, SOON), "the new folder is watched");
         fs::write(&path, "[always_on]\nenabled = true\n").unwrap();
 
         assert!(wakes(&mut events, SOON));
@@ -225,9 +248,8 @@ mod file_events {
     #[test]
     fn a_save_is_read_by_the_watching_reader() {
         let path = folder("watch-reload").join("config.toml");
-        let mut events = file_events(&path);
+        let mut events = start_watching(&path);
         let mut watcher = ConfigWatcher::new(path.clone());
-        settle(&mut events);
         assert!(matches!(watcher.poll(), Some(Update::Changed(_))));
 
         // Settings saves by renaming a new file over the old one.
@@ -244,8 +266,7 @@ mod file_events {
     fn a_quiet_folder_does_not_wake_the_reader() {
         let dir = folder("watch-quiet");
         let path = dir.join("config.toml");
-        let mut events = file_events(&path);
-        settle(&mut events);
+        let mut events = start_watching(&path);
 
         assert!(!wakes(&mut events, Duration::from_secs(1)));
     }
