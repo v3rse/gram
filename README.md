@@ -157,9 +157,10 @@ On macOS, `gram setup` opens Settings → Help & Troubleshooting. Run the comman
 | `scripts/run-acceptance.sh` | Run scripted acceptance checks inside a headless private session. The manual release checks are in [`docs/acceptance-checklist.md`](docs/acceptance-checklist.md). |
 
 CI lints and tests the workspace on Ubuntu 24.04 and Apple Silicon `macos-15`.
-It builds the macOS dev app and unsigned disk image. A separate job verifies
+Website-only changes run validation on Linux and skip the Mac build.
+The `macos` job builds the dev app and unsigned disk image. It also verifies
 the local Rewrite downloads and tests offline Fix with the
-[Correction assets inside the signed app](docs/correction-assets.md#macos-dev-bundle).
+[Correction assets inside a signed test bundle](docs/correction-assets.md#macos-dev-bundle).
 
 ## Architecture Overview
 

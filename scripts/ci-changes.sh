@@ -1,40 +1,51 @@
 #!/usr/bin/env bash
-# Prints `code=true` unless every file changed since BASE is docs only.
-# Used by CI to skip the build jobs for docs-only changes. When in doubt
-# (no base, unknown base), it prints `code=true` so the build jobs run.
-#
-# Docs only means: docs/, the top-level *.md files, the issue templates
-# and the PR template. Markdown under crates/ is test input, so it counts
-# as code. Renames list both paths, so moving code into docs/ still counts
-# as a code change.
+# Docs alone skip the builds. Site changes keep the Linux checks and can
+# skip the Mac build. Unknown changes run all applicable checks.
 set -euo pipefail
 
-base="${1:-}"
-if [[ -z "$base" || "$base" =~ ^0+$ ]] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
-  echo "ci-changes: no usable base; running every job" >&2
-  echo "code=true"
+run_everything() {
+  printf 'ci-changes: %s; running every applicable job\n' "$1" >&2
+  printf 'code=true\nmacos=true\nsite=true\n'
   exit 0
+}
+
+base="${1:-}"
+if [[ ! "$base" =~ ^[0-9a-f]{40}$ ]] || ! git merge-base --is-ancestor "$base" HEAD 2>/dev/null; then
+  run_everything 'no usable ancestor'
 fi
 
-if ! files=$(git diff --name-only --no-renames "$base" HEAD); then
-  echo "ci-changes: git diff failed; running every job" >&2
-  echo "code=true"
-  exit 0
+files=$(mktemp)
+trap 'rm -f "$files"' EXIT
+# List both paths of moves, even when Git would not detect a rename.
+if ! git diff --name-status -z --no-renames --no-ext-diff "$base" HEAD -- > "$files"; then
+  run_everything 'git diff failed'
 fi
 
 code=false
-while IFS= read -r file; do
-  [[ -z "$file" ]] && continue
+macos=false
+site=false
+added=false
+deleted=false
+while IFS= read -r -d '' status; do
+  IFS= read -r -d '' file || run_everything 'incomplete git diff'
+  case "$status" in
+    A) added=true ;;
+    D) deleted=true ;;
+    M) ;;
+    *) run_everything 'unexpected change type' ;;
+  esac
   case "$file" in
     docs/*|.github/ISSUE_TEMPLATE/*|.github/pull_request_template.md) ;;
-    */*) code=true ;;
+    site/*) code=true; site=true ;;
+    */*) code=true; macos=true ;;
     *.md) ;;
-    *) code=true ;;
+    *) code=true; macos=true ;;
   esac
-  if [[ "$code" == true ]]; then
-    echo "ci-changes: $file needs the build jobs" >&2
-    break
-  fi
-done <<< "$files"
+done < "$files"
 
-echo "code=$code"
+# A site diff with both additions and deletions can contain a move.
+if [[ "$site" == true && "$added" == true && "$deleted" == true ]]; then
+  macos=true
+fi
+
+printf 'code=%s\nmacos=%s\nsite=%s\n' "$code" "$macos" "$site"
