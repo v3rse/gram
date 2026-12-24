@@ -23,35 +23,12 @@ const QUIET: Duration = Duration::from_millis(100);
 const LONGEST_WAIT: Duration = Duration::from_secs(1);
 
 pub(crate) fn watch_folder(folder: &Path, name: Option<&OsStr>, wakes: &mpsc::UnboundedSender<()>) {
-    let trace_fixture = folder.file_name().is_some_and(|name| {
-        name.to_str()
-            .is_some_and(|name| name.starts_with("watch-replace"))
-    });
     while !wakes.is_closed() {
         let (sender, events) = channel();
         let session = (|| -> notify::Result<_> {
             // gram's own folder; it is made so the watch has something to hold.
             fs::create_dir_all(folder)?;
-            let mut watcher = notify::recommended_watcher(move |event: notify::Result<Event>| {
-                if trace_fixture {
-                    match &event {
-                        Ok(event) => eprintln!(
-                            "replacement fixture event: {:?} {:?} {:?}",
-                            event.kind,
-                            event.info(),
-                            event
-                                .paths
-                                .iter()
-                                .map(|path| path.file_name())
-                                .collect::<Vec<_>>(),
-                        ),
-                        Err(error) => {
-                            eprintln!("replacement fixture event error: {:?}", error.kind)
-                        }
-                    }
-                }
-                let _ = sender.send(event);
-            })?;
+            let mut watcher = notify::recommended_watcher(sender)?;
             watcher.watch(folder, RecursiveMode::NonRecursive)?;
             Ok(watcher)
         })();
@@ -60,16 +37,10 @@ pub(crate) fn watch_folder(folder: &Path, name: Option<&OsStr>, wakes: &mpsc::Un
             continue;
         };
         // The folder may have changed between the first wake and the watch.
-        if trace_fixture {
-            eprintln!("replacement fixture watch installed");
-        }
         let _ = wakes.unbounded_send(());
         while let Some((changed, failed)) = next_burst(&events, name) {
             // FSEvents follows a path, not a folder, so look whether it is still there.
             let lost = failed || !folder.is_dir();
-            if trace_fixture {
-                eprintln!("replacement fixture burst: changed={changed} lost={lost}");
-            }
             if (changed || lost) && wakes.unbounded_send(()).is_err() {
                 return;
             }
