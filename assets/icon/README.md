@@ -1,10 +1,13 @@
 # gram Application Icons
 
-Original geometric vector artwork (Apache-2.0, zero external fonts or raster sources) inspired by gram's 5×5 pixelated field-edge status orb.
+The app and web marks use the steady field-edge orb as their reference. The full mark keeps its blue halo, upper highlight, cyan light at the bottom, and 5×5 pixel grid. The compact mark drops the faint background pixels and keeps the stepped cross and bright core.
+
+The SVG artwork uses the Apache-2.0 license and has no external assets.
 
 ## Files
 
-- `gram.svg` — Canonical full-colour application icon (`512×512` viewBox).
+- `gram.svg` — Canonical full-color application icon and large web mark (`512×512` viewBox).
+- `favicon.svg` — Generated compact web mark and favicon (16 px at its default size).
 - `gram.tray-symbolic.svg` — Active tray icon with a filled Pixel Orb.
 - `gram.tray-muted-symbolic.svg` — Muted tray icon with a hollow Pixel Orb.
 - `gram.tray-needs-setup-symbolic.svg` — Needs-setup tray icon with an exclamation point beside the Pixel Orb.
@@ -13,9 +16,11 @@ Original geometric vector artwork (Apache-2.0, zero external fonts or raster sou
 - `../icon.svg` — Symlink to `gram.svg`. Editors and project tools that look for `assets/icon.svg` (T3 Code, for example) show it as the project icon.
 - `gram.icns` — macOS icon archive containing PNG representations from `16×16` to `1024×1024` (`512@2x`).
 
-## Regenerating Raster Icons
+## Regenerating icons
 
-Edit `gram.svg` (or the tray SVGs), then regenerate the hicolor PNGs, `gram.icns`, and `macos/` template PNGs:
+Edit `gram.svg` for color artwork. See `orb()` in [`gram-shell`](../../crates/gram-shell/src/lib.rs) for the steady appearance. Settings About and onboarding draw that orb directly.
+
+Run the renderer after editing the SVG sources.
 
 ```sh
 scripts/render-icons.sh
@@ -23,7 +28,9 @@ scripts/render-icons.sh
 
 Requires `rsvg-convert` (`librsvg`) and `python3`.
 
-Edit the three tray SVGs by hand. They use `currentColor` and whole-pixel coordinates on a `16×16` grid, so `16×16` and `32×32` macOS template PNGs stay pixel-aligned without anti-aliasing.
+The renderer removes the `phosphor` group and crops the faint edge of the halo to create `favicon.svg`. It uses this compact version for the 16, 22, and 24 px hicolor PNGs. Larger PNGs use the full mark. The macOS app archive uses these PNGs and a 1024 px render of the full mark.
+
+Edit the three tray SVGs by hand. They keep the pixel motif and use `currentColor` with whole-pixel coordinates on a `16×16` grid. The renderer makes 16 and 32 px macOS templates from these SVGs. Check the filled, hollow, and exclamation variants on light and dark backgrounds.
 
 ## Icon Names and Install Paths
 

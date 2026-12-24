@@ -51,7 +51,7 @@ Use **Search settings** in the sidebar to find a setting across all seven sectio
 
 On macOS, gram uses [guarded keyboard input](docs/macos-writes.md#write-methods) in recognized Chromium and Electron web editors.
 
-The tray and macOS menu bar icon show a filled Pixel Orb when active, a hollow orb when sounds are muted, and an exclamation point beside the orb when gram needs setup.
+The launcher and Settings use the same luminous blue orb as the writing pop-ups. The tray and macOS menu bar icon show a filled Pixel Orb when active, a hollow orb when sounds are muted, and an exclamation point beside the orb when gram needs setup.
 If macOS menu bar startup times out, gram keeps running. Restart the daemon to try again.
 
 ## Quick Start
