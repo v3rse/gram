@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  # A retry has its own group so it cannot evict newer PR work from the queue.
+  group: ci-${{ github.event_name == 'pull_request' && github.run_attempt == 1 && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
+
 jobs:
   # This repository is public: reject secrets, real home paths and AI
   # attribution lines before they land.
@@ -35,14 +40,14 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: scripts/check-public-hygiene.sh "$BASE_SHA"
 
-  # Decide whether the build jobs need to run. A change that only touches
-  # docs skips them; anything else, or an unknown diff base, runs them all.
-  # Skipped jobs count as passed for required checks, so if this job fails
-  # the build jobs still run (they check `needs.changes.result`).
+  # Docs skip builds. Website changes keep the Linux checks and can skip Mac.
+  # If classification fails, each build job falls back to running.
   changes:
     runs-on: ubuntu-24.04
     outputs:
       code: ${{ steps.diff.outputs.code }}
+      macos: ${{ steps.diff.outputs.macos }}
+      site: ${{ steps.diff.outputs.site }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -62,6 +67,24 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+      - name: Check CI fixtures
+        run: |
+          bash scripts/fixtures/test-ci-changes.sh
+          python3 -B scripts/fixtures/test-ci-retry-macos.py
+      - name: Check the website on Linux
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.site != 'false' }}
+        run: |
+          if [[ -d site ]]; then
+            shopt -s dotglob globstar nullglob
+            for module in site/**/*.{js,mjs}; do
+              if [[ -f "$module" ]]; then
+                node --input-type=module --check < "$module"
+              fi
+            done
+            if [[ -f site/build.sh ]]; then
+              sh site/build.sh
+            fi
+          fi
       # Run checks that do not compile the workspace before native build setup.
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install --no-self-update
@@ -118,7 +141,7 @@ jobs:
 
   macos:
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code != 'false') }}
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.macos != 'false') }}
     runs-on: macos-15
     env:
       MACOSX_DEPLOYMENT_TARGET: "14.0"
@@ -175,17 +198,6 @@ jobs:
           path: target/macos-dev/gram-*-arm64.dmg
           if-no-files-found: error
 
-  macos-assets:
-    needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code != 'false') }}
-    runs-on: macos-15
-    timeout-minutes: 45
-    env:
-      MACOSX_DEPLOYMENT_TARGET: "14.0"
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          persist-credentials: false
       - name: Test bundle staging with small fixtures
         run: python3 -B scripts/fixtures/test-prepare-proofbird.py
       - name: Install uv 0.13.12
@@ -198,11 +210,9 @@ jobs:
           shasum -a 256 --check <<< "d905e1a64548255c3ed1235fc933e5f7d0d5b7351d2b458c715d47577fe1412c  $archive.tar.gz"
           tar -xzf "$archive.tar.gz"
           printf '%s\n' "$RUNNER_TEMP/$archive" >> "$GITHUB_PATH"
-      - name: Install the pinned Rust toolchain
-        run: |
-          rustup toolchain install --no-self-update
       - name: Verify the Rewrite downloads and run offline Fix
-        run: scripts/check-macos-assets.sh --ad-hoc
+        timeout-minutes: 45
+        run: scripts/check-macos-assets.sh --ad-hoc --binary target/debug/gram
 
   release-bundle:
     needs: changes
