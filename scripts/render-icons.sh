@@ -1,6 +1,6 @@
 #!/bin/sh
-# Render gram's raster icon sizes (freedesktop hicolor PNGs), macOS .icns, and
-# pixel-aligned macOS menu bar template PNGs from the canonical SVGs under assets/icon/.
+# Render gram's favicon, hicolor PNGs, macOS .icns, and menu bar template PNGs
+# from the canonical SVGs under assets/icon/.
 #
 # Requires: rsvg-convert (librsvg) and python3.
 #
@@ -14,19 +14,50 @@ die() {
 
 repo=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 src=$repo/assets/icon/gram.svg
+compact=$repo/assets/icon/favicon.svg
 out_hicolor=$repo/assets/icon/hicolor
 out_icns=$repo/assets/icon/gram.icns
 out_macos=$repo/assets/icon/macos
 
 [ -f "$src" ] || die "Missing icon source: $src"
 command -v rsvg-convert >/dev/null 2>&1 || die "rsvg-convert is required (install librsvg)."
-command -v python3 >/dev/null 2>&1 || die "python3 is required to pack gram.icns."
+command -v python3 >/dev/null 2>&1 || die "python3 is required to generate favicon.svg and pack gram.icns."
+
+# Keep the compact artwork in sync with the full-size orb. Both SVGs are
+# standalone so launchers and browsers can load them directly.
+python3 - "$src" "$compact" <<'PY'
+from pathlib import Path
+import sys
+import xml.etree.ElementTree as ET
+
+svg = "http://www.w3.org/2000/svg"
+ET.register_namespace("", svg)
+root = ET.parse(sys.argv[1]).getroot()
+for parent in root.findall("svg:g", {"svg": svg}):
+    detail = parent.find("svg:g[@id='phosphor']", {"svg": svg})
+    if detail is not None:
+        parent.remove(detail)
+        break
+else:
+    raise SystemExit("Missing phosphor group in gram.svg")
+# Crop the faint edge of the halo to give the orb more room at favicon size.
+root.set("viewBox", "32 32 448 448")
+root.set("width", "16")
+root.set("height", "16")
+ET.indent(root, space="  ")
+out = '<!-- Generated from gram.svg by scripts/render-icons.sh. -->\n'
+Path(sys.argv[2]).write_text(out + ET.tostring(root, encoding="unicode") + "\n", encoding="utf-8")
+PY
 
 # Standard freedesktop hicolor raster sizes (16 through 512 px).
 for size in 16 22 24 32 48 64 128 256 512; do
     dir="$out_hicolor/${size}x${size}/apps"
     mkdir -p "$dir"
-    rsvg-convert -w "$size" -h "$size" "$src" -o "$dir/gram.png"
+    case $size in
+        16|22|24) source=$compact ;;
+        *) source=$src ;;
+    esac
+    rsvg-convert -w "$size" -h "$size" "$source" -o "$dir/gram.png"
 done
 
 # Render a temporary 1024 px PNG for the macOS 512@2x ICNS slot, then pack
@@ -85,4 +116,4 @@ for icon in gram.tray-symbolic gram.tray-muted-symbolic gram.tray-needs-setup-sy
     rsvg-convert -w 32 -h 32 "$svg" -o "$out_macos/${icon}@2x.png"
 done
 
-printf 'Rendered hicolor PNGs (16–512 px), assets/icon/gram.icns, and assets/icon/macos/ tray PNGs\n'
+printf 'Rendered favicon.svg, hicolor PNGs (16–512 px), gram.icns, and macos/ tray PNGs\n'

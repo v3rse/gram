@@ -62,7 +62,7 @@ CI builds and tests on the arm64 `macos-15` runner. Intel Macs and universal bui
 - **Python with Pillow** — Needed for the surface screenshot check and its judge. Install `python-pillow` on Arch.
 - **`npm` + `firefox`** — Optional. The Lexical composer check stages a pinned Lexical from npm once (`scripts/qa/prepare-lexical.sh`); without npm it skips. The placement check's tall-field cases need Firefox; without it they skip.
 - **`7z` (7-Zip)** — Optional. Lets Setup recognize an unknown type-2 Electron AppImage from its SquashFS metadata without running it. Install `7zip` on Arch and Ubuntu 24.04. [Arch package](https://archlinux.org/packages/extra/x86_64/7zip/), [Ubuntu package](https://packages.ubuntu.com/noble/7zip).
-- **`rsvg-convert` (`librsvg`) + `python3`** — Optional. Needed by `scripts/render-icons.sh` when regenerating the hicolor PNGs (`16`–`512` px), `assets/icon/gram.icns`, and `assets/icon/macos/` template PNGs after editing the SVGs under `assets/icon/`.
+- **`rsvg-convert` (`librsvg`) + `python3`** — Optional. Run `scripts/render-icons.sh` to regenerate the favicon, Linux app PNGs, and macOS app and menu bar icons. See the [icon guide](../assets/icon/README.md).
 
 ## 3. Repository Layout
 
