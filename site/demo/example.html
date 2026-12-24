@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>gram Writing practice example</title>
+    <style>
+      body {
+        margin: 0;
+        background: #faf9f6;
+        color: #171b24;
+        font: 1rem/1.5 system-ui, sans-serif;
+      }
+      main {
+        margin: clamp(24px, 8vw, 88px) auto;
+        max-width: 840px;
+        width: calc(100% - 32px);
+      }
+      gram-demo:not(:defined) { display: block; }
+    </style>
+    <script type="module" src="./gram-demo.js"></script>
+  </head>
+  <body>
+    <main>
+      <gram-demo>
+        <section aria-label="Writing practice example">
+          <h1>Writing practice</h1>
+          <p>Scripted example</p>
+          <p>Draft: Can you send teh notes?</p>
+          <p>Accept: Can you send the notes?</p>
+          <p>Keep leaves the draft as typed. Undo restores the original word.</p>
+        </section>
+      </gram-demo>
+    </main>
+  </body>
+</html>
