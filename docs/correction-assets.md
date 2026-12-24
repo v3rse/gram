@@ -71,10 +71,11 @@ the signature of the whole bundle. At startup,
 file before it loads ONNX Runtime. A missing or changed file leaves Correction
 unavailable. Rebuild the bundle to restore its sealed assets.
 
-The `macos-assets` CI job pins `uv` to 0.13.12 and builds this bundle once.
-It uses the regular downloader to stage and verify Rewrite assets in an
-isolated data directory. It then blocks IP connections and applies a Fix to a
-fixture field with the real Correction engine.
+The `macos` CI job pins `uv` to 0.13.12 and reuses the executable it built.
+It stages the signed asset bundle in a temporary directory, separate from the
+uploaded dev disk image. It uses the regular downloader to stage and verify
+Rewrite assets in an isolated data directory. It then blocks IP connections
+and applies a Fix to a fixture field with the real Correction engine.
 The maintainer's Mac is needed for the
 [offline Rewrite smoke, live desktop checks, and Correction benchmark](onboarding.md#offline-fix-and-rewrite-on-macos).
 

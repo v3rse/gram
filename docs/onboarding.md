@@ -97,6 +97,35 @@ CI runs formatting, the shell fixtures, and the dependency audit before it
 installs the Linux build libraries. Failures in those checks stop the job
 before Clippy or workspace tests compile code.
 
+Website changes run hygiene and the Linux checks. CI checks the JavaScript
+syntax on Linux and runs `site/build.sh` if it is present. If the change only
+touches `site/` and paths already allowed for docs-only changes, CI skips
+`macos`. Site changes with additions and deletions can include a move and run
+the Mac checks. Native changes and unknown diffs also run the Mac checks.
+
+Run the CI fixtures and lint after editing a workflow or its scripts.
+
+```sh
+bash scripts/fixtures/test-ci-changes.sh
+python3 -B scripts/fixtures/test-ci-retry-macos.py
+actionlint
+```
+
+New CI runs cancel earlier first attempts for the same pull request. Pushes
+to `main`, release workflows, and reruns use separate groups.
+
+The [capacity retry workflow](../.github/workflows/retry-macos.yml) starts
+working after it lands on the default branch. It can retry the `macos` job
+once on a current `main` push or a run linked to one current pull request. It checks that
+the other jobs reached their expected results. GitHub must report the hosted
+runner acquisition failure and show that the job had no runner and no steps.
+GitHub provides a general notice about runner capacity even for jobs that
+start, so the notice alone is insufficient. Workflows cancelled by a person
+or superseded by a newer run are ineligible. Fork pull requests with no
+reliable PR association in the Actions API are also ineligible. The retry
+workflow checks the branch and attempt just before the request. GitHub does
+not offer a rerun request tied atomically to the current branch head.
+
 The Linux `checks` and macOS `macos` jobs cache builds of Cargo dependencies.
 Each platform and job has its own key, which includes the runner image, Rust
 pin, and Cargo inputs. Successful push runs on `v3rse/gram`'s `main` branch
@@ -141,6 +170,12 @@ Use the Linux isolation above. The tests use a fake provider and synthetic passa
 See the [Rewrite evaluation guide](rewrite-evaluation.md) for running and rating a baseline.
 
 ### macOS checks
+
+The required `macos` job runs the workspace tests, dev bundle checks, and
+offline asset checks on one Apple Silicon runner. It reuses the built
+executable. The asset check stages its bundle, downloads, and cache in
+temporary directories and removes them after the test. The uploaded dev
+disk image stays separate from the asset bundle.
 
 The manifest signature test uses the OpenSSL 3 command-line tool. Install it with Homebrew or put an existing OpenSSL 3 installation on `PATH`.
 
@@ -438,7 +473,7 @@ Before releasing, a person runs the manual steps on a live Omarchy desktop. Agen
 - **Live config reload:** The daemon watches `~/.config/gram/config.toml` and applies edits without a restart ([`docs/config.md`](config.md)). Keep publication in the daemon's watcher. A Settings save wakes it to reread the file, so a delayed save cannot supersede a newer edit. The file events are inotify on Linux and FSEvents on macOS (`crates/gram/src/host/watch.rs`). The macOS watcher can only be run on a Mac or on the `macos-15` CI job.
 - **macOS adapter:** `gram-macos` implements Focus, app identity, secure-field detection, UTF-16 offsets, Accessibility text access, guarded replace, field geometry and work areas, the notice anchor, the `AXObserver` focus watch, Undo capture, Keychain/file secrets and login items. Rune registers the global shortcuts. `gram daemon` starts on macOS, serves `trigger`/`settings`/`mute` over the control socket, and shuts down on `SIGTERM`, `SIGINT`, or **Quit gram**. Finder opens Settings on Help & Troubleshooting and starts the menu bar item. The macOS host handles `setup`, `doctor`, `report`, and `reset`. The dev bundler installs Correction assets before signing. See the [macOS design](adr/0006-macos-platform-adapter.md) for the native services and privacy rules.
 - **Disk hygiene:** Debug + release Rust builds plus seeded targets can exceed 15–20 GB. Run `cargo clean` (or clean `target/`) when wrapping up heavy workstreams.
-- **Git workflow:** One issue, one short-lived branch, one small PR to `main` that says `Closes #N`. Never push directly to `main`, never force-push. CI (`fmt`, `clippy`, `test` on Ubuntu and macOS, `signature`, `cargo-deny`, `hygiene`) must be green before merging. CI runs on pull requests and on pushes to `main`, not on other branch pushes. When a change touches only `docs/`, top-level `*.md` files or the GitHub issue and PR templates, [`scripts/ci-changes.sh`](../scripts/ci-changes.sh) (the `changes` job) tells CI to skip `checks`, `macos` and `release-bundle`; `hygiene` always runs. Skipped jobs count as passed. If the `changes` job itself fails, every job runs. Agent-written PRs open as drafts and are marked ready, with auto-merge, only after a review from a different model family approves the latest commit (see `AGENTS.md`).
+- **Git workflow:** One issue, one short-lived branch, one small PR to `main` that says `Closes #N`. Never push directly to `main`, never force-push. CI (`fmt`, `clippy`, `test` on Ubuntu and macOS, `signature`, `cargo-deny`, `hygiene`) must be green before merging. CI runs on pull requests and on pushes to `main`. When a change touches only `docs/`, top-level `*.md` files or the GitHub issue and PR templates, [`scripts/ci-changes.sh`](../scripts/ci-changes.sh) tells CI to skip `checks`, `macos`, and `release-bundle`. The `hygiene` job always runs. Skipped jobs count as passed. If the `changes` job fails, every applicable build job runs. Agent-written PRs open as drafts and are marked ready, with auto-merge, only after a review from a different model family approves the latest commit (see `AGENTS.md`).
 - **Public repository:** Run `scripts/check-public-hygiene.sh origin/main` before you push. It runs gitleaks on the commits after the base, on the staged changes, and on tracked files plus untracked files that git does not ignore. It skips ignored build output such as `target/`, so it also passes after a build. It also rejects home paths and AI attribution trailers.
 
 ## 7. Subsystem Reading Map
