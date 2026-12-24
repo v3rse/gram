@@ -169,17 +169,23 @@ mod file_events {
 
     #[test]
     fn an_editor_that_replaces_the_file_wakes_the_reader() {
-        let dir = folder("watch-replace");
-        let path = dir.join("config.toml");
-        fs::write(&path, "sounds = true").unwrap();
-        let mut events = file_events(&path);
-        settle(&mut events);
+        let attempts = if cfg!(target_os = "macos") { 8 } else { 1 };
+        for attempt in 0..attempts {
+            let dir = folder(&format!("watch-replace-{attempt}"));
+            let path = dir.join("config.toml");
+            fs::write(&path, "sounds = true").unwrap();
+            eprintln!("replacement fixture start {attempt}");
+            let mut events = file_events(&path);
+            settle(&mut events);
 
-        fs::write(dir.join(".config.toml.swp"), "x").unwrap();
-        assert!(!wakes(&mut events, QUIET), "other files do not wake it");
-        fs::rename(dir.join(".config.toml.swp"), &path).unwrap();
+            eprintln!("replacement fixture swap {attempt}");
+            fs::write(dir.join(".config.toml.swp"), "x").unwrap();
+            assert!(!wakes(&mut events, QUIET), "other files do not wake it");
+            eprintln!("replacement fixture rename {attempt}");
+            fs::rename(dir.join(".config.toml.swp"), &path).unwrap();
 
-        assert!(wakes(&mut events, SOON));
+            assert!(wakes(&mut events, SOON));
+        }
     }
 
     #[test]
