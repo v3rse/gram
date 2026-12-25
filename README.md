@@ -23,7 +23,7 @@ selection, or caret changed while it prepared the correction. You can move
 the caret after applying and still use gram's Undo. [Linux write limits](docs/linux-writes.md#caret-and-selection-checks)
 
 If you select part of a word, link, email address or code span, Fix and Review leave the cut fragment alone. They can still correct other words in your selection.
-Fast uses the sentence position when it checks a selection. It can correct spelling in the middle of a sentence and still add a missing capital at a sentence start.
+Fast uses the visible sentence boundary when it checks a selection or a clipped field. It can fix spelling in a sentence fragment and add a missing capital at a known sentence start.
 Fast keeps recognized titles and initials with the words around them when it checks English grammar. This gives it the whole question in “Does Dr. Wren know?”
 Fast leaves sentence-final “too” as written when Proofbird suggests “to”, including beside attached numbered citations such as “too[1].” or “too.[1]”. It can still correct “I want too leave.”
 Fast preserves shell assignments such as `PATH=/opt/teh/bin` and paths such as `./teh/file`. It can still fix a typo in the prose around them.

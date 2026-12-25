@@ -22,20 +22,21 @@ use crate::{
 /// How long a run may take before gram cancels it and releases keys.
 pub const CORRECTION_DEADLINE: Duration = Duration::from_secs(30);
 
-/// Locate cut spans and the sentence position from the field. Only selected bytes go to engines.
+/// Locate cut spans and the sentence position from the snapshot. Only passage bytes go to engines.
 pub(crate) fn passage_parts<'a>(
     corrector: &'a impl crate::Corrector,
-    field: &str,
+    snapshot: &TextSnapshot,
     passage: Range<usize>,
     dictionary: &std::collections::HashSet<String>,
     flow: crate::logline::Flow,
 ) -> PartStream<'a> {
+    let field = &snapshot.text;
     let text = &field[passage.clone()];
     let edges = crate::protected::SelectionEdges::new(field, passage.clone(), dictionary);
     if edges.covers(text.len()) {
         return stream::once(async { Ok(Vec::new()) }).boxed();
     }
-    let start = crate::english::selection_start(field, passage);
+    let start = crate::english::passage_start(field, passage, snapshot.start != 0);
     let parts = corrector
         .prepare_with_start(text.to_owned(), flow, start)
         .parts;
@@ -264,9 +265,107 @@ pub(crate) fn changes_and_inverse(
 mod tests {
     use super::*;
     use crate::{
-        CorrectionPipeline, CorrectionRequest, CorrectionStream, Corrector, logline::Flow,
-        testing::FakeCorrector,
+        CorrectionPart, CorrectionPipeline, CorrectionRequest, CorrectionStream, Corrector,
+        logline::Flow, testing::FakeCorrector,
     };
+    use futures::executor::block_on;
+
+    fn full_snapshot(text: impl Into<String>) -> TextSnapshot {
+        TextSnapshot {
+            text: text.into(),
+            start: 0,
+            selection: None,
+            caret: None,
+            truncated: false,
+        }
+    }
+
+    fn check_passage(
+        corrector: &impl Corrector,
+        snapshot: &TextSnapshot,
+        passage: Range<usize>,
+    ) -> Vec<CorrectionPart> {
+        block_on(
+            passage_parts(corrector, snapshot, passage, &Default::default(), Flow::Fix).collect(),
+        )
+    }
+
+    struct CapitalizeSend;
+
+    impl Corrector for CapitalizeSend {
+        fn correct<'a>(&'a self, text: &'a str) -> CorrectionStream<'a> {
+            stream::iter(
+                text.starts_with("send the notes.")
+                    .then(|| Ok(Correction::new(0..4, "Send"))),
+            )
+            .boxed()
+        }
+    }
+
+    #[test]
+    fn fast_keeps_the_clipped_initial_word_and_fixes_a_later_typo() {
+        let typo = "Please send teh notes.";
+        let clean = "Please send the notes.";
+        let wide = format!("{typo} {}{typo}", format!("{clean} ").repeat(210));
+        let snapshot = TextSnapshot {
+            text: wide[881..].to_owned(),
+            start: 881,
+            selection: None,
+            caret: Some(wide.len()),
+            truncated: true,
+        };
+        assert_eq!((wide.len(), snapshot.text.len()), (4875, 3994));
+        assert_eq!(&wide[snapshot.start - 7..snapshot.start], "Please ");
+        assert!(snapshot.text.starts_with("send the notes."));
+        let start = snapshot.text.rfind("teh").unwrap();
+        let spelling = Correction::new(start..start + 3, "the");
+        let fast = CorrectionPipeline::new(CapitalizeSend, FakeCorrector::new([spelling.clone()]));
+        let parts = check_passage(&fast, &snapshot, 0..snapshot.text.len());
+        assert_eq!(parts, [Ok(vec![spelling])]);
+    }
+
+    #[test]
+    fn fast_preserves_the_complete_control_and_capitalizes_an_actual_sentence_start() {
+        let fast = CorrectionPipeline::proofbird_only(CapitalizeSend);
+        for (text, start, truncated, expected) in [
+            ("Please send the notes.", 0, false, vec![]),
+            ("send the notes.", 7, true, vec![]),
+            (
+                "send the notes.",
+                0,
+                false,
+                vec![Correction::new(0..4, "Send")],
+            ),
+            (
+                "send the notes.",
+                0,
+                true,
+                vec![Correction::new(0..4, "Send")],
+            ),
+        ] {
+            let snapshot = TextSnapshot {
+                start,
+                truncated,
+                ..full_snapshot(text)
+            };
+            let parts = check_passage(&fast, &snapshot, 0..text.len());
+            assert_eq!(parts, [Ok(expected)]);
+        }
+    }
+
+    #[test]
+    fn fast_spelling_followup_keeps_the_clipped_initial_word() {
+        let text = "send teh notes.";
+        let snapshot = TextSnapshot {
+            start: 7,
+            truncated: true,
+            ..full_snapshot(text)
+        };
+        let spelling = Correction::new(5..8, "the");
+        let fast = CorrectionPipeline::new(CapitalizeSend, FakeCorrector::new([spelling.clone()]));
+        let parts = check_passage(&fast, &snapshot, 0..text.len());
+        assert_eq!(parts, [Ok(vec![spelling])]);
+    }
 
     #[test]
     fn fast_selection_corrects_spelling_without_inventing_a_sentence_start() {
@@ -285,17 +384,12 @@ mod tests {
             }
             let field = format!("{prefix}{selected}{suffix}");
             let first_request = grammar.requests().len();
-            let parts = passage_parts(
+            let parts = check_passage(
                 &fast,
-                &field,
+                &full_snapshot(field),
                 prefix.len()..prefix.len() + selected.len(),
-                &Default::default(),
-                Flow::Fix,
             );
-            assert_eq!(
-                futures::executor::block_on(parts.collect::<Vec<_>>()),
-                [Ok(expected)]
-            );
+            assert_eq!(parts, [Ok(expected)]);
             let mut checked_again = selected.replace("recieve", "receive");
             if capital {
                 checked_again.replace_range(..3, "And");
@@ -319,9 +413,9 @@ mod tests {
         let fast = CorrectionPipeline::proofbird_only(grammar)
             .with_dictionary(["gramword".to_owned()])
             .with_lexical_capitals(|word| matches!(word, "I" | "Gramword"));
-        let parts = passage_parts(&fast, text, selected, &Default::default(), Flow::Fix);
+        let parts = check_passage(&fast, &full_snapshot(text), selected);
         assert_eq!(
-            futures::executor::block_on(parts.collect::<Vec<_>>()),
+            parts,
             [Ok(vec![
                 Correction::new(0..1, "I"),
                 Correction::new(24..30, "London"),
@@ -338,17 +432,8 @@ mod tests {
         let typo = Correction::new(prose_start..prose_start + 3, "the");
         let spelling = FakeCorrector::new([Correction::new(0..3, "the"), typo.clone()]);
         let fast = CorrectionPipeline::spelling_only(spelling);
-        let parts = passage_parts(
-            &fast,
-            &field,
-            prefix.len()..field.len(),
-            &Default::default(),
-            Flow::Fix,
-        );
-        assert_eq!(
-            futures::executor::block_on(parts.collect::<Vec<_>>()),
-            [Ok(vec![typo])]
-        );
+        let parts = check_passage(&fast, &full_snapshot(&field), prefix.len()..field.len());
+        assert_eq!(parts, [Ok(vec![typo])]);
     }
 
     #[test]
@@ -358,11 +443,8 @@ mod tests {
             0..6,
             "Message",
         )]));
-        let parts = passage_parts(&fast, field, 10..16, &Default::default(), Flow::Fix);
-        assert_eq!(
-            futures::executor::block_on(parts.collect::<Vec<_>>()),
-            [Ok(vec![Correction::new(0..6, "message")])]
-        );
+        let parts = check_passage(&fast, &full_snapshot(field), 10..16);
+        assert_eq!(parts, [Ok(vec![Correction::new(0..6, "message")])]);
     }
 
     #[test]
@@ -370,11 +452,8 @@ mod tests {
         let field = "I saw a well-known dog.";
         let fast =
             CorrectionPipeline::proofbird_only(FakeCorrector::new([Correction::new(0..4, "Well")]));
-        let parts = passage_parts(&fast, field, 8..18, &Default::default(), Flow::Fix);
-        assert_eq!(
-            futures::executor::block_on(parts.collect::<Vec<_>>()),
-            [Ok(vec![])]
-        );
+        let parts = check_passage(&fast, &full_snapshot(field), 8..18);
+        assert_eq!(parts, [Ok(vec![])]);
     }
 
     #[test]
@@ -399,10 +478,7 @@ mod tests {
         }
 
         let field = "only teh mesage@example.test";
-        let check = |range| {
-            let parts = passage_parts(&SelectedOnly, field, range, &Default::default(), Flow::Fix);
-            futures::executor::block_on(parts.collect::<Vec<_>>())
-        };
+        let check = |range| check_passage(&SelectedOnly, &full_snapshot(field), range);
         // A request for this fragment alone would fail the assertion in prepare.
         assert_eq!(check(9..15), [Ok(vec![])]);
         assert_eq!(

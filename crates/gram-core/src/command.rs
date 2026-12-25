@@ -1263,7 +1263,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                         }) => {
                             let parts = crate::correction_run::passage_parts(
                                 &self.corrector,
-                                &snapshot.text,
+                                &snapshot,
                                 passage.clone(),
                                 &self.config.dictionary,
                                 flow.trigger.into(),
@@ -2785,5 +2785,58 @@ impl Undo {
         } else {
             Some(Notice::UndoPartlyApplied)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        CorrectionPipeline,
+        correction_run::passage_parts,
+        testing::{FakeCorrector, FakeField, FakePlatformAdapter},
+    };
+
+    #[test]
+    fn clipped_fast_fix_and_undo_preserve_unicode_and_protected_text() {
+        futures::executor::block_on(async {
+            let prefix = "Renée dit ";
+            let visible = "élann beside `teh` and a mesage.";
+            let original = format!("{prefix}{visible}");
+            let platform = FakePlatformAdapter::new(FakeField::new(original.clone()));
+            let field = platform.focus().await.unwrap().unwrap().field.unwrap().id;
+            let snapshot = TextSnapshot {
+                text: visible.to_owned(),
+                start: prefix.len(),
+                selection: None,
+                caret: Some(original.len()),
+                truncated: true,
+            };
+            let protected = visible.find("teh").unwrap();
+            let message = visible.find("mesage").unwrap();
+            let fast = CorrectionPipeline::spelling_only(FakeCorrector::new([
+                Correction::new(0.."élann".len(), "Élan"),
+                Correction::new(protected..protected + 3, "the"),
+                Correction::new(message..message + 6, "message"),
+            ]));
+            let flow = crate::logline::Flow::Fix;
+            let passage = 0..visible.len();
+            let mut parts =
+                passage_parts(&fast, &snapshot, passage.clone(), &Default::default(), flow);
+            let diagnostic = DiagnosticLog::default();
+            let log = FlowLog::new(&diagnostic, flow, &Instant::now);
+            let mut run = FixRun::new(field, snapshot, passage);
+            run.write(&platform, log, parts.next().await.unwrap().unwrap())
+                .await
+                .unwrap();
+            assert_eq!(
+                platform.field_text().as_deref(),
+                Some("Renée dit élan beside `teh` and a message.")
+            );
+            let (changes, undo) = run.finish().unwrap();
+            assert_eq!(changes.len(), 2);
+            assert!(undo.apply(&platform, log).await.unwrap().is_none());
+            assert_eq!(platform.field_text().as_deref(), Some(original.as_str()));
+        });
     }
 }

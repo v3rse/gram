@@ -329,8 +329,10 @@ async fn check(
     };
     // The settings can change while the field is read. What the request names is what
     // answers it, so that is what must not be waiting, and what a rate limit holds back.
+    let start =
+        crate::english::passage_start(&snapshot.text, 0..snapshot.text.len(), snapshot.start != 0);
     let CorrectionRequest { source, parts } =
-        corrector.prepare(snapshot.text.clone(), Flow::AlwaysOn);
+        corrector.prepare_with_start(snapshot.text.clone(), Flow::AlwaysOn, start);
     if cooling
         .get(&source)
         .is_some_and(|until| clock.now() < *until)
