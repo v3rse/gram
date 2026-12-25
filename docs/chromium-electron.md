@@ -142,6 +142,10 @@ This can also skip a safe edit across two styled spans. A correction within
 one piece can still work. Plain paragraphs and text separated by an embedded
 object keep their usual checks. See [Chromium paragraphs](linux-writes.md#chromium-paragraphs).
 
+On Linux, gram moves the caret with an empty selection. This keeps the
+editor focused when a corrected sentence precedes a focusable URL.
+It never asks the editor to take focus back.
+
 AT-SPI selection and Wayland input are separate. A change can arrive after
 the last accessibility read or before the input method sees new surrounding
 text. The add-on can guard only the state it received, and the editor still

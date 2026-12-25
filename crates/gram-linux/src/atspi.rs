@@ -1108,16 +1108,15 @@ fn relative_to(mut rect: ScreenRect, origin: Option<ScreenRect>) -> ScreenRect {
     rect
 }
 
-/// Select a range of characters, or put the caret there when the range is empty.
+/// Chromium accepts a collapsed selection for a caret. SetCaretOffset can
+/// move focus out of the editor when the paragraph contains a focusable object.
 async fn select(proxy: &TextProxy<'_>, range: Range<usize>) -> PlatformResult<()> {
     let offset = |value: usize| i32::try_from(value).map_err(|_| PlatformError::InvalidRange);
     let (start, end) = (offset(range.start)?, offset(range.end)?);
-    let done = if range.is_empty() {
-        proxy.set_caret_offset(start).await
-    } else {
-        proxy.set_selection(0, start, end).await
-    }
-    .map_err(unavailable)?;
+    let done = proxy
+        .set_selection(0, start, end)
+        .await
+        .map_err(unavailable)?;
     done.then_some(()).ok_or(PlatformError::Unsupported)
 }
 

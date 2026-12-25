@@ -23,6 +23,7 @@
 #   * gram's Ctrl+Z inside four seconds restores the original in one step
 #   * a deletion-only Correction is one native undo step after the four-second window
 #   * Corrections in a rich editor keep the formatting between them
+#   * Typing after Fix starts at the original caret before a focusable URL
 #   * A refused Fix in an inline preview leaves the next keystroke at the original caret
 #   * Fix and undo cover multiple paragraphs with a caret or a selection across blocks
 #   * Fix and undo work after emoji and other characters outside the Basic Multilingual
@@ -172,6 +173,9 @@ cat >"$scratch/page.html" <<'HTML'
 <textarea id="short" rows="4" cols="60"></textarea>
 <textarea id="long" rows="8" cols="60"></textarea>
 <div id="rich" contenteditable="true" role="textbox">teh <strong>dog</strong> and recieve it</div>
+<!-- The URL is a focusable object in the paragraph, as in an inline preview. -->
+<div id="linked" contenteditable="true" role="textbox"
+  ><div>Please send teh notes. <span tabindex="-1">https://example.invalid/teh</span></div></div>
 <div id="preview" contenteditable="true" role="textbox"
   ><div>Please send <span style="background: silver">teh</span> and teh notes.</div></div>
 <div id="blocks" contenteditable="true" role="textbox" aria-multiline="true"
@@ -208,6 +212,12 @@ cat >"$scratch/page.html" <<'HTML'
     const v = field.value ?? field.textContent;
     if (which === 'long') {
       document.title = 'near=' + v.slice(3500, 3515) + '|far=' + v.slice(-15) + '|len=' + v.length;
+    } else if (which === 'linked') {
+      const cursor = getSelection();
+      const caret = document.activeElement === field && cursor.isCollapsed &&
+        cursor.focusNode === field.firstChild.firstChild ? cursor.focusOffset : -1;
+      const url = field.querySelector('span[tabindex="-1"]')?.textContent;
+      document.title = 'T:' + v + '|caret=' + caret + '|url=' + url;
     } else if (which === 'blocks' || which === 'emojiblocks' || which === 'emptyblocks') {
       const ps = [...field.querySelectorAll('p')].map(p => p.textContent);
       const code = field.querySelector('code')?.textContent ?? '';
@@ -228,6 +238,8 @@ cat >"$scratch/page.html" <<'HTML'
       const start = field.value.indexOf('teh');
       field.setSelectionRange(start + Number(selection === 'unreadable'), start + 3,
         selection === 'reverse' ? 'backward' : 'forward');
+    } else if (which === 'linked') {
+      getSelection().collapse(field.firstChild.firstChild, 7);
     } else if (which === 'preview') {
       const end = field.firstChild.lastChild;
       getSelection().collapse(end, end.length);
@@ -272,6 +284,7 @@ cat >"$scratch/page.html" <<'HTML'
       : 'I love it 😀 teh dog and recieve it';
   }
   field.addEventListener('input', report);
+  if (which === 'linked') document.addEventListener('selectionchange', report);
   if (which === 'preview') {
     // Reveal the delimiters when the selection enters the inline text.
     // The selected letters stay the same but their offsets change.
@@ -503,6 +516,18 @@ check_deletion() {
     ctrl_z
     wait_for_title "T:$repeated"
     pass "$kind: one app Ctrl+Z undid the deletion-only Correction."
+}
+
+check_linked() {
+    local kind=$1 url='https://example.invalid/teh'
+    launch_page "$kind" linked
+    wait_for_title "T:Please send teh notes. $url|caret=7|url=$url"
+    fix
+    rg -q '1 fixed' "$scratch/reply" || fail "$kind: expected one Fix before the link."
+    wait_for_title "T:Please send the notes. $url|caret=7|url=$url"
+    type_text x
+    wait_for_title "T:Please xsend the notes. $url|caret=8|url=$url"
+    pass "$kind: typing after Fix stayed in the editor before a link."
 }
 
 check_preview() {
@@ -779,6 +804,7 @@ run_kind() {
     check_short "$1"
     check_deletion "$1"
     check_rich "$1"
+    check_linked "$1"
     check_preview "$1"
     check_blocks "$1" caret
     check_blocks "$1" across

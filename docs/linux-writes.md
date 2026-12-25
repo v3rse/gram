@@ -127,6 +127,13 @@ An embedded object separates two pieces of text. Even if Chromium gives a
 bold container the same static role, the container has children and occupies
 one object placeholder in its parent.
 
+For Chromium and Electron, gram places the caret with `SetSelection` at
+two equal offsets. This selects no text. `SetCaretOffset` can move focus
+out of the editor when a paragraph contains a focusable object. The
+paragraph can still report the requested caret while the next key does
+nothing. The private Chromium check types after Fix and checks the new
+text, caret, selection and embedded URL.
+
 If the add-on refuses an edit after a move, gram can restore the old range
 only while the original field, text, write token and requested selection
 still match. It leaves newer input and selections alone. If the add-on
