@@ -1,3 +1,4 @@
+#![cfg(not(feature = "local-only"))]
 use std::time::Duration;
 
 use futures::StreamExt;
@@ -229,6 +230,7 @@ async fn does_not_follow_a_redirect_to_another_endpoint() {
     server.await.unwrap();
 }
 
+#[cfg(not(feature = "local-only"))]
 #[tokio::test]
 async fn reads_the_provider_from_config_without_using_a_key_written_there() {
     let (listener, endpoint) = stub().await;

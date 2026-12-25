@@ -18,7 +18,10 @@ Fix and Review preserve recognized paths, shell assignments such as `PATH=/opt/t
 * The card shows `from → to`, a line of context, one dot per step, and clickable **Accept**, **Skip**, and **Close** buttons, each with its shortcut beside or under its label. The dots are green for accepted, dim for skipped and warm for the current step.
 * Review needs the card. If the field has no room for it, or gram cannot place the field, Review shows "No room for the Review card" and the keys stay with the app.
 
-When Review uses a Provider and the capsule asks you to unlock the keyring,
+The v0.2.0 tester uses Fast or the built-in Local model for Review.
+If you chose local AI Corrections, download the model in Settings → Advanced → Local model before you start.
+
+In builds with all providers, if Review asks you to unlock the keyring,
 unlock it and press the Review shortcut again. See
 [Provider key handling](rewrite.md).
 

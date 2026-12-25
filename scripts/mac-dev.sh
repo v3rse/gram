@@ -28,13 +28,13 @@ Usage: scripts/mac-dev.sh [options]
 Build, package, and sign gram.app on Apple Silicon macOS.
 
 Options:
-  --release           Build with `cargo build --locked --release -p gram` (default: debug)
+  --release           Build with `cargo build --locked --release -p gram --features local-only` (default: debug)
   --binary <path>     Package an existing `gram` binary instead of running cargo build
   --out <dir>         Output directory (default: target/macos-dev)
   --identity <id>     Code-signing identity name or 40-char SHA-1 (overrides auto-selection)
   --ad-hoc            Sign ad-hoc (`-`); intended for CI only (resets Accessibility grants)
   --correction-assets Stage verified Proofbird and ONNX Runtime assets (requires uv)
-  --dmg               Also create an unsigned .dmg in <out>/gram-<version>-arm64.dmg
+  --dmg               Also create a Local-only unsigned .dmg in <out>/gram-<version>-arm64.dmg
   --dmg-out <path>    Write the unsigned .dmg to an explicit path (implies --dmg)
   -h, --help          Show this help text
 
@@ -139,8 +139,11 @@ if [ -n "$binary" ]; then
     [ -f "$binary" ] || die "Binary not found: $binary"
 else
     if [ "$release" -eq 1 ]; then
-        (cd "$repo" && cargo build --locked --release -p gram)
+        (cd "$repo" && cargo build --locked --release -p gram --features local-only)
         binary=$repo/target/release/gram
+    elif [ "$build_dmg" -eq 1 ]; then
+        (cd "$repo" && cargo build --locked -p gram --features local-only)
+        binary=$repo/target/debug/gram
     else
         (cd "$repo" && cargo build --locked -p gram)
         binary=$repo/target/debug/gram
@@ -148,6 +151,9 @@ else
     [ -f "$binary" ] || die "Expected built binary not found: $binary"
 fi
 
+if [ "$release" -eq 1 ] || [ "$build_dmg" -eq 1 ]; then
+    "$repo/scripts/check-local-only.sh" "$binary"
+fi
 version=$("$binary" version 2>/dev/null | awk 'NR==1 { print $1 }' || true)
 case $version in
     ''|*[!0-9A-Za-z._+-]*)

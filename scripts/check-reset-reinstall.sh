@@ -70,8 +70,11 @@ if [[ ${1:-} != --inside ]]; then
     bundle_out=$(mktemp -d "$repo/target/acceptance-bundle-XXXXXX")
     # shellcheck disable=SC2064
     trap "rm -rf -- '$bundle_out'" EXIT
+    # The all-provider development binary is only for the private fixture.
+    fixture_args=()
+    if [[ $("$gram" build-info) == development ]]; then fixture_args=(--fixture); fi
     bundle=$(
-        "$repo/scripts/build-release.sh" \
+        "$repo/scripts/build-release.sh" "${fixture_args[@]}" \
             --binary "$gram" \
             --addon "$addon_dir/libgramaddon.so" \
             --runtime "$runtime_so" \

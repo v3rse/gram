@@ -40,7 +40,7 @@ pub(super) async fn run(args: &[OsString]) -> Result<(), String> {
     }
     if !yes {
         println!(
-            "Stop gram and remove its login item, Accessibility permission, keys, settings, logs and downloaded assets? [y/N]"
+            "Stop gram and remove its login item, Accessibility permission, settings, logs and downloaded assets? [y/N]"
         );
         io::stdout().flush().map_err(|error| error.to_string())?;
         let mut answer = String::new();
@@ -69,6 +69,7 @@ pub(super) async fn run(args: &[OsString]) -> Result<(), String> {
     if let Err(error) = reset_setup(&platform).await {
         errors.push(error.to_string());
     }
+    #[cfg(not(feature = "local-only"))]
     if let Err(error) = Platform::clear_keychain().await {
         errors.push(format!(
             "Could not remove gram's Keychain items: {error}. Unlock the login keychain and retry."

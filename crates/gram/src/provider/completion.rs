@@ -1,8 +1,12 @@
-use std::{mem, net::Ipv4Addr, time::Duration};
+#[cfg(not(feature = "local-only"))]
+use std::time::Duration;
+use std::{mem, net::Ipv4Addr};
 
 use bytes::Bytes;
 use futures::{StreamExt, TryStreamExt, stream};
-use gram_core::{RewriteError, RewriteStream, Rewriter, Tone};
+#[cfg(not(feature = "local-only"))]
+use gram_core::Rewriter;
+use gram_core::{RewriteError, RewriteStream, Tone};
 use reqwest::{Client, Response, StatusCode, Url, header};
 use serde::Deserialize;
 
@@ -10,26 +14,41 @@ use super::{ProviderStart, send_completion};
 
 const MAX_EVENT_BYTES: usize = 64 * 1024;
 
-/// Chat Completions transport shared by the OpenAI-compatible Providers.
-pub struct OpenAiCompatible {
+/// Chat Completions codec for the private server and optional development clients.
+pub struct ChatCompletion {
     client: Client,
     endpoint: Url,
     model: String,
+    #[cfg(not(feature = "local-only"))]
     key: Option<header::HeaderValue>,
     temperature: Option<f32>,
 }
 
-impl std::fmt::Debug for OpenAiCompatible {
+#[cfg(not(feature = "local-only"))]
+impl std::fmt::Debug for ChatCompletion {
     /// The key and the endpoint's credentials never appear in debug output.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("OpenAiCompatible")
+        f.debug_struct("ChatCompletion")
             .field("model", &self.model)
             .field("key", &self.key.as_ref().map(|_| "<set>"))
             .finish_non_exhaustive()
     }
 }
 
-impl OpenAiCompatible {
+impl ChatCompletion {
+    /// The client comes from the supervised server's private Unix socket.
+    pub(super) fn local(client: Client, model: &str) -> Self {
+        Self {
+            client,
+            endpoint: Url::parse("http://localhost/v1/chat/completions").unwrap(),
+            model: model.to_owned(),
+            #[cfg(not(feature = "local-only"))]
+            key: None,
+            temperature: Some(0.0),
+        }
+    }
+
+    #[cfg(not(feature = "local-only"))]
     pub fn new(
         endpoint: &str,
         model: &str,
@@ -39,6 +58,7 @@ impl OpenAiCompatible {
         Self::with_client(client(deadline)?, endpoint, model, key)
     }
 
+    #[cfg(not(feature = "local-only"))]
     pub(super) fn with_client(
         client: Client,
         endpoint: &str,
@@ -66,12 +86,14 @@ impl OpenAiCompatible {
         })
     }
 
-    /// Ask for the most likely text every time. The local model rewrites with this.
+    /// Ask compatible development servers for the most likely text every time.
+    #[cfg(not(feature = "local-only"))]
     pub(super) fn greedy(mut self) -> Self {
         self.temperature = Some(0.0);
         self
     }
 
+    #[cfg(not(feature = "local-only"))]
     pub(super) fn request(&self, text: String, tone: Tone) -> RewriteStream<'static> {
         self.request_with_instructions(text, instructions(tone), None, None)
     }
@@ -97,14 +119,16 @@ impl OpenAiCompatible {
         if let Some((field, limit)) = output_limit {
             body[field] = limit.into();
         }
-        let mut request = self
+        let request = self
             .client
             .post(self.endpoint.clone())
             .header(header::ACCEPT, "text/event-stream")
             .json(&body);
-        if let Some(key) = &self.key {
-            request = request.header(header::AUTHORIZATION, key.clone());
-        }
+        #[cfg(not(feature = "local-only"))]
+        let request = match &self.key {
+            Some(key) => request.header(header::AUTHORIZATION, key.clone()),
+            None => request,
+        };
         stream::once(async move {
             let response = send_completion(request, start).await?;
             check_response(&response)?;
@@ -141,12 +165,14 @@ pub(super) fn instructions(tone: Tone) -> String {
     )
 }
 
-impl Rewriter for OpenAiCompatible {
+#[cfg(not(feature = "local-only"))]
+impl Rewriter for ChatCompletion {
     fn rewrite(&self, text: String, tone: Tone) -> RewriteStream<'_> {
         self.request(text, tone)
     }
 }
 
+#[cfg(not(feature = "local-only"))]
 pub(super) fn client(deadline: Duration) -> Result<Client, RewriteError> {
     Client::builder()
         .timeout(deadline)
@@ -168,6 +194,7 @@ pub(crate) fn secure_transport(url: &Url) -> bool {
 
 /// Checks a Provider's base URL (or its full request URL) and returns the
 /// request URL, which ends in `tail`.
+#[cfg(not(feature = "local-only"))]
 pub(super) fn endpoint_url(endpoint: &str, tail: &[&str]) -> Result<Url, RewriteError> {
     let mut url = Url::parse(endpoint).map_err(|_| RewriteError::Unavailable)?;
     if !secure_transport(&url)
@@ -221,6 +248,7 @@ pub(super) fn check_response(response: &Response) -> Result<(), RewriteError> {
 pub(super) fn status_error(status: StatusCode) -> RewriteError {
     // OpenRouter can return Cloudflare's nonstandard timeout status.
     match status {
+        #[cfg(not(feature = "local-only"))]
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => RewriteError::Auth,
         StatusCode::TOO_MANY_REQUESTS => RewriteError::RateLimited,
         StatusCode::REQUEST_TIMEOUT | StatusCode::GATEWAY_TIMEOUT => RewriteError::Timeout,
@@ -251,6 +279,7 @@ impl ProviderError {
                 .filter(|status| status.is_client_error() || status.is_server_error())
                 .map_or(RewriteError::BadOutput, status_error),
             Some(serde_json::Value::String(code)) => match code.as_str() {
+                #[cfg(not(feature = "local-only"))]
                 "invalid_api_key" | "authentication_error" => RewriteError::Auth,
                 "rate_limit_exceeded" | "rate_limit_error" => RewriteError::RateLimited,
                 "timeout" | "request_timeout" => RewriteError::Timeout,

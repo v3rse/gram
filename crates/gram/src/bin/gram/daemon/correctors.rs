@@ -15,7 +15,7 @@ use gram::{
 use gram_core::{
     CORRECTION_INSTRUCTIONS, CorrectionEngine, CorrectionError, CorrectionPipeline,
     CorrectionRequest, CorrectionStream, Corrector, Dictionary, PartStream, Passage, PassageStart,
-    RewriteError, RewriteStream, diff_llm_corrections,
+    RewriteError, RewriteStream,
     logline::{DiagnosticLog, EventCode, Field, Flow, Level, Outcome, ProviderId},
     platform::PlatformError,
 };
@@ -150,14 +150,15 @@ const LLM_CORRECTION_INPUT_LIMIT: usize = 4_000;
 /// The engine, and for the Rewrite provider tier the Provider, model and endpoint.
 fn correction_source(config: &config::ValidatedConfig) -> String {
     let engine = config.core.correction_engine;
-    if engine != CorrectionEngine::Provider {
-        return format!("{engine:?}");
+    #[cfg(not(feature = "local-only"))]
+    if engine == CorrectionEngine::Provider {
+        let rewrite = &config.rewrite;
+        return format!(
+            "{engine:?} {:?} {:?} {:?}",
+            rewrite.provider, rewrite.model, rewrite.endpoint
+        );
     }
-    let rewrite = &config.rewrite;
-    format!(
-        "{engine:?} {:?} {:?} {:?}",
-        rewrite.provider, rewrite.model, rewrite.endpoint
-    )
+    format!("{engine:?}")
 }
 
 /// Polling a request is what hands the passage over. Once the config in force names another
@@ -290,9 +291,12 @@ impl RoutedCorrector {
             CorrectionEngine::LocalLlm => self.by_sentence(config, text, flow),
             // One request for the passage. A request for each sentence could cost more and reach
             // a rate limit sooner, and gram cannot tell for which Provider that is true.
+            #[cfg(feature = "local-only")]
+            CorrectionEngine::Provider => self.by_sentence(config, text, flow),
+            #[cfg(not(feature = "local-only"))]
             CorrectionEngine::Provider => stream::once(async move {
                 let output = self.ask(&config, flow, text.clone()).await?;
-                diff_llm_corrections(&text, &output, &self.fast.dictionary().snapshot())
+                gram_core::diff_llm_corrections(&text, &output, &self.fast.dictionary().snapshot())
             })
             .boxed(),
         };
@@ -397,7 +401,11 @@ mod tests {
         .with_log(gram::daemon_log::DaemonLog::new(path.clone()).sink());
 
         drop(corrector.prepare("A draft".into(), Flow::Review));
-        let started = "INFO provider flow=review engine=fast provider=fast result=started";
+        let started = if cfg!(feature = "local-only") {
+            "INFO inference flow=review engine=fast backend=fast result=started"
+        } else {
+            "INFO provider flow=review engine=fast provider=fast result=started"
+        };
         assert!(
             !std::fs::read_to_string(&path)
                 .unwrap_or_default()
@@ -522,6 +530,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(feature = "local-only"))]
     #[tokio::test]
     async fn a_prepared_correction_is_answered_by_the_settings_its_source_names() {
         use futures::TryStreamExt;
@@ -586,12 +595,16 @@ mod tests {
         snap.rewrite.endpoint = format!("http://{addr}/v1");
         snap.rewrite.model = "first-model".into();
         let shared = SharedConfig::new(snap);
+        let rewriter = ConfiguredRewriter::from_snapshot(shared.clone(), None);
+        #[cfg(feature = "local-only")]
+        let _ = keys;
+        #[cfg(not(feature = "local-only"))]
         let seen = shared.clone();
-        let rewriter =
-            ConfiguredRewriter::from_snapshot(shared.clone(), None).with_keys(move |_| {
-                keys(&seen);
-                None
-            });
+        #[cfg(not(feature = "local-only"))]
+        let rewriter = rewriter.with_keys(move |_| {
+            keys(&seen);
+            None
+        });
         let fast = SharedCorrector::new(CorrectionPipeline::unavailable());
         (RoutedCorrector::new(fast, shared.clone(), rewriter), shared)
     }
@@ -633,13 +646,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn always_on_sends_to_the_provider_still_in_force() {
+    async fn always_on_respects_the_build_policy_even_for_a_raw_snapshot() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let (routed, _) = routed_to(listener.local_addr().unwrap(), |_| {});
         let request = routed.prepare("teh dog".into(), Flow::AlwaysOn);
         assert_eq!(
             sends(listener, request.parts).await,
-            (true, Some(CorrectionError::RateLimited))
+            if cfg!(feature = "local-only") {
+                (false, Some(CorrectionError::Unavailable))
+            } else {
+                (true, Some(CorrectionError::RateLimited))
+            }
         );
     }
 
@@ -760,6 +777,14 @@ mod tests {
         next.core.correction_engine = CorrectionEngine::Provider;
         shared_config.set(next);
         let input = "Teh people jumps eveytime their working with GramWord.";
+        if cfg!(feature = "local-only") {
+            assert_eq!(
+                routed.correct(input).next().await,
+                Some(Err(CorrectionError::Unavailable))
+            );
+            assert!(seen_body.lock().unwrap().is_empty());
+            return;
+        }
         let provider_edits = routed.correct(input).try_collect::<Vec<_>>().await.unwrap();
         let mut out = input.to_owned();
         for edit in provider_edits.into_iter().rev() {
@@ -1144,6 +1169,30 @@ mod by_sentence {
         next.rewrite.endpoint = endpoint;
         next.rewrite.model = "some-model".into();
         rig.config.set(next);
+        if cfg!(feature = "local-only") {
+            use gram_core::{Rewriter, Tone};
+            for flow in [Flow::Fix, Flow::Review, Flow::AlwaysOn] {
+                let request = rig.routed.prepare(TEXT.to_owned(), flow);
+                let parts: Vec<_> = request.parts.collect().await;
+                assert_eq!(parts.len(), 3);
+                assert!(parts.iter().all(|part| part.as_ref().unwrap().len() == 1));
+            }
+            let mut rewrite = rig.routed.rewriter.rewrite(TEXT.into(), Tone::Concise);
+            assert_eq!(rewrite.next().await, Some(Ok(fix(TEXT).unwrap())));
+            // All three flows use the local sentence cache. Only Rewrite sends the passage.
+            assert_eq!(
+                rig.model.take(),
+                [
+                    "We was late today.",
+                    "We were late today. He dont mind it.",
+                    "We were late today. He doesn't mind it. They was very tired.",
+                    TEXT,
+                ]
+            );
+            assert!(model.take().is_empty());
+            accepting.abort();
+            return;
+        }
         for _ in 0..2 {
             let parts = rig.check(TEXT).await;
             assert_eq!(parts.len(), 1);
@@ -1154,6 +1203,7 @@ mod by_sentence {
         accepting.abort();
     }
 
+    #[cfg(not(feature = "local-only"))]
     #[tokio::test]
     async fn key_storage_failures_reach_fix_and_review_surfaces() {
         use futures::channel::mpsc;

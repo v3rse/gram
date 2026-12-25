@@ -1,3 +1,4 @@
+#![cfg(not(feature = "local-only"))]
 mod common;
 
 use std::time::Duration;

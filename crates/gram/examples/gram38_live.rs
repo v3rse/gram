@@ -4,21 +4,21 @@
 //! `gram38_live anthropic <model>` reads `GRAM_ANTHROPIC_API_KEY`.
 //! The passage is a fixed sentence; nothing the user typed is sent.
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(feature = "local-only")))]
 use std::time::{Duration, Instant};
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(feature = "local-only")))]
 use futures::StreamExt;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(feature = "local-only")))]
 use gram::provider::{Anthropic, OpenCode};
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(feature = "local-only")))]
 use gram_core::{RewriteStream, Rewriter, Tone};
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(feature = "local-only")))]
 const PASSAGE: &str = "We was hoping to meet on tuesday, but the room are booked so can \
     we maybe do it another day if thats ok with everyone";
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(feature = "local-only")))]
 #[tokio::main]
 async fn main() {
     let mut args = std::env::args().skip(1);
@@ -68,4 +68,9 @@ async fn main() {
 #[cfg(target_os = "macos")]
 fn main() -> Result<(), &'static str> {
     Err("This example uses the Linux host.")
+}
+
+#[cfg(all(target_os = "linux", feature = "local-only"))]
+fn main() -> Result<(), &'static str> {
+    Err("This development example needs --no-default-features.")
 }

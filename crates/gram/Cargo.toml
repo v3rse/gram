@@ -6,6 +6,8 @@ license.workspace = true
 publish.workspace = true
 
 [features]
+default = ["local-only"]
+local-only = ["gram-shell/local-only", "gram-linux/local-only", "gram-macos/local-only"]
 hex-spike = ["dep:regex", "gram-shell/hex-spike"]
 
 [dependencies]

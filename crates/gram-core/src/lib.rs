@@ -20,6 +20,7 @@ pub mod platform;
 mod protected;
 mod review;
 mod rewrite;
+#[cfg(not(feature = "local-only"))]
 mod secrets;
 pub mod setup;
 mod setup_page;
@@ -56,6 +57,7 @@ pub use rewrite::{
     CardKind, DownloadError, DownloadOffer, DownloadProgress, DownloadStream, RewriteAction,
     RewriteCard, RewriteError, RewriteStream, Rewriter, Tone,
 };
+#[cfg(not(feature = "local-only"))]
 pub use secrets::{
     ApiKeys, FILE_WARNING, KEYRING_STORED, KeyPlace, KeyReport, KeyedProvider, NO_PASSWORD_NOTE,
     SecretError, prefer_env,

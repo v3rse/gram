@@ -6,7 +6,13 @@ use zbus::{Connection, Error, connection::Builder, fdo::DBusProxy, proxy::CacheP
 use super::{ControlError, ControlHandler, FIX_REPLY_TIMEOUT, REPLY_TIMEOUT};
 
 const BUS_NAME: &str = "org.gram.Gram";
-const OBJECT_PATH: &str = "/org/gram/Gram";
+// An older daemon can still own the bus name after an upgrade. Never hand a
+// tester command to one that can send the focused text to another provider.
+const OBJECT_PATH: &str = if cfg!(feature = "local-only") {
+    "/org/gram/Gram/Local"
+} else {
+    "/org/gram/Gram"
+};
 
 struct Service<H>(H);
 
@@ -33,11 +39,7 @@ impl<H: ControlHandler> Service<H> {
     }
 }
 
-#[zbus::proxy(
-    interface = "org.gram.Gram",
-    default_service = "org.gram.Gram",
-    default_path = "/org/gram/Gram"
-)]
+#[zbus::proxy(interface = "org.gram.Gram", default_service = "org.gram.Gram")]
 trait GramControl {
     fn fix(&self) -> zbus::Result<(bool, String)>;
     fn review(&self) -> zbus::Result<bool>;
@@ -82,6 +84,8 @@ async fn client_session(timeout: Duration) -> Result<Connection, ControlError> {
 async fn client(timeout: Duration) -> Result<GramControlProxy<'static>, ControlError> {
     let session = client_session(timeout).await?;
     GramControlProxy::builder(&session)
+        .path(OBJECT_PATH)
+        .map_err(classify)?
         .cache_properties(CacheProperties::No)
         .build()
         .await

@@ -12,7 +12,18 @@ fn the_event_codes_are_a_closed_set() {
     assert_eq!(
         codes,
         [
-            "trigger", "read", "replace", "refused", "error", "setup", "provider", "download",
+            "trigger",
+            "read",
+            "replace",
+            "refused",
+            "error",
+            "setup",
+            if cfg!(feature = "local-only") {
+                "inference"
+            } else {
+                "provider"
+            },
+            "download",
             "update",
         ]
     );
@@ -69,6 +80,9 @@ fn the_report_parser_rejects_secret_shaped_app_ids() {
 fn documented_shapes_parse_and_bad_times_do_not() {
     for line in [
         "2026-12-02T18:04:00Z INFO trigger flow=fix app=firefox count=1 duration=40ms",
+        #[cfg(feature = "local-only")]
+        "2026-12-02T19:04:00+01:00 WARN inference backend=local kind=timeout duration=1200ms",
+        #[cfg(not(feature = "local-only"))]
         "2026-12-02T19:04:00+01:00 WARN provider provider=anthropic kind=timeout duration=1200ms",
         "2026-12-02T18:04:02.123Z ERROR error kind=replace_failed app=firefox toolkit=gtk",
         "2024-02-29T00:00:00Z INFO setup step=input-method result=ok",

@@ -14,7 +14,7 @@ use serde::Deserialize;
 
 use super::{
     ProviderStart,
-    openai::{client, instructions, status_error, transport_error},
+    completion::{client, instructions, status_error, transport_error},
     send_completion,
 };
 

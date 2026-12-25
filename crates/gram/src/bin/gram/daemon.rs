@@ -277,11 +277,11 @@ async fn serve(
         .map(|data| LocalProvider::installed_under(data, paths::runtime_home(), SystemClock));
     let cache = rewrite_page::KeyCache::default();
     let shared_config = SharedConfig::default();
-    // Keys are read when a Rewrite needs one, not at login. A locked keyring is
-    // tried again on the next Rewrite, and the local provider never touches it.
-    let rewriter = ConfiguredRewriter::from_snapshot(shared_config.clone(), local)
-        .with_log(log.clone())
-        .with_key_lookup(cache.lookup(Arc::clone(&platform), |name| env::var(name).ok()));
+    let rewriter =
+        ConfiguredRewriter::from_snapshot(shared_config.clone(), local).with_log(log.clone());
+    #[cfg(not(feature = "local-only"))]
+    let rewriter =
+        rewriter.with_key_lookup(cache.lookup(Arc::clone(&platform), |name| env::var(name).ok()));
     let routed_corrector =
         RoutedCorrector::new(shared_corrector, shared_config.clone(), rewriter.clone())
             .with_log(log.clone());
@@ -966,7 +966,11 @@ mod tests {
 
         config::save(
             &path,
-            SettingsChange::RewriteProvider(RewriteChoice::OpenAi),
+            if cfg!(feature = "local-only") {
+                SettingsChange::IdleMinutes(2)
+            } else {
+                SettingsChange::RewriteProvider(RewriteChoice::OpenAi)
+            },
         )
         .unwrap();
         if concurrent_edit {
@@ -998,6 +1002,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(feature = "local-only"))]
     #[test]
     fn config_publication_keeps_last_good_settings_and_applies_a_repaired_provider() {
         use gram_shell::RewriteChoice;

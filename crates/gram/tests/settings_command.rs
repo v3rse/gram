@@ -356,3 +356,53 @@ async fn silent_mute_daemon_child() {
     fs::write(&ready_path, "ready").unwrap();
     tokio::time::sleep(Duration::from_secs(10)).await;
 }
+
+#[cfg(feature = "local-only")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tester_commands_never_invoke_a_previous_daemon() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    struct Previous(Arc<AtomicBool>);
+    #[zbus::interface(name = "org.gram.Gram")]
+    impl Previous {
+        fn fix(&self) -> (bool, String) {
+            self.0.store(true, Ordering::SeqCst);
+            (true, String::new())
+        }
+        fn review(&self) -> bool {
+            self.rewrite()
+        }
+        fn rewrite(&self) -> bool {
+            self.0.store(true, Ordering::SeqCst);
+            true
+        }
+        fn open_settings(&self) -> bool {
+            self.rewrite()
+        }
+    }
+
+    let bus = PrivateBus::start();
+    let called = Arc::new(AtomicBool::new(false));
+    let _old = zbus::connection::Builder::address(bus.address.as_str())
+        .unwrap()
+        .serve_at("/org/gram/Gram", Previous(called.clone()))
+        .unwrap()
+        .name("org.gram.Gram")
+        .unwrap()
+        .build()
+        .await
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    for args in [
+        &["trigger", "fix"][..],
+        &["trigger", "review"],
+        &["trigger", "rewrite"],
+        &["settings"],
+    ] {
+        let reply = run_gram(args, &bus.address, dir.path(), Path::new("/nonexistent"));
+        assert!(!reply.status.success());
+        assert!(!called.load(Ordering::SeqCst));
+    }
+}

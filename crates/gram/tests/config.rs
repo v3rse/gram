@@ -609,6 +609,7 @@ mod lists {
         assert_eq!(fs::read_to_string(&path).unwrap(), "dictionary = [");
     }
 
+    #[cfg(not(feature = "local-only"))]
     #[test]
     fn rewrite_settings_change_one_key_and_a_config_key_is_not_a_credential() {
         let path = dir("rewrite").join("config.toml");
@@ -742,6 +743,7 @@ fn a_settings_save_and_a_toggle_do_not_overwrite_each_other() {
     assert_eq!((config.sounds, config.pause), (on, Pause::Ms1200));
 }
 
+#[cfg(not(feature = "local-only"))]
 #[test]
 fn correction_engine_is_parsed_validated_and_saved() {
     use gram_core::CorrectionEngine;

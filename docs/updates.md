@@ -4,6 +4,11 @@ gram looks for a newer build once a day. It never installs one on its own. Setti
 
 ## What a release contains
 
+The v0.2.0 tester uses the [Local-only build](onboarding.md#tester-builds).
+Both bundle scripts check `gram build-info` and scan the executable for external service URLs, client names and key variables. Linux checks before fetching assets.
+Only test fixtures use `--fixture` to skip this check and the pinned asset checksums.
+Fixture mode rejects signing and asset fetching. Normal update checks and signature verification stay enabled.
+
 A release on GitHub has these files for each supported target (Linux x86-64 ships `x86_64-unknown-linux-gnu`):
 
 - `gram-<version>-<target>.tar.gz`, the bundle

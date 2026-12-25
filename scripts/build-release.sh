@@ -188,6 +188,13 @@ esac
 
 resolve_target_pins "$target"
 
+if [ "$fixture" -eq 0 ]; then
+    require_target_pins
+    "$repo/scripts/check-local-only.sh" "$binary"
+elif [ -n "${GRAM_SIGNING_KEY:-}" ] || [ "$fetch" -eq 1 ]; then
+    die "Fixture bundles cannot fetch assets or be signed."
+fi
+
 if [ "$fetch" -eq 1 ]; then
     require_target_pins
     [ -n "$WHEEL_URL" ] && [ -n "$WHEEL_SHA" ] && [ -n "$WHEEL_LIB_PATH" ] || \
@@ -231,7 +238,6 @@ for size in $ICON_SIZES; do
 done
 
 if [ "$fixture" -eq 0 ]; then
-    require_target_pins
     weights_hash=$(hash_of "$weights")
     runtime_hash=$(hash_of "$runtime")
     if [ "$weights_hash" != "$WEIGHTS_SHA" ]; then

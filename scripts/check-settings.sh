@@ -551,8 +551,24 @@ provider = "openai"
 endpoint = "http://127.0.0.1:$(<"$scratch/provider-port")/v1"
 model = "fixture"
 TOML
-click_node 'page tab' Writing
-wait_until 'the Provider warning' a11y_node '' 'Corrections send text to OpenAI. With Quiet hints, gram also sends it each time you pause.'
+if [[ $("$gram" build-info) == local-only ]]; then
+    click_node 'page tab' Advanced
+    wait_until 'Local model setup' a11y_node '' 'Download model'
+    shot_window advanced
+    if a11y_node '' 'OpenAI' || a11y_node '' 'Rewrite provider'; then
+        fail 'The tester offers a saved external Provider.'
+    fi
+    click_node 'page tab' Writing
+else
+    click_node 'page tab' Writing
+    wait_until 'the Provider warning' a11y_node '' 'Corrections send text to OpenAI. With Quiet hints, gram also sends it each time you pause.'
+    if [[ -n $shots ]]; then
+        click_node 'page tab' Advanced
+        wait_until 'saved service' a11y_node '' 'OpenAI'
+        shot_window advanced
+        click_node 'page tab' Writing
+    fi
+fi
 click_node '' 'Writing practice text'
 wait_until 'focus on the practice field' a11y_node '' 'Writing practice text' 0 focused
 wtype ' fixturepracticeprobe'
@@ -643,6 +659,8 @@ trigger
     fail "The global Fix reached gram's search field (got: $reply)."
 printf 'n\n' | "$gram" report >"$scratch/settings-report.txt"
 [[ ! -s "$scratch/provider-calls" ]] || fail 'A Settings field contacted the Provider.'
+config_has '^provider = "openai"$' && config_has '^engine = "provider"$' && config_has '^model = "fixture"$' ||
+    fail 'A Writing save changed the saved Provider.'
 ps_stop "$provider_pid"
 if rg -q 'fixture(practice|search)probe' "$scratch/gram.log" "$XDG_STATE_HOME/gram/gram.log" "$scratch/settings-report.txt" "$config"; then
     fail 'Settings field text appeared outside the window.'

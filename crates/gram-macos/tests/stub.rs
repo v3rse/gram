@@ -84,6 +84,7 @@ fn unimplemented_desktop_operations_fail_closed() {
                 .await,
             Err(PlatformError::Changed)
         ));
+        #[cfg(not(feature = "local-only"))]
         assert!(adapter.keyring_status().await.is_ok());
         assert!(adapter.autostart_enabled().await.is_ok());
         let steps = adapter.setup_steps().await.unwrap();

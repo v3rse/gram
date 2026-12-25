@@ -206,6 +206,21 @@ stub_tones() { sed -n 's/^tone=\([A-Za-z]*\) key=ok stream=True$/\1/p' "$scratch
 
 original='teh dog and recieve it'
 
+# The same saved connection and key must lead to the local download offer
+# in the tester. Dismiss it without consenting to a download.
+if [[ $("$gram" build-info) == local-only ]]; then
+    new_fixture "$original"
+    rewrite
+    wait_surface 'Rewrite ready' 0
+    wait_held Enter 0
+    shot rewrite-offer
+    keys -k Escape
+    [[ ! -s $scratch/stub.log ]] || fail 'The tester contacted the saved Rewrite provider.'
+    [[ $(last_text) == "$original" ]] || fail 'Dismissing the offer changed the field.'
+    echo 'Tester offered the local model and left the saved provider unused.'
+    exit 0
+fi
+
 # 1. The first Rewrite streams a Concise card; the key is sent; Esc closes it, text unchanged.
 new_fixture "SLOW $original"
 streaming=$(surfaces 'Rewrite streaming')

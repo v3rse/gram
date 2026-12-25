@@ -1,5 +1,12 @@
 # config.toml
 
+In the v0.2.0 tester, `[corrections] engine = "provider"` runs as `local_llm`.
+Fast remains the default. The tester ignores `[rewrite]` provider, endpoint and model values, even for servers on localhost.
+It still uses `idle_minutes`. Startup and reload leave the file alone.
+Settings edits change only the requested preference. For example, changing Sounds preserves the saved engine, model and endpoint.
+The provider controls and key settings below apply only to development builds with `--no-default-features`.
+Explicit reset still removes settings when requested. The tester leaves the old secrets file and system credentials alone.
+
 `~/.config/gram/config.toml` is the source of truth for gram's settings. The daemon reads it at start and reloads after saves without a restart. It watches the folder so editors that replace the file work too. The watcher waits for changes without polling.
 
 | | Linux | macOS |

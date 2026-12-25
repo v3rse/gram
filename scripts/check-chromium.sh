@@ -98,6 +98,8 @@ fi
 shift
 scratch=$1
 gram=$2
+control_path=/org/gram/Gram
+if [[ $("$gram" build-info) == local-only ]]; then control_path+=/Local; fi
 addon=$3
 electron=${4:-}
 suite=${5:-all}
@@ -575,7 +577,7 @@ check_late_break() {
     local before after started elapsed reply
     before=$(rg -c 'member=GuardedCommit' "$scratch/addon-bus" || true)
     started=$(date +%s%N)
-    reply=$(gdbus call --session --timeout=40 --dest org.gram.Gram --object-path /org/gram/Gram \
+    reply=$(gdbus call --session --timeout=40 --dest org.gram.Gram --object-path "$control_path" \
         --method org.gram.Gram.Fix 2>"$scratch/fix-error") || fail "$kind: the daemon request did not complete."
     elapsed=$(( ($(date +%s%N) - started) / 1000000 ))
     sleep 1
@@ -696,7 +698,7 @@ check_lines() {
     # On a busy machine the Correction engine can miss gram's 30 s limit. gram has then edited
     # nothing, and this case is about the undo, so ask again a few times.
     for _ in {1..5}; do
-        reply=$(gdbus call --session --timeout="$hang_guard" --dest org.gram.Gram --object-path /org/gram/Gram \
+        reply=$(gdbus call --session --timeout="$hang_guard" --dest org.gram.Gram --object-path "$control_path" \
             --method org.gram.Gram.Fix 2>"$scratch/fix-error") || fail "$kind: the 300-line daemon request did not complete."
         [[ $reply == *'Correction timed out'* ]] || break
         [[ $(window_title) == "$before" ]] || fail "$kind: a Fix that timed out changed the field."
@@ -730,7 +732,7 @@ check_long() {
     # A debug build can take longer than the CLI's five-second wait on this passage.
     # Ask the same daemon method and give it time to reach its own Correction deadline.
     local reply
-    reply=$(gdbus call --session --timeout=40 --dest org.gram.Gram --object-path /org/gram/Gram \
+    reply=$(gdbus call --session --timeout=40 --dest org.gram.Gram --object-path "$control_path" \
         --method org.gram.Gram.Fix 2>"$scratch/fix-error") || fail "$kind: long-field daemon request did not complete."
     [[ $reply == "(true,"* ]] || fail "$kind: the long-field daemon request was refused."
     # The typo at the caret is fixed; the typo at the far end is not, and the field is
@@ -787,7 +789,7 @@ check_lexical() {
     local reply started elapsed
     mark_undo
     started=$(date +%s%N)
-    reply=$(gdbus call --session --timeout="$hang_guard" --dest org.gram.Gram --object-path /org/gram/Gram \
+    reply=$(gdbus call --session --timeout="$hang_guard" --dest org.gram.Gram --object-path "$control_path" \
         --method org.gram.Gram.Fix 2>"$scratch/fix-error") || fail "$kind: the Lexical Fix request did not complete."
     elapsed=$(( ($(date +%s%N) - started) / 1000000 ))
     [[ $reply == *'4 fixed'* ]] || fail "$kind: unexpected Lexical Fix reply after $elapsed ms."

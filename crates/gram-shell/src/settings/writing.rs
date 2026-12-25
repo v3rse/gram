@@ -1679,7 +1679,10 @@ mod tests {
         rt.update(|_, tx| tx.focus_when_shown("writing-practice-field", true));
         frame(&mut rt, 1.3);
         assert!(page_text(&rt).contains("Quiet until you ask."));
-        assert!(page_text(&rt).contains("Corrections send text to OpenAI."));
+        assert_eq!(
+            page_text(&rt).contains("Corrections send text to OpenAI."),
+            !cfg!(feature = "local-only")
+        );
         assert!(inputs.lock().unwrap().is_empty());
 
         key(&mut rt, Key::Enter, Mods::default());

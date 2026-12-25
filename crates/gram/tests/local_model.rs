@@ -586,21 +586,33 @@ async fn local_correction_requests_cap_output_proportionally() {
     }
 
     let log = fs::read_to_string(log).unwrap();
-    assert_eq!(
-        log.matches("INFO provider flow=fix engine=local_llm provider=local result=started")
-            .count(),
-        2
-    );
-    assert_eq!(
-        log.matches("INFO provider flow=fix engine=provider provider=local result=started")
-            .count(),
-        1
-    );
-    assert_eq!(
-        log.matches("INFO provider flow=rewrite provider=local result=started")
-            .count(),
-        1
-    );
+    #[cfg(feature = "local-only")]
+    {
+        assert_eq!(
+            log.matches("INFO inference flow=fix engine=local_llm backend=local result=started")
+                .count(),
+            3
+        );
+        assert!(log.contains("INFO inference flow=rewrite backend=local result=started"));
+    }
+    #[cfg(not(feature = "local-only"))]
+    {
+        assert_eq!(
+            log.matches("INFO provider flow=fix engine=local_llm provider=local result=started")
+                .count(),
+            2
+        );
+        assert_eq!(
+            log.matches("INFO provider flow=fix engine=provider provider=local result=started")
+                .count(),
+            1
+        );
+        assert_eq!(
+            log.matches("INFO provider flow=rewrite provider=local result=started")
+                .count(),
+            1
+        );
+    }
 
     let bodies = launcher.bodies.lock().unwrap();
     assert_eq!(bodies[0]["max_tokens"], 64 + short.len().div_ceil(2));
@@ -924,8 +936,13 @@ async fn nothing_downloads_when_another_provider_is_chosen() {
         "[rewrite]\nprovider = \"ollama\"\nmodel = \"m\"\n",
     ] {
         let (rewriter, dir) = configured(Some(config));
-        assert_eq!(rewriter.download_offer(), None);
-        assert_eq!(rewriter.download().count().await, 0, "no request is made");
+        if cfg!(feature = "local-only") {
+            assert!(rewriter.download_offer().is_some());
+            rewriter.warm_up().await;
+        } else {
+            assert_eq!(rewriter.download_offer(), None);
+            assert_eq!(rewriter.download().count().await, 0, "no request is made");
+        }
         assert!(!dir.path().join("data").exists());
     }
 }
@@ -999,12 +1016,20 @@ async fn shared_snapshot_keeps_last_good_provider_when_an_unrelated_key_is_inval
         Some(WatchUpdate::Update(Update::Restored))
     ));
     shared.set(watcher.current().clone());
-    assert_eq!(rewriter.download_offer(), None);
+    assert_eq!(
+        rewriter.download_offer().is_some(),
+        cfg!(feature = "local-only")
+    );
     let chunks: Vec<_> = rewriter
         .rewrite("text".into(), Tone::Concise)
         .collect()
         .await;
-    assert_eq!(chunks, [Err(RewriteError::Auth)]);
+    let missing = if cfg!(feature = "local-only") {
+        RewriteError::Unavailable
+    } else {
+        RewriteError::Auth
+    };
+    assert_eq!(chunks, [Err(missing)]);
 }
 
 #[tokio::test]
@@ -1137,6 +1162,13 @@ async fn deleting_the_model_cancels_an_in_flight_start() {
 #[test]
 #[ignore]
 fn pdeathsig_fake_server() {
+    #[cfg(feature = "local-only")]
+    for name in ["GRAM_OPENAI_API_KEY", "LLAMA_ARG_API_KEY", "HF_TOKEN"] {
+        assert!(
+            std::env::var_os(name).is_none(),
+            "{name} reached the model process"
+        );
+    }
     let socket = std::env::var_os("GRAM_TEST_SOCKET").expect("GRAM_TEST_SOCKET");
     let pid_file = std::env::var_os("GRAM_TEST_CHILD_PID").expect("GRAM_TEST_CHILD_PID");
     let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
@@ -1182,11 +1214,9 @@ fn pdeathsig_parent_helper() {
     }
 }
 
-fn fake_llama_wrapper(root: &Path, exe: &Path, pid_file: Option<&Path>) -> PathBuf {
+fn fake_llama_wrapper(root: &Path, exe: &Path, pid_file: &Path) -> PathBuf {
     let wrapper = root.join("fake-llama-server.sh");
-    let pid_export = pid_file.map_or_else(String::new, |path| {
-        format!("export GRAM_TEST_CHILD_PID='{}'\n", path.display())
-    });
+    let pid_export = format!("export GRAM_TEST_CHILD_PID='{}'\n", pid_file.display());
     write_executable(
         &wrapper,
         &format!(
@@ -1227,11 +1257,11 @@ fn process_exited(pid: u32) -> bool {
 fn llama_server_dies_with_parent_on_sigkill() {
     let root = tempfile::tempdir().unwrap();
     let exe = std::env::current_exe().unwrap();
-    let wrapper = fake_llama_wrapper(root.path(), &exe, None);
+    let pid_file = root.path().join("child.pid");
+    let wrapper = fake_llama_wrapper(root.path(), &exe, &pid_file);
 
     let model = root.path().join("model.gguf");
     fs::write(&model, b"m").unwrap();
-    let pid_file = root.path().join("child.pid");
     let ready = root.path().join("parent.ready");
 
     let mut parent = Command::new(&exe)
@@ -1239,7 +1269,9 @@ fn llama_server_dies_with_parent_on_sigkill() {
         .env("GRAM_TEST_BINARY", &wrapper)
         .env("GRAM_TEST_MODEL", &model)
         .env("GRAM_TEST_SOCK_DIR", root.path())
-        .env("GRAM_TEST_CHILD_PID", &pid_file)
+        .env("GRAM_OPENAI_API_KEY", "fixture")
+        .env("LLAMA_ARG_API_KEY", "fixture")
+        .env("HF_TOKEN", "fixture")
         .env("GRAM_TEST_PARENT_READY", &ready)
         .spawn()
         .unwrap();
@@ -1280,7 +1312,7 @@ async fn llama_server_stops_when_running_handle_is_dropped() {
     let root = tempfile::tempdir().unwrap();
     let exe = std::env::current_exe().unwrap();
     let pid_file = root.path().join("child.pid");
-    let wrapper = fake_llama_wrapper(root.path(), &exe, Some(&pid_file));
+    let wrapper = fake_llama_wrapper(root.path(), &exe, &pid_file);
     let model = root.path().join("model.gguf");
     fs::write(&model, b"m").unwrap();
 
@@ -1318,7 +1350,7 @@ async fn llama_server_handle_reports_exit_when_child_exits() {
     let root = tempfile::tempdir().unwrap();
     let exe = std::env::current_exe().unwrap();
     let pid_file = root.path().join("child.pid");
-    let wrapper = fake_llama_wrapper(root.path(), &exe, Some(&pid_file));
+    let wrapper = fake_llama_wrapper(root.path(), &exe, &pid_file);
     let model = root.path().join("model.gguf");
     fs::write(&model, b"m").unwrap();
 

@@ -31,6 +31,17 @@ fn main() -> ExitCode {
             print!("{}", gram_shell::THIRD_PARTY_LICENSES);
             Ok(())
         }
+        [command] if command == "build-info" => {
+            println!(
+                "{}",
+                if cfg!(feature = "local-only") {
+                    "local-only"
+                } else {
+                    "development"
+                }
+            );
+            Ok(())
+        }
         [command] if command == "version" => {
             println!("{}", env!("CARGO_PKG_VERSION"));
             Ok(())

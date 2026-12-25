@@ -135,9 +135,10 @@ fn always_on_names_the_service_that_would_get_the_text() {
     assert!(labels(&TrayState::from(&info)).contains(&"[ ] Quiet hints".into()));
 
     info.config.correction_engine = CorrectionEngine::Provider;
-    assert!(
+    assert_eq!(
         labels(&TrayState::from(&info))
-            .contains(&"[ ] Quiet hints (sends text to Anthropic)".into())
+            .contains(&"[ ] Quiet hints (sends text to Anthropic)".into()),
+        !cfg!(feature = "local-only")
     );
 
     info.rewrite.provider = RewriteChoice::Local;

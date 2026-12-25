@@ -30,6 +30,7 @@ pub fn secrets_path_from(
         .and_then(|path| path.parent().map(|dir| dir.join("secrets")))
 }
 
+#[cfg(not(feature = "local-only"))]
 pub fn secrets_path() -> Option<PathBuf> {
     secrets_path_from(env::var_os("XDG_CONFIG_HOME"), env::var_os("HOME"))
 }

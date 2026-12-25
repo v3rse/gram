@@ -3,18 +3,14 @@
 //! A key from the environment wins. Otherwise the key is in the system keyring, or in
 //! the file fallback when no keyring is available. `config.toml` never holds a key.
 
-use std::{
-    collections::HashMap,
-    future::Future,
-    path::Path,
-    sync::{Arc, Mutex},
-};
-
-use gram_core::{
-    ApiKeys, DownloadError, KEYRING_STORED, KeyedProvider, PlatformAdapter, platform::PlatformError,
-};
-use gram_shell::{
-    LocalDownloadState, RewriteChoice, RewriteView, SettingsChange, SettingsInfo, publish_settings,
+use gram_core::{DownloadError, PlatformAdapter};
+use gram_shell::{LocalDownloadState, RewriteView, SettingsChange, SettingsInfo, publish_settings};
+use std::{path::Path, sync::Mutex};
+#[cfg(not(feature = "local-only"))]
+use {
+    gram_core::{ApiKeys, KEYRING_STORED, KeyedProvider, platform::PlatformError},
+    gram_shell::RewriteChoice,
+    std::{collections::HashMap, future::Future, sync::Arc},
 };
 
 use crate::{
@@ -27,9 +23,11 @@ use crate::{
 /// again on the next Rewrite, so a locked keyring at login does not stick.
 #[derive(Clone, Default)]
 pub struct KeyCache {
+    #[cfg(not(feature = "local-only"))]
     keys: Arc<Mutex<HashMap<KeyedProvider, String>>>,
 }
 
+#[cfg(not(feature = "local-only"))]
 impl KeyCache {
     pub fn remember(&self, provider: KeyedProvider, key: String) {
         self.keys.lock().unwrap().insert(provider, key);
@@ -75,6 +73,7 @@ impl KeyCache {
 /// Run a key read from the synchronous Rewrite path. The daemon's runtime is
 /// multi-threaded, so the read stays on that runtime. Tests without one get a
 /// short-lived runtime; the fake adapter does not need the caller's reactor.
+#[cfg(not(feature = "local-only"))]
 fn wait<T: Send>(future: impl Future<Output = T> + Send) -> T {
     match tokio::runtime::Handle::try_current() {
         Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
@@ -95,6 +94,7 @@ fn wait<T: Send>(future: impl Future<Output = T> + Send) -> T {
     }
 }
 
+#[cfg(not(feature = "local-only"))]
 fn keyed(choice: RewriteChoice) -> Option<KeyedProvider> {
     Some(match choice {
         RewriteChoice::OpenAi => KeyedProvider::OpenAi,
@@ -137,41 +137,54 @@ pub async fn view<P: PlatformAdapter + Clone>(
     bytes: u64,
     env_set: impl Fn(&str) -> bool,
 ) -> RewriteView {
-    let mut shown = RewriteView {
-        provider: fields.provider,
-        endpoint: fields.endpoint.clone(),
-        model: fields.model.clone(),
-        idle_minutes: fields.idle_minutes,
-        model_installed: installed,
-        model_bytes: bytes,
-        ..RewriteView::default()
-    };
-    let Some(provider) = keyed(fields.provider) else {
-        return shown;
-    };
-    let report = match ApiKeys::new(platform.clone())
-        .report(provider, env_set(provider.env_var()))
-        .await
+    #[cfg(feature = "local-only")]
     {
-        Ok(report) => report,
-        // The error is a fixed line with no key or path in it.
-        Err(error) => {
-            shown.key_line = error.to_string();
-            return shown;
+        let _ = (platform, env_set);
+        RewriteView {
+            idle_minutes: fields.idle_minutes,
+            model_installed: installed,
+            model_bytes: bytes,
+            ..RewriteView::default()
         }
-    };
-    shown.key_read_only = report.read_only;
-    shown.key_present = report.present;
-    shown.keyring_available = report.read_only || report.keyring_available;
-    shown.key_line = if report.read_only {
-        String::new()
-    } else if let Some(warning) = report.warning {
-        warning.to_owned()
-    } else {
-        KEYRING_STORED.to_owned()
-    };
-    shown.key_note = report.note.unwrap_or("").to_owned();
-    shown
+    }
+    #[cfg(not(feature = "local-only"))]
+    {
+        let mut shown = RewriteView {
+            provider: fields.provider,
+            endpoint: fields.endpoint.clone(),
+            model: fields.model.clone(),
+            idle_minutes: fields.idle_minutes,
+            model_installed: installed,
+            model_bytes: bytes,
+            ..RewriteView::default()
+        };
+        let Some(provider) = keyed(fields.provider) else {
+            return shown;
+        };
+        let report = match ApiKeys::new(platform.clone())
+            .report(provider, env_set(provider.env_var()))
+            .await
+        {
+            Ok(report) => report,
+            // The error is a fixed line with no key or path in it.
+            Err(error) => {
+                shown.key_line = error.to_string();
+                return shown;
+            }
+        };
+        shown.key_read_only = report.read_only;
+        shown.key_present = report.present;
+        shown.keyring_available = report.read_only || report.keyring_available;
+        shown.key_line = if report.read_only {
+            String::new()
+        } else if let Some(warning) = report.warning {
+            warning.to_owned()
+        } else {
+            KEYRING_STORED.to_owned()
+        };
+        shown.key_note = report.note.unwrap_or("").to_owned();
+        shown
+    }
 }
 
 /// Copy the destination in `config` into the page. Settings and the tray name the Always-on
@@ -233,10 +246,14 @@ pub async fn apply<P: PlatformAdapter + Clone>(
     rewriter: &ConfiguredRewriter,
     cache: &KeyCache,
 ) -> Result<(), String> {
+    #[cfg(feature = "local-only")]
+    let _ = (platform, cache);
     match change {
+        #[cfg(not(feature = "local-only"))]
         SettingsChange::StoreApiKey(provider, key) => {
             store_key(provider, &key, false, platform, cache).await
         }
+        #[cfg(not(feature = "local-only"))]
         SettingsChange::StoreApiKeyInFile(provider, key) => {
             store_key(provider, &key, true, platform, cache).await
         }
@@ -250,6 +267,7 @@ pub async fn apply<P: PlatformAdapter + Clone>(
     }
 }
 
+#[cfg(not(feature = "local-only"))]
 async fn store_key<P: PlatformAdapter>(
     provider: RewriteChoice,
     key: &str,

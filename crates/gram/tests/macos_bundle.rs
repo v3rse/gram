@@ -61,7 +61,7 @@ fn info_plist_declares_agent_app_identity_and_accessibility_usage() {
     #[cfg(target_os = "macos")]
     assert_eq!(
         plist_string(&plist, "CFBundleIdentifier"),
-        gram_macos::KEYCHAIN_SERVICE
+        gram_macos::BUNDLE_ID
     );
     assert_eq!(plist_string(&plist, "CFBundleExecutable"), "gram");
     assert_eq!(plist_string(&plist, "CFBundleName"), "gram");

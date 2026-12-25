@@ -3169,28 +3169,33 @@ pub async fn purge_kept_data(
     {
         errors.push(write_error(&settings, error));
     }
-    let secrets = config_home.join("gram/secrets");
-    if secrets.is_file()
-        && consent.approve(user_change(
-            &secrets,
-            "Remove gram's fallback secrets file.",
-        ))
-        && let Err(error) = fs::remove_file(&secrets)
+    #[cfg(feature = "local-only")]
+    let _ = connection;
+    #[cfg(not(feature = "local-only"))]
     {
-        errors.push(write_error(&secrets, error));
-    }
-    if let Some(connection) = connection {
-        match crate::secrets::gram_keyring(connection).await {
-            Ok(crate::secrets::GramKeyring::Present) => {
-                if consent.approve(session_change(
-                    "Remove gram's API keys from the system keyring.",
-                )) && let Err(error) = crate::secrets::clear_keyring_on(connection).await
-                {
-                    errors.push(error);
+        let secrets = config_home.join("gram/secrets");
+        if secrets.is_file()
+            && consent.approve(user_change(
+                &secrets,
+                "Remove gram's fallback secrets file.",
+            ))
+            && let Err(error) = fs::remove_file(&secrets)
+        {
+            errors.push(write_error(&secrets, error));
+        }
+        if let Some(connection) = connection {
+            match crate::secrets::gram_keyring(connection).await {
+                Ok(crate::secrets::GramKeyring::Present) => {
+                    if consent.approve(session_change(
+                        "Remove gram's API keys from the system keyring.",
+                    )) && let Err(error) = crate::secrets::clear_keyring_on(connection).await
+                    {
+                        errors.push(error);
+                    }
                 }
+                Ok(crate::secrets::GramKeyring::Absent | crate::secrets::GramKeyring::Empty) => {}
+                Err(error) => errors.push(error),
             }
-            Ok(crate::secrets::GramKeyring::Absent | crate::secrets::GramKeyring::Empty) => {}
-            Err(error) => errors.push(error),
         }
     }
     for (relative, preview) in [

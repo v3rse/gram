@@ -1,4 +1,4 @@
-//! `gram reset` undoes setup. `--purge` also removes settings, keys and models.
+//! `gram reset` undoes setup. `--purge` also removes settings and models.
 //!
 //! File edits go through [`OmarchySetup`] and a terminal consent, as `gram setup` does.
 //! `--yes` applies each shown change without asking, for scripts.
@@ -29,6 +29,9 @@ pub async fn run(yes: bool, purge: bool) -> Result<(), String> {
         errors.push(error);
     }
     if purge {
+        #[cfg(feature = "local-only")]
+        let bus = None;
+        #[cfg(not(feature = "local-only"))]
         let bus = match zbus::Connection::session().await {
             Ok(bus) => Some(bus),
             Err(error) => {
@@ -85,7 +88,7 @@ pub fn flags(args: &[std::ffi::OsString]) -> Result<(bool, bool), String> {
             Some("--purge") if !purge => purge = true,
             _ => {
                 return Err(
-                    "Usage: gram reset [--purge] [--yes]. --purge also removes settings, keys and models."
+                    "Usage: gram reset [--purge] [--yes]. --purge also removes settings and models."
                         .into(),
                 );
             }

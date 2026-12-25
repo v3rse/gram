@@ -7,7 +7,7 @@ use serde::Deserialize;
 
 use super::{
     ProviderStart,
-    openai::{Events, check_response, client, endpoint_url, instructions},
+    completion::{Events, check_response, client, endpoint_url, instructions},
     send_completion,
 };
 

@@ -1,28 +1,34 @@
-use std::{env, path::PathBuf, sync::Arc, time::Duration};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
-use futures::{StreamExt, TryStreamExt, stream};
+use futures::{StreamExt, stream};
 use gram_core::{
     CorrectionEngine, DownloadOffer, DownloadProgress, DownloadStream, RewriteError, RewriteStream,
     Rewriter, Tone,
     logline::{DiagnosticLog, Flow, ProviderId},
-    platform::PlatformError,
 };
+#[cfg(not(feature = "local-only"))]
 use gram_shell::RewriteChoice;
+#[cfg(not(feature = "local-only"))]
 use reqwest::Client;
 use tokio::sync::watch;
 
 use super::{
     ProviderStart,
-    anthropic::Anthropic,
     local::{DownloadSnapshot, LocalProvider},
-    openai::{OpenAiCompatible, client},
-    opencode::OpenCode,
 };
 use crate::{
     SystemClock,
     config::{self, RewriteFields, SharedConfig},
 };
+#[cfg(not(feature = "local-only"))]
+use {
+    super::{OpenAiCompatible, anthropic::Anthropic, completion::client, opencode::OpenCode},
+    futures::TryStreamExt,
+    gram_core::platform::PlatformError,
+    std::env,
+};
 
+#[cfg(not(feature = "local-only"))]
 const DEADLINE: Duration = Duration::from_secs(30);
 
 /// Allow roughly twice the expected English output, with room for short passages. A model
@@ -34,8 +40,10 @@ fn correction_token_limit(text: &str) -> usize {
 
 /// Room for a remote model to think before it answers. Anthropic and OpenAI count thinking
 /// against the request's token cap, and some models cannot turn it off.
+#[cfg(not(feature = "local-only"))]
 const REASONING_HEADROOM: usize = 8_192;
 
+#[cfg(not(feature = "local-only"))]
 type Keys = Arc<dyn Fn(&str) -> Result<Option<String>, PlatformError> + Send + Sync>;
 
 /// Reads the chosen Provider and model from the validated config snapshot for each new request.
@@ -44,7 +52,9 @@ type Keys = Arc<dyn Fn(&str) -> Result<Option<String>, PlatformError> + Send + S
 pub struct ConfiguredRewriter {
     inner: Arc<Inner>,
     /// Looks up an API key by environment variable name.
+    #[cfg(not(feature = "local-only"))]
     keys: Keys,
+    #[cfg(not(feature = "local-only"))]
     opencode_service: Option<PathBuf>,
     log: DiagnosticLog,
 }
@@ -56,15 +66,15 @@ enum ConfigSource {
 
 struct Inner {
     source: ConfigSource,
+    #[cfg(not(feature = "local-only"))]
     client: Result<Client, RewriteError>,
     local: Option<LocalProvider<SystemClock>>,
 }
 
 enum Chosen {
     /// `idle` is how long the local model may sit unused before it unloads.
-    Local {
-        idle: Option<Duration>,
-    },
+    Local { idle: Option<Duration> },
+    #[cfg(not(feature = "local-only"))]
     Remote(RewriteChoice, RewriteFields),
 }
 
@@ -84,10 +94,13 @@ impl ConfiguredRewriter {
         Self {
             inner: Arc::new(Inner {
                 source,
+                #[cfg(not(feature = "local-only"))]
                 client: client(DEADLINE),
                 local,
             }),
+            #[cfg(not(feature = "local-only"))]
             keys: Arc::new(|variable| Ok(env::var(variable).ok())),
+            #[cfg(not(feature = "local-only"))]
             opencode_service: OpenCode::default_service_path(),
             log: DiagnosticLog::default(),
         }
@@ -99,6 +112,7 @@ impl ConfiguredRewriter {
     }
 
     /// Reads API keys from `keys` instead of the environment.
+    #[cfg(not(feature = "local-only"))]
     pub fn with_keys(
         mut self,
         keys: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
@@ -108,6 +122,7 @@ impl ConfiguredRewriter {
     }
 
     /// Reads keys through a fallible storage lookup.
+    #[cfg(not(feature = "local-only"))]
     pub fn with_key_lookup(
         mut self,
         keys: impl Fn(&str) -> Result<Option<String>, PlatformError> + Send + Sync + 'static,
@@ -117,12 +132,14 @@ impl ConfiguredRewriter {
     }
 
     /// Finds OpenCode through this file instead of its default place.
+    #[cfg(not(feature = "local-only"))]
     pub fn with_opencode_service(mut self, path: PathBuf) -> Self {
         self.opencode_service = Some(path);
         self
     }
 
     /// Return the key and whether a locked keyring prevented an optional lookup.
+    #[cfg(not(feature = "local-only"))]
     fn key(&self, variable: &str, required: bool) -> Result<(Option<String>, bool), RewriteError> {
         match (self.keys)(variable) {
             Ok(Some(key)) if !key.trim().is_empty() => Ok((Some(key), false)),
@@ -158,17 +175,18 @@ impl ConfiguredRewriter {
     }
 
     fn choose(rewrite: RewriteFields) -> Chosen {
-        match rewrite.provider {
-            RewriteChoice::Local => Chosen::Local {
-                idle: Self::idle_duration(rewrite.idle_minutes),
-            },
-            provider => Chosen::Remote(provider, rewrite),
+        #[cfg(not(feature = "local-only"))]
+        if rewrite.provider != RewriteChoice::Local {
+            return Chosen::Remote(rewrite.provider, rewrite);
+        }
+        Chosen::Local {
+            idle: Self::idle_duration(rewrite.idle_minutes),
         }
     }
 
     fn request(&self, text: String, tone: Tone) -> Result<RewriteStream<'_>, RewriteError> {
         let rewrite = self.snapshot()?.rewrite;
-        let prompt = super::openai::instructions(tone);
+        let prompt = super::completion::instructions(tone);
         self.request_with(rewrite, text, prompt, Flow::Rewrite, None)
     }
 
@@ -187,6 +205,7 @@ impl ConfiguredRewriter {
             engine,
             provider: match &chosen {
                 Chosen::Local { .. } => ProviderId::Local,
+                #[cfg(not(feature = "local-only"))]
                 Chosen::Remote(provider, _) => log_id(*provider),
             },
         });
@@ -201,6 +220,7 @@ impl ConfiguredRewriter {
                     .ok_or(RewriteError::Unavailable)?;
                 local.complete_with_limit(idle, text, prompt, output_limit, start)
             }
+            #[cfg(not(feature = "local-only"))]
             Chosen::Remote(provider, rewrite) => {
                 let output_limit = output_limit.map(|limit| limit + REASONING_HEADROOM);
                 let client = self.inner.client.clone()?;
@@ -311,6 +331,12 @@ impl ConfiguredRewriter {
                 let idle = Self::idle_duration(rewrite.idle_minutes);
                 return self.local_correction(idle, flow, text, prompt);
             }
+            #[cfg(feature = "local-only")]
+            CorrectionEngine::Provider => {
+                let idle = Self::idle_duration(rewrite.idle_minutes);
+                return self.local_correction(idle, flow, text, prompt);
+            }
+            #[cfg(not(feature = "local-only"))]
             CorrectionEngine::Provider => {
                 self.request_with(rewrite, text, prompt, flow, Some(engine))
             }
@@ -425,7 +451,7 @@ impl ConfiguredRewriter {
     /// request, so it is not reported here.
     pub async fn warm_up(&self) {
         let wants_local = self.snapshot().ok().is_some_and(|snap| {
-            snap.rewrite.provider == RewriteChoice::Local
+            matches!(Self::choose(snap.rewrite), Chosen::Local { .. })
                 || snap.core.correction_engine == CorrectionEngine::LocalLlm
         });
         if wants_local && let Some(local) = &self.inner.local {
@@ -468,6 +494,7 @@ impl Rewriter for ConfiguredRewriter {
     }
 }
 
+#[cfg(not(feature = "local-only"))]
 fn log_id(provider: RewriteChoice) -> ProviderId {
     match provider {
         RewriteChoice::Local => ProviderId::Local,
@@ -483,6 +510,7 @@ fn log_id(provider: RewriteChoice) -> ProviderId {
 
 /// The default endpoint, the key's variable, and whether a key is needed.
 /// `None` for a Provider found on this machine rather than by endpoint.
+#[cfg(not(feature = "local-only"))]
 fn defaults(provider: RewriteChoice) -> Option<(&'static str, &'static str, bool)> {
     Some(match provider {
         // Never used: the local Provider has no endpoint or key.

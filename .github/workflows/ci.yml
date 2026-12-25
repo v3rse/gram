@@ -138,6 +138,9 @@ jobs:
           DBUS_SESSION_BUS_ADDRESS="unix:path=$scratch/nobus" \
             XDG_RUNTIME_DIR="$scratch/run" \
             cargo test --workspace --locked
+          DBUS_SESSION_BUS_ADDRESS="unix:path=$scratch/nobus" \
+            XDG_RUNTIME_DIR="$scratch/run" \
+            cargo test --workspace --locked --no-default-features
 
   macos:
     needs: changes
@@ -177,7 +180,7 @@ jobs:
         run: cargo test --workspace --locked
       - name: Build and verify dev .app and unsigned .dmg
         run: |
-          cargo build --locked -p gram
+          cargo build --locked -p gram --features local-only
           scripts/mac-dev.sh --ad-hoc --dmg --binary target/debug/gram --out target/macos-dev
           dmg=(target/macos-dev/gram-*-arm64.dmg)
           test -f "${dmg[0]}"
@@ -187,9 +190,10 @@ jobs:
           trap 'hdiutil detach "$mount_dir" -quiet || true' EXIT
           codesign --verify --deep --strict --verbose=2 "$mount_dir/gram.app"
           "$mount_dir/gram.app/Contents/MacOS/gram" version
+          scripts/check-local-only.sh "$mount_dir/gram.app/Contents/MacOS/gram"
       - name: Check signed bundle launch and Setup dispatch
         run: |
-          GRAM_MACOS_APP="$PWD/target/macos-dev/gram.app" cargo test --locked -p gram --test macos_daemon -- \
+          GRAM_MACOS_APP="$PWD/target/macos-dev/gram.app" cargo test --locked -p gram --features local-only --test macos_daemon -- \
             --ignored --exact bundled_launch_without_arguments_starts_setup_and_daemon
       - name: Upload macOS dev bundle
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -245,7 +249,7 @@ jobs:
       - name: Fetch locked packages
         run: cargo fetch --locked
       - name: Build gram
-        run: cargo build --locked --release -p gram
+        run: cargo build --locked --release -p gram --features local-only
         env:
           CARGO_BUILD_JOBS: "4"
       - name: Build the add-on

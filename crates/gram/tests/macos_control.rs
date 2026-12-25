@@ -173,6 +173,11 @@ async fn gram_settings_starts_daemon_and_opens_settings_when_daemon_is_stopped()
     let _guard = PidGuard(pid_file.clone());
 
     let (ok, said) = gram_with_env(home.path(), &["settings"], &[("GRAM_DAEMON", &stub)]).await;
+    if cfg!(feature = "local-only") {
+        assert!(!ok);
+        assert!(!log.exists(), "the tester launched a substitute daemon");
+        return;
+    }
     assert!(ok, "gram settings failed: {said}");
     assert_eq!(fs::read_to_string(&log).unwrap(), "daemon\n");
     assert!(

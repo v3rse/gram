@@ -170,10 +170,13 @@ async fn reset_keeps_settings_keys_and_models_until_purge() {
         );
     }
     assert!(!settings.exists());
-    assert!(!secrets.exists());
+    assert_eq!(secrets.exists(), cfg!(feature = "local-only"));
     assert!(!model.exists());
     assert!(!correction.exists());
-    assert!(search(&connection, "gram").await.is_empty());
+    assert_eq!(
+        search(&connection, "gram").await.len(),
+        usize::from(cfg!(feature = "local-only"))
+    );
     assert_eq!(search(&connection, "mail").await.len(), 1);
 
     let again = output(

@@ -107,6 +107,7 @@ pub(super) fn field(
 }
 
 /// The API key field. The value is masked on screen and omitted from the accessibility tree.
+#[cfg(not(feature = "local-only"))]
 pub(super) fn secret_field(
     p: Palette,
     key: &str,

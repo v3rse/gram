@@ -19,6 +19,7 @@ mod keytap;
 #[cfg(target_os = "macos")]
 mod observe;
 pub mod offsets;
+#[cfg(not(feature = "local-only"))]
 mod secrets;
 #[cfg(any(target_os = "macos", test))]
 mod setup;
@@ -30,14 +31,17 @@ mod sys;
 pub mod watch;
 mod write;
 
+#[cfg(not(feature = "local-only"))]
+use std::path::PathBuf;
 #[cfg(target_os = "macos")]
 use std::sync::{Arc, Mutex};
-use std::{path::PathBuf, time::Instant};
+use std::time::Instant;
 
+#[cfg(not(feature = "local-only"))]
 pub use secrets::KEYCHAIN_SERVICE;
 #[cfg(target_os = "macos")]
 pub use setup::ACCESSIBILITY;
-pub const BUNDLE_ID: &str = KEYCHAIN_SERVICE;
+pub const BUNDLE_ID: &str = "io.github.v3rse.gram";
 pub use shortcuts::hotkey_policy;
 
 use gram_core::{
@@ -59,6 +63,7 @@ pub struct MacPlatform {
     inner: Arc<adapter::MacAdapter<sys::SysBackend>>,
     #[cfg(target_os = "macos")]
     registered_shortcuts: Mutex<[Option<String>; 3]>,
+    #[cfg(not(feature = "local-only"))]
     secrets_file: Option<PathBuf>,
 }
 
@@ -87,6 +92,7 @@ impl MacPlatform {
     }
 
     #[cfg(target_os = "macos")]
+    #[cfg(not(feature = "local-only"))]
     pub async fn clear_keychain() -> PlatformResult<()> {
         run_blocking(secrets::clear_keychain).await
     }
@@ -115,6 +121,7 @@ impl MacPlatform {
         Ok(Self {
             inner,
             registered_shortcuts: Mutex::default(),
+            #[cfg(not(feature = "local-only"))]
             secrets_file: None,
         })
     }
@@ -126,6 +133,7 @@ impl MacPlatform {
     }
 
     /// Configure the `0600` secrets fallback file path used when the Keychain is unavailable.
+    #[cfg(not(feature = "local-only"))]
     pub fn with_secrets_file(mut self, path: Option<PathBuf>) -> Self {
         self.secrets_file = path;
         self
@@ -425,24 +433,24 @@ impl PlatformAdapter for MacPlatform {
     }
 
     async fn keyring_status(&self) -> PlatformResult<KeyringStatus> {
-        #[cfg(target_os = "macos")]
+        #[cfg(all(target_os = "macos", not(feature = "local-only")))]
         {
             let file = self.secrets_file.clone();
             run_blocking(move || secrets::for_app(file).status()).await
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(all(target_os = "macos", not(feature = "local-only"))))]
         Err(PlatformError::Unsupported)
     }
 
     async fn store_secret(&self, store: SecretStore, id: &str, value: &str) -> PlatformResult<()> {
-        #[cfg(target_os = "macos")]
+        #[cfg(all(target_os = "macos", not(feature = "local-only")))]
         {
             let file = self.secrets_file.clone();
             let id = id.to_owned();
             let value = value.to_owned();
             run_blocking(move || secrets::for_app(file).store(store, &id, &value)).await
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(all(target_os = "macos", not(feature = "local-only"))))]
         {
             let _ = (store, id, value);
             Err(PlatformError::Unsupported)
@@ -450,13 +458,13 @@ impl PlatformAdapter for MacPlatform {
     }
 
     async fn read_secret(&self, store: SecretStore, id: &str) -> PlatformResult<Option<String>> {
-        #[cfg(target_os = "macos")]
+        #[cfg(all(target_os = "macos", not(feature = "local-only")))]
         {
             let file = self.secrets_file.clone();
             let id = id.to_owned();
             run_blocking(move || secrets::for_app(file).read(store, &id)).await
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(all(target_os = "macos", not(feature = "local-only"))))]
         {
             let _ = (store, id);
             Err(PlatformError::Unsupported)

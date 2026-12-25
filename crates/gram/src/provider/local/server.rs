@@ -208,6 +208,7 @@ impl<C: Clock + Clone + Send + Sync + 'static> Supervisor<C> {
         };
         let client = Client::builder()
             .unix_socket(server.socket())
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(REQUEST_DEADLINE)
             .no_proxy()
             .build()
@@ -368,6 +369,18 @@ impl Launch for ProcessLauncher {
             let socket = folder.path().join("llama.sock");
             let threads = self.threads.to_string();
             let mut command = Command::new(&self.binary);
+            // llama.cpp accepts model sources and server options through the
+            // environment. The tester uses only the pinned file and private socket.
+            if cfg!(feature = "local-only") {
+                for (key, _) in std::env::vars_os() {
+                    if key.as_encoded_bytes().starts_with(b"LLAMA_")
+                        || key.as_encoded_bytes().starts_with(b"HF_")
+                        || key.as_encoded_bytes().starts_with(b"GRAM_")
+                    {
+                        command.env_remove(key);
+                    }
+                }
+            }
             command
                 .arg("--model")
                 .arg(&self.model)
@@ -398,6 +411,7 @@ impl Launch for ProcessLauncher {
             };
             let client = Client::builder()
                 .unix_socket(process.socket())
+                .redirect(reqwest::redirect::Policy::none())
                 .no_proxy()
                 .build()
                 .map_err(io::Error::other)?;
