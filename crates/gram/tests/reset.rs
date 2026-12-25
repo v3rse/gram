@@ -14,14 +14,15 @@ use std::{
     collections::HashMap,
     fs,
     io::{BufRead, BufReader},
-    path::{Path, PathBuf},
+    path::Path,
     process::{Child, Stdio},
     sync::{Arc, Mutex},
     time::Duration,
 };
 
-use gram::host::shortcuts::bind_line_with;
+use gram::{config, host::shortcuts::bind_line_with, reset};
 use gram_core::Trigger;
+use gram_shell::SettingsChange;
 use zbus::{
     Connection,
     connection::Builder,
@@ -29,11 +30,45 @@ use zbus::{
     zvariant::{OwnedObjectPath, OwnedValue},
 };
 
-const KEY: &str = "sk-private-bus-key";
+const LEGACY_SETTINGS: &str = "\
+[general]
+sounds = true
+[always_on]
+enabled = true
+[corrections]
+engine = 'provider'
+[rewrite]
+provider = 'openai'
+endpoint = 'https://example.invalid/v1'
+model = 'fixture-model'
+idle_minutes = 42
+";
+const LEGACY_HOTKEYS: &str = "[hotkeys]\nfix = 'Super+Alt+F9'\n";
+const LEGACY_SECRETS: &str = "{\"openai\":\"fixture-file-value\"}\n";
+
+#[test]
+fn ordinary_reset_keeps_the_first_preference_in_a_clean_profile() {
+    let scratch = tempfile::tempdir().unwrap();
+    let path = scratch.path().join("gram/config.toml");
+    config::save(&path, SettingsChange::Sounds(false)).unwrap();
+    let saved = fs::read(&path).unwrap();
+
+    reset::restore_hotkeys(&path, &mut |_| {
+        panic!("a clean profile has no shortcuts to remove")
+    })
+    .unwrap();
+
+    let profile = config::load_snapshot(&path).unwrap();
+    assert!(!profile.core.sounds);
+    assert_eq!(profile.rewrite, config::RewriteFields::default());
+    assert_eq!(fs::read(&path).unwrap(), saved);
+    assert!(!path.with_file_name("secrets").exists());
+}
 
 #[tokio::test]
 async fn reset_keeps_settings_keys_and_models_until_purge() {
-    let scratch = scratch();
+    let temp = tempfile::tempdir().unwrap();
+    let scratch = temp.path();
     let home = scratch.join("home");
     let config = scratch.join("config");
     let data = scratch.join("data");
@@ -72,9 +107,9 @@ async fn reset_keeps_settings_keys_and_models_until_purge() {
     .unwrap();
     let settings = config.join("gram/config.toml");
     fs::create_dir_all(settings.parent().unwrap()).unwrap();
-    fs::write(&settings, "sounds = true\n").unwrap();
+    fs::write(&settings, format!("{LEGACY_SETTINGS}{LEGACY_HOTKEYS}")).unwrap();
     let secrets = config.join("gram/secrets");
-    fs::write(&secrets, "{\"openai\":\"stored\"}\n").unwrap();
+    fs::write(&secrets, LEGACY_SECRETS).unwrap();
     let model = data.join("gram/rewrite/models/rev/model.gguf");
     fs::create_dir_all(model.parent().unwrap()).unwrap();
     fs::write(&model, "model").unwrap();
@@ -113,16 +148,18 @@ async fn reset_keeps_settings_keys_and_models_until_purge() {
     fs::create_dir_all(command_link.parent().unwrap()).unwrap();
     std::os::unix::fs::symlink(versions.join("gram"), &command_link).unwrap();
 
-    let bus = PrivateBus::start(&scratch);
+    let bus = PrivateBus::start(scratch);
     let _server = serve(&bus).await;
     let connection = bus.connection().await;
-    create_item(&connection, "gram", "openai", KEY.as_bytes()).await;
+    create_item(&connection, "gram", "openai", b"fixture-keyring-value").await;
     create_item(&connection, "mail", "imap", b"not-gram").await;
+    let saved_keyring_items = search(&connection, "gram").await;
+    assert_eq!(saved_keyring_items.len(), 1);
 
-    let first = output(
-        gram(&scratch, &home, &config, &data, &omarchy, &bin, &bus).args(["reset", "--yes"]),
-    )
-    .await;
+    config::save(&settings, SettingsChange::Sounds(false)).unwrap();
+    let first =
+        output(gram(scratch, &home, &config, &data, &omarchy, &bin, &bus).args(["reset", "--yes"]))
+            .await;
     assert!(first.0, "gram reset --yes failed: {}", first.1);
     assert!(!unit.exists());
     assert!(fs::symlink_metadata(&wants).is_err());
@@ -132,8 +169,24 @@ async fn reset_keeps_settings_keys_and_models_until_purge() {
         fs::read_to_string(config.join("hypr/hyprland.lua")).unwrap(),
         "require(\"hypr.bindings\")\n"
     );
-    assert_eq!(fs::read_to_string(&settings).unwrap(), "sounds = true\n");
-    assert!(secrets.is_file());
+    // Keep the legacy fields in their original form, ready for a provider-capable reader.
+    assert_eq!(
+        fs::read_to_string(&settings).unwrap(),
+        LEGACY_SETTINGS.replace("sounds = true", "sounds = false")
+    );
+    #[cfg(not(feature = "local-only"))]
+    {
+        let profile = config::load_snapshot(&settings).unwrap();
+        assert_eq!(
+            profile.core.correction_engine,
+            gram_core::CorrectionEngine::Provider
+        );
+        assert_eq!(profile.rewrite.provider, gram_shell::RewriteChoice::OpenAi);
+        assert_eq!(profile.rewrite.endpoint, "https://example.invalid/v1");
+        assert_eq!(profile.rewrite.model, "fixture-model");
+        assert_eq!(profile.rewrite.idle_minutes, 42);
+    }
+    assert_eq!(fs::read_to_string(&secrets).unwrap(), LEGACY_SECRETS);
     assert!(model.is_file());
     assert!(correction.is_file());
     assert!(!desktop.exists());
@@ -149,7 +202,7 @@ async fn reset_keeps_settings_keys_and_models_until_purge() {
     }
     assert!(!data.join("gram/versions").exists());
     assert!(fs::symlink_metadata(&command_link).is_err());
-    assert_eq!(search(&connection, "gram").await.len(), 1);
+    assert_eq!(search(&connection, "gram").await, saved_keyring_items);
     let log = fs::read_to_string(home.join("commands")).unwrap();
     assert!(log.contains("systemctl --user stop gram.service"), "{log}");
     assert!(log.contains("systemctl --user daemon-reload"), "{log}");
@@ -158,7 +211,7 @@ async fn reset_keeps_settings_keys_and_models_until_purge() {
     assert!(!log.contains("sudo"), "{log}");
 
     let purged = output(
-        gram(&scratch, &home, &config, &data, &omarchy, &bin, &bus)
+        gram(scratch, &home, &config, &data, &omarchy, &bin, &bus)
             .args(["reset", "--purge", "--yes"]),
     )
     .await;
@@ -170,17 +223,19 @@ async fn reset_keeps_settings_keys_and_models_until_purge() {
         );
     }
     assert!(!settings.exists());
-    assert_eq!(secrets.exists(), cfg!(feature = "local-only"));
+    if cfg!(feature = "local-only") {
+        assert_eq!(fs::read_to_string(&secrets).unwrap(), LEGACY_SECRETS);
+        assert_eq!(search(&connection, "gram").await, saved_keyring_items);
+    } else {
+        assert!(!secrets.exists());
+        assert!(search(&connection, "gram").await.is_empty());
+    }
     assert!(!model.exists());
     assert!(!correction.exists());
-    assert_eq!(
-        search(&connection, "gram").await.len(),
-        usize::from(cfg!(feature = "local-only"))
-    );
     assert_eq!(search(&connection, "mail").await.len(), 1);
 
     let again = output(
-        gram(&scratch, &home, &config, &data, &omarchy, &bin, &bus)
+        gram(scratch, &home, &config, &data, &omarchy, &bin, &bus)
             .args(["reset", "--yes", "--purge"]),
     )
     .await;
@@ -189,7 +244,8 @@ async fn reset_keeps_settings_keys_and_models_until_purge() {
 
 #[tokio::test]
 async fn reset_without_yes_asks_before_deleting_gram_owned_files() {
-    let scratch = scratch();
+    let temp = tempfile::tempdir().unwrap();
+    let scratch = temp.path();
     let home = scratch.join("home");
     let config = scratch.join("config");
     let data = scratch.join("data");
@@ -220,9 +276,9 @@ async fn reset_without_yes_asks_before_deleting_gram_owned_files() {
     fs::create_dir_all(command_link.parent().unwrap()).unwrap();
     std::os::unix::fs::symlink(versions.join("gram"), &command_link).unwrap();
 
-    let bus = PrivateBus::start(&scratch);
+    let bus = PrivateBus::start(scratch);
     let result = output(
-        gram(&scratch, &home, &config, &data, &omarchy, &bin, &bus)
+        gram(scratch, &home, &config, &data, &omarchy, &bin, &bus)
             .args(["reset"])
             .stdin(Stdio::null()),
     )
@@ -303,28 +359,19 @@ fn gram(
 ) -> tokio::process::Command {
     let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_gram"));
     command
+        .env_clear()
         .env("HOME", home)
         .env("XDG_CONFIG_HOME", config)
         .env("XDG_DATA_HOME", data)
         .env("XDG_RUNTIME_DIR", scratch.join("run"))
+        .env("XDG_STATE_HOME", scratch.join("state"))
         .env("PATH", bin)
         .env("GRAM_OMARCHY", omarchy)
-        .env("DBUS_SESSION_BUS_ADDRESS", &bus.address)
-        .env_remove("GRAM_SYSTEMCTL");
+        .env("GRAM_SYSTEM_ROOT", scratch.join("system"))
+        .env("GRAM_APPLICATION_DIRS", "")
+        .env("DBUS_SESSION_BUS_ADDRESS", &bus.address);
     fs::create_dir_all(scratch.join("run")).unwrap();
     command
-}
-
-fn scratch() -> PathBuf {
-    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "gram-reset-{}-{}",
-        std::process::id(),
-        COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    dir
 }
 
 struct PrivateBus {

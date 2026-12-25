@@ -16,6 +16,8 @@ Default shortcuts used below: **Fix** `Super+.`, **Review** `Super+Shift+.`, **R
 
 Run the private desktop suite in [0.3](#03-scripted-checks) first. Count a row as automated only when its script passes in this run. If a script fails or skips, run the matching manual steps.
 
+The local-only build skips `check-keyring`. For that build, follow [7.2a](#72a-local-only-tester).
+
 | Checklist | Coverage |
 | --- | --- |
 | 0.1–0.5 | **Automated** 0.3. **Manual** package install, service startup, desktop setup, and the tray on your bar. `check-settings.sh` checks the tray menu on a private D-Bus; `check-launcher-restart.sh` checks Quit then reopening from the launcher and `gram settings`. |
@@ -31,7 +33,8 @@ Run the private desktop suite in [0.3](#03-scripted-checks) first. Count a row a
 | 5.1 | **Automated measurement** via the separate CPU command in section 5. **Manual** interpret results on your hardware. |
 | 6.1–6.3 | **Automated on virtual displays** by `check-placement.sh`. **Manual** physical displays and your desktop's display settings. |
 | 7.1a, 7.1b | **Automated on fixtures** password-field refusal and the KeePassXC Blocklist guard. **Manual** use a test database and the Chromium password field. |
-| 7.2 | **Automated on private keyring** by `check-keyring.sh` (unlock prompt answered, cancelled, and no-keyring file consent). **Manual** lock and unlock your real system keyring. |
+| 7.2a | **Manual, local-only tester** check the available controls and make sure that a Settings save leaves the secrets file alone. |
+| 7.2b | **Development build only.** `check-keyring.sh` covers unlock, cancel, and file consent on a private keyring. The manual check uses a throwaway account. [Build and run the private check](onboarding.md#tester-builds). |
 | 8.1 | **Automated in private session** `check-reset-reinstall.sh` simulates stopping and restarting the private user units without Setup and verifies Fix and Undo; `check-addon.sh` verifies the add-on. **Manual** real log out or reboot on your user service manager. |
 | 9.1, 9.2 | **Automated** `check-reset-reinstall.sh` covers `9.2` (`install.sh`, `gram setup --yes`, `gram reset --yes`, reinstall, and Fix/Undo) in a throwaway `$HOME`. **Manual** `9.1` (rebind and clash checks in Settings), and inspecting real user units. |
 
@@ -99,7 +102,7 @@ The first three lines are for the build and the scripted checks. Each `scripts/c
 | `chromium`, `firefox` | Browser checks with the local test page |
 | `signal-desktop` | Signal restart check |
 | `keepassxc` | KeePassXC check |
-| T3 Code | Lexical composer and restart checks. Use your normal T3 Code install. |
+| T3 Code | Manual composer and restart checks in the installed app. |
 
 ### 0.2 Build and install the release bundle
 
@@ -365,7 +368,7 @@ If a Fix shows `Enable Text access for … in Settings → Help & Troubleshootin
 
 ### 3.2 Fix and undo in T3 Code's Lexical composer (GRAM-71)
 
-Use the composer of an empty or scratch thread. **Do not send the message.**
+Open an empty or scratch thread in the T3 Code app. Use its composer and leave the message unsent. Record `check-lexical` as a separate fixture result.
 
 1. Type **S1**. Press `Shift+Enter` for a new paragraph. Type **S2**.
 2. Press `Super+.`. Pass: the capsule says `4 fixed · Ctrl+Z undo`. Both paragraphs are corrected, and the paragraph break is still there.
@@ -488,9 +491,27 @@ KeePassXC is on the built-in Blocklist, so gram stops before it reads anything i
 
   **Result:** ______ **Notes:** ______
 
-### 7.2 Secret Service unlock works and never falls back to a plain file
+### 7.2 Provider controls and credential storage
 
-gram stores API keys in the system keyring through the Secret Service. If the keyring is locked, gram asks it to unlock, and does not write the key to a file instead.
+Run `gram build-info` to identify the build.
+
+#### 7.2a Local-only tester
+
+If the command prints `local-only`, run this check in the tester. [Configuration guide](config.md)
+
+1. Note whether `~/.config/gram/secrets` exists. If it exists, record its checksum with `sha256sum`.
+2. Open **Settings → Advanced**. Under **Correction engine**, make sure that Fast and the local model are available.
+3. Make sure that **Advanced** has no controls for external providers or API keys.
+4. In **General**, change **Sounds**. Make sure that the change saves without a keyring prompt. Restore your original choice.
+5. Make sure that an existing `secrets` file has the same checksum. If it was absent, it must still be absent.
+
+- [ ] **7.2a** Local controls only. Saving a preference leaves the secrets file alone.
+
+  **Result:** ______ **Notes:** ______
+
+#### 7.2b Development build only
+
+If `gram build-info` prints `development`, use a throwaway Linux account with a test keyring and a fresh gram configuration. Secret Service is the Linux interface that gram uses to store API keys in the system keyring.
 
 1. Lock your keyring with your keyring tool (for example Seahorse: right-click **Login** → **Lock**).
 2. Run `gram settings`. On **Advanced**, note the current Rewrite provider so you can put it back. Choose **OpenAI**. Type the fake key `gram-test-not-a-key` and press **Save key**.
@@ -499,11 +520,11 @@ gram stores API keys in the system keyring through the Secret Service. If the ke
 5. Lock the keyring again. Type the fake key again and press **Save key**. When the keyring asks to unlock, cancel it.
 6. Pass: the page says `Your keyring is locked. Unlock it and try again.`, and `ls ~/.config/gram/` still shows no `secrets` file.
 7. Close Settings and run `gram settings` again with the keyring still locked. Pass: **Advanced** shows the same locked message.
-8. Unlock the keyring. Set the Provider back to what it was. The fake key stays in the keyring until `gram reset --purge`. It does no harm, or you can delete it in your keyring tool.
+8. Unlock the test keyring. Restore the original provider. Delete the dummy gram key in the keyring tool.
 
 If no keyring is available at all, Settings asks before it saves to a file (`No system keyring is available. Save this key in a file only you can read?`). That is the only time a `secrets` file is correct.
 
-- [ ] **7.2** Unlock prompt works, no plain-file fallback.
+- [ ] **7.2b** Unlock and cancel keep the key out of the fallback file. An unavailable keyring requires consent to use the file.
 
   **Result:** ______ **Notes:** ______
 
@@ -552,6 +573,8 @@ This section changes your shortcuts, then removes gram and installs it again.
 
 ### 9.2 `gram reset` and reinstall round trip
 
+Use ordinary reset for this round trip. `gram reset --purge` also offers to remove settings and downloaded models. In the local-only tester, purge keeps the old `secrets` file and system credentials. The development build can also remove gram's saved keys with consent.
+
 1. Write down what gram changed, so you can check it comes back:
 
    ```sh
@@ -559,9 +582,10 @@ This section changes your shortcuts, then removes gram and installs it again.
    ls ~/.config/hypr/gram.lua ~/.local/share/applications/
    ```
 
-2. Run `gram reset` (not `--purge`). It lists each change and asks. Answer `y` to each one.
+2. Run `gram reset`. It lists each change and asks. Answer `y` to each one.
 3. Pass, after reset:
    - The `[hotkeys]` table is gone from `~/.config/gram/config.toml`. Your other settings (for example `[always_on]`) are still there.
+   - If the profile had a saved provider and model, those values are still in `config.toml`. Any existing `secrets` file and downloaded models stay in place.
    - `~/.config/hypr/gram.lua` is gone, and `Super+Alt+F9` and `Super+.` do nothing.
    - The Slack, Signal, T3 Code and other launcher overrides that Setup wrote are restored or removed. If reset says it left a launcher because it changed, follow [What reset does with a launcher](chromium-electron.md#what-reset-does-with-a-launcher) and note which one.
    - `gram.service` is stopped, and `~/.local/bin/gram` is gone.
