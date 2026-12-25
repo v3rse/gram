@@ -190,28 +190,79 @@ fn checks_after_each_pause_setting_and_not_before() {
 }
 
 #[test]
-fn does_not_check_while_the_user_keeps_typing() {
-    let (rig, mut core, inbox) = Rig::new(FakeField::new("a dog"));
-    let mut run = pin!(core.run(inbox, rig.emit()));
-    rig.configure(true, Pause::Ms700);
-    step!(run);
+fn quiet_hints_wait_for_each_typing_burst_to_end() {
+    let cases = [
+        ("chat", ["teh", "teh link", "teh link pls", "teh link pls!"]),
+        (
+            "prose",
+            [
+                "We left teh",
+                "We left teh notes",
+                "We left teh notes with the draft",
+                "We left teh notes with the draft for tomorrow.",
+            ],
+        ),
+        (
+            "code and URL",
+            [
+                "Use teh `curl",
+                "Use teh `curl -sS",
+                "Use teh `curl -sS https://example.test/",
+                "Use teh `curl -sS https://example.test/v1?q=42` command.",
+            ],
+        ),
+    ];
+    for (name, bursts) in cases {
+        for (pause, checks_after_gap) in [
+            (Pause::Ms500, [0, 1, 2, 3]),
+            (Pause::Ms700, [0, 0, 1, 2]),
+            (Pause::Ms1200, [0, 0, 0, 1]),
+        ] {
+            for enabled in [true, false] {
+                let (rig, mut core, inbox) = Rig::new(FakeField::new(""));
+                let mut run = pin!(core.run(inbox, rig.emit()));
+                rig.configure(enabled, pause);
+                step!(run);
 
-    // Every keystroke lands less than one pause after the last.
-    for text in ["t", "te", "teh", "teh d", "teh do", "teh dog"] {
-        rig.adapter.set_field_text(text);
-        step!(run);
-        rig.advance(600);
-        step!(run);
+                let mut checks = 0;
+                for ((text, gap), expected) in bursts
+                    .into_iter()
+                    .zip([350, 600, 900, 1_300])
+                    .zip(checks_after_gap)
+                {
+                    rig.adapter.set_field_text(text);
+                    step!(run);
+                    let before_pause = gap.min(u64::from(pause.millis()) - 1);
+                    rig.advance(before_pause);
+                    step!(run);
+                    assert_eq!(rig.checks(), checks, "{name}, {pause:?}, before pause");
+                    assert_eq!(rig.adapter.read_count(), checks);
+
+                    if gap > before_pause {
+                        rig.advance(gap - before_pause);
+                        step!(run);
+                    }
+
+                    checks = if enabled { expected } else { 0 };
+                    assert_eq!(rig.checks(), checks, "{name}, {pause:?}, gap {gap} ms");
+                    assert_eq!(rig.adapter.read_count(), checks);
+                }
+
+                // A long spell without new input does not start another check.
+                rig.advance(5_000);
+                step!(run);
+                assert_eq!(rig.checks(), checks);
+                assert_eq!(rig.adapter.read_count(), checks);
+                if enabled {
+                    // The single typo gives the same count on each completed check.
+                    assert_eq!(rig.labels(), [Some("1 to fix · Super+.".to_owned())]);
+                } else {
+                    assert!(rig.surfaces().is_empty());
+                }
+                assert_eq!(rig.adapter.replace_count(), 0);
+            }
+        }
     }
-    assert_eq!(rig.checks(), 0);
-    assert_eq!(rig.adapter.read_count(), 0);
-    assert!(rig.surfaces().is_empty());
-
-    rig.advance(100);
-    step!(run);
-    assert_eq!(rig.checks(), 1);
-    assert_eq!(rig.adapter.read_count(), 1);
-    assert_eq!(rig.labels(), [Some("1 to fix · Super+.".to_owned())]);
 }
 
 #[test]
@@ -842,12 +893,19 @@ fn enabling_and_disabling_take_effect_without_a_restart() {
 
 #[test]
 fn typing_cancels_a_check_that_is_still_running() {
+    for pause in Pause::ALL {
+        check_late_completion_after_typing(pause);
+    }
+}
+
+fn check_late_completion_after_typing(pause: Pause) {
+    let completion = Duration::from_millis(400);
     let adapter = FakePlatformAdapter::new(FakeField::new("a dog"));
     let clock = FakeClock::default();
     let corrector = FakeCorrector::scripted(
         clock.clone(),
         [TimedCorrection {
-            after: Duration::from_millis(400),
+            after: completion,
             result: Ok(Correction::new(0..3, "the")),
         }],
     );
@@ -858,28 +916,32 @@ fn typing_cancels_a_check_that_is_still_running() {
     let mut run = pin!(core.run(inbox, move |state| emitted.lock().unwrap().push(state)));
     commands
         .unbounded_send(Command::ConfigChanged(
-            Config::default().with_always_on(true),
+            Config::default().with_always_on(true).with_pause(pause),
         ))
         .unwrap();
     step!(run);
 
     adapter.set_field_text("teh dog");
     step!(run);
-    clock.advance(Duration::from_millis(700));
+    clock.advance(pause.duration());
     step!(run);
     assert_eq!(corrector.requests().len(), 1);
 
     adapter.set_field_text("teh dogs");
     step!(run);
     assert!(corrector.requests()[0].cancelled);
-    clock.advance(Duration::from_millis(400));
+    clock.advance(completion);
     step!(run);
     assert!(surfaces.lock().unwrap().is_empty());
 
-    clock.advance(Duration::from_millis(300));
+    let last_millisecond = Duration::from_millis(1);
+    clock.advance(pause.duration() - completion - last_millisecond);
+    step!(run);
+    assert_eq!(corrector.requests().len(), 1, "{pause:?}");
+    clock.advance(last_millisecond);
     step!(run);
     assert_eq!(corrector.requests().len(), 2);
-    clock.advance(Duration::from_millis(400));
+    clock.advance(completion);
     step!(run);
     assert!(matches!(
         surfaces.lock().unwrap().as_slice(),
