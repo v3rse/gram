@@ -68,6 +68,11 @@ pub(crate) trait CommitField {
     /// Discard the selection gram requested for the edit that just settled.
     fn clear_requested_selection(&self);
     async fn read_range(&self, range: Range<usize>) -> PlatformResult<String>;
+    async fn verify_move(
+        &self,
+        before: &FieldPosition,
+        picked: &Range<usize>,
+    ) -> PlatformResult<()>;
     async fn select(&self, range: Range<usize>) -> PlatformResult<()>;
     async fn begin_write(&self) -> PlatformResult<u64>;
     async fn write_revision(&self, token: u64) -> PlatformResult<u64>;
@@ -110,6 +115,45 @@ impl FieldPosition {
     fn is_at(&self, other: &Self) -> bool {
         self.count == other.count && self.caret == other.caret && self.range() == other.range()
     }
+}
+
+/// Chromium flattens adjacent static children into one string. Moving across
+/// their boundary can reveal markup or turn a link into an object, invalidating
+/// both the requested selection and the offsets needed to restore it.
+/// Each child contributes its character count, or one object placeholder.
+pub(crate) fn check_inline_move(
+    block: Range<usize>,
+    children: &[Option<usize>],
+    before: &Range<usize>,
+    picked: &Range<usize>,
+) -> PlatformResult<()> {
+    if !children
+        .windows(2)
+        .any(|pair| matches!(pair, [Some(_), Some(_)]))
+    {
+        return Ok(());
+    }
+
+    let start = before.start.min(picked.start);
+    let end = before.end.max(picked.end);
+    if start < block.start || end > block.end {
+        return Err(PlatformError::Changed);
+    }
+    let mut offset = block.start;
+    let mut previous_text = false;
+    for child in children {
+        if previous_text && child.is_some() && start <= offset && offset <= end {
+            return Err(PlatformError::Changed);
+        }
+        offset = offset
+            .checked_add(child.unwrap_or(1))
+            .ok_or(PlatformError::Changed)?;
+        previous_text = child.is_some();
+    }
+    if offset != block.end {
+        return Err(PlatformError::Changed);
+    }
+    Ok(())
 }
 
 /// Read at most `READ_CAP` bytes from AT-SPI, around the selection or caret.
@@ -434,21 +478,23 @@ impl SnapshotGuard<'_> {
         } else {
             request.range.clone()
         };
+        let moved = before.range() != picked;
+        if moved {
+            field.verify_move(before, &picked).await?;
+        }
         let revision = field.write_revision(request.token).await?;
         let current = self.check(field, request.expected).await?;
         if !current.is_at(before) {
             return Err(PlatformError::Changed);
         }
-        let moved = current.range() != picked;
         request.min_revision = revision + u64::from(moved);
         if moved {
             // The text and focus checks happen after the position read. Recheck
             // the position before AT-SPI sets a new selection over the user's.
-            if self.guard == ReplaceGuard::Snapshot
-                && !field
-                    .position(SelectionRead::Exact)
-                    .await?
-                    .is_some_and(|state| state.is_at(before))
+            if !field
+                .position(SelectionRead::Exact)
+                .await?
+                .is_some_and(|state| state.is_at(before))
             {
                 return Err(PlatformError::Changed);
             }
@@ -476,6 +522,12 @@ impl SnapshotGuard<'_> {
                 .check(field, request.expected)
                 .await
                 .is_ok_and(|state| state.is_at(&picked))
+            // The writer can select something else during the text and focus reads.
+            && field
+                .position(SelectionRead::Exact)
+                .await
+                .is_ok_and(|state| state.is_some_and(|state| state.is_at(&picked)))
+            && field.write_revision(request.token).await.is_ok()
         {
             let _ = field.select(before.range()).await;
         }
@@ -866,6 +918,9 @@ mod tests {
         /// The commit that follows this many others is made, but its reply is lost.
         lose_reply_after: Option<usize>,
         type_after_select: bool,
+        /// A preview exposes three adjacent text nodes. Entering the middle
+        /// one reveals delimiters and moves the selected letters with it.
+        inline_preview: bool,
         styled: Option<Range<usize>>,
         interrupt_after: Option<usize>,
         unfocus_on_select_after: Option<usize>,
@@ -911,6 +966,7 @@ mod tests {
                     refuse_commit: None,
                     lose_reply_after: None,
                     type_after_select: false,
+                    inline_preview: false,
                     styled: None,
                     interrupt_after: None,
                     unfocus_on_select_after: None,
@@ -1035,6 +1091,22 @@ mod tests {
                 .into())
         }
 
+        async fn verify_move(
+            &self,
+            before: &FieldPosition,
+            picked: &Range<usize>,
+        ) -> PlatformResult<()> {
+            if self.state.lock().unwrap().inline_preview {
+                check_inline_move(
+                    0..before.count,
+                    &[Some(12), Some(3), Some(15)],
+                    &before.range(),
+                    picked,
+                )?;
+            }
+            Ok(())
+        }
+
         async fn select(&self, range: Range<usize>) -> PlatformResult<()> {
             let mut state = self.state.lock().unwrap();
             state
@@ -1043,6 +1115,12 @@ mod tests {
             state.caret = state.caret_after_select.unwrap_or(range.end);
             state.selection = (!range.is_empty()).then_some(range);
             state.requested = state.selection.clone();
+            if state.inline_preview && state.selection == Some(13..15) {
+                state.text.insert(15, '`');
+                state.text.insert(12, '`');
+                state.selection = Some(14..16);
+                state.caret = 16;
+            }
             state.revision += 1;
             state.caret_only_reads = state.caret_shows_first;
             if state.unfocus_on_select_after == Some(state.writes) {
@@ -1192,21 +1270,24 @@ mod tests {
 
     #[tokio::test]
     async fn a_caret_move_during_the_last_reads_refuses_before_selecting_the_edit() {
-        let fake = Fake::new("teh dog", 7);
-        let expected = fake_snapshot(&fake).await;
-        {
-            let mut state = fake.state.lock().unwrap();
-            // The initial check and the check inside apply_edit still see the saved caret.
-            state.caret_on_position = Some((state.position_reads + 3, 6));
-        }
+        for guard in [ReplaceGuard::Snapshot, ReplaceGuard::TextOnly] {
+            let fake = Fake::new("teh dog", 7);
+            let expected = fake_snapshot(&fake).await;
+            {
+                let mut state = fake.state.lock().unwrap();
+                // The initial check and the check inside apply_edit still see the saved caret.
+                state.caret_on_position = Some((state.position_reads + 3, 6));
+            }
 
-        assert_eq!(
-            replace_one(&fake, &expected, 0..3, "the").await,
-            Err(PlatformError::Changed)
-        );
-        assert!(fake.calls().is_empty());
-        assert_eq!(fake.text(), "teh dog");
-        assert_eq!(fake.state.lock().unwrap().caret, 6);
+            let edits = [Correction::new(0..3, "the")];
+            assert_eq!(
+                replace_with_guard(&fake, &expected, guard, &edits).await,
+                Err(PlatformError::Changed)
+            );
+            assert!(fake.calls().is_empty());
+            assert_eq!(fake.text(), "teh dog");
+            assert_eq!(fake.state.lock().unwrap().caret, 6);
+        }
     }
 
     #[tokio::test]
@@ -1513,6 +1594,88 @@ mod tests {
 
         assert_eq!(result, Err(PlatformError::Changed));
         assert!(fake.calls().is_empty());
+    }
+
+    #[test]
+    fn only_a_move_within_the_same_piece_of_flattened_text_is_safe() {
+        let fragments = [Some(12), Some(3), Some(15)];
+        // Offsets already include a preceding paragraph.
+        let check = |from, to| check_inline_move(10..40, &fragments, &from, &to);
+        let refused = Err(PlatformError::Changed);
+        assert_eq!(check(40..40, 23..25), refused);
+        assert_eq!(check(10..40, 31..33), refused);
+        assert_eq!(check(23..24, 31..33), refused);
+        assert_eq!(check(25..25, 31..33), refused);
+        assert_eq!(check(40..40, 31..33), Ok(()));
+        assert_eq!(check(26..40, 31..33), Ok(()));
+        assert_eq!(check(50..50, 31..33), refused);
+        assert_eq!(
+            check_inline_move(10..41, &fragments, &(40..40), &(31..33)),
+            refused
+        );
+        // A structural placeholder already separates these two pieces.
+        assert_eq!(
+            check_inline_move(0..28, &[Some(12), None, Some(15)], &(28..28), &(1..3)),
+            Ok(())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refusal_leaves_a_new_selection_or_focus_alone() {
+        for focus_lost in [true, false] {
+            let fake = Fake::new("teh dog", 7);
+            let expected = fake_snapshot(&fake).await;
+            {
+                let mut state = fake.state.lock().unwrap();
+                if focus_lost {
+                    state.unfocus_on_select_after = Some(0);
+                } else {
+                    // The writer selects a different word during the restoration checks.
+                    state.refuse_commit = Some(PlatformError::Changed);
+                    state.selection_on_position = Some((state.position_reads + 6, 4..7));
+                    state.caret_on_position = Some((state.position_reads + 6, 4));
+                }
+            }
+            assert_eq!(
+                replace_one(&fake, &expected, 0..3, "the").await,
+                Err(PlatformError::Changed)
+            );
+            assert_eq!(fake.text(), "teh dog");
+            let state = fake.state.lock().unwrap();
+            assert_eq!(
+                state
+                    .calls
+                    .iter()
+                    .filter(|call| call.starts_with("select"))
+                    .count(),
+                1
+            );
+            if !focus_lost {
+                assert_eq!(state.selection, Some(4..7));
+                assert_eq!(state.caret, 4);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_inline_edit_leaves_the_next_key_at_the_original_caret() {
+        for guard in [ReplaceGuard::Snapshot, ReplaceGuard::TextOnly] {
+            let text = "Please send teh and teh notes.";
+            let fake = Fake::new(text, text.len());
+            fake.state.lock().unwrap().inline_preview = true;
+            let expected = fake_snapshot(&fake).await;
+            let edits = [Correction::new(12..15, "the")];
+            assert_eq!(
+                replace_with_guard(&fake, &expected, guard, &edits).await,
+                Err(PlatformError::Changed)
+            );
+            let mut state = fake.state.lock().unwrap();
+            let caret = state.caret;
+            let range = state.selection.take().unwrap_or(caret..caret);
+            state.text.replace_range(range, "x");
+            assert_eq!(state.text, format!("{text}x"));
+            assert!(state.calls.is_empty());
+        }
     }
 
     #[tokio::test]
