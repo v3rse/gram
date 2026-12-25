@@ -15,7 +15,7 @@ const OPENING_MARKS: &[char] = &['"', '\'', '“', '‘', '(', '['];
 const CLOSING_MARKS: &[char] = &['"', '\'', '”', '’', ')', ']', '*', '_'];
 
 /// A first word whose capital could come from the start of the passage.
-/// Other leading syntax can mark a boundary inside the selection itself.
+/// Other leading syntax can mark a boundary inside the passage itself.
 pub(crate) fn initial_word(text: &str) -> Option<Range<usize>> {
     let word = TOKEN
         .find_iter(text)
@@ -26,22 +26,26 @@ pub(crate) fn initial_word(text: &str) -> Option<Range<usize>> {
         .then(|| word.range())
 }
 
-/// Derive a hint from the available field text. No unselected text enters a request.
-pub(crate) fn selection_start(field: &str, selection: Range<usize>) -> PassageStart {
-    if selection.start == 0 {
+/// Derive a sentence position from the visible part of the field.
+pub(crate) fn passage_start(
+    field: &str,
+    passage: Range<usize>,
+    clipped_start: bool,
+) -> PassageStart {
+    if passage.start == 0 && !clipped_start {
         return PassageStart::Standalone;
     }
-    let text = &field[selection.clone()];
+    let text = &field[passage.clone()];
     let Some(word) = initial_word(text) else {
         return PassageStart::Standalone;
     };
-    let word_start = selection.start + word.start;
+    let word_start = passage.start + word.start;
     let prefix = field[..word_start].trim_end_matches(|ch: char| {
         (ch.is_whitespace() && !matches!(ch, '\n' | '\r')) || OPENING_MARKS.contains(&ch)
     });
     let before = prefix.trim_end_matches(CLOSING_MARKS);
     let last = before.split_whitespace().next_back().unwrap_or_default();
-    if before.is_empty()
+    if (before.is_empty() && !clipped_start)
         || before.ends_with(['!', '?', '\n', '\r'])
         || (before.ends_with('.') && !is_abbreviation(last, &field[word_start..]))
     {
@@ -51,7 +55,7 @@ pub(crate) fn selection_start(field: &str, selection: Range<usize>) -> PassageSt
     }
 }
 
-/// Remove only an unsupported initial capital on the first selected word. Keep the rest of a
+/// Remove only an unsupported initial capital on the passage's first word. Keep the rest of a
 /// single-word correction, so a capitalization proposal cannot take priority over spelling.
 pub(crate) fn keep_continuation_case(
     edit: &mut Correction,
@@ -212,7 +216,33 @@ mod tests {
         ] {
             let field = format!("{prefix}{selection}");
             assert_eq!(
-                selection_start(&field, prefix.len()..field.len()),
+                passage_start(&field, prefix.len()..field.len(), false),
+                expected,
+                "{field}"
+            );
+        }
+    }
+
+    #[test]
+    fn clipped_start_uses_only_boundaries_visible_in_the_snapshot() {
+        for (prefix, passage, expected) in [
+            ("", "send the notes.", PassageStart::MidSentence),
+            (" ", "“élan", PassageStart::MidSentence),
+            ("", "\r\n  send the notes.", PassageStart::Standalone),
+            (
+                "The courier waited. ",
+                "send the notes.",
+                PassageStart::Standalone,
+            ),
+            (
+                "Please ask Dr. ",
+                "moss to wait.",
+                PassageStart::MidSentence,
+            ),
+        ] {
+            let field = format!("{prefix}{passage}");
+            assert_eq!(
+                passage_start(&field, prefix.len()..field.len(), true),
                 expected,
                 "{field}"
             );

@@ -159,9 +159,10 @@ pub struct CorrectionRequest<'a> {
 /// What the field snapshot tells us about the start of the requested passage.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PassageStart {
-    /// A sentence start, or no available evidence that the first word continues a sentence.
+    /// The passage can be checked as starting a sentence.
     #[default]
     Standalone,
+    /// The first word can continue a sentence, including when its left context was clipped.
     MidSentence,
 }
 
@@ -187,7 +188,7 @@ pub trait Corrector: Send + Sync {
         }
     }
 
-    /// Prepare a Correction using only the selected text and a sentence position hint.
+    /// Prepare a Correction using only the requested text and a sentence position hint.
     fn prepare_with_start(
         &self,
         text: String,
