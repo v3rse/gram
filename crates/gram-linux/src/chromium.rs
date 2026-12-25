@@ -117,7 +117,7 @@ impl FieldPosition {
     }
 }
 
-/// Chromium flattens adjacent static children into one string. Moving across
+/// Chromium flattens adjacent static leaves into one string. Moving across
 /// their boundary can reveal markup or turn a link into an object, invalidating
 /// both the requested selection and the offsets needed to restore it.
 /// Each child contributes its character count, or one object placeholder.
@@ -127,22 +127,15 @@ pub(crate) fn check_inline_move(
     before: &Range<usize>,
     picked: &Range<usize>,
 ) -> PlatformResult<()> {
-    if !children
-        .windows(2)
-        .any(|pair| matches!(pair, [Some(_), Some(_)]))
-    {
-        return Ok(());
-    }
-
     let start = before.start.min(picked.start);
     let end = before.end.max(picked.end);
-    if start < block.start || end > block.end {
-        return Err(PlatformError::Changed);
-    }
     let mut offset = block.start;
     let mut previous_text = false;
     for child in children {
-        if previous_text && child.is_some() && start <= offset && offset <= end {
+        if previous_text
+            && child.is_some()
+            && (start < block.start || end > block.end || (start..=end).contains(&offset))
+        {
             return Err(PlatformError::Changed);
         }
         offset = offset
@@ -1617,6 +1610,12 @@ mod tests {
         assert_eq!(
             check_inline_move(0..28, &[Some(12), None, Some(15)], &(28..28), &(1..3)),
             Ok(())
+        );
+        // A container that does not occupy exactly one character cannot
+        // establish that there is an object between the leaves.
+        assert_eq!(
+            check_inline_move(0..30, &[Some(12), None, Some(15)], &(30..30), &(1..3)),
+            refused
         );
     }
 

@@ -340,6 +340,14 @@ impl ChromiumField<'_> {
             if accessible.parent().await.map_err(unavailable)? != *node {
                 return Err(PlatformError::Changed);
             }
+            // Chromium also gives some embedded objects the Static role.
+            // A container (e.g. <strong>) occupies one U+FFFC in its parent.
+            // Only a leaf contributes its own text to the parent's offsets.
+            match accessible.child_count().await.map_err(unavailable)? {
+                0 => {}
+                1.. => return Ok(None),
+                _ => return Err(PlatformError::Changed),
+            }
             let count = self
                 .atspi
                 .text_for(child)

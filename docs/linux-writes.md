@@ -115,15 +115,17 @@ The private Chromium check verifies Fix and Undo with a caret or a selection
 inside a paragraph beside a list. It also checks that selecting only the break
 between paragraphs sends no edit.
 
-Some editors report adjacent pieces of inline text as separate static children
-of one AT-SPI text node. Selecting another piece can reveal hidden punctuation
+Some editors report adjacent pieces of inline text as separate static text
+nodes with no children. Selecting another piece can reveal hidden punctuation
 or collapse a link into an object. Both changes invalidate the offsets that
 gram needs to restore the original caret. Before moving a selection, gram
 checks the child lengths in the affected blocks. It stops if the move touches
-or crosses a boundary between adjacent static children. It also stops if a
+or crosses a boundary between adjacent text leaves. It also stops if a
 move enters or leaves a block with such a boundary or the lengths do not
 match the block. The check uses character offsets and reads no child text.
-An explicit embedded object between two children keeps them separate.
+An embedded object separates two pieces of text. Even if Chromium gives a
+bold container the same static role, the container has children and occupies
+one object placeholder in its parent.
 
 If the add-on refuses an edit after a move, gram can restore the old range
 only while the original field, text, write token and requested selection

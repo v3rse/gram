@@ -136,7 +136,8 @@ commit time. See [the Linux write limits](linux-writes.md#caret-and-selection-ch
 
 Some editors show markup when the selection enters a word or hide a link
 when it leaves. On Linux, gram stops before moving the selection across
-adjacent pieces of text that the editor exposes as separate static children.
+adjacent pieces of text that the editor exposes as separate static text
+nodes with no children.
 This can also skip a safe edit across two styled spans. A correction within
 one piece can still work. Plain paragraphs and text separated by an embedded
 object keep their usual checks. See [Chromium paragraphs](linux-writes.md#chromium-paragraphs).
