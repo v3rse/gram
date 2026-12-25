@@ -281,6 +281,88 @@ impl ChromiumField<'_> {
         *self.requested() = None;
     }
 
+    /// Inspect only the blocks that will gain or lose a selection. The layout
+    /// comes from the position check, in the same character offsets.
+    pub(crate) async fn verify_move(
+        &self,
+        before: &FieldPosition,
+        picked: &Range<usize>,
+    ) -> PlatformResult<()> {
+        let original = before.range();
+        if self.blocks.is_empty() {
+            return self
+                .check_children(&self.field.object, 0..before.count, &original, picked)
+                .await;
+        }
+        let layout = self.measured().clone().ok_or(PlatformError::Changed)?;
+        let (target, _) = layout.owner(picked)?;
+        for (index, block) in layout.blocks.iter().enumerate() {
+            if index == target || (original.start <= block.end && original.end >= block.start) {
+                self.check_children(&self.field.blocks[index], block.clone(), &original, picked)
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn check_children(
+        &self,
+        node: &ObjectRefOwned,
+        block: Range<usize>,
+        before: &Range<usize>,
+        picked: &Range<usize>,
+    ) -> PlatformResult<()> {
+        let children = self
+            .atspi
+            .accessible(node)
+            .await?
+            .get_children()
+            .await
+            .map_err(unavailable)?;
+        if children.len() < 2 {
+            return Ok(());
+        }
+        if children.len() > MAX_DESCEND_NODES {
+            return Err(PlatformError::Changed);
+        }
+        let lengths = query_blocks(&children, |child| async {
+            if child.is_null() || child.name() != self.field.root.name() {
+                return Err(PlatformError::Changed);
+            }
+            let accessible = self.atspi.accessible(child).await?;
+            match accessible.get_role().await.map_err(unavailable)? {
+                Role::PasswordText | Role::Invalid | Role::Unknown => {
+                    return Err(PlatformError::AccessDenied);
+                }
+                Role::Static => {}
+                _ => return Ok(None),
+            }
+            if accessible.parent().await.map_err(unavailable)? != *node {
+                return Err(PlatformError::Changed);
+            }
+            // Chromium also gives some embedded objects the Static role.
+            // A container (e.g. <strong>) occupies one U+FFFC in its parent.
+            // Only a leaf contributes its own text to the parent's offsets.
+            match accessible.child_count().await.map_err(unavailable)? {
+                0 => {}
+                1.. => return Ok(None),
+                _ => return Err(PlatformError::Changed),
+            }
+            let count = self
+                .atspi
+                .text_for(child)
+                .await?
+                .character_count()
+                .await
+                .map_err(unavailable)?;
+            usize::try_from(count)
+                .map(Some)
+                .map_err(|_| PlatformError::Changed)
+        })
+        .await?;
+        chromium::check_inline_move(block, &lengths, before, picked)
+    }
+
     pub(crate) async fn select(&self, range: Range<usize>) -> PlatformResult<()> {
         self.clear_requested_selection();
         if self.blocks.is_empty() {

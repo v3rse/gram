@@ -134,12 +134,21 @@ The adapter rechecks the selection it asked for before sending the edit.
 The fcitx5 add-on checks the active input context and surrounding text at
 commit time. See [the Linux write limits](linux-writes.md#caret-and-selection-checks).
 
+Some editors show markup when the selection enters a word or hide a link
+when it leaves. On Linux, gram stops before moving the selection across
+adjacent pieces of text that the editor exposes as separate static text
+nodes with no children.
+This can also skip a safe edit across two styled spans. A correction within
+one piece can still work. Plain paragraphs and text separated by an embedded
+object keep their usual checks. See [Chromium paragraphs](linux-writes.md#chromium-paragraphs).
+
 AT-SPI selection and Wayland input are separate. A change can arrive after
 the last accessibility read or before the input method sees new surrounding
 text. The add-on can guard only the state it received, and the editor still
 applies the commit separately. If a change races the request to set a
-selection, gram can lose the original position before it can refuse the
-commit. Undo still checks the editor and text after a caret move.
+selection, a key pressed during Fix or Undo can replace the selected letters
+or land at the edit before gram restores the caret. Undo still checks the
+editor and text after a caret move.
 
 Run `scripts/check-chromium.sh target/debug/gram target/addon position` in
 the private fixture suite. Build the `write_check` example first. This checks

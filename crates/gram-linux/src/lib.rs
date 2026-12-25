@@ -631,6 +631,14 @@ impl CommitField for Committed<'_> {
         self.field.read(range).await
     }
 
+    async fn verify_move(
+        &self,
+        before: &FieldPosition,
+        picked: &Range<usize>,
+    ) -> PlatformResult<()> {
+        self.field.verify_move(before, picked).await
+    }
+
     async fn select(&self, range: Range<usize>) -> PlatformResult<()> {
         self.field.select(range).await
     }

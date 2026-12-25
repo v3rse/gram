@@ -23,6 +23,7 @@
 #   * gram's Ctrl+Z inside four seconds restores the original in one step
 #   * a deletion-only Correction is one native undo step after the four-second window
 #   * Corrections in a rich editor keep the formatting between them
+#   * A refused Fix in an inline preview leaves the next keystroke at the original caret
 #   * Fix and undo cover multiple paragraphs with a caret or a selection across blocks
 #   * Fix and undo work after emoji and other characters outside the Basic Multilingual
 #     Plane, in one paragraph and across paragraphs
@@ -171,6 +172,8 @@ cat >"$scratch/page.html" <<'HTML'
 <textarea id="short" rows="4" cols="60"></textarea>
 <textarea id="long" rows="8" cols="60"></textarea>
 <div id="rich" contenteditable="true" role="textbox">teh <strong>dog</strong> and recieve it</div>
+<div id="preview" contenteditable="true" role="textbox"
+  ><div>Please send <span style="background: silver">teh</span> and teh notes.</div></div>
 <div id="blocks" contenteditable="true" role="textbox" aria-multiline="true"
   ><p>I can recieve it. teh first <code>cargo check</code> and recieve it.</p
   ><p>teh dog and recieve it <a href="https://example.test/">here</a>.</p></div>
@@ -225,6 +228,9 @@ cat >"$scratch/page.html" <<'HTML'
       const start = field.value.indexOf('teh');
       field.setSelectionRange(start + Number(selection === 'unreadable'), start + 3,
         selection === 'reverse' ? 'backward' : 'forward');
+    } else if (which === 'preview') {
+      const end = field.firstChild.lastChild;
+      getSelection().collapse(end, end.length);
     } else if (which === 'rich' || which === 'emoji') {
       getSelection().collapse(field, field.childNodes.length);
     } else if (which === 'emojiblocks') {
@@ -266,6 +272,18 @@ cat >"$scratch/page.html" <<'HTML'
       : 'I love it 😀 teh dog and recieve it';
   }
   field.addEventListener('input', report);
+  if (which === 'preview') {
+    // Reveal the delimiters when the selection enters the inline text.
+    // The selected letters stay the same but their offsets change.
+    const span = field.querySelector('span');
+    document.addEventListener('selectionchange', () => {
+      if (!span.contains(getSelection().focusNode) || span.dataset.open) return;
+      span.dataset.open = 'true';
+      span.before('`');
+      span.after('`');
+      report();
+    });
+  }
   field.addEventListener('keydown', (event) => {
     if (event.key === 'F8') {
       event.preventDefault();
@@ -485,6 +503,19 @@ check_deletion() {
     ctrl_z
     wait_for_title "T:$repeated"
     pass "$kind: one app Ctrl+Z undid the deletion-only Correction."
+}
+
+check_preview() {
+    local kind=$1 status=0 original='Please send teh and teh notes.'
+    launch_page "$kind" preview
+    wait_for_title "T:$original"
+    "$gram" trigger fix >"$scratch/reply" 2>&1 || status=$?
+    (( status != 0 )) && rg -q 'Text changed' "$scratch/reply" ||
+        fail "$kind: expected a refusal before selecting inline text."
+    sleep 2
+    type_text x
+    wait_for_title "T:${original}x"
+    pass "$kind: typing after a refused Fix appended to the inline preview."
 }
 
 check_rich() {
@@ -748,6 +779,7 @@ run_kind() {
     check_short "$1"
     check_deletion "$1"
     check_rich "$1"
+    check_preview "$1"
     check_blocks "$1" caret
     check_blocks "$1" across
     check_list_paragraph "$1" listcaret
