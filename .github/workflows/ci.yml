@@ -214,9 +214,9 @@ jobs:
           shasum -a 256 --check <<< "d905e1a64548255c3ed1235fc933e5f7d0d5b7351d2b458c715d47577fe1412c  $archive.tar.gz"
           tar -xzf "$archive.tar.gz"
           printf '%s\n' "$RUNNER_TEMP/$archive" >> "$GITHUB_PATH"
-      - name: Verify the Rewrite downloads and run offline Fix
+      - name: Verify Rewrite downloads and run offline Fix from a temporary DMG
         timeout-minutes: 45
-        run: scripts/check-macos-assets.sh --ad-hoc --binary target/debug/gram
+        run: scripts/check-macos-assets.sh --ad-hoc --binary target/debug/gram --dmg
 
   release-bundle:
     needs: changes

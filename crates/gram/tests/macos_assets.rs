@@ -6,6 +6,7 @@ use std::{
     io::ErrorKind,
     net::{TcpListener, TcpStream},
     path::PathBuf,
+    process,
     time::{Duration, Instant},
 };
 
@@ -33,7 +34,17 @@ fn bundled_gram() -> PathBuf {
 #[ignore = "requires prepared macOS assets and the offline sandbox"]
 async fn fix_from_dev_bundle() {
     let binary = bundled_gram();
-    let scratch = tempfile::tempdir().unwrap();
+    let scratch = tempfile::tempdir_in("/tmp").unwrap();
+    // Ask the packaged executable to resolve its own assets offline. Other
+    // doctor checks (such as Accessibility) can fail in the isolated home.
+    let doctor = process::Command::new(&binary)
+        .arg("doctor")
+        .env("HOME", scratch.path())
+        .output()
+        .expect("run bundled gram doctor");
+    let report = String::from_utf8(doctor.stdout).unwrap();
+    assert!(report.contains("Correction assets: ✓\n"), "{report}");
+
     let assets = CorrectionAssets::for_target("aarch64-apple-darwin", scratch.path(), &binary)
         .expect("macOS Correction assets are pinned");
     let pipeline = assets.load().expect("load verified bundle assets");
