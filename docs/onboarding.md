@@ -238,7 +238,7 @@ See the [macOS asset layout](correction-assets.md#macos-dev-bundle) for the lice
   2. An existing valid `Apple Development:` certificate in the login keychain.
   3. Otherwise, it generates a 10-year self-signed `gram Dev` Code Signing certificate once in a `0700` temporary directory, imports it into the login keychain (`-T /usr/bin/codesign`), and adds user-domain Code Signing trust (`security add-trusted-cert -r trustRoot -p codeSign`, no `sudo`).
 - On the first run that creates `gram Dev`, macOS shows one standard GUI authorization prompt for user trust settings. Every later rebuild reuses the same certificate fingerprint without prompting. To remove it later, delete `gram Dev` from **Keychain Access → login → My Certificates**.
-- CI builds run `scripts/mac-dev.sh --ad-hoc --dmg` on `macos-15`, verify the mounted `.app` inside the `.dmg` with `codesign --verify --deep --strict`, and upload `gram-macos-dev-bundle` as an unsigned artifact. `hdiutil create`, `verify` and `attach` go through [`scripts/hdiutil-retry.sh`](../scripts/hdiutil-retry.sh), which retries `Resource busy` 3 times, 5 s apart, with a warning on the run for each retry. Any other error fails at once. Do not use `--ad-hoc` for local Accessibility testing.
+- CI builds use a Local-only debug binary with `scripts/mac-dev.sh --ad-hoc --dmg` on `macos-15`, verify the mounted `.app` inside the `.dmg` with `codesign --verify --deep --strict`, and upload `gram-macos-dev-bundle` as an unsigned artifact. `hdiutil create`, `verify` and `attach` go through [`scripts/hdiutil-retry.sh`](../scripts/hdiutil-retry.sh), which retries `Resource busy` 3 times, 5 s apart, with a warning on the run for each retry. Any other error fails at once. Do not use `--ad-hoc` for local Accessibility testing.
 
 **Verify bundle launch and grant survival on a Mac:**
 
@@ -266,7 +266,7 @@ Repeat the first launch with a clean account and a running background daemon. Op
 
 On a Mac with a disposable user account, install a signed bundle built with `scripts/mac-dev.sh --correction-assets`. Open the app in Finder. Use Settings → Help & Troubleshooting to grant Accessibility, then make the first Fix in TextEdit using only the app and its shortcut. Confirm permission status changes there. If macOS asks for a restart, reopen gram from Finder. Fix uses Accessibility and registered shortcuts. Setup does not request Input Monitoring.
 
-In the same disposable account, enable **Launch at login** in Settings → General. Log out and back in. Check that gram starts and that Settings opens on **Help & Troubleshooting**. Store a test provider key and stage downloaded assets. Run the following from the installed bundle:
+In the same disposable account, enable **Launch at login** in Settings → General. Log out and back in. Check that gram starts and that Settings opens on **Help & Troubleshooting**. Stage downloaded assets. The tester has no API key controls. Run the following from the installed bundle:
 
 ```sh
 /Applications/gram.app/Contents/MacOS/gram doctor
@@ -274,7 +274,7 @@ In the same disposable account, enable **Launch at login** in Settings → Gener
 /Applications/gram.app/Contents/MacOS/gram reset
 ```
 
-Decline the report. Confirm the reset prompt, then check that the daemon is gone and the gram entry is gone from Login Items, Accessibility, and Keychain Access. Check that the config, logs, caches, and data paths listed in [Architecture](architecture.md#macos) are gone. Look for app files named `io.github.v3rse.gram` in `~/Library/Preferences` and `~/Library/Saved Application State`. Run reset again to check that it succeeds twice. Reopen gram in Finder to test setup again. The Mac check also covers any Keychain unlock prompt.
+Decline the report. Confirm the reset prompt, then check that the daemon is gone and the gram entry is gone from Login Items and Accessibility. The tester leaves credentials in place. Check that the settings file, logs, caches, and data paths listed in [Architecture](architecture.md#macos) are gone. Look for app files named `io.github.v3rse.gram` in `~/Library/Preferences` and `~/Library/Saved Application State`. Run reset again to check that it succeeds twice. Reopen gram in Finder to test setup again. Check key storage separately in a development build.
 
 If you run reset from a script, pass `--yes` after reviewing what it removes. An unfinished reset prints the operations to retry. Reset uses the main app login item through Service Management, so gram does not place a LaunchAgent plist in your Library. Move the app to the Trash for a full uninstall.
 
@@ -332,7 +332,7 @@ Use a disposable user account and throwaway editor documents.
 1. Build the signed bundle with `scripts/mac-dev.sh --correction-assets`. Start it with `open -n target/macos-dev/gram.app --args daemon`.
 2. Before granting privacy permissions, run `target/macos-dev/gram.app/Contents/MacOS/gram settings`. Make sure that the three default chords show as active. If Cmd+Shift+3 is enabled for screenshots, set `fix = "Cmd+Shift+3"` under `[hotkeys]` in `~/.config/gram/config.toml`. Restart gram and make sure that the Fix row stays inactive. Remove the test override and restart again.
 3. In **System Settings → Privacy & Security**, enable Accessibility for that `gram.app`. Enable Input Monitoring for the same bundle if macOS requires it. Quit and restart gram after changing either permission.
-4. With Correction assets and a Rewrite provider available, focus a throwaway editor document. Press Ctrl+Option+Period, Ctrl+Option+Shift+Period and Ctrl+Option+Comma. Make sure that each shortcut starts its action without moving focus out of the editor. Save a custom chord, restart gram, and try the old and new chords.
+4. With Correction assets and the local model available, focus a throwaway editor document. Press Ctrl+Option+Period, Ctrl+Option+Shift+Period and Ctrl+Option+Comma. Make sure that each shortcut starts its action without moving focus out of the editor. Save a custom chord, restart gram, and try the old and new chords.
 5. Apply a Correction, then press Cmd+Z while the Undo cue is visible. Make sure that gram restores the original text once. Repeat on a non-US layout, such as German QWERTZ. Cmd+Shift+Z, Cmd+Y, Esc and ordinary typing must still reach the editor while the cue is visible.
 6. Open a second document in the same editor and give it an edit to undo. Apply a Correction in the first document, switch to the second, and press Cmd+Z. The second document's own Undo must run. Repeat with a second app, then repeat without moving focus and wait for the cue to disappear before pressing Cmd+Z.
 7. Apply a Correction and quit gram with the cue still visible. Make sure that Cmd+Z reaches the editor. Repeat after disabling Input Monitoring, if it was required. If the tap is denied, the Correction can still apply and the capsule omits the Undo cue.
@@ -346,11 +346,32 @@ cmake --build target/addon
 
 This produces `target/addon/libgramaddon.so` and a local `target/addon/gram.conf` descriptor. See [`docs/addon-dbus.md`](addon-dbus.md) for the D-Bus protocol and add-on versioning (`addon/VERSION`).
 
+### Tester builds
+
+Use the Cargo feature `local-only` for the v0.2.0 tester on Linux and macOS.
+It is on by default. Cargo compiles out external clients, dispatch and credential handling.
+Only for development, use `cargo build --locked -p gram --no-default-features` to include them.
+Run the same isolated workspace tests with `--no-default-features` to exercise those clients against stubs.
+Rebuild with the defaults before packaging.
+Run `gram build-info` on the binary that you plan to package.
+It must print `local-only`. Quit the old daemon before switching builds.
+
+- On Linux, follow the bundle steps below. Both CI and tag builds pass the feature.
+- On Apple Silicon, run `scripts/mac-dev.sh --release --correction-assets --dmg`.
+  Either `--release` or `--dmg` selects the feature and checks any supplied `--binary`.
+  The default debug app also runs locally.
+- On either platform, run `cargo test --workspace --locked --features gram/local-only` with the isolation described above.
+  The Linux private Settings and Rewrite checks also accept a tester binary.
+  The Rewrite check dismisses the download offer and checks the loopback stub for unexpected requests.
+  Run the keyring check only with the explicit development build. After building it, use
+  `scripts/run-acceptance.sh --no-build --only '^check-keyring$'` to keep that binary.
+
 ### Prepare Correction assets & build a release bundle
 
 ```sh
 # Build release binary + add-on
-cargo build --locked --release -p gram
+cargo build --locked --release -p gram --features local-only
+target/release/gram build-info
 cmake -S addon -B target/addon -G Ninja && cmake --build target/addon
 
 # Fetch pinned Proofbird weights + ONNX Runtime 1.32.0 and pack the tarball

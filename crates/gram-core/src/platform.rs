@@ -33,8 +33,12 @@ impl PlatformError {
             Self::AccessDenied => "Cannot access this field",
             Self::NeedsRestart => "Restart this app so gram can reach it",
             Self::InvalidRange => "Invalid text range",
+            #[cfg(not(feature = "local-only"))]
             Self::KeyringUnavailable => "Keyring unavailable",
+            #[cfg(not(feature = "local-only"))]
             Self::KeyringLocked => "Your keyring is locked. Unlock it and try again.",
+            #[cfg(feature = "local-only")]
+            Self::KeyringLocked | Self::KeyringUnavailable => "Storage unavailable",
             Self::Unavailable => "Platform service unavailable",
             Self::Unsupported => "Operation unavailable here",
         }

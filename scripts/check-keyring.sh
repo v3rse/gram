@@ -7,11 +7,11 @@
 #     and reopening Settings while locked shows the same message.
 #   - No keyring at all: Settings asks before writing ~/.config/gram/secrets.
 #
-# Build with cargo build --locked -p gram.
+# Build with cargo build --locked -p gram --no-default-features.
 # Then run:
 #   PS_PARENT_CMD='env WLR_BACKENDS=headless WLR_RENDERER=gles2 WLR_LIBINPUT_NO_DEVICES=1 labwc --config-dir <dir>' \
 #     scripts/check-keyring.sh target/debug/gram
-# Or run via scripts/run-acceptance.sh --only '^check-keyring$'.
+# Or run via scripts/run-acceptance.sh --no-build --only '^check-keyring$'.
 #
 # Needs Hyprland (Lua config), labwc (or PS_PARENT_CMD), grim, jq, at-spi2-core,
 # dbus, gdbus, wtype, wlrctl, gnome-keyring-daemon, /usr/lib/gcr-prompter,
@@ -39,6 +39,7 @@ pass() { printf 'ok: %s\n' "$*"; }
 if [[ ${1:-} != --inside ]]; then
     gram=$(realpath -- "${1:-target/debug/gram}")
     [[ -x $gram ]] || fail 'Build gram first with cargo build --locked -p gram.'
+    [[ $("$gram" build-info) == development ]] || fail 'The keyring check requires cargo build --locked -p gram --no-default-features.'
     repo=$(dirname -- "$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")")
     ps_enter "$(realpath -- "${BASH_SOURCE[0]}")" "$gram" "$repo"
 fi
@@ -216,7 +217,9 @@ window_painted() {
     read -r x y w h c < <(a11y_node_for "$gram_pid" window 0 landmark 'Settings pages') || return 1
     sb=$(pixel $((x + w / 2)) $((y + h - 100)))
     pn=$(pixel $((x + w + 16)) $((y + h / 2)))
-    [[ ($sb == 080808* && $pn == 161616*) || ($sb == FAFAFA* && $pn == FFFFFF*) ]]
+    sb=${sb^^}
+    pn=${pn^^}
+    [[ ($sb == 131720* && $pn == 191D25*) || ($sb == F5F7FB* && $pn == FFFFFF*) ]]
 }
 click_window_point() {
     local cls=$1 x=$2 y=$3 address

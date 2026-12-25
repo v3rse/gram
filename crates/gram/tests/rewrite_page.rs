@@ -1,5 +1,7 @@
 //! The Rewrite page's view of a key. The fake adapter stands in for the keyring.
 
+#![cfg(not(feature = "local-only"))]
+
 mod common;
 
 use std::sync::{Arc, Mutex};

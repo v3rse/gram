@@ -1,3 +1,4 @@
+#![cfg(not(feature = "local-only"))]
 //! API key storage through the fake platform adapter (GRAM-42).
 //!
 //! The fake keyring is memory inside the adapter. These tests never touch a real keyring.

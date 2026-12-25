@@ -108,7 +108,7 @@ async fn check_passage(route: Route, passage: &Passage, complete: bool) {
                 let local = local_provider(dir.path(), socket);
                 fs::write(&config, "[rewrite]\nprovider = 'local'\n").unwrap();
                 let rewriter =
-                    ConfiguredRewriter::new(Some(config), Some(local)).with_keys(|_| None);
+                    ConfiguredRewriter::new(Some(config), Some(local));
                 let server = async {
                     let (conn, _) = listener.accept().await.unwrap();
                     reply(read_request(conn).await, route, passage, complete).await;
@@ -144,9 +144,18 @@ async fn check_passage(route: Route, passage: &Passage, complete: bool) {
                     )
                     .unwrap();
                 }
-                let rewriter = ConfiguredRewriter::new(Some(config), None)
-                    .with_opencode_service(service)
+                let rewriter = ConfiguredRewriter::new(Some(config), None);
+                #[cfg(not(feature = "local-only"))]
+let rewriter = rewriter.with_opencode_service(service)
                     .with_keys(|name| (name == "GRAM_ANTHROPIC_API_KEY").then(|| "fixture-only".into()));
+                if cfg!(feature = "local-only") {
+                    let mut stream = rewriter.rewrite(passage.input.into(), passage.tone);
+                    tokio::select! {
+                        _ = listener.accept() => panic!("contacted {route:?}"),
+                        answer = stream.next() => assert_eq!(answer, Some(Err(RewriteError::Unavailable))),
+                    }
+                    return;
+                }
                 let server = async {
                     if matches!(route, Route::OpenCode) {
                         let (mut conn, headers, _) = request_on(&listener).await;

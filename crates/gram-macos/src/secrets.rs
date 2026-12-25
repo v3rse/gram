@@ -5,7 +5,7 @@
 //! never logged or included in errors.
 
 /// Keychain `kSecAttrService` tied to `packaging/macos/Info.plist`'s `CFBundleIdentifier`.
-pub const KEYCHAIN_SERVICE: &str = "io.github.v3rse.gram";
+pub const KEYCHAIN_SERVICE: &str = crate::BUNDLE_ID;
 
 #[cfg(any(target_os = "macos", test))]
 mod inner {

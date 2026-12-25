@@ -1,12 +1,15 @@
 //! The Rewrite Provider, its key, and the local model's files. Settings → Advanced shows them.
 
-use rune::{Color, El, Tx, col, el, row, text};
+use rune::{El, Tx, col, el, row, text};
+#[cfg(not(feature = "local-only"))]
+use {super::RewriteChoice, rune::Color};
 
 use super::{
-    DESCRIPTION, ITEM_TITLE, LocalDownloadState, Model, Palette, RewriteChoice, UI, button,
-    download_progress_bar, format_download_progress, pages, primary_button,
+    DESCRIPTION, ITEM_TITLE, LocalDownloadState, Model, Palette, UI, button, download_progress_bar,
+    format_download_progress, pages, primary_button,
 };
 
+#[cfg(not(feature = "local-only"))]
 pub(super) fn providers(model: &Model, p: Palette, title: &str) -> El {
     let selected = model.info.rewrite.provider;
     let choices = row()
@@ -204,6 +207,7 @@ pub(super) fn idle(model: &Model, p: Palette, title: &str) -> El {
     )
 }
 
+#[cfg(not(feature = "local-only"))]
 pub(super) fn opencode(p: Palette) -> El {
     text("OpenCode uses the app signed in on this computer. gram does not store a key for it.")
         .key("opencode-note")
@@ -212,6 +216,7 @@ pub(super) fn opencode(p: Palette) -> El {
         .wrap()
 }
 
+#[cfg(not(feature = "local-only"))]
 pub(super) fn endpoint(model: &Model, p: Palette, title: &str) -> El {
     let current = if model.info.rewrite.endpoint.is_empty() {
         "Default endpoint".to_owned()
@@ -245,6 +250,7 @@ pub(super) fn endpoint(model: &Model, p: Palette, title: &str) -> El {
     )
 }
 
+#[cfg(not(feature = "local-only"))]
 pub(super) fn model_name(model: &Model, p: Palette, title: &str) -> El {
     let opencode = model.info.rewrite.provider == RewriteChoice::OpenCode;
     let current = if !model.info.rewrite.model.is_empty() {
@@ -286,6 +292,7 @@ pub(super) fn model_name(model: &Model, p: Palette, title: &str) -> El {
     )
 }
 
+#[cfg(not(feature = "local-only"))]
 pub(super) fn api_key(model: &Model, p: Palette, title: &str) -> El {
     let view = &model.info.rewrite;
     let mut column = col().key("api-key-block").gap(6.0);

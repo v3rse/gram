@@ -533,9 +533,14 @@ fn shows_the_selected_providers_error_and_never_tries_another_request() {
     };
 
     for (error, label) in [
+        #[cfg(feature = "local-only")]
+        (RewriteError::Unavailable, "Local model unavailable"),
+        #[cfg(not(feature = "local-only"))]
         (RewriteError::Unavailable, "Rewrite provider unavailable"),
         (RewriteError::Timeout, "Rewrite timed out"),
+        #[cfg(not(feature = "local-only"))]
         (RewriteError::Auth, "Rewrite authentication failed"),
+        #[cfg(not(feature = "local-only"))]
         (
             RewriteError::KeyStore(gram_core::platform::PlatformError::KeyringLocked),
             "Your keyring is locked. Unlock it and try again.",

@@ -10,7 +10,7 @@
 //!
 //! ```text
 //! 2026-12-02T18:04:00Z INFO trigger flow=fix app=firefox count=1 duration=40ms
-//! 2026-12-02T18:04:01+01:00 WARN provider provider=anthropic kind=timeout duration=1200ms
+//! 2026-12-02T18:04:01+01:00 WARN inference backend=local kind=timeout duration=1200ms
 //! 2026-12-02T18:04:02.123Z ERROR error kind=replace_failed app=firefox toolkit=gtk
 //! ```
 //!
@@ -27,7 +27,7 @@
 //! # Event codes
 //!
 //! [`EventCode`] is closed. A new code is added here, and nowhere else:
-//! `trigger`, `read`, `replace`, `refused`, `error`, `setup`, `provider`,
+//! `trigger`, `read`, `replace`, `refused`, `error`, `setup`, `inference` (development: `provider`),
 //! `download`, `update`.
 //!
 //! # Fields
@@ -42,7 +42,7 @@
 //! | `flow` | `fix`, `review`, `rewrite`, or `always_on` |
 //! | `app` | app id, 1–64 of `A–Z a–z 0–9 . _ -` |
 //! | `toolkit` | 1–32 of `A–Z a–z 0–9 . _ - +` |
-//! | `kind`, `step`, `provider`, `engine`, `result` | `[a-z][a-z0-9_-]{0,31}` |
+//! | `kind`, `step`, `backend` (development: `provider`), `engine`, `result` | `[a-z][a-z0-9_-]{0,31}` |
 //!
 //! The grammar is a backstop. A single word from a field can match it. The writer uses
 //! typed labels and takes app and toolkit values only from the platform adapter's metadata.
@@ -126,7 +126,13 @@ impl EventCode {
             EventCode::Refused => "refused",
             EventCode::Error => "error",
             EventCode::Setup => "setup",
-            EventCode::Provider => "provider",
+            EventCode::Provider => {
+                if cfg!(feature = "local-only") {
+                    "inference"
+                } else {
+                    "provider"
+                }
+            }
             EventCode::Download => "download",
             EventCode::Update => "update",
         }
@@ -176,7 +182,13 @@ impl FieldKey {
             FieldKey::Count => "count",
             FieldKey::Duration => "duration",
             FieldKey::Step => "step",
-            FieldKey::Provider => "provider",
+            FieldKey::Provider => {
+                if cfg!(feature = "local-only") {
+                    "backend"
+                } else {
+                    "provider"
+                }
+            }
             FieldKey::Engine => "engine",
             FieldKey::Flow => "flow",
             FieldKey::Result => "result",
@@ -219,6 +231,9 @@ impl From<Trigger> for Flow {
     }
 }
 
+#[cfg(feature = "local-only")]
+labels!(ProviderId {Fast => "fast", Local => "local",});
+#[cfg(not(feature = "local-only"))]
 labels!(ProviderId {
     Fast => "fast",
     Local => "local",
@@ -275,7 +290,11 @@ impl Kind {
                 PlatformError::AccessDenied => "access_denied",
                 PlatformError::InvalidRange => "invalid_range",
                 PlatformError::NeedsRestart => "needs_restart",
+                #[cfg(feature = "local-only")]
+                PlatformError::KeyringUnavailable | PlatformError::KeyringLocked => "unavailable",
+                #[cfg(not(feature = "local-only"))]
                 PlatformError::KeyringUnavailable => "keyring_unavailable",
+                #[cfg(not(feature = "local-only"))]
                 PlatformError::KeyringLocked => "keyring_locked",
                 PlatformError::Unavailable => "platform_unavailable",
                 PlatformError::Unsupported => "unsupported",

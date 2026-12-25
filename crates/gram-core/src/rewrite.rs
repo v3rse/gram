@@ -68,9 +68,14 @@ pub enum RewriteError {
 impl RewriteError {
     pub(crate) fn message(self) -> &'static str {
         match self {
+            #[cfg(feature = "local-only")]
+            Self::Unavailable | Self::Auth | Self::KeyStore(_) => "Local model unavailable",
+            #[cfg(not(feature = "local-only"))]
             Self::Unavailable => "Rewrite provider unavailable",
             Self::Timeout => "Rewrite timed out",
+            #[cfg(not(feature = "local-only"))]
             Self::Auth => "Rewrite authentication failed",
+            #[cfg(not(feature = "local-only"))]
             Self::KeyStore(error) => error.message(),
             Self::RateLimited => "Rewrite rate-limited",
             Self::BadOutput => "Rewrite returned invalid text",
@@ -485,10 +490,14 @@ impl<'a> DownloadPrompt<'a> {
             )
         } else {
             format!(
-                "Download {} (about {} MB) to rewrite on this computer? Or choose another \
-                 Provider in Settings → Advanced.",
+                "Download {} (about {} MB) to rewrite on this computer?{}",
                 self.offer.name,
                 self.offer.bytes.div_ceil(1_000_000),
+                if cfg!(feature = "local-only") {
+                    ""
+                } else {
+                    " Or choose another Provider in Settings → Advanced."
+                },
             )
         };
         let columns = card_columns(self.rect);

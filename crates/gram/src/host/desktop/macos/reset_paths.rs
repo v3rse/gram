@@ -101,7 +101,13 @@ impl ResetPaths {
 
     pub(super) fn remove(&self) -> Vec<String> {
         // Keep the locked data directory until the other paths are gone.
-        [&self.config, &self.logs, &self.cache, &self.data]
+        // Older builds can keep credentials beside the settings file.
+        let config = if cfg!(feature = "local-only") {
+            self.config.join("config.toml")
+        } else {
+            self.config.clone()
+        };
+        [&config, &self.logs, &self.cache, &self.data]
             .into_iter()
             .filter_map(|path| {
                 self.remove_owned(path)
@@ -149,6 +155,7 @@ mod tests {
         fs::create_dir_all(&paths.config).unwrap();
         fs::create_dir_all(&paths.logs).unwrap();
         fs::create_dir_all(paths.cache.parent().unwrap()).unwrap();
+        fs::write(paths.config.join("config.toml"), "").unwrap();
         fs::write(paths.config.join("secrets"), "test value").unwrap();
         fs::write(paths.logs.join("gram.log"), "log").unwrap();
         fs::create_dir_all(paths.data.join("run/server")).unwrap();
@@ -159,7 +166,12 @@ mod tests {
         fs::create_dir(&neighbor).unwrap();
 
         assert!(paths.remove().is_empty());
-        for path in [&paths.config, &paths.data, &paths.logs, &paths.cache] {
+        assert!(!paths.config.join("config.toml").exists());
+        assert_eq!(
+            paths.config.join("secrets").exists(),
+            cfg!(feature = "local-only")
+        );
+        for path in [&paths.data, &paths.logs, &paths.cache] {
             assert!(
                 fs::symlink_metadata(path).is_err(),
                 "{} survived reset",

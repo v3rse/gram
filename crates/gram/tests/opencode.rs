@@ -1,3 +1,4 @@
+#![cfg(not(feature = "local-only"))]
 mod common;
 
 use std::{fs, os::unix::fs::PermissionsExt, path::Path, time::Duration};

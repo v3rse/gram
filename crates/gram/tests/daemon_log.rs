@@ -8,14 +8,19 @@ use std::{
 };
 
 use futures::{FutureExt, StreamExt, channel::mpsc, stream};
-use gram::{config, daemon_log::DaemonLog, provider::ConfiguredRewriter};
+use gram::daemon_log::DaemonLog;
+#[cfg(not(feature = "local-only"))]
+use gram::{config, provider::ConfiguredRewriter};
 use gram_core::{
-    CaughtKey, Command, Core, Correction, CorrectionEngine, RewriteError, RewriteStream, Rewriter,
-    SurfaceError, SurfaceState, Tone, Trigger,
-    logline::{EventCode, Field, FieldKey, Flow, Level, parse_line},
+    CaughtKey, Command, Core, Correction, RewriteError, RewriteStream, Rewriter, SurfaceState,
+    Tone, Trigger,
+    logline::{EventCode, Field, FieldKey, Level, parse_line},
     platform::{FieldGeometry, ScreenRect},
     testing::{FakeClock, FakeCorrector, FakeField, FakePlatformAdapter},
 };
+#[cfg(not(feature = "local-only"))]
+use gram_core::{CorrectionEngine, SurfaceError, logline::Flow};
+#[cfg(not(feature = "local-only"))]
 use tokio::{io::AsyncWriteExt, time::timeout};
 
 mod common;
@@ -160,7 +165,11 @@ fn fix_review_rewrite_and_errors_keep_the_log_private_at_every_level() {
         assert!(!log.contains(private), "private value in daemon log");
     }
     assert!(log.contains(" app=fake-editor toolkit=fake-toolkit"));
-    assert!(log.contains("provider flow=rewrite kind=auth"));
+    assert!(log.contains(if cfg!(feature = "local-only") {
+        "inference flow=rewrite kind=auth"
+    } else {
+        "provider flow=rewrite kind=auth"
+    }));
 
     #[cfg(target_os = "linux")]
     {
@@ -174,6 +183,7 @@ fn fix_review_rewrite_and_errors_keep_the_log_private_at_every_level() {
     }
 }
 
+#[cfg(not(feature = "local-only"))]
 #[tokio::test]
 async fn configured_provider_auth_failure_keeps_the_request_and_key_out_of_the_log() {
     let state_home = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
@@ -246,6 +256,7 @@ async fn configured_provider_auth_failure_keeps_the_request_and_key_out_of_the_l
     assert!(!log.contains(KEY));
 }
 
+#[cfg(not(feature = "local-only"))]
 #[tokio::test]
 async fn dropping_a_prepared_provider_stream_does_not_log_started() {
     let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
@@ -280,6 +291,7 @@ async fn dropping_a_prepared_provider_stream_does_not_log_started() {
     assert!(!path.exists(), "an unpolled request was logged");
 }
 
+#[cfg(not(feature = "local-only"))]
 #[tokio::test]
 async fn validation_failure_does_not_log_provider_started() {
     let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();

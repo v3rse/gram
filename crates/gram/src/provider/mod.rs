@@ -4,18 +4,23 @@ use gram_core::{
 };
 use reqwest::{RequestBuilder, Response};
 
+#[cfg(not(feature = "local-only"))]
 mod anthropic;
+mod completion;
 mod configured;
-mod openai;
+#[cfg(not(feature = "local-only"))]
 mod opencode;
 
+#[cfg(not(feature = "local-only"))]
 pub use anthropic::Anthropic;
+#[cfg(not(feature = "local-only"))]
+pub use completion::ChatCompletion as OpenAiCompatible;
 pub use configured::ConfiguredRewriter;
-pub use openai::OpenAiCompatible;
 pub mod local;
+#[cfg(not(feature = "local-only"))]
 pub use opencode::OpenCode;
 
-pub(crate) use openai::secure_transport;
+pub(crate) use completion::secure_transport;
 
 struct ProviderStart {
     log: DiagnosticLog,
@@ -53,12 +58,12 @@ async fn send_completion(
     start: Option<ProviderStart>,
 ) -> Result<Response, RewriteError> {
     let (client, request) = request.build_split();
-    let request = request.map_err(openai::transport_error)?;
+    let request = request.map_err(completion::transport_error)?;
     if let Some(start) = start {
         start.record();
     }
     client
         .execute(request)
         .await
-        .map_err(openai::transport_error)
+        .map_err(completion::transport_error)
 }

@@ -361,6 +361,11 @@ fn report_surfaces_recent_backends_from_provider_events() {
         .into()),
     };
     let bundle = report.bundle();
+    if cfg!(feature = "local-only") {
+        assert!(!bundle.contains("provider"), "{bundle}");
+        assert!(!bundle.contains("opencode"), "{bundle}");
+        return;
+    }
     assert!(bundle.contains("recent backends:\n"), "{bundle}");
     assert!(
         bundle.contains("INFO provider flow=fix engine=local_llm provider=local result=started"),

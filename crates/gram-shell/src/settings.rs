@@ -71,6 +71,7 @@ pub enum RewriteChoice {
     OpenCode,
 }
 
+#[cfg(not(feature = "local-only"))]
 impl RewriteChoice {
     pub const ALL: [Self; 8] = [
         Self::Local,
@@ -236,29 +237,50 @@ impl SettingsInfo {
     /// The service Always-on sends text to after each pause, or `None` when checks stay on
     /// this machine. Anything that offers Always-on must name it.
     pub fn always_on_sends_to(&self) -> Option<&'static str> {
-        (self.config.correction_engine == CorrectionEngine::Provider
-            && self.rewrite.provider != RewriteChoice::Local)
-            .then(|| self.rewrite.provider.label())
+        #[cfg(feature = "local-only")]
+        {
+            None
+        }
+        #[cfg(not(feature = "local-only"))]
+        {
+            (self.config.correction_engine == CorrectionEngine::Provider
+                && self.rewrite.provider != RewriteChoice::Local)
+                .then(|| self.rewrite.provider.label())
+        }
     }
 
     /// The notice for a Correction engine that sends text off this machine. It and
     /// [`Self::rewrite_notice`] are the only wording of it: Advanced shows each next to its
     /// choice, and Writing shows both at the top.
     pub(crate) fn corrections_notice(&self) -> Option<String> {
-        self.always_on_sends_to().map(|service| {
+        #[cfg(feature = "local-only")]
+        {
+            None
+        }
+        #[cfg(not(feature = "local-only"))]
+        {
+            self.always_on_sends_to().map(|service| {
             format!("Corrections send text to {service}. With Quiet hints, gram also sends it each time you pause.")
         })
+        }
     }
 
     /// The notice for a Rewrite Provider that is not on this machine.
     pub(crate) fn rewrite_notice(&self) -> Option<String> {
-        let provider = self.rewrite.provider;
-        (provider != RewriteChoice::Local).then(|| {
-            format!(
-                "Rewrite sends the text you rewrite to {}.",
-                provider.label()
-            )
-        })
+        #[cfg(feature = "local-only")]
+        {
+            None
+        }
+        #[cfg(not(feature = "local-only"))]
+        {
+            let provider = self.rewrite.provider;
+            (provider != RewriteChoice::Local).then(|| {
+                format!(
+                    "Rewrite sends the text you rewrite to {}.",
+                    provider.label()
+                )
+            })
+        }
     }
 }
 
@@ -604,8 +626,11 @@ pub(crate) struct Model {
     pub(crate) dictionary_input: TextEdit,
     pub(crate) app_input: TextEdit,
     pub(crate) practice: TextEdit,
+    #[cfg(not(feature = "local-only"))]
     pub(crate) key_input: TextEdit,
+    #[cfg(not(feature = "local-only"))]
     pub(crate) endpoint_input: TextEdit,
+    #[cfg(not(feature = "local-only"))]
     pub(crate) model_input: TextEdit,
     pub(crate) idle_input: TextEdit,
     writing_practice: writing::Practice,
@@ -616,6 +641,7 @@ pub(crate) struct Model {
     /// The open-window list is showing in Privacy & Apps.
     pub(crate) picking: bool,
     /// Waiting for explicit user confirmation to save an API key in the plaintext file fallback.
+    #[cfg(not(feature = "local-only"))]
     pub(crate) confirm_file_key: bool,
     /// Setup step IDs whose "Technical details" block is currently expanded.
     pub(crate) expanded_details: HashSet<String>,
@@ -653,8 +679,11 @@ impl Model {
             dictionary_input: TextEdit::new(""),
             app_input: TextEdit::new(""),
             practice: TextEdit::new(&practice_text),
+            #[cfg(not(feature = "local-only"))]
             key_input: TextEdit::new(""),
+            #[cfg(not(feature = "local-only"))]
             endpoint_input: TextEdit::new(""),
+            #[cfg(not(feature = "local-only"))]
             model_input: TextEdit::new(""),
             idle_input: TextEdit::new(""),
             writing_practice: writing::Practice::default(),
@@ -662,6 +691,7 @@ impl Model {
             search_destination: None,
             list_error: None,
             picking: false,
+            #[cfg(not(feature = "local-only"))]
             confirm_file_key: false,
             expanded_details: HashSet::new(),
             attempted_fix: HashSet::new(),
@@ -680,7 +710,10 @@ impl Model {
         self.search_destination = None;
         self.list_error = None;
         self.picking = false;
-        self.confirm_file_key = false;
+        #[cfg(not(feature = "local-only"))]
+        {
+            self.confirm_file_key = false;
+        }
         self.recording = None;
     }
 
@@ -1108,6 +1141,7 @@ impl Model {
         }
     }
 
+    #[cfg(not(feature = "local-only"))]
     pub(crate) fn choose_provider(&mut self, provider: RewriteChoice) {
         self.list_error = None;
         self.confirm_file_key = false;
@@ -1116,6 +1150,7 @@ impl Model {
         self.change(SettingsChange::RewriteProvider(provider));
     }
 
+    #[cfg(not(feature = "local-only"))]
     pub(crate) fn save_endpoint(&mut self) {
         self.list_error = None;
         let endpoint = self.endpoint_input.text.clone();
@@ -1124,6 +1159,7 @@ impl Model {
         }
     }
 
+    #[cfg(not(feature = "local-only"))]
     pub(crate) fn save_model_name(&mut self) {
         self.list_error = None;
         let model = self.model_input.text.clone();
@@ -1132,16 +1168,19 @@ impl Model {
         }
     }
 
+    #[cfg(not(feature = "local-only"))]
     pub(crate) fn save_api_key(&mut self) {
         self.save_api_key_with_consent(false);
     }
 
+    #[cfg(not(feature = "local-only"))]
     pub(crate) fn confirm_api_key_file(&mut self) {
         if self.confirm_file_key {
             self.save_api_key_with_consent(true);
         }
     }
 
+    #[cfg(not(feature = "local-only"))]
     fn save_api_key_with_consent(&mut self, allow_file: bool) {
         self.list_error = None;
         let key = self.key_input.text.trim().to_owned();
@@ -1166,6 +1205,7 @@ impl Model {
         }
     }
 
+    #[cfg(not(feature = "local-only"))]
     pub(crate) fn cancel_file_key(&mut self) {
         self.confirm_file_key = false;
     }
@@ -1905,7 +1945,10 @@ pub(super) mod tests {
         model.on_change = Some(Arc::new(|_| Ok(SettingsSave::AwaitingReload)));
 
         assert!(model.change(SettingsChange::RewriteProvider(RewriteChoice::Local)));
-        assert_eq!(model.info.always_on_sends_to(), Some("OpenAI"));
+        assert_eq!(
+            model.info.always_on_sends_to(),
+            (!cfg!(feature = "local-only")).then_some("OpenAI")
+        );
     }
 
     pub(super) fn model(error: Option<&str>) -> Model {
@@ -1956,8 +1999,11 @@ pub(super) mod tests {
             dictionary_input: TextEdit::new(""),
             app_input: TextEdit::new(""),
             practice: TextEdit::new(gram_core::PRACTICE_TEXT),
+            #[cfg(not(feature = "local-only"))]
             key_input: TextEdit::new(""),
+            #[cfg(not(feature = "local-only"))]
             endpoint_input: TextEdit::new(""),
+            #[cfg(not(feature = "local-only"))]
             model_input: TextEdit::new(""),
             idle_input: TextEdit::new(""),
             writing_practice: writing::Practice::default(),
@@ -1965,6 +2011,7 @@ pub(super) mod tests {
             search_destination: None,
             list_error: None,
             picking: false,
+            #[cfg(not(feature = "local-only"))]
             confirm_file_key: false,
             expanded_details: HashSet::new(),
             attempted_fix: HashSet::new(),
@@ -2397,7 +2444,10 @@ pub(super) mod tests {
         state.info.rewrite.provider = RewriteChoice::OpenAi;
         state.info.rewrite.endpoint = "https://fixtureendpoint.invalid".into();
         state.info.rewrite.model = "fixturemodelname".into();
-        state.key_input = TextEdit::new("fixturekeyvalue");
+        #[cfg(not(feature = "local-only"))]
+        {
+            state.key_input = TextEdit::new("fixturekeyvalue");
+        }
         state.info.keys[0].label = Some("fixturechord".into());
         state.on_change = Some(Arc::new(|_| panic!("search must not save settings")));
         let mut rt = Runtime::new(state, view, MIN_SIZE, Env::new(false, 1.0));
@@ -2408,7 +2458,10 @@ pub(super) mod tests {
             (Page::Dictionary, "words gram treats", "dictionary"),
             (Page::Privacy, "blocklist", "blocklist"),
             (Page::Help, "diagnostic report", "report"),
+            #[cfg(not(feature = "local-only"))]
             (Page::Advanced, "credential", "api-key"),
+            #[cfg(feature = "local-only")]
+            (Page::Advanced, "grammar", "correction-engine"),
         ] {
             rt.update(|model, _| model.search_input = TextEdit::new(query));
             rt.frame(0.0);
@@ -2457,7 +2510,10 @@ pub(super) mod tests {
         if remote {
             info.info.rewrite.provider = RewriteChoice::OpenAi;
             info.info.rewrite.keyring_available = false;
-            info.confirm_file_key = true;
+            #[cfg(not(feature = "local-only"))]
+            {
+                info.confirm_file_key = true;
+            }
             info.info.config.correction_engine = CorrectionEngine::Provider;
         } else {
             info.info.config.correction_engine = CorrectionEngine::LocalLlm;
@@ -2527,6 +2583,43 @@ pub(super) mod tests {
         assert!(x + w <= MIN_SIZE.0 - CONTENT_PADDING + 0.5, "{x} + {w}");
     }
 
+    #[cfg(feature = "local-only")]
+    #[test]
+    fn tester_settings_offer_only_fast_and_the_local_model() {
+        let mut info = model(None);
+        info.page = Page::Advanced;
+        let mut rt = runtime(info);
+        for key in [
+            "correction-engine-fast",
+            "correction-engine-local_llm",
+            "download-model",
+            "idle-current",
+        ] {
+            assert!(rt.find(key).is_some(), "{key}");
+        }
+        for key in [
+            "correction-engine-provider",
+            "providers",
+            "provider-openai",
+            "api-key-field",
+            "model-current",
+            "endpoint-current",
+        ] {
+            assert!(rt.find(key).is_none(), "{key}");
+        }
+        click(&mut rt, "correction-engine-local_llm");
+        assert_eq!(
+            rt.state.info.config.correction_engine,
+            CorrectionEngine::LocalLlm
+        );
+        assert!(rt.find("download-model").is_some());
+        for query in ["remote", "credential", "endpoint", "opencode"] {
+            rt.update(|model, _| model.search_input = TextEdit::new(query));
+            rt.frame(0.0);
+            assert!(rt.find("settings-search-empty").is_some(), "{query}");
+        }
+    }
+
     #[test]
     fn advanced_offers_one_download_for_the_local_model() {
         let mut info = model(None);
@@ -2538,6 +2631,7 @@ pub(super) mod tests {
         assert!(rt.find("general-download-model").is_none());
     }
 
+    #[cfg(not(feature = "local-only"))]
     #[test]
     fn a_long_endpoint_and_model_name_stay_inside_the_smallest_window() {
         let mut info = model(None);
@@ -3834,6 +3928,7 @@ pub(super) mod tests {
             .join("\n")
     }
 
+    #[cfg(not(feature = "local-only"))]
     #[test]
     fn the_rewrite_page_stores_a_key_outside_the_settings_and_names_the_keyring() {
         let mut info = model(None);
@@ -3862,6 +3957,7 @@ pub(super) mod tests {
         assert!(!text.contains("sk-typed-key"));
     }
 
+    #[cfg(not(feature = "local-only"))]
     #[test]
     fn the_api_key_field_hides_the_key_on_screen_and_in_the_accessibility_tree() {
         let mut rt = runtime(model(None));
@@ -3881,6 +3977,7 @@ pub(super) mod tests {
         );
     }
 
+    #[cfg(not(feature = "local-only"))]
     #[test]
     fn opencode_says_its_default_model_is_optional() {
         let mut info = model(None);
@@ -3906,6 +4003,7 @@ pub(super) mod tests {
         assert!(!text.contains("No model name yet"));
     }
 
+    #[cfg(not(feature = "local-only"))]
     #[test]
     fn choosing_another_provider_clears_a_key_typed_for_the_previous_one() {
         let (model, saved) = recording(model(None));
@@ -3925,6 +4023,7 @@ pub(super) mod tests {
         )));
     }
 
+    #[cfg(not(feature = "local-only"))]
     #[test]
     fn a_failed_key_save_keeps_the_key_in_the_field() {
         let mut model = model(None);
@@ -3981,6 +4080,7 @@ pub(super) mod tests {
         );
     }
 
+    #[cfg(not(feature = "local-only"))]
     #[test]
     fn an_environment_key_is_read_only_on_the_rewrite_page() {
         let mut info = model(None);
@@ -4032,6 +4132,7 @@ pub(super) mod tests {
         assert_eq!(rt.state.info.rewrite.idle_minutes, 2);
     }
 
+    #[cfg(not(feature = "local-only"))]
     #[test]
     fn a_missing_keyring_asks_consent_before_storing_the_key_in_the_file() {
         let mut info = model(None);
@@ -4072,6 +4173,7 @@ pub(super) mod tests {
         assert!(rt.state.key_input.text.is_empty());
     }
 
+    #[cfg(not(feature = "local-only"))]
     #[test]
     fn correction_engine_picker_updates_setting_and_status_description() {
         let mut info = model(None);
@@ -4138,6 +4240,7 @@ pub(super) mod tests {
         );
     }
 
+    #[cfg(not(feature = "local-only"))]
     #[test]
     fn a_remote_provider_is_named_next_to_its_choice_and_on_writing() {
         const CORRECTIONS: &str = "Corrections send text to OpenAI. With Quiet hints, gram also sends it each time you pause.";
@@ -4968,7 +5071,10 @@ pub(super) mod tests {
             click(&mut rt, "onboarding-continue");
             assert_eq!(focused(&rt).key.as_deref(), Some("onboarding-quiet"));
             assert!(rt.find("assistance-hint").is_some());
-            assert!(page_text(&rt).contains("Corrections send text to OpenAI."));
+            assert_eq!(
+                page_text(&rt).contains("Corrections send text to OpenAI."),
+                !cfg!(feature = "local-only")
+            );
             click(&mut rt, "onboarding-asked");
             assert!(rt.find("assistance-waiting").is_some());
             assert!(rt.state.info.config.always_on);

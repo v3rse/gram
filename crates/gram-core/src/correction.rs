@@ -65,7 +65,13 @@ impl CorrectionEngine {
         match self {
             Self::Fast => "Fast",
             Self::LocalLlm => "Local LLM",
-            Self::Provider => "Rewrite provider",
+            Self::Provider => {
+                if cfg!(feature = "local-only") {
+                    "Local AI model"
+                } else {
+                    "Rewrite provider"
+                }
+            }
             #[cfg(feature = "hex-spike")]
             Self::Hex => "Hex spike",
         }

@@ -784,6 +784,41 @@ fn install_explains_when_systemd_has_no_user_bus() {
 }
 
 #[test]
+fn packaging_checks_the_real_executable_and_rejects_a_false_marker() {
+    let check = |path: &Path| {
+        Command::new("sh")
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/check-local-only.sh"))
+            .arg(path)
+            .env("GRAM_LOCAL_ONLY", "1")
+            .output()
+            .unwrap()
+    };
+    let actual = check(Path::new(env!("CARGO_BIN_EXE_gram")));
+    assert_eq!(
+        actual.status.success(),
+        cfg!(feature = "local-only"),
+        "{}",
+        output_text(&actual)
+    );
+    let dir = scratch("fake-marker");
+    for leaked in [
+        "api.openai.com",
+        "OpenAiCompatible",
+        "GRAM_ANTHROPIC_API_KEY",
+    ] {
+        let fake = dir.join(leaked);
+        exe(&fake, &format!("#!/bin/sh\necho local-only\n# {leaked}\n"));
+        let rejected = check(&fake);
+        assert!(!rejected.status.success());
+        assert!(
+            output_text(&rejected).contains("External inference"),
+            "{}",
+            output_text(&rejected)
+        );
+    }
+}
+
+#[test]
 fn release_build_rejects_weights_that_are_not_the_pinned_proofbird_model() {
     let dir = scratch("bad-weights");
     let weights = dir.join("model.per-tensor.onnx");
@@ -926,7 +961,10 @@ fn release_build_packs_the_bundle_and_its_sha256() {
 
 fn release(dir: &Path, weights: &Path, fixture: bool) -> std::process::Output {
     let binary = dir.join("gram");
-    exe(&binary, "#!/bin/sh\nexit 0\n");
+    exe(
+        &binary,
+        "#!/bin/sh\nif [ \"$1\" = build-info ]; then echo local-only; fi\n",
+    );
     let addon = dir.join("libgramaddon.so");
     fs::write(&addon, b"addon").unwrap();
     let runtime = dir.join("libonnxruntime.so.1.32.0");

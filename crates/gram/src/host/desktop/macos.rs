@@ -34,9 +34,9 @@ pub struct Desktop {
 
 impl Desktop {
     pub async fn connect() -> Result<Self, &'static str> {
-        let platform = Platform::connect()
-            .map_err(|_| "Operation unavailable here")?
-            .with_secrets_file(super::super::paths::secrets_path());
+        let platform = Platform::connect().map_err(|_| "Operation unavailable here")?;
+        #[cfg(not(feature = "local-only"))]
+        let platform = platform.with_secrets_file(super::super::paths::secrets_path());
         Ok(Self {
             platform: Arc::new(platform),
             control: Mutex::new(None),
@@ -107,10 +107,12 @@ pub fn lock_daemon() -> Result<Option<std::fs::File>, String> {
 }
 
 fn daemon_program() -> Option<PathBuf> {
-    std::env::var_os("GRAM_DAEMON")
-        .map(PathBuf::from)
-        .filter(|path| !path.as_os_str().is_empty())
-        .or_else(|| std::env::current_exe().ok())
+    match std::env::var_os("GRAM_DAEMON").filter(|path| !path.is_empty()) {
+        // The development override could launch an all-provider daemon.
+        Some(_) if cfg!(feature = "local-only") => None,
+        Some(path) => Some(path.into()),
+        None => std::env::current_exe().ok(),
+    }
 }
 
 pub(super) fn spawn_daemon_program(program: &Path) -> bool {
@@ -232,6 +234,10 @@ async fn launch_bundle(argument: Option<&str>) -> bool {
     let argument = argument.map(str::to_owned);
     tokio::task::spawn_blocking(move || {
         let mut launch = std::process::Command::new("/usr/bin/open");
+        if cfg!(feature = "local-only") {
+            // Do not let Launch Services reactivate an older copy of gram.
+            launch.arg("-n");
+        }
         launch.arg(bundle);
         if let Some(argument) = argument {
             launch.args(["--args", &argument]);

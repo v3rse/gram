@@ -4,6 +4,8 @@
 use gram_core::{Config, CorrectionEngine, Pause};
 use rune::{Color, El, col, el, row, text};
 
+const LOCAL_ONLY: bool = cfg!(feature = "local-only");
+
 use super::{
     DESCRIPTION, ITEM_TITLE, LocalDownloadState, Model, Palette, RewriteChoice, SettingsChange, UI,
     button, format_download_progress, hotkeys, local_download_banner, pages, rewrite, setting_row,
@@ -122,6 +124,7 @@ const SECTIONS: [Section; 7] = [
         title: "Writing",
         description: "How much gram helps while you write.",
         entries: &[
+            #[cfg(not(feature = "local-only"))]
             entry(
                 "provider-notice",
                 "Text sent to a Provider",
@@ -162,8 +165,16 @@ const SECTIONS: [Section; 7] = [
             entry(
                 "rewrite-where",
                 "Where Rewrites run",
-                "See whether Rewrites run here or through a Provider.",
-                "local remote online offline",
+                if LOCAL_ONLY {
+                    "Rewrites run on this computer."
+                } else {
+                    "See whether Rewrites run here or through a Provider."
+                },
+                if LOCAL_ONLY {
+                    "local offline"
+                } else {
+                    "local remote online offline"
+                },
                 rewrite_where,
             ),
             entry(
@@ -276,15 +287,20 @@ const SECTIONS: [Section; 7] = [
     Section {
         id: "advanced",
         title: "Advanced",
-        description: "Correction engine, Providers, models and the settings file.",
+        description: if LOCAL_ONLY {
+            "Correction engine, local model and the settings file."
+        } else {
+            "Correction engine, Providers, models and the settings file."
+        },
         entries: &[
             entry(
                 "correction-engine",
                 "Correction engine",
                 "Choose how gram checks grammar and spelling.",
-                "fast local ai offline provider",
+                "fast local ai offline",
                 correction_engine,
             ),
+            #[cfg(not(feature = "local-only"))]
             entry(
                 "rewrite-provider",
                 "Rewrite provider",
@@ -292,6 +308,7 @@ const SECTIONS: [Section; 7] = [
                 "local remote service llm ai",
                 provider,
             ),
+            #[cfg(not(feature = "local-only"))]
             entry(
                 "endpoint",
                 "Endpoint",
@@ -300,6 +317,7 @@ const SECTIONS: [Section; 7] = [
                 endpoint,
             )
             .when(|m| m.info.rewrite.provider.uses_endpoint()),
+            #[cfg(not(feature = "local-only"))]
             entry(
                 "model",
                 "Model",
@@ -308,6 +326,7 @@ const SECTIONS: [Section; 7] = [
                 model_name,
             )
             .when(|m| m.info.rewrite.provider != RewriteChoice::Local),
+            #[cfg(not(feature = "local-only"))]
             entry(
                 "api-key",
                 "API key",
@@ -316,6 +335,7 @@ const SECTIONS: [Section; 7] = [
                 api_key,
             )
             .when(|m| m.info.rewrite.provider.uses_key()),
+            #[cfg(not(feature = "local-only"))]
             entry(
                 "opencode",
                 "OpenCode",
@@ -489,6 +509,7 @@ fn shortcuts(title: &'static str, model: &Model, p: Palette) -> Option<El> {
     )
 }
 
+#[cfg(not(feature = "local-only"))]
 fn writing_notice(_: &'static str, model: &Model, p: Palette) -> Option<El> {
     let info = &model.info;
     let mut lines = [info.corrections_notice(), info.rewrite_notice()]
@@ -614,7 +635,10 @@ fn rewrite_where(title: &'static str, model: &Model, p: Palette) -> Option<El> {
             }
             _ => "On this computer. The local model is not downloaded yet.".to_owned(),
         },
+        #[cfg(not(feature = "local-only"))]
         provider => format!("Rewrite provider: {}.", provider.label()),
+        #[cfg(feature = "local-only")]
+        _ => "On this computer.".to_owned(),
     };
     let row = setting_row(
         p,
@@ -624,7 +648,11 @@ fn rewrite_where(title: &'static str, model: &Model, p: Palette) -> Option<El> {
         button(
             p,
             "change-provider".into(),
-            "Change in Advanced",
+            if LOCAL_ONLY {
+                "Local model in Advanced"
+            } else {
+                "Change in Advanced"
+            },
             |model, _| {
                 model.go_to(Page::Advanced);
             },
@@ -781,7 +809,10 @@ fn correction_engine(title: &'static str, model: &Model, p: Palette) -> Option<E
     let name = |engine: CorrectionEngine| match engine {
         CorrectionEngine::Fast => "Fast, works offline",
         CorrectionEngine::LocalLlm => "Local AI model, works offline, slower",
+        #[cfg(not(feature = "local-only"))]
         CorrectionEngine::Provider => "Rewrite provider",
+        #[cfg(feature = "local-only")]
+        CorrectionEngine::Provider => "Local AI model",
         #[cfg(feature = "hex-spike")]
         CorrectionEngine::Hex => engine.label(),
     };
@@ -796,9 +827,13 @@ fn correction_engine(title: &'static str, model: &Model, p: Palette) -> Option<E
                 format_download_progress(*done, *total)
             }
             LocalDownloadState::Failed(message) => format!("Download failed: {message}"),
+            LocalDownloadState::Idle if LOCAL_ONLY => "Download Qwen3.5-0.8B under Local model to use it.".to_owned(),
             LocalDownloadState::Idle => "Qwen3.5-0.8B is not downloaded yet.".to_owned(),
         },
-        CorrectionEngine::Provider => format!(
+#[cfg(feature = "local-only")]
+CorrectionEngine::Provider => String::new(),
+#[cfg(not(feature = "local-only"))]
+CorrectionEngine::Provider => format!(
             "Uses the Rewrite provider below ({}). gram checks its answer and applies only small corrections.",
             info.rewrite.provider.label()
         ),
@@ -816,18 +851,23 @@ fn correction_engine(title: &'static str, model: &Model, p: Palette) -> Option<E
                 .role("radiogroup")
                 .label(title)
                 .gap(8.0)
-                .children(CorrectionEngine::ALL.map(|engine| {
-                    choice(
-                        p,
-                        format!("correction-engine-{}", engine.id()),
-                        name(engine),
-                        &description(engine),
-                        engine == selected,
-                        move |model: &mut Model, _| {
-                            model.change(SettingsChange::CorrectionEngine(engine));
-                        },
-                    )
-                })),
+                .children(
+                    CorrectionEngine::ALL
+                        .into_iter()
+                        .filter(|engine| !LOCAL_ONLY || *engine != CorrectionEngine::Provider)
+                        .map(|engine| {
+                            choice(
+                                p,
+                                format!("correction-engine-{}", engine.id()),
+                                name(engine),
+                                &description(engine),
+                                engine == selected,
+                                move |model: &mut Model, _| {
+                                    model.change(SettingsChange::CorrectionEngine(engine));
+                                },
+                            )
+                        }),
+                ),
         );
     // With the Local Rewrite provider, the Local model row below downloads the same model.
     if selected == CorrectionEngine::LocalLlm
@@ -842,6 +882,7 @@ fn correction_engine(title: &'static str, model: &Model, p: Palette) -> Option<E
     Some(section)
 }
 
+#[cfg(not(feature = "local-only"))]
 fn provider(title: &'static str, model: &Model, p: Palette) -> Option<El> {
     let notice = model
         .info
@@ -856,18 +897,22 @@ fn provider(title: &'static str, model: &Model, p: Palette) -> Option<El> {
     )
 }
 
+#[cfg(not(feature = "local-only"))]
 fn endpoint(title: &'static str, model: &Model, p: Palette) -> Option<El> {
     Some(rewrite::endpoint(model, p, title))
 }
 
+#[cfg(not(feature = "local-only"))]
 fn model_name(title: &'static str, model: &Model, p: Palette) -> Option<El> {
     Some(rewrite::model_name(model, p, title))
 }
 
+#[cfg(not(feature = "local-only"))]
 fn api_key(title: &'static str, model: &Model, p: Palette) -> Option<El> {
     Some(rewrite::api_key(model, p, title))
 }
 
+#[cfg(not(feature = "local-only"))]
 fn opencode(_: &'static str, _: &Model, p: Palette) -> Option<El> {
     Some(rewrite::opencode(p))
 }

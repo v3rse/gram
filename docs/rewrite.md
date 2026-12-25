@@ -1,4 +1,14 @@
-# Rewrite with a Provider
+# Rewrite
+
+The v0.2.0 tester runs [the local model](#local-provider) on your computer.
+To install the model, choose Download model in Settings → Advanced → Local model or accept the first Rewrite offer.
+Without the files, model requests stop. Fast still works with its own Correction assets.
+The tester contains no external clients, including clients for Ollama, llama.cpp endpoints and OpenCode on this computer.
+It leaves saved keys alone and ignores provider key variables. Update checks and requested downloads still use the network.
+
+## Development builds with all providers
+
+Use `cargo build --locked -p gram --no-default-features` for the following settings.
 
 With no `[rewrite]` settings, Rewrite uses the **local** Provider: Qwen3.5-0.8B on a
 `llama-server` that gram runs on your machine. See [Local Provider](#local-provider). To use
@@ -136,8 +146,8 @@ seconds to decide. After that the keys go back to the app, even if the daemon ha
 **First Rewrite.** If the model is missing, the card shows the model name and
 download size. Click **Download** or **Cancel** when the card shows buttons.
 If the field supports key capture, press Enter to download or Esc to cancel.
-The card accepts consent after it appears on screen. To use another Provider,
-choose it in Settings → Advanced.
+The card accepts consent after it appears on screen. In a build with all providers,
+you can choose another Provider in Settings → Advanced.
 
 **Download.** `crates/gram/src/provider/local/assets.rs` resolves runtime pins per target triple.
 On `x86_64-unknown-linux-gnu`, gram fetches two files over HTTPS: the pinned Qwen3.5-0.8B Q4_K_M GGUF (532,517,120

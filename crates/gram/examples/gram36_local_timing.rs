@@ -1,14 +1,14 @@
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(feature = "local-only")))]
 use std::time::{Duration, Instant};
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(feature = "local-only")))]
 use futures::StreamExt;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(feature = "local-only")))]
 use gram::provider::OpenAiCompatible;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(feature = "local-only")))]
 use gram_core::{Rewriter, Tone};
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(feature = "local-only")))]
 #[tokio::main]
 async fn main() {
     let endpoint = std::env::args().nth(1).unwrap();
@@ -59,4 +59,9 @@ async fn main() {
 #[cfg(target_os = "macos")]
 fn main() -> Result<(), &'static str> {
     Err("This example uses the Linux host.")
+}
+
+#[cfg(all(target_os = "linux", feature = "local-only"))]
+fn main() -> Result<(), &'static str> {
+    Err("This development example needs --no-default-features.")
 }

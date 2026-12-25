@@ -45,7 +45,7 @@ const DEFAULT_SEED: u64 = 220;
 const DEFAULT_DEADLINE_SECS: u64 = 30;
 /// The shared Rewrite instructions live in this file, so its hash pins the prompts.
 #[cfg(target_os = "linux")]
-const PROMPT_SOURCE: &[u8] = include_bytes!("../../src/provider/openai.rs");
+const PROMPT_SOURCE: &[u8] = include_bytes!("../../src/provider/completion.rs");
 
 struct Args {
     values: HashMap<String, String>,

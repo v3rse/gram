@@ -16,7 +16,7 @@ pub use assets::{Asset, LocalAssets};
 pub use download::DownloadSnapshot;
 pub use server::{Launch, Lease, ProcessLauncher, Running, Supervisor};
 
-use super::{ProviderStart, openai::OpenAiCompatible};
+use super::{ProviderStart, completion::ChatCompletion};
 
 /// How long the server may sit unused before it is stopped.
 pub const DEFAULT_IDLE: Duration = Duration::from_secs(15 * 60);
@@ -143,7 +143,7 @@ impl<C: Clock + Clone + Send + Sync + 'static> LocalProvider<C> {
         text: String,
         tone: Tone,
     ) -> RewriteStream<'static> {
-        self.complete(idle, text, super::openai::instructions(tone))
+        self.complete(idle, text, super::completion::instructions(tone))
     }
 
     /// Run a greedy completion against the local `llama-server` with custom system instructions.
@@ -170,13 +170,7 @@ impl<C: Clock + Clone + Send + Sync + 'static> LocalProvider<C> {
         let provider = self.clone_handles();
         stream::once(async move {
             let lease = provider.start(idle).await?;
-            let request = OpenAiCompatible::with_client(
-                lease.client().clone(),
-                "http://localhost/v1",
-                MODEL,
-                None,
-            )?
-            .greedy();
+            let request = ChatCompletion::local(lease.client().clone(), MODEL);
             let lease = Arc::new(lease);
             // A server that dies mid-answer ends the stream early. Say so, not "bad output".
             Ok(request

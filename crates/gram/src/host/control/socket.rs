@@ -21,6 +21,13 @@ use tokio::{
 
 use super::{ControlError, ControlHandler, FIX_REPLY_TIMEOUT, REPLY_TIMEOUT};
 
+// Keep the socket and lock shared across upgrades, but an older daemon must
+// reject tester requests before it reads any text or opens Settings.
+const PREFIX: &str = if cfg!(feature = "local-only") {
+    "local:"
+} else {
+    ""
+};
 const SOCKET_NAME: &str = "control.sock";
 const LOCK_NAME: &str = "control.lock";
 /// The size of `sun_path` on macOS, with the final NUL byte.
@@ -113,7 +120,10 @@ async fn answer(mut stream: UnixStream, handler: Arc<impl ControlHandler>) {
         return;
     }
     let done = |done| (done, String::new());
-    let reply = match request.strip_suffix('\n') {
+    let reply = match request
+        .strip_suffix('\n')
+        .and_then(|line| line.strip_prefix(PREFIX))
+    {
         Some("fix") => handler.fix().await,
         Some("review") => done(handler.review().await),
         Some("rewrite") => done(handler.rewrite().await),
@@ -158,7 +168,9 @@ impl Client {
     async fn call(&self, command: &str) -> Result<(bool, String), ControlError> {
         let mut stream = self.connect().await?;
         let exchange = async {
-            stream.write_all(format!("{command}\n").as_bytes()).await?;
+            stream
+                .write_all(format!("{PREFIX}{command}\n").as_bytes())
+                .await?;
             let mut reply = Vec::new();
             stream.take(MAX_REPLY).read_to_end(&mut reply).await?;
             io::Result::Ok(reply)
@@ -333,7 +345,14 @@ mod tests {
                 .read_line(&mut request)
                 .await
                 .unwrap();
-            assert_eq!(request, "fix\n");
+            assert_eq!(
+                request,
+                if cfg!(feature = "local-only") {
+                    "local:fix\n"
+                } else {
+                    "fix\n"
+                }
+            );
             tokio::time::pause();
             tokio::time::advance(Duration::from_secs(7)).await;
             tokio::time::resume();

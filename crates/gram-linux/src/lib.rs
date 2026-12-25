@@ -10,7 +10,10 @@ mod events;
 mod geometry;
 mod hotkeys;
 mod hyprland;
+#[cfg(not(feature = "local-only"))]
 mod secrets;
+#[cfg(not(feature = "local-only"))]
+use secrets::HostSecrets;
 mod setup;
 mod update;
 mod write;
@@ -56,7 +59,6 @@ use crate::{
     chromium::{CommitField, CommitRequest, Delivery, FieldPosition, Route},
     events::FocusTracker,
     hyprland::{Hyprland, Window},
-    secrets::HostSecrets,
     write::{GuardedField, TextOffsets},
 };
 
@@ -154,6 +156,7 @@ pub struct LinuxPlatform {
     hyprland: Hyprland,
     atspi: Atspi,
     addon: Addon,
+    #[cfg(not(feature = "local-only"))]
     secrets: HostSecrets,
     target: Mutex<Option<Arc<Target>>>,
     write: Mutex<()>,
@@ -174,6 +177,7 @@ impl LinuxPlatform {
             hyprland: Hyprland::from_env()?,
             atspi: Atspi::connect(session).await?,
             addon: Addon::connect(session).await?,
+            #[cfg(not(feature = "local-only"))]
             secrets: HostSecrets::for_session(session.clone()),
             target: Mutex::new(None),
             write: Mutex::new(()),
@@ -509,15 +513,38 @@ impl PlatformAdapter for LinuxPlatform {
     }
 
     async fn keyring_status(&self) -> PlatformResult<KeyringStatus> {
-        self.secrets.status().await
+        #[cfg(not(feature = "local-only"))]
+        {
+            self.secrets.status().await
+        }
+        #[cfg(feature = "local-only")]
+        {
+            Err(PlatformError::Unsupported)
+        }
     }
 
     async fn store_secret(&self, store: SecretStore, id: &str, value: &str) -> PlatformResult<()> {
-        self.secrets.store(store, id, value).await
+        #[cfg(not(feature = "local-only"))]
+        {
+            self.secrets.store(store, id, value).await
+        }
+        #[cfg(feature = "local-only")]
+        {
+            let _ = (store, id, value);
+            Err(PlatformError::Unsupported)
+        }
     }
 
     async fn read_secret(&self, store: SecretStore, id: &str) -> PlatformResult<Option<String>> {
-        self.secrets.read(store, id).await
+        #[cfg(not(feature = "local-only"))]
+        {
+            self.secrets.read(store, id).await
+        }
+        #[cfg(feature = "local-only")]
+        {
+            let _ = (store, id);
+            Err(PlatformError::Unsupported)
+        }
     }
 
     async fn autostart_enabled(&self) -> PlatformResult<bool> {

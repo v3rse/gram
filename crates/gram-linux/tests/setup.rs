@@ -940,7 +940,7 @@ async fn purge_removes_settings_the_secrets_file_and_models() {
         .await
         .unwrap();
     assert!(!settings.exists());
-    assert!(!secrets.exists());
+    assert_eq!(secrets.exists(), cfg!(feature = "local-only"));
     assert!(!model.exists());
     assert!(!correction.exists());
     purge_kept_data(&home.config, &home.data, None, &mut |_| true)

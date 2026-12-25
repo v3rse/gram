@@ -151,7 +151,9 @@ else
     skip_case check-settings 'wlrctl not installed (yay -S wlrctl)'
 fi
 
-if command -v wlrctl >/dev/null 2>&1 && command -v gnome-keyring-daemon >/dev/null 2>&1 && [[ -x /usr/lib/gcr-prompter ]]; then
+if [[ $("$gram_bin" build-info) == local-only ]]; then
+    skip_case check-keyring 'The tester has no credential store'
+elif command -v wlrctl >/dev/null 2>&1 && command -v gnome-keyring-daemon >/dev/null 2>&1 && [[ -x /usr/lib/gcr-prompter ]]; then
     run_case check-keyring scripts/check-keyring.sh "$gram_bin"
 else
     skip_case check-keyring 'wlrctl, gnome-keyring-daemon, or /usr/lib/gcr-prompter missing'

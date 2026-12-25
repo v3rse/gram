@@ -408,6 +408,7 @@ pub(crate) const APP_ID_MULTILINE: &str = if cfg!(target_os = "macos") {
     "An app class is one line of text."
 };
 
+#[cfg(not(feature = "local-only"))]
 pub(crate) const NO_SECRET_STORE_PROMPT: &str = if cfg!(target_os = "macos") {
     "No system Keychain is available. Save this key in a file only you can read?"
 } else {

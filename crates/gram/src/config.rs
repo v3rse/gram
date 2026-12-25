@@ -227,13 +227,23 @@ pub fn parse_snapshot_with(
     if let Some(corrections) = file.corrections
         && let Some(engine) = corrections.engine
     {
+        // Effective settings only. A single-key save edits the original TOML,
+        // so switching builds restores the user's provider and engine together.
         config.correction_engine = CorrectionEngine::parse(&engine).ok_or_else(|| {
             #[cfg(feature = "hex-spike")]
             let choices = "fast, local_llm, provider or hex";
             #[cfg(not(feature = "hex-spike"))]
             let choices = "fast, local_llm or provider";
+            let choices = if cfg!(feature = "local-only") {
+                "fast or local_llm"
+            } else {
+                choices
+            };
             ConfigError(format!("corrections.engine must be {choices}"))
         })?;
+        if cfg!(feature = "local-only") && config.correction_engine == CorrectionEngine::Provider {
+            config.correction_engine = CorrectionEngine::LocalLlm;
+        }
     }
     if let Some(hotkeys) = file.hotkeys {
         config.hotkeys = hotkeys_from(hotkeys, policy)?;
@@ -346,25 +356,40 @@ pub fn rewrite_from(text: &str) -> Result<RewriteFields, ConfigError> {
     }
     #[derive(Default, Deserialize)]
     struct Section {
+        // Ignore even obsolete names and provider-specific field types. They
+        // must not invalidate unrelated preferences such as the Blocklist.
+        #[cfg(not(feature = "local-only"))]
         provider: Option<String>,
+        #[cfg(not(feature = "local-only"))]
         endpoint: Option<String>,
+        #[cfg(not(feature = "local-only"))]
         model: Option<String>,
         idle_minutes: Option<u64>,
     }
     let file: File =
         toml::from_str(text).map_err(|_| ConfigError("config.toml is not valid".into()))?;
     let section = file.rewrite.unwrap_or_default();
-    let provider = match section.provider.as_deref() {
-        None => RewriteChoice::Local,
-        Some(name) => RewriteChoice::parse(name)
-            .ok_or_else(|| ConfigError("rewrite.provider is not a known provider".into()))?,
-    };
-    Ok(RewriteFields {
-        provider,
-        endpoint: section.endpoint.unwrap_or_default(),
-        model: section.model.unwrap_or_default(),
-        idle_minutes: section.idle_minutes.unwrap_or(15),
-    })
+    #[cfg(feature = "local-only")]
+    {
+        Ok(RewriteFields {
+            idle_minutes: section.idle_minutes.unwrap_or(15),
+            ..RewriteFields::default()
+        })
+    }
+    #[cfg(not(feature = "local-only"))]
+    {
+        let provider = match section.provider.as_deref() {
+            None => RewriteChoice::Local,
+            Some(name) => RewriteChoice::parse(name)
+                .ok_or_else(|| ConfigError("rewrite.provider is not a known provider".into()))?,
+        };
+        Ok(RewriteFields {
+            provider,
+            endpoint: section.endpoint.unwrap_or_default(),
+            model: section.model.unwrap_or_default(),
+            idle_minutes: section.idle_minutes.unwrap_or(15),
+        })
+    }
 }
 
 fn read(path: &Path) -> Result<Option<String>, ConfigError> {
@@ -430,6 +455,10 @@ fn save_locked(path: &Path, change: SettingsChange) -> Result<(), ConfigError> {
             "pause_ms",
             i64::from(pause.millis()).into(),
         )?,
+        #[cfg(feature = "local-only")]
+        SettingsChange::CorrectionEngine(CorrectionEngine::Provider) => {
+            return Err(ConfigError("Choose Fast or the local model.".into()));
+        }
         SettingsChange::CorrectionEngine(engine) => {
             set_in(&mut document, "corrections", "engine", engine.id().into())?
         }
@@ -454,13 +483,26 @@ fn save_locked(path: &Path, change: SettingsChange) -> Result<(), ConfigError> {
                 remove_entries(entries, &apps)
             })?
         }
+        #[cfg(not(feature = "local-only"))]
         SettingsChange::RewriteProvider(provider) => {
             set_in(&mut document, "rewrite", "provider", provider.id().into())?
         }
+        #[cfg(not(feature = "local-only"))]
         SettingsChange::RewriteEndpoint(endpoint) => {
             set_text(&mut document, "rewrite", "endpoint", &endpoint)?
         }
+        #[cfg(not(feature = "local-only"))]
         SettingsChange::RewriteModel(model) => set_text(&mut document, "rewrite", "model", &model)?,
+        #[cfg(feature = "local-only")]
+        SettingsChange::RewriteProvider(_)
+        | SettingsChange::RewriteEndpoint(_)
+        | SettingsChange::RewriteModel(_)
+        | SettingsChange::StoreApiKey(..)
+        | SettingsChange::StoreApiKeyInFile(..) => {
+            return Err(ConfigError(
+                "This setting is unavailable in the local build.".into(),
+            ));
+        }
         SettingsChange::IdleMinutes(minutes) => set_in(
             &mut document,
             "rewrite",
@@ -480,6 +522,7 @@ fn save_locked(path: &Path, change: SettingsChange) -> Result<(), ConfigError> {
         }
         SettingsChange::ResetHotkeys => document.remove("hotkeys").is_some(),
         // The key never goes into this file. The caller stores it elsewhere.
+        #[cfg(not(feature = "local-only"))]
         SettingsChange::StoreApiKey(_, _) | SettingsChange::StoreApiKeyInFile(_, _) => {
             return Err(ConfigError("An API key is not saved in config.toml".into()));
         }
@@ -522,6 +565,7 @@ fn save_locked(path: &Path, change: SettingsChange) -> Result<(), ConfigError> {
 }
 
 /// Set a string key, or remove it when the text is empty, so the default applies.
+#[cfg(not(feature = "local-only"))]
 fn set_text(
     document: &mut DocumentMut,
     section: &str,

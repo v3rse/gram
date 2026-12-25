@@ -51,7 +51,7 @@ jobs:
       - name: Fetch locked packages
         run: cargo fetch --locked
       - name: Build gram
-        run: cargo build --locked --release -p gram
+        run: cargo build --locked --release -p gram --features local-only
         env:
           CARGO_BUILD_JOBS: "4"
       - name: Check tag matches binary version
