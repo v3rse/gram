@@ -57,9 +57,9 @@ The bundler stages these files before signing `gram.app`.
 | `Contents/Frameworks/libonnxruntime.1.32.0.dylib` | ONNX Runtime CPU library from the pinned wheel |
 | `Contents/Resources/` | gram's license and notice, plus `ONNXRuntime-LICENSE` and `ONNXRuntime-ThirdPartyNotices.txt` |
 
-Add `--dmg` to package the signed app with these files in an unsigned disk
-image. Local Rewrite stores its downloaded model and runtime in the user
-data directory.
+Add `--dmg` to create a [private tester disk image](onboarding.md#private-tester-disk-image-on-apple-silicon).
+The image contains the signed app and these files. Local Rewrite stores
+its downloaded model and runtime in the user data directory.
 
 Microsoft's wheel already carries an ad-hoc signature on the dylib. The
 bundler checks the staged library's file type, size, SHA-256, and existing
@@ -72,10 +72,12 @@ file before it loads ONNX Runtime. A missing or changed file leaves Correction
 unavailable. Rebuild the bundle to restore its sealed assets.
 
 The `macos` CI job pins `uv` to 0.13.12 and reuses the executable it built.
-It stages the signed asset bundle in a temporary directory, separate from the
-uploaded dev disk image. It uses the regular downloader to stage and verify
-Rewrite assets in an isolated data directory. It then blocks IP connections
-and applies a Fix to a fixture field with the real Correction engine.
+CI uploads the dev disk image without Correction assets. It builds a separate
+temporary image with the pinned assets and mounts it read-only. The regular
+downloader stages and verifies Rewrite assets in an isolated data directory.
+With IP connections blocked, the mounted app checks its own files with
+`gram doctor`. The Fix test loads the mounted model and runtime and corrects
+a fixture field. CI removes the private image after the test.
 The maintainer's Mac is needed for the
 [offline Rewrite smoke, live desktop checks, and Correction benchmark](onboarding.md#offline-fix-and-rewrite-on-macos).
 

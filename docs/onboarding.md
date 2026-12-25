@@ -175,8 +175,8 @@ See the [Rewrite evaluation guide](rewrite-evaluation.md) for running and rating
 The required `macos` job runs the workspace tests, dev bundle checks, and
 offline asset checks on one Apple Silicon runner. It reuses the built
 executable. The asset check stages its bundle, downloads, and cache in
-temporary directories and removes them after the test. The uploaded dev
-disk image stays separate from the asset bundle.
+temporary directories and removes them after the test. Only the temporary
+disk image includes Correction assets. CI uploads the separate dev image.
 
 The manifest signature test uses the OpenSSL 3 command-line tool. Install it with Homebrew or put an existing OpenSSL 3 installation on `PATH`.
 
@@ -248,6 +248,45 @@ See the [macOS asset layout](correction-assets.md#macos-dev-bundle) for the lice
 4. Open `target/macos-dev/gram.app` in Finder. Use **Open Accessibility Settings** in Settings → Help & Troubleshooting. Add gram with **+** if necessary, then turn it on.
 5. Rebuild after a code change with `scripts/mac-dev.sh`, check `codesign -dvv target/macos-dev/gram.app` shows the same `Authority=` and `Identifier=`, and confirm `gram.app` stays enabled in **Privacy & Security → Accessibility**.
 
+### Private tester disk image on Apple Silicon
+
+Use a disposable account on an Apple Silicon Mac with macOS 14 or later.
+For the build, connect to the internet. Install the [Xcode Command Line
+Tools](#macos-apple-silicon), [rustup](https://rustup.rs/) and
+[uv](https://docs.astral.sh/uv/getting-started/installation/). Keep the image private.
+[ADR 0002](adr/0002-guarded-taggers-for-corrections.md) limits Proofbird to tester builds.
+The downloadable `gram-macos-dev-bundle` omits these assets.
+
+The app needs a stable signing identity so that Accessibility access survives
+rebuilds. You do not need a paid Apple membership. By default, the script
+reuses a valid `gram Dev` or `Apple Development` identity. If neither exists,
+it creates a self-signed `gram Dev` certificate and imports it into your login
+Keychain. macOS asks you to trust it for code signing in your account.
+Only proceed if you accept that change. To require an existing identity
+without creating one or changing trust, add `--identity "gram Dev"` or pass
+the full name of your existing Apple Development identity.
+
+In Terminal, open your copy of the `gram` repository and run the build.
+If you need a copy, run `git clone https://github.com/v3rse/gram.git` and then `cd gram` first.
+
+```sh
+scripts/mac-dev.sh --correction-assets --dmg
+```
+
+The script signs the Local-only app and prints the path to the unsigned
+`target/macos-dev/gram-<version>-arm64.dmg`. This is a local development
+build. It has no Developer ID signature or notarization for distribution.
+
+1. Quit any running copy of gram. Open the disk image in Finder.
+2. Copy `gram.app` from the image to Applications. Eject the image.
+3. Disconnect the Mac from the network. Open the copy in Applications.
+4. In Setup, enable Accessibility for that copy. If macOS requests a restart, reopen gram.
+5. In a plain-text TextEdit document, type `We was waiting.` Press Ctrl+Option+Period.
+6. Make sure that Fix produces `We were waiting.` Press Cmd+Z during the Undo cue to restore the original.
+
+Practice can fix spelling without Proofbird. Use the TextEdit grammar change
+to test the bundled model. Rewrite needs a separate download.
+
 ### macOS Setup and reset checks
 
 CI starts the signed dev executable with no arguments in an isolated home and checks that the daemon accepts a Setup request. The CLI smoke tests check doctor output and a declined report. The reset tests check path boundaries and retry behavior. The Keychain test clears an isolated test service when the runner has an unlocked login keychain.
@@ -284,12 +323,15 @@ Run `python3 -B scripts/fixtures/test-prepare-proofbird.py` with Python 3.11
 or later to check staging with small local files. The fixture covers a clean
 build, a rerun, and repair of stale or incomplete staging.
 
-On Apple Silicon, install `uv` and run `scripts/check-macos-assets.sh` for the
-real asset check. CI uses `uv` 0.13.12 and `--ad-hoc` for the bundle.
-The script builds one signed fixture app and downloads the pinned Rewrite
-model and runtime into a temporary directory. It then uses
-`sandbox-exec` to block IP traffic while allowing the local Unix socket.
-The test applies Fix to a fixture field.
+On Apple Silicon, run `scripts/check-macos-assets.sh --dmg` with `uv` to
+repeat the mounted image test. The script uses the [dev signing
+rules](#macos-dev-bundle-and-signing). CI uses `uv` 0.13.12 and `--ad-hoc`.
+The script downloads the pinned Rewrite model and runtime separately.
+It mounts the temporary image read-only and checks the app signature,
+ARM64 target and Local-only build. Under `sandbox-exec`, IP traffic is
+blocked and Unix sockets remain available. The mounted executable runs
+`doctor`. The test loads the same bundle's Correction assets and applies
+Fix to a fixture field. The script detaches the image on exit.
 
 On the hosted runner, `llama-server` started but the Rewrite request hit its
 30-second deadline. The maintainer's Mac is needed for the offline Rewrite
@@ -357,7 +399,8 @@ Run `gram build-info` on the binary that you plan to package.
 It must print `local-only`. Quit the old daemon before switching builds.
 
 - On Linux, follow the bundle steps below. Both CI and tag builds pass the feature.
-- On Apple Silicon, run `scripts/mac-dev.sh --release --correction-assets --dmg`.
+- On Apple Silicon, follow the [private tester disk image steps](#private-tester-disk-image-on-apple-silicon).
+  Add `--release` for an optimized build.
   Either `--release` or `--dmg` selects the feature and checks any supplied `--binary`.
   The default debug app also runs locally.
 - On either platform, run `cargo test --workspace --locked --features gram/local-only` with the isolation described above.
