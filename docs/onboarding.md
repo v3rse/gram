@@ -109,6 +109,7 @@ Run the CI fixtures and lint after editing a workflow or its scripts.
 ```sh
 bash scripts/fixtures/test-ci-changes.sh
 python3 -B scripts/fixtures/test-ci-retry-macos.py
+python3 -B scripts/fixtures/test-ci-uploads.py
 actionlint
 ```
 
@@ -182,7 +183,8 @@ The required `macos` job runs the workspace tests, dev bundle checks, and
 offline asset checks on one Apple Silicon runner. It reuses the built
 executable. The asset check stages its bundle, downloads, and cache in
 temporary directories and removes them after the test. Only the temporary
-disk image includes Correction assets. CI uploads the separate dev image.
+disk image includes Correction assets. On pull requests and pushes to `main`,
+CI keeps both images on the runner during the [model review](https://github.com/v3rse/gram/issues/339).
 
 The manifest signature test uses the OpenSSL 3 command-line tool. Install it with Homebrew or put an existing OpenSSL 3 installation on `PATH`.
 
@@ -244,7 +246,7 @@ See the [macOS asset layout](correction-assets.md#macos-dev-bundle) for the lice
   2. An existing valid `Apple Development:` certificate in the login keychain.
   3. Otherwise, it generates a 10-year self-signed `gram Dev` Code Signing certificate once in a `0700` temporary directory, imports it into the login keychain (`-T /usr/bin/codesign`), and adds user-domain Code Signing trust (`security add-trusted-cert -r trustRoot -p codeSign`, no `sudo`).
 - On the first run that creates `gram Dev`, macOS shows one standard GUI authorization prompt for user trust settings. Every later rebuild reuses the same certificate fingerprint without prompting. To remove it later, delete `gram Dev` from **Keychain Access → login → My Certificates**.
-- CI builds use a Local-only debug binary with `scripts/mac-dev.sh --ad-hoc --dmg` on `macos-15`, verify the mounted `.app` inside the `.dmg` with `codesign --verify --deep --strict`, and upload `gram-macos-dev-bundle` as an unsigned artifact. `hdiutil create`, `verify` and `attach` go through [`scripts/hdiutil-retry.sh`](../scripts/hdiutil-retry.sh), which retries `Resource busy` 3 times, 5 s apart, with a warning on the run for each retry. Any other error fails at once. Do not use `--ad-hoc` for local Accessibility testing.
+- On `macos-15`, CI runs `scripts/mac-dev.sh --ad-hoc --dmg` with a Local-only debug binary. It mounts the unsigned disk image and verifies the `.app` with `codesign --verify --deep --strict`. `hdiutil create`, `verify` and `attach` go through [`scripts/hdiutil-retry.sh`](../scripts/hdiutil-retry.sh), which retries `Resource busy` 3 times, 5 s apart, with a warning on the run for each retry. Any other error fails at once. Do not use `--ad-hoc` for local Accessibility testing.
 
 **Verify bundle launch and grant survival on a Mac:**
 
@@ -261,7 +263,6 @@ For the build, connect to the internet. Install the [Xcode Command Line
 Tools](#macos-apple-silicon), [rustup](https://rustup.rs/) and
 [uv](https://docs.astral.sh/uv/getting-started/installation/). Keep the image private.
 Public distribution requires the [Proofbird licensing review](adr/0009-proofbird-distribution.md) for the exact model and app contents.
-The downloadable `gram-macos-dev-bundle` omits these assets.
 
 The app needs a stable signing identity so that Accessibility access survives
 rebuilds. You do not need a paid Apple membership. By default, the script
