@@ -115,6 +115,12 @@ actionlint
 New CI runs cancel earlier first attempts for the same pull request. Pushes
 to `main`, release workflows, and reruns use separate groups.
 
+On pushes to `main`, the `release-bundle` job still builds the full unsigned
+Linux bundle and checks the signature script, archive checksum and installer.
+It keeps the bundle on the runner. Restore the `gram-linux-bundle` upload only
+after [#336](https://github.com/v3rse/gram/issues/336) covers that distribution.
+The [tag workflow](updates.md#cutting-a-linux-release) uploads artifacts separately.
+
 The [capacity retry workflow](../.github/workflows/retry-macos.yml) starts
 working after it lands on the default branch. It can retry the `macos` job
 once on a current `main` push or a run linked to one current pull request. It checks that

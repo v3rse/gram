@@ -52,6 +52,7 @@ Published versions verify updates with the public key compiled into them. They r
 The GitHub `release` environment supplies the matching private key through `GRAM_SIGNING_KEY`. Release work is split across two workflows with strict privilege separation:
 
 - `.github/workflows/ci.yml` runs on pushes and pull requests without access to the signing key (`checks`, `macos`, `hygiene`, and an unsigned `release-bundle` build on pushes to `main`).
+  CI checks the full Linux bundle on the runner and withholds the Actions upload pending [#336](https://github.com/v3rse/gram/issues/336).
 - `.github/workflows/release.yml` runs **only** on pushes of `v*` tags (never on pull requests) in five isolated jobs:
   1. `build-linux` (`contents: read`, no secrets): verifies the tag is on `origin/main` and matches `gram version`, builds the Linux x86-64 release tarball, and uploads the unsigned bundle.
   2. `prepare-key-check` (`contents: read`, `environment: release`): signs a non-manifest key-check fixture with `GRAM_SIGNING_KEY` without running the packaged binary.
@@ -82,6 +83,10 @@ GRAM_SIGNING_KEY="$(cat gram-release-key.pem)" scripts/sign-release.sh target/re
 2. Set `GRAM_SIGNING_KEY` in the `release` environment to the existing PEM private key that matches `data/update-public-key`.
 
 ### Release procedure
+
+The tag workflow uploads model-containing artifacts before it creates a draft.
+Confirm that [the licensing review](adr/0009-proofbird-distribution.md) covers
+these uploads before pushing a release tag.
 
 1. Bump `version` in workspace `Cargo.toml` (and `addon/VERSION` if the fcitx5 add-on changed), update `pkgver` in `packaging/arch/PKGBUILD`, and merge to `main`.
 2. Tag `main` with `v<version>` (matching `gram version`) and push the tag:

@@ -260,12 +260,9 @@ jobs:
           scripts/build-release.sh --fetch --out target/release-bundle
       - name: Check the release signature script
         run: scripts/check-release-signature.sh target/signature-check
-      - name: Upload the bundle, its checksum and the installer
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: gram-linux-bundle
-          path: |
-            target/release-bundle/*.tar.gz
-            target/release-bundle/*.sha256
-            target/release-bundle/install.sh
-          if-no-files-found: error
+      # Keep the model on the runner pending the licensing review in #336.
+      - name: Verify the unsigned Linux bundle and installer
+        working-directory: target/release-bundle
+        run: |
+          sha256sum --check *.tar.gz.sha256
+          test -s install.sh
