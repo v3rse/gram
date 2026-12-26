@@ -110,6 +110,7 @@ Run the CI fixtures and lint after editing a workflow or its scripts.
 bash scripts/fixtures/test-ci-changes.sh
 python3 -B scripts/fixtures/test-ci-retry-macos.py
 python3 -B scripts/fixtures/test-ci-uploads.py
+python3 -B scripts/fixtures/test-release-linux.py
 actionlint
 ```
 
@@ -119,7 +120,7 @@ to `main`, release workflows, and reruns use separate groups.
 On pushes to `main`, the `release-bundle` job still builds the full unsigned
 Linux bundle and checks the signature script, archive checksum and installer.
 It keeps the bundle on the runner.
-The [tag workflow](updates.md#cutting-a-linux-release) uploads artifacts separately.
+The [Linux tag workflow](updates.md#cutting-a-linux-release) writes directly to an existing private draft.
 
 The [capacity retry workflow](../.github/workflows/retry-macos.yml) starts
 working after it lands on the default branch. It can retry the `macos` job
@@ -435,12 +436,15 @@ The [Hex spike](hex-correction-spike.md#reproduce) uses `uv` and `gh` to prepare
 
 ### Cut a Linux release
 
-Before tagging, follow the [release procedure](updates.md#release-procedure). The tag workflow uploads the bundle before it creates a draft.
+Before tagging, follow the [release procedure](updates.md#release-procedure). Save the matching draft prerelease before pushing the tag.
 In the [isolated test environment](#fast-local-checks-matches-ci-checks-job), run
 `cargo test --locked -p gram --test install release_build_packs_the_bundle_and_its_sha256`
 to check the Linux archive with fixture weights.
 
-Tag-triggered releases run in [`.github/workflows/release.yml`](../.github/workflows/release.yml) (never on pull requests). The workflow builds the Linux x86-64 tarball, signs the `gram-release-v2` platform-bound manifest in the protected `release` GitHub environment using `GRAM_SIGNING_KEY`, writes checksums, and creates a **draft** GitHub Release.
+The [Linux tag workflow](../.github/workflows/release.yml) uses Docker on the hosted Ubuntu runner for the build and packaged key test.
+The protected `release` environment signs the verified digest in a `gram-release-v2` manifest.
+The workflow keeps all six Linux files on the draft. It never publishes or replaces an asset.
+Run `python3 -B scripts/fixtures/test-release-linux.py` from the repository root with Python 3.11 or later to simulate transfers offline.
 
 Maintainer manual steps (full guide in [`docs/updates.md`](updates.md#cutting-a-linux-release)):
 1. Use the existing signing key that matches `data/update-public-key`. Follow the [release environment setup](updates.md#one-time-repository-setup-maintainer) if needed.

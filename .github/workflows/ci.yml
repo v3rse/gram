@@ -94,6 +94,8 @@ jobs:
         run: scripts/check-hdiutil-retry.sh
       - name: Check desktop log and Undo fixtures
         run: bash scripts/qa/test-check-logs.sh
+      - name: Check private Linux release transfers
+        run: python3 -B scripts/fixtures/test-release-linux.py
       - name: Sign and verify a fixture release
         run: scripts/check-release-signature.sh target/signature-check
       - name: Check dependencies
