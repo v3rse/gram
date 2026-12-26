@@ -1,9 +1,11 @@
 # Require a licensing review before public distribution of Proofbird
 
-- Status: accepted (2026-12-26) for [#335](https://github.com/v3rse/gram/issues/335)
+- Status: superseded by [ADR 0010](0010-published-correction-licenses.md). Originally accepted (2026-12-26) for [#335](https://github.com/v3rse/gram/issues/335)
 - Amends the replacement requirement in [ADR 0002](0002-guarded-taggers-for-corrections.md) and its reference in [ADR 0005](0005-optional-diff-guarded-llm-corrections.md)
 
-## Decision
+The following decision and checklist are historical. Use the current [release checks](../correction-assets.md#release-checks).
+
+## Original decision
 
 Keep Proofbird and Harper spelling as the default Fast Correction engines.
 Gram can distribute `proofbird/gector-bert-en` revision

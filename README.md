@@ -202,11 +202,12 @@ See [`docs/architecture.md`](docs/architecture.md) for module boundaries, data f
   - [0006 — macOS platform adapter](docs/adr/0006-macos-platform-adapter.md)
   - [0007 — Private desktop sessions for QA](docs/adr/0007-private-desktop-qa.md)
   - [0008 — Language-independent Correction pipeline](docs/adr/0008-language-independent-corrections.md)
-  - [0009 — Licensing review for public distribution of Proofbird](docs/adr/0009-proofbird-distribution.md)
+  - [0009 — Licensing review for public distribution of Proofbird](docs/adr/0009-proofbird-distribution.md) (superseded)
+  - [0010 — Published licenses for Proofbird and Harper](docs/adr/0010-published-correction-licenses.md)
 - **Subsystem guides:** [`docs/config.md`](docs/config.md) · [`docs/linux-writes.md`](docs/linux-writes.md) · [`docs/macos-writes.md`](docs/macos-writes.md) · [`docs/chromium-electron.md`](docs/chromium-electron.md) · [`docs/addon-dbus.md`](docs/addon-dbus.md) · [`docs/review.md`](docs/review.md) · [`docs/rewrite.md`](docs/rewrite.md) · [`docs/correction-assets.md`](docs/correction-assets.md) · [`docs/updates.md`](docs/updates.md) · [`docs/acceptance-checklist.md`](docs/acceptance-checklist.md)
 
 ## License
 
 Licensed under the [Apache License, Version 2.0](LICENSE). Third-party attributions live in [`NOTICE`](NOTICE).
 
-Public distribution of bundles with Proofbird requires a recorded [licensing review](docs/adr/0009-proofbird-distribution.md) for the pinned model and packaged files. [The review is pending](https://github.com/v3rse/gram/issues/336).
+Gram relies on the [published Apache-2.0 terms](docs/adr/0010-published-correction-licenses.md) for the pinned Proofbird files and Harper packages, including embedded assets. See the [release checks](docs/correction-assets.md#release-checks).

@@ -118,8 +118,7 @@ to `main`, release workflows, and reruns use separate groups.
 
 On pushes to `main`, the `release-bundle` job still builds the full unsigned
 Linux bundle and checks the signature script, archive checksum and installer.
-It keeps the bundle on the runner. Restore the `gram-linux-bundle` upload only
-after [#336](https://github.com/v3rse/gram/issues/336) covers that distribution.
+It keeps the bundle on the runner.
 The [tag workflow](updates.md#cutting-a-linux-release) uploads artifacts separately.
 
 The [capacity retry workflow](../.github/workflows/retry-macos.yml) starts
@@ -184,7 +183,7 @@ offline asset checks on one Apple Silicon runner. It reuses the built
 executable. The asset check stages its bundle, downloads, and cache in
 temporary directories and removes them after the test. Only the temporary
 disk image includes Correction assets. On pull requests and pushes to `main`,
-CI keeps both images on the runner during the [model review](https://github.com/v3rse/gram/issues/339).
+CI keeps both images on the runner.
 
 The manifest signature test uses the OpenSSL 3 command-line tool. Install it with Homebrew or put an existing OpenSSL 3 installation on `PATH`.
 
@@ -262,7 +261,7 @@ Use a disposable account on an Apple Silicon Mac with macOS 14 or later.
 For the build, connect to the internet. Install the [Xcode Command Line
 Tools](#macos-apple-silicon), [rustup](https://rustup.rs/) and
 [uv](https://docs.astral.sh/uv/getting-started/installation/). Keep the image private.
-Public distribution requires the [Proofbird licensing review](adr/0009-proofbird-distribution.md) for the exact model and app contents.
+Inspect the [files and notices](correction-assets.md#release-checks) in the app, including Harper assets embedded in the executable.
 
 The app needs a stable signing identity so that Accessibility access survives
 rebuilds. You do not need a paid Apple membership. By default, the script
@@ -436,7 +435,7 @@ The [Hex spike](hex-correction-spike.md#reproduce) uses `uv` and `gh` to prepare
 
 ### Cut a Linux release
 
-Before publishing a bundle with Proofbird, confirm that [#336](https://github.com/v3rse/gram/issues/336) records approval for its [model and notices](correction-assets.md#proofbird-notices).
+Before tagging, follow the [release procedure](updates.md#release-procedure). The tag workflow uploads the bundle before it creates a draft.
 In the [isolated test environment](#fast-local-checks-matches-ci-checks-job), run
 `cargo test --locked -p gram --test install release_build_packs_the_bundle_and_its_sha256`
 to check the Linux archive with fixture weights.

@@ -257,7 +257,7 @@ jobs:
           scripts/build-release.sh --fetch --out target/release-bundle
       - name: Check the release signature script
         run: scripts/check-release-signature.sh target/signature-check
-      # Keep the model on the runner pending the licensing review in #336.
+      # Keep the unsigned bundle on the runner. Only the tag workflow uploads it.
       - name: Verify the unsigned Linux bundle and installer
         working-directory: target/release-bundle
         run: |

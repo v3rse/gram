@@ -52,7 +52,7 @@ Published versions verify updates with the public key compiled into them. They r
 The GitHub `release` environment supplies the matching private key through `GRAM_SIGNING_KEY`. Release work is split across two workflows with strict privilege separation:
 
 - `.github/workflows/ci.yml` runs on pushes and pull requests without access to the signing key (`checks`, `macos`, `hygiene`, and an unsigned `release-bundle` build on pushes to `main`).
-  CI checks the full Linux bundle on the runner and withholds the Actions upload pending [#336](https://github.com/v3rse/gram/issues/336).
+  Routine CI checks the Linux bundle and macOS images on the runners without uploading them.
 - `.github/workflows/release.yml` runs **only** on pushes of `v*` tags (never on pull requests) in five isolated jobs:
   1. `build-linux` (`contents: read`, no secrets): verifies the tag is on `origin/main` and matches `gram version`, builds the Linux x86-64 release tarball, and uploads the unsigned bundle.
   2. `prepare-key-check` (`contents: read`, `environment: release`): signs a non-manifest key-check fixture with `GRAM_SIGNING_KEY` without running the packaged binary.
@@ -84,9 +84,9 @@ GRAM_SIGNING_KEY="$(cat gram-release-key.pem)" scripts/sign-release.sh target/re
 
 ### Release procedure
 
-The tag workflow uploads model-containing artifacts before it creates a draft.
-Confirm that [the licensing review](adr/0009-proofbird-distribution.md) covers
-these uploads before pushing a release tag.
+The tag workflow uploads the bundle before it creates a draft.
+Only push a tag with the maintainer’s authorization. Before tagging, make sure
+that the [release inputs and notices](correction-assets.md#release-checks) match the intended build.
 
 1. Bump `version` in workspace `Cargo.toml` (and `addon/VERSION` if the fcitx5 add-on changed), update `pkgver` in `packaging/arch/PKGBUILD`, and merge to `main`.
 2. Tag `main` with `v<version>` (matching `gram version`) and push the tag:
@@ -95,7 +95,10 @@ these uploads before pushing a release tag.
    git push origin "v<version>"
    ```
 3. Approve the `release` environment jobs in `.github/workflows/release.yml` (`prepare-key-check`, then `sign-linux` after `verify-binary-key` passes). When `draft-release` finishes, inspect the **draft** GitHub Release (tarball, `.sha256`, `.manifest`, `.manifest.sig`, stamped `install.sh`, `SHA256SUMS`).
-4. Run the manual install / upgrade / `gram reset` smoke test on a clean Linux machine (see [`docs/acceptance-checklist.md`](acceptance-checklist.md)), then inspect the [model and notices](correction-assets.md#proofbird-notices) in the archive. Keep the release in draft until [#336](https://github.com/v3rse/gram/issues/336) records [licensing approval](adr/0009-proofbird-distribution.md) for the exact Proofbird build and all other release checks pass. Only then publish the GitHub Release.
+4. Run the [manual install, upgrade and `gram reset` smoke test](acceptance-checklist.md) on a clean Linux machine.
+   Inspect the [files, hashes and notices](correction-assets.md#release-checks) in the draft archive and installed build.
+   Keep the release in draft until all release checks pass and the maintainer authorizes publication.
+   Only then publish the GitHub Release.
 5. **AUR package (`packaging/arch/PKGBUILD`):** Arch's official `extra/gram` is an unrelated code editor that owns the `gram` package name, `/usr/bin/gram`, and `gram.svg`, so the PKGBUILD uses `pkgname=gram-writing-bin` (`conflicts=('gram')`, no `provides=('gram')`; confirm the final AUR name before first upload). It installs the published Linux x86-64 release bundle under `/usr/lib/gram` (with `/usr/bin/gram` symlinked there so Corrections find `lib/libonnxruntime.so.1.32.0` and `model.per-tensor.onnx`, and `/usr/lib/gram/.package-managed` disables the in-app self-updater so pacman owns upgrades; source distro builds can also pass `GRAM_DISABLE_SELF_UPDATE=1`). Once the GitHub Release is published, update checksums, regenerate `.SRCINFO`, test locally, and push to AUR:
    ```sh
    cd packaging/arch
