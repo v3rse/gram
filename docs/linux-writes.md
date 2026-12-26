@@ -65,6 +65,14 @@ when any of those values change. The caret also tells gram which end of a
 selection is active. Undo checks the focused editor and text, so moving the
 caret after applying a correction still allows one Undo.
 
+GTK, Qt, Gecko and Rune can receive several Corrections in one write.
+To restore the caret and each end of a selection, gram uses the individual
+edits. In unchanged text, only earlier edits shift the position. A caret at
+the start of an edit stays before it. A caret inside the edit or at its end
+moves to the end of the replacement. Undo uses the current position, so it
+respects a move you made after Fix. Restoration depends on the editor
+accepting the requested caret or selection.
+
 For GTK and other AT-SPI writers, gram reads the caret and selection again
 after the last focus check, before it sends the first edit. AT-SPI has no
 atomic check-and-write call. A change after the final read can still race the
