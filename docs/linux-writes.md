@@ -4,6 +4,12 @@ gram changes a field through AT-SPI, the accessibility interface. AT-SPI has no
 "replace this range" call and no atomic "check, then write". The code is in
 `crates/gram-linux/src/write.rs`.
 
+## Spelling suggestions and manual edits
+
+[Spelling in other apps](config.md#spelling-in-other-apps-on-linux) only reads and locates text. It never selects, writes, catches keys or arms Undo. It requires a visible caret even in a short field. It skips a selection, ambiguous character offsets, embedded objects, clipped snapshots and text over 4,000 bytes.
+
+The switch leaves Fix, Review, Rewrite and their Undo actions available. These can still write through the methods below. In some editors, typing during a manual edit can replace selected text or land at the wrong position. See [#302](https://github.com/v3rse/gram/issues/302). Wait for the edit to finish before typing.
+
 ## Write methods
 
 | Change | Fields | Call |

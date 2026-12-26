@@ -537,6 +537,12 @@ impl PlatformAdapter for FakePlatformAdapter {
         })
     }
 
+    async fn spelling_context(&self, field: &FieldId) -> Option<(String, usize)> {
+        let snapshot = self.read(field).await.ok()?;
+        let caret = snapshot.text.len();
+        (!snapshot.truncated && snapshot.selection.is_none()).then_some((snapshot.text, caret))
+    }
+
     async fn field_identity(&self, field: &FieldId) -> Option<FieldIdentity> {
         Some(FieldIdentity {
             app: self.state().field(field).ok()?.app.clone(),

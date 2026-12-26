@@ -831,6 +831,25 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
+    fn spelling_in_other_apps_leaves_practice_and_quiet_hints_alone() {
+        let (mut rt, _, saved) = live_rig(true);
+        assert!(page_text(&rt).contains("Spelling in other apps"));
+        let before = rt.state.info.config.clone();
+        let key = "spelling-other-apps-switch";
+        rt.update(|_, tx| tx.focus_when_shown(key, true));
+        frame(&mut rt, 0.3);
+        crate::settings::tests::click(&mut rt, key);
+        assert_eq!(
+            saved.lock().unwrap().as_slice(),
+            [SettingsChange::LiveSpellingOtherApps(true)]
+        );
+        assert!(rt.state.info.config.live_spelling_other_apps);
+        crate::settings::tests::click(&mut rt, key);
+        assert_eq!(rt.state.info.config, before);
+    }
+
+    #[test]
     fn live_spelling_is_off_by_default_and_asks_nothing() {
         assert!(!Model::new(false).info.config.live_spelling_practice);
         let (mut rt, spelled, saved) = live_rig(false);

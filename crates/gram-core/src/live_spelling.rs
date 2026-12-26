@@ -2,9 +2,8 @@
 //!
 //! [`LiveSpelling`] follows one text field. It owns no field and no engine: the caller
 //! reports each edit, runs the local spelling check that [`LiveSpelling::edit`] asks
-//! for, and passes the result back. Nothing changes the text until the writer accepts.
-//! Settings uses it for Writing → Try it here. A later cross-app controller can reuse it
-//! behind its own opt-in.
+//! for, and passes the result back. Settings uses it for Writing → Try it here.
+//! Read-only suggestions in other apps share just the finished-word rule.
 //!
 //! A suggestion the writer keeps, and a fix the writer undoes, stay attached to that
 //! occurrence of the word. The occurrence moves with edits before it and ends when the
@@ -559,18 +558,16 @@ fn finished_word(text: &str, change: &Change) -> Option<Range<usize>> {
     if change.new_end <= change.start || change.old_end != change.start {
         return None;
     }
-    let inserted = &text[change.start..change.new_end];
-    let boundary_at = inserted
-        .char_indices()
-        .rev()
-        .find(|(_, ch)| is_boundary(*ch))?
-        .0;
-    // Only the boundary the writer just typed counts, so a paste that ends in a word does
-    // not ask for the word before its last space.
-    if !inserted[boundary_at..].chars().all(is_boundary) {
+    finished_at(text, change.new_end)
+}
+
+/// The caret is a UTF-8 byte offset just after a space or punctuation.
+pub(crate) fn finished_at(text: &str, caret: usize) -> Option<Range<usize>> {
+    let (boundary, delimiter) = text.get(..caret)?.char_indices().next_back()?;
+    if !is_boundary(delimiter) {
         return None;
     }
-    let before = &text[..change.start + boundary_at];
+    let before = &text[..boundary];
     // Closing punctuation and quotes after the word are not part of it: `"teh" ` and
     // `teh).` both finish `teh`.
     let end = before

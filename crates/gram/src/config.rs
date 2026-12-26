@@ -80,6 +80,7 @@ struct General {
 #[derive(Deserialize)]
 struct LiveSpelling {
     practice: Option<bool>,
+    other_apps: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -223,6 +224,8 @@ pub fn parse_snapshot_with(
     }
     if let Some(live) = file.live_spelling {
         config.live_spelling_practice = live.practice.unwrap_or(config.live_spelling_practice);
+        config.live_spelling_other_apps =
+            cfg!(target_os = "linux") && live.other_apps.unwrap_or(false);
     }
     if let Some(corrections) = file.corrections
         && let Some(engine) = corrections.engine
@@ -448,6 +451,9 @@ fn save_locked(path: &Path, change: SettingsChange) -> Result<(), ConfigError> {
         SettingsChange::AlwaysOn(on) => set_in(&mut document, "always_on", "enabled", on.into())?,
         SettingsChange::LiveSpellingPractice(on) => {
             set_in(&mut document, "live_spelling", "practice", on.into())?
+        }
+        SettingsChange::LiveSpellingOtherApps(on) => {
+            set_in(&mut document, "live_spelling", "other_apps", on.into())?
         }
         SettingsChange::Pause(pause) => set_in(
             &mut document,

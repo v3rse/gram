@@ -953,6 +953,7 @@ impl Atspi {
         &self,
         field: &Field,
         record_caret: bool,
+        max_units: Option<usize>,
     ) -> PlatformResult<TextSnapshot> {
         let proxy = self.text(field).await?;
         let first_caret = if record_caret {
@@ -961,7 +962,7 @@ impl Atspi {
             None
         };
         let selection = text_selection(&proxy).await?;
-        let (text, offsets) = read_text_with_offsets(&proxy, field.toolkit).await?;
+        let (text, offsets) = read_text_with_offsets(&proxy, field.toolkit, max_units).await?;
         let selection = selection
             .map(|(start, end)| {
                 Ok(offsets.byte(&text, start.min(end))?..offsets.byte(&text, start.max(end))?)
@@ -1127,7 +1128,7 @@ async fn read_range(proxy: &TextProxy<'_>, range: Range<usize>) -> PlatformResul
 }
 
 pub(crate) async fn read_text(proxy: &TextProxy<'_>, field: &Field) -> PlatformResult<String> {
-    read_text_with_offsets(proxy, field.toolkit)
+    read_text_with_offsets(proxy, field.toolkit, None)
         .await
         .map(|(text, _)| text)
 }
@@ -1135,10 +1136,15 @@ pub(crate) async fn read_text(proxy: &TextProxy<'_>, field: &Field) -> PlatformR
 async fn read_text_with_offsets(
     proxy: &TextProxy<'_>,
     toolkit: Toolkit,
+    max_units: Option<usize>,
 ) -> PlatformResult<(String, TextOffsets)> {
     let count = proxy.character_count().await.map_err(unavailable)?;
     if count < 0 {
         return Err(PlatformError::InvalidRange);
+    }
+    // A typing hint must not fetch a large document on every text change.
+    if max_units.is_some_and(|limit| count as usize > limit) {
+        return Err(PlatformError::Unsupported);
     }
     let mut text = proxy.get_text(0, count).await.map_err(unavailable)?;
     // Qt text documents can return QTextCursor's paragraph separators in place of

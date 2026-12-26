@@ -13,6 +13,10 @@ Text access, launcher setup, and its limits.
 * **Undo.** Press `Ctrl+Z` within four seconds to undo the whole batch through gram, as long as the field still holds the expected text. After four seconds, the app handles a new `Ctrl+Z` press. In rich editors, the app can give separate Corrections separate undo steps. [Chromium accessibility selection code](https://chromium.googlesource.com/chromium/src/+/9f771c84231a80894401b400f1a0d9ce34db6019/third_party/blink/renderer/modules/accessibility/ax_selection.cc#407)
 * **Which route.** gram-linux asks the app for its toolkit name. Chromium and Electron write through the add-on. Other apps use toolkit editing when available. The core asks for one guarded batch in either case.
 
+### Read-only spelling
+
+An editor can expose only the nearby paragraphs, even when the exposed text fits under the read cap. [Spelling in other apps](config.md#spelling-in-other-apps-on-linux) uses the local word and measured caret. A suggestion says nothing about coverage of the rest of the document. It does not enable in-place acceptance or change any write guard.
+
 ### Caret placement in tall editors
 
 The capsule can follow the typing position in a tall Chromium or Electron

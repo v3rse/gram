@@ -25,6 +25,7 @@ mod secrets;
 pub mod setup;
 mod setup_page;
 mod sound;
+mod spelling_hint;
 mod surface;
 #[cfg(feature = "testing")]
 pub mod testing;

@@ -32,6 +32,7 @@ use crate::{
     review::{REVIEW_LEASE, ReviewSession},
     rewrite::{DownloadPrompt, PREVIEW_LEASE, REQUEST_DEADLINE, RewriteDraft, RewriteInput},
     sound::{Sound, Sounds},
+    spelling_hint::{Spell, SpellingHint},
     update::{self, UpdateRun},
 };
 
@@ -74,6 +75,8 @@ pub struct Config {
     /// Suggest spelling fixes while typing in Writing → Try it here. Off by default. It
     /// never reaches other apps and never runs a remote check.
     pub live_spelling_practice: bool,
+    /// Display local spelling suggestions in other apps. Never changes the field.
+    pub live_spelling_other_apps: bool,
     /// Which model tier runs Corrections (`Fast`, `LocalLlm`, or `Provider`).
     pub correction_engine: CorrectionEngine,
     /// The global shortcuts the user chose; the platform's policy fills in the rest. The
@@ -123,6 +126,7 @@ impl Default for Config {
             always_on: false,
             pause: Pause::default(),
             live_spelling_practice: false,
+            live_spelling_other_apps: false,
             correction_engine: CorrectionEngine::default(),
             hotkeys: HotkeyOverrides::default(),
         }
@@ -184,6 +188,7 @@ pub enum Command {
 pub struct Core<P, C, T> {
     platform: P,
     corrector: C,
+    local_spelling: Option<Box<Spell>>,
     clock: T,
     config: Config,
     rewriter: Option<Box<dyn Rewriter>>,
@@ -206,6 +211,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
         Self {
             platform,
             corrector,
+            local_spelling: None,
             clock,
             config: Config::default(),
             rewriter: None,
@@ -221,6 +227,15 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
             update_checked_hook: None,
             log: DiagnosticLog::default(),
         }
+    }
+
+    /// The spelling-only worker is independent of the configured Corrector.
+    pub fn with_local_spelling(
+        mut self,
+        spell: impl Fn(String) -> BoxFuture<'static, Vec<Correction>> + Send + Sync + 'static,
+    ) -> Self {
+        self.local_spelling = Some(Box::new(spell));
+        self
     }
 
     /// Check `feed` for a build newer than `current_version` for `target`, and accept
@@ -304,6 +319,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
         let mut commands = pin!(commands);
         let mut active: Option<Flow<'_>> = None;
         let mut always_on = AlwaysOn::default();
+        let mut spelling = SpellingHint::default();
         // Set when the Rewrite shortcut closes Review: until then another press is ignored.
         let mut rewrite_held_until: Option<Instant> = None;
         let mut updates = match self.update_feed.clone() {
@@ -349,7 +365,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                 return Poll::Ready(Some(Event::AlwaysOn(event)));
             }
             let Some(flow) = &mut active else {
-                return Poll::Pending;
+                return spelling.poll(cx).map(|state| Some(Event::Spelling(state)));
             };
             if let Some(event) = poll_field_input(&mut flow.watch, &mut flow.keys, cx) {
                 return Poll::Ready(Some(event));
@@ -466,6 +482,10 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                 event => event,
             };
             match event {
+                Event::Spelling(state) => {
+                    always_on.hide();
+                    emit(state);
+                }
                 Event::Checked(result) => update::note(&mut updates, result),
                 Event::Command(Command::InstallUpdate {
                     version,
@@ -477,6 +497,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                         } else {
                             updates.restore(build);
                             if active.is_none() {
+                                spelling.cancel();
                                 active = Some(resting_flow(
                                     Trigger::Fix,
                                     FlowLog::new(log, Trigger::Fix.into(), &now),
@@ -498,6 +519,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                 },
                 Event::Command(Command::ShowUpdateNotice) => {
                     if active.is_none() {
+                        spelling.cancel();
                         let fix =
                             hotkey_label(&self.platform, &self.config.hotkeys, Trigger::Fix).await;
                         active = Some(resting_flow(
@@ -643,7 +665,8 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                     // A run of Rewrite presses ends at any other request.
                     rewrite_held_until = None;
                     let previous = active.take();
-                    let indicator = always_on.cancel();
+                    let hint = spelling.cancel();
+                    let indicator = always_on.cancel() || hint;
                     if matches!(trigger, Trigger::Fix | Trigger::Review | Trigger::Rewrite) {
                         if indicator || previous.is_some_and(|flow| flow.placement.is_some()) {
                             // Dismiss the previous surface before a slow lookup can leave
@@ -886,10 +909,14 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                     let flow_ended = blocklist_changed && active.take().is_some();
                     let indicator_ended =
                         (blocklist_changed || !config.always_on) && always_on.cancel();
-                    if flow_ended || indicator_ended {
+                    let hint_ended = spelling.cancel();
+                    if flow_ended || indicator_ended || hint_ended {
                         emit(SurfaceState::Idle);
                     }
-                    always_on.set_enabled(config.always_on, &self.platform);
+                    always_on.set_enabled(
+                        config.always_on || config.live_spelling_other_apps,
+                        &self.platform,
+                    );
                     if config.pause != self.config.pause {
                         always_on.change_pause(&self.clock, config.pause);
                     }
@@ -919,7 +946,18 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                             // The event may come from an object other than the field.
                             always_on.confirm_focus(&self.platform, self.config.clone());
                         }
-                        always_on.restart_pause(&self.clock, self.config.pause);
+                        if spelling.cancel() {
+                            emit(SurfaceState::Idle);
+                        }
+                        if self.config.always_on {
+                            always_on.restart_pause(&self.clock, self.config.pause);
+                        }
+                        if invalidation == Invalidation::Text
+                            && self.config.live_spelling_other_apps
+                            && let Some(spell) = self.local_spelling.as_deref()
+                        {
+                            spelling.start(&self.platform, &self.clock, self.config.clone(), spell);
+                        }
                     }
                 }
                 Event::AlwaysOn(AlwaysOnEvent::FocusChecked(same_field)) => {
@@ -941,6 +979,9 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                 }
                 Event::AlwaysOn(AlwaysOnEvent::PauseElapsed) => {
                     if active.is_none() {
+                        if spelling.cancel() {
+                            emit(SurfaceState::Idle);
+                        }
                         always_on.start_check(
                             &self.platform,
                             &self.corrector,
@@ -1546,6 +1587,7 @@ enum Event {
     Command(Command),
     Checked(update::CheckResult),
     AlwaysOn(AlwaysOnEvent),
+    Spelling(SurfaceState),
     Job(Result<JobResult, SurfaceError>),
     KeysEnded,
     /// The capture of the undo keys finished.

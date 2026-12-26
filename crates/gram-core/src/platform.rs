@@ -369,6 +369,15 @@ pub trait PlatformAdapter: Send + Sync {
 
     /// Read only if this field is still focused and can safely be read.
     fn read(&self, field: &FieldId) -> impl Future<Output = PlatformResult<TextSnapshot>> + Send;
+    /// Local spelling needs the surrounding text and an unambiguous UTF-8 caret.
+    /// Decline a selection, a clipped read or an unknown position.
+    fn spelling_context(
+        &self,
+        _field: &FieldId,
+    ) -> impl Future<Output = Option<(String, usize)>> + Send {
+        async { None }
+    }
+
     /// Metadata for a recent read, when known from the adapter. This does not read field text.
     fn field_identity(
         &self,
@@ -491,6 +500,12 @@ pub trait PlatformAdapter: Send + Sync {
 impl<P: PlatformAdapter> PlatformAdapter for std::sync::Arc<P> {
     fn read(&self, field: &FieldId) -> impl Future<Output = PlatformResult<TextSnapshot>> + Send {
         (**self).read(field)
+    }
+    fn spelling_context(
+        &self,
+        field: &FieldId,
+    ) -> impl Future<Output = Option<(String, usize)>> + Send {
+        (**self).spelling_context(field)
     }
     fn field_identity(
         &self,

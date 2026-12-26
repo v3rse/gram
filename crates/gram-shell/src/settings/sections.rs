@@ -155,6 +155,13 @@ const SECTIONS: [Section; 7] = [
                 "practice demo offline assistance live",
                 super::writing::view,
             ),
+            entry(
+                "spelling-other-apps",
+                "Spelling in other apps",
+                "Show a local spelling suggestion beside the word. Make the change yourself in the editor.",
+                "live offline typing",
+                spelling_other_apps,
+            ).when(|_| cfg!(target_os = "linux")),
         ],
     },
     Section {
@@ -527,6 +534,17 @@ fn writing_notice(_: &'static str, model: &Model, p: Palette) -> Option<El> {
 pub(super) const ONLY_WHEN_ASKED: &str = "Only when asked";
 pub(super) const QUIET_HINTS: &str = "Quiet hints";
 
+fn spelling_other_apps(title: &'static str, model: &Model, p: Palette) -> Option<El> {
+    Some(toggle_row(
+        p,
+        "spelling-other-apps",
+        title,
+        "gram checks spelling on this computer. When a suggestion appears, make the change yourself or keep typing.",
+        model.info.config.live_spelling_other_apps,
+        SettingsChange::LiveSpellingOtherApps,
+    ))
+}
+
 fn how_much_help(title: &'static str, model: &Model, p: Palette) -> Option<El> {
     let on = model.info.config.always_on;
     let pick = |value: bool| {
@@ -553,7 +571,7 @@ fn how_much_help(title: &'static str, model: &Model, p: Palette) -> Option<El> {
                         p,
                         "help-asked".into(),
                         ONLY_WHEN_ASKED,
-                        "gram stays quiet until you press a shortcut.",
+                        "Run a full check only when you press a shortcut.",
                         !on,
                         pick(false),
                     ))
@@ -696,7 +714,7 @@ fn pause_apps(title: &'static str, model: &Model, p: Palette) -> Option<El> {
                     .child(note(
                         p,
                         "pause-apps-note",
-                        "gram never reads these apps, not when you press a shortcut and not with Quiet hints."
+                        "gram never reads text in these apps, even when you press a shortcut."
                             .to_owned(),
                     )),
             )

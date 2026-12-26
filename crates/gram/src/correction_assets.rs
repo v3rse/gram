@@ -258,8 +258,8 @@ fn shared_spelling() -> Arc<SpellingCorrector> {
     Arc::clone(SPELLING.get_or_init(|| Arc::new(SpellingCorrector::new())))
 }
 
-/// Check `passage` with the built-in spelling engine alone, for live spelling in
-/// Writing → Try it here. It runs on this computer whatever engine is configured, and
+/// Check `passage` with the built-in spelling engine alone for Practice and
+/// read-only spelling suggestions. It runs on this computer whatever engine is configured, and
 /// the pipeline keeps the Dictionary and Protected text out of its corrections.
 pub async fn spell_practice_text(
     dictionary: &Dictionary,
