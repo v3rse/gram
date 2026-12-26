@@ -2994,7 +2994,7 @@ fn restart_windows<'a>(
     windows.iter().filter(|window| {
         let class = window.class.trim();
         window.mapped
-            && (needs_one_restart(class)
+            && (is_chromium_class(class)
                 || launcher_classes
                     .iter()
                     .any(|name| name.eq_ignore_ascii_case(class)))
@@ -3032,10 +3032,10 @@ pub fn apps_needing_restart(
 /// grows one after a single restart. `LinuxPlatform::focus` returns
 /// [`PlatformError::NeedsRestart`] only then.
 pub fn focus_needs_restart(class: &str, root_present: bool) -> bool {
-    !root_present && needs_one_restart(class)
+    !root_present && is_chromium_class(class)
 }
 
-fn needs_one_restart(class: &str) -> bool {
+pub(crate) fn is_chromium_class(class: &str) -> bool {
     let class = class.trim().to_lowercase();
     matches!(
         class.as_str(),

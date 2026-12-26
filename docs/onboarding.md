@@ -464,6 +464,12 @@ Raw replies, field text, window titles, and D-Bus bodies stay in the private ses
 
 See the header of [`scripts/check-chromium.sh`](../scripts/check-chromium.sh) for the private Chromium check cases.
 
+For a first Fix with Quiet hints off, run `scripts/check-chromium.sh target/debug/gram target/addon cold`.
+Set `GRAM_CHECK_ELECTRON` to an Electron executable for a separate run in Electron.
+The private session uses a disposable GSettings keyfile so gram can read the launcher's saved choice.
+The check uses the page title and input context before Fix. An AT-SPI probe can hide a cold start failure.
+It checks the corrected text and one Gram Undo.
+
 The cases that use gram's Undo wait for its key capture and fail early if the Undo window already closed.
 They wait for a successful Undo in the state log before they check the page for the restored text.
 A long Undo can take over 20 seconds under load.

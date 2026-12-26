@@ -16,6 +16,7 @@ use atspi_proxies::{
     },
     component::ComponentProxy,
     editable_text::EditableTextProxy,
+    registry::RegistryProxy,
     text::TextProxy,
 };
 use gram_core::platform::{PlatformError, PlatformResult, ScreenRect, TextSnapshot};
@@ -126,6 +127,30 @@ impl Atspi {
         focus: crate::events::FocusTracker,
     ) -> PlatformResult<gram_core::platform::EventStream<gram_core::Invalidation>> {
         crate::events::watch(open(&self.address).await?, focus).await
+    }
+
+    /// Chromium can leave ACTIVE unset until the first registry listener appears.
+    /// No signal match or stream. Dropping this connection releases the registration
+    /// even if the request is cancelled during discovery.
+    pub(crate) async fn request_active_state(
+        &self,
+        saved_accessibility: Option<bool>,
+    ) -> PlatformResult<Option<Connection>> {
+        // The bus launcher can persist a registration as a desktop setting.
+        // A transient IsEnabled alone is not the user's saved choice.
+        if saved_accessibility != Some(true) {
+            return Ok(None);
+        }
+        let bus = open(&self.address).await?;
+        RegistryProxy::builder(&bus)
+            .cache_properties(CacheProperties::No)
+            .build()
+            .await
+            .map_err(unavailable)?
+            .register_event("object:state-changed:active")
+            .await
+            .map_err(unavailable)?;
+        Ok(Some(bus))
     }
 
     pub(crate) async fn focused_field(&self, pid: u32) -> PlatformResult<FocusedPid> {
