@@ -421,7 +421,11 @@ pub(super) fn rules(p: Palette, title: &str) -> El {
         ))
         .child(rule(
             "rule-triggers",
-            "gram reads text only when you press a shortcut, or with Quiet hints.",
+            if cfg!(target_os = "linux") {
+                "gram reads text when you use a shortcut or turn on Quiet hints or Spelling in other apps."
+            } else {
+                "gram reads text only when you press a shortcut, or with Quiet hints."
+            },
         ))
         .child(rule("rule-telemetry", "There is no telemetry."))
 }

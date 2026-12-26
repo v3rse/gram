@@ -167,7 +167,7 @@ pub fn mute_message(sounds_on: bool) -> &'static str {
 
 fn fix_outcome(state: &SurfaceState) -> Option<(bool, String)> {
     Some(match state {
-        SurfaceState::Busy { .. } => return None,
+        SurfaceState::Busy { .. } | SurfaceState::Spelling { .. } => return None,
         // Applied after a Review also says how many were skipped.
         SurfaceState::Applied { .. } => (true, state.label()?.into_owned()),
         // Where gram cannot catch keys, `gram trigger fix` accepts a Review step.
@@ -289,7 +289,32 @@ async fn serve(
     let corrector = debug_corrector::DebugCorrector::new(routed_corrector);
     #[cfg(not(debug_assertions))]
     let corrector = routed_corrector;
+    let hint_dictionary = dictionary.clone();
+    let hint_worker = Arc::new(tokio::sync::Semaphore::new(1));
     let mut core = Core::new(platform.clone(), corrector, SystemClock)
+        .with_local_spelling(move |text| {
+            let dictionary = hint_dictionary.clone();
+            let worker = hint_worker.clone();
+            Box::pin(async move {
+                // Cancelling a hint doesn't stop synchronous Harper work. Skip a
+                // busy worker so old snapshots can't queue up behind it.
+                let Ok(permit) = worker.try_acquire_owned() else {
+                    return Vec::new();
+                };
+                tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
+                    tokio::runtime::Handle::current()
+                        .block_on(gram::correction_assets::spell_practice_text(
+                            &dictionary,
+                            &SystemClock,
+                            &text,
+                        ))
+                        .unwrap_or_default()
+                })
+                .await
+                .unwrap_or_default()
+            })
+        })
         .with_rewriter(rewriter.clone())
         .with_log(log.clone());
     if gram::updates::self_update_allowed(env::current_exe().ok().as_deref())

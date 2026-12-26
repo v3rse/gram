@@ -98,6 +98,12 @@ pub enum SurfaceState {
         hotkey: Option<String>,
         placement: Option<SurfacePlacement>,
     },
+    /// Display only. The words are private to the renderer.
+    Spelling {
+        original: String,
+        replacement: String,
+        placement: SurfacePlacement,
+    },
     /// Always-on found Corrections. Nothing was changed. Stays until the field loses focus,
     /// a later check is clean or the user triggers gram.
     ToFix {
@@ -136,6 +142,7 @@ impl SurfaceState {
             Self::Review { card, .. } => format!("Review {}/{}", card.index + 1, card.total).into(),
             Self::Rewrite { .. } => "Rewrite".into(),
             Self::Rewritten { .. } => "Rewritten".into(),
+            Self::Spelling { .. } => "Spelling suggestion".into(),
             Self::ToFix { count, hotkey, .. } => format!("{count} to fix · {hotkey}").into(),
             Self::Notice { notice, .. } => match notice {
                 Notice::TextChanged => PlatformError::Changed.message().into(),

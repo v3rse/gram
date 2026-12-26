@@ -178,7 +178,7 @@ fn assistance_sheet(model: &Model, p: Palette, high_contrast: bool, reduced_moti
         (
             false,
             ONLY_WHEN_ASKED,
-            "Stay quiet until you press the shortcut to check the current text field.",
+            "Run a full check of the current text field when you press the shortcut.",
         ),
         (
             true,

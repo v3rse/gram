@@ -1073,3 +1073,22 @@ fn live_spelling_in_practice_is_off_unless_saved_on() {
     config::save(&path, SettingsChange::LiveSpellingPractice(false)).unwrap();
     assert!(!config::load(&path).unwrap().live_spelling_practice);
 }
+
+#[test]
+#[cfg(target_os = "linux")]
+fn spelling_in_other_apps_is_a_separate_opt_in() {
+    let path = dir("other-apps").join("config.toml");
+    assert!(!config::load(&path).unwrap().live_spelling_other_apps);
+    fs::write(
+        &path,
+        "[live_spelling]\npractice = true\n[always_on]\nenabled = true\npause_ms = 1200\n",
+    )
+    .unwrap();
+    let before = config::load(&path).unwrap();
+    assert!(!before.live_spelling_other_apps);
+    config::save(&path, SettingsChange::LiveSpellingOtherApps(true)).unwrap();
+    let on = config::load(&path).unwrap();
+    assert!(on.live_spelling_other_apps && on.live_spelling_practice && on.always_on);
+    config::save(&path, SettingsChange::LiveSpellingOtherApps(false)).unwrap();
+    assert_eq!(config::load(&path).unwrap(), before);
+}

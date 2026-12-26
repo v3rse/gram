@@ -340,6 +340,7 @@ pub enum SettingsChange {
     AlwaysOn(bool),
     /// Live spelling in Writing → Try it here only.
     LiveSpellingPractice(bool),
+    LiveSpellingOtherApps(bool),
     Pause(Pause),
     CorrectionEngine(CorrectionEngine),
     /// A new shortcut for one action.
@@ -395,6 +396,10 @@ impl fmt::Debug for SettingsChange {
             Self::AlwaysOn(on) => formatter.debug_tuple("AlwaysOn").field(on).finish(),
             Self::LiveSpellingPractice(on) => formatter
                 .debug_tuple("LiveSpellingPractice")
+                .field(on)
+                .finish(),
+            Self::LiveSpellingOtherApps(on) => formatter
+                .debug_tuple("LiveSpellingOtherApps")
                 .field(on)
                 .finish(),
             Self::Pause(pause) => formatter.debug_tuple("Pause").field(pause).finish(),
@@ -751,6 +756,7 @@ impl Model {
             SettingsChange::UpdateCheck(on) => config.update_check = on,
             SettingsChange::AlwaysOn(on) => config.always_on = on,
             SettingsChange::LiveSpellingPractice(on) => config.live_spelling_practice = on,
+            SettingsChange::LiveSpellingOtherApps(on) => config.live_spelling_other_apps = on,
             SettingsChange::Pause(pause) => config.pause = pause,
             SettingsChange::CorrectionEngine(engine) => config.correction_engine = engine,
             SettingsChange::Hotkey(trigger, chord) => {
@@ -2410,6 +2416,13 @@ pub(super) mod tests {
         tap(&mut rt, Key::Tab);
         tap(&mut rt, Key::Text("spelling".into()));
         tap(&mut rt, Key::Down);
+        if cfg!(target_os = "linux") {
+            assert_eq!(
+                focused(&rt).key.as_deref(),
+                Some("search-result-spelling-other-apps")
+            );
+            tap(&mut rt, Key::Down);
+        }
         assert_eq!(
             focused(&rt).key.as_deref(),
             Some("search-result-dictionary")

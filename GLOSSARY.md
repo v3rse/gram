@@ -20,7 +20,7 @@ _Avoid_: injection, hooking, scraping
 
 ## On-request
 
-The trigger mode where gram does nothing until the user presses its hotkey, then checks the focused field or selection. Always available.
+The trigger mode where gram runs a full check of the focused field or selection when the user presses its hotkey. Always available.
 
 _Avoid_: manual mode
 
@@ -33,6 +33,12 @@ _Avoid_: live mode, background checking, autocorrect
 ## Live spelling
 
 An experiment in Settings → Writing → Try it here. After the user finishes a word, the built-in spelling engine checks it on the device and gram offers one suggestion for that word. Nothing changes until the user accepts. A word the user keeps, or a fix the user undoes, stays as typed for that occurrence only. Off by default, saved as `[live_spelling] practice`, and limited to the practice field. `gram_core::LiveSpelling` holds the state apart from the window.
+
+_Avoid_: autocorrect, live mode
+
+## Spelling in other apps
+
+A separate Linux option that shows one local spelling suggestion near the caret. The writer makes any change in the editor. Ignoring the suggestion leaves the word eligible for later checks. Off by default, saved as `[live_spelling] other_apps`.
 
 _Avoid_: autocorrect, live mode
 

@@ -436,6 +436,14 @@ impl Shell {
                 };
                 (placement, mode)
             }
+            SurfaceState::Spelling {
+                original,
+                replacement,
+                placement,
+            } => (
+                *placement,
+                Mode::Spelling(original.clone(), replacement.clone()),
+            ),
             SurfaceState::ToFix {
                 placement: Some(placement),
                 ..
@@ -913,6 +921,7 @@ enum Mode {
     Closing(Closing),
     /// Always-on found Corrections: one warm pulse, then the capsule.
     Found(String),
+    Spelling(String, String),
 }
 
 #[derive(Clone, Copy)]
@@ -1159,6 +1168,7 @@ impl Visual {
     /// fading or gone. With reduced motion only a change of what is shown needs a frame.
     fn pace(&self, _seconds: f32) -> Pace {
         match self.mode {
+            Mode::Spelling(..) => Pace::Rest,
             Mode::Applied(_)
             | Mode::Capsule { .. }
             | Mode::Found(_)
@@ -1256,6 +1266,10 @@ impl Visual {
         }
         let has_orb = self.layout.as_ref().is_some_and(|l| l.orb.is_some());
         let wake = match std::mem::take(&mut self.mode) {
+            Mode::Spelling(..) => {
+                self.set_mode(Mode::Blank);
+                KEEP_WARM
+            }
             // Reduced motion: no fold or fade, the surface and orb go at once.
             Mode::Applied(_)
             | Mode::Review(_)
@@ -1482,6 +1496,38 @@ fn surfaces(visual: &Visual, reduced_motion: bool, high_contrast: bool) -> El {
             tone,
             has_orb,
         } => capsule_view(layout, label, *tone, *has_orb, pose),
+        Mode::Spelling(original, replacement) => {
+            let rect = layout.capsule;
+            let ink = primary_ink(high_contrast);
+            let accent = if high_contrast { ink } else { warm() };
+            el().child(
+                glass_surface(
+                    rect,
+                    rect.height as f32 / 2.0,
+                    GlassSpec {
+                        above: layout.above,
+                        cast_shadow: true,
+                        orb_glow: false,
+                        high_contrast,
+                    },
+                )
+                .child(
+                    row()
+                        .absolute(0.0, 0.0)
+                        .size(rect.width as f32, rect.height as f32)
+                        .items_center()
+                        .justify_center()
+                        .gap(6.0)
+                        .child(text(original).font(TextStyle::new(13.0, 500.0)).color(ink))
+                        .child(text("→").font(TextStyle::new(13.0, 500.0)).color(accent))
+                        .child(
+                            text(replacement)
+                                .font(TextStyle::new(13.0, 650.0))
+                                .color(accent),
+                        ),
+                ),
+            )
+        }
         Mode::Found(label) => capsule_view(layout, label, Tone::Warm, false, pose),
         Mode::Review(face) => review_view(layout, face, pose, true),
         Mode::Closing(closing) => closing_view(layout, closing, t, reduced_motion, high_contrast),
@@ -2768,6 +2814,16 @@ mod tests {
         };
         assert_eq!(calm.entrance(0.0), 1.0);
         assert!(Visual::default().entrance(0.0) < 1.0);
+    }
+
+    #[test]
+    fn a_spelling_suggestion_has_no_input_region_or_lingering_animation() {
+        let mut visual = Visual::default();
+        visual.show(None, Mode::Spelling("teh".into(), "the".into()));
+        assert_eq!(overlay_input_for(&visual.mode), OverlayInput::None);
+        assert_eq!(visual.pace(0.0), Pace::Rest);
+        assert_eq!(visual.leave(), Some(KEEP_WARM));
+        assert!(matches!(visual.mode, Mode::Blank));
     }
 
     #[test]

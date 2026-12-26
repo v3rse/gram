@@ -40,6 +40,8 @@ The daemon applies Settings saves and hand edits through the same file watcher. 
 
 In **Settings → Writing**, use **Try it here** to check, fix and undo sample text on your computer. Your Fix shortcut works in that field and stays on this computer. Turn on **Live spelling** there to try one spelling suggestion after each word; nothing changes until you accept, and it affects only that field.
 
+On Linux, turn on **Settings → Writing → Spelling in other apps** to see a suggestion such as **teh → the** near the caret. Keep typing or correct the word in your editor. The switch is off by default. It runs locally and leaves the [Quiet hints schedule and manual shortcuts](docs/config.md#spelling-in-other-apps-on-linux) alone.
+
 New Blocklist defaults apply on upgrade. If you remove a built-in entry in **Settings → Privacy & Apps**, gram keeps that choice. [Blocklist upgrades](docs/config.md#blocklist-upgrades)
 
 Use **Search settings** in the sidebar to find a setting across all seven sections. For example, type `hotkey` to find **Shortcuts**. See [Settings keyboard navigation](docs/config.md#the-settings-window).

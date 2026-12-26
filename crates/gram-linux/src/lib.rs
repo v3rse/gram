@@ -196,6 +196,90 @@ impl LinuxPlatform {
         self.hyprland.focus_own_window(std::process::id()).await;
     }
 
+    async fn measure(
+        &self,
+        field: &FieldId,
+        require_caret: bool,
+    ) -> PlatformResult<(FieldGeometry, Option<SurfacePlacement>)> {
+        let target = self.target_for(field).await?;
+        // Check the window first. A closed window's AT-SPI objects can already be gone.
+        let (window, outputs, window_output) = self.hyprland.geometry(&target.window).await?;
+        self.atspi.validate(&target.field).await?;
+        // Apps measure in logical pixels; a few parts measure in device pixels.
+        let scale = outputs
+            .iter()
+            .find(|output| output.id == window_output)
+            .map_or(1.0, |output| output.scale);
+        let to_screen = |mut rect: ScreenRect| {
+            rect.x += window.x;
+            rect.y += window.y;
+            rect
+        };
+        let view = self.atspi.view(&target.field, scale).await?;
+        let bounds = view
+            .bounds
+            .filter(|_| !bounds_switched_off())
+            .map(to_screen);
+        // A corrected Qt 5 rectangle can have a usable caret even in a short
+        // field. Taller editors and fields without bounds may need it as well.
+        let caret = if require_caret
+            || view.corrected_bounds
+            || bounds.is_none_or(|bounds| wants_caret(bounds, window))
+        {
+            optional_caret(self.atspi.caret_rect(&target.field, scale, &view))
+                .await
+                .map(to_screen)
+        } else {
+            None
+        };
+        let clips: Vec<_> = view.clips.into_iter().map(to_screen).collect();
+        let geometry = geometry::resolve(geometry::Measured {
+            window,
+            window_output,
+            outputs: &outputs,
+            bounds,
+            caret,
+            showing: view.showing,
+            clips: &clips,
+        })
+        .ok_or(PlatformError::Unavailable)?;
+        let qt = target.field.is_qt();
+        let pointer = if !require_caret && geometry::needs_pointer(geometry) {
+            self.hyprland.pointer().await.ok()
+        } else {
+            None
+        };
+        let placement = geometry::placement(geometry, view.corrected_bounds, qt, pointer).map(
+            |mut placement| {
+                // focus and verify_focus only allow the shortcut practice field in Settings.
+                placement.inline_applied = target.window.pid == std::process::id();
+                placement
+            },
+        );
+        self.verify_focus(&target).await?;
+        Ok((geometry, placement))
+    }
+
+    async fn snapshot(
+        &self,
+        target: &Target,
+        max_units: Option<usize>,
+    ) -> PlatformResult<TextSnapshot> {
+        self.verify_focus(target).await?;
+        let snapshot = match self.route(target).await? {
+            Route::Commit => {
+                self.atspi
+                    .chromium_field(&target.field)
+                    .await?
+                    .snapshot()
+                    .await?
+            }
+            Route::Toolkit => self.atspi.snapshot(&target.field, true, max_units).await?,
+        };
+        self.verify_focus(target).await?;
+        Ok(snapshot)
+    }
+
     async fn target_for(&self, id: &FieldId) -> PlatformResult<Arc<Target>> {
         self.target
             .lock()
@@ -322,19 +406,19 @@ impl PlatformAdapter for LinuxPlatform {
 
     async fn read(&self, field: &FieldId) -> PlatformResult<TextSnapshot> {
         let target = self.target_for(field).await?;
-        self.verify_focus(&target).await?;
-        let snapshot = match self.route(&target).await? {
-            Route::Commit => {
-                self.atspi
-                    .chromium_field(&target.field)
-                    .await?
-                    .snapshot()
-                    .await?
-            }
-            Route::Toolkit => self.atspi.snapshot(&target.field, true).await?,
-        };
-        self.verify_focus(&target).await?;
-        Ok(snapshot)
+        self.snapshot(&target, None).await
+    }
+
+    async fn spelling_context(&self, field: &FieldId) -> Option<(String, usize)> {
+        let target = self.target_for(field).await.ok()?;
+        if target.window.pid == std::process::id() {
+            return None;
+        }
+        spelling_context(
+            self.snapshot(&target, Some(chromium::READ_CAP))
+                .await
+                .ok()?,
+        )
     }
 
     async fn field_identity(&self, field: &FieldId) -> Option<FieldIdentity> {
@@ -381,7 +465,9 @@ impl PlatformAdapter for LinuxPlatform {
         if requested != LocateTarget::Field {
             return Err(PlatformError::Unsupported);
         }
-        self.locate_surface(field)
+        // A geometry request needs a measured caret even in a short field.
+        // Ordinary field-edge surfaces keep the cheaper placement path.
+        self.measure(field, true)
             .await
             .map(|(geometry, _)| geometry)
     }
@@ -390,61 +476,7 @@ impl PlatformAdapter for LinuxPlatform {
         &self,
         field: &FieldId,
     ) -> PlatformResult<(FieldGeometry, Option<SurfacePlacement>)> {
-        let target = self.target_for(field).await?;
-        // Check the window first. A closed window's AT-SPI objects can already be gone.
-        let (window, outputs, window_output) = self.hyprland.geometry(&target.window).await?;
-        self.atspi.validate(&target.field).await?;
-        // Apps measure in logical pixels; a few parts measure in device pixels.
-        let scale = outputs
-            .iter()
-            .find(|output| output.id == window_output)
-            .map_or(1.0, |output| output.scale);
-        let to_screen = |mut rect: ScreenRect| {
-            rect.x += window.x;
-            rect.y += window.y;
-            rect
-        };
-        let view = self.atspi.view(&target.field, scale).await?;
-        let bounds = view
-            .bounds
-            .filter(|_| !bounds_switched_off())
-            .map(to_screen);
-        // A corrected Qt 5 rectangle can have a usable caret even in a short
-        // field. Taller editors and fields without bounds may need it as well.
-        let caret =
-            if view.corrected_bounds || bounds.is_none_or(|bounds| wants_caret(bounds, window)) {
-                optional_caret(self.atspi.caret_rect(&target.field, scale, &view))
-                    .await
-                    .map(to_screen)
-            } else {
-                None
-            };
-        let clips: Vec<_> = view.clips.into_iter().map(to_screen).collect();
-        let geometry = geometry::resolve(geometry::Measured {
-            window,
-            window_output,
-            outputs: &outputs,
-            bounds,
-            caret,
-            showing: view.showing,
-            clips: &clips,
-        })
-        .ok_or(PlatformError::Unavailable)?;
-        let qt = target.field.is_qt();
-        let pointer = if geometry::needs_pointer(geometry) {
-            self.hyprland.pointer().await.ok()
-        } else {
-            None
-        };
-        let placement = geometry::placement(geometry, view.corrected_bounds, qt, pointer).map(
-            |mut placement| {
-                // focus and verify_focus only allow the shortcut practice field in Settings.
-                placement.inline_applied = target.window.pid == std::process::id();
-                placement
-            },
-        );
-        self.verify_focus(&target).await?;
-        Ok((geometry, placement))
+        self.measure(field, false).await
     }
 
     async fn watch(&self) -> PlatformResult<EventStream<Invalidation>> {
@@ -681,7 +713,7 @@ impl GuardedField for LiveField<'_> {
     async fn snapshot(&self) -> PlatformResult<TextSnapshot> {
         self.platform
             .atspi
-            .snapshot(&self.target.field, false)
+            .snapshot(&self.target.field, false, None)
             .await
     }
 
@@ -772,6 +804,27 @@ fn wants_caret(bounds: ScreenRect, window: ScreenRect) -> bool {
     bounds.height * 3.0 >= window.height
 }
 
+fn spelling_context(snapshot: TextSnapshot) -> Option<(String, usize)> {
+    if snapshot.truncated
+        || snapshot.start != 0
+        || snapshot.selection.is_some()
+        || snapshot.text.len() > chromium::READ_CAP
+    {
+        return None;
+    }
+    // Toolkits use either characters or UTF-16 units. Decline an ambiguous
+    // offset rather than guessing which word the caret follows.
+    let offset = i32::try_from(snapshot.caret?).ok()?;
+    let byte = write::TextOffsets::Characters
+        .byte(&snapshot.text, offset)
+        .ok()?;
+    (write::TextOffsets::Utf16
+        .byte(&snapshot.text, offset)
+        .ok()?
+        == byte)
+        .then_some((snapshot.text, byte))
+}
+
 /// A caret lookup that only refines the placement: a failure or a slow app means none.
 async fn optional_caret(
     lookup: impl Future<Output = PlatformResult<Option<ScreenRect>>>,
@@ -785,6 +838,53 @@ async fn optional_caret(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spelling_requires_a_complete_snapshot_and_unambiguous_caret() {
+        let snapshot = TextSnapshot {
+            text: "é teh ".into(),
+            start: 0,
+            selection: None,
+            caret: Some(6),
+            truncated: false,
+        };
+        assert_eq!(
+            spelling_context(snapshot.clone()),
+            Some(("é teh ".into(), 7))
+        );
+        for unreliable in [
+            TextSnapshot {
+                text: "🦀 teh ".into(),
+                ..snapshot.clone()
+            },
+            TextSnapshot {
+                caret: None,
+                ..snapshot.clone()
+            },
+            TextSnapshot {
+                caret: Some(7),
+                ..snapshot.clone()
+            },
+            TextSnapshot {
+                truncated: true,
+                ..snapshot.clone()
+            },
+            TextSnapshot {
+                start: 1,
+                ..snapshot.clone()
+            },
+            TextSnapshot {
+                selection: Some(0..2),
+                ..snapshot.clone()
+            },
+            TextSnapshot {
+                text: "a".repeat(chromium::READ_CAP + 1),
+                ..snapshot
+            },
+        ] {
+            assert_eq!(spelling_context(unreliable), None);
+        }
+    }
 
     fn rect(height: f64) -> ScreenRect {
         ScreenRect {

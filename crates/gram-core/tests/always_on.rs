@@ -1312,3 +1312,270 @@ impl Corrector for SwitchableOkOrLimited {
         }
     }
 }
+
+fn spelling_config(quiet: bool) -> Command {
+    Command::ConfigChanged(Config {
+        live_spelling_other_apps: true,
+        always_on: quiet,
+        ..Config::default()
+    })
+}
+
+fn spelling_field() -> FakeField {
+    let mut field = FakeField::new("Please send");
+    let mut geometry = window_geometry();
+    geometry.caret = Some(ScreenRect {
+        x: 200.,
+        y: 100.,
+        width: 1.,
+        height: 20.,
+    });
+    field.geometry = Some(geometry);
+    field
+}
+
+#[test]
+fn spelling_hint_leaves_typing_and_the_full_pause_alone() {
+    let (rig, core, inbox) = Rig::new(spelling_field());
+    let mut core =
+        core.with_local_spelling(|_| async { vec![Correction::new(12..15, "the")] }.boxed());
+    let mut run = pin!(core.run(inbox, rig.emit()));
+    rig.send(spelling_config(true));
+    step!(run);
+    rig.adapter.set_field_text("Please send teh ");
+    step!(run);
+    rig.advance(100);
+    step!(run);
+    assert_eq!(rig.labels(), [Some("Spelling suggestion".into())]);
+    assert!(rig.adapter.key_lease().is_none());
+    rig.advance(599);
+    step!(run);
+    assert_eq!(rig.checks(), 0);
+    rig.advance(1);
+    step!(run);
+    assert_eq!(rig.checks(), 1);
+    assert!(matches!(
+        rig.surfaces().last(),
+        Some(SurfaceState::ToFix { count: 1, .. })
+    ));
+    assert_eq!(rig.adapter.replace_count(), 0);
+}
+
+fn spelling(text: String) -> futures::future::BoxFuture<'static, Vec<Correction>> {
+    async move {
+        text.match_indices("teh")
+            .map(|(i, _)| Correction::new(i..i + 3, "the"))
+            .collect()
+    }
+    .boxed()
+}
+
+#[test]
+fn spelling_without_quiet_hints_tracks_only_the_current_word() {
+    let (rig, core, inbox) = Rig::new(spelling_field());
+    let mut core = core.with_local_spelling(spelling);
+    let mut run = pin!(core.run(inbox, rig.emit()));
+    rig.send(spelling_config(false));
+    step!(run);
+    for text in [
+        "teh",
+        "teh the ",
+        "teh.com ",
+        "teh /tmp/teh ",
+        "$ echo teh ",
+        "teh \u{fffc} teh ",
+    ] {
+        rig.adapter.set_field_text(text);
+        step!(run);
+        rig.advance(500);
+        step!(run);
+        assert!(rig.surfaces().is_empty(), "{text}");
+    }
+    for text in ["teh.", "teh teh ", "teh the teh "] {
+        rig.adapter.set_field_text(text);
+        step!(run);
+        rig.advance(100);
+        step!(run);
+        let states = rig.surfaces();
+        let Some(SurfaceState::Spelling {
+            original,
+            replacement,
+            placement,
+        }) = states.last()
+        else {
+            panic!("{states:?}")
+        };
+        assert_eq!((original.as_str(), replacement.as_str()), ("teh", "the"));
+        assert!(placement.orb.is_none());
+        assert!(placement.capsule.y >= 120.0 || placement.capsule.bottom() <= 100.0);
+        assert!(rig.adapter.key_lease().is_none());
+        rig.adapter.set_field_text(format!("{text}com"));
+        step!(run);
+        assert_eq!(rig.surfaces().last(), Some(&SurfaceState::Idle));
+    }
+    rig.advance(5000);
+    step!(run);
+    assert_eq!(rig.checks(), 0);
+    assert_eq!(rig.adapter.replace_count(), 0);
+}
+
+#[test]
+fn spelling_hint_needs_a_readable_field_and_visible_caret() {
+    for case in [
+        "blocked",
+        "password",
+        "dictionary",
+        "clipped",
+        "missing",
+        "hidden",
+        "failed",
+        "selected",
+    ] {
+        let mut field = spelling_field();
+        let mut config = Config {
+            live_spelling_other_apps: true,
+            ..Config::default()
+        };
+        match case {
+            "blocked" => field.app.id = "KeepassXC".into(),
+            "password" => field.is_password = true,
+            "dictionary" => {
+                config.dictionary.insert("teh".into());
+            }
+            "clipped" => field.read_limit = Some(4),
+            "missing" => field.geometry.as_mut().unwrap().caret = None,
+            "hidden" => field.geometry.as_mut().unwrap().visible_bounds = None,
+            "failed" => field.read_error = Some(PlatformError::Changed),
+            _ => {}
+        }
+        let (rig, core, inbox) = Rig::new(field);
+        let mut core = core.with_local_spelling(spelling);
+        let mut run = pin!(core.run(inbox, rig.emit()));
+        rig.send(Command::ConfigChanged(config));
+        step!(run);
+        rig.adapter.set_field_text(if case == "clipped" {
+            "teh .com"
+        } else {
+            "teh "
+        });
+        if case == "selected" {
+            rig.adapter.set_field_selection(Some(0..3));
+        }
+        step!(run);
+        rig.advance(200);
+        step!(run);
+        assert!(rig.surfaces().is_empty(), "{case}");
+        if matches!(case, "blocked" | "password") {
+            assert_eq!(rig.adapter.read_count(), 0);
+        }
+    }
+}
+
+#[test]
+fn spelling_cancels_pending_and_visible_results_even_without_an_event() {
+    for pending in [false, true] {
+        for case in [
+            "typing",
+            "disable",
+            "selection",
+            "focus",
+            "movement",
+            "expire",
+        ] {
+            let (rig, core, inbox) = Rig::new(spelling_field());
+            let (send, receive) = futures::channel::oneshot::channel::<()>();
+            let release = Mutex::new(Some(receive));
+            let mut core = core.with_local_spelling(move |text| {
+                let ready = release.lock().unwrap().take().unwrap();
+                async move {
+                    let _ = ready.await;
+                    spelling(text).await
+                }
+                .boxed()
+            });
+            let mut run = pin!(core.run(inbox, rig.emit()));
+            rig.send(spelling_config(false));
+            step!(run);
+            rig.adapter.set_field_text("teh ");
+            step!(run);
+            rig.advance(100);
+            step!(run);
+            let mut send = Some(send);
+            if !pending {
+                send.take().unwrap().send(()).unwrap();
+                step!(run);
+                assert!(matches!(
+                    rig.surfaces().last(),
+                    Some(SurfaceState::Spelling { .. })
+                ));
+            }
+            match case {
+                "typing" => rig.adapter.set_field_text("teh.com"),
+                "disable" => rig.configure(false, Pause::Ms700),
+                "selection" => rig.adapter.set_field_selection(Some(0..1)),
+                "focus" => rig.adapter.lose_focus_without_event(),
+                "movement" => rig.adapter.set_field_geometry_missing(),
+                "expire" => rig.advance(3100),
+                _ => unreachable!(),
+            }
+            rig.advance(120);
+            if let Some(send) = send {
+                let _ = send.send(());
+            }
+            step!(run);
+            if pending {
+                assert!(rig.surfaces().is_empty(), "{case}");
+            } else {
+                assert_eq!(rig.surfaces().last(), Some(&SurfaceState::Idle), "{case}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_slow_local_spelling_worker_cannot_delay_the_shortest_pause() {
+    let (rig, core, inbox) = Rig::new(spelling_field());
+    let mut core = core.with_local_spelling(|_| futures::future::pending().boxed());
+    let mut run = pin!(core.run(inbox, rig.emit()));
+    rig.send(Command::ConfigChanged(Config {
+        always_on: true,
+        live_spelling_other_apps: true,
+        pause: Pause::Ms500,
+        ..Config::default()
+    }));
+    step!(run);
+    rig.adapter.set_field_text("teh ");
+    step!(run);
+    rig.advance(100);
+    step!(run);
+    rig.advance(400);
+    step!(run);
+    assert_eq!(rig.checks(), 1);
+    assert!(matches!(
+        rig.surfaces().as_slice(),
+        [SurfaceState::ToFix { .. }]
+    ));
+}
+
+#[test]
+fn a_manual_fix_still_runs_its_own_check_instead_of_accepting_the_hint() {
+    let (rig, core, inbox) = Rig::new(spelling_field());
+    let mut core =
+        core.with_local_spelling(|_| async { vec![Correction::new(0..3, "something")] }.boxed());
+    let mut run = pin!(core.run(inbox, rig.emit()));
+    rig.send(spelling_config(false));
+    step!(run);
+    rig.adapter.set_field_text("teh ");
+    step!(run);
+    rig.advance(100);
+    step!(run);
+    assert!(matches!(
+        rig.surfaces().last(),
+        Some(SurfaceState::Spelling { .. })
+    ));
+    rig.send(Command::Trigger(Trigger::Fix));
+    step!(run);
+    assert_eq!(rig.checks(), 1);
+    assert_eq!(rig.adapter.field_text().as_deref(), Some("the "));
+    assert_eq!(rig.adapter.replace_count(), 1);
+}
