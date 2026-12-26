@@ -129,7 +129,8 @@ impl Atspi {
         crate::events::watch(open(&self.address).await?, focus).await
     }
 
-    /// Chromium can leave ACTIVE unset until the first registry listener appears.
+    /// Until the first registry listener appears, Chromium can leave ACTIVE
+    /// unset and AccessKit can withhold the entire Settings tree.
     /// No signal match or stream. Dropping this connection releases the registration
     /// even if the request is cancelled during discovery.
     pub(crate) async fn request_active_state(
@@ -151,6 +152,17 @@ impl Atspi {
             .await
             .map_err(unavailable)?;
         Ok(Some(bus))
+    }
+
+    /// Rune publishes its tree asynchronously after activation. Wait only for
+    /// our own window to appear. The caller bounds this by the discovery deadline.
+    pub(crate) async fn wait_for_settings(&self) -> PlatformResult<()> {
+        let pid = std::process::id();
+        let own = [pid].into();
+        while !self.applications_present(&own).await?.contains(&pid) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        Ok(())
     }
 
     pub(crate) async fn focused_field(&self, pid: u32) -> PlatformResult<FocusedPid> {

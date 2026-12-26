@@ -40,6 +40,8 @@ The three global shortcuts (Fix, Review and Rewrite) default to the keys shown a
 
 The daemon applies Settings saves and hand edits through the same file watcher. If the file changes again before the daemon reads it, the newer valid settings take effect.
 
+On Linux, open **Settings → Help & Troubleshooting** and scroll to **Try it** to test the desktop shortcut. Click the **Practice text box** and press your Fix shortcut. With Text access enabled, the first press also works when accessibility is idle.
+
 In **Settings → Writing**, use **Try it here** to check, fix and undo sample text on your computer. Your Fix shortcut works in that field and stays on this computer. Turn on **Live spelling** there to try one spelling suggestion after each word; nothing changes until you accept, and it affects only that field.
 
 On Linux, turn on **Settings → Writing → Spelling in other apps** to see a suggestion such as **teh → the** near the caret. Keep typing or correct the word in your editor. The switch is off by default. It runs locally and leaves the [Quiet hints schedule and manual shortcuts](docs/config.md#spelling-in-other-apps-on-linux) alone.
