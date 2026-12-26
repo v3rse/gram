@@ -4,6 +4,8 @@
 - Ticket: GRAM-10 "Grilling: Model layer: local runtime and provider interface"
 - Inputs: GRAM-3 (local models research), GRAM-9 (benchmark, branch `spike/model-bench`), GRAM-15 (fast Correction engines, branch `research/fast-corrections`, commits `8d3ff79` and `3ed2ce4`)
 
+> [ADR 0009](0009-proofbird-distribution.md) supersedes the tester-only restriction and mandatory replacement below. The original decision and rationale follow for reference.
+
 ## Decision
 
 The Correction pass in v1 runs no LLM. It is two fast engines, merged and guarded, inside the daemon:

@@ -135,7 +135,7 @@ refuses the `GRAM_DAEMON` development override when starting a daemon.
   - **Blocklist upgrades.** Config loading adds new built-in IDs to saved lists in memory. An omitted ID stays unblocked if the file records that default or it was part of the original six. Settings gets the effective list and the upgrade notice from the same validated snapshot. A Blocklist edit saves the effective list and the record of known defaults together. [Blocklist upgrades](config.md#blocklist-upgrades)
   - `reset.rs`: `gram reset`, which removes `[hotkeys]` after consent.
   - `provider/`: `ConfiguredRewriter` supporting **local** (`llama-server` over a Unix socket), **OpenAI-compatible**, **Anthropic**, and installed **OpenCode**. The local provider downloads the pinned GGUF and the matching Linux x86-64 or macOS arm64 runtime.
-  - `correction_assets.rs`: Checks and loads int8 Proofbird weights and pinned ONNX Runtime 1.32.0 with telemetry disabled, and falls back to built-in `CorrectionPipeline::spelling_only` in `fix_practice_text` when grammar assets are absent. The signed macOS dev app can carry both assets inside the bundle. [Correction assets](correction-assets.md)
+  - `correction_assets.rs`: Checks and loads int8 Proofbird weights and pinned ONNX Runtime 1.32.0 with telemetry disabled, and falls back to built-in `CorrectionPipeline::spelling_only` in `fix_practice_text` when grammar assets are absent. The signed macOS dev app can carry both assets inside the bundle. [Correction assets](correction-assets.md) lists the notices that accompany the converted model. [ADR 0009](adr/0009-proofbird-distribution.md) requires licensing approval for each covered build before public distribution.
   - `daemon_log.rs` & `report.rs`: Structured, privacy-safe diagnostics (never logs user text).
   - `sounds.rs`: The non-blocking sound queue and the `Output` trait. `host::sounds` plays through PipeWire's `pw-play` on Linux and natively from the in-memory WAV via `AVAudioPlayer` (`AVFAudio`) on macOS (`host/sounds/macos.rs`).
   - `provider/local/server.rs`: Supervises `llama-server` through `host::process::spawn_end_with_parent` (`PR_SET_PDEATHSIG` on Linux, `kqueue` `NOTE_EXIT` + control-pipe supervisor on macOS).
@@ -265,3 +265,4 @@ All major, hard-to-reverse decisions live in [`docs/adr/`](adr/):
 - [0006 — macOS platform adapter](adr/0006-macos-platform-adapter.md)
 - [0007 — Private desktop sessions for QA](adr/0007-private-desktop-qa.md)
 - [0008 — Language-independent Correction pipeline](adr/0008-language-independent-corrections.md)
+- [0009 — Licensing review for public distribution of Proofbird](adr/0009-proofbird-distribution.md)

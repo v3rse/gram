@@ -8,18 +8,27 @@ Based on google-bert/bert-base-cased (Apache License 2.0) and the GECToR tagging
 (Omelianchuk et al., 2020; Apache License 2.0).
 
 Fine-tuned on text that includes the proceedings of the European Parliament
-(© European Union, 1996-2011), reused under the European Parliament's legal notice
-(https://www.europarl.europa.eu/legal-notice/en/) through the Europarl corpus
-(https://www.statmt.org/europarl/; Philipp Koehn, "Europarl: A Parallel Corpus for
-Statistical Machine Translation", MT Summit 2005).
+(© European Union, 1996-2011; Europarl, https://www.statmt.org/europarl/),
+reused under the European Parliament's legal notice with the source acknowledged.
 
-gram uses the English Proofbird model for tester builds under Apache-2.0
-(see LICENSE). The pinned model card also credits training text from Wikipedia
-(© Wikipedia contributors, CC BY-SA 4.0,
-https://creativecommons.org/licenses/by-sa/4.0/) and Tatoeba (French CC BY 2.0
-material and CC0 contributions, https://tatoeba.org/).
+Gram changes to Proofbird
+-------------------------
+Gram converted the upstream FP32 model.onnx to per-tensor int8 with ONNX
+Runtime dynamic quantization. The modified file is model.per-tensor.onnx.
+Source: proofbird/gector-bert-en at 1b999f25dd798388efa517dd0ab7c8746b90b75c
+Model license: Apache License 2.0 (see LICENSE).
 
-ONNX Runtime 1.32.0 (CPU runtime for tester builds)
+Training data credits from the model card
+-----------------------------------------
+Wikipedia (© Wikipedia contributors, CC BY-SA 4.0,
+https://creativecommons.org/licenses/by-sa/4.0/).
+Tatoeba (https://tatoeba.org/, CC BY 2.0 FR,
+https://creativecommons.org/licenses/by/2.0/fr/).
+European Parliament legal notice: https://www.europarl.europa.eu/legal-notice/en/
+Europarl: Philipp Koehn, "Europarl: A Parallel Corpus for Statistical Machine
+Translation", MT Summit 2005.
+
+ONNX Runtime 1.32.0 (CPU runtime)
 Copyright (c) Microsoft Corporation. All rights reserved.
 
 ONNX Runtime is distributed under the MIT License

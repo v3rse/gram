@@ -910,6 +910,15 @@ fn release_build_packs_the_bundle_and_its_sha256() {
     }
 
     let notice = tar_entry(&archive, &format!("{prefix}/share/NOTICE"));
+    let (upstream, changes) = notice
+        .split_once("\nGram changes to Proofbird\n")
+        .expect("Gram must identify the modified model after Proofbird's NOTICE");
+    assert_eq!(
+        format!("{:x}", Sha256::digest(upstream)),
+        "b1db6f06881c41881f7defbde425122f6c4c29c1eaec33fea7c43bde4170e7a3"
+    );
+    assert!(changes.contains("FP32 model.onnx to per-tensor int8"));
+    assert!(changes.contains("model.per-tensor.onnx"));
     assert!(notice.contains("Qwen3.5-0.8B"), "{notice}");
     assert!(notice.contains("llama.cpp"), "{notice}");
     assert_eq!(

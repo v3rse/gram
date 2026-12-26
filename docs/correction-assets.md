@@ -1,4 +1,4 @@
-# Correction assets for the tester build
+# Correction assets
 
 The Linux x86-64 release bundle and the opt-in macOS dev bundle supply the
 per-tensor int8 Proofbird weights and the ONNX Runtime CPU library. Asset pins in
@@ -38,13 +38,26 @@ The model stays in the user data directory across upgrades.
   `86770616da1c5b9057890adb6d47f101eac06bca20303e00bb24fb23b03393c2`.
   The local Provider checks the archive before unpacking it. See [Rewrite](rewrite.md#local-provider).
 
-Include the project's [NOTICE](../NOTICE) in the generated third-party licence
-file. Keep the pinned [Proofbird NOTICE](https://huggingface.co/proofbird/gector-bert-en/blob/1b999f25dd798388efa517dd0ab7c8746b90b75c/NOTICE)
-and the ONNX Runtime wheel's `onnxruntime/LICENSE` (MIT) and
-`onnxruntime/ThirdPartyNotices.txt`. ADR 0002 limits Proofbird to tester builds.
-
 The [Hex spike](hex-correction-spike.md#reproduce) prepares its own pinned model
 in a developer cache.
+
+## Proofbird notices
+
+Before public distribution, follow [ADR 0009](adr/0009-proofbird-distribution.md).
+Keep the build private until [#336](https://github.com/v3rse/gram/issues/336)
+records licensing approval for that model and those files.
+
+Gram's [NOTICE](../NOTICE) starts with the complete [upstream NOTICE](https://huggingface.co/proofbird/gector-bert-en/blob/1b999f25dd798388efa517dd0ab7c8746b90b75c/NOTICE).
+The next section identifies Gram's conversion of FP32 `model.onnx` to
+per-tensor int8 `model.per-tensor.onnx` with ONNX Runtime dynamic quantization.
+The same notice appears in `gram licenses`. Keep the Apache [LICENSE](../LICENSE)
+and both ONNX Runtime files (the MIT `LICENSE` and `ThirdPartyNotices.txt`) with the model.
+
+- In the Linux archive, look for `share/LICENSE`, `share/NOTICE`,
+  `share/THIRD_PARTY_LICENSES.txt` and `share/onnxruntime/`. The Arch package
+  installs these under `/usr/share/licenses/gram-writing-bin/`.
+- In the macOS app, inspect `Contents/Resources/` as listed below.
+  `proofbird/NOTICE` also carries the original upstream file on its own.
 
 ## macOS dev bundle
 
