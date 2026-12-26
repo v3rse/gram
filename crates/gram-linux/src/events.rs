@@ -107,6 +107,10 @@ impl FocusState {
 pub(crate) struct FocusTracker(Arc<Mutex<FocusState>>);
 
 impl FocusTracker {
+    pub(crate) fn watching(&self) -> bool {
+        self.0.lock().unwrap().active_watches > 0
+    }
+
     pub(crate) fn epoch(&self) -> u64 {
         self.0.lock().unwrap().epoch
     }
@@ -451,6 +455,7 @@ mod tests {
             let isolated = |program: &str| {
                 let mut command = Command::new(program);
                 command
+                    .env("GSETTINGS_BACKEND", "memory")
                     .env_remove("DISPLAY")
                     .env_remove("WAYLAND_DISPLAY")
                     .env_remove("AT_SPI_BUS_ADDRESS")
@@ -554,13 +559,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn registrations_end_with_the_watch() {
+    async fn registrations_end_with_discovery_or_the_watch() {
         let Some(bus) = PrivateBus::start().await else {
             eprintln!("skipped: at-spi2-core is not installed");
             return;
         };
         let atspi = Atspi::connect(&bus.session).await.unwrap();
         assert!(bus.registrations().await.is_empty());
+        for setting in [None, Some(false)] {
+            assert!(atspi.request_active_state(setting).await.unwrap().is_none());
+            assert!(bus.registrations().await.is_empty());
+        }
+        let registration = atspi
+            .request_active_state(Some(true))
+            .await
+            .unwrap()
+            .unwrap();
+        let held = bus.registrations().await;
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].0, registration.unique_name().unwrap().as_str());
+        assert_eq!(held[0].1, "Object:StateChanged:Active");
+        drop(registration);
+        assert!(bus.wait_until_clean().await.is_empty());
 
         for _ in 0..2 {
             let stream = atspi.watch(FocusTracker::default()).await.unwrap();
