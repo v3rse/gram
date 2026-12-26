@@ -180,11 +180,11 @@ pub struct Notices<'a> {
 }
 
 const WIKIPEDIA: &str = "\
-The Proofbird model gram uses for grammar Corrections was trained on text that includes
-Wikipedia: © Wikipedia contributors, licensed under the Creative Commons
-Attribution-ShareAlike 4.0 International licence (CC BY-SA 4.0),
-https://creativecommons.org/licenses/by-sa/4.0/. gram does not copy
-Wikipedia text.";
+The Proofbird model card lists English Wikipedia as a training source
+(© Wikipedia contributors, licensed under the Creative Commons
+Attribution-ShareAlike 4.0 International licence, CC BY-SA 4.0).
+https://creativecommons.org/licenses/by-sa/4.0/
+https://huggingface.co/proofbird/gector-bert-en/blob/1b999f25dd798388efa517dd0ab7c8746b90b75c/README.md#licence-and-attribution";
 
 const MIT_TEXT: &str = "
 The MIT licence, for the packages above that use it. The copyright holders are the

@@ -246,7 +246,12 @@ Search uses public labels and descriptions. It does not read Dictionary words, a
 
 Text in Settings has a contrast of at least 4.5:1. Settings follows the system's light or dark mode, and uses a high-contrast palette with a GTK `HighContrast` theme on Linux, **Increase contrast** on macOS, or `GRAM_HIGH_CONTRAST=1`.
 
-Help & Troubleshooting shows the version, the licence (Apache-2.0) and the credits. `gram licenses` prints the third-party licence file, which the build generates from `cargo metadata` (every package gram is built from, with Proofbird's NOTICE, Rune's MIT notice and the Wikipedia CC BY-SA 4.0 credit). The release bundle (GRAM-44) ships that output as `THIRD_PARTY_LICENSES.txt`, plus ONNX Runtime's own `LICENSE` and `ThirdPartyNotices.txt`.
+Help & Troubleshooting shows the version, the licence (Apache-2.0) and the credits.
+The Wikipedia credit in Settings and `gram licenses` cites the [Proofbird model card](https://huggingface.co/proofbird/gector-bert-en/blob/1b999f25dd798388efa517dd0ab7c8746b90b75c/README.md#licence-and-attribution).
+The card lists English Wikipedia as a training source and credits Wikipedia contributors under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+
+`gram licenses` prints the third-party licence file. The build uses `cargo metadata` to list every dependency and includes the [Proofbird notices](correction-assets.md#proofbird-notices) and Rune's MIT notice.
+The Linux bundle ships that output as `THIRD_PARTY_LICENSES.txt`, plus ONNX Runtime's own `LICENSE` and `ThirdPartyNotices.txt`.
 
 ### Spelling in other apps on Linux
 

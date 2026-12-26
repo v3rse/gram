@@ -484,8 +484,8 @@ pub(super) fn credits(p: Palette) -> El {
         .child(credit(
             "credit-wikipedia",
             "Wikipedia",
-            "Proofbird was trained on text that includes Wikipedia (© Wikipedia \
-             contributors, CC BY-SA 4.0). creativecommons.org/licenses/by-sa/4.0",
+            "The Proofbird model card lists English Wikipedia as a training source \
+             (© Wikipedia contributors, CC BY-SA 4.0). creativecommons.org/licenses/by-sa/4.0",
         ))
         .child(credit(
             "credit-spelling",
