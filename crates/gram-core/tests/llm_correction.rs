@@ -33,6 +33,70 @@ fn extracts_minimal_word_corrections_from_llm_output() {
 }
 
 #[test]
+fn a_dictionary_veto_cannot_leave_half_a_word_shift() {
+    let original = "We chek howoftn shes bakng and seling pies.";
+    let answer = "We check how often she's baking and selling pies.";
+    for word in ["bakng", "shes", "howoftn"] {
+        let edits = diff_llm_corrections(original, answer, &HashSet::from([word.into()])).unwrap();
+        assert_eq!(
+            apply(original, &edits),
+            "We check howoftn shes bakng and selling pies."
+        );
+    }
+}
+
+#[test]
+fn a_shifted_merge_never_duplicates_a_protected_word() {
+    let original = "We shelvee note books carefullly.";
+    let answer = "We shelve notebooks carefully.";
+    let edits = diff_llm_corrections(original, answer, &HashSet::new()).unwrap();
+    assert_eq!(apply(original, &edits), answer);
+    assert_eq!(edits.len(), 2);
+    let dictionary = HashSet::from(["books".to_owned()]);
+    let edits = diff_llm_corrections(original, answer, &dictionary).unwrap();
+    assert_eq!(apply(original, &edits), "We shelve note books carefullly.");
+}
+
+#[test]
+fn a_shifted_split_cannot_replace_a_name() {
+    let original = "We chek howoftn shes Pat.";
+    let answer = "We check how often she's patted.";
+    let edits = diff_llm_corrections(original, answer, &HashSet::new()).unwrap();
+    assert_eq!(apply(original, &edits), "We check howoftn shes Pat.");
+}
+
+#[test]
+fn ordinary_splits_merges_and_adjacent_typos_keep_their_own_steps() {
+    for (original, answer, protected, expected) in [
+        (
+            "We bought freshh icecream.",
+            "We bought fresh ice cream.",
+            "icecream",
+            "We bought fresh icecream.",
+        ),
+        (
+            "We chekc note books.",
+            "We check notebooks.",
+            "books",
+            "We check note books.",
+        ),
+        (
+            "We cookd ripee pears.",
+            "We cooked ripe pears.",
+            "cookd",
+            "We cookd ripe pears.",
+        ),
+    ] {
+        let edits = diff_llm_corrections(original, answer, &HashSet::new()).unwrap();
+        assert_eq!(edits.len(), 2, "{original}");
+        assert_eq!(apply(original, &edits), answer);
+        let edits =
+            diff_llm_corrections(original, answer, &HashSet::from([protected.into()])).unwrap();
+        assert_eq!(apply(original, &edits), expected);
+    }
+}
+
+#[test]
 fn handles_multibyte_utf8_and_preserves_outer_whitespace() {
     let original = "  Teh café 🦊 was redy.\n";
     let corrected = "The café 🦊 was ready.";

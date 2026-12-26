@@ -78,6 +78,8 @@ After the last step the keys become `Ctrl+Z` and `Esc` for 4 s, as for Apply-and
 
 ## Steps and dependent Corrections
 
+When an LLM splits or joins words, the change can shift a word into the next edit. Review shows these linked edits on one card. Accept or skip the whole change. If any part touches a Dictionary word or other Protected text, Fix and Review leave the group alone. You can still accept an independent typo fix beside it.
+
 A step is one Correction, except that an article change (`a` ↔ `an`, in any case, not a change of case alone) and the Correction that rewrites the word right after it (only whitespace between, both sides a word) are one step, written as one replace. A comma deletion or a capital-only change next to an article stays its own step. See `docs/review-dependencies.md` for why, and for what the tests on real engine output found.
 
 ## Tests
