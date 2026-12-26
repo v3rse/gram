@@ -33,6 +33,8 @@ placement.
 
 Setup recognizes a short legacy list (Slack, Discord, Signal, Obsidian, Cursor, Notion, T3 Code), `X-Electron=true`, an `electron` or `electron<N>` runtime, or installed Electron resources. It does not match every `.AppImage`. For an unknown type-2 AppImage, optional `7z` reads the SquashFS listing read-only. gram never runs or extracts the image. Without `7z`, or when it fails, an unknown AppImage is skipped.
 
+Setup also recognizes `grok-bot.desktop` when it runs `grok-bot`. If Grok Bot exposes only a window frame, gram does not show the automatic prompt. Open **Settings → Help & Troubleshooting → Text access for apps**. Select **Enable Text access** next to **Grok Bot**. Quit Grok Bot completely and reopen it from the launcher. With Text access enabled, offline checks on Grok Bot 1.11.3 and 1.15.1 exposed the web document and its controls. Chat editing after sign-in remains unverified.
+
 **Password managers are excluded.** Setup never offers or changes a launcher for 1Password, Bitwarden, KeePassXC, Proton Pass, Enpass or Dashlane, and `gram setup --yes` does not either. Renderer accessibility would expose their windows to every program on the accessibility bus. gram matches the desktop ID, name, `StartupWMClass` and program name, after it decodes the quoting in `Exec=`. There is no opt-in. `gram reset` still restores a password-manager launcher that gram changed earlier.
 
 The exclusion covers launchers only. The session variables and `electron-flags.conf` that Setup writes are not per app: a password manager that reads them (for example, one started with the system `electron` command) can still get them.
