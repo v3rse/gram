@@ -286,7 +286,8 @@ on your own machine, choose **Local LLM** as the Correction engine.
 
 The Local LLM and Rewrite provider Correction tiers use the same Protected text
 filter as Fast. Fix and Review drop proposed edits to recognized paths and
-shell literals such as `PATH=/opt/teh/bin`.
+shell literals such as `PATH=/opt/teh/bin`. If a word split or merge shifts words
+between adjacent edits, gram [keeps those edits together](review.md#steps-and-dependent-corrections).
 
 A model often changes text that is already right. gram puts these changes back
 before Fix, Review or Always-on sees them. A real fix in the same sentence still

@@ -11,8 +11,8 @@ use gram_core::platform::{FieldGeometry, ScreenRect};
 use gram_core::testing::{FakeClock, FakeCorrector, FakeField, FakePlatformAdapter};
 use gram_core::{
     CaughtKey, Chord, Clock, Command, Config, Core, Correction, CorrectionError,
-    CorrectionPipeline, Corrector, Notice, ReviewAction, ReviewCard, ReviewMark, SurfaceError,
-    SurfaceFrame, SurfaceState, Trigger, review_steps,
+    CorrectionPipeline, Corrector, Notice, Passage, ReviewAction, ReviewCard, ReviewMark,
+    SurfaceError, SurfaceFrame, SurfaceState, Trigger, review_steps,
 };
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -426,6 +426,73 @@ fn undo_after_a_length_changing_review_restores_the_original_text() {
         ctl.press(CaughtKey::Enter);
         ctl.press(CaughtKey::Undo);
         assert_eq!(ctl.text(), TEXT);
+    });
+}
+
+#[test]
+fn a_shifted_word_split_is_one_choice_in_review_and_fix() {
+    let original = "At the café 🥐 we chek howoftn shes bakng.";
+    let answer = "At the café 🥐 we check how often she’s baking.";
+    let independent = "At the café 🥐 we check howoftn shes bakng.";
+    for protected in [false, true] {
+        let dictionary = protected.then(|| "bakng".to_owned()).into_iter().collect();
+        let mut passage = Passage::new(original.into(), Arc::new(dictionary));
+        let request = passage.next_request().unwrap();
+        let edits = passage.answer(&request, answer).unwrap();
+        let expected = if protected { independent } else { answer };
+        session(field(original), edits.clone(), |ctl| {
+            ctl.trigger(Trigger::Fix);
+            assert_eq!(ctl.text(), expected);
+            ctl.press(CaughtKey::Undo);
+            assert_eq!(ctl.text(), original);
+        });
+        session(field(original), edits.clone(), |ctl| {
+            ctl.trigger(Trigger::Review);
+            assert_eq!(ctl.card().total, if protected { 1 } else { 2 });
+            ctl.press(CaughtKey::Enter);
+            assert_eq!(ctl.text(), independent);
+            if !protected {
+                let card = ctl.card();
+                assert_eq!(card.from, "howoftn shes bakng");
+                assert_eq!(card.to, "how often she’s baking");
+                ctl.press(CaughtKey::ShiftEnter);
+                assert_eq!(ctl.text(), independent);
+            }
+            ctl.press(CaughtKey::Undo);
+            assert_eq!(ctl.text(), original);
+        });
+        if !protected {
+            session(field(original), edits, |ctl| {
+                ctl.trigger(Trigger::Review);
+                ctl.press(CaughtKey::ShiftEnter);
+                ctl.press(CaughtKey::Enter);
+                assert_eq!(ctl.text(), "At the café 🥐 we chek how often she’s baking.");
+                assert_eq!(ctl.adapter.replace_count(), 1);
+                ctl.press(CaughtKey::Undo);
+                assert_eq!(ctl.text(), original);
+            });
+        }
+    }
+}
+
+#[test]
+fn review_keeps_a_split_and_a_merge_together_between_independent_fixes() {
+    let original = "They gaev eachother note books yesterdy.";
+    let answer = "They gave each other notebooks yesterday.";
+    let mut passage = Passage::new(original.into(), Default::default());
+    let request = passage.next_request().unwrap();
+    let edits = passage.answer(&request, answer).unwrap();
+    session(field(original), edits, |ctl| {
+        ctl.trigger(Trigger::Review);
+        assert_eq!(ctl.card().total, 3);
+        ctl.press(CaughtKey::Enter);
+        assert_eq!(ctl.card().from, "eachother note books");
+        assert_eq!(ctl.card().to, "each other notebooks");
+        ctl.press(CaughtKey::ShiftEnter);
+        ctl.press(CaughtKey::Enter);
+        assert_eq!(ctl.text(), "They gave eachother note books yesterday.");
+        ctl.press(CaughtKey::Undo);
+        assert_eq!(ctl.text(), original);
     });
 }
 

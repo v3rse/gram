@@ -11,7 +11,10 @@
 //! - Drift guards reject wrappers (`<passage>`, code fences, quotes, commentary, Q&A answers,
 //!   refusals) and drop rephrased runs while still allowing dense spelling fixes.
 
-use std::{collections::HashSet, ops::Range};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
 
 use crate::{
     Correction, CorrectionError,
@@ -411,60 +414,39 @@ pub fn diff_llm_corrections(
             .iter()
             .map(|hunk| hunk.deleted_words.max(hunk.inserted_words))
             .sum();
-        let run_allowed = if run_words <= MAX_RUN_WORDS {
-            true
-        } else {
-            // Allow dense spelling runs (`shud definately recieve teh pacakge tommorow`) while
-            // dropping multi-word rephrases (`The project took several weeks` -> `That entire...`).
-            let orig_span = run.first().unwrap().range.start..run.last().unwrap().range.end;
-            let orig_text = &original[orig_span.clone()];
-            let mut repl_text = String::new();
-            let mut cursor = orig_span.start;
-            for hunk in run {
-                repl_text.push_str(&original[cursor..hunk.range.start]);
-                repl_text.push_str(&hunk.replacement);
-                cursor = hunk.range.end;
-            }
-            char_similarity(orig_text, &repl_text) >= DENSE_TYPO_SIMILARITY
-        };
-        if run_allowed {
-            for (offset, hunk) in run.iter().enumerate() {
-                if skip_hunk[run_start + offset] {
-                    continue;
-                }
-                let Some((trimmed_range, trimmed_replacement)) =
-                    trim_shared_outer_whitespace(original, hunk.range.clone(), &hunk.replacement)
-                else {
-                    continue;
-                };
-                let Some(orig_slice) = original.get(trimmed_range.clone()) else {
-                    continue;
-                };
-                if orig_slice == trimmed_replacement {
-                    continue;
-                }
-                // Never collapse, remove, or insert line breaks.
-                if changes_line_breaks(orig_slice, &trimmed_replacement) {
-                    continue;
-                }
-                // Never introduce new numbers, URLs, domains, emails, or Markdown/table syntax
-                // (checked across the surrounding whitespace-delimited token span).
-                if introduces_protected_syntax(original, &trimmed_range, &trimmed_replacement) {
-                    continue;
-                }
-                if !allowed_by_protection(
-                    original,
-                    &protected,
-                    &trimmed_range,
-                    orig_slice,
-                    &trimmed_replacement,
-                ) {
-                    continue;
-                }
-                accepted.push(Correction::new(trimmed_range, trimmed_replacement));
+        // A long run must look like dense typos, not a rephrase.
+        if run_words > MAX_RUN_WORDS {
+            let edit = joined_edit(original, run);
+            if char_similarity(&original[edit.range], &edit.replacement) < DENSE_TYPO_SIMILARITY {
+                run_start = run_end;
+                continue;
             }
         }
-        run_start = run_end;
+
+        let linked = shifted_gaps(original, run);
+        for group in run.chunk_by(|left, _| linked.contains(&left.range.end)) {
+            let end = run_start + group.len();
+            let skipped = skip_hunk[run_start..end].contains(&true);
+            run_start = end;
+            if skipped {
+                continue;
+            }
+            let check = |hunk: &RawHunk| {
+                checked_edit(original, &protected, hunk.range.clone(), &hunk.replacement)
+            };
+            if let [single] = group {
+                accepted.extend(check(single));
+            } else if group.iter().all(|hunk| check(hunk).is_some()) {
+                // Validate both the pieces and what we will actually write.
+                let edit = joined_edit(original, group);
+                accepted.extend(checked_edit(
+                    original,
+                    &protected,
+                    edit.range,
+                    &edit.replacement,
+                ));
+            }
+        }
     }
 
     let normalized = normalize_edits(original, accepted)?;
@@ -527,6 +509,71 @@ impl RawHunk {
     fn is_one_sided(&self) -> bool {
         self.deleted_words == 0 || self.inserted_words == 0
     }
+}
+
+fn joined_edit(original: &str, hunks: &[RawHunk]) -> Correction {
+    let start = hunks[0].range.start;
+    let mut cursor = start;
+    let mut replacement = String::new();
+    for hunk in hunks {
+        replacement.push_str(&original[cursor..hunk.range.start]);
+        replacement.push_str(&hunk.replacement);
+        cursor = hunk.range.end;
+    }
+    Correction::new(start..cursor, replacement)
+}
+
+/// Myers can match spaces by position even when a split or merge shifts the following words.
+/// A split and a merge can cancel out, so even one-for-one replacements need this check.
+/// Keep a break between those edits only when the character diff matches the same space.
+/// If that diff exceeds its budget, keep the run together.
+fn shifted_gaps(original: &str, run: &[RawHunk]) -> HashSet<usize> {
+    if run.len() < 2 {
+        return HashSet::new();
+    }
+    let mut before = Vec::new();
+    let mut after = Vec::new();
+    let mut gaps = HashMap::new();
+    let mut cursor = run[0].range.start;
+    for hunk in run {
+        if cursor < hunk.range.start {
+            gaps.insert((before.len(), after.len()), cursor);
+            let gap = &original[cursor..hunk.range.start];
+            before.extend(gap.chars());
+            after.extend(gap.chars());
+        }
+        before.extend(original[hunk.range.clone()].chars());
+        after.extend(hunk.replacement.chars());
+        cursor = hunk.range.end;
+    }
+    if let Some(ops) = myers_diff(&before, &after, MAX_DIFF_OPS) {
+        for op in ops {
+            if let DiffOp::Equal(old, new) = op
+                && before[old].is_whitespace()
+            {
+                gaps.remove(&(old, new));
+            }
+        }
+    }
+    gaps.into_values().collect()
+}
+
+fn checked_edit(
+    original: &str,
+    protected: &ProtectedText,
+    range: Range<usize>,
+    replacement: &str,
+) -> Option<Correction> {
+    let (range, replacement) = trim_shared_outer_whitespace(original, range, replacement)?;
+    let source = original.get(range.clone())?;
+    if source == replacement
+        || changes_line_breaks(source, &replacement)
+        || introduces_protected_syntax(original, &range, &replacement)
+        || !allowed_by_protection(original, protected, &range, source, &replacement)
+    {
+        return None;
+    }
+    Some(Correction::new(range, replacement))
 }
 
 fn changes_line_breaks(original: &str, replacement: &str) -> bool {
@@ -987,9 +1034,9 @@ enum DiffOp {
     Insert(usize),
 }
 
-/// Bounded Myers O((N+M) * D) shortest edit script over token slices.
+/// Bounded Myers O((N+M) * D) shortest edit script over tokens or characters.
 /// Returns `None` if more than `max_d` edit operations are required.
-fn myers_diff(a: &[&str], b: &[&str], max_d: usize) -> Option<Vec<DiffOp>> {
+fn myers_diff<T: Eq>(a: &[T], b: &[T], max_d: usize) -> Option<Vec<DiffOp>> {
     let n = a.len();
     let m = b.len();
     let limit = max_d.min(n + m);
