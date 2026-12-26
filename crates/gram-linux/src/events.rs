@@ -46,6 +46,7 @@ struct FocusState {
     /// overwrite a newer AT-SPI event.
     epoch: u64,
     active_watches: usize,
+    release_settings: Option<tokio::sync::oneshot::Sender<()>>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -107,6 +108,22 @@ impl FocusState {
 pub(crate) struct FocusTracker(Arc<Mutex<FocusState>>);
 
 impl FocusTracker {
+    /// Dropping the last registration destroys the AccessKit objects we just
+    /// identified. Keep them alive through placement until the regular watch
+    /// takes over. Bound the wait in case the command is cancelled first.
+    pub(crate) fn keep_settings_until_watch(&self, registration: Connection) {
+        let (send, ready) = tokio::sync::oneshot::channel();
+        let mut state = self.0.lock().unwrap();
+        if state.active_watches > 0 {
+            return;
+        }
+        state.release_settings = Some(send);
+        tokio::spawn(async move {
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(1), ready).await;
+            drop(registration);
+        });
+    }
+
     pub(crate) fn watching(&self) -> bool {
         self.0.lock().unwrap().active_watches > 0
     }
@@ -152,6 +169,9 @@ impl FocusTracker {
             guard.active_descendant = None;
         }
         guard.active_watches += 1;
+        if let Some(release) = guard.release_settings.take() {
+            let _ = release.send(());
+        }
         WatchGuard(self.clone())
     }
 }
@@ -594,6 +614,33 @@ mod tests {
                 left.is_empty(),
                 "registrations left after the watch: {left:?}"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn settings_registration_ends_on_watch_handoff_or_cancelled_discovery() {
+        let Some(bus) = PrivateBus::start().await else {
+            eprintln!("skipped: at-spi2-core is not installed");
+            return;
+        };
+        let atspi = Atspi::connect(&bus.session).await.unwrap();
+        let tracker = FocusTracker::default();
+        for start_watch in [true, false] {
+            let registration = atspi
+                .request_active_state(Some(true))
+                .await
+                .unwrap()
+                .unwrap();
+            tracker.keep_settings_until_watch(registration);
+            assert_eq!(bus.registrations().await.len(), 1);
+            if start_watch {
+                let stream = atspi.watch(tracker.clone()).await.unwrap();
+                wait_for(|| async { (bus.registrations().await.len() == 3).then_some(()) })
+                    .await
+                    .expect("only the watch registrations remain");
+                drop(stream);
+            }
+            assert!(bus.wait_until_clean().await.is_empty());
         }
     }
 

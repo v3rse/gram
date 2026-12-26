@@ -4,6 +4,16 @@ gram changes a field through AT-SPI, the accessibility interface. AT-SPI has no
 "replace this range" call and no atomic "check, then write". The code is in
 `crates/gram-linux/src/write.rs`.
 
+## Settings shortcut test
+
+In **Help & Troubleshooting → Try it**, the practice box uses the same desktop Fix path as an editor. AccessKit can withdraw the Settings tree when the last AT-SPI listener leaves.
+
+After the Blocklist check, gram recognizes its own process and checks the saved accessibility setting. With that setting on and no existing watch, gram requests active state and waits up to one second for its window. It checks the active window again before looking for the focused field. Only the editable, non-password field with the setup practice ID qualifies.
+
+The temporary registration collects no signals. For a matching field, it keeps the tree available until the regular watch starts or one more second passes. All other Settings fields remain outside the desktop Fix path.
+
+Other apps can see the registration on the shared accessibility bus. If the saved setting is off or unknown, gram skips the temporary registration. A separate [notice watch can change the saved setting after a refusal](https://github.com/v3rse/gram/issues/316).
+
 ## Spelling suggestions and manual edits
 
 [Spelling in other apps](config.md#spelling-in-other-apps-on-linux) only reads and locates text. It never selects, writes, catches keys or arms Undo. It requires a visible caret even in a short field. It skips a selection, ambiguous character offsets, embedded objects, clipped snapshots and text over 4,000 bytes.

@@ -207,15 +207,20 @@ impl LinuxPlatform {
         if approved.is_some_and(|expected| expected != &app) {
             return Err(PlatformError::Changed);
         }
+        let settings = window.pid == std::process::id();
         let mut active = None;
         if approved.is_some()
-            && crate::setup::is_chromium_class(&window.class)
+            && (settings || crate::setup::is_chromium_class(&window.class))
             && !self.watch_focus.watching()
         {
             // Bound the extra work within this request. Never retry a failed lookup.
             active = tokio::time::timeout(Duration::from_secs(1), async {
                 let saved = SystemHost.accessibility_setting().await;
-                self.atspi.request_active_state(saved).await
+                let active = self.atspi.request_active_state(saved).await?;
+                if settings && active.is_some() {
+                    self.atspi.wait_for_settings().await?;
+                }
+                Ok::<_, PlatformError>(active)
             })
             .await
             .map_err(|_| PlatformError::Unavailable)??;
@@ -224,7 +229,7 @@ impl LinuxPlatform {
             }
         }
         let lookup = self.atspi.focused_field(window.pid).await?;
-        drop(active);
+        let settings_registration = active.filter(|_| settings);
         if lookup.field.is_none()
             && crate::setup::focus_needs_restart(&window.class, lookup.root_present)
         {
@@ -234,10 +239,11 @@ impl LinuxPlatform {
         if let Some(target) = lookup.field {
             // The Linux Setup shortcut test exercises the actual desktop write path. Every
             // other Settings field stays private, including search and Writing practice.
-            if window.pid == std::process::id()
-                && !self.atspi.is_setup_shortcut_practice(&target).await
-            {
+            if settings && !self.atspi.is_setup_shortcut_practice(&target).await {
                 return Ok(None);
+            }
+            if let Some(registration) = settings_registration {
+                self.watch_focus.keep_settings_until_watch(registration);
             }
             if !target.is_password {
                 let descendant = (target.blocks.is_empty() && target.object != target.focus_owner)

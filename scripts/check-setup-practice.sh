@@ -2,7 +2,7 @@
 # Run against a built gram with its ONNX Runtime next to it in lib/.
 # Optionally pass the directory holding installed Correction models (gram/corrections) as $2
 # to also exercise the SetupGuide `Try a Fix` (Super+.) step after offline onboarding.
-# Needs headless labwc (or PS_PARENT_CMD), Hyprland, wtype, gdbus, and Python GI with Atspi.
+# Needs headless labwc (or PS_PARENT_CMD), Hyprland, wtype, gdbus, jq, and Python GI with Atspi.
 set -euo pipefail
 source "$(dirname "$(realpath -- "${BASH_SOURCE[0]}")")/lib/private-session.sh"
 
@@ -63,6 +63,8 @@ fi
 ps_start_hyprland "$scratch/hyprland.lua"
 ps_create_outputs 1
 ps_start_keyboard
+# Share the saved accessibility choice between the private launcher and gram.
+export GSETTINGS_BACKEND=keyfile
 ps_start_a11y
 
 # Phase 1: first run with NO grammar files and NO network, driven by keyboard alone.
@@ -517,6 +519,14 @@ wait(
 back = wait("Back on reopened Welcome", lambda: find("Back", "button"))
 assert back.get_action_iface().do_action(0)
 wait("Help status and sidebar restored", lambda: find("Run setup", "button") and find("Settings pages"))
+
+# Leave the returning user's practice box focused. Exit Python so none of
+# its AT-SPI subscriptions keep AccessKit active during the next shortcut.
+if has_corrections:
+    config.write_text("[always_on]\nenabled = false\n")
+    field = wait("Help practice field", lambda: find("Practice text"))
+    assert Atspi.Component.grab_focus(field)
+    wait("Help practice focus", lambda: field.get_state_set().contains(Atspi.StateType.FOCUSED))
 PY
 then
     if [[ -f $scratch/trigger.log ]]; then
@@ -526,3 +536,29 @@ then
     ps_fail 'Returning-user Setup practice check failed.'
 fi
 printf 'ok: Linux resumes assistance after close, Continue saves the choice, and Done returns to Help\n'
+
+if [[ -n $corrections ]]; then
+    # No field probes before the shortcut answers.
+    [[ $(gsettings get org.gnome.desktop.interface toolkit-accessibility) == true ]]
+    for _ in {1..50}; do
+        enabled=$(gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus \
+            --method org.freedesktop.DBus.Properties.Get org.a11y.Status IsEnabled)
+        [[ $enabled == *false* ]] && break
+        sleep 0.1
+    done
+    if [[ $enabled != *false* ]]; then
+        printf 'skipped: the private accessibility service stays active without listeners\n'
+        exit 0
+    fi
+    ps_hyprctl -j activewindow | jq -e --argjson pid "$gram_pid" '.pid == $pid and .class == "gram"' >/dev/null
+    : >"$scratch/trigger.log"
+    wtype -M ctrl -k a -m ctrl 'Teh meeting starts at noon.'
+    wtype -M logo -s 100 -k period -s 100 -m logo
+    for _ in {1..350}; do
+        [[ -s $scratch/trigger.log ]] && break
+        sleep 0.1
+    done
+    [[ $(<"$scratch/trigger.log") == '1 fixed' ]] ||
+        ps_fail "First Fix in Help with idle accessibility returned: $(<"$scratch/trigger.log")"
+    printf 'ok: the first Fix in Help works with idle accessibility\n'
+fi
