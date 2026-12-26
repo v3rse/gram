@@ -3045,6 +3045,7 @@ pub(crate) fn is_chromium_class(class: &str) -> bool {
             | "brave-browser"
             | "vivaldi-stable"
             | "slack"
+            | "signal"
             | "discord"
             | "electron"
             | "code"
@@ -3499,6 +3500,14 @@ mod tests {
     use std::ffi::OsStr;
 
     use super::*;
+
+    #[test]
+    fn signal_window_class_matches_exactly_for_cold_focus() {
+        assert!(is_chromium_class("signal"));
+        assert!(is_chromium_class(" Signal "));
+        assert!(!is_chromium_class("signal-monitor"));
+        assert!(!is_chromium_class("other-signal"));
+    }
 
     #[test]
     fn gram_application_dirs_overrides_xdg_data_dirs() {
