@@ -784,6 +784,22 @@ fn install_explains_when_systemd_has_no_user_bus() {
 }
 
 #[test]
+fn the_binary_and_arch_package_use_the_cargo_version() {
+    let output = Command::new(env!("CARGO_BIN_EXE_gram"))
+        .arg("version")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", output_text(&output));
+    let version = env!("CARGO_PKG_VERSION");
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), version);
+
+    let pkgver = include_str!("../../../packaging/arch/PKGBUILD")
+        .lines()
+        .find_map(|line| line.strip_prefix("pkgver="));
+    assert_eq!(pkgver, Some(version));
+}
+
+#[test]
 fn packaging_checks_the_real_executable_and_rejects_a_false_marker() {
     let check = |path: &Path| {
         Command::new("sh")
