@@ -524,10 +524,11 @@ fn joined_edit(original: &str, hunks: &[RawHunk]) -> Correction {
 }
 
 /// Myers can match spaces by position even when a split or merge shifts the following words.
+/// A split and a merge can cancel out, so even one-for-one replacements need this check.
 /// Keep a break between those edits only when the character diff matches the same space.
 /// If that diff exceeds its budget, keep the run together.
 fn shifted_gaps(original: &str, run: &[RawHunk]) -> HashSet<usize> {
-    if run.len() < 2 || run.iter().all(|h| h.deleted_words == h.inserted_words) {
+    if run.len() < 2 {
         return HashSet::new();
     }
     let mut before = Vec::new();

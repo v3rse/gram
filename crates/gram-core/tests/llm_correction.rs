@@ -58,6 +58,24 @@ fn a_shifted_merge_never_duplicates_a_protected_word() {
 }
 
 #[test]
+fn a_split_and_a_merge_can_shift_words_without_changing_the_word_count() {
+    let dictionary = HashSet::from(["books".to_owned()]);
+    for (original, answer) in [
+        (
+            "They gave eachother note books.",
+            "They gave each other notebooks.",
+        ),
+        ("I use note books alot.", "I use notebooks a lot."),
+    ] {
+        let edits = diff_llm_corrections(original, answer, &dictionary).unwrap();
+        assert_eq!(apply(original, &edits), original);
+        let edits = diff_llm_corrections(original, answer, &HashSet::new()).unwrap();
+        assert_eq!(apply(original, &edits), answer);
+        assert_eq!(edits.len(), 1);
+    }
+}
+
+#[test]
 fn a_shifted_split_cannot_replace_a_name() {
     let original = "We chek howoftn shes Pat.";
     let answer = "We check how often she's patted.";

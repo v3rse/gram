@@ -476,6 +476,27 @@ fn a_shifted_word_split_is_one_choice_in_review_and_fix() {
 }
 
 #[test]
+fn review_keeps_a_split_and_a_merge_together_between_independent_fixes() {
+    let original = "They gaev eachother note books yesterdy.";
+    let answer = "They gave each other notebooks yesterday.";
+    let mut passage = Passage::new(original.into(), Default::default());
+    let request = passage.next_request().unwrap();
+    let edits = passage.answer(&request, answer).unwrap();
+    session(field(original), edits, |ctl| {
+        ctl.trigger(Trigger::Review);
+        assert_eq!(ctl.card().total, 3);
+        ctl.press(CaughtKey::Enter);
+        assert_eq!(ctl.card().from, "eachother note books");
+        assert_eq!(ctl.card().to, "each other notebooks");
+        ctl.press(CaughtKey::ShiftEnter);
+        ctl.press(CaughtKey::Enter);
+        assert_eq!(ctl.text(), "They gave eachother note books yesterday.");
+        ctl.press(CaughtKey::Undo);
+        assert_eq!(ctl.text(), original);
+    });
+}
+
+#[test]
 fn undo_leaves_the_text_around_the_accepted_span_alone() {
     // The first and last Corrections are skipped; only the middle one is accepted.
     session(field(TEXT), three(), |ctl| {
