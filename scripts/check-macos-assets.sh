@@ -83,9 +83,16 @@ if [ "$build_dmg" -eq 1 ]; then
     mounted=1
     GRAM_MACOS_APP="$mount_dir/gram.app"
     codesign --verify --deep --strict --verbose=2 "$GRAM_MACOS_APP"
+    resources="$GRAM_MACOS_APP/Contents/Resources"
     for file in LICENSE NOTICE proofbird/NOTICE ONNXRuntime-LICENSE ONNXRuntime-ThirdPartyNotices.txt; do
-        test -s "$GRAM_MACOS_APP/Contents/Resources/$file"
+        test -s "$resources/$file"
     done
+    cmp "$repo/LICENSE" "$resources/LICENSE"
+    cmp "$repo/NOTICE" "$resources/NOTICE"
+    grep -Fq 'FP32 model.onnx to per-tensor int8' "$resources/NOTICE"
+    grep -Fq 'model.per-tensor.onnx' "$resources/NOTICE"
+    upstream_hash=$(shasum -a 256 < "$resources/proofbird/NOTICE" | cut -d ' ' -f1)
+    test "$upstream_hash" = b1db6f06881c41881f7defbde425122f6c4c29c1eaec33fea7c43bde4170e7a3
     binary="$GRAM_MACOS_APP/Contents/MacOS/gram"
     test "$("$binary" target)" = aarch64-apple-darwin
     scripts/check-local-only.sh "$binary"

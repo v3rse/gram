@@ -115,6 +115,12 @@ actionlint
 New CI runs cancel earlier first attempts for the same pull request. Pushes
 to `main`, release workflows, and reruns use separate groups.
 
+On pushes to `main`, the `release-bundle` job still builds the full unsigned
+Linux bundle and checks the signature script, archive checksum and installer.
+It keeps the bundle on the runner. Restore the `gram-linux-bundle` upload only
+after [#336](https://github.com/v3rse/gram/issues/336) covers that distribution.
+The [tag workflow](updates.md#cutting-a-linux-release) uploads artifacts separately.
+
 The [capacity retry workflow](../.github/workflows/retry-macos.yml) starts
 working after it lands on the default branch. It can retry the `macos` job
 once on a current `main` push or a run linked to one current pull request. It checks that
@@ -254,7 +260,7 @@ Use a disposable account on an Apple Silicon Mac with macOS 14 or later.
 For the build, connect to the internet. Install the [Xcode Command Line
 Tools](#macos-apple-silicon), [rustup](https://rustup.rs/) and
 [uv](https://docs.astral.sh/uv/getting-started/installation/). Keep the image private.
-[ADR 0002](adr/0002-guarded-taggers-for-corrections.md) limits Proofbird to tester builds.
+Public distribution requires the [Proofbird licensing review](adr/0009-proofbird-distribution.md) for the exact model and app contents.
 The downloadable `gram-macos-dev-bundle` omits these assets.
 
 The app needs a stable signing identity so that Accessibility access survives
@@ -328,7 +334,9 @@ repeat the mounted image test. The script uses the [dev signing
 rules](#macos-dev-bundle-and-signing). CI uses `uv` 0.13.12 and `--ad-hoc`.
 The script downloads the pinned Rewrite model and runtime separately.
 It mounts the temporary image read-only and checks the app signature,
-ARM64 target and Local-only build. Under `sandbox-exec`, IP traffic is
+ARM64 target and Local-only build. It checks the [license and notices](correction-assets.md#proofbird-notices)
+against the repository files and the pinned Proofbird notice hash.
+Under `sandbox-exec`, IP traffic is
 blocked and Unix sockets remain available. The mounted executable runs
 `doctor`. The test loads the same bundle's Correction assets and applies
 Fix to a fixture field. The script detaches the image on exit.
@@ -426,6 +434,11 @@ scripts/build-release.sh --fetch --out target/release-bundle
 The [Hex spike](hex-correction-spike.md#reproduce) uses `uv` and `gh` to prepare pinned assets for a headless Linux benchmark.
 
 ### Cut a Linux release
+
+Before publishing a bundle with Proofbird, confirm that [#336](https://github.com/v3rse/gram/issues/336) records approval for its [model and notices](correction-assets.md#proofbird-notices).
+In the [isolated test environment](#fast-local-checks-matches-ci-checks-job), run
+`cargo test --locked -p gram --test install release_build_packs_the_bundle_and_its_sha256`
+to check the Linux archive with fixture weights.
 
 Tag-triggered releases run in [`.github/workflows/release.yml`](../.github/workflows/release.yml) (never on pull requests). The workflow builds the Linux x86-64 tarball, signs the `gram-release-v2` platform-bound manifest in the protected `release` GitHub environment using `GRAM_SIGNING_KEY`, writes checksums, and creates a **draft** GitHub Release.
 
