@@ -95,7 +95,7 @@ Use an asset-enabled `gram.app`. Copy the app to Applications and open it in Fin
 
 If you skip setup, you can grant access later in **Help & Troubleshooting**. If the check still shows **Access off** after you turn on gram, quit and reopen it.
 
-The downloadable CI disk image omits the Correction assets. Practice can still fix spelling. For offline Fix in TextEdit, [build a private tester disk image on your Mac](docs/onboarding.md#private-tester-disk-image-on-apple-silicon).
+CI keeps the dev disk image on the runner. On your Mac, `scripts/mac-dev.sh --dmg` builds it without Correction assets. Practice can still fix spelling. For offline Fix in TextEdit, [build a private tester disk image on your Mac](docs/onboarding.md#private-tester-disk-image-on-apple-silicon).
 
 ### Build from source
 

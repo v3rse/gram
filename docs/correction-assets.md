@@ -85,9 +85,10 @@ file before it loads ONNX Runtime. A missing or changed file leaves Correction
 unavailable. Rebuild the bundle to restore its sealed assets.
 
 The `macos` CI job pins `uv` to 0.13.12 and reuses the executable it built.
-CI uploads the dev disk image without Correction assets. It builds a separate
-temporary image with the pinned assets and mounts it read-only. The regular
-downloader stages and verifies Rewrite assets in an isolated data directory.
+The dev disk image omits Correction assets and stays on the runner.
+CI builds a separate temporary image with the pinned assets and mounts it
+read-only. The regular downloader stages and verifies Rewrite assets in an
+isolated data directory.
 With IP connections blocked, the mounted app checks its own files with
 `gram doctor`. The Fix test loads the mounted model and runtime and corrects
 a fixture field. CI removes the private image after the test.

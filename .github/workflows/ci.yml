@@ -152,6 +152,8 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+      - name: Check that CI keeps bundles on the runner
+        run: python3 -B scripts/fixtures/test-ci-uploads.py
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install --no-self-update
       - name: Identify the macOS cache environment
@@ -195,13 +197,6 @@ jobs:
         run: |
           GRAM_MACOS_APP="$PWD/target/macos-dev/gram.app" cargo test --locked -p gram --features local-only --test macos_daemon -- \
             --ignored --exact bundled_launch_without_arguments_starts_setup_and_daemon
-      - name: Upload macOS dev bundle
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: gram-macos-dev-bundle
-          path: target/macos-dev/gram-*-arm64.dmg
-          if-no-files-found: error
-
       - name: Test bundle staging with small fixtures
         run: python3 -B scripts/fixtures/test-prepare-proofbird.py
       - name: Install uv 0.13.12
@@ -227,6 +222,8 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+      - name: Check that CI keeps bundles on the runner
+        run: python3 -B scripts/fixtures/test-ci-uploads.py
       - name: Install build tools
         run: |
           sudo apt-get update
