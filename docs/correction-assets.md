@@ -41,11 +41,24 @@ The model stays in the user data directory across upgrades.
 The [Hex spike](hex-correction-spike.md#reproduce) prepares its own pinned model
 in a developer cache.
 
-## Proofbird notices
+## Release checks
 
-Before public distribution, follow [ADR 0009](adr/0009-proofbird-distribution.md).
-Keep the build private until [#336](https://github.com/v3rse/gram/issues/336)
-records licensing approval for that model and those files.
+Use the [published licenses for the pinned versions](adr/0010-published-correction-licenses.md).
+For each release version, platform and package, inspect the actual archive or app and the installed files.
+
+1. Match the shipped and downloaded files to the [release inputs](#release-inputs).
+   Compare SHA-256 hashes for the original weights, converted weights and support files against
+   [the preparation script](../scripts/prepare-proofbird.py).
+2. Compare the hashes of embedded Harper files with their counterparts at the revision in [Cargo.lock](../Cargo.lock).
+   Inspect the tagger, chunker weights and vocabulary even in executables built without Proofbird.
+3. Inspect the license texts, copyright notices, attribution and [Proofbird notices](#proofbird-notices).
+   Make sure that modified files carry prominent notices of the changes, including the conversion below.
+   Compare `gram licenses` with the packaged notices.
+4. In Settings → Help & Troubleshooting → Credits, look for Proofbird, Wikipedia and Harper.
+
+If the files differ from the pins or required notices are missing, stop distribution until you resolve the mismatch.
+
+## Proofbird notices
 
 Gram's [NOTICE](../NOTICE) starts with the complete [upstream NOTICE](https://huggingface.co/proofbird/gector-bert-en/blob/1b999f25dd798388efa517dd0ab7c8746b90b75c/NOTICE).
 The next section identifies Gram's conversion of FP32 `model.onnx` to

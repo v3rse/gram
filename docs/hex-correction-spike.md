@@ -178,7 +178,7 @@ The [context re-ranking spike](context-correction-spike.md) (#106) did this. It 
 ## What this means for #12
 
 Neither model can replace Proofbird. [#12](https://github.com/v3rse/gram/issues/12)
-is optional accuracy work under [ADR 0009](adr/0009-proofbird-distribution.md).
+is optional accuracy work under [ADR 0010](adr/0010-published-correction-licenses.md).
 The typing model needs another engine to propose edits. Its list of dataset
 revisions, filters, and excluded sources is a useful example for a training
 data record. The cleanup tagger inherits an encoder trained on Wikipedia,

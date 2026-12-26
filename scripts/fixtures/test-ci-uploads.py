@@ -1,4 +1,4 @@
-"""Keep the macOS and Linux bundles on the runner during model review."""
+"""Keep routine macOS and Linux CI bundles on the runners."""
 
 from pathlib import Path
 
