@@ -192,7 +192,7 @@ static WORDS: LazyLock<HashMap<&'static str, f32>> = LazyLock::new(|| {
 });
 
 /// Log10 of the word's count, if it is in the list.
-fn frequency(word: &str) -> Option<f32> {
+pub(crate) fn frequency(word: &str) -> Option<f32> {
     WORDS.get(word).copied()
 }
 

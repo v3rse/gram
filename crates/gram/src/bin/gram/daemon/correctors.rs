@@ -322,13 +322,13 @@ impl RoutedCorrector {
                 prompt: CORRECTION_INSTRUCTIONS,
                 dictionary: dictionary.clone(),
             });
-            let mut passage = Passage::new(text, dictionary);
+            let mut passage = Passage::new(text, dictionary.clone());
             while let Some(request) = passage.next_request() {
                 let known = answers.get(&request.input);
                 let fresh = known.is_none();
                 let output = match known {
                     Some(answer) => Ok(answer),
-                    None => self.ask(&config, flow, request.input.clone()).await,
+                    None => self.ask_local(&config, flow, &request.input, &dictionary).await,
                 };
                 match output {
                     Ok(output) => {
@@ -350,6 +350,24 @@ impl RoutedCorrector {
                 }
             }
         })
+    }
+
+    /// The cache key and both diffs use the original text. Only the local
+    /// model sees spelling clues, and it still answers once per sentence.
+    async fn ask_local(
+        &self,
+        config: &config::ValidatedConfig,
+        flow: Flow,
+        original: &str,
+        dictionary: &std::collections::HashSet<String>,
+    ) -> Result<String, CorrectionError> {
+        let Some(input) = gram_spelling::LocalSpellingInput::prepare(original, dictionary)
+            .filter(|input| input.text().len() <= LLM_CORRECTION_INPUT_LIMIT)
+        else {
+            return self.ask(config, flow, original.to_owned()).await;
+        };
+        let output = self.ask(config, flow, input.text().to_owned()).await?;
+        input.resolve(output).ok_or(CorrectionError::InvalidOutput)
     }
 
     /// Send `input` to the LLM that `config` names and return its whole answer.
@@ -1003,6 +1021,52 @@ mod by_sentence {
                 out.replace_range(edit.range, &edit.replacement);
             }
             out
+        }
+    }
+
+    #[tokio::test]
+    async fn local_model_sees_spelling_clues_but_edits_and_undo_use_the_original() {
+        let rig = rig(|input| Some(input.replace("keeps", "keep").replace("losst", "lost")));
+        let original = "Those childrens keeps gettin losst.";
+        let parts = rig.check(original).await;
+        assert_eq!(rig.model.take(), ["Those children keeps getting losst."]);
+        let edits = parts.into_iter().collect::<Result<Vec<_>, _>>().unwrap();
+        let fixed = gram_core::apply_corrections_to_text(original, edits.concat())
+            .unwrap()
+            .unwrap();
+        assert_eq!(fixed.text, "Those children keep getting lost.");
+        assert_eq!(fixed.undo.apply(&fixed.text).unwrap(), original);
+        assert_eq!(rig.fixed(original).await, fixed.text);
+        assert!(rig.model.take().is_empty());
+        rig.routed.fast.dictionary().replace(["gettin".to_owned()]);
+        rig.check(original).await;
+        assert_eq!(rig.model.take(), [original]);
+    }
+
+    #[tokio::test]
+    async fn spelling_clues_never_expand_a_request_past_the_input_limit() {
+        let rig = rig(fix);
+        let tail = " realy like your singin.";
+        let original = format!(
+            "{}{tail}",
+            "a".repeat(LLM_CORRECTION_INPUT_LIMIT - tail.len())
+        );
+        assert!(
+            gram_spelling::LocalSpellingInput::prepare(&original, &Default::default()).is_some()
+        );
+        assert_eq!(rig.fixed(&original).await, original);
+        assert_eq!(rig.model.take(), [original]);
+    }
+
+    #[tokio::test]
+    async fn an_incomplete_answer_to_a_spelling_choice_is_never_cached() {
+        let rig = rig(|_| Some("I really like singing.".into()));
+        for _ in 0..2 {
+            assert_eq!(
+                rig.check("I realy like your singin.").await,
+                [Err(CorrectionError::InvalidOutput)]
+            );
+            assert_eq!(rig.model.take(), ["I realy like your/you're singing."]);
         }
     }
 
