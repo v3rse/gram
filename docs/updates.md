@@ -49,18 +49,26 @@ Release builds use the public key in `data/update-public-key`. Reuse its matchin
 
 Published versions verify updates with the public key compiled into them. They reject updates signed with a different key. Key rotation changes the signing key pair and requires a separate plan to move existing installations to the new key.
 
-The GitHub `release` environment supplies the matching private key through `GRAM_SIGNING_KEY`. Release work is split across two workflows with strict privilege separation:
+The GitHub `release` environment supplies `GRAM_SIGNING_KEY` to two signing steps.
+Routine CI builds and tests packages on the runners. It cannot sign a release or distribute the packages.
 
-- `.github/workflows/ci.yml` runs on pushes and pull requests without access to the signing key (`checks`, `macos`, `hygiene`, and an unsigned `release-bundle` build on pushes to `main`).
-  Routine CI checks the Linux bundle and macOS images on the runners without uploading them.
-- `.github/workflows/release.yml` runs **only** on pushes of `v*` tags (never on pull requests) in five isolated jobs:
-  1. `build-linux` (`contents: read`, no secrets): verifies the tag is on `origin/main` and matches `gram version`, builds the Linux x86-64 release tarball, and uploads the unsigned bundle.
-  2. `prepare-key-check` (`contents: read`, `environment: release`): signs a non-manifest key-check fixture with `GRAM_SIGNING_KEY` without running the packaged binary.
-  3. `verify-binary-key` (`contents: read`, no secrets, no `release` environment): runs the packaged `gram` binary in isolation to prove it holds the matching public key.
-  4. `sign-linux` (`contents: read`, `environment: release`): after `verify-binary-key` passes, signs the `gram-release-v2` manifest, embeds the public key in `install.sh`, and writes `SHA256SUMS` — never executing the packaged binary in the signing job.
-  5. `draft-release` (`contents: write`, no signing secret): creates or updates a **draft** GitHub Release with the signed assets. It refuses to overwrite an already-published release.
+The [Linux workflow](../.github/workflows/release.yml) runs only on a `v*` tag push to `v3rse/gram`.
 
-Before the bundle is signed, `prepare-key-check` and `verify-binary-key` prove the key matches the one in the binary:
+1. `check-tag` requires a numeric version and a commit on `origin/main`.
+2. `prepare-key-check` signs a test message in the protected environment.
+3. `build-linux` selects the existing draft. A Docker container builds the local-only application and compares `gram version` with the tag.
+   A separate container reads the archive, checks the version and target, and runs the packaged key test without network access.
+   Neither container receives runner credentials. Only the draft API steps use the write token.
+   After the test passes, the runner hashes the archive and attaches it directly to the draft.
+4. `sign-linux` signs the manifest on a clean protected runner. It receives the verified digest, never the archive.
+5. `draft-release` verifies the signature against `data/update-public-key`, stamps the installer from the tagged source and adds the remaining files.
+   It writes `SHA256SUMS` last. Neither signing job can write releases.
+
+The workflow uses no Actions artifacts. It compares GitHub's upload and draft records with the local SHA-256 and size for each file.
+It rechecks the draft ID, title, tag, branch and unpublished prerelease status between uploads and after the last one.
+It leaves the macOS files alone.
+
+Before signing, `prepare-key-check` and `build-linux` test the key in the packaged binary.
 
 1. `scripts/check-signing-key.sh sign` signs a fixture message with the secret key.
 2. `scripts/check-signing-key.sh verify` unpacks `gram` from the bundle, exactly as it ships, and runs `gram verify-signature` on that fixture. gram checks it with the public key compiled into it. This step has no secret in its environment.
@@ -84,7 +92,17 @@ GRAM_SIGNING_KEY="$(cat gram-release-key.pem)" scripts/sign-release.sh target/re
 
 ### Release procedure
 
-The tag workflow uploads the bundle before it creates a draft.
+Before tagging, save exactly one draft prerelease titled `Gram <version> beta for Linux and macOS` targeting `main`.
+For example, use `Gram 0.2.0 beta for Linux and macOS` for `v0.2.0`.
+The draft must use the matching tag or GitHub's temporary `untagged-*` name.
+Keep the draft private and unchanged until both workflows finish.
+GitHub uses separate requests to inspect the draft and upload each file. A concurrent manual publication can expose incomplete assets.
+
+If a run fails, leave the draft unpublished. Retry the failed jobs first.
+The workflow reuses identical files and stops on a conflict, an incomplete upload or a changed draft.
+If a conflict persists, a maintainer must inspect the draft and resolve the conflicting Linux files before retrying.
+Never use a partial set for packaging. Keep all six original files together for the Linux ZIP builder.
+
 Only push a tag with the maintainer’s authorization. Before tagging, make sure
 that the [release inputs and notices](correction-assets.md#release-checks) match the intended build.
 
@@ -94,7 +112,8 @@ that the [release inputs and notices](correction-assets.md#release-checks) match
    git tag -a "v<version>" -m "Release v<version>"
    git push origin "v<version>"
    ```
-3. Approve the `release` environment jobs in `.github/workflows/release.yml` (`prepare-key-check`, then `sign-linux` after `verify-binary-key` passes). When `draft-release` finishes, inspect the **draft** GitHub Release (tarball, `.sha256`, `.manifest`, `.manifest.sig`, stamped `install.sh`, `SHA256SUMS`).
+3. Approve `prepare-key-check` in the `release` environment. After `build-linux` succeeds, approve `sign-linux`.
+   Wait for `draft-release` to succeed. Inspect the tarball, `.sha256`, `.manifest`, `.manifest.sig`, stamped `install.sh` and `SHA256SUMS`.
 4. Run the [manual install, upgrade and `gram reset` smoke test](acceptance-checklist.md) on a clean Linux machine.
    Inspect the [files, hashes and notices](correction-assets.md#release-checks) in the draft archive and installed build.
    Keep the release in draft until all release checks pass and the maintainer authorizes publication.
