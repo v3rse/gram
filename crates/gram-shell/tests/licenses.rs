@@ -182,16 +182,37 @@ fn the_built_file_covers_every_dependency() {
 }
 
 #[test]
+fn the_wikipedia_credit_reports_what_the_proofbird_model_card_says() {
+    let (_, notices) = THIRD_PARTY_LICENSES
+        .split_once("Wikipedia (CC BY-SA 4.0)\n")
+        .expect("a Wikipedia section");
+    let credit = notices.split("\n\nRune (MIT)").next().unwrap();
+    let credit = credit.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        !credit.contains("gram does not copy Wikipedia text"),
+        "{credit}"
+    );
+    for expected in [
+        "The Proofbird model card lists English Wikipedia as a training source",
+        "© Wikipedia contributors",
+        "Attribution-ShareAlike 4.0 International",
+        "CC BY-SA 4.0",
+        "https://creativecommons.org/licenses/by-sa/4.0/",
+        "https://huggingface.co/proofbird/gector-bert-en/blob/1b999f25dd798388efa517dd0ab7c8746b90b75c/README.md#licence-and-attribution",
+    ] {
+        assert!(credit.contains(expected), "missing: {expected}");
+    }
+}
+
+#[test]
 fn the_built_file_carries_the_required_notices() {
     for expected in [
         // Proofbird's NOTICE.
         "Proofbird GECToR grammar model (English)",
         "Copyright 2026 Patrick Andrew Hartnett",
         "https://proofbird.app",
-        // Wikipedia's CC BY-SA 4.0 credit.
-        "© Wikipedia contributors",
-        "Attribution-ShareAlike 4.0 International",
-        "https://creativecommons.org/licenses/by-sa/4.0/",
+        "FP32 model.onnx to per-tensor int8",
+        "model.per-tensor.onnx",
     ] {
         assert!(
             THIRD_PARTY_LICENSES.contains(expected),

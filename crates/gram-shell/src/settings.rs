@@ -3035,6 +3035,13 @@ pub(super) mod tests {
         for credit in ["credit-proofbird", "credit-wikipedia", "credit-spelling"] {
             assert!(rt.find(credit).is_some(), "{credit}");
         }
+        let credits = page_text(&rt);
+        assert!(
+            credits
+                .contains("The Proofbird model card lists English Wikipedia as a training source")
+        );
+        assert!(credits.contains("© Wikipedia contributors, CC BY-SA 4.0"));
+        assert!(credits.contains("creativecommons.org/licenses/by-sa/4.0"));
         assert!(rt.find("copy-licences").is_some());
         assert_eq!(pages::VERSION, env!("CARGO_PKG_VERSION"));
     }
