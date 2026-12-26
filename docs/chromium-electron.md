@@ -144,6 +144,10 @@ If nothing happens, run `gram doctor`. It prints each check with a ✓ or a one-
 
 **Signal.** Run `gram doctor`. If Signal needs a change, the check lists its installed launcher (for example, `signal-desktop.desktop`). If it lists one, run `gram setup` and approve the Signal launcher change. Quit Signal fully, including its tray process, and start it from the launcher. If gram still finds no tree, check that the Signal override Setup created (for example `~/.local/share/applications/signal.desktop`) exists and its `Exec=` line has `ACCESSIBILITY_ENABLED=1` and `--force-renderer-accessibility`, then run `gram doctor` again.
 
+On Hyprland, gram recognizes the window class `signal` for the [first Fix after launch](#first-fix-after-launch) and for restart guidance.
+With **Only when asked**, type a misspelled word in a new draft. Press `Super+.` once.
+Press `Ctrl+Z` within four seconds to restore the draft. Leave the message unsent.
+
 **T3 Code.** T3 Code can install `t3code.desktop` and `com.t3tools.T3Code.desktop` for the same AppImage. Setup groups them as one app and shows both pending changes under one Settings item. Approve once, quit every T3 Code process, and start it once from the launcher. Check both files for the flags and confirm `gram doctor` reports the app ready. The setup fixture checks both entries after one run. A restart check in a signed-in T3 Code session is pending.
 
 ## Caret checks before a write
