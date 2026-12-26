@@ -1,4 +1,7 @@
+mod cluster;
 mod confidence;
+
+pub use cluster::LocalSpellingInput;
 
 use std::{
     collections::HashSet,

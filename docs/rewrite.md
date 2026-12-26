@@ -260,6 +260,14 @@ therefore does not wait for the rest of the text. The times are in
   `I buy some bread` after `I went to the market yesterday`. With one sentence of context the
   model still missed fixes that it made with the whole text. Context over 600 bytes is left out.
   gram uses only the Corrections inside the sentence it asked about.
+* **Spelling clues.** When a likely typo accompanies a grammar conflict, gram can simplify
+  the model's task in the same request. It can remove an extra plural ending before a
+  singular verb, restore a missing final `g` on a verb, or offer the model both a possessive
+  and a contraction before a final verb. A casual ending alone does not trigger this.
+  The clues skip Dictionary words, names with capitals inside the sentence and explicit
+  elisions such as `goin'`. If the model copies both choices, gram keeps the original word.
+  It rejects a stray slash, a missing choice or a lower word count on these requests.
+  The model's answer is always compared with what you wrote.
 * **What a sentence is.** An abbreviation (`Dr.`, `e.g.`), an initial and the number of a list item
   do not end one. A line that the editor wrapped, a list without full stops, and Protected text
   that runs past a full stop stay in one piece. A greeting or sign-off goes with the sentence

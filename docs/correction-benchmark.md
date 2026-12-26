@@ -105,6 +105,43 @@ Protected literals):
 - The `provider` engine sends the same prompt to a hosted model. Only
   `local_llm` was measured.
 
+## Spelling clues for the local model (#318)
+
+The [local sentence check](rewrite.md#the-local-llm-checks-one-sentence-at-a-time)
+can give Qwen spelling clues in its one request. A broader experiment that
+completed informal verb endings too readily reduced exact matches on 24
+development sentences from 9 to 7 and changed an extra clean example. Requiring
+a separate likely typo and a grammar conflict raised the score to 10 of 24
+without that extra change.
+
+On Linux, the pinned Qwen3.5-0.8B Q4_K_M ran offline through the Correction
+router and Core with a simulated field. The independent set was fixed before
+scoring and contained 30 synthetic sentences with several errors and 30 clean
+controls. A match required the entire field to equal the reference after one
+Fix. Exact fixes rose from 16 to 19. Both runs left the same 26 controls
+unchanged. All four unwanted changes were in casual writing, including one
+lost word in both runs. One new partial-check warning left a sentence alone
+that the baseline had rewritten incorrectly. Undo restored every changed
+field byte for byte. This small, targeted set cannot estimate the gain on
+typical writing.
+
+With the same debug build and `GRAM_BENCH_WARM_ROUNDS=0`, both runs of
+`full_correction_benchmark` fixed 30 of 36 seeded errors and 32 of 42 probes,
+with one wrong edit in each group. Neither changed any of the 30 traps, 3 clean
+samples or 16 Protected literals. Both fixed 29 of 46 everyday items exactly
+and left 31 of 32 everyday controls unchanged. Neither rejected a benchmark request.
+
+With the model warm and the sentence cache empty, 30 checks of short passages
+took a median of 1,066 ms before and 906 ms after (p95 1,603 and 1,539 ms).
+These were consecutive runs with varying load, so they give no reliable
+speedup estimate. The local-only benchmark skips the normal startup load of
+Correction assets. With Harper still cold, the first assisted check took
+2,987 ms against 697 ms for the baseline. This cost can also occur if the
+daemon starts with missing Correction assets. Loading the verified Correction
+assets as the daemon normally does brought the first assisted check to 727 ms
+in a separate run. Peak memory in the benchmark process rose from 27 to
+35 MiB. The model server stayed at about 232 MiB.
+
 ## Model spikes
 
 - [Hex on-device models (#104)](hex-correction-spike.md) tests a typing-model guard on Fast and documents why the cleanup tagger does not fit Correction.
