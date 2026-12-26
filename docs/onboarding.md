@@ -324,6 +324,51 @@ Decline the report. Confirm the reset prompt, then check that the daemon is gone
 
 If you run reset from a script, pass `--yes` after reviewing what it removes. An unfinished reset prints the operations to retry. Reset uses the main app login item through Service Management, so gram does not place a LaunchAgent plist in your Library. Move the app to the Trash for a full uninstall.
 
+### Retain a private macOS beta
+
+Routine CI discards the test image. [Retain macOS beta](../.github/workflows/release-macos.yml)
+keeps the release DMG that passes the mounted checks and offline Fix below.
+The app has an ad-hoc signature. The DMG is unsigned and unnotarized.
+Keep macOS protections enabled. A maintainer still needs to test the app on a Mac.
+
+Use an existing GitHub draft marked as a prerelease. It must target `main`
+and have the exact title `Gram X.Y.Z beta for Linux and macOS`. GitHub can
+show a temporary `untagged-*` name or the matching `vX.Y.Z` tag.
+With write access, find the draft ID in the authenticated release list.
+
+```sh
+gh api --paginate repos/v3rse/gram/releases --jq '.[] | select(.draft and .prerelease) | [.id, .name, .target_commitish, .tag_name]'
+```
+
+In Actions, select **Retain macOS beta** and run it on `main`. Enter
+`version` without `v`, the full reviewed `source_sha` at the tip of `main`,
+and the numeric `draft_id`. If `main` advances during the build, review the
+new commit before trying again. A push of `vX.Y.Z` starts the Mac workflow
+independently of Linux. The tag must point to a commit on `main`, and exactly
+one draft must match. Neither trigger creates a tag or publishes the draft.
+
+Keep the draft unpublished throughout the upload. The workflow checks the draft
+before each file and compares GitHub's SHA-256 digest with the local digest.
+It uploads the DMG last. If any file already exists or an upload fails,
+inspect the draft for partial files before retrying. The workflow never
+replaces files. It does not store the image in Actions artifacts.
+
+After a successful run, use the authenticated GitHub Releases page to download
+the DMG, its `.sha256` file and its `.provenance.json` file from the draft
+to an empty directory. Replace `X.Y.Z` with the reviewed version.
+
+```sh
+image=gram-X.Y.Z-arm64.dmg
+cat "$image.provenance.json"
+shasum -a 256 -c "$image.sha256"
+hdiutil verify "$image"
+```
+
+Compare the repository, commit, run ID and attempt with the successful Actions run.
+Make sure that the checksum matches the digest in the provenance file.
+Run `python3 -B scripts/fixtures/test-release-macos.py` to test the upload
+checks offline.
+
 ### Offline Fix and Rewrite on macOS
 
 Run `python3 -B scripts/fixtures/test-prepare-proofbird.py` with Python 3.11

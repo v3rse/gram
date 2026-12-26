@@ -95,6 +95,10 @@ if [ "$build_dmg" -eq 1 ]; then
     test "$upstream_hash" = b1db6f06881c41881f7defbde425122f6c4c29c1eaec33fea7c43bde4170e7a3
     binary="$GRAM_MACOS_APP/Contents/MacOS/gram"
     test "$("$binary" target)" = aarch64-apple-darwin
+    if [ -n "${GRAM_EXPECTED_VERSION:-}" ] && [ "$("$binary" version)" != "$GRAM_EXPECTED_VERSION" ]; then
+        printf 'check-macos-assets: mounted gram version differs from the release version.\n' >&2
+        exit 1
+    fi
     scripts/check-local-only.sh "$binary"
     printf 'check-macos-assets: verified the mounted Local-only arm64 app and notices\n'
 fi

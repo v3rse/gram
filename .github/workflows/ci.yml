@@ -71,6 +71,7 @@ jobs:
         run: |
           bash scripts/fixtures/test-ci-changes.sh
           python3 -B scripts/fixtures/test-ci-retry-macos.py
+          python3 -B scripts/fixtures/test-release-macos.py
       - name: Check the website on Linux
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.site != 'false' }}
         run: |

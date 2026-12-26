@@ -1,0 +1,71 @@
+name: Retain macOS beta
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Expected gram version (X.Y.Z)
+        required: true
+        type: string
+      source_sha:
+        description: Full reviewed commit at the tip of main
+        required: true
+        type: string
+      draft_id:
+        description: Numeric ID of the existing beta draft
+        required: true
+        type: string
+  push:
+    tags: ['v*']
+
+permissions: {}
+
+concurrency:
+  group: release-macos
+  cancel-in-progress: false
+
+jobs:
+  retain:
+    if: >-
+      github.repository == 'v3rse/gram' &&
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+       (github.event_name == 'push' && !github.event.deleted && startsWith(github.ref, 'refs/tags/v')))
+    runs-on: macos-15
+    timeout-minutes: 120
+    # Keep the DMG on one runner. No actions, persisted credentials or artifact transfer.
+    permissions:
+      contents: write
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "14.0"
+      VERSION: ${{ inputs.version }}
+      SOURCE_SHA: ${{ inputs.source_sha }}
+      DRAFT_ID: ${{ inputs.draft_id }}
+    steps:
+      - name: Check out only a commit on canonical main without credentials
+        run: |
+          git init -q
+          git remote add origin https://github.com/v3rse/gram.git
+          git fetch --no-tags origin refs/heads/main
+          git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD
+          git checkout --detach "$GITHUB_SHA"
+          python3 -I scripts/release-macos.py check
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install --no-self-update
+      - name: Prepare uv 0.13.12
+        run: |
+          cd "$RUNNER_TEMP"
+          archive=uv-aarch64-apple-darwin
+          curl --fail --silent --show-error --location \
+            "https://github.com/astral-sh/uv/releases/download/0.13.12/$archive.tar.gz" \
+            --output "$archive.tar.gz"
+          shasum -a 256 --check <<< "d905e1a64548255c3ed1235fc933e5f7d0d5b7351d2b458c715d47577fe1412c  $archive.tar.gz"
+          tar -xzf "$archive.tar.gz"
+      - name: Verify the release build and run offline Fix from the retained image
+        run: |
+          export PATH="$RUNNER_TEMP/uv-aarch64-apple-darwin:$PATH"
+          scripts/check-macos-assets.sh --release --ad-hoc \
+            --dmg-out "$RUNNER_TEMP/gram-$GRAM_EXPECTED_VERSION-arm64.dmg"
+      - name: Recheck the source and attach the verified files to the existing draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/release-macos.py upload
