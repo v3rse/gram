@@ -2628,6 +2628,87 @@ async fn an_unlisted_signal_system_launcher_is_discovered_fixed_and_restored() {
 }
 
 #[tokio::test]
+async fn grok_bot_needs_approval_and_reset_removes_the_generated_launcher() {
+    let home = home(true, true);
+    let id = "grok-bot.desktop";
+    let original = concat!(
+        "[Desktop Entry]\nName=Grok Bot\nType=Application\n",
+        "Exec=grok-bot %U\nTryExec=grok-bot\nStartupWMClass=grok-bot\n",
+        "MimeType=x-scheme-handler/grokbot;x-scheme-handler/sand;\n",
+    );
+    let system = home.write_system_app(id, original);
+    let user = home.user_app_path(id);
+    home.setup.fix("accessibility", &mut Decline).await.unwrap();
+    let offer = home
+        .setup
+        .desktop_offers()
+        .into_iter()
+        .find(|app| app.id == id)
+        .unwrap();
+    assert_eq!(offer.changes.len(), 1);
+    assert_eq!(offer.name, "Grok Bot");
+    assert!(!user.exists());
+
+    home.setup.enable_desktop(&offer).await.unwrap();
+    let enabled = original.replace(
+        "Exec=grok-bot %U",
+        "Exec=env ACCESSIBILITY_ENABLED=1 grok-bot --force-renderer-accessibility %U",
+    );
+    assert_eq!(
+        fs::read_to_string(&user).unwrap(),
+        format!("# gram\n{enabled}")
+    );
+    assert!(home.setup.desktop_offers().iter().all(|app| app.id != id));
+    assert!(!home.user_app_path("slack.desktop").exists());
+    assert_eq!(fs::read_to_string(&system).unwrap(), original);
+
+    home.setup
+        .reset("accessibility", &mut Accept)
+        .await
+        .unwrap();
+    assert!(launcher_files(&user).iter().all(Option::is_none));
+    assert_eq!(fs::read_to_string(system).unwrap(), original);
+}
+
+#[tokio::test]
+async fn grok_bot_keeps_existing_arguments_and_later_edits() {
+    let home = home(true, true);
+    let user = home.write_user_app(
+        "grok-bot.desktop",
+        "[Desktop Entry]\nName=Grok Bot\nType=Application\nExec=/usr/bin/grok-bot --new-window -- %U\n",
+    );
+    home.setup.fix("accessibility", &mut Accept).await.unwrap();
+    let patched = fs::read_to_string(&user).unwrap();
+    assert!(
+        patched.contains("/usr/bin/grok-bot --new-window --force-renderer-accessibility -- %U\n")
+    );
+    fs::write(&user, format!("{patched}# local edit\n")).unwrap();
+    assert_reset_keeps(&home, &user).await;
+}
+
+#[test]
+fn grok_bot_requires_both_the_desktop_id_and_program_and_respects_exclusions() {
+    let home = home(true, true);
+    for (id, command, extra) in [
+        ("other.desktop", "/fixture/bin/grok-bot", ""),
+        ("grok-bot.desktop", "/fixture/bin/other", ""),
+        ("grok-bot.desktop", "sh -c grok-bot", ""),
+        ("grok-bot.desktop", "grok-bot", "Hidden=true"),
+        ("grok-bot.desktop", "grok-bot", "StartupWMClass=Bitwarden"),
+    ] {
+        home.write_system_app(
+            id,
+            &format!(
+                "[Desktop Entry]\nName=Grok Bot\nType=Application\nExec={command} %U\n{extra}\n"
+            ),
+        );
+        let offers = home.setup.desktop_offers();
+        assert_eq!(offers.len(), 1, "{id} {command} {extra}");
+        assert_eq!(offers[0].id, "slack.desktop");
+    }
+}
+
+#[tokio::test]
 async fn an_unlisted_non_electron_appimage_is_ignored() {
     let home = home(true, true);
     let image = home.fake_appimage(

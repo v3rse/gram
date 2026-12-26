@@ -266,13 +266,14 @@ fn truth(properties: &HashMap<&str, &str>, key: &str) -> bool {
         .is_some_and(|value| value.eq_ignore_ascii_case("true"))
 }
 
-/// Keep the launchers supported before discovery, including wrappers with layouts
-/// that do not expose Electron resources next to the executable.
+/// Recognize known launchers, including wrappers without Electron resources
+/// next to the executable.
 fn known_launcher(id: &str, program: &str) -> bool {
     matches!(
         (id, program),
         ("slack.desktop", "slack")
             | ("discord.desktop", "discord" | "Discord")
+            | ("grok-bot.desktop", "grok-bot")
             | ("obsidian.desktop", "obsidian")
             | ("cursor.desktop" | "cursor-url-handler.desktop", "cursor")
             | ("notion-app.desktop" | "notion-app-enhanced.desktop", _)
