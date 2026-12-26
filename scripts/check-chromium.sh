@@ -42,6 +42,8 @@
 # for Slack). It never starts your Slack: that needs your login.
 #
 # A third argument picks another suite instead of the one above:
+#   cold  First Fix and Undo without an accessibility probe. Set GRAM_CHECK_ELECTRON
+#         to run Electron instead of Chromium, each in its own fresh session.
 #   lexical  Fix and undo in a Lexical composer set up like T3 Code's (checklist 3.2):
 #            S1, Shift+Enter, S2, Fix gives "4 fixed", both paragraphs are corrected with
 #            the break kept, and one Ctrl+Z restores both. scripts/qa/prepare-lexical.sh
@@ -75,7 +77,7 @@ if [[ ${1:-} != --inside ]]; then
     suite=${3:-all}
     lexical=
     case $suite in
-        all | typing) ;;
+        all | typing | cold) ;;
         position)
             [[ -x $(dirname -- "$gram")/examples/write_check ]] || {
                 echo 'FAIL: Build the driver first with cargo build --locked -p gram-linux --example write_check.' >&2
@@ -134,6 +136,8 @@ LUA
 ps_start_hyprland "$scratch/hyprland.lua"
 ps_create_outputs 1
 ps_start_keyboard
+# Let the private launcher and gram see the same saved accessibility choice.
+if [[ $suite == cold ]]; then export GSETTINGS_BACKEND=keyfile; fi
 ps_start_a11y
 
 # gram's add-on loads from the private data dir through an absolute Library path.
@@ -148,7 +152,7 @@ ps_spawn stdbuf -oL dbus-monitor --session \
     "interface='org.gram.Addon3'" \
     >"$scratch/addon-bus" 2>&1
 
-if [[ $suite == typing ]]; then
+if [[ $suite == typing || $suite == cold ]]; then
     # The typing suite switches Always-on on and off through this file while gram runs.
     mkdir -p "$XDG_CONFIG_HOME/gram"
     printf '[always_on]\nenabled = false\npause_ms = 700\n' >"$XDG_CONFIG_HOME/gram/config.toml"
@@ -399,6 +403,9 @@ launch_page() {
     gdbus call --session --dest org.gram.Addon --object-path /org/gram/Addon \
         --method org.gram.Addon3.CanCatch 2>"$scratch/addon-error" | rg -q true ||
         fail "$kind: the add-on never saw an input context for the page's field."
+    # An AT-SPI client can wake the renderer and hide a first-press failure.
+    # The cold check uses only the page title and input context before Fix.
+    if [[ $suite == cold ]]; then return; fi
     # Wait for Chromium's renderer accessibility tree to publish the focused editable node.
     python3 - "$app_pid" <<'PY' || fail "$kind: AT-SPI never exposed the focused editable field."
 import sys, time
@@ -891,6 +898,9 @@ HTML
 }
 
 case $suite in
+    cold)
+        if [[ -n $electron ]]; then check_short electron; else check_short chromium; fi
+        ;;
     lexical)
         check_lexical chromium
         ;;

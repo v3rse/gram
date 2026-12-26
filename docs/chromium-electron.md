@@ -67,6 +67,21 @@ Same-user tampering with gram's own recovery files is outside the threat model: 
 3. The app on Wayland with the input method working: type in a field with fcitx5 running. Chromium 138 and later does this by default. For an older bundled Electron, add `--enable-wayland-ime --wayland-text-input-version=3` next to the flag in the steps below.
 4. Accessibility on **at launch**. Chromium and Electron check once at start and never again. After you change a file below, quit the app fully and start it again.
 
+### First Fix after launch
+
+Some Chromium and Electron windows report their active state only after an accessibility client registers for events.
+With **Only when asked**, gram waits for your request.
+For a recognized window, gram briefly registers for active state changes if your saved desktop accessibility setting is on.
+This registration collects no signals. It ends after the field lookup.
+If gram cannot read the setting or the setting is off, it skips this step.
+
+The accessibility bus serves all apps. Other apps can see the registration and start exposing their accessibility trees.
+On at-spi2-core 2.62.2, the existing watch for a notice can also turn on the saved setting, even after a refused Fix.
+
+gram still requires an active window and a focused editable field. It never repeats your shortcut.
+If the editor is still starting, check focus and press Fix again.
+If the renderer lacks accessibility support, [check the launcher](#setup-finds-app-launchers) and restart the app.
+
 ## Chromium, Google Chrome and Omarchy web apps (Discord on Omarchy)
 
 Omarchy's Discord, and every other Omarchy web app, runs in Chromium or Google Chrome app mode (when Chrome is installed, `omarchy-launch-webapp` prefers `google-chrome.desktop`). Chromium reads `~/.config/chromium-flags.conf` and Google Chrome reads `~/.config/chrome-flags.conf`. `gram setup` configures both (along with `brave-flags.conf`, `vivaldi-stable.conf`, `claude-desktop-flags.conf`, and `code-flags.conf` when those apps are installed).

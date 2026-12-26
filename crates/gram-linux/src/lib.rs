@@ -196,6 +196,79 @@ impl LinuxPlatform {
         self.hyprland.focus_own_window(std::process::id()).await;
     }
 
+    async fn lookup_focus(&self, approved: Option<&AppIdentity>) -> PlatformResult<Option<Focus>> {
+        let focus_epoch = self.watch_focus.epoch();
+        let mut last_target = self.target.lock().await;
+        *last_target = None;
+        let Some(window) = self.hyprland.active_window().await? else {
+            return Ok(None);
+        };
+        let app = window.app_identity()?;
+        if approved.is_some_and(|expected| expected != &app) {
+            return Err(PlatformError::Changed);
+        }
+        let mut active = None;
+        if approved.is_some()
+            && crate::setup::is_chromium_class(&window.class)
+            && !self.watch_focus.watching()
+        {
+            // Bound the extra work within this request. Never retry a failed lookup.
+            active = tokio::time::timeout(Duration::from_secs(1), async {
+                let saved = SystemHost.accessibility_setting().await;
+                self.atspi.request_active_state(saved).await
+            })
+            .await
+            .map_err(|_| PlatformError::Unavailable)??;
+            if self.hyprland.active_window().await?.as_ref() != Some(&window) {
+                return Err(PlatformError::Changed);
+            }
+        }
+        let lookup = self.atspi.focused_field(window.pid).await?;
+        drop(active);
+        if lookup.field.is_none()
+            && crate::setup::focus_needs_restart(&window.class, lookup.root_present)
+        {
+            return Err(PlatformError::NeedsRestart);
+        }
+        let mut field = None;
+        if let Some(target) = lookup.field {
+            // The Linux Setup shortcut test exercises the actual desktop write path. Every
+            // other Settings field stays private, including search and Writing practice.
+            if window.pid == std::process::id()
+                && !self.atspi.is_setup_shortcut_practice(&target).await
+            {
+                return Ok(None);
+            }
+            if !target.is_password {
+                let descendant = (target.blocks.is_empty() && target.object != target.focus_owner)
+                    .then_some(&target.object);
+                self.watch_focus
+                    .sync_focused(focus_epoch, &target.focus_owner, descendant);
+            }
+            let id = FieldId(format!(
+                "{}:{}:{}:{}",
+                window.address,
+                window.pid,
+                target
+                    .object
+                    .name_as_str()
+                    .ok_or(PlatformError::Unavailable)?,
+                target.object.path_as_str(),
+            ));
+            field = Some(FocusedField {
+                id: id.clone(),
+                is_password: target.is_password,
+            });
+            *last_target = Some(Arc::new(Target {
+                id,
+                window,
+                field: target,
+                toolkit: OnceCell::new(),
+            }));
+        }
+        Ok(Some(Focus { app, field }))
+    }
+
     async fn measure(
         &self,
         field: &FieldId,
@@ -352,56 +425,11 @@ impl PlatformAdapter for LinuxPlatform {
     }
 
     async fn focus(&self) -> PlatformResult<Option<Focus>> {
-        let focus_epoch = self.watch_focus.epoch();
-        let mut last_target = self.target.lock().await;
-        *last_target = None;
-        let Some(window) = self.hyprland.active_window().await? else {
-            return Ok(None);
-        };
-        let app = window.app_identity()?;
-        let lookup = self.atspi.focused_field(window.pid).await?;
-        if lookup.field.is_none()
-            && crate::setup::focus_needs_restart(&window.class, lookup.root_present)
-        {
-            return Err(PlatformError::NeedsRestart);
-        }
-        let mut field = None;
-        if let Some(target) = lookup.field {
-            // The Linux Setup shortcut test exercises the actual desktop write path. Every
-            // other Settings field stays private, including search and Writing practice.
-            if window.pid == std::process::id()
-                && !self.atspi.is_setup_shortcut_practice(&target).await
-            {
-                return Ok(None);
-            }
-            if !target.is_password {
-                let descendant = (target.blocks.is_empty() && target.object != target.focus_owner)
-                    .then_some(&target.object);
-                self.watch_focus
-                    .sync_focused(focus_epoch, &target.focus_owner, descendant);
-            }
-            let id = FieldId(format!(
-                "{}:{}:{}:{}",
-                window.address,
-                window.pid,
-                target
-                    .object
-                    .name_as_str()
-                    .ok_or(PlatformError::Unavailable)?,
-                target.object.path_as_str(),
-            ));
-            field = Some(FocusedField {
-                id: id.clone(),
-                is_password: target.is_password,
-            });
-            *last_target = Some(Arc::new(Target {
-                id,
-                window,
-                field: target,
-                toolkit: OnceCell::new(),
-            }));
-        }
-        Ok(Some(Focus { app, field }))
+        self.lookup_focus(None).await
+    }
+
+    async fn focus_for_app(&self, app: &AppIdentity) -> PlatformResult<Option<Focus>> {
+        self.lookup_focus(Some(app)).await
     }
 
     async fn read(&self, field: &FieldId) -> PlatformResult<TextSnapshot> {
