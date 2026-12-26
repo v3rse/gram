@@ -91,22 +91,33 @@ pub(crate) struct Cursor {
 }
 
 impl Cursor {
-    fn after_replace(self, range: Range<i32>, inserted: i32) -> Self {
+    /// Only the native write spans the gaps between edits. Map each endpoint
+    /// in UTF-8 bytes, then convert it back to the toolkit's units.
+    fn after_edits(
+        &self,
+        request: &GuardedReplace<'_>,
+        replaced: &str,
+        offsets: TextOffsets,
+    ) -> PlatformResult<Self> {
         let adjust = |position| {
-            if position <= range.start {
-                position
-            } else if position >= range.end {
-                position - (range.end - range.start) + inserted
-            } else {
-                range.start + inserted
+            let mut byte = offsets.byte(&request.expected.text, position)?;
+            // Work backwards so each edit still has its original range.
+            for edit in request.edits.iter().rev() {
+                if byte > edit.range.start {
+                    // Inside the edit, land at its new end. Beyond it, keep the gap.
+                    let gap = byte.saturating_sub(edit.range.end);
+                    byte = edit.range.start + edit.replacement.len() + gap;
+                }
             }
+            offsets.count(&replaced[..byte])
         };
-        Self {
-            caret: self.caret.map(adjust),
-            selection: self
-                .selection
-                .map(|selection| adjust(selection.start)..adjust(selection.end)),
-        }
+        Ok(Self {
+            caret: self.caret.map(adjust).transpose()?,
+            selection: match &self.selection {
+                Some(range) => Some(adjust(range.start)?..adjust(range.end)?),
+                None => None,
+            },
+        })
     }
 
     async fn restore(self, field: &impl GuardedField) {
@@ -236,6 +247,7 @@ async fn write_range(
     if original.contains('\u{fffc}') {
         return Err(PlatformError::Unsupported);
     }
+    let updated_cursor = cursor.after_edits(&request, &replaced, offsets)?;
     if !replacement.is_empty() && field.edits_in_place() {
         // A range edit leaves embedded objects and formatting elsewhere alone.
         let edit = InPlace {
@@ -248,10 +260,7 @@ async fn write_range(
         };
         edit.commit(field, in_doubt).await?;
         field.verify().await?;
-        cursor
-            .after_replace(start..end, inserted)
-            .restore(field)
-            .await;
+        updated_cursor.restore(field).await;
         return Ok(());
     }
     // Setting the whole value would replace embedded objects with plain text.
@@ -303,10 +312,7 @@ async fn write_range(
     }
 
     field.verify().await?;
-    cursor
-        .after_replace(start..end, inserted)
-        .restore(field)
-        .await;
+    updated_cursor.restore(field).await;
     Ok(())
 }
 
@@ -703,16 +709,107 @@ mod tests {
         replacement: &str,
     ) -> PlatformResult<ReplaceOutcome> {
         let edits = [Correction::new(range, replacement)];
+        replace_batch(field, expected, ReplaceGuard::Snapshot, &edits).await
+    }
+
+    async fn replace_batch(
+        field: &Fake,
+        expected: &TextSnapshot,
+        guard: ReplaceGuard,
+        edits: &[Correction],
+    ) -> PlatformResult<ReplaceOutcome> {
         super::replace_range(
             field,
             GuardedReplace {
                 field: &FieldId("test-field".into()),
                 expected,
-                guard: ReplaceGuard::Snapshot,
-                edits: &edits,
+                guard,
+                edits,
             },
         )
         .await
+    }
+
+    #[tokio::test]
+    async fn a_batch_keeps_the_caret_between_corrections_with_one_write() {
+        let text = "Teh lantern lit teh path.";
+        let field = Fake::new(text, TextOffsets::Utf16, true);
+        field.selected(12, None);
+        let edits = [Correction::new(0..3, "The"), Correction::new(16..19, "the")];
+        let expected = field.snapshot_now();
+        let outcome = replace_batch(&field, &expected, ReplaceGuard::Snapshot, &edits).await;
+
+        assert_eq!(outcome, Ok(ReplaceOutcome::complete(2)));
+        assert_eq!(field.text(), "The lantern lit the path.");
+        assert_eq!(field.calls(), ["snapshot", "set_text", "set_caret"]);
+        assert_eq!(field.state.borrow().caret, 12);
+    }
+
+    #[tokio::test]
+    async fn a_batch_maps_each_edit_boundary_in_the_toolkits_units() {
+        let text = "😀 foxx café teh!";
+        let edits = [
+            Correction::new(word(text, "foxx"), "🦊"),
+            Correction::new(word(text, "teh"), "their"),
+        ];
+        // Each pair gives the text before the caret on either side of the write.
+        for (before, after) in [
+            ("😀 ", "😀 "),
+            ("😀 f", "😀 🦊"),
+            ("😀 foxx", "😀 🦊"),
+            ("😀 foxx ca", "😀 🦊 ca"),
+            ("😀 foxx café ", "😀 🦊 café "),
+            ("😀 foxx café t", "😀 🦊 café their"),
+            ("😀 foxx café teh", "😀 🦊 café their"),
+            (text, "😀 🦊 café their!"),
+        ] {
+            for field in [view(text), Fake::new(text, TextOffsets::Utf16, true)] {
+                let from = field.offsets.count(before).unwrap();
+                let to = field.offsets.count(after).unwrap();
+                field.selected(from, None);
+                let expected = field.snapshot_now();
+                let outcome =
+                    replace_batch(&field, &expected, ReplaceGuard::Snapshot, &edits).await;
+                assert_eq!(outcome, Ok(ReplaceOutcome::complete(2)));
+                assert_eq!(field.text(), "😀 🦊 café their!");
+                assert_eq!(field.state.borrow().caret, to, "from {before:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn batch_undo_follows_a_caret_moved_between_a_deletion_and_an_insertion() {
+        let field = view("An owl sings.");
+        let expected = field.snapshot_now();
+        let edits = [Correction::new(1..2, ""), Correction::new(6..6, " ")];
+        // Move to the end of "owl", immediately before the inserted space.
+        field.selected(6, None);
+        let outcome = replace_batch(&field, &expected, ReplaceGuard::TextOnly, &edits).await;
+
+        assert_eq!(outcome, Ok(ReplaceOutcome::complete(2)));
+        assert_eq!(field.text(), "A owl  sings.");
+        assert_eq!(field.state.borrow().caret, 5);
+    }
+
+    #[tokio::test]
+    async fn batch_undo_maps_both_ends_of_a_new_selection_and_keeps_its_direction() {
+        let text = "😀 🦊 café their!";
+        let edits = [
+            Correction::new(word(text, "🦊"), "foxx"),
+            Correction::new(word(text, "their"), "teh"),
+        ];
+        for (active, restored) in [(6, 8), (10, 12)] {
+            let field = Fake::new(text, TextOffsets::Utf16, true);
+            let expected = field.snapshot_now();
+            field.selected(active, Some((6, 10)));
+            let outcome = replace_batch(&field, &expected, ReplaceGuard::TextOnly, &edits).await;
+
+            assert_eq!(outcome, Ok(ReplaceOutcome::complete(2)));
+            assert_eq!(field.text(), "😀 foxx café teh!");
+            let state = field.state.borrow();
+            assert_eq!(state.selection, Some((8, 12)));
+            assert_eq!(state.caret, restored);
+        }
     }
 
     #[tokio::test]
