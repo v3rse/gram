@@ -248,6 +248,7 @@ fn fused_compound_typos_and_close_misspellings_are_split() {
     for (typo, expected) in [
         ("alot", "a lot"),
         ("everytime", "every time"),
+        ("evetime", "every time"),
         ("eveytime", "every time"),
         ("evrytime", "every time"),
         ("thankyou", "thank you"),
@@ -269,6 +270,40 @@ fn fused_compound_typos_and_close_misspellings_are_split() {
             Correction::new(26..30, "a lot"),
         ]
     );
+}
+
+#[test]
+fn evetime_is_an_exact_split_with_normal_case_and_protection_rules() {
+    use gram_core::CorrectionPipeline;
+
+    let pipeline = CorrectionPipeline::spelling_only(SpellingCorrector::new());
+    let edits = |text: &str| block_on(pipeline.correct(text).try_collect::<Vec<_>>()).unwrap();
+    assert_eq!(
+        edits("Evetime it rains, we stay inside."),
+        [Correction::new(0..7, "Every time")]
+    );
+    assert_eq!(
+        edits("We wave evetime we meet."),
+        [Correction::new(8..15, "every time")]
+    );
+    for text in [
+        "We wave every time we meet.",
+        "We use Evetime and EveTime.",
+        "EVETIME",
+        "Evetime Studio opens today.",
+        "We check evetime_id, evetime2 and evetime().",
+        "See `evetime` and https://example.org/evetime.",
+        "We use evetime-tag and test-evetime.",
+        "See @evetime and #evetime.",
+        "We work overtime every evening.",
+        // One more missing letter must not turn this exception into a fuzzy match.
+        "We wave evetme we meet.",
+    ] {
+        assert!(edits(text).is_empty(), "{text}");
+    }
+    pipeline.dictionary().replace(["evetime".to_owned()]);
+    assert!(edits("Evetime it rains, we stay inside.").is_empty());
+    assert!(edits("We wave evetime we meet.").is_empty());
 }
 
 #[test]

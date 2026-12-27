@@ -67,6 +67,24 @@ impl SpellingCorrector {
                 }
                 let range = *offsets.get(start)?..*offsets.get(end)?;
                 let word = text.get(range.clone())?;
+                // This spelling drops two letters. Adding it to FUSED_COMPOUNDS
+                // would also split fuzzy matches for it. Harper can flag just
+                // one part of a handle or identifier, so require a whole word.
+                if matches!(word, "evetime" | "Evetime") {
+                    if text[..range.start].ends_with(['@', '#', '$', '_', '-', '/'])
+                        || text[range.end..].starts_with(['_', '-', '/'])
+                    {
+                        return None;
+                    }
+                    let split = if word == "evetime" {
+                        "every time"
+                    } else if is_sentence_start_titlecase(text, &range, word) {
+                        "Every time"
+                    } else {
+                        return None;
+                    };
+                    return Some(Correction::new(range, split));
+                }
                 if is_all_lowercase(word) {
                     let replacement = self.confident_replacement(word)?;
                     Some(Correction::new(range, replacement))

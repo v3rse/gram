@@ -171,6 +171,47 @@ fn composed_stack_meets_the_corpus_floor_and_latency_budget() {
 
 #[test]
 #[ignore = "requires pinned Proofbird assets; see docs/correction-benchmark.md"]
+fn fast_splits_evetime_alongside_other_fixes_and_undo_restores_the_original() {
+    let pipeline = CorrectionPipeline::new(load(2), SpellingCorrector::new())
+        .with_lexical_capitals(gram_spelling::has_lexical_capital);
+    for (input, expected) in [
+        ("We wave evetime we meet.", "We wave every time we meet."),
+        (
+            "Evetime it rains, we stay inside.",
+            "Every time it rains, we stay inside.",
+        ),
+        (
+            "We wave evetime teh bus passes.",
+            "We wave every time the bus passes.",
+        ),
+        (
+            "At the café, we wave evetime we meet.",
+            "At the café, we wave every time we meet.",
+        ),
+        (
+            "Teh birds sings evetime their flying.",
+            "The birds sing every time they're flying.",
+        ),
+        (
+            "We log `evetime` evetime we meet.",
+            "We log `evetime` every time we meet.",
+        ),
+    ] {
+        let edits = block_on(pipeline.correct(input).try_collect::<Vec<_>>()).unwrap();
+        let fix = apply_corrections_to_text(input, edits).unwrap().unwrap();
+        assert_eq!(fix.text, expected, "{input}");
+        assert_eq!(check(&pipeline, &fix.text).0, expected);
+        assert_eq!(fix.undo.apply(&fix.text).unwrap(), input);
+    }
+    pipeline.dictionary().replace(["evetime".to_owned()]);
+    assert_eq!(
+        check(&pipeline, "We wave evetime teh bus passes.").0,
+        "We wave evetime the bus passes."
+    );
+}
+
+#[test]
+#[ignore = "requires pinned Proofbird assets; see docs/correction-benchmark.md"]
 fn fast_preserves_final_too_beside_numbered_citations() {
     let pipeline = CorrectionPipeline::new(load(2), SpellingCorrector::new())
         .with_lexical_capitals(gram_spelling::has_lexical_capital);

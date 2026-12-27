@@ -91,6 +91,7 @@ For task-based entry points and safety rules, start with [developer onboarding](
 
 ### 5. `crates/gram-spelling` — Local Spelling Engine
 - Ranks Harper's spelling candidates with bundled frequency data inside `CorrectionPipeline`. See [third-party notices](../crates/gram-spelling/data/THIRD-PARTY.md).
+- The spelling engine splits both `everytime` and `evetime` into `every time`. It accepts close matches for `everytime` and requires an exact match for `evetime`.
 
 ### 6. `crates/gram` — CLI & Daemon Orchestrator
 
