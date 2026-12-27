@@ -5,7 +5,11 @@ use std::{
     cell::{Cell, RefCell},
     ffi::c_void,
     ptr,
+    sync::Weak,
+    time::Duration,
 };
+
+use dispatch2::{DispatchQueue, DispatchTime};
 
 use core_foundation_sys::{
     dictionary::CFDictionaryRef,
@@ -56,6 +60,18 @@ fn refresh() {
             }
         }
     });
+}
+
+pub(crate) fn schedule_retry(delay: Duration, token: Weak<()>) {
+    let when = DispatchTime::try_from(delay).expect("retry delays are at most five seconds");
+    DispatchQueue::main()
+        .after(when, move || {
+            if token.upgrade().is_some() {
+                // Read the current layout again even if its notification is still queued.
+                let _ = std::panic::catch_unwind(refresh);
+            }
+        })
+        .expect("schedule a shortcut release on the main queue");
 }
 
 pub(crate) fn start(update: impl FnMut() + 'static) {

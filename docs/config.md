@@ -153,6 +153,8 @@ On macOS, the file names letters, digits and punctuation by their physical US ke
 
 When you switch layouts, gram checks the shortcuts it loaded at startup. It keeps valid shortcuts active and releases any that now match a reserved command. For example, a saved `Cmd+E` on US QWERTY would take `Cmd+.` on plain Dvorak. Gram releases it so the app can use Cancel. Switch back to US and gram tries to register it again. Settings shows which shortcuts are active. Switching layouts does not change the file or apply pending edits.
 
+If macOS cannot release a shortcut, gram stops running the action and tries again automatically. The key may still be unavailable to other apps. Settings → General shows which key is affected. Quit gram to release it immediately if the warning persists.
+
 An app can also use a shortcut that macOS lets gram register. [Final Cut Pro](https://support.apple.com/guide/final-cut-pro/ver39727e41/mac) uses `Ctrl+.` and `Ctrl+,` to move markers. [Logic Pro](https://support.apple.com/guide/logicpro/lgcp02bf31b6/mac) uses all three shortcuts for navigation. If you need those commands, change gram's shortcuts in Settings → General and restart gram.
 
 Two actions cannot share a chord. Settings rejects a shortcut that another action uses.

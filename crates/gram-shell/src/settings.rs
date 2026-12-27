@@ -475,6 +475,7 @@ const REFRESH: Duration = Duration::from_millis(500);
 
 #[derive(Default)]
 struct Shared {
+    release_errors: Vec<(Trigger, String)>,
     info: SettingsInfo,
     on_change: Option<OnChange>,
     on_list_apps: Option<OnListApps>,
@@ -516,8 +517,10 @@ static SHARED: LazyLock<Mutex<Shared>> = LazyLock::new(Mutex::default);
 
 /// A layout change can change the displayed keys even when all bindings survive.
 #[cfg(target_os = "macos")]
-pub(crate) fn refresh_key_labels() {
-    SHARED.lock().unwrap().version += 1;
+pub(crate) fn refresh_key_labels(errors: &[(Trigger, String)]) {
+    let mut shared = SHARED.lock().unwrap();
+    shared.release_errors = errors.to_vec();
+    shared.version += 1;
 }
 
 /// Publish new info for an open or future Settings window.
@@ -697,6 +700,7 @@ pub(crate) fn opening_page(attention: bool) -> Page {
 }
 
 pub(crate) struct Model {
+    release_errors: Vec<(Trigger, String)>,
     pub(crate) page: Page,
     pub(crate) info: SettingsInfo,
     pub(crate) onboarding: OnboardingFlow,
@@ -751,6 +755,7 @@ impl Model {
         // The default snapshot has no steps while the setup checks are still running.
         let setup_completed = !shared.info.setup.steps.is_empty() && !shared.info.setup.guided;
         Self {
+            release_errors: shared.release_errors.clone(),
             page: opening_page(first_run || start_intro || shared.info.setup.attention),
             info: shared.info.clone(),
             onboarding: OnboardingFlow::new(start_intro, setup_completed),
@@ -1413,6 +1418,7 @@ fn poll(model: &mut Model, now: f64, tx: &mut Tx) -> bool {
         tx.focus_when_shown("onboarding-continue", true);
     }
     model.seen = shared.version;
+    model.release_errors.clone_from(&shared.release_errors);
     model.info = shared.info.clone();
     drop(shared);
     // A live spelling opt-out in this update applies before a queued Fix shortcut.
@@ -2107,6 +2113,7 @@ pub(super) mod tests {
 
     pub(super) fn model(error: Option<&str>) -> Model {
         Model {
+            release_errors: Vec::new(),
             page: Page::General,
             info: SettingsInfo {
                 config_path: "/home/u/.config/gram/config.toml".into(),

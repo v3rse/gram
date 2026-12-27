@@ -1,5 +1,10 @@
 //! Carbon registrations for the shortcuts selected at daemon startup.
 
+use std::{
+    sync::{Arc, Weak},
+    time::Duration,
+};
+
 use gram_core::{Chord, HotkeyPolicy, Hotkeys, Trigger};
 
 use crate::platform;
@@ -16,7 +21,31 @@ pub(super) fn allowed(
     platform::check_shortcut(policy, chord, &label(chord)).is_ok()
 }
 
+/// The observer owns the only strong reference to its queued retry. A fresh
+/// layout, a successful release or dropping the observer invalidates it.
+pub(super) fn with_retries(
+    mut refresh: impl FnMut() -> bool,
+    schedule: impl Fn(Duration, Weak<()>),
+) -> impl FnMut() {
+    const FIRST: Duration = Duration::from_millis(100);
+    let mut delay = FIRST;
+    let mut pending = None;
+    move || {
+        drop(pending.take());
+        if refresh() {
+            let token = Arc::new(());
+            schedule(delay, Arc::downgrade(&token));
+            pending = Some(token);
+            delay = (delay * 2).min(Duration::from_secs(5));
+        } else {
+            delay = FIRST;
+        }
+    }
+}
+
 pub(super) struct Bindings<Id> {
+    pub(super) release_errors: Vec<(Trigger, String)>,
+    pub(super) review_labels: [Option<String>; 3],
     keys: Hotkeys,
     policy: HotkeyPolicy,
     ids: [Option<Id>; 3],
@@ -28,6 +57,8 @@ impl<Id: Copy> Bindings<Id> {
             keys,
             policy,
             ids: [None; 3],
+            release_errors: Vec::new(),
+            review_labels: Default::default(),
         }
     }
 
@@ -37,17 +68,22 @@ impl<Id: Copy> Bindings<Id> {
         mut register: impl FnMut(Trigger, rune::Shortcut) -> Option<Id>,
         mut unregister: impl FnMut(Id) -> bool,
     ) -> [Option<String>; 3] {
+        self.release_errors.clear();
         std::array::from_fn(|index| {
             let trigger = Trigger::ALL[index];
             let chord = self.keys.get(trigger);
             let id = &mut self.ids[index];
-            if !allowed(self.policy, chord, &label) {
+            let display = label(chord);
+            self.review_labels[index] = None;
+            if platform::check_shortcut(self.policy, chord, &display).is_err() {
                 // Rune retains the handler on failure. Keep the ID to retry the
                 // release, but never advertise or dispatch a reserved shortcut.
-                if let Some(active) = *id
-                    && unregister(active)
-                {
-                    *id = None;
+                if let Some(active) = *id {
+                    if unregister(active) {
+                        *id = None;
+                    } else {
+                        self.release_errors.push((trigger, display));
+                    }
                 }
                 return None;
             }
@@ -55,6 +91,7 @@ impl<Id: Copy> Bindings<Id> {
                 *id = register(trigger, chord.to_string().parse().ok()?);
             }
             // Compare physical keys across layouts. Settings translates on draw.
+            self.review_labels[index] = id.map(|_| display);
             id.map(|_| platform::mac_chord_label(chord, chord.key()))
         })
     }
@@ -118,10 +155,15 @@ mod tests {
         assert_eq!(released, [1]);
         assert_eq!(active, [None, initial[1].clone(), initial[2].clone()]);
         assert_eq!(
+            bindings.review_labels,
+            [None, Some("Ctrl+Shift+V".into()), Some("Ctrl+W".into())]
+        );
+        assert_eq!(
             bindings.refresh(us, &mut register, |_| unreachable!()),
             initial
         );
         assert_eq!(bindings.ids, [Some(4), Some(2), Some(3)]);
+        assert_eq!(bindings.review_labels, initial);
         assert_eq!(bindings.keys, keys);
     }
 
@@ -136,6 +178,7 @@ mod tests {
         };
         let initial = bindings.refresh(us, &mut register, |_| unreachable!());
         assert_eq!(initial[1], None);
+        assert_eq!(bindings.review_labels, initial);
         let active = bindings.refresh(dvorak, &mut register, |_| unreachable!());
         assert_eq!(bindings.ids, [Some(1), Some(4), Some(3)]);
         assert_eq!(
@@ -143,8 +186,8 @@ mod tests {
             MAC_POLICY.default_chords.map(|chord| Some(chord.into()))
         );
         assert_eq!(
-            Trigger::ALL.map(|trigger| dvorak(keys.get(trigger))),
-            ["Ctrl+V", "Ctrl+Shift+V", "Ctrl+W"]
+            bindings.review_labels,
+            ["Ctrl+V", "Ctrl+Shift+V", "Ctrl+W"].map(|key| Some(key.to_owned()))
         );
         for layout in [dvorak as fn(&Chord) -> String, us] {
             assert_eq!(
@@ -161,6 +204,96 @@ mod tests {
                 Trigger::Review
             ]
         );
+    }
+
+    #[test]
+    fn failed_release_retries_without_another_layout_notification() {
+        use std::cell::{Cell, RefCell};
+
+        let mut keys = MAC_POLICY.defaults();
+        keys.set(Trigger::Fix, Chord::parse("Cmd+E").unwrap());
+        let mut bindings = Bindings::new(keys, MAC_POLICY);
+        let layout = Cell::new(us as fn(&Chord) -> String);
+        let attempts = Cell::new(0);
+        let queued = RefCell::new(Vec::new());
+        let mut refresh = with_retries(
+            || {
+                let active = bindings.refresh(
+                    layout.get(),
+                    |trigger, _| Some(trigger),
+                    |id| {
+                        assert_eq!(id, Trigger::Fix);
+                        attempts.set(attempts.get() + 1);
+                        attempts.get() > 1
+                    },
+                );
+                assert_eq!(active[0].is_none(), attempts.get() > 0);
+                !bindings.release_errors.is_empty()
+            },
+            |_, token| queued.borrow_mut().push(token),
+        );
+        refresh();
+        assert!(queued.borrow().is_empty());
+        layout.set(dvorak);
+        refresh();
+        assert_eq!(attempts.get(), 1);
+        let token = queued
+            .borrow_mut()
+            .pop()
+            .expect("queue a main-thread retry");
+        if token.upgrade().is_some() {
+            refresh();
+        }
+        assert_eq!(attempts.get(), 2);
+        assert!(queued.borrow().is_empty());
+        drop(refresh);
+        assert!(bindings.release_errors.is_empty());
+        assert_eq!(
+            bindings.ids,
+            [None, Some(Trigger::Review), Some(Trigger::Rewrite)]
+        );
+    }
+
+    #[test]
+    fn failed_release_backoff_stops_on_reversal_and_teardown() {
+        use std::cell::{Cell, RefCell};
+
+        let mut keys = MAC_POLICY.defaults();
+        keys.set(Trigger::Fix, Chord::parse("Cmd+E").unwrap());
+        let mut bindings = Bindings::new(keys, MAC_POLICY);
+        let layout = Cell::new(us as fn(&Chord) -> String);
+        let queued = RefCell::new(None);
+        let mut refresh = with_retries(
+            || {
+                let active = bindings.refresh(layout.get(), |trigger, _| Some(trigger), |_| false);
+                if active[0].is_none() {
+                    assert_eq!(bindings.release_errors, [(Trigger::Fix, "Cmd+.".into())]);
+                }
+                !bindings.release_errors.is_empty()
+            },
+            |delay, token| *queued.borrow_mut() = Some((delay, token)),
+        );
+        refresh();
+        layout.set(dvorak);
+        refresh();
+        for ms in [100, 200, 400, 800, 1600, 3200, 5000, 5000] {
+            let (delay, token) = queued.borrow_mut().take().unwrap();
+            assert_eq!(delay, Duration::from_millis(ms));
+            assert!(token.upgrade().is_some());
+            refresh();
+            assert!(token.upgrade().is_none());
+        }
+        let (_, stale) = queued.borrow_mut().take().unwrap();
+        layout.set(us);
+        refresh();
+        assert!(stale.upgrade().is_none());
+        assert!(queued.borrow().is_none());
+        layout.set(dvorak);
+        refresh();
+        let (delay, last) = queued.borrow_mut().take().unwrap();
+        assert_eq!(delay, Duration::from_millis(100));
+        drop(refresh);
+        assert!(last.upgrade().is_none());
     }
 
     #[test]
