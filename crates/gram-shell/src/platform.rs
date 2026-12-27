@@ -263,6 +263,18 @@ pub(crate) fn format_chord_for(chord: &Chord, is_macos: bool) -> String {
     if !is_macos {
         return chord.to_string();
     }
+    // Global shortcuts follow hardware positions. Rune translates printable
+    // keycaps on the UI thread, including layouts that change under Command.
+    if chord.key().len() == 1
+        && let Ok(shortcut) = chord.to_string().parse::<rune::Shortcut>()
+        && let Some(key) = shortcut.keycaps().pop()
+    {
+        return mac_chord_label(chord, &key);
+    }
+    mac_chord_label(chord, chord.key())
+}
+
+pub(crate) fn mac_chord_label(chord: &Chord, key: &str) -> String {
     let mut out = String::new();
     for (held, name) in [
         (chord.super_key(), "Cmd+"),
@@ -274,8 +286,23 @@ pub(crate) fn format_chord_for(chord: &Chord, is_macos: bool) -> String {
             out.push_str(name);
         }
     }
-    out.push_str(chord.key());
+    out.push_str(key);
     out
+}
+
+/// A physical shortcut can also take a reserved app command on this layout.
+pub(crate) fn check_shortcut(
+    policy: gram_core::HotkeyPolicy,
+    chord: &Chord,
+    label: &str,
+) -> Result<(), ChordError> {
+    policy.check(chord)?;
+    if let Ok(displayed) = Chord::parse(label)
+        && displayed != *chord
+    {
+        policy.check(&displayed)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn format_key_hint(label: &str) -> String {
@@ -347,6 +374,7 @@ pub(crate) fn surface_capsule_label_for(state: &SurfaceState, is_macos: bool) ->
             hotkey: Some(hotkey),
             ..
         } => format!("{label} · {} retry", format_key_hint_for(hotkey, true)),
+        // The Undo tap follows the logical Command-Z equivalent, not a physical position.
         SurfaceState::Applied {
             undo_key: Some(key),
             ..
@@ -354,7 +382,7 @@ pub(crate) fn surface_capsule_label_for(state: &SurfaceState, is_macos: bool) ->
         | SurfaceState::Rewritten {
             undo_key: Some(key),
             ..
-        } => format!("{label} · {} undo", format_key_hint_for(key, true)),
+        } => format!("{label} · {key} undo"),
         _ => label,
     })
 }
@@ -734,6 +762,23 @@ mod tests {
             primary_area_for(&displays, &screens, false),
             rect(0.0, 0.0, 1512.0, 982.0)
         );
+    }
+
+    #[test]
+    fn mac_layout_labels_keep_the_physical_chord_and_protect_cancel() {
+        let period = Chord::parse("Ctrl+.").unwrap();
+        assert_eq!(mac_chord_label(&period, "V"), "Ctrl+V");
+        assert_eq!(period.to_string(), "Ctrl+.");
+
+        // On Dvorak, the key at the US E position types a period.
+        for (physical, keycap) in [("Cmd+E", "."), ("Cmd+.", "V")] {
+            let chord = Chord::parse(physical).unwrap();
+            let label = mac_chord_label(&chord, keycap);
+            assert_eq!(
+                check_shortcut(crate::MAC_POLICY, &chord, &label),
+                Err(ChordError::Reserved("cancelling"))
+            );
+        }
     }
 
     #[test]
