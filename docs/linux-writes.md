@@ -84,8 +84,11 @@ respects a move you made after Fix. Restoration depends on the editor
 accepting the requested caret or selection.
 
 After Fix changes selected text, gram checks which selection the editor kept.
-Clearing a restored selection lets the next Fix check the whole field. When an
-editor clears the selection itself, pressing Fix again keeps the existing Undo.
+Undo stays available during this check. Clearing a confirmed selection lets
+the next Fix check the whole field. If gram could not confirm what the editor
+kept, a repeat can match either the resized selection or a collapsed one.
+Checking a repeat verifies the saved AT-SPI target without replacing it, so
+an intercepted Undo can still use it if the check is cancelled.
 
 For GTK and other AT-SPI writers, gram reads the caret and selection again
 after the last focus check, before it sends the first edit. AT-SPI has no

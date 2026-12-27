@@ -63,13 +63,18 @@ type FixReply = oneshot::Sender<(bool, String)>;
 #[derive(Default)]
 struct FixReplies {
     incoming: Option<FixReply>,
+    comparing: Option<FixReply>,
     waiting: Vec<FixReply>,
 }
 
 impl FixReplies {
     fn route(&mut self, route: TriggerRoute<'_>) {
+        if matches!(route, TriggerRoute::ComparingFix) {
+            self.comparing = self.incoming.take();
+            return;
+        }
         if matches!(route, TriggerRoute::CancelFix) {
-            if let Some(reply) = self.incoming.take() {
+            if let Some(reply) = self.comparing.take() {
                 let _ = reply.send((false, "Fix cancelled".into()));
             }
             return;
@@ -79,7 +84,8 @@ impl FixReplies {
                 let _ = reply.send((false, "Fix cancelled".into()));
             }
         }
-        self.waiting.extend(self.incoming.take());
+        self.waiting
+            .extend(self.comparing.take().or_else(|| self.incoming.take()));
         if let TriggerRoute::RepeatFix(state) = route {
             self.answer(state);
         }
@@ -1268,6 +1274,29 @@ mod tests {
         assert!(adapter.press_key(CaughtKey::Undo));
         settle();
         assert_eq!(adapter.field_text().as_deref(), Some("teh owl"));
+
+        // A paused comparison belongs to its own caller. A newer Fix in a
+        // different field can finish without waiting for that stale reply.
+        let original = start_fix();
+        settle();
+        let paused = adapter.pause_next_read();
+        let comparing = start_fix();
+        settle();
+        adapter.set_focused_field(Some(editor_field("teh cat")));
+        let fresh = start_fix();
+        settle();
+        let cancelled = Some((false, "Fix cancelled".into()));
+        assert_eq!(comparing.now_or_never(), cancelled);
+        assert_eq!(original.now_or_never(), cancelled);
+        clock.advance(delay);
+        settle();
+        assert_eq!(fresh.now_or_never(), fixed);
+        let _ = paused.send(());
+        settle();
+        assert_eq!(adapter.field_text().as_deref(), Some("the cat"));
+        assert!(adapter.press_key(CaughtKey::Undo));
+        settle();
+        assert_eq!(adapter.field_text().as_deref(), Some("teh cat"));
     }
 
     #[tokio::test]

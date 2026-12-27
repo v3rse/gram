@@ -20,7 +20,8 @@ The v0.2.0 tester build runs Fix, Review, Quiet hints and Rewrite on your comput
 
 If you press Fix again while gram checks the same text, the check continues.
 During the four-second Undo window, another press keeps the result and the original deadline.
-One Undo restores all the changes. If you type, change the selection or switch fields, Fix starts a new check.
+You can undo all the changes with one press, even while gram checks whether the text still matches.
+If you type, change the selection or switch fields, press Fix to start a new check.
 
 On Linux, gram refuses the first correction write if the editor's text, focus,
 selection, or caret changed while it prepared the correction. When Fix changes

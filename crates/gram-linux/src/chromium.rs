@@ -58,6 +58,9 @@ impl Route {
 pub(crate) enum SelectionRead {
     Exact,
     Collapsed,
+    /// A confirmed selection changes the requested passage. An unknown
+    /// position alone says nothing about a repeated Fix.
+    Repeat,
 }
 
 /// What the replace steps need from a field.
@@ -653,10 +656,16 @@ pub(crate) async fn written_selection(
     };
     // A confirmed Chromium commit leaves a caret. Any selection is new.
     // Checking only for its presence avoids reading a prefix for offsets.
-    guard
-        .look(field, &expected.text, SelectionRead::Collapsed)
+    let position = guard
+        .look(field, &expected.text, SelectionRead::Repeat)
         .await?
-        .ok_or(PlatformError::Changed)?;
+        .ok_or(PlatformError::Unavailable)?;
+    if expected.truncated
+        && !(expected.start..=expected.start + expected.text.chars().count())
+            .contains(&position.caret)
+    {
+        return Err(PlatformError::Changed);
+    }
     Ok(None)
 }
 
@@ -1083,6 +1092,9 @@ mod tests {
             };
             if mode == SelectionRead::Collapsed && selection.is_some() {
                 return Ok(None);
+            }
+            if mode == SelectionRead::Repeat && selection.is_some() {
+                return Err(PlatformError::Changed);
             }
             Ok(Some(FieldPosition {
                 count: state.text.chars().count(),
@@ -2026,6 +2038,48 @@ mod tests {
                 unconfirmed: true,
             })
         );
+    }
+
+    #[tokio::test]
+    async fn repeated_fix_checks_the_new_passage_when_typing_outside_the_window() {
+        let fake = Fake::new("前αβγ after", 1);
+        let expected = TextSnapshot {
+            text: "αβγ".into(),
+            start: 1,
+            selection: None,
+            caret: Some(1),
+            truncated: true,
+        };
+        for caret in [1, 4] {
+            fake.state.lock().unwrap().caret = caret;
+            assert_eq!(written_selection(&fake, &expected).await, Ok(None));
+        }
+        fake.state.lock().unwrap().text.push_str(" teh");
+        for caret in [0, 14] {
+            fake.state.lock().unwrap().caret = caret;
+            assert_eq!(
+                written_selection(&fake, &expected).await,
+                Err(PlatformError::Changed)
+            );
+        }
+        assert!(fake.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn repeated_fix_distinguishes_an_unknown_caret_from_a_new_selection() {
+        let fake = Fake::new("corrected", 4);
+        let expected = fake_snapshot(&fake).await;
+        fake.state.lock().unwrap().unplaced_reads = 1;
+        assert_eq!(
+            written_selection(&fake, &expected).await,
+            Err(PlatformError::Unavailable)
+        );
+        fake.state.lock().unwrap().selection = Some(0..4);
+        assert_eq!(
+            written_selection(&fake, &expected).await,
+            Err(PlatformError::Changed)
+        );
+        assert!(fake.calls().is_empty());
     }
 
     #[tokio::test]

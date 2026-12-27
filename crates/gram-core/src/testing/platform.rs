@@ -515,7 +515,12 @@ impl FakePlatformAdapter {
     ) -> PlatformResult<TextSnapshot> {
         let paused = self.state().next_read.take();
         if let Some(paused) = paused {
+            self.state().field(field)?;
             let _ = paused.await;
+            // Native reads report a field switch during validation as Changed.
+            if self.state().field(field).is_err() {
+                return Err(PlatformError::Changed);
+            }
         }
         let mut state = self.state();
         state.read_count += 1;

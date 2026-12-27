@@ -398,7 +398,8 @@ impl PlatformAdapter for MacPlatform {
         #[cfg(target_os = "macos")]
         {
             let inner = Arc::clone(&self.inner);
-            run_blocking(move || inner.focus()).await
+            let lookup = inner.begin_lookup();
+            run_blocking(move || inner.focus_at(lookup, None)).await
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -411,11 +412,26 @@ impl PlatformAdapter for MacPlatform {
         {
             let inner = Arc::clone(&self.inner);
             let app = app.clone();
-            run_blocking(move || inner.focus_for_app(&app)).await
+            let lookup = inner.begin_lookup();
+            run_blocking(move || inner.focus_at(lookup, Some(&app))).await
         }
         #[cfg(not(target_os = "macos"))]
         {
             let _ = app;
+            Err(PlatformError::Unsupported)
+        }
+    }
+
+    async fn verify_field(&self, app: &AppIdentity, field: &FieldId) -> PlatformResult<()> {
+        #[cfg(target_os = "macos")]
+        {
+            let inner = Arc::clone(&self.inner);
+            let (app, field) = (app.clone(), field.clone());
+            run_blocking(move || inner.verify_field(&app, &field)).await
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (app, field);
             Err(PlatformError::Unsupported)
         }
     }

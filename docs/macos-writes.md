@@ -7,6 +7,12 @@ write state machine lives in `crates/gram-macos/src/write.rs`, behind the portab
 `AxBackend` seam in `crates/gram-macos/src/adapter.rs` and the native FFI backend in
 `crates/gram-macos/src/sys.rs`.
 
+A repeated Fix checks the saved element, app and secure-input state without
+replacing the target reserved for Undo. A full focus lookup keeps the previous
+target until the lookup completes. Only the newest lookup can publish a
+target, even if an earlier Accessibility worker finishes late. Every write
+still verifies the focused element and expected text.
+
 ## Write methods
 
 | Strategy | When used | Accessibility calls |

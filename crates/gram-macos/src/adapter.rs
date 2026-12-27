@@ -396,10 +396,15 @@ pub(crate) struct VerifiedTarget<'a, E> {
     pub(crate) web_editor: bool,
 }
 
+struct FocusState<E> {
+    lookup: u64,
+    target: Option<Target<E>>,
+}
+
 /// Core state machine for macOS focus, app identity, and guarded text reads.
 pub struct MacAdapter<B: AxBackend> {
     backend: B,
-    target: Mutex<Option<Target<B::Element>>>,
+    focus: Mutex<FocusState<B::Element>>,
     write: Mutex<()>,
     next_id: AtomicU64,
     watch: WatchHub<B::Element>,
@@ -420,7 +425,10 @@ impl<B: AxBackend> MacAdapter<B> {
     pub fn new(backend: B) -> Self {
         Self {
             backend,
-            target: Mutex::new(None),
+            focus: Mutex::new(FocusState {
+                lookup: 0,
+                target: None,
+            }),
             write: Mutex::new(()),
             next_id: AtomicU64::new(1),
             watch: WatchHub::default(),
@@ -444,9 +452,10 @@ impl<B: AxBackend> MacAdapter<B> {
     }
 
     pub(crate) fn target_for(&self, field: &FieldId) -> PlatformResult<Target<B::Element>> {
-        self.target
+        self.focus
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+            .target
             .as_ref()
             .filter(|target| target.id == *field)
             .cloned()
@@ -478,12 +487,21 @@ impl<B: AxBackend> MacAdapter<B> {
 
     /// Identify the focused app and field using metadata only (never reads field text).
     pub fn focus(&self) -> PlatformResult<Option<Focus>> {
-        self.focus_inner(None)
+        self.focus_at(self.begin_lookup(), None)
     }
 
     /// The caller already checked this identity against the Blocklist.
     pub fn focus_for_app(&self, app: &AppIdentity) -> PlatformResult<Option<Focus>> {
-        self.focus_inner(Some(app))
+        self.focus_at(self.begin_lookup(), Some(app))
+    }
+
+    /// Validate the stored element without publishing a new focus target.
+    pub fn verify_field(&self, app: &AppIdentity, field: &FieldId) -> PlatformResult<()> {
+        let target = self.target_for(field)?;
+        if !app_ids_match(&target.app.id, &app.id) {
+            return Err(PlatformError::Changed);
+        }
+        self.verify_readable(&target).map(|_| ())
     }
 
     /// Also used by the native lifetime monitor when no core watch is open.
@@ -536,14 +554,49 @@ impl<B: AxBackend> MacAdapter<B> {
         Ok(Some((element, class)))
     }
 
-    fn focus_inner(&self, approved: Option<&AppIdentity>) -> PlatformResult<Option<Focus>> {
-        // Keep the previous target briefly so repeated `focus()` calls on the exact same
-        // element return the same `FieldId` (required by `gram-core::still_focused`), while
-        // clearing the stored target immediately if focus moved or failed.
-        let previous = self.target.lock().unwrap_or_else(|e| e.into_inner()).take();
-        // Read before the lookup, so the heal below cannot overwrite a newer notification.
-        let epoch = self.watch.epoch();
+    /// Reserve the lookup before scheduling it. A blocking AX worker can
+    /// start or finish after the caller has moved to another field.
+    pub(crate) fn begin_lookup(&self) -> u64 {
+        let mut state = self.focus.lock().unwrap_or_else(|e| e.into_inner());
+        state.lookup = state.lookup.wrapping_add(1);
+        state.lookup
+    }
 
+    pub(crate) fn focus_at(
+        &self,
+        lookup: u64,
+        approved: Option<&AppIdentity>,
+    ) -> PlatformResult<Option<Focus>> {
+        let previous = {
+            let state = self.focus.lock().unwrap_or_else(|e| e.into_inner());
+            if state.lookup != lookup {
+                return Err(PlatformError::Changed);
+            }
+            state.target.clone()
+        };
+        let epoch = self.watch.epoch();
+        let mut next = None;
+        let result = self.find_target(approved, previous, &mut next);
+        let mut state = self.focus.lock().unwrap_or_else(|e| e.into_inner());
+        if state.lookup != lookup {
+            return Err(PlatformError::Changed);
+        }
+        if let Some(target) = &next
+            && !target.is_password
+            && let Some(element) = &target.element
+        {
+            self.watch.sync_focused(epoch, target.pid, element.clone());
+        }
+        state.target = next;
+        result
+    }
+
+    fn find_target(
+        &self,
+        approved: Option<&AppIdentity>,
+        previous: Option<Target<B::Element>>,
+        next: &mut Option<Target<B::Element>>,
+    ) -> PlatformResult<Option<Focus>> {
         let running = {
             let mut activation = self.activation.lock().unwrap_or_else(|e| e.into_inner());
             let running = self.backend.frontmost_app();
@@ -575,7 +628,7 @@ impl<B: AxBackend> MacAdapter<B> {
                 }
                 _ => self.alloc_field_id(running.pid),
             };
-            *self.target.lock().unwrap_or_else(|e| e.into_inner()) = Some(Target {
+            *next = Some(Target {
                 id: id.clone(),
                 pid: running.pid,
                 app: app.clone(),
@@ -678,10 +731,7 @@ impl<B: AxBackend> MacAdapter<B> {
             _ => self.alloc_field_id(running.pid),
         };
 
-        if !is_password {
-            self.watch.sync_focused(epoch, running.pid, element.clone());
-        }
-        *self.target.lock().unwrap_or_else(|e| e.into_inner()) = Some(Target {
+        *next = Some(Target {
             id: id.clone(),
             pid: running.pid,
             app: app.clone(),
@@ -926,6 +976,7 @@ mod tests {
         frontmost: Option<RunningApp>,
         running: Vec<RunningApp>,
         focused: AttrResult<u64>,
+        pause_focus: Option<Arc<std::sync::Barrier>>,
         nodes: HashMap<u64, FakeNode>,
         calls: Vec<AxCall>,
         /// Optional hook triggered right after `value_string` returns, to test mid-read changes.
@@ -953,6 +1004,7 @@ mod tests {
                 frontmost: Some(frontmost.clone()),
                 running: vec![frontmost],
                 focused: AttrResult::Missing,
+                pause_focus: None,
                 nodes,
                 calls: Vec::new(),
                 on_value_read: None,
@@ -1003,7 +1055,14 @@ mod tests {
         fn focused_element(&self, pid: i32) -> AttrResult<u64> {
             let mut s = self.state();
             s.calls.push(AxCall::FocusedElement(pid));
-            s.focused.clone()
+            let focused = s.focused.clone();
+            let pause = s.pause_focus.take();
+            drop(s);
+            if let Some(barrier) = pause {
+                barrier.wait();
+                barrier.wait();
+            }
+            focused
         }
 
         fn element_pid(&self, element: &u64) -> AttrResult<i32> {
@@ -1559,6 +1618,76 @@ mod tests {
         }
         assert!(adapter.focus().unwrap().unwrap().field.is_none());
         assert!(backend.content_reads().is_empty());
+    }
+
+    #[test]
+    fn repeated_fix_checks_metadata_without_publishing_a_new_target() {
+        let backend = FakeBackend::new(textedit_app());
+        {
+            let mut s = backend.state();
+            s.nodes
+                .insert(3, FakeNode::text_field(4242, 2, "first", None));
+            s.nodes
+                .insert(4, FakeNode::text_field(4242, 2, "second", None));
+            s.focused = AttrResult::Value(3);
+        }
+        let adapter = MacAdapter::new(backend.clone());
+        let first = adapter.focus().unwrap().unwrap();
+        let id = first.field.unwrap().id;
+        assert_eq!(adapter.verify_field(&first.app, &id), Ok(()));
+        backend.state().secure_input = true;
+        assert_eq!(
+            adapter.verify_field(&first.app, &id),
+            Err(PlatformError::AccessDenied)
+        );
+        backend.state().secure_input = false;
+        backend.state().focused = AttrResult::Value(4);
+        assert_eq!(
+            adapter.verify_field(&first.app, &id),
+            Err(PlatformError::Changed)
+        );
+        assert!(backend.content_reads().is_empty());
+        assert!(adapter.target_for(&id).is_ok());
+        backend.state().focused = AttrResult::Value(3);
+        backend.state().on_value_read = Some(|s| s.focused = AttrResult::Value(4));
+        assert_eq!(adapter.read(&id).err(), Some(PlatformError::Changed));
+        let late = adapter.begin_lookup();
+        let second = adapter.focus().unwrap().unwrap().field.unwrap().id;
+        assert_eq!(
+            adapter.focus_at(late, None).err(),
+            Some(PlatformError::Changed)
+        );
+        assert_eq!(adapter.read(&second).unwrap().text, "second");
+    }
+
+    #[test]
+    fn a_late_focus_worker_keeps_the_undo_target_and_cannot_replace_a_newer_target() {
+        let backend = FakeBackend::new(textedit_app());
+        {
+            let mut s = backend.state();
+            s.nodes
+                .insert(3, FakeNode::text_field(4242, 2, "first", None));
+            s.nodes
+                .insert(4, FakeNode::text_field(4242, 2, "second", None));
+            s.focused = AttrResult::Value(3);
+        }
+        let adapter = MacAdapter::new(backend.clone());
+        let first = adapter.focus().unwrap().unwrap().field.unwrap().id;
+        let pause = Arc::new(std::sync::Barrier::new(2));
+        backend.state().pause_focus = Some(pause.clone());
+        std::thread::scope(|scope| {
+            let old = scope.spawn(|| adapter.focus());
+            pause.wait();
+            let during_lookup = adapter.read(&first);
+            backend.state().focused = AttrResult::Value(4);
+            let fresh = adapter.focus();
+            pause.wait();
+            let _ = old.join().unwrap();
+            let second = fresh.unwrap().unwrap().field.unwrap().id;
+            assert_eq!(during_lookup.unwrap().text, "first");
+            assert_eq!(adapter.read(&second).unwrap().text, "second");
+            assert_eq!(adapter.read(&first).err(), Some(PlatformError::Changed));
+        });
     }
 
     #[test]

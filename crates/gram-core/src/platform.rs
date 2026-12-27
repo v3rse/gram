@@ -487,6 +487,27 @@ pub trait PlatformAdapter: Send + Sync {
     ) -> impl Future<Output = PlatformResult<Option<Focus>>> + Send {
         self.focus()
     }
+
+    /// Verify a known field in an app already checked against the Blocklist.
+    /// Native adapters must leave the target for a caught Undo intact, even
+    /// if this metadata check is cancelled or finishes late.
+    fn verify_field(
+        &self,
+        app: &AppIdentity,
+        field: &FieldId,
+    ) -> impl Future<Output = PlatformResult<()>> + Send {
+        async {
+            let focus = self
+                .focus_for_app(app)
+                .await?
+                .ok_or(PlatformError::Changed)?;
+            let target = focus.field.ok_or(PlatformError::Changed)?;
+            if focus.app != *app || target.id != *field || target.is_password {
+                return Err(PlatformError::Changed);
+            }
+            Ok(())
+        }
+    }
     /// The apps with an open window, each once, for the user to pick one for the Blocklist.
     /// Reads window metadata only, never text. Called only when the user asks to pick.
     fn open_apps(&self) -> impl Future<Output = PlatformResult<Vec<AppIdentity>>> + Send;
@@ -619,6 +640,13 @@ impl<P: PlatformAdapter> PlatformAdapter for std::sync::Arc<P> {
         app: &AppIdentity,
     ) -> impl Future<Output = PlatformResult<Option<Focus>>> + Send {
         (**self).focus_for_app(app)
+    }
+    fn verify_field(
+        &self,
+        app: &AppIdentity,
+        field: &FieldId,
+    ) -> impl Future<Output = PlatformResult<()>> + Send {
+        (**self).verify_field(app, field)
     }
     fn open_apps(&self) -> impl Future<Output = PlatformResult<Vec<AppIdentity>>> + Send {
         (**self).open_apps()

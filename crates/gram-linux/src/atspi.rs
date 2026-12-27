@@ -637,6 +637,28 @@ impl Atspi {
     }
 
     pub(crate) async fn validate(&self, field: &Field) -> PlatformResult<()> {
+        self.validate_metadata(field).await?;
+        if field.object != field.focus_owner {
+            let text = self.text(field).await?;
+            let has_selection = text_selection(&text).await?.is_some();
+            let has_caret = text.caret_offset().await.is_ok_and(|caret| caret >= 0);
+            if !has_selection && !has_caret {
+                return Err(PlatformError::Changed);
+            }
+            // Confirm the focused container still resolves to this exact active block.
+            let active = self
+                .descend_active_block(&field.root, field.focus_owner.clone())
+                .await?;
+            if active != field.object {
+                return Err(PlatformError::Changed);
+            }
+        }
+        Ok(())
+    }
+
+    /// Validate the stored editor and its ancestry without reading text or
+    /// selection. The guarded read still checks the exact active block.
+    pub(crate) async fn validate_metadata(&self, field: &Field) -> PlatformResult<()> {
         if field.is_password {
             return Err(PlatformError::AccessDenied);
         }
@@ -665,19 +687,6 @@ impl Atspi {
                 .await
                 .map_err(unavailable)?;
             if !owner_states.contains(State::Focused) || owner_states.contains(State::ReadOnly) {
-                return Err(PlatformError::Changed);
-            }
-            let text = self.text(field).await?;
-            let has_selection = text_selection(&text).await?.is_some();
-            let has_caret = text.caret_offset().await.is_ok_and(|caret| caret >= 0);
-            if !has_selection && !has_caret {
-                return Err(PlatformError::Changed);
-            }
-            // Confirm the focused container still resolves to this exact active block.
-            let active = self
-                .descend_active_block(&field.root, field.focus_owner.clone())
-                .await?;
-            if active != field.object {
                 return Err(PlatformError::Changed);
             }
         }
