@@ -1588,6 +1588,76 @@ mod tests {
         }
     }
 
+    fn check_web_end_caret(text: &str, updated: &str, edit: Correction, undo: Correction) {
+        let backend = FakeBackend::web_editor(text);
+        let end = |value: &str| Utf16Range {
+            location: offsets::utf16_len(&value.replace("\n\n", "\n")) as isize,
+            length: 0,
+        };
+        {
+            let mut s = backend.state();
+            s.collapse_blank_line = true;
+            s.nodes.get_mut(&3).unwrap().selection = AttrResult::Value(end(text));
+        }
+        let adapter = MacAdapter::new(backend.clone());
+        let (field, snapshot) = focus_and_read(&adapter);
+        assert_eq!(
+            adapter.replace(GuardedReplace {
+                field: &field,
+                expected: &snapshot,
+                guard: ReplaceGuard::Snapshot,
+                edits: &[edit],
+            }),
+            Ok(ReplaceOutcome::complete(1))
+        );
+        let after = adapter.read(&field).unwrap();
+        assert_eq!(after.text, updated);
+        assert_eq!(backend.selection(), Some(end(updated)));
+        assert_eq!(
+            adapter.replace(GuardedReplace {
+                field: &field,
+                expected: &after,
+                guard: ReplaceGuard::TextOnly,
+                edits: &[undo],
+            }),
+            Ok(ReplaceOutcome::complete(1))
+        );
+        assert_eq!(backend.text(), text);
+        assert_eq!(backend.selection(), Some(end(text)));
+    }
+
+    #[test]
+    fn web_end_caret_after_a_retained_line_break() {
+        check_web_end_caret(
+            "teh\n\nfox\n",
+            "teh\n\nf\n",
+            Correction::new(6..8, ""),
+            Correction::new(6..6, "ox"),
+        );
+        check_web_end_caret(
+            "teh\n\nred fox\n",
+            "teh\n\nred \n",
+            Correction::new(9..12, ""),
+            Correction::new(9..9, "fox"),
+        );
+        check_web_end_caret(
+            "teh\n\n",
+            "the\n\n",
+            Correction::new(0..3, "the"),
+            Correction::new(0..3, "teh"),
+        );
+    }
+
+    #[test]
+    fn web_end_caret_after_a_surrogate_pair() {
+        check_web_end_caret(
+            "teh\n\nfox 😀",
+            "teh\n\nbird 😀",
+            Correction::new(5..8, "bird"),
+            Correction::new(5..9, "fox"),
+        );
+    }
+
     #[test]
     fn range_probe_must_explain_the_entire_value_before_any_edit() {
         for (raw, error) in [

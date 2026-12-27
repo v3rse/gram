@@ -861,22 +861,20 @@ impl<B: AxBackend> MacAdapter<B> {
             .map(|verified| verified.element)
     }
 
-    /// AXNumberOfCharacters can describe AXValue, not the range string.
-    /// If the full range is unavailable, start with the non-break units
-    /// and extend by the number of breaks the probe actually contains.
+    /// Probe from above. Editors can clamp at the end or reject oversized
+    /// ranges. The first accepted length includes trailing breaks and never
+    /// guesses a prefix boundary inside a surrogate pair.
     pub(crate) fn web_offsets(
         &self,
         target: &Target<B::Element>,
         value: &str,
     ) -> PlatformResult<offsets::WebOffsets> {
-        let breaks = |s: &str| s.matches(['\n', '\r']).count();
-        let total = offsets::utf16_len(value);
-        let content = total - breaks(value);
-        if total == content {
+        let breaks = value.matches(['\n', '\r']).count();
+        if breaks == 0 {
             return Ok(offsets::WebOffsets::default());
         }
-        let mut length = total;
-        for attempt in 0..8 {
+        let total = offsets::utf16_len(value);
+        for length in (total - breaks..=total).rev().take(8) {
             let verified = self.verify_writable(target)?;
             if !verified.web_editor {
                 return Err(PlatformError::Changed);
@@ -887,27 +885,14 @@ impl<B: AxBackend> MacAdapter<B> {
             };
             let raw = match self.backend.string_for_range(verified.element, range) {
                 AttrResult::Value(raw) => raw,
-                AttrResult::Missing if attempt == 0 => {
-                    length = content;
-                    continue;
-                }
-                AttrResult::Missing => return Err(PlatformError::Unsupported),
+                AttrResult::Missing => continue,
                 AttrResult::Denied => return Err(PlatformError::AccessDenied),
                 AttrResult::Error => return Err(PlatformError::Unavailable),
             };
-            let actual = offsets::utf16_len(&raw);
-            let next = content + breaks(&raw);
-            if actual > length || next > total {
+            if offsets::utf16_len(&raw) > length {
                 return Err(PlatformError::Changed);
             }
-            // Some editors clamp a request at the end of the range string.
-            if actual == next {
-                return offsets::WebOffsets::align(value, &raw);
-            }
-            if next <= length {
-                return Err(PlatformError::Changed);
-            }
-            length = next;
+            return offsets::WebOffsets::align(value, &raw);
         }
         Err(PlatformError::Unsupported)
     }

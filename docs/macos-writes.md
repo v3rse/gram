@@ -41,9 +41,11 @@ without changing Chromium or Electron accessibility settings.
 
 In a multiline editor, `AXValue` can include a paragraph break that takes
 no space in `AXSelectedTextRange`. Gram asks `AXStringForRange` for the
-text in selection coordinates. If the full range is unavailable, Gram
-starts with the number of UTF-16 units outside CR and LF. It extends
-the range to account for the breaks it finds, up to eight probes in total.
+text in selection coordinates. Gram first requests the full UTF-16 length
+of the value. If the editor reports a missing range, Gram shortens the
+request by one unit at a time, up to eight probes in total.
+Starting at the full length preserves trailing line breaks and avoids
+a partial emoji at the end of a probe.
 Gram accepts only a match with the field value after omitted CR or LF
 characters. It never searches for the nearest copy of a word.
 If both sides of a break share one caret position, Gram refuses an
