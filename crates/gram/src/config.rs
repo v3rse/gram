@@ -294,13 +294,13 @@ fn hotkeys_from(
             chosen.set(trigger, chord);
         }
     }
-    check_hotkeys(&chosen, policy)?;
+    check_hotkeys(&policy.resolve(&chosen), policy)?;
     Ok(chosen)
 }
 
-fn check_hotkeys(chosen: &HotkeyOverrides, policy: &HotkeyPolicy) -> Result<(), ConfigError> {
+fn check_hotkeys(keys: &Hotkeys, policy: &HotkeyPolicy) -> Result<(), ConfigError> {
     policy
-        .validate(&policy.resolve(chosen))
+        .validate(keys)
         .map_err(|error| ConfigError(format!("hotkeys: {error}")))
 }
 
@@ -516,9 +516,11 @@ fn save_locked(path: &Path, change: SettingsChange) -> Result<(), ConfigError> {
             i64::try_from(minutes).unwrap_or(i64::MAX).into(),
         )?,
         SettingsChange::Hotkey(trigger, chord) => {
-            let mut chosen = current.hotkeys;
-            chosen.set(trigger, chord.clone());
-            check_hotkeys(&chosen, &hotkey_policy())?;
+            // A new recording must not displace another action's current shortcut.
+            let policy = hotkey_policy();
+            let mut keys = policy.resolve(&current.hotkeys);
+            keys.set(trigger, chord.clone());
+            check_hotkeys(&keys, &policy)?;
             set_in(
                 &mut document,
                 "hotkeys",

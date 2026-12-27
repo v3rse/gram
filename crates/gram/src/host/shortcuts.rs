@@ -3,44 +3,50 @@
 #[cfg(target_os = "linux")]
 use std::path::Path;
 
+use std::sync::Arc;
+
+use futures::channel::mpsc;
 use gram_core::{Chord, Trigger};
 use gram_shell::Shell;
 
 use super::Platform;
 
-/// Register app-owned shortcuts at daemon startup. The return value tells Settings
-/// to refresh the live rows after registration.
+/// Notify Settings after startup registration and each keyboard layout change.
+/// Each wake reads the latest snapshot, so one pending wake is enough.
 #[cfg(target_os = "macos")]
-pub async fn bind(
-    platform: &Platform,
+pub fn bind(
+    platform: &Arc<Platform>,
     shell: &Shell,
     fire: impl Fn(Trigger) + Send + Sync + 'static,
-) -> bool {
-    use futures::channel::oneshot;
-
+) -> mpsc::Receiver<()> {
+    let (mut changed, changes) = mpsc::channel(0);
     // A bad file must never make gram claim the defaults behind the user's back.
     let Ok(hotkeys) = crate::config::hotkey_source(crate::config::default_path())() else {
-        return false;
+        return changes;
     };
-    let (registered, labels) = oneshot::channel();
-    shell.register_shortcuts(hotkeys, fire, move |result| {
-        let _ = registered.send(result);
-    });
-    let Ok(labels) = labels.await else {
-        return false;
-    };
-    platform.set_registered_shortcuts(labels);
-    true
+    let platform = Arc::downgrade(platform);
+    shell.register_shortcuts(
+        hotkeys,
+        crate::config::hotkey_policy(),
+        fire,
+        move |labels| {
+            if let Some(platform) = platform.upgrade() {
+                platform.set_registered_shortcuts(labels);
+                let _ = changed.try_send(());
+            }
+        },
+    );
+    changes
 }
 
 /// Hyprland owns the registrations on Linux.
 #[cfg(target_os = "linux")]
-pub async fn bind(
-    _platform: &Platform,
+pub fn bind(
+    _platform: &Arc<Platform>,
     _shell: &Shell,
     _fire: impl Fn(Trigger) + Send + Sync + 'static,
-) -> bool {
-    false
+) -> mpsc::Receiver<()> {
+    mpsc::channel(0).1
 }
 
 /// A Hyprland Lua bind using the resolved absolute path to `gram`.

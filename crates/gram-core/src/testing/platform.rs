@@ -504,6 +504,7 @@ impl State {
 pub const FAKE_HOTKEYS: HotkeyPolicy = HotkeyPolicy {
     backend: "fake",
     default_chords: ["Super+.", "Super+Shift+.", "Super+Alt+."],
+    previous_default_chords: None,
     reserved: |_| None,
 };
 

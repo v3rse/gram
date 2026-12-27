@@ -3,7 +3,8 @@ use gram_core::{Chord, HotkeyPolicy};
 pub fn hotkey_policy() -> HotkeyPolicy {
     HotkeyPolicy {
         backend: "macOS",
-        default_chords: ["Ctrl+Alt+.", "Ctrl+Alt+Shift+.", "Ctrl+Alt+,"],
+        default_chords: ["Ctrl+.", "Ctrl+Shift+.", "Ctrl+,"],
+        previous_default_chords: Some(["Ctrl+Alt+.", "Ctrl+Alt+Shift+.", "Ctrl+Alt+,"]),
         reserved,
     }
 }
@@ -40,7 +41,33 @@ fn reserved(chord: &Chord) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gram_core::ChordError;
+    use gram_core::{ChordError, HotkeyOverrides, HotkeysError, Trigger};
+
+    #[test]
+    fn macos_defaults_use_control_and_keep_saved_shortcuts() {
+        let policy = hotkey_policy();
+        let mut saved = HotkeyOverrides::default();
+        let labels = |saved: &HotkeyOverrides| {
+            let keys = policy.resolve(saved);
+            Trigger::ALL.map(|trigger| keys.get(trigger).to_string())
+        };
+        assert_eq!(labels(&saved), ["Ctrl+.", "Ctrl+Shift+.", "Ctrl+,"]);
+
+        saved.set(Trigger::Fix, Chord::parse("Ctrl+Option+Period").unwrap());
+        assert_eq!(labels(&saved), ["Ctrl+Alt+.", "Ctrl+Shift+.", "Ctrl+,"]);
+        assert_eq!(policy.validate(&policy.resolve(&saved)), Ok(()));
+
+        saved.set(Trigger::Fix, Chord::parse("Control+Comma").unwrap());
+        assert_eq!(labels(&saved), ["Ctrl+,", "Ctrl+Shift+.", "Ctrl+Alt+,"]);
+        assert_eq!(policy.validate(&policy.resolve(&saved)), Ok(()));
+        assert_eq!(saved.get(Trigger::Rewrite), None);
+
+        saved.set(Trigger::Rewrite, Chord::parse("Ctrl+,").unwrap());
+        assert_eq!(
+            policy.validate(&policy.resolve(&saved)),
+            Err(HotkeysError::Duplicate(Trigger::Fix, Trigger::Rewrite))
+        );
+    }
 
     #[test]
     fn macos_reserves_app_and_system_chords() {

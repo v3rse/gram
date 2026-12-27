@@ -288,7 +288,7 @@ build. It has no Developer ID signature or notarization for distribution.
 2. Copy `gram.app` from the image to Applications. Eject the image.
 3. Disconnect the Mac from the network. Open the copy in Applications.
 4. In Setup, enable Accessibility for that copy. If macOS requests a restart, reopen gram.
-5. In a plain-text TextEdit document, type `We was waiting.` Press Ctrl+Option+Period.
+5. In a plain-text TextEdit document, type `We was waiting.` Press Ctrl+Period.
 6. Make sure that Fix produces `We were waiting.` Press Cmd+Z during the Undo cue to restore the original.
 
 Practice can fix spelling without Proofbird. Use the TextEdit grammar change
@@ -409,9 +409,9 @@ TextEdit document.
 3. Run `open -n target/macos-dev/gram.app --args daemon`.
 4. In Settings → Advanced, select the local Provider and download the model.
 5. Disconnect Wi-Fi and Ethernet. Quit gram and restart the same signed bundle.
-6. Type `We was waiting.` in TextEdit. Press Ctrl+Option+Period and check for `We were waiting.`.
+6. Type `We was waiting.` in TextEdit. Press Ctrl+Period and check for `We were waiting.`.
 7. Type `We are currently in the process of testing the new editor.` and select it.
-8. Press Ctrl+Option+Comma. If the preview has multiple pages, click **Next page** until you reach the last page.
+8. Press Ctrl+Comma. If the preview has multiple pages, click **Next page** until you reach the last page.
 9. Click **Accept**. Make sure that TextEdit keeps focus and only the selection changes, with no added newline.
 10. Open the preview again and click **Dismiss**. Make sure that the field stays unchanged.
 11. Run the linked Correction benchmark on AC power and record the results.
@@ -430,9 +430,14 @@ Linux and macOS CI both exercise the Undo lease with a fake clock and focus. mac
 Use a disposable user account and throwaway editor documents.
 
 1. Build the signed bundle with `scripts/mac-dev.sh --correction-assets`. Start it with `open -n target/macos-dev/gram.app --args daemon`.
-2. Before granting privacy permissions, run `target/macos-dev/gram.app/Contents/MacOS/gram settings`. Make sure that the three default chords show as active. If Cmd+Shift+3 is enabled for screenshots, set `fix = "Cmd+Shift+3"` under `[hotkeys]` in `~/.config/gram/config.toml`. Restart gram and make sure that the Fix row stays inactive. Remove the test override and restart again.
+2. Before granting privacy permissions, run `target/macos-dev/gram.app/Contents/MacOS/gram settings`. Make sure that the three default chords show as active. If Cmd+Shift+3 is enabled for screenshots, set `fix = "Cmd+Shift+3"` under `[hotkeys]` in `~/.config/gram/config.toml`. Restart gram and make sure that the Fix row stays inactive while Review and Rewrite stay active. Remove the test override and restart again.
 3. In **System Settings → Privacy & Security**, enable Accessibility for that `gram.app`. Enable Input Monitoring for the same bundle if macOS requires it. Quit and restart gram after changing either permission.
-4. With Correction assets and the local model available, focus a throwaway editor document. Press Ctrl+Option+Period, Ctrl+Option+Shift+Period and Ctrl+Option+Comma. Make sure that each shortcut starts its action without moving focus out of the editor. Save a custom chord, restart gram, and try the old and new chords.
+4. With Correction assets and the local model available, focus a throwaway editor document. Press Ctrl+Period, Ctrl+Shift+Period and Ctrl+Comma. Run each action separately. Make sure that Fix, Review and Rewrite keep focus in the editor. Check that Cmd+Period still cancels an editor dialog. Save a custom Fix shortcut with Option and restart gram. Compare the shortcut in onboarding, Help and General. Try the old and new shortcuts.
+   - With General open, switch from US to plain Dvorak without restarting gram. Look for `Ctrl+V`, `Ctrl+Shift+V` and `Ctrl+W` with the defaults. Compare Fix in General, Help and onboarding.
+   - With a Review card open, switch between US and plain Dvorak. Check that the three button hints change with the layout without moving to another step. Check the next step too.
+   - On US, set `fix = "Cmd+."` under `[hotkeys]` and restart gram. This reserved shortcut makes the file invalid. Run `gram trigger review` with the test document focused. Check that Accept, Skip and Close work by click and show no shortcut hints. Remove the invalid entry, restart gram and check the hints again.
+   - On US, record `Cmd+E` for Fix and restart gram. Switch to plain Dvorak. Make sure that Fix becomes inactive and Review and Rewrite still work. Press `Cmd+.` in a dialog. It must cancel the dialog without starting Fix.
+   - Switch to Dvorak-QWERTY Command, then back to US. Make sure that `Cmd+E` starts Fix once on each layout. Repeat the switches and check that the saved shortcuts stay unchanged.
 5. Apply a Correction, then press Cmd+Z while the Undo cue is visible. Make sure that gram restores the original text once. Repeat on a non-US layout, such as German QWERTZ. Cmd+Shift+Z, Cmd+Y, Esc and ordinary typing must still reach the editor while the cue is visible.
 6. Open a second document in the same editor and give it an edit to undo. Apply a Correction in the first document, switch to the second, and press Cmd+Z. The second document's own Undo must run. Repeat with a second app, then repeat without moving focus and wait for the cue to disappear before pressing Cmd+Z.
 7. Apply a Correction and quit gram with the cue still visible. Make sure that Cmd+Z reaches the editor. Repeat after disabling Input Monitoring, if it was required. If the tap is denied, the Correction can still apply and the capsule omits the Undo cue.

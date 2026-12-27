@@ -529,7 +529,7 @@ async fn serve(
     // thread: offer the Settings window the press without waiting on this thread, and
     // queue the desktop Fix only when the window forwards it. A stale press is dropped.
     let shortcut_fixer = shell.practice_fixer();
-    if gram::host::shortcuts::bind(&platform, shell, move |trigger| {
+    let mut key_changes = gram::host::shortcuts::bind(&platform, shell, move |trigger| {
         if trigger == Trigger::Fix
             && let Some(request) = shortcut_fixer.fix()
         {
@@ -542,12 +542,19 @@ async fn serve(
             return;
         }
         let _ = shortcuts.unbounded_send(Request::Shortcut(trigger));
-    })
-    .await
-    {
+    });
+    if key_changes.next().await.is_some() {
         let keys = key_rows(&desktop, &policy.resolve(&configured.hotkeys)).await;
         view.lock().unwrap().keys = keys;
     }
+    let key_updates = key_changes.filter_map(|()| async {
+        let bound = config::bound_hotkeys(&shared_config.get().core);
+        let keys = key_rows(&desktop, &bound).await;
+        let mut info = view.lock().unwrap();
+        info.keys = keys;
+        shell.set_settings_info(info.clone());
+        None::<Command>
+    });
     // In its own task: a desktop with no tray, or a stuck one, must not hold up the daemon.
     let tray_task = tokio::spawn(tray::serve_logged(tray_states, service, log.clone()));
     log.record(
@@ -624,7 +631,7 @@ async fn serve(
             stream::select(settings_requests, list_apps_requests),
             stream::select(config_changes, installs),
         ),
-        ui_commands,
+        stream::select(ui_commands, key_updates),
     );
     let addon_notice = desktop.addon_outdated().await;
     let commands = until_quit(

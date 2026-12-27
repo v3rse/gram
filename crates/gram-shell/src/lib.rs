@@ -1,6 +1,8 @@
 //! Draw gram's field-edge surfaces and Settings window with Rune.
 
 mod icon;
+#[cfg(any(target_os = "macos", test))]
+mod mac_shortcuts;
 mod platform;
 mod settings;
 
@@ -147,7 +149,7 @@ pub fn run(start: impl FnOnce(Shell) + 'static) {
                     high_contrast_flag: Arc::clone(&high_contrast),
                     displays: displays.clone(),
                     screens: Arc::clone(&screens),
-                    ..Visual::default()
+                    ..Visual::for_platform(cfg!(target_os = "macos"))
                 },
             ),
         );
@@ -166,6 +168,8 @@ pub fn run(start: impl FnOnce(Shell) + 'static) {
         });
         [WindowSpec::from_app("gram", app)]
     });
+    #[cfg(target_os = "macos")]
+    mac_shortcuts::layout::stop();
 }
 
 pub struct Shell {
@@ -232,14 +236,23 @@ impl PracticeFix {
     }
 }
 
+#[cfg(test)]
+const MAC_POLICY: gram_core::HotkeyPolicy = gram_core::HotkeyPolicy {
+    backend: "test-mac",
+    default_chords: ["Ctrl+.", "Ctrl+Shift+.", "Ctrl+,"],
+    previous_default_chords: None,
+    reserved: |chord| (chord.to_string() == "Super+.").then_some("cancelling"),
+};
+
 impl Shell {
-    /// Ask Rune's app loop to register a shortcut for the lifetime of this shell.
+    /// Keep the startup shortcuts registered where the current layout permits them.
     #[cfg(target_os = "macos")]
     pub fn register_shortcuts(
         &self,
         hotkeys: gram_core::Hotkeys,
+        policy: gram_core::HotkeyPolicy,
         fire: impl Fn(gram_core::Trigger) + Send + Sync + 'static,
-        registered: impl FnOnce([Option<String>; 3]) + Send + 'static,
+        mut registered: impl FnMut([Option<String>; 3]) + Send + 'static,
     ) {
         let app = self.app.clone();
         let host = self.app.clone();
@@ -250,17 +263,39 @@ impl Shell {
             });
         });
         let fire = Arc::new(fire);
+        let overlay = Arc::downgrade(&self.overlay);
         // The daemon can start before Rune attaches the native shortcut backend.
         // Queue the registration so it runs only once the app loop is ready.
         self.app.update(move |_, _| {
-            registered(gram_core::Trigger::ALL.map(|trigger| {
-                let fire = fire.clone();
-                let label = hotkeys.get(trigger).to_string();
-                let shortcut = label.parse().ok()?;
-                app.register_shortcut(shortcut, move |_, _| fire(trigger))
-                    .ok()
-                    .map(|_| label)
-            }));
+            let mut bindings = mac_shortcuts::Bindings::new(hotkeys.clone(), policy);
+            mac_shortcuts::layout::start(mac_shortcuts::with_retries(
+                move || {
+                    let labels = bindings.refresh(
+                        platform::format_chord,
+                        |trigger, shortcut| {
+                            let fire = fire.clone();
+                            let chord = hotkeys.get(trigger).clone();
+                            app.register_shortcut(shortcut, move |_, _| {
+                                if mac_shortcuts::allowed(policy, &chord, platform::format_chord) {
+                                    fire(trigger);
+                                }
+                            })
+                            .ok()
+                        },
+                        |id| app.unregister_shortcut(id).is_ok(),
+                    );
+                    // Rune can translate keycaps only on this thread. Keep physical
+                    // labels for the daemon, and send the overlay the live keycaps.
+                    if let Some(overlay) = overlay.upgrade() {
+                        let hints = bindings.review_labels.clone();
+                        overlay.update_if(move |visual, _| visual.update_review_shortcuts(hints));
+                    }
+                    registered(labels);
+                    settings::refresh_key_labels(&bindings.release_errors);
+                    !bindings.release_errors.is_empty()
+                },
+                mac_shortcuts::layout::schedule_retry,
+            ));
         });
     }
 
@@ -796,9 +831,7 @@ struct ReviewFace {
     after: String,
     marks: Vec<ReviewMark>,
     current: usize,
-    accept_key: String,
-    skip_key: String,
-    stop_key: Option<String>,
+    keys: [Option<String>; 3],
 }
 
 impl ReviewFace {
@@ -814,9 +847,11 @@ impl ReviewFace {
             after: card.context.after.clone(),
             marks: card.marks.clone(),
             current: card.index,
-            accept_key: platform::format_key_hint(&keys.accept),
-            skip_key: platform::format_key_hint(&keys.skip),
-            stop_key: keys.stop.as_deref().map(platform::format_key_hint),
+            keys: [
+                Some(keys.accept.clone()),
+                Some(keys.skip.clone()),
+                keys.stop.clone(),
+            ],
         }
     }
 }
@@ -945,6 +980,8 @@ struct CardClickState {
 
 #[derive(Default)]
 struct Visual {
+    /// Mac registrations in action order. None for fields using the card's keys.
+    review_shortcuts: Option<[Option<String>; 3]>,
     layout: Option<Layout>,
     mode: Mode,
     started: Option<Instant>,
@@ -994,6 +1031,15 @@ struct DrawRenderer {
 }
 
 impl Visual {
+    fn for_platform(is_macos: bool) -> Self {
+        Self {
+            // Mac Review only advertises registered shortcuts. An invalid
+            // startup file can prevent the first registration update entirely.
+            review_shortcuts: is_macos.then_some([None, None, None]),
+            ..Self::default()
+        }
+    }
+
     /// Refresh macOS screen work areas, reduced motion, and high contrast on the UI thread.
     fn refresh_platform_state(&mut self) {
         self.reduced_motion = platform::prefers_reduced_motion();
@@ -1201,8 +1247,29 @@ impl Visual {
         }
     }
 
+    #[cfg(any(target_os = "macos", test))]
+    fn update_review_shortcuts(&mut self, labels: [Option<String>; 3]) -> bool {
+        if self.review_shortcuts.as_ref() == Some(&labels) {
+            return false;
+        }
+        self.review_shortcuts = Some(labels.clone());
+        if let Mode::Review(face) = &mut self.mode {
+            // Preserve the frame, action guard, click state and animation.
+            face.keys = labels;
+            return true;
+        }
+        false
+    }
+
     /// Put `mode` on screen. Returns true when it opens anew and needs frames.
-    fn show(&mut self, outcome: Option<Instant>, mode: Mode) -> bool {
+    fn show(&mut self, outcome: Option<Instant>, mut mode: Mode) -> bool {
+        if let Mode::Review(face) = &mut mode {
+            face.keys = self.review_shortcuts.clone().unwrap_or_else(|| {
+                face.keys
+                    .each_ref()
+                    .map(|key| key.as_deref().map(platform::format_key_hint))
+            });
+        }
         let same_outcome = outcome.is_some() && self.outcome == outcome;
         self.outcome = outcome;
         match (&mut self.mode, mode) {
@@ -1878,12 +1945,8 @@ fn review_card(
     } else {
         inner
     };
-    let [accept_hint, skip_hint, close_hint] = fit_review_shortcuts(
-        &face.accept_key,
-        &face.skip_key,
-        face.stop_key.as_deref(),
-        actions_w,
-    );
+    let [accept_hint, skip_hint, close_hint] =
+        fit_review_shortcuts(face.keys.each_ref().map(Option::as_deref), actions_w);
     // Room for a stacked button; a one-line button stays where a 26 px row would put it.
     let actions = row()
         .absolute(x, y - 2.0)
@@ -1996,9 +2059,7 @@ struct FittedShortcut<'a> {
 
 /// The shortcuts the three buttons can show on their one line.
 fn fit_review_shortcuts<'a>(
-    accept: &'a str,
-    skip: &'a str,
-    stop: Option<&'a str>,
+    slots: [Option<&'a str>; 3],
     actions_w: f32,
 ) -> [Option<FittedShortcut<'a>>; 3] {
     // Base widths of the three buttons without shortcuts ("Accept", "Skip", "Close") + 3 row gaps
@@ -2073,6 +2134,9 @@ fn fit_review_shortcuts<'a>(
         ])
     };
 
+    let [Some(accept), Some(skip), stop] = slots else {
+        return layout_for(slots).unwrap_or([None, None, None]);
+    };
     let without_stop =
         || layout_for([Some(accept), Some(skip), None]).unwrap_or([None, None, None]);
     // Where gram cannot catch keys, Close's shortcut is a chord like the other two. Three do not
@@ -3799,8 +3863,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn review_face_shows_current_field_shortcuts_and_omits_stop_when_uncatchable() {
+    fn review_face_with_keys(keys: gram_core::ReviewKeys) -> ReviewFace {
         let placement = SurfacePlacement {
             work_area: rect(0.0, 0.0, 900.0, 600.0),
             inline_applied: false,
@@ -3814,7 +3877,7 @@ mod tests {
                 limit_y: 600.0,
             },
         };
-        let make_card = |keys| gram_core::ReviewCard {
+        let card = gram_core::ReviewCard {
             frame: gram_core::SurfaceFrame::new(),
             index: 0,
             total: 2,
@@ -3831,42 +3894,162 @@ mod tests {
             rect: rect(80.0, 120.0, 380.0, REVIEW_CARD_HEIGHT),
             keys,
         };
-        let caught = ReviewFace::new(
-            "Review 1/2".into(),
-            &make_card(gram_core::ReviewKeys {
-                accept: "Enter".into(),
-                skip: "Shift+Enter".into(),
-                stop: Some("Esc".into()),
-            }),
-            placement,
-        );
+        ReviewFace::new("Review 1/2".into(), &card, placement)
+    }
+
+    #[test]
+    fn review_layout_change_updates_the_open_card_and_the_next_step() {
+        let card = || {
+            review_face_with_keys(gram_core::ReviewKeys {
+                accept: "Ctrl+.".into(),
+                skip: "Ctrl+Shift+.".into(),
+                stop: Some("Ctrl+,".into()),
+            })
+        };
+        let mut visual = Visual::for_platform(true);
+        let us = MAC_POLICY.default_chords.map(|key| Some(key.to_owned()));
+        let dvorak = ["Ctrl+V", "Ctrl+Shift+V", "Ctrl+W"].map(|key| Some(key.to_owned()));
+        assert!(!visual.update_review_shortcuts(us.clone()));
+        let first = card();
+        let frame = first.frame;
+        visual.show(None, Mode::Review(Box::new(first)));
+        assert!(matches!(&visual.mode, Mode::Review(face) if face.keys == us));
+        assert!(visual.update_review_shortcuts(dvorak.clone()));
+        let Mode::Review(face) = &visual.mode else {
+            panic!()
+        };
+        assert_eq!(face.frame, frame);
+        assert_eq!(face.keys, dvorak);
+        assert!(!visual.update_review_shortcuts(dvorak.clone()));
+        visual.show(None, Mode::Review(Box::new(card())));
+        let Mode::Review(face) = &visual.mode else {
+            panic!()
+        };
+        assert_eq!(face.keys, dvorak);
+        // A saved Cmd+E is unavailable on Dvorak, even on an already open card.
+        let mut custom = dvorak;
+        custom[0] = None;
+        assert!(visual.update_review_shortcuts(custom.clone()));
+        let Mode::Review(face) = &visual.mode else {
+            panic!()
+        };
+        assert_eq!(face.keys, custom);
+        let hints = fit_review_shortcuts(face.keys.each_ref().map(Option::as_deref), 340.0);
+        assert!(hints[0].is_none());
+        assert_eq!(hints[1].unwrap().text, "Ctrl+Shift+V");
+        assert_eq!(hints[2].unwrap().text, "Ctrl+W");
+        assert!(visual.update_review_shortcuts(us.clone()));
+        let Mode::Review(face) = &visual.mode else {
+            panic!()
+        };
+        assert_eq!(face.keys, us);
+    }
+
+    #[test]
+    fn review_face_shows_current_field_shortcuts_and_omits_stop_when_uncatchable() {
+        let show = |keys| {
+            let mut visual = Visual::for_platform(false);
+            visual.show(None, Mode::Review(Box::new(review_face_with_keys(keys))));
+            let Mode::Review(face) = visual.mode else {
+                panic!()
+            };
+            face
+        };
+        let caught = show(gram_core::ReviewKeys {
+            accept: "Enter".into(),
+            skip: "Shift+Enter".into(),
+            stop: Some("Esc".into()),
+        });
         assert_eq!(caught.rect.height, REVIEW_CARD_HEIGHT);
-        assert_eq!(caught.accept_key, platform::format_key_hint("Enter"));
-        assert_eq!(caught.skip_key, platform::format_key_hint("Shift+Enter"));
         assert_eq!(
-            caught.stop_key.as_deref(),
+            caught.keys[0].as_deref().unwrap(),
+            platform::format_key_hint("Enter")
+        );
+        assert_eq!(
+            caught.keys[1].as_deref().unwrap(),
+            platform::format_key_hint("Shift+Enter")
+        );
+        assert_eq!(
+            caught.keys[2].as_deref(),
             Some(platform::format_key_hint("Esc").as_str())
         );
 
-        let fallback = ReviewFace::new(
-            "Review 1/2".into(),
-            &make_card(gram_core::ReviewKeys {
-                accept: "Super+.".into(),
-                skip: "Super+Shift+.".into(),
-                stop: None,
-            }),
-            placement,
-        );
-        assert_eq!(fallback.accept_key, platform::format_key_hint("Super+."));
+        let fallback = show(gram_core::ReviewKeys {
+            accept: "Super+.".into(),
+            skip: "Super+Shift+.".into(),
+            stop: None,
+        });
         assert_eq!(
-            fallback.skip_key,
+            fallback.keys[0].as_deref().unwrap(),
+            platform::format_key_hint("Super+.")
+        );
+        assert_eq!(
+            fallback.keys[1].as_deref().unwrap(),
             platform::format_key_hint("Super+Shift+.")
         );
-        assert_eq!(fallback.stop_key, None);
+        assert_eq!(fallback.keys[2], None);
     }
 
     #[test]
     fn review_input_regions_cover_only_the_buttons_and_clear_on_close_or_fold() {
+        check_review_buttons(
+            Visual::for_platform(false),
+            gram_core::ReviewKeys {
+                accept: "Enter".into(),
+                skip: "Shift+Enter".into(),
+                stop: Some("Esc".into()),
+            },
+            ["Enter", "Shift+Enter", "Esc"].map(|key| Some(platform::format_key_hint(key))),
+        );
+    }
+
+    #[test]
+    fn mac_cli_review_after_rejected_shortcuts_keeps_buttons_without_hints() {
+        check_mac_cli_review("Cmd+.", [None, None, None]);
+    }
+
+    #[test]
+    fn mac_cli_review_shows_registered_startup_shortcuts() {
+        check_mac_cli_review(
+            "Ctrl+R",
+            ["Ctrl+R", "Ctrl+Shift+.", "Ctrl+,"].map(|key| Some(key.into())),
+        );
+    }
+
+    fn check_mac_cli_review(fix: &str, expected: [Option<String>; 3]) {
+        let mut visual = Visual::for_platform(true);
+        let mut keys = MAC_POLICY.defaults();
+        keys.set(
+            gram_core::Trigger::Fix,
+            gram_core::Chord::parse(fix).unwrap(),
+        );
+        // A rejected startup file bypasses registration entirely. CLI Review
+        // still supplies the core's fallback labels for Accept and Skip.
+        if MAC_POLICY.validate(&keys).is_ok() {
+            let mut bindings = mac_shortcuts::Bindings::new(keys, MAC_POLICY);
+            bindings.refresh(
+                |key| platform::mac_chord_label(key, key.key()),
+                |trigger, _| Some(trigger),
+                |_| unreachable!(),
+            );
+            visual.update_review_shortcuts(bindings.review_labels);
+        }
+        check_review_buttons(
+            visual,
+            gram_core::ReviewKeys {
+                accept: "Ctrl+.".into(),
+                skip: "Ctrl+Shift+.".into(),
+                stop: None,
+            },
+            expected,
+        );
+    }
+
+    fn check_review_buttons(
+        mut visual: Visual,
+        keys: gram_core::ReviewKeys,
+        expected: [Option<String>; 3],
+    ) {
         use rune::{Env, Runtime};
 
         let area = rect(0.0, 0.0, 900.0, 600.0);
@@ -3898,11 +4081,7 @@ mod tests {
                 gram_core::ReviewMark::Pending,
             ],
             rect: placement.review_rect().unwrap(),
-            keys: gram_core::ReviewKeys {
-                accept: "Enter".into(),
-                skip: "Shift+Enter".into(),
-                stop: Some("Esc".into()),
-            },
+            keys,
         };
         let face = ReviewFace::new("Review 1/2".into(), &card, placement);
         let orb_placement = card_orb_placement(placement, face.rect);
@@ -3923,16 +4102,13 @@ mod tests {
 
         let sent = Arc::new(Mutex::new(Vec::new()));
         let tx = Arc::clone(&sent);
-        let visual = Visual {
-            layout: Some(layout),
-            mode: Mode::Review(Box::new(face.clone())),
-            elapsed: ENTRANCE,
-            last_drawn: Some(face.frame),
-            on_review_action: Some(Box::new(move |frame, action| {
-                tx.lock().unwrap().push((frame, action));
-            })),
-            ..Visual::default()
-        };
+        visual.layout = Some(layout);
+        visual.show(None, Mode::Review(Box::new(face.clone())));
+        visual.elapsed = ENTRANCE;
+        visual.last_drawn = Some(face.frame);
+        visual.on_review_action = Some(Box::new(move |frame, action| {
+            tx.lock().unwrap().push((frame, action));
+        }));
         assert!(matches!(
             overlay_input_for(&visual.mode),
             OverlayInput::Regions
@@ -3940,6 +4116,11 @@ mod tests {
 
         let mut rt = Runtime::new(visual, view, (width, height), Env::new(true, 1.0));
         rt.frame(0.0);
+
+        let Mode::Review(shown) = &rt.state.mode else {
+            panic!("expected Review")
+        };
+        assert_eq!(shown.keys, expected);
 
         let regions = rt.hit_regions().to_vec();
         assert_eq!(regions.len(), 3, "only Accept, Skip, and Close take input");
@@ -4358,11 +4539,13 @@ mod tests {
         }
 
         // A 310 px narrow card (below or above with 20 px orb reserve) still shows all shortcuts.
-        let fitted_below = fit_review_shortcuts("Enter", "Shift+Enter", Some("Esc"), 310.0 - 20.0);
+        let fitted_below =
+            fit_review_shortcuts(["Enter", "Shift+Enter", "Esc"].map(Some), 310.0 - 20.0);
         assert!(
             fitted_below[0].is_some() && fitted_below[1].is_some() && fitted_below[2].is_some()
         );
-        let fitted_above = fit_review_shortcuts("Enter", "Shift+Enter", Some("Esc"), 330.0 - 40.0);
+        let fitted_above =
+            fit_review_shortcuts(["Enter", "Shift+Enter", "Esc"].map(Some), 330.0 - 40.0);
         assert!(
             fitted_above[0].is_some() && fitted_above[1].is_some() && fitted_above[2].is_some()
         );
@@ -4377,8 +4560,10 @@ mod tests {
         };
         // The default shortcuts, on a full card with and without the orb's reserve.
         for actions_w in [340.0, 360.0] {
-            let keys =
-                fit_review_shortcuts("Super+.", "Super+Shift+.", Some("Super+Alt+."), actions_w);
+            let keys = fit_review_shortcuts(
+                ["Super+.", "Super+Shift+.", "Super+Alt+."].map(Some),
+                actions_w,
+            );
             assert_eq!(
                 keys.map(|key| key.is_some_and(|key| key.under)),
                 [false, false, true]
@@ -4391,28 +4576,25 @@ mod tests {
         // No room even with every shortcut under its label: Close's goes, and Accept and
         // Skip keep theirs.
         let keys = fit_review_shortcuts(
-            "Super+.",
-            "Super+Shift+.",
-            Some("Super+Ctrl+Alt+Shift+PageDown"),
+            ["Super+.", "Super+Shift+.", "Super+Ctrl+Alt+Shift+PageDown"].map(Some),
             340.0,
         );
         assert_eq!(
             keys.map(whole),
             [Some("Super+.".into()), Some("Super+Shift+.".into()), None]
         );
-        // macOS's default chords are longer, and so is a chord the user chose: all three go
-        // under their labels, and none is cut.
+        // Long custom Mac shortcuts fit under their labels without clipping.
         let mac = ["Ctrl+Alt+.", "Ctrl+Alt+Shift+.", "Ctrl+Alt+,"]
             .map(|chord| platform::format_key_hint_for(chord, true));
         let narrow = ["Super+.", "Super+Shift+.", "Super+Alt+."].map(String::from);
         for (labels, actions_w) in [(&mac, 340.0), (&mac, 360.0), (&narrow, 310.0)] {
-            let [accept, skip, stop] = labels;
-            let keys = fit_review_shortcuts(accept, skip, Some(stop), actions_w);
+            let keys =
+                fit_review_shortcuts(labels.each_ref().map(|key| Some(key.as_str())), actions_w);
             assert_eq!(keys.map(|key| key.is_some_and(|key| key.under)), [true; 3]);
             assert_eq!(keys.map(whole), labels.clone().map(Some));
         }
         // `Esc` is as short as the word above it: nothing changes where keys are caught.
-        let keys = fit_review_shortcuts("Enter", "Shift+Enter", Some("Esc"), 290.0);
+        let keys = fit_review_shortcuts(["Enter", "Shift+Enter", "Esc"].map(Some), 290.0);
         assert!(!keys[2].expect("Esc is shown").under);
     }
 }
