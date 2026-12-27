@@ -315,7 +315,7 @@ impl Drop for Release {
 mod fcitx;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::{
         io::{BufRead, BufReader},
         process::{Child, Command, Stdio},
@@ -328,13 +328,13 @@ mod tests {
     use super::*;
 
     /// A private session bus, so tests never touch the user's.
-    pub(super) struct PrivateBus {
+    pub(crate) struct PrivateBus {
         daemon: Child,
         pub(super) address: String,
     }
 
     impl PrivateBus {
-        pub(super) fn start() -> Option<Self> {
+        pub(crate) fn start() -> Option<Self> {
             // No service directories: nothing on this bus can be started by activation,
             // so a client asking for a portal or a keyring starts nothing in your session.
             static COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -369,7 +369,7 @@ mod tests {
             })
         }
 
-        pub(super) async fn connection(&self) -> Connection {
+        pub(crate) async fn connection(&self) -> Connection {
             self.connect_with_timeout(Duration::from_secs(2)).await
         }
 

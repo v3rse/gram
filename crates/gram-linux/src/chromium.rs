@@ -58,6 +58,9 @@ impl Route {
 pub(crate) enum SelectionRead {
     Exact,
     Collapsed,
+    /// A confirmed selection changes the requested passage. An unknown
+    /// position alone says nothing about a repeated Fix.
+    Repeat,
 }
 
 /// What the replace steps need from a field.
@@ -639,6 +642,33 @@ impl Settle {
     }
 }
 
+/// A confirmed edit can grow the window beyond READ_CAP. Check exactly the
+/// range we wrote, even if a new snapshot would clip it or start elsewhere.
+pub(crate) async fn written_selection(
+    field: &impl CommitField,
+    expected: &TextSnapshot,
+) -> PlatformResult<Option<Range<usize>>> {
+    let guard = SnapshotGuard {
+        start: expected.start,
+        truncated: expected.truncated,
+        guard: ReplaceGuard::TextOnly,
+        selection: None,
+    };
+    // A confirmed Chromium commit leaves a caret. Any selection is new.
+    // Checking only for its presence avoids reading a prefix for offsets.
+    let position = guard
+        .look(field, &expected.text, SelectionRead::Repeat)
+        .await?
+        .ok_or(PlatformError::Unavailable)?;
+    if expected.truncated
+        && !(expected.start..=expected.start + expected.text.chars().count())
+            .contains(&position.caret)
+    {
+        return Err(PlatformError::Changed);
+    }
+    Ok(None)
+}
+
 /// Does `live` (field character offsets) match `expected` (UTF-8 byte offsets clipped to `window`)?
 fn selection_matches(
     live: Option<&Range<usize>>,
@@ -1062,6 +1092,9 @@ mod tests {
             };
             if mode == SelectionRead::Collapsed && selection.is_some() {
                 return Ok(None);
+            }
+            if mode == SelectionRead::Repeat && selection.is_some() {
+                return Err(PlatformError::Changed);
             }
             Ok(Some(FieldPosition {
                 count: state.text.chars().count(),
@@ -2005,6 +2038,79 @@ mod tests {
                 unconfirmed: true,
             })
         );
+    }
+
+    #[tokio::test]
+    async fn repeated_fix_checks_the_new_passage_when_typing_outside_the_window() {
+        let fake = Fake::new("前αβγ after", 1);
+        let expected = TextSnapshot {
+            text: "αβγ".into(),
+            start: 1,
+            selection: None,
+            caret: Some(1),
+            truncated: true,
+        };
+        for caret in [1, 4] {
+            fake.state.lock().unwrap().caret = caret;
+            assert_eq!(written_selection(&fake, &expected).await, Ok(None));
+        }
+        fake.state.lock().unwrap().text.push_str(" teh");
+        for caret in [0, 14] {
+            fake.state.lock().unwrap().caret = caret;
+            assert_eq!(
+                written_selection(&fake, &expected).await,
+                Err(PlatformError::Changed)
+            );
+        }
+        assert!(fake.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn repeated_fix_distinguishes_an_unknown_caret_from_a_new_selection() {
+        let fake = Fake::new("corrected", 4);
+        let expected = fake_snapshot(&fake).await;
+        fake.state.lock().unwrap().unplaced_reads = 1;
+        assert_eq!(
+            written_selection(&fake, &expected).await,
+            Err(PlatformError::Unavailable)
+        );
+        fake.state.lock().unwrap().selection = Some(0..4);
+        assert_eq!(
+            written_selection(&fake, &expected).await,
+            Err(PlatformError::Changed)
+        );
+        assert!(fake.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn repeated_fix_checks_the_exact_grown_window_without_writing() {
+        let window = format!("{}é", "a".repeat(READ_CAP - 1));
+        let fake = Fake::new(&format!("前{window} tail"), 1);
+        let expected = TextSnapshot {
+            text: window,
+            start: 1,
+            selection: None,
+            caret: None,
+            truncated: true,
+        };
+        assert_eq!(written_selection(&fake, &expected).await, Ok(None));
+        fake.state.lock().unwrap().selection = Some(READ_CAP..READ_CAP + 1);
+        assert_eq!(
+            written_selection(&fake, &expected).await,
+            Err(PlatformError::Changed)
+        );
+        fake.state.lock().unwrap().selection = None;
+        fake.state.lock().unwrap().text = format!("前{}è tail", "a".repeat(READ_CAP - 1));
+        assert_eq!(
+            written_selection(&fake, &expected).await,
+            Err(PlatformError::Changed)
+        );
+        fake.state.lock().unwrap().focused = false;
+        assert_eq!(
+            written_selection(&fake, &expected).await,
+            Err(PlatformError::Changed)
+        );
+        assert!(fake.calls().is_empty());
     }
 
     #[tokio::test]

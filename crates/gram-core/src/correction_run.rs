@@ -152,14 +152,24 @@ impl FixRun {
         self.original.truncated
     }
 
+    /// The expected field and whether a write already changed it.
+    pub(crate) fn snapshot(&self) -> (&TextSnapshot, bool) {
+        (&self.current, !self.edits.is_empty())
+    }
+
+    /// Hand the checked input to a repeat still waiting for its field.
+    pub(crate) fn into_input(self) -> (FieldId, TextSnapshot) {
+        (self.field, self.original)
+    }
+
     /// Write one part as one guarded replace. If the field no longer holds what gram last saw
-    /// or wrote, nothing is written. A Correction error means that the part was unusable.
+    /// or wrote, nothing is written. Returns whether this part changed the field.
     pub(crate) async fn write(
         &mut self,
         platform: &impl PlatformAdapter,
         log: FlowLog<'_>,
         corrections: Vec<Correction>,
-    ) -> Result<(), SurfaceError> {
+    ) -> Result<bool, SurfaceError> {
         let passage = &self.original.text[self.passage.clone()];
         let mut edits = normalize_edits(passage, corrections).map_err(SurfaceError::Correction)?;
         for edit in &mut edits {
@@ -167,7 +177,7 @@ impl FixRun {
             edit.range.end += self.passage.start;
         }
         let Some(first) = edits.first() else {
-            return Ok(());
+            return Ok(false);
         };
         let written_to = self.edits.last().map_or(0, |edit| edit.range.end);
         if first.range.start < written_to {
@@ -185,7 +195,7 @@ impl FixRun {
             })
             .collect::<Option<_>>()
             .ok_or(SurfaceError::Platform(PlatformError::InvalidRange))?;
-        // gram's own write drops the selection, so after the first only the text is compared.
+        // A write can drop the selection, so after the first only the text is compared.
         let guard = if self.edits.is_empty() {
             ReplaceGuard::Snapshot
         } else {
@@ -217,10 +227,20 @@ impl FixRun {
                 .text
                 .replace_range(edit.range.clone(), &edit.replacement);
         }
-        self.current.selection = None;
+        // All edits lie inside this passage. If the editor restores the
+        // selection, its end shifts by the total confirmed length change.
+        self.current.selection = self
+            .original
+            .selection
+            .as_ref()
+            .filter(|range| !range.is_empty())
+            .map(|range| {
+                range.start..self.current.text.len() - (self.original.text.len() - range.end)
+            })
+            .filter(|range| !range.is_empty());
         edits.truncate(outcome.applied);
         self.edits.append(&mut edits);
-        Ok(())
+        Ok(true)
     }
 
     /// Every change of the run and the one undo for all of them, or `None` if nothing changed.

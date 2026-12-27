@@ -14,8 +14,8 @@ use gram_core::testing::{
     FakeClock, FakeCorrector, FakeField, FakePlatformAdapter, TimedCorrection,
 };
 use gram_core::{
-    Command, Config, Core, Correction, CorrectionError, Notice, Sound, SurfaceError, SurfaceState,
-    Trigger,
+    CaughtKey, Command, Config, Core, Correction, CorrectionError, Notice, Sound, SurfaceError,
+    SurfaceState, Trigger,
 };
 
 #[derive(Debug, PartialEq)]
@@ -92,8 +92,8 @@ fn failing() -> FakeCorrector {
 }
 
 #[test]
-fn a_fix_plays_start_when_the_orb_opens_and_done_when_the_text_is_applied() {
-    let heard = run(a_typo(), FakeField::new("teh dog"), [fix()]);
+fn repeating_a_fix_plays_start_and_done_only_once() {
+    let heard = run(a_typo(), FakeField::new("teh dog"), [fix(), fix()]);
 
     assert_eq!(
         heard,
@@ -134,10 +134,12 @@ fn muted_sounds_leave_every_surface_in_place_and_play_nothing() {
 
 #[test]
 fn mute_and_unmute_apply_to_the_next_sound_without_a_restart() {
+    // Close the first result so that the muted Fix starts a new check.
+    let dismiss = vec![Command::CaughtKey(CaughtKey::Escape)];
     let heard = run(
         a_typo(),
         FakeField::new("teh dog"),
-        [fix(), muted(), fix(), unmuted(), fix()],
+        [fix(), dismiss, muted(), fix(), unmuted(), fix()],
     );
 
     let sounds: Vec<_> = heard

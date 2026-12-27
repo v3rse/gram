@@ -119,6 +119,7 @@ fn bounds_switched_off() -> bool {
     false
 }
 
+#[derive(Clone)]
 struct Target {
     id: FieldId,
     window: Window,
@@ -197,9 +198,21 @@ impl LinuxPlatform {
     }
 
     async fn lookup_focus(&self, approved: Option<&AppIdentity>) -> PlatformResult<Option<Focus>> {
-        let focus_epoch = self.watch_focus.epoch();
         let mut last_target = self.target.lock().await;
-        *last_target = None;
+        // Publish only a completed lookup. Dropping this future must not
+        // leave a caught key without the field it belongs to.
+        let mut next = None;
+        let result = self.find_target(approved, &mut next).await;
+        *last_target = next;
+        result
+    }
+
+    async fn find_target(
+        &self,
+        approved: Option<&AppIdentity>,
+        next: &mut Option<Arc<Target>>,
+    ) -> PlatformResult<Option<Focus>> {
+        let focus_epoch = self.watch_focus.epoch();
         let Some(window) = self.hyprland.active_window().await? else {
             return Ok(None);
         };
@@ -265,7 +278,7 @@ impl LinuxPlatform {
                 id: id.clone(),
                 is_password: target.is_password,
             });
-            *last_target = Some(Arc::new(Target {
+            *next = Some(Arc::new(Target {
                 id,
                 window,
                 field: target,
@@ -379,7 +392,25 @@ impl LinuxPlatform {
         Ok(Route::for_toolkit(toolkit))
     }
 
+    async fn target_in_app(
+        &self,
+        app: &AppIdentity,
+        field: &FieldId,
+    ) -> PlatformResult<Arc<Target>> {
+        let target = self.target_for(field).await?;
+        if target.window.app_identity()? != *app {
+            return Err(PlatformError::Changed);
+        }
+        self.verify_window(&target).await?;
+        Ok(target)
+    }
+
     async fn verify_focus(&self, target: &Target) -> PlatformResult<()> {
+        self.verify_window(target).await?;
+        self.atspi.validate(&target.field).await
+    }
+
+    async fn verify_window(&self, target: &Target) -> PlatformResult<()> {
         if self.hyprland.active_window().await?.as_ref() != Some(&target.window) {
             return Err(PlatformError::Changed);
         }
@@ -388,7 +419,7 @@ impl LinuxPlatform {
         {
             return Err(PlatformError::Changed);
         }
-        self.atspi.validate(&target.field).await
+        Ok(())
     }
 }
 
@@ -438,9 +469,74 @@ impl PlatformAdapter for LinuxPlatform {
         self.lookup_focus(Some(app)).await
     }
 
+    async fn focus_for_repeat(
+        &self,
+        app: &AppIdentity,
+        previous: &FieldId,
+    ) -> PlatformResult<Option<Focus>> {
+        // Never hold the target lock across the lookup. The old Fix can
+        // still need it for a caught key or a focus notification.
+        let mut next = None;
+        let focus = self.find_target(Some(app), &mut next).await?;
+        if let Some(target) = next
+            && target.id != *previous
+            && !target.field.is_password
+        {
+            self.verify_window(&target).await?;
+            self.atspi.validate_metadata(&target.field).await?;
+            *self.target.lock().await = Some(target);
+        }
+        Ok(focus)
+    }
+
+    async fn verify_field(&self, app: &AppIdentity, field: &FieldId) -> PlatformResult<()> {
+        let target = self.target_in_app(app, field).await?;
+        self.atspi.validate_metadata(&target.field).await
+    }
+
+    async fn refresh_fix_field(&self, app: &AppIdentity, field: &FieldId) -> PlatformResult<()> {
+        let target = self.target_in_app(app, field).await?;
+        let blocks = self.atspi.refresh_blocks(&target.field).await?;
+        if blocks != target.field.blocks {
+            // A newer lookup may have replaced the target while we waited.
+            let mut slot = self.target.lock().await;
+            let current = slot
+                .as_mut()
+                .filter(|current| Arc::ptr_eq(current, &target))
+                .ok_or(PlatformError::Changed)?;
+            drop(target);
+            Arc::make_mut(current).field.blocks = blocks;
+        }
+        Ok(())
+    }
+
     async fn read(&self, field: &FieldId) -> PlatformResult<TextSnapshot> {
         let target = self.target_for(field).await?;
         self.snapshot(&target, None).await
+    }
+
+    async fn written_selection(
+        &self,
+        field: &FieldId,
+        expected: &TextSnapshot,
+    ) -> PlatformResult<Option<Range<usize>>> {
+        let target = self.target_for(field).await?;
+        self.verify_focus(&target).await?;
+        if self.route(&target).await? == Route::Commit {
+            let field = self.atspi.chromium_field(&target.field).await?;
+            return chromium::written_selection(
+                &Committed {
+                    platform: self,
+                    target: &target,
+                    field,
+                },
+                expected,
+            )
+            .await;
+        }
+        self.snapshot(&target, None)
+            .await?
+            .selection_if_unchanged(expected)
     }
 
     async fn spelling_context(&self, field: &FieldId) -> Option<(String, usize)> {

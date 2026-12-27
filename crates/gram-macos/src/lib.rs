@@ -398,7 +398,8 @@ impl PlatformAdapter for MacPlatform {
         #[cfg(target_os = "macos")]
         {
             let inner = Arc::clone(&self.inner);
-            run_blocking(move || inner.focus()).await
+            let lookup = inner.begin_lookup();
+            run_blocking(move || inner.focus_at(lookup, None)).await
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -411,11 +412,46 @@ impl PlatformAdapter for MacPlatform {
         {
             let inner = Arc::clone(&self.inner);
             let app = app.clone();
-            run_blocking(move || inner.focus_for_app(&app)).await
+            let lookup = inner.begin_lookup();
+            run_blocking(move || inner.focus_at(lookup, Some(&app))).await
         }
         #[cfg(not(target_os = "macos"))]
         {
             let _ = app;
+            Err(PlatformError::Unsupported)
+        }
+    }
+
+    async fn focus_for_repeat(
+        &self,
+        app: &AppIdentity,
+        previous: &FieldId,
+    ) -> PlatformResult<Option<Focus>> {
+        #[cfg(target_os = "macos")]
+        {
+            let inner = Arc::clone(&self.inner);
+            let app = app.clone();
+            let lookup = inner.begin_lookup();
+            let found = run_blocking(move || inner.lookup_at(lookup, Some(&app))).await?;
+            self.inner.publish_focus(found, Some(previous))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (app, previous);
+            Err(PlatformError::Unsupported)
+        }
+    }
+
+    async fn verify_field(&self, app: &AppIdentity, field: &FieldId) -> PlatformResult<()> {
+        #[cfg(target_os = "macos")]
+        {
+            let inner = Arc::clone(&self.inner);
+            let (app, field) = (app.clone(), field.clone());
+            run_blocking(move || inner.verify_field(&app, &field)).await
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (app, field);
             Err(PlatformError::Unsupported)
         }
     }

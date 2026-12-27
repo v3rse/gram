@@ -132,6 +132,20 @@ pub struct TextSnapshot {
     pub truncated: bool,
 }
 
+impl TextSnapshot {
+    /// A write can move the caret. Only trust the selection if the text
+    /// still matches what gram wrote in the same window.
+    pub fn selection_if_unchanged(self, expected: &Self) -> PlatformResult<Option<Range<usize>>> {
+        if self.start != expected.start
+            || self.truncated != expected.truncated
+            || self.text != expected.text
+        {
+            return Err(PlatformError::Changed);
+        }
+        Ok(self.selection.filter(|range| !range.is_empty()))
+    }
+}
+
 /// One guarded batch. Edits are ordered and disjoint, with UTF-8 byte ranges
 /// relative to `expected.text`.
 pub struct GuardedReplace<'a> {
@@ -369,6 +383,16 @@ pub trait PlatformAdapter: Send + Sync {
 
     /// Read only if this field is still focused and can safely be read.
     fn read(&self, field: &FieldId) -> impl Future<Output = PlatformResult<TextSnapshot>> + Send;
+
+    /// Return the selection in the exact window gram wrote, or Changed if
+    /// its text differs. Adapters with capped reads must use the written range.
+    fn written_selection(
+        &self,
+        field: &FieldId,
+        expected: &TextSnapshot,
+    ) -> impl Future<Output = PlatformResult<Option<Range<usize>>>> + Send {
+        async { self.read(field).await?.selection_if_unchanged(expected) }
+    }
     /// Local spelling needs the surrounding text and an unambiguous UTF-8 caret.
     /// Decline a selection, a clipped read or an unknown position.
     fn spelling_context(
@@ -453,7 +477,8 @@ pub trait PlatformAdapter: Send + Sync {
     fn text_access_app(&self) -> impl Future<Output = Option<TextAccessApp>> + Send {
         async { None }
     }
-    /// Identify the focused app and field together, using metadata only.
+    /// Identify the focused app and field together. Linux may sample text
+    /// to locate the active block, so never use discovery to verify a known ID.
     fn focus(&self) -> impl Future<Output = PlatformResult<Option<Focus>>> + Send;
     /// Find a field after the caller has checked this app against the Blocklist.
     /// Backends that enable app accessibility must match this identity before doing so.
@@ -463,6 +488,49 @@ pub trait PlatformAdapter: Send + Sync {
     ) -> impl Future<Output = PlatformResult<Option<Focus>>> + Send {
         self.focus()
     }
+
+    /// Identify the field for a Fix pressed while another Fix owns `previous`.
+    /// Keep its guarded target until a different readable field is found.
+    /// Cancelling a lookup must leave the target intact.
+    fn focus_for_repeat(
+        &self,
+        app: &AppIdentity,
+        _previous: &FieldId,
+    ) -> impl Future<Output = PlatformResult<Option<Focus>>> + Send {
+        self.focus_for_app(app)
+    }
+
+    /// Verify a known field in an app already checked against the Blocklist.
+    /// Native adapters must leave the target for a caught Undo intact, even
+    /// if this metadata check is cancelled or finishes late.
+    fn verify_field(
+        &self,
+        app: &AppIdentity,
+        field: &FieldId,
+    ) -> impl Future<Output = PlatformResult<()>> + Send {
+        async {
+            let focus = self
+                .focus_for_app(app)
+                .await?
+                .ok_or(PlatformError::Changed)?;
+            let target = focus.field.ok_or(PlatformError::Changed)?;
+            if focus.app != *app || target.id != *field || target.is_password {
+                return Err(PlatformError::Changed);
+            }
+            Ok(())
+        }
+    }
+
+    /// Prepare a new Fix after the previous run has retired. Refresh only
+    /// the saved field. Discovering a successor can itself sample its text.
+    fn refresh_fix_field(
+        &self,
+        app: &AppIdentity,
+        field: &FieldId,
+    ) -> impl Future<Output = PlatformResult<()>> + Send {
+        self.verify_field(app, field)
+    }
+
     /// The apps with an open window, each once, for the user to pick one for the Blocklist.
     /// Reads window metadata only, never text. Called only when the user asks to pick.
     fn open_apps(&self) -> impl Future<Output = PlatformResult<Vec<AppIdentity>>> + Send;
@@ -500,6 +568,13 @@ pub trait PlatformAdapter: Send + Sync {
 impl<P: PlatformAdapter> PlatformAdapter for std::sync::Arc<P> {
     fn read(&self, field: &FieldId) -> impl Future<Output = PlatformResult<TextSnapshot>> + Send {
         (**self).read(field)
+    }
+    fn written_selection(
+        &self,
+        field: &FieldId,
+        expected: &TextSnapshot,
+    ) -> impl Future<Output = PlatformResult<Option<Range<usize>>>> + Send {
+        (**self).written_selection(field, expected)
     }
     fn spelling_context(
         &self,
@@ -588,6 +663,27 @@ impl<P: PlatformAdapter> PlatformAdapter for std::sync::Arc<P> {
         app: &AppIdentity,
     ) -> impl Future<Output = PlatformResult<Option<Focus>>> + Send {
         (**self).focus_for_app(app)
+    }
+    fn focus_for_repeat(
+        &self,
+        app: &AppIdentity,
+        previous: &FieldId,
+    ) -> impl Future<Output = PlatformResult<Option<Focus>>> + Send {
+        (**self).focus_for_repeat(app, previous)
+    }
+    fn verify_field(
+        &self,
+        app: &AppIdentity,
+        field: &FieldId,
+    ) -> impl Future<Output = PlatformResult<()>> + Send {
+        (**self).verify_field(app, field)
+    }
+    fn refresh_fix_field(
+        &self,
+        app: &AppIdentity,
+        field: &FieldId,
+    ) -> impl Future<Output = PlatformResult<()>> + Send {
+        (**self).refresh_fix_field(app, field)
     }
     fn open_apps(&self) -> impl Future<Output = PlatformResult<Vec<AppIdentity>>> + Send {
         (**self).open_apps()

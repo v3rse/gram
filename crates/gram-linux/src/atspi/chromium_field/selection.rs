@@ -35,12 +35,12 @@ pub(super) enum Selected {
 /// Read what `proxy`, a Chromium text node, has selected.
 pub(super) async fn read(proxy: &TextProxy<'_>, mode: SelectionRead) -> PlatformResult<Selected> {
     // After a commit we only need to know whether the selection cleared.
-    if mode == SelectionRead::Collapsed {
-        return Ok(if has_text_selection(proxy).await? {
-            Selected::Present
-        } else {
-            Selected::Nothing
-        });
+    if mode != SelectionRead::Exact {
+        return match (has_text_selection(proxy).await?, mode) {
+            (true, SelectionRead::Repeat) => Err(PlatformError::Changed),
+            (true, _) => Ok(Selected::Present),
+            (false, _) => Ok(Selected::Nothing),
+        };
     }
     read_offsets(text_selection(proxy).await?, |range| {
         read_range(proxy, range)

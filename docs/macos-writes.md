@@ -7,6 +7,13 @@ write state machine lives in `crates/gram-macos/src/write.rs`, behind the portab
 `AxBackend` seam in `crates/gram-macos/src/adapter.rs` and the native FFI backend in
 `crates/gram-macos/src/sys.rs`.
 
+A repeated Fix keeps the target reserved for Undo while an Accessibility
+worker looks up the focused element. Only the caller of the newest lookup
+can publish a different field. A worker that finishes after cancellation
+cannot replace the target. Gram rechecks the identified element, app and
+secure-input state before reading. Every write still verifies the focused
+element and expected text.
+
 ## Write methods
 
 | Strategy | When used | Accessibility calls |

@@ -190,7 +190,7 @@ impl ChromiumField<'_> {
     ) -> PlatformResult<Option<FieldPosition>> {
         let requested = match mode {
             SelectionRead::Exact => self.requested().clone(),
-            SelectionRead::Collapsed => None,
+            SelectionRead::Collapsed | SelectionRead::Repeat => None,
         };
         if self.blocks.is_empty() {
             let selected = selection::read(&self.editor, mode).await?;
@@ -209,6 +209,9 @@ impl ChromiumField<'_> {
                     false
                 };
             if has_unplaced_selection(selection.as_ref(), editor_selected) {
+                if mode == SelectionRead::Repeat {
+                    return Err(PlatformError::Changed);
+                }
                 return Ok(None);
             }
             let count = self.editor.character_count().await.map_err(unavailable)?;
@@ -241,8 +244,13 @@ impl ChromiumField<'_> {
             SelectionRead::Exact => text_selection(&self.editor)
                 .await?
                 .is_some_and(|(start, end)| start != end),
-            SelectionRead::Collapsed => has_text_selection(&self.editor).await?,
+            SelectionRead::Collapsed | SelectionRead::Repeat => {
+                has_text_selection(&self.editor).await?
+            }
         };
+        if mode == SelectionRead::Repeat && editor_selected {
+            return Err(PlatformError::Changed);
+        }
         layout.position(positions, editor_selected)
     }
 

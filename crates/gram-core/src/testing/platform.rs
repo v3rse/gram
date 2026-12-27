@@ -82,9 +82,11 @@ pub struct FakePlatformAdapter {
 struct State {
     field: Option<ActiveField>,
     next_id: u64,
+    focus_count: usize,
     read_count: usize,
     replace_count: usize,
     next_locate: Option<oneshot::Receiver<()>>,
+    next_focus_reply: Option<oneshot::Receiver<()>>,
     next_read: Option<oneshot::Receiver<()>>,
     next_can_catch_keys: Option<oneshot::Receiver<()>>,
     next_catch_keys: Option<oneshot::Receiver<()>>,
@@ -176,6 +178,11 @@ impl FakePlatformAdapter {
             .map(|field| field.fixture.text.clone())
     }
 
+    /// Count lookups that can discover a new field.
+    pub fn focus_count(&self) -> usize {
+        self.state().focus_count
+    }
+
     /// Count all attempts to read field text, including failed attempts.
     pub fn read_count(&self) -> usize {
         self.state().read_count
@@ -213,6 +220,13 @@ impl FakePlatformAdapter {
     pub fn pause_next_read(&self) -> oneshot::Sender<()> {
         let (resume, paused) = oneshot::channel();
         self.state().next_read = Some(paused);
+        resume
+    }
+
+    /// Delay delivery of the field that was focused when lookup started.
+    pub fn pause_next_focus_reply(&self) -> oneshot::Sender<()> {
+        let (resume, paused) = oneshot::channel();
+        self.state().next_focus_reply = Some(paused);
         resume
     }
 
@@ -500,11 +514,20 @@ pub const FAKE_HOTKEYS: HotkeyPolicy = HotkeyPolicy {
     reserved: |_| None,
 };
 
-impl PlatformAdapter for FakePlatformAdapter {
-    async fn read(&self, field: &FieldId) -> PlatformResult<TextSnapshot> {
+impl FakePlatformAdapter {
+    async fn read_window(
+        &self,
+        field: &FieldId,
+        written: Option<&TextSnapshot>,
+    ) -> PlatformResult<TextSnapshot> {
         let paused = self.state().next_read.take();
         if let Some(paused) = paused {
+            self.state().field(field)?;
             let _ = paused.await;
+            // Native reads report a field switch during validation as Changed.
+            if self.state().field(field).is_err() {
+                return Err(PlatformError::Changed);
+            }
         }
         let mut state = self.state();
         state.read_count += 1;
@@ -518,24 +541,53 @@ impl PlatformAdapter for FakePlatformAdapter {
         if field.is_password {
             return Err(PlatformError::AccessDenied);
         }
+        let mut start = 0;
         let mut end = field.text.len();
-        if let Some(limit) = field.read_limit.filter(|limit| *limit < end) {
+        if let Some(expected) = written.filter(|expected| expected.truncated) {
+            start = expected.start;
+            end = start
+                .checked_add(expected.text.len())
+                .ok_or(PlatformError::InvalidRange)?;
+        } else if written.is_none()
+            && let Some(limit) = field.read_limit.filter(|limit| *limit < end)
+        {
             end = (0..=limit)
                 .rev()
                 .find(|index| field.text.is_char_boundary(*index))
                 .unwrap_or(0);
         }
         let selection = field.selection.clone().and_then(|range| {
-            let clipped = range.start.min(end)..range.end.min(end);
+            let clipped =
+                range.start.clamp(start, end) - start..range.end.clamp(start, end) - start;
             (clipped.start < clipped.end).then_some(clipped)
         });
         Ok(TextSnapshot {
-            text: field.text[..end].to_owned(),
-            start: 0,
+            text: field
+                .text
+                .get(start..end)
+                .ok_or(PlatformError::Changed)?
+                .to_owned(),
+            start,
             selection,
             caret: None,
-            truncated: end < field.text.len(),
+            truncated: start > 0 || end < field.text.len(),
         })
+    }
+}
+
+impl PlatformAdapter for FakePlatformAdapter {
+    async fn read(&self, field: &FieldId) -> PlatformResult<TextSnapshot> {
+        self.read_window(field, None).await
+    }
+
+    async fn written_selection(
+        &self,
+        field: &FieldId,
+        expected: &TextSnapshot,
+    ) -> PlatformResult<Option<Range<usize>>> {
+        self.read_window(field, Some(expected))
+            .await?
+            .selection_if_unchanged(expected)
     }
 
     async fn spelling_context(&self, field: &FieldId) -> Option<(String, usize)> {
@@ -693,20 +745,37 @@ impl PlatformAdapter for FakePlatformAdapter {
     }
 
     async fn focus(&self) -> PlatformResult<Option<Focus>> {
-        let state = self.state();
-        let Some(field) = state.field.as_ref() else {
-            return Ok(None);
+        let (focus, paused) = {
+            let mut state = self.state();
+            state.focus_count += 1;
+            let Some(field) = state.field.as_ref() else {
+                return Ok(None);
+            };
+            if field.fixture.unreachable {
+                return Err(PlatformError::NeedsRestart);
+            }
+            let focus = Focus {
+                app: field.fixture.app.clone(),
+                field: Some(FocusedField {
+                    id: field.id.clone(),
+                    is_password: field.fixture.is_password,
+                }),
+            };
+            (focus, state.next_focus_reply.take())
         };
-        if field.fixture.unreachable {
-            return Err(PlatformError::NeedsRestart);
+        if let Some(paused) = paused {
+            let _ = paused.await;
         }
-        Ok(Some(Focus {
-            app: field.fixture.app.clone(),
-            field: Some(FocusedField {
-                id: field.id.clone(),
-                is_password: field.fixture.is_password,
-            }),
-        }))
+        Ok(Some(focus))
+    }
+
+    async fn refresh_fix_field(&self, app: &AppIdentity, field: &FieldId) -> PlatformResult<()> {
+        let state = self.state();
+        let current = state.field(field).map_err(|_| PlatformError::Changed)?;
+        if current.app != *app || current.is_password {
+            return Err(PlatformError::Changed);
+        }
+        Ok(())
     }
 
     async fn open_apps(&self) -> PlatformResult<Vec<AppIdentity>> {

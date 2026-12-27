@@ -83,6 +83,21 @@ moves to the end of the replacement. Undo uses the current position, so it
 respects a move you made after Fix. Restoration depends on the editor
 accepting the requested caret or selection.
 
+After Fix changes selected text, gram checks which selection the editor kept.
+Undo stays available during this check. Clearing a confirmed selection lets
+the next Fix check the whole field. If gram could not confirm what the editor
+kept, a repeat can match either the resized selection or a collapsed one.
+While a repeated Fix looks up the focused editor, an intercepted Undo can
+still use the saved AT-SPI target. A new field takes its place only after
+gram checks the window, focus and password ancestry. The next read must
+match that same field, even if a newer field has since taken focus.
+When the input changes, gram retires the old Fix and rechecks the saved
+editor’s focus and password ancestry. It refreshes Chromium’s paragraph
+list on that editor alone. If focus moved, gram stops before sampling
+text from the next editor. When validating an active block, it also
+checks the path to the saved block before sampling a child’s text.
+An earlier write or Undo still requires the original paragraph list.
+
 For GTK and other AT-SPI writers, gram reads the caret and selection again
 after the last focus check, before it sends the first edit. AT-SPI has no
 atomic check-and-write call. A change after the final read can still race the

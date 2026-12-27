@@ -7,7 +7,7 @@ use std::{
 };
 
 use futures::{FutureExt, channel::mpsc};
-use gram_core::platform::{FieldGeometry, ScreenRect};
+use gram_core::platform::{FieldGeometry, PlatformError, ScreenRect};
 use gram_core::testing::{FakeClock, FakeCorrector, FakeField, FakePlatformAdapter, TimedPart};
 use gram_core::{
     CaughtKey, Command, Config, Core, Correction, CorrectionError, CorrectionPart,
@@ -180,9 +180,16 @@ fn a_selection_keeps_its_offsets_through_every_part() {
     ]);
     session(selected, parts, |ctl| {
         ctl.trigger(Trigger::Fix);
+        let reply = ctl.adapter.pause_next_replace_reply();
         ctl.next_part();
+        // Some editors restore the selection around the changed passage.
+        ctl.adapter.set_field_selection(Some(13..ctl.text().len()));
+        reply.send(()).unwrap();
+        (ctl.settle)();
+        ctl.trigger(Trigger::Fix);
         ctl.next_part();
         assert_eq!(ctl.text(), "We was late. He doesn't mind. They were tired.");
+        assert_eq!(ctl.corrector.requests().len(), 1);
         assert_eq!(ctl.corrector.requests()[0].text, &TEXT[13..]);
         ctl.press(CaughtKey::Undo);
         assert_eq!(ctl.text(), TEXT);
@@ -233,6 +240,7 @@ fn escape_stops_the_run_and_still_offers_the_undo() {
         |ctl| {
             ctl.trigger(Trigger::Fix);
             ctl.next_part();
+            ctl.trigger(Trigger::Fix);
             ctl.press(CaughtKey::Escape);
             assert_eq!(ctl.label(), "1 fixed · Stopped early");
             assert!(ctl.corrector.requests()[0].cancelled);
@@ -325,18 +333,695 @@ fn a_fix_follows_the_field_and_stops_before_the_next_part_on_silent_focus_loss()
 }
 
 #[test]
-fn a_new_trigger_cancels_the_rest_of_the_run() {
-    session(field(TEXT), each_second([first(), second()]), |ctl| {
+fn repeats_while_preparing_use_the_first_read_unless_focus_moves() {
+    for switch in [false, true] {
+        session(field(TEXT), each_second([first()]), |ctl| {
+            let resume = ctl.adapter.pause_next_read();
+            ctl.trigger(Trigger::Fix);
+            if switch {
+                ctl.adapter.set_focused_field(Some(field(TYPED)));
+            }
+            ctl.trigger(Trigger::Fix);
+            assert_eq!(ctl.adapter.read_count(), usize::from(switch));
+            let _ = resume.send(());
+            (ctl.settle)();
+            let requests = ctl.corrector.requests();
+            assert_eq!(requests.len(), 1);
+            assert_eq!(requests[0].text, if switch { TYPED } else { TEXT });
+        });
+    }
+}
+
+#[test]
+fn a_fix_after_clearing_a_restored_selection_checks_the_whole_field() {
+    let mut selected = field(TEXT);
+    selected.selection = Some(0..12);
+    session(selected, each_second([first()]), |ctl| {
+        let reply = ctl.adapter.pause_next_replace_reply();
+        ctl.trigger(Trigger::Fix);
+        ctl.next_part();
+        ctl.adapter.set_field_selection(Some(0..13));
+        reply.send(()).unwrap();
+        (ctl.settle)();
+        ctl.trigger(Trigger::Fix);
+        assert_eq!(ctl.corrector.requests().len(), 1);
+        ctl.adapter.set_field_selection(None);
+        ctl.trigger(Trigger::Fix);
+        assert_eq!(ctl.corrector.requests()[1].text, FIRST_FIXED);
+    });
+}
+
+#[test]
+fn repeating_a_fix_in_a_growing_clipped_window_keeps_one_undo() {
+    // The first edit pushes the last byte of é beyond the usual read limit.
+    let text = format!("{TEXT}é and more.");
+    let mut clipped = field(&text);
+    clipped.read_limit = Some(TEXT.len() + "é".len());
+    session(clipped, each_second([first(), second()]), |ctl| {
         ctl.trigger(Trigger::Fix);
         ctl.next_part();
         ctl.trigger(Trigger::Fix);
-        let requests = ctl.corrector.requests();
-        assert!(requests[0].cancelled);
+        assert_eq!(ctl.corrector.requests().len(), 1);
+        ctl.next_part();
+        ctl.trigger(Trigger::Fix);
+        assert_eq!(ctl.corrector.requests().len(), 1);
         assert_eq!(
-            requests[1].text,
-            "We were late. He dont mind. They was tired."
+            ctl.text(),
+            "We were late. He doesn't mind. They was tired.é and more."
         );
+        ctl.press(CaughtKey::Undo);
+        assert_eq!(ctl.text(), text);
+        assert_eq!(ctl.adapter.replace_count(), 3);
     });
+}
+
+#[test]
+fn a_change_beyond_the_old_read_limit_starts_a_new_fix() {
+    let text = format!("{TEXT}é and more.");
+    let mut clipped = field(&text);
+    clipped.read_limit = Some(TEXT.len() + "é".len());
+    session(clipped, each_second([first()]), |ctl| {
+        ctl.trigger(Trigger::Fix);
+        ctl.next_part();
+        ctl.adapter
+            .set_field_text(format!("{FIRST_FIXED}è and more."));
+        ctl.trigger(Trigger::Fix);
+        assert_eq!(ctl.corrector.requests().len(), 2);
+        assert!(!ctl.adapter.press_key(CaughtKey::Undo));
+    });
+}
+
+#[test]
+fn an_editor_that_drops_the_selection_still_keeps_undo() {
+    let mut selected = field(TEXT);
+    selected.selection = Some(0..12);
+    session(selected, each_second([first()]), |ctl| {
+        ctl.trigger(Trigger::Fix);
+        ctl.next_part();
+        ctl.trigger(Trigger::Fix);
+        assert_eq!(ctl.corrector.requests().len(), 1);
+        ctl.press(CaughtKey::Undo);
+        assert_eq!(ctl.text(), TEXT);
+    });
+}
+
+#[test]
+fn a_repeat_during_the_first_focus_lookup_rechecks_the_target() {
+    session(field(TEXT), each_second([first()]), |ctl| {
+        let reply = ctl.adapter.pause_next_focus_reply();
+        ctl.trigger(Trigger::Fix);
+        ctl.adapter.set_focused_field(Some(field(TYPED)));
+        ctl.trigger(Trigger::Fix);
+        let _ = reply.send(());
+        (ctl.settle)();
+        let requests = ctl.corrector.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].text, TYPED);
+    });
+}
+
+#[test]
+fn fix_after_switching_during_a_partial_fix() {
+    focus_event_during_repeat_lookup(false);
+}
+
+#[test]
+fn fix_after_switching_during_undo_window() {
+    focus_event_during_repeat_lookup(true);
+}
+
+fn focus_event_during_repeat_lookup(completed: bool) {
+    const B: &str = "We was early.";
+    let parts = if completed {
+        vec![first()]
+    } else {
+        vec![first(), second()]
+    };
+    session(field(TEXT), each_second(parts), |ctl| {
+        ctl.trigger(Trigger::Fix);
+        ctl.next_part();
+        ctl.adapter.set_focused_field(Some(field(B)));
+        let reply = ctl.adapter.pause_next_focus_reply();
+        ctl.trigger(Trigger::Fix);
+        assert_eq!(ctl.corrector.requests().len(), 1);
+        reply
+            .send(())
+            .expect("retiring the old field dropped the new request");
+        (ctl.settle)();
+        let requests = ctl.corrector.requests();
+        assert_eq!(
+            requests.len(),
+            2,
+            "Fix pressed in B was dropped (A completed: {completed})"
+        );
+        assert_eq!(requests[1].text, B);
+        assert_eq!(requests[0].cancelled, !completed);
+        ctl.next_part();
+        assert_eq!(ctl.text(), "We were early.");
+        if !completed {
+            ctl.press(CaughtKey::Escape);
+        }
+        ctl.press(CaughtKey::Undo);
+        assert_eq!(ctl.text(), B);
+    });
+}
+
+#[test]
+fn delayed_metadata_for_b_does_not_apply_to_c_without_a_press_in_c() {
+    const B: &str = "They was away.";
+    const C: &str = "She dont run.";
+    session(
+        FakeField::new(TEXT),
+        each_second([first(), second()]),
+        |ctl| {
+            ctl.trigger(Trigger::Fix);
+            ctl.adapter.set_focused_field(Some(field(B)));
+            let reply = ctl.adapter.pause_next_focus_reply();
+            ctl.trigger(Trigger::Fix);
+            ctl.adapter.set_focused_field(Some(field(C)));
+            reply.send(()).unwrap();
+            (ctl.settle)();
+            let requests = ctl.corrector.requests();
+            assert_eq!(requests.len(), 1);
+            assert_eq!(requests[0].text, TEXT);
+            assert_eq!(ctl.adapter.read_count(), 1);
+            ctl.next_part();
+            assert_eq!(ctl.corrector.requests().len(), 1);
+            assert_eq!(ctl.text(), C);
+        },
+    );
+}
+
+#[test]
+fn losing_the_requested_field_after_undo_retires_does_not_check_its_successor() {
+    session(field(TEXT), each_second([first()]), |ctl| {
+        ctl.trigger(Trigger::Fix);
+        ctl.next_part();
+        ctl.adapter.set_focused_field(Some(field(TYPED)));
+        let reply = ctl.adapter.pause_next_focus_reply();
+        ctl.trigger(Trigger::Fix);
+        ctl.adapter
+            .set_focused_field(Some(field("A different field.")));
+        reply.send(()).unwrap();
+        (ctl.settle)();
+        assert_eq!(ctl.corrector.requests().len(), 1);
+        assert_eq!(ctl.adapter.read_count(), 1);
+        assert!(!ctl.adapter.press_key(CaughtKey::Undo));
+        assert_eq!(ctl.text(), "A different field.");
+    });
+}
+
+#[test]
+fn a_fresh_fix_cannot_follow_focus_during_the_metadata_refresh() {
+    session(field(TEXT), each_second([first()]), |ctl| {
+        ctl.trigger(Trigger::Fix);
+        ctl.next_part();
+        ctl.adapter.set_field_text(TYPED);
+        let read = ctl.adapter.pause_next_read();
+        ctl.trigger(Trigger::Fix);
+        let verify = ctl.adapter.pause_next_focus_reply();
+        read.send(()).unwrap();
+        (ctl.settle)();
+        let reads = ctl.adapter.read_count();
+        let lookups = ctl.adapter.focus_count();
+        // The verification reply still identifies the editor that changed.
+        // Another discovery could sample the new editor before returning its ID.
+        ctl.adapter
+            .set_focused_field(Some(field("Another editor.")));
+        verify.send(()).unwrap();
+        (ctl.settle)();
+        assert_eq!(ctl.adapter.focus_count(), lookups);
+        assert_eq!(ctl.adapter.read_count(), reads);
+        assert_eq!(ctl.corrector.requests().len(), 1);
+        assert_eq!(ctl.text(), "Another editor.");
+    });
+}
+
+#[test]
+fn a_repeat_preserves_the_result_of_a_clean_check() {
+    const CLEAN: &str = "We were late.";
+    session(field(CLEAN), each_second([Ok(vec![])]), |ctl| {
+        ctl.trigger(Trigger::Fix);
+        ctl.trigger(Trigger::Fix);
+        ctl.next_part();
+        assert_eq!(ctl.corrector.requests().len(), 1);
+        assert_eq!(ctl.label(), "Nothing to fix");
+        assert_eq!(ctl.text(), CLEAN);
+        assert_eq!(ctl.adapter.replace_count(), 0);
+        assert!(!ctl.adapter.press_key(CaughtKey::Undo));
+    });
+}
+
+#[test]
+fn a_clean_finish_does_not_hide_typing_from_a_pending_repeat() {
+    for delay_focus in [true, false] {
+        session(field("Birds sing."), each_second([Ok(vec![])]), |ctl| {
+            ctl.trigger(Trigger::Fix);
+            let reply = if delay_focus {
+                ctl.adapter.pause_next_focus_reply()
+            } else {
+                ctl.adapter.pause_next_read()
+            };
+            ctl.trigger(Trigger::Fix);
+            ctl.adapter.set_field_text(TYPED);
+            ctl.next_part();
+            assert_eq!(ctl.label(), "Nothing to fix");
+            reply.send(()).unwrap();
+            (ctl.settle)();
+            let requests = ctl.corrector.requests();
+            assert_eq!(requests.len(), 2);
+            assert_eq!(requests[1].text, TYPED);
+            assert_eq!(ctl.text(), TYPED);
+        });
+    }
+}
+
+#[test]
+fn a_clean_repeat_checks_the_input_even_if_it_started_before_the_first_read() {
+    for finish in [true, false] {
+        session(field("Birds sing."), each_second([Ok(vec![])]), |ctl| {
+            let read = ctl.adapter.pause_next_read();
+            ctl.trigger(Trigger::Fix);
+            let lookup = ctl.adapter.pause_next_focus_reply();
+            ctl.trigger(Trigger::Fix);
+            let verify = ctl.adapter.pause_next_focus_reply();
+            lookup.send(()).unwrap();
+            (ctl.settle)();
+            read.send(()).unwrap();
+            (ctl.settle)();
+            ctl.adapter.set_field_text(TYPED);
+            if finish {
+                ctl.next_part();
+                assert_eq!(ctl.label(), "Nothing to fix");
+            }
+            verify.send(()).unwrap();
+            (ctl.settle)();
+            let requests = ctl.corrector.requests();
+            assert_eq!(requests.len(), 2);
+            assert_eq!(requests[1].text, TYPED);
+        });
+    }
+}
+
+#[test]
+fn a_clean_repeat_cannot_read_the_next_field_or_overtake_a_later_press() {
+    for supersede in [false, true] {
+        session(field("Birds sing."), each_second([Ok(vec![])]), |ctl| {
+            ctl.trigger(Trigger::Fix);
+            let reply = ctl.adapter.pause_next_focus_reply();
+            ctl.trigger(Trigger::Fix);
+            ctl.next_part();
+            assert_eq!(ctl.label(), "Nothing to fix");
+            ctl.adapter.set_focused_field(Some(field(TYPED)));
+            if supersede {
+                ctl.trigger(Trigger::Fix);
+                assert!(reply.send(()).is_err());
+                assert_eq!(ctl.corrector.requests()[1].text, TYPED);
+            } else {
+                reply.send(()).unwrap();
+            }
+            (ctl.settle)();
+            let count = if supersede { 2 } else { 1 };
+            assert_eq!(ctl.corrector.requests().len(), count);
+            assert_eq!(ctl.adapter.read_count(), count);
+        });
+    }
+}
+
+#[test]
+fn a_slow_repeat_cannot_hold_up_a_new_fix_in_another_field_or_after_typing() {
+    for switch in [true, false] {
+        session(field(TEXT), each_second([first(), second()]), |ctl| {
+            ctl.trigger(Trigger::Fix);
+            ctl.next_part();
+            let reply = ctl.adapter.pause_next_read();
+            ctl.trigger(Trigger::Fix);
+            if switch {
+                ctl.adapter.set_focused_field(Some(field(TYPED)));
+            } else {
+                ctl.adapter.set_field_text(TYPED);
+            }
+            ctl.trigger(Trigger::Fix);
+            let requests = ctl.corrector.requests();
+            assert_eq!(requests.len(), 2);
+            assert!(requests[0].cancelled);
+            assert_eq!(requests[1].text, TYPED);
+            let _ = reply.send(());
+            (ctl.settle)();
+            assert_eq!(ctl.corrector.requests().len(), 2);
+            assert_eq!(ctl.text(), TYPED);
+            assert!(!ctl.adapter.press_key(CaughtKey::Undo));
+        });
+    }
+}
+
+#[test]
+fn a_late_repeat_read_does_not_send_fix_to_a_field_that_never_requested_it() {
+    session(field(TEXT), each_second([first()]), |ctl| {
+        ctl.trigger(Trigger::Fix);
+        ctl.next_part();
+        let reply = ctl.adapter.pause_next_read();
+        ctl.trigger(Trigger::Fix);
+        ctl.adapter.set_focused_field(Some(field(TYPED)));
+        let _ = reply.send(());
+        ctl.next_part();
+        assert_eq!(ctl.corrector.requests().len(), 1);
+        assert_eq!(ctl.text(), TYPED);
+        assert!(!ctl.adapter.press_key(CaughtKey::Undo));
+    });
+}
+
+#[test]
+fn a_confirmed_repeat_remembers_the_selection_after_a_failed_observation() {
+    let mut selected = field(TEXT);
+    selected.selection = Some(0..12);
+    session(selected, each_second([first()]), |ctl| {
+        ctl.trigger(Trigger::Fix);
+        ctl.adapter
+            .set_field_read_error(Some(PlatformError::Unavailable));
+        ctl.next_part();
+        ctl.adapter.set_field_read_error(None);
+        ctl.adapter.set_field_selection(Some(0..13));
+        ctl.trigger(Trigger::Fix);
+        assert_eq!(ctl.corrector.requests().len(), 1);
+        ctl.adapter.set_field_selection(None);
+        ctl.trigger(Trigger::Fix);
+        assert_eq!(ctl.corrector.requests().len(), 2);
+        assert_eq!(ctl.corrector.requests()[1].text, FIRST_FIXED);
+    });
+}
+
+#[test]
+fn a_slow_repeat_cannot_extend_the_correction_deadline() {
+    session(
+        field(TEXT),
+        vec![(SECOND, first()), (60 * SECOND, second())],
+        |ctl| {
+            ctl.trigger(Trigger::Fix);
+            ctl.next_part();
+            let reply = ctl.adapter.pause_next_read();
+            ctl.trigger(Trigger::Fix);
+            ctl.clock.advance(29 * SECOND);
+            (ctl.settle)();
+            assert!(ctl.corrector.requests()[0].cancelled);
+            ctl.press(CaughtKey::Undo);
+            assert_eq!(ctl.text(), TEXT);
+            let _ = reply.send(());
+            (ctl.settle)();
+            assert_eq!(ctl.last(), SurfaceState::Idle);
+        },
+    );
+}
+
+#[test]
+fn a_pending_repeat_does_not_delay_or_restart_the_next_write() {
+    session(field(TEXT), each_second([first(), second()]), |ctl| {
+        ctl.trigger(Trigger::Fix);
+        ctl.next_part();
+        let reply = ctl.adapter.pause_next_read();
+        ctl.trigger(Trigger::Fix);
+        ctl.next_part();
+        assert_eq!(ctl.label(), "2 fixed");
+        let _ = reply.send(());
+        (ctl.settle)();
+        assert_eq!(ctl.corrector.requests().len(), 1);
+        ctl.press(CaughtKey::Undo);
+        assert_eq!(ctl.text(), TEXT);
+    });
+}
+
+#[test]
+fn a_slow_selection_read_does_not_delay_undo_or_weaken_its_guard() {
+    for typed in [false, true] {
+        let mut selected = field(TEXT);
+        selected.selection = Some(0..12);
+        session(selected, each_second([first()]), |ctl| {
+            ctl.trigger(Trigger::Fix);
+            let observation = ctl.adapter.pause_next_read();
+            ctl.next_part();
+            assert_eq!(ctl.label(), "1 fixed");
+            if typed {
+                ctl.adapter.set_field_text(TYPED);
+            }
+            ctl.press(CaughtKey::Undo);
+            let _ = observation.send(());
+            (ctl.settle)();
+            assert_eq!(ctl.text(), if typed { TYPED } else { TEXT });
+        });
+    }
+}
+
+#[test]
+fn a_failed_selection_read_does_not_turn_a_collapsed_selection_into_a_new_fix() {
+    let mut selected = field(TEXT);
+    selected.selection = Some(0..12);
+    session(selected, each_second([first()]), |ctl| {
+        ctl.trigger(Trigger::Fix);
+        ctl.adapter
+            .set_field_read_error(Some(PlatformError::Unavailable));
+        ctl.next_part();
+        ctl.adapter.set_field_read_error(None);
+        ctl.trigger(Trigger::Fix);
+        assert_eq!(ctl.corrector.requests().len(), 1);
+        ctl.press(CaughtKey::Undo);
+        assert_eq!(ctl.text(), TEXT);
+    });
+}
+
+#[test]
+fn a_caught_undo_during_repeat_focus_validation_still_has_its_target() {
+    session(field(TEXT), each_second([first()]), |ctl| {
+        ctl.trigger(Trigger::Fix);
+        ctl.next_part();
+        let focus = ctl.adapter.pause_next_focus_reply();
+        ctl.trigger(Trigger::Fix);
+        ctl.press(CaughtKey::Undo);
+        assert_eq!(ctl.text(), TEXT);
+        let _ = focus.send(());
+        (ctl.settle)();
+        assert_eq!(ctl.last(), SurfaceState::Idle);
+    });
+}
+
+#[test]
+fn escape_during_a_repeat_read_preserves_the_partial_undo() {
+    session(field(TEXT), each_second([first(), second()]), |ctl| {
+        ctl.trigger(Trigger::Fix);
+        ctl.next_part();
+        let reply = ctl.adapter.pause_next_read();
+        ctl.trigger(Trigger::Fix);
+        ctl.press(CaughtKey::Escape);
+        assert_eq!(ctl.label(), "1 fixed · Stopped early");
+        let _ = reply.send(());
+        ctl.next_part();
+        ctl.press(CaughtKey::Undo);
+        assert_eq!(ctl.text(), TEXT);
+        assert_eq!(ctl.adapter.replace_count(), 2);
+    });
+}
+
+#[test]
+fn undo_wins_while_a_repeat_read_is_pending() {
+    session(field(TEXT), each_second([first()]), |ctl| {
+        ctl.trigger(Trigger::Fix);
+        ctl.next_part();
+        let reply = ctl.adapter.pause_next_read();
+        ctl.trigger(Trigger::Fix);
+        ctl.adapter
+            .set_field_read_error(Some(PlatformError::Unavailable));
+        ctl.press(CaughtKey::Undo);
+        assert_eq!(ctl.text(), TEXT);
+        let _ = reply.send(());
+        (ctl.settle)();
+        assert_eq!(ctl.corrector.requests().len(), 1);
+        assert_eq!(ctl.last(), SurfaceState::Idle);
+    });
+}
+
+#[test]
+fn a_kept_undo_beats_a_repeat_read_that_finishes_with_capture() {
+    session(field(TEXT), each_second([first()]), |ctl| {
+        ctl.trigger(Trigger::Fix);
+        let capture = ctl.adapter.pause_next_catch_reply();
+        ctl.next_part();
+        let read = ctl.adapter.pause_next_read();
+        ctl.trigger(Trigger::Fix);
+        assert!(ctl.adapter.press_key(CaughtKey::Undo));
+        capture.send(()).unwrap();
+        read.send(()).unwrap();
+        (ctl.settle)();
+        assert_eq!(ctl.text(), TEXT);
+        assert_eq!(ctl.last(), SurfaceState::Idle);
+        assert_eq!(ctl.adapter.replace_count(), 2);
+    });
+}
+
+#[test]
+fn undo_expires_while_a_repeat_read_is_pending() {
+    session(field(TEXT), each_second([first()]), |ctl| {
+        ctl.trigger(Trigger::Fix);
+        ctl.next_part();
+        let reply = ctl.adapter.pause_next_read();
+        ctl.trigger(Trigger::Fix);
+        ctl.clock.advance(4 * SECOND);
+        (ctl.settle)();
+        assert_eq!(ctl.last(), SurfaceState::Idle);
+        assert!(!ctl.adapter.press_key(CaughtKey::Undo));
+        let _ = reply.send(());
+        (ctl.settle)();
+        assert_eq!(ctl.last(), SurfaceState::Idle);
+        assert_eq!(ctl.corrector.requests().len(), 1);
+    });
+}
+
+#[test]
+fn an_unavailable_repeat_read_preserves_the_guarded_undo() {
+    session(field(TEXT), each_second([first()]), |ctl| {
+        ctl.trigger(Trigger::Fix);
+        ctl.next_part();
+        ctl.adapter
+            .set_field_read_error(Some(PlatformError::Unavailable));
+        ctl.trigger(Trigger::Fix);
+        ctl.adapter.set_field_read_error(None);
+        ctl.press(CaughtKey::Undo);
+        assert_eq!(ctl.text(), TEXT);
+    });
+}
+
+#[test]
+fn repeating_fix_between_writes_and_after_completion_keeps_one_undo() {
+    session(field(TEXT), each_second([first(), second()]), |ctl| {
+        ctl.trigger(Trigger::Fix);
+        ctl.next_part();
+        assert_eq!(ctl.text(), FIRST_FIXED);
+        ctl.trigger(Trigger::Fix);
+        assert_eq!(ctl.corrector.requests().len(), 1);
+        ctl.next_part();
+        assert_eq!(ctl.text(), "We were late. He doesn't mind. They was tired.");
+        assert_eq!(ctl.label(), "2 fixed");
+        let shown = ctl.last();
+        let count = ctl.surfaces.lock().unwrap().len();
+        ctl.trigger(Trigger::Fix);
+        assert_eq!(ctl.last(), shown);
+        assert_eq!(ctl.surfaces.lock().unwrap().len(), count);
+        assert_eq!(ctl.corrector.requests().len(), 1);
+        ctl.press(CaughtKey::Undo);
+        assert_eq!(ctl.text(), TEXT);
+        assert_eq!(ctl.adapter.replace_count(), 3);
+        assert!(!ctl.adapter.press_key(CaughtKey::Undo));
+    });
+}
+
+#[test]
+fn repeating_fix_after_a_partial_write_keeps_only_the_applied_undo() {
+    let edits = Ok(vec![
+        Correction::new(3..6, "were"),
+        Correction::new(16..20, "doesn't"),
+    ]);
+    session(field(TEXT), each_second([edits]), |ctl| {
+        ctl.adapter.limit_next_replace(1);
+        ctl.trigger(Trigger::Fix);
+        ctl.next_part();
+        assert_eq!(ctl.text(), FIRST_FIXED);
+        ctl.trigger(Trigger::Fix);
+        assert_eq!(ctl.label(), "1 fixed · Stopped early");
+        assert_eq!(ctl.corrector.requests().len(), 1);
+        ctl.press(CaughtKey::Undo);
+        assert_eq!(ctl.text(), TEXT);
+    });
+}
+
+#[test]
+fn a_fix_queued_during_the_last_write_uses_its_result() {
+    session(field(TEXT), each_second([first()]), |ctl| {
+        let reply = ctl.adapter.pause_next_replace_reply();
+        ctl.trigger(Trigger::Fix);
+        ctl.next_part();
+        assert_eq!(ctl.text(), FIRST_FIXED);
+        ctl.trigger(Trigger::Fix);
+        reply.send(()).unwrap();
+        (ctl.settle)();
+        assert_eq!(ctl.label(), "1 fixed");
+        assert_eq!(ctl.corrector.requests().len(), 1);
+        ctl.press(CaughtKey::Undo);
+        assert_eq!(ctl.text(), TEXT);
+    });
+}
+
+#[test]
+fn a_new_selection_starts_a_fix_of_that_passage() {
+    session(field(TEXT), each_second([first(), second()]), |ctl| {
+        ctl.trigger(Trigger::Fix);
+        ctl.adapter.set_field_selection(Some(13..TEXT.len()));
+        ctl.trigger(Trigger::Fix);
+        assert_eq!(ctl.corrector.requests()[1].text, &TEXT[13..]);
+    });
+}
+
+#[test]
+fn repeating_fix_cannot_read_a_password_or_blocklisted_field() {
+    for password in [true, false] {
+        session(field(TEXT), each_second([first()]), |ctl| {
+            ctl.trigger(Trigger::Fix);
+            let mut other = field(TEXT);
+            if password {
+                other.is_password = true;
+            } else {
+                other.app.id = "keepassxc".into();
+            }
+            ctl.adapter.set_focused_field(Some(other));
+            ctl.trigger(Trigger::Fix);
+            ctl.next_part();
+            assert_eq!(ctl.adapter.read_count(), 1);
+            assert_eq!(ctl.adapter.replace_count(), 0);
+            assert!(ctl.corrector.requests()[0].cancelled);
+        });
+    }
+}
+
+#[test]
+fn repeating_fix_does_not_extend_undo_or_suppress_a_fix_at_expiry() {
+    session(field(TEXT), each_second([first()]), |ctl| {
+        ctl.trigger(Trigger::Fix);
+        ctl.next_part();
+        ctl.clock.advance(3 * SECOND);
+        ctl.trigger(Trigger::Fix);
+        assert_eq!(ctl.corrector.requests().len(), 1);
+        // The trigger reaches the loop before it polls the timer.
+        ctl.clock.advance(SECOND);
+        ctl.trigger(Trigger::Fix);
+        assert_eq!(ctl.corrector.requests().len(), 2);
+        assert!(!ctl.adapter.press_key(CaughtKey::Undo));
+    });
+}
+
+#[test]
+fn typing_or_switching_fields_starts_a_fresh_fix_even_before_the_watch_event() {
+    for completed in [false, true] {
+        for switch in [false, true] {
+            session(field(TEXT), each_second([first(), second()]), |ctl| {
+                ctl.trigger(Trigger::Fix);
+                ctl.next_part();
+                if completed {
+                    ctl.next_part();
+                }
+                let input = if switch {
+                    let same = ctl.text();
+                    ctl.adapter.set_focused_field(Some(field(&same)));
+                    same
+                } else {
+                    ctl.adapter.set_field_text(TYPED);
+                    TYPED.to_owned()
+                };
+                ctl.trigger(Trigger::Fix);
+                let requests = ctl.corrector.requests();
+                assert_eq!(requests.len(), 2);
+                assert_eq!(requests[0].cancelled, !completed);
+                assert_eq!(requests[1].text, input);
+                assert!(!ctl.adapter.press_key(CaughtKey::Undo));
+            });
+        }
+    }
 }
 
 #[test]
