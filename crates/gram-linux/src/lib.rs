@@ -443,6 +443,30 @@ impl PlatformAdapter for LinuxPlatform {
         self.snapshot(&target, None).await
     }
 
+    async fn written_selection(
+        &self,
+        field: &FieldId,
+        expected: &TextSnapshot,
+    ) -> PlatformResult<Option<Range<usize>>> {
+        let target = self.target_for(field).await?;
+        self.verify_focus(&target).await?;
+        if self.route(&target).await? == Route::Commit {
+            let field = self.atspi.chromium_field(&target.field).await?;
+            return chromium::written_selection(
+                &Committed {
+                    platform: self,
+                    target: &target,
+                    field,
+                },
+                expected,
+            )
+            .await;
+        }
+        self.snapshot(&target, None)
+            .await?
+            .selection_if_unchanged(expected)
+    }
+
     async fn spelling_context(&self, field: &FieldId) -> Option<(String, usize)> {
         let target = self.target_for(field).await.ok()?;
         if target.window.pid == std::process::id() {

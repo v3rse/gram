@@ -85,6 +85,7 @@ struct State {
     read_count: usize,
     replace_count: usize,
     next_locate: Option<oneshot::Receiver<()>>,
+    next_focus_reply: Option<oneshot::Receiver<()>>,
     next_read: Option<oneshot::Receiver<()>>,
     next_can_catch_keys: Option<oneshot::Receiver<()>>,
     next_catch_keys: Option<oneshot::Receiver<()>>,
@@ -213,6 +214,13 @@ impl FakePlatformAdapter {
     pub fn pause_next_read(&self) -> oneshot::Sender<()> {
         let (resume, paused) = oneshot::channel();
         self.state().next_read = Some(paused);
+        resume
+    }
+
+    /// Delay delivery of the field that was focused when lookup started.
+    pub fn pause_next_focus_reply(&self) -> oneshot::Sender<()> {
+        let (resume, paused) = oneshot::channel();
+        self.state().next_focus_reply = Some(paused);
         resume
     }
 
@@ -499,8 +507,12 @@ pub const FAKE_HOTKEYS: HotkeyPolicy = HotkeyPolicy {
     reserved: |_| None,
 };
 
-impl PlatformAdapter for FakePlatformAdapter {
-    async fn read(&self, field: &FieldId) -> PlatformResult<TextSnapshot> {
+impl FakePlatformAdapter {
+    async fn read_window(
+        &self,
+        field: &FieldId,
+        written: Option<&TextSnapshot>,
+    ) -> PlatformResult<TextSnapshot> {
         let paused = self.state().next_read.take();
         if let Some(paused) = paused {
             let _ = paused.await;
@@ -517,24 +529,53 @@ impl PlatformAdapter for FakePlatformAdapter {
         if field.is_password {
             return Err(PlatformError::AccessDenied);
         }
+        let mut start = 0;
         let mut end = field.text.len();
-        if let Some(limit) = field.read_limit.filter(|limit| *limit < end) {
+        if let Some(expected) = written.filter(|expected| expected.truncated) {
+            start = expected.start;
+            end = start
+                .checked_add(expected.text.len())
+                .ok_or(PlatformError::InvalidRange)?;
+        } else if written.is_none()
+            && let Some(limit) = field.read_limit.filter(|limit| *limit < end)
+        {
             end = (0..=limit)
                 .rev()
                 .find(|index| field.text.is_char_boundary(*index))
                 .unwrap_or(0);
         }
         let selection = field.selection.clone().and_then(|range| {
-            let clipped = range.start.min(end)..range.end.min(end);
+            let clipped =
+                range.start.clamp(start, end) - start..range.end.clamp(start, end) - start;
             (clipped.start < clipped.end).then_some(clipped)
         });
         Ok(TextSnapshot {
-            text: field.text[..end].to_owned(),
-            start: 0,
+            text: field
+                .text
+                .get(start..end)
+                .ok_or(PlatformError::Changed)?
+                .to_owned(),
+            start,
             selection,
             caret: None,
-            truncated: end < field.text.len(),
+            truncated: start > 0 || end < field.text.len(),
         })
+    }
+}
+
+impl PlatformAdapter for FakePlatformAdapter {
+    async fn read(&self, field: &FieldId) -> PlatformResult<TextSnapshot> {
+        self.read_window(field, None).await
+    }
+
+    async fn written_selection(
+        &self,
+        field: &FieldId,
+        expected: &TextSnapshot,
+    ) -> PlatformResult<Option<Range<usize>>> {
+        self.read_window(field, Some(expected))
+            .await?
+            .selection_if_unchanged(expected)
     }
 
     async fn spelling_context(&self, field: &FieldId) -> Option<(String, usize)> {
@@ -692,20 +733,27 @@ impl PlatformAdapter for FakePlatformAdapter {
     }
 
     async fn focus(&self) -> PlatformResult<Option<Focus>> {
-        let state = self.state();
-        let Some(field) = state.field.as_ref() else {
-            return Ok(None);
+        let (focus, paused) = {
+            let mut state = self.state();
+            let Some(field) = state.field.as_ref() else {
+                return Ok(None);
+            };
+            if field.fixture.unreachable {
+                return Err(PlatformError::NeedsRestart);
+            }
+            let focus = Focus {
+                app: field.fixture.app.clone(),
+                field: Some(FocusedField {
+                    id: field.id.clone(),
+                    is_password: field.fixture.is_password,
+                }),
+            };
+            (focus, state.next_focus_reply.take())
         };
-        if field.fixture.unreachable {
-            return Err(PlatformError::NeedsRestart);
+        if let Some(paused) = paused {
+            let _ = paused.await;
         }
-        Ok(Some(Focus {
-            app: field.fixture.app.clone(),
-            field: Some(FocusedField {
-                id: field.id.clone(),
-                is_password: field.fixture.is_password,
-            }),
-        }))
+        Ok(Some(focus))
     }
 
     async fn open_apps(&self) -> PlatformResult<Vec<AppIdentity>> {

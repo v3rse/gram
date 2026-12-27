@@ -9,10 +9,11 @@ use std::{ops::Range, pin::Pin, time::Duration};
 use futures::{FutureExt, StreamExt, future::Either, stream, stream::Peekable};
 
 use crate::{
-    AppliedCorrection, Clock, Correction, CorrectionError, PartStream, SurfaceError,
+    AppliedCorrection, Clock, Config, Correction, CorrectionError, PartStream, SurfaceError,
     command::Undo,
     correction::normalize_edits,
     flow_log::FlowLog,
+    focus::{Focused, focused_field},
     platform::{
         FieldId, GuardedReplace, PlatformAdapter, PlatformError, ReplaceGuard, TextSnapshot,
     },
@@ -162,6 +163,7 @@ impl FixRun {
     pub(crate) async fn write(
         &mut self,
         platform: &impl PlatformAdapter,
+        config: &Config,
         log: FlowLog<'_>,
         corrections: Vec<Correction>,
     ) -> Result<(), SurfaceError> {
@@ -222,12 +224,19 @@ impl FixRun {
                 .text
                 .replace_range(edit.range.clone(), &edit.replacement);
         }
-        // Editors that preserve the selection move its end by the total
-        // length change. Every edit lies inside the original passage.
-        if let Some(selection) = &mut self.current.selection
-            && selection.start < selection.end
+        // Some editors restore the selection, others collapse it. Remember
+        // which happened so clearing a restored selection starts a new Fix.
+        if self
+            .original
+            .selection
+            .as_ref()
+            .is_some_and(|range| !range.is_empty())
+            && matches!(focused_field(platform, config).await, Ok(Focused::Field(id)) if id == self.field)
+            && let Ok(selection) = platform.written_selection(&self.field, &self.current).await
         {
-            selection.end = self.current.text.len() - (self.original.text.len() - self.passage.end);
+            self.current.selection = selection;
+        } else if self.current.selection.as_ref().is_some_and(Range::is_empty) {
+            self.current.selection = None;
         }
         edits.truncate(outcome.applied);
         self.edits.append(&mut edits);

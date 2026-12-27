@@ -68,6 +68,12 @@ struct FixReplies {
 
 impl FixReplies {
     fn route(&mut self, route: TriggerRoute<'_>) {
+        if matches!(route, TriggerRoute::CancelFix) {
+            if let Some(reply) = self.incoming.take() {
+                let _ = reply.send((false, "Fix cancelled".into()));
+            }
+            return;
+        }
         if matches!(route, TriggerRoute::New) {
             for reply in self.waiting.drain(..) {
                 let _ = reply.send((false, "Fix cancelled".into()));
@@ -1248,6 +1254,24 @@ mod tests {
         settle();
         assert_eq!(new.now_or_never(), fixed);
         assert_eq!(adapter.field_text().as_deref(), Some("the owl"));
+
+        // A failed CLI comparison leaves the shortcut's guarded Undo intact.
+        service
+            .requests
+            .unbounded_send(Request::Shortcut(Trigger::Fix))
+            .unwrap();
+        settle();
+        let reply = adapter.pause_next_read();
+        let failed = start_fix();
+        settle();
+        adapter.set_field_read_error(Some(gram_core::platform::PlatformError::Unavailable));
+        reply.send(()).unwrap();
+        settle();
+        assert_eq!(failed.now_or_never(), Some((false, "Fix cancelled".into())));
+        adapter.set_field_read_error(None);
+        assert!(adapter.press_key(CaughtKey::Undo));
+        settle();
+        assert_eq!(adapter.field_text().as_deref(), Some("teh owl"));
     }
 
     #[tokio::test]

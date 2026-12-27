@@ -83,6 +83,10 @@ moves to the end of the replacement. Undo uses the current position, so it
 respects a move you made after Fix. Restoration depends on the editor
 accepting the requested caret or selection.
 
+After Fix changes selected text, gram checks which selection the editor kept.
+Clearing a restored selection lets the next Fix check the whole field. When an
+editor clears the selection itself, pressing Fix again keeps the existing Undo.
+
 For GTK and other AT-SPI writers, gram reads the caret and selection again
 after the last focus check, before it sends the first edit. AT-SPI has no
 atomic check-and-write call. A change after the final read can still race the

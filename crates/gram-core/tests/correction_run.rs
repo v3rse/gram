@@ -7,7 +7,7 @@ use std::{
 };
 
 use futures::{FutureExt, channel::mpsc};
-use gram_core::platform::{FieldGeometry, ScreenRect};
+use gram_core::platform::{FieldGeometry, PlatformError, ScreenRect};
 use gram_core::testing::{FakeClock, FakeCorrector, FakeField, FakePlatformAdapter, TimedPart};
 use gram_core::{
     CaughtKey, Command, Config, Core, Correction, CorrectionError, CorrectionPart,
@@ -180,9 +180,12 @@ fn a_selection_keeps_its_offsets_through_every_part() {
     ]);
     session(selected, parts, |ctl| {
         ctl.trigger(Trigger::Fix);
+        let reply = ctl.adapter.pause_next_replace_reply();
         ctl.next_part();
         // Some editors restore the selection around the changed passage.
         ctl.adapter.set_field_selection(Some(13..ctl.text().len()));
+        reply.send(()).unwrap();
+        (ctl.settle)();
         ctl.trigger(Trigger::Fix);
         ctl.next_part();
         assert_eq!(ctl.text(), "We was late. He doesn't mind. They were tired.");
@@ -347,6 +350,179 @@ fn repeats_while_preparing_use_the_first_read_unless_focus_moves() {
             assert_eq!(requests[0].text, if switch { TYPED } else { TEXT });
         });
     }
+}
+
+#[test]
+fn a_fix_after_clearing_a_restored_selection_checks_the_whole_field() {
+    let mut selected = field(TEXT);
+    selected.selection = Some(0..12);
+    session(selected, each_second([first()]), |ctl| {
+        let reply = ctl.adapter.pause_next_replace_reply();
+        ctl.trigger(Trigger::Fix);
+        ctl.next_part();
+        ctl.adapter.set_field_selection(Some(0..13));
+        reply.send(()).unwrap();
+        (ctl.settle)();
+        ctl.trigger(Trigger::Fix);
+        assert_eq!(ctl.corrector.requests().len(), 1);
+        ctl.adapter.set_field_selection(None);
+        ctl.trigger(Trigger::Fix);
+        assert_eq!(ctl.corrector.requests()[1].text, FIRST_FIXED);
+    });
+}
+
+#[test]
+fn repeating_a_fix_in_a_growing_clipped_window_keeps_one_undo() {
+    // The first edit pushes the last byte of é beyond the usual read limit.
+    let text = format!("{TEXT}é and more.");
+    let mut clipped = field(&text);
+    clipped.read_limit = Some(TEXT.len() + "é".len());
+    session(clipped, each_second([first(), second()]), |ctl| {
+        ctl.trigger(Trigger::Fix);
+        ctl.next_part();
+        ctl.trigger(Trigger::Fix);
+        assert_eq!(ctl.corrector.requests().len(), 1);
+        ctl.next_part();
+        ctl.trigger(Trigger::Fix);
+        assert_eq!(ctl.corrector.requests().len(), 1);
+        assert_eq!(
+            ctl.text(),
+            "We were late. He doesn't mind. They was tired.é and more."
+        );
+        ctl.press(CaughtKey::Undo);
+        assert_eq!(ctl.text(), text);
+        assert_eq!(ctl.adapter.replace_count(), 3);
+    });
+}
+
+#[test]
+fn a_change_beyond_the_old_read_limit_starts_a_new_fix() {
+    let text = format!("{TEXT}é and more.");
+    let mut clipped = field(&text);
+    clipped.read_limit = Some(TEXT.len() + "é".len());
+    session(clipped, each_second([first()]), |ctl| {
+        ctl.trigger(Trigger::Fix);
+        ctl.next_part();
+        ctl.adapter
+            .set_field_text(format!("{FIRST_FIXED}è and more."));
+        ctl.trigger(Trigger::Fix);
+        assert_eq!(ctl.corrector.requests().len(), 2);
+        assert!(!ctl.adapter.press_key(CaughtKey::Undo));
+    });
+}
+
+#[test]
+fn an_editor_that_drops_the_selection_still_keeps_undo() {
+    let mut selected = field(TEXT);
+    selected.selection = Some(0..12);
+    session(selected, each_second([first()]), |ctl| {
+        ctl.trigger(Trigger::Fix);
+        ctl.next_part();
+        ctl.trigger(Trigger::Fix);
+        assert_eq!(ctl.corrector.requests().len(), 1);
+        ctl.press(CaughtKey::Undo);
+        assert_eq!(ctl.text(), TEXT);
+    });
+}
+
+#[test]
+fn a_repeat_during_the_first_focus_lookup_rechecks_the_target() {
+    session(field(TEXT), each_second([first()]), |ctl| {
+        let reply = ctl.adapter.pause_next_focus_reply();
+        ctl.trigger(Trigger::Fix);
+        ctl.adapter.set_focused_field(Some(field(TYPED)));
+        ctl.trigger(Trigger::Fix);
+        let _ = reply.send(());
+        (ctl.settle)();
+        let requests = ctl.corrector.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].text, TYPED);
+    });
+}
+
+#[test]
+fn escape_during_a_repeat_read_preserves_the_partial_undo() {
+    session(field(TEXT), each_second([first(), second()]), |ctl| {
+        ctl.trigger(Trigger::Fix);
+        ctl.next_part();
+        let reply = ctl.adapter.pause_next_read();
+        ctl.trigger(Trigger::Fix);
+        ctl.press(CaughtKey::Escape);
+        assert_eq!(ctl.label(), "1 fixed · Stopped early");
+        let _ = reply.send(());
+        ctl.next_part();
+        ctl.press(CaughtKey::Undo);
+        assert_eq!(ctl.text(), TEXT);
+        assert_eq!(ctl.adapter.replace_count(), 2);
+    });
+}
+
+#[test]
+fn undo_wins_while_a_repeat_read_is_pending() {
+    session(field(TEXT), each_second([first()]), |ctl| {
+        ctl.trigger(Trigger::Fix);
+        ctl.next_part();
+        let reply = ctl.adapter.pause_next_read();
+        ctl.trigger(Trigger::Fix);
+        ctl.adapter
+            .set_field_read_error(Some(PlatformError::Unavailable));
+        ctl.press(CaughtKey::Undo);
+        assert_eq!(ctl.text(), TEXT);
+        let _ = reply.send(());
+        (ctl.settle)();
+        assert_eq!(ctl.corrector.requests().len(), 1);
+        assert_eq!(ctl.last(), SurfaceState::Idle);
+    });
+}
+
+#[test]
+fn a_kept_undo_beats_a_repeat_read_that_finishes_with_capture() {
+    session(field(TEXT), each_second([first()]), |ctl| {
+        ctl.trigger(Trigger::Fix);
+        let capture = ctl.adapter.pause_next_catch_reply();
+        ctl.next_part();
+        let read = ctl.adapter.pause_next_read();
+        ctl.trigger(Trigger::Fix);
+        assert!(ctl.adapter.press_key(CaughtKey::Undo));
+        capture.send(()).unwrap();
+        read.send(()).unwrap();
+        (ctl.settle)();
+        assert_eq!(ctl.text(), TEXT);
+        assert_eq!(ctl.last(), SurfaceState::Idle);
+        assert_eq!(ctl.adapter.replace_count(), 2);
+    });
+}
+
+#[test]
+fn undo_expires_while_a_repeat_read_is_pending() {
+    session(field(TEXT), each_second([first()]), |ctl| {
+        ctl.trigger(Trigger::Fix);
+        ctl.next_part();
+        let reply = ctl.adapter.pause_next_read();
+        ctl.trigger(Trigger::Fix);
+        ctl.clock.advance(4 * SECOND);
+        (ctl.settle)();
+        assert_eq!(ctl.last(), SurfaceState::Idle);
+        assert!(!ctl.adapter.press_key(CaughtKey::Undo));
+        let _ = reply.send(());
+        (ctl.settle)();
+        assert_eq!(ctl.last(), SurfaceState::Idle);
+        assert_eq!(ctl.corrector.requests().len(), 1);
+    });
+}
+
+#[test]
+fn an_unavailable_repeat_read_preserves_the_guarded_undo() {
+    session(field(TEXT), each_second([first()]), |ctl| {
+        ctl.trigger(Trigger::Fix);
+        ctl.next_part();
+        ctl.adapter
+            .set_field_read_error(Some(PlatformError::Unavailable));
+        ctl.trigger(Trigger::Fix);
+        ctl.adapter.set_field_read_error(None);
+        ctl.press(CaughtKey::Undo);
+        assert_eq!(ctl.text(), TEXT);
+    });
 }
 
 #[test]

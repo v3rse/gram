@@ -639,6 +639,27 @@ impl Settle {
     }
 }
 
+/// A confirmed edit can grow the window beyond READ_CAP. Check exactly the
+/// range we wrote, even if a new snapshot would clip it or start elsewhere.
+pub(crate) async fn written_selection(
+    field: &impl CommitField,
+    expected: &TextSnapshot,
+) -> PlatformResult<Option<Range<usize>>> {
+    let guard = SnapshotGuard {
+        start: expected.start,
+        truncated: expected.truncated,
+        guard: ReplaceGuard::TextOnly,
+        selection: None,
+    };
+    // A confirmed Chromium commit leaves a caret. Any selection is new.
+    // Checking only for its presence avoids reading a prefix for offsets.
+    guard
+        .look(field, &expected.text, SelectionRead::Collapsed)
+        .await?
+        .ok_or(PlatformError::Changed)?;
+    Ok(None)
+}
+
 /// Does `live` (field character offsets) match `expected` (UTF-8 byte offsets clipped to `window`)?
 fn selection_matches(
     live: Option<&Range<usize>>,
@@ -2005,6 +2026,37 @@ mod tests {
                 unconfirmed: true,
             })
         );
+    }
+
+    #[tokio::test]
+    async fn repeated_fix_checks_the_exact_grown_window_without_writing() {
+        let window = format!("{}é", "a".repeat(READ_CAP - 1));
+        let fake = Fake::new(&format!("前{window} tail"), 1);
+        let expected = TextSnapshot {
+            text: window,
+            start: 1,
+            selection: None,
+            caret: None,
+            truncated: true,
+        };
+        assert_eq!(written_selection(&fake, &expected).await, Ok(None));
+        fake.state.lock().unwrap().selection = Some(READ_CAP..READ_CAP + 1);
+        assert_eq!(
+            written_selection(&fake, &expected).await,
+            Err(PlatformError::Changed)
+        );
+        fake.state.lock().unwrap().selection = None;
+        fake.state.lock().unwrap().text = format!("前{}è tail", "a".repeat(READ_CAP - 1));
+        assert_eq!(
+            written_selection(&fake, &expected).await,
+            Err(PlatformError::Changed)
+        );
+        fake.state.lock().unwrap().focused = false;
+        assert_eq!(
+            written_selection(&fake, &expected).await,
+            Err(PlatformError::Changed)
+        );
+        assert!(fake.calls().is_empty());
     }
 
     #[tokio::test]

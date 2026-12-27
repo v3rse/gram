@@ -132,6 +132,20 @@ pub struct TextSnapshot {
     pub truncated: bool,
 }
 
+impl TextSnapshot {
+    /// A write can move the caret. Only trust the selection if the text
+    /// still matches what gram wrote in the same window.
+    pub fn selection_if_unchanged(self, expected: &Self) -> PlatformResult<Option<Range<usize>>> {
+        if self.start != expected.start
+            || self.truncated != expected.truncated
+            || self.text != expected.text
+        {
+            return Err(PlatformError::Changed);
+        }
+        Ok(self.selection.filter(|range| !range.is_empty()))
+    }
+}
+
 /// One guarded batch. Edits are ordered and disjoint, with UTF-8 byte ranges
 /// relative to `expected.text`.
 pub struct GuardedReplace<'a> {
@@ -369,6 +383,16 @@ pub trait PlatformAdapter: Send + Sync {
 
     /// Read only if this field is still focused and can safely be read.
     fn read(&self, field: &FieldId) -> impl Future<Output = PlatformResult<TextSnapshot>> + Send;
+
+    /// Return the selection in the exact window gram wrote, or Changed if
+    /// its text differs. Adapters with capped reads must use the written range.
+    fn written_selection(
+        &self,
+        field: &FieldId,
+        expected: &TextSnapshot,
+    ) -> impl Future<Output = PlatformResult<Option<Range<usize>>>> + Send {
+        async { self.read(field).await?.selection_if_unchanged(expected) }
+    }
     /// Local spelling needs the surrounding text and an unambiguous UTF-8 caret.
     /// Decline a selection, a clipped read or an unknown position.
     fn spelling_context(
@@ -500,6 +524,13 @@ pub trait PlatformAdapter: Send + Sync {
 impl<P: PlatformAdapter> PlatformAdapter for std::sync::Arc<P> {
     fn read(&self, field: &FieldId) -> impl Future<Output = PlatformResult<TextSnapshot>> + Send {
         (**self).read(field)
+    }
+    fn written_selection(
+        &self,
+        field: &FieldId,
+        expected: &TextSnapshot,
+    ) -> impl Future<Output = PlatformResult<Option<Range<usize>>>> + Send {
+        (**self).written_selection(field, expected)
     }
     fn spelling_context(
         &self,

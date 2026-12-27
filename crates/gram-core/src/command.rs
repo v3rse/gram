@@ -2,7 +2,7 @@ use std::{
     collections::HashSet,
     future::poll_fn,
     ops::Range,
-    pin::pin,
+    pin::{Pin, pin},
     sync::Arc,
     task::Poll,
     time::{Duration, Instant},
@@ -10,7 +10,7 @@ use std::{
 
 use futures::{
     FutureExt, Stream, StreamExt,
-    future::BoxFuture,
+    future::{BoxFuture, MaybeDone, maybe_done},
     stream::{self, BoxStream},
 };
 
@@ -193,6 +193,8 @@ pub enum TriggerRoute<'a> {
     JoinFix,
     /// Answer with the applied result without presenting it again.
     RepeatFix(&'a SurfaceState),
+    /// Only the new request failed or was overtaken by a caught key or expiry.
+    CancelFix,
 }
 
 pub struct Core<P, C, T> {
@@ -338,6 +340,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
         let always_on_log = FlowLog::new(log, LogFlow::AlwaysOn, &now);
         let mut commands = pin!(commands);
         let mut active: Option<Flow<'_>> = None;
+        let mut comparing: Option<MaybeDone<BoxFuture<'_, PlatformResult<bool>>>> = None;
         let mut always_on = AlwaysOn::default();
         let mut spelling = SpellingHint::default();
         // Set when the Rewrite shortcut closes Review: until then another press is ignored.
@@ -358,8 +361,13 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
 
         while let Some(event) = poll_fn(|cx| {
             if let Some(flow) = &mut active
-                && flow.undo.is_some()
+                && (flow.undo.is_some() || comparing.is_some())
             {
+                // A key can arrive during the read itself. Keep its result until
+                // capture, caught keys and the original deadline have had a turn.
+                if let Some(compare) = &mut comparing {
+                    let _ = Pin::new(compare).poll(cx);
+                }
                 // Capture may have kept a key before replying. Give that reply and any
                 // caught key a turn before a trigger or focus event can drop the Undo.
                 if let Some(arming) = &mut flow.arming
@@ -373,6 +381,19 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                     && let Poll::Ready(Some(key)) = keys.as_mut().poll_next(cx)
                 {
                     return Poll::Ready(Some(Event::Command(Command::CaughtKey(key))));
+                }
+                if let Some(compare) = &mut comparing {
+                    // Finish routing this caller before taking the next one. A slow
+                    // read must never hold a caught key or extend the Undo window.
+                    if flow.undo.is_some()
+                        && let Poll::Ready(result) = flow.job.as_mut().poll(cx)
+                    {
+                        return Poll::Ready(Some(Event::Job(result)));
+                    }
+                    return match Pin::new(compare).take_output() {
+                        Some(result) => Poll::Ready(Some(Event::FixCompared(result))),
+                        None => Poll::Pending,
+                    };
                 }
             }
             if let Poll::Ready(command) = commands.as_mut().poll_next(cx) {
@@ -443,22 +464,50 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
         .await
         {
             let now_time = self.clock.now();
-            // A repeat keeps the original check, surface, key capture and deadline.
-            if let Event::Command(Command::Trigger(trigger)) = event {
-                if trigger == Trigger::Fix
-                    && let Some(flow) = &mut active
-                    && flow
-                        .repeats_fix(&self.platform, &self.config, now_time)
-                        .await
+            let expired = active.as_ref().is_some_and(|flow| {
+                flow.undo
+                    .as_ref()
+                    .is_some_and(|(_, deadline)| now_time >= *deadline)
+            });
+            if comparing.is_some() && (expired || !matches!(event, Event::Armed { .. })) {
+                comparing = None;
+                if !matches!(event, Event::FixCompared(_)) {
+                    route(TriggerRoute::CancelFix);
+                }
+            }
+            let event = match event {
+                Event::Command(Command::Trigger(Trigger::Fix))
+                    if let Some(flow) = &mut active
+                        && flow.trigger == Trigger::Fix
+                        && !flow.lingering
+                        && !flow.closing
+                        && !expired =>
                 {
-                    route(match &flow.shown {
-                        Some(state @ SurfaceState::Applied { .. }) => {
-                            TriggerRoute::RepeatFix(state)
-                        }
-                        _ => TriggerRoute::JoinFix,
-                    });
+                    if let Some(field) = flow.field.clone() {
+                        comparing = Some(maybe_done(
+                            compare_fix(
+                                &self.platform,
+                                self.config.clone(),
+                                field,
+                                flow.fix_snapshot(),
+                            )
+                            .boxed(),
+                        ));
+                    } else {
+                        // The first lookup may already describe a stale field. Neither
+                        // request has started a check, so prepare their target afresh.
+                        flow.job =
+                            prepare_field(&self.platform, self.config.clone(), flow.log).boxed();
+                        route(TriggerRoute::JoinFix);
+                    }
                     continue;
                 }
+                Event::FixCompared(Ok(false) | Err(PlatformError::Changed)) => {
+                    Event::Command(Command::Trigger(Trigger::Fix))
+                }
+                other => other,
+            };
+            if matches!(event, Event::Command(Command::Trigger(_))) {
                 route(TriggerRoute::New);
             }
             // The lease is the card's life. A command that arrives at or after its deadline
@@ -1184,6 +1233,18 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                         emit(moved);
                     }
                 }
+                Event::FixCompared(result) => {
+                    let flow = active
+                        .as_ref()
+                        .expect("only an active Fix compares its input");
+                    route(match &flow.shown {
+                        _ if result.is_err() || expired => TriggerRoute::CancelFix,
+                        Some(state @ SurfaceState::Applied { .. }) => {
+                            TriggerRoute::RepeatFix(state)
+                        }
+                        _ => TriggerRoute::JoinFix,
+                    });
+                }
                 Event::Part(part) => {
                     take_part(
                         &mut active,
@@ -1596,49 +1657,39 @@ struct Flow<'a> {
     closing: bool,
 }
 
+/// A trigger can beat a focus or text notification. Only an observed change
+/// supersedes the active Fix. A failed read leaves its guarded Undo alone.
+async fn compare_fix(
+    platform: &impl PlatformAdapter,
+    config: Config,
+    field: FieldId,
+    snapshot: Option<(TextSnapshot, bool)>,
+) -> PlatformResult<bool> {
+    match focused_field(platform, &config).await {
+        Ok(Focused::Field(id)) if id == field => {}
+        Err(SurfaceError::Platform(error)) => return Err(error),
+        _ => return Ok(false),
+    }
+    let Some((expected, written)) = snapshot else {
+        // Both requests still await their first read.
+        return Ok(true);
+    };
+    if written {
+        return Ok(platform.written_selection(&field, &expected).await? == expected.selection);
+    }
+    Ok(platform.read(&field).await? == expected)
+}
+
 impl Flow<'_> {
-    /// The command can beat a focus or text notification. Check the actual
-    /// field, including gram's own writes, before keeping this run.
-    async fn repeats_fix(
-        &mut self,
-        platform: &impl PlatformAdapter,
-        config: &Config,
-        now: Instant,
-    ) -> bool {
-        if self.trigger != Trigger::Fix || self.lingering || self.closing {
-            return false;
-        }
-        let Some(field) = &self.field else {
-            // Both requests are waiting for the initial focus lookup.
-            return true;
-        };
-        if self
-            .undo
-            .as_ref()
-            .is_some_and(|(_, deadline)| now >= *deadline)
-            || !still_focused(platform, config, field).await
-        {
-            return false;
-        }
+    fn fix_snapshot(&self) -> Option<(TextSnapshot, bool)> {
         let (expected, written) = if let Some((undo, _)) = &self.undo {
             (&undo.expected, true)
         } else if let Some(Run::Fix(fix)) = self.check.as_ref().map(|check| &check.run) {
             fix.snapshot()
         } else {
-            // The first read has yet to supply the input for either request.
-            return true;
+            return None;
         };
-        let Ok(current) = platform.read(field).await else {
-            return false;
-        };
-        if !written {
-            return current == *expected;
-        }
-        // A write can move the caret and clear or resize the original selection.
-        current.text == expected.text
-            && current.start == expected.start
-            && current.truncated == expected.truncated
-            && (current.selection.is_none() || current.selection == expected.selection)
+        Some((expected.clone(), written))
     }
 
     fn rewrite_button_field(
@@ -1669,6 +1720,7 @@ struct Arming<'a> {
 
 enum Event {
     Command(Command),
+    FixCompared(PlatformResult<bool>),
     Checked(update::CheckResult),
     AlwaysOn(AlwaysOnEvent),
     Spelling(SurfaceState),
@@ -2177,7 +2229,7 @@ async fn take_part<'a>(
     };
     let checked = match &mut check.run {
         // Once the adapter starts a write, it commits or recovers before the next command.
-        Run::Fix(fix) => match fix.write(platform, flow.log, corrections).await {
+        Run::Fix(fix) => match fix.write(platform, config, flow.log, corrections).await {
             Ok(()) => Ok(fix.interrupted),
             Err(SurfaceError::Correction(error)) => Err(error),
             // The field changed, or left. Nothing more is written.
@@ -2955,15 +3007,26 @@ mod tests {
             let diagnostic = DiagnosticLog::default();
             let log = FlowLog::new(&diagnostic, flow, &Instant::now);
             let mut run = FixRun::new(field, snapshot, passage);
-            run.write(&platform, log, parts.next().await.unwrap().unwrap())
-                .await
-                .unwrap();
+            run.write(
+                &platform,
+                &Config::default(),
+                log,
+                parts.next().await.unwrap().unwrap(),
+            )
+            .await
+            .unwrap();
             assert_eq!(
                 platform.field_text().as_deref(),
                 Some("Renée dit élan beside `teh` and a message.")
             );
             let (changes, undo) = run.finish().unwrap();
             assert_eq!(changes.len(), 2);
+            assert_eq!(
+                platform
+                    .written_selection(&undo.field, &undo.expected)
+                    .await,
+                Ok(None)
+            );
             assert!(undo.apply(&platform, log).await.unwrap().is_none());
             assert_eq!(platform.field_text().as_deref(), Some(original.as_str()));
         });
