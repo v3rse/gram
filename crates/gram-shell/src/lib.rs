@@ -11,6 +11,9 @@ pub use settings::{
     SettingsInfo, SettingsSave, SetupAction, ShownChange, THIRD_PARTY_LICENSES,
 };
 
+/// The Mac host and Help renderer must agree on the step with the in-window sample.
+pub const MAC_TRY_IT: &str = "mac-try-it";
+
 /// Replace what an open or future Settings window is showing.
 pub fn publish_settings(info: SettingsInfo) {
     settings::publish(info);
@@ -81,7 +84,7 @@ fn host_poll(_: &mut (), _: f64, _: &mut Tx) -> bool {
                 None => {
                     let app = App::new(settings::spec(first_run))
                         .float_on_open()
-                        .on_focus(settings::Model::writing_window_focus)
+                        .on_focus(settings::Model::window_focus)
                         .on_close(|_, _| {
                             SETTINGS.with(|window| window.borrow_mut().take());
                             set_settings_open(false);
@@ -186,7 +189,7 @@ pub struct Shell {
 /// What the Settings window decided about one offered Fix shortcut.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PracticeFixAnswer {
-    /// The Writing practice field took the press and shows this outcome.
+    /// A local practice field took the press and shows this outcome.
     Taken(bool, String),
     /// The practice field did not have the focus. Run the desktop Fix now.
     Forward,
@@ -197,7 +200,7 @@ pub enum PracticeFixAnswer {
 
 /// Hands the configured Fix shortcut to the open Settings window, from any thread.
 ///
-/// The window answers only from its own poll, and only when its Writing practice field
+/// The window answers only from its own poll, and only when a local practice field
 /// has the focus: the correction stays inside the window, on the local practice callback,
 /// and nothing reaches desktop text capture, a Provider, or a log. With no Settings
 /// window open, or another field focused, the caller runs the desktop Fix instead. A

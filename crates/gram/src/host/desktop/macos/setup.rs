@@ -5,7 +5,7 @@ use futures::{
     channel::{mpsc, oneshot},
 };
 use gram_core::{
-    PlatformAdapter, SetupGuide, SetupMode, SetupReport, StepReport, Trigger, compose, run_setup,
+    PlatformAdapter, SetupGuide, SetupMode, SetupReport, StepReport, compose, run_setup,
     setup::StepState,
 };
 use gram_shell::{SettingsInfo, SetupAction, Shell};
@@ -72,20 +72,18 @@ impl SetupPage {
                     }
                     report.steps.push(assets_step(assets_available()));
                     let [fix, _, _] = platform.registered_shortcuts();
-                    if report.ok() {
-                        report.steps.push(step(
-                            "mac-try-it",
-                            "Try a Fix",
-                            match fix {
-                                Some(key) => StepState::Ready {
-                                    warning: Some(format!("Open TextEdit, type “Keep teh dog runing today.”, then press {key}.")),
-                                },
-                                None => StepState::Manual {
-                                    guidance: format!("The {} shortcut could not be registered. Free the shortcut in macOS or change it in Settings → General, then reopen gram.", Trigger::Fix.name()),
-                                },
-                            },
-                        ));
-                    }
+                    // In-window Practice needs neither Accessibility nor grammar assets.
+                    report.steps.push(step(
+                        gram_shell::MAC_TRY_IT,
+                        "Try a Fix",
+                        if fix.is_some() {
+                            StepState::Ready { warning: None }
+                        } else {
+                            StepState::Manual {
+                                guidance: "Free the Fix shortcut in macOS or change it in Settings → General, then reopen gram.".into(),
+                            }
+                        },
+                    ));
                     let mut info = view.lock().unwrap();
                     let next = compose(&SetupGuide::new(true), &report, Ok(Vec::new()));
                     if info.setup != next {

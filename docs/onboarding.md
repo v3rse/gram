@@ -298,15 +298,19 @@ to test the bundled model. Rewrite needs a separate download.
 
 CI starts the signed dev executable with no arguments in an isolated home and checks that the daemon accepts a Setup request. The CLI smoke tests check doctor output and a declined report. The reset tests check path boundaries and retry behavior. The Keychain test clears an isolated test service when the runner has an unlocked login keychain.
 
-On a fresh macOS account, open the signed bundle in Finder before granting Accessibility. In **Practice**, fix the sentence offline and undo it with Cmd+Z. Continue to **Set up gram**. Use **Back** to make sure that Practice keeps its text and focus. Continue again. Make sure that System Settings opens only when you activate **Open Accessibility Settings**.
+On a fresh macOS account, open the signed bundle in Finder before granting Accessibility. Stay offline. In **Practice**, add a word to the sample. Press the Fix shortcut shown while the field has focus. Make sure that the count and changes match the correction. Press Cmd+Z and check that your added word remains.
 
-Leave access off in System Settings and return to gram. Make sure that the card still shows **Access off** and gives you a way to try again. Use **Skip** to reach Help & Troubleshooting. Quit and reopen the app. Make sure that it opens Help & Troubleshooting and that **Run setup** reopens Welcome.
+Continue to **Set up gram**. Use **Back** to make sure that Practice keeps its text and focus. Continue again. Make sure that System Settings opens only when you activate **Open Accessibility Settings**.
+
+Leave access off in System Settings and return to gram. Make sure that the card still shows **Access off** and gives you a way to try again. Use **Skip** to reach Help & Troubleshooting. In **Try a Fix**, use **Fix** and **Undo**. Try Return on a correct sentence and check for **Nothing to fix**. Repeat without grammar assets or a registered shortcut. The sample must still work. Quit and reopen the app. Make sure that it opens Help & Troubleshooting and that **Run setup** reopens Welcome.
 
 Return to **Set up gram** and turn on gram in System Settings. Return to the window to make sure that the card updates to **Ready**. If macOS requires a restart, reopen gram from Finder and check the new status in Help & Troubleshooting.
 
 Continue to the assistance choice. Make sure that choosing **Quiet hints** shows **2 to fix** beside the sample sentence. Use **Back** and **Continue** to make sure that the choice stays selected. Use **Skip** and make sure that **Writing** still shows the saved setting.
 
-Run setup again and choose **Continue** on **How much help**. Compare the final Fix shortcut and its registration status with **General → Shortcuts**. Repeat with a valid custom chord saved before launch. Use **Done** to return to Help & Troubleshooting.
+Run setup again and choose **Continue** on **How much help**. Compare the final Fix shortcut and its registration status with **General → Shortcuts**. Repeat with a valid custom chord saved before launch. Use that shortcut in both Practice and Help. Switch to TextEdit and make sure that the shortcut no longer changes the sample.
+
+On the last sheet, check the optional local Rewrite offer and size. Choose **Done** while offline. Make sure that no download starts. In Help, choose **Download model** while offline and check the retry action. With a network connection, retry and cancel. Run setup again. Start the download on the last sheet and choose **Done** while it runs. Check progress in Help and Advanced. Reopen setup after installation and make sure that it shows **Installed** without another download button.
 
 Repeat the first launch with a clean account and a running background daemon. Opening ordinary Settings leaves Welcome pending until the first Setup request.
 

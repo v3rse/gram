@@ -85,24 +85,25 @@ pub(super) fn is_undo_shortcut(event: &KeyEvent) -> bool {
 }
 
 pub(super) fn handle_practice_key(model: &mut Model, event: &KeyEvent, tx: &mut Tx) -> bool {
-    if model.onboarding.step() == OnboardingStep::Practice
+    if model.shows_practice()
         && is_undo_shortcut(event)
         && matches!(
             model.onboarding.practice().phase,
             PracticePhase::Fixed { .. }
         )
     {
-        return model.undo_practice(tx);
+        model.undo_practice(tx);
+        return true;
     }
     false
 }
 
-pub(super) fn page(model: &Model, p: Palette, high_contrast: bool, reduced_motion: bool) -> El {
+pub(super) fn page(model: &Model, p: Palette, reduced_motion: bool) -> El {
     let sheet = match model.onboarding.step() {
         OnboardingStep::Welcome => welcome_sheet(model, p, reduced_motion),
-        OnboardingStep::Practice => practice_sheet(model, p, high_contrast, reduced_motion),
+        OnboardingStep::Practice => practice_sheet(model, p, reduced_motion),
         OnboardingStep::Setup => accessibility_sheet(model, p, reduced_motion),
-        OnboardingStep::Assistance => assistance_sheet(model, p, high_contrast, reduced_motion),
+        OnboardingStep::Assistance => assistance_sheet(model, p, p.high_contrast, reduced_motion),
         OnboardingStep::Shortcut => shortcut_sheet(model, p, reduced_motion),
     };
 
@@ -300,13 +301,17 @@ fn shortcut_sheet(model: &Model, p: Palette, reduced_motion: bool) -> El {
     let body = col()
         .w_full()
         .gap(12.0)
-        .child(text("One shortcut to remember.").font(UI).color(p.muted))
+        .children(
+            (!model.guided_accessibility_setup)
+                .then(|| text("One shortcut to remember.").font(UI).color(p.muted)),
+        )
         .child(card)
         .child(
             text(format!("Assistance: {assistance}"))
                 .font(DESCRIPTION)
                 .color(p.muted),
-        );
+        )
+        .children(super::rewrite::setup_offer(model, p));
     frame(
         model,
         p,
@@ -423,10 +428,7 @@ fn welcome_sheet(model: &Model, p: Palette, reduced_motion: bool) -> El {
     frame(model, p, header, body)
 }
 
-fn practice_sheet(model: &Model, p: Palette, high_contrast: bool, reduced_motion: bool) -> El {
-    let enter = crate::platform::ENTER_KEY_HINT;
-    let undo = crate::platform::UNDO_KEY_HINT;
-
+fn practice_sheet(model: &Model, p: Palette, reduced_motion: bool) -> El {
     let header = row()
         .items_center()
         .justify_between()
@@ -450,6 +452,38 @@ fn practice_sheet(model: &Model, p: Palette, high_contrast: bool, reduced_motion
                 ),
         )
         .child(step_position_label(model, p));
+
+    frame(
+        model,
+        p,
+        header,
+        practice_controls(model, p, reduced_motion),
+    )
+}
+
+/// Practice and the Mac Help card use one editor, correction result and guarded Undo.
+pub(super) fn practice_controls(model: &Model, p: Palette, reduced_motion: bool) -> El {
+    let enter = crate::platform::ENTER_KEY_HINT;
+    let undo = crate::platform::UNDO_KEY_HINT;
+    let hint = if model.guided_accessibility_setup {
+        let live = model
+            .info
+            .keys
+            .iter()
+            .find(|key| key.trigger == Trigger::Fix && !key.unreadable)
+            .and_then(|key| key.label.as_deref());
+        match live {
+            Some(label) => format!(
+                "Choose Fix or press {} or {enter} in the sample. Choose Undo or press {undo} to restore your text.",
+                crate::platform::format_key_hint(label)
+            ),
+            None => format!(
+                "The Fix shortcut is unavailable. Edit the sample, then choose Fix or press {enter}. Undo with {undo}."
+            ),
+        }
+    } else {
+        format!("Click the orb or press {enter} to fix the typos below, then press Undo or {undo}.")
+    };
 
     let phase = &model.onboarding.practice().phase;
     let is_fixed = matches!(phase, PracticePhase::Fixed { .. });
@@ -500,33 +534,23 @@ fn practice_sheet(model: &Model, p: Palette, high_contrast: bool, reduced_motion
             |model, tx| model.fix_practice(tx),
         ));
 
-    let deck = practice_deck(model, phase, p, high_contrast, reduced_motion);
+    let deck = practice_deck(model, phase, p, reduced_motion);
 
-    let body = col()
+    col()
         .w_full()
         .gap(14.0)
         .child(
-            text(format!(
-                "Click the orb or press {enter} to fix the typos below, then press Undo or {undo}."
-            ))
-            .key("onboarding-copy")
-            .font(UI)
-            .color(p.muted)
-            .wrap(),
+            text(hint)
+                .key("onboarding-copy")
+                .font(UI)
+                .color(p.muted)
+                .wrap(),
         )
         .child(field_row)
-        .child(deck);
-
-    frame(model, p, header, body)
+        .child(deck)
 }
 
-fn practice_deck(
-    model: &Model,
-    phase: &PracticePhase,
-    p: Palette,
-    high_contrast: bool,
-    reduced_motion: bool,
-) -> El {
+fn practice_deck(model: &Model, phase: &PracticePhase, p: Palette, reduced_motion: bool) -> El {
     let deck = col().key("practice-deck").w_full();
     let effective = if !matches!(phase, PracticePhase::Ready | PracticePhase::Fixed { .. })
         && model.practice.text != model.onboarding.practice().text
@@ -562,12 +586,22 @@ fn practice_deck(
                     )),
             )
         }
-        PracticePhase::Fixed { changes, .. } => deck.child(fixed_popup_card(
-            changes,
-            phase.status_label().unwrap_or_default(),
-            high_contrast,
-            reduced_motion,
-        )),
+        PracticePhase::Fixed { changes, undo } => {
+            let (changes, status) = if undo.applies_to(&model.practice.text) {
+                (changes.as_slice(), phase.status_label().unwrap_or_default())
+            } else {
+                (
+                    &[][..],
+                    "Text changed. Click the orb to check again.".into(),
+                )
+            };
+            deck.child(fixed_popup_card(
+                changes,
+                status,
+                p.high_contrast,
+                reduced_motion,
+            ))
+        }
         PracticePhase::Undone
         | PracticePhase::UndoSkipped
         | PracticePhase::NothingToFix
