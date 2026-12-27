@@ -310,7 +310,7 @@ fn dropping_a_pending_fix_keeps_the_original_field_text() {
 }
 
 #[test]
-fn a_new_trigger_cancels_the_running_job_and_starts_a_new_one() {
+fn repeating_fix_during_a_delayed_check_keeps_the_original_deadline() {
     let adapter = FakePlatformAdapter::new(FakeField::new("teh dog"));
     let clock = FakeClock::default();
     let half_delay = Duration::from_millis(500);
@@ -340,11 +340,12 @@ fn a_new_trigger_cancels_the_running_job_and_starts_a_new_one() {
 
         clock.advance(half_delay);
         assert!(run.as_mut().now_or_never().is_none());
-        assert_eq!(adapter.field_text().as_deref(), Some("teh dog"));
-        assert_eq!(adapter.replace_count(), 0);
-
-        clock.advance(half_delay);
+        // A field without geometry still has a result, but never takes Undo.
+        commands
+            .unbounded_send(Command::Trigger(Trigger::Fix))
+            .unwrap();
         assert!(run.as_mut().now_or_never().is_none());
+        assert!(!adapter.press_key(CaughtKey::Undo));
     }
 
     assert_eq!(adapter.field_text().as_deref(), Some("the dog"));
@@ -352,7 +353,6 @@ fn a_new_trigger_cancels_the_running_job_and_starts_a_new_one() {
     assert!(matches!(
         surfaces.as_slice(),
         [
-            SurfaceState::Busy { placement: None },
             SurfaceState::Busy { placement: None },
             SurfaceState::Applied { .. }
         ]
@@ -506,6 +506,7 @@ fn applied_capsule_is_gone_by_its_deadline_during_a_new_field_lookup() {
         assert!(run.as_mut().now_or_never().is_none());
 
         clock.advance(Duration::from_millis(3999));
+        adapter.set_focused_field(Some(wide_field(100.0, "the dog")));
         let _resume = adapter.pause_next_locate();
         commands
             .unbounded_send(Command::Trigger(Trigger::Fix))

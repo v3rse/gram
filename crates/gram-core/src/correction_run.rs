@@ -152,6 +152,11 @@ impl FixRun {
         self.original.truncated
     }
 
+    /// The expected field and whether a write already changed it.
+    pub(crate) fn snapshot(&self) -> (&TextSnapshot, bool) {
+        (&self.current, !self.edits.is_empty())
+    }
+
     /// Write one part as one guarded replace. If the field no longer holds what gram last saw
     /// or wrote, nothing is written. A Correction error means that the part was unusable.
     pub(crate) async fn write(
@@ -185,7 +190,7 @@ impl FixRun {
             })
             .collect::<Option<_>>()
             .ok_or(SurfaceError::Platform(PlatformError::InvalidRange))?;
-        // gram's own write drops the selection, so after the first only the text is compared.
+        // A write can drop the selection, so after the first only the text is compared.
         let guard = if self.edits.is_empty() {
             ReplaceGuard::Snapshot
         } else {
@@ -217,7 +222,13 @@ impl FixRun {
                 .text
                 .replace_range(edit.range.clone(), &edit.replacement);
         }
-        self.current.selection = None;
+        // Editors that preserve the selection move its end by the total
+        // length change. Every edit lies inside the original passage.
+        if let Some(selection) = &mut self.current.selection
+            && selection.start < selection.end
+        {
+            selection.end = self.current.text.len() - (self.original.text.len() - self.passage.end);
+        }
         edits.truncate(outcome.applied);
         self.edits.append(&mut edits);
         Ok(())

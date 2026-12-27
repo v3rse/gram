@@ -181,8 +181,12 @@ fn a_selection_keeps_its_offsets_through_every_part() {
     session(selected, parts, |ctl| {
         ctl.trigger(Trigger::Fix);
         ctl.next_part();
+        // Some editors restore the selection around the changed passage.
+        ctl.adapter.set_field_selection(Some(13..ctl.text().len()));
+        ctl.trigger(Trigger::Fix);
         ctl.next_part();
         assert_eq!(ctl.text(), "We was late. He doesn't mind. They were tired.");
+        assert_eq!(ctl.corrector.requests().len(), 1);
         assert_eq!(ctl.corrector.requests()[0].text, &TEXT[13..]);
         ctl.press(CaughtKey::Undo);
         assert_eq!(ctl.text(), TEXT);
@@ -233,6 +237,7 @@ fn escape_stops_the_run_and_still_offers_the_undo() {
         |ctl| {
             ctl.trigger(Trigger::Fix);
             ctl.next_part();
+            ctl.trigger(Trigger::Fix);
             ctl.press(CaughtKey::Escape);
             assert_eq!(ctl.label(), "1 fixed · Stopped early");
             assert!(ctl.corrector.requests()[0].cancelled);
@@ -325,18 +330,159 @@ fn a_fix_follows_the_field_and_stops_before_the_next_part_on_silent_focus_loss()
 }
 
 #[test]
-fn a_new_trigger_cancels_the_rest_of_the_run() {
+fn repeats_while_preparing_use_the_first_read_unless_focus_moves() {
+    for switch in [false, true] {
+        session(field(TEXT), each_second([first()]), |ctl| {
+            let resume = ctl.adapter.pause_next_read();
+            ctl.trigger(Trigger::Fix);
+            if switch {
+                ctl.adapter.set_focused_field(Some(field(TYPED)));
+            }
+            ctl.trigger(Trigger::Fix);
+            assert_eq!(ctl.adapter.read_count(), usize::from(switch));
+            let _ = resume.send(());
+            (ctl.settle)();
+            let requests = ctl.corrector.requests();
+            assert_eq!(requests.len(), 1);
+            assert_eq!(requests[0].text, if switch { TYPED } else { TEXT });
+        });
+    }
+}
+
+#[test]
+fn repeating_fix_between_writes_and_after_completion_keeps_one_undo() {
     session(field(TEXT), each_second([first(), second()]), |ctl| {
         ctl.trigger(Trigger::Fix);
         ctl.next_part();
+        assert_eq!(ctl.text(), FIRST_FIXED);
         ctl.trigger(Trigger::Fix);
-        let requests = ctl.corrector.requests();
-        assert!(requests[0].cancelled);
-        assert_eq!(
-            requests[1].text,
-            "We were late. He dont mind. They was tired."
-        );
+        assert_eq!(ctl.corrector.requests().len(), 1);
+        ctl.next_part();
+        assert_eq!(ctl.text(), "We were late. He doesn't mind. They was tired.");
+        assert_eq!(ctl.label(), "2 fixed");
+        let shown = ctl.last();
+        let count = ctl.surfaces.lock().unwrap().len();
+        ctl.trigger(Trigger::Fix);
+        assert_eq!(ctl.last(), shown);
+        assert_eq!(ctl.surfaces.lock().unwrap().len(), count);
+        assert_eq!(ctl.corrector.requests().len(), 1);
+        ctl.press(CaughtKey::Undo);
+        assert_eq!(ctl.text(), TEXT);
+        assert_eq!(ctl.adapter.replace_count(), 3);
+        assert!(!ctl.adapter.press_key(CaughtKey::Undo));
     });
+}
+
+#[test]
+fn repeating_fix_after_a_partial_write_keeps_only_the_applied_undo() {
+    let edits = Ok(vec![
+        Correction::new(3..6, "were"),
+        Correction::new(16..20, "doesn't"),
+    ]);
+    session(field(TEXT), each_second([edits]), |ctl| {
+        ctl.adapter.limit_next_replace(1);
+        ctl.trigger(Trigger::Fix);
+        ctl.next_part();
+        assert_eq!(ctl.text(), FIRST_FIXED);
+        ctl.trigger(Trigger::Fix);
+        assert_eq!(ctl.label(), "1 fixed · Stopped early");
+        assert_eq!(ctl.corrector.requests().len(), 1);
+        ctl.press(CaughtKey::Undo);
+        assert_eq!(ctl.text(), TEXT);
+    });
+}
+
+#[test]
+fn a_fix_queued_during_the_last_write_uses_its_result() {
+    session(field(TEXT), each_second([first()]), |ctl| {
+        let reply = ctl.adapter.pause_next_replace_reply();
+        ctl.trigger(Trigger::Fix);
+        ctl.next_part();
+        assert_eq!(ctl.text(), FIRST_FIXED);
+        ctl.trigger(Trigger::Fix);
+        reply.send(()).unwrap();
+        (ctl.settle)();
+        assert_eq!(ctl.label(), "1 fixed");
+        assert_eq!(ctl.corrector.requests().len(), 1);
+        ctl.press(CaughtKey::Undo);
+        assert_eq!(ctl.text(), TEXT);
+    });
+}
+
+#[test]
+fn a_new_selection_starts_a_fix_of_that_passage() {
+    session(field(TEXT), each_second([first(), second()]), |ctl| {
+        ctl.trigger(Trigger::Fix);
+        ctl.adapter.set_field_selection(Some(13..TEXT.len()));
+        ctl.trigger(Trigger::Fix);
+        assert_eq!(ctl.corrector.requests()[1].text, &TEXT[13..]);
+    });
+}
+
+#[test]
+fn repeating_fix_cannot_read_a_password_or_blocklisted_field() {
+    for password in [true, false] {
+        session(field(TEXT), each_second([first()]), |ctl| {
+            ctl.trigger(Trigger::Fix);
+            let mut other = field(TEXT);
+            if password {
+                other.is_password = true;
+            } else {
+                other.app.id = "keepassxc".into();
+            }
+            ctl.adapter.set_focused_field(Some(other));
+            ctl.trigger(Trigger::Fix);
+            ctl.next_part();
+            assert_eq!(ctl.adapter.read_count(), 1);
+            assert_eq!(ctl.adapter.replace_count(), 0);
+            assert!(ctl.corrector.requests()[0].cancelled);
+        });
+    }
+}
+
+#[test]
+fn repeating_fix_does_not_extend_undo_or_suppress_a_fix_at_expiry() {
+    session(field(TEXT), each_second([first()]), |ctl| {
+        ctl.trigger(Trigger::Fix);
+        ctl.next_part();
+        ctl.clock.advance(3 * SECOND);
+        ctl.trigger(Trigger::Fix);
+        assert_eq!(ctl.corrector.requests().len(), 1);
+        // The trigger reaches the loop before it polls the timer.
+        ctl.clock.advance(SECOND);
+        ctl.trigger(Trigger::Fix);
+        assert_eq!(ctl.corrector.requests().len(), 2);
+        assert!(!ctl.adapter.press_key(CaughtKey::Undo));
+    });
+}
+
+#[test]
+fn typing_or_switching_fields_starts_a_fresh_fix_even_before_the_watch_event() {
+    for completed in [false, true] {
+        for switch in [false, true] {
+            session(field(TEXT), each_second([first(), second()]), |ctl| {
+                ctl.trigger(Trigger::Fix);
+                ctl.next_part();
+                if completed {
+                    ctl.next_part();
+                }
+                let input = if switch {
+                    let same = ctl.text();
+                    ctl.adapter.set_focused_field(Some(field(&same)));
+                    same
+                } else {
+                    ctl.adapter.set_field_text(TYPED);
+                    TYPED.to_owned()
+                };
+                ctl.trigger(Trigger::Fix);
+                let requests = ctl.corrector.requests();
+                assert_eq!(requests.len(), 2);
+                assert_eq!(requests[0].cancelled, !completed);
+                assert_eq!(requests[1].text, input);
+                assert!(!ctl.adapter.press_key(CaughtKey::Undo));
+            });
+        }
+    }
 }
 
 #[test]

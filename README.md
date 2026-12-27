@@ -18,6 +18,10 @@ The v0.2.0 tester build runs Fix, Review, Quiet hints and Rewrite on your comput
 - **Tray / menu bar icon** — Shows whether gram is active, muted or needs setup. Its menu opens Settings, turns **Quiet hints** on or off, mutes or unmutes sounds, and quits gram.
 - **Privacy by default** — Gram skips password fields and apps on your **Blocklist**. Corrections preserve names, numbers, URLs, emails, recognized paths and shell literals, code, Markdown marks, embedded-object placeholders (`U+FFFC`), and words in your **Dictionary**. Gram disables ONNX Runtime telemetry at startup.
 
+If you press Fix again while gram checks the same text, the check continues.
+During the four-second Undo window, another press keeps the result and the original deadline.
+One Undo restores all the changes. If you type or switch fields, Fix starts a new check.
+
 On Linux, gram refuses the first correction write if the editor's text, focus,
 selection, or caret changed while it prepared the correction. When Fix changes
 words on both sides of the caret, gram asks the editor to keep the caret in

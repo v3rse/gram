@@ -591,7 +591,7 @@ Before releasing, a person runs the manual steps on a live Omarchy desktop. Agen
 
 ## 6. Key Gotchas & Invariants
 
-- **Slow Fix replies:** `gram trigger fix` waits for the final write, even when the first Correction appears immediately. Allow up to 35 seconds for the reply on Linux and macOS. Other commands keep their five-second reply timeout.
+- **Slow Fix replies:** `gram trigger fix` waits for the final write, even when the first Correction appears immediately. Repeated requests for the same text in the same field share one result through the Undo window. The private `check-flow-guards.sh` fixture tests both cases. Allow up to 35 seconds for the reply on Linux and macOS. Other commands keep their five-second reply timeout.
 
 - **ONNX Runtime telemetry:** `.cargo/config.toml` sets `ORT_DISABLE_TELEMETRY=1`, and `crates/gram/src/bin/gram/main.rs` sets it at process entry before spawning threads. `gram` refuses to load ONNX Runtime without it.
 - **Rune patches in root `Cargo.toml`:** `gram-shell` depends on a pinned revision of `anomalyco/rune`. The `[patch.crates-io]` table in the workspace `Cargo.toml` must stay aligned with that pinned revision.

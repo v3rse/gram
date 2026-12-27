@@ -7,7 +7,7 @@
 # at-spi2-core, dbus, gdbus, jq, rg and cc.
 # The script takes the shared desktop lock itself; don't wrap it in flock.
 # It runs a private session that cannot reach yours, so nothing opens on your desktop.
-# Checks the rendered notices, repeat Fix cancellation, and typing during a slow Fix.
+# Checks the rendered notices, repeated Fix requests, and typing during a slow Fix.
 # GRAM_CHECK_SHOT can save a PNG of the "Text changed" capsule.
 set -euo pipefail
 source "$(dirname "$(realpath -- "${BASH_SOURCE[0]}")")/lib/private-session.sh"
@@ -211,19 +211,23 @@ wait_for_window "$fixture_pid"
 first_fix=$!
 wait_for_snapshot 1
 trigger "$fixture_pid" || fail 'The second Fix request did not run.'
-if wait "$first_fix" || [[ $(<"$scratch/first-reply") != 'Fix cancelled' ]]; then
-    fail 'The first Fix request did not resolve as cancelled.'
+if ! wait "$first_fix" || [[ $(<"$scratch/first-reply") != '1 fixed' ]]; then
+    fail 'The first Fix request lost its result.'
 fi
 qa_assert_no_field_text -e 'quick fox' "$scratch/first-reply"
-[[ $(<"$scratch/reply") == '1 fixed' ]] || fail 'The second Fix did not apply the correction.'
-printf '%s\n' 'A second Fix cancels the first request and applies the correction.'
+[[ $(<"$scratch/reply") == '1 fixed' ]] || fail 'The second Fix did not share the result.'
+trigger "$fixture_pid" || fail 'Fix during the Undo window failed.'
+[[ $(<"$scratch/reply") == '1 fixed' ]] || fail 'Fix during the Undo window lost the result.'
+[[ $(rg -c -F 'gram test: Fix snapshot ready' "$scratch/gram.log") == 1 ]] ||
+    fail 'A repeated Fix started another check.'
+printf '%s\n' 'Repeated Fix requests share one check and one result.'
 
 launch slow "$scratch/new-text-kept"
 wait_for_window "$fixture_pid"
 address=$(ps_hyprctl -j activewindow | jq -er --argjson pid "$fixture_pid" 'select(.pid == $pid) | .address')
 "$gram" trigger fix >"$scratch/reply" 2>&1 &
 slow_fix=$!
-wait_for_snapshot 3
+wait_for_snapshot 2
 ps_hyprctl dispatch "hl.dsp.focus({ window = \"address:$address\" })" >/dev/null
 wait_for_window "$fixture_pid"
 # A fresh virtual keyboard can lose its first key. Start with a Shift tap.

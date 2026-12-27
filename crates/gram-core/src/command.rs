@@ -185,6 +185,16 @@ pub enum Command {
     ShowUpdateNotice,
 }
 
+/// How a trigger affects callers waiting for a Fix reply.
+pub enum TriggerRoute<'a> {
+    /// Supersede any previous request, including when a trigger answers Review.
+    New,
+    /// Wait for the same check.
+    JoinFix,
+    /// Answer with the applied result without presenting it again.
+    RepeatFix(&'a SurfaceState),
+}
+
 pub struct Core<P, C, T> {
     platform: P,
     corrector: C,
@@ -306,11 +316,21 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
         self.sounds.set_silencer(silencer);
     }
 
-    /// Run until the command stream closes. A new trigger cancels preparation,
-    /// but a started write finishes before the loop takes another command.
+    /// Run until the command stream closes. A started write finishes before
+    /// the loop takes another command.
     pub async fn run(
         &mut self,
         commands: impl Stream<Item = Command> + Send,
+        emit: impl FnMut(SurfaceState) + Send,
+    ) {
+        self.run_with_routes(commands, |_| {}, emit).await;
+    }
+
+    /// Tell the host how to route replies before a trigger can change the surface.
+    pub async fn run_with_routes(
+        &mut self,
+        commands: impl Stream<Item = Command> + Send,
+        mut route: impl FnMut(TriggerRoute<'_>) + Send,
         mut emit: impl FnMut(SurfaceState) + Send,
     ) {
         let log = &self.log;
@@ -422,12 +442,30 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
         })
         .await
         {
+            let now_time = self.clock.now();
+            // A repeat keeps the original check, surface, key capture and deadline.
+            if let Event::Command(Command::Trigger(trigger)) = event {
+                if trigger == Trigger::Fix
+                    && let Some(flow) = &mut active
+                    && flow
+                        .repeats_fix(&self.platform, &self.config, now_time)
+                        .await
+                {
+                    route(match &flow.shown {
+                        Some(state @ SurfaceState::Applied { .. }) => {
+                            TriggerRoute::RepeatFix(state)
+                        }
+                        _ => TriggerRoute::JoinFix,
+                    });
+                    continue;
+                }
+                route(TriggerRoute::New);
+            }
             // The lease is the card's life. A command that arrives at or after its deadline
             // comes after the timer, whatever order the two became ready in. Where gram cannot
             // catch keys, the trigger keys answer or close the card, so check that the card's
             // field still has focus: a trigger can be ready before the focus event is.
             let restarts = matches!(event, Event::Command(Command::Trigger(_)));
-            let now_time = self.clock.now();
             let lease_over = matches!(event, Event::Command(_))
                 && active.as_ref().is_some_and(|flow| {
                     (flow.review.is_some() && flow.lease.is_some_and(|lease| now_time >= lease))
@@ -1253,6 +1291,9 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                     let flow = active.as_mut().expect("only active flows run jobs");
                     match result {
                         Ok(JobResult::FieldFound(field)) => {
+                            if flow.trigger == Trigger::Fix {
+                                flow.field = Some(field.clone());
+                            }
                             flow.job = locate_field(&self.platform, field, flow.trigger).boxed();
                         }
                         Ok(JobResult::FieldLocated {
@@ -1379,7 +1420,6 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                                     follow(&self.platform, &self.clock, field.clone()).boxed(),
                                 );
                             }
-                            flow.field = Some(field.clone());
                             let state = SurfaceState::Busy { placement };
                             flow.shown = Some(state.clone());
                             emit(state);
@@ -1528,7 +1568,7 @@ struct Flow<'a> {
     /// The check of a Fix or Review, until its last part arrived.
     check: Option<Check<'a>>,
     review: Option<ReviewSession>,
-    /// The field a Review prepares for, once located.
+    /// The field the flow targets, once known.
     field: Option<FieldId>,
     /// When the Review card and its keys expire.
     lease: Option<Instant>,
@@ -1557,6 +1597,50 @@ struct Flow<'a> {
 }
 
 impl Flow<'_> {
+    /// The command can beat a focus or text notification. Check the actual
+    /// field, including gram's own writes, before keeping this run.
+    async fn repeats_fix(
+        &mut self,
+        platform: &impl PlatformAdapter,
+        config: &Config,
+        now: Instant,
+    ) -> bool {
+        if self.trigger != Trigger::Fix || self.lingering || self.closing {
+            return false;
+        }
+        let Some(field) = &self.field else {
+            // Both requests are waiting for the initial focus lookup.
+            return true;
+        };
+        if self
+            .undo
+            .as_ref()
+            .is_some_and(|(_, deadline)| now >= *deadline)
+            || !still_focused(platform, config, field).await
+        {
+            return false;
+        }
+        let (expected, written) = if let Some((undo, _)) = &self.undo {
+            (&undo.expected, true)
+        } else if let Some(Run::Fix(fix)) = self.check.as_ref().map(|check| &check.run) {
+            fix.snapshot()
+        } else {
+            // The first read has yet to supply the input for either request.
+            return true;
+        };
+        let Ok(current) = platform.read(field).await else {
+            return false;
+        };
+        if !written {
+            return current == *expected;
+        }
+        // A write can move the caret and clear or resize the original selection.
+        current.text == expected.text
+            && current.start == expected.start
+            && current.truncated == expected.truncated
+            && (current.selection.is_none() || current.selection == expected.selection)
+    }
+
     fn rewrite_button_field(
         &self,
         frame: SurfaceFrame,
@@ -2627,9 +2711,12 @@ fn start_undo<'a>(
 ) {
     let deadline = shown_at + UNDO_WINDOW;
     flow.keys = None;
-    flow.undo = flow.placement.map(|_| (undo, deadline));
+    // Keep the result for repeat requests even in a field with no visible cue.
+    flow.undo = Some((undo, deadline));
     flow.job = undo_window(clock, deadline).boxed();
-    arm_undo(flow, platform, true);
+    if flow.placement.is_some() {
+        arm_undo(flow, platform, true);
+    }
 }
 
 async fn undo_window(clock: &impl Clock, deadline: Instant) -> Result<JobResult, SurfaceError> {

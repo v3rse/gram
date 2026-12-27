@@ -32,7 +32,7 @@ use gram::{
 };
 use gram_core::{
     Clock, Command, Core, Dictionary, Hotkeys, Notice, PlatformAdapter, SurfaceState, Trigger,
-    UpdateReport,
+    TriggerRoute, UpdateReport,
     logline::{DiagnosticLog, EventCode, Field, Kind, Level, Outcome, Step},
 };
 use gram_shell::{KeyInfo, PracticeFixAnswer, SettingsInfo, SettingsSave};
@@ -58,6 +58,37 @@ mod sentence_cache;
 use correctors::{RoutedCorrector, SharedCorrector};
 
 type FixReply = oneshot::Sender<(bool, String)>;
+
+/// The core decides whether the next trigger replaces or joins the active Fix.
+#[derive(Default)]
+struct FixReplies {
+    incoming: Option<FixReply>,
+    waiting: Vec<FixReply>,
+}
+
+impl FixReplies {
+    fn route(&mut self, route: TriggerRoute<'_>) {
+        if matches!(route, TriggerRoute::New) {
+            for reply in self.waiting.drain(..) {
+                let _ = reply.send((false, "Fix cancelled".into()));
+            }
+        }
+        self.waiting.extend(self.incoming.take());
+        if let TriggerRoute::RepeatFix(state) = route {
+            self.answer(state);
+        }
+    }
+
+    fn answer(&mut self, state: &SurfaceState) {
+        if !self.waiting.is_empty()
+            && let Some(outcome) = fix_outcome(state)
+        {
+            for reply in self.waiting.drain(..) {
+                let _ = reply.send(outcome.clone());
+            }
+        }
+    }
+}
 
 /// Offers the configured Fix shortcut to the open Settings window. Blocks briefly while
 /// the window answers. [`PracticeFixAnswer::Drop`] does not run the desktop Fix.
@@ -522,7 +553,7 @@ async fn serve(
     }
     // Keep the command loop alive after replying so the apply flash and undo
     // window can expire on the core's clock.
-    let pending = Mutex::new(None::<FixReply>);
+    let pending = Mutex::new(FixReplies::default());
     // The keys are read again each time, so binds added since the last visit show up.
     let settings_requests = settings_requests.filter_map(|open_setup| {
         let view = view.clone();
@@ -600,7 +631,7 @@ async fn serve(
     );
     // The private desktop fixtures use stderr to assert what the shell drew.
     let trace = env::var_os("GRAM_TRACE_SURFACES").is_some();
-    core.run(commands, |state| {
+    let present = |state: SurfaceState| {
         if trace {
             let label = match &state {
                 SurfaceState::Rewrite {
@@ -620,12 +651,13 @@ async fn serve(
             eprintln!("surface: {label}");
         }
         shell.present(&state);
-        if let Some(outcome) = fix_outcome(&state)
-            && let Some(reply) = pending.lock().unwrap().take()
-        {
-            let _ = reply.send(outcome);
-        }
-    })
+        pending.lock().unwrap().answer(&state);
+    };
+    core.run_with_routes(
+        commands,
+        |route| pending.lock().unwrap().route(route),
+        present,
+    )
     .await;
     shutdown_task.abort();
     tray::stop(tray_task).await;
@@ -653,7 +685,7 @@ fn daemon_commands(
     initial_config: Option<Command>,
     requests: mpsc::UnboundedReceiver<Request>,
     other: impl stream::Stream<Item = Command>,
-    pending: &Mutex<Option<FixReply>>,
+    pending: &Mutex<FixReplies>,
     addon_notice: bool,
 ) -> impl stream::Stream<Item = Command> {
     let triggers = requests.map(move |request| {
@@ -664,9 +696,7 @@ fn daemon_commands(
             Request::Rewrite => (Trigger::Rewrite, None),
             Request::Shortcut(trigger) => (trigger, None),
         };
-        if let Some(previous) = std::mem::replace(&mut *pending.lock().unwrap(), reply) {
-            let _ = previous.send((false, "Fix cancelled".into()));
-        }
+        pending.lock().unwrap().incoming = reply;
         Command::Trigger(trigger)
     });
     // A request can already be waiting when the daemon claims its bus name.
@@ -1062,6 +1092,30 @@ mod tests {
         assert_eq!(shared.get().rewrite.provider, RewriteChoice::OpenAi);
     }
 
+    fn editor_field(text: &str) -> FakeField {
+        let area = ScreenRect {
+            x: 0.0,
+            y: 0.0,
+            width: 900.0,
+            height: 600.0,
+        };
+        let bounds = ScreenRect {
+            x: 150.0,
+            y: 140.0,
+            width: 480.0,
+            height: 24.0,
+        };
+        let mut field = FakeField::new(text);
+        field.geometry = Some(FieldGeometry {
+            bounds: Some(bounds),
+            visible_bounds: Some(bounds),
+            caret: None,
+            window: area,
+            work_area: area,
+        });
+        field
+    }
+
     #[tokio::test]
     async fn a_rewrite_queued_at_startup_cannot_read_or_send_text_from_a_blocked_app() {
         let config_dir = tempfile::tempdir().unwrap();
@@ -1075,27 +1129,8 @@ mod tests {
         );
         assert!(initial_config.is_some(), "expected a startup Blocklist");
 
-        let area = ScreenRect {
-            x: 0.0,
-            y: 0.0,
-            width: 900.0,
-            height: 600.0,
-        };
-        let bounds = ScreenRect {
-            x: 150.0,
-            y: 140.0,
-            width: 480.0,
-            height: 24.0,
-        };
-        let mut field = FakeField::new("A private draft");
+        let mut field = editor_field("A private draft");
         field.app.id = "private-chat".into();
-        field.geometry = Some(FieldGeometry {
-            bounds: Some(bounds),
-            visible_bounds: Some(bounds),
-            caret: None,
-            window: area,
-            work_area: area,
-        });
         let adapter = FakePlatformAdapter::new(field);
         let provider_calls = Arc::new(AtomicUsize::new(0));
         struct CountingRewriter(Arc<AtomicUsize>);
@@ -1122,7 +1157,7 @@ mod tests {
         };
         assert!(service.rewrite().await);
 
-        let pending = Mutex::new(None);
+        let pending = Mutex::new(FixReplies::default());
         let commands =
             daemon_commands(initial_config, requests, stream::pending(), &pending, false);
         let mut surfaces = Vec::new();
@@ -1144,8 +1179,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_second_fix_reaches_the_core_while_the_first_waits_for_a_reply() {
-        let (send, mut requests) = mpsc::unbounded();
+    async fn repeated_fix_commands_and_shortcuts_share_one_result_and_undo() {
+        use gram_core::{CaughtKey, Correction};
+        use std::time::Duration;
+
+        let adapter = FakePlatformAdapter::new(editor_field("teh fox"));
+        let clock = FakeClock::default();
+        let delay = Duration::from_secs(1);
+        let corrector = FakeCorrector::in_parts(
+            clock.clone(),
+            [(delay, Ok(vec![Correction::new(0..3, "the")]))],
+        );
+        let mut core = Core::new(adapter.clone(), corrector.clone(), clock.clone());
+        let (send, requests) = mpsc::unbounded();
         let (settings, _settings_requests) = mpsc::unbounded();
         let service = Gram {
             requests: send,
@@ -1154,22 +1200,54 @@ mod tests {
             config_path: None,
             practice: None,
         };
-        let mut first = pin!(service.fix());
+        let pending = Mutex::new(FixReplies::default());
+        let commands = daemon_commands(None, requests, stream::pending(), &pending, false);
+        let mut run = pin!(core.run_with_routes(
+            commands,
+            |route| pending.lock().unwrap().route(route),
+            |state| pending.lock().unwrap().answer(&state),
+        ));
+        let mut settle = || assert!(run.as_mut().now_or_never().is_none());
+        let start_fix = || {
+            let mut reply = Box::pin(service.fix());
+            assert!(reply.as_mut().now_or_never().is_none());
+            reply
+        };
+        let mut first = start_fix();
+        settle();
+        service
+            .requests
+            .unbounded_send(Request::Shortcut(Trigger::Fix))
+            .unwrap();
+        let second = start_fix();
+        settle();
         assert!(first.as_mut().now_or_never().is_none());
-        let Some(Request::Fix(first_reply)) = requests.next().await else {
-            panic!("expected the first Fix request");
-        };
+        clock.advance(delay);
+        settle();
+        let fixed = Some((true, "1 fixed".into()));
+        assert_eq!(first.now_or_never(), fixed);
+        assert_eq!(second.now_or_never(), fixed);
 
-        let mut second = pin!(service.fix());
-        assert!(second.as_mut().now_or_never().is_none());
-        let Some(Request::Fix(second_reply)) = requests.next().await else {
-            panic!("expected the second Fix request");
-        };
+        let again = start_fix();
+        settle();
+        assert_eq!(again.now_or_never(), fixed);
+        assert_eq!(corrector.requests().len(), 1);
+        assert!(adapter.press_key(CaughtKey::Undo));
+        settle();
+        assert_eq!(adapter.field_text().as_deref(), Some("teh fox"));
+        assert_eq!(adapter.replace_count(), 2);
 
-        first_reply.send((false, "Fix cancelled".into())).unwrap();
-        second_reply.send((true, "1 fixed".into())).unwrap();
-        assert_eq!(first.await, (false, "Fix cancelled".into()));
-        assert_eq!(second.await, (true, "1 fixed".into()));
+        // A new input cancels only the callers waiting on the old text.
+        let old = start_fix();
+        settle();
+        adapter.set_field_text("teh owl");
+        let new = start_fix();
+        settle();
+        assert_eq!(old.now_or_never(), Some((false, "Fix cancelled".into())));
+        clock.advance(delay);
+        settle();
+        assert_eq!(new.now_or_never(), fixed);
+        assert_eq!(adapter.field_text().as_deref(), Some("the owl"));
     }
 
     #[tokio::test]
