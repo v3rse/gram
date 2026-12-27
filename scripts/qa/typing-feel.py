@@ -49,12 +49,6 @@ SENTENCES = (
     'Please send teh report when you recieve it.',
 )
 
-config_path, log_path, state_path = (Path(arg) for arg in sys.argv[1:4])
-# hyprctl must reach the private Hyprland only: refuse to run outside the private session.
-if not os.environ.get('HYPRLAND_INSTANCE_SIGNATURE') or not os.environ.get('XDG_RUNTIME_DIR', '').endswith('/runtime'):
-    sys.exit('FAIL: typing-feel.py runs only inside scripts/lib/private-session.sh.')
-
-
 def title():
     out = subprocess.run(['hyprctl', '-j', 'clients'], capture_output=True, text=True, check=True).stdout
     titles = [c.get('title', '') for c in json.loads(out)]
@@ -70,7 +64,7 @@ def field_state():
     return int(match[1]), [base + int(t) for t in match[3].split(',') if t]
 
 
-def always_on(enabled):
+def always_on(config_path, enabled):
     config_path.write_text(f'[always_on]\nenabled = {"true" if enabled else "false"}\npause_ms = 700\n')
 
 
@@ -78,7 +72,16 @@ def log_lines(path):
     return path.read_text(errors='replace').splitlines() if path.exists() else []
 
 
-def main():
+def main(args):
+    if len(args) != 3:
+        print('Usage: typing-feel.py CONFIG SURFACE_LOG STATE_LOG', file=sys.stderr)
+        return 2
+    config_path, log_path, state_path = map(Path, args)
+    # hyprctl must reach the private Hyprland only.
+    if (not os.environ.get('HYPRLAND_INSTANCE_SIGNATURE')
+            or not os.environ.get('XDG_RUNTIME_DIR', '').endswith('/runtime')):
+        sys.exit('FAIL: typing-feel.py runs only inside scripts/lib/private-session.sh.')
+
     rng = random.Random(126)
     pauses = [rng.choice((0.3, 0.35, 0.45, 0.6, 0.9)) for _ in range(200)]
     expected = 0
@@ -88,7 +91,7 @@ def main():
     checks = {'on': [], 'off': []}
     started = time.monotonic()
     for number, state in enumerate(BLOCKS, start=1):
-        always_on(state == 'on')
+        always_on(config_path, state == 'on')
         time.sleep(SETTLE_SECONDS)
         mark, state_mark = len(log_lines(log_path)), len(log_lines(state_path))
         block_end = time.monotonic() + BLOCK_SECONDS
@@ -159,4 +162,4 @@ def main():
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

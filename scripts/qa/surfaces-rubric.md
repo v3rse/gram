@@ -36,9 +36,11 @@ non-zero exit, is a judge error, and the case fails.
 
 ## Known failures
 
-A violation listed here is an expected failure: the case reports `EXPECTED FAILURE` while it
-happens, and fails once it no longer happens, so the line gets removed. One line per known
-failure, in this form:
+With a configured judge, the case reports `EXPECTED FAILURE` if it finds only listed
+violations and each entry still fails. If a listed pixel violation goes away, the case
+fails even without a judge. Remove its entry from this section. Without a judge, a run
+with no new or resolved pixel violations reports `NEEDS REVIEW`. Use one line per
+known failure:
 
 ```text
 - `RULE` on BACKDROP: why (#ISSUE)
