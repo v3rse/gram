@@ -36,7 +36,7 @@ Near the left edge of the screen, gram can hide the orb to make room for a Revie
 
 On macOS, and in Linux fields where gram cannot capture keys, click **Accept** or **Dismiss** in the [Rewrite card](docs/rewrite.md). Use **Next page** if the preview spans pages.
 
-The three global shortcuts (Fix, Review and Rewrite) default to the keys shown above. Change or restore them in Settings → General. On macOS, restart gram to register changes. On Linux, `gram reset` also removes your custom shortcuts after it asks. Custom shortcuts are written to the `[hotkeys]` table of `config.toml`. See [`docs/config.md`](docs/config.md#shortcuts-hotkeys).
+The three global shortcuts (Fix, Review and Rewrite) default to the keys shown above. Change or restore them in Settings → General. On macOS, restart gram after saving new shortcuts. When you switch keyboard layouts, gram releases shortcuts that conflict with reserved commands and restores them when available. On Linux, `gram reset` also removes your custom shortcuts after it asks. Custom shortcuts are written to the `[hotkeys]` table of `config.toml`. See [`docs/config.md`](docs/config.md#shortcuts-hotkeys).
 
 The daemon applies Settings saves and hand edits through the same file watcher. If the file changes again before the daemon reads it, the newer valid settings take effect.
 

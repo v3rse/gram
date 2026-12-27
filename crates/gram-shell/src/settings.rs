@@ -514,6 +514,12 @@ struct PracticeFixRequest {
 
 static SHARED: LazyLock<Mutex<Shared>> = LazyLock::new(Mutex::default);
 
+/// A layout change can change the displayed keys even when all bindings survive.
+#[cfg(target_os = "macos")]
+pub(crate) fn refresh_key_labels() {
+    SHARED.lock().unwrap().version += 1;
+}
+
 /// Publish new info for an open or future Settings window.
 pub(crate) fn publish(info: SettingsInfo) {
     let mut shared = SHARED.lock().unwrap();

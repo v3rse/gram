@@ -1,6 +1,8 @@
 //! Draw gram's field-edge surfaces and Settings window with Rune.
 
 mod icon;
+#[cfg(any(target_os = "macos", test))]
+mod mac_shortcuts;
 mod platform;
 mod settings;
 
@@ -166,6 +168,8 @@ pub fn run(start: impl FnOnce(Shell) + 'static) {
         });
         [WindowSpec::from_app("gram", app)]
     });
+    #[cfg(target_os = "macos")]
+    mac_shortcuts::layout::stop();
 }
 
 pub struct Shell {
@@ -240,30 +244,15 @@ const MAC_POLICY: gram_core::HotkeyPolicy = gram_core::HotkeyPolicy {
     reserved: |chord| (chord.to_string() == "Super+.").then_some("cancelling"),
 };
 
-/// Keep the physical key for binding comparisons. Translate it only for display.
-#[cfg(any(target_os = "macos", test))]
-fn register_mac_shortcuts(
-    hotkeys: &gram_core::Hotkeys,
-    policy: gram_core::HotkeyPolicy,
-    mut register: impl FnMut(gram_core::Trigger, rune::Shortcut) -> bool,
-) -> [Option<String>; 3] {
-    gram_core::Trigger::ALL.map(|trigger| {
-        let chord = hotkeys.get(trigger);
-        platform::check_shortcut(policy, chord, &platform::format_chord_for(chord, true)).ok()?;
-        let shortcut = chord.to_string().parse().ok()?;
-        register(trigger, shortcut).then(|| platform::mac_chord_label(chord, chord.key()))
-    })
-}
-
 impl Shell {
-    /// Ask Rune's app loop to register a shortcut for the lifetime of this shell.
+    /// Keep the startup shortcuts registered where the current layout permits them.
     #[cfg(target_os = "macos")]
     pub fn register_shortcuts(
         &self,
         hotkeys: gram_core::Hotkeys,
         policy: gram_core::HotkeyPolicy,
         fire: impl Fn(gram_core::Trigger) + Send + Sync + 'static,
-        registered: impl FnOnce([Option<String>; 3]) + Send + 'static,
+        mut registered: impl FnMut([Option<String>; 3]) + Send + 'static,
     ) {
         let app = self.app.clone();
         let host = self.app.clone();
@@ -277,15 +266,25 @@ impl Shell {
         // The daemon can start before Rune attaches the native shortcut backend.
         // Queue the registration so it runs only once the app loop is ready.
         self.app.update(move |_, _| {
-            registered(register_mac_shortcuts(
-                &hotkeys,
-                policy,
-                |trigger, shortcut| {
-                    let fire = fire.clone();
-                    app.register_shortcut(shortcut, move |_, _| fire(trigger))
-                        .is_ok()
-                },
-            ));
+            let mut bindings = mac_shortcuts::Bindings::new(hotkeys.clone(), policy);
+            mac_shortcuts::layout::start(move || {
+                let labels = bindings.refresh(
+                    platform::format_chord,
+                    |trigger, shortcut| {
+                        let fire = fire.clone();
+                        let chord = hotkeys.get(trigger).clone();
+                        app.register_shortcut(shortcut, move |_, _| {
+                            if mac_shortcuts::allowed(policy, &chord, platform::format_chord) {
+                                fire(trigger);
+                            }
+                        })
+                        .ok()
+                    },
+                    |id| app.unregister_shortcut(id).is_ok(),
+                );
+                registered(labels);
+                settings::refresh_key_labels();
+            });
         });
     }
 
@@ -2706,30 +2705,6 @@ mod tests {
 
     use super::*;
     use gram_core::CardSlot;
-
-    #[test]
-    fn mac_shortcuts_report_only_registered_keys_in_action_order() {
-        use gram_core::{Chord, Trigger};
-
-        let mut keys = MAC_POLICY.defaults();
-        let labels = register_mac_shortcuts(&keys, MAC_POLICY, |trigger, shortcut| {
-            let expected = match trigger {
-                Trigger::Fix => "ctrl+period",
-                Trigger::Review => "ctrl+shift+period",
-                Trigger::Rewrite => "ctrl+comma",
-            };
-            assert_eq!(shortcut.to_string(), expected);
-            trigger != Trigger::Fix
-        });
-        assert_eq!(
-            labels,
-            [None, Some("Ctrl+Shift+.".into()), Some("Ctrl+,".into())]
-        );
-
-        keys.set(Trigger::Fix, Chord::parse("Super+Alt+F").unwrap());
-        let labels = register_mac_shortcuts(&keys, MAC_POLICY, |_, _| true);
-        assert_eq!(labels[0].as_deref(), Some("Cmd+Option+F"));
-    }
 
     fn rect(x: f64, y: f64, width: f64, height: f64) -> ScreenRect {
         ScreenRect {
