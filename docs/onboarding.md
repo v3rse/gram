@@ -308,7 +308,7 @@ Return to **Set up gram** and turn on gram in System Settings. Return to the win
 
 Continue to the assistance choice. Make sure that choosing **Quiet hints** shows **2 to fix** beside the sample sentence. Use **Back** and **Continue** to make sure that the choice stays selected. Use **Skip** and make sure that **Writing** still shows the saved setting.
 
-Run setup again and choose **Continue** on **How much help**. Compare the final Fix shortcut and its registration status with **General → Shortcuts**. Repeat with a valid custom chord saved before launch. Use that shortcut in both Practice and Help. Switch to TextEdit and make sure that the shortcut no longer changes the sample.
+Run setup again and choose **Continue** on **How much help**. Compare the final Fix shortcut and its registration status with **General → Shortcuts**. Repeat with a valid custom chord saved before launch. Use that shortcut in both Practice and Help. Press it again and immediately switch to a TextEdit document with a spelling mistake. Check that the document stays unchanged. Repeat while closing Settings. Press the shortcut in TextEdit and check that only the document changes.
 
 On the last sheet, check the optional local Rewrite offer and size. Choose **Done** while offline. Make sure that no download starts. In Help, choose **Download model** while offline and check the retry action. With a network connection, retry and cancel. Run setup again. Start the download on the last sheet and choose **Done** while it runs. Check progress in Help and Advanced. Reopen setup after installation and make sure that it shows **Installed** without another download button.
 

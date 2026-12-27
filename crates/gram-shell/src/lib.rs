@@ -57,13 +57,6 @@ pub use gram_core::SHADOW_MARGIN_SIDE;
 pub const SHADOW_MARGIN_AWAY: f64 = 17.0;
 
 static OPEN_SETTINGS: Mutex<Option<bool>> = Mutex::new(None);
-static SETTINGS_OPEN: AtomicBool = AtomicBool::new(false);
-
-fn set_settings_open(open: bool) {
-    if SETTINGS_OPEN.swap(open, Ordering::AcqRel) != open {
-        settings::settings_visibility(open);
-    }
-}
 
 thread_local! {
     /// The Settings window, on the UI thread: created on open, gone when closed.
@@ -87,7 +80,7 @@ fn host_poll(_: &mut (), _: f64, _: &mut Tx) -> bool {
                         .on_focus(settings::Model::window_focus)
                         .on_close(|_, _| {
                             SETTINGS.with(|window| window.borrow_mut().take());
-                            set_settings_open(false);
+                            settings::settings_visibility(false);
                         });
                     *window = Some(rune::open_window(WindowSpec::from_app(
                         "gram-settings",
@@ -95,7 +88,7 @@ fn host_poll(_: &mut (), _: f64, _: &mut Tx) -> bool {
                     )));
                 }
             }
-            set_settings_open(true);
+            settings::settings_visibility(true);
         });
     }
     false
@@ -193,7 +186,7 @@ pub enum PracticeFixAnswer {
     Taken(bool, String),
     /// The practice field did not have the focus. Run the desktop Fix now.
     Forward,
-    /// The press is stale or was replaced. Do not run the desktop Fix: a field focused
+    /// The press is stale, was replaced or lost its target. A field focused
     /// after the key went down must not receive it.
     Drop,
 }
@@ -204,7 +197,8 @@ pub enum PracticeFixAnswer {
 /// has the focus: the correction stays inside the window, on the local practice callback,
 /// and nothing reaches desktop text capture, a Provider, or a log. With no Settings
 /// window open, or another field focused, the caller runs the desktop Fix instead. A
-/// stale or replaced press is [`PracticeFixAnswer::Drop`] and is not forwarded.
+/// stale or replaced press, or one whose target changes before the poll, is
+/// [`PracticeFixAnswer::Drop`] and is not forwarded.
 #[derive(Clone)]
 pub struct PracticeFixer {
     app: AppHandle<()>,
@@ -214,13 +208,9 @@ impl PracticeFixer {
     /// Offer one press of the configured Fix shortcut. `None` at once when no Settings
     /// window is open, so the desktop Fix runs without waiting.
     pub fn fix(&self) -> Option<PracticeFix> {
-        if !SETTINGS_OPEN.load(Ordering::Relaxed) {
-            return None;
-        }
-        let (send, reply) = std::sync::mpsc::channel();
-        settings::queue_practice_fix(send);
+        let request = settings::queue_practice_fix()?;
         self.app.wake();
-        Some(PracticeFix { reply })
+        Some(request)
     }
 }
 

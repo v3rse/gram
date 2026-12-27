@@ -560,32 +560,25 @@ fn practice_deck(model: &Model, phase: &PracticePhase, p: Palette, reduced_motio
         phase
     };
     match effective {
-        PracticePhase::Ready => {
-            let prompt = if model.practice.text == PRACTICE_TEXT {
-                "2 typos ready to fix"
-            } else {
-                "Ready to check this text"
-            };
-            deck.child(
-                row()
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .gap(12.0)
-                    .child(
-                        text(prompt)
-                            .key("practice-status")
-                            .font(DESCRIPTION)
-                            .color(p.faint),
-                    )
-                    .child(press_on_enter(
-                        button(p, "practice-fix".into(), "Fix", |model, tx| {
-                            model.fix_practice(tx);
-                        }),
-                        |model, tx| model.fix_practice(tx),
-                    )),
-            )
-        }
+        PracticePhase::Ready => deck.child(
+            row()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap(12.0)
+                .child(
+                    text("Ready to check this text")
+                        .key("practice-status")
+                        .font(DESCRIPTION)
+                        .color(p.faint),
+                )
+                .child(press_on_enter(
+                    button(p, "practice-fix".into(), "Fix", |model, tx| {
+                        model.fix_practice(tx);
+                    }),
+                    |model, tx| model.fix_practice(tx),
+                )),
+        ),
         PracticePhase::Fixed { changes, undo } => {
             let (changes, status) = if undo.applies_to(&model.practice.text) {
                 (changes.as_slice(), phase.status_label().unwrap_or_default())

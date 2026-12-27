@@ -670,6 +670,7 @@ mod tests {
 
     #[test]
     fn the_configured_fix_shortcut_fixes_the_practice_locally() {
+        let _lock = super::super::tests::settings_lock();
         let mut state = model(None);
         state.page = Page::Writing;
         // A remote Provider is selected: the shortcut still checks only on this computer.
