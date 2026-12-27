@@ -435,6 +435,13 @@ mod tests {
             ("See @jane.evetime.", vec![]),
             ("See #evetime.", vec![]),
             ("See $evetime.", vec![]),
+            ("Use ${evetime} in the script.", vec![]),
+            ("See evetime/path.", vec![]),
+            ("See path/evetime.", vec![]),
+            (
+                "We wave / evetime we meet.",
+                vec![Correction::new(0..7, "every time")],
+            ),
             ("See evetime2.", vec![]),
             ("See 2evetime.", vec![]),
             ("Call parser::evetime.", vec![]),
@@ -473,6 +480,12 @@ mod tests {
         let fast = CorrectionPipeline::spelling_only(FakeCorrector::new([split.clone()]));
         for (prefix, selected, expected) in [
             ("I installed ", "Evetime a few days ago.", vec![]),
+            (
+                "I called Dr. ",
+                "Evetime this morning, and she answered.",
+                vec![],
+            ),
+            ("Ask Dr. ", "Evetime what happened, please.", vec![]),
             ("I waited. ", "Evetime I visit, we walk.", vec![split]),
         ] {
             let field = full_snapshot(format!("{prefix}{selected}"));

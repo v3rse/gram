@@ -20,7 +20,7 @@ static STRUCTURED: LazyLock<Regex> = LazyLock::new(|| {
 // Match independently so the start of a handle or scope cannot hide an
 // overlapping domain, path or call. A scope can start or end with `::`.
 static IDENTIFIERS: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"[@#$]\w+(?:[.-]\w+)*|\w*(?:::\w*)+").unwrap());
+    LazyLock::new(|| Regex::new(r"\$\{[^{}\r\n]+\}|[@#$]\w+(?:[.-]\w+)*|\w*(?:::\w*)+").unwrap());
 
 static SHELL_LITERALS: LazyLock<Regex> = LazyLock::new(|| {
     let path_start = r"(?:[a-zA-Z]:[/\\]|\\\\|(?:\.{1,2}|~)?/)";
@@ -191,6 +191,10 @@ impl ProtectedText {
     }
 }
 
+// A single slash between words is ambiguous in prose. Only guard the
+// fragments when a selection hides the other side of the slash.
+static SLASH_PAIR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\w+/\w+").unwrap());
+
 /// Fragments that lose their protection when the corrector sees only the selection.
 /// Ranges are relative to the selection, just like edits in every streamed part.
 pub(crate) struct SelectionEdges(Vec<Range<usize>>);
@@ -206,6 +210,7 @@ impl SelectionEdges {
             .into_iter()
             // Include attached digits when deciding whether a selection cuts a token.
             .chain(ENTRY.find_iter(field).map(|word| word.range()))
+            .chain(SLASH_PAIR.find_iter(field).map(|pair| pair.range()))
             .filter(|span| {
                 (span.start < selection.start && selection.start < span.end)
                     || (span.start < selection.end && selection.end < span.end)
@@ -274,8 +279,7 @@ fn is_standalone_sentence_start_titlecase(text: &str, range: Range<usize>) -> bo
     if rest_len < 1 {
         return false;
     }
-    let prefix = text[..range.start].trim_end_matches([' ', '\t', '"', '\'', '“', '‘', '(', '[']);
-    prefix.is_empty() || prefix.ends_with(['.', '!', '?', '\n', '\r'])
+    crate::english::is_sentence_start(text, range.start, false)
 }
 
 fn name_separator(gap: &str) -> bool {

@@ -67,43 +67,51 @@ impl SpellingCorrector {
                 }
                 let range = *offsets.get(start)?..*offsets.get(end)?;
                 let word = text.get(range.clone())?;
-                // This spelling drops two letters. Adding it to FUSED_COMPOUNDS
-                // would also split fuzzy matches for it.
-                if matches!(word, "evetime" | "Evetime") {
+                let replacement = if is_all_lowercase(word) {
+                    self.confident_replacement(word)?
+                } else {
+                    self.capitalized_replacement(text, &range, word)?
+                };
+                if replacement.contains(' ') {
                     let attached = |ch: char| ch.is_numeric() || matches!(ch, '_' | '-' | '/');
                     if text[..range.start].ends_with(attached)
                         || text[range.end..].starts_with(attached)
                     {
                         return None;
                     }
-                    let split = if word == "evetime" {
-                        "every time"
-                    } else if is_sentence_start(text, range.start)
-                        && starts_time_clause(&text[range.end..], &self.dictionary)
-                    {
-                        "Every time"
-                    } else {
-                        return None;
-                    };
-                    return Some(Correction::new(range, split));
                 }
-                if is_all_lowercase(word) {
-                    let replacement = self.confident_replacement(word)?;
-                    Some(Correction::new(range, replacement))
-                } else if is_sentence_start_titlecase(text, &range, word) {
-                    let lower = word.to_lowercase();
-                    let replacement = confidence::choose_sentence_start(&lower)?;
-                    Some(Correction::new(range, capitalize_first(&replacement)))
-                } else {
-                    None
-                }
+                Some(Correction::new(range, replacement))
             })
             .collect())
     }
 }
 
 impl SpellingCorrector {
-    /// The one word to offer for a misspelling, or `None` when no suggestion is
+    fn capitalized_replacement(
+        &self,
+        text: &str,
+        range: &std::ops::Range<usize>,
+        word: &str,
+    ) -> Option<String> {
+        let lower = word.to_lowercase();
+        if is_sentence_start_titlecase(text, range, word)
+            && let Some(explicit) = confidence::choose_sentence_start(&lower)
+        {
+            return Some(capitalize_first(&explicit));
+        }
+        // Only a new split with an actual spelling repair may pass here.
+        // A space alone could undo the surname exclusions above.
+        if !is_sentence_start(text, range.start)
+            || word != capitalize_first(&lower)
+            || !introduces_clause(&text[range.end..], &self.dictionary)
+        {
+            return None;
+        }
+        let split = self.confident_replacement(&lower)?;
+        (split.contains(' ') && split.replace(' ', "") != lower).then(|| capitalize_first(&split))
+    }
+
+    /// The replacement to offer for a misspelling, or `None` when no suggestion is
     /// clearly right. Both dictionaries must accept it (see `confidence`).
     fn confident_replacement(&self, word: &str) -> Option<String> {
         let letters: Vec<char> = word.chars().collect();
@@ -118,7 +126,7 @@ impl SpellingCorrector {
                 .map(|(candidate, score)| {
                     (candidate.iter().collect::<String>().to_lowercase(), score)
                 });
-        confidence::choose(word, candidates)
+        confidence::choose(word, candidates, &self.dictionary)
     }
 }
 
@@ -144,7 +152,7 @@ fn is_all_lowercase(word: &str) -> bool {
 
 // A capitalized spelling can be a name. Look for an introductory
 // clause with a likely subject and a main clause in the same sentence.
-fn starts_time_clause(rest: &str, dictionary: &FstDictionary) -> bool {
+fn introduces_clause(rest: &str, dictionary: &FstDictionary) -> bool {
     let sentence = rest
         .split(['.', '!', '?', '\n', '\r'])
         .next()
@@ -156,11 +164,19 @@ fn starts_time_clause(rest: &str, dictionary: &FstDictionary) -> bool {
     let Some(first) = words.next() else {
         return false;
     };
-    let subject = first.split(['\'', '’']).next().unwrap_or_default();
+    let Some(next) = words.next() else {
+        return false;
+    };
+    let mut parts = first.split(['\'', '’']);
+    let subject = parts.next().unwrap();
+    let contracted = matches!(parts.next(), Some("re" | "m" | "ve" | "ll" | "d" | "s"));
     dictionary
         .get_word_metadata_str(subject)
         .is_some_and(|meta| meta.is_pronoun() || meta.is_determiner())
-        && words.next().is_some()
+        && (contracted
+            || dictionary
+                .get_word_metadata_str(next)
+                .is_some_and(|meta| meta.is_verb()))
         && main.trim_start().starts_with(char::is_alphabetic)
 }
 

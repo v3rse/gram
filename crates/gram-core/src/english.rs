@@ -39,20 +39,23 @@ pub(crate) fn passage_start(
     let Some(word) = initial_word(text) else {
         return PassageStart::Standalone;
     };
-    let word_start = passage.start + word.start;
+    if is_sentence_start(field, passage.start + word.start, clipped_start) {
+        PassageStart::Standalone
+    } else {
+        PassageStart::MidSentence
+    }
+}
+
+/// Use the same boundaries for a selected passage and a name in a whole field.
+pub(crate) fn is_sentence_start(field: &str, word_start: usize, clipped_start: bool) -> bool {
     let prefix = field[..word_start].trim_end_matches(|ch: char| {
         (ch.is_whitespace() && !matches!(ch, '\n' | '\r')) || OPENING_MARKS.contains(&ch)
     });
     let before = prefix.trim_end_matches(CLOSING_MARKS);
     let last = before.split_whitespace().next_back().unwrap_or_default();
-    if (before.is_empty() && !clipped_start)
+    (before.is_empty() && !clipped_start)
         || before.ends_with(['!', '?', '\n', '\r'])
         || (before.ends_with('.') && !is_abbreviation(last, &field[word_start..]))
-    {
-        PassageStart::Standalone
-    } else {
-        PassageStart::MidSentence
-    }
 }
 
 /// Remove only an unsupported initial capital on the passage's first word. Keep the rest of a

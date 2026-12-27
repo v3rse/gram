@@ -273,7 +273,7 @@ fn fused_compound_typos_and_close_misspellings_are_split() {
 }
 
 #[test]
-fn evetime_is_an_exact_split_with_normal_case_and_protection_rules() {
+fn joined_words_respect_case_context_and_protected_text() {
     use gram_core::CorrectionPipeline;
 
     let pipeline = CorrectionPipeline::spelling_only(SpellingCorrector::new());
@@ -307,7 +307,7 @@ fn evetime_is_an_exact_split_with_normal_case_and_protection_rules() {
         "We use evetime-tag and test-evetime.",
         "See @evetime and #evetime.",
         "We work overtime every evening.",
-        // One more missing letter must not turn this exception into a fuzzy match.
+        // One more missing letter must not turn the remaining fragment into a match.
         "We wave evetme we meet.",
     ] {
         assert!(edits(text).is_empty(), "{text}");
@@ -315,6 +315,55 @@ fn evetime_is_an_exact_split_with_normal_case_and_protection_rules() {
     pipeline.dictionary().replace(["evetime".to_owned()]);
     assert!(edits("Evetime it rains, we stay inside.").is_empty());
     assert!(edits("We wave evetime we meet.").is_empty());
+}
+
+#[test]
+fn repairs_joined_words_outside_the_phrase_list_without_overriding_single_words() {
+    for (input, expected) in [
+        ("meeitngnotes", "meeting notes"),
+        ("dentistappontment", "dentist appointment"),
+        ("creidtcard", "credit card"),
+    ] {
+        assert_eq!(replacement(input).as_deref(), Some(expected), "{input}");
+    }
+    for word in [
+        "meetingnotes",
+        "overtime",
+        "befriend",
+        "shortfall",
+        "notebook",
+    ] {
+        assert!(corrections(word).is_empty(), "{word}");
+    }
+}
+
+#[test]
+fn evetime_preserves_names_after_titles_and_in_scheduling_notes() {
+    use gram_core::CorrectionPipeline;
+
+    let pipeline = CorrectionPipeline::spelling_only(SpellingCorrector::new());
+    let edits = |text: &str| block_on(pipeline.correct(text).try_collect::<Vec<_>>()).unwrap();
+    for text in [
+        "I called Dr. Evetime this morning, and she answered.",
+        "Ask Prof. Evetime what happened, please.",
+        "Evetime this Friday, then Timebox next week.",
+        "Infront we trust, as always.",
+    ] {
+        assert!(edits(text).is_empty(), "{text}");
+    }
+    let text = "We waited. Evetime this happens, I wave.";
+    assert_eq!(edits(text), [Correction::new(11..18, "Every time")]);
+}
+
+#[test]
+fn evetime_keeps_shell_variables_beside_ordinary_typos() {
+    use gram_core::CorrectionPipeline;
+
+    let pipeline = CorrectionPipeline::spelling_only(SpellingCorrector::new());
+    let text = "Use ${evetime} and ${teh} in teh script.";
+    let start = text.rfind("teh").unwrap();
+    let edits = block_on(pipeline.correct(text).try_collect::<Vec<_>>()).unwrap();
+    assert_eq!(edits, [Correction::new(start..start + 3, "the")]);
 }
 
 #[test]
