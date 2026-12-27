@@ -242,6 +242,13 @@ impl Shell {
         registered: impl FnOnce([Option<String>; 3]) + Send + 'static,
     ) {
         let app = self.app.clone();
+        let host = self.app.clone();
+        let fire = settings::guard_native_fix(fire, move |update| {
+            host.update_if(move |_, _| {
+                update();
+                false
+            });
+        });
         let fire = Arc::new(fire);
         // The daemon can start before Rune attaches the native shortcut backend.
         // Queue the registration so it runs only once the app loop is ready.

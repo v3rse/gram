@@ -484,6 +484,8 @@ struct Shared {
     on_publish: Option<OnPublish>,
     /// None while closed. Keep focus and the pending press under the same lock.
     fix_target: Option<FixTarget>,
+    #[cfg(any(target_os = "macos", test))]
+    on_fix_target_change: Option<Box<dyn Fn() + Send>>,
     /// One offered Fix shortcut, waiting for the Settings window's poll.
     practice_fix: Option<PracticeFixRequest>,
     version: u64,
@@ -559,9 +561,43 @@ impl Shared {
 
     fn set_fix_target(&mut self, target: FixTarget) {
         if self.fix_target.is_some_and(|old| old != target) {
-            // Even a switch away and back before the next poll cancels the press.
-            self.drop_practice_fix();
-            self.fix_target = Some(target);
+            self.change_fix_target(Some(target));
+        }
+    }
+
+    fn change_fix_target(&mut self, target: Option<FixTarget>) {
+        // Even a switch away and back before the next poll cancels the press.
+        self.drop_practice_fix();
+        self.fix_target = target;
+        #[cfg(any(target_os = "macos", test))]
+        if let Some(changed) = &self.on_fix_target_change {
+            changed();
+        }
+    }
+}
+
+/// Rune queues Carbon activations and AppHandle updates on the same host FIFO.
+/// Mark a target change immediately, then clear its mark in that FIFO. An earlier
+/// activation sees a pending change even if focus has already switched back.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn guard_native_fix(
+    fire: impl Fn(Trigger),
+    enqueue: impl Fn(Box<dyn FnOnce() + Send>) + Send + 'static,
+) -> impl Fn(Trigger) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let pending = Arc::new(AtomicUsize::new(0));
+    let changes = pending.clone();
+    SHARED.lock().unwrap().on_fix_target_change = Some(Box::new(move || {
+        changes.fetch_add(1, Ordering::Relaxed);
+        let changes = changes.clone();
+        enqueue(Box::new(move || {
+            changes.fetch_sub(1, Ordering::Relaxed);
+        }));
+    }));
+    move |trigger| {
+        if trigger != Trigger::Fix || pending.load(Ordering::Relaxed) == 0 {
+            fire(trigger);
         }
     }
 }
@@ -636,8 +672,7 @@ pub(crate) fn settings_visibility(open: bool) {
     if shared.fix_target.is_some() == open {
         return;
     }
-    shared.drop_practice_fix();
-    shared.fix_target = open.then_some(FixTarget::Settings);
+    shared.change_fix_target(open.then_some(FixTarget::Settings));
     if let Some(send) = &shared.on_setup {
         send(SetupAction::Visible(open));
     }
@@ -4487,6 +4522,80 @@ pub(super) mod tests {
         rt.update(|model, tx| assert!(poll(model, 0.0, tx)));
         rt.frame(0.0);
         request.answered()
+    }
+
+    #[test]
+    fn mac_setup_delayed_native_fix_cannot_follow_focus_to_another_app() {
+        let _lock = settings_lock();
+        // Carbon queues the activation on Rune's host, separately from the Settings poll.
+        // Drive that FIFO by hand so the focus events land before delivery.
+        let (post, host) = std::sync::mpsc::channel::<Box<dyn FnOnce() + Send>>();
+        let (send, received) = std::sync::mpsc::channel();
+        let fire = Arc::new(guard_native_fix(
+            move |trigger| {
+                let request = (trigger == Trigger::Fix).then(queue_practice_fix).flatten();
+                send.send((trigger, request)).unwrap();
+            },
+            {
+                let post = post.clone();
+                move |update| post.send(update).unwrap()
+            },
+        ));
+        let press = |trigger| {
+            let fire = fire.clone();
+            post.send(Box::new(move || fire(trigger))).unwrap();
+        };
+        let drain = || {
+            for update in host.try_iter() {
+                update();
+            }
+        };
+        let state = mac_setup();
+        publish(state.info.clone());
+        let mut rt = shortcut_runtime(state);
+        rt.update(|_, tx| tx.focus_when_shown("practice-field", true));
+        rt.frame(0.0);
+        assert_eq!(focused(&rt).key.as_deref(), Some("practice-field"));
+        drain();
+        press(Trigger::Fix);
+        rt.update(|model, tx| model.window_focus(false, tx));
+        drain();
+        assert!(
+            received.try_recv().is_err(),
+            "a delayed Practice press reached the desktop"
+        );
+
+        press(Trigger::Fix);
+        drain();
+        let desktop = received.try_recv().unwrap().1.unwrap();
+        rt.update(|model, tx| assert!(poll(model, 0.0, tx)));
+        assert_eq!(desktop.answered(), crate::PracticeFixAnswer::Forward);
+
+        rt.update(|model, tx| model.window_focus(true, tx));
+        press(Trigger::Fix);
+        rt.update(|model, tx| model.window_focus(false, tx));
+        press(Trigger::Review);
+        rt.update(|model, tx| model.window_focus(true, tx));
+        press(Trigger::Fix);
+        drain();
+        assert_eq!(received.try_recv().unwrap().0, Trigger::Review);
+        let fresh = received.try_recv().unwrap().1.unwrap();
+        rt.update(|model, tx| assert!(poll(model, 0.0, tx)));
+        assert_eq!(
+            fresh.answered(),
+            crate::PracticeFixAnswer::Taken(true, "2 fixed".into())
+        );
+        assert!(received.try_recv().is_err());
+
+        press(Trigger::Fix);
+        settings_visibility(false);
+        press(Trigger::Fix);
+        drain();
+        // Only the fresh press after closing bypasses the Settings queue.
+        assert!(received.try_recv().unwrap().1.is_none());
+        assert!(received.try_recv().is_err());
+        SHARED.lock().unwrap().on_fix_target_change = None;
+        publish(SettingsInfo::default());
     }
 
     #[test]
