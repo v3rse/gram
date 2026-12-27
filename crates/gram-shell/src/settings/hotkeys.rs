@@ -50,7 +50,11 @@ fn key_name(key: &Key, base: Option<char>) -> Option<String> {
     })
 }
 
-fn pressed(event: &KeyEvent, base: Option<char>) -> Pressed {
+fn pressed(
+    event: &KeyEvent,
+    base: Option<char>,
+    mac_key: Option<rune::PhysicalKeyCode>,
+) -> Pressed {
     let mods = event.mods;
     // Off macOS `cmd` repeats Ctrl; on macOS it is the Command key, reported as `logo` too.
     let super_key = mods.logo;
@@ -62,7 +66,19 @@ fn pressed(event: &KeyEvent, base: Option<char>) -> Pressed {
     if event.key == Key::Escape && !held {
         return Pressed::Cancel;
     }
-    let Some(key) = key_name(&event.key, base) else {
+    // Carbon registers physical keys. Save the same position even when the
+    // current layout types a different letter or punctuation mark there.
+    let key = match mac_key {
+        Some(code) => rune::Shortcut::from_physical_key(code, rune::Mods::default())
+            .ok()
+            .map(|shortcut| match code {
+                rune::PhysicalKeyCode::Quote => "'".into(),
+                rune::PhysicalKeyCode::Backquote => "`".into(),
+                _ => shortcut.to_string(),
+            }),
+        None => key_name(&event.key, base),
+    };
+    let Some(key) = key else {
         return Pressed::Chord(Err("gram cannot bind that key".into()));
     };
     let mut written = String::new();
@@ -100,7 +116,12 @@ impl Model {
             self.recording = None;
             return false;
         }
-        match pressed(event, tx.key_base()) {
+        let mac_key = if cfg!(target_os = "macos") {
+            tx.physical_key()
+        } else {
+            None
+        };
+        match pressed(event, tx.key_base(), mac_key) {
             Pressed::Ignore => {}
             Pressed::Cancel => {
                 self.recording = None;
@@ -117,7 +138,9 @@ impl Model {
         let Some(policy) = self.info.hotkey_policy else {
             return;
         };
-        if let Err(error) = policy.check(&chord) {
+        if let Err(error) =
+            crate::platform::check_shortcut(policy, &chord, &crate::platform::format_chord(&chord))
+        {
             self.list_error = Some(crate::platform::format_chord_error(&chord, error));
             return;
         }
@@ -170,6 +193,15 @@ fn status(model: &Model, hotkeys: &Hotkeys, trigger: Trigger, key: Option<&KeyIn
             .list_error
             .clone()
             .unwrap_or_else(|| crate::platform::HOTKEY_RECORDING_PROMPT.into());
+    }
+    if let Some((_, label)) = model
+        .release_errors
+        .iter()
+        .find(|(action, _)| *action == trigger)
+    {
+        return format!(
+            "macOS couldn’t release “{label}”. Retrying. Quit gram to free the shortcut."
+        );
     }
     binding_status(hotkeys, key)
 }
@@ -335,6 +367,26 @@ mod tests {
     }
 
     #[test]
+    fn dvorak_records_the_physical_period_key_on_mac() {
+        let event = KeyEvent {
+            key: Key::Text("v".into()),
+            mods: Mods {
+                ctrl: true,
+                ..Mods::default()
+            },
+        };
+        for (physical, expected) in [
+            (Some(rune::PhysicalKeyCode::Period), "Ctrl+."),
+            (None, "Ctrl+V"),
+        ] {
+            let Pressed::Chord(Ok(recorded)) = pressed(&event, Some('v'), physical) else {
+                panic!("expected a shortcut");
+            };
+            assert_eq!(recorded, chord(expected));
+        }
+    }
+
+    #[test]
     fn a_recorded_shortcut_is_saved_for_that_action() {
         let (model, saved) = recording(model(None));
         let mut rt = runtime(model);
@@ -487,6 +539,23 @@ mod tests {
 
         assert!(text.contains("still has Super+Code:60 bound"), "{text}");
         assert!(!text.contains("Not set up"), "{text}");
+    }
+
+    #[test]
+    fn failed_release_warns_only_on_the_affected_shortcut_until_recovery() {
+        let mut model = model(None);
+        model.info.keys[0].label = None;
+        model.release_errors.push((Trigger::Fix, "Cmd+.".into()));
+        let keys = POLICY.defaults();
+        let fix_status =
+            |model: &Model| status(model, &keys, Trigger::Fix, model.info.keys.first());
+        assert!(fix_status(&model).contains("couldn’t release “Cmd+.”"));
+        assert_eq!(
+            status(&model, &keys, Trigger::Review, model.info.keys.get(1)),
+            "Active on your system."
+        );
+        model.release_errors.clear();
+        assert_eq!(fix_status(&model), "Not set up on your system.");
     }
 
     #[test]

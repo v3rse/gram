@@ -243,13 +243,17 @@ pub struct HotkeyPolicy {
     pub backend: &'static str,
     /// The default chords for Fix, Review and Rewrite.
     pub default_chords: [&'static str; 3],
+    /// Previous defaults for actions displaced by a saved shortcut after an upgrade.
+    pub previous_default_chords: Option<[&'static str; 3]>,
     /// What a chord is reserved for, if gram must not bind it.
     pub reserved: fn(&Chord) -> Option<&'static str>,
 }
 
 impl PartialEq for HotkeyPolicy {
     fn eq(&self, other: &Self) -> bool {
-        self.backend == other.backend && self.default_chords == other.default_chords
+        self.backend == other.backend
+            && self.default_chords == other.default_chords
+            && self.previous_default_chords == other.previous_default_chords
     }
 }
 
@@ -267,9 +271,20 @@ impl HotkeyPolicy {
     /// The defaults with the user's choices over them.
     pub fn resolve(&self, chosen: &HotkeyOverrides) -> Hotkeys {
         let mut hotkeys = self.defaults();
-        for trigger in Trigger::ALL {
+        for (index, trigger) in Trigger::ALL.into_iter().enumerate() {
             if let Some(chord) = chosen.get(trigger) {
                 hotkeys.set(trigger, chord.clone());
+            } else if let Some(previous) = self.previous_default_chords
+                && Trigger::ALL
+                    .iter()
+                    .any(|&other| chosen.get(other) == Some(hotkeys.get(trigger)))
+            {
+                // Never move an explicit shortcut. Validation still rejects a
+                // conflict with the previous default or between saved choices.
+                hotkeys.set(
+                    trigger,
+                    Chord::parse(previous[index]).expect("a previous default parses"),
+                );
             }
         }
         hotkeys

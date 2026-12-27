@@ -174,6 +174,8 @@ pub struct RewriteView {
     pub key_note: String,
     pub model_installed: bool,
     pub model_bytes: u64,
+    /// Missing files for the selected local Rewrite provider, from the installer.
+    pub offer: Option<gram_core::DownloadOffer>,
     pub download: LocalDownloadState,
 }
 
@@ -191,6 +193,7 @@ impl Default for RewriteView {
             key_note: String::new(),
             model_installed: false,
             model_bytes: 0,
+            offer: None,
             download: LocalDownloadState::Idle,
         }
     }
@@ -472,6 +475,7 @@ const REFRESH: Duration = Duration::from_millis(500);
 
 #[derive(Default)]
 struct Shared {
+    release_errors: Vec<(Trigger, String)>,
     info: SettingsInfo,
     on_change: Option<OnChange>,
     on_list_apps: Option<OnListApps>,
@@ -479,6 +483,10 @@ struct Shared {
     on_practice: Option<OnPractice>,
     on_practice_spelling: Option<OnPracticeSpelling>,
     on_publish: Option<OnPublish>,
+    /// None while closed. Keep focus and the pending press under the same lock.
+    fix_target: Option<FixTarget>,
+    #[cfg(any(target_os = "macos", test))]
+    on_fix_target_change: Option<Box<dyn Fn() + Send>>,
     /// One offered Fix shortcut, waiting for the Settings window's poll.
     practice_fix: Option<PracticeFixRequest>,
     version: u64,
@@ -490,13 +498,30 @@ struct Shared {
 /// so a press whose reply window has passed never applies late and is not forwarded.
 const PRACTICE_FIX_STALE: Duration = Duration::from_secs(1);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FixTarget {
+    Desktop,
+    Settings,
+    Practice,
+    Writing,
+}
+
 /// A Fix shortcut the daemon offered to the Settings window.
 struct PracticeFixRequest {
+    target: FixTarget,
     queued_at: Instant,
     reply: std::sync::mpsc::Sender<super::PracticeFixAnswer>,
 }
 
 static SHARED: LazyLock<Mutex<Shared>> = LazyLock::new(Mutex::default);
+
+/// A layout change can change the displayed keys even when all bindings survive.
+#[cfg(target_os = "macos")]
+pub(crate) fn refresh_key_labels(errors: &[(Trigger, String)]) {
+    let mut shared = SHARED.lock().unwrap();
+    shared.release_errors = errors.to_vec();
+    shared.version += 1;
+}
 
 /// Publish new info for an open or future Settings window.
 pub(crate) fn publish(info: SettingsInfo) {
@@ -536,17 +561,68 @@ pub(crate) fn set_on_practice_spelling(on_practice_spelling: OnPracticeSpelling)
     SHARED.lock().unwrap().on_practice_spelling = Some(on_practice_spelling);
 }
 
-/// Queue the configured Fix shortcut for the Settings window's poll. A request still
-/// waiting from an earlier press is dropped at once, so that press does not run on a
-/// field focused after its key went down.
-pub(crate) fn queue_practice_fix(reply: std::sync::mpsc::Sender<super::PracticeFixAnswer>) {
-    let mut shared = SHARED.lock().unwrap();
-    if let Some(stale) = shared.practice_fix.replace(PracticeFixRequest {
-        queued_at: Instant::now(),
-        reply,
-    }) {
-        let _ = stale.reply.send(super::PracticeFixAnswer::Drop);
+impl Shared {
+    fn drop_practice_fix(&mut self) {
+        if let Some(stale) = self.practice_fix.take() {
+            let _ = stale.reply.send(super::PracticeFixAnswer::Drop);
+        }
     }
+
+    fn set_fix_target(&mut self, target: FixTarget) {
+        if self.fix_target.is_some_and(|old| old != target) {
+            self.change_fix_target(Some(target));
+        }
+    }
+
+    fn change_fix_target(&mut self, target: Option<FixTarget>) {
+        // Even a switch away and back before the next poll cancels the press.
+        self.drop_practice_fix();
+        self.fix_target = target;
+        #[cfg(any(target_os = "macos", test))]
+        if let Some(changed) = &self.on_fix_target_change {
+            changed();
+        }
+    }
+}
+
+/// Rune queues Carbon activations and AppHandle updates on the same host FIFO.
+/// Mark a target change immediately, then clear its mark in that FIFO. An earlier
+/// activation sees a pending change even if focus has already switched back.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn guard_native_fix(
+    fire: impl Fn(Trigger),
+    enqueue: impl Fn(Box<dyn FnOnce() + Send>) + Send + 'static,
+) -> impl Fn(Trigger) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let pending = Arc::new(AtomicUsize::new(0));
+    let changes = pending.clone();
+    SHARED.lock().unwrap().on_fix_target_change = Some(Box::new(move || {
+        changes.fetch_add(1, Ordering::Relaxed);
+        let changes = changes.clone();
+        enqueue(Box::new(move || {
+            changes.fetch_sub(1, Ordering::Relaxed);
+        }));
+    }));
+    move |trigger| {
+        if trigger != Trigger::Fix || pending.load(Ordering::Relaxed) == 0 {
+            fire(trigger);
+        }
+    }
+}
+
+/// Bind the press to the focused target now, before the next Settings poll.
+pub(crate) fn queue_practice_fix() -> Option<super::PracticeFix> {
+    let mut shared = SHARED.lock().unwrap();
+    let target = shared.fix_target?;
+    shared.drop_practice_fix();
+    let (send, reply) = std::sync::mpsc::channel();
+    shared.practice_fix = Some(PracticeFixRequest {
+        target,
+        queued_at: Instant::now(),
+        reply: send,
+    });
+    Some(super::PracticeFix { reply })
 }
 
 pub(crate) fn request_first_run() {
@@ -601,7 +677,12 @@ pub(crate) fn prepare_onboarding_preview() -> bool {
 
 /// Tell the daemon the Settings window opened or closed, so it checks only while the window is up.
 pub(crate) fn settings_visibility(open: bool) {
-    if let Some(send) = &SHARED.lock().unwrap().on_setup {
+    let mut shared = SHARED.lock().unwrap();
+    if shared.fix_target.is_some() == open {
+        return;
+    }
+    shared.change_fix_target(open.then_some(FixTarget::Settings));
+    if let Some(send) = &shared.on_setup {
         send(SetupAction::Visible(open));
     }
 }
@@ -619,6 +700,7 @@ pub(crate) fn opening_page(attention: bool) -> Page {
 }
 
 pub(crate) struct Model {
+    release_errors: Vec<(Trigger, String)>,
     pub(crate) page: Page,
     pub(crate) info: SettingsInfo,
     pub(crate) onboarding: OnboardingFlow,
@@ -638,6 +720,7 @@ pub(crate) struct Model {
     #[cfg(not(feature = "local-only"))]
     pub(crate) model_input: TextEdit,
     pub(crate) idle_input: TextEdit,
+    window_focused: bool,
     writing_practice: writing::Practice,
     search_input: TextEdit,
     search_destination: Option<&'static str>,
@@ -672,6 +755,7 @@ impl Model {
         // The default snapshot has no steps while the setup checks are still running.
         let setup_completed = !shared.info.setup.steps.is_empty() && !shared.info.setup.guided;
         Self {
+            release_errors: shared.release_errors.clone(),
             page: opening_page(first_run || start_intro || shared.info.setup.attention),
             info: shared.info.clone(),
             onboarding: OnboardingFlow::new(start_intro, setup_completed),
@@ -691,6 +775,7 @@ impl Model {
             #[cfg(not(feature = "local-only"))]
             model_input: TextEdit::new(""),
             idle_input: TextEdit::new(""),
+            window_focused: true,
             writing_practice: writing::Practice::default(),
             search_input: TextEdit::new(""),
             search_destination: None,
@@ -847,6 +932,43 @@ impl Model {
         self.page == Page::Help && (self.onboarding.shows_sheet() || self.in_accessibility_setup())
     }
 
+    pub(crate) fn window_focus(&mut self, focused: bool, tx: &mut Tx) {
+        self.window_focused = focused;
+        SHARED.lock().unwrap().set_fix_target(self.fix_target());
+        self.writing_practice.live.set_focused(focused);
+        tx.wake_after(std::time::Duration::ZERO);
+    }
+
+    fn fix_target(&self) -> FixTarget {
+        if !self.window_focused {
+            FixTarget::Desktop
+        } else if self.guided_accessibility_setup && self.practice.focused && self.shows_practice()
+        {
+            FixTarget::Practice
+        } else if self.page == Page::Writing
+            && self.writing_practice.input.focused
+            && !search::active(self)
+        {
+            FixTarget::Writing
+        } else {
+            FixTarget::Settings
+        }
+    }
+
+    fn shows_practice(&self) -> bool {
+        self.page == Page::Help
+            && !search::active(self)
+            && (self.onboarding.step() == OnboardingStep::Practice
+                || (!self.in_onboarding()
+                    && !self.info.setup.guided
+                    && self
+                        .info
+                        .setup
+                        .steps
+                        .iter()
+                        .any(|step| step.id == crate::MAC_TRY_IT)))
+    }
+
     fn search_available(&self) -> bool {
         !(self.in_onboarding() || self.page == Page::Help && self.info.setup.guided)
     }
@@ -921,18 +1043,16 @@ impl Model {
         tx.focus("practice-field", false);
     }
 
-    pub(crate) fn undo_practice(&mut self, tx: &mut Tx) -> bool {
+    pub(crate) fn undo_practice(&mut self, tx: &mut Tx) {
         if self.reduced_motion {
             tx.instant();
         }
         self.sync_practice_text();
-        let undone = self.onboarding.practice_mut().undo();
-        if undone {
+        if self.onboarding.practice_mut().undo() {
             self.practice
                 .replace_text(self.onboarding.practice().text.clone());
         }
         tx.focus("practice-field", false);
-        undone
     }
 
     pub(crate) fn reset_practice(&mut self, tx: &mut Tx) {
@@ -1298,6 +1418,7 @@ fn poll(model: &mut Model, now: f64, tx: &mut Tx) -> bool {
         tx.focus_when_shown("onboarding-continue", true);
     }
     model.seen = shared.version;
+    model.release_errors.clone_from(&shared.release_errors);
     model.info = shared.info.clone();
     drop(shared);
     // A live spelling opt-out in this update applies before a queued Fix shortcut.
@@ -1310,6 +1431,17 @@ fn poll(model: &mut Model, now: f64, tx: &mut Tx) -> bool {
     true
 }
 
+/// Only the status leaves the window. Never send corrected words in a shortcut reply.
+fn practice_result(phase: &PracticePhase) -> (bool, String) {
+    let ok = !matches!(phase, PracticePhase::Failed(_));
+    (
+        ok,
+        phase
+            .status_label()
+            .unwrap_or_else(|| "Nothing to fix".into()),
+    )
+}
+
 /// Answer an offered Fix shortcut. Returns whether the answer changed what the window
 /// draws, so a poll that had nothing else still repaints.
 fn answer_practice_fix(
@@ -1320,13 +1452,23 @@ fn answer_practice_fix(
     let Some(request) = request else {
         return false;
     };
-    let outcome = if request.queued_at.elapsed() > PRACTICE_FIX_STALE {
-        // Focus may have moved since the key went down. Drop the press.
+    let outcome = if request.queued_at.elapsed() > PRACTICE_FIX_STALE
+        || request.target != model.fix_target()
+    {
         super::PracticeFixAnswer::Drop
     } else {
-        match model.shortcut_fix_writing_practice(tx) {
-            Some((ok, label)) => super::PracticeFixAnswer::Taken(ok, label),
-            None => super::PracticeFixAnswer::Forward,
+        match request.target {
+            FixTarget::Practice if tx.focused() == Some("practice-field") => {
+                model.fix_practice(tx);
+                let (ok, label) = practice_result(&model.onboarding.practice().phase);
+                super::PracticeFixAnswer::Taken(ok, label)
+            }
+            FixTarget::Practice => super::PracticeFixAnswer::Drop,
+            FixTarget::Writing => match model.shortcut_fix_writing_practice(tx) {
+                Some((ok, label)) => super::PracticeFixAnswer::Taken(ok, label),
+                None => super::PracticeFixAnswer::Drop,
+            },
+            FixTarget::Desktop | FixTarget::Settings => super::PracticeFixAnswer::Forward,
         }
     };
     let _ = request.reply.send(outcome);
@@ -1336,6 +1478,7 @@ fn answer_practice_fix(
 /// Settings colors for the active theme.
 #[derive(Clone, Copy)]
 pub(crate) struct Palette {
+    high_contrast: bool,
     pub(crate) sidebar: Color,
     pub(crate) panel: Color,
     pub(crate) surface: Color,
@@ -1377,6 +1520,7 @@ impl Palette {
     pub(crate) fn new(dark: bool, high_contrast: bool) -> Self {
         match (dark, high_contrast) {
             (true, false) => Self {
+                high_contrast,
                 sidebar: rgb(0x131720),
                 panel: rgb(0x191D25),
                 surface: rgb(0x222833),
@@ -1398,6 +1542,7 @@ impl Palette {
                 warning_bg: rgba(0xF5A623, 0.14),
             },
             (false, false) => Self {
+                high_contrast,
                 sidebar: rgb(0xF5F7FB),
                 panel: rgb(0xFFFFFF),
                 surface: rgb(0xF2F5FA),
@@ -1419,6 +1564,7 @@ impl Palette {
                 warning_bg: rgba(0x9A6700, 0.12),
             },
             (true, true) => Self {
+                high_contrast,
                 sidebar: rgb(0x000000),
                 panel: rgb(0x000000),
                 surface: rgb(0x000000),
@@ -1440,6 +1586,7 @@ impl Palette {
                 warning_bg: rgba(0xF5A623, 0.16),
             },
             (false, true) => Self {
+                high_contrast,
                 sidebar: rgb(0xFFFFFF),
                 panel: rgb(0xFFFFFF),
                 surface: rgb(0xFFFFFF),
@@ -1495,7 +1642,7 @@ pub(crate) fn view(model: &Model, cx: &mut Cx<Model>) -> El {
                 .a11y_hidden(),
         );
     }
-    shell.child(content(model, palette, high_contrast, reduced_motion))
+    shell.child(content(model, palette, reduced_motion))
 }
 
 fn sidebar(model: &Model, p: Palette) -> El {
@@ -1577,7 +1724,7 @@ fn nav_entry(page: Page, model: &Model, p: Palette) -> El {
     entry
 }
 
-fn content(model: &Model, p: Palette, high_contrast: bool, reduced_motion: bool) -> El {
+fn content(model: &Model, p: Palette, reduced_motion: bool) -> El {
     let section = model.page.section();
     let in_intro = model.in_onboarding();
     let searching = search::active(model);
@@ -1646,7 +1793,7 @@ fn content(model: &Model, p: Palette, high_contrast: bool, reduced_motion: bool)
                 .min_h(0.0)
                 .padding(RING_ROOM)
                 .child(spacer().grow(1.0).a11y_hidden())
-                .child(onboarding::page(model, p, high_contrast, reduced_motion))
+                .child(onboarding::page(model, p, reduced_motion))
                 .child(spacer().grow(1.6).a11y_hidden())
                 .scroll(ScrollSpec {
                     stick_bottom: false,
@@ -1904,6 +2051,12 @@ fn setting_row(p: Palette, key: &str, title: &str, description: &str, control: E
         .child(el().h(1.0).fill(p.border).a11y_hidden())
 }
 
+/// Record Rune's focused editor for shortcut callbacks between frames.
+fn window_view(model: &Model, cx: &mut Cx<Model>) -> El {
+    SHARED.lock().unwrap().set_fix_target(model.fix_target());
+    view(model, cx)
+}
+
 pub(crate) fn spec(first_run: bool) -> AppSpec<Model> {
     let init: fn() -> Model = if first_run {
         || Model::new(true)
@@ -1914,7 +2067,7 @@ pub(crate) fn spec(first_run: bool) -> AppSpec<Model> {
         min_size: Some(MIN_SIZE),
         poll: Some(poll),
         on_key: Some(search::escape),
-        ..AppSpec::new("gram settings", SIZE, init, view)
+        ..AppSpec::new("gram settings", SIZE, init, window_view)
     }
 }
 
@@ -1929,7 +2082,7 @@ pub(super) mod tests {
     use super::*;
 
     /// `Model::new` reads the process-wide settings snapshot.
-    fn settings_lock() -> MutexGuard<'static, ()> {
+    pub(super) fn settings_lock() -> MutexGuard<'static, ()> {
         static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
         LOCK.lock().unwrap()
     }
@@ -1940,6 +2093,7 @@ pub(super) mod tests {
     pub(super) const POLICY: HotkeyPolicy = HotkeyPolicy {
         backend: "test",
         default_chords: ["Super+.", "Super+Shift+.", "Super+Alt+."],
+        previous_default_chords: None,
         reserved: |chord| (chord.to_string() == "Ctrl+C").then_some("copying"),
     };
 
@@ -1959,6 +2113,7 @@ pub(super) mod tests {
 
     pub(super) fn model(error: Option<&str>) -> Model {
         Model {
+            release_errors: Vec::new(),
             page: Page::General,
             info: SettingsInfo {
                 config_path: "/home/u/.config/gram/config.toml".into(),
@@ -2012,6 +2167,7 @@ pub(super) mod tests {
             #[cfg(not(feature = "local-only"))]
             model_input: TextEdit::new(""),
             idle_input: TextEdit::new(""),
+            window_focused: true,
             writing_practice: writing::Practice::default(),
             search_input: TextEdit::new(""),
             search_destination: None,
@@ -2041,6 +2197,13 @@ pub(super) mod tests {
 
     pub(super) fn runtime(model: Model) -> Runtime<Model> {
         let mut rt = Runtime::new(model, view, SIZE, Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt
+    }
+
+    fn shortcut_runtime(model: Model) -> Runtime<Model> {
+        settings_visibility(true);
+        let mut rt = Runtime::new(model, window_view, SIZE, Env::new(true, 1.0));
         rt.frame(0.0);
         rt
     }
@@ -2706,14 +2869,13 @@ pub(super) mod tests {
                 gram_core::CorrectionError::Unavailable,
             ))
         }));
-        let mut rt = runtime(state);
+        let mut rt = shortcut_runtime(state);
         rt.poll = Some(poll);
         rt.update(|_, tx| tx.focus_when_shown("writing-practice-field", true));
         for _ in 0..10 {
             rt.frame(1.0 / 60.0);
         }
-        let (send, reply) = std::sync::mpsc::channel();
-        queue_practice_fix(send);
+        let reply = queue_practice_fix().unwrap().reply;
         assert!(reply.try_recv().is_err(), "the request waits for the poll");
         for _ in 0..3 {
             rt.frame(1.0 / 60.0);
@@ -2724,6 +2886,7 @@ pub(super) mod tests {
                 .unwrap_or_else(|_| panic!("the poll answered")),
             crate::PracticeFixAnswer::Taken(false, "Correction engine unavailable".into())
         );
+        settings_visibility(false);
     }
 
     /// Live spelling turned off and a Fix shortcut queued before the same poll: the
@@ -2738,7 +2901,7 @@ pub(super) mod tests {
         state.on_practice_spelling = Some(Arc::new(offline_practice_spelling));
         publish(state.info.clone());
         state.seen = SHARED.lock().unwrap().version;
-        let mut rt = runtime(state);
+        let mut rt = shortcut_runtime(state);
         rt.poll = Some(poll);
         rt.update(|_, tx| tx.focus_when_shown("writing-practice-field", true));
         for _ in 0..10 {
@@ -2764,8 +2927,7 @@ pub(super) mod tests {
         let mut off = rt.state.info.clone();
         off.config.live_spelling_practice = false;
         publish(off);
-        let (send, reply) = std::sync::mpsc::channel();
-        queue_practice_fix(send);
+        let reply = queue_practice_fix().unwrap().reply;
         for _ in 0..3 {
             rt.frame(1.0 / 60.0);
         }
@@ -2790,6 +2952,7 @@ pub(super) mod tests {
             rt.state.writing_practice.input.text,
             format!("{} teh ", gram_core::PRACTICE_TEXT)
         );
+        settings_visibility(false);
     }
 
     #[test]
@@ -2805,10 +2968,9 @@ pub(super) mod tests {
         tx.focus("writing-practice-field", true);
 
         // A second press replaces the first, which is refused at once.
-        let (first, first_reply) = std::sync::mpsc::channel();
-        queue_practice_fix(first);
-        let (second, second_reply) = std::sync::mpsc::channel();
-        queue_practice_fix(second);
+        settings_visibility(true);
+        let first_reply = queue_practice_fix().unwrap().reply;
+        let second_reply = queue_practice_fix().unwrap().reply;
         assert_eq!(first_reply.try_recv(), Ok(crate::PracticeFixAnswer::Drop));
 
         std::thread::sleep(PRACTICE_FIX_STALE + Duration::from_millis(60));
@@ -2818,6 +2980,7 @@ pub(super) mod tests {
             Some(crate::PracticeFixAnswer::Drop),
             "a stale press is dropped and does not reach the desktop"
         );
+        settings_visibility(false);
     }
 
     fn type_into(rt: &mut Runtime<Model>, field: &str, text: &str) {
@@ -4350,6 +4513,341 @@ pub(super) mod tests {
         Arc::new(super::offline_practice_edits)
     }
 
+    fn mac_setup() -> Model {
+        let mut state = model(None);
+        state.page = Page::Help;
+        state.guided_accessibility_setup = true;
+        state.info.setup.steps = vec![step(
+            "mac-try-it",
+            "Try a Fix",
+            gram_core::setup::StepState::Ready { warning: None },
+        )];
+        state.info.keys[0].label = Some("Ctrl+Shift+F8".into());
+        state.info.rewrite.offer = Some(gram_core::DownloadOffer {
+            name: "Sample model".into(),
+            bytes: 549_485_567,
+        });
+        state.on_practice = Some(fake_practice_fixer());
+        state
+    }
+
+    fn offer_fix(rt: &mut Runtime<Model>) -> crate::PracticeFixAnswer {
+        let request = queue_practice_fix().unwrap();
+        rt.update(|model, tx| assert!(poll(model, 0.0, tx)));
+        rt.frame(0.0);
+        request.answered()
+    }
+
+    #[test]
+    fn mac_setup_delayed_native_fix_cannot_follow_focus_to_another_app() {
+        let _lock = settings_lock();
+        // Carbon queues the activation on Rune's host, separately from the Settings poll.
+        // Drive that FIFO by hand so the focus events land before delivery.
+        let (post, host) = std::sync::mpsc::channel::<Box<dyn FnOnce() + Send>>();
+        let (send, received) = std::sync::mpsc::channel();
+        let fire = Arc::new(guard_native_fix(
+            move |trigger| {
+                let request = (trigger == Trigger::Fix).then(queue_practice_fix).flatten();
+                send.send((trigger, request)).unwrap();
+            },
+            {
+                let post = post.clone();
+                move |update| post.send(update).unwrap()
+            },
+        ));
+        let press = |trigger| {
+            let fire = fire.clone();
+            post.send(Box::new(move || fire(trigger))).unwrap();
+        };
+        let drain = || {
+            for update in host.try_iter() {
+                update();
+            }
+        };
+        let state = mac_setup();
+        publish(state.info.clone());
+        let mut rt = shortcut_runtime(state);
+        rt.update(|_, tx| tx.focus_when_shown("practice-field", true));
+        rt.frame(0.0);
+        assert_eq!(focused(&rt).key.as_deref(), Some("practice-field"));
+        drain();
+        press(Trigger::Fix);
+        rt.update(|model, tx| model.window_focus(false, tx));
+        drain();
+        assert!(
+            received.try_recv().is_err(),
+            "a delayed Practice press reached the desktop"
+        );
+
+        press(Trigger::Fix);
+        drain();
+        let desktop = received.try_recv().unwrap().1.unwrap();
+        rt.update(|model, tx| assert!(poll(model, 0.0, tx)));
+        assert_eq!(desktop.answered(), crate::PracticeFixAnswer::Forward);
+
+        rt.update(|model, tx| model.window_focus(true, tx));
+        press(Trigger::Fix);
+        rt.update(|model, tx| model.window_focus(false, tx));
+        press(Trigger::Review);
+        rt.update(|model, tx| model.window_focus(true, tx));
+        press(Trigger::Fix);
+        drain();
+        assert_eq!(received.try_recv().unwrap().0, Trigger::Review);
+        let fresh = received.try_recv().unwrap().1.unwrap();
+        rt.update(|model, tx| assert!(poll(model, 0.0, tx)));
+        assert_eq!(
+            fresh.answered(),
+            crate::PracticeFixAnswer::Taken(true, "2 fixed".into())
+        );
+        assert!(received.try_recv().is_err());
+
+        press(Trigger::Fix);
+        settings_visibility(false);
+        press(Trigger::Fix);
+        drain();
+        // Only the fresh press after closing bypasses the Settings queue.
+        assert!(received.try_recv().unwrap().1.is_none());
+        assert!(received.try_recv().is_err());
+        SHARED.lock().unwrap().on_fix_target_change = None;
+        publish(SettingsInfo::default());
+    }
+
+    #[test]
+    fn mac_setup_drops_a_queued_fix_when_focus_moves_or_settings_closes() {
+        let _lock = settings_lock();
+        let state = mac_setup();
+        publish(state.info.clone());
+        let mut rt = shortcut_runtime(state);
+        rt.update(|_, tx| tx.focus_when_shown("practice-field", true));
+        rt.frame(0.0);
+        assert_eq!(focused(&rt).key.as_deref(), Some("practice-field"));
+        let pending = queue_practice_fix().unwrap();
+        rt.update(|model, tx| model.window_focus(false, tx));
+        rt.update(|model, tx| {
+            poll(model, 0.0, tx);
+        });
+        assert_eq!(pending.answered(), crate::PracticeFixAnswer::Drop);
+
+        // A fresh shortcut in TextEdit still reaches the desktop.
+        assert_eq!(offer_fix(&mut rt), crate::PracticeFixAnswer::Forward);
+        rt.update(|model, tx| model.window_focus(true, tx));
+        let pending = queue_practice_fix().unwrap();
+        rt.update(|_, tx| tx.focus("practice-fix", true));
+        rt.frame(0.0);
+        rt.update(|model, tx| {
+            poll(model, 0.0, tx);
+        });
+        assert_eq!(pending.answered(), crate::PracticeFixAnswer::Drop);
+
+        rt.update(|_, tx| tx.focus("practice-field", true));
+        rt.frame(0.0);
+        // A missing poll times out at the caller. A late poll must not edit either field.
+        let timed_out = queue_practice_fix().unwrap();
+        assert_eq!(timed_out.answered(), crate::PracticeFixAnswer::Drop);
+        rt.update(|model, tx| {
+            poll(model, 0.0, tx);
+        });
+        assert_eq!(rt.state.practice.text, gram_core::PRACTICE_TEXT);
+
+        let pending = queue_practice_fix().unwrap();
+        settings_visibility(false);
+        assert!(queue_practice_fix().is_none());
+        settings_visibility(true);
+        rt.update(|model, tx| {
+            poll(model, 0.0, tx);
+        });
+        assert_eq!(pending.answered(), crate::PracticeFixAnswer::Drop);
+        assert_eq!(rt.state.practice.text, gram_core::PRACTICE_TEXT);
+        settings_visibility(false);
+        publish(SettingsInfo::default());
+    }
+
+    #[test]
+    fn mac_setup_help_fixes_the_edited_sample_and_undo_restores_it() {
+        let _lock = settings_lock();
+        let state = mac_setup();
+        publish(state.info.clone());
+        let mut rt = shortcut_runtime(state);
+        assert!(rt.find("practice-field").is_some());
+        assert!(rt.find("step-badge-mac-try-it").is_none());
+        assert!(rt.find("practice-undo").is_none());
+        assert!(page_text(&rt).contains("Ready to check this text"));
+        assert!(page_text(&rt).contains("Ctrl+Shift+F8"));
+        assert!(page_text(&rt).contains("TextEdit"));
+        assert_eq!(offer_fix(&mut rt), crate::PracticeFixAnswer::Forward);
+        rt.update(|_, tx| tx.focus_when_shown("practice-field", true));
+        rt.frame(0.0);
+        tap(&mut rt, Key::End);
+        rt.ime(Ime::Commit(" teh".into()));
+        rt.frame(0.0);
+        rt.update(|model, tx| model.window_focus(false, tx));
+        assert_eq!(offer_fix(&mut rt), crate::PracticeFixAnswer::Forward);
+        rt.update(|model, tx| model.window_focus(true, tx));
+        assert_eq!(
+            offer_fix(&mut rt),
+            crate::PracticeFixAnswer::Taken(true, "3 fixed".into())
+        );
+        assert_eq!(rt.state.practice.text, "Keep the dog running today. the");
+        assert!(page_text(&rt).contains("3 fixed"));
+        ctrl_z(&mut rt);
+        assert_eq!(rt.state.practice.text, "Keep teh dog runing today. teh");
+        assert!(page_text(&rt).contains("Original restored."));
+        click(&mut rt, "practice-retry");
+        click(&mut rt, "practice-fix");
+        rt.ime(Ime::Commit("!".into()));
+        rt.frame(0.0);
+        assert!(!page_text(&rt).contains("2 fixed"));
+        ctrl_z(&mut rt);
+        assert_eq!(rt.state.practice.text, "Keep the dog running today.!");
+        assert!(page_text(&rt).contains("Undo skipped. Text changed."));
+        settings_visibility(false);
+        publish(SettingsInfo::default());
+    }
+
+    #[test]
+    fn mac_setup_shortcut_stays_in_first_run_practice() {
+        let _lock = settings_lock();
+        let mut state = mac_setup();
+        publish(state.info.clone());
+        state.onboarding = OnboardingFlow::new(true, false);
+        let mut rt = shortcut_runtime(state);
+        click(&mut rt, "onboarding-continue");
+        assert_eq!(focused(&rt).key.as_deref(), Some("practice-field"));
+        assert!(page_text(&rt).contains("Ctrl+Shift+F8"));
+        let pending = queue_practice_fix().unwrap();
+        rt.update(|model, tx| model.window_focus(false, tx));
+        rt.update(|model, tx| model.window_focus(true, tx));
+        assert_eq!(pending.answered(), crate::PracticeFixAnswer::Drop);
+        assert_eq!(
+            offer_fix(&mut rt),
+            crate::PracticeFixAnswer::Taken(true, "2 fixed".into())
+        );
+        assert_eq!(rt.state.practice.text, gram_core::PRACTICE_FIXED);
+        click(&mut rt, "practice-undo");
+        assert_eq!(rt.state.practice.text, gram_core::PRACTICE_TEXT);
+        click(&mut rt, "onboarding-continue");
+        assert_eq!(offer_fix(&mut rt), crate::PracticeFixAnswer::Forward);
+        settings_visibility(false);
+        publish(SettingsInfo::default());
+    }
+
+    #[test]
+    fn mac_setup_controls_work_without_a_registered_shortcut_or_permission() {
+        use gram_core::setup::StepState;
+        let mut state = mac_setup();
+        state.info.keys[0].label = None;
+        state.info.setup.steps[0].state = StepState::Manual {
+            guidance: "Change the shortcut in General.".into(),
+        };
+        state.info.setup.steps.push(step(
+            "mac-accessibility",
+            "Accessibility",
+            StepState::NeedsFix {
+                guidance: "Allow access.".into(),
+            },
+        ));
+        let mut rt = runtime(state);
+        assert!(page_text(&rt).contains("shortcut is unavailable"));
+        assert!(page_text(&rt).contains("Change the shortcut in General."));
+        assert!(!page_text(&rt).contains("TextEdit"));
+        click(&mut rt, "practice-fix");
+        assert_eq!(rt.state.practice.text, gram_core::PRACTICE_FIXED);
+        click(&mut rt, "practice-undo");
+        assert_eq!(rt.state.practice.text, gram_core::PRACTICE_TEXT);
+        rt.update(|model, _| model.practice.replace_text(gram_core::PRACTICE_FIXED));
+        rt.frame(0.0);
+        tap(&mut rt, Key::Enter);
+        assert!(page_text(&rt).contains("Nothing to fix"));
+        assert!(rt.find("practice-undo").is_none());
+    }
+
+    #[test]
+    fn mac_setup_rewrite_waits_for_consent_and_can_finish_offline() {
+        for finish in ["onboarding-skip", "onboarding-continue"] {
+            let (mut state, saved) = recording(mac_setup());
+            state.onboarding.show_assistance();
+            let mut rt = Runtime::new(state, view, MIN_SIZE, Env::new(true, 1.0));
+            rt.set_system_increased_contrast(true);
+            rt.frame(0.0);
+            click(&mut rt, "onboarding-continue");
+            assert!(page_text(&rt).contains("Sample model (about 550 MB)"));
+            for key in [
+                "setup-rewrite",
+                "setup-download",
+                "onboarding-skip",
+                "onboarding-continue",
+            ] {
+                let [x, y, w, h] = element_rect(&rt, key);
+                assert!(
+                    x >= 0.0 && y >= 0.0 && x + w <= MIN_SIZE.0 && y + h <= MIN_SIZE.1,
+                    "{key}"
+                );
+            }
+            click(&mut rt, finish);
+            for key in ["practice-field", "practice-fix", "setup-download"] {
+                let [x, _, w, _] = wheel_to(&mut rt, "help", key);
+                assert!(x >= 0.0 && x + w <= MIN_SIZE.0, "{key}");
+            }
+            assert!(saved.lock().unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn mac_setup_shares_download_progress_cancellation_and_retry_with_help() {
+        let (mut state, saved) = recording(mac_setup());
+        state.onboarding.show_assistance();
+        state.onboarding.advance(0);
+        let mut rt = runtime(state);
+        click(&mut rt, "setup-download");
+        assert!(rt.find("setup-download").is_none());
+        rt.update(|model, _| {
+            model.info.rewrite.download = LocalDownloadState::Downloading {
+                done: 50,
+                total: 100,
+            }
+        });
+        rt.frame(0.0);
+        assert!(page_text(&rt).contains("50%"));
+        click(&mut rt, "onboarding-continue");
+        click(&mut rt, "setup-cancel-download");
+        rt.update(|model, _| {
+            model.info.rewrite.offer.as_mut().unwrap().bytes = 16_968_447;
+            model.info.rewrite.download =
+                LocalDownloadState::Failed("Check your connection.".into());
+        });
+        rt.frame(0.0);
+        assert!(page_text(&rt).contains("Check your connection."));
+        assert!(page_text(&rt).contains("about 17 MB"));
+        click(&mut rt, "setup-download");
+        rt.update(|model, _| model.info.rewrite.model_installed = true);
+        rt.frame(0.0);
+        assert!(page_text(&rt).contains("Installed."));
+        assert!(rt.find("setup-download").is_none());
+        assert!(rt.find("setup-cancel-download").is_none());
+        assert_eq!(
+            saved.lock().unwrap().as_slice(),
+            [
+                SettingsChange::DownloadLocalModel,
+                SettingsChange::CancelLocalModelDownload,
+                SettingsChange::DownloadLocalModel,
+            ]
+        );
+    }
+
+    #[test]
+    fn mac_setup_does_not_replace_a_provider_or_offer_unavailable_files() {
+        let mut state = mac_setup();
+        state.info.rewrite.provider = RewriteChoice::OpenAi;
+        let mut rt = runtime(state);
+        assert!(rt.find("setup-rewrite").is_none());
+        rt.update(|model, _| {
+            model.info.rewrite.provider = RewriteChoice::Local;
+            model.info.rewrite.offer = None;
+        });
+        rt.frame(0.0);
+        assert!(rt.find("setup-download").is_none());
+    }
+
     fn ctrl_z(rt: &mut Runtime<Model>) {
         rt.key(KeyEvent {
             key: Key::Command('z'),
@@ -4903,11 +5401,7 @@ pub(super) mod tests {
     #[test]
     fn onboarding_shortcut_uses_current_config_and_binding_status() {
         // The policies carry the Linux and macOS defaults into the same Rune view.
-        let mac_policy = HotkeyPolicy {
-            default_chords: ["Ctrl+Alt+.", "Ctrl+Alt+Shift+.", "Ctrl+Alt+,"],
-            ..POLICY
-        };
-        for policy in [POLICY, mac_policy] {
+        for policy in [POLICY, crate::MAC_POLICY] {
             let mut model = model(None);
             model.page = Page::Help;
             model.info.hotkey_policy = Some(policy);

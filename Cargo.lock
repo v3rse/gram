@@ -3170,6 +3170,8 @@ dependencies = [
 name = "gram-shell"
 version = "0.2.0"
 dependencies = [
+ "core-foundation-sys",
+ "dispatch2",
  "gram-core",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",

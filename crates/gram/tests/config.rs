@@ -877,11 +877,49 @@ mod hotkeys {
         assert!(error.starts_with("hotkeys"), "{error}");
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_custom_value_that_collides_with_another_default_is_rejected() {
         let review = defaults().get(Trigger::Review).to_string();
         let error = error_of(&format!("[hotkeys]\nfix = \"{review}\"\n"));
         assert!(error.starts_with("hotkeys"), "{error}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_startup_rejects_cancel_instead_of_registering_defaults() {
+        let path = dir("hotkey-cancel").join("config.toml");
+        let source = config::hotkey_source(Some(path.clone()));
+        fs::write(&path, "[hotkeys]\nfix = \"Cmd+.\"\n").unwrap();
+        assert!(source().is_err());
+        fs::write(&path, "[hotkeys]\nfix = \"Ctrl+R\"\n").unwrap();
+        assert_eq!(source().unwrap().get(Trigger::Fix), &chord("Ctrl+R"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_saved_override_keeps_working_when_a_new_default_would_take_its_chord() {
+        let path = dir("hotkey-upgrade").join("config.toml");
+        let original = "[general]\nsounds = false\n[hotkeys]\nreview = \"Control+Period\"\n";
+        fs::write(&path, original).unwrap();
+        let source = config::hotkey_source(Some(path.clone()));
+        let keys = source().unwrap();
+        assert_eq!(keys.get(Trigger::Fix), &chord("Ctrl+Option+."));
+        assert_eq!(keys.get(Trigger::Review), &chord("Ctrl+."));
+        assert_eq!(keys.get(Trigger::Rewrite), &chord("Ctrl+,"));
+        assert!(!config::load(&path).unwrap().sounds);
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+
+        config::save(
+            &path,
+            SettingsChange::Hotkey(Trigger::Review, chord("Ctrl+R")),
+        )
+        .unwrap();
+        assert_eq!(source().unwrap().get(Trigger::Fix), &chord("Ctrl+."));
+        assert!(config::parse("[hotkeys]\nfix = \"Cmd+.\"").is_err());
+        assert!(
+            config::parse("[hotkeys]\nreview = \"Ctrl+.\"\nrewrite = \"Ctrl+Option+.\"").is_err()
+        );
     }
 
     #[test]

@@ -6,6 +6,7 @@ use gram_core::{Chord, HotkeyPolicy};
 pub const HYPRLAND_HOTKEYS: HotkeyPolicy = HotkeyPolicy {
     backend: "hyprland",
     default_chords: ["Super+.", "Super+Shift+.", "Super+Alt+."],
+    previous_default_chords: None,
     reserved,
 };
 
@@ -14,6 +15,7 @@ pub const HYPRLAND_HOTKEYS: HotkeyPolicy = HotkeyPolicy {
 pub const PORTAL_HOTKEYS: HotkeyPolicy = HotkeyPolicy {
     backend: "xdg-portal",
     default_chords: ["Ctrl+Alt+.", "Ctrl+Alt+Shift+.", "Ctrl+Alt+,"],
+    previous_default_chords: None,
     reserved,
 };
 
