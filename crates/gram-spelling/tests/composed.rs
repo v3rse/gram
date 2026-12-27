@@ -201,6 +201,14 @@ fn fast_splits_evetime_alongside_other_fixes_and_undo_restores_the_original() {
             "Use ${evetime} in the script.",
         ),
         (
+            r#"Log "${evetime:-${fallback}}" in teh script."#,
+            r#"Log "${evetime:-${fallback}}" in the script."#,
+        ),
+        (
+            "Use meeitngnotes->render() in teh example.",
+            "Use meeitngnotes->render() in the example.",
+        ),
+        (
             "We log `evetime` evetime we meet.",
             "We log `evetime` every time we meet.",
         ),
@@ -216,6 +224,8 @@ fn fast_splits_evetime_alongside_other_fixes_and_undo_restores_the_original() {
         "Evetime it is.",
         "I called Dr. Evetime this morning, and she answered.",
         "Evetime this Friday, then Timebox next week.",
+        "Evetime this fall, then Timebox next spring.",
+        "Meeitngnotes we use for agendas, and Timebox we use for scheduling.",
         "Use ${evetime} in the script.",
         "I installed Evetime a few days ago.",
         "Message @jane.teh and @jane.evetime for details.",

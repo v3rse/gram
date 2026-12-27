@@ -28,8 +28,8 @@ If you select part of a word, handle, link, email address or code span, Fix and 
 Fast uses the visible sentence boundary when it checks a selection or a clipped field. It can fix spelling in a sentence fragment and add a missing capital at a known sentence start.
 Fast keeps recognized titles and initials with the words around them when it checks English grammar. This gives it the whole question in “Does Dr. Wren know?”
 Fast leaves sentence-final “too” as written when Proofbird suggests “to”, including beside attached numbered citations such as “too[1].” or “too.[1]”. It can still correct “I want too leave.”
-Fast preserves shell assignments such as `PATH=/opt/teh/bin`, variables such as `${name}` and paths such as `./teh/file`. It can still fix a typo in the prose around them.
-Fast can also separate joined words when one contains a typo. It skips uncertain splits and checks for sentence context before splitting a capitalized word. Add an intentional spelling to your Personal Dictionary to keep it unchanged.
+Fast preserves shell assignments such as `PATH=/opt/teh/bin`, nested variables such as `${name:-${fallback}}`, paths such as `./teh/file` and code such as `item->render()`. It can still fix a typo in the prose around them.
+Fast can also separate joined words when one contains a typo. To avoid changing names, it needs stronger evidence for capitalized words and may skip a correction when a comma is missing. Add an intentional spelling to your Personal Dictionary to keep it unchanged.
 
 When focus leaves the active field, gram dismisses the Fix orb or the Review or Rewrite card and stops pending work.
 

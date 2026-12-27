@@ -17,10 +17,27 @@ static STRUCTURED: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
-// Match independently so the start of a handle or scope cannot hide an
-// overlapping domain, path or call. A scope can start or end with `::`.
+// Match independently so a handle or member access cannot hide an
+// overlapping domain, path or call. Operators can border a call or type.
 static IDENTIFIERS: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\$\{[^{}\r\n]+\}|[@#$]\w+(?:[.-]\w+)*|\w*(?:::\w*)+").unwrap());
+    LazyLock::new(|| Regex::new(r"[@#$]\w+(?:[.-]\w+)*|\w*(?:(?:::|->)\w*)+").unwrap());
+
+// An expansion can contain other expansions in its default value. Pair
+// each closing brace with its own opener before merging protected spans.
+fn parameter_expansions(text: &str) -> impl Iterator<Item = Range<usize>> {
+    static DELIMITER: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\$\{|\\[\\}]|[}\r\n]").unwrap());
+    let mut starts = Vec::new();
+    DELIMITER.find_iter(text).filter_map(move |token| {
+        match token.as_str() {
+            "${" => starts.push(token.start()),
+            "}" => return starts.pop().map(|start| start..token.end()),
+            "\r" | "\n" => starts.clear(),
+            _ => {} // Escaped backslash or brace.
+        }
+        None
+    })
+}
 
 static SHELL_LITERALS: LazyLock<Regex> = LazyLock::new(|| {
     let path_start = r"(?:[a-zA-Z]:[/\\]|\\\\|(?:\.{1,2}|~)?/)";
@@ -94,6 +111,7 @@ impl ProtectedText {
             .map(|item| item.range())
             .collect();
         hard.extend(IDENTIFIERS.find_iter(text).map(|item| item.range()));
+        hard.extend(parameter_expansions(text));
         hard.extend(shell_literal_spans(text));
         hard.extend(MARKERS.find_iter(text).map(|marker| marker.range()));
         hard.extend(

@@ -429,6 +429,10 @@ mod tests {
         let fast = CorrectionPipeline::spelling_only(FakeCorrector::new([split.clone()]));
         for (field, expected) in [
             ("We wave evetime we meet.", vec![split]),
+            (
+                "Next -> evetime we meet.",
+                vec![Correction::new(0..7, "every time")],
+            ),
             ("See evetime-tag.", vec![]),
             ("See test-evetime.", vec![]),
             ("See @evetime.", vec![]),
@@ -472,6 +476,40 @@ mod tests {
         ]));
         let parts = check_passage(&fast, &full_snapshot(field), start..field.len());
         assert_eq!(parts, [Ok(vec![typo])]);
+    }
+
+    #[test]
+    fn fast_keeps_nested_variables_and_member_access_across_selection_edges() {
+        for literal in [
+            "${meeitngnotes:-${fallback}}",
+            "${first:-${meeitngnotes:=${default}}}",
+            r"${first:-\} meeitngnotes ${default}}",
+            "meeitngnotes->render()",
+            "item->meeitngnotes",
+            "list->meeitngnotes->first",
+            "client::meeitngnotes->open()",
+        ] {
+            let field = format!("Use {literal} in teh script.");
+            let start = field.find("meeitngnotes").unwrap();
+            let end = start + "meeitngnotes".len();
+            let typo = field.find("teh").unwrap();
+            for selection in [0..field.len(), start..end, 0..end, start..typo + 3] {
+                let split = Correction::new(
+                    start - selection.start..end - selection.start,
+                    "meeting notes",
+                );
+                let mut proposed = vec![split];
+                let mut expected = Vec::new();
+                if selection.end > typo {
+                    let offset = typo - selection.start;
+                    expected.push(Correction::new(offset..offset + 3, "the"));
+                    proposed.extend(expected.clone());
+                }
+                let fast = CorrectionPipeline::spelling_only(FakeCorrector::new(proposed));
+                let parts = check_passage(&fast, &full_snapshot(&field), selection.clone());
+                assert_eq!(parts, [Ok(expected)], "{field} {selection:?}");
+            }
+        }
     }
 
     #[test]

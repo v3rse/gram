@@ -283,6 +283,8 @@ fn joined_words_respect_case_context_and_protected_text() {
         "Evetime I see them, I wave.",
         "Evetime this happens, I wave.",
         "Evetime we're here, I wave.",
+        "Evetime they call, we listen.",
+        "Evetime she sings, they cheer.",
     ] {
         assert_eq!(edits(text), [Correction::new(0..7, "Every time")], "{text}");
     }
@@ -348,6 +350,10 @@ fn evetime_preserves_names_after_titles_and_in_scheduling_notes() {
         "Ask Prof. Evetime what happened, please.",
         "Evetime this Friday, then Timebox next week.",
         "Infront we trust, as always.",
+        "Evetime this fall, then Timebox next spring.",
+        "Evetime this spring, we switch to the new tool.",
+        "Meeitngnotes we use for agendas, and Timebox we use for scheduling.",
+        "Creidtcard we use for bills, I think.",
     ] {
         assert!(edits(text).is_empty(), "{text}");
     }

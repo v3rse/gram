@@ -293,8 +293,8 @@ development and is now a regression set.
   `other` pairs exercise the dictionary search. `one` counts one missing letter
   or a swap. `two` counts two missing letters, including omissions in both words.
 - A match must reproduce the whole reference. Leaving an error untouched is a
-  miss. Any other result is wrong. Controls must stay unchanged. The test also
-  checks repeat stability and exact Undo for changes.
+  miss. Any other result is wrong. Controls must stay unchanged. For changed
+  text, the test requires exact Undo and reports any further changes on repeat.
 
 ## Everyday harder error and clean control set (#17)
 

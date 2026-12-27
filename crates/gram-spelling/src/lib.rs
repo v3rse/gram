@@ -99,8 +99,9 @@ impl SpellingCorrector {
         {
             return Some(capitalize_first(&explicit));
         }
-        // Only a new split with an actual spelling repair may pass here.
-        // A space alone could undo the surname exclusions above.
+        // A pair of dictionary words alone is weak evidence against a name.
+        // Require a spelling repair to a known sentence-initial pair, with
+        // clause context. A space alone could undo the exclusions above.
         if !is_sentence_start(text, range.start)
             || word != capitalize_first(&lower)
             || !introduces_clause(&text[range.end..], &self.dictionary)
@@ -108,7 +109,10 @@ impl SpellingCorrector {
             return None;
         }
         let split = self.confident_replacement(&lower)?;
-        (split.contains(' ') && split.replace(' ', "") != lower).then(|| capitalize_first(&split))
+        let (first, second) = split.split_once(' ')?;
+        let joined = format!("{first}{second}");
+        (joined != lower && confidence::choose_sentence_start(&joined).as_ref() == Some(&split))
+            .then(|| capitalize_first(&split))
     }
 
     /// The replacement to offer for a misspelling, or `None` when no suggestion is
@@ -160,7 +164,11 @@ fn introduces_clause(rest: &str, dictionary: &FstDictionary) -> bool {
     let Some((intro, main)) = sentence.split_once(',') else {
         return false;
     };
-    let mut words = intro.split_whitespace();
+    starts_with_clause(intro, dictionary) && starts_with_clause(main, dictionary)
+}
+
+fn starts_with_clause(text: &str, dictionary: &FstDictionary) -> bool {
+    let mut words = text.split_whitespace();
     let Some(first) = words.next() else {
         return false;
     };
@@ -170,14 +178,18 @@ fn introduces_clause(rest: &str, dictionary: &FstDictionary) -> bool {
     let mut parts = first.split(['\'', '’']);
     let subject = parts.next().unwrap();
     let contracted = matches!(parts.next(), Some("re" | "m" | "ve" | "ll" | "d" | "s"));
-    dictionary
-        .get_word_metadata_str(subject)
-        .is_some_and(|meta| meta.is_pronoun() || meta.is_determiner())
-        && (contracted
-            || dictionary
-                .get_word_metadata_str(next)
-                .is_some_and(|meta| meta.is_verb()))
-        && main.trim_start().starts_with(char::is_alphabetic)
+    let Some(subject) = dictionary.get_word_metadata_str(subject) else {
+        return false;
+    };
+    if !subject.is_pronoun() && !subject.is_determiner() {
+        return false;
+    }
+    // A determiner followed by a possible noun can be a date or a
+    // scheduling note, even if the same word can also be a verb.
+    contracted
+        || dictionary
+            .get_word_metadata_str(next)
+            .is_some_and(|next| next.is_verb() && !(subject.is_determiner() && next.is_noun()))
 }
 
 /// Standalone TitleCase word at the start of a sentence (not part of a multi-word proper name).
