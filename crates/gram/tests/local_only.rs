@@ -78,6 +78,13 @@ async fn startup_reload_and_settings_saves_keep_the_saved_connection_dormant() {
         );
         assert_eq!(info.rewrite.provider, RewriteChoice::Local);
         assert_eq!(rewriter.download_offer().unwrap().name, "Qwen3.5-0.8B");
+        rewrite_page::update_download(
+            &mut info.rewrite,
+            &rewriter,
+            rewriter.local_download_snapshot(),
+        );
+        assert_eq!(info.rewrite.offer, rewriter.download_offer());
+        assert_eq!(info.rewrite.download, gram_shell::LocalDownloadState::Idle);
         rewriter.warm_up().await;
         assert_eq!(
             rewriter.rewrite("sample".into(), Tone::Formal).next().await,

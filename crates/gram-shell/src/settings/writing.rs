@@ -17,7 +17,6 @@ pub(super) struct Practice {
     /// Time of the last edit or the first frame in Quiet hints.
     waiting_since: Option<f64>,
     mode: Option<Pause>,
-    window_focused: bool,
     pub(super) live: gram_core::LiveSpelling,
     /// The live spelling setting the last poll saw.
     live_on: bool,
@@ -31,7 +30,6 @@ impl Default for Practice {
             suggestion: None,
             waiting_since: None,
             mode: None,
-            window_focused: true,
             live: gram_core::LiveSpelling::new(PRACTICE_TEXT),
             live_on: false,
         }
@@ -39,12 +37,6 @@ impl Default for Practice {
 }
 
 impl Model {
-    pub(crate) fn writing_window_focus(&mut self, focused: bool, tx: &mut Tx) {
-        self.writing_practice.window_focused = focused;
-        self.writing_practice.live.set_focused(focused);
-        tx.wake_after(std::time::Duration::ZERO);
-    }
-
     /// Bring live spelling in line with the saved setting: sync the Dictionary, and on a
     /// toggle start live state fresh and drop check results that live Keeps may have
     /// filtered. The Settings poll runs this before it answers a queued Fix shortcut, so
@@ -82,7 +74,7 @@ impl Model {
     }
 
     pub(super) fn poll_writing_practice(&mut self, now: f64, tx: &mut Tx) -> bool {
-        let mode = (self.writing_practice.window_focused
+        let mode = (self.window_focused
             && self.page == Page::Writing
             && !self.in_onboarding()
             && !super::search::active(self)
@@ -303,7 +295,7 @@ impl Model {
     /// control has the focus, so a fresh press runs the desktop Fix on the field that
     /// has the focus now. A stale press is dropped before this runs.
     pub(super) fn shortcut_fix_writing_practice(&mut self, tx: &mut Tx) -> Option<(bool, String)> {
-        let eligible = self.writing_practice.window_focused
+        let eligible = self.window_focused
             && self.page == Page::Writing
             && !self.in_onboarding()
             && !super::search::active(self)
@@ -325,12 +317,7 @@ impl Model {
             ));
         }
         self.fix_writing_practice(tx);
-        let phase = &self.writing_practice.state.phase;
-        let failed = matches!(phase, PracticePhase::Failed(_));
-        let label = phase
-            .status_label()
-            .unwrap_or_else(|| "Nothing to fix".into());
-        Some((!failed, label))
+        Some(super::practice_result(&self.writing_practice.state.phase))
     }
 
     /// Apply the practice correction once: a hint already shown goes first, otherwise the
@@ -683,6 +670,7 @@ mod tests {
 
     #[test]
     fn the_configured_fix_shortcut_fixes_the_practice_locally() {
+        let _lock = super::super::tests::settings_lock();
         let mut state = model(None);
         state.page = Page::Writing;
         // A remote Provider is selected: the shortcut still checks only on this computer.
@@ -755,9 +743,9 @@ mod tests {
         assert!(rt.state.writing_practice.input.text.contains("running"));
 
         // An unfocused window refuses the press for the desktop Fix.
-        rt.update(|model, tx| model.writing_window_focus(false, tx));
+        rt.update(|model, tx| model.window_focus(false, tx));
         rt.update(|model, tx| assert_eq!(model.shortcut_fix_writing_practice(tx), None));
-        rt.update(|model, tx| model.writing_window_focus(true, tx));
+        rt.update(|model, tx| model.window_focus(true, tx));
 
         // So does the guided setup, whose own practice field uses the desktop path.
         rt.update(|model, _| {

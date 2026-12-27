@@ -3,7 +3,7 @@
 //! A key from the environment wins. Otherwise the key is in the system keyring, or in
 //! the file fallback when no keyring is available. `config.toml` never holds a key.
 
-use gram_core::{DownloadError, PlatformAdapter};
+use gram_core::{DownloadError, PlatformAdapter, Rewriter};
 use gram_shell::{LocalDownloadState, RewriteView, SettingsChange, SettingsInfo, publish_settings};
 use std::{path::Path, sync::Mutex};
 #[cfg(not(feature = "local-only"))]
@@ -127,6 +127,17 @@ pub fn download_state(snapshot: DownloadSnapshot) -> LocalDownloadState {
     }
 }
 
+/// Keep Setup's consent offer in sync with downloads that can also start outside Settings.
+pub fn update_download(
+    view: &mut RewriteView,
+    rewriter: &ConfiguredRewriter,
+    snapshot: DownloadSnapshot,
+) {
+    (view.model_installed, view.model_bytes) = rewriter.local_status();
+    view.download = download_state(snapshot);
+    view.offer = rewriter.download_offer();
+}
+
 /// What the Rewrite page shows. `env_set` reports whether that variable is set to a
 /// non-empty value. It does not receive the value, and the view never contains a key.
 /// A key store that cannot be read says so on the page; the Provider is still named.
@@ -229,10 +240,7 @@ pub async fn refresh<P: PlatformAdapter + Clone>(
     if shared.get().rewrite != fields {
         return;
     }
-    let (installed, bytes) = rewriter.local_status();
-    rewrite.model_installed = installed;
-    rewrite.model_bytes = bytes;
-    rewrite.download = download_state(rewriter.local_download_snapshot());
+    update_download(&mut rewrite, rewriter, rewriter.local_download_snapshot());
     info.rewrite = rewrite;
     publish_settings(info.clone());
 }
