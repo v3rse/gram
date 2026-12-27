@@ -2,6 +2,7 @@
 
 The v0.2.0 tester runs [the local model](#local-provider) on your computer.
 To install the model, choose Download model in Settings → Advanced → Local model or accept the first Rewrite offer.
+On macOS, you can also choose **Download model** on the last setup screen or in **Help & Troubleshooting**.
 Without the files, model requests stop. Fast still works with its own Correction assets.
 The tester contains no external clients, including clients for Ollama, llama.cpp endpoints and OpenCode on this computer.
 It leaves saved keys alone and ignores provider key variables. Update checks and requested downloads still use the network.
@@ -143,6 +144,12 @@ seconds to decide. After that the keys go back to the app, even if the daemon ha
 
 `provider = "local"` is the default. Nothing is downloaded until you agree.
 
+**Mac setup.** The optional offer shows the size of the missing files, about 550 MB for a full download.
+Choose **Done** or **Skip** to finish without starting a download. Practice and Fast Correction work independently of Rewrite.
+If you start a download, you can finish setup while it runs. Use **Cancel** to stop it.
+Help shows progress, offers a retry after failure and shows when the model is installed.
+In development builds, setup leaves other selected providers alone.
+
 **First Rewrite.** If the model is missing, the card shows the model name and
 download size. Click **Download** or **Cancel** when the card shows buttons.
 If the field supports key capture, press Enter to download or Esc to cancel.
@@ -154,7 +161,7 @@ On `x86_64-unknown-linux-gnu`, gram fetches two files over HTTPS: the pinned Qwe
 bytes) from Hugging Face and the pinned llama.cpp b12867 Vulkan release archive (37,437,143
 bytes) from GitHub (about 570 MB total). On `aarch64-apple-darwin`, gram fetches the same GGUF and
 the [pinned llama.cpp b12867 macOS arm64 archive](correction-assets.md#release-inputs)
-(16,968,447 bytes, about 549 MB total with the model). Targets without a pin
+(16,968,447 bytes, about 550 MB total with the model). Targets without a pin
 offer no download. You can start the download from **Settings → Advanced**
 (under **Rewrite provider**, or under **Correction engine** when the local AI model is selected)
 or by agreeing on the first Rewrite card. Each file is written to a temporary file and checked against its size and SHA-256
