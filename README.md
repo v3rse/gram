@@ -23,7 +23,7 @@ If there’s nothing to fix, both requests get that result. A later press starts
 During the four-second Undo window, another press keeps the result and the original deadline.
 You can undo all the changes with one press, even while gram checks whether the text still matches.
 If you type, add a paragraph, change the selection or switch fields, press Fix to start a new check.
-Gram drops a pending request if the field it identified loses focus.
+If that field loses focus, gram drops the request without reading the next field.
 
 On Linux, gram refuses the first correction write if the editor's text, focus,
 selection, or caret changed while it prepared the correction. When Fix changes

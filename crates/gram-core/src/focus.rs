@@ -3,7 +3,7 @@ use crate::{
     platform::{FieldId, PlatformAdapter},
 };
 
-/// What the focused field's metadata allows. No text is read to decide this.
+/// What Core may do with the field identified by the adapter.
 pub(crate) enum Focused {
     Field(FieldId),
     /// The focused app is on the Blocklist. Holds its name.

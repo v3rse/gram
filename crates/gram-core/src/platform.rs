@@ -477,7 +477,8 @@ pub trait PlatformAdapter: Send + Sync {
     fn text_access_app(&self) -> impl Future<Output = Option<TextAccessApp>> + Send {
         async { None }
     }
-    /// Identify the focused app and field together, using metadata only.
+    /// Identify the focused app and field together. Linux may sample text
+    /// to locate the active block, so never use discovery to verify a known ID.
     fn focus(&self) -> impl Future<Output = PlatformResult<Option<Focus>>> + Send;
     /// Find a field after the caller has checked this app against the Blocklist.
     /// Backends that enable app accessibility must match this identity before doing so.
@@ -519,6 +520,17 @@ pub trait PlatformAdapter: Send + Sync {
             Ok(())
         }
     }
+
+    /// Prepare a new Fix after the previous run has retired. Refresh only
+    /// the saved field. Discovering a successor can itself sample its text.
+    fn refresh_fix_field(
+        &self,
+        app: &AppIdentity,
+        field: &FieldId,
+    ) -> impl Future<Output = PlatformResult<()>> + Send {
+        self.verify_field(app, field)
+    }
+
     /// The apps with an open window, each once, for the user to pick one for the Blocklist.
     /// Reads window metadata only, never text. Called only when the user asks to pick.
     fn open_apps(&self) -> impl Future<Output = PlatformResult<Vec<AppIdentity>>> + Send;
@@ -665,6 +677,13 @@ impl<P: PlatformAdapter> PlatformAdapter for std::sync::Arc<P> {
         field: &FieldId,
     ) -> impl Future<Output = PlatformResult<()>> + Send {
         (**self).verify_field(app, field)
+    }
+    fn refresh_fix_field(
+        &self,
+        app: &AppIdentity,
+        field: &FieldId,
+    ) -> impl Future<Output = PlatformResult<()>> + Send {
+        (**self).refresh_fix_field(app, field)
     }
     fn open_apps(&self) -> impl Future<Output = PlatformResult<Vec<AppIdentity>>> + Send {
         (**self).open_apps()

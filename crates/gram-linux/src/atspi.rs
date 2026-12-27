@@ -24,6 +24,8 @@ use gram_core::platform::{PlatformError, PlatformResult, ScreenRect, TextSnapsho
 use zbus::{Connection, connection::Builder, fdo::DBusProxy, proxy::CacheProperties};
 
 mod chromium_field;
+#[cfg(test)]
+mod refresh_tests;
 pub(crate) use chromium_field::ChromiumField;
 
 const MAX_TREE_NODES: usize = 1024;
@@ -59,6 +61,7 @@ pub(crate) struct FieldView {
     pub(crate) clips: Vec<ScreenRect>,
 }
 
+#[derive(Clone)]
 pub(crate) struct Field {
     pub(crate) object: ObjectRefOwned,
     /// The node that actually holds `State::Focused`. Equal to `object` for single-node
@@ -483,7 +486,10 @@ impl Atspi {
                 return Ok((object, blocks));
             }
         }
-        Ok((self.descend_active_block(root, object).await?, Vec::new()))
+        Ok((
+            self.descend_active_block(root, object, None).await?,
+            Vec::new(),
+        ))
     }
 
     /// Rich `contenteditable` editors (ProseMirror, Lexical, TipTap, Slate) put `State::Focused`
@@ -494,6 +500,7 @@ impl Atspi {
         &self,
         root: &ObjectRefOwned,
         mut current: ObjectRefOwned,
+        expected: Option<&ObjectRefOwned>,
     ) -> PlatformResult<ObjectRefOwned> {
         let mut visited = 0;
         while visited < MAX_DESCEND_NODES {
@@ -584,10 +591,16 @@ impl Atspi {
                     }
                 }
             }
-            match next {
-                Some(child) => current = child,
-                None => break,
+            let Some(child) = next else { break };
+            // The next iteration samples text. During validation only follow
+            // the path to the saved block, even if a sibling has the caret.
+            if let Some(expected) = expected
+                && child != *expected
+                && self.window_ancestry(expected, &child, root).await != Some(false)
+            {
+                return Err(PlatformError::Changed);
             }
+            current = child;
         }
         Ok(current)
     }
@@ -636,6 +649,25 @@ impl Atspi {
             .is_ok_and(|id| id == gram_core::SETUP_SHORTCUT_PRACTICE_FIELD)
     }
 
+    /// Only a new Fix may update the saved editor's paragraph list.
+    pub(crate) async fn refresh_blocks(
+        &self,
+        field: &Field,
+    ) -> PlatformResult<Vec<ObjectRefOwned>> {
+        self.validate_metadata(field).await?;
+        if field.toolkit != Toolkit::Chromium || field.object != field.focus_owner {
+            return Ok(Vec::new());
+        }
+        let blocks = self.chromium_blocks(&field.root, &field.object).await?;
+        if blocks.is_empty() && !field.blocks.is_empty() {
+            // Removing paragraphs can leave a plain editor. Reject a switch
+            // to a child editor before reading any of that child's text.
+            self.descend_active_block(&field.root, field.object.clone(), Some(&field.object))
+                .await?;
+        }
+        Ok(blocks)
+    }
+
     pub(crate) async fn validate(&self, field: &Field) -> PlatformResult<()> {
         self.validate_metadata(field).await?;
         if field.object != field.focus_owner {
@@ -647,7 +679,7 @@ impl Atspi {
             }
             // Confirm the focused container still resolves to this exact active block.
             let active = self
-                .descend_active_block(&field.root, field.focus_owner.clone())
+                .descend_active_block(&field.root, field.focus_owner.clone(), Some(&field.object))
                 .await?;
             if active != field.object {
                 return Err(PlatformError::Changed);
@@ -691,8 +723,7 @@ impl Atspi {
             }
         }
 
-        // Focus discovery is metadata only. Prove the current path to the
-        // application root before asking the widget for its text.
+        // Prove the current path to the application root before a guarded read.
         let mut object = field.object.clone();
         let mut reached_window = false;
         let mut reached_focus_owner = !descended;
@@ -909,7 +940,7 @@ impl Atspi {
         } else {
             // The outer editor's offsets refer to whole paragraph placeholders.
             let block = self
-                .descend_active_block(&field.root, field.object.clone())
+                .descend_active_block(&field.root, field.object.clone(), None)
                 .await?;
             if block == field.object {
                 return Ok(None);

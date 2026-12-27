@@ -82,6 +82,7 @@ pub struct FakePlatformAdapter {
 struct State {
     field: Option<ActiveField>,
     next_id: u64,
+    focus_count: usize,
     read_count: usize,
     replace_count: usize,
     next_locate: Option<oneshot::Receiver<()>>,
@@ -175,6 +176,11 @@ impl FakePlatformAdapter {
             .field
             .as_ref()
             .map(|field| field.fixture.text.clone())
+    }
+
+    /// Count lookups that can discover a new field.
+    pub fn focus_count(&self) -> usize {
+        self.state().focus_count
     }
 
     /// Count all attempts to read field text, including failed attempts.
@@ -741,6 +747,7 @@ impl PlatformAdapter for FakePlatformAdapter {
     async fn focus(&self) -> PlatformResult<Option<Focus>> {
         let (focus, paused) = {
             let mut state = self.state();
+            state.focus_count += 1;
             let Some(field) = state.field.as_ref() else {
                 return Ok(None);
             };
@@ -760,6 +767,15 @@ impl PlatformAdapter for FakePlatformAdapter {
             let _ = paused.await;
         }
         Ok(Some(focus))
+    }
+
+    async fn refresh_fix_field(&self, app: &AppIdentity, field: &FieldId) -> PlatformResult<()> {
+        let state = self.state();
+        let current = state.field(field).map_err(|_| PlatformError::Changed)?;
+        if current.app != *app || current.is_password {
+            return Err(PlatformError::Changed);
+        }
+        Ok(())
     }
 
     async fn open_apps(&self) -> PlatformResult<Vec<AppIdentity>> {

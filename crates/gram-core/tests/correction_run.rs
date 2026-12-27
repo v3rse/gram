@@ -543,12 +543,14 @@ fn a_fresh_fix_cannot_follow_focus_during_the_metadata_refresh() {
         read.send(()).unwrap();
         (ctl.settle)();
         let reads = ctl.adapter.read_count();
+        let lookups = ctl.adapter.focus_count();
         // The verification reply still identifies the editor that changed.
-        // The refresh for the new check will see a different editor.
+        // Another discovery could sample the new editor before returning its ID.
         ctl.adapter
             .set_focused_field(Some(field("Another editor.")));
         verify.send(()).unwrap();
         (ctl.settle)();
+        assert_eq!(ctl.adapter.focus_count(), lookups);
         assert_eq!(ctl.adapter.read_count(), reads);
         assert_eq!(ctl.corrector.requests().len(), 1);
         assert_eq!(ctl.text(), "Another editor.");

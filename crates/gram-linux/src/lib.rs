@@ -119,6 +119,7 @@ fn bounds_switched_off() -> bool {
     false
 }
 
+#[derive(Clone)]
 struct Target {
     id: FieldId,
     window: Window,
@@ -391,6 +392,19 @@ impl LinuxPlatform {
         Ok(Route::for_toolkit(toolkit))
     }
 
+    async fn target_in_app(
+        &self,
+        app: &AppIdentity,
+        field: &FieldId,
+    ) -> PlatformResult<Arc<Target>> {
+        let target = self.target_for(field).await?;
+        if target.window.app_identity()? != *app {
+            return Err(PlatformError::Changed);
+        }
+        self.verify_window(&target).await?;
+        Ok(target)
+    }
+
     async fn verify_focus(&self, target: &Target) -> PlatformResult<()> {
         self.verify_window(target).await?;
         self.atspi.validate(&target.field).await
@@ -476,12 +490,24 @@ impl PlatformAdapter for LinuxPlatform {
     }
 
     async fn verify_field(&self, app: &AppIdentity, field: &FieldId) -> PlatformResult<()> {
-        let target = self.target_for(field).await?;
-        if target.window.app_identity()? != *app {
-            return Err(PlatformError::Changed);
-        }
-        self.verify_window(&target).await?;
+        let target = self.target_in_app(app, field).await?;
         self.atspi.validate_metadata(&target.field).await
+    }
+
+    async fn refresh_fix_field(&self, app: &AppIdentity, field: &FieldId) -> PlatformResult<()> {
+        let target = self.target_in_app(app, field).await?;
+        let blocks = self.atspi.refresh_blocks(&target.field).await?;
+        if blocks != target.field.blocks {
+            // A newer lookup may have replaced the target while we waited.
+            let mut slot = self.target.lock().await;
+            let current = slot
+                .as_mut()
+                .filter(|current| Arc::ptr_eq(current, &target))
+                .ok_or(PlatformError::Changed)?;
+            drop(target);
+            Arc::make_mut(current).field.blocks = blocks;
+        }
+        Ok(())
     }
 
     async fn read(&self, field: &FieldId) -> PlatformResult<TextSnapshot> {

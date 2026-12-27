@@ -26,8 +26,8 @@ use crate::{
     hotkey::hotkey_label,
     logline::{DiagnosticLog, EventCode, Field, Flow as LogFlow, Kind, Level, Outcome, Step},
     platform::{
-        EventStream, FieldId, GuardedReplace, PlatformError, PlatformResult, ReplaceGuard,
-        ScreenRect, TextSnapshot,
+        AppIdentity, EventStream, FieldId, GuardedReplace, PlatformError, PlatformResult,
+        ReplaceGuard, ScreenRect, TextSnapshot,
     },
     review::{REVIEW_LEASE, ReviewSession},
     rewrite::{DownloadPrompt, PREVIEW_LEASE, REQUEST_DEADLINE, RewriteDraft, RewriteInput},
@@ -1885,13 +1885,18 @@ async fn verify_fix_field(
     config: &Config,
     field: &FieldId,
 ) -> PlatformResult<()> {
+    let app = fix_app(platform, config).await?;
+    platform.verify_field(&app, field).await
+}
+
+async fn fix_app(platform: &impl PlatformAdapter, config: &Config) -> PlatformResult<AppIdentity> {
     let Some(app) = platform.focused_app().await? else {
         return Err(PlatformError::Changed);
     };
     if config.blocks(&app.id) {
         return Err(PlatformError::Changed);
     }
-    platform.verify_field(&app, field).await
+    Ok(app)
 }
 
 impl Flow<'_> {
@@ -2382,10 +2387,16 @@ async fn prepare_field(
     let focused = match fix_target {
         // The previous Fix has retired. Refresh the editor's paragraph handles
         // now, without letting this press follow focus into another field.
-        Some(Focused::Field(expected)) => match focused_field(platform, &config).await? {
-            Focused::Field(field) if field == expected => Ok(Focused::Field(field)),
-            _ => Err(SurfaceError::Platform(PlatformError::Changed)),
-        },
+        Some(Focused::Field(expected)) => {
+            let app = fix_app(platform, &config)
+                .await
+                .map_err(SurfaceError::Platform)?;
+            platform
+                .refresh_fix_field(&app, &expected)
+                .await
+                .map_err(SurfaceError::Platform)?;
+            Ok(Focused::Field(expected))
+        }
         Some(target) => Ok(target),
         None => focused_field(platform, &config).await,
     };
