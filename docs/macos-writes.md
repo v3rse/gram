@@ -18,9 +18,9 @@ element and expected text.
 
 | Strategy | When used | Accessibility calls |
 | --- | --- | --- |
-| Accessibility range replace | Outside the Chromium or Electron web editor path, when both `AXSelectedTextRange` and `AXSelectedText` are settable | Per edit, in ascending offset order: `AXUIElementSetAttributeValue(AXSelectedTextRange)` with a UTF-16 `CFRange`, then `AXUIElementSetAttributeValue(AXSelectedText)` with the replacement string |
-| Web editor keyboard write | A focused editable field in a recognized Chromium or Electron app has a same-process `AXWebArea` ancestor and accepts `AXSelectedTextRange` | `CGEventKeyboardSetUnicodeString` and `CGEventPostToPid` with cleared modifiers. A deletion sends Backspace over the verified selection. |
-| Whole-value fallback | Outside the Chromium or Electron web editor path, when the range write is unavailable before any text changed | One `AXUIElementSetAttributeValue(AXValue)` with the full updated text |
+| Accessibility range replace | Outside the web editor keyboard path, when both `AXSelectedTextRange` and `AXSelectedText` are settable | Per edit, in ascending offset order: `AXUIElementSetAttributeValue(AXSelectedTextRange)` with a UTF-16 `CFRange`, then `AXUIElementSetAttributeValue(AXSelectedText)` with the replacement string |
+| Web editor keyboard write | A focused editable field in a recognized Chromium, Electron or Gecko app has a same-process `AXWebArea` ancestor and accepts `AXSelectedTextRange` | `CGEventKeyboardSetUnicodeString` and `CGEventPostToPid` with cleared modifiers. A deletion sends Backspace over the verified selection. |
+| Whole-value fallback | Outside the web editor keyboard path, when the range write is unavailable before any text changed | One `AXUIElementSetAttributeValue(AXValue)` with the full updated text |
 
 Range replace edits one Correction at a time in ascending offset order so formatting,
 embedded objects (`U+FFFC`) outside the edited spans, and the app's native undo history
@@ -31,16 +31,35 @@ when the field contains no `U+FFFC` embedded-object placeholder. Once the first 
 batch has been written in range mode, a later refusal stops the batch with partial-apply
 rather than switching to whole-value `AXValue`.
 
-The keyboard path requires a readable value and selection. It refuses to
-type line breaks, tabs or other control characters and to delete a line break.
-Each event carries up to 20 UTF-16 units. gram reads the value and selection
-before and after each event. If the editor shows a different state, gram stops.
-A partly typed Correction cannot count toward Undo. An unconfirmed write
-stops the batch.
+### Web editor selections
 
-Chrome and VS Code can report success for `AXSelectedText` while the text stays
-the same. gram picks the keyboard path for recognized web editors before any
-edit. If the editor does not accept the requested selection, gram stops.
+Chrome and VS Code can report success for `AXSelectedText` without changing
+the text. Firefox can flatten rich text when it replaces the whole field.
+Gram chooses keys before the first edit in these web editors. If selection
+fails, Gram stops. Firefox, Developer Edition, Nightly and Zen use this path
+without changing Chromium or Electron accessibility settings.
+
+In a multiline editor, `AXValue` can include a paragraph break that takes
+no space in `AXSelectedTextRange`. Gram asks `AXStringForRange` for the
+text in selection coordinates. If the full range is unavailable, Gram
+starts with the number of UTF-16 units outside CR and LF. It extends
+the range to account for the breaks it finds, up to eight probes in total.
+Gram accepts only a match with the field value after omitted CR or LF
+characters. It never searches for the nearest copy of a word.
+If both sides of a break share one caret position, Gram refuses an
+insertion there or a deletion that needs that position for Undo.
+
+Gram maps the user's selection into the snapshot and each Correction
+back into selection coordinates. It also checks the actual selected
+text before typing. The keyboard path refuses edits across line breaks,
+new line breaks, tabs and other control characters.
+
+Gram leaves an unchanged suffix in place. To change `i've` to `I've`,
+it selects only the first letter. Each key-down and key-up pair carries
+one Unicode scalar, including both UTF-16 units for a supplementary character.
+Gram checks the field and selection before and after each key. If the app
+changes a quote or the letter case, Gram stops. Only exact, complete
+Corrections count toward Undo.
 
 ## Guards and privacy invariants
 
@@ -60,9 +79,10 @@ Every write path runs the same fail-closed checks:
 4. **Re-verification between select and replace:** After setting
    `AXSelectedTextRange` and before writing text or sending a key, gram re-verifies focus and
    secure-input state, confirms `AXValue` is still unchanged, and confirms
-   `AXSelectedTextRange` actually landed on the requested UTF-16 `CFRange`. If focus moved,
-   Secure Event Input activated, text changed, or selection jumped elsewhere, gram stops
-   before sending the edit.
+   `AXSelectedTextRange` matches the requested UTF-16 `CFRange`. Gram also requires
+   `AXSelectedText` to match the original slice exactly. If a control omits this
+   attribute at a caret, Gram checks the empty range with `AXStringForRange`.
+   A mismatch or failed read stops the edit without a whole-field retry.
 5. **Post-write confirmation:** After each write, gram re-verifies focus and secure-input
    state before reading `AXValue` back (so a sudden switch to a password field never reads
    from it), then checks that `AXValue` equals the expected post-edit text.
@@ -103,12 +123,14 @@ read-back shows a mismatch, gram stops and reports an unconfirmed result.
   `gram-core::Core` over fake `AxBackend` implementations (range replace, `AXValue`
   fallback, UTF-16 emoji/combining/CRLF math, caret/selection restoration, partial apply,
   changed-text refusal, Undo, Review, `U+FFFC`, and secure-field refusal).
-  The web editor cases cover Unicode, deletions, line-break refusal, and
-  focus or text changes between chunks.
+  The web editor cases cover paragraph offsets, mismatched selections,
+  mixed case, smart quotes, deletions, line-break refusal, Firefox Undo and
+  focus or text changes between keys. On macOS, a separate test reads the
+  Unicode text and flags from local Core Graphics events without posting them.
 - **Live macOS AppKit check (requires a real Mac with Accessibility granted):**
   `cargo test -p gram-macos --test macos_ax -- --nocapture` exercises `MacPlatform::replace`
   and Undo against the native AppKit `examples/ax_fixture.rs` (`NSTextField`, `NSTextView`,
   and `NSSecureTextField`). Headless CI runners skip the live fixture tests when
   `AXIsProcessTrusted()` is false or WindowServer cannot activate the fixture window.
-- **Live Chromium and Electron:** See the [macOS app matrix](chromium-electron.md#macos)
+- **Live web editors:** See the [macOS app matrix](chromium-electron.md#macos)
   for browser and Electron checks pending on a maintainer's Mac.

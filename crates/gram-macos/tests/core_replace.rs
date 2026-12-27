@@ -237,6 +237,16 @@ impl AxBackend for HarnessBackend {
         }
     }
 
+    fn selected_text(&self, element: &u64) -> AttrResult<String> {
+        let state = self.state();
+        let node = &state.nodes[element];
+        let Some((loc, len)) = node.selection else {
+            return AttrResult::Missing;
+        };
+        let bytes = offsets::cf_range_to_bytes(&node.value, loc, len).unwrap();
+        AttrResult::Value(node.value[bytes].into())
+    }
+
     fn set_selected_text_range(&self, element: &u64, range: Utf16Range) -> AttrResult<()> {
         let mut s = self.state();
         let idx = s.set_range_calls;
