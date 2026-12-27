@@ -401,6 +401,15 @@ struct FocusState<E> {
     target: Option<Target<E>>,
 }
 
+/// A blocking lookup has no authority to replace the saved Undo target
+/// until its caller receives the answer.
+pub(crate) struct FocusLookup<E> {
+    lookup: u64,
+    epoch: u64,
+    next: Option<Target<E>>,
+    result: PlatformResult<Option<Focus>>,
+}
+
 /// Core state machine for macOS focus, app identity, and guarded text reads.
 pub struct MacAdapter<B: AxBackend> {
     backend: B,
@@ -567,6 +576,14 @@ impl<B: AxBackend> MacAdapter<B> {
         lookup: u64,
         approved: Option<&AppIdentity>,
     ) -> PlatformResult<Option<Focus>> {
+        self.publish_focus(self.lookup_at(lookup, approved)?, None)
+    }
+
+    pub(crate) fn lookup_at(
+        &self,
+        lookup: u64,
+        approved: Option<&AppIdentity>,
+    ) -> PlatformResult<FocusLookup<B::Element>> {
         let previous = {
             let state = self.focus.lock().unwrap_or_else(|e| e.into_inner());
             if state.lookup != lookup {
@@ -577,9 +594,35 @@ impl<B: AxBackend> MacAdapter<B> {
         let epoch = self.watch.epoch();
         let mut next = None;
         let result = self.find_target(approved, previous, &mut next);
+        Ok(FocusLookup {
+            lookup,
+            epoch,
+            next,
+            result,
+        })
+    }
+
+    pub(crate) fn publish_focus(
+        &self,
+        found: FocusLookup<B::Element>,
+        previous_fix: Option<&FieldId>,
+    ) -> PlatformResult<Option<Focus>> {
+        let FocusLookup {
+            lookup,
+            epoch,
+            next,
+            result,
+        } = found;
         let mut state = self.focus.lock().unwrap_or_else(|e| e.into_inner());
         if state.lookup != lookup {
             return Err(PlatformError::Changed);
+        }
+        if let Some(previous) = previous_fix
+            && next
+                .as_ref()
+                .is_none_or(|target| target.id == *previous || target.is_password)
+        {
+            return result;
         }
         if let Some(target) = &next
             && !target.is_password
@@ -1618,6 +1661,42 @@ mod tests {
         }
         assert!(adapter.focus().unwrap().unwrap().field.is_none());
         assert!(backend.content_reads().is_empty());
+    }
+
+    #[test]
+    fn a_cancelled_repeat_lookup_never_publishes_its_target() {
+        let backend = FakeBackend::new(textedit_app());
+        {
+            let mut s = backend.state();
+            for (id, text) in [(3, "first"), (4, "second"), (5, "third")] {
+                s.nodes
+                    .insert(id, FakeNode::text_field(4242, 2, text, None));
+            }
+            s.focused = AttrResult::Value(3);
+        }
+        let adapter = MacAdapter::new(backend.clone());
+        let first = adapter.focus().unwrap().unwrap();
+        let id = first.field.unwrap().id;
+        let lookup = || {
+            adapter
+                .lookup_at(adapter.begin_lookup(), Some(&first.app))
+                .unwrap()
+        };
+        backend.state().focused = AttrResult::Value(4);
+        let delayed = lookup();
+        // Completing the blocking worker alone must not replace the target.
+        assert!(adapter.target_for(&id).is_ok());
+        backend.state().focused = AttrResult::Value(5);
+        let current = adapter.publish_focus(lookup(), Some(&id)).unwrap().unwrap();
+        assert_eq!(
+            adapter.publish_focus(delayed, Some(&id)).err(),
+            Some(PlatformError::Changed)
+        );
+        assert!(backend.content_reads().is_empty());
+        assert_eq!(
+            adapter.read(&current.field.unwrap().id).unwrap().text,
+            "third"
+        );
     }
 
     #[test]

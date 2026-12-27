@@ -455,6 +455,26 @@ impl PlatformAdapter for LinuxPlatform {
         self.lookup_focus(Some(app)).await
     }
 
+    async fn focus_for_repeat(
+        &self,
+        app: &AppIdentity,
+        previous: &FieldId,
+    ) -> PlatformResult<Option<Focus>> {
+        // Never hold the target lock across the lookup. The old Fix can
+        // still need it for a caught key or a focus notification.
+        let mut next = None;
+        let focus = self.find_target(Some(app), &mut next).await?;
+        if let Some(target) = next
+            && target.id != *previous
+            && !target.field.is_password
+        {
+            self.verify_window(&target).await?;
+            self.atspi.validate_metadata(&target.field).await?;
+            *self.target.lock().await = Some(target);
+        }
+        Ok(focus)
+    }
+
     async fn verify_field(&self, app: &AppIdentity, field: &FieldId) -> PlatformResult<()> {
         let target = self.target_for(field).await?;
         if target.window.app_identity()? != *app {

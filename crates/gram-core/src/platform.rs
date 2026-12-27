@@ -488,6 +488,17 @@ pub trait PlatformAdapter: Send + Sync {
         self.focus()
     }
 
+    /// Identify the field for a Fix pressed while another Fix owns `previous`.
+    /// Keep its guarded target until a different readable field is found.
+    /// Cancelling a lookup must leave the target intact.
+    fn focus_for_repeat(
+        &self,
+        app: &AppIdentity,
+        _previous: &FieldId,
+    ) -> impl Future<Output = PlatformResult<Option<Focus>>> + Send {
+        self.focus_for_app(app)
+    }
+
     /// Verify a known field in an app already checked against the Blocklist.
     /// Native adapters must leave the target for a caught Undo intact, even
     /// if this metadata check is cancelled or finishes late.
@@ -640,6 +651,13 @@ impl<P: PlatformAdapter> PlatformAdapter for std::sync::Arc<P> {
         app: &AppIdentity,
     ) -> impl Future<Output = PlatformResult<Option<Focus>>> + Send {
         (**self).focus_for_app(app)
+    }
+    fn focus_for_repeat(
+        &self,
+        app: &AppIdentity,
+        previous: &FieldId,
+    ) -> impl Future<Output = PlatformResult<Option<Focus>>> + Send {
+        (**self).focus_for_repeat(app, previous)
     }
     fn verify_field(
         &self,

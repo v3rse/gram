@@ -422,6 +422,26 @@ impl PlatformAdapter for MacPlatform {
         }
     }
 
+    async fn focus_for_repeat(
+        &self,
+        app: &AppIdentity,
+        previous: &FieldId,
+    ) -> PlatformResult<Option<Focus>> {
+        #[cfg(target_os = "macos")]
+        {
+            let inner = Arc::clone(&self.inner);
+            let app = app.clone();
+            let lookup = inner.begin_lookup();
+            let found = run_blocking(move || inner.lookup_at(lookup, Some(&app))).await?;
+            self.inner.publish_focus(found, Some(previous))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (app, previous);
+            Err(PlatformError::Unsupported)
+        }
+    }
+
     async fn verify_field(&self, app: &AppIdentity, field: &FieldId) -> PlatformResult<()> {
         #[cfg(target_os = "macos")]
         {

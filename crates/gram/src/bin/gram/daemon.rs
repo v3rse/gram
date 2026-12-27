@@ -1297,6 +1297,40 @@ mod tests {
         assert!(adapter.press_key(CaughtKey::Undo));
         settle();
         assert_eq!(adapter.field_text().as_deref(), Some("teh cat"));
+
+        // The old field's Idle must not answer the caller whose lookup is
+        // still in flight. A later press can supersede just that caller.
+        for supersede in [false, true] {
+            let first = start_fix();
+            settle();
+            clock.advance(delay);
+            settle();
+            assert_eq!(first.now_or_never(), fixed);
+            adapter.set_focused_field(Some(editor_field("teh jay")));
+            let focus = adapter.pause_next_focus_reply();
+            let mut next = start_fix();
+            settle();
+            assert!(next.as_mut().now_or_never().is_none());
+            let (last, expected) = if supersede {
+                adapter.set_focused_field(Some(editor_field("teh bee")));
+                let last = start_fix();
+                settle();
+                assert_eq!(next.now_or_never(), cancelled);
+                assert!(focus.send(()).is_err());
+                (last, "teh bee")
+            } else {
+                focus.send(()).unwrap();
+                (next, "teh jay")
+            };
+            settle();
+            assert_eq!(corrector.requests().last().unwrap().text, expected);
+            clock.advance(delay);
+            settle();
+            assert_eq!(last.now_or_never(), fixed);
+            assert!(adapter.press_key(CaughtKey::Undo));
+            settle();
+            assert_eq!(adapter.field_text().as_deref(), Some(expected));
+        }
     }
 
     #[tokio::test]

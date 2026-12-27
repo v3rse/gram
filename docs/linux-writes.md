@@ -87,8 +87,10 @@ After Fix changes selected text, gram checks which selection the editor kept.
 Undo stays available during this check. Clearing a confirmed selection lets
 the next Fix check the whole field. If gram could not confirm what the editor
 kept, a repeat can match either the resized selection or a collapsed one.
-Checking a repeat verifies the saved AT-SPI target without replacing it, so
-an intercepted Undo can still use it if the check is cancelled.
+While a repeated Fix looks up the focused editor, an intercepted Undo can
+still use the saved AT-SPI target. A new field takes its place only after
+gram checks the window, focus and password ancestry. The next read must
+match that same field, even if a newer field has since taken focus.
 
 For GTK and other AT-SPI writers, gram reads the caret and selection again
 after the last focus check, before it sends the first edit. AT-SPI has no

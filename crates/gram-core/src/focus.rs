@@ -17,6 +17,14 @@ pub(crate) async fn focused_field(
     platform: &impl PlatformAdapter,
     config: &Config,
 ) -> Result<Focused, SurfaceError> {
+    lookup_field(platform, config, None).await
+}
+
+pub(crate) async fn lookup_field(
+    platform: &impl PlatformAdapter,
+    config: &Config,
+    previous_fix: Option<&FieldId>,
+) -> Result<Focused, SurfaceError> {
     let Some(app) = platform
         .focused_app()
         .await
@@ -28,11 +36,11 @@ pub(crate) async fn focused_field(
         return Ok(Focused::Blocked(app.name));
     }
 
-    let Some(focus) = platform
-        .focus_for_app(&app)
-        .await
-        .map_err(SurfaceError::Platform)?
-    else {
+    let focus = match previous_fix {
+        Some(previous) => platform.focus_for_repeat(&app, previous).await,
+        None => platform.focus_for_app(&app).await,
+    };
+    let Some(focus) = focus.map_err(SurfaceError::Platform)? else {
         return Ok(Focused::NoField);
     };
     // Focus may have changed since we looked up the app.
