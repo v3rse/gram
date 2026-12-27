@@ -424,6 +424,37 @@ mod tests {
     }
 
     #[test]
+    fn fast_splits_a_selected_prose_word_but_keeps_identifier_fragments() {
+        let split = Correction::new(0..7, "every time");
+        let fast = CorrectionPipeline::spelling_only(FakeCorrector::new([split.clone()]));
+        for (field, expected) in [
+            ("We wave evetime we meet.", vec![split]),
+            ("See evetime-tag.", vec![]),
+            ("See test-evetime.", vec![]),
+            ("See @evetime.", vec![]),
+            ("See #evetime.", vec![]),
+            ("See $evetime.", vec![]),
+            ("See evetime2.", vec![]),
+            ("See 2evetime.", vec![]),
+            ("Call parser::evetime.", vec![]),
+            ("Call evetime::parse.", vec![]),
+        ] {
+            let start = field.find("evetime").unwrap();
+            let parts = check_passage(&fast, &full_snapshot(field), start..start + 7);
+            assert_eq!(parts, [Ok(expected)], "{field}");
+        }
+
+        let field = "See @evetime and teh team.";
+        let typo = Correction::new(12..15, "the");
+        let fast = CorrectionPipeline::spelling_only(FakeCorrector::new([
+            Correction::new(0..7, "every time"),
+            typo.clone(),
+        ]));
+        let parts = check_passage(&fast, &full_snapshot(field), 5..field.len());
+        assert_eq!(parts, [Ok(vec![typo])]);
+    }
+
+    #[test]
     fn fast_selection_protects_the_tail_of_a_shell_assignment() {
         let prefix = "Open /opt/teh; keep PATH=/opt/";
         let selected = "teh/bin beside teh file.";

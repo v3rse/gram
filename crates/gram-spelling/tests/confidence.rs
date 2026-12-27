@@ -283,6 +283,10 @@ fn evetime_is_an_exact_split_with_normal_case_and_protection_rules() {
         [Correction::new(0..7, "Every time")]
     );
     assert_eq!(
+        edits("Evetime I see them, I wave."),
+        [Correction::new(0..7, "Every time")]
+    );
+    assert_eq!(
         edits("We wave evetime we meet."),
         [Correction::new(8..15, "every time")]
     );
@@ -291,6 +295,10 @@ fn evetime_is_an_exact_split_with_normal_case_and_protection_rules() {
         "We use Evetime and EveTime.",
         "EVETIME",
         "Evetime Studio opens today.",
+        "Evetime plans to expand.",
+        "Evetime",
+        "Call parser::evetime and evetime::parse.",
+        "We use 2evetime.",
         "We check evetime_id, evetime2 and evetime().",
         "See `evetime` and https://example.org/evetime.",
         "We use evetime-tag and test-evetime.",

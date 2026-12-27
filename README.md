@@ -24,12 +24,12 @@ words on both sides of the caret, gram asks the editor to keep the caret in
 the same place in the unchanged text. You can move the caret and still use gram's Undo.
 [Linux write limits](docs/linux-writes.md#caret-and-selection-checks)
 
-If you select part of a word, link, email address or code span, Fix and Review leave the cut fragment alone. They can still correct other words in your selection.
+If you select part of a word, handle, link, email address or code span, Fix and Review leave the cut fragment alone. They can still correct other words in your selection.
 Fast uses the visible sentence boundary when it checks a selection or a clipped field. It can fix spelling in a sentence fragment and add a missing capital at a known sentence start.
 Fast keeps recognized titles and initials with the words around them when it checks English grammar. This gives it the whole question in “Does Dr. Wren know?”
 Fast leaves sentence-final “too” as written when Proofbird suggests “to”, including beside attached numbered citations such as “too[1].” or “too.[1]”. It can still correct “I want too leave.”
 Fast preserves shell assignments such as `PATH=/opt/teh/bin` and paths such as `./teh/file`. It can still fix a typo in the prose around them.
-Fast splits `evetime` into `every time` in prose. To keep that spelling, add it to your Personal Dictionary.
+Fast splits `evetime` into `every time` in prose. At the start of a sentence, it can also fix “Evetime I visit” while leaving “Evetime plans to expand” alone. To keep the spelling `evetime`, add it to your Personal Dictionary.
 
 When focus leaves the active field, gram dismisses the Fix orb or the Review or Rewrite card and stops pending work.
 

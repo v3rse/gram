@@ -68,17 +68,19 @@ impl SpellingCorrector {
                 let range = *offsets.get(start)?..*offsets.get(end)?;
                 let word = text.get(range.clone())?;
                 // This spelling drops two letters. Adding it to FUSED_COMPOUNDS
-                // would also split fuzzy matches for it. Harper can flag just
-                // one part of a handle or identifier, so require a whole word.
+                // would also split fuzzy matches for it.
                 if matches!(word, "evetime" | "Evetime") {
-                    if text[..range.start].ends_with(['@', '#', '$', '_', '-', '/'])
-                        || text[range.end..].starts_with(['_', '-', '/'])
+                    let attached = |ch: char| ch.is_numeric() || matches!(ch, '_' | '-' | '/');
+                    if text[..range.start].ends_with(attached)
+                        || text[range.end..].starts_with(attached)
                     {
                         return None;
                     }
                     let split = if word == "evetime" {
                         "every time"
-                    } else if is_sentence_start_titlecase(text, &range, word) {
+                    } else if is_sentence_start(text, range.start)
+                        && starts_time_clause(&text[range.end..])
+                    {
                         "Every time"
                     } else {
                         return None;
@@ -138,6 +140,18 @@ pub fn has_lexical_capital(word: &str) -> bool {
 fn is_all_lowercase(word: &str) -> bool {
     word.chars()
         .all(|letter| letter.is_alphabetic() && letter.is_lowercase())
+}
+
+// A capitalized spelling can be a name. Only split it before a likely
+// subject, as in "Every time I visit" or "Every time the bell rings".
+fn starts_time_clause(rest: &str) -> bool {
+    let mut words = rest.split([' ', '\t']).filter(|word| !word.is_empty());
+    matches!(
+        words.next(),
+        Some("I" | "you" | "he" | "she" | "it" | "we" | "they" | "a" | "an" | "the")
+    ) && words
+        .next()
+        .is_some_and(|word| word.starts_with(char::is_alphabetic))
 }
 
 /// Standalone TitleCase word at the start of a sentence (not part of a multi-word proper name).

@@ -181,6 +181,10 @@ fn fast_splits_evetime_alongside_other_fixes_and_undo_restores_the_original() {
             "Every time it rains, we stay inside.",
         ),
         (
+            "Evetime I see them, I wave.",
+            "Every time I see them, I wave.",
+        ),
+        (
             "We wave evetime teh bus passes.",
             "We wave every time the bus passes.",
         ),
@@ -202,6 +206,13 @@ fn fast_splits_evetime_alongside_other_fixes_and_undo_restores_the_original() {
         assert_eq!(fix.text, expected, "{input}");
         assert_eq!(check(&pipeline, &fix.text).0, expected);
         assert_eq!(fix.undo.apply(&fix.text).unwrap(), input);
+    }
+    for text in [
+        "Evetime plans to expand.",
+        "Call parser::evetime when ready.",
+        "See evetime::parse and 2evetime.",
+    ] {
+        assert_eq!(check(&pipeline, text).0, text);
     }
     pipeline.dictionary().replace(["evetime".to_owned()]);
     assert_eq!(

@@ -11,6 +11,8 @@ static STRUCTURED: LazyLock<Regex> = LazyLock::new(|| {
         r"|[\p{L}\p{M}\p{N}.!#$%&'*+/=?^_{}|~-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+",
         r"|(?i:\b(?:[a-z0-9-]+\.)+[a-z]{2,}(?:/[^\s<>`]+)?)",
         r"|(?:[+#−-]?\p{Sc}?|\p{Sc}[+−-])\p{N}+(?:[.,:/−-]\p{N}+)*(?:[eE][+−-]?\p{N}+)?(?:%|\p{Sc})?",
+        r"|[@#$][\p{L}\p{N}_]+",
+        r"|\b[\p{L}\p{N}_]+(?:::[\p{L}\p{N}_]+)+\b",
         r"|\b[\p{L}\p{N}]+(?:_[\p{L}\p{N}]+)+\b",
         r"|\b[\p{L}_][\p{L}\p{N}_]*\([^\s()]*\)",
     ))
@@ -198,7 +200,8 @@ impl SelectionEdges {
         let clipped = protected
             .hard
             .into_iter()
-            .chain(WORD.find_iter(field).map(|word| word.range()))
+            // Include attached digits when deciding whether a selection cuts a token.
+            .chain(ENTRY.find_iter(field).map(|word| word.range()))
             .filter(|span| {
                 (span.start < selection.start && selection.start < span.end)
                     || (span.start < selection.end && selection.end < span.end)
