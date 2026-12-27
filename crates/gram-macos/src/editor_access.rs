@@ -36,6 +36,21 @@ pub(crate) fn for_app(app: &RunningApp) -> Option<EditorAccess> {
     }
 }
 
+/// Gecko exposes web selections without Chromium's renderer activation switches.
+pub(crate) fn uses_web_keys(app: &RunningApp) -> bool {
+    for_app(app).is_some()
+        || app.bundle_id.as_deref().is_some_and(|id| {
+            matches!(
+                id.to_ascii_lowercase().as_str(),
+                "org.mozilla.firefox"
+                    | "org.mozilla.firefoxdeveloperedition"
+                    | "org.mozilla.nightly"
+                    | "app.zen-browser.zen"
+                    | "app.zen-browser.zen.twilight"
+            )
+        })
+}
+
 pub(crate) fn same_app(a: &RunningApp, b: &RunningApp) -> bool {
     a.pid == b.pid && a.bundle_id == b.bundle_id && a.executable_name == b.executable_name
 }

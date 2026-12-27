@@ -186,6 +186,70 @@ pub fn bytes_to_cf_range(text: &str, range: Range<usize>) -> Result<(isize, isiz
     Ok((location, length))
 }
 
+/// Some web editors include paragraph separators in AXValue that do not
+/// occupy a position in AXSelectedTextRange. Each gap records its byte
+/// index in AXValue and its UTF-16 position in the shorter range string.
+#[derive(Default)]
+pub(crate) struct WebOffsets {
+    gaps: Vec<(usize, usize)>,
+}
+
+impl WebOffsets {
+    pub(crate) fn align(value: &str, range_text: &str) -> Result<Self, PlatformError> {
+        let mut gaps = Vec::new();
+        let mut raw = range_text.chars().peekable();
+        let mut units = 0;
+        for (byte, ch) in value.char_indices() {
+            if raw.next_if_eq(&ch).is_some() {
+                units += ch.len_utf16();
+            } else if matches!(ch, '\r' | '\n') {
+                gaps.push((byte, units));
+            } else {
+                return Err(PlatformError::Changed);
+            }
+        }
+        if raw.next().is_some() {
+            return Err(PlatformError::Changed);
+        }
+        Ok(Self { gaps })
+    }
+
+    /// Web edits cannot change line breaks. Earlier edits change the current
+    /// location, but the number of gaps before the original edit stays fixed.
+    pub(crate) fn location(&self, original_byte: usize, current: isize) -> isize {
+        current - self.gaps.partition_point(|&(byte, _)| byte < original_byte) as isize
+    }
+
+    /// The two sides of an omitted break have the same raw caret.
+    pub(crate) fn ambiguous_caret(&self, byte: usize) -> bool {
+        self.gaps
+            .iter()
+            .any(|&(gap, _)| byte == gap || byte == gap + 1)
+    }
+
+    pub(crate) fn selection_bytes(
+        &self,
+        value: &str,
+        location: isize,
+        length: isize,
+    ) -> Result<Range<usize>, OffsetError> {
+        let start = usize::try_from(location).map_err(|_| OffsetError::Negative)?;
+        let end = usize::try_from(location.checked_add(length).ok_or(OffsetError::Overflow)?)
+            .map_err(|_| OffsetError::Negative)?;
+        if length < 0 {
+            return Err(OffsetError::Negative);
+        }
+        // Exclude omitted separators just outside either edge of a selection.
+        let left = self.gaps.partition_point(|&(_, raw)| raw <= start);
+        let right = if length == 0 {
+            left
+        } else {
+            self.gaps.partition_point(|&(_, raw)| raw < end)
+        };
+        utf16_range_to_bytes(value, start + left..end + right)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

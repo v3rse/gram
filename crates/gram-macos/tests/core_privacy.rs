@@ -37,6 +37,8 @@ enum Call {
     IsSelectedTextSettable,
     ValueString,
     SelectedTextRange,
+    SelectedText,
+    StringForRange,
     SetSelectedTextRange,
     SetSelectedText,
     SetValueString,
@@ -117,7 +119,15 @@ impl RecordingBackend {
             .unwrap()
             .calls
             .iter()
-            .filter(|c| matches!(c, Call::ValueString | Call::SelectedTextRange))
+            .filter(|c| {
+                matches!(
+                    c,
+                    Call::ValueString
+                        | Call::SelectedTextRange
+                        | Call::SelectedText
+                        | Call::StringForRange
+                )
+            })
             .count()
     }
 
@@ -267,6 +277,16 @@ impl AxBackend for RecordingBackend {
             },
             None => AttrResult::Error,
         }
+    }
+
+    fn selected_text(&self, _: &u64) -> AttrResult<String> {
+        self.0.lock().unwrap().calls.push(Call::SelectedText);
+        AttrResult::Missing
+    }
+
+    fn string_for_range(&self, _: &u64, _: Utf16Range) -> AttrResult<String> {
+        self.0.lock().unwrap().calls.push(Call::StringForRange);
+        AttrResult::Missing
     }
 
     fn set_selected_text_range(&self, element: &u64, range: Utf16Range) -> AttrResult<()> {

@@ -34,7 +34,6 @@ enum RangeAttempt {
     },
 }
 
-pub(crate) const MAX_KEY_UNITS: usize = 20;
 const KEY_SETTLE: Duration = Duration::from_millis(500);
 
 /// Apply `request` to the focused macOS element behind full focus, security, and
@@ -52,6 +51,7 @@ pub(crate) fn replace<B: AxBackend>(
     validate_request(&request, verified.multiline)?;
 
     let current_text = read_current_text(adapter.backend(), verified.element)?;
+    adapter.verify_writable(&target)?;
     let initial_raw_range = read_selected_range(adapter.backend(), verified.element)?;
     // Re-verify immediately after reading so a mid-read focus or secure-input change
     // discards the read before making any write decision.
@@ -63,7 +63,13 @@ pub(crate) fn replace<B: AxBackend>(
         return Err(PlatformError::Changed);
     }
 
+    let mapping = if verified.web_editor {
+        adapter.web_offsets(&target, &current_text)?
+    } else {
+        offsets::WebOffsets::default()
+    };
     let saved_range = check_initial_selection(
+        &mapping,
         &current_text,
         initial_raw_range,
         request.expected.selection.as_ref(),
@@ -110,7 +116,7 @@ pub(crate) fn replace<B: AxBackend>(
         false
     };
 
-    // Chromium and Electron can report AXSelectedText success without editing.
+    // Web editors can ignore AXSelectedText or flatten the DOM on AXValue.
     // Choose keys before any write, while preserving capability-query errors above.
     if verified.web_editor {
         if !range_settable || saved_range.is_none() {
@@ -120,6 +126,13 @@ pub(crate) fn replace<B: AxBackend>(
             let original = &request.expected.text[edit.range.clone()];
             if original != edit.replacement {
                 validate_key_edit(original, &edit.replacement)?;
+                // A deletion needs a uniquely placeable insertion for Undo.
+                if (original.is_empty() || edit.replacement.is_empty())
+                    && (mapping.ambiguous_caret(edit.range.start)
+                        || mapping.ambiguous_caret(edit.range.end))
+                {
+                    return Err(PlatformError::Unsupported);
+                }
             }
         }
     }
@@ -132,6 +145,7 @@ pub(crate) fn replace<B: AxBackend>(
             &request,
             initial_raw_range,
             saved_range.clone(),
+            &mapping,
         ) {
             RangeAttempt::Done(outcome) => return outcome,
             RangeAttempt::FallbackToAxValue { selection_mutated } => {
@@ -191,6 +205,9 @@ fn check_web_state<B: AxBackend>(
             AttrResult::Denied => return Err(PlatformError::AccessDenied),
             AttrResult::Missing | AttrResult::Error => return Err(PlatformError::Unavailable),
         };
+        if !adapter.verify_writable(target)?.web_editor {
+            return Err(PlatformError::Changed);
+        }
         let range =
             read_selected_range(adapter.backend(), element)?.ok_or(PlatformError::Changed)?;
         if !adapter.verify_writable(target)?.web_editor {
@@ -207,8 +224,68 @@ fn check_web_state<B: AxBackend>(
     }
 }
 
-/// Send verified chunks without splitting UTF-16 surrogate pairs. The error flag
-/// records whether any key was posted for this Correction.
+/// A numeric range can round-trip even when it selects different text.
+/// A missing or mismatched selection must never trigger whole-field fallback.
+fn confirm_selected_text<B: AxBackend>(
+    adapter: &MacAdapter<B>,
+    target: &Target<B::Element>,
+    web: bool,
+    range: Utf16Range,
+    expected: &str,
+) -> PlatformResult<()> {
+    let verified = adapter.verify_writable(target)?;
+    if verified.web_editor != web {
+        return Err(PlatformError::Changed);
+    }
+    let selected = match adapter.backend().selected_text(verified.element) {
+        // Some controls omit AXSelectedText for a collapsed selection.
+        AttrResult::Missing if expected.is_empty() => {
+            if adapter.verify_writable(target)?.web_editor != web {
+                return Err(PlatformError::Changed);
+            }
+            adapter.backend().string_for_range(verified.element, range)
+        }
+        result => result,
+    };
+    match selected {
+        AttrResult::Value(text) if text == expected => {}
+        AttrResult::Value(_) => return Err(PlatformError::Changed),
+        AttrResult::Missing => return Err(PlatformError::Unsupported),
+        AttrResult::Denied => return Err(PlatformError::AccessDenied),
+        AttrResult::Error => return Err(PlatformError::Unavailable),
+    }
+    // The key path checks the full web state next. Native writes must
+    // also catch a selection move during the selected-text read.
+    if !web
+        && (adapter.verify_writable(target)?.web_editor
+            || read_selected_range(adapter.backend(), verified.element)? != Some(range)
+            || adapter.verify_writable(target)?.web_editor)
+    {
+        return Err(PlatformError::Changed);
+    }
+    Ok(())
+}
+
+/// Keep the unchanged suffix in the editor. In particular, "i've" to
+/// "I've" only types "I", so smart quotes cannot rewrite the apostrophe.
+fn unchanged_suffix(before: &str, after: &str) -> usize {
+    let suffix = before
+        .chars()
+        .rev()
+        .zip(after.chars().rev())
+        .take_while(|(a, b)| a == b)
+        .map(|(ch, _)| ch.len_utf8())
+        .sum();
+    // Do not turn a replacement into a bare insertion or deletion.
+    if suffix == before.len() || suffix == after.len() {
+        0
+    } else {
+        suffix
+    }
+}
+
+/// One scalar per key keeps mixed case out of a single keyboard event.
+/// The error flag records whether any key was posted for this Correction.
 fn replace_by_key<B: AxBackend>(
     adapter: &MacAdapter<B>,
     target: &Target<B::Element>,
@@ -220,15 +297,11 @@ fn replace_by_key<B: AxBackend>(
 ) -> Result<(), (PlatformError, bool)> {
     let mut posted = false;
     loop {
-        let mut units = Vec::with_capacity(MAX_KEY_UNITS);
-        let mut consumed = 0;
-        for ch in remaining.chars() {
-            if units.len() + ch.len_utf16() > MAX_KEY_UNITS {
-                break;
-            }
-            units.extend_from_slice(ch.encode_utf16(&mut [0; 2]));
-            consumed += ch.len_utf8();
-        }
+        let mut buffer = [0; 2];
+        let (units, consumed): (&[u16], _) = match remaining.chars().next() {
+            Some(ch) => (ch.encode_utf16(&mut buffer), ch.len_utf8()),
+            None => (&[], 0), // Backspace over a verified nonempty selection.
+        };
         let (chunk, rest) = remaining.split_at(consumed);
         let mut after = before.clone();
         after.replace_range(bytes.clone(), chunk);
@@ -237,11 +310,13 @@ fn replace_by_key<B: AxBackend>(
             length: 0,
         };
 
+        confirm_selected_text(adapter, target, true, selection, &before[bytes.clone()])
+            .map_err(|error| (error, posted))?;
         check_web_state(adapter, target, element, (&before, selection), None)
             .map_err(|error| (error, posted))?;
         adapter
             .backend()
-            .post_editor_key(target.pid, element, &units)
+            .post_editor_key(target.pid, element, units)
             .map_err(|error| (error, posted))?;
         check_web_state(
             adapter,
@@ -305,14 +380,14 @@ fn read_selected_range<B: AxBackend>(
 }
 
 fn check_initial_selection(
+    mapping: &offsets::WebOffsets,
     current_text: &str,
     raw_range: Option<Utf16Range>,
     expected_selection: Option<&Range<usize>>,
     guard: ReplaceGuard,
 ) -> PlatformResult<Option<Range<usize>>> {
     match raw_range {
-        Some(range) => match offsets::cf_range_to_bytes(current_text, range.location, range.length)
-        {
+        Some(range) => match mapping.selection_bytes(current_text, range.location, range.length) {
             Ok(bytes) => {
                 let current_selection = (!bytes.is_empty()).then_some(bytes);
                 if guard == ReplaceGuard::Snapshot
@@ -389,6 +464,9 @@ fn best_effort_restore_selection<B: AxBackend>(
     {
         return;
     }
+    if adapter.verify_writable(target).is_err() {
+        return;
+    }
     if read_selected_range(adapter.backend(), verified.element).ok() == Some(Some(target_range)) {
         return;
     }
@@ -418,6 +496,9 @@ fn best_effort_restore_raw_selection<B: AxBackend>(
         .as_deref()
         != Some(expected_text)
     {
+        return;
+    }
+    if adapter.verify_writable(target).is_err() {
         return;
     }
     if read_selected_range(adapter.backend(), verified.element).ok() != Some(Some(expected_current))
@@ -453,6 +534,7 @@ fn replace_by_range<B: AxBackend>(
     request: &GuardedReplace<'_>,
     initial_raw_range: Option<Utf16Range>,
     mut saved_range: Option<Range<usize>>,
+    mapping: &offsets::WebOffsets,
 ) -> RangeAttempt {
     let backend = adapter.backend();
     let mut window = request.expected.text.clone();
@@ -473,19 +555,27 @@ fn replace_by_range<B: AxBackend>(
             continue;
         }
 
+        let suffix = if verified.web_editor {
+            unchanged_suffix(&window[start..end], &correction.replacement)
+        } else {
+            0
+        };
+        let end = end - suffix;
+        let replacement = &correction.replacement[..correction.replacement.len() - suffix];
         let (loc, len) = match offsets::bytes_to_cf_range(&window, start..end) {
             Ok(pair) => pair,
             Err(err) => {
                 return RangeAttempt::Done(finish_definite_error(applied, wrote_any, err.into()));
             }
         };
+        let loc = mapping.location(correction.range.start, loc);
         let target_range = Utf16Range {
             location: loc,
             length: len,
         };
         let utf16_start = loc as usize;
         let utf16_end = utf16_start + len as usize;
-        let inserted_utf16 = offsets::utf16_len(&correction.replacement);
+        let inserted_utf16 = offsets::utf16_len(replacement);
 
         let before_selection = if verified.web_editor {
             let previous = web_selection.ok_or(PlatformError::Unsupported);
@@ -573,17 +663,19 @@ fn replace_by_range<B: AxBackend>(
         }
 
         let mut next_window = window.clone();
-        next_window.replace_range(start..end, &correction.replacement);
+        next_window.replace_range(start..end, replacement);
         let end_caret = Utf16Range {
             location: loc + inserted_utf16 as isize,
             length: 0,
         };
 
         if !verified.web_editor {
-            if let Err(error) = adapter.verify_writable(target) {
+            if let Err(error) =
+                confirm_selected_text(adapter, target, false, target_range, &window[start..end])
+            {
                 return RangeAttempt::Done(finish_definite_error(applied, wrote_any, error));
             }
-            let response = backend.set_selected_text(verified.element, &correction.replacement);
+            let response = backend.set_selected_text(verified.element, replacement);
             if response == AttrResult::Denied {
                 if !wrote_any && let Some(original) = initial_raw_range {
                     best_effort_restore_raw_selection(
@@ -648,7 +740,7 @@ fn replace_by_range<B: AxBackend>(
             window.clone(),
             start..end,
             target_range,
-            &correction.replacement,
+            replacement,
         ) {
             if posted {
                 return RangeAttempt::Done(Ok(ReplaceOutcome::unconfirmed(applied, error)));
@@ -740,6 +832,7 @@ fn replace_by_value<B: AxBackend>(
     if current_text != request.expected.text {
         return Err(PlatformError::Changed);
     }
+    adapter.verify_writable(target)?;
     if let Some(expected_sel) = selection_mutated {
         if read_selected_range(backend, verified.element)? != Some(expected_sel) {
             return Err(PlatformError::Changed);
@@ -747,13 +840,16 @@ fn replace_by_value<B: AxBackend>(
     } else if request.guard == ReplaceGuard::Snapshot {
         let current_raw = read_selected_range(backend, verified.element)?;
         let _ = check_initial_selection(
+            &offsets::WebOffsets::default(),
             &current_text,
             current_raw,
             request.expected.selection.as_ref(),
             ReplaceGuard::Snapshot,
         )?;
     }
-    adapter.verify_writable(target)?;
+    if adapter.verify_writable(target)?.web_editor {
+        return Err(PlatformError::Changed);
+    }
 
     let write_res = backend.set_value_string(verified.element, &updated);
     if write_res == AttrResult::Denied {
@@ -842,7 +938,6 @@ mod tests {
     use crate::{
         adapter::{AttrResult, AxBackend, MacAdapter, RunningApp, Utf16Range},
         offsets,
-        write::MAX_KEY_UNITS,
     };
 
     #[derive(Clone, Debug, PartialEq, Eq)]
@@ -850,6 +945,8 @@ mod tests {
         FocusedElement,
         ValueString,
         SelectedTextRange,
+        SelectedText,
+        StringForRange,
         IsSelectedTextRangeSettable,
         IsSelectedTextSettable,
         SetSelectedTextRange(Utf16Range),
@@ -951,6 +1048,11 @@ mod tests {
         on_before_set_value: Option<Hook>,
         on_after_set_value: Option<Hook>,
         key_events: usize,
+        keys: Vec<String>,
+        collapse_blank_line: bool,
+        selected: Option<AttrResult<String>>,
+        range_text: Option<AttrResult<String>>,
+        after_selected_read: Option<Hook>,
         on_after_key: Option<fn(&mut FakeState)>,
     }
 
@@ -989,6 +1091,11 @@ mod tests {
                 on_before_set_value: None,
                 on_after_set_value: None,
                 key_events: 0,
+                keys: Vec::new(),
+                collapse_blank_line: false,
+                selected: None,
+                range_text: None,
+                after_selected_read: None,
                 on_after_key: None,
             })))
         }
@@ -1175,6 +1282,46 @@ mod tests {
                 .map_or(AttrResult::Error, |n| n.selection.clone())
         }
 
+        fn selected_text(&self, element: &u64) -> AttrResult<String> {
+            let mut s = self.state();
+            s.calls.push(Call::SelectedText);
+            if let Some(selected) = &s.selected {
+                return selected.clone();
+            }
+            let node = &s.nodes[element];
+            let (AttrResult::Value(range), AttrResult::Value(text)) =
+                (&node.selection, &node.value)
+            else {
+                return AttrResult::Missing;
+            };
+            let selected = text[selected_bytes(text, *range, s.collapse_blank_line)].to_owned();
+            if let Some(hook) = s.after_selected_read.take() {
+                hook(&mut s);
+            }
+            AttrResult::Value(selected)
+        }
+
+        fn string_for_range(&self, element: &u64, range: Utf16Range) -> AttrResult<String> {
+            let mut s = self.state();
+            s.calls.push(Call::StringForRange);
+            if let Some(raw) = &s.range_text {
+                return raw.clone();
+            }
+            let AttrResult::Value(text) = &s.nodes[element].value else {
+                return AttrResult::Missing;
+            };
+            let raw = if s.collapse_blank_line {
+                text.replace("\n\n", "\n")
+            } else {
+                text.clone()
+            };
+            match offsets::cf_range_to_bytes(&raw, range.location, range.length) {
+                Ok(bytes) => AttrResult::Value(raw[bytes].into()),
+                Err(offsets::OffsetError::OutOfBounds) => AttrResult::Missing,
+                Err(_) => AttrResult::Error,
+            }
+        }
+
         fn set_selected_text_range(&self, element: &u64, range: Utf16Range) -> AttrResult<()> {
             let mut s = self.state();
             let call_idx = s.set_range_calls;
@@ -1286,8 +1433,10 @@ mod tests {
             let mut state = self.state();
             assert_eq!(pid, 4242);
             assert_eq!(state.focused, AttrResult::Value(*element));
-            assert!(units.len() <= MAX_KEY_UNITS);
+            assert!(units.len() <= 2);
             let inserted = String::from_utf16(units).expect("must not split a surrogate pair");
+            state.keys.push(inserted.clone());
+            let collapse = state.collapse_blank_line;
             let node = state.nodes.get_mut(element).unwrap();
             let AttrResult::Value(selection) = node.selection else {
                 panic!("a key requires a confirmed selection or caret");
@@ -1296,8 +1445,7 @@ mod tests {
             let AttrResult::Value(current) = &mut node.value else {
                 panic!("a key requires readable text");
             };
-            let bytes = offsets::cf_range_to_bytes(current, selection.location, selection.length)
-                .expect("valid selection");
+            let bytes = selected_bytes(current, selection, collapse);
             current.replace_range(bytes, &inserted);
             node.selection = AttrResult::Value(Utf16Range {
                 location: selection.location + units.len() as isize,
@@ -1308,6 +1456,300 @@ mod tests {
                 hook(&mut state);
             }
             Ok(())
+        }
+    }
+
+    // A blank line in AXValue can have only one break in the selection coordinate space.
+    fn selected_bytes(text: &str, range: Utf16Range, collapse: bool) -> Range<usize> {
+        let shift = collapse
+            && text
+                .find("\n\n")
+                .is_some_and(|at| range.location > offsets::utf16_len(&text[..at]) as isize);
+        offsets::cf_range_to_bytes(text, range.location + isize::from(shift), range.length).unwrap()
+    }
+
+    fn apply(backend: &FakeBackend, edits: &[Correction]) -> PlatformResult<ReplaceOutcome> {
+        let adapter = MacAdapter::new(backend.clone());
+        let (field, snapshot) = focus_and_read(&adapter);
+        adapter.replace(GuardedReplace {
+            field: &field,
+            expected: &snapshot,
+            guard: ReplaceGuard::Snapshot,
+            edits,
+        })
+    }
+
+    #[test]
+    fn selected_text_must_agree_even_when_the_range_matches() {
+        for backend in [
+            FakeBackend::web_editor("teh fox"),
+            FakeBackend::new("AXTextArea", "teh fox", Some((0, 0))),
+        ] {
+            backend.state().selected = Some(AttrResult::Value("eh ".into()));
+            assert_eq!(
+                apply(&backend, &[Correction::new(0..3, "the")]),
+                Err(PlatformError::Changed)
+            );
+            assert_eq!(backend.text(), "teh fox");
+            assert_eq!(backend.state().key_events, 0);
+        }
+    }
+
+    #[test]
+    fn slack_preserves_the_apostrophe_and_posts_individual_scalars() {
+        let backend = FakeBackend::web_editor("i've gone");
+        backend.state().frontmost.as_mut().unwrap().bundle_id =
+            Some("com.tinyspeck.slackmacgap".into());
+        let edits = [
+            Correction::new(0..4, "I've"),
+            Correction::new(5..9, "I'm 😀"),
+        ];
+        assert_eq!(apply(&backend, &edits), Ok(ReplaceOutcome::complete(2)));
+        assert_eq!(backend.state().keys, ["I", "I", "'", "m", " ", "😀"]);
+        assert_eq!(backend.text(), "I've I'm 😀");
+    }
+
+    #[test]
+    fn firefox_refuses_whole_value_when_range_is_unavailable() {
+        let backend = FakeBackend::web_editor("teh\n\nfox");
+        backend.state().frontmost.as_mut().unwrap().bundle_id = Some("org.mozilla.firefox".into());
+        backend.state().nodes.get_mut(&3).unwrap().range_settable = AttrResult::Value(false);
+        assert_eq!(
+            apply(&backend, &[Correction::new(0..3, "the")]),
+            Err(PlatformError::Unsupported)
+        );
+        assert!(backend.write_calls().is_empty());
+    }
+
+    #[test]
+    fn web_edits_and_undo_preserve_paragraphs_and_selection() {
+        for bundle in [
+            "com.google.Chrome",
+            "com.tinyspeck.slackmacgap",
+            "org.mozilla.firefox",
+            "org.mozilla.firefoxdeveloperedition",
+            "org.mozilla.nightly",
+            "app.zen-browser.zen",
+        ] {
+            let text = "😀 jumps.\n\ni've been late";
+            let backend = FakeBackend::web_editor(text);
+            {
+                let mut s = backend.state();
+                s.frontmost.as_mut().unwrap().bundle_id = Some(bundle.into());
+                s.collapse_blank_line = true;
+                let node = s.nodes.get_mut(&3).unwrap();
+                node.selected_text_settable = AttrResult::Value(true);
+                node.selection = AttrResult::Value(Utf16Range {
+                    location: 10,
+                    length: 4,
+                });
+            }
+            let adapter = MacAdapter::new(backend.clone());
+            let (field, snapshot) = focus_and_read(&adapter);
+            assert_eq!(snapshot.selection, Some(word(text, "i've")));
+            let edits = [
+                Correction::new(word(text, "jumps"), "jump"),
+                Correction::new(word(text, "i've"), "I've"),
+                Correction::new(word(text, "late"), "early"),
+            ];
+            assert_eq!(
+                adapter.replace(GuardedReplace {
+                    field: &field,
+                    expected: &snapshot,
+                    guard: ReplaceGuard::Snapshot,
+                    edits: &edits
+                }),
+                Ok(ReplaceOutcome::complete(3))
+            );
+            let after = adapter.read(&field).unwrap();
+            assert_eq!(after.text, "😀 jump.\n\nI've been early");
+            assert_eq!(after.selection, Some(word(&after.text, "I've")));
+            let inverse = [
+                Correction::new(word(&after.text, "jump"), "jumps"),
+                Correction::new(word(&after.text, "I've"), "i've"),
+                Correction::new(word(&after.text, "early"), "late"),
+            ];
+            assert_eq!(
+                adapter.replace(GuardedReplace {
+                    field: &field,
+                    expected: &after,
+                    guard: ReplaceGuard::TextOnly,
+                    edits: &inverse
+                }),
+                Ok(ReplaceOutcome::complete(3))
+            );
+            assert!(adapter.read(&field).unwrap() == snapshot);
+            assert!(
+                backend
+                    .write_calls()
+                    .iter()
+                    .all(|c| matches!(c, Call::SetSelectedTextRange(_)))
+            );
+        }
+    }
+
+    fn check_web_end_caret(text: &str, updated: &str, edit: Correction, undo: Correction) {
+        let backend = FakeBackend::web_editor(text);
+        let end = |value: &str| Utf16Range {
+            location: offsets::utf16_len(&value.replace("\n\n", "\n")) as isize,
+            length: 0,
+        };
+        {
+            let mut s = backend.state();
+            s.collapse_blank_line = true;
+            s.nodes.get_mut(&3).unwrap().selection = AttrResult::Value(end(text));
+        }
+        let adapter = MacAdapter::new(backend.clone());
+        let (field, snapshot) = focus_and_read(&adapter);
+        assert_eq!(
+            adapter.replace(GuardedReplace {
+                field: &field,
+                expected: &snapshot,
+                guard: ReplaceGuard::Snapshot,
+                edits: &[edit],
+            }),
+            Ok(ReplaceOutcome::complete(1))
+        );
+        let after = adapter.read(&field).unwrap();
+        assert_eq!(after.text, updated);
+        assert_eq!(backend.selection(), Some(end(updated)));
+        assert_eq!(
+            adapter.replace(GuardedReplace {
+                field: &field,
+                expected: &after,
+                guard: ReplaceGuard::TextOnly,
+                edits: &[undo],
+            }),
+            Ok(ReplaceOutcome::complete(1))
+        );
+        assert_eq!(backend.text(), text);
+        assert_eq!(backend.selection(), Some(end(text)));
+    }
+
+    #[test]
+    fn web_end_caret_after_a_retained_line_break() {
+        check_web_end_caret(
+            "teh\n\nfox\n",
+            "teh\n\nf\n",
+            Correction::new(6..8, ""),
+            Correction::new(6..6, "ox"),
+        );
+        check_web_end_caret(
+            "teh\n\nred fox\n",
+            "teh\n\nred \n",
+            Correction::new(9..12, ""),
+            Correction::new(9..9, "fox"),
+        );
+        check_web_end_caret(
+            "teh\n\n",
+            "the\n\n",
+            Correction::new(0..3, "the"),
+            Correction::new(0..3, "teh"),
+        );
+    }
+
+    #[test]
+    fn web_end_caret_after_a_surrogate_pair() {
+        check_web_end_caret(
+            "teh\n\nfox 😀",
+            "teh\n\nbird 😀",
+            Correction::new(5..8, "bird"),
+            Correction::new(5..9, "fox"),
+        );
+    }
+
+    #[test]
+    fn range_probe_must_explain_the_entire_value_before_any_edit() {
+        for (raw, error) in [
+            (
+                AttrResult::Value("teh\n\ntex".into()),
+                PlatformError::Changed,
+            ),
+            (AttrResult::Denied, PlatformError::AccessDenied),
+            (AttrResult::Error, PlatformError::Unavailable),
+            (AttrResult::Missing, PlatformError::Unsupported),
+        ] {
+            let backend = FakeBackend::web_editor("teh\n\nteh");
+            let adapter = MacAdapter::new(backend.clone());
+            let (field, snapshot) = focus_and_read(&adapter);
+            backend.state().range_text = Some(raw);
+            let edits = [Correction::new(5..8, "the")];
+            assert_eq!(
+                adapter.replace(GuardedReplace {
+                    field: &field,
+                    expected: &snapshot,
+                    guard: ReplaceGuard::Snapshot,
+                    edits: &edits
+                }),
+                Err(error)
+            );
+            assert!(backend.write_calls().is_empty());
+            assert_eq!(backend.state().key_events, 0);
+        }
+    }
+
+    #[test]
+    fn selection_probe_refuses_missing_text_and_rechecks_security_before_writing() {
+        for backend in [
+            FakeBackend::web_editor("teh"),
+            FakeBackend::new("AXTextField", "teh", Some((0, 0))),
+        ] {
+            let edits = [Correction::new(0..3, "the")];
+            backend.state().selected = Some(AttrResult::Missing);
+            assert_eq!(apply(&backend, &edits), Err(PlatformError::Unsupported));
+            backend.state().selected = None;
+            backend.state().after_selected_read = Some(Box::new(|s| s.secure_input = true));
+            assert_eq!(apply(&backend, &edits), Err(PlatformError::AccessDenied));
+            assert_eq!(backend.state().key_events, 0);
+            assert_eq!(backend.state().selected_text_calls, 0);
+            assert_eq!(backend.text(), "teh");
+        }
+    }
+
+    #[test]
+    fn slack_smart_quote_is_not_exact_undo_evidence() {
+        let backend = FakeBackend::web_editor("x fox");
+        backend.state().frontmost.as_mut().unwrap().bundle_id =
+            Some("com.tinyspeck.slackmacgap".into());
+        backend.state().on_after_key =
+            Some(|s| s.nodes.get_mut(&3).unwrap().value = AttrResult::Value("’ fox".into()));
+        let edits = [Correction::new(0..1, "'s"), Correction::new(2..5, "dog")];
+        assert_eq!(
+            apply(&backend, &edits),
+            Ok(ReplaceOutcome::unconfirmed(0, PlatformError::Changed))
+        );
+        assert_eq!(backend.state().keys, ["'"]);
+    }
+
+    #[test]
+    fn moving_to_identical_text_during_selection_read_stops_before_mutation() {
+        for backend in [
+            FakeBackend::web_editor("teh teh"),
+            FakeBackend::new("AXTextField", "teh teh", Some((0, 0))),
+        ] {
+            backend.state().after_selected_read = Some(Box::new(|s| {
+                s.nodes.get_mut(&3).unwrap().selection = AttrResult::Value(Utf16Range {
+                    location: 4,
+                    length: 3,
+                });
+            }));
+            assert_eq!(
+                apply(&backend, &[Correction::new(0..3, "the")]),
+                Err(PlatformError::Changed)
+            );
+            assert_eq!(backend.text(), "teh teh");
+            assert_eq!(backend.state().key_events, 0);
+        }
+    }
+
+    #[test]
+    fn ambiguous_paragraph_caret_refuses_insertion_and_its_inverse() {
+        for edit in [Correction::new(5..5, "a"), Correction::new(5..6, "")] {
+            let backend = FakeBackend::web_editor("teh\n\nfox");
+            backend.state().collapse_blank_line = true;
+            assert_eq!(apply(&backend, &[edit]), Err(PlatformError::Unsupported));
+            assert!(backend.write_calls().is_empty());
+            assert_eq!(backend.state().key_events, 0);
         }
     }
 
@@ -2039,7 +2481,7 @@ mod tests {
                 "{role}, value settable: {value_settable}"
             );
             assert_eq!(backend.text(), "😀 thé fox");
-            assert_eq!(backend.state().key_events, 1);
+            assert_eq!(backend.state().key_events, 3);
             assert!(
                 backend
                     .write_calls()
@@ -2067,7 +2509,7 @@ mod tests {
             Ok(ReplaceOutcome::complete(1))
         );
         assert_eq!(backend.text(), "😀 thé fox");
-        assert_eq!(backend.state().key_events, 1);
+        assert_eq!(backend.state().key_events, 3);
         assert!(
             backend
                 .write_calls()
@@ -2277,7 +2719,7 @@ mod tests {
             Ok(ReplaceOutcome::complete(2))
         );
         assert_eq!(backend.text(), format!("😀 {replacement}"));
-        assert_eq!(backend.state().key_events, 3);
+        assert_eq!(backend.state().key_events, replacement.chars().count() + 1);
         assert!(
             backend
                 .write_calls()

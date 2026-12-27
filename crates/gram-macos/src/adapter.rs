@@ -115,6 +115,13 @@ pub trait AxBackend: Send + Sync {
     fn value_string(&self, element: &Self::Element) -> AttrResult<String>;
     fn selected_text_range(&self, element: &Self::Element) -> AttrResult<Utf16Range>;
 
+    fn selected_text(&self, _element: &Self::Element) -> AttrResult<String> {
+        AttrResult::Missing
+    }
+    fn string_for_range(&self, _element: &Self::Element, _range: Utf16Range) -> AttrResult<String> {
+        AttrResult::Missing
+    }
+
     /// Content and selection writes — must ONLY be called after proving focus, non-secure
     /// ancestry, editability, and snapshot/guard match.
     fn set_selected_text_range(&self, element: &Self::Element, range: Utf16Range)
@@ -136,7 +143,7 @@ pub trait AxBackend: Send + Sync {
     ) -> AttrResult<()> {
         AttrResult::Missing
     }
-    /// Send one UTF-16 chunk to the verified process. Empty units mean Backspace
+    /// Send one Unicode scalar in UTF-16 to the verified process. Empty units mean Backspace
     /// over a verified nonempty selection. Errors mean no event was posted.
     fn post_editor_key(
         &self,
@@ -558,7 +565,7 @@ impl<B: AxBackend> MacAdapter<B> {
             &self.backend,
             &element,
             app.pid,
-            editor_access::for_app(app).is_some(),
+            editor_access::uses_web_keys(app),
         )?;
         Ok(Some((element, class)))
     }
@@ -792,6 +799,16 @@ impl<B: AxBackend> MacAdapter<B> {
         &self,
         target: &'a Target<B::Element>,
     ) -> PlatformResult<VerifiedTarget<'a, B::Element>> {
+        if self
+            .focus
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .target
+            .as_ref()
+            .is_none_or(|current| current.id != target.id)
+        {
+            return Err(PlatformError::Changed);
+        }
         if target.is_password {
             return Err(PlatformError::AccessDenied);
         }
@@ -824,7 +841,7 @@ impl<B: AxBackend> MacAdapter<B> {
             &self.backend,
             element,
             target.pid,
-            editor_access::for_app(&running).is_some(),
+            editor_access::uses_web_keys(&running),
         )? {
             (ElementClass::Editable, multiline, web_editor) => Ok(VerifiedTarget {
                 element,
@@ -844,6 +861,42 @@ impl<B: AxBackend> MacAdapter<B> {
             .map(|verified| verified.element)
     }
 
+    /// Probe from above. Editors can clamp at the end or reject oversized
+    /// ranges. The first accepted length includes trailing breaks and never
+    /// guesses a prefix boundary inside a surrogate pair.
+    pub(crate) fn web_offsets(
+        &self,
+        target: &Target<B::Element>,
+        value: &str,
+    ) -> PlatformResult<offsets::WebOffsets> {
+        let breaks = value.matches(['\n', '\r']).count();
+        if breaks == 0 {
+            return Ok(offsets::WebOffsets::default());
+        }
+        let total = offsets::utf16_len(value);
+        for length in (total - breaks..=total).rev().take(8) {
+            let verified = self.verify_writable(target)?;
+            if !verified.web_editor {
+                return Err(PlatformError::Changed);
+            }
+            let range = Utf16Range {
+                location: 0,
+                length: length as isize,
+            };
+            let raw = match self.backend.string_for_range(verified.element, range) {
+                AttrResult::Value(raw) => raw,
+                AttrResult::Missing => continue,
+                AttrResult::Denied => return Err(PlatformError::AccessDenied),
+                AttrResult::Error => return Err(PlatformError::Unavailable),
+            };
+            if offsets::utf16_len(&raw) > length {
+                return Err(PlatformError::Changed);
+            }
+            return offsets::WebOffsets::align(value, &raw);
+        }
+        Err(PlatformError::Unsupported)
+    }
+
     /// Read text and selection for `field` only while it remains focused, editable, and
     /// non-secure. Re-verifies focus and security after reading so a mid-read switch to a
     /// password field never returns text.
@@ -857,9 +910,18 @@ impl<B: AxBackend> MacAdapter<B> {
             AttrResult::Denied => return Err(PlatformError::AccessDenied),
             AttrResult::Error => return Err(PlatformError::Unavailable),
         };
+        let web_editor = self.verify_writable(&target)?.web_editor;
         let selection = match self.backend.selected_text_range(element) {
             AttrResult::Value(range) => {
-                let bytes = offsets::cf_range_to_bytes(&text, range.location, range.length)?;
+                let bytes = if web_editor {
+                    self.web_offsets(&target, &text)?.selection_bytes(
+                        &text,
+                        range.location,
+                        range.length,
+                    )?
+                } else {
+                    offsets::cf_range_to_bytes(&text, range.location, range.length)?
+                };
                 (!bytes.is_empty()).then_some(bytes)
             }
             AttrResult::Missing => None,
@@ -881,7 +943,7 @@ impl<B: AxBackend> MacAdapter<B> {
     }
 
     /// Apply a guarded batch of Corrections to `request.field`. Serialize batches so
-    /// one request cannot change another request's selection between key chunks.
+    /// one request cannot change another request's selection between keys.
     pub fn replace(&self, request: GuardedReplace<'_>) -> PlatformResult<ReplaceOutcome> {
         let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
         write::replace(self, request)

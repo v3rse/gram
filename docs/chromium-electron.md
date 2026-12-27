@@ -220,10 +220,11 @@ When the app cannot measure a text range, gram tries the caret and then the
 editor's frame. If neither is available, gram uses the visible window.
 
 gram uses Unicode keyboard events in editable fields inside an `AXWebArea`
-in recognized Chromium and Electron apps. Chrome and VS Code can report
+in recognized Chromium, Electron and Gecko apps. Firefox uses this path
+without a renderer switch. Chrome and VS Code can report
 success for an Accessibility selected-text write without changing the text.
 gram selects the keyboard path before the first edit. It requires a readable
-selection and confirms that the editor accepted the requested range. It
+selection and confirms both the range and the selected text. It
 refuses edits that cross or insert a line break and replacement text that
 contains tabs or other control characters. It uses no clipboard. gram checks
 the field, text, and selection before and after each event.
@@ -238,12 +239,16 @@ maintainer check on a Mac.
 | App | Field to check |
 | --- | --- |
 | Chrome and Chromium | A plain textarea, a read-only textarea, and a rich text editor |
+| Firefox | A rich text editor with a blank paragraph |
 | Slack and Discord | A draft in the message composer |
 | VS Code | The editor and the search input |
 | Notion and Obsidian | A document with several paragraphs |
 
 Use an unsent draft or a disposable document. Type `😀 teh fox`, run Fix,
 and make sure that only `teh` changes. Try Undo where gram shows its cue.
+In Chrome, Slack and Firefox, put `teh` in the first paragraph. Leave a blank
+line and type `i've been teh`. Run Fix and check the first letter, apostrophe,
+spaces and paragraph breaks. Undo must restore the exact original text.
 Switch apps and confirm the previous app's Accessibility setting is restored
 if gram changed it.
 Try Fix in the read-only textarea and make sure its value stays the same.

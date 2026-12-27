@@ -291,6 +291,42 @@ fn ax_value<T>(cf: &CFType, value_type: AXValueType, mut out: T) -> Option<T> {
     (ok != 0).then_some(out)
 }
 
+fn ax_range(range: Utf16Range) -> Option<CFRetained<CFType>> {
+    if range.location < 0 || range.length < 0 || range.location.checked_add(range.length).is_none()
+    {
+        return None;
+    }
+    let cf_range = CFRange {
+        location: range.location,
+        length: range.length,
+    };
+    // SAFETY: `AXValueCreate` reads `sizeof(CFRange)` bytes from `&cf_range` for
+    // `kAXValueTypeCFRange` and follows the CoreFoundation Create rule, returning a +1
+    // owned `AXValueRef` (or null on allocation failure).
+    let raw = unsafe {
+        AXValueCreate(
+            K_AX_VALUE_TYPE_CF_RANGE,
+            ptr::from_ref(&cf_range).cast::<c_void>(),
+        )
+    };
+    let nn = NonNull::new(raw)?;
+    // SAFETY: `nn` is non-null and owned with +1 retain count from `AXValueCreate`;
+    // `CFRetained::from_raw` takes ownership and releases it with `CFRelease` on drop.
+    Some(unsafe { CFRetained::from_raw(nn) })
+}
+
+fn attr_string(result: AttrResult<CFRetained<CFType>>) -> AttrResult<String> {
+    match result {
+        AttrResult::Value(cf) => match cf.downcast_ref::<CFString>() {
+            Some(s) => AttrResult::Value(s.to_string()),
+            None => AttrResult::Error,
+        },
+        AttrResult::Missing => AttrResult::Missing,
+        AttrResult::Denied => AttrResult::Denied,
+        AttrResult::Error => AttrResult::Error,
+    }
+}
+
 fn attr_value<T>(
     result: AttrResult<CFRetained<CFType>>,
     value_type: AXValueType,
@@ -489,6 +525,21 @@ impl SysBackend {
     }
 }
 
+fn editor_key(units: &[u16], down: bool) -> PlatformResult<CFRetained<CGEvent>> {
+    // 0x33 is kVK_Delete (Backspace). For text, override the key string
+    // on both halves of the event pair without simulating Shift.
+    let code = if units.is_empty() { 0x33 } else { 0 };
+    let event = CGEvent::new_keyboard_event(None, code, down).ok_or(PlatformError::Unavailable)?;
+    CGEvent::set_flags(Some(&event), CGEventFlags::empty());
+    if !units.is_empty() {
+        // SAFETY: units is a live slice with exactly the supplied UTF-16 length.
+        unsafe {
+            CGEvent::keyboard_set_unicode_string(Some(&event), units.len() as _, units.as_ptr())
+        };
+    }
+    Ok(event)
+}
+
 impl AxBackend for SysBackend {
     type Element = AxElement;
 
@@ -561,20 +612,8 @@ impl AxBackend for SysBackend {
     }
 
     fn post_editor_key(&self, pid: i32, element: &AxElement, units: &[u16]) -> PlatformResult<()> {
-        // 0x33 is kVK_Delete (Backspace). Unicode text supplies its own key string.
-        let code = if units.is_empty() { 0x33 } else { 0 };
-        let down =
-            CGEvent::new_keyboard_event(None, code, true).ok_or(PlatformError::Unavailable)?;
-        let up =
-            CGEvent::new_keyboard_event(None, code, false).ok_or(PlatformError::Unavailable)?;
-        CGEvent::set_flags(Some(&down), CGEventFlags::empty());
-        CGEvent::set_flags(Some(&up), CGEventFlags::empty());
-        if !units.is_empty() {
-            // SAFETY: units is a live slice with exactly the supplied UTF-16 length.
-            unsafe {
-                CGEvent::keyboard_set_unicode_string(Some(&down), units.len() as _, units.as_ptr())
-            };
-        }
+        let down = editor_key(units, true)?;
+        let up = editor_key(units, false)?;
 
         if !matches!(self.focused_element(pid), AttrResult::Value(focused) if focused == *element)
             || !self.frontmost_app().is_some_and(|app| app.pid == pid)
@@ -669,15 +708,18 @@ impl AxBackend for SysBackend {
     }
 
     fn value_string(&self, element: &AxElement) -> AttrResult<String> {
-        match element.copy_attribute("AXValue") {
-            AttrResult::Value(cf) => match cf.downcast_ref::<CFString>() {
-                Some(s) => AttrResult::Value(s.to_string()),
-                None => AttrResult::Error,
-            },
-            AttrResult::Missing => AttrResult::Missing,
-            AttrResult::Denied => AttrResult::Denied,
-            AttrResult::Error => AttrResult::Error,
-        }
+        attr_string(element.copy_attribute("AXValue"))
+    }
+
+    fn selected_text(&self, element: &AxElement) -> AttrResult<String> {
+        attr_string(element.copy_attribute("AXSelectedText"))
+    }
+
+    fn string_for_range(&self, element: &AxElement, range: Utf16Range) -> AttrResult<String> {
+        let Some(parameter) = ax_range(range) else {
+            return AttrResult::Error;
+        };
+        attr_string(element.copy_parameterized("AXStringForRange", &parameter))
     }
 
     fn selected_text_range(&self, element: &AxElement) -> AttrResult<Utf16Range> {
@@ -722,31 +764,9 @@ impl AxBackend for SysBackend {
     }
 
     fn set_selected_text_range(&self, element: &AxElement, range: Utf16Range) -> AttrResult<()> {
-        if range.location < 0
-            || range.length < 0
-            || range.location.checked_add(range.length).is_none()
-        {
-            return AttrResult::Error;
-        }
-        let cf_range = CFRange {
-            location: range.location,
-            length: range.length,
-        };
-        // SAFETY: `AXValueCreate` reads `sizeof(CFRange)` bytes from `&cf_range` for
-        // `kAXValueTypeCFRange` and follows the CoreFoundation Create rule, returning a +1
-        // owned `AXValueRef` (or null on allocation failure).
-        let raw = unsafe {
-            AXValueCreate(
-                K_AX_VALUE_TYPE_CF_RANGE,
-                ptr::from_ref(&cf_range).cast::<c_void>(),
-            )
-        };
-        let Some(nn) = NonNull::new(raw) else {
+        let Some(ax_value) = ax_range(range) else {
             return AttrResult::Error;
         };
-        // SAFETY: `nn` is non-null and owned with +1 retain count from `AXValueCreate`;
-        // `CFRetained::from_raw` takes ownership and releases it with `CFRelease` on drop.
-        let ax_value = unsafe { CFRetained::from_raw(nn) };
         element.set_attribute("AXSelectedTextRange", &ax_value)
     }
 
@@ -797,25 +817,9 @@ impl AxBackend for SysBackend {
     }
 
     fn bounds_for_range(&self, element: &AxElement, range: Utf16Range) -> AttrResult<ScreenRect> {
-        if range.location < 0 || range.length < 0 {
-            return AttrResult::Error;
-        }
-        let cf_range = CFRange {
-            location: range.location,
-            length: range.length,
-        };
-        // SAFETY: as in `set_selected_text_range`: a +1 `AXValueRef` or null.
-        let raw = unsafe {
-            AXValueCreate(
-                K_AX_VALUE_TYPE_CF_RANGE,
-                ptr::from_ref(&cf_range).cast::<c_void>(),
-            )
-        };
-        let Some(nn) = NonNull::new(raw) else {
+        let Some(parameter) = ax_range(range) else {
             return AttrResult::Error;
         };
-        // SAFETY: `nn` is owned with +1 from `AXValueCreate`; released on drop.
-        let parameter = unsafe { CFRetained::from_raw(nn) };
         match attr_value(
             element.copy_parameterized("AXBoundsForRange", &parameter),
             K_AX_VALUE_TYPE_CG_RECT,
@@ -834,5 +838,35 @@ impl AxBackend for SysBackend {
 
     fn displays(&self) -> Option<Displays> {
         current_screens()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn editor_key_pairs_carry_exact_unicode_without_modifiers() {
+        // Inspect local events only. Never post to the desktop.
+        for ch in "I've I’ve 😀".chars() {
+            let mut buffer = [0; 2];
+            let units = ch.encode_utf16(&mut buffer);
+            for down in [true, false] {
+                let event = editor_key(units, down).unwrap();
+                assert!(CGEvent::flags(Some(&event)).is_empty());
+                let mut actual = [0; 2];
+                let mut len = 0;
+                // SAFETY: Both out pointers are valid and actual holds two UTF-16 units.
+                unsafe {
+                    CGEvent::keyboard_get_unicode_string(
+                        Some(&event),
+                        2,
+                        &mut len,
+                        actual.as_mut_ptr(),
+                    );
+                }
+                assert_eq!(&actual[..len as usize], &*units);
+            }
+        }
     }
 }
