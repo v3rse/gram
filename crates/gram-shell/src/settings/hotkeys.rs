@@ -50,7 +50,11 @@ fn key_name(key: &Key, base: Option<char>) -> Option<String> {
     })
 }
 
-fn pressed(event: &KeyEvent, base: Option<char>) -> Pressed {
+fn pressed(
+    event: &KeyEvent,
+    base: Option<char>,
+    mac_key: Option<rune::PhysicalKeyCode>,
+) -> Pressed {
     let mods = event.mods;
     // Off macOS `cmd` repeats Ctrl; on macOS it is the Command key, reported as `logo` too.
     let super_key = mods.logo;
@@ -62,7 +66,19 @@ fn pressed(event: &KeyEvent, base: Option<char>) -> Pressed {
     if event.key == Key::Escape && !held {
         return Pressed::Cancel;
     }
-    let Some(key) = key_name(&event.key, base) else {
+    // Carbon registers physical keys. Save the same position even when the
+    // current layout types a different letter or punctuation mark there.
+    let key = match mac_key {
+        Some(code) => rune::Shortcut::from_physical_key(code, rune::Mods::default())
+            .ok()
+            .map(|shortcut| match code {
+                rune::PhysicalKeyCode::Quote => "'".into(),
+                rune::PhysicalKeyCode::Backquote => "`".into(),
+                _ => shortcut.to_string(),
+            }),
+        None => key_name(&event.key, base),
+    };
+    let Some(key) = key else {
         return Pressed::Chord(Err("gram cannot bind that key".into()));
     };
     let mut written = String::new();
@@ -100,7 +116,12 @@ impl Model {
             self.recording = None;
             return false;
         }
-        match pressed(event, tx.key_base()) {
+        let mac_key = if cfg!(target_os = "macos") {
+            tx.physical_key()
+        } else {
+            None
+        };
+        match pressed(event, tx.key_base(), mac_key) {
             Pressed::Ignore => {}
             Pressed::Cancel => {
                 self.recording = None;
@@ -117,7 +138,9 @@ impl Model {
         let Some(policy) = self.info.hotkey_policy else {
             return;
         };
-        if let Err(error) = policy.check(&chord) {
+        if let Err(error) =
+            crate::platform::check_shortcut(policy, &chord, &crate::platform::format_chord(&chord))
+        {
             self.list_error = Some(crate::platform::format_chord_error(&chord, error));
             return;
         }
@@ -332,6 +355,26 @@ mod tests {
 
     fn chord(text: &str) -> Chord {
         Chord::parse(text).unwrap()
+    }
+
+    #[test]
+    fn dvorak_records_the_physical_period_key_on_mac() {
+        let event = KeyEvent {
+            key: Key::Text("v".into()),
+            mods: Mods {
+                ctrl: true,
+                ..Mods::default()
+            },
+        };
+        for (physical, expected) in [
+            (Some(rune::PhysicalKeyCode::Period), "Ctrl+."),
+            (None, "Ctrl+V"),
+        ] {
+            let Pressed::Chord(Ok(recorded)) = pressed(&event, Some('v'), physical) else {
+                panic!("expected a shortcut");
+            };
+            assert_eq!(recorded, chord(expected));
+        }
     }
 
     #[test]

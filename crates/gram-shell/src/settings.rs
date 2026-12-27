@@ -4904,11 +4904,7 @@ pub(super) mod tests {
     #[test]
     fn onboarding_shortcut_uses_current_config_and_binding_status() {
         // The policies carry the Linux and macOS defaults into the same Rune view.
-        let mac_policy = HotkeyPolicy {
-            default_chords: ["Ctrl+.", "Ctrl+Shift+.", "Ctrl+,"],
-            ..POLICY
-        };
-        for policy in [POLICY, mac_policy] {
+        for policy in [POLICY, crate::MAC_POLICY] {
             let mut model = model(None);
             model.page = Page::Help;
             model.info.hotkey_policy = Some(policy);

@@ -23,9 +23,14 @@ pub async fn bind(
         return false;
     };
     let (registered, labels) = oneshot::channel();
-    shell.register_shortcuts(hotkeys, fire, move |result| {
-        let _ = registered.send(result);
-    });
+    shell.register_shortcuts(
+        hotkeys,
+        crate::config::hotkey_policy(),
+        fire,
+        move |result| {
+            let _ = registered.send(result);
+        },
+    );
     let Ok(labels) = labels.await else {
         return false;
     };

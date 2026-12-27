@@ -38,7 +38,7 @@ With the Local LLM engine, sentences are checked one at a time, so the first car
 | | The Review shortcut (`Super+Shift+.` on Hyprland, `Ctrl+Shift+.` on macOS by default) | Skip. |
 | | The Rewrite shortcut (`Super+Alt+.` on Hyprland, `Ctrl+,` on macOS by default) | Close. What was accepted stays and nothing else changes. No Rewrite starts. The card shows all three keys. |
 
-Where gram cannot catch keys, `Esc` goes to the app, so the Rewrite shortcut closes Review instead. The **Close** button shows it only if the system uses it. If the shortcut is not set up, the button shows none; click it. When the three shortcuts do not fit on one line, Close's goes under its label. Longer shortcuts, such as the macOS defaults, or a narrow card put all three under their labels. The app's own `Ctrl+Z` may not undo an accepted change there, see [linux-writes.md](linux-writes.md#the-apps-own-undo-in-qt).
+Where gram cannot catch keys, `Esc` goes to the app, so the Rewrite shortcut closes Review instead. The **Close** button shows it only if the system uses it. If the shortcut is not set up, the button shows none; click it. When the three shortcuts do not fit on one line, Close's goes under its label. Long custom shortcuts or a narrow card put all three under their labels. The app's own `Ctrl+Z` may not undo an accepted change there, see [linux-writes.md](linux-writes.md#the-apps-own-undo-in-qt).
 
 The Rewrite shortcut closes only a card that is on screen. A press before the card is drawn, such as one made while an accepted change is being written, does nothing. After the press that closes Review, gram ignores more Rewrite presses until none has come for 500 ms, so a double press does not start a Rewrite. Another gram shortcut ends that wait at once.
 

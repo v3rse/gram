@@ -239,16 +239,26 @@ impl PracticeFix {
     }
 }
 
-/// Only successful registrations get a label. Help uses this label directly.
+#[cfg(test)]
+const MAC_POLICY: gram_core::HotkeyPolicy = gram_core::HotkeyPolicy {
+    backend: "test-mac",
+    default_chords: ["Ctrl+.", "Ctrl+Shift+.", "Ctrl+,"],
+    previous_default_chords: None,
+    reserved: |chord| (chord.to_string() == "Super+.").then_some("cancelling"),
+};
+
+/// Keep the physical key for binding comparisons. Translate it only for display.
 #[cfg(any(target_os = "macos", test))]
 fn register_mac_shortcuts(
     hotkeys: &gram_core::Hotkeys,
+    policy: gram_core::HotkeyPolicy,
     mut register: impl FnMut(gram_core::Trigger, rune::Shortcut) -> bool,
 ) -> [Option<String>; 3] {
     gram_core::Trigger::ALL.map(|trigger| {
         let chord = hotkeys.get(trigger);
+        platform::check_shortcut(policy, chord, &platform::format_chord_for(chord, true)).ok()?;
         let shortcut = chord.to_string().parse().ok()?;
-        register(trigger, shortcut).then(|| platform::format_chord_for(chord, true))
+        register(trigger, shortcut).then(|| platform::mac_chord_label(chord, chord.key()))
     })
 }
 
@@ -258,6 +268,7 @@ impl Shell {
     pub fn register_shortcuts(
         &self,
         hotkeys: gram_core::Hotkeys,
+        policy: gram_core::HotkeyPolicy,
         fire: impl Fn(gram_core::Trigger) + Send + Sync + 'static,
         registered: impl FnOnce([Option<String>; 3]) + Send + 'static,
     ) {
@@ -266,11 +277,15 @@ impl Shell {
         // The daemon can start before Rune attaches the native shortcut backend.
         // Queue the registration so it runs only once the app loop is ready.
         self.app.update(move |_, _| {
-            registered(register_mac_shortcuts(&hotkeys, |trigger, shortcut| {
-                let fire = fire.clone();
-                app.register_shortcut(shortcut, move |_, _| fire(trigger))
-                    .is_ok()
-            }));
+            registered(register_mac_shortcuts(
+                &hotkeys,
+                policy,
+                |trigger, shortcut| {
+                    let fire = fire.clone();
+                    app.register_shortcut(shortcut, move |_, _| fire(trigger))
+                        .is_ok()
+                },
+            ));
         });
     }
 
@@ -2694,12 +2709,10 @@ mod tests {
 
     #[test]
     fn mac_shortcuts_report_only_registered_keys_in_action_order() {
-        use gram_core::{Chord, Hotkeys, Trigger};
+        use gram_core::{Chord, Trigger};
 
-        let [fix, review, rewrite] =
-            ["Ctrl+.", "Ctrl+Shift+.", "Ctrl+,"].map(|key| Chord::parse(key).unwrap());
-        let mut keys = Hotkeys::new(fix, review, rewrite);
-        let labels = register_mac_shortcuts(&keys, |trigger, shortcut| {
+        let mut keys = MAC_POLICY.defaults();
+        let labels = register_mac_shortcuts(&keys, MAC_POLICY, |trigger, shortcut| {
             let expected = match trigger {
                 Trigger::Fix => "ctrl+period",
                 Trigger::Review => "ctrl+shift+period",
@@ -2714,7 +2727,7 @@ mod tests {
         );
 
         keys.set(Trigger::Fix, Chord::parse("Super+Alt+F").unwrap());
-        let labels = register_mac_shortcuts(&keys, |_, _| true);
+        let labels = register_mac_shortcuts(&keys, MAC_POLICY, |_, _| true);
         assert_eq!(labels[0].as_deref(), Some("Cmd+Option+F"));
     }
 

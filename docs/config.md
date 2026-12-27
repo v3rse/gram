@@ -147,7 +147,9 @@ On macOS, gram reserves these chords and keys:
 - `Esc`, `Tab` with `Option`, `Cmd` or `Ctrl`, `F1` to `F12` alone, and `Option+F4` with or without `Shift`.
 - `Print` and `F21` through `F24`, which Rune cannot register through Carbon.
 
-Rune registers the chords at startup. Letter, digit, and punctuation shortcuts use physical US key positions. macOS can also refuse a chord already in use.
+Rune registers the chords at startup. macOS can refuse a chord already in use.
+
+On macOS, the file names letters, digits and punctuation by their physical US key positions. The recorder saves that position. Settings shows the key for your current layout when macOS supplies it. For example, on Dvorak, press `Ctrl+V` for the default Fix shortcut. Its position is `Ctrl+.` in the file. Restart gram after a layout change so it can check reserved commands such as `Cmd+.` on the new layout.
 
 An app can also use a shortcut that macOS lets gram register. [Final Cut Pro](https://support.apple.com/guide/final-cut-pro/ver39727e41/mac) uses `Ctrl+.` and `Ctrl+,` to move markers. [Logic Pro](https://support.apple.com/guide/logicpro/lgcp02bf31b6/mac) uses all three shortcuts for navigation. If you need those commands, change gram's shortcuts in Settings → General and restart gram.
 
