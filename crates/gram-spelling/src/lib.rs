@@ -67,23 +67,55 @@ impl SpellingCorrector {
                 }
                 let range = *offsets.get(start)?..*offsets.get(end)?;
                 let word = text.get(range.clone())?;
-                if is_all_lowercase(word) {
-                    let replacement = self.confident_replacement(word)?;
-                    Some(Correction::new(range, replacement))
-                } else if is_sentence_start_titlecase(text, &range, word) {
-                    let lower = word.to_lowercase();
-                    let replacement = confidence::choose_sentence_start(&lower)?;
-                    Some(Correction::new(range, capitalize_first(&replacement)))
+                let replacement = if is_all_lowercase(word) {
+                    self.confident_replacement(word)?
                 } else {
-                    None
+                    self.capitalized_replacement(text, &range, word)?
+                };
+                if replacement.contains(' ') {
+                    let attached = |ch: char| ch.is_numeric() || matches!(ch, '_' | '-' | '/');
+                    if text[..range.start].ends_with(attached)
+                        || text[range.end..].starts_with(attached)
+                    {
+                        return None;
+                    }
                 }
+                Some(Correction::new(range, replacement))
             })
             .collect())
     }
 }
 
 impl SpellingCorrector {
-    /// The one word to offer for a misspelling, or `None` when no suggestion is
+    fn capitalized_replacement(
+        &self,
+        text: &str,
+        range: &std::ops::Range<usize>,
+        word: &str,
+    ) -> Option<String> {
+        let lower = word.to_lowercase();
+        if is_sentence_start_titlecase(text, range, word)
+            && let Some(explicit) = confidence::choose_sentence_start(&lower)
+        {
+            return Some(capitalize_first(&explicit));
+        }
+        // A pair of dictionary words alone is weak evidence against a name.
+        // Require a spelling repair to a known sentence-initial pair, with
+        // clause context. A space alone could undo the exclusions above.
+        if !is_sentence_start(text, range.start)
+            || word != capitalize_first(&lower)
+            || !introduces_clause(&text[range.end..], &self.dictionary)
+        {
+            return None;
+        }
+        let split = self.confident_replacement(&lower)?;
+        let (first, second) = split.split_once(' ')?;
+        let joined = format!("{first}{second}");
+        (joined != lower && confidence::choose_sentence_start(&joined).as_ref() == Some(&split))
+            .then(|| capitalize_first(&split))
+    }
+
+    /// The replacement to offer for a misspelling, or `None` when no suggestion is
     /// clearly right. Both dictionaries must accept it (see `confidence`).
     fn confident_replacement(&self, word: &str) -> Option<String> {
         let letters: Vec<char> = word.chars().collect();
@@ -98,7 +130,7 @@ impl SpellingCorrector {
                 .map(|(candidate, score)| {
                     (candidate.iter().collect::<String>().to_lowercase(), score)
                 });
-        confidence::choose(word, candidates)
+        confidence::choose(word, candidates, &self.dictionary)
     }
 }
 
@@ -120,6 +152,44 @@ pub fn has_lexical_capital(word: &str) -> bool {
 fn is_all_lowercase(word: &str) -> bool {
     word.chars()
         .all(|letter| letter.is_alphabetic() && letter.is_lowercase())
+}
+
+// A capitalized spelling can be a name. Look for an introductory
+// clause with a likely subject and a main clause in the same sentence.
+fn introduces_clause(rest: &str, dictionary: &FstDictionary) -> bool {
+    let sentence = rest
+        .split(['.', '!', '?', '\n', '\r'])
+        .next()
+        .unwrap_or_default();
+    let Some((intro, main)) = sentence.split_once(',') else {
+        return false;
+    };
+    starts_with_clause(intro, dictionary) && starts_with_clause(main, dictionary)
+}
+
+fn starts_with_clause(text: &str, dictionary: &FstDictionary) -> bool {
+    let mut words = text.split_whitespace();
+    let Some(first) = words.next() else {
+        return false;
+    };
+    let Some(next) = words.next() else {
+        return false;
+    };
+    let mut parts = first.split(['\'', '’']);
+    let subject = parts.next().unwrap();
+    let contracted = matches!(parts.next(), Some("re" | "m" | "ve" | "ll" | "d" | "s"));
+    let Some(subject) = dictionary.get_word_metadata_str(subject) else {
+        return false;
+    };
+    if !subject.is_pronoun() && !subject.is_determiner() {
+        return false;
+    }
+    // A determiner followed by a possible noun can be a date or a
+    // scheduling note, even if the same word can also be a verb.
+    contracted
+        || dictionary
+            .get_word_metadata_str(next)
+            .is_some_and(|next| next.is_verb() && !(subject.is_determiner() && next.is_noun()))
 }
 
 /// Standalone TitleCase word at the start of a sentence (not part of a multi-word proper name).

@@ -266,8 +266,16 @@ impl Stream for PipelineStream<'_> {
                             this.first_word.as_ref(),
                             this.has_lexical_capital,
                         );
+                        // The passage may start with a capitalized name in the
+                        // middle of a sentence. Only a true sentence start
+                        // allows spelling to override that protection.
+                        let protected = if this.first_word.as_ref() == Some(&edit.range) {
+                            this.protected.touches(&edit.range)
+                        } else {
+                            this.protected.touches_hard(&edit.range)
+                        };
                         if original == edit.replacement
-                            || this.protected.touches_hard(&edit.range)
+                            || protected
                             || this.accepted.iter().any(|(earlier, range)| {
                                 conflicts(range, &edit.range, *earlier != 1)
                             })

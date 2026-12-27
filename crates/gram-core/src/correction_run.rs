@@ -444,6 +444,115 @@ mod tests {
     }
 
     #[test]
+    fn fast_splits_a_selected_prose_word_but_keeps_identifier_fragments() {
+        let split = Correction::new(0..7, "every time");
+        let fast = CorrectionPipeline::spelling_only(FakeCorrector::new([split.clone()]));
+        for (field, expected) in [
+            ("We wave evetime we meet.", vec![split]),
+            (
+                "Next -> evetime we meet.",
+                vec![Correction::new(0..7, "every time")],
+            ),
+            ("See evetime-tag.", vec![]),
+            ("See test-evetime.", vec![]),
+            ("See @evetime.", vec![]),
+            ("See @jane.evetime.", vec![]),
+            ("See #evetime.", vec![]),
+            ("See $evetime.", vec![]),
+            ("Use ${evetime} in the script.", vec![]),
+            ("See evetime/path.", vec![]),
+            ("See path/evetime.", vec![]),
+            (
+                "We wave / evetime we meet.",
+                vec![Correction::new(0..7, "every time")],
+            ),
+            ("See evetime2.", vec![]),
+            ("See 2evetime.", vec![]),
+            ("Call parser::evetime.", vec![]),
+            ("Call evetime::parse.", vec![]),
+            ("See ::evetime.", vec![]),
+            ("Call evetime::<usize>().", vec![]),
+        ] {
+            let start = field.find("evetime").unwrap();
+            let parts = check_passage(&fast, &full_snapshot(field), start..start + 7);
+            assert_eq!(parts, [Ok(expected)], "{field}");
+        }
+
+        let field = "See @evetime and teh team.";
+        let typo = Correction::new(12..15, "the");
+        let fast = CorrectionPipeline::spelling_only(FakeCorrector::new([
+            Correction::new(0..7, "every time"),
+            typo.clone(),
+        ]));
+        let parts = check_passage(&fast, &full_snapshot(field), 5..field.len());
+        assert_eq!(parts, [Ok(vec![typo])]);
+
+        let field = "Message @jane.teh about teh trip.";
+        let start = field.find("teh").unwrap();
+        let typo = Correction::new(10..13, "the");
+        let fast = CorrectionPipeline::spelling_only(FakeCorrector::new([
+            Correction::new(0..3, "the"),
+            typo.clone(),
+        ]));
+        let parts = check_passage(&fast, &full_snapshot(field), start..field.len());
+        assert_eq!(parts, [Ok(vec![typo])]);
+    }
+
+    #[test]
+    fn fast_keeps_nested_variables_and_member_access_across_selection_edges() {
+        for literal in [
+            "${meeitngnotes:-${fallback}}",
+            "${first:-${meeitngnotes:=${default}}}",
+            r"${first:-\} meeitngnotes ${default}}",
+            "meeitngnotes->render()",
+            "item->meeitngnotes",
+            "list->meeitngnotes->first",
+            "client::meeitngnotes->open()",
+        ] {
+            let field = format!("Use {literal} in teh script.");
+            let start = field.find("meeitngnotes").unwrap();
+            let end = start + "meeitngnotes".len();
+            let typo = field.find("teh").unwrap();
+            for selection in [0..field.len(), start..end, 0..end, start..typo + 3] {
+                let split = Correction::new(
+                    start - selection.start..end - selection.start,
+                    "meeting notes",
+                );
+                let mut proposed = vec![split];
+                let mut expected = Vec::new();
+                if selection.end > typo {
+                    let offset = typo - selection.start;
+                    expected.push(Correction::new(offset..offset + 3, "the"));
+                    proposed.extend(expected.clone());
+                }
+                let fast = CorrectionPipeline::spelling_only(FakeCorrector::new(proposed));
+                let parts = check_passage(&fast, &full_snapshot(&field), selection.clone());
+                assert_eq!(parts, [Ok(expected)], "{field} {selection:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn fast_keeps_a_selected_name_unless_the_field_shows_a_sentence_start() {
+        let split = Correction::new(0..7, "Every time");
+        let fast = CorrectionPipeline::spelling_only(FakeCorrector::new([split.clone()]));
+        for (prefix, selected, expected) in [
+            ("I installed ", "Evetime a few days ago.", vec![]),
+            (
+                "I called Dr. ",
+                "Evetime this morning, and she answered.",
+                vec![],
+            ),
+            ("Ask Dr. ", "Evetime what happened, please.", vec![]),
+            ("I waited. ", "Evetime I visit, we walk.", vec![split]),
+        ] {
+            let field = full_snapshot(format!("{prefix}{selected}"));
+            let parts = check_passage(&fast, &field, prefix.len()..field.text.len());
+            assert_eq!(parts, [Ok(expected)], "{prefix}{selected}");
+        }
+    }
+
+    #[test]
     fn fast_selection_protects_the_tail_of_a_shell_assignment() {
         let prefix = "Open /opt/teh; keep PATH=/opt/";
         let selected = "teh/bin beside teh file.";

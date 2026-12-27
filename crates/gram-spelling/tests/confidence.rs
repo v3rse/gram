@@ -248,6 +248,7 @@ fn fused_compound_typos_and_close_misspellings_are_split() {
     for (typo, expected) in [
         ("alot", "a lot"),
         ("everytime", "every time"),
+        ("evetime", "every time"),
         ("eveytime", "every time"),
         ("evrytime", "every time"),
         ("thankyou", "thank you"),
@@ -269,6 +270,106 @@ fn fused_compound_typos_and_close_misspellings_are_split() {
             Correction::new(26..30, "a lot"),
         ]
     );
+}
+
+#[test]
+fn joined_words_respect_case_context_and_protected_text() {
+    use gram_core::CorrectionPipeline;
+
+    let pipeline = CorrectionPipeline::spelling_only(SpellingCorrector::new());
+    let edits = |text: &str| block_on(pipeline.correct(text).try_collect::<Vec<_>>()).unwrap();
+    for text in [
+        "Evetime it rains, we stay inside.",
+        "Evetime I see them, I wave.",
+        "Evetime this happens, I wave.",
+        "Evetime we're here, I wave.",
+        "Evetime they call, we listen.",
+        "Evetime she sings, they cheer.",
+    ] {
+        assert_eq!(edits(text), [Correction::new(0..7, "Every time")], "{text}");
+    }
+    assert_eq!(
+        edits("We wave evetime we meet."),
+        [Correction::new(8..15, "every time")]
+    );
+    for text in [
+        "We wave every time we meet.",
+        "We use Evetime and EveTime.",
+        "EVETIME",
+        "Evetime Studio opens today.",
+        "Evetime plans to expand.",
+        "Evetime it is.",
+        "Evetime",
+        "Call parser::evetime and evetime::parse.",
+        "See ::evetime and evetime::<usize>().",
+        "Message @jane.teh and @jane.evetime for details.",
+        "We use 2evetime.",
+        "We check evetime_id, evetime2 and evetime().",
+        "See `evetime` and https://example.org/evetime.",
+        "We use evetime-tag and test-evetime.",
+        "See @evetime and #evetime.",
+        "We work overtime every evening.",
+        // One more missing letter must not turn the remaining fragment into a match.
+        "We wave evetme we meet.",
+    ] {
+        assert!(edits(text).is_empty(), "{text}");
+    }
+    pipeline.dictionary().replace(["evetime".to_owned()]);
+    assert!(edits("Evetime it rains, we stay inside.").is_empty());
+    assert!(edits("We wave evetime we meet.").is_empty());
+}
+
+#[test]
+fn repairs_joined_words_outside_the_phrase_list_without_overriding_single_words() {
+    for (input, expected) in [
+        ("meeitngnotes", "meeting notes"),
+        ("dentistappontment", "dentist appointment"),
+        ("creidtcard", "credit card"),
+    ] {
+        assert_eq!(replacement(input).as_deref(), Some(expected), "{input}");
+    }
+    for word in [
+        "meetingnotes",
+        "overtime",
+        "befriend",
+        "shortfall",
+        "notebook",
+    ] {
+        assert!(corrections(word).is_empty(), "{word}");
+    }
+}
+
+#[test]
+fn evetime_preserves_names_after_titles_and_in_scheduling_notes() {
+    use gram_core::CorrectionPipeline;
+
+    let pipeline = CorrectionPipeline::spelling_only(SpellingCorrector::new());
+    let edits = |text: &str| block_on(pipeline.correct(text).try_collect::<Vec<_>>()).unwrap();
+    for text in [
+        "I called Dr. Evetime this morning, and she answered.",
+        "Ask Prof. Evetime what happened, please.",
+        "Evetime this Friday, then Timebox next week.",
+        "Infront we trust, as always.",
+        "Evetime this fall, then Timebox next spring.",
+        "Evetime this spring, we switch to the new tool.",
+        "Meeitngnotes we use for agendas, and Timebox we use for scheduling.",
+        "Creidtcard we use for bills, I think.",
+    ] {
+        assert!(edits(text).is_empty(), "{text}");
+    }
+    let text = "We waited. Evetime this happens, I wave.";
+    assert_eq!(edits(text), [Correction::new(11..18, "Every time")]);
+}
+
+#[test]
+fn evetime_keeps_shell_variables_beside_ordinary_typos() {
+    use gram_core::CorrectionPipeline;
+
+    let pipeline = CorrectionPipeline::spelling_only(SpellingCorrector::new());
+    let text = "Use ${evetime} and ${teh} in teh script.";
+    let start = text.rfind("teh").unwrap();
+    let edits = block_on(pipeline.correct(text).try_collect::<Vec<_>>()).unwrap();
+    assert_eq!(edits, [Correction::new(start..start + 3, "the")]);
 }
 
 #[test]

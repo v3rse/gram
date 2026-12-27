@@ -1,0 +1,60 @@
+everyday	listed	two	We wave evetime we meet.	We wave every time we meet.
+everyday	listed	one	I miss my besfriend.	I miss my best friend.
+everyday	listed	one	We left eventhogh it was early.	We left even though it was early.
+everyday	listed	one	We know eacother well.	We know each other well.
+everyday	listed	one	I like icecrem.	I like ice cream.
+everyday	listed	one	We went to higschool.	We went to high school.
+everyday	listed	two	Your befriend called.	Your best friend called.
+everyday	listed	two	We saw eachher twice.	We saw each other twice.
+everyday	other	one	I left my phonechager at home.	I left my phone charger at home.
+everyday	other	one	Please send the meeitngnotes today.	Please send the meeting notes today.
+everyday	other	one	We have a dentistappontment tomorrow.	We have a dentist appointment tomorrow.
+everyday	other	one	I forgot my creidtcard.	I forgot my credit card.
+everyday	other	one	Please check the orderumber again.	Please check the order number again.
+everyday	other	one	We met lastwek.	We met last week.
+everyday	other	two	I booked a traincket online.	I booked a train ticket online.
+everyday	other	two	Call the suporttem today.	Call the support team today.
+everyday	other	two	We took a coffebrek together.	We took a coffee break together.
+everyday	other	one	We need morespcae here.	We need more space here.
+generated	other	one	They mentioned the bulejacket.	They mentioned the blue jacket.
+generated	other	two	They mentioned the bljacket.	They mentioned the blue jacket.
+generated	other	one	They mentioned the shcoolbus.	They mentioned the school bus.
+generated	other	two	They mentioned the schobus.	They mentioned the school bus.
+generated	other	one	They mentioned the forntdoor.	They mentioned the front door.
+generated	other	two	They mentioned the frodoor.	They mentioned the front door.
+generated	other	one	They mentioned the htoelroom.	They mentioned the hotel room.
+generated	other	two	They mentioned the hotroom.	They mentioned the hotel room.
+generated	other	one	They mentioned the mroningwalk.	They mentioned the morning walk.
+generated	other	two	They mentioned the morniwalk.	They mentioned the morning walk.
+generated	other	one	They mentioned the pbulictransport.	They mentioned the public transport.
+generated	other	two	They mentioned the publtransport.	They mentioned the public transport.
+generated	other	one	They mentioned the gerenlight.	They mentioned the green light.
+generated	other	two	They mentioned the grelight.	They mentioned the green light.
+generated	other	one	They mentioned the lcoalstore.	They mentioned the local store.
+generated	other	two	They mentioned the locstore.	They mentioned the local store.
+control	clean	none	We visit every time it rains.	We visit every time it rains.
+control	clean	none	We need more space.	We need more space.
+control	clean	none	My notebook is on the table.	My notebook is on the table.
+control	clean	none	The deadline is tomorrow.	The deadline is tomorrow.
+control	clean	none	I cannot wait until next week.	I cannot wait until next week.
+control	clean	none	Their software works offline.	Their software works offline.
+control	clean	none	Use the back door.	Use the back door.
+control	clean	none	Tell everyone about the meeting.	Tell everyone about the meeting.
+control	ambiguous	none	Evetime this Friday, then Timebox next week.	Evetime this Friday, then Timebox next week.
+control	ambiguous	none	I called Dr. Evetime this morning, and she answered.	I called Dr. Evetime this morning, and she answered.
+control	ambiguous	none	Evetime it is.	Evetime it is.
+control	ambiguous	none	Evetime plans to expand.	Evetime plans to expand.
+control	ambiguous	none	The eventide was quiet.	The eventide was quiet.
+control	ambiguous	none	We installed QuickReply.	We installed QuickReply.
+control	ambiguous	none	The meetingnotes module is optional.	The meetingnotes module is optional.
+control	ambiguous	none	Call me sometime.	Call me sometime.
+control	ambiguous	none	He works overtime.	He works overtime.
+control	ambiguous	none	The filename is lowercase.	The filename is lowercase.
+control	protected	none	Edit ${evetime} in the script.	Edit ${evetime} in the script.
+control	protected	none	See @jane.teh and @jane.evetime for details.	See @jane.teh and @jane.evetime for details.
+control	protected	none	Call parser::evetime when ready.	Call parser::evetime when ready.
+control	protected	none	See evetime/path for details.	See evetime/path for details.
+control	protected	none	See `meeitngnotes` for details.	See `meeitngnotes` for details.
+control	protected	none	Run test-evetime first.	Run test-evetime first.
+control	protected	none	We use 2evetime.	We use 2evetime.
+control	protected	none	Keep the phonechager_id field.	Keep the phonechager_id field.

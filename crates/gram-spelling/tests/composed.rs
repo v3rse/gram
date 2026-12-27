@@ -171,6 +171,80 @@ fn composed_stack_meets_the_corpus_floor_and_latency_budget() {
 
 #[test]
 #[ignore = "requires pinned Proofbird assets; see docs/correction-benchmark.md"]
+fn fast_splits_evetime_alongside_other_fixes_and_undo_restores_the_original() {
+    let pipeline = CorrectionPipeline::new(load(2), SpellingCorrector::new())
+        .with_lexical_capitals(gram_spelling::has_lexical_capital);
+    for (input, expected) in [
+        ("We wave evetime we meet.", "We wave every time we meet."),
+        (
+            "Evetime it rains, we stay inside.",
+            "Every time it rains, we stay inside.",
+        ),
+        (
+            "Evetime I see them, I wave.",
+            "Every time I see them, I wave.",
+        ),
+        (
+            "We wave evetime teh bus passes.",
+            "We wave every time the bus passes.",
+        ),
+        (
+            "At the café, we wave evetime we meet.",
+            "At the café, we wave every time we meet.",
+        ),
+        (
+            "Teh birds sings evetime their flying.",
+            "The birds sing every time they're flying.",
+        ),
+        (
+            "Use ${evetime} in teh script.",
+            "Use ${evetime} in the script.",
+        ),
+        (
+            r#"Log "${evetime:-${fallback}}" in teh script."#,
+            r#"Log "${evetime:-${fallback}}" in the script."#,
+        ),
+        (
+            "Use meeitngnotes->render() in teh example.",
+            "Use meeitngnotes->render() in the example.",
+        ),
+        (
+            "We log `evetime` evetime we meet.",
+            "We log `evetime` every time we meet.",
+        ),
+    ] {
+        let edits = block_on(pipeline.correct(input).try_collect::<Vec<_>>()).unwrap();
+        let fix = apply_corrections_to_text(input, edits).unwrap().unwrap();
+        assert_eq!(fix.text, expected, "{input}");
+        assert_eq!(check(&pipeline, &fix.text).0, expected);
+        assert_eq!(fix.undo.apply(&fix.text).unwrap(), input);
+    }
+    for text in [
+        "Evetime plans to expand.",
+        "Evetime it is.",
+        "I called Dr. Evetime this morning, and she answered.",
+        "Evetime this Friday, then Timebox next week.",
+        "Evetime this fall, then Timebox next spring.",
+        "Meeitngnotes we use for agendas, and Timebox we use for scheduling.",
+        "Use ${evetime} in the script.",
+        "I installed Evetime a few days ago.",
+        "Message @jane.teh and @jane.evetime for details.",
+        "See ::evetime for details.",
+        "Call evetime::<usize>() when ready.",
+        "Call parser::evetime when ready.",
+        "See evetime::parse and 2evetime.",
+    ] {
+        assert_eq!(check(&pipeline, text).0, text);
+    }
+    pipeline.dictionary().replace(["evetime".to_owned()]);
+    assert_eq!(
+        check(&pipeline, "We wave evetime teh bus passes.").0,
+        "We wave evetime the bus passes."
+    );
+}
+
+#[test]
+#[ignore = "requires pinned Proofbird assets; see docs/correction-benchmark.md"]
 fn fast_preserves_final_too_beside_numbered_citations() {
     let pipeline = CorrectionPipeline::new(load(2), SpellingCorrector::new())
         .with_lexical_capitals(gram_spelling::has_lexical_capital);
@@ -249,6 +323,55 @@ fn fast_keeps_grammar_context_across_internal_abbreviations() {
                 }
                 None => assert_eq!(input, expected),
             }
+        }
+    }
+}
+
+/// Each line gives the source, phrase group, error size, input and expected output.
+/// Keep the evaluation pairs separate from the pairs used to develop the rule.
+#[test]
+#[ignore = "requires pinned Proofbird assets; see docs/correction-benchmark.md"]
+fn joined_word_benchmark() {
+    let pipeline = CorrectionPipeline::new(load(2), SpellingCorrector::new())
+        .with_lexical_capitals(gram_spelling::has_lexical_capital);
+    for (name, fixture) in [
+        ("dev", include_str!("fixtures/joined-dev.tsv")),
+        ("evaluation", include_str!("fixtures/joined-evaluation.tsv")),
+    ] {
+        let mut unstable = 0;
+        let mut totals = std::collections::BTreeMap::new();
+        for row in fixture.lines() {
+            let fields: Vec<_> = row.split('\t').collect();
+            let [source, group, size, input, reference] = fields[..] else {
+                panic!("Invalid joined word fixture {row}");
+            };
+            let edits = block_on(pipeline.correct(input).try_collect::<Vec<_>>()).unwrap();
+            let fix = apply_corrections_to_text(input, edits).unwrap();
+            let actual = fix.as_ref().map_or(input, |fix| fix.text.as_str());
+            if let Some(fix) = &fix {
+                assert_eq!(fix.undo.apply(actual).unwrap(), input);
+                if check(&pipeline, actual).0 != actual {
+                    unstable += 1;
+                    println!("Repeat changed {actual:?}");
+                }
+            }
+            if source == "control" {
+                assert_eq!(actual, input);
+            }
+            let counts = totals.entry((source, group, size)).or_insert([0; 3]);
+            if actual == reference {
+                counts[0] += 1;
+            } else if actual == input {
+                counts[1] += 1;
+            } else {
+                counts[2] += 1;
+            }
+        }
+        println!("{name}: {unstable} changes on repeat");
+        for ((source, group, size), [exact, missed, wrong]) in totals {
+            println!(
+                "{name} {source} {group} {size}: {exact} exact, {missed} missed, {wrong} wrong"
+            );
         }
     }
 }

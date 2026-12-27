@@ -278,6 +278,24 @@ The others were read while the rules changed, so they guard against regression.
 Each test line is `typo right`; staying silent is fine when the right word is
 out of reach. The test asserts a wrong-word ceiling per set.
 
+### Joined words
+
+The ignored `joined_word_benchmark` runs with the composed tests above. It reads
+`joined-dev.tsv` and `joined-evaluation.tsv` in the spelling test fixtures. Each row
+lists the source, phrase group, error size, input and expected output. The two
+files use different intended word pairs. The evaluation file was fixed before
+development and is now a regression set.
+
+- `everyday` rows are hand-written examples, separate from the everyday benchmark
+  below. `generated` rows use the same sentence frame with a letter swap or the
+  last two letters of the first word dropped.
+- `listed` means the intended pair appears in the original fused-word table.
+  `other` pairs exercise the dictionary search. `one` counts one missing letter
+  or a swap. `two` counts two missing letters, including omissions in both words.
+- A match must reproduce the whole reference. Leaving an error untouched is a
+  miss. Any other result is wrong. Controls must stay unchanged. For changed
+  text, the test requires exact Undo and reports any further changes on repeat.
+
 ## Everyday harder error and clean control set (#17)
 
 `crates/gram-spelling/tests/fixtures/corrections/everyday.json` is a separate

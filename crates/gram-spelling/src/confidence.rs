@@ -20,7 +20,11 @@
 //! clearly ahead of the runner-up, and the typo is not the regular ending on an
 //! irregular verb (`puted`, `goed`).
 
+mod joined;
+
 use std::{collections::HashMap, sync::LazyLock};
+
+use harper_core::spell::FstDictionary;
 
 /// Word counts: `frequency_dictionary_en_82_765.txt` from SymSpell (MIT), built
 /// from Google Books Ngram data (CC BY 3.0) and SCOWL. `data/THIRD-PARTY.md`
@@ -203,6 +207,7 @@ pub(crate) fn frequency(word: &str) -> Option<f32> {
 pub(crate) fn choose(
     typo: &str,
     candidates: impl IntoIterator<Item = (String, i32)>,
+    dictionary: &FstDictionary,
 ) -> Option<String> {
     // A word that is common in text but missing from Harper (`lol`) is not a typo.
     if frequency(typo).is_some_and(|log| log >= KNOWN_WORD) {
@@ -244,7 +249,7 @@ pub(crate) fn choose(
             _ => Some(word),
         };
     }
-    fuzzy_fused_compound(&typo_chars)
+    fuzzy_fused_compound(&typo_chars).or_else(|| joined::repair(typo, dictionary))
 }
 
 /// Explicit lookup for sentence-initial TitleCase typos (`Teh` -> `The`, `Eveytime` -> `Every time`).

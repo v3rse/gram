@@ -1,0 +1,59 @@
+everyday	listed	one	I should thakyou for helping.	I should thank you for helping.
+everyday	listed	one	We can go aswel.	We can go as well.
+everyday	listed	one	Wait atleat an hour.	Wait at least an hour.
+everyday	listed	one	We sat infrnt of the stage.	We sat in front of the stage.
+everyday	listed	one	It was infct a joke.	It was in fact a joke.
+everyday	listed	one	You can ofcorse come along.	You can of course come along.
+everyday	listed	two	I wanted to thayou for lunch.	I wanted to thank you for lunch.
+everyday	listed	two	We can ofurse try again.	We can of course try again.
+everyday	other	one	Thanks for the qucikreply.	Thanks for the quick reply.
+everyday	other	one	Please bring your drivinglicnse.	Please bring your driving license.
+everyday	other	one	I will send the finalrepotr tonight.	I will send the final report tonight.
+everyday	other	one	Can we meet nextwek instead?	Can we meet next week instead?
+everyday	other	one	The kitchentble is clean.	The kitchen table is clean.
+everyday	other	one	I left a voicemessge.	I left a voice message.
+everyday	other	one	I have a docorvisit today.	I have a doctor visit today.
+everyday	other	one	I need the bookngcode again.	I need the booking code again.
+everyday	other	one	Please use the sidedor.	Please use the side door.
+everyday	other	two	We have a familydner tonight.	We have a family dinner tonight.
+generated	other	one	They mentioned the balckcoffee.	They mentioned the black coffee.
+generated	other	two	They mentioned the blacoffee.	They mentioned the black coffee.
+generated	other	one	They mentioned the wnidowseat.	They mentioned the window seat.
+generated	other	two	They mentioned the windseat.	They mentioned the window seat.
+generated	other	one	They mentioned the tarvelplans.	They mentioned the travel plans.
+generated	other	two	They mentioned the travplans.	They mentioned the travel plans.
+generated	other	one	They mentioned the smumercamp.	They mentioned the summer camp.
+generated	other	two	They mentioned the summcamp.	They mentioned the summer camp.
+generated	other	one	They mentioned the porjectmanager.	They mentioned the project manager.
+generated	other	two	They mentioned the projemanager.	They mentioned the project manager.
+generated	other	two	They mentioned the offihours.	They mentioned the office hours.
+generated	other	one	They mentioned the gradenparty.	They mentioned the garden party.
+generated	other	two	They mentioned the gardparty.	They mentioned the garden party.
+generated	other	one	They mentioned the csutomerservice.	They mentioned the customer service.
+generated	other	two	They mentioned the customservice.	They mentioned the customer service.
+control	clean	none	My headphones are wireless.	My headphones are wireless.
+control	clean	none	Everyone agreed to meet outside.	Everyone agreed to meet outside.
+control	clean	none	Our appointment is tomorrow.	Our appointment is tomorrow.
+control	clean	none	We ordered a new keyboard.	We ordered a new keyboard.
+control	clean	none	The afternoon train leaves early.	The afternoon train leaves early.
+control	clean	none	They called the bookstore.	They called the bookstore.
+control	clean	none	The children played together.	The children played together.
+control	clean	none	I packed everything yesterday.	I packed everything yesterday.
+control	ambiguous	none	We met Prof. Green this Tuesday, then left.	We met Prof. Green this Tuesday, then left.
+control	ambiguous	none	The product is called Quickreply.	The product is called Quickreply.
+control	ambiguous	none	I work full time.	I work full time.
+control	ambiguous	none	We found the shortfall.	We found the shortfall.
+control	ambiguous	none	The homepage is blank.	The homepage is blank.
+control	ambiguous	none	I like the nightstand.	I like the nightstand.
+control	ambiguous	none	The event planner is here.	The event planner is here.
+control	ambiguous	none	Try the finalreport package.	Try the finalreport package.
+control	ambiguous	none	We walked downtown.	We walked downtown.
+control	ambiguous	none	We use Timebox at work.	We use Timebox at work.
+control	protected	none	Check ${qucikreply} first.	Check ${qucikreply} first.
+control	protected	none	See @team.finalrepotr for details.	See @team.finalrepotr for details.
+control	protected	none	Run projectmanager::start now.	Run projectmanager::start now.
+control	protected	none	Use `bookngcode` instead.	Use `bookngcode` instead.
+control	protected	none	Read https://example.org/nextwek today.	Read https://example.org/nextwek today.
+control	protected	none	The travelplans_id value is required.	The travelplans_id value is required.
+control	protected	none	Check the blackcoffe-tag value.	Check the blackcoffe-tag value.
+control	protected	none	Use /tmp/windowseat now.	Use /tmp/windowseat now.
