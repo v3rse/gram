@@ -79,7 +79,7 @@ impl SpellingCorrector {
                     let split = if word == "evetime" {
                         "every time"
                     } else if is_sentence_start(text, range.start)
-                        && starts_time_clause(&text[range.end..])
+                        && starts_time_clause(&text[range.end..], &self.dictionary)
                     {
                         "Every time"
                     } else {
@@ -142,16 +142,26 @@ fn is_all_lowercase(word: &str) -> bool {
         .all(|letter| letter.is_alphabetic() && letter.is_lowercase())
 }
 
-// A capitalized spelling can be a name. Only split it before a likely
-// subject, as in "Every time I visit" or "Every time the bell rings".
-fn starts_time_clause(rest: &str) -> bool {
-    let mut words = rest.split([' ', '\t']).filter(|word| !word.is_empty());
-    matches!(
-        words.next(),
-        Some("I" | "you" | "he" | "she" | "it" | "we" | "they" | "a" | "an" | "the")
-    ) && words
+// A capitalized spelling can be a name. Look for an introductory
+// clause with a likely subject and a main clause in the same sentence.
+fn starts_time_clause(rest: &str, dictionary: &FstDictionary) -> bool {
+    let sentence = rest
+        .split(['.', '!', '?', '\n', '\r'])
         .next()
-        .is_some_and(|word| word.starts_with(char::is_alphabetic))
+        .unwrap_or_default();
+    let Some((intro, main)) = sentence.split_once(',') else {
+        return false;
+    };
+    let mut words = intro.split_whitespace();
+    let Some(first) = words.next() else {
+        return false;
+    };
+    let subject = first.split(['\'', '’']).next().unwrap_or_default();
+    dictionary
+        .get_word_metadata_str(subject)
+        .is_some_and(|meta| meta.is_pronoun() || meta.is_determiner())
+        && words.next().is_some()
+        && main.trim_start().starts_with(char::is_alphabetic)
 }
 
 /// Standalone TitleCase word at the start of a sentence (not part of a multi-word proper name).

@@ -278,14 +278,14 @@ fn evetime_is_an_exact_split_with_normal_case_and_protection_rules() {
 
     let pipeline = CorrectionPipeline::spelling_only(SpellingCorrector::new());
     let edits = |text: &str| block_on(pipeline.correct(text).try_collect::<Vec<_>>()).unwrap();
-    assert_eq!(
-        edits("Evetime it rains, we stay inside."),
-        [Correction::new(0..7, "Every time")]
-    );
-    assert_eq!(
-        edits("Evetime I see them, I wave."),
-        [Correction::new(0..7, "Every time")]
-    );
+    for text in [
+        "Evetime it rains, we stay inside.",
+        "Evetime I see them, I wave.",
+        "Evetime this happens, I wave.",
+        "Evetime we're here, I wave.",
+    ] {
+        assert_eq!(edits(text), [Correction::new(0..7, "Every time")], "{text}");
+    }
     assert_eq!(
         edits("We wave evetime we meet."),
         [Correction::new(8..15, "every time")]
@@ -296,8 +296,11 @@ fn evetime_is_an_exact_split_with_normal_case_and_protection_rules() {
         "EVETIME",
         "Evetime Studio opens today.",
         "Evetime plans to expand.",
+        "Evetime it is.",
         "Evetime",
         "Call parser::evetime and evetime::parse.",
+        "See ::evetime and evetime::<usize>().",
+        "Message @jane.teh and @jane.evetime for details.",
         "We use 2evetime.",
         "We check evetime_id, evetime2 and evetime().",
         "See `evetime` and https://example.org/evetime.",

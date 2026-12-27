@@ -11,13 +11,16 @@ static STRUCTURED: LazyLock<Regex> = LazyLock::new(|| {
         r"|[\p{L}\p{M}\p{N}.!#$%&'*+/=?^_{}|~-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+",
         r"|(?i:\b(?:[a-z0-9-]+\.)+[a-z]{2,}(?:/[^\s<>`]+)?)",
         r"|(?:[+#−-]?\p{Sc}?|\p{Sc}[+−-])\p{N}+(?:[.,:/−-]\p{N}+)*(?:[eE][+−-]?\p{N}+)?(?:%|\p{Sc})?",
-        r"|[@#$][\p{L}\p{N}_]+",
-        r"|\b[\p{L}\p{N}_]+(?:::[\p{L}\p{N}_]+)+\b",
         r"|\b[\p{L}\p{N}]+(?:_[\p{L}\p{N}]+)+\b",
         r"|\b[\p{L}_][\p{L}\p{N}_]*\([^\s()]*\)",
     ))
     .unwrap()
 });
+
+// Match independently so the start of a handle or scope cannot hide an
+// overlapping domain, path or call. A scope can start or end with `::`.
+static IDENTIFIERS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[@#$]\w+(?:[.-]\w+)*|\w*(?:::\w*)+").unwrap());
 
 static SHELL_LITERALS: LazyLock<Regex> = LazyLock::new(|| {
     let path_start = r"(?:[a-zA-Z]:[/\\]|\\\\|(?:\.{1,2}|~)?/)";
@@ -90,6 +93,7 @@ impl ProtectedText {
             .find_iter(text)
             .map(|item| item.range())
             .collect();
+        hard.extend(IDENTIFIERS.find_iter(text).map(|item| item.range()));
         hard.extend(shell_literal_spans(text));
         hard.extend(MARKERS.find_iter(text).map(|marker| marker.range()));
         hard.extend(

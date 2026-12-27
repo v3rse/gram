@@ -432,12 +432,15 @@ mod tests {
             ("See evetime-tag.", vec![]),
             ("See test-evetime.", vec![]),
             ("See @evetime.", vec![]),
+            ("See @jane.evetime.", vec![]),
             ("See #evetime.", vec![]),
             ("See $evetime.", vec![]),
             ("See evetime2.", vec![]),
             ("See 2evetime.", vec![]),
             ("Call parser::evetime.", vec![]),
             ("Call evetime::parse.", vec![]),
+            ("See ::evetime.", vec![]),
+            ("Call evetime::<usize>().", vec![]),
         ] {
             let start = field.find("evetime").unwrap();
             let parts = check_passage(&fast, &full_snapshot(field), start..start + 7);
@@ -452,6 +455,30 @@ mod tests {
         ]));
         let parts = check_passage(&fast, &full_snapshot(field), 5..field.len());
         assert_eq!(parts, [Ok(vec![typo])]);
+
+        let field = "Message @jane.teh about teh trip.";
+        let start = field.find("teh").unwrap();
+        let typo = Correction::new(10..13, "the");
+        let fast = CorrectionPipeline::spelling_only(FakeCorrector::new([
+            Correction::new(0..3, "the"),
+            typo.clone(),
+        ]));
+        let parts = check_passage(&fast, &full_snapshot(field), start..field.len());
+        assert_eq!(parts, [Ok(vec![typo])]);
+    }
+
+    #[test]
+    fn fast_keeps_a_selected_name_unless_the_field_shows_a_sentence_start() {
+        let split = Correction::new(0..7, "Every time");
+        let fast = CorrectionPipeline::spelling_only(FakeCorrector::new([split.clone()]));
+        for (prefix, selected, expected) in [
+            ("I installed ", "Evetime a few days ago.", vec![]),
+            ("I waited. ", "Evetime I visit, we walk.", vec![split]),
+        ] {
+            let field = full_snapshot(format!("{prefix}{selected}"));
+            let parts = check_passage(&fast, &field, prefix.len()..field.text.len());
+            assert_eq!(parts, [Ok(expected)], "{prefix}{selected}");
+        }
     }
 
     #[test]

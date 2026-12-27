@@ -209,6 +209,11 @@ fn fast_splits_evetime_alongside_other_fixes_and_undo_restores_the_original() {
     }
     for text in [
         "Evetime plans to expand.",
+        "Evetime it is.",
+        "I installed Evetime a few days ago.",
+        "Message @jane.teh and @jane.evetime for details.",
+        "See ::evetime for details.",
+        "Call evetime::<usize>() when ready.",
         "Call parser::evetime when ready.",
         "See evetime::parse and 2evetime.",
     ] {

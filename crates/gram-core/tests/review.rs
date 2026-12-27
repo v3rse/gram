@@ -2046,6 +2046,7 @@ fn fix_and_review_leave_cut_words_and_protected_fragments_alone() {
     for text in [
         "🙂 https://example.test/mesage",
         "🙂 mesage@example.test",
+        "🙂 @jane.mesage",
         "🙂 `mesage`",
         "🙂 some_mesage",
         "🙂 mesage-suffix",
