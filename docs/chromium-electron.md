@@ -5,6 +5,9 @@ Text access, launcher setup, and its limits.
 
 ## How gram works on Linux
 
+If you add or remove a paragraph after Fix, press Fix again to check the edited text.
+Gram refreshes the paragraph list in the same editor. One Undo then reverts only the new corrections.
+
 * **Read.** gram reads the field through AT-SPI, as in every app. Chromium shows a web page to AT-SPI only when accessibility is on (see below). When Chromium exposes a rich editor as supported editable paragraph child blocks (`<p>` or `<div>`), gram joins their text into one read and projects your caret or selection onto the joined text. A selection that crosses blocks is read as one bounded passage with its exact projected range. Every direct child of the editor must be such a block. If one is not (for example, a bulleted list, `<ul>`), gram does not join any of them. It reads the active child (the one with your caret or selection) when it can identify one. Otherwise it may stay on the outer editor, for example when your selection spans several children. The outer editor's own text holds only placeholders for its children.
 * **Read cap.** gram reads up to **4000 bytes** around your selection or caret. It trims at spaces where it can without dropping the selection. The capsule says **"Only part of this field was checked"** after a Fix. gram changes only text inside that part.
   If a correction makes that part longer, pressing Fix again compares exactly the part gram wrote, even when it now exceeds 4000 bytes. Moving the caret outside that part or making a new selection starts a fresh check on the next press. If gram cannot locate the caret or confirm a selection, the repeat leaves the existing Undo alone.

@@ -532,6 +532,30 @@ fn losing_the_requested_field_after_undo_retires_does_not_check_its_successor() 
 }
 
 #[test]
+fn a_fresh_fix_cannot_follow_focus_during_the_metadata_refresh() {
+    session(field(TEXT), each_second([first()]), |ctl| {
+        ctl.trigger(Trigger::Fix);
+        ctl.next_part();
+        ctl.adapter.set_field_text(TYPED);
+        let read = ctl.adapter.pause_next_read();
+        ctl.trigger(Trigger::Fix);
+        let verify = ctl.adapter.pause_next_focus_reply();
+        read.send(()).unwrap();
+        (ctl.settle)();
+        let reads = ctl.adapter.read_count();
+        // The verification reply still identifies the editor that changed.
+        // The refresh for the new check will see a different editor.
+        ctl.adapter
+            .set_focused_field(Some(field("Another editor.")));
+        verify.send(()).unwrap();
+        (ctl.settle)();
+        assert_eq!(ctl.adapter.read_count(), reads);
+        assert_eq!(ctl.corrector.requests().len(), 1);
+        assert_eq!(ctl.text(), "Another editor.");
+    });
+}
+
+#[test]
 fn a_repeat_preserves_the_result_of_a_clean_check() {
     const CLEAN: &str = "We were late.";
     session(field(CLEAN), each_second([Ok(vec![])]), |ctl| {
@@ -544,6 +568,82 @@ fn a_repeat_preserves_the_result_of_a_clean_check() {
         assert_eq!(ctl.adapter.replace_count(), 0);
         assert!(!ctl.adapter.press_key(CaughtKey::Undo));
     });
+}
+
+#[test]
+fn a_clean_finish_does_not_hide_typing_from_a_pending_repeat() {
+    for delay_focus in [true, false] {
+        session(field("Birds sing."), each_second([Ok(vec![])]), |ctl| {
+            ctl.trigger(Trigger::Fix);
+            let reply = if delay_focus {
+                ctl.adapter.pause_next_focus_reply()
+            } else {
+                ctl.adapter.pause_next_read()
+            };
+            ctl.trigger(Trigger::Fix);
+            ctl.adapter.set_field_text(TYPED);
+            ctl.next_part();
+            assert_eq!(ctl.label(), "Nothing to fix");
+            reply.send(()).unwrap();
+            (ctl.settle)();
+            let requests = ctl.corrector.requests();
+            assert_eq!(requests.len(), 2);
+            assert_eq!(requests[1].text, TYPED);
+            assert_eq!(ctl.text(), TYPED);
+        });
+    }
+}
+
+#[test]
+fn a_clean_repeat_checks_the_input_even_if_it_started_before_the_first_read() {
+    for finish in [true, false] {
+        session(field("Birds sing."), each_second([Ok(vec![])]), |ctl| {
+            let read = ctl.adapter.pause_next_read();
+            ctl.trigger(Trigger::Fix);
+            let lookup = ctl.adapter.pause_next_focus_reply();
+            ctl.trigger(Trigger::Fix);
+            let verify = ctl.adapter.pause_next_focus_reply();
+            lookup.send(()).unwrap();
+            (ctl.settle)();
+            read.send(()).unwrap();
+            (ctl.settle)();
+            ctl.adapter.set_field_text(TYPED);
+            if finish {
+                ctl.next_part();
+                assert_eq!(ctl.label(), "Nothing to fix");
+            }
+            verify.send(()).unwrap();
+            (ctl.settle)();
+            let requests = ctl.corrector.requests();
+            assert_eq!(requests.len(), 2);
+            assert_eq!(requests[1].text, TYPED);
+        });
+    }
+}
+
+#[test]
+fn a_clean_repeat_cannot_read_the_next_field_or_overtake_a_later_press() {
+    for supersede in [false, true] {
+        session(field("Birds sing."), each_second([Ok(vec![])]), |ctl| {
+            ctl.trigger(Trigger::Fix);
+            let reply = ctl.adapter.pause_next_focus_reply();
+            ctl.trigger(Trigger::Fix);
+            ctl.next_part();
+            assert_eq!(ctl.label(), "Nothing to fix");
+            ctl.adapter.set_focused_field(Some(field(TYPED)));
+            if supersede {
+                ctl.trigger(Trigger::Fix);
+                assert!(reply.send(()).is_err());
+                assert_eq!(ctl.corrector.requests()[1].text, TYPED);
+            } else {
+                reply.send(()).unwrap();
+            }
+            (ctl.settle)();
+            let count = if supersede { 2 } else { 1 };
+            assert_eq!(ctl.corrector.requests().len(), count);
+            assert_eq!(ctl.adapter.read_count(), count);
+        });
+    }
 }
 
 #[test]

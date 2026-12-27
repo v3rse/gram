@@ -1194,6 +1194,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_delayed_repeat_gets_the_clean_reply_even_after_the_notice_closes() {
+        use std::time::Duration;
+
+        for delay_focus in [true, false] {
+            let adapter = FakePlatformAdapter::new(editor_field("Birds sing."));
+            let clock = FakeClock::default();
+            let delay = Duration::from_secs(1);
+            let corrector = FakeCorrector::in_parts(clock.clone(), [(delay, Ok(vec![]))]);
+            let mut core = Core::new(adapter.clone(), corrector.clone(), clock.clone());
+            let (send, requests) = mpsc::unbounded();
+            let pending = Mutex::new(FixReplies::default());
+            let commands = daemon_commands(None, requests, stream::pending(), &pending, false);
+            let mut run = pin!(core.run_with_routes(
+                commands,
+                |route| pending.lock().unwrap().route(route),
+                |state| pending.lock().unwrap().answer(&state),
+            ));
+            let mut settle = || assert!(run.as_mut().now_or_never().is_none());
+            let fix = || {
+                let (reply, result) = oneshot::channel();
+                send.unbounded_send(Request::Fix(reply)).unwrap();
+                result
+            };
+            let clean = Some(Ok((true, "Nothing to fix".into())));
+            let first = fix();
+            settle();
+            let resume = if delay_focus {
+                adapter.pause_next_focus_reply()
+            } else {
+                adapter.pause_next_read()
+            };
+            let mut repeat = fix();
+            settle();
+            clock.advance(delay);
+            settle();
+            assert_eq!(first.now_or_never(), clean);
+            assert!((&mut repeat).now_or_never().is_none());
+            clock.advance(Duration::from_secs(6));
+            settle();
+            resume.send(()).unwrap();
+            settle();
+            assert_eq!(repeat.now_or_never(), clean);
+            assert_eq!(corrector.requests().len(), 1);
+
+            // A press after completion starts its own check, even on the same text.
+            let later = fix();
+            settle();
+            assert_eq!(corrector.requests().len(), 2);
+            clock.advance(delay);
+            settle();
+            assert_eq!(later.now_or_never(), clean);
+        }
+    }
+
+    #[tokio::test]
     async fn repeated_fix_commands_and_shortcuts_share_one_result_and_undo() {
         use gram_core::{CaughtKey, Correction};
         use std::time::Duration;

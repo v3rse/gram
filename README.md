@@ -19,9 +19,10 @@ The v0.2.0 tester build runs Fix, Review, Quiet hints and Rewrite on your comput
 - **Privacy by default** — Gram skips password fields and apps on your **Blocklist**. Corrections preserve names, numbers, URLs, emails, recognized paths and shell literals, code, Markdown marks, embedded-object placeholders (`U+FFFC`), and words in your **Dictionary**. Gram disables ONNX Runtime telemetry at startup.
 
 If you press Fix again while gram checks the same text, the check continues.
+If there’s nothing to fix, both requests get that result. A later press starts a new check.
 During the four-second Undo window, another press keeps the result and the original deadline.
 You can undo all the changes with one press, even while gram checks whether the text still matches.
-If you type, change the selection or switch fields, press Fix to start a new check.
+If you type, add a paragraph, change the selection or switch fields, press Fix to start a new check.
 Gram drops a pending request if the field it identified loses focus.
 
 On Linux, gram refuses the first correction write if the editor's text, focus,

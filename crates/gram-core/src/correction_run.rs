@@ -157,6 +157,11 @@ impl FixRun {
         (&self.current, !self.edits.is_empty())
     }
 
+    /// Hand the checked input to a repeat still waiting for its field.
+    pub(crate) fn into_input(self) -> (FieldId, TextSnapshot) {
+        (self.field, self.original)
+    }
+
     /// Write one part as one guarded replace. If the field no longer holds what gram last saw
     /// or wrote, nothing is written. Returns whether this part changed the field.
     pub(crate) async fn write(

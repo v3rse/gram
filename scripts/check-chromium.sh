@@ -26,6 +26,7 @@
 #   * Typing after Fix starts at the original caret before a focusable URL
 #   * A refused Fix in an inline preview leaves the next keystroke at the original caret
 #   * Fix and undo cover multiple paragraphs with a caret or a selection across blocks
+#   * A new Fix after adding a paragraph checks it and undoes only the new edit
 #   * Fix and undo work after emoji and other characters outside the Basic Multilingual
 #     Plane, in one paragraph and across paragraphs
 #   * a user selection after an emoji limits Fix to the selected word in either direction
@@ -177,6 +178,8 @@ cat >"$scratch/page.html" <<'HTML'
 <textarea id="short" rows="4" cols="60"></textarea>
 <textarea id="long" rows="8" cols="60"></textarea>
 <div id="rich" contenteditable="true" role="textbox">teh <strong>dog</strong> and recieve it</div>
+<div id="growing" contenteditable="true" role="textbox" aria-multiline="true"
+  ><p>teh cat</p><p>The dog sat.</p></div>
 <!-- The URL is a focusable object in the paragraph, as in an inline preview. -->
 <div id="linked" contenteditable="true" role="textbox"
   ><div>Please send teh notes. <span tabindex="-1">https://example.invalid/teh</span></div></div>
@@ -222,7 +225,7 @@ cat >"$scratch/page.html" <<'HTML'
         cursor.focusNode === field.firstChild.firstChild ? cursor.focusOffset : -1;
       const url = field.querySelector('span[tabindex="-1"]')?.textContent;
       document.title = 'T:' + v + '|caret=' + caret + '|url=' + url;
-    } else if (which === 'blocks' || which === 'emojiblocks' || which === 'emptyblocks') {
+    } else if (['blocks', 'emojiblocks', 'emptyblocks', 'growing'].includes(which)) {
       const ps = [...field.querySelectorAll('p')].map(p => p.textContent);
       const code = field.querySelector('code')?.textContent ?? '';
       const link = field.querySelector('a')?.getAttribute('href') ?? '';
@@ -249,8 +252,8 @@ cat >"$scratch/page.html" <<'HTML'
       getSelection().collapse(end, end.length);
     } else if (which === 'rich' || which === 'emoji') {
       getSelection().collapse(field, field.childNodes.length);
-    } else if (which === 'emojiblocks') {
-      const last = field.querySelectorAll('p')[1];
+    } else if (which === 'emojiblocks' || which === 'growing') {
+      const last = field.lastElementChild;
       getSelection().collapse(last.firstChild, last.firstChild.length);
     } else if (which === 'emptyblocks') {
       const [first, , last] = field.querySelectorAll('p');
@@ -302,6 +305,14 @@ cat >"$scratch/page.html" <<'HTML'
     });
   }
   field.addEventListener('keydown', (event) => {
+    if (which === 'growing' && event.key === 'F9') {
+      event.preventDefault();
+      const paragraph = document.createElement('p');
+      paragraph.textContent = 'I can recieve it.';
+      field.append(paragraph);
+      positionCaret();
+      report();
+    }
     if (event.key === 'F8') {
       event.preventDefault();
       positionCaret();
@@ -368,6 +379,7 @@ launch_page() {
     local kind=$1 field=$2 url="file://$scratch/page.html#$2"
     local extra=()
     case $field in
+        growing) extra=(--disable-background-networking) ;;
         three | lines) url="file://$scratch/acceptance-fields.html?check=1#$field" ;;
         # The page loads Lexical's modules from file://, which Chromium allows only with this flag.
         lexical) url="file://$lexical/index.html" extra=(--allow-file-access-from-files) ;;
@@ -559,6 +571,25 @@ check_rich() {
     gram_undo "$kind: rich field" 2
     wait_for_title "T:$original|bold=dog"
     pass "$kind: Fix and gram undo kept the formatting between Corrections."
+}
+
+check_new_paragraph() {
+    local kind=$1 first='T:The cat|The dog sat.'
+    launch_page "$kind" growing
+    fix
+    wait_for_title "$first"
+    # Keep focus on the same editor while its accessible children change.
+    keys -k F9
+    wait_for_title "$first|I can recieve it."
+    [[ $(undo_surface_status) == applied ]] || fail "$kind: first Undo expired before the next Fix."
+    fix
+    rg -q '1 fixed' "$scratch/reply" || fail "$kind: Fix missed the added paragraph."
+    wait_for_title "$first|I can receive it."
+    gram_undo "$kind: added paragraph" 1
+    wait_for_title "$first|I can recieve it."
+    type_text x
+    wait_for_title "$first|I can recieve it.x"
+    pass "$kind: Fix and Undo used the new paragraph and left the caret there."
 }
 
 check_blocks() {
@@ -808,6 +839,7 @@ check_long() {
 }
 
 run_kind() {
+    check_new_paragraph "$1"
     check_short "$1"
     check_deletion "$1"
     check_rich "$1"
