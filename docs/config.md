@@ -229,7 +229,7 @@ The sidebar has seven sections:
 | Rewrite | Where Rewrites run, and where you pick a **Tone**. |
 | Personal Dictionary | The Dictionary words. |
 | Privacy & Apps | What gram never does, and **Pause gram in an app** (the Blocklist). |
-| Help & Troubleshooting | Setup status, **Run setup again** (Linux), the `gram report` command to copy, updates, version, licences and credits. |
+| Help & Troubleshooting | Setup status, **Run setup**, the Mac practice field and optional local Rewrite download, the `gram report` command to copy, updates, version, licences and credits. |
 | Advanced | Correction engine, Rewrite provider, endpoint, model, API key, local model, idle unload and the settings file. |
 
 When the Correction engine or Rewrite sends text to a Provider that is not **Local**, Settings says so next to that choice in Advanced and at the top of Writing. The Rewrite section repeats the Rewrite notice.

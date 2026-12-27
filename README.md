@@ -95,9 +95,11 @@ After a pacman upgrade, restart `gram.service` and `omarchy-fcitx5.service`. Run
 
 ### First Fix on macOS
 
-Use an asset-enabled `gram.app`. Copy the app to Applications and open it in Finder. On a clean profile, fix and undo the sample sentence in **Practice**, then continue to **Set up gram**. Click **Open Accessibility Settings** and turn on gram. If gram is missing from the list, add `gram.app` with the **+** button. Return to gram and continue to the assistance choice. From there, reach **Help & Troubleshooting** with **Continue** or **Skip**, then follow **Try a Fix** in TextEdit.
+Copy `gram.app` to Applications and open it in Finder. In **Practice**, edit the sample and press the Fix shortcut shown in the box. You can also choose **Fix** or press Return. gram shows the changes it made. Choose **Undo** or press Cmd+Z to restore your text. Practice works offline before you grant access.
 
-If you skip setup, you can grant access later in **Help & Troubleshooting**. If the check still shows **Access off** after you turn on gram, quit and reopen it.
+To use Fix in other apps, continue to **Set up gram**. Choose **Open Accessibility Settings** and turn on gram. If gram is missing, add `gram.app` with **+**. If access stays off, quit and reopen gram.
+
+After the assistance choice, setup offers [local Rewrite](docs/rewrite.md#local-provider). **Download model** starts the optional download (about 550 MB on a new Mac profile). Choose **Done** or **Skip** to finish offline. You can try the sample again under **Help & Troubleshooting → Try a Fix**, grant access or download Rewrite later.
 
 CI keeps the dev disk image on the runner. On your Mac, `scripts/mac-dev.sh --dmg` builds it without Correction assets. Practice can still fix spelling. For offline Fix in TextEdit, [build a private tester disk image on your Mac](docs/onboarding.md#private-tester-disk-image-on-apple-silicon).
 

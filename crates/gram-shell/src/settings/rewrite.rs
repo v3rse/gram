@@ -53,6 +53,85 @@ pub(super) fn providers(model: &Model, p: Palette, title: &str) -> El {
         .child(choices)
 }
 
+/// The same optional download on the last Mac setup sheet and in Help.
+pub(super) fn setup_offer(model: &Model, p: Palette) -> Option<El> {
+    let view = &model.info.rewrite;
+    if !model.guided_accessibility_setup || view.provider != super::RewriteChoice::Local {
+        return None;
+    }
+
+    let mut card = col()
+        .key("setup-rewrite")
+        .w_full()
+        .gap(6.0)
+        .padding(12.0)
+        .radius(8.0)
+        .fill(p.input_bg)
+        .border(1.0, p.border)
+        .child(
+            text("Local Rewrite (optional)")
+                .font(ITEM_TITLE)
+                .color(p.text),
+        );
+    let (description, action) = if view.model_installed {
+        ("Installed. Rewrite runs on this computer.".to_owned(), None)
+    } else if let LocalDownloadState::Downloading { done, total } = view.download {
+        let cancel = |model: &mut Model, _: &mut Tx| model.cancel_local_model_download();
+        (
+            format_download_progress(done, total),
+            Some(super::onboarding::press_on_enter(
+                button(p, "setup-cancel-download".into(), "Cancel", cancel),
+                cancel,
+            )),
+        )
+    } else {
+        let offer = view.offer.as_ref()?;
+        let label = if let LocalDownloadState::Failed(message) = &view.download {
+            card = card.child(
+                text(message.clone())
+                    .role("alert")
+                    .font(DESCRIPTION)
+                    .color(p.danger)
+                    .wrap(),
+            );
+            "Retry download"
+        } else {
+            "Download model"
+        };
+        let download = |model: &mut Model, _: &mut Tx| model.download_local_model();
+        (
+            format!(
+                "Rewrite offline with {} (about {} MB). Fix works without this download.",
+                offer.name,
+                offer.bytes.div_ceil(1_000_000)
+            ),
+            Some(super::onboarding::press_on_enter(
+                button(p, "setup-download".into(), label, download),
+                download,
+            )),
+        )
+    };
+    Some(
+        card.child(
+            row()
+                .items_center()
+                .gap(12.0)
+                .child(
+                    text(description)
+                        .key("setup-rewrite-status")
+                        .role("status")
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .font(DESCRIPTION)
+                        .color(p.muted)
+                        .wrap(),
+                )
+                .children(action),
+        ),
+    )
+}
+
 pub(super) fn local_model(model: &Model, p: Palette, title: &str) -> El {
     let view = &model.info.rewrite;
     let present = view.model_installed || view.model_bytes > 0;

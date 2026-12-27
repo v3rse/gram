@@ -118,8 +118,7 @@ struct Gram {
 
 impl ControlHandler for Gram {
     async fn fix(&self) -> (bool, String) {
-        // The Settings window takes the Fix locally while its Writing practice field has
-        // the focus; the reply says what the window shows, and the desktop is not read.
+        // A focused local practice field answers with its result without a desktop read.
         if let Some(offer) = self.practice.clone() {
             match tokio::task::spawn_blocking(move || offer()).await {
                 Ok(PracticeFixAnswer::Taken(ok, label)) => return (ok, label),
@@ -459,11 +458,8 @@ async fn serve(
                     started_logged = false;
                 }
                 {
-                    let (installed, bytes) = rewriter.local_status();
                     let mut info = view.lock().unwrap();
-                    info.rewrite.model_installed = installed;
-                    info.rewrite.model_bytes = bytes;
-                    info.rewrite.download = rewrite_page::download_state(snapshot);
+                    rewrite_page::update_download(&mut info.rewrite, &rewriter, snapshot);
                     gram_shell::publish_settings(info.clone());
                 }
                 match snapshot {

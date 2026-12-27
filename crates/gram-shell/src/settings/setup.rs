@@ -58,11 +58,13 @@ pub(super) fn page(model: &Model, p: Palette) -> El {
         if has_desktop_setup {
             column = column.child(desktop_setup(model, p));
         }
-        column = column.children(
-            view.steps
-                .iter()
-                .map(|step| step_card(model, p, step, false)),
-        );
+        column = column
+            .children(
+                view.steps
+                    .iter()
+                    .map(|step| step_card(model, p, step, false)),
+            )
+            .children(super::rewrite::setup_offer(model, p));
     }
     column
 }
@@ -334,6 +336,38 @@ fn step_card(model: &Model, p: Palette, step: &StepReport, guided: bool) -> El {
             .font(if guided { STEP_TITLE } else { ITEM_TITLE })
             .color(p.text),
     );
+    if step.id == crate::MAC_TRY_IT {
+        // Registration is not a successful correction. Only Practice can show a result.
+        card = card
+            .child(header)
+            .child(super::onboarding::practice_controls(
+                model,
+                p,
+                model.reduced_motion,
+            ));
+        if let StepState::Manual { guidance } = &step.state {
+            card = card.child(
+                text(guidance.clone())
+                    .font(DESCRIPTION)
+                    .color(p.warning)
+                    .wrap(),
+            );
+        } else if model
+            .info
+            .setup
+            .steps
+            .iter()
+            .all(|step| matches!(step.state, StepState::Ready { .. }))
+        {
+            card = card.child(
+                text("You can also try the shortcut in a plain-text TextEdit document.")
+                    .font(DESCRIPTION)
+                    .color(p.muted)
+                    .wrap(),
+            );
+        }
+        return card;
+    }
     if step.id != "welcome" {
         header = header.child(status_badge(step, p));
     }
@@ -820,8 +854,7 @@ fn friendly_step_name(id: &str) -> &str {
 }
 
 fn technical_details(step: &StepReport) -> Option<String> {
-    if is_unsupported_platform(step) || matches!(step.id.as_str(), MAC_ACCESSIBILITY | "mac-try-it")
-    {
+    if is_unsupported_platform(step) || step.id == MAC_ACCESSIBILITY {
         return None;
     }
     match &step.state {
