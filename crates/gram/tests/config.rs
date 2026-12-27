@@ -887,6 +887,17 @@ mod hotkeys {
 
     #[cfg(target_os = "macos")]
     #[test]
+    fn mac_startup_rejects_cancel_instead_of_registering_defaults() {
+        let path = dir("hotkey-cancel").join("config.toml");
+        let source = config::hotkey_source(Some(path.clone()));
+        fs::write(&path, "[hotkeys]\nfix = \"Cmd+.\"\n").unwrap();
+        assert!(source().is_err());
+        fs::write(&path, "[hotkeys]\nfix = \"Ctrl+R\"\n").unwrap();
+        assert_eq!(source().unwrap().get(Trigger::Fix), &chord("Ctrl+R"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     fn a_saved_override_keeps_working_when_a_new_default_would_take_its_chord() {
         let path = dir("hotkey-upgrade").join("config.toml");
         let original = "[general]\nsounds = false\n[hotkeys]\nreview = \"Control+Period\"\n";

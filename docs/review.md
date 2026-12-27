@@ -40,6 +40,8 @@ With the Local LLM engine, sentences are checked one at a time, so the first car
 
 On macOS, the card follows the current keyboard layout even while it is open. For example, switch from US to plain Dvorak with the defaults and the buttons show `Ctrl+V`, `Ctrl+Shift+V` and `Ctrl+W`. If a shortcut becomes unavailable, click its button instead.
 
+If gram rejects the settings file at startup on macOS, it registers no shortcuts. You can still run `gram trigger review`. The card shows **Accept**, **Skip** and **Close** without shortcut hints. Fix the file and restart gram to register the shortcuts.
+
 Where gram cannot catch keys, `Esc` goes to the app, so the Rewrite shortcut closes Review instead. The **Close** button shows it only if the system uses it. If the shortcut is not set up, the button shows none; click it. When the three shortcuts do not fit on one line, Close's goes under its label. Long custom shortcuts or a narrow card put all three under their labels. The app's own `Ctrl+Z` may not undo an accepted change there, see [linux-writes.md](linux-writes.md#the-apps-own-undo-in-qt).
 
 The Rewrite shortcut closes only a card that is on screen. A press before the card is drawn, such as one made while an accepted change is being written, does nothing. After the press that closes Review, gram ignores more Rewrite presses until none has come for 500 ms, so a double press does not start a Rewrite. Another gram shortcut ends that wait at once.

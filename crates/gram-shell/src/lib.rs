@@ -149,7 +149,7 @@ pub fn run(start: impl FnOnce(Shell) + 'static) {
                     high_contrast_flag: Arc::clone(&high_contrast),
                     displays: displays.clone(),
                     screens: Arc::clone(&screens),
-                    ..Visual::default()
+                    ..Visual::for_platform(cfg!(target_os = "macos"))
                 },
             ),
         );
@@ -1031,6 +1031,15 @@ struct DrawRenderer {
 }
 
 impl Visual {
+    fn for_platform(is_macos: bool) -> Self {
+        Self {
+            // Mac Review only advertises registered shortcuts. An invalid
+            // startup file can prevent the first registration update entirely.
+            review_shortcuts: is_macos.then_some([None, None, None]),
+            ..Self::default()
+        }
+    }
+
     /// Refresh macOS screen work areas, reduced motion, and high contrast on the UI thread.
     fn refresh_platform_state(&mut self) {
         self.reduced_motion = platform::prefers_reduced_motion();
@@ -3897,13 +3906,14 @@ mod tests {
                 stop: Some("Ctrl+,".into()),
             })
         };
-        let mut visual = Visual::default();
+        let mut visual = Visual::for_platform(true);
         let us = MAC_POLICY.default_chords.map(|key| Some(key.to_owned()));
         let dvorak = ["Ctrl+V", "Ctrl+Shift+V", "Ctrl+W"].map(|key| Some(key.to_owned()));
         assert!(!visual.update_review_shortcuts(us.clone()));
         let first = card();
         let frame = first.frame;
         visual.show(None, Mode::Review(Box::new(first)));
+        assert!(matches!(&visual.mode, Mode::Review(face) if face.keys == us));
         assert!(visual.update_review_shortcuts(dvorak.clone()));
         let Mode::Review(face) = &visual.mode else {
             panic!()
@@ -3938,7 +3948,7 @@ mod tests {
     #[test]
     fn review_face_shows_current_field_shortcuts_and_omits_stop_when_uncatchable() {
         let show = |keys| {
-            let mut visual = Visual::default();
+            let mut visual = Visual::for_platform(false);
             visual.show(None, Mode::Review(Box::new(review_face_with_keys(keys))));
             let Mode::Review(face) = visual.mode else {
                 panic!()
@@ -3982,6 +3992,64 @@ mod tests {
 
     #[test]
     fn review_input_regions_cover_only_the_buttons_and_clear_on_close_or_fold() {
+        check_review_buttons(
+            Visual::for_platform(false),
+            gram_core::ReviewKeys {
+                accept: "Enter".into(),
+                skip: "Shift+Enter".into(),
+                stop: Some("Esc".into()),
+            },
+            ["Enter", "Shift+Enter", "Esc"].map(|key| Some(platform::format_key_hint(key))),
+        );
+    }
+
+    #[test]
+    fn mac_cli_review_after_rejected_shortcuts_keeps_buttons_without_hints() {
+        check_mac_cli_review("Cmd+.", [None, None, None]);
+    }
+
+    #[test]
+    fn mac_cli_review_shows_registered_startup_shortcuts() {
+        check_mac_cli_review(
+            "Ctrl+R",
+            ["Ctrl+R", "Ctrl+Shift+.", "Ctrl+,"].map(|key| Some(key.into())),
+        );
+    }
+
+    fn check_mac_cli_review(fix: &str, expected: [Option<String>; 3]) {
+        let mut visual = Visual::for_platform(true);
+        let mut keys = MAC_POLICY.defaults();
+        keys.set(
+            gram_core::Trigger::Fix,
+            gram_core::Chord::parse(fix).unwrap(),
+        );
+        // A rejected startup file bypasses registration entirely. CLI Review
+        // still supplies the core's fallback labels for Accept and Skip.
+        if MAC_POLICY.validate(&keys).is_ok() {
+            let mut bindings = mac_shortcuts::Bindings::new(keys, MAC_POLICY);
+            bindings.refresh(
+                |key| platform::mac_chord_label(key, key.key()),
+                |trigger, _| Some(trigger),
+                |_| unreachable!(),
+            );
+            visual.update_review_shortcuts(bindings.review_labels);
+        }
+        check_review_buttons(
+            visual,
+            gram_core::ReviewKeys {
+                accept: "Ctrl+.".into(),
+                skip: "Ctrl+Shift+.".into(),
+                stop: None,
+            },
+            expected,
+        );
+    }
+
+    fn check_review_buttons(
+        mut visual: Visual,
+        keys: gram_core::ReviewKeys,
+        expected: [Option<String>; 3],
+    ) {
         use rune::{Env, Runtime};
 
         let area = rect(0.0, 0.0, 900.0, 600.0);
@@ -4013,11 +4081,7 @@ mod tests {
                 gram_core::ReviewMark::Pending,
             ],
             rect: placement.review_rect().unwrap(),
-            keys: gram_core::ReviewKeys {
-                accept: "Enter".into(),
-                skip: "Shift+Enter".into(),
-                stop: Some("Esc".into()),
-            },
+            keys,
         };
         let face = ReviewFace::new("Review 1/2".into(), &card, placement);
         let orb_placement = card_orb_placement(placement, face.rect);
@@ -4038,16 +4102,13 @@ mod tests {
 
         let sent = Arc::new(Mutex::new(Vec::new()));
         let tx = Arc::clone(&sent);
-        let visual = Visual {
-            layout: Some(layout),
-            mode: Mode::Review(Box::new(face.clone())),
-            elapsed: ENTRANCE,
-            last_drawn: Some(face.frame),
-            on_review_action: Some(Box::new(move |frame, action| {
-                tx.lock().unwrap().push((frame, action));
-            })),
-            ..Visual::default()
-        };
+        visual.layout = Some(layout);
+        visual.show(None, Mode::Review(Box::new(face.clone())));
+        visual.elapsed = ENTRANCE;
+        visual.last_drawn = Some(face.frame);
+        visual.on_review_action = Some(Box::new(move |frame, action| {
+            tx.lock().unwrap().push((frame, action));
+        }));
         assert!(matches!(
             overlay_input_for(&visual.mode),
             OverlayInput::Regions
@@ -4055,6 +4116,11 @@ mod tests {
 
         let mut rt = Runtime::new(visual, view, (width, height), Env::new(true, 1.0));
         rt.frame(0.0);
+
+        let Mode::Review(shown) = &rt.state.mode else {
+            panic!("expected Review")
+        };
+        assert_eq!(shown.keys, expected);
 
         let regions = rt.hit_regions().to_vec();
         assert_eq!(regions.len(), 3, "only Accept, Skip, and Close take input");
