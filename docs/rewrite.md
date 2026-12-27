@@ -90,7 +90,7 @@ gnome-keyring on Linux), the page says so in one line. If no keyring is
 available, gram says so and stores the key in a file of mode `0600` next to
 `config.toml` (`host::paths::secrets_path`). Keys are never written to a log.
 
-The Rewrite shortcut runs `gram trigger rewrite`. Setup writes its bind to gram's own `hypr/gram.lua` (default `Super+Alt+.`, see [config.md](config.md#shortcuts-hotkeys)). A bind written by hand looks like this:
+Start Rewrite with the [Rewrite shortcut](config.md#shortcuts-hotkeys) or run `gram trigger rewrite`. The shortcut defaults to `Ctrl+,` on macOS and `Super+Alt+.` on Hyprland. On Hyprland, Setup writes its bind to gram's own `hypr/gram.lua`. A bind written by hand looks like this:
 
 ```lua
 hl.bind("SUPER + ALT + PERIOD", hl.dsp.exec_cmd("gram trigger rewrite"), { description = "gram rewrite" })

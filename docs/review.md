@@ -2,7 +2,7 @@
 
 Review shows one Correction at a time. The user accepts or skips each one, and focus never leaves the field.
 
-Start it with the Review shortcut (`Super+Shift+.` by default, see [config.md](config.md#shortcuts-hotkeys)), which runs `gram trigger review`. The daemon runs the same Correction pipeline as Fix on the selection, or on the whole field. Review changes nothing until the user accepts a step.
+Start Review with the [Review shortcut](config.md#shortcuts-hotkeys) or run `gram trigger review`. The daemon runs the same Correction pipeline as Fix on the selection, or on the whole field. Review changes nothing until the user accepts a step.
 
 When a selection cuts through a word or Protected text, Fix and Review skip edits to the fragment. For example, selecting the end of a link and the words after it still lets you fix a typo in those words. Select the whole word to check its spelling.
 
@@ -34,9 +34,9 @@ With the Local LLM engine, sentences are checked one at a time, so the first car
 | Yes (GTK, Chromium, Electron, Firefox, Qt6) | `Enter` | Accept. The Correction lands in the field at once. |
 | | `Shift+Enter` | Skip. |
 | | `Esc` | Stop, including while gram checks the text before showing a card. Previously accepted changes stay in the field. |
-| No (for example a Qt5 field, and every field on macOS) | The Fix shortcut (`Super+.` by default) | Accept. |
-| | The Review shortcut (`Super+Shift+.` by default) | Skip. |
-| | The Rewrite shortcut (`Super+Alt+.` by default) | Close. What was accepted stays and nothing else changes. No Rewrite starts. The card shows all three keys. |
+| No (for example a Qt5 field, and every field on macOS) | The Fix shortcut (`Super+.` on Hyprland, `Ctrl+.` on macOS by default) | Accept. |
+| | The Review shortcut (`Super+Shift+.` on Hyprland, `Ctrl+Shift+.` on macOS by default) | Skip. |
+| | The Rewrite shortcut (`Super+Alt+.` on Hyprland, `Ctrl+,` on macOS by default) | Close. What was accepted stays and nothing else changes. No Rewrite starts. The card shows all three keys. |
 
 Where gram cannot catch keys, `Esc` goes to the app, so the Rewrite shortcut closes Review instead. The **Close** button shows it only if the system uses it. If the shortcut is not set up, the button shows none; click it. When the three shortcuts do not fit on one line, Close's goes under its label. Longer shortcuts, such as the macOS defaults, or a narrow card put all three under their labels. The app's own `Ctrl+Z` may not undo an accepted change there, see [linux-writes.md](linux-writes.md#the-apps-own-undo-in-qt).
 

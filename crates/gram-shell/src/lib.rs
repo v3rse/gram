@@ -239,6 +239,19 @@ impl PracticeFix {
     }
 }
 
+/// Only successful registrations get a label. Help uses this label directly.
+#[cfg(any(target_os = "macos", test))]
+fn register_mac_shortcuts(
+    hotkeys: &gram_core::Hotkeys,
+    mut register: impl FnMut(gram_core::Trigger, rune::Shortcut) -> bool,
+) -> [Option<String>; 3] {
+    gram_core::Trigger::ALL.map(|trigger| {
+        let chord = hotkeys.get(trigger);
+        let shortcut = chord.to_string().parse().ok()?;
+        register(trigger, shortcut).then(|| platform::format_chord_for(chord, true))
+    })
+}
+
 impl Shell {
     /// Ask Rune's app loop to register a shortcut for the lifetime of this shell.
     #[cfg(target_os = "macos")]
@@ -253,13 +266,10 @@ impl Shell {
         // The daemon can start before Rune attaches the native shortcut backend.
         // Queue the registration so it runs only once the app loop is ready.
         self.app.update(move |_, _| {
-            registered(gram_core::Trigger::ALL.map(|trigger| {
+            registered(register_mac_shortcuts(&hotkeys, |trigger, shortcut| {
                 let fire = fire.clone();
-                let label = hotkeys.get(trigger).to_string();
-                let shortcut = label.parse().ok()?;
                 app.register_shortcut(shortcut, move |_, _| fire(trigger))
-                    .ok()
-                    .map(|_| label)
+                    .is_ok()
             }));
         });
     }
@@ -2682,6 +2692,32 @@ mod tests {
     use super::*;
     use gram_core::CardSlot;
 
+    #[test]
+    fn mac_shortcuts_report_only_registered_keys_in_action_order() {
+        use gram_core::{Chord, Hotkeys, Trigger};
+
+        let [fix, review, rewrite] =
+            ["Ctrl+.", "Ctrl+Shift+.", "Ctrl+,"].map(|key| Chord::parse(key).unwrap());
+        let mut keys = Hotkeys::new(fix, review, rewrite);
+        let labels = register_mac_shortcuts(&keys, |trigger, shortcut| {
+            let expected = match trigger {
+                Trigger::Fix => "ctrl+period",
+                Trigger::Review => "ctrl+shift+period",
+                Trigger::Rewrite => "ctrl+comma",
+            };
+            assert_eq!(shortcut.to_string(), expected);
+            trigger != Trigger::Fix
+        });
+        assert_eq!(
+            labels,
+            [None, Some("Ctrl+Shift+.".into()), Some("Ctrl+,".into())]
+        );
+
+        keys.set(Trigger::Fix, Chord::parse("Super+Alt+F").unwrap());
+        let labels = register_mac_shortcuts(&keys, |_, _| true);
+        assert_eq!(labels[0].as_deref(), Some("Cmd+Option+F"));
+    }
+
     fn rect(x: f64, y: f64, width: f64, height: f64) -> ScreenRect {
         ScreenRect {
             x,
@@ -4400,8 +4436,7 @@ mod tests {
             keys.map(whole),
             [Some("Super+.".into()), Some("Super+Shift+.".into()), None]
         );
-        // macOS's default chords are longer, and so is a chord the user chose: all three go
-        // under their labels, and none is cut.
+        // Long custom Mac shortcuts fit under their labels without clipping.
         let mac = ["Ctrl+Alt+.", "Ctrl+Alt+Shift+.", "Ctrl+Alt+,"]
             .map(|chord| platform::format_key_hint_for(chord, true));
         let narrow = ["Super+.", "Super+Shift+.", "Super+Alt+."].map(String::from);

@@ -4,6 +4,7 @@ use gram_core::{Chord, ChordError, HotkeyOverrides, HotkeyPolicy, HotkeysError, 
 const POLICY: HotkeyPolicy = HotkeyPolicy {
     backend: "test",
     default_chords: ["Super+.", "Super+Shift+.", "Super+Alt+."],
+    previous_default_chords: None,
     reserved: |chord| (chord.to_string() == "Ctrl+C").then_some("copying"),
 };
 

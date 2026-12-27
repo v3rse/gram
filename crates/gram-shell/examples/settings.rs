@@ -68,6 +68,7 @@ fn main() {
         hotkey_policy: Some(gram_core::HotkeyPolicy {
             backend: "preview",
             default_chords: ["Super+.", "Super+Shift+.", "Super+Alt+."],
+            previous_default_chords: None,
             reserved: |_| None,
         }),
         hotkeys_error: None,

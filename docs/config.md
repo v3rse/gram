@@ -92,7 +92,7 @@ idle_minutes = 15    # local model only: unload it after this long unused; 0 nev
 ```
 
 ```toml
-[hotkeys]                # Settings → General. A missing key means its default.
+[hotkeys]                # Hyprland example. See below for macOS defaults.
 fix = "Super+."
 review = "Super+Shift+."
 rewrite = "Super+Alt+."
@@ -129,9 +129,9 @@ A missing key uses its default. Each shortcut backend has its own defaults and r
 
 | Action | Hyprland | XDG portal (planned) | macOS |
 | --- | --- | --- | --- |
-| `fix` | `Super+.` | `Ctrl+Alt+.` | `Ctrl+Alt+.` |
-| `review` | `Super+Shift+.` | `Ctrl+Alt+Shift+.` | `Ctrl+Alt+Shift+.` |
-| `rewrite` | `Super+Alt+.` | `Ctrl+Alt+,` | `Ctrl+Alt+,` |
+| `fix` | `Super+.` | `Ctrl+Alt+.` | `Ctrl+.` |
+| `review` | `Super+Shift+.` | `Ctrl+Alt+Shift+.` | `Ctrl+Shift+.` |
+| `rewrite` | `Super+Alt+.` | `Ctrl+Alt+,` | `Ctrl+,` |
 
 The Hyprland and portal rules are in `crates/gram-linux/src/hotkeys.rs`. The macOS rules are in `crates/gram-macos/src/shortcuts.rs`.
 
@@ -149,7 +149,11 @@ On macOS, gram reserves these chords and keys:
 
 Rune registers the chords at startup. Letter, digit, and punctuation shortcuts use physical US key positions. macOS can also refuse a chord already in use.
 
-On either platform, two actions cannot share a chord. This includes a value equal to another action's default.
+An app can also use a shortcut that macOS lets gram register. [Final Cut Pro](https://support.apple.com/guide/final-cut-pro/ver39727e41/mac) uses `Ctrl+.` and `Ctrl+,` to move markers. [Logic Pro](https://support.apple.com/guide/logicpro/lgcp02bf31b6/mac) uses all three shortcuts for navigation. If you need those commands, change gram's shortcuts in Settings → General and restart gram.
+
+Two actions cannot share a chord. Settings rejects a shortcut that another action uses.
+
+On macOS, gram keeps saved shortcuts when the defaults change. If a saved shortcut takes another action's new default, that action keeps its previous shortcut with Option. For example, with only `review = "Ctrl+."` in the file, Fix uses `Ctrl+Option+.` and Rewrite uses `Ctrl+,`. This also applies to hand edits. gram leaves the file unchanged. If both actions specify the same chord or the previous shortcut is also taken, the file is invalid.
 
 An invalid value rejects the whole file, as any other invalid setting does. The daemon keeps the last good settings. Linux Setup and macOS startup skip shortcut registration if the file is invalid.
 

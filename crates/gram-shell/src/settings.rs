@@ -1940,6 +1940,7 @@ pub(super) mod tests {
     pub(super) const POLICY: HotkeyPolicy = HotkeyPolicy {
         backend: "test",
         default_chords: ["Super+.", "Super+Shift+.", "Super+Alt+."],
+        previous_default_chords: None,
         reserved: |chord| (chord.to_string() == "Ctrl+C").then_some("copying"),
     };
 
@@ -4904,7 +4905,7 @@ pub(super) mod tests {
     fn onboarding_shortcut_uses_current_config_and_binding_status() {
         // The policies carry the Linux and macOS defaults into the same Rune view.
         let mac_policy = HotkeyPolicy {
-            default_chords: ["Ctrl+Alt+.", "Ctrl+Alt+Shift+.", "Ctrl+Alt+,"],
+            default_chords: ["Ctrl+.", "Ctrl+Shift+.", "Ctrl+,"],
             ..POLICY
         };
         for policy in [POLICY, mac_policy] {
