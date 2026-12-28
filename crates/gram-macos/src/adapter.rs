@@ -1393,15 +1393,27 @@ mod tests {
 
     #[test]
     fn focus_skips_grams_own_fields_before_accessibility() {
+        // Use another bundle ID so only the PID can identify our own window.
+        let pid = std::process::id().try_into().unwrap();
         let backend = FakeBackend::new(RunningApp {
-            pid: std::process::id().try_into().unwrap(),
+            pid,
             ..textedit_app()
         });
+        {
+            let mut state = backend.state();
+            state
+                .nodes
+                .insert(3, FakeNode::text_field(pid, 2, "sample", Some((0, 6))));
+            state.focused = AttrResult::Value(3);
+        }
         let adapter = MacAdapter::new(backend.clone());
         let own_app = adapter.focused_app().unwrap().unwrap();
-        assert!(adapter.focus().unwrap().is_none());
-        assert!(adapter.focus_for_app(&own_app).unwrap().is_none());
-        assert!(backend.calls().is_empty());
+        for regular in [false, true, false] {
+            backend.state().frontmost.as_mut().unwrap().regular = regular;
+            assert!(adapter.focus().unwrap().is_none());
+            assert!(adapter.focus_for_app(&own_app).unwrap().is_none());
+            assert!(backend.calls().is_empty());
+        }
     }
 
     #[test]

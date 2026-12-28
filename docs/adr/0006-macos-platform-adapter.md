@@ -25,6 +25,26 @@ The macOS daemon serves control requests on a Unix socket at `~/Library/Applicat
 - A request is one command word and a newline. The reply is the JSON pair `[done, message]`. The socket also carries Setup, doctor and quit requests for the macOS host.
 - A missing socket (`ENOENT`) or one with no listener (`ECONNREFUSED`) means no daemon. Any other failure means the daemon might have handled the request.
 
+## Settings and app activation
+
+The bundle keeps `LSUIElement = true`. Rune starts the daemon with the
+`Accessory` policy. When Rune creates the Settings window, `gram-shell`
+switches to `Regular` so gram appears in the Dock and Cmd+Tab.
+
+On the main thread, the shell uses Rune's window number to raise only
+Settings. Each open request restores the window if needed, requests
+activation with `NSApplication.activate()` and makes Settings the key window.
+On macOS 14 and later, activation is cooperative. If gram is still inactive,
+`orderFrontRegardless()` brings Settings forward while activation is pending.
+
+Switching apps leaves gram in the Dock. Closing Settings restores `Accessory`
+and leaves the menu bar item running. The shell ignores ready and close
+callbacks from an earlier window. Writing pop-ups remain nonactivating panels.
+
+The Mac adapter excludes gram's process ID before it looks up the focused
+field through Accessibility, regardless of activation policy. Practice handles
+its Fix shortcut inside Settings.
+
 ## Geometry and focus watch
 
 - gram's coordinates are global points with the origin at the top left of the primary screen. Accessibility (`AXPosition`, `AXSize`, `AXBoundsForRange`) and Core Graphics already use them. `NSScreen` frames and `visibleFrame` work areas are bottom-up, so they go through `ScreenRect::from_appkit` in `gram-core`, which `gram-shell` also uses. Points do not depend on a display's backing scale.
