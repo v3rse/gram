@@ -185,3 +185,25 @@ fn abbreviations_lists_and_line_endings_keep_their_ranges() {
         text.replace("teh", "the").replace("are here", "is here")
     );
 }
+
+#[test]
+fn web_passage_keeps_the_apostrophe_in_later_sentence_context() {
+    let text = "Teh peoples jumps evertime their workin were they are staying.\n\ni’ve been thinging about christmas allday. It was fun.";
+    let (sent, answers) = run(text, &[], |input| {
+        input
+            .replace(
+                "Teh peoples jumps evertime their workin ",
+                "The people jump every time their working ",
+            )
+            .replace(
+                "i’ve been thinging about christmas allday.",
+                "I've been thinking about Christmas all day.",
+            )
+    });
+    let expected = "The people jump every time their working were they are staying.\n\nI’ve been thinking about Christmas all day. It was fun.";
+    assert_eq!(sent.last().unwrap(), expected);
+    assert_eq!(
+        apply(text, answers.into_iter().flat_map(Result::unwrap).collect()),
+        expected
+    );
+}

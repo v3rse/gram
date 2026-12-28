@@ -6,6 +6,78 @@
 
 use super::{DiffOp, Token, char_similarity};
 
+fn fold_quote(ch: char) -> char {
+    match ch {
+        '‘' | '’' => '\'',
+        '“' | '”' => '"',
+        _ => ch,
+    }
+}
+
+/// Match tokens without regard to quote style. Only changed spans need
+/// character alignment, so unrelated typos cannot use up its budget.
+pub(super) fn keep_quotes(original: &str, tokens: &[Token<'_>], answer: String) -> String {
+    let curly = ['‘', '’', '“', '”'];
+    let straight = ['\'', '"'];
+    if !(original.contains(curly) && answer.contains(straight)
+        || original.contains(straight) && answer.contains(curly))
+    {
+        return answer;
+    }
+
+    let proposed = super::tokenize(&answer);
+    let keys = |tokens: &[Token<'_>]| {
+        tokens
+            .iter()
+            .map(|t| t.text.chars().map(fold_quote).collect::<String>())
+            .collect::<Vec<_>>()
+    };
+    let Some(ops) = super::myers_diff(&keys(tokens), &keys(&proposed), super::MAX_DIFF_OPS) else {
+        // Leave rejection to the normal token diff and drift guards.
+        return answer;
+    };
+    let mut kept = String::with_capacity(answer.len());
+    let (mut old, mut new) = (0, 0);
+    for op in ops {
+        if let DiffOp::Equal(i, j) = op {
+            let left = &tokens[i];
+            let right = &proposed[j];
+            keep_changed_quotes(
+                &mut kept,
+                &original[old..left.range.start],
+                &answer[new..right.range.start],
+            );
+            kept.push_str(left.text);
+            old = left.range.end;
+            new = right.range.end;
+        }
+    }
+    keep_changed_quotes(&mut kept, &original[old..], &answer[new..]);
+    kept
+}
+
+/// Restore only aligned marks. A newly inserted apostrophe has no style to
+/// restore. If a change is too large to align, leave that change alone.
+fn keep_changed_quotes(kept: &mut String, original: &str, answer: &str) {
+    let marks = ['\'', '"', '‘', '’', '“', '”'];
+    if !original.contains(marks) || !answer.contains(marks) {
+        kept.push_str(answer);
+        return;
+    }
+    let before: Vec<_> = original.chars().collect();
+    let mut after: Vec<_> = answer.chars().collect();
+    let left: Vec<_> = before.iter().copied().map(fold_quote).collect();
+    let right: Vec<_> = after.iter().copied().map(fold_quote).collect();
+    if let Some(ops) = super::myers_diff(&left, &right, super::MAX_DIFF_OPS) {
+        for op in ops {
+            if let DiffOp::Equal(old, new) = op {
+                after[new] = before[old];
+            }
+        }
+    }
+    kept.extend(after);
+}
+
 /// Spellings where US and British English differ in one word. Both forms may take `s`.
 const SPELLINGS: &str = "\
     acknowledgement/acknowledgment ageing/aging aluminium/aluminum amongst/among analogue/analog \
