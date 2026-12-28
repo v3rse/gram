@@ -1,12 +1,13 @@
-use gram_core::platform::PlatformError;
+use futures::executor::block_on;
+use gram_core::{
+    PlatformAdapter,
+    platform::{FieldId, PlatformError},
+};
 use gram_macos::MacPlatform;
 
 #[cfg(not(target_os = "macos"))]
 #[test]
 fn non_macos_connect_fails_closed() {
-    use futures::executor::block_on;
-    use gram_core::{PlatformAdapter, platform::FieldId};
-
     assert!(matches!(
         MacPlatform::connect(),
         Err(PlatformError::Unsupported)
@@ -46,14 +47,42 @@ fn non_macos_connect_fails_closed() {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn unimplemented_desktop_operations_fail_closed() {
-    use std::time::Instant;
+fn key_capture_rejects_unknown_fields_and_invalid_requests() {
+    use std::time::{Duration, Instant};
 
-    use futures::executor::block_on;
-    use gram_core::{
-        CaughtKey, PlatformAdapter,
-        platform::{FieldId, LocateTarget, SetupStatus},
-    };
+    use gram_core::CaughtKey;
+
+    let adapter = MacPlatform::connect().expect("MacPlatform::connect succeeds on macOS");
+    let field = FieldId("fixture".into());
+    let deadline = Some(Instant::now() + Duration::from_secs(60));
+
+    block_on(async {
+        // An unknown field means focus changed. Reject it before probing or installing a tap.
+        assert_eq!(
+            adapter.can_catch_keys(&field).await,
+            Err(PlatformError::Changed)
+        );
+        for key in [CaughtKey::Escape, CaughtKey::Undo] {
+            assert!(matches!(
+                adapter.catch_keys(&field, &[key], deadline).await,
+                Err(PlatformError::Changed)
+            ));
+        }
+        assert!(matches!(
+            adapter.catch_keys(&field, &[], deadline).await,
+            Err(PlatformError::Unsupported)
+        ));
+        assert!(matches!(
+            adapter.catch_keys(&field, &[CaughtKey::Undo], None).await,
+            Err(PlatformError::Unsupported)
+        ));
+    });
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn unimplemented_desktop_operations_fail_closed() {
+    use gram_core::platform::{LocateTarget, SetupStatus};
     use gram_macos::ACCESSIBILITY;
 
     let adapter = MacPlatform::connect().expect("MacPlatform::connect succeeds on macOS");
@@ -67,23 +96,6 @@ fn unimplemented_desktop_operations_fail_closed() {
             Some(PlatformError::Changed)
         );
         assert!(adapter.watch().await.is_ok());
-        assert_eq!(adapter.can_catch_keys(&field).await, Ok(false));
-        assert!(matches!(
-            adapter
-                .catch_keys(&field, &[CaughtKey::Escape], Some(Instant::now()))
-                .await,
-            Err(PlatformError::Unsupported)
-        ));
-        assert!(matches!(
-            adapter.catch_keys(&field, &[CaughtKey::Undo], None).await,
-            Err(PlatformError::Unsupported)
-        ));
-        assert!(matches!(
-            adapter
-                .catch_keys(&field, &[CaughtKey::Undo], Some(Instant::now()))
-                .await,
-            Err(PlatformError::Changed)
-        ));
         #[cfg(not(feature = "local-only"))]
         assert!(adapter.keyring_status().await.is_ok());
         assert!(adapter.autostart_enabled().await.is_ok());
