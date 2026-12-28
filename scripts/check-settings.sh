@@ -486,7 +486,7 @@ pass 'The running daemon starts and stops Always-on checks after changes in Sett
 
 # Every section opens from the sidebar, and the arrow keys move between them.
 fresh_window
-for section in General Writing Rewrite 'Personal Dictionary' 'Privacy & Apps' \
+for section in General Writing Rewrite Theme 'Personal Dictionary' 'Privacy & Apps' \
     'Help & Troubleshooting' Advanced; do
     click_node 'page tab' "$section"
     wait_until "$section to open" page_selected "$section"
@@ -497,7 +497,21 @@ wtype -k Down
 wait_until 'the Down key to open Writing' page_selected Writing
 wtype -k Up
 wait_until 'the Up key to return to General' page_selected General
-pass 'All seven sections open from the sidebar, by pointer and by the arrow keys'
+pass 'All sections open from the sidebar and the arrow keys change sections'
+
+theme_selected() {
+    local x y w h checked
+    read -r x y w h checked < <(a11y_node 'radio button' "$1") || return 1
+    ((checked == 1))
+}
+click_node 'page tab' Theme
+wait_until 'Cobalt selected by default' theme_selected Cobalt
+for theme in Graphite Ember Cobalt; do
+    click_node 'radio button' "$theme"
+    wait_until "$theme saved" config_has "^theme = \"${theme,,}\"$"
+    wait_until "$theme selected after reload" theme_selected "$theme"
+done
+pass 'Theme saves and reloads each orb and pop-up finish'
 
 # Search from a different section, then select the result and clear an empty search by keyboard.
 click_node 'page tab' Writing

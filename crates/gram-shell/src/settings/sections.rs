@@ -1,4 +1,4 @@
-//! The seven sidebar sections and their entries, in one table. The sidebar and the content
+//! The sidebar sections and their entries, in one table. The sidebar and the content
 //! panel draw from it, so each setting has one home and one title.
 
 use gram_core::{Config, CorrectionEngine, Pause};
@@ -17,6 +17,7 @@ pub(crate) enum Page {
     General,
     Writing,
     Rewrite,
+    Theme,
     Dictionary,
     Privacy,
     Help,
@@ -24,10 +25,11 @@ pub(crate) enum Page {
 }
 
 impl Page {
-    pub(crate) const ALL: [Page; 7] = [
+    pub(crate) const ALL: [Page; 8] = [
         Page::General,
         Page::Writing,
         Page::Rewrite,
+        Page::Theme,
         Page::Dictionary,
         Page::Privacy,
         Page::Help,
@@ -89,7 +91,7 @@ impl Entry {
 }
 
 /// The sections in sidebar order, the order of [`Page`].
-const SECTIONS: [Section; 7] = [
+const SECTIONS: [Section; 8] = [
     Section {
         id: "general",
         title: "General",
@@ -191,6 +193,18 @@ const SECTIONS: [Section; 7] = [
                 tone,
             ),
         ],
+    },
+    Section {
+        id: "theme",
+        title: "Theme",
+        description: "Choose how the orb and writing pop-ups look.",
+        entries: &[entry(
+            "surface-theme",
+            "Orb and pop-ups",
+            "Preview Cobalt, Graphite or Ember.",
+            "appearance style color colour finish lens glass matte popup",
+            super::theme::view,
+        )],
     },
     Section {
         id: "dictionary",
@@ -964,13 +978,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_table_holds_the_seven_sections_in_sidebar_order() {
+    fn the_table_holds_the_sections_in_sidebar_order() {
         assert_eq!(
             Page::ALL.map(|page| page.section().id),
             [
                 "general",
                 "writing",
                 "rewrite",
+                "theme",
                 "dictionary",
                 "privacy",
                 "help",
@@ -983,6 +998,7 @@ mod tests {
                 "General",
                 "Writing",
                 "Rewrite",
+                "Theme",
                 "Personal Dictionary",
                 "Privacy & Apps",
                 "Help & Troubleshooting",

@@ -440,7 +440,7 @@ pub(super) fn about(p: Palette) -> El {
                 .gap(14.0)
                 .items_center()
                 .pb(4.0)
-                .child(crate::icon::brand_mark(48.0))
+                .child(crate::icon::brand_mark(p.finish, 48.0))
                 .child(
                     col()
                         .gap(2.0)

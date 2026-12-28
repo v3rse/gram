@@ -1,0 +1,205 @@
+//! A short sample of the active orb, then the resting orb on a real Review card.
+use std::time::{Duration, Instant};
+
+use gram_core::{REVIEW_CARD_HEIGHT, ReviewMark, SurfaceFrame, SurfaceTheme, platform::ScreenRect};
+use rune::{El, Tx, col, el, text};
+
+use super::{ITEM_TITLE, Model, Palette, SettingsChange, search, sections::choice};
+use crate::{OrbKind, ReviewFace, review_card};
+
+const DEMO: Duration = Duration::from_millis(2200);
+
+pub(super) fn poll(model: &mut Model, tx: &mut Tx) -> bool {
+    let Some(started) = model.theme_preview else {
+        return false;
+    };
+    if model.reduced_motion
+        || !model.window_focused
+        || search::active(model)
+        || started.elapsed() >= DEMO
+    {
+        model.theme_preview = None;
+    } else {
+        tx.wake_after(crate::FRAME);
+    }
+    true
+}
+
+pub(super) fn view(title: &'static str, model: &Model, p: Palette) -> Option<El> {
+    let choices = [
+        (
+            SurfaceTheme::Cobalt,
+            "Cobalt",
+            "Blue pixel orb and translucent navy glass.",
+        ),
+        (
+            SurfaceTheme::Graphite,
+            "Graphite",
+            "Smoked titanium orb and matte charcoal cards.",
+        ),
+        (
+            SurfaceTheme::Ember,
+            "Ember",
+            "Glowing crimson lens and matte black cards.",
+        ),
+    ];
+    let selected = model.info.config.theme;
+    let options = col()
+        .role("radiogroup")
+        .label(title)
+        .gap(8.0)
+        .children(choices.map(|(theme, name, description)| {
+            choice(
+                p,
+                format!("theme-{}", theme.id()),
+                name,
+                description,
+                selected == theme,
+                move |model, tx| {
+                    if model.info.config.theme == theme
+                        || model.change(SettingsChange::Theme(theme))
+                    {
+                        tx.instant();
+                        model.theme_preview = Some(Instant::now());
+                        tx.wake_after(crate::FRAME);
+                    }
+                },
+            )
+            .child(super::onboarding::orb_box(
+                crate::Finish { theme, ..p.finish },
+                26.0,
+                OrbKind::Steady,
+                true,
+            ))
+        }));
+    Some(
+        col()
+            .gap(12.0)
+            .child(options)
+            .child(text("Preview").font(ITEM_TITLE).color(p.text))
+            .child(preview(model, p)),
+    )
+}
+
+fn preview(model: &Model, p: Palette) -> El {
+    let rect = ScreenRect {
+        x: 0.0,
+        y: 8.0,
+        width: 340.0,
+        height: REVIEW_CARD_HEIGHT,
+    };
+    let sample = ReviewFace {
+        frame: SurfaceFrame::new(),
+        label: "Review 1 of 3".into(),
+        rect,
+        from: "recieve".into(),
+        to: "receive".into(),
+        before: "Did you ".into(),
+        after: " my note?".into(),
+        marks: vec![ReviewMark::Pending; 3],
+        current: 0,
+        catches_keys: false,
+        keys: [None, None, None],
+    };
+    let (kind, elapsed) = match model.theme_preview {
+        Some(started) if !p.reduced_motion => (OrbKind::Busy, started.elapsed().as_secs_f32()),
+        _ => (OrbKind::Steady, 0.0),
+    };
+    let orb = ScreenRect {
+        x: rect.width - 18.0,
+        y: 0.0,
+        width: 36.0,
+        height: 36.0,
+    };
+    col()
+        .key("theme-preview")
+        .role("img")
+        .label("Sample Review card and status orb")
+        .items_center()
+        .justify_center()
+        .h(176.0)
+        .radius(10.0)
+        .fill(p.surface)
+        .border(1.0, p.border)
+        .child(
+            el().size(358.0, 142.0)
+                .a11y_hidden()
+                .child(review_card(rect, &sample, false, true, p.finish, false))
+                .child(p.finish.orb(orb, kind, elapsed, p.reduced_motion)),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::{
+        Page,
+        tests::{click, model, recording, runtime},
+    };
+
+    #[test]
+    fn publication_repaints_an_active_overlay_without_restarting_it() {
+        use crate::{Mode, SettingsInfo, Visual, settings};
+        use std::sync::{Arc, Mutex};
+        let _lock = settings::tests::settings_lock();
+        let original = settings::SHARED.lock().unwrap().info.clone();
+        let visual = Arc::new(Mutex::new(Visual::default()));
+        let target = Arc::clone(&visual);
+        settings::set_on_theme(move |theme| {
+            target.lock().unwrap().set_theme(theme);
+        });
+        visual.lock().unwrap().show(None, Mode::Busy);
+        let started = visual.lock().unwrap().started;
+        for theme in SurfaceTheme::ALL {
+            let info = SettingsInfo {
+                config: gram_core::Config {
+                    theme,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            crate::publish_settings(info);
+            let active = visual.lock().unwrap();
+            assert_eq!(active.theme, theme);
+            assert_eq!(active.started, started);
+            assert!(matches!(active.mode, Mode::Busy));
+        }
+        settings::SHARED.lock().unwrap().on_theme = None;
+        crate::publish_settings(original);
+    }
+
+    #[test]
+    fn search_opens_theme_and_the_preview_follows_each_choice() {
+        let (mut model, saved) = recording(model(None));
+        model.search_input = rune::TextEdit::new("graphite orb");
+        let mut rt = runtime(model);
+        click(&mut rt, "search-result-surface-theme");
+        assert_eq!(rt.state.page, Page::Theme);
+        assert!(rt.find("theme-preview").is_some());
+        assert!(rt.find("review-accept").is_some());
+        for theme in [
+            SurfaceTheme::Graphite,
+            SurfaceTheme::Ember,
+            SurfaceTheme::Cobalt,
+        ] {
+            click(&mut rt, &format!("theme-{}", theme.id()));
+            assert_eq!(rt.state.info.config.theme, theme);
+            let accept = rt
+                .elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some("review-accept"))
+                .unwrap();
+            let finish = crate::Finish {
+                theme,
+                high_contrast: false,
+            };
+            assert_eq!(accept.fill, finish.action());
+            assert_eq!(
+                saved.lock().unwrap().last(),
+                Some(&SettingsChange::Theme(theme))
+            );
+        }
+        click(&mut rt, "theme-cobalt");
+        assert_eq!(saved.lock().unwrap().len(), 3);
+    }
+}

@@ -7,6 +7,7 @@
 //! tones), ready, error, applied (the capsule with its change list) and review. The
 //! numbers are the display's work area; the default suits any display of 900x600 or more.
 //! Set `GRAM_REDUCED_MOTION=1` to check the still version.
+//! Set `GRAM_FIXTURE_THEME=graphite` or `ember` to capture a non-default finish.
 //! `fixtures-step` waits for a line on stdin before moving to the next screenshot state.
 use std::{
     io::{self, Write},
@@ -262,6 +263,12 @@ fn fixtures(area: ScreenRect, stepped: bool) {
         keys: ReviewKeys::captured(),
     };
     gram_shell::run(move |shell| {
+        if let Ok(name) = std::env::var("GRAM_FIXTURE_THEME") {
+            let mut info = gram_shell::SettingsInfo::default();
+            info.config.theme =
+                gram_core::SurfaceTheme::parse(&name).expect("unknown fixture theme");
+            shell.set_settings_info(info);
+        }
         thread::spawn(move || {
             thread::sleep(Duration::from_secs(1));
             for (name, kind) in [
