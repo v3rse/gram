@@ -7,10 +7,8 @@ use std::{
 use futures::{StreamExt, TryStreamExt};
 use gram::provider::local::{Asset, LocalAssets, LocalProvider, ProcessLauncher};
 use gram_core::{
-    CORRECTION_INSTRUCTIONS, CorrectionEngine, CorrectionError, CorrectionPipeline, Corrector,
-    diff_llm_corrections, engines::proofbird::Proofbird, logline::Flow,
+    CORRECTION_INSTRUCTIONS, CorrectionError, Corrector, diff_llm_corrections, logline::Flow,
 };
-use gram_spelling::SpellingCorrector;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -41,7 +39,6 @@ const PASSAGES: &str =
 struct BenchHarness {
     engine: String,
     model_label: String,
-    local_engine: bool,
     corrector: RoutedCorrector,
     rewriter: ConfiguredRewriter,
     config: SharedConfig,
@@ -57,7 +54,6 @@ impl BenchHarness {
     /// whole passage in one request, as before #111.
     async fn check(&self, input: &str) -> (String, bool) {
         let run = if env::var_os("GRAM_BENCH_WHOLE").is_some() {
-            assert!(self.local_engine, "GRAM_BENCH_WHOLE needs local_llm");
             check_whole(&self.rewriter, input).await
         } else {
             check_parts(&self.corrector, input).await
@@ -72,57 +68,28 @@ impl BenchHarness {
 }
 
 async fn setup_harness() -> BenchHarness {
-    let engine = env::var("GRAM_BENCH_ENGINE").unwrap_or_else(|_| "fast".to_owned());
-    // The benchmark still measures Proofbird. User profiles migrate "fast" to Local AI.
-    let mut snapshot =
-        config::parse_snapshot(&format!("[corrections]\nengine = {engine:?}")).unwrap();
-    if engine == "fast" {
-        snapshot.core.correction_engine = CorrectionEngine::Fast;
-    }
-    let local_engine = snapshot.core.correction_engine == CorrectionEngine::LocalLlm;
-    assert!(
-        snapshot.core.correction_engine == CorrectionEngine::Fast || local_engine,
-        "correction_benchmark supports fast or local_llm, got {engine:?}"
+    let engine = env::var("GRAM_BENCH_ENGINE").unwrap_or_else(|_| "local_llm".to_owned());
+    assert_eq!(engine, "local_llm", "only Local AI is benchmarked");
+    let snapshot = config::ValidatedConfig::default();
+    let data = PathBuf::from(
+        env::var_os("GRAM_BENCH_LOCAL_DATA")
+            .expect("set GRAM_BENCH_LOCAL_DATA to an isolated folder holding rewrite/"),
     );
-
-    let (local, model_label) = if local_engine {
-        let data = PathBuf::from(
-            env::var_os("GRAM_BENCH_LOCAL_DATA")
-                .expect("set GRAM_BENCH_LOCAL_DATA to an isolated folder holding rewrite/"),
-        );
-        let runtime = PathBuf::from(
-            env::var_os("XDG_RUNTIME_DIR")
-                .expect("set XDG_RUNTIME_DIR to an isolated runtime directory"),
-        );
-        let (local, label) = build_local_provider(&data, runtime);
-        assert!(
-            local.assets().installed(),
-            "stage the pinned local runtime and model assets under GRAM_BENCH_LOCAL_DATA"
-        );
-        (Some(local), label)
-    } else {
-        (None, "Proofbird+Harper".to_owned())
-    };
+    let runtime = PathBuf::from(
+        env::var_os("XDG_RUNTIME_DIR")
+            .expect("set XDG_RUNTIME_DIR to an isolated runtime directory"),
+    );
+    let (local, model_label) = build_local_provider(&data, runtime);
+    assert!(
+        local.assets().installed(),
+        "stage the pinned local runtime and model assets under GRAM_BENCH_LOCAL_DATA"
+    );
 
     let config = SharedConfig::new(snapshot);
     let load_start = Instant::now();
-    if let Some(local) = &local {
-        local.warm_up(None).await.unwrap();
-    }
-    let fast = if local_engine {
-        SharedCorrector::unavailable()
-    } else {
-        let assets =
-            PathBuf::from(env::var_os("GRAM_PROOFBIRD_DIR").expect("set GRAM_PROOFBIRD_DIR"));
-        let runtime =
-            PathBuf::from(env::var_os("GRAM_ONNX_RUNTIME").expect("set GRAM_ONNX_RUNTIME"));
-        let threads = env::var("GRAM_PROOFBIRD_THREADS")
-            .map_or(6, |value| value.parse::<usize>().unwrap().max(2));
-        let proofbird = Proofbird::load(&assets, &runtime, threads).unwrap();
-        SharedCorrector::new(CorrectionPipeline::new(proofbird, SpellingCorrector::new()))
-    };
-    let rewriter = ConfiguredRewriter::from_snapshot(config.clone(), local);
-    let corrector = RoutedCorrector::new(fast, config.clone(), rewriter.clone());
+    local.warm_up(None).await.unwrap();
+    let rewriter = ConfiguredRewriter::from_snapshot(config.clone(), Some(local));
+    let corrector = RoutedCorrector::new(Dictionary::default(), config.clone(), rewriter.clone());
     println!(
         "{engine} ({model_label}): cold load {:.2} ms",
         load_start.elapsed().as_secs_f64() * 1_000.0
@@ -131,7 +98,6 @@ async fn setup_harness() -> BenchHarness {
     BenchHarness {
         engine,
         model_label,
-        local_engine,
         corrector,
         rewriter,
         config,
@@ -243,12 +209,6 @@ async fn run_everyday(harness: &BenchHarness) {
         report.record(item, &output, was_rejected);
     }
 
-    if !harness.local_engine {
-        assert_eq!(
-            report.rejected, 0,
-            "an offline tagger returned invalid output"
-        );
-    }
     report.print_summary(&format!(
         "{} ({}) everyday",
         harness.engine, harness.model_label
@@ -399,11 +359,7 @@ async fn full_correction_benchmark() {
                 start.elapsed().as_secs_f64() * 1_000.0
             );
         }
-        if harness.local_engine {
-            seeds.record_sample(&sample, &output);
-        } else {
-            seeds.record(input, reference, &output);
-        }
+        seeds.record_sample(&sample, &output);
         if id.starts_with("email-") || id.starts_with("long-") {
             paragraphs.push(input.to_owned());
         }
@@ -431,9 +387,6 @@ async fn full_correction_benchmark() {
         let (output, was_rejected) = harness.check(input).await;
         rejected += usize::from(was_rejected);
         traps += usize::from(output != *input);
-    }
-    if !harness.local_engine {
-        assert_eq!(rejected, 0, "an offline tagger returned invalid output");
     }
     println!(
         "seeded {}/{} fixed, {} wrong; probes {probe_fixed}/42 fixed, {probe_wrong} wrong; traps {traps}/{} changed; clean {clean}/{clean_count} changed; Protected text {protected}/{protected_count} changed; {rejected} requests rejected",
@@ -473,7 +426,6 @@ fn samples(fixture: &str) -> Vec<Value> {
 #[ignore = "requires pinned assets and a private runtime directory; see docs/correction-benchmark.md"]
 async fn passage_correction_benchmark() {
     let harness = setup_harness().await;
-    assert!(harness.local_engine, "set GRAM_BENCH_ENGINE=local_llm");
     let rounds =
         env::var("GRAM_BENCH_WARM_ROUNDS").map_or(3, |value| value.parse::<usize>().unwrap());
     let fixture: Value = serde_json::from_str(PASSAGES).unwrap();

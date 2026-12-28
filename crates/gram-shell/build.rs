@@ -1,5 +1,5 @@
 //! Writes `THIRD_PARTY_LICENSES.txt` into the build: the licence of every package gram is
-//! built from, plus Proofbird's NOTICE, Rune's MIT notice and the Wikipedia credit.
+//! built from, plus gram's third-party notices and Rune's MIT notice.
 
 #[path = "build_support/licenses.rs"]
 mod licenses;

@@ -185,39 +185,10 @@ data record. The cleanup tagger inherits an encoder trained on Wikipedia,
 and its own fine-tuning sources are undisclosed. It has no word-replacement
 labels.
 
-## Reproduce
+## Historical inputs
 
-Use the pinned Proofbird preparation script and the Hex preparation script.
-The Hex script checks the released archives and the converted ONNX file.
-It takes a cache directory outside the checkout. The model weights stay
-there. The feature is for this spike. Default CI does not compile or test it.
-
-```sh
-scratch=$(mktemp -d)
-mkdir -m 700 "$scratch/run"
-export XDG_RUNTIME_DIR="$scratch/run"
-export DBUS_SESSION_BUS_ADDRESS="unix:path=$scratch/nobus"
-export ORT_DISABLE_TELEMETRY=1
-GRAM_PROOFBIRD_DIR=$(uv run scripts/prepare-proofbird.py) &&
-GRAM_ONNX_RUNTIME=$(uv run scripts/prepare-proofbird.py --runtime) &&
-GRAM_HEX_SPIKE_DIR=$(uv run scripts/prepare-hex-spike.py "$scratch/hex") &&
-export GRAM_PROOFBIRD_DIR GRAM_ONNX_RUNTIME GRAM_HEX_SPIKE_DIR
-```
-
-For the Local LLM row, copy the provisioned `rewrite` subdirectory of gram's
-data directory into a private directory. The pinned Qwen and server assets
-can come from the normal [Local Provider setup](rewrite.md#local-provider).
-
-```sh
-mkdir "$scratch/local"
-cp -a --reflink=auto "${XDG_DATA_HOME:-$HOME/.local/share}/gram/rewrite" "$scratch/local/"
-export GRAM_BENCH_LOCAL_DATA="$scratch/local"
-export GGML_VK_VISIBLE_DEVICES=
-for engine in fast hex local_llm; do
-  GRAM_BENCH_ENGINE="$engine" cargo test --locked --release -p gram --bin gram \
-    --features hex-spike hex_correction_benchmark -- --ignored --nocapture || break
-done
-```
+[ADR 0012](adr/0012-remove-proofbird.md) retired the Hex experiment with the Fast engine.
+These hashes describe the original experiment.
 
 | Release asset | SHA-256 |
 | --- | --- |

@@ -395,7 +395,6 @@ fn built_in_spelling_alone_fixes_and_undoes_practice_sentence() {
     }
 
     let pipeline = CorrectionPipeline::spelling_only(SpellingCorrector::new());
-    assert!(!pipeline.is_available());
 
     let fixed = block_on(fix_text(&pipeline, &TestClock, PRACTICE_TEXT))
         .unwrap()

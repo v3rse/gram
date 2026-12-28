@@ -321,13 +321,6 @@ impl SetupHost for SystemHost {
     }
 }
 
-/// Verifies and repairs Correction assets on behalf of Setup without coupling
-/// `gram-linux` to Proofbird or ONNX Runtime.
-pub trait CorrectionAssetHandler: Send + Sync {
-    fn verify(&self) -> Result<(), String>;
-    fn repair(&self) -> Result<(), String>;
-}
-
 /// Paths for a package-managed system install (for example under `/usr/lib/gram`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SystemInstall {
@@ -382,7 +375,6 @@ fn detect_system_install() -> Option<SystemInstall> {
 pub struct OmarchySetup<H> {
     dirs: SetupDirs,
     host: H,
-    assets: Option<Arc<dyn CorrectionAssetHandler>>,
     application_dirs: Vec<PathBuf>,
     /// Lists the files inside an AppImage. A bare name is looked up on `PATH`.
     appimage_inspector: PathBuf,
@@ -452,7 +444,6 @@ impl<H: SetupHost> OmarchySetup<H> {
             system_install: None,
             dirs,
             host,
-            assets: None,
             hotkeys: None,
             last_error: Mutex::new(None),
             listed_restarts: Mutex::new(None),
@@ -464,11 +455,6 @@ impl<H: SetupHost> OmarchySetup<H> {
     /// `versions/current` install exists.
     pub fn with_system_install(mut self, install: SystemInstall) -> Self {
         self.system_install = Some(install);
-        self
-    }
-
-    pub fn with_assets(mut self, assets: Arc<dyn CorrectionAssetHandler>) -> Self {
-        self.assets = Some(assets);
         self
     }
 
@@ -523,16 +509,6 @@ impl<H: SetupHost> OmarchySetup<H> {
                 needs_app_restart: false,
             },
         ];
-        let mut try_deps = vec!["keys".into(), "accessibility".into()];
-        if self.assets.is_some() {
-            steps.push(SetupStep {
-                id: "correction-assets".into(),
-                title: "Correction assets".into(),
-                depends_on: Vec::new(),
-                needs_app_restart: false,
-            });
-            try_deps.push("correction-assets".into());
-        }
         steps.push(SetupStep {
             id: "restarts".into(),
             title: "Restarts".into(),
@@ -542,7 +518,7 @@ impl<H: SetupHost> OmarchySetup<H> {
         steps.push(SetupStep {
             id: "try-it".into(),
             title: "Try it".into(),
-            depends_on: try_deps,
+            depends_on: vec!["keys".into(), "accessibility".into()],
             needs_app_restart: false,
         });
         steps
@@ -604,8 +580,7 @@ impl<H: SetupHost> OmarchySetup<H> {
         if let Some(error) = self.error_for(id) {
             return Ok(SetupStatus::NeedsFix { guidance: error });
         }
-        if !self.omarchy() && !matches!(id, "welcome" | "restarts" | "try-it" | "correction-assets")
-        {
+        if !self.omarchy() && !matches!(id, "welcome" | "restarts" | "try-it") {
             return Ok(SetupStatus::NeedsFix {
                 guidance: missing_omarchy(id)?,
             });
@@ -615,11 +590,6 @@ impl<H: SetupHost> OmarchySetup<H> {
             "accessibility" => self.check_accessibility().await,
             "input-method" => self.check_input().await,
             "keys" => self.check_keys().await,
-            "correction-assets" => match self.assets.as_ref().map(|assets| assets.verify()) {
-                Some(Ok(())) => Ok(SetupStatus::Ready { warning: None }),
-                Some(Err(guidance)) => Ok(SetupStatus::NeedsFix { guidance }),
-                None => Err(PlatformError::Unsupported),
-            },
             "restarts" => self.check_restarts().await,
             _ => Err(PlatformError::Unsupported),
         }
@@ -630,7 +600,7 @@ impl<H: SetupHost> OmarchySetup<H> {
         if !known(id) {
             return Err("Operation unavailable here".into());
         }
-        if !self.omarchy() && id != "correction-assets" {
+        if !self.omarchy() {
             return Ok(());
         }
         let result = match id {
@@ -638,7 +608,6 @@ impl<H: SetupHost> OmarchySetup<H> {
             "accessibility" => self.fix_accessibility(consent).await,
             "input-method" => self.fix_input(consent).await,
             "keys" => self.fix_keys(consent).await,
-            "correction-assets" => self.fix_assets(consent),
             _ => Ok(()),
         };
         match result {
@@ -661,7 +630,7 @@ impl<H: SetupHost> OmarchySetup<H> {
         let mut errors = Vec::new();
         if self.omarchy() {
             let result = match id {
-                "welcome" | "restarts" | "try-it" | "correction-assets" => Ok(()),
+                "welcome" | "restarts" | "try-it" => Ok(()),
                 "accessibility" => self.reset_accessibility(consent).await,
                 "input-method" => self.reset_input(consent).await,
                 "keys" => self.reset_keys(consent).await,
@@ -974,21 +943,6 @@ impl<H: SetupHost> OmarchySetup<H> {
             self.restart_input(consent).await?;
         }
         Ok(())
-    }
-
-    fn fix_assets(&self, consent: &mut impl Consent) -> Result<(), String> {
-        let Some(assets) = &self.assets else {
-            return Err("Correction assets check is unavailable".into());
-        };
-        if !consent.approve(PlannedChange {
-            path: None,
-            preview: "Verify Correction files, repair them if needed, and reload the engine."
-                .into(),
-            kind: ChangeKind::Own,
-        }) {
-            return Ok(());
-        }
-        assets.repair()
     }
 
     async fn fix_keys(&self, consent: &mut impl Consent) -> Result<(), String> {
@@ -2279,13 +2233,7 @@ fn finish(gaps: Vec<String>, warning: Option<String>) -> PlatformResult<SetupSta
 fn known(id: &str) -> bool {
     matches!(
         id,
-        "welcome"
-            | "accessibility"
-            | "input-method"
-            | "keys"
-            | "correction-assets"
-            | "restarts"
-            | "try-it"
+        "welcome" | "accessibility" | "input-method" | "keys" | "restarts" | "try-it"
     )
 }
 
@@ -3202,12 +3150,9 @@ pub async fn purge_kept_data(
     for (relative, preview) in [
         (
             "gram/rewrite",
-            "Remove the downloaded Rewrite model and its runtime.",
+            "Remove the downloaded Local AI models and runtime.",
         ),
-        (
-            "gram/corrections",
-            "Remove the downloaded Correction model.",
-        ),
+        ("gram/corrections", "Remove legacy Proofbird files."),
     ] {
         let path = data_home.join(relative);
         if path.exists()

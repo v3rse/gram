@@ -113,7 +113,7 @@ async fn reset_keeps_settings_keys_and_models_until_purge() {
     let model = data.join("gram/rewrite/models/rev/model.gguf");
     fs::create_dir_all(model.parent().unwrap()).unwrap();
     fs::write(&model, "model").unwrap();
-    let correction = data.join("gram/corrections/proofbird/rev/model.onnx");
+    let correction = data.join("gram/corrections/proofbird/rev/model.per-tensor.onnx");
     fs::create_dir_all(correction.parent().unwrap()).unwrap();
     fs::write(&correction, "correction").unwrap();
     let desktop = data.join("applications/gram.desktop");
@@ -231,7 +231,7 @@ async fn reset_keeps_settings_keys_and_models_until_purge() {
         assert!(search(&connection, "gram").await.is_empty());
     }
     assert!(!model.exists());
-    assert!(!correction.exists());
+    assert!(!data.join("gram/corrections").exists());
     assert_eq!(search(&connection, "mail").await.len(), 1);
 
     let again = output(

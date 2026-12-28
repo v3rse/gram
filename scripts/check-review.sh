@@ -14,8 +14,6 @@
 # runs the Review button-click and click-through cases on GTK3 and Chromium. A case
 # whose tools are missing is reported as skipped, never as passed. Firefox is not here:
 # it is a check for the user's laptop (GRAM-48).
-# The Correction assets must be installed as for scripts/check-privacy.sh; GRAM_PROOFBIRD_DIR
-# can point at them.
 #
 # It runs on scripts/lib/private-session.sh (GRAM-32): a private headless Hyprland on a
 # private labwc, its own D-Bus, accessibility bus and fcitx5. Nothing opens in your session
@@ -40,14 +38,11 @@ if [[ ${1:-} != --inside ]]; then
         ps_fail 'Build the add-on first: cmake -S addon -B target/addon -G Ninja && cmake --build target/addon.'
     command -v labwc >/dev/null ||
         ps_fail 'labwc is not installed, so there is no private parent compositor. Live checks are pending.'
-    model_path=gram/corrections/proofbird/1b999f25dd798388efa517dd0ab7c8746b90b75c
-    model=$(realpath -- "${GRAM_PROOFBIRD_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/$model_path}")
-    [[ -d $model ]] || ps_fail 'Install the Correction assets first (docs/correction-assets.md).'
-    ps_enter "$(realpath -- "${BASH_SOURCE[0]}")" "$gram" "$addon" "$model" "$model_path"
+    ps_enter "$(realpath -- "${BASH_SOURCE[0]}")" "$gram" "$addon"
 fi
 
 shift
-scratch=$1 gram=$2 addon=$3 model=$4 model_path=$5
+scratch=$1 gram=$2 addon=$3
 ps_begin "$scratch"
 ps_stage_local_model
 # The lease case stops the daemon with SIGSTOP. A stopped process does not act on the
@@ -102,9 +97,6 @@ ps_create_outputs 1
 ps_start_keyboard
 ps_start_a11y
 
-# The Correction model, linked into the private data dir where the daemon looks.
-mkdir -p "$XDG_DATA_HOME/${model_path%/*}"
-ln -sfn "$model" "$XDG_DATA_HOME/$model_path"
 # The add-on loads from the private data dir, through an absolute Library path.
 mkdir -p "$XDG_DATA_HOME/fcitx5/addon"
 cp "$addon/gram.conf" "$XDG_DATA_HOME/fcitx5/addon/gram.conf"

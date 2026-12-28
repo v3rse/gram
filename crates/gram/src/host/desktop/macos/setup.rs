@@ -10,10 +10,7 @@ use gram_core::{
 };
 use gram_shell::{SettingsInfo, SetupAction, Shell};
 
-use crate::{config, correction_assets::CorrectionAssets, host::Platform};
-
-const ASSETS_GUIDANCE: &str =
-    "Install a gram.app bundle that includes the offline Correction assets.";
+use crate::{config, host::Platform};
 
 enum Request {
     Action(SetupAction),
@@ -27,7 +24,6 @@ impl SetupPage {
         shell: &Shell,
         view: Arc<Mutex<SettingsInfo>>,
         platform: Arc<Platform>,
-        assets_available: impl Fn() -> bool + Send + 'static,
     ) -> Self {
         let (sender, mut inbox) = mpsc::unbounded();
         let actions = sender.clone();
@@ -70,9 +66,8 @@ impl SetupPage {
                             guidance: error.clone(),
                         };
                     }
-                    report.steps.push(assets_step(assets_available()));
                     let [fix, _, _] = platform.registered_shortcuts();
-                    // In-window Practice needs neither Accessibility nor grammar assets.
+                    // In-window Practice needs neither Accessibility nor a downloaded model.
                     report.steps.push(step(
                         gram_shell::MAC_TRY_IT,
                         "Try a Fix",
@@ -117,34 +112,12 @@ fn step(id: &str, title: &str, state: StepState) -> StepReport {
     }
 }
 
-fn assets_step(available: bool) -> StepReport {
-    step(
-        "mac-correction-assets",
-        "Correction assets",
-        if available {
-            StepState::Ready { warning: None }
-        } else {
-            StepState::Manual {
-                guidance: ASSETS_GUIDANCE.into(),
-            }
-        },
-    )
-}
-
 /// This can also run inside the bundle process, where the Accessibility result reflects Finder.
 pub(super) async fn doctor() -> Result<SetupReport, String> {
     let platform = Platform::connect().map_err(|error| error.to_string())?;
     let mut report = run_setup(&platform, SetupMode::Check)
         .await
         .map_err(|error| error.to_string())?;
-    let assets = tokio::task::spawn_blocking(|| {
-        CorrectionAssets::for_installation()
-            .and_then(|assets| assets.verify())
-            .is_ok()
-    })
-    .await
-    .map_err(|_| "Could not check the Correction assets.")?;
-    report.steps.push(assets_step(assets));
     if config::default_path().is_some_and(|path| config::load_snapshot(&path).is_err()) {
         report.steps.push(step(
             "config",

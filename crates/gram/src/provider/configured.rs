@@ -346,24 +346,15 @@ impl ConfiguredRewriter {
         text: String,
         prompt: String,
     ) -> RewriteStream<'_> {
-        let request = match engine {
-            CorrectionEngine::LocalLlm => {
-                return self.local_correction(&rewrite, flow, text, prompt);
-            }
+        match engine {
+            CorrectionEngine::LocalLlm => self.local_correction(&rewrite, flow, text, prompt),
             #[cfg(feature = "local-only")]
-            CorrectionEngine::Provider => {
-                return self.local_correction(&rewrite, flow, text, prompt);
-            }
+            CorrectionEngine::Provider => self.local_correction(&rewrite, flow, text, prompt),
             #[cfg(not(feature = "local-only"))]
-            CorrectionEngine::Provider => {
-                self.request_with(rewrite, text, prompt, flow, Some(engine))
-            }
-            // The fast engine is not a model gram can send a prompt to.
-            CorrectionEngine::Fast => Err(RewriteError::Unavailable),
-            #[cfg(feature = "hex-spike")]
-            CorrectionEngine::Hex => Err(RewriteError::Unavailable),
-        };
-        request.unwrap_or_else(|error| stream::iter([Err(error)]).boxed())
+            CorrectionEngine::Provider => self
+                .request_with(rewrite, text, prompt, flow, Some(engine))
+                .unwrap_or_else(|error| stream::iter([Err(error)]).boxed()),
+        }
     }
 
     fn local_correction(
@@ -404,12 +395,10 @@ impl ConfiguredRewriter {
     }
 
     fn local(&self, trigger: Trigger) -> Option<MutexGuard<'_, LocalProvider<SystemClock>>> {
-        if trigger != Trigger::Rewrite {
-            match self.snapshot().ok()?.core.correction_engine {
-                CorrectionEngine::LocalLlm => return self.selected_local(),
-                CorrectionEngine::Provider => {}
-                _ => return None,
-            }
+        if trigger != Trigger::Rewrite
+            && self.snapshot().ok()?.core.correction_engine == CorrectionEngine::LocalLlm
+        {
+            return self.selected_local();
         }
         match self.chosen().ok()? {
             Chosen::Local { tier, .. } => self

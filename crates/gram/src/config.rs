@@ -235,9 +235,6 @@ pub fn parse_snapshot_with(
         // Effective settings only. A single-key save edits the original TOML,
         // so switching builds restores the user's provider and engine together.
         config.correction_engine = CorrectionEngine::parse(&engine).ok_or_else(|| {
-            #[cfg(feature = "hex-spike")]
-            let choices = "local_llm, provider or hex";
-            #[cfg(not(feature = "hex-spike"))]
             let choices = "local_llm or provider";
             let choices = if cfg!(feature = "local-only") {
                 "local_llm"

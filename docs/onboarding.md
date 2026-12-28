@@ -55,7 +55,6 @@ xcode-select --install
 CI builds and tests on the arm64 `macos-15` runner. Intel Macs and universal builds are not supported in this slice ([ADR 0006](adr/0006-macos-platform-adapter.md)).
 
 ### Optional tools
-- **`uv`** — Needed by `scripts/prepare-proofbird.py` and `scripts/build-release.sh --fetch` to fetch/quantize Proofbird ONNX assets.
 - **`cargo-deny`** — Runs the license/advisory check (`cargo deny --locked --all-features check`). CI pins `0.22.2`.
 - **`labwc` + `Hyprland` + `wtype` + `grim`** — Needed for scripted private-session checks (`scripts/run-acceptance.sh` and `scripts/check-*.sh`). `check-settings.sh`, `check-keyring.sh`, `check-review.sh`, and `check-placement.sh`'s click-through check also need `wlrctl`, and `check-keyring.sh` needs `gnome-keyring-daemon` and `/usr/lib/gcr-prompter` (`gnome-keyring` + `gcr`).
 - **`cc` with Wayland client headers, `magick` (ImageMagick), and Python GI with Atspi 2.0 and GLib** — Needed by `scripts/check-keyring.sh`.
@@ -71,7 +70,6 @@ CI builds and tests on the arm64 `macos-15` runner. Intel Macs and universal bui
 gram/
 ├── Cargo.toml                 # Workspace root, Rune [patch.crates-io], dev profile tweaks
 ├── rust-toolchain.toml        # Pinned Rust channel (1.99.1)
-├── .cargo/config.toml         # Sets ORT_DISABLE_TELEMETRY=1 during dev/test runs
 ├── deny.toml                  # License, ban, and advisory policy
 ├── AGENTS.md                  # Agent rules, doc maintenance contract, skill pointers
 ├── GLOSSARY.md                # Canonical domain vocabulary
@@ -179,12 +177,8 @@ See the [Rewrite evaluation guide](rewrite-evaluation.md) for running and rating
 
 ### macOS checks
 
-The required `macos` job runs the workspace tests, dev bundle checks, and
-offline asset checks on one Apple Silicon runner. It reuses the built
-executable. The asset check stages its bundle, downloads, and cache in
-temporary directories and removes them after the test. Only the temporary
-disk image includes Correction assets. On pull requests and pushes to `main`,
-CI keeps both images on the runner.
+The required `macos` job runs the workspace tests and checks signed bundles on Apple Silicon.
+It tests offline Practice in a temporary directory. Both disk images stay on the runner.
 
 The manifest signature test uses the OpenSSL 3 command-line tool. Install it with Homebrew or put an existing OpenSSL 3 installation on `PATH`.
 
@@ -233,16 +227,11 @@ scripts/mac-dev.sh
 
 # Also pack an unsigned disk image at target/macos-dev/gram-<version>-arm64.dmg
 scripts/mac-dev.sh --dmg
-
-# Include the verified Correction assets in the signed app (requires uv)
-scripts/mac-dev.sh --correction-assets
 ```
 
 The bundler renders [`packaging/macos/Info.plist`](../packaging/macos/Info.plist) (including `NSAccessibilityUsageDescription` and `LSMinimumSystemVersion` `14.0`), builds `Contents/Resources/gram.icns` with `iconutil` from `assets/icon/hicolor/` and the 1024 px slot in `assets/icon/gram.icns`, strips extended attributes, signs the bundle, and verifies it with `codesign --verify --deep --strict`.
 
-With `--correction-assets`, the bundler places Proofbird in `Contents/Resources/proofbird/`
-and ONNX Runtime in `Contents/Frameworks/` before it signs the app.
-See the [macOS asset layout](correction-assets.md#macos-dev-bundle) for the license files and signing checks.
+The bundler includes the [license and notices](correction-assets.md#macos-dev-bundle) before signing.
 
 **Stable signing identity (required so Accessibility grants survive rebuilds):**
 
@@ -266,8 +255,7 @@ See the [macOS asset layout](correction-assets.md#macos-dev-bundle) for the lice
 
 Use a disposable account on an Apple Silicon Mac with macOS 14 or later.
 For the build, connect to the internet. Install the [Xcode Command Line
-Tools](#macos-apple-silicon), [rustup](https://rustup.rs/) and
-[uv](https://docs.astral.sh/uv/getting-started/installation/). Keep the image private.
+Tools](#macos-apple-silicon) and [rustup](https://rustup.rs/). Keep the image private.
 Inspect the [files and notices](correction-assets.md#release-checks) in the app, including Harper assets embedded in the executable.
 
 The app needs a stable signing identity so that Accessibility access survives
@@ -283,7 +271,7 @@ In Terminal, open your copy of the `gram` repository and run the build.
 If you need a copy, run `git clone https://github.com/v3rse/gram.git` and then `cd gram` first.
 
 ```sh
-scripts/mac-dev.sh --correction-assets --dmg
+scripts/mac-dev.sh --dmg
 ```
 
 The script signs the Local-only app and prints the path to the unsigned
@@ -307,7 +295,7 @@ On a fresh macOS account, open the signed bundle in Finder before granting Acces
 
 Continue to **Set up gram**. Use **Back** to make sure that Practice keeps its text and focus. Continue again. Make sure that System Settings opens only when you activate **Open Accessibility Settings**.
 
-Leave access off in System Settings and return to gram. Make sure that the card still shows **Access off** and gives you a way to try again. Use **Skip** to reach Help & Troubleshooting. In **Try a Fix**, use **Fix** and **Undo**. Try Return on a correct sentence and check for **Nothing to fix**. Repeat without grammar assets or a registered shortcut. The sample must still work. Quit and reopen the app. Make sure that it opens Help & Troubleshooting and that **Run setup** reopens Welcome.
+Leave access off in System Settings and return to gram. Make sure that the card still shows **Access off** and gives you a way to try again. Use **Skip** to reach Help & Troubleshooting. In **Try a Fix**, use **Fix** and **Undo**. Try Return on a correct sentence and check for **Nothing to fix**. Repeat without a downloaded model or a registered shortcut. The sample must still work. Quit and reopen the app. Make sure that it opens Help & Troubleshooting and that **Run setup** reopens Welcome.
 
 Return to **Set up gram** and turn on gram in System Settings. Return to the window to make sure that the card updates to **Ready**. If macOS requires a restart, reopen gram from Finder and check the new status in Help & Troubleshooting.
 
@@ -319,7 +307,7 @@ On the last sheet, check the optional Local AI offer and size. Choose **Done** w
 
 Repeat the first launch with a clean account and a running background daemon. Opening ordinary Settings leaves Welcome pending until the first Setup request.
 
-On a Mac with a disposable user account, install a signed bundle built with `scripts/mac-dev.sh --correction-assets`. Open the app in Finder. Download a model and grant Accessibility in Settings → Help & Troubleshooting. Then make the first Fix in TextEdit using only the app and its shortcut. Confirm permission status changes there. If macOS asks for a restart, reopen gram from Finder. Fix uses Accessibility and registered shortcuts. Setup does not request Input Monitoring.
+On a Mac with a disposable user account, install a signed bundle built with `scripts/mac-dev.sh`. Open the app in Finder. Download a model and grant Accessibility in Settings → Help & Troubleshooting. Then make the first Fix in TextEdit using only the app and its shortcut. Confirm permission status changes there. If macOS asks for a restart, reopen gram from Finder. Fix uses Accessibility and registered shortcuts. Setup does not request Input Monitoring.
 
 In the same disposable account, enable **Launch at login** in Settings → General. Log out and back in. Check that gram starts and that Settings opens on **Help & Troubleshooting**. Stage downloaded assets. The tester has no API key controls. Run the following from the installed bundle:
 
@@ -336,7 +324,7 @@ If you run reset from a script, pass `--yes` after reviewing what it removes. An
 ### Retain a private macOS beta
 
 Routine CI discards the test image. [Retain macOS beta](../.github/workflows/release-macos.yml)
-keeps the release DMG that passes the mounted checks and offline Fix below.
+keeps the release DMG that passes the mounted checks and offline Practice below.
 The app has an ad-hoc signature. The DMG is unsigned and unnotarized.
 Keep macOS protections enabled. A maintainer still needs to test the app on a Mac.
 
@@ -380,21 +368,11 @@ checks offline.
 
 ### Offline Fix and Rewrite on macOS
 
-Run `python3 -B scripts/fixtures/test-prepare-proofbird.py` with Python 3.11
-or later to check staging with small local files. The fixture covers a clean
-build, a rerun, and repair of stale or incomplete staging.
-
-On Apple Silicon, run `scripts/check-macos-assets.sh --dmg` with `uv` to
-repeat the mounted image test. The script uses the [dev signing
-rules](#macos-dev-bundle-and-signing). CI uses `uv` 0.13.12 and `--ad-hoc`.
-The script downloads the pinned Rewrite model and runtime separately.
-It mounts the temporary image read-only and checks the app signature,
-ARM64 target and Local-only build. It checks the [license and notices](correction-assets.md#proofbird-notices)
-against the repository files and the pinned Proofbird notice hash.
-Under `sandbox-exec`, IP traffic is
-blocked and Unix sockets remain available. The mounted executable runs
-`doctor`. The test loads the same bundle's Correction assets and applies
-Fix to a fixture field. The script detaches the image on exit.
+On Apple Silicon, run `scripts/check-macos-assets.sh --dmg` to repeat the mounted image test.
+The script uses the [dev signing rules](#macos-dev-bundle-and-signing). CI uses `--ad-hoc`.
+The script mounts the image read-only and checks the signature, arm64 target, Local-only build and [notices](correction-assets.md#release-checks).
+Under `sandbox-exec`, the test runs the mounted executable's `doctor` and uses built-in spelling on a fixture field.
+It needs no downloaded model. The script detaches the image on exit. CI verifies the Local AI model and runtime download separately in a temporary directory.
 
 On the hosted runner, `llama-server` started but the Rewrite request hit its
 30-second deadline. The maintainer's Mac is needed for the offline Rewrite
@@ -409,7 +387,7 @@ bundle options.
 For the live Fix and Rewrite checks, use a disposable account and a plain-text
 TextEdit document.
 
-1. Install `uv` and run `scripts/mac-dev.sh --release --correction-assets`.
+1. Run `scripts/mac-dev.sh --release`.
 2. Grant Accessibility to the signed app. Grant Input Monitoring if macOS asks.
 3. Run `open -n target/macos-dev/gram.app --args daemon`.
 4. In Settings → Advanced, select the local Provider and download the model.
@@ -434,10 +412,10 @@ Linux and macOS CI both exercise card keys and the Undo lease with a fake clock 
 
 Use a disposable user account and throwaway editor documents.
 
-1. Build the signed bundle with `scripts/mac-dev.sh --correction-assets`. Start it with `open -n target/macos-dev/gram.app --args daemon`.
+1. Build the signed bundle with `scripts/mac-dev.sh`. Start it with `open -n target/macos-dev/gram.app --args daemon`.
 2. Before granting privacy permissions, run `target/macos-dev/gram.app/Contents/MacOS/gram settings`. Make sure that the three default chords show as active. If Cmd+Shift+3 is enabled for screenshots, set `fix = "Cmd+Shift+3"` under `[hotkeys]` in `~/.config/gram/config.toml`. Restart gram and make sure that the Fix row stays inactive while Review and Rewrite stay active. Remove the test override and restart again.
 3. In **System Settings → Privacy & Security**, enable Accessibility for that `gram.app`. Enable Input Monitoring for the same bundle if macOS requires it. Quit and restart gram after changing either permission.
-4. With Correction assets and the local model available, focus a throwaway editor document. Press Ctrl+Period, Ctrl+Shift+Period and Ctrl+Comma. Run each action separately. Make sure that Fix, Review and Rewrite keep focus in the editor. Check that Cmd+Period still cancels an editor dialog. Save a custom Fix shortcut with Option and restart gram. Compare the shortcut in onboarding, Help and General. Try the old and new shortcuts.
+4. With the local model available, focus a throwaway editor document. Press Ctrl+Period, Ctrl+Shift+Period and Ctrl+Comma. Run each action separately. Make sure that Fix, Review and Rewrite keep focus in the editor. Check that Cmd+Period still cancels an editor dialog. Save a custom Fix shortcut with Option and restart gram. Compare the shortcut in onboarding, Help and General. Try the old and new shortcuts.
    - With General open, switch from US to plain Dvorak without restarting gram. Look for `Ctrl+V`, `Ctrl+Shift+V` and `Ctrl+W` with the defaults. Compare Fix in General, Help and onboarding.
    - With key hints visible, click each Rewrite tone and press Tab. Make sure that the editor keeps focus and the selection stays unchanged. Use Shift+Return to turn a page, Return to accept and Esc to dismiss a new preview.
    - In Review, try Return, Shift+Return and Esc. Move to another field and make sure that it receives the keys.
@@ -494,7 +472,7 @@ It must print `local-only`. Quit the old daemon before switching builds.
   Run the keyring check only with the explicit development build. After building it, use
   `scripts/run-acceptance.sh --no-build --only '^check-keyring$'` to keep that binary.
 
-### Prepare Correction assets & build a release bundle
+### Build a Linux release bundle
 
 ```sh
 # Build release binary + add-on
@@ -502,20 +480,18 @@ cargo build --locked --release -p gram --features local-only
 target/release/gram build-info
 cmake -S addon -B target/addon -G Ninja && cmake --build target/addon
 
-# Fetch pinned Proofbird weights + ONNX Runtime 1.32.0 and pack the tarball
-scripts/build-release.sh --fetch --out target/release-bundle
+# Pack the tarball without downloading a model
+scripts/build-release.sh --out target/release-bundle
 ```
 
-`scripts/prepare-proofbird.py` caches downloaded weights in `~/.cache/gram/proofbird/<revision>/`. See [`docs/correction-assets.md`](correction-assets.md) for pinned SHA-256 checksums and [`docs/correction-benchmark.md`](correction-benchmark.md) for accuracy/latency benchmarks.
-
-The [Hex spike](hex-correction-spike.md#reproduce) uses `uv` and `gh` to prepare pinned assets for a headless Linux benchmark.
+See the [release checks](correction-assets.md#release-checks) and [Local AI benchmarks](correction-benchmark.md).
 
 ### Cut a Linux release
 
 Before tagging, follow the [release procedure](updates.md#release-procedure). Save the matching draft prerelease before pushing the tag.
 In the [isolated test environment](#fast-local-checks-matches-ci-checks-job), run
 `cargo test --locked -p gram --test install release_build_packs_the_bundle_and_its_sha256`
-to check the Linux archive with fixture weights.
+to check the Linux archive with fixture files.
 
 The [Linux tag workflow](../.github/workflows/release.yml) uses Docker on the hosted Ubuntu runner for the build and packaged key test.
 The protected `release` environment signs the verified digest in a `gram-release-v2` manifest.
@@ -527,7 +503,7 @@ Maintainer manual steps (full guide in [`docs/updates.md`](updates.md#cutting-a-
 2. Push tag `v<version>` on `main` matching `gram version`, approve the `release` environment jobs, and smoke-test the draft release (install, upgrade over a running gram, which the installer restarts, and `gram reset` on a clean Linux machine) before publishing.
 3. For Arch / AUR (`packaging/arch/PKGBUILD`, `pkgname=gram-writing-bin` because Arch's `extra/gram` is an unrelated code editor; confirm the final AUR name before upload), run `updpkgsums`, `makepkg --printsrcinfo > .SRCINFO`, verify `makepkg -si`, and push to AUR. Pacman manages updates (`.package-managed` disables the in-app self-updater; source distro builds can set `GRAM_DISABLE_SELF_UPDATE=1`), and `gram-writing-bin.install` prints the post-install (`systemctl --user enable --now gram.service` and `gram setup`), post-upgrade, and pre-remove (`gram reset`) steps.
 
-AppImage and Nix flake evaluation for non-Arch Linux distributions is deferred (non-trivial because of bundled ONNX Runtime, Proofbird weights, and the host-loaded fcitx5 add-on).
+AppImage and Nix packaging remain deferred because the host must load the fcitx5 add-on.
 
 ## 5. Live & Headless Desktop Checks
 
@@ -540,7 +516,7 @@ The writes, flow guards, placement, Always-on, add-on, Chromium (except the posi
 GRAM_ACCEPTANCE_REWRITE_DIR=/path/to/fixture/gram/rewrite scripts/run-acceptance.sh
 
 # Run a single check without rebuilding
-scripts/run-acceptance.sh --no-build --no-stage-assets --only check-settings
+scripts/run-acceptance.sh --no-build --only check-settings
 ```
 
 The private session's virtual keyboard (`wtype`, started by `ps_start_keyboard`) must stay for the whole run. Without it no window is active and no field has focus, so a late case fails with `no focused field`, and a slow or loaded machine fails more cases. Do not give it a time that a run can reach. A check that starts its own `wtype` follows the same rule. [#125](https://github.com/v3rse/gram/issues/125)
@@ -571,7 +547,7 @@ A long Undo can take over 20 seconds under load.
 If the Correction engine hits its 30-second limit, the long-field check makes sure that the field stayed unchanged before retrying.
 It tries up to five times. [#19](https://github.com/v3rse/gram/issues/19)
 
-The surfaces check captures idle, busy, streaming (the Rewrite card and its tones), ready, error, applied (the 2-row change list), many (8 changes with `+3 more`) and review across white, black, and busy backdrops in `animated`, `reduced-motion`, and `high-contrast` modes after the first frames settle. It samples the busy orb in every mode. The log names the screenshots under `target/acceptance-logs/surfaces-*/`. Run just this check after building with `scripts/run-acceptance.sh --no-build --no-stage-assets --only '^check-surfaces'`.
+The surfaces check captures idle, busy, streaming (the Rewrite card and its tones), ready, error, applied (the 2-row change list), many (8 changes with `+3 more`) and review across white, black, and busy backdrops in `animated`, `reduced-motion`, and `high-contrast` modes after the first frames settle. It samples the busy orb in every mode. The log names the screenshots under `target/acceptance-logs/surfaces-*/`. Run just this check after building with `scripts/run-acceptance.sh --no-build --only '^check-surfaces'`.
 
 The surfaces judge (`check-surfaces-judge`, `scripts/qa/judge-surfaces.py`) reads those screenshots. It runs pixel checks across all three backdrops: no surface on the typed line, `<= 2%` shadow alpha at the field-facing cut, every surface and shadow inside the backdrop (and zero outer shadow in `high-contrast`), no dark seam in the 4 px gap above the change card, WCAG `>= 4.5:1` text contrast across every pop-up text region in light, dark and high contrast, and no dark disc behind the orb on white. It writes `contact-sheet.png` next to the screenshots. Set `GRAM_QA_JUDGE` to a command that judges one screenshot against [`scripts/qa/surfaces-rubric.md`](../scripts/qa/surfaces-rubric.md); the rubric gives the protocol. Without a judge the case reports `NEEDS REVIEW`, not `PASS`. The rubric's **Known failures** section lists expected failures: the case reports `EXPECTED FAILURE` while one happens and fails once it no longer does, so the line gets removed. The pixel check flagged the dark orb disc on white until #137 lightened it and [#101](https://github.com/v3rse/gram/issues/101) replaced it with a luminous pixel orb and soft halo. `python3 scripts/qa/test-judge-surfaces.py` tests the judge's verdicts on drawn screenshots, with no desktop.
 
@@ -599,18 +575,14 @@ The Settings check (`scripts/check-settings.sh`) finds every control through AT-
 
 The Settings check also drives search by keyboard. It opens a result in its section, clears an empty search with `Esc`, and returns to the section tabs. It checks that the test query stays out of logs and a diagnostic report.
 
-The Setup practice check (`scripts/check-setup-practice.sh`) stages 12 Electron launchers via `GRAM_APPLICATION_DIRS`. It walks **Welcome** → **Choose your model** → **Practice** → **SetupGuide** by keyboard without grammar files. It checks the default Fast selection, moves to Balanced with the arrow keys and skips the download. Back must restore Balanced. It checks offline fix, undo, **Back**, and **Skip**. On restart, it checks that returning users bypass Welcome and that **Help & Troubleshooting → Run setup** opens it again. It closes and reopens Settings to make sure that the Linux guide offers the saved assistance choice. It checks that **Continue** saves the choice and opens the final Fix shortcut sheet. **Done** returns to Help & Troubleshooting. It uses the Fix shortcut in **Try it** even without grammar assets. After setup, it turns off Quiet hints in the private profile and closes the test listener. If the accessibility service goes idle, it types into the Help practice field and checks both the first shortcut reply and the desktop read trace. The sample uses offline spelling with desktop writes and Undo. This step uses `jq` to confirm that Settings still has focus.
-
-The Rune test `setup_can_retry_correction_asset_repair_after_an_offline_failure`
-simulates a failed repair in the Linux guide. It checks that the user can
-continue setup offline, retry with Enter, and see **Ready** after repair succeeds.
+The Setup practice check (`scripts/check-setup-practice.sh`) stages 12 Electron launchers via `GRAM_APPLICATION_DIRS`. It walks **Welcome** → **Choose your model** → **Practice** → **SetupGuide** by keyboard without a downloaded model. It checks the default Fast selection, moves to Balanced with the arrow keys and skips the download. Back must restore Balanced. It checks offline fix, undo, **Back**, and **Skip**. On restart, it checks that returning users bypass Welcome and that **Help & Troubleshooting → Run setup** opens it again. It closes and reopens Settings to make sure that the Linux guide offers the saved assistance choice. It checks that **Continue** saves the choice and opens the final Fix shortcut sheet. **Done** returns to Help & Troubleshooting. It uses the Fix shortcut in **Try it** even without a downloaded model. After setup, it turns off Quiet hints in the private profile and closes the test listener. If the accessibility service goes idle, it types into the Help practice field and checks both the first shortcut reply and the desktop read trace. The sample uses offline spelling with desktop writes and Undo. This step uses `jq` to confirm that Settings still has focus.
 
 The practice check expects **Sample fixed** inside **Try it** after the Fix shortcut. Set `GRAM_CHECK_SHOTS` to an absolute directory to save `choose-your-model.png` and `try-it-fixed.png` from the private session. A Rune test delivers the setup checks after the window opens and verifies that an unfinished guide still offers **Continue**.
 
 The Keyring check (`scripts/check-keyring.sh`) starts a private `gnome-keyring-daemon` and `gcr-prompter` on the private session bus with a throwaway login collection, drives **Settings → Advanced** via AT-SPI, and verifies unlock-answered, unlock-cancelled, and no-keyring file-consent flows without touching the host keyring or `~/.config/gram/secrets`.
 
 The Reset and Reinstall check (`scripts/check-reset-reinstall.sh`) packs a release bundle from the freshly built `gram` binary and add-on, installs it into a throwaway `$HOME` with `scripts/install.sh` and a private `systemctl` stand-in, runs `gram setup --yes`, simulates a unit-restart re-login, verifies `gram reset --yes` removes installed/setup artifacts while keeping user settings and models, and checks the reinstall round trip with Fix and Undo.
-The check stages only Proofbird metadata in its private cache before the first installation. It checks that the weights are absent before installation and match the bundle weights afterward.
+The check verifies that installation leaves the legacy model directory absent and reset keeps the staged Local AI model.
 
 Before releasing, a person runs the manual steps on a live Omarchy desktop. Agents run only the private suite for release acceptance. The release checklist lists what the scripts cover. The QA ADR describes the plan for CI. [Acceptance checklist](acceptance-checklist.md#automated-coverage) · [ADR 0007](adr/0007-private-desktop-qa.md)
 
@@ -626,7 +598,6 @@ Before releasing, a person runs the manual steps on a live Omarchy desktop. Agen
 
 - **Slow Fix replies:** `gram trigger fix` waits for the final write, even when the first Correction appears immediately. Repeated requests for the same text in the same field share one result through the Undo window. The private `check-flow-guards.sh` fixture tests both cases. Allow up to 35 seconds for the reply on Linux and macOS. Other commands keep their five-second reply timeout.
 
-- **ONNX Runtime telemetry:** `.cargo/config.toml` sets `ORT_DISABLE_TELEMETRY=1`, and `crates/gram/src/bin/gram/main.rs` sets it at process entry before spawning threads. `gram` refuses to load ONNX Runtime without it.
 - **Rune patches in root `Cargo.toml`:** `gram-shell` depends on a pinned revision of `anomalyco/rune`. The `[patch.crates-io]` table in the workspace `Cargo.toml` must stay aligned with that pinned revision.
 - **`sha2` dev optimization:** `[profile.dev.package.sha2] opt-level = 3` is intentional — hashing the ~530 MB local GGUF model in debug mode is otherwise unusably slow.
 - **Protected text & privacy invariants:** Never bypass `Protected text` filtering, password-field blocking, or `Blocklist` checks. Any LLM Correction path must stay diff-guarded ([ADR 0005](adr/0005-optional-diff-guarded-llm-corrections.md)).
@@ -638,7 +609,7 @@ Before releasing, a person runs the manual steps on a live Omarchy desktop. Agen
 - **Tray tests need their own process:** `ksni` finds its bus in the environment. Each D-Bus check in `crates/gram/tests/tray.rs` starts a private `dbus-daemon` and runs in a child process that knows only that bus. The ignored `*_child` tests are those children and do nothing when run by hand.
 - **Live config reload:** The daemon watches `~/.config/gram/config.toml` and applies edits without a restart ([`docs/config.md`](config.md)). Keep publication in the daemon's watcher. A Settings save wakes it to reread the file, so a delayed save cannot supersede a newer edit. The file events are inotify on Linux and FSEvents on macOS (`crates/gram/src/host/watch.rs`). The macOS watcher can only be run on a Mac or on the `macos-15` CI job.
   In `live_reload` tests, wait for the watch to start before creating an empty `config.toml`. Wait for its creation wake before testing edits, removal, or swap files. FSEvents can report a setup write during a later assertion.
-- **macOS adapter:** `gram-macos` implements Focus, app identity, secure-field detection, UTF-16 offsets, Accessibility text access, guarded replace, field geometry and work areas, the notice anchor, the `AXObserver` focus watch, card keys and Undo capture, Keychain/file secrets and login items. Rune registers the global shortcuts. `gram daemon` starts on macOS, serves `trigger`/`settings`/`mute` over the control socket, and shuts down on `SIGTERM`, `SIGINT`, or **Quit gram**. Finder opens Settings on Help & Troubleshooting and starts the menu bar item. The macOS host handles `setup`, `doctor`, `report`, and `reset`. The dev bundler installs Correction assets before signing. See the [macOS design](adr/0006-macos-platform-adapter.md) for the native services and privacy rules.
+- **macOS adapter:** `gram-macos` implements Focus, app identity, secure-field detection, UTF-16 offsets, Accessibility text access, guarded replace, field geometry and work areas, the notice anchor, the `AXObserver` focus watch, card keys and Undo capture, Keychain/file secrets and login items. Rune registers the global shortcuts. `gram daemon` starts on macOS, serves `trigger`/`settings`/`mute` over the control socket, and shuts down on `SIGTERM`, `SIGINT`, or **Quit gram**. Finder opens Settings on Help & Troubleshooting and starts the menu bar item. The macOS host handles `setup`, `doctor`, `report`, and `reset`. See the [macOS design](adr/0006-macos-platform-adapter.md) for the native services and privacy rules.
 - **Disk hygiene:** Debug + release Rust builds plus seeded targets can exceed 15–20 GB. Run `cargo clean` (or clean `target/`) when wrapping up heavy workstreams.
 - **Git workflow:** One issue, one short-lived branch, one small PR to `main` that says `Closes #N`. Never push directly to `main`, never force-push. CI (`fmt`, `clippy`, `test` on Ubuntu and macOS, `signature`, `cargo-deny`, `hygiene`) must be green before merging. CI runs on pull requests and on pushes to `main`. When a change touches only `docs/`, top-level `*.md` files or the GitHub issue and PR templates, [`scripts/ci-changes.sh`](../scripts/ci-changes.sh) tells CI to skip `checks`, `macos`, and `release-bundle`. The `hygiene` job always runs. Skipped jobs count as passed. If the `changes` job fails, every applicable build job runs. Agent-written PRs open as drafts and are marked ready, with auto-merge, only after a review from a different model family approves the latest commit (see `AGENTS.md`).
 - **Public repository:** Run `scripts/check-public-hygiene.sh origin/main` before you push. It runs gitleaks on the commits after the base, on the staged changes, and on tracked files plus untracked files that git does not ignore. It skips ignored build output such as `target/`, so it also passes after a build. It also rejects home paths and AI attribution trailers.
@@ -648,7 +619,7 @@ Before releasing, a person runs the manual steps on a live Omarchy desktop. Agen
 | If you are touching… | Read first |
 | --- | --- |
 | Core flows, state machine, guards | [`docs/architecture.md`](architecture.md), [`GLOSSARY.md`](../GLOSSARY.md), [ADR 0001](adr/0001-rust-daemon-with-rune-shell.md) |
-| Correction engines, Proofbird, spelling, LLM diff-guard | [ADR 0002](adr/0002-guarded-taggers-for-corrections.md), [ADR 0005](adr/0005-optional-diff-guarded-llm-corrections.md), [`docs/correction-assets.md`](correction-assets.md), [`docs/correction-benchmark.md`](correction-benchmark.md) |
+| Correction engines, spelling, LLM diff-guard | [ADR 0011](adr/0011-local-ai-default.md), [ADR 0012](adr/0012-remove-proofbird.md), [ADR 0005](adr/0005-optional-diff-guarded-llm-corrections.md), [`docs/correction-assets.md`](correction-assets.md), [`docs/correction-benchmark.md`](correction-benchmark.md) |
 | Review flow & dependent Corrections | [`docs/review.md`](review.md), [`docs/review-dependencies.md`](review-dependencies.md) |
 | Rewrite & Providers (local `llama-server`, OpenAI, Anthropic, OpenCode) | [`docs/rewrite.md`](rewrite.md) |
 | Linux Text access, AT-SPI writes, Chromium/Electron | [`docs/linux-writes.md`](linux-writes.md), [`docs/chromium-electron.md`](chromium-electron.md) |

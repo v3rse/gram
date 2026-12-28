@@ -92,7 +92,7 @@ _Avoid_: backend, engine (when the provider is meant)
 
 ## Local model tier
 
-The Qwen3.5 model that gram runs on this computer for local Rewrite and Local LLM Corrections. Fast (0.8B) is the default. Balanced (2B) and Accurate (4B) trade speed and memory for accuracy. The old `fast` Correction engine setting now selects Local AI and preserves the chosen model tier.
+The Qwen3.5 model that gram runs on this computer for local Rewrite and Corrections. Live spelling, Practice and Try it use built-in spelling without a model download. Fast (0.8B) is the default. Balanced (2B) and Accurate (4B) trade speed and memory for accuracy. The old `fast` Correction engine setting now selects Local AI and preserves the chosen model tier.
 
 ## Update
 

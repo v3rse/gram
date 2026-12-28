@@ -1,3 +1,0 @@
-[env]
-# ONNX Runtime reads this while it loads. gram refuses to load it otherwise.
-ORT_DISABLE_TELEMETRY = "1"

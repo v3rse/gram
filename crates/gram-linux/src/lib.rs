@@ -47,10 +47,10 @@ pub use crate::addon::expected_version as expected_addon_version;
 pub use crate::autostart::{set_user_unit, start_user_unit, systemctl_program, user_unit_enabled};
 pub use crate::hotkeys::{HYPRLAND_HOTKEYS, PORTAL_HOTKEYS, hotkey_policy};
 pub use crate::setup::{
-    Accept, BoundKey, ChangeKind, Consent, CorrectionAssetHandler, Decline, LiveBind, OmarchySetup,
-    OpenWindow, PlannedChange, SetupAdapter, SetupDirs, SetupHost, SystemHost, SystemInstall,
-    TerminalConsent, apps_needing_restart, default_installed_binary, focus_needs_restart,
-    hyprland_chord, installed_binary, lua_bind_line, purge_kept_data,
+    Accept, BoundKey, ChangeKind, Consent, Decline, LiveBind, OmarchySetup, OpenWindow,
+    PlannedChange, SetupAdapter, SetupDirs, SetupHost, SystemHost, SystemInstall, TerminalConsent,
+    apps_needing_restart, default_installed_binary, focus_needs_restart, hyprland_chord,
+    installed_binary, lua_bind_line, purge_kept_data,
 };
 pub use crate::update::{ARCHIVE_MARKER, UpdateTools, activate_verified_build, lock_path};
 use crate::{

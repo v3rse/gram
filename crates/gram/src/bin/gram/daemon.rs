@@ -12,7 +12,6 @@ use futures::{StreamExt, channel::mpsc, future, stream};
 use gram::{
     SystemClock, apps,
     config::{self, ConfigWatcher, SharedConfig, Update, WatchUpdate},
-    correction_assets::CorrectionAssets,
     daemon_log::DaemonLog,
     first_run,
     host::{
@@ -51,11 +50,9 @@ mod correction_benchmark;
 #[path = "../../../../gram-spelling/tests/support/correction_score.rs"]
 mod correction_score;
 mod correctors;
-#[cfg(all(test, feature = "hex-spike"))]
-mod hex_benchmark;
 mod sentence_cache;
 
-use correctors::{RoutedCorrector, SharedCorrector};
+use correctors::RoutedCorrector;
 
 type FixReply = oneshot::Sender<(bool, String)>;
 
@@ -238,7 +235,6 @@ fn open_settings_window(shell: &gram_shell::Shell, setup: bool) {
 
 async fn serve(
     shell: &gram_shell::Shell,
-    corrector: SharedCorrector,
     log: &DiagnosticLog,
     open_setup: bool,
 ) -> Result<(), &'static str> {
@@ -264,13 +260,12 @@ async fn serve(
             changed
         });
     }));
-    let shared_corrector = corrector.clone();
-    let dictionary = corrector.dictionary();
+    let dictionary = Dictionary::default();
     let practice_dictionary = dictionary.clone();
     let practice_runtime = tokio::runtime::Handle::current();
     shell.on_practice(Arc::new(move |text| {
         tokio::task::block_in_place(|| {
-            practice_runtime.block_on(gram::correction_assets::fix_practice_text(
+            practice_runtime.block_on(gram::spelling::fix_practice_text(
                 &practice_dictionary,
                 &SystemClock,
                 text,
@@ -281,37 +276,14 @@ async fn serve(
     let spelling_runtime = tokio::runtime::Handle::current();
     shell.on_practice_spelling(Arc::new(move |text| {
         tokio::task::block_in_place(|| {
-            spelling_runtime.block_on(gram::correction_assets::spell_practice_text(
+            spelling_runtime.block_on(gram::spelling::spell_practice_text(
                 &spelling_dictionary,
                 &SystemClock,
                 text,
             ))
         })
     }));
-    let status_corrector = shared_corrector.clone();
-    let reload_corrector = shared_corrector.clone();
-    let reload_log = log.clone();
-    let setup_page = desktop.setup_page(
-        shell,
-        Arc::clone(&view),
-        move || status_corrector.current().is_available(),
-        move || {
-            let result = CorrectionAssets::for_installation()
-                .and_then(|assets| assets.load())
-                .map(|loaded| reload_corrector.replace(loaded));
-            let (level, code, outcome) = if result.is_ok() {
-                (Level::Info, EventCode::Setup, Outcome::Ok)
-            } else {
-                (Level::Error, EventCode::Error, Outcome::Failed)
-            };
-            reload_log.record(
-                level,
-                code,
-                &[Field::step(Step::CorrectionAssets), Field::result(outcome)],
-            );
-            result
-        },
-    );
+    let setup_page = desktop.setup_page(shell, Arc::clone(&view));
     let local = LocalProvider::<SystemClock>::default_data_dir()
         .map(|data| LocalProvider::installed_under(data, paths::runtime_home(), SystemClock));
     let cache = rewrite_page::KeyCache::default();
@@ -322,8 +294,7 @@ async fn serve(
     let rewriter =
         rewriter.with_key_lookup(cache.lookup(Arc::clone(&platform), |name| env::var(name).ok()));
     let routed_corrector =
-        RoutedCorrector::new(shared_corrector, shared_config.clone(), rewriter.clone())
-            .with_log(log.clone());
+        RoutedCorrector::new(dictionary.clone(), shared_config.clone(), rewriter.clone());
     #[cfg(debug_assertions)]
     let corrector = debug_corrector::DebugCorrector::new(routed_corrector);
     #[cfg(not(debug_assertions))]
@@ -331,7 +302,7 @@ async fn serve(
     let hint_dictionary = dictionary.clone();
     let hint_worker = Arc::new(tokio::sync::Semaphore::new(1));
     let mut core = Core::new(platform.clone(), corrector, SystemClock)
-        .with_practice_corrector(gram::correction_assets::practice_corrector(&dictionary))
+        .with_practice_corrector(gram::spelling::practice_corrector(&dictionary))
         .with_local_spelling(move |text| {
             let dictionary = hint_dictionary.clone();
             let worker = hint_worker.clone();
@@ -344,7 +315,7 @@ async fn serve(
                 tokio::task::spawn_blocking(move || {
                     let _permit = permit;
                     tokio::runtime::Handle::current()
-                        .block_on(gram::correction_assets::spell_practice_text(
+                        .block_on(gram::spelling::spell_practice_text(
                             &dictionary,
                             &SystemClock,
                             &text,
@@ -888,40 +859,14 @@ async fn key_rows(desktop: &Desktop, hotkeys: &Hotkeys) -> Vec<KeyInfo> {
 
 /// `gram daemon`: runs the shell and serves requests until Quit.
 pub async fn run(open_setup: bool) -> Result<(), String> {
-    // Load Correction assets when present; if they are missing or corrupt, start
-    // in degraded mode so Rewrites, Settings, and Setup repair stay available.
     let log = DaemonLog::from_env();
-    let corrector = match CorrectionAssets::for_installation().and_then(|assets| assets.load()) {
-        Ok(corrector) => {
-            log.record(
-                Level::Info,
-                EventCode::Setup,
-                &[
-                    Field::step(Step::CorrectionAssets),
-                    Field::result(Outcome::Ok),
-                ],
-            );
-            SharedCorrector::new(corrector)
-        }
-        Err(_) => {
-            log.record(
-                Level::Error,
-                EventCode::Error,
-                &[
-                    Field::step(Step::CorrectionAssets),
-                    Field::result(Outcome::Failed),
-                ],
-            );
-            SharedCorrector::unavailable()
-        }
-    };
     let (finished, mut result) = oneshot::channel();
     let task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>> = Arc::new(Mutex::new(None));
     let task_slot = Arc::clone(&task);
     let shutdown_log = log.clone();
     gram_shell::run(move |shell| {
         let handle = tokio::spawn(async move {
-            let result = serve(&shell, corrector, &log, open_setup).await;
+            let result = serve(&shell, &log, open_setup).await;
             if result.is_err() {
                 log.record(
                     Level::Error,

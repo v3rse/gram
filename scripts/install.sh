@@ -489,9 +489,7 @@ main() {
 
     for need in \
         "$root/gram" \
-        "$root/model.per-tensor.onnx" \
         "$root/lib/libgramaddon.so" \
-        "$root/lib/libonnxruntime.so.1.32.0" \
         "$root/share/gram.desktop" \
         "$root/share/gram.service" \
         "$root/share/gram-addon.conf.in"
@@ -586,18 +584,9 @@ main() {
     if [ "$running" -eq 1 ] && [ "$current_version" = "$version" ] && [ -d "$dest" ] \
         && [ "$(cat "$dest/.archive-sha256" 2>/dev/null || true)" = "$actual" ]; then
         rm -rf "$partial"
-        tree=$dest
         reused=1
     else
-        tree=$partial
         reused=0
-    fi
-
-    if ! ORT_DISABLE_TELEMETRY=1 "$tree/gram" install-correction-assets "$tree/model.per-tensor.onnx"; then
-        if [ "$tree" = "$partial" ]; then
-            rm -rf "$partial"
-        fi
-        die "Could not install Correction assets. The previous gram install was left in place."
     fi
 
     if [ "$reused" -eq 1 ] && [ -d "$dest/.restart-pending" ]; then
@@ -630,7 +619,7 @@ main() {
     fi
     rollback_needed=1
 
-    if [ "$tree" = "$partial" ]; then
+    if [ "$reused" -eq 0 ]; then
         if [ -d "$dest" ] || [ -L "$dest" ]; then
             # An older leftover may still be in use, so it is never reused or
             # removed here. This run takes the next free name.

@@ -1,10 +1,9 @@
 //! The desktop commands: the CLI side of the control requests, and the dispatcher.
 
-use std::{ffi::OsString, fs::File, path::Path, time::Duration};
+use std::{ffi::OsString, fs::File, time::Duration};
 
 use gram::{
     config,
-    correction_assets::CorrectionAssets,
     host::{
         control::{self, ControlError},
         desktop::{self, DAEMON_UNREACHABLE, SETTINGS_START_FAILED},
@@ -89,7 +88,6 @@ async fn trigger_rewrite() -> Result<(), String> {
 /// Runs a desktop command. A command that this desktop does not support yet fails here, before
 /// the shell starts or user data is read.
 pub async fn run(args: &[OsString], daemon_lock: &mut Option<File>) -> Result<(), String> {
-    desktop::supported(args)?;
     match args {
         [command] if command == "daemon" => run_daemon(false, daemon_lock).await,
         [] if desktop::is_app_launch() => match control::open_setup().await {
@@ -106,12 +104,8 @@ pub async fn run(args: &[OsString], daemon_lock: &mut Option<File>) -> Result<()
         }
         [command] if command == "settings" => open_settings().await,
         [command] if command == "mute" => mute().await,
-        [command, weights] if command == "install-correction-assets" => {
-            CorrectionAssets::for_installation()
-                .and_then(|assets| assets.install(Path::new(weights)))
-        }
         args => desktop::run_command(args).await.unwrap_or_else(|| Err(
-            "Usage: gram daemon | gram trigger fix | gram trigger review | gram trigger rewrite | gram settings | gram mute | gram setup [--yes] | gram doctor | gram report | gram version | gram build-info | gram target | gram verify-signature <message> <signature> | gram reset [--purge] [--yes] | gram licenses | gram install-correction-assets <int8-model>"
+            "Usage: gram daemon | gram trigger fix | gram trigger review | gram trigger rewrite | gram settings | gram mute | gram setup [--yes] | gram doctor | gram report | gram version | gram build-info | gram target | gram verify-signature <message> <signature> | gram reset [--purge] [--yes] | gram licenses"
                 .into(),
         )),
     }

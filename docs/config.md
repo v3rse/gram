@@ -81,7 +81,7 @@ The macOS defaults include 1Password 7 and 8, Apple Passwords, Keychain Access, 
 
 Local AI checks [one sentence at a time](rewrite.md#the-local-llm-checks-one-sentence-at-a-time), so its first Correction comes sooner. Rewrite provider sends the whole text in one request. The Local LLM and Rewrite provider tiers cap Correction output on providers that accept a request limit. When a provider rate-limits Fix or Review, gram shows **"Correction rate-limited"**. After a rate-limited Always-on check, gram skips checks for 30 seconds for the source that returned the rate limit (the Correction engine, or its Rewrite provider, model and endpoint) and resumes on a later typing pause. See [Correction requests](rewrite.md#correction-requests).
 
-On Linux, developer builds with the `hex-spike` Cargo feature also accept `[corrections] engine = "hex"` in the configuration file. Set `GRAM_HEX_SPIKE_DIR` to the prepared typing model directory and `GRAM_ONNX_RUNTIME` to the runtime library that Proofbird uses. See the [Hex benchmark](hex-correction-spike.md).
+Older profiles with `[corrections] engine = "fast"` load as `local_llm`. The separate `[rewrite] local_model` value still selects Fast, Balanced or Accurate.
 
 ```toml
 [rewrite]            # Settings → Advanced; see rewrite.md
@@ -268,11 +268,8 @@ Search uses public labels and descriptions. It does not read Dictionary words, a
 Text in Settings has a contrast of at least 4.5:1. Settings follows the system's light or dark mode, and uses a high-contrast palette with a GTK `HighContrast` theme on Linux, **Increase contrast** on macOS, or `GRAM_HIGH_CONTRAST=1`.
 
 Help & Troubleshooting shows the version, the licence (Apache-2.0) and the credits.
-The Wikipedia credit in Settings and `gram licenses` cites the [Proofbird model card](https://huggingface.co/proofbird/gector-bert-en/blob/1b999f25dd798388efa517dd0ab7c8746b90b75c/README.md#licence-and-attribution).
-The card lists English Wikipedia as a training source and credits Wikipedia contributors under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
-
-`gram licenses` prints the third-party licence file. The build uses `cargo metadata` to list every dependency and includes the [Proofbird notices](correction-assets.md#proofbird-notices) and Rune's MIT notice.
-The Linux bundle ships that output as `THIRD_PARTY_LICENSES.txt`, plus ONNX Runtime's own `LICENSE` and `ThirdPartyNotices.txt`.
+The credits name Harper and Rune. `gram licenses` prints the project notices and the licenses of the packages in the build.
+Linux bundles include the same output in `share/THIRD_PARTY_LICENSES.txt`. See [release checks](correction-assets.md#release-checks).
 
 ### Spelling in other apps on Linux
 

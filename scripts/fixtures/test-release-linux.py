@@ -2,12 +2,13 @@
 
 import base64
 import hashlib
+from io import BytesIO
 import json
 import os
 from pathlib import Path
-from io import BytesIO
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -26,6 +27,22 @@ def sha(data):
 
 
 class Workflow(unittest.TestCase):
+    def test_release_layout_without_legacy_assets(self):
+        required = ["gram", "VERSION", "TARGET", "lib/libgramaddon.so", "share/SHA256SUMS",
+                    "share/gram.desktop", "share/gram.service", "share/gram-addon.conf.in",
+                    "share/LICENSE", "share/NOTICE", "share/THIRD_PARTY_LICENSES.txt"]
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp) / NAME
+            for extra in ([], ["model.per-tensor.onnx"], ["lib/libonnxruntime.so.1.32.0"]):
+                with tarfile.open(archive, "w:gz") as bundle:
+                    for name in required + extra:
+                        bundle.addfile(tarfile.TarInfo(NAME.removesuffix(".tar.gz") + "/" + name))
+                if extra:
+                    with self.assertRaisesRegex(SystemExit, "legacy asset"):
+                        release.check_archive(archive)
+                else:
+                    release.check_archive(archive)
+
     def test_no_readable_artifacts_or_publication(self):
         flow = (ROOT / ".github/workflows/release.yml").read_text()
         for forbidden in ("upload-artifact", "download-artifact", "gh release", "--clobber"):

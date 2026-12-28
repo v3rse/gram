@@ -70,18 +70,11 @@ jobs:
         run: rustup toolchain install --no-self-update
       - name: Prepare the isolated build and proof
         run: |
-          cd "$RUNNER_TEMP"
-          archive=uv-x86_64-unknown-linux-musl
-          curl --fail --silent --show-error --location \
-            "https://github.com/astral-sh/uv/releases/download/0.13.12/$archive.tar.gz" \
-            --output "$archive.tar.gz"
-          sha256sum --check <<< "0161ae6528adaf5e9d4520bdbe8d55f88de35a3ee6e1ec2db6da9b0358e859f1  $archive.tar.gz"
-          tar -xzf "$archive.tar.gz"
           docker build -t gram-tools - <<'DOCKER'
           FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
           RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             ca-certificates build-essential git python3 cmake ninja-build extra-cmake-modules pkg-config \
-            libxkbcommon-dev libfcitx5core-dev fcitx5-modules-dev curl unzip openssl
+            libxkbcommon-dev libfcitx5core-dev fcitx5-modules-dev openssl
           DOCKER
       - name: Build the local-only bundle and check the packaged key
         env:

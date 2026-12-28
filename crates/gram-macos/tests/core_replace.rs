@@ -540,7 +540,7 @@ fn core_apply_and_undo_restores_exact_text_across_emoji_combining_and_crlf() {
     ];
     let mut core = Core::new(
         harness,
-        CorrectionPipeline::proofbird_only(FakeCorrector::new(corrections)),
+        CorrectionPipeline::spelling_only(FakeCorrector::new(corrections)),
         FakeClock::default(),
     );
     let (commands, inbox) = mpsc::unbounded();
@@ -591,7 +591,7 @@ fn core_partial_apply_builds_undo_only_for_confirmed_prefix_and_reverts_cleanly(
     ];
     let mut core = Core::new(
         harness,
-        CorrectionPipeline::proofbird_only(FakeCorrector::new(corrections)),
+        CorrectionPipeline::spelling_only(FakeCorrector::new(corrections)),
         FakeClock::default(),
     );
     let (commands, inbox) = mpsc::unbounded();
@@ -642,7 +642,7 @@ fn core_refuses_fix_and_undo_when_text_changed_under_us() {
     };
     let mut core = Core::new(
         harness,
-        CorrectionPipeline::proofbird_only(FakeCorrector::new([Correction::new(0..3, "the")])),
+        CorrectionPipeline::spelling_only(FakeCorrector::new([Correction::new(0..3, "the")])),
         FakeClock::default(),
     );
     let (commands, inbox) = mpsc::unbounded();
@@ -675,7 +675,7 @@ fn core_refuses_fix_and_undo_when_text_changed_under_us() {
     };
     let mut core = Core::new(
         harness,
-        CorrectionPipeline::proofbird_only(FakeCorrector::new([Correction::new(0..3, "the")])),
+        CorrectionPipeline::spelling_only(FakeCorrector::new([Correction::new(0..3, "the")])),
         FakeClock::default(),
     );
     let (commands, inbox) = mpsc::unbounded();
@@ -720,7 +720,7 @@ fn core_reports_undo_partly_applied_and_undo_unverified_notices() {
     ];
     let mut core = Core::new(
         harness,
-        CorrectionPipeline::proofbird_only(FakeCorrector::new(corrections)),
+        CorrectionPipeline::spelling_only(FakeCorrector::new(corrections)),
         FakeClock::default(),
     );
     let (commands, inbox) = mpsc::unbounded();
@@ -758,7 +758,7 @@ fn core_reports_undo_partly_applied_and_undo_unverified_notices() {
     };
     let mut core = Core::new(
         harness,
-        CorrectionPipeline::proofbird_only(FakeCorrector::new([Correction::new(0..3, "the")])),
+        CorrectionPipeline::spelling_only(FakeCorrector::new([Correction::new(0..3, "the")])),
         FakeClock::default(),
     );
     let (commands, inbox) = mpsc::unbounded();
@@ -808,7 +808,7 @@ fn core_apply_and_undo_work_over_ax_value_fallback() {
     ];
     let mut core = Core::new(
         harness,
-        CorrectionPipeline::proofbird_only(FakeCorrector::new(corrections)),
+        CorrectionPipeline::spelling_only(FakeCorrector::new(corrections)),
         FakeClock::default(),
     );
     let (commands, inbox) = mpsc::unbounded();
@@ -854,7 +854,7 @@ fn core_review_accepts_and_skips_steps_individually_over_mac_adapter() {
     ];
     let mut core = Core::new(
         harness,
-        CorrectionPipeline::proofbird_only(FakeCorrector::new(corrections)),
+        CorrectionPipeline::spelling_only(FakeCorrector::new(corrections)),
         FakeClock::default(),
     );
     let (commands, inbox) = mpsc::unbounded();

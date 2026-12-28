@@ -83,7 +83,7 @@ Install the tools for the build, the scripted checks and the test apps. `wlrctl`
 
 ```sh
 sudo pacman -S --needed libxkbcommon dbus cmake ninja extra-cmake-modules pkgconf fcitx5 curl unzip gcc \
-  uv labwc wtype grim jq ripgrep at-spi2-core quickshell imagemagick tesseract tesseract-data-eng \
+  labwc wtype grim jq ripgrep at-spi2-core quickshell imagemagick tesseract tesseract-data-eng \
   python-pillow python-gobject gtk3 gtk4 qt6-base qt6-declarative \
   mousepad gnome-text-editor featherpad qt5-tools qt5-wayland \
   chromium firefox signal-desktop keepassxc
@@ -115,7 +115,7 @@ git rev-parse --short HEAD  # write this in Recorded runs
 cargo build --locked --release -p gram
 cmake -S addon -B target/addon -G Ninja
 cmake --build target/addon
-scripts/build-release.sh --fetch --out target/release-bundle
+scripts/build-release.sh --out target/release-bundle
 
 GRAM_BUNDLE=target/release-bundle/gram-0.1.0-x86_64-unknown-linux-gnu.tar.gz sh scripts/install.sh
 ```
@@ -427,10 +427,7 @@ This runs in a private, headless session with its own Chromium and GTK fixture. 
 
 ```sh
 cargo build --locked --release -p gram
-mkdir -p target/release/lib
-cp "$(uv run scripts/prepare-proofbird.py --runtime)" target/release/lib/
 export GRAM_ACCEPTANCE_REWRITE_DIR=/path/to/fixture/gram/rewrite
-export GRAM_PROOFBIRD_DIR="$(uv run scripts/prepare-proofbird.py)"
 export GRAM_SCRATCH="$HOME/.cache/gram-scratch"
 mkdir -p "$GRAM_SCRATCH"
 labwc_dir=$(mktemp -d target/cpu-labwc-XXXXXX)

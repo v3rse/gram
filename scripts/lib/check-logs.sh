@@ -38,7 +38,7 @@ qa_log_tails() {
                 for (i = 4; i <= NF; i++) {
                     if ($i ~ /^(count|bytes)=[0-9]+$/ || $i ~ /^duration=[0-9]+(\.[0-9]+)?(us|ms|s)$/ ||
                         $i ~ /^flow=(fix|review|rewrite|always_on)$/ ||
-                        $i ~ /^step=(startup|correction_assets|tone_memory|autostart|sounds|tray|accessibility|input-method|keys)$/ ||
+                        $i ~ /^step=(startup|tone_memory|autostart|sounds|tray|accessibility|input-method|keys)$/ ||
                         $i ~ /^result=(started|ok|failed|partial|unconfirmed|blocked|needs_fix)$/) printf " %s", $i
                 }
                 print ""

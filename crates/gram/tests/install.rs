@@ -162,9 +162,7 @@ fn bundle_mut(dir: &Path, version: &str, mutate: impl FnOnce(&Path)) -> PathBuf 
         &tree.join("gram"),
         "#!/bin/sh\nprintf '%s %s\\n' \"$0\" \"$*\" >> \"$HOME/gram-commands\"\nexit 0\n",
     );
-    fs::write(tree.join("model.per-tensor.onnx"), b"weights").unwrap();
     fs::write(tree.join("lib/libgramaddon.so"), b"addon").unwrap();
-    fs::write(tree.join("lib/libonnxruntime.so.1.32.0"), b"ort").unwrap();
     fs::write(
         tree.join("share/gram.desktop"),
         include_str!("../../../data/gram.desktop"),
@@ -356,7 +354,6 @@ fn assert_installed(trial: &Trial, version: &str) {
             .replace("@LIBRARY@", &library.display().to_string())
     );
     let unit = fs::read_to_string(trial.config().join("systemd/user/gram.service")).unwrap();
-    assert!(unit.contains("ORT_DISABLE_TELEMETRY=1"));
     assert!(unit.contains("RestartSec=2"));
     assert!(unit.contains(&format!(
         "ExecStart={}/gram/versions/current/gram daemon",
@@ -453,12 +450,8 @@ fn fresh_install_needs_no_root_and_opens_setup() {
     assert!(output.status.success(), "{}", output_text(&output));
     assert_installed(&trial, "0.1.0");
     assert!(trial.data().join("gram/first-run").is_file());
-    let commands = fs::read_to_string(trial.home.join("gram-commands")).unwrap();
-    assert!(
-        commands.contains("/versions/0.1.0.partial/gram install-correction-assets "),
-        "assets are provisioned before the version is activated: {commands}"
-    );
-    assert!(!commands.contains("/versions/current/"));
+    assert!(!trial.home.join("gram-commands").exists());
+    assert!(!trial.data().join("gram/corrections").exists());
     let log = fs::read_to_string(trial.home.join("systemctl-log")).unwrap();
     assert!(log.contains("--user enable gram.service\n"), "{log}");
     assert!(log.contains("--user start gram.service\n"), "{log}");
@@ -662,9 +655,9 @@ fn a_download_is_removed_after_a_successful_install() {
 
 #[test]
 fn a_bundle_missing_a_file_leaves_no_stage() {
-    let trial = Trial::new("missing-model");
+    let trial = Trial::new("missing-addon");
     let archive = bundle_mut(&trial.home, "0.1.0", |tree| {
-        fs::remove_file(tree.join("model.per-tensor.onnx")).unwrap();
+        fs::remove_file(tree.join("lib/libgramaddon.so")).unwrap();
     });
     let output = trial.run(&archive, &sha256(&archive));
 
@@ -835,35 +828,9 @@ fn packaging_checks_the_real_executable_and_rejects_a_false_marker() {
 }
 
 #[test]
-fn release_build_rejects_weights_that_are_not_the_pinned_proofbird_model() {
-    let dir = scratch("bad-weights");
-    let weights = dir.join("model.per-tensor.onnx");
-    fs::write(&weights, b"not the pinned model").unwrap();
-    let output = release(&dir, &weights, false);
-
-    assert!(!output.status.success(), "{}", output_text(&output));
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains(
-            "SHA-256 mismatch for model.per-tensor.onnx. Expected 5526337897d5a46a24843f72044354441f78a0f183fecbb9e9bbcd3b40e64bf5."
-        ),
-        "{stderr}"
-    );
-    assert!(
-        !dir.join("out")
-            .join("gram-0.1.0-x86_64-unknown-linux-gnu.tar.gz")
-            .exists()
-    );
-}
-
-#[test]
 fn release_build_packs_the_bundle_and_its_sha256() {
     let dir = scratch("pack");
-    let weights = dir.join("model.per-tensor.onnx");
-    let runtime = dir.join("libonnxruntime.so.1.32.0");
-    fs::write(&weights, b"fixture-weights").unwrap();
-    fs::write(&runtime, b"fixture-runtime").unwrap();
-    let output = release(&dir, &weights, true);
+    let output = release(&dir);
     assert!(output.status.success(), "{}", output_text(&output));
 
     let archive = dir.join("out/gram-0.1.0-x86_64-unknown-linux-gnu.tar.gz");
@@ -893,8 +860,6 @@ fn release_build_packs_the_bundle_and_its_sha256() {
         "VERSION",
         "TARGET",
         "lib/libgramaddon.so",
-        "lib/libonnxruntime.so.1.32.0",
-        "model.per-tensor.onnx",
         "share/gram.desktop",
         "share/gram.service",
         "share/THIRD_PARTY_LICENSES.txt",
@@ -902,8 +867,6 @@ fn release_build_packs_the_bundle_and_its_sha256() {
         "share/LICENSE",
         "share/gram-addon.conf.in",
         "share/SHA256SUMS",
-        "share/onnxruntime/LICENSE",
-        "share/onnxruntime/ThirdPartyNotices.txt",
     ] {
         assert!(
             names.contains(&format!("{prefix}/{path}")),
@@ -926,15 +889,11 @@ fn release_build_packs_the_bundle_and_its_sha256() {
     }
 
     let notice = tar_entry(&archive, &format!("{prefix}/share/NOTICE"));
-    let (upstream, changes) = notice
-        .split_once("\nGram changes to Proofbird\n")
-        .expect("Gram must identify the modified model after Proofbird's NOTICE");
-    assert_eq!(
-        format!("{:x}", Sha256::digest(upstream)),
-        "b1db6f06881c41881f7defbde425122f6c4c29c1eaec33fea7c43bde4170e7a3"
+    assert_eq!(notice, include_str!("../../../NOTICE"));
+    assert!(
+        !names.contains("onnx") && !names.contains("proofbird"),
+        "{names}"
     );
-    assert!(changes.contains("FP32 model.onnx to per-tensor int8"));
-    assert!(changes.contains("model.per-tensor.onnx"));
     assert!(notice.contains("Qwen3.5-0.8B"), "{notice}");
     assert!(notice.contains("llama.cpp"), "{notice}");
     assert_eq!(
@@ -943,14 +902,6 @@ fn release_build_packs_the_bundle_and_its_sha256() {
             &format!("{prefix}/share/THIRD_PARTY_LICENSES.txt")
         ),
         "third-party licences\n"
-    );
-    assert_eq!(
-        tar_entry(&archive, &format!("{prefix}/share/onnxruntime/LICENSE")),
-        "onnx license\n"
-    );
-    assert!(
-        tar_entry(&archive, &format!("{prefix}/share/gram.service"))
-            .contains("ORT_DISABLE_TELEMETRY=1")
     );
     assert_eq!(
         tar_entry(&archive, &format!("{prefix}/share/LICENSE")),
@@ -980,11 +931,15 @@ fn release_build_packs_the_bundle_and_its_sha256() {
         "{modes}"
     );
     let sums = tar_entry(&archive, &format!("{prefix}/share/SHA256SUMS"));
-    assert!(sums.contains(&sha256(&weights)), "{sums}");
-    assert!(sums.contains(&sha256(&runtime)), "{sums}");
+    for (file, path) in [("gram", "gram"), ("libgramaddon.so", "lib/libgramaddon.so")] {
+        assert!(
+            sums.contains(&format!("{}  {path}", sha256(&dir.join(file)))),
+            "{sums}"
+        );
+    }
 }
 
-fn release(dir: &Path, weights: &Path, fixture: bool) -> std::process::Output {
+fn release(dir: &Path) -> std::process::Output {
     let binary = dir.join("gram");
     exe(
         &binary,
@@ -992,12 +947,6 @@ fn release(dir: &Path, weights: &Path, fixture: bool) -> std::process::Output {
     );
     let addon = dir.join("libgramaddon.so");
     fs::write(&addon, b"addon").unwrap();
-    let runtime = dir.join("libonnxruntime.so.1.32.0");
-    if !runtime.exists() {
-        fs::write(&runtime, b"runtime").unwrap();
-    }
-    fs::write(dir.join("LICENSE"), "onnx license\n").unwrap();
-    fs::write(dir.join("ThirdPartyNotices.txt"), "onnx notices\n").unwrap();
     fs::write(dir.join("LICENSES"), "third-party licences\n").unwrap();
     let mut command = Command::new("sh");
     command
@@ -1008,21 +957,10 @@ fn release(dir: &Path, weights: &Path, fixture: bool) -> std::process::Output {
         .arg(&binary)
         .arg("--addon")
         .arg(&addon)
-        .arg("--runtime")
-        .arg(&runtime)
-        .arg("--weights")
-        .arg(weights)
-        .arg("--onnx-license")
-        .arg(dir.join("LICENSE"))
-        .arg("--onnx-notices")
-        .arg(dir.join("ThirdPartyNotices.txt"))
         .arg("--licenses")
         .arg(dir.join("LICENSES"))
         .arg("--out")
         .arg(dir.join("out"));
-    if fixture {
-        command.arg("--fixture");
-    }
     command.output().unwrap()
 }
 
@@ -1201,8 +1139,6 @@ fn the_default_url_is_the_release_that_shipped_the_installer() {
 #[test]
 fn the_release_build_stamps_the_installer_with_its_version() {
     let dir = scratch("stamp");
-    let weights = dir.join("model.per-tensor.onnx");
-    fs::write(&weights, b"fixture-weights").unwrap();
     let packed = pack_with(
         &dir,
         "#!/bin/sh\nif [ \"$1\" = version ]; then printf '%s\\n' 0.4.2; fi\nexit 0\n",
@@ -1223,8 +1159,6 @@ fn the_release_build_stamps_the_installer_with_its_version() {
 #[test]
 fn the_bundle_version_comes_from_the_binary() {
     let dir = scratch("bundle-version");
-    let weights = dir.join("model.per-tensor.onnx");
-    fs::write(&weights, b"fixture-weights").unwrap();
     let matched = pack_with(
         &dir,
         "#!/bin/sh\nif [ \"$1\" = version ]; then printf '%s\\n' 0.4.2; fi\nexit 0\n",
@@ -1257,12 +1191,6 @@ fn pack_with(dir: &Path, binary_script: &str, version: Option<&str>) -> std::pro
     exe(&binary, binary_script);
     let addon = dir.join("libgramaddon.so");
     fs::write(&addon, b"addon").unwrap();
-    let runtime = dir.join("libonnxruntime.so.1.32.0");
-    if !runtime.exists() {
-        fs::write(&runtime, b"runtime").unwrap();
-    }
-    fs::write(dir.join("LICENSE"), "onnx license\n").unwrap();
-    fs::write(dir.join("ThirdPartyNotices.txt"), "onnx notices\n").unwrap();
     fs::write(dir.join("LICENSES"), "third-party licences\n").unwrap();
     let mut command = Command::new("sh");
     command
@@ -1271,14 +1199,6 @@ fn pack_with(dir: &Path, binary_script: &str, version: Option<&str>) -> std::pro
         .arg(&binary)
         .arg("--addon")
         .arg(&addon)
-        .arg("--runtime")
-        .arg(&runtime)
-        .arg("--weights")
-        .arg(dir.join("model.per-tensor.onnx"))
-        .arg("--onnx-license")
-        .arg(dir.join("LICENSE"))
-        .arg("--onnx-notices")
-        .arg(dir.join("ThirdPartyNotices.txt"))
         .arg("--licenses")
         .arg(dir.join("LICENSES"))
         .arg("--out")
@@ -2090,8 +2010,6 @@ fn sign_release_rejects_v_prefixed_version() {
 #[test]
 fn release_build_refuses_a_target_that_disagrees_with_the_binary() {
     let dir = scratch("target-mismatch");
-    let weights = dir.join("model.per-tensor.onnx");
-    fs::write(&weights, b"weights").unwrap();
     let binary = dir.join("gram");
     exe(
         &binary,
@@ -2099,10 +2017,6 @@ fn release_build_refuses_a_target_that_disagrees_with_the_binary() {
     );
     let addon = dir.join("libgramaddon.so");
     fs::write(&addon, b"addon").unwrap();
-    let runtime = dir.join("libonnxruntime.so.1.32.0");
-    fs::write(&runtime, b"runtime").unwrap();
-    fs::write(dir.join("LICENSE"), "onnx license\n").unwrap();
-    fs::write(dir.join("ThirdPartyNotices.txt"), "onnx notices\n").unwrap();
     fs::write(dir.join("LICENSES"), "third-party licences\n").unwrap();
 
     let output = Command::new("sh")
@@ -2117,14 +2031,6 @@ fn release_build_refuses_a_target_that_disagrees_with_the_binary() {
         .arg(&binary)
         .arg("--addon")
         .arg(&addon)
-        .arg("--runtime")
-        .arg(&runtime)
-        .arg("--weights")
-        .arg(&weights)
-        .arg("--onnx-license")
-        .arg(dir.join("LICENSE"))
-        .arg("--onnx-notices")
-        .arg(dir.join("ThirdPartyNotices.txt"))
         .arg("--licenses")
         .arg(dir.join("LICENSES"))
         .arg("--out")
@@ -2316,12 +2222,8 @@ fn tar_entry(archive: &Path, name: &str) -> String {
 }
 
 #[test]
-fn release_build_and_prepare_proofbird_fail_closed_for_unpinned_targets() {
+fn linux_release_rejects_unsupported_targets() {
     let dir = scratch("unpinned-targets");
-    let weights = dir.join("model.per-tensor.onnx");
-    let runtime = dir.join("libonnxruntime.so.1.32.0");
-    fs::write(&weights, b"weights").unwrap();
-    fs::write(&runtime, b"runtime").unwrap();
     let binary = dir.join("gram");
     exe(
         &binary,
@@ -2329,8 +2231,6 @@ fn release_build_and_prepare_proofbird_fail_closed_for_unpinned_targets() {
     );
     let addon = dir.join("libgramaddon.so");
     fs::write(&addon, b"addon").unwrap();
-    fs::write(dir.join("LICENSE"), "onnx license\n").unwrap();
-    fs::write(dir.join("ThirdPartyNotices.txt"), "onnx notices\n").unwrap();
     fs::write(dir.join("LICENSES"), "third-party licences\n").unwrap();
 
     let build_release =
@@ -2348,14 +2248,6 @@ fn release_build_and_prepare_proofbird_fail_closed_for_unpinned_targets() {
         .arg(&binary)
         .arg("--addon")
         .arg(&addon)
-        .arg("--runtime")
-        .arg(&runtime)
-        .arg("--weights")
-        .arg(&weights)
-        .arg("--onnx-license")
-        .arg(dir.join("LICENSE"))
-        .arg("--onnx-notices")
-        .arg(dir.join("ThirdPartyNotices.txt"))
         .arg("--licenses")
         .arg(dir.join("LICENSES"))
         .arg("--out")
@@ -2369,48 +2261,9 @@ fn release_build_and_prepare_proofbird_fail_closed_for_unpinned_targets() {
     );
     let stderr = String::from_utf8_lossy(&non_fixture.stderr);
     assert!(stderr.contains("riscv64gc-unknown-linux-gnu"), "{stderr}");
-    assert!(stderr.contains("No pinned release assets"), "{stderr}");
+    assert!(
+        stderr.contains("Unsupported Linux release target"),
+        "{stderr}"
+    );
     assert!(!dir.join("out").exists());
-
-    let fetch = Command::new("sh")
-        .arg(&build_release)
-        .args([
-            "--fetch",
-            "--version",
-            "0.1.0",
-            "--target",
-            "riscv64gc-unknown-linux-gnu",
-        ])
-        .arg("--binary")
-        .arg(&binary)
-        .arg("--addon")
-        .arg(&addon)
-        .arg("--out")
-        .arg(dir.join("out-fetch"))
-        .output()
-        .unwrap();
-    assert!(!fetch.status.success(), "{}", output_text(&fetch));
-    let fetch_stderr = String::from_utf8_lossy(&fetch.stderr);
-    assert!(
-        fetch_stderr.contains("riscv64gc-unknown-linux-gnu"),
-        "{fetch_stderr}"
-    );
-    assert!(
-        fetch_stderr.contains("No pinned release assets"),
-        "{fetch_stderr}"
-    );
-    assert!(!dir.join("out-fetch/cache").exists());
-
-    let prepare = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/prepare-proofbird.py");
-    let py_unknown = Command::new("python3")
-        .arg(&prepare)
-        .args(["--runtime", "--target", "riscv64gc-unknown-linux-gnu"])
-        .output()
-        .unwrap();
-    assert!(!py_unknown.status.success(), "{}", output_text(&py_unknown));
-    let py_unknown_err = String::from_utf8_lossy(&py_unknown.stderr);
-    assert!(
-        py_unknown_err.contains("riscv64gc-unknown-linux-gnu"),
-        "{py_unknown_err}"
-    );
 }

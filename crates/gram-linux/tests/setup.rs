@@ -13,9 +13,9 @@ use std::{
 
 use gram_core::{AppRestart, SetupMode, platform::SetupStatus, run_setup, setup::StepState};
 use gram_linux::{
-    Accept, ChangeKind, Consent, CorrectionAssetHandler, Decline, LiveBind, OmarchySetup,
-    OpenWindow, PlannedChange, SetupAdapter, SetupDirs, SetupHost, SystemInstall, TerminalConsent,
-    apps_needing_restart, expected_addon_version, focus_needs_restart, purge_kept_data,
+    Accept, ChangeKind, Consent, Decline, LiveBind, OmarchySetup, OpenWindow, PlannedChange,
+    SetupAdapter, SetupDirs, SetupHost, SystemInstall, TerminalConsent, apps_needing_restart,
+    expected_addon_version, focus_needs_restart, purge_kept_data,
 };
 
 struct TempRoot(PathBuf);
@@ -2197,80 +2197,6 @@ async fn reset_restores_original_firefox_pref_even_after_later_user_edits() {
         "user_pref(\"accessibility.force_disabled\", 1);\nuser_pref(\"other\", true);\nuser_pref(\"later.setting\", 42);\n"
     );
     assert!(!pref.with_file_name("user.js.gram-backup").exists());
-}
-
-#[tokio::test]
-async fn setup_checks_and_repairs_correction_assets_when_handler_is_attached() {
-    struct FakeAssets {
-        ok: AtomicBool,
-        repaired: Mutex<u32>,
-    }
-
-    impl CorrectionAssetHandler for FakeAssets {
-        fn verify(&self) -> Result<(), String> {
-            if self.ok.load(Ordering::Relaxed) {
-                Ok(())
-            } else {
-                Err("Missing config.json".into())
-            }
-        }
-
-        fn repair(&self) -> Result<(), String> {
-            *self.repaired.lock().unwrap() += 1;
-            self.ok.store(true, Ordering::Relaxed);
-            Ok(())
-        }
-    }
-
-    let home = home(true, true);
-    let assets = Arc::new(FakeAssets {
-        ok: AtomicBool::new(false),
-        repaired: Mutex::new(0),
-    });
-    let setup = home.setup.with_assets(assets.clone());
-
-    let try_it = setup
-        .steps()
-        .into_iter()
-        .find(|step| step.id == "try-it")
-        .unwrap();
-    assert!(
-        try_it
-            .depends_on
-            .iter()
-            .any(|dep| dep == "correction-assets")
-    );
-    let adapter = SetupAdapter::with_consent(
-        setup,
-        TerminalConsent {
-            yes: true,
-            ask_own: false,
-            input: Cursor::new(Vec::<u8>::new()),
-            output: Vec::<u8>::new(),
-        },
-    );
-    let check_report = run_setup(&adapter, SetupMode::Check).await.unwrap();
-    let asset_step = check_report
-        .steps
-        .iter()
-        .find(|step| step.id == "correction-assets")
-        .unwrap();
-    assert!(matches!(asset_step.state, StepState::NeedsFix { .. }));
-    let try_step = check_report
-        .steps
-        .iter()
-        .find(|step| step.id == "try-it")
-        .unwrap();
-    assert!(matches!(try_step.state, StepState::Blocked { .. }));
-
-    let fix_report = run_setup(&adapter, SetupMode::Fix).await.unwrap();
-    assert_eq!(*assets.repaired.lock().unwrap(), 1);
-    let asset_step = fix_report
-        .steps
-        .iter()
-        .find(|step| step.id == "correction-assets")
-        .unwrap();
-    assert!(matches!(asset_step.state, StepState::Ready { .. }));
 }
 
 #[tokio::test]

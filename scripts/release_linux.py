@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tarfile
 import tempfile
 
 TARGET = "x86_64-unknown-linux-gnu"
@@ -142,6 +143,22 @@ def output(name, value):
         print(f"{name}={json.dumps(value, separators=(',', ':'))}", file=stream)
 
 
+def check_archive(archive):
+    """Check the packaged tree inside the build environment before signing."""
+    prefix = archive.name.removesuffix(".tar.gz") + "/"
+    files = set()
+    with tarfile.open(archive, "r:gz") as bundle:
+        for member in bundle:
+            require(not re.search(r"proofbird|onnxruntime|\.onnx$", member.name, re.I),
+                    f"Unexpected legacy asset: {member.name}")
+            if member.isfile():
+                files.add(member.name)
+    for path in ("gram", "VERSION", "TARGET", "lib/libgramaddon.so", "share/SHA256SUMS",
+                 "share/gram.desktop", "share/gram.service", "share/gram-addon.conf.in",
+                 "share/LICENSE", "share/NOTICE", "share/THIRD_PARTY_LICENSES.txt"):
+        require(prefix + path in files, f"Missing release file: {path}")
+
+
 def main(command):
     tag = os.environ["GITHUB_REF_NAME"]
     require(re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag) and len(tag) <= 65,
@@ -169,4 +186,7 @@ def main(command):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    if sys.argv[1:2] == ["check-archive"]:
+        check_archive(Path(sys.argv[2]))
+    else:
+        main(sys.argv[1])

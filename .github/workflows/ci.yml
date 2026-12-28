@@ -125,7 +125,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: gram-ci-rust-v1
-          key: ${{ steps.cache-platform.outputs.key }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml', '.cargo/config.toml') }}
+          key: ${{ steps.cache-platform.outputs.key }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml') }}
           # With both keys identical, the action cannot fall back to another lockfile.
           add-rust-environment-hash-key: false
           cache-bin: false
@@ -169,7 +169,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: gram-ci-rust-v1
-          key: ${{ steps.cache-platform.outputs.key }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml', '.cargo/config.toml') }}
+          key: ${{ steps.cache-platform.outputs.key }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml') }}
           # With both keys identical, the action cannot fall back to another lockfile.
           add-rust-environment-hash-key: false
           cache-bin: false
@@ -200,19 +200,14 @@ jobs:
         run: |
           GRAM_MACOS_APP="$PWD/target/macos-dev/gram.app" cargo test --locked -p gram --features local-only --test macos_daemon -- \
             --ignored --exact bundled_launch_without_arguments_starts_setup_and_daemon
-      - name: Test bundle staging with small fixtures
-        run: python3 -B scripts/fixtures/test-prepare-proofbird.py
-      - name: Install uv 0.13.12
+      - name: Verify the Local AI model and runtime download
+        timeout-minutes: 45
         run: |
-          cd "$RUNNER_TEMP"
-          archive=uv-aarch64-apple-darwin
-          curl --fail --silent --show-error --location \
-            "https://github.com/astral-sh/uv/releases/download/0.13.12/$archive.tar.gz" \
-            --output "$archive.tar.gz"
-          shasum -a 256 --check <<< "d905e1a64548255c3ed1235fc933e5f7d0d5b7351d2b458c715d47577fe1412c  $archive.tar.gz"
-          tar -xzf "$archive.tar.gz"
-          printf '%s\n' "$RUNNER_TEMP/$archive" >> "$GITHUB_PATH"
-      - name: Verify Rewrite downloads and run offline Fix from a temporary DMG
+          GRAM_LOCAL_DATA=$(mktemp -d)
+          export GRAM_LOCAL_DATA
+          trap 'rm -rf "$GRAM_LOCAL_DATA"' EXIT
+          cargo test --locked -p gram --test local_real -- --ignored --exact real_download
+      - name: Verify offline Practice and notices on a temporary DMG
         timeout-minutes: 45
         run: scripts/check-macos-assets.sh --ad-hoc --binary target/debug/gram --dmg
 
@@ -232,20 +227,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             ca-certificates cmake ninja-build extra-cmake-modules pkg-config \
-            libxkbcommon-dev libfcitx5core-dev fcitx5-modules-dev curl unzip
+            libxkbcommon-dev libfcitx5core-dev fcitx5-modules-dev python3
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install --no-self-update
-      - name: Install uv
-        run: |
-          cd "$RUNNER_TEMP"
-          archive=uv-x86_64-unknown-linux-musl
-          curl --fail --silent --show-error --location \
-            "https://github.com/astral-sh/uv/releases/download/0.13.12/$archive.tar.gz" \
-            --output "$archive.tar.gz"
-          sha256sum --check <<< "0161ae6528adaf5e9d4520bdbe8d55f88de35a3ee6e1ec2db6da9b0358e859f1  $archive.tar.gz"
-          tar -xzf "$archive.tar.gz"
-          mkdir -p "$HOME/.local/bin"
-          install -m 755 "$archive/uv" "$HOME/.local/bin/uv"
       - name: Fetch locked packages
         run: cargo fetch --locked
       - name: Build gram
@@ -256,8 +240,8 @@ jobs:
         run: cmake -S addon -B target/addon -G Ninja && cmake --build target/addon -j 4
       - name: Pack the release bundle
         run: |
-          export PATH="$HOME/.local/bin:$PATH"
-          scripts/build-release.sh --fetch --out target/release-bundle
+          scripts/build-release.sh --out target/release-bundle
+          python3 -I scripts/release_linux.py check-archive target/release-bundle/*.tar.gz
       - name: Check the release signature script
         run: scripts/check-release-signature.sh target/signature-check
       # Keep the unsigned bundle on the runner. Only the tag workflow uploads it.

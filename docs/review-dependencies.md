@@ -4,7 +4,7 @@ ADR 0002 and the spec (story 21) ask for a check when Review is built: some Corr
 
 ## How it was checked
 
-`crates/gram-spelling/tests/review_dependencies.rs` runs the real pipeline (Proofbird int8 plus Harper spelling) on:
+The historical test ran Proofbird int8 and Harper spelling on these inputs.
 
 * the 58 sentences in `fixtures/corrections/dependent.json`, written to hold two or more errors near each other (article and noun, subject and verb, number and verb, typo and article);
 * the 9 email, chat and long samples and the 42 probe sentences from the seeded corpus.
@@ -35,4 +35,4 @@ Run 2026-12-02, Harper 3.3.0, Proofbird int8, ONNX Runtime 1.32.0:
 
 ## Keep these checks
 
-The check needs the pinned model, so it is `#[ignore]` in `cargo test`. Run it again after a change to the engines, to the merge rules or to `review_steps`; the last assertions (no new proposals and no new article errors across `review_steps` subsets) must hold. The core seam tests in `crates/gram-core/tests/review.rs` pin the rule without the model.
+The [core Review tests](../crates/gram-core/tests/review.rs) cover grouping without model files. [ADR 0012](adr/0012-remove-proofbird.md) retired the original benchmark.

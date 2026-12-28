@@ -812,13 +812,9 @@ fn correction_engine_is_parsed_validated_and_saved() {
 }
 
 #[test]
-fn hex_correction_engine_requires_the_spike_feature() {
+fn unknown_correction_engine_is_rejected() {
     let result = config::parse("[corrections]\nengine = \"hex\"\n");
-    if cfg!(feature = "hex-spike") {
-        assert_eq!(result.unwrap().correction_engine.id(), "hex");
-    } else {
-        assert!(result.is_err());
-    }
+    assert!(result.is_err());
     assert!(
         !gram_core::CorrectionEngine::ALL
             .iter()

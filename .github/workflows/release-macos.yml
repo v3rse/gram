@@ -51,18 +51,8 @@ jobs:
           python3 -I scripts/release-macos.py check
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install --no-self-update
-      - name: Prepare uv 0.13.12
+      - name: Verify offline Practice and notices on the retained image
         run: |
-          cd "$RUNNER_TEMP"
-          archive=uv-aarch64-apple-darwin
-          curl --fail --silent --show-error --location \
-            "https://github.com/astral-sh/uv/releases/download/0.13.12/$archive.tar.gz" \
-            --output "$archive.tar.gz"
-          shasum -a 256 --check <<< "d905e1a64548255c3ed1235fc933e5f7d0d5b7351d2b458c715d47577fe1412c  $archive.tar.gz"
-          tar -xzf "$archive.tar.gz"
-      - name: Verify the release build and run offline Fix from the retained image
-        run: |
-          export PATH="$RUNNER_TEMP/uv-aarch64-apple-darwin:$PATH"
           scripts/check-macos-assets.sh --release --ad-hoc \
             --dmg-out "$RUNNER_TEMP/gram-$GRAM_EXPECTED_VERSION-arm64.dmg"
       - name: Recheck the source and attach the verified files to the existing draft

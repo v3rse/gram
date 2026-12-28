@@ -8,7 +8,6 @@ publish.workspace = true
 [features]
 default = ["local-only"]
 local-only = ["gram-shell/local-only", "gram-linux/local-only", "gram-macos/local-only"]
-hex-spike = ["dep:regex", "gram-shell/hex-spike"]
 
 [dependencies]
 async-stream = "0.3.6"
@@ -18,7 +17,6 @@ gram-core.workspace = true
 gram-shell.workspace = true
 gram-spelling = { path = "../gram-spelling" }
 futures = { version = "0.3.32", default-features = false, features = ["std"] }
-regex = { version = "1.13", optional = true }
 reqwest = { version = "0.12.28", default-features = false, features = ["json", "rustls-tls-native-roots"] }
 rustix = { version = "1.1", features = ["fs", "process"] }
 serde = { version = "1", features = ["derive"] }

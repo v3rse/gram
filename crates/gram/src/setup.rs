@@ -3,7 +3,6 @@
 use std::{
     fs, io,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
 };
 
 use gram_core::{
@@ -12,112 +11,9 @@ use gram_core::{
     run_setup,
     setup::StepState,
 };
-use gram_linux::{CorrectionAssetHandler, OmarchySetup, SetupAdapter, TerminalConsent};
+use gram_linux::{OmarchySetup, SetupAdapter, TerminalConsent};
 
-use crate::{
-    config,
-    correction_assets::{AssetStamp, CorrectionAssets},
-    daemon_log::DaemonLog,
-};
-
-/// Verifies installed Correction assets and reuses the result while their files are unchanged.
-pub struct AssetsStep {
-    files: Result<CorrectionAssets, String>,
-    verified: Mutex<Option<Verification>>,
-}
-
-struct Verification {
-    stamp: AssetStamp,
-    result: Result<(), String>,
-}
-
-impl AssetsStep {
-    fn new() -> Self {
-        Self {
-            files: CorrectionAssets::for_installation(),
-            verified: Mutex::new(None),
-        }
-    }
-
-    pub fn check_only() -> Arc<Self> {
-        Arc::new(Self::new())
-    }
-
-    pub fn with_reload(
-        available: impl Fn() -> bool + Send + Sync + 'static,
-        reload: impl Fn() -> Result<(), String> + Send + Sync + 'static,
-    ) -> Arc<dyn CorrectionAssetHandler> {
-        Arc::new(ReloadAssets {
-            disk: Self::new(),
-            available,
-            reload,
-        })
-    }
-}
-
-impl CorrectionAssetHandler for AssetsStep {
-    fn verify(&self) -> Result<(), String> {
-        let files = self.files.as_ref().map_err(Clone::clone)?;
-        let mut verified = self.verified.lock().unwrap();
-        let stamp = files.stamp();
-        if let Some(previous) = verified.as_ref()
-            && previous.stamp == stamp
-        {
-            return previous.result.clone();
-        }
-        let result = files.verify();
-        *verified = (stamp == files.stamp()).then(|| Verification {
-            stamp,
-            result: result.clone(),
-        });
-        result
-    }
-
-    fn repair(&self) -> Result<(), String> {
-        // Explicit repair always checks the contents again.
-        *self.verified.lock().unwrap() = None;
-        self.files.as_ref().map_err(Clone::clone)?.repair()
-    }
-}
-
-struct ReloadAssets<Disk, Available, Reload> {
-    disk: Disk,
-    available: Available,
-    reload: Reload,
-}
-
-impl<Disk, Available, Reload> ReloadAssets<Disk, Available, Reload>
-where
-    Available: Fn() -> bool,
-{
-    fn check_loaded(&self) -> Result<(), String> {
-        if (self.available)() {
-            Ok(())
-        } else {
-            Err("Reload the Correction engine to use the installed assets.".into())
-        }
-    }
-}
-
-impl<Disk, Available, Reload> CorrectionAssetHandler for ReloadAssets<Disk, Available, Reload>
-where
-    Disk: CorrectionAssetHandler,
-    Available: Fn() -> bool + Send + Sync,
-    Reload: Fn() -> Result<(), String> + Send + Sync,
-{
-    fn verify(&self) -> Result<(), String> {
-        self.disk.verify()?;
-        self.check_loaded()
-    }
-
-    fn repair(&self) -> Result<(), String> {
-        self.disk.repair()?;
-        if !(self.available)() {
-            (self.reload)()?;
-        }
-        self.check_loaded()
-    }
-}
+use crate::{config, daemon_log::DaemonLog};
 
 /// The terminal report. A failed check makes `ok` false.
 pub fn present(report: &SetupReport) -> (String, bool) {
@@ -158,9 +54,8 @@ async fn capture_with(
     yes: bool,
     output: impl io::Write + Send,
 ) -> Result<CheckText, String> {
-    let setup = OmarchySetup::from_env()?
-        .with_assets(AssetsStep::check_only())
-        .with_hotkeys(config::hotkey_source(config::default_path()));
+    let setup =
+        OmarchySetup::from_env()?.with_hotkeys(config::hotkey_source(config::default_path()));
     let install_path = setup.install_path_display();
     let adapter = SetupAdapter::with_consent(
         setup,
@@ -181,7 +76,6 @@ async fn capture_with(
                 "accessibility" => Step::Accessibility,
                 "input-method" => Step::InputMethod,
                 "keys" => Step::Keys,
-                "correction-assets" => Step::CorrectionAssets,
                 _ => continue,
             };
             let (level, result) = match step.state {
@@ -235,60 +129,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn repair_reloads_a_degraded_engine_when_the_files_already_verify() {
-        use std::sync::atomic::{AtomicBool, Ordering};
-
-        struct ExistingAssets(PathBuf);
-        impl CorrectionAssetHandler for ExistingAssets {
-            fn verify(&self) -> Result<(), String> {
-                if fs::read(&self.0).is_ok_and(|bytes| bytes == b"verified model") {
-                    Ok(())
-                } else {
-                    Err("Model is missing or corrupt".into())
-                }
-            }
-
-            fn repair(&self) -> Result<(), String> {
-                self.verify()
-            }
-        }
-
-        let dir = tempfile::tempdir().unwrap();
-        let model = dir.path().join("model");
-        let available = AtomicBool::new(false);
-        let load_ok = AtomicBool::new(false);
-        let assets = ReloadAssets {
-            disk: ExistingAssets(model.clone()),
-            available: || available.load(Ordering::Relaxed),
-            reload: || {
-                if load_ok.load(Ordering::Relaxed) {
-                    available.store(true, Ordering::Relaxed);
-                    Ok(())
-                } else {
-                    Err("Cannot load the Correction engine".into())
-                }
-            },
-        };
-
-        assert_eq!(assets.verify().unwrap_err(), "Model is missing or corrupt");
-        // A separate CLI repair restores the files while the daemon stays degraded.
-        fs::write(model, b"verified model").unwrap();
-        assert_eq!(
-            assets.verify().unwrap_err(),
-            "Reload the Correction engine to use the installed assets."
-        );
-        assert_eq!(
-            assets.repair().unwrap_err(),
-            "Cannot load the Correction engine"
-        );
-        assert!(assets.verify().is_err());
-
-        load_ok.store(true, Ordering::Relaxed);
-        assets.repair().unwrap();
-        assets.verify().unwrap();
-    }
-
-    #[test]
     fn doctor_prints_a_check_or_a_one_line_fix_and_fails_when_a_check_fails() {
         let report = SetupReport {
             steps: vec![
@@ -308,48 +148,29 @@ mod tests {
                         guidance: "Install the gram add-on and restart fcitx5".into(),
                     },
                 },
-                StepReport {
-                    id: "correction-assets".into(),
-                    title: "Correction assets".into(),
-                    needs_app_restart: false,
-                    applied_fix: false,
-                    state: StepState::NeedsFix {
-                        guidance: "SHA-256 mismatch for model.onnx".into(),
-                    },
-                },
             ],
         };
         let (text, ok) = present(&report);
         assert!(text.contains("Accessibility: ✓\n"));
         assert!(text.contains("Input method: Install the gram add-on and restart fcitx5\n"));
-        assert!(text.contains("Correction assets: SHA-256 mismatch for model.onnx\n"));
         assert!(text.contains("Install path: ~/.local/share/gram/versions/current\n"));
         assert!(!ok);
 
         let ready = SetupReport {
-            steps: vec![
-                StepReport {
-                    id: "keys".into(),
-                    title: "Keys".into(),
-                    needs_app_restart: false,
-                    applied_fix: false,
-                    state: StepState::Ready {
-                        warning: Some("Super+. is already bound to omarchy.emojis".into()),
-                    },
+            steps: vec![StepReport {
+                id: "keys".into(),
+                title: "Keys".into(),
+                needs_app_restart: false,
+                applied_fix: false,
+                state: StepState::Ready {
+                    warning: Some("Super+. is already bound to omarchy.emojis".into()),
                 },
-                StepReport {
-                    id: "correction-assets".into(),
-                    title: "Correction assets".into(),
-                    needs_app_restart: false,
-                    applied_fix: false,
-                    state: StepState::Ready { warning: None },
-                },
-            ],
+            }],
         };
         let (text, ok) = present(&ready);
         assert_eq!(
             text,
-            "Keys: ✓ Super+. is already bound to omarchy.emojis\nCorrection assets: ✓\nInstall path: ~/.local/share/gram/versions/current\n"
+            "Keys: ✓ Super+. is already bound to omarchy.emojis\nInstall path: ~/.local/share/gram/versions/current\n"
         );
         assert!(ok);
     }

@@ -323,7 +323,7 @@ mod tests {
     }
 
     #[test]
-    fn fast_keeps_the_clipped_initial_word_and_fixes_a_later_typo() {
+    fn spelling_keeps_the_clipped_initial_word_and_fixes_a_later_typo() {
         let typo = "Please send teh notes.";
         let clean = "Please send the notes.";
         let wide = format!("{typo} {}{typo}", format!("{clean} ").repeat(210));
@@ -339,14 +339,17 @@ mod tests {
         assert!(snapshot.text.starts_with("send the notes."));
         let start = snapshot.text.rfind("teh").unwrap();
         let spelling = Correction::new(start..start + 3, "the");
-        let fast = CorrectionPipeline::new(CapitalizeSend, FakeCorrector::new([spelling.clone()]));
-        let parts = check_passage(&fast, &snapshot, 0..snapshot.text.len());
+        let pipeline = CorrectionPipeline::spelling_only(FakeCorrector::new([
+            Correction::new(0..4, "Send"),
+            spelling.clone(),
+        ]));
+        let parts = check_passage(&pipeline, &snapshot, 0..snapshot.text.len());
         assert_eq!(parts, [Ok(vec![spelling])]);
     }
 
     #[test]
-    fn fast_preserves_the_complete_control_and_capitalizes_an_actual_sentence_start() {
-        let fast = CorrectionPipeline::proofbird_only(CapitalizeSend);
+    fn spelling_preserves_the_complete_control_and_capitalizes_an_actual_sentence_start() {
+        let pipeline = CorrectionPipeline::spelling_only(CapitalizeSend);
         for (text, start, truncated, expected) in [
             ("Please send the notes.", 0, false, vec![]),
             ("send the notes.", 7, true, vec![]),
@@ -368,30 +371,18 @@ mod tests {
                 truncated,
                 ..full_snapshot(text)
             };
-            let parts = check_passage(&fast, &snapshot, 0..text.len());
+            let parts = check_passage(&pipeline, &snapshot, 0..text.len());
             assert_eq!(parts, [Ok(expected)]);
         }
     }
 
     #[test]
-    fn fast_spelling_followup_keeps_the_clipped_initial_word() {
-        let text = "send teh notes.";
-        let snapshot = TextSnapshot {
-            start: 7,
-            truncated: true,
-            ..full_snapshot(text)
-        };
-        let spelling = Correction::new(5..8, "the");
-        let fast = CorrectionPipeline::new(CapitalizeSend, FakeCorrector::new([spelling.clone()]));
-        let parts = check_passage(&fast, &snapshot, 0..text.len());
-        assert_eq!(parts, [Ok(vec![spelling])]);
-    }
-
-    #[test]
-    fn fast_selection_corrects_spelling_without_inventing_a_sentence_start() {
-        let grammar = FakeCorrector::new([Correction::new(0..3, "And")]);
-        let spelling = FakeCorrector::new([Correction::new(4..11, "receive")]);
-        let fast = CorrectionPipeline::new(grammar.clone(), spelling.clone());
+    fn spelling_selection_corrects_spelling_without_inventing_a_sentence_start() {
+        let spelling = FakeCorrector::new([
+            Correction::new(4..11, "receive"),
+            Correction::new(0..3, "And"),
+        ]);
+        let pipeline = CorrectionPipeline::spelling_only(spelling.clone());
 
         for (prefix, selected, suffix, capital) in [
             ("teh dog ", "and recieve it ", "here.", false),
@@ -403,26 +394,18 @@ mod tests {
                 expected.push(Correction::new(0..3, "And"));
             }
             let field = format!("{prefix}{selected}{suffix}");
-            let first_request = grammar.requests().len();
             let parts = check_passage(
-                &fast,
+                &pipeline,
                 &full_snapshot(field),
                 prefix.len()..prefix.len() + selected.len(),
             );
             assert_eq!(parts, [Ok(expected)]);
-            let mut checked_again = selected.replace("recieve", "receive");
-            if capital {
-                checked_again.replace_range(..3, "And");
-            }
-            let requests = grammar.requests();
-            assert_eq!(requests[first_request].text, selected);
-            assert_eq!(requests[first_request + 1].text, checked_again);
             assert_eq!(spelling.requests().last().unwrap().text, selected);
         }
     }
 
     #[test]
-    fn fast_selection_keeps_lexical_capitals_and_protects_dictionary_words() {
+    fn spelling_selection_keeps_lexical_capitals_and_protects_dictionary_words() {
         let text = "I heard i ordered gramword from london. ";
         let selected = 8..text.len();
         let grammar = FakeCorrector::new([
@@ -430,10 +413,10 @@ mod tests {
             Correction::new(10..18, "Gramword"),
             Correction::new(24..30, "London"),
         ]);
-        let fast = CorrectionPipeline::proofbird_only(grammar)
+        let pipeline = CorrectionPipeline::spelling_only(grammar)
             .with_dictionary(["gramword".to_owned()])
             .with_lexical_capitals(|word| matches!(word, "I" | "Gramword"));
-        let parts = check_passage(&fast, &full_snapshot(text), selected);
+        let parts = check_passage(&pipeline, &full_snapshot(text), selected);
         assert_eq!(
             parts,
             [Ok(vec![
@@ -444,9 +427,9 @@ mod tests {
     }
 
     #[test]
-    fn fast_splits_a_selected_prose_word_but_keeps_identifier_fragments() {
+    fn spelling_splits_a_selected_prose_word_but_keeps_identifier_fragments() {
         let split = Correction::new(0..7, "every time");
-        let fast = CorrectionPipeline::spelling_only(FakeCorrector::new([split.clone()]));
+        let pipeline = CorrectionPipeline::spelling_only(FakeCorrector::new([split.clone()]));
         for (field, expected) in [
             ("We wave evetime we meet.", vec![split]),
             (
@@ -474,32 +457,32 @@ mod tests {
             ("Call evetime::<usize>().", vec![]),
         ] {
             let start = field.find("evetime").unwrap();
-            let parts = check_passage(&fast, &full_snapshot(field), start..start + 7);
+            let parts = check_passage(&pipeline, &full_snapshot(field), start..start + 7);
             assert_eq!(parts, [Ok(expected)], "{field}");
         }
 
         let field = "See @evetime and teh team.";
         let typo = Correction::new(12..15, "the");
-        let fast = CorrectionPipeline::spelling_only(FakeCorrector::new([
+        let pipeline = CorrectionPipeline::spelling_only(FakeCorrector::new([
             Correction::new(0..7, "every time"),
             typo.clone(),
         ]));
-        let parts = check_passage(&fast, &full_snapshot(field), 5..field.len());
+        let parts = check_passage(&pipeline, &full_snapshot(field), 5..field.len());
         assert_eq!(parts, [Ok(vec![typo])]);
 
         let field = "Message @jane.teh about teh trip.";
         let start = field.find("teh").unwrap();
         let typo = Correction::new(10..13, "the");
-        let fast = CorrectionPipeline::spelling_only(FakeCorrector::new([
+        let pipeline = CorrectionPipeline::spelling_only(FakeCorrector::new([
             Correction::new(0..3, "the"),
             typo.clone(),
         ]));
-        let parts = check_passage(&fast, &full_snapshot(field), start..field.len());
+        let parts = check_passage(&pipeline, &full_snapshot(field), start..field.len());
         assert_eq!(parts, [Ok(vec![typo])]);
     }
 
     #[test]
-    fn fast_keeps_nested_variables_and_member_access_across_selection_edges() {
+    fn spelling_keeps_nested_variables_and_member_access_across_selection_edges() {
         for literal in [
             "${meeitngnotes:-${fallback}}",
             "${first:-${meeitngnotes:=${default}}}",
@@ -525,17 +508,17 @@ mod tests {
                     expected.push(Correction::new(offset..offset + 3, "the"));
                     proposed.extend(expected.clone());
                 }
-                let fast = CorrectionPipeline::spelling_only(FakeCorrector::new(proposed));
-                let parts = check_passage(&fast, &full_snapshot(&field), selection.clone());
+                let pipeline = CorrectionPipeline::spelling_only(FakeCorrector::new(proposed));
+                let parts = check_passage(&pipeline, &full_snapshot(&field), selection.clone());
                 assert_eq!(parts, [Ok(expected)], "{field} {selection:?}");
             }
         }
     }
 
     #[test]
-    fn fast_keeps_a_selected_name_unless_the_field_shows_a_sentence_start() {
+    fn spelling_keeps_a_selected_name_unless_the_field_shows_a_sentence_start() {
         let split = Correction::new(0..7, "Every time");
-        let fast = CorrectionPipeline::spelling_only(FakeCorrector::new([split.clone()]));
+        let pipeline = CorrectionPipeline::spelling_only(FakeCorrector::new([split.clone()]));
         for (prefix, selected, expected) in [
             ("I installed ", "Evetime a few days ago.", vec![]),
             (
@@ -547,41 +530,41 @@ mod tests {
             ("I waited. ", "Evetime I visit, we walk.", vec![split]),
         ] {
             let field = full_snapshot(format!("{prefix}{selected}"));
-            let parts = check_passage(&fast, &field, prefix.len()..field.text.len());
+            let parts = check_passage(&pipeline, &field, prefix.len()..field.text.len());
             assert_eq!(parts, [Ok(expected)], "{prefix}{selected}");
         }
     }
 
     #[test]
-    fn fast_selection_protects_the_tail_of_a_shell_assignment() {
+    fn spelling_selection_protects_the_tail_of_a_shell_assignment() {
         let prefix = "Open /opt/teh; keep PATH=/opt/";
         let selected = "teh/bin beside teh file.";
         let field = format!("{prefix}{selected}");
         let prose_start = selected.rfind("teh").unwrap();
         let typo = Correction::new(prose_start..prose_start + 3, "the");
         let spelling = FakeCorrector::new([Correction::new(0..3, "the"), typo.clone()]);
-        let fast = CorrectionPipeline::spelling_only(spelling);
-        let parts = check_passage(&fast, &full_snapshot(&field), prefix.len()..field.len());
+        let pipeline = CorrectionPipeline::spelling_only(spelling);
+        let parts = check_passage(&pipeline, &full_snapshot(&field), prefix.len()..field.len());
         assert_eq!(parts, [Ok(vec![typo])]);
     }
 
     #[test]
-    fn fast_selection_preserves_spelling_when_case_and_spelling_share_a_replacement() {
+    fn spelling_selection_preserves_spelling_when_case_and_spelling_share_a_replacement() {
         let field = "I got the mesage yesterday";
-        let fast = CorrectionPipeline::proofbird_only(FakeCorrector::new([Correction::new(
+        let pipeline = CorrectionPipeline::spelling_only(FakeCorrector::new([Correction::new(
             0..6,
             "Message",
         )]));
-        let parts = check_passage(&fast, &full_snapshot(field), 10..16);
+        let parts = check_passage(&pipeline, &full_snapshot(field), 10..16);
         assert_eq!(parts, [Ok(vec![Correction::new(0..6, "message")])]);
     }
 
     #[test]
-    fn fast_selection_drops_the_first_capital_in_a_hyphenated_word() {
+    fn spelling_selection_drops_the_first_capital_in_a_hyphenated_word() {
         let field = "I saw a well-known dog.";
-        let fast =
-            CorrectionPipeline::proofbird_only(FakeCorrector::new([Correction::new(0..4, "Well")]));
-        let parts = check_passage(&fast, &full_snapshot(field), 8..18);
+        let pipeline =
+            CorrectionPipeline::spelling_only(FakeCorrector::new([Correction::new(0..4, "Well")]));
+        let parts = check_passage(&pipeline, &full_snapshot(field), 8..18);
         assert_eq!(parts, [Ok(vec![])]);
     }
 

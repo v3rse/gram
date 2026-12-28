@@ -5,33 +5,27 @@
 # Hyprland + private D-Bus/AT-SPI/fcitx5) and never opens windows in your session.
 #
 # Usage:
-#   scripts/run-acceptance.sh [--no-build] [--no-stage-assets] [--only <regex>]
+#   scripts/run-acceptance.sh [--no-build] [--only <regex>]
 #
 # Set GRAM_ACCEPTANCE_REWRITE_DIR to a trusted fixture rewrite directory
 # containing the Fast tier and Linux runtime for desktop correction checks.
-# By default, ONNX Runtime and Proofbird assets are staged via uv. Pass
-# --no-stage-assets only when those assets are already installed (or set
-# GRAM_PROOFBIRD_DIR) and libonnxruntime.so.1.32.0 is in target/debug/lib/.
 set -euo pipefail
 
 repo=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$repo"
 
 build=1
-stage_assets=1
 only=''
 
 while [[ $# -gt 0 ]]; do
     case $1 in
         --no-build) build=0 ;;
-        --stage-assets) stage_assets=1 ;;
-        --no-stage-assets) stage_assets=0 ;;
         --only)
             shift
             only=${1:?Pass a regex after --only}
             ;;
         -h | --help)
-            sed -n '2,14p' "$0"
+            sed -n '2,11p' "$0"
             exit 0
             ;;
         *)
@@ -65,30 +59,6 @@ fi
 
 gram_bin="$repo/target/debug/gram"
 addon_dir="$repo/target/addon"
-
-proofbird_rev="1b999f25dd798388efa517dd0ab7c8746b90b75c"
-proofbird_dir="${GRAM_PROOFBIRD_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/gram/corrections/proofbird/$proofbird_rev}"
-
-if ((stage_assets)); then
-    echo '==> Staging ONNX Runtime and Proofbird assets via uv'
-    mkdir -p "$repo/target/debug/lib"
-    runtime_src=$(uv run scripts/prepare-proofbird.py --runtime)
-    cp "$runtime_src" "$repo/target/debug/lib/"
-    runtime_pkg=$(dirname -- "$(dirname -- "$runtime_src")")
-    cp "$runtime_pkg/LICENSE" "$repo/target/debug/lib/onnxruntime-LICENSE"
-    cp "$runtime_pkg/ThirdPartyNotices.txt" "$repo/target/debug/lib/onnxruntime-ThirdPartyNotices.txt"
-    proofbird_dir=$(uv run scripts/prepare-proofbird.py)
-    export GRAM_PROOFBIRD_DIR="$proofbird_dir"
-fi
-
-assets_ready=0
-corrections_dir="$labwc_dir/corrections"
-if [[ -d $proofbird_dir && -e "$repo/target/debug/lib/libonnxruntime.so.1.32.0" ]]; then
-    export GRAM_PROOFBIRD_DIR="$proofbird_dir"
-    mkdir -p "$corrections_dir/proofbird"
-    ln -s "$proofbird_dir" "$corrections_dir/proofbird/$proofbird_rev"
-    assets_ready=1
-fi
 
 passed=()
 failed=()
@@ -161,23 +131,12 @@ else
     skip_case check-keyring 'wlrctl, gnome-keyring-daemon, or /usr/lib/gcr-prompter missing'
 fi
 
-if ((assets_ready)); then
-    run_case check-setup-practice scripts/check-setup-practice.sh "$gram_bin" "$corrections_dir"
-    run_case check-addon          scripts/check-addon.sh "$gram_bin" "$addon_dir"
-    run_case check-chromium       scripts/check-chromium.sh "$gram_bin" "$addon_dir"
-    run_case check-privacy        scripts/check-privacy.sh "$gram_bin"
-    run_case check-review         scripts/check-review.sh "$gram_bin" "$addon_dir"
-    run_case check-reset-reinstall scripts/check-reset-reinstall.sh \
-        "$gram_bin" "$addon_dir" "$proofbird_dir" "$repo/target/debug/lib/libonnxruntime.so.1.32.0"
-else
-    asset_reason='Correction assets/ONNX Runtime missing (omit --no-stage-assets or stage assets first)'
-    skip_case check-addon          "$asset_reason"
-    skip_case check-chromium       "$asset_reason"
-    skip_case check-privacy        "$asset_reason"
-    skip_case check-review         "$asset_reason"
-    run_case check-setup-practice scripts/check-setup-practice.sh "$gram_bin"
-    skip_case check-reset-reinstall "$asset_reason"
-fi
+run_case check-setup-practice scripts/check-setup-practice.sh "$gram_bin"
+run_case check-addon          scripts/check-addon.sh "$gram_bin" "$addon_dir"
+run_case check-chromium       scripts/check-chromium.sh "$gram_bin" "$addon_dir"
+run_case check-privacy        scripts/check-privacy.sh "$gram_bin"
+run_case check-review         scripts/check-review.sh "$gram_bin" "$addon_dir"
+run_case check-reset-reinstall scripts/check-reset-reinstall.sh "$gram_bin" "$addon_dir"
 
 # Checklist 2.3, 2.4 and 3.2 (#126). check-placement covers 2.5.
 if [[ " ${passed[*]} " == *' check-surfaces '* ]]; then
@@ -186,13 +145,8 @@ if [[ " ${passed[*]} " == *' check-surfaces '* ]]; then
 else
     skip_case check-surfaces-judge 'check-surfaces did not pass in this run'
 fi
-if ((assets_ready)); then
-    run_case check-typing-feel scripts/check-chromium.sh "$gram_bin" "$addon_dir" typing
-    run_case check-lexical     scripts/check-chromium.sh "$gram_bin" "$addon_dir" lexical
-else
-    skip_case check-typing-feel "$asset_reason"
-    skip_case check-lexical     "$asset_reason"
-fi
+run_case check-typing-feel scripts/check-chromium.sh "$gram_bin" "$addon_dir" typing
+run_case check-lexical     scripts/check-chromium.sh "$gram_bin" "$addon_dir" lexical
 
 echo
 echo "=== Acceptance summary ==="

@@ -109,11 +109,6 @@ ps_begin() {
         [[ -z ${!name:-} ]] || ps_fail "$name is set: this could reach another session."
     done
     [[ ! -e /proc/self/fd/9 ]] || ps_fail 'The desktop lock (fd 9) leaked into the private session.'
-    if [[ -n ${GRAM_PROOFBIRD_DIR:-} && -d ${GRAM_PROOFBIRD_DIR:-} ]]; then
-        mkdir -p "$XDG_DATA_HOME/gram/corrections/proofbird"
-        ln -sfn "$GRAM_PROOFBIRD_DIR" \
-            "$XDG_DATA_HOME/gram/corrections/proofbird/1b999f25dd798388efa517dd0ab7c8746b90b75c"
-    fi
     trap 'printf "FAIL: script error at line %s\n" "$LINENO" >&2' ERR
     trap ps_cleanup EXIT
 }

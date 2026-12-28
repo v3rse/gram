@@ -32,19 +32,14 @@ impl fmt::Debug for Correction {
     }
 }
 
-/// Which model tier runs Corrections (`Super+.`, `Super+Shift+.`, and Always-on).
+/// Which engine runs Corrections (`Super+.`, `Super+Shift+.`, and Always-on).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CorrectionEngine {
-    /// Built-in Proofbird 60M tagger + Harper spelling (offline, fast).
-    Fast,
     /// Selected local Qwen3.5 model via gram's `llama-server`, diff-guarded (offline, higher accuracy).
     #[default]
     LocalLlm,
     /// Uses the Provider chosen in Settings → Advanced, diff-guarded.
     Provider,
-    /// Spike-only guard on Fast word substitutions using the Hex typing model.
-    #[cfg(feature = "hex-spike")]
-    Hex,
 }
 
 impl CorrectionEngine {
@@ -53,17 +48,13 @@ impl CorrectionEngine {
 
     pub fn id(self) -> &'static str {
         match self {
-            Self::Fast => "fast",
             Self::LocalLlm => "local_llm",
             Self::Provider => "provider",
-            #[cfg(feature = "hex-spike")]
-            Self::Hex => "hex",
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Fast => "Fast",
             Self::LocalLlm => "Local AI",
             Self::Provider => {
                 if cfg!(feature = "local-only") {
@@ -72,18 +63,12 @@ impl CorrectionEngine {
                     "Bring your own AI"
                 }
             }
-            #[cfg(feature = "hex-spike")]
-            Self::Hex => "Hex spike",
         }
     }
 
     pub fn parse(text: &str) -> Option<Self> {
-        #[cfg(feature = "hex-spike")]
-        if text == Self::Hex.id() {
-            return Some(Self::Hex);
-        }
         // Older profiles used the Proofbird engine. The Fast model tier is independent.
-        if text == Self::Fast.id() {
+        if text == "fast" {
             return Some(Self::LocalLlm);
         }
         Self::ALL.into_iter().find(|engine| engine.id() == text)

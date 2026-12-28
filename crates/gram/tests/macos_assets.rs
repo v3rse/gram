@@ -1,4 +1,4 @@
-//! Offline smoke tests for the real engines in the macOS dev bundle.
+//! Offline Practice and optional Local AI smoke tests for the macOS dev bundle.
 
 #![cfg(target_os = "macos")]
 
@@ -13,7 +13,6 @@ use std::{
 use futures::{StreamExt, TryStreamExt, channel::mpsc};
 use gram::{
     SystemClock,
-    correction_assets::CorrectionAssets,
     provider::local::{LocalAssets, LocalProvider, ProcessLauncher},
 };
 use gram_core::{
@@ -32,23 +31,21 @@ fn bundled_gram() -> PathBuf {
 
 #[tokio::test]
 #[ignore = "requires prepared macOS assets and the offline sandbox"]
-async fn fix_from_dev_bundle() {
+async fn offline_practice_and_bundle_doctor() {
     let binary = bundled_gram();
     let scratch = tempfile::tempdir_in("/tmp").unwrap();
-    // Ask the packaged executable to resolve its own assets offline. Other
-    // doctor checks (such as Accessibility) can fail in the isolated home.
+    // Accessibility can be unavailable in the isolated home.
     let doctor = process::Command::new(&binary)
         .arg("doctor")
         .env("HOME", scratch.path())
         .output()
         .expect("run bundled gram doctor");
     let report = String::from_utf8(doctor.stdout).unwrap();
-    assert!(report.contains("Correction assets: ✓\n"), "{report}");
+    assert!(report.contains("Accessibility:"), "{report}");
+    assert!(!report.contains("Correction assets:"), "{report}");
 
-    let assets = CorrectionAssets::for_target("aarch64-apple-darwin", scratch.path(), &binary)
-        .expect("macOS Correction assets are pinned");
-    let pipeline = assets.load().expect("load verified bundle assets");
-    let adapter = FakePlatformAdapter::new(FakeField::new("We was waiting."));
+    let pipeline = gram::spelling::practice_corrector(&gram_core::Dictionary::default());
+    let adapter = FakePlatformAdapter::new(FakeField::new(gram_core::PRACTICE_TEXT));
     let mut core = Core::new(adapter.clone(), pipeline, SystemClock);
     let (commands, inbox) = mpsc::unbounded();
     let (surfaces, mut states) = mpsc::unbounded();
@@ -63,7 +60,7 @@ async fn fix_from_dev_bundle() {
             () = async {
                 while let Some(state) = states.next().await {
                     if let SurfaceState::Applied { .. } = state {
-                        assert_eq!(adapter.field_text().as_deref(), Some("We were waiting."));
+                        assert_eq!(adapter.field_text().as_deref(), Some(gram_core::PRACTICE_FIXED));
                         return;
                     }
                     if matches!(state, SurfaceState::Notice { .. } | SurfaceState::Error { .. }) {

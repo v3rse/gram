@@ -232,10 +232,9 @@ impl From<Trigger> for Flow {
 }
 
 #[cfg(feature = "local-only")]
-labels!(ProviderId {Fast => "fast", Local => "local",});
+labels!(ProviderId {Local => "local",});
 #[cfg(not(feature = "local-only"))]
 labels!(ProviderId {
-    Fast => "fast",
     Local => "local",
     OpenAi => "openai",
     Google => "google",
@@ -248,7 +247,6 @@ labels!(ProviderId {
 
 labels!(Step {
     Startup => "startup",
-    CorrectionAssets => "correction_assets",
     ToneMemory => "tone_memory",
     Autostart => "autostart",
     Sounds => "sounds",

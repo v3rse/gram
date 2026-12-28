@@ -1,6 +1,6 @@
 # Require a licensing review before public distribution of Proofbird
 
-- Status: superseded by [ADR 0010](0010-published-correction-licenses.md). Originally accepted (2026-12-26) for [#335](https://github.com/v3rse/gram/issues/335)
+- Status: superseded by [ADR 0010](0010-published-correction-licenses.md) and [ADR 0012](0012-remove-proofbird.md). Originally accepted for [#335](https://github.com/v3rse/gram/issues/335).
 - Amends the replacement requirement in [ADR 0002](0002-guarded-taggers-for-corrections.md) and its reference in [ADR 0005](0005-optional-diff-guarded-llm-corrections.md)
 
 The following decision and checklist are historical. Use the current [release checks](../correction-assets.md#release-checks).
@@ -38,13 +38,13 @@ the actual files before deciding whether Gram needs a replacement.
 ## Evidence required for each build
 
 1. Identify the release version, platform and package. Record the revision,
-   [source and converted SHA-256 hashes](../correction-assets.md#release-inputs)
+   source and converted SHA-256 hashes
    and the files distributed or fetched during installation. Match the files
-   against the pins in [the preparation script](../../scripts/prepare-proofbird.py).
+   against the pins in the original preparation script.
 2. Assess the model and training terms, including any obligations that reach
    the converted model. Review the [Apache redistribution conditions](https://www.apache.org/licenses/LICENSE-2.0#redistribution)
    and whether the notice accompanying the modified file meets them.
-3. Inspect the [packaged notices](../correction-assets.md#proofbird-notices)
+3. Inspect the packaged notices
    in the actual Linux archive or Apple Silicon app. Confirm that the license,
    original credits and upstream notice remain intact. Check that Gram names
    the conversion from FP32 ONNX to per-tensor int8 and the resulting file.

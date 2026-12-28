@@ -3,23 +3,6 @@
 use std::process::Command;
 
 #[test]
-fn unfinished_commands_fail_before_touching_the_user_directory() {
-    let home = tempfile::tempdir().unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_gram"))
-        .args(["install-correction-assets", "model.onnx"])
-        .env("HOME", home.path())
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(1));
-    assert!(output.stdout.is_empty());
-    assert_eq!(
-        String::from_utf8_lossy(&output.stderr).trim(),
-        "gram desktop on macOS: Operation unavailable here"
-    );
-    assert!(home.path().read_dir().unwrap().next().is_none());
-}
-
-#[test]
 fn doctor_and_declined_report_leave_home_untouched() {
     let home = tempfile::tempdir().unwrap();
     let run = |arg| {
@@ -30,14 +13,10 @@ fn doctor_and_declined_report_leave_home_untouched() {
             .unwrap()
     };
     let doctor = run("doctor");
-    assert_eq!(
-        doctor.status.code(),
-        Some(1),
-        "bare binary has no bundled assets"
-    );
+    assert!(matches!(doctor.status.code(), Some(0 | 1)));
     let text = String::from_utf8_lossy(&doctor.stdout);
     assert!(text.contains("Accessibility:"));
-    assert!(text.contains("Correction assets:"));
+    assert!(!text.contains("Correction assets:"));
     assert!(text.contains("Launch at login:"));
 
     let report = run("report");
