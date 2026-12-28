@@ -303,7 +303,7 @@ const SECTIONS: [Section; 7] = [
                 "correction-engine",
                 "Correction engine",
                 "Choose how gram checks grammar and spelling.",
-                "fast local ai offline",
+                "local ai offline",
                 correction_engine,
             ),
             #[cfg(not(feature = "local-only"))]
@@ -828,18 +828,8 @@ fn correction_engine(title: &'static str, model: &Model, p: Palette) -> Option<E
     let selected = info.config.correction_engine;
     let download = &info.rewrite.download;
     let model_name = info.rewrite.local_model.model_name();
-    let name = |engine: CorrectionEngine| match engine {
-        CorrectionEngine::Fast => "Fast, works offline",
-        CorrectionEngine::LocalLlm => "Local AI model, works offline, slower",
-        #[cfg(not(feature = "local-only"))]
-        CorrectionEngine::Provider => "Rewrite provider",
-        #[cfg(feature = "local-only")]
-        CorrectionEngine::Provider => "Local AI model",
-        #[cfg(feature = "hex-spike")]
-        CorrectionEngine::Hex => engine.label(),
-    };
     let description = |engine: CorrectionEngine| match engine {
-        CorrectionEngine::Fast => "Built-in offline grammar and spelling (~60–250 ms).".to_owned(),
+        CorrectionEngine::Fast => unreachable!("legacy engine is not selectable"),
         CorrectionEngine::LocalLlm if info.rewrite.model_installed => {
             format!(
                 "{model_name} runs on this computer. gram checks its answer and applies only small corrections."
@@ -882,7 +872,7 @@ fn correction_engine(title: &'static str, model: &Model, p: Palette) -> Option<E
                             choice(
                                 p,
                                 format!("correction-engine-{}", engine.id()),
-                                name(engine),
+                                engine.label(),
                                 &description(engine),
                                 engine == selected,
                                 move |model: &mut Model, _| {

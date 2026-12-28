@@ -1,7 +1,7 @@
 //! Guided first-run onboarding state, apart from drawing.
 //!
-//! Wraps [`SetupGuide`] so Welcome and Practice run before any OS permission or
-//! grammar download, then hands off to today's platform setup checks without
+//! Welcome, optional model download and offline Practice precede platform
+//! permissions. The flow hands off to [`SetupGuide`] for platform checks without
 //! replacing them. The assistance choice and Fix shortcut follow platform setup.
 
 use crate::{
@@ -14,6 +14,7 @@ use crate::{
 pub enum OnboardingStep {
     #[default]
     Welcome,
+    Model,
     Practice,
     /// Today's guided setup or completed status list managed by [`SetupGuide`].
     Setup,
@@ -156,7 +157,7 @@ pub struct OnboardingFlow {
     practice: PracticeState,
     /// True when reopened from Help & Troubleshooting after setup had already run.
     reopened: bool,
-    /// True when this session walked through Welcome/Practice before reaching [`SetupGuide`].
+    /// True when this session walked through Welcome, Model and Practice before reaching [`SetupGuide`].
     entered_from_intro: bool,
 }
 
@@ -198,11 +199,12 @@ impl OnboardingFlow {
     /// 1-based position in onboarding. Platform setup supplies its own indicator.
     pub fn step_position(&self) -> Option<(usize, usize)> {
         match self.step {
-            OnboardingStep::Welcome => Some((1, 5)),
-            OnboardingStep::Practice => Some((2, 5)),
+            OnboardingStep::Welcome => Some((1, 6)),
+            OnboardingStep::Model => Some((2, 6)),
+            OnboardingStep::Practice => Some((3, 6)),
             OnboardingStep::Setup => None,
-            OnboardingStep::Assistance => Some((4, 5)),
-            OnboardingStep::Shortcut => Some((5, 5)),
+            OnboardingStep::Assistance => Some((5, 6)),
+            OnboardingStep::Shortcut => Some((6, 6)),
         }
     }
 
@@ -214,9 +216,10 @@ impl OnboardingFlow {
     pub fn can_go_back(&self) -> bool {
         match self.step {
             OnboardingStep::Welcome => self.reopened,
-            OnboardingStep::Practice | OnboardingStep::Assistance | OnboardingStep::Shortcut => {
-                true
-            }
+            OnboardingStep::Model
+            | OnboardingStep::Practice
+            | OnboardingStep::Assistance
+            | OnboardingStep::Shortcut => true,
             OnboardingStep::Setup => {
                 !self.guide.completed() && (self.guide.index() > 0 || self.entered_from_intro)
             }
@@ -226,6 +229,7 @@ impl OnboardingFlow {
     pub fn can_skip(&self) -> bool {
         match self.step {
             OnboardingStep::Welcome
+            | OnboardingStep::Model
             | OnboardingStep::Practice
             | OnboardingStep::Assistance
             | OnboardingStep::Shortcut => true,
@@ -236,9 +240,8 @@ impl OnboardingFlow {
     /// Advance to the next step; after Practice this enters [`SetupGuide`].
     pub fn advance(&mut self, setup_step_count: usize) {
         match self.step {
-            OnboardingStep::Welcome => {
-                self.step = OnboardingStep::Practice;
-            }
+            OnboardingStep::Welcome => self.step = OnboardingStep::Model,
+            OnboardingStep::Model => self.step = OnboardingStep::Practice,
             OnboardingStep::Practice => {
                 self.step = OnboardingStep::Setup;
                 self.guide = SetupGuide::new(false);
@@ -256,9 +259,10 @@ impl OnboardingFlow {
         self.step = OnboardingStep::Assistance;
     }
 
-    /// Skip the current intro step into today's guided setup, or exit guided setup if already there.
+    /// Skipping the download keeps Practice available offline.
     pub fn skip(&mut self) {
         match self.step {
+            OnboardingStep::Model => self.step = OnboardingStep::Practice,
             OnboardingStep::Welcome | OnboardingStep::Practice => {
                 self.step = OnboardingStep::Setup;
                 self.guide = SetupGuide::new(false);
@@ -289,6 +293,10 @@ impl OnboardingFlow {
                 }
             }
             OnboardingStep::Practice => {
+                self.step = OnboardingStep::Model;
+                true
+            }
+            OnboardingStep::Model => {
                 self.step = OnboardingStep::Welcome;
                 true
             }

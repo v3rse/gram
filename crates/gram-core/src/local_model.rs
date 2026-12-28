@@ -1,4 +1,4 @@
-//! The local model shared by Rewrite and optional Local LLM Corrections.
+//! The local model shared by Rewrite and Local AI Corrections.
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LocalModelTier {
@@ -42,9 +42,9 @@ impl LocalModelTier {
     /// Approximate model size, excluding the shared runtime.
     pub fn size_label(self) -> &'static str {
         match self {
-            Self::Fast => "~530 MB",
-            Self::Balanced => "~1.3 GB",
-            Self::Accurate => "~2.7 GB",
+            Self::Fast => "~533 MB",
+            Self::Balanced => "~1.28 GB",
+            Self::Accurate => "~2.74 GB",
         }
     }
 

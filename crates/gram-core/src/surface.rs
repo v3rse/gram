@@ -140,7 +140,13 @@ impl SurfaceState {
                 label.into()
             }
             Self::Review { card, .. } => format!("Review {}/{}", card.index + 1, card.total).into(),
-            Self::Rewrite { .. } => "Rewrite".into(),
+            Self::Rewrite { card, .. } => match &card.kind {
+                crate::CardKind::Offer(offer) => {
+                    format!("Download {} to use Local AI", offer.name).into()
+                }
+                crate::CardKind::Downloading(_) => "Downloading the Local AI model".into(),
+                crate::CardKind::Preview => "Rewrite".into(),
+            },
             Self::Rewritten { .. } => "Rewritten".into(),
             Self::Spelling { .. } => "Spelling suggestion".into(),
             Self::ToFix { count, hotkey, .. } => format!("{count} to fix · {hotkey}").into(),
@@ -150,6 +156,10 @@ impl SurfaceState {
                 Notice::UndoPartlyApplied => "Undo partly applied.".into(),
                 Notice::UndoUnverified => "Undo could not be verified.".into(),
                 Notice::NothingToFix => "Nothing to fix".into(),
+                Notice::DownloadModel => "Download a model in Settings → Advanced".into(),
+                Notice::ModelReady(trigger) => {
+                    format!("Model ready. Run {} again.", trigger.name()).into()
+                }
                 Notice::NoReviewCard => "No room for the Review card".into(),
                 Notice::ReviewKept { skipped, partial } => {
                     if *partial {
@@ -228,6 +238,8 @@ pub enum Notice {
     /// An undo edit was sent, or may have been, and gram did not see the result.
     UndoUnverified,
     NothingToFix,
+    DownloadModel,
+    ModelReady(crate::Trigger),
     /// The field has no room for the Review card, so Review does not start.
     NoReviewCard,
     /// Review ended with every Correction skipped.

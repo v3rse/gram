@@ -36,15 +36,19 @@ fn first_run_walks_welcome_practice_and_wraps_setup_guide() {
 
     let mut flow = OnboardingFlow::new(true, false);
     assert_eq!(flow.step(), OnboardingStep::Welcome);
-    assert_eq!(flow.step_position(), Some((1, 5)));
+    assert_eq!(flow.step_position(), Some((1, 6)));
     assert!(flow.shows_sheet());
     assert!(!flow.can_go_back());
     assert!(flow.can_skip());
     assert!(!flow.back());
 
     flow.advance(report.steps.len());
+    assert_eq!(flow.step(), OnboardingStep::Model);
+    assert_eq!(flow.step_position(), Some((2, 6)));
+    assert!(flow.can_go_back() && flow.can_skip());
+    flow.advance(report.steps.len());
     assert_eq!(flow.step(), OnboardingStep::Practice);
-    assert_eq!(flow.step_position(), Some((2, 5)));
+    assert_eq!(flow.step_position(), Some((3, 6)));
     assert!(flow.can_go_back());
 
     // Continuing after Practice lands in today's SetupGuide at its first step.
@@ -65,7 +69,7 @@ fn first_run_walks_welcome_practice_and_wraps_setup_guide() {
         "keys"
     );
 
-    // Back walks from SetupGuide's later step -> step 0 -> Practice -> Welcome.
+    // Back walks from SetupGuide's later step -> step 0 -> Practice -> Model -> Welcome.
     assert!(flow.back());
     assert_eq!(
         flow.compose(&report, Ok(Vec::new()))
@@ -77,6 +81,8 @@ fn first_run_walks_welcome_practice_and_wraps_setup_guide() {
     assert!(flow.back());
     assert_eq!(flow.step(), OnboardingStep::Practice);
     assert!(flow.back());
+    assert_eq!(flow.step(), OnboardingStep::Model);
+    assert!(flow.back());
     assert_eq!(flow.step(), OnboardingStep::Welcome);
 }
 
@@ -84,13 +90,14 @@ fn first_run_walks_welcome_practice_and_wraps_setup_guide() {
 fn practice_keeps_typed_text_across_back_and_runs_real_fix_and_undo() {
     let mut flow = OnboardingFlow::new(true, false);
     flow.advance(0);
+    flow.skip();
     assert_eq!(flow.step(), OnboardingStep::Practice);
     assert_eq!(flow.practice().text, PRACTICE_TEXT);
 
     let custom = "Keep teh dog runing today please.";
     flow.practice_mut().edit(custom);
     assert!(flow.back());
-    assert_eq!(flow.step(), OnboardingStep::Welcome);
+    assert_eq!(flow.step(), OnboardingStep::Model);
 
     flow.advance(0);
     assert_eq!(flow.step(), OnboardingStep::Practice);
@@ -168,6 +175,8 @@ fn skip_lands_in_guided_setup_and_returning_users_never_reenter_welcome() {
     // Skipping Practice also lands in SetupGuide.
     let mut skipped_practice = OnboardingFlow::new(true, false);
     skipped_practice.advance(report.steps.len());
+    skipped_practice.skip();
+    assert_eq!(skipped_practice.step(), OnboardingStep::Practice);
     skipped_practice.skip();
     assert_eq!(skipped_practice.step(), OnboardingStep::Setup);
     assert!(skipped_practice.compose(&report, Ok(Vec::new())).guided);

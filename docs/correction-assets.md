@@ -143,25 +143,20 @@ Set `GRAM_STAGED_RELEASE` to a staged folder holding `gram`, `lib/` and `data/`
 and run `cargo test -p gram --test correction_assets -- --ignored`. The test
 removes any inherited opt-out. It checks the daemon's temporary log for
 `step=correction_assets result=ok` and checks that no cache appears.
-If a file is missing or corrupt, gram starts with Fast Correction unavailable.
+If a file is missing or corrupt, gram starts without the legacy Proofbird pipeline.
 `gram doctor` checks the same files.
 
 On Linux, open **Settings → Help & Troubleshooting → Correction assets** and
-select **Repair files** to check and repair the installed files. Fast Correction
-checks text on your device. Repair can download missing support files. If you
+select **Repair files** to check and repair the installed files. Repair can download missing support files. If you
 are offline, continue setup and select **Repair files** again when you reconnect.
 If repair fails, **Technical details** shows the reason. If gram cannot restore
 the model or runtime from the local installation, reinstall gram from a release
 bundle.
 
-For the in-window **Welcome → Practice** onboarding flow,
-`gram::correction_assets::fix_practice_text` falls back to built-in Harper
-spelling (`CorrectionPipeline::spelling_only`) when Proofbird grammar weights or
-ONNX Runtime are missing so a clean offline profile can fix and undo the
-practice sentence before setup finishes. `CorrectionPipeline::is_available()`
-stays `false` and the default **Fast** Correction engine on the live desktop
-still requires verified Proofbird weights and ONNX Runtime (configured LLM
-Rewrite **Provider** tiers remain separate).
+Practice and Live spelling share the built-in Harper spelling engine in `gram-spelling`.
+They use `CorrectionPipeline::spelling_only` without Proofbird or a downloaded model.
+Desktop Fix and Review default to [Local AI](rewrite.md#local-provider).
+Choose a model after Welcome or in Settings → Advanced. Repairing Proofbird files leaves the Local AI download separate.
 
 ## Live check
 

@@ -27,7 +27,7 @@ use gram::{
     },
 };
 use gram_core::{
-    Clock, DownloadError, DownloadProgress, LocalModelTier, RewriteError, Rewriter, Tone,
+    Clock, DownloadError, DownloadProgress, LocalModelTier, RewriteError, Rewriter, Tone, Trigger,
     testing::FakeClock,
 };
 use sha2::{Digest, Sha256};
@@ -52,6 +52,8 @@ enum Body {
     Whole(Vec<u8>),
     /// Sends the first `n` bytes of a body of the stated length, then stalls.
     Stall(Vec<u8>, usize),
+    /// Hold the first request open for cancellation, then serve a complete retry.
+    StallOnce(Vec<u8>, Arc<AtomicUsize>),
     Missing,
 }
 
@@ -98,6 +100,15 @@ async fn stub(routes: Vec<(&'static str, Body)>) -> (String, JoinHandle<()>) {
                     Body::Whole(bytes) => {
                         let head = ok_head(bytes.len());
                         let _ = conn.write_all(head.as_bytes()).await;
+                        let _ = conn.write_all(&bytes).await;
+                    }
+                    Body::StallOnce(bytes, attempts) => {
+                        let head = ok_head(bytes.len());
+                        let _ = conn.write_all(head.as_bytes()).await;
+                        if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                            let _ = conn.write_all(&bytes[..bytes.len() / 2]).await;
+                            std::future::pending::<()>().await;
+                        }
                         let _ = conn.write_all(&bytes).await;
                     }
                     Body::Stall(bytes, sent) => {
@@ -922,7 +933,7 @@ async fn the_local_provider_is_the_default_and_offers_the_whole_download() {
     };
     for config in [None, Some(""), Some("[rewrite]\nprovider = \"local\"\n")] {
         let (rewriter, dir) = configured(config);
-        let offer = rewriter.download_offer().expect("an offer");
+        let offer = rewriter.download_offer(Trigger::Rewrite).expect("an offer");
         assert_eq!(offer.name, "Qwen3.5-0.8B");
         assert_eq!(offer.bytes, 532_517_120 + runtime_size);
         assert!(
@@ -941,16 +952,23 @@ async fn nothing_downloads_when_another_provider_is_chosen() {
     ] {
         let (rewriter, dir) = configured(Some(config));
         if cfg!(feature = "local-only") {
-            assert!(rewriter.download_offer().is_some());
+            assert!(rewriter.download_offer(Trigger::Rewrite).is_some());
             rewriter.warm_up().await;
         } else {
-            assert_eq!(rewriter.download_offer(), None);
+            assert_eq!(rewriter.download_offer(Trigger::Rewrite), None);
+            for trigger in [Trigger::Fix, Trigger::Review] {
+                assert!(rewriter.download_offer(trigger).is_some());
+                let (remote, _dir) = configured(Some(&format!(
+                    "{config}[corrections]\nengine = 'provider'\n"
+                )));
+                assert!(remote.download_offer(trigger).is_none());
+            }
             let stale = gram_core::DownloadOffer {
                 name: "Qwen3.5-0.8B".into(),
                 bytes: 532_517_120,
             };
             assert_eq!(
-                rewriter.download(&stale).next().await,
+                rewriter.download(Trigger::Rewrite, &stale).next().await,
                 Some(Err(DownloadError::Cancelled))
             );
         }
@@ -961,7 +979,7 @@ async fn nothing_downloads_when_another_provider_is_chosen() {
 #[tokio::test]
 async fn an_unreadable_config_offers_nothing() {
     let (rewriter, _dir) = configured(Some("[rewrite\n"));
-    assert_eq!(rewriter.download_offer(), None);
+    assert_eq!(rewriter.download_offer(Trigger::Rewrite), None);
     let chunks: Vec<_> = rewriter
         .rewrite("text".into(), Tone::Concise)
         .collect()
@@ -974,7 +992,7 @@ async fn an_invalid_unrelated_key_prevents_choosing_a_remote_provider() {
     let (rewriter, _dir) = configured(Some(
         "[always_on]\npause_ms = 999\n[rewrite]\nprovider = \"openai\"\nmodel = \"gpt\"\n",
     ));
-    assert_eq!(rewriter.download_offer(), None);
+    assert_eq!(rewriter.download_offer(Trigger::Rewrite), None);
     let chunks: Vec<_> = rewriter
         .rewrite("text".into(), Tone::Concise)
         .collect()
@@ -1001,7 +1019,7 @@ async fn shared_snapshot_keeps_last_good_provider_when_an_unrelated_key_is_inval
         Some(WatchUpdate::Update(Update::Changed(_)))
     ));
     shared.set(watcher.current().clone());
-    assert!(rewriter.download_offer().is_some());
+    assert!(rewriter.download_offer(Trigger::Rewrite).is_some());
 
     // Break an unrelated key while trying to switch to OpenAI.
     fs::write(
@@ -1014,7 +1032,7 @@ async fn shared_snapshot_keeps_last_good_provider_when_an_unrelated_key_is_inval
         Some(WatchUpdate::Update(Update::Invalid(_)))
     ));
     // Core kept the last good config, so the provider must still be Local.
-    assert!(rewriter.download_offer().is_some());
+    assert!(rewriter.download_offer(Trigger::Rewrite).is_some());
 
     // Fix the unrelated key: both core and the provider update together.
     fs::write(
@@ -1028,7 +1046,7 @@ async fn shared_snapshot_keeps_last_good_provider_when_an_unrelated_key_is_inval
     ));
     shared.set(watcher.current().clone());
     assert_eq!(
-        rewriter.download_offer().is_some(),
+        rewriter.download_offer(Trigger::Rewrite).is_some(),
         cfg!(feature = "local-only")
     );
     let chunks: Vec<_> = rewriter
@@ -1432,7 +1450,7 @@ async fn a_corrupt_runtime_library_is_removed_and_never_started() {
     assert_eq!(chunks, [Err(RewriteError::Unavailable)]);
     assert!(!root.path().join("runtime").exists());
     assert!(!rewriter.local_status().0);
-    assert!(rewriter.download_offer().is_some());
+    assert!(rewriter.download_offer(Trigger::Rewrite).is_some());
     assert_eq!(launcher.launches.load(Ordering::SeqCst), 0);
     assert!(!log.exists(), "the model was never ready for dispatch");
 }
@@ -1572,6 +1590,95 @@ async fn persistent_download_survives_dropped_subscriber_and_reattaches_while_ca
 }
 
 #[tokio::test]
+async fn onboarding_selection_offers_the_saved_tier_and_retries_a_cancelled_download() {
+    use gram::{config, provider::local::DownloadSnapshot, rewrite_page};
+    use gram_core::testing::FakePlatformAdapter;
+    use gram_shell::{RewriteView, SettingsChange};
+
+    let files = Files::new();
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let (base, _server) = stub(vec![
+        ("/runtime.tar.gz", Body::Whole(files.runtime.clone())),
+        (
+            "/balanced",
+            Body::StallOnce(files.model.clone(), attempts.clone()),
+        ),
+    ])
+    .await;
+    let model_path = files.root.path().join("balanced.gguf");
+    let assets = files.assets(&base).with_model(
+        LocalModelTier::Balanced,
+        model_path.clone(),
+        Asset {
+            url: format!("{base}/balanced"),
+            size: files.model.len() as u64,
+            sha256: sha(&files.model),
+        },
+    );
+    let local = LocalProvider::new(assets, FakeLauncher::new(), SystemClock);
+    let shared = config::SharedConfig::default();
+    let rewriter = ConfiguredRewriter::from_snapshot(shared.clone(), Some(local));
+    let path = files.root.path().join("config.toml");
+    let cache = rewrite_page::KeyCache::default();
+    let apply = |change| {
+        rewrite_page::apply(
+            change,
+            &path,
+            FakePlatformAdapter::default(),
+            &rewriter,
+            &cache,
+        )
+    };
+    let tier = LocalModelTier::Balanced;
+    apply(SettingsChange::LocalModel(tier)).await.unwrap();
+    shared.set(config::load_snapshot(&path).unwrap());
+    for trigger in Trigger::ALL {
+        let offer = rewriter.download_offer(trigger).unwrap();
+        assert_eq!(offer.name, tier.model_name());
+    }
+    assert_eq!(rewriter.local_download_snapshot(), DownloadSnapshot::Idle);
+    assert_eq!(files_under(files.root.path()), std::slice::from_ref(&path));
+    assert_eq!(attempts.load(Ordering::SeqCst), 0);
+    let mut updates = rewriter.subscribe_local_download().unwrap();
+    apply(SettingsChange::DownloadLocalModel(tier))
+        .await
+        .unwrap();
+    let runtime_size = files.runtime.len() as u64;
+    let transferring = updates.wait_for(|state| {
+        matches!(state, DownloadSnapshot::Running(p) if p.done > runtime_size && p.done < p.total)
+    });
+    timeout(LIMIT, transferring).await.unwrap().unwrap();
+    let mut view = RewriteView::default();
+    rewrite_page::update_download(&mut view, &rewriter);
+    assert!(
+        matches!(view.download, gram_shell::LocalDownloadState::Downloading { done, total } if done > 0 && done < total)
+    );
+    apply(SettingsChange::CancelLocalModelDownload)
+        .await
+        .unwrap();
+    assert_eq!(rewriter.local_download_snapshot(), DownloadSnapshot::Idle);
+    assert!(!model_path.exists());
+    apply(SettingsChange::DownloadLocalModel(tier))
+        .await
+        .unwrap();
+    timeout(
+        LIMIT,
+        updates.wait_for(|state| matches!(state, DownloadSnapshot::Done)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    rewrite_page::update_download(&mut view, &rewriter);
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    assert!(view.model_installed);
+    assert_eq!(view.ready_models, [tier]);
+    assert_eq!(fs::read(model_path).unwrap(), files.model);
+    for trigger in Trigger::ALL {
+        assert_eq!(rewriter.download_offer(trigger), None);
+    }
+}
+
+#[tokio::test]
 async fn switching_tiers_verifies_each_model_restarts_the_server_and_shares_the_runtime() {
     use gram::config::SharedConfig;
     use gram_shell::RewriteView;
@@ -1607,7 +1714,7 @@ async fn switching_tiers_verifies_each_model_restarts_the_server_and_shares_the_
         shared.set(next);
         assert_eq!(launcher.stopped.load(Ordering::SeqCst), i);
         assert_eq!(rewriter.local_status(), (false, disk));
-        let offer = rewriter.download_offer().unwrap();
+        let offer = rewriter.download_offer(Trigger::Rewrite).unwrap();
         assert_eq!(offer.name, tier.model_name());
         if i == 0 {
             assert_eq!(
@@ -1629,11 +1736,16 @@ async fn switching_tiers_verifies_each_model_restarts_the_server_and_shares_the_
             .await;
         assert_eq!(chunks, [Err(RewriteError::Unavailable)]);
         assert_eq!(launcher.launches.load(Ordering::SeqCst), i);
-        let progress = timeout(LIMIT, rewriter.download(&offer).collect::<Vec<_>>())
-            .await
-            .unwrap();
+        let progress = timeout(
+            LIMIT,
+            rewriter
+                .download(Trigger::Rewrite, &offer)
+                .collect::<Vec<_>>(),
+        )
+        .await
+        .unwrap();
         assert!(progress.iter().all(Result::is_ok), "{progress:?}");
-        assert!(rewriter.download_offer().is_none());
+        assert!(rewriter.download_offer(Trigger::Rewrite).is_none());
         let (installed, bytes) = rewriter.local_status();
         assert!(installed);
         if i > 0 {
@@ -1671,7 +1783,7 @@ async fn switching_tiers_verifies_each_model_restarts_the_server_and_shares_the_
     assert_eq!(rewriter.local_status(), (false, 0));
     assert_eq!(files_under(files.root.path()), [unrelated]);
     assert_eq!(
-        rewriter.download_offer().unwrap().bytes,
+        rewriter.download_offer(Trigger::Rewrite).unwrap().bytes,
         (files.model.len() + files.runtime.len()) as u64
     );
 }
@@ -1682,12 +1794,12 @@ async fn switching_tiers_cancels_the_old_download_and_rejects_stale_consent() {
     let shared = gram::config::SharedConfig::default();
     let local = LocalProvider::installed_under(dir.path().into(), None, SystemClock);
     let rewriter = ConfiguredRewriter::from_snapshot(shared.clone(), Some(local));
-    let fast = rewriter.download_offer().unwrap();
+    let fast = rewriter.download_offer(Trigger::Rewrite).unwrap();
     let mut next = shared.get();
     next.rewrite.local_model = LocalModelTier::Accurate;
     shared.set(next);
     assert_eq!(
-        rewriter.download(&fast).next().await,
+        rewriter.download(Trigger::Rewrite, &fast).next().await,
         Some(Err(DownloadError::Cancelled))
     );
     assert!(rewriter.start_local_download(LocalModelTier::Fast).is_err());
@@ -1708,7 +1820,10 @@ async fn switching_tiers_cancels_the_old_download_and_rejects_stale_consent() {
     let local = LocalProvider::new(assets, FakeLauncher::new(), SystemClock);
     let shared = gram::config::SharedConfig::default();
     let rewriter = ConfiguredRewriter::from_snapshot(shared.clone(), Some(local));
-    let mut old = rewriter.download(&rewriter.download_offer().unwrap());
+    let mut old = rewriter.download(
+        Trigger::Rewrite,
+        &rewriter.download_offer(Trigger::Rewrite).unwrap(),
+    );
     assert!(old.next().await.unwrap().is_ok());
     let mut next = shared.get();
     next.rewrite.local_model = LocalModelTier::Balanced;

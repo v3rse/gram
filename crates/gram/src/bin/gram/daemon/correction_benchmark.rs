@@ -73,7 +73,12 @@ impl BenchHarness {
 
 async fn setup_harness() -> BenchHarness {
     let engine = env::var("GRAM_BENCH_ENGINE").unwrap_or_else(|_| "fast".to_owned());
-    let snapshot = config::parse_snapshot(&format!("[corrections]\nengine = {engine:?}")).unwrap();
+    // The benchmark still measures Proofbird. User profiles migrate "fast" to Local AI.
+    let mut snapshot =
+        config::parse_snapshot(&format!("[corrections]\nengine = {engine:?}")).unwrap();
+    if engine == "fast" {
+        snapshot.core.correction_engine = CorrectionEngine::Fast;
+    }
     let local_engine = snapshot.core.correction_engine == CorrectionEngine::LocalLlm;
     assert!(
         snapshot.core.correction_engine == CorrectionEngine::Fast || local_engine,

@@ -9,7 +9,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use crate::{
-    PlatformAdapter, SurfaceError, SurfaceFrame,
+    PlatformAdapter, SurfaceError, SurfaceFrame, Trigger,
     platform::{FieldId, PlatformError, ScreenRect, TextSnapshot},
 };
 
@@ -130,19 +130,19 @@ pub type DownloadStream<'a> = BoxStream<'a, Result<DownloadProgress, DownloadErr
 pub trait Rewriter: Send + Sync {
     fn rewrite(&self, text: String, tone: Tone) -> RewriteStream<'_>;
 
-    /// What this Provider needs downloaded before it can rewrite, if anything. Core asks each
-    /// time the user starts a Rewrite and never downloads without the user's Enter.
-    fn download_offer(&self) -> Option<DownloadOffer> {
+    /// Missing local files for this action. Corrections can use Local AI even when
+    /// Rewrite uses a remote Provider. Looking up the offer never starts a download.
+    fn download_offer(&self, _trigger: Trigger) -> Option<DownloadOffer> {
         None
     }
 
     /// Fetch only the files on the offer the user saw.
-    fn download(&self, _offer: &DownloadOffer) -> DownloadStream<'_> {
+    fn download(&self, _trigger: Trigger, _offer: &DownloadOffer) -> DownloadStream<'_> {
         Box::pin(futures::stream::empty())
     }
 
     /// Progress of an in-flight background model download, if one is already running.
-    /// When `Some`, pressing Rewrite attaches directly to the running download
+    /// When `Some`, a local action attaches directly to the running download
     /// instead of asking for download consent again.
     fn download_progress(&self) -> Option<DownloadProgress> {
         None
@@ -388,10 +388,12 @@ impl<'a> RewriteDraft<'a> {
     }
 }
 
-/// The consent card: asks before a download, then shows its progress. It keeps the passage so
-/// the Rewrite the user asked for can run when the download finishes.
+/// Only Rewrite needs the original passage for a preview. A Correction prompt
+/// never retains text or applies a delayed edit after a long download.
 pub(crate) struct DownloadPrompt<'a> {
-    pub input: RewriteInput,
+    pub field: FieldId,
+    pub catches_keys: bool,
+    pub rewrite: Option<RewriteInput>,
     pub rect: ScreenRect,
     pub above: bool,
     pub offer: DownloadOffer,
@@ -405,7 +407,8 @@ pub(crate) struct DownloadPrompt<'a> {
 
 impl<'a> DownloadPrompt<'a> {
     pub fn new(
-        input: RewriteInput,
+        field: FieldId,
+        catches_keys: bool,
         rect: ScreenRect,
         above: bool,
         offer: DownloadOffer,
@@ -416,7 +419,9 @@ impl<'a> DownloadPrompt<'a> {
             total: offer.bytes,
         };
         Self {
-            input,
+            field,
+            catches_keys,
+            rewrite: None,
             rect,
             above,
             offer,
@@ -453,7 +458,10 @@ impl<'a> DownloadPrompt<'a> {
     }
 
     pub fn use_pointer_controls(&mut self) {
-        self.input.catches_keys = false;
+        self.catches_keys = false;
+        if let Some(input) = &mut self.rewrite {
+            input.catches_keys = false;
+        }
         self.await_draw();
     }
 
@@ -482,12 +490,12 @@ impl<'a> DownloadPrompt<'a> {
     pub fn card(&self, tone: Tone) -> RewriteCard {
         let message = if self.is_downloading() {
             let percent = self.progress.done * 100 / self.progress.total.max(1);
-            if self.input.catches_keys {
+            if self.catches_keys {
                 format!("Downloading {}… {percent}%", self.offer.name)
             } else {
                 format!("{}\nDownloading {percent}%", self.offer.name)
             }
-        } else if !self.input.catches_keys {
+        } else if !self.catches_keys {
             format!(
                 "{}\nAbout {} MB",
                 self.offer.name,
@@ -495,7 +503,7 @@ impl<'a> DownloadPrompt<'a> {
             )
         } else {
             format!(
-                "Download {} (about {} MB) to rewrite on this computer?{}",
+                "Download {} (about {} MB) to use Local AI on this computer?{}",
                 self.offer.name,
                 self.offer.bytes.div_ceil(1_000_000),
                 if cfg!(feature = "local-only") {
@@ -528,7 +536,7 @@ impl<'a> DownloadPrompt<'a> {
             pages: 1,
             tone,
             capped: false,
-            catches_keys: self.input.catches_keys,
+            catches_keys: self.catches_keys,
         }
     }
 }

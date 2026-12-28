@@ -1,6 +1,8 @@
 //! The Rewrite Provider, its key, and the local model's files. Settings → Advanced shows them.
 
-use rune::{El, Tx, col, el, row, text};
+use super::onboarding::press_on_enter;
+use gram_core::LocalModelTier;
+use rune::{El, Key, KeyEvent, Tx, col, el, row, text};
 #[cfg(not(feature = "local-only"))]
 use {super::RewriteChoice, rune::Color};
 
@@ -101,7 +103,7 @@ pub(super) fn setup_offer(model: &Model, p: Palette) -> Option<El> {
         let download = |model: &mut Model, _: &mut Tx| model.download_local_model();
         (
             format!(
-                "Rewrite offline with {} (about {} MB). Fix works without this download.",
+                "Use {} (about {} MB) for local AI. Practice works without this download.",
                 offer.name,
                 offer.bytes.div_ceil(1_000_000)
             ),
@@ -132,55 +134,95 @@ pub(super) fn setup_offer(model: &Model, p: Palette) -> Option<El> {
     )
 }
 
-pub(super) fn local_model(model: &Model, p: Palette, title: &str) -> El {
+pub(super) fn model_key(tier: LocalModelTier) -> String {
+    format!("local-model-{}", tier.id())
+}
+
+fn select_tier(model: &mut Model, tier: LocalModelTier) {
+    if model.info.rewrite.local_model != tier {
+        model.list_error = None;
+        model.change(super::SettingsChange::LocalModel(tier));
+    }
+}
+
+pub(super) fn model_picker(model: &Model, p: Palette, title: &str) -> El {
     let view = &model.info.rewrite;
+    // Setup uses one tab stop per radio group. Settings tabs through every control.
+    let setup = model.onboarding.step() == gram_core::OnboardingStep::Model;
     let choices = col()
         .key("model-tiers")
         .role("radiogroup")
         .label(title)
         .gap(6.0)
-        .children(gram_core::LocalModelTier::ALL.map(|tier| {
+        .children(LocalModelTier::ALL.map(|tier| {
             let on = view.local_model == tier;
             let ready = if view.ready_models.contains(&tier) {
                 " · Ready"
             } else {
                 ""
             };
-            super::sections::choice(
-                p,
-                format!("local-model-{}", tier.id()),
-                &format!(
-                    "{} · {} · {}{ready}",
-                    tier.label(),
-                    tier.model_name(),
-                    tier.size_label()
-                ),
-                tier.description(),
-                on,
-                move |model, _| {
-                    if !on {
-                        model.change(super::SettingsChange::LocalModel(tier));
-                    }
-                },
+            let select = move |model: &mut Model, _: &mut Tx| select_tier(model, tier);
+            press_on_enter(
+                super::sections::choice(
+                    p,
+                    model_key(tier),
+                    &format!(
+                        "{} · {} · {}{ready}",
+                        tier.label(),
+                        tier.model_name(),
+                        tier.size_label()
+                    ),
+                    tier.description(),
+                    on,
+                    select,
+                )
+                .tab_index(if on || !setup { 0 } else { -1 }),
+                select,
             )
-        }));
-    let mut section = col()
-        .key("local-model")
-        .gap(8.0)
-        .py(10.0)
-        .child(text(title.to_owned()).font(ITEM_TITLE).color(p.text))
-        .child(choices);
+        }))
+        .on_key(|model: &mut Model, event: &KeyEvent, tx: &mut Tx| {
+            if tx.key_repeat()
+                || event.mods.shift
+                || event.mods.ctrl
+                || event.mods.alt
+                || event.mods.cmd
+            {
+                return false;
+            }
+            let tiers = LocalModelTier::ALL;
+            let offset = match event.key {
+                Key::Left | Key::Up => tiers.len() - 1,
+                Key::Right | Key::Down => 1,
+                _ => return false,
+            };
+            let Some(current) = tiers
+                .iter()
+                .position(|tier| tx.focused() == Some(model_key(*tier).as_str()))
+            else {
+                return false;
+            };
+            let next = tiers[(current + offset) % tiers.len()];
+            select_tier(model, next);
+            tx.focus_when_shown(model_key(next), true);
+            true
+        });
+    let mut section = col().w_full().gap(8.0).child(choices);
     let mut control = row().gap(12.0).items_center().flex_wrap();
     if view.model_installed {
-        control = control.child(text("Ready").key("model-status").font(UI).color(p.text));
+        control = control.child(
+            text("Ready")
+                .role("status")
+                .key("model-status")
+                .font(UI)
+                .color(p.text),
+        );
     } else if let LocalDownloadState::Downloading { done, total } = view.download {
+        let cancel = |model: &mut Model, _: &mut Tx| model.cancel_local_model_download();
         control = control
             .child(download_progress_bar(p, done, total))
-            .child(button(
-                p,
-                "cancel-download".into(),
-                "Cancel",
-                |model: &mut Model, _: &mut Tx| model.cancel_local_model_download(),
+            .child(press_on_enter(
+                button(p, "cancel-download".into(), "Cancel", cancel),
+                cancel,
             ));
         section = section.child(
             text(format_download_progress(view.local_model, done, total))
@@ -211,16 +253,25 @@ pub(super) fn local_model(model: &Model, p: Palette, title: &str) -> El {
             ),
             None => status.to_owned(),
         };
+        let download = |model: &mut Model, _: &mut Tx| model.download_local_model();
         control = control
             .child(text(status).key("model-status").font(UI).color(p.text))
-            .child(primary_button(
-                p,
-                "download-model".into(),
-                action,
-                |model: &mut Model, _: &mut Tx| model.download_local_model(),
+            .child(press_on_enter(
+                primary_button(p, "download-model".into(), action, download),
+                download,
             ));
     }
-    section = section.child(control);
+    section.child(control)
+}
+
+pub(super) fn local_model(model: &Model, p: Palette, title: &str) -> El {
+    let view = &model.info.rewrite;
+    let mut section = col()
+        .key("local-model")
+        .gap(8.0)
+        .py(10.0)
+        .child(text(title.to_owned()).font(ITEM_TITLE).color(p.text))
+        .child(model_picker(model, p, title));
     if view.model_bytes > 0 || view.model_installed {
         section = section.child(
             row()

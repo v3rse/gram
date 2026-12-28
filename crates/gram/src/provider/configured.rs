@@ -7,7 +7,7 @@ use std::{
 use futures::{StreamExt, stream};
 use gram_core::{
     CorrectionEngine, DownloadOffer, DownloadProgress, DownloadStream, LocalModelTier,
-    RewriteError, RewriteStream, Rewriter, Tone,
+    RewriteError, RewriteStream, Rewriter, Tone, Trigger,
     logline::{DiagnosticLog, Flow, ProviderId},
 };
 #[cfg(not(feature = "local-only"))]
@@ -403,7 +403,14 @@ impl ConfiguredRewriter {
         local.select(tier).then_some(local)
     }
 
-    fn local(&self) -> Option<MutexGuard<'_, LocalProvider<SystemClock>>> {
+    fn local(&self, trigger: Trigger) -> Option<MutexGuard<'_, LocalProvider<SystemClock>>> {
+        if trigger != Trigger::Rewrite {
+            match self.snapshot().ok()?.core.correction_engine {
+                CorrectionEngine::LocalLlm => return self.selected_local(),
+                CorrectionEngine::Provider => {}
+                _ => return None,
+            }
+        }
         match self.chosen().ok()? {
             Chosen::Local { tier, .. } => self
                 .selected_local()
@@ -518,19 +525,19 @@ impl Rewriter for ConfiguredRewriter {
     }
 
     /// Only the local Provider downloads anything, and only when the settings choose it.
-    fn download_offer(&self) -> Option<DownloadOffer> {
-        self.local()?.download_offer()
+    fn download_offer(&self, trigger: Trigger) -> Option<DownloadOffer> {
+        self.local(trigger)?.download_offer()
     }
 
-    fn download(&self, offer: &DownloadOffer) -> DownloadStream<'_> {
-        match self.local() {
+    fn download(&self, trigger: Trigger, offer: &DownloadOffer) -> DownloadStream<'_> {
+        match self.local(trigger) {
             Some(local) if local.download_offer().as_ref() == Some(offer) => local.download(),
             _ => stream::iter([Err(gram_core::DownloadError::Cancelled)]).boxed(),
         }
     }
 
     fn download_progress(&self) -> Option<DownloadProgress> {
-        self.local()?.download_progress()
+        self.selected_local()?.download_progress()
     }
 
     fn cancel_download(&self) {

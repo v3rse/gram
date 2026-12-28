@@ -266,14 +266,11 @@ async fn serve(
     }));
     let shared_corrector = corrector.clone();
     let dictionary = corrector.dictionary();
-    let practice_corrector = shared_corrector.clone();
     let practice_dictionary = dictionary.clone();
     let practice_runtime = tokio::runtime::Handle::current();
     shell.on_practice(Arc::new(move |text| {
-        let loaded = practice_corrector.current();
         tokio::task::block_in_place(|| {
             practice_runtime.block_on(gram::correction_assets::fix_practice_text(
-                &loaded,
                 &practice_dictionary,
                 &SystemClock,
                 text,
@@ -499,8 +496,7 @@ async fn serve(
         let _ = list_apps.unbounded_send(());
     }));
     let (quit, quit_requests) = mpsc::unbounded();
-    // The Fix shortcut reaches the Settings window first, and only its Writing practice
-    // field takes it: the correction runs on the local practice callback in the window.
+    // Offer Fix to Settings first so its practice fields can use offline spelling.
     let practice_fixer = shell.practice_fixer();
     let practice: PracticeOffer = Arc::new(move || match practice_fixer.fix() {
         Some(request) => request.answered(),

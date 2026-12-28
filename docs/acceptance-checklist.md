@@ -500,7 +500,7 @@ Run `gram build-info` to identify the build.
 If the command prints `local-only`, run this check in the tester. [Configuration guide](config.md)
 
 1. Note whether `~/.config/gram/secrets` exists. If it exists, record its checksum with `sha256sum`.
-2. Open **Settings → Advanced**. Under **Correction engine**, make sure that Fast and the local model are available.
+2. Open **Settings → Advanced**. Under **Correction engine**, check that only **Local AI** is available. Under **Local model**, check for Fast, Balanced and Accurate.
 3. Make sure that **Advanced** has no controls for external providers or API keys.
 4. In **General**, change **Sounds**. Make sure that the change saves without a keyring prompt. Restore your original choice.
 5. Make sure that an existing `secrets` file has the same checksum. If it was absent, it must still be absent.

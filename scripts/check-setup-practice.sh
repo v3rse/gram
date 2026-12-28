@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run against a built gram with its ONNX Runtime next to it in lib/.
 # Optionally pass the directory holding installed Correction models (gram/corrections) as $2
-# to also exercise the SetupGuide `Try a Fix` (Super+.) step after offline onboarding.
+# to check the returning-user flow with legacy assets installed too.
 # Needs headless labwc (or PS_PARENT_CMD), Hyprland, wtype, gdbus, jq, and Python GI with Atspi.
 set -euo pipefail
 source "$(dirname "$(realpath -- "${BASH_SOURCE[0]}")")/lib/private-session.sh"
@@ -83,6 +83,8 @@ gdbus wait --session --timeout=45 org.gram.Gram || {
 
 if ! python3 - "$gram_pid" <<'PY'
 import json
+import os
+from pathlib import Path
 import subprocess
 import sys
 import time
@@ -168,7 +170,7 @@ def tab_to(name, role_name=None, limit=30):
 
 # 1. Welcome step opens first run without Back or sidebar; focus starts on Continue.
 wait("Welcome to gram", lambda: find("Welcome to gram", "heading"))
-wait("1 of 5", lambda: find("1 of 5"))
+wait("1 of 6", lambda: find("1 of 6"))
 wait(
     "active Settings window",
     lambda: json.loads(subprocess.check_output(["hyprctl", "-j", "activewindow"])).get("pid") == pid,
@@ -189,9 +191,37 @@ for _ in range(3):
 tab_to("Continue", "button")
 subprocess.run(["wtype", "-k", "Return"], check=True)
 
-# 2. Practice receives focus with seeded sentence; Return fixes it offline with no grammar files.
+# Choose a tier without downloading. Skip must keep Practice available offline.
+wait("Choose your model", lambda: find("Choose your model", "heading"))
+wait("2 of 6", lambda: find("2 of 6"))
+wait(
+    "Fast selected",
+    lambda: (n := focused_node()) and n.get_name().startswith("Fast · Qwen3.5-0.8B")
+    and n.get_state_set().contains(Atspi.StateType.CHECKED),
+)
+if shots := os.environ.get("GRAM_CHECK_SHOTS"):
+    time.sleep(0.5)  # Let the sheet transition finish before capture.
+    window = json.loads(subprocess.check_output(["hyprctl", "-j", "activewindow"]))
+    assert window.get("pid") == pid and window.get("class") == "gram"
+    x, y = window["at"]
+    width, height = window["size"]
+    subprocess.run(
+        ["grim", "-g", f"{x},{y} {width}x{height}", str(Path(shots) / "choose-your-model.png")],
+        check=True,
+    )
+subprocess.run(["wtype", "-k", "Down"], check=True)
+wait(
+    "Balanced selected",
+    lambda: (n := focused_node()) and n.get_name().startswith("Balanced · Qwen3.5-2B")
+    and n.get_state_set().contains(Atspi.StateType.CHECKED),
+)
+assert find("Download model", "button") and not find("Cancel", "button")
+tab_to("Skip", "button")
+subprocess.run(["wtype", "-k", "Return"], check=True)
+
+# 3. Practice receives focus with seeded sentence; Return fixes it offline with no grammar files.
 wait("Practice fixing and undoing", lambda: find("Practice fixing and undoing", "heading"))
-wait("2 of 5", lambda: find("2 of 5"))
+wait("3 of 6", lambda: find("3 of 6"))
 field = wait(
     "focused Practice text",
     lambda: (
@@ -235,8 +265,15 @@ wait(
 
 tab_to("Back", "button")
 subprocess.run(["wtype", "-k", "Return"], check=True)
+wait("Model after Back", lambda: find("Choose your model", "heading"))
+wait("Balanced kept", lambda: (n := focused_node()) and n.get_name().startswith("Balanced · Qwen3.5-2B"))
+tab_to("Back", "button")
+subprocess.run(["wtype", "-k", "Return"], check=True)
 wait("Welcome after Back", lambda: find("Welcome to gram", "heading"))
 
+tab_to("Continue", "button")
+subprocess.run(["wtype", "-k", "Return"], check=True)
+wait("Model after Continue", lambda: find("Choose your model", "heading"))
 tab_to("Continue", "button")
 subprocess.run(["wtype", "-k", "Return"], check=True)
 wait("Practice after Continue", lambda: find("Practice fixing and undoing", "heading"))
@@ -311,7 +348,7 @@ wait "$gram_pid" || true
 if [[ -e "$XDG_DATA_HOME/gram/first-run" ]]; then
     ps_fail 'first-run marker remained on disk after onboarding opened.'
 fi
-printf 'ok: offline keyboard onboarding (Welcome, Practice fix/undo/Back/Skip, no grammar files, no network)\n'
+printf 'ok: offline keyboard onboarding (Welcome, model choice, Practice fix/undo/Back/Skip, no grammar files, no network)\n'
 
 # Phase 2: returning user never enters Welcome intro; Help -> Run setup opens it; Super+. works.
 if [[ -n $corrections ]]; then
@@ -325,7 +362,7 @@ gdbus wait --session --timeout=45 org.gram.Gram || {
 }
 "$gram" settings >/dev/null
 
-if ! python3 - "$gram_pid" "${corrections:+1}" "$gram" <<'PY'
+if ! python3 - "$gram_pid" "$gram" <<'PY'
 import json
 import os
 from pathlib import Path
@@ -343,7 +380,6 @@ _keep_a11y = Atspi.EventListener.new(lambda *_args: None)
 _keep_a11y.register("object:state-changed:focused")
 desktop = Atspi.get_desktop(0)
 pid = int(sys.argv[1])
-has_corrections = sys.argv[2] == "1"
 
 
 def walk(node):
@@ -421,7 +457,7 @@ def reopen_settings():
             for client in json.loads(subprocess.check_output(["hyprctl", "-j", "clients"]))
         ),
     )
-    subprocess.run([sys.argv[3], "settings"], check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([sys.argv[2], "settings"], check=True, stdout=subprocess.DEVNULL)
     show_help()
 
 
@@ -438,34 +474,34 @@ for step in ("Welcome", "Accessibility", "Input method", "Keys", "Correction ass
 seed = "Keep teh dog runing today."
 field = wait("the accessible practice field", lambda: find("Practice text"))
 assert Atspi.Text.get_text(field, 0, -1) == seed
-if has_corrections:
-    assert Atspi.Component.grab_focus(field)
-    wait("practice field focus", lambda: field.get_state_set().contains(Atspi.StateType.FOCUSED))
-    assert field.get_state_set().contains(Atspi.StateType.EDITABLE)
-    assert field.get_process_id() == pid
+assert Atspi.Component.grab_focus(field)
+wait("practice field focus", lambda: field.get_state_set().contains(Atspi.StateType.FOCUSED))
+assert field.get_state_set().contains(Atspi.StateType.EDITABLE)
+assert field.get_process_id() == pid
+window = json.loads(subprocess.check_output(["hyprctl", "-j", "activewindow"]))
+assert window.get("pid") == pid and window.get("class") == "gram"
+subprocess.run(
+    ["wtype", "-M", "shift", "-s", "80", "-m", "shift", "-s", "80",
+     "-M", "logo", "-s", "100", "-k", "period", "-s", "100", "-m", "logo"],
+    check=True,
+)
+wait(
+    "Super+. to correct the practice text",
+    lambda: Atspi.Text.get_text(field, 0, -1) == "Keep the dog running today.",
+)
+wait("inline sample result", lambda: find("✓ Sample fixed."))
+assert find("Waiting") is None
+wait("Continue after a successful Fix", lambda: find("Continue", "button"))
+if shots := os.environ.get("GRAM_CHECK_SHOTS"):
+    time.sleep(0.5)  # Let the sheet transition finish before capture.
     window = json.loads(subprocess.check_output(["hyprctl", "-j", "activewindow"]))
     assert window.get("pid") == pid and window.get("class") == "gram"
+    x, y = window["at"]
+    width, height = window["size"]
     subprocess.run(
-        ["wtype", "-M", "shift", "-s", "80", "-m", "shift", "-s", "80",
-         "-M", "logo", "-s", "100", "-k", "period", "-s", "100", "-m", "logo"],
+        ["grim", "-g", f"{x},{y} {width}x{height}", str(Path(shots) / "try-it-fixed.png")],
         check=True,
     )
-    wait(
-        "Super+. to correct the practice text",
-        lambda: Atspi.Text.get_text(field, 0, -1) == "Keep the dog running today.",
-    )
-    wait("inline sample result", lambda: find("✓ Sample fixed."))
-    assert find("Waiting") is None
-    wait("Continue after a successful Fix", lambda: find("Continue", "button"))
-    if shots := os.environ.get("GRAM_CHECK_SHOTS"):
-        window = json.loads(subprocess.check_output(["hyprctl", "-j", "activewindow"]))
-        assert window.get("pid") == pid and window.get("class") == "gram"
-        x, y = window["at"]
-        width, height = window["size"]
-        subprocess.run(
-            ["grim", "-g", f"{x},{y} {width}x{height}", str(Path(shots) / "try-it-fixed.png")],
-            check=True,
-        )
 
 press("Continue")
 wait("assistance", lambda: find("How much help do you want?", "heading"))
@@ -522,11 +558,10 @@ wait("Help status and sidebar restored", lambda: find("Run setup", "button") and
 
 # Leave the returning user's practice box focused. Exit Python so none of
 # its AT-SPI subscriptions keep AccessKit active during the next shortcut.
-if has_corrections:
-    config.write_text("[always_on]\nenabled = false\n")
-    field = wait("Help practice field", lambda: find("Practice text"))
-    assert Atspi.Component.grab_focus(field)
-    wait("Help practice focus", lambda: field.get_state_set().contains(Atspi.StateType.FOCUSED))
+config.write_text("[always_on]\nenabled = false\n")
+field = wait("Help practice field", lambda: find("Practice text"))
+assert Atspi.Component.grab_focus(field)
+wait("Help practice focus", lambda: field.get_state_set().contains(Atspi.StateType.FOCUSED))
 PY
 then
     if [[ -f $scratch/trigger.log ]]; then
@@ -537,28 +572,26 @@ then
 fi
 printf 'ok: Linux resumes assistance after close, Continue saves the choice, and Done returns to Help\n'
 
-if [[ -n $corrections ]]; then
-    # No field probes before the shortcut answers.
-    [[ $(gsettings get org.gnome.desktop.interface toolkit-accessibility) == true ]]
-    for _ in {1..50}; do
-        enabled=$(gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus \
-            --method org.freedesktop.DBus.Properties.Get org.a11y.Status IsEnabled)
-        [[ $enabled == *false* ]] && break
-        sleep 0.1
-    done
-    if [[ $enabled != *false* ]]; then
-        printf 'skipped: the private accessibility service stays active without listeners\n'
-        exit 0
-    fi
-    ps_hyprctl -j activewindow | jq -e --argjson pid "$gram_pid" '.pid == $pid and .class == "gram"' >/dev/null
-    : >"$scratch/trigger.log"
-    wtype -M ctrl -k a -m ctrl 'Teh meeting starts at noon.'
-    wtype -M logo -s 100 -k period -s 100 -m logo
-    for _ in {1..350}; do
-        [[ -s $scratch/trigger.log ]] && break
-        sleep 0.1
-    done
-    [[ $(<"$scratch/trigger.log") == '1 fixed' ]] ||
-        ps_fail "First Fix in Help with idle accessibility returned: $(<"$scratch/trigger.log")"
-    printf 'ok: the first Fix in Help works with idle accessibility\n'
+# No field probes before the shortcut answers.
+[[ $(gsettings get org.gnome.desktop.interface toolkit-accessibility) == true ]]
+for _ in {1..50}; do
+    enabled=$(gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus \
+        --method org.freedesktop.DBus.Properties.Get org.a11y.Status IsEnabled)
+    [[ $enabled == *false* ]] && break
+    sleep 0.1
+done
+if [[ $enabled != *false* ]]; then
+    printf 'skipped: the private accessibility service stays active without listeners\n'
+    exit 0
 fi
+ps_hyprctl -j activewindow | jq -e --argjson pid "$gram_pid" '.pid == $pid and .class == "gram"' >/dev/null
+: >"$scratch/trigger.log"
+wtype -M ctrl -k a -m ctrl 'Teh meeting starts at noon.'
+wtype -M logo -s 100 -k period -s 100 -m logo
+for _ in {1..350}; do
+    [[ -s $scratch/trigger.log ]] && break
+    sleep 0.1
+done
+[[ $(<"$scratch/trigger.log") == '1 fixed' ]] ||
+    ps_fail "First Fix in Help with idle accessibility returned: $(<"$scratch/trigger.log")"
+printf 'ok: the first Fix in Help works with idle accessibility\n'

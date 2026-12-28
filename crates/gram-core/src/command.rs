@@ -77,7 +77,7 @@ pub struct Config {
     pub live_spelling_practice: bool,
     /// Display local spelling suggestions in other apps. Never changes the field.
     pub live_spelling_other_apps: bool,
-    /// Which model tier runs Corrections (`Fast`, `LocalLlm`, or `Provider`).
+    /// Which engine runs Corrections.
     pub correction_engine: CorrectionEngine,
     /// The global shortcuts the user chose; the platform's policy fills in the rest. The
     /// platform binds them. Surfaces name these when it cannot say what is bound.
@@ -504,6 +504,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                 Event::Command(Command::Trigger(Trigger::Fix))
                     if let Some(flow) = &mut active
                         && flow.trigger == Trigger::Fix
+                        && flow.prompt.is_none()
                         && !flow.lingering
                         && !flow.closing
                         && !expired =>
@@ -803,7 +804,9 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                 }
                 // A second Rewrite request must not act on the consent or progress card.
                 Event::Command(Command::Trigger(Trigger::Rewrite))
-                    if active.as_ref().is_some_and(|flow| flow.prompt.is_some()) => {}
+                    if active.as_ref().is_some_and(|flow| {
+                        flow.trigger == Trigger::Rewrite && flow.prompt.is_some()
+                    }) => {}
                 Event::Command(Command::Trigger(trigger)) => {
                     let flow_log = FlowLog::new(log, trigger.into(), &now);
                     flow_log.record(
@@ -897,7 +900,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                     let download = self
                         .rewriter
                         .as_ref()
-                        .map(|rewriter| rewriter.download(&prompt.offer))
+                        .map(|rewriter| rewriter.download(flow.trigger, &prompt.offer))
                         .unwrap_or_else(|| stream::iter([Err(DownloadError::Failed)]).boxed());
                     prompt.start(download);
                     let deadline = self.clock.now() + DOWNLOAD_LEASE;
@@ -1001,6 +1004,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                     if active.as_mut().is_some_and(|flow| {
                         flow.review.is_some()
                             || flow.check.as_mut().and_then(Check::written_fix).is_some()
+                            || flow.prompt.is_some()
                             || flow.trigger == Trigger::Rewrite
                             || flow.undo.is_some()
                             || flow.lingering
@@ -1409,19 +1413,31 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                                 emit(rewrite_state(flow, self.rewrite_tone));
                             }
                         }
-                        // Every file is in place and checked: run the Rewrite that was asked for.
                         None => {
                             let prompt = flow.prompt.take().unwrap();
                             flow.keys = None;
-                            let state = start_draft(
-                                &self.rewriter,
-                                &self.clock,
-                                self.rewrite_tone,
-                                flow,
-                                prompt.input,
-                                prompt.rect,
-                            );
-                            emit(state);
+                            if let Some(input) = prompt.rewrite {
+                                emit(start_draft(
+                                    &self.rewriter,
+                                    &self.clock,
+                                    self.rewrite_tone,
+                                    flow,
+                                    input,
+                                    prompt.rect,
+                                ));
+                            } else {
+                                // A download can outlast the original edit. Ask for a fresh trigger.
+                                let state = notice_state(Notice::ModelReady(flow.trigger));
+                                finish(
+                                    &mut active,
+                                    &self.platform,
+                                    &self.clock,
+                                    state,
+                                    &mut emit,
+                                    &mut self.sounds,
+                                )
+                                .await;
+                            }
                         }
                         Some(Err(DownloadError::Cancelled)) => {
                             // Cancelled explicitly (e.g. from Settings while this toast was
@@ -1438,7 +1454,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                             // the error capsule directly here so attached toasts don't duplicate.
                             let state = SurfaceState::Error {
                                 error: SurfaceError::Download(error),
-                                hotkey: self.platform.bind_label(Trigger::Rewrite).await.ok(),
+                                hotkey: self.platform.bind_label(flow.trigger).await.ok(),
                                 placement: None,
                             };
                             finish(
@@ -1461,6 +1477,50 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                                 flow.field = Some(field.clone());
                             }
                             flow.job = locate_field(&self.platform, field, flow.trigger).boxed();
+                        }
+                        // The normal focus, password and Blocklist guards have passed.
+                        // Ask before reading text when a Correction needs local files.
+                        Ok(JobResult::FieldLocated {
+                            field,
+                            placement,
+                            field_hidden,
+                        }) if flow.trigger != Trigger::Rewrite
+                            && let Some(rewriter) = self.rewriter.as_deref()
+                            && let Some(offer) = rewriter.download_offer(flow.trigger) =>
+                        {
+                            flow.field_hidden = field_hidden;
+                            flow.field = Some(field.clone());
+                            flow.placement = placement.map(SurfacePlacement::for_card);
+                            if let Some(placement) = flow.placement
+                                && let Some(rect) = placement.rewrite_rect()
+                            {
+                                flow.watch = Some(subscribe(self.platform.watch()));
+                                flow.follow = Some(
+                                    follow(&self.platform, &self.clock, field.clone()).boxed(),
+                                );
+                                let catches_keys =
+                                    self.platform.can_catch_keys(&field).await.unwrap_or(false);
+                                let prompt = DownloadPrompt::new(
+                                    field,
+                                    catches_keys,
+                                    rect,
+                                    placement.card_slot.above,
+                                    offer,
+                                    self.clock.now() + PREVIEW_LEASE,
+                                );
+                                offer_download(flow, prompt, rewriter, &self.platform, &self.clock);
+                                emit(rewrite_state(flow, self.rewrite_tone));
+                            } else {
+                                finish(
+                                    &mut active,
+                                    &self.platform,
+                                    &self.clock,
+                                    notice_state(Notice::DownloadModel),
+                                    &mut emit,
+                                    &mut self.sounds,
+                                )
+                                .await;
+                            }
                         }
                         Ok(JobResult::FieldLocated {
                             field,
@@ -1548,11 +1608,21 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                                 flow.job =
                                     prepare_rewrite(&self.platform, field, rect, flow.log).boxed();
                             } else {
+                                let notice = if self
+                                    .rewriter
+                                    .as_ref()
+                                    .and_then(|rewriter| rewriter.download_offer(flow.trigger))
+                                    .is_some()
+                                {
+                                    Notice::DownloadModel
+                                } else {
+                                    Notice::NoRewritePreview
+                                };
                                 finish(
                                     &mut active,
                                     &self.platform,
                                     &self.clock,
-                                    notice_state(Notice::NoRewritePreview),
+                                    notice_state(notice),
                                     &mut emit,
                                     &mut self.sounds,
                                 )
@@ -1593,52 +1663,23 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                             flow.job = read_passage(&self.platform, field, None, flow.log).boxed();
                         }
                         Ok(JobResult::RewriteReady { input, rect }) => {
-                            let offer = self
-                                .rewriter
-                                .as_ref()
-                                .and_then(|rewriter| rewriter.download_offer());
-                            if let Some(offer) = offer {
+                            if let Some(rewriter) = self.rewriter.as_deref()
+                                && let Some(offer) = rewriter.download_offer(flow.trigger)
+                            {
                                 let above = flow
                                     .placement
                                     .is_some_and(|placement| placement.card_slot.above);
-                                let in_progress = self
-                                    .rewriter
-                                    .as_ref()
-                                    .and_then(|rewriter| rewriter.download_progress());
-                                if let Some(progress) = in_progress {
-                                    // A download is already running in the background (started from
-                                    // Settings or from an earlier Rewrite toast before focus
-                                    // changed): re-attach directly to live progress.
-                                    let deadline = self.clock.now() + DOWNLOAD_LEASE;
-                                    let mut prompt =
-                                        DownloadPrompt::new(input, rect, above, offer, deadline);
-                                    let download = self
-                                        .rewriter
-                                        .as_ref()
-                                        .map(|rewriter| rewriter.download(&prompt.offer))
-                                        .unwrap_or_else(|| {
-                                            stream::iter([Err(DownloadError::Failed)]).boxed()
-                                        });
-                                    prompt.start(download);
-                                    prompt.record(progress);
-                                    flow.keys = prompt_keys(
-                                        &self.platform,
-                                        &prompt,
-                                        deadline,
-                                        flow.keys.take(),
-                                    );
-                                    flow.job = lease_timer(&self.clock, deadline).boxed();
-                                    flow.prompt = Some(prompt);
-                                    emit(rewrite_state(flow, self.rewrite_tone));
-                                } else {
-                                    // Nothing downloads until the user answers this offer.
-                                    let deadline = self.clock.now() + PREVIEW_LEASE;
-                                    flow.prompt = Some(DownloadPrompt::new(
-                                        input, rect, above, offer, deadline,
-                                    ));
-                                    flow.job = dismiss_at(&self.clock, deadline).boxed();
-                                    emit(rewrite_state(flow, self.rewrite_tone));
-                                }
+                                let mut prompt = DownloadPrompt::new(
+                                    input.field.clone(),
+                                    input.catches_keys,
+                                    rect,
+                                    above,
+                                    offer,
+                                    self.clock.now() + PREVIEW_LEASE,
+                                );
+                                prompt.rewrite = Some(input);
+                                offer_download(flow, prompt, rewriter, &self.platform, &self.clock);
+                                emit(rewrite_state(flow, self.rewrite_tone));
                             } else {
                                 let state = start_draft(
                                     &self.rewriter,
@@ -1995,7 +2036,7 @@ impl Flow<'_> {
         let prompt = self.prompt.as_ref()?;
         (matches!(action, RewriteAction::Download | RewriteAction::Dismiss)
             && prompt.matches_drawn_card(frame, now))
-        .then_some(&prompt.input.field)
+        .then_some(&prompt.field)
     }
 }
 
@@ -2274,7 +2315,7 @@ async fn handle_keys_ended<'a>(
             emit(SurfaceState::Idle);
             return;
         }
-        if prompt.input.catches_keys {
+        if prompt.catches_keys {
             let deadline = if downloading {
                 clock.now() + DOWNLOAD_LEASE
             } else {
@@ -2939,6 +2980,27 @@ async fn end_review<'a>(
     sounds.play(Sound::Done);
 }
 
+/// Attach to a download the user already started. Otherwise wait for consent
+/// on this exact card before fetching any files.
+fn offer_download<'a>(
+    flow: &mut Flow<'a>,
+    mut prompt: DownloadPrompt<'a>,
+    rewriter: &'a dyn Rewriter,
+    platform: &'a impl PlatformAdapter,
+    clock: &'a impl Clock,
+) {
+    if let Some(progress) = rewriter.download_progress() {
+        let deadline = clock.now() + DOWNLOAD_LEASE;
+        prompt.start(rewriter.download(flow.trigger, &prompt.offer));
+        prompt.record(progress);
+        flow.keys = prompt_keys(platform, &prompt, deadline, flow.keys.take());
+        flow.job = lease_timer(clock, deadline).boxed();
+    } else {
+        flow.job = dismiss_at(clock, prompt.deadline).boxed();
+    }
+    flow.prompt = Some(prompt);
+}
+
 fn rewrite_state(flow: &Flow<'_>, tone: Tone) -> SurfaceState {
     let card = match (&flow.rewrite, &flow.prompt) {
         (Some(draft), _) => draft.card(tone),
@@ -2982,10 +3044,10 @@ fn prompt_keys<'a>(
     deadline: Instant,
     previous: Option<BoxStream<'a, CaughtKey>>,
 ) -> Option<BoxStream<'a, CaughtKey>> {
-    if !prompt.input.catches_keys {
+    if !prompt.catches_keys {
         return None;
     }
-    let field = prompt.input.field.clone();
+    let field = prompt.field.clone();
     let keys = prompt.keys();
     Some(subscribe(async move {
         // Keep the old lease until the adapter replaces it so Esc stays caught.

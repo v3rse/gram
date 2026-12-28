@@ -504,7 +504,7 @@ const PRACTICE_FIX_STALE: Duration = Duration::from_secs(1);
 enum FixTarget {
     Desktop,
     Settings,
-    Practice,
+    Practice(&'static str),
     Writing,
 }
 
@@ -958,9 +958,15 @@ impl Model {
     fn fix_target(&self) -> FixTarget {
         if !self.window_focused {
             FixTarget::Desktop
-        } else if self.guided_accessibility_setup && self.practice.focused && self.shows_practice()
+        } else if self.practice.focused && self.shows_practice() {
+            FixTarget::Practice("practice-field")
+        } else if self.practice.focused
+            && self.page == Page::Help
+            && !self.in_onboarding()
+            && !search::active(self)
+            && !self.guided_accessibility_setup
         {
-            FixTarget::Practice
+            FixTarget::Practice(gram_core::SETUP_SHORTCUT_PRACTICE_FIELD)
         } else if self.page == Page::Writing
             && self.writing_practice.input.focused
             && !search::active(self)
@@ -1036,6 +1042,10 @@ impl Model {
     }
 
     pub(crate) fn fix_practice(&mut self, tx: &mut Tx) {
+        self.fix_practice_field(tx, "practice-field");
+    }
+
+    fn fix_practice_field(&mut self, tx: &mut Tx, field: &'static str) {
         if self.reduced_motion {
             tx.instant();
         }
@@ -1043,7 +1053,7 @@ impl Model {
         if let PracticePhase::Fixed { undo, .. } = &self.onboarding.practice().phase
             && undo.applies_to(&self.onboarding.practice().text)
         {
-            tx.focus("practice-field", false);
+            tx.focus(field, false);
             return;
         }
         let passage = self.onboarding.practice().text.clone();
@@ -1056,7 +1066,7 @@ impl Model {
         self.onboarding.practice_mut().apply_fix(outcome);
         self.practice
             .replace_text(self.onboarding.practice().text.clone());
-        tx.focus("practice-field", false);
+        tx.focus(field, false);
     }
 
     pub(crate) fn undo_practice(&mut self, tx: &mut Tx) {
@@ -1110,6 +1120,9 @@ impl Model {
         self.onboarding.advance(step_count);
         match self.onboarding.step() {
             OnboardingStep::Welcome => {}
+            OnboardingStep::Model => {
+                tx.focus_when_shown(rewrite::model_key(self.info.rewrite.local_model), true)
+            }
             OnboardingStep::Practice => {
                 self.practice
                     .replace_text(self.onboarding.practice().text.clone());
@@ -1132,6 +1145,9 @@ impl Model {
         if self.onboarding.back() {
             match self.onboarding.step() {
                 OnboardingStep::Welcome => tx.focus_when_shown("onboarding-continue", false),
+                OnboardingStep::Model => {
+                    tx.focus_when_shown(rewrite::model_key(self.info.rewrite.local_model), true)
+                }
                 OnboardingStep::Practice => {
                     self.practice
                         .replace_text(self.onboarding.practice().text.clone());
@@ -1160,6 +1176,10 @@ impl Model {
     }
 
     pub(crate) fn onboarding_skip(&mut self, tx: &mut Tx) {
+        if self.onboarding.step() == OnboardingStep::Model {
+            self.onboarding_advance(tx);
+            return;
+        }
         if self.reduced_motion {
             tx.instant();
         }
@@ -1476,12 +1496,12 @@ fn answer_practice_fix(
         super::PracticeFixAnswer::Drop
     } else {
         match request.target {
-            FixTarget::Practice if tx.focused() == Some("practice-field") => {
-                model.fix_practice(tx);
+            FixTarget::Practice(field) if tx.focused() == Some(field) => {
+                model.fix_practice_field(tx, field);
                 let (ok, label) = practice_result(&model.onboarding.practice().phase);
                 super::PracticeFixAnswer::Taken(ok, label)
             }
-            FixTarget::Practice => super::PracticeFixAnswer::Drop,
+            FixTarget::Practice(_) => super::PracticeFixAnswer::Drop,
             FixTarget::Writing => match model.shortcut_fix_writing_practice(tx) {
                 Some((ok, label)) => super::PracticeFixAnswer::Taken(ok, label),
                 None => super::PracticeFixAnswer::Drop,
@@ -2730,12 +2750,11 @@ pub(super) mod tests {
 
     #[cfg(feature = "local-only")]
     #[test]
-    fn tester_settings_offer_only_fast_and_the_local_model() {
+    fn tester_settings_offer_only_local_ai() {
         let mut info = model(None);
         info.page = Page::Advanced;
         let mut rt = runtime(info);
         for key in [
-            "correction-engine-fast",
             "correction-engine-local_llm",
             "download-model",
             "idle-current",
@@ -2743,6 +2762,7 @@ pub(super) mod tests {
             assert!(rt.find(key).is_some(), "{key}");
         }
         for key in [
+            "correction-engine-fast",
             "correction-engine-provider",
             "providers",
             "provider-openai",
@@ -2776,9 +2796,9 @@ pub(super) mod tests {
         let mut rt = runtime(info);
         let labels = page_text(&rt);
         for line in [
-            "Fast · Qwen3.5-0.8B · ~530 MB · Ready",
-            "Balanced · Qwen3.5-2B · ~1.3 GB · Ready",
-            "Accurate · Qwen3.5-4B · ~2.7 GB",
+            "Fast · Qwen3.5-0.8B · ~533 MB · Ready",
+            "Balanced · Qwen3.5-2B · ~1.28 GB · Ready",
+            "Accurate · Qwen3.5-4B · ~2.74 GB",
             "Models and runtime · 1900.0 MB on disk",
         ] {
             assert!(labels.contains(line), "missing {line}");
@@ -2786,7 +2806,7 @@ pub(super) mod tests {
         click(&mut rt, "local-model-accurate");
         assert_eq!(
             rt.state.info.config.correction_engine,
-            CorrectionEngine::Fast
+            CorrectionEngine::LocalLlm
         );
         assert!(page_text(&rt).contains("Not downloaded"));
         assert!(rt.find("delete-model").is_some());
@@ -3655,7 +3675,7 @@ pub(super) mod tests {
         });
         rt.frame(1.0 / 60.0);
         let visible = page_text(&rt);
-        assert!(visible.contains("Fast Correction checks text on your device."));
+        assert!(visible.contains("Repair can download missing support files."));
         assert!(visible.contains("Practice works offline."));
         assert!(visible.contains("try again when you reconnect"));
         assert!(visible.contains("curl exited with exit status: 6"));
@@ -3679,7 +3699,9 @@ pub(super) mod tests {
             model.info.setup.steps[0].state = StepState::Ready { warning: None };
         });
         rt.frame(1.0 / 60.0);
-        assert!(page_text(&rt).contains("installed and ready"));
+        assert!(
+            page_text(&rt).contains("Proofbird files are ready. Local AI uses a separate model.")
+        );
         assert!(rt.find("fix-correction-assets").is_none());
         assert!(rt.find("continue-correction-assets").is_some());
     }
@@ -4436,7 +4458,9 @@ pub(super) mod tests {
         let mut rt = runtime(info);
 
         click(&mut rt, "nav-advanced");
-        assert!(page_text(&rt).contains("Built-in offline grammar and spelling"));
+        assert!(rt.find("correction-engine-fast").is_none());
+        assert!(page_text(&rt).contains("Local AI"));
+        assert!(page_text(&rt).contains("Bring your own AI"));
 
         click(&mut rt, "correction-engine-local_llm");
         assert_eq!(
@@ -4504,8 +4528,18 @@ pub(super) mod tests {
             (text.contains(CORRECTIONS), text.contains(REWRITE))
         };
         for (engine, provider, corrections, rewrite) in [
-            (CorrectionEngine::Fast, RewriteChoice::Local, false, false),
-            (CorrectionEngine::Fast, RewriteChoice::OpenAi, false, true),
+            (
+                CorrectionEngine::LocalLlm,
+                RewriteChoice::Local,
+                false,
+                false,
+            ),
+            (
+                CorrectionEngine::LocalLlm,
+                RewriteChoice::OpenAi,
+                false,
+                true,
+            ),
             (
                 CorrectionEngine::Provider,
                 RewriteChoice::Local,
@@ -4782,6 +4816,7 @@ pub(super) mod tests {
         state.onboarding = OnboardingFlow::new(true, false);
         let mut rt = shortcut_runtime(state);
         click(&mut rt, "onboarding-continue");
+        click(&mut rt, "onboarding-skip");
         assert_eq!(focused(&rt).key.as_deref(), Some("practice-field"));
         assert!(page_text(&rt).contains("Ctrl+Shift+F8"));
         let pending = queue_practice_fix().unwrap();
@@ -4959,6 +4994,78 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn onboarding_model_selection_is_keyboard_accessible_and_download_is_explicit() {
+        let mut state = model(None);
+        state.page = Page::Help;
+        state.onboarding = OnboardingFlow::new(true, false);
+        state.info.rewrite.ready_models = vec![LocalModelTier::Accurate];
+        let (state, saved) = recording(state);
+        let mut rt = runtime(state);
+        click(&mut rt, "onboarding-continue");
+        let text = page_text(&rt);
+        for label in [
+            "Choose your model",
+            "2 of 6",
+            "Fast · Qwen3.5-0.8B · ~533 MB",
+            "Balanced · Qwen3.5-2B · ~1.28 GB",
+            "Accurate · Qwen3.5-4B · ~2.74 GB · Ready",
+        ] {
+            assert!(text.contains(label), "{label}");
+        }
+        assert_eq!(
+            text.contains("use your own AI"),
+            !cfg!(feature = "local-only")
+        );
+        assert_eq!(focused(&rt).key.as_deref(), Some("local-model-fast"));
+        tap(&mut rt, Key::Down);
+        assert_eq!(focused(&rt).key.as_deref(), Some("local-model-balanced"));
+        tap(&mut rt, Key::Enter);
+        assert_eq!(
+            saved.lock().unwrap().as_slice(),
+            &[SettingsChange::LocalModel(LocalModelTier::Balanced)]
+        );
+        tap(&mut rt, Key::Tab);
+        assert_eq!(focused(&rt).key.as_deref(), Some("download-model"));
+        tap(&mut rt, Key::Enter);
+        rt.update(|model, _| {
+            model.info.rewrite.download = LocalDownloadState::Downloading {
+                done: 15,
+                total: 60,
+            }
+        });
+        rt.frame(0.0);
+        assert!(page_text(&rt).contains("25%"));
+        click(&mut rt, "cancel-download");
+        assert!(rt.find("download-model").is_some());
+        click(&mut rt, "download-model");
+        rt.update(|model, _| {
+            model.info.rewrite.download =
+                LocalDownloadState::Failed("Check your connection.".into())
+        });
+        rt.frame(0.0);
+        assert!(page_text(&rt).contains("Retry download"));
+        click(&mut rt, "download-model");
+        click(&mut rt, "cancel-download");
+        click(&mut rt, "local-model-accurate");
+        assert!(rt.find("download-model").is_none());
+        assert!(rt.find("delete-model").is_none());
+        click(&mut rt, "onboarding-continue");
+        assert_eq!(rt.state.onboarding.step(), OnboardingStep::Practice);
+        assert_eq!(
+            saved.lock().unwrap().as_slice(),
+            &[
+                SettingsChange::LocalModel(LocalModelTier::Balanced),
+                SettingsChange::DownloadLocalModel(LocalModelTier::Balanced),
+                SettingsChange::CancelLocalModelDownload,
+                SettingsChange::DownloadLocalModel(LocalModelTier::Balanced),
+                SettingsChange::DownloadLocalModel(LocalModelTier::Balanced),
+                SettingsChange::CancelLocalModelDownload,
+                SettingsChange::LocalModel(LocalModelTier::Accurate),
+            ]
+        );
+    }
+
+    #[test]
     fn first_run_welcome_and_practice_fix_undo_and_keep_text_and_focus_across_back() {
         let _lock = settings_lock();
         publish(first_run_info_with_steps());
@@ -4999,6 +5106,8 @@ pub(super) mod tests {
 
         let skip_welcome = element_rect(&rt, "onboarding-skip");
         let continue_welcome = element_rect(&rt, "onboarding-continue");
+        click(&mut rt, "onboarding-continue");
+        assert_eq!(rt.state.onboarding.step(), OnboardingStep::Model);
 
         click(&mut rt, "onboarding-continue");
         assert_eq!(rt.state.onboarding.step(), OnboardingStep::Practice);
@@ -5037,9 +5146,9 @@ pub(super) mod tests {
         assert!(rt.find("practice-undo").is_some());
         assert!(page_text(&rt).contains("2 fixed"));
 
-        // Navigating Back to Welcome and forward again keeps the user's text, phase, and focus.
+        // Navigating Back to Model and forward again keeps the user's text, phase, and focus.
         click(&mut rt, "onboarding-back");
-        assert_eq!(rt.state.onboarding.step(), OnboardingStep::Welcome);
+        assert_eq!(rt.state.onboarding.step(), OnboardingStep::Model);
         click(&mut rt, "onboarding-continue");
         assert_eq!(rt.state.onboarding.step(), OnboardingStep::Practice);
         assert_eq!(
@@ -5130,6 +5239,15 @@ pub(super) mod tests {
         }
         assert_eq!(focused(&rt).key.as_deref(), Some("onboarding-continue"));
         tap(&mut rt, Key::Text(" ".into()));
+        assert_eq!(rt.state.onboarding.step(), OnboardingStep::Model);
+        for _ in 0..5 {
+            tap(&mut rt, Key::Tab);
+            if focused(&rt).key.as_deref() == Some("onboarding-skip") {
+                break;
+            }
+        }
+        assert_eq!(focused(&rt).key.as_deref(), Some("onboarding-skip"));
+        tap(&mut rt, Key::Enter);
         assert_eq!(rt.state.onboarding.step(), OnboardingStep::Practice);
         assert_eq!(focused(&rt).key.as_deref(), Some("practice-field"));
         assert!(rt.find("sidebar").is_none());
@@ -5220,6 +5338,15 @@ pub(super) mod tests {
         }
         assert_eq!(focused(&rt).key.as_deref(), Some("onboarding-back"));
         tap(&mut rt, Key::Text(" ".into()));
+        assert_eq!(rt.state.onboarding.step(), OnboardingStep::Model);
+        for _ in 0..5 {
+            tap(&mut rt, Key::Tab);
+            if focused(&rt).key.as_deref() == Some("onboarding-back") {
+                break;
+            }
+        }
+        assert_eq!(focused(&rt).key.as_deref(), Some("onboarding-back"));
+        tap(&mut rt, Key::Enter);
         assert_eq!(rt.state.onboarding.step(), OnboardingStep::Welcome);
         assert_eq!(focused(&rt).key.as_deref(), Some("onboarding-continue"));
         assert!(rt.find("sidebar").is_none());
@@ -5279,6 +5406,7 @@ pub(super) mod tests {
         click(&mut rt, "nav-help");
         click(&mut rt, "run-setup-again");
         click(&mut rt, "onboarding-continue");
+        click(&mut rt, "onboarding-skip");
         rt.ime(Ime::Commit("!".into()));
         rt.frame(0.0);
         tap(&mut rt, Key::Enter);
@@ -5340,7 +5468,7 @@ pub(super) mod tests {
 
         info.setup.steps = vec![missing()];
         show(&mut rt, &info);
-        for steps_before_skip in 0..=4 {
+        for steps_before_skip in [0, 2, 3, 4, 5] {
             click(&mut rt, "run-setup-again");
             assert!(page_text(&rt).contains("Welcome to gram"));
             for _ in 0..steps_before_skip {
@@ -5367,8 +5495,9 @@ pub(super) mod tests {
             model.page = Page::Help;
             model.guided_accessibility_setup = macos;
             model.onboarding = OnboardingFlow::new(true, false);
-            model.onboarding.advance(0);
-            model.onboarding.advance(0);
+            for _ in 0..3 {
+                model.onboarding.advance(0);
+            }
             if !macos {
                 model.info.setup = first_run_info_with_steps().setup;
                 model.info.setup.focus_index = 1;
@@ -5430,7 +5559,7 @@ pub(super) mod tests {
             assert_eq!(rt.state.onboarding.step(), OnboardingStep::Shortcut);
             assert!(rt.find("sidebar").is_none());
             assert_eq!(focused(&rt).key.as_deref(), Some("onboarding-continue"));
-            assert!(page_text(&rt).contains("5 of 5"));
+            assert!(page_text(&rt).contains("6 of 6"));
             assert!(page_text(&rt).contains("Assistance: Quiet hints"));
             assert!(rt.state.info.config.always_on);
             assert!(actions.lock().unwrap().is_empty());
@@ -5641,8 +5770,9 @@ pub(super) mod tests {
             model.info.config.correction_engine = CorrectionEngine::Provider;
             model.info.rewrite.provider = RewriteChoice::OpenAi;
             model.onboarding = OnboardingFlow::new(true, false);
-            model.onboarding.advance(0);
-            model.onboarding.advance(0);
+            for _ in 0..3 {
+                model.onboarding.advance(0);
+            }
             model.on_change = Some({
                 let writes = Arc::clone(&writes);
                 Arc::new(move |change| {
@@ -5693,8 +5823,7 @@ pub(super) mod tests {
                     model.guided_accessibility_setup = true;
                     model.reduced_motion = true;
                     model.onboarding = OnboardingFlow::new(true, false);
-                    model.onboarding.advance(0);
-                    model.onboarding.advance(0);
+                    for _ in 0..3 { model.onboarding.advance(0); }
                     model.info.setup.steps = vec![step("mac-accessibility", "Accessibility", state)];
                     let mut rt = Runtime::new(model, view, MIN_SIZE, Env::new(dark, 1.0));
                     rt.set_system_increased_contrast(high_contrast);
@@ -5752,11 +5881,25 @@ pub(super) mod tests {
                 );
             }
 
-            // Transition to Practice settles in a single frame under reduced motion.
+            // Transition through Model to Practice settles in a single frame under reduced motion.
             let (cx, cy) = rt.find("onboarding-continue").unwrap();
             rt.pointer_down(cx, cy);
             rt.pointer_up(cx, cy);
             rt.frame(0.0);
+            assert_eq!(rt.state.onboarding.step(), OnboardingStep::Model);
+            for key in [
+                "local-model-fast",
+                "local-model-accurate",
+                "download-model",
+                "onboarding-continue",
+            ] {
+                let [x, y, w, h] = element_rect(&rt, key);
+                assert!(
+                    x >= 0.0 && y >= 0.0 && x + w <= MIN_SIZE.0 && y + h <= MIN_SIZE.1,
+                    "{key}: {x} {y} {w} {h}"
+                );
+            }
+            click(&mut rt, "onboarding-continue");
             assert_eq!(rt.state.onboarding.step(), OnboardingStep::Practice);
 
             tap(&mut rt, Key::Enter);

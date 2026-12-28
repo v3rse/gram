@@ -743,6 +743,35 @@ fn a_settings_save_and_a_toggle_do_not_overwrite_each_other() {
     assert_eq!((config.sounds, config.pause), (on, Pause::Ms1200));
 }
 
+#[test]
+fn legacy_fast_and_new_profiles_use_local_ai_without_changing_the_model_tier() {
+    use gram_core::{CorrectionEngine, LocalModelTier};
+
+    assert_eq!(CorrectionEngine::default(), CorrectionEngine::LocalLlm);
+    assert_eq!(
+        config::parse("").unwrap().correction_engine,
+        CorrectionEngine::LocalLlm
+    );
+    let path = dir("legacy-engine").join("config.toml");
+    fs::write(
+        &path,
+        "[corrections]\nengine = 'fast'\n[rewrite]\nlocal_model = 'balanced' # keep\n",
+    )
+    .unwrap();
+    let migrated = config::load_snapshot(&path).unwrap();
+    assert_eq!(migrated.core.correction_engine, CorrectionEngine::LocalLlm);
+    assert_eq!(migrated.rewrite.local_model, LocalModelTier::Balanced);
+    config::save(
+        &path,
+        SettingsChange::CorrectionEngine(migrated.core.correction_engine),
+    )
+    .unwrap();
+    let saved = fs::read_to_string(&path).unwrap();
+    assert!(saved.contains("engine = \"local_llm\""), "{saved}");
+    assert!(saved.contains("local_model = 'balanced' # keep"));
+    assert_eq!(config::load_snapshot(&path).unwrap(), migrated);
+}
+
 #[cfg(not(feature = "local-only"))]
 #[test]
 fn correction_engine_is_parsed_validated_and_saved() {
@@ -750,7 +779,7 @@ fn correction_engine_is_parsed_validated_and_saved() {
 
     assert_eq!(
         config::parse("").unwrap().correction_engine,
-        CorrectionEngine::Fast
+        CorrectionEngine::LocalLlm
     );
     assert_eq!(
         config::parse("[corrections]\nengine = \"local_llm\"\n")
@@ -1161,7 +1190,7 @@ fn local_model_defaults_to_fast_and_round_trips_independently_of_the_provider() 
         assert_eq!(snapshot.rewrite.local_model, tier);
         assert_eq!(
             snapshot.core.correction_engine,
-            gram_core::CorrectionEngine::Fast
+            gram_core::CorrectionEngine::LocalLlm
         );
     }
 }

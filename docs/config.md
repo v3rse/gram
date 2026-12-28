@@ -1,7 +1,7 @@
 # config.toml
 
 In the v0.2.0 tester, `[corrections] engine = "provider"` runs as `local_llm`.
-Fast remains the default. The tester ignores `[rewrite]` keys `provider`, `endpoint` and `model`, even for servers on localhost. It uses `local_model` and `idle_minutes`.
+Local AI (`local_llm`) is the default. Older profiles with `engine = "fast"` also load as `local_llm`. The tester ignores `[rewrite]` keys `provider`, `endpoint` and `model`, even for servers on localhost. It uses `local_model` and `idle_minutes`.
 Startup and reload leave the file alone.
 Settings edits change only the requested preference. For example, changing Sounds preserves the saved engine, model and endpoint.
 The provider controls and key settings below apply only to development builds with `--no-default-features`.
@@ -50,7 +50,7 @@ sounds = true
 update_check = true   # daily check; a new version installs only when you click Install
 
 [corrections]        # Settings → Advanced (Correction engine)
-engine = "fast"      # "fast" (built-in offline tagger + spelling), "local_llm" (selected local model), or "provider" (the Rewrite provider below)
+engine = "local_llm" # Local AI by default, or "provider" for Bring your own AI in development builds
 
 [always_on]          # Settings → Writing (How much help, Pause before checking)
 enabled = false
@@ -79,9 +79,9 @@ The macOS defaults include 1Password 7 and 8, Apple Passwords, Keychain Access, 
 
 ## Correction and Rewrite settings
 
-Local LLM checks [one sentence at a time](rewrite.md#the-local-llm-checks-one-sentence-at-a-time), so its first Correction comes sooner. Rewrite provider sends the whole text in one request. The Local LLM and Rewrite provider tiers cap Correction output on providers that accept a request limit. When a provider rate-limits Fix or Review, gram shows **"Correction rate-limited"**. After a rate-limited Always-on check, gram skips checks for 30 seconds for the source that returned the rate limit (the Correction engine, or its Rewrite provider, model and endpoint) and resumes on a later typing pause. See [Correction requests](rewrite.md#correction-requests).
+Local AI checks [one sentence at a time](rewrite.md#the-local-llm-checks-one-sentence-at-a-time), so its first Correction comes sooner. Rewrite provider sends the whole text in one request. The Local LLM and Rewrite provider tiers cap Correction output on providers that accept a request limit. When a provider rate-limits Fix or Review, gram shows **"Correction rate-limited"**. After a rate-limited Always-on check, gram skips checks for 30 seconds for the source that returned the rate limit (the Correction engine, or its Rewrite provider, model and endpoint) and resumes on a later typing pause. See [Correction requests](rewrite.md#correction-requests).
 
-On Linux, developer builds with the `hex-spike` Cargo feature also accept `[corrections] engine = "hex"` in the configuration file. Set `GRAM_HEX_SPIKE_DIR` to the prepared typing model directory and `GRAM_ONNX_RUNTIME` to the same runtime library that Fast uses. See the [Hex benchmark](hex-correction-spike.md).
+On Linux, developer builds with the `hex-spike` Cargo feature also accept `[corrections] engine = "hex"` in the configuration file. Set `GRAM_HEX_SPIKE_DIR` to the prepared typing model directory and `GRAM_ONNX_RUNTIME` to the runtime library that Proofbird uses. See the [Hex benchmark](hex-correction-spike.md).
 
 ```toml
 [rewrite]            # Settings → Advanced; see rewrite.md
@@ -102,7 +102,12 @@ rewrite = "Super+Alt+."
 `local_model` selects the [local model tier](rewrite.md#local-provider) for both local Rewrite and Local LLM Corrections.
 If you omit it, gram uses Fast (Qwen3.5-0.8B). Balanced uses Qwen3.5-2B and Accurate uses Qwen3.5-4B.
 This setting accepts only the three lowercase names. It cannot specify a file, URL or external Provider.
-Choosing a tier leaves `[corrections] engine` unchanged. The default Correction engine still uses Proofbird and Harper.
+Choosing a tier leaves `[corrections] engine` unchanged. Saving the engine as Local AI writes `local_llm`, even if the old file said `fast`.
+
+After Welcome, **Choose your model** saves the tier without starting a download.
+Choose **Download model** to fetch and verify the missing files, or **Skip** to try Practice offline.
+Fix, Review and Rewrite offer the chosen model when a local action needs it.
+In development builds, choose **Bring your own AI** in Settings → Advanced and set the Rewrite provider there.
 
 `idle_minutes` applies to the local model that gram runs on your machine. It covers both the local Rewrite Provider (`provider = "local"`) and the Local LLM Correction engine (`[corrections] engine = "local_llm"`), whichever Rewrite Provider is chosen. It does not unload a model on another server, such as a remote API or an Ollama or llama.cpp server you run yourself.
 
@@ -283,7 +288,7 @@ Open **Writing → Try it here**. **Only when asked** waits for **Check now** or
 
 **Live spelling** is an experiment for this field only. It is off by default, also for existing profiles, and saves `[live_spelling] practice`. When it is on, finishing a word with a space or with `. , ! ? ; : )` or a closing double quote runs the built-in spelling engine on your computer. The word is what the engine treats as one: letters, with apostrophes only between them, so `'teh'` and `2teh` are both the word `teh`. A misspelled word shows one suggestion, such as **teh → the**. Nothing changes until you choose **Accept** or press Enter. **Keep** or Esc leaves the word as typed, and later checks, including the paused check, do not propose that same edit at that occurrence again. Other corrections still come through. The same word elsewhere is still checked. After you accept, **Undo** or Ctrl+Z (Cmd+Z on macOS) restores the word while the fix is unchanged, and the restored word counts as kept. Live spelling does not ask again about a word it already checked that has not changed; the paused check and **Check now** still check the whole text. An offer you do not answer is not a Keep: with **Quiet hints**, it holds the paused check for one more pause, then the paused check runs, replaces the offer and counts that word. Changing the text around an offered word, such as turning `teh.` into `teh.com`, withdraws the offer. Accept checks the current text again first and writes nothing if the word is now Protected text, such as inside a finished code span, or a Dictionary word. Undo likewise refuses once the fixed word, or the word it would restore, is Protected text with the current Dictionary, or the text around it changed; then the **Undo** button is hidden and Ctrl+Z goes to the field as usual. With **Quiet hints**, **Undo** stays beside the count and **Fix** while the paused check has fixes waiting, and it stays beside a later suggestion too. With **Only when asked**, **Check now** stays available while a suggestion is open; it withdraws the suggestion without keeping the word and checks the whole text. Words in quotes or next to digits, such as `'teh'` or `2teh`, can be kept and undone like any other word. Your Fix shortcut also accepts an offer, and its reply names no words from the field. Turning it off restores the earlier behavior: it forgets kept words and drops any check result that may have left them out (a count, **Nothing to fix** or a failure), so **Quiet hints** checks again after the pause without more typing and **Only when asked** shows **Check now** and waits for you. A full **Fix** already applied keeps its **Undo**, and the outcome of that **Undo** stays. The **Undo** for an accepted live suggestion goes with live spelling; Ctrl+Z then reaches the field as usual. It never changes text in other apps and never sends text to a Provider.
 
-Practice uses the built-in Correction engines on your computer, even when Corrections in other apps use a remote Provider. The practice text stays in the window. The Writing practice and search fields stay out of desktop Correction and Rewrite requests.
+Practice and Live spelling use the built-in spelling engine on your computer, even when Corrections in other apps use a remote Provider. The practice text stays in the window. The Writing practice and search fields stay out of desktop Correction and Rewrite requests.
 
 ## Diagnostic log
 

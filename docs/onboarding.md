@@ -292,19 +292,18 @@ build. It has no Developer ID signature or notarization for distribution.
 
 1. Quit any running copy of gram. Open the disk image in Finder.
 2. Copy `gram.app` from the image to Applications. Eject the image.
-3. Disconnect the Mac from the network. Open the copy in Applications.
+3. Open the copy in Applications. After Welcome, select **Download model**. Wait for **Ready**, then disconnect the Mac from the network.
 4. In Setup, enable Accessibility for that copy. If macOS requests a restart, reopen gram.
 5. In a plain-text TextEdit document, type `We was waiting.` Press Ctrl+Period.
 6. Make sure that Fix produces `We were waiting.` Press Cmd+Z during the Undo cue to restore the original.
 
-Practice can fix spelling without Proofbird. Use the TextEdit grammar change
-to test the bundled model. Rewrite needs a separate download.
+Practice uses built-in spelling. The TextEdit grammar change tests Local AI. Rewrite shares the downloaded model.
 
 ### macOS Setup and reset checks
 
 CI starts the signed dev executable with no arguments in an isolated home and checks that the daemon accepts a Setup request. The CLI smoke tests check doctor output and a declined report. The reset tests check path boundaries and retry behavior. The Keychain test clears an isolated test service when the runner has an unlocked login keychain.
 
-On a fresh macOS account, open the signed bundle in Finder before granting Accessibility. Stay offline. In **Practice**, add a word to the sample. Press the Fix shortcut shown while the field has focus. Make sure that the count and changes match the correction. Press Cmd+Z and check that your added word remains.
+On a fresh macOS account, open the signed bundle in Finder before granting Accessibility. Stay offline. After Welcome, choose **Skip** on **Choose your model**. In **Practice**, add a word to the sample. Press the Fix shortcut shown while the field has focus. Make sure that the count and changes match the correction. Press Cmd+Z and check that your added word remains.
 
 Continue to **Set up gram**. Use **Back** to make sure that Practice keeps its text and focus. Continue again. Make sure that System Settings opens only when you activate **Open Accessibility Settings**.
 
@@ -316,11 +315,11 @@ Continue to the assistance choice. Make sure that choosing **Quiet hints** shows
 
 Run setup again and choose **Continue** on **How much help**. Compare the final Fix shortcut and its registration status with **General → Shortcuts**. Repeat with a valid custom chord saved before launch. Use that shortcut in both Practice and Help. Press it again and immediately switch to a TextEdit document with a spelling mistake. Check that the document stays unchanged. Repeat while closing Settings. Press the shortcut in TextEdit and check that only the document changes.
 
-On the last sheet, check the optional local Rewrite offer and size. Choose **Done** while offline. Make sure that no download starts. In Help, choose **Download model** while offline and check the retry action. With a network connection, retry and cancel. Run setup again. Start the download on the last sheet and choose **Done** while it runs. Check progress in Help and Advanced. Reopen setup after installation and make sure that it shows **Installed** without another download button.
+On the last sheet, check the optional Local AI offer and size. Choose **Done** while offline. Make sure that no download starts. In Help, choose **Download model** while offline and check the retry action. With a network connection, retry and cancel. Run setup again. Start the download on the last sheet and choose **Done** while it runs. Check progress in Help and Advanced. Reopen setup after installation and make sure that it shows **Installed** without another download button.
 
 Repeat the first launch with a clean account and a running background daemon. Opening ordinary Settings leaves Welcome pending until the first Setup request.
 
-On a Mac with a disposable user account, install a signed bundle built with `scripts/mac-dev.sh --correction-assets`. Open the app in Finder. Use Settings → Help & Troubleshooting to grant Accessibility, then make the first Fix in TextEdit using only the app and its shortcut. Confirm permission status changes there. If macOS asks for a restart, reopen gram from Finder. Fix uses Accessibility and registered shortcuts. Setup does not request Input Monitoring.
+On a Mac with a disposable user account, install a signed bundle built with `scripts/mac-dev.sh --correction-assets`. Open the app in Finder. Download a model and grant Accessibility in Settings → Help & Troubleshooting. Then make the first Fix in TextEdit using only the app and its shortcut. Confirm permission status changes there. If macOS asks for a restart, reopen gram from Finder. Fix uses Accessibility and registered shortcuts. Setup does not request Input Monitoring.
 
 In the same disposable account, enable **Launch at login** in Settings → General. Log out and back in. Check that gram starts and that Settings opens on **Help & Troubleshooting**. Stage downloaded assets. The tester has no API key controls. Run the following from the installed bundle:
 
@@ -459,6 +458,21 @@ cmake --build target/addon
 
 This produces `target/addon/libgramaddon.so` and a local `target/addon/gram.conf` descriptor. See [`docs/addon-dbus.md`](addon-dbus.md) for the D-Bus protocol and add-on versioning (`addon/VERSION`).
 
+### First-run model choice
+
+After Welcome, Local AI defaults to Fast (Qwen3.5-0.8B, about 533 MB).
+Balanced uses Qwen3.5-2B (about 1.28 GB). Accurate uses Qwen3.5-4B (about 2.74 GB).
+The download total includes any missing runtime files.
+Use the arrow keys to select a tier. Selection saves the choice without downloading.
+Select **Download model** to start. Check progress, **Cancel** and **Retry download** after a failure.
+If the model is **Ready**, select **Continue**.
+**Skip** opens Practice with the built-in spelling engine. Live spelling also works offline.
+In development builds, you can configure **Bring your own AI** later in Settings → Advanced.
+
+Without the selected model, trigger Fix, Review or Rewrite in a supported field.
+Each local action must ask before downloading. After installation, run Fix or Review again.
+Rewrite resumes its preview while the card stays open.
+
 ### Tester builds
 
 Use the Cargo feature `local-only` for the v0.2.0 tester on Linux and macOS.
@@ -583,13 +597,13 @@ The Settings check (`scripts/check-settings.sh`) finds every control through AT-
 
 The Settings check also drives search by keyboard. It opens a result in its section, clears an empty search with `Esc`, and returns to the section tabs. It checks that the test query stays out of logs and a diagnostic report.
 
-The Setup practice check (`scripts/check-setup-practice.sh`) stages 12 Electron launchers via `GRAM_APPLICATION_DIRS`. It walks **Welcome** → **Practice** → **SetupGuide** by keyboard without grammar files. It checks offline fix, undo, **Back**, and **Skip**. On restart, it checks that returning users bypass Welcome and that **Help & Troubleshooting → Run setup** opens it again. It closes and reopens Settings to make sure that the Linux guide offers the saved assistance choice. It checks that **Continue** saves the choice and opens the final Fix shortcut sheet. **Done** returns to Help & Troubleshooting. If you pass grammar assets, the check also uses the Fix shortcut in **Try it**. After setup, it turns off Quiet hints in the private profile and closes the test listener. If the accessibility service goes idle, it types into the Help practice field and checks the first shortcut reply. This step uses `jq` to confirm that Settings still has focus.
+The Setup practice check (`scripts/check-setup-practice.sh`) stages 12 Electron launchers via `GRAM_APPLICATION_DIRS`. It walks **Welcome** → **Choose your model** → **Practice** → **SetupGuide** by keyboard without grammar files. It checks the default Fast selection, moves to Balanced with the arrow keys and skips the download. Back must restore Balanced. It checks offline fix, undo, **Back**, and **Skip**. On restart, it checks that returning users bypass Welcome and that **Help & Troubleshooting → Run setup** opens it again. It closes and reopens Settings to make sure that the Linux guide offers the saved assistance choice. It checks that **Continue** saves the choice and opens the final Fix shortcut sheet. **Done** returns to Help & Troubleshooting. It uses the Fix shortcut in **Try it** even without grammar assets. After setup, it turns off Quiet hints in the private profile and closes the test listener. If the accessibility service goes idle, it types into the Help practice field and checks the first shortcut reply. This step uses `jq` to confirm that Settings still has focus.
 
 The Rune test `setup_can_retry_correction_asset_repair_after_an_offline_failure`
 simulates a failed repair in the Linux guide. It checks that the user can
 continue setup offline, retry with Enter, and see **Ready** after repair succeeds.
 
-With grammar assets, the practice check expects **Sample fixed** inside **Try it** after the Fix shortcut. Set `GRAM_CHECK_SHOTS` to an absolute directory to save `try-it-fixed.png` from the private session. A Rune test delivers the setup checks after the window opens and verifies that an unfinished guide still offers **Continue**.
+The practice check expects **Sample fixed** inside **Try it** after the Fix shortcut. Set `GRAM_CHECK_SHOTS` to an absolute directory to save `choose-your-model.png` and `try-it-fixed.png` from the private session. A Rune test delivers the setup checks after the window opens and verifies that an unfinished guide still offers **Continue**.
 
 The Keyring check (`scripts/check-keyring.sh`) starts a private `gnome-keyring-daemon` and `gcr-prompter` on the private session bus with a throwaway login collection, drives **Settings → Advanced** via AT-SPI, and verifies unlock-answered, unlock-cancelled, and no-keyring file-consent flows without touching the host keyring or `~/.config/gram/secrets`.
 
