@@ -232,8 +232,8 @@ pub fn diff_llm_corrections(
     if added_outer_quotes(original, &cleaned) || length_drifted(original, &cleaned) {
         return Err(CorrectionError::InvalidOutput);
     }
-    let cleaned = writer_forms::keep_quotes(original, cleaned)?;
     let orig_tokens = tokenize(original);
+    let cleaned = writer_forms::keep_quotes(original, &orig_tokens, cleaned);
     let corr_tokens = tokenize(&cleaned);
     let orig_word_count = orig_tokens.iter().filter(|t| t.is_word).count();
     let corr_word_count = corr_tokens.iter().filter(|t| t.is_word).count();

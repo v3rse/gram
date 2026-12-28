@@ -508,3 +508,50 @@ fn web_passage_keeps_mixed_quotes_without_losing_real_fixes() {
         assert_eq!(apply(original, &edits), expected, "{original}");
     }
 }
+
+#[test]
+fn quote_style_does_not_limit_the_passage_to_200_character_edits() {
+    // The repeated sentences cost 180 token operations but 240 character operations.
+    let text = "Teh team was waiting for teh report becuase their workin on it today. ".repeat(15);
+    let fixed =
+        "The team were waiting for the report because they're working on it today. ".repeat(15);
+    let answer = format!("It's fine. {fixed}");
+    let straight = format!("It's fine. {text}");
+    let curly = format!("It’s fine. {text}");
+    let control = diff_llm_corrections(&straight, &answer, &HashSet::new()).unwrap();
+    assert_eq!(control.len(), 75);
+    let edits = diff_llm_corrections(&curly, &answer, &HashSet::new()).unwrap();
+    assert_eq!(edits.len(), control.len());
+    assert_eq!(
+        apply(&curly, &edits),
+        apply(&straight, &control).replacen("It's", "It’s", 1)
+    );
+}
+
+#[test]
+fn oversized_word_change_cannot_hide_a_nearby_quote_or_typo_fix() {
+    // A proposed change inside protected code exceeds the local character
+    // budget. Keep the passage long enough to avoid the short-text drift guard.
+    let code = format!("`{}’s`", "a".repeat(240));
+    let original = format!("i’ve read teh report. The example is {code}.");
+    let answer = format!(
+        "I've read the report. The example is `{}'s`.",
+        "b".repeat(240)
+    );
+    let edits = diff_llm_corrections(&original, &answer, &HashSet::new()).unwrap();
+    assert_eq!(
+        apply(&original, &edits),
+        format!("I’ve read the report. The example is {code}.")
+    );
+}
+
+#[test]
+fn quote_matching_keeps_the_token_edit_limit() {
+    // Replacing 101 words needs at least 202 token operations.
+    let original = format!("It’s fine. {}", "teh report came today. ".repeat(101));
+    let answer = format!("It's fine. {}", "the report came today. ".repeat(101));
+    assert_eq!(
+        diff_llm_corrections(&original, &answer, &HashSet::new()),
+        Err(CorrectionError::InvalidOutput)
+    );
+}
