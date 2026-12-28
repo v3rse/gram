@@ -1,4 +1,4 @@
-//! The seven sidebar sections and their entries, in one table. The sidebar and the content
+//! The sidebar sections and their entries, in one table. The sidebar and the content
 //! panel draw from it, so each setting has one home and one title.
 
 use gram_core::{Config, CorrectionEngine, Pause};
@@ -19,17 +19,19 @@ pub(crate) enum Page {
     Rewrite,
     Dictionary,
     Privacy,
+    Labs,
     Help,
     Advanced,
 }
 
 impl Page {
-    pub(crate) const ALL: [Page; 7] = [
+    pub(crate) const ALL: [Page; 8] = [
         Page::General,
         Page::Writing,
         Page::Rewrite,
         Page::Dictionary,
         Page::Privacy,
+        Page::Labs,
         Page::Help,
         Page::Advanced,
     ];
@@ -62,7 +64,7 @@ pub(crate) struct SearchMetadata {
     pub(crate) keywords: &'static str,
 }
 
-const fn entry(
+pub(super) const fn entry(
     id: &'static str,
     title: &'static str,
     description: &'static str,
@@ -89,7 +91,7 @@ impl Entry {
 }
 
 /// The sections in sidebar order, the order of [`Page`].
-const SECTIONS: [Section; 7] = [
+const SECTIONS: [Section; 8] = [
     Section {
         id: "general",
         title: "General",
@@ -225,6 +227,7 @@ const SECTIONS: [Section; 7] = [
             ),
         ],
     },
+    super::labs::SECTION,
     Section {
         id: "help",
         title: "Help & Troubleshooting",
@@ -964,7 +967,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_table_holds_the_seven_sections_in_sidebar_order() {
+    fn the_table_holds_the_sections_in_sidebar_order() {
         assert_eq!(
             Page::ALL.map(|page| page.section().id),
             [
@@ -973,6 +976,7 @@ mod tests {
                 "rewrite",
                 "dictionary",
                 "privacy",
+                "labs",
                 "help",
                 "advanced",
             ]
@@ -985,6 +989,7 @@ mod tests {
                 "Rewrite",
                 "Personal Dictionary",
                 "Privacy & Apps",
+                "Labs",
                 "Help & Troubleshooting",
                 "Advanced",
             ]

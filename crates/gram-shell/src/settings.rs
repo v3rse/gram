@@ -6,6 +6,7 @@
 //! each sidebar section holds.
 
 mod hotkeys;
+mod labs;
 mod onboarding;
 mod pages;
 mod rewrite;
@@ -341,6 +342,7 @@ pub enum SettingsChange {
     /// Live spelling in Writing → Try it here only.
     LiveSpellingPractice(bool),
     LiveSpellingOtherApps(bool),
+    PeekBeforeFix(bool),
     Pause(Pause),
     CorrectionEngine(CorrectionEngine),
     /// A new shortcut for one action.
@@ -403,6 +405,7 @@ impl fmt::Debug for SettingsChange {
                 .debug_tuple("LiveSpellingOtherApps")
                 .field(on)
                 .finish(),
+            Self::PeekBeforeFix(on) => formatter.debug_tuple("PeekBeforeFix").field(on).finish(),
             Self::Pause(pause) => formatter.debug_tuple("Pause").field(pause).finish(),
             Self::CorrectionEngine(engine) => formatter
                 .debug_tuple("CorrectionEngine")
@@ -846,6 +849,7 @@ impl Model {
             SettingsChange::AlwaysOn(on) => config.always_on = on,
             SettingsChange::LiveSpellingPractice(on) => config.live_spelling_practice = on,
             SettingsChange::LiveSpellingOtherApps(on) => config.live_spelling_other_apps = on,
+            SettingsChange::PeekBeforeFix(on) => config.peek_before_fix = on,
             SettingsChange::Pause(pause) => config.pause = pause,
             SettingsChange::CorrectionEngine(engine) => config.correction_engine = engine,
             SettingsChange::Hotkey(trigger, chord) => {
@@ -2612,6 +2616,7 @@ pub(super) mod tests {
             (Page::Rewrite, "friendly", "tone"),
             (Page::Dictionary, "words gram treats", "dictionary"),
             (Page::Privacy, "blocklist", "blocklist"),
+            (Page::Labs, "labs preview", "peek-before-fix"),
             (Page::Help, "diagnostic report", "report"),
             #[cfg(not(feature = "local-only"))]
             (Page::Advanced, "credential", "api-key"),

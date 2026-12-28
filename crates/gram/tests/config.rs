@@ -179,7 +179,9 @@ fn the_watcher_reports_the_first_load_then_only_changes() {
 
     assert_eq!(
         watcher.poll(),
-        Some(Update::Changed(config::ValidatedConfig::default().core))
+        Some(Update::Changed(Box::new(
+            config::ValidatedConfig::default().core
+        )))
     );
     assert_eq!(watcher.poll(), None);
 
@@ -193,7 +195,9 @@ fn the_watcher_reports_the_first_load_then_only_changes() {
     fs::remove_file(&path).unwrap();
     assert_eq!(
         watcher.poll(),
-        Some(Update::Changed(config::ValidatedConfig::default().core))
+        Some(Update::Changed(Box::new(
+            config::ValidatedConfig::default().core
+        )))
     );
 }
 
@@ -1189,4 +1193,21 @@ fn local_model_defaults_to_fast_and_round_trips_independently_of_the_provider() 
             gram_core::CorrectionEngine::LocalLlm
         );
     }
+}
+
+#[test]
+fn labs_peek_before_fix_is_an_independent_opt_in() {
+    let path = dir("labs").join("config.toml");
+    assert!(!config::load(&path).unwrap().peek_before_fix);
+    assert!(!config::parse("[labs]").unwrap().peek_before_fix);
+    assert!(config::parse("[labs]\npeek_before_fix = 'yes'").is_err());
+    fs::write(&path, "[general]\nsounds = false\n[labs]\nother = true\n").unwrap();
+    let before = config::load(&path).unwrap();
+    config::save(&path, SettingsChange::PeekBeforeFix(true)).unwrap();
+    let saved = config::load(&path).unwrap();
+    assert!(saved.peek_before_fix && !saved.sounds);
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("peek_before_fix = true") && text.contains("other = true"));
+    config::save(&path, SettingsChange::PeekBeforeFix(false)).unwrap();
+    assert_eq!(config::load(&path).unwrap(), before);
 }

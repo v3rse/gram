@@ -486,7 +486,7 @@ pass 'The running daemon starts and stops Always-on checks after changes in Sett
 
 # Every section opens from the sidebar, and the arrow keys move between them.
 fresh_window
-for section in General Writing Rewrite 'Personal Dictionary' 'Privacy & Apps' \
+for section in General Writing Rewrite 'Personal Dictionary' 'Privacy & Apps' Labs \
     'Help & Troubleshooting' Advanced; do
     click_node 'page tab' "$section"
     wait_until "$section to open" page_selected "$section"
@@ -497,7 +497,18 @@ wtype -k Down
 wait_until 'the Down key to open Writing' page_selected Writing
 wtype -k Up
 wait_until 'the Up key to return to General' page_selected General
-pass 'All seven sections open from the sidebar, by pointer and by the arrow keys'
+pass 'All sections open from the sidebar, by pointer and by the arrow keys'
+
+click_node 'page tab' Labs
+wait_until 'Peek before Fix off by default' switch_is_off 'Peek before Fix'
+click_node 'toggle button' 'Peek before Fix'
+wait_until 'Peek before Fix saved' config_has 'peek_before_fix = true'
+fresh_window
+click_node 'page tab' Labs
+wait_until 'Peek before Fix on in a fresh window' switch_is_on 'Peek before Fix'
+click_node 'toggle button' 'Peek before Fix'
+wait_until 'Peek before Fix disabled' config_has 'peek_before_fix = false'
+pass 'Labs saves and reloads Peek before Fix'
 
 # Search from a different section, then select the result and clear an empty search by keyboard.
 click_node 'page tab' Writing

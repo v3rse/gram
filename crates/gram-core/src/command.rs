@@ -1,3 +1,5 @@
+mod peek;
+
 use std::{
     collections::HashSet,
     future::poll_fn,
@@ -77,6 +79,8 @@ pub struct Config {
     pub live_spelling_practice: bool,
     /// Display local spelling suggestions in other apps. Never changes the field.
     pub live_spelling_other_apps: bool,
+    /// Labs: preview the complete batch before a second Fix can write it.
+    pub peek_before_fix: bool,
     /// Which engine runs Corrections.
     pub correction_engine: CorrectionEngine,
     /// The global shortcuts the user chose; the platform's policy fills in the rest. The
@@ -127,6 +131,7 @@ impl Default for Config {
             pause: Pause::default(),
             live_spelling_practice: false,
             live_spelling_other_apps: false,
+            peek_before_fix: false,
             correction_engine: CorrectionEngine::default(),
             hotkeys: HotkeyOverrides::default(),
         }
@@ -163,7 +168,7 @@ pub enum Command {
     CaughtKey(CaughtKey),
     ConfigChanged(Config),
     Invalidated(Invalidation),
-    /// The shell drew a Review or Rewrite card. The card answers only after this.
+    /// The shell drew a preview or Review card. The card answers only after this.
     SurfaceDrawn(SurfaceFrame),
     /// A Review card button was clicked on `frame`.
     ReviewAction {
@@ -422,6 +427,13 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                 flow.observe_selection = None;
                 flow.selection_kept = result.ok();
             }
+            // Typing or Esc can already be waiting when the next Fix arrives.
+            if let Some(flow) = &mut active
+                && flow.peek.is_some()
+                && let Some(event) = poll_field_input(&mut flow.watch, &mut flow.keys, cx)
+            {
+                return Poll::Ready(Some(event));
+            }
             if let Poll::Ready(command) = commands.as_mut().poll_next(cx) {
                 return Poll::Ready(command.map(Event::Command));
             }
@@ -450,7 +462,10 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
             if let Poll::Ready(result) = flow.job.as_mut().poll(cx) {
                 return Poll::Ready(Some(Event::Job(result)));
             }
-            if let Some(check) = &mut flow.check {
+            // A preview owns a finished stream until the next Fix or dismissal.
+            if let Some(check) = &mut flow.check
+                && !matches!(flow.shown, Some(SurfaceState::Peek { .. }))
+            {
                 // A local check can do substantial work in one poll. An Escape or a new
                 // command may have arrived in that time. Leave the part in the stream
                 // until input has had its turn, so unrelated events cannot lose a part.
@@ -506,6 +521,51 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
             {
                 pending_fix = None;
                 route(TriggerRoute::CancelFix);
+            }
+            // A repeat belongs to the preview even if it arrived during a cold check.
+            // Never queue a press to run later when the draw guard opens.
+            if matches!(event, Event::Command(Command::Trigger(Trigger::Fix)))
+                && let Some(flow) = &mut active
+                && let Some(peek) = &flow.peek
+            {
+                let Some(state @ SurfaceState::Peek { .. }) = &flow.shown else {
+                    route(TriggerRoute::JoinFix);
+                    continue;
+                };
+                if !peek.ready(now_time) {
+                    route(TriggerRoute::RepeatFix(state));
+                    continue;
+                }
+                route(TriggerRoute::New);
+                let field = flow.field.as_ref().unwrap();
+                let (expected, _) = flow.fix_snapshot().unwrap();
+                if verify_fix_field(&self.platform, &self.config, field)
+                    .await
+                    .is_err()
+                    || !matches!(
+                        compare_input(&self.platform, field, &expected).await,
+                        Ok(FixInput::Same)
+                    )
+                    || flow.lease.is_none_or(|until| self.clock.now() >= until)
+                {
+                    active = None;
+                    emit(SurfaceState::Idle);
+                    continue;
+                }
+                let edits = flow.peek.take().unwrap().edits;
+                flow.keys = None;
+                flow.lease = None;
+                take_part(
+                    &mut active,
+                    &self.platform,
+                    &self.clock,
+                    &self.config,
+                    Some(Ok(edits)),
+                    &mut emit,
+                    &mut self.sounds,
+                )
+                .await;
+                continue;
             }
             let mut fix_target = None;
             let event = match event {
@@ -850,6 +910,8 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                             )
                             .boxed(),
                             check: None,
+                            peek: (trigger == Trigger::Fix && self.config.peek_before_fix)
+                                .then(peek::Peek::default),
                             practice: None,
                             review: None,
                             field,
@@ -1008,12 +1070,19 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                         .await;
                     }
                 }
+                Event::Command(Command::Invalidated(Invalidation::Text))
+                    if active.as_ref().is_some_and(|flow| flow.peek.is_some()) =>
+                {
+                    active = None;
+                    emit(SurfaceState::Idle);
+                }
                 // Focus events can come from unrelated windows or objects, so check
                 // what holds focus before cancelling an active card, Rewrite, Undo,
                 // or lingering feedback.
                 Event::Command(Command::Invalidated(Invalidation::Focus))
                     if active.as_mut().is_some_and(|flow| {
                         flow.review.is_some()
+                            || (flow.peek.is_some() && flow.field.is_some())
                             || flow.check.as_mut().and_then(Check::written_fix).is_some()
                             || flow.prompt.is_some()
                             || flow.trigger == Trigger::Rewrite
@@ -1040,7 +1109,12 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                 }
                 Event::Command(Command::SurfaceDrawn(frame)) => {
                     if let Some(flow) = &mut active {
-                        if let Some(review) = &mut flow.review {
+                        if let Some(peek) = &mut flow.peek {
+                            if matches!(flow.shown, Some(SurfaceState::Peek { frame: shown, .. }) if frame == shown)
+                            {
+                                peek.drawn(now_time);
+                            }
+                        } else if let Some(review) = &mut flow.review {
                             if review.confirm_draw(frame)
                                 && !arm_review_keys(flow, &self.platform, &mut emit).await
                             {
@@ -1079,7 +1153,12 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                     let launch_at_login_changed =
                         config.launch_at_login != self.config.launch_at_login;
                     let launch_at_login = config.launch_at_login;
-                    let flow_ended = blocklist_changed && active.take().is_some();
+                    let stale_preview = active.as_ref().is_some_and(|flow| flow.peek.is_some())
+                        && (!config.peek_before_fix
+                            || config.dictionary != self.config.dictionary
+                            || config.hotkeys != self.config.hotkeys);
+                    let flow_ended =
+                        (blocklist_changed || stale_preview) && active.take().is_some();
                     let indicator_ended =
                         (blocklist_changed || !config.always_on) && always_on.cancel();
                     let hint_ended = spelling.cancel();
@@ -1272,6 +1351,14 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                     };
                     let field = flow.field.clone().expect("a followed flow has a field");
                     flow.follow = Some(follow(&self.platform, &self.clock, field).boxed());
+                    // Like Review, a preview stays at the position where it was drawn.
+                    if matches!(flow.shown, Some(SurfaceState::Peek { .. })) {
+                        if placement.is_none() {
+                            active = None;
+                            emit(SurfaceState::Idle);
+                        }
+                        continue;
+                    }
                     // Review and Rewrite use the card drawn at the original placement.
                     if flow.trigger == Trigger::Fix
                         && flow.placement != placement
@@ -1503,6 +1590,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                                     .await;
                                     continue;
                                 };
+                                flow.peek = None;
                                 flow.practice = Some(corrector);
                             }
                             if flow.trigger == Trigger::Fix {
@@ -1521,6 +1609,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                             && let Some(rewriter) = self.rewriter.as_deref()
                             && let Some(offer) = rewriter.download_offer(flow.trigger) =>
                         {
+                            flow.peek = None;
                             flow.field_hidden = field_hidden;
                             flow.field = Some(field.clone());
                             flow.placement = placement.map(SurfacePlacement::for_card);
@@ -1805,13 +1894,14 @@ fn poll_field_input(
 struct Flow<'a> {
     trigger: Trigger,
     log: FlowLog<'a>,
-    /// The check of a Fix or Review, until its last part arrived.
+    /// A Fix or Review check. Peek keeps the completed check until confirmation.
     check: Option<Check<'a>>,
+    peek: Option<peek::Peek>,
     practice: Option<&'a dyn Corrector>,
     review: Option<ReviewSession>,
     /// The field the flow targets, once known.
     field: Option<FieldId>,
-    /// When the Review card and its keys expire.
+    /// When the Review or Peek card and its keys expire.
     lease: Option<Instant>,
     /// Current Esc lease deadline while a Fix check is running.
     busy_lease: Option<Instant>,
@@ -2143,6 +2233,7 @@ fn resting_flow<'a>(trigger: Trigger, log: FlowLog<'a>) -> Flow<'a> {
         trigger,
         log,
         check: None,
+        peek: None,
         practice: None,
         review: None,
         field: None,
@@ -2243,6 +2334,7 @@ async fn finish<'a>(
         flow.arming = None;
         flow.closing = false;
         flow.check = None;
+        flow.peek = None;
         flow.review = None;
         flow.follow = None;
         flow.rewrite = None;
@@ -2328,6 +2420,11 @@ async fn handle_keys_ended<'a>(
         return;
     };
     if !flow.still_focused(platform, config).await {
+        *active = None;
+        emit(SurfaceState::Idle);
+        return;
+    }
+    if matches!(flow.shown, Some(SurfaceState::Peek { .. })) {
         *active = None;
         emit(SurfaceState::Idle);
         return;
@@ -2620,6 +2717,17 @@ async fn take_part<'a>(
 ) -> Option<(FieldId, TextSnapshot)> {
     let flow = active.as_mut()?;
     let check = flow.check.as_mut()?;
+    if let Some(peek) = &mut flow.peek {
+        match part {
+            Some(Ok(edits)) => {
+                peek.edits.extend(edits);
+                check.checked += 1;
+            }
+            Some(Err(error)) => check.fail(error),
+            None => peek::show(active, platform, clock, config, emit, sounds).await,
+        }
+        return None;
+    }
     let corrections = match part {
         Some(Ok(corrections)) => corrections,
         Some(Err(error)) => {
@@ -2652,6 +2760,14 @@ async fn take_part<'a>(
                 Ok(fix.interrupted)
             }
             Err(SurfaceError::Correction(error)) => Err(error),
+            // An edit can race the last snapshot check. Dismiss the stale preview quietly.
+            Err(SurfaceError::Platform(PlatformError::Changed | PlatformError::NoField))
+                if matches!(flow.shown, Some(SurfaceState::Peek { .. })) =>
+            {
+                *active = None;
+                emit(SurfaceState::Idle);
+                return None;
+            }
             // The field changed, or left. Nothing more is written.
             Err(error) => {
                 let Some(fix) = check.written_fix() else {

@@ -412,6 +412,20 @@ impl Shell {
             SurfaceState::Busy {
                 placement: Some(placement),
             } if placement.orb.is_some() => (*placement, Mode::Busy),
+            SurfaceState::Peek {
+                frame,
+                changes,
+                placement,
+                card,
+                ..
+            } => {
+                let label = platform::surface_capsule_label(state).unwrap();
+                let flash = Flash::preview(*frame, label, changes, *card);
+                (
+                    outcome_placement(state).unwrap_or(*placement),
+                    Mode::Applied(Box::new(flash)),
+                )
+            }
             SurfaceState::Applied {
                 placement: Some(placement),
                 changes,
@@ -601,7 +615,9 @@ pub fn outcome_placement(state: &SurfaceState) -> Option<SurfacePlacement> {
             placement: Some(placement),
             ..
         } if !placement.inline_applied => *placement,
-        SurfaceState::Rewritten { placement, .. } => *placement,
+        SurfaceState::Peek { placement, .. } | SurfaceState::Rewritten { placement, .. } => {
+            *placement
+        }
         _ => return None,
     };
     // The undo cue and the partial-field note outgrow the default capsule.
@@ -796,6 +812,8 @@ impl Layout {
 /// What the apply flash shows: the capsule label and the change list.
 #[derive(Clone)]
 struct Flash {
+    /// Only a pending batch needs a draw acknowledgement.
+    preview: Option<SurfaceFrame>,
     label: String,
     card: Option<ChangeCard>,
     rows: Vec<(String, String)>,
@@ -803,6 +821,28 @@ struct Flash {
 }
 
 impl Flash {
+    fn preview(
+        frame: SurfaceFrame,
+        label: String,
+        changes: &[gram_core::AppliedCorrection],
+        card: ChangeCard,
+    ) -> Self {
+        debug_assert_eq!(card.rows, changes.len());
+        let mut flash = Self::new(label, changes, Some(card));
+        flash.preview = Some(frame);
+        // Keep insertions, deletions and changes to spaces visible before confirmation.
+        for (before, after) in &mut flash.rows {
+            for side in [before, after] {
+                if side.is_empty() {
+                    side.push('∅');
+                } else if side.trim() != side.as_str() || side.contains("  ") {
+                    *side = side.replace(' ', "·");
+                }
+            }
+        }
+        flash
+    }
+
     fn new(
         label: String,
         changes: &[gram_core::AppliedCorrection],
@@ -810,6 +850,7 @@ impl Flash {
     ) -> Self {
         let shown = card.map_or(0, |card| card.rows);
         Self {
+            preview: None,
             label,
             card,
             rows: changes
@@ -1072,6 +1113,7 @@ impl Visual {
 
     fn current_frame(&self) -> Option<SurfaceFrame> {
         match &self.mode {
+            Mode::Applied(flash) => flash.preview,
             Mode::Review(face) => Some(face.frame),
             Mode::Rewrite(card, _) => Some(card.frame),
             _ => None,
@@ -1081,6 +1123,11 @@ impl Visual {
     /// The card now in `mode`, unless it was already reported or is still invisible on its
     /// first entrance frame.
     fn unreported(&self) -> Option<SurfaceFrame> {
+        if matches!(&self.mode, Mode::Applied(flash) if flash.preview.is_some())
+            && self.entrance_opacity(self.elapsed) < 1.0
+        {
+            return None;
+        }
         if !self.reduced_motion
             && matches!(self.mode, Mode::Review(_) | Mode::Rewrite(..))
             && self.entrance_opacity(self.elapsed) <= 0.0
@@ -2283,7 +2330,11 @@ fn flash_view(layout: &Layout, flash: &Flash, pose: Pose) -> El {
         capsule(
             layout.capsule,
             &flash.label,
-            Some(Tone::Notice),
+            Some(if flash.preview.is_some() {
+                Tone::Warm
+            } else {
+                Tone::Notice
+            }),
             layout.orb.is_some(),
             opens_upward,
             !has_card,
@@ -2512,7 +2563,7 @@ fn card(rect: ScreenRect, flash: &Flash, above: bool, high_contrast: bool) -> El
     const ROW: f32 = 24.0;
     const PAD: f32 = 8.0;
     let width = rect.width as f32;
-    let text_width = (width - 2.0 * PAD - 20.0) / 2.0;
+    let text_width = ChangeCard::column_width(rect.width) as f32;
     let line = |y: f32, children: [El; 3]| {
         row()
             .absolute(PAD, y)
@@ -2827,6 +2878,7 @@ mod tests {
     fn reduced_motion_clears_a_closing_capsule_or_card_without_a_fade() {
         let applied = || {
             Mode::Applied(Box::new(Flash {
+                preview: None,
                 label: "1 fixed".into(),
                 card: None,
                 rows: Vec::new(),
@@ -3200,6 +3252,7 @@ mod tests {
             above: false,
         };
         let flash = Flash {
+            preview: None,
             label: String::new(),
             card: None,
             rows: Vec::new(),
@@ -3813,6 +3866,49 @@ mod tests {
             aty + ath,
             "field-facing bottom edge must not grow"
         );
+    }
+
+    #[test]
+    fn peek_reports_only_a_visible_batch_once_and_takes_no_clicks() {
+        let frame = SurfaceFrame::new();
+        let flash = Flash::preview(
+            frame,
+            "Preview".into(),
+            &[
+                gram_core::AppliedCorrection {
+                    before: "  ".into(),
+                    after: " ".into(),
+                },
+                gram_core::AppliedCorrection {
+                    before: String::new(),
+                    after: ",".into(),
+                },
+            ],
+            ChangeCard {
+                rect: rect(0.0, 0.0, 380.0, 64.0),
+                rows: 2,
+                more: 0,
+            },
+        );
+        assert_eq!(
+            flash.rows,
+            [("··".into(), "·".into()), ("∅".into(), ",".into())]
+        );
+        let mut visual = Visual {
+            mode: Mode::Applied(Box::new(flash)),
+            on_drawn: Some(Box::new(move |drawn| assert_eq!(frame, drawn))),
+            ..Visual::default()
+        };
+        assert_eq!(overlay_input_for(&visual.mode), OverlayInput::None);
+        assert_eq!(visual.unreported(), None);
+        visual.elapsed = 0.02;
+        assert_eq!(visual.unreported(), None);
+        visual.elapsed = 0.1;
+        assert_eq!(visual.unreported(), Some(frame));
+        visual.report(frame);
+        assert_eq!(visual.unreported(), None);
+        visual.mode = Mode::Applied(Box::new(Flash::new("Applied".into(), &[], None)));
+        assert_eq!(visual.current_frame(), None);
     }
 
     #[test]
