@@ -13,6 +13,7 @@ mod rewrite;
 mod search;
 mod sections;
 mod setup;
+mod theme;
 mod writing;
 
 use std::{
@@ -24,8 +25,8 @@ use std::{
 
 use gram_core::{
     Chord, Config, CorrectionEngine, HotkeyOverrides, HotkeyPolicy, Hotkeys, LocalModelTier,
-    OnboardingFlow, OnboardingStep, Pause, PracticePhase, SetupView, SurfaceError, TextFix,
-    Trigger,
+    OnboardingFlow, OnboardingStep, Pause, PracticePhase, SetupView, SurfaceError, SurfaceTheme,
+    TextFix, Trigger,
 };
 pub(crate) use sections::Page;
 
@@ -337,6 +338,7 @@ pub type OnPublish = Arc<dyn Fn(&SettingsInfo) + Send + Sync>;
 pub enum SettingsChange {
     LaunchAtLogin(bool),
     Sounds(bool),
+    Theme(SurfaceTheme),
     UpdateCheck(bool),
     AlwaysOn(bool),
     /// Live spelling in Writing → Try it here only.
@@ -394,6 +396,7 @@ impl fmt::Debug for SettingsChange {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::LaunchAtLogin(on) => formatter.debug_tuple("LaunchAtLogin").field(on).finish(),
+            Self::Theme(theme) => formatter.debug_tuple("Theme").field(theme).finish(),
             Self::Sounds(on) => formatter.debug_tuple("Sounds").field(on).finish(),
             Self::UpdateCheck(on) => formatter.debug_tuple("UpdateCheck").field(on).finish(),
             Self::AlwaysOn(on) => formatter.debug_tuple("AlwaysOn").field(on).finish(),
@@ -488,6 +491,7 @@ struct Shared {
     on_practice: Option<OnPractice>,
     on_practice_spelling: Option<OnPracticeSpelling>,
     on_publish: Option<OnPublish>,
+    on_theme: Option<Box<dyn Fn(SurfaceTheme) + Send>>,
     /// None while closed. Keep focus and the pending press under the same lock.
     fix_target: Option<FixTarget>,
     #[cfg(any(target_os = "macos", test))]
@@ -532,12 +536,23 @@ pub(crate) fn refresh_key_labels(errors: &[(Trigger, String)]) {
 pub(crate) fn publish(info: SettingsInfo) {
     let mut shared = SHARED.lock().unwrap();
     if shared.info != info {
+        if shared.info.config.theme != info.config.theme
+            && let Some(redraw) = &shared.on_theme
+        {
+            redraw(info.config.theme);
+        }
         shared.info = info;
         shared.version += 1;
         if let Some(observe) = &shared.on_publish {
             observe(&shared.info);
         }
     }
+}
+
+pub(super) fn set_on_theme(redraw: impl Fn(SurfaceTheme) + Send + 'static) {
+    let mut shared = SHARED.lock().unwrap();
+    redraw(shared.info.config.theme);
+    shared.on_theme = Some(Box::new(redraw));
 }
 
 pub(crate) fn set_on_publish(on_publish: OnPublish) {
@@ -728,6 +743,7 @@ pub(crate) struct Model {
     pub(crate) idle_input: TextEdit,
     window_focused: bool,
     writing_practice: writing::Practice,
+    theme_preview: Option<Instant>,
     search_input: TextEdit,
     search_destination: Option<&'static str>,
     /// Why the last Dictionary, Blocklist or Rewrite entry was not accepted.
@@ -784,6 +800,7 @@ impl Model {
             idle_input: TextEdit::new(""),
             window_focused: true,
             writing_practice: writing::Practice::default(),
+            theme_preview: None,
             search_input: TextEdit::new(""),
             search_destination: None,
             list_error: None,
@@ -803,6 +820,7 @@ impl Model {
     /// Show a section, and drop what was half done on the one left behind.
     pub(crate) fn go_to(&mut self, page: Page) {
         self.page = page;
+        self.theme_preview = (page == Page::Theme).then(Instant::now);
         self.search_input = TextEdit::new("");
         self.search_destination = None;
         self.list_error = None;
@@ -844,6 +862,7 @@ impl Model {
         let config = &mut self.info.config;
         match change {
             SettingsChange::LaunchAtLogin(on) => config.launch_at_login = on,
+            SettingsChange::Theme(theme) => config.theme = theme,
             SettingsChange::Sounds(on) => config.sounds = on,
             SettingsChange::UpdateCheck(on) => config.update_check = on,
             SettingsChange::AlwaysOn(on) => config.always_on = on,
@@ -1401,6 +1420,7 @@ impl Model {
 
 fn poll(model: &mut Model, now: f64, tx: &mut Tx) -> bool {
     tx.wake_after(REFRESH);
+    let preview = theme::poll(model, tx);
     let mut shared = SHARED.lock().unwrap();
     if model.on_practice.is_none() && shared.on_practice.is_some() {
         model.on_practice = shared.on_practice.clone();
@@ -1440,6 +1460,7 @@ fn poll(model: &mut Model, now: f64, tx: &mut Tx) -> bool {
             || focus_welcome
             || live_toggled
             || practice_shortcut
+            || preview
             || practice_changed;
     }
     if model.in_accessibility_setup()
@@ -1510,7 +1531,8 @@ fn answer_practice_fix(
 /// Settings colors for the active theme.
 #[derive(Clone, Copy)]
 pub(crate) struct Palette {
-    high_contrast: bool,
+    finish: crate::Finish,
+    reduced_motion: bool,
     pub(crate) sidebar: Color,
     pub(crate) panel: Color,
     pub(crate) surface: Color,
@@ -1550,9 +1572,14 @@ fn rgba(hex: u32, alpha: f32) -> Color {
 impl Palette {
     /// Text keeps a contrast of at least 4.5:1 in all four.
     pub(crate) fn new(dark: bool, high_contrast: bool) -> Self {
+        let finish = crate::Finish {
+            high_contrast,
+            ..Default::default()
+        };
         match (dark, high_contrast) {
             (true, false) => Self {
-                high_contrast,
+                finish,
+                reduced_motion: false,
                 sidebar: rgb(0x131720),
                 panel: rgb(0x191D25),
                 surface: rgb(0x222833),
@@ -1574,7 +1601,8 @@ impl Palette {
                 warning_bg: rgba(0xF5A623, 0.14),
             },
             (false, false) => Self {
-                high_contrast,
+                finish,
+                reduced_motion: false,
                 sidebar: rgb(0xF5F7FB),
                 panel: rgb(0xFFFFFF),
                 surface: rgb(0xF2F5FA),
@@ -1596,7 +1624,8 @@ impl Palette {
                 warning_bg: rgba(0x9A6700, 0.12),
             },
             (true, true) => Self {
-                high_contrast,
+                finish,
+                reduced_motion: false,
                 sidebar: rgb(0x000000),
                 panel: rgb(0x000000),
                 surface: rgb(0x000000),
@@ -1618,7 +1647,8 @@ impl Palette {
                 warning_bg: rgba(0xF5A623, 0.16),
             },
             (false, true) => Self {
-                high_contrast,
+                finish,
+                reduced_motion: false,
                 sidebar: rgb(0xFFFFFF),
                 panel: rgb(0xFFFFFF),
                 surface: rgb(0xFFFFFF),
@@ -1657,7 +1687,9 @@ pub(crate) fn view(model: &Model, cx: &mut Cx<Model>) -> El {
         || cx.system_reduced_motion();
     cx.reduced_motion(reduced_motion);
     let in_intro = model.in_onboarding();
-    let palette = Palette::new(cx.system_dark(), high_contrast);
+    let mut palette = Palette::new(cx.system_dark(), high_contrast);
+    palette.finish.theme = model.info.config.theme;
+    palette.reduced_motion = reduced_motion;
     let mut shell = row()
         .key("settings")
         .role("window")
@@ -1674,7 +1706,7 @@ pub(crate) fn view(model: &Model, cx: &mut Cx<Model>) -> El {
                 .a11y_hidden(),
         );
     }
-    shell.child(content(model, palette, reduced_motion))
+    shell.child(content(model, palette))
 }
 
 fn sidebar(model: &Model, p: Palette) -> El {
@@ -1696,7 +1728,12 @@ fn sidebar(model: &Model, p: Palette) -> El {
                 .gap(8.0)
                 .items_center()
                 .a11y_hidden()
-                .child(onboarding::orb_box(22.0, crate::OrbKind::Steady, true))
+                .child(onboarding::orb_box(
+                    p.finish,
+                    22.0,
+                    crate::OrbKind::Steady,
+                    true,
+                ))
                 .child(text("gram").font(ITEM_TITLE).color(p.text).a11y_hidden()),
         )
         .children(model.search_available().then(|| search::field(model, p)))
@@ -1756,7 +1793,7 @@ fn nav_entry(page: Page, model: &Model, p: Palette) -> El {
     entry
 }
 
-fn content(model: &Model, p: Palette, reduced_motion: bool) -> El {
+fn content(model: &Model, p: Palette) -> El {
     let section = model.page.section();
     let in_intro = model.in_onboarding();
     let searching = search::active(model);
@@ -1825,7 +1862,7 @@ fn content(model: &Model, p: Palette, reduced_motion: bool) -> El {
                 .min_h(0.0)
                 .padding(RING_ROOM)
                 .child(spacer().grow(1.0).a11y_hidden())
-                .child(onboarding::page(model, p, reduced_motion))
+                .child(onboarding::page(model, p, p.reduced_motion))
                 .child(spacer().grow(1.6).a11y_hidden())
                 .scroll(ScrollSpec {
                     stick_bottom: false,
@@ -2152,6 +2189,7 @@ pub(super) mod tests {
             idle_input: TextEdit::new(""),
             window_focused: true,
             writing_practice: writing::Practice::default(),
+            theme_preview: None,
             search_input: TextEdit::new(""),
             search_destination: None,
             list_error: None,
@@ -2614,6 +2652,7 @@ pub(super) mod tests {
             (Page::General, "sign in", "launch-at-login"),
             (Page::Writing, "quiet hints", "how-much-help"),
             (Page::Rewrite, "friendly", "tone"),
+            (Page::Theme, "theme graphite", "surface-theme"),
             (Page::Dictionary, "words gram treats", "dictionary"),
             (Page::Privacy, "blocklist", "blocklist"),
             (Page::Labs, "labs preview", "peek-before-fix"),

@@ -57,8 +57,34 @@ const DOUBLE_PRESS_INTERVAL: Duration = Duration::from_millis(500);
 /// How long a notice or error capsule stays before it fades. The spec asks for 4 to 6 seconds.
 const NOTICE_DURATION: Duration = Duration::from_secs(5);
 
+/// The finish of the status orb and writing pop-ups.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SurfaceTheme {
+    #[default]
+    Cobalt,
+    Graphite,
+    Ember,
+}
+
+impl SurfaceTheme {
+    pub const ALL: [Self; 3] = [Self::Cobalt, Self::Graphite, Self::Ember];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Cobalt => "cobalt",
+            Self::Graphite => "graphite",
+            Self::Ember => "ember",
+        }
+    }
+
+    pub fn parse(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|theme| theme.id() == id)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
+    pub theme: SurfaceTheme,
     /// Platform app IDs that gram must skip before reading text. Matching ignores ASCII case.
     pub blocklist: HashSet<String>,
     /// The user's own words, which are Protected text. Stored lowercase.
@@ -122,6 +148,7 @@ pub const DEFAULT_BLOCKLIST: [&str; KNOWN_APPS.len()] = [
 impl Default for Config {
     fn default() -> Self {
         Self {
+            theme: SurfaceTheme::default(),
             blocklist: DEFAULT_BLOCKLIST.into_iter().map(String::from).collect(),
             dictionary: HashSet::new(),
             launch_at_login: true,
@@ -1149,6 +1176,13 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                     }
                 }
                 Event::Command(Command::ConfigChanged(config)) => {
+                    // A finish change repaints in place, even during a spelling hint.
+                    if self.config.theme != config.theme {
+                        self.config.theme = config.theme;
+                        if self.config == config {
+                            continue;
+                        }
+                    }
                     let blocklist_changed = self.config.blocklist != config.blocklist;
                     let launch_at_login_changed =
                         config.launch_at_login != self.config.launch_at_login;

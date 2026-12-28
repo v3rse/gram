@@ -1,7 +1,7 @@
 use std::{fs, path::PathBuf};
 
 use gram::config::{self, ConfigWatcher, Update};
-use gram_core::{Config, DEFAULT_BLOCKLIST, Pause};
+use gram_core::{Config, DEFAULT_BLOCKLIST, Pause, SurfaceTheme};
 use gram_shell::SettingsChange;
 
 fn dir(name: &str) -> PathBuf {
@@ -1192,6 +1192,34 @@ fn local_model_defaults_to_fast_and_round_trips_independently_of_the_provider() 
             snapshot.core.correction_engine,
             gram_core::CorrectionEngine::LocalLlm
         );
+    }
+}
+
+#[test]
+fn the_appearance_theme_changes_the_loaded_snapshot() {
+    for profile in ["", "[appearance]", "[general]\nsounds = false"] {
+        assert_eq!(config::parse(profile).unwrap().theme, SurfaceTheme::Cobalt);
+    }
+    let path = dir("appearance").join("config.toml");
+    fs::write(&path, "[appearance]\n# keep this\nother = 42\n").unwrap();
+    let mut watcher = ConfigWatcher::new(path.clone());
+    watcher.poll();
+    for (theme, name) in [
+        (SurfaceTheme::Graphite, "graphite"),
+        (SurfaceTheme::Ember, "ember"),
+        (SurfaceTheme::Cobalt, "cobalt"),
+    ] {
+        config::save(&path, SettingsChange::Theme(theme)).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains(&format!("theme = \"{name}\"")));
+        assert!(text.contains("# keep this\nother = 42"));
+        assert_eq!(config::load(&path).unwrap().theme, theme);
+        assert!(matches!(watcher.poll(), Some(Update::Changed(c)) if c.theme == theme));
+        assert_eq!(watcher.poll(), None);
+    }
+    for bad in ["42", "'private-value'"] {
+        let error = config::parse(&format!("[appearance]\ntheme = {bad}")).unwrap_err();
+        assert!(!error.to_string().contains("private-value"));
     }
 }
 

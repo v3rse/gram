@@ -15,6 +15,7 @@ On an existing profile, a saved `engine = "provider"` runs as `local_llm`. All b
 Use Settings or edit `~/.config/gram/config.toml`. On Linux, an absolute `$XDG_CONFIG_HOME` overrides `~/.config`. The daemon reloads the file on both platforms. See [config.toml](config.md) for the watcher and shortcut rules.
 
 - `[always_on]` → `enabled` (`false` or `true`) and `pause_ms` (`500`, `700`, or `1200`). An unsupported value rejects the file.
+- `[appearance]` → `theme` (`"cobalt"` by default, `"graphite"` or `"ember"`). See [Orb and pop-up theme](config.md#orb-and-pop-up-theme).
 - `[corrections]` → `engine` (`"local_llm"` for the tester).
 - `[rewrite]` → `idle_minutes` (`0` keeps the local model loaded).
 - `[live_spelling]` → `practice` (spelling suggestions in the Settings practice field).

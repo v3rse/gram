@@ -49,6 +49,9 @@ launch_at_login = true
 sounds = true
 update_check = true   # daily check; a new version installs only when you click Install
 
+[appearance]         # Settings → Theme
+theme = "cobalt"     # "cobalt" (default), "graphite" or "ember"
+
 [corrections]        # Settings → Advanced (Correction engine)
 engine = "local_llm" # Local AI by default, or "provider" for Bring your own AI in development builds
 
@@ -65,6 +68,19 @@ peek_before_fix = false
 ```
 
 Settings → Personal Dictionary adds and removes `dictionary` words. gram stores each word in lowercase.
+
+## Orb and pop-up theme
+
+Open **Settings → Theme** to choose a finish. The preview uses a sample Review card. A saved change also updates any open writing pop-up.
+
+| `[appearance] theme` | Orb and pop-ups |
+| --- | --- |
+| `"cobalt"` | The original blue pixel orb and translucent navy glass. gram uses Cobalt when the key is absent. |
+| `"graphite"` | A titanium orb with moving waves during checks and Rewrite, plus matte charcoal cards. Quiet hints pulse amber once. Errors show a crimson warning. |
+| `"ember"` | A crimson lens and black cards with a red highlight. Errors show an amber exclamation mark inside a broken ring. |
+
+Reduced motion keeps the orb still. High contrast gives pop-ups a solid background, black and white borders and no outer shadow.
+The Settings window still follows the system light or dark mode.
 
 ## Labs
 
@@ -257,6 +273,7 @@ The sidebar groups settings by section.
 | General | Launch at login, sounds and the three shortcuts. |
 | Writing | Choose **Only when asked** (the default) or **Quiet hints** for full checks. Choose a pause of **Short** (500 ms), **Normal** (700 ms, the default) or **Long** (1200 ms) with Quiet hints. Linux also offers [Spelling in other apps](#spelling-in-other-apps-on-linux). |
 | Rewrite | Where Rewrites run, local model selection and downloads, and where you pick a **Tone**. |
+| Theme | [Orb and pop-up theme](#orb-and-pop-up-theme) and a live preview. |
 | Personal Dictionary | The Dictionary words. |
 | Privacy & Apps | What gram never does, and **Pause gram in an app** (the Blocklist). |
 | Labs | Optional experiments, including [Peek before Fix](#labs). |

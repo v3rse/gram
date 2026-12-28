@@ -389,7 +389,7 @@ pub(super) fn view(title: &'static str, model: &Model, p: Palette) -> Option<El>
                     row()
                         .gap(8.0)
                         .items_center()
-                        .child(onboarding::orb_box(20.0, crate::OrbKind::Steady, true))
+                        .child(onboarding::orb_box(p.finish, 20.0, crate::OrbKind::Steady, true))
                         .child(
                             text(title)
                                 .role("heading")

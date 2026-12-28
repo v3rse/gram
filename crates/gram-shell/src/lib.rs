@@ -1,5 +1,6 @@
 //! Draw gram's field-edge surfaces and Settings window with Rune.
 
+mod finish;
 mod icon;
 #[cfg(any(target_os = "macos", test))]
 mod mac_shortcuts;
@@ -33,9 +34,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+use finish::Finish;
 use gram_core::{
     ChangeCard, Notice, ORB_HALO, REVIEW_CARD_HEIGHT, ReviewAction, ReviewCard, ReviewMark,
-    RewriteAction, RewriteCard, SurfaceFrame, SurfacePlacement, SurfaceState, platform::ScreenRect,
+    RewriteAction, RewriteCard, SurfaceFrame, SurfacePlacement, SurfaceState, SurfaceTheme,
+    platform::ScreenRect,
 };
 use rune::{
     App, AppHandle, AppSpec, Color, Compositor, Cursor, Cx, Display, El, KeyPolicy, OverlayHandle,
@@ -172,6 +175,15 @@ pub fn run(start: impl FnOnce(Shell) + 'static) {
         overlay.update_if(|visual, _| {
             visual.overlay = weak;
             false
+        });
+        let theme_overlay = Arc::downgrade(&overlay);
+        settings::set_on_theme(move |theme| {
+            if let Some(overlay) = theme_overlay.upgrade() {
+                overlay.update_if(move |visual, tx| {
+                    tx.instant();
+                    visual.set_theme(theme)
+                });
+            }
         });
         start(Shell {
             app: app.handle(),
@@ -870,7 +882,7 @@ enum Tone {
     Error,
     Plain,
     /// Always-on found Corrections.
-    Warm,
+    Warm(f32),
     Blue,
 }
 
@@ -1038,6 +1050,7 @@ struct CardClickState {
 
 #[derive(Default)]
 struct Visual {
+    theme: SurfaceTheme,
     /// Registered macOS shortcuts for cards without key capture. None on Linux.
     review_shortcuts: Option<[Option<String>; 3]>,
     layout: Option<Layout>,
@@ -1088,6 +1101,12 @@ struct DrawRenderer {
 }
 
 impl Visual {
+    fn set_theme(&mut self, theme: SurfaceTheme) -> bool {
+        let changed = self.theme != theme;
+        self.theme = theme;
+        changed
+    }
+
     fn for_platform(is_macos: bool) -> Self {
         Self {
             // Mac Review fallback only advertises registered shortcuts. An invalid
@@ -1283,6 +1302,13 @@ impl Visual {
     fn pace(&self, _seconds: f32) -> Pace {
         match self.mode {
             Mode::Spelling(..) => Pace::Rest,
+            Mode::Found(_)
+                if self.theme == SurfaceTheme::Graphite
+                    && !self.reduced_motion
+                    && self.elapsed < finish::HINT_DURATION =>
+            {
+                Pace::Animate
+            }
             Mode::Applied(_)
             | Mode::Capsule { .. }
             | Mode::Found(_)
@@ -1452,7 +1478,7 @@ impl Visual {
             Mode::Found(label) => {
                 self.set_mode(Mode::Closing(Closing::Capsule {
                     label,
-                    tone: Tone::Warm,
+                    tone: Tone::Warm(0.0),
                     has_orb: false,
                 }));
                 FRAME
@@ -1610,26 +1636,38 @@ struct Pose {
     orb_opacity: f32,
     elapsed: f32,
     reduced_motion: bool,
-    high_contrast: bool,
+    finish: Finish,
 }
 
 fn surfaces(visual: &Visual, reduced_motion: bool, high_contrast: bool) -> El {
+    let finish = Finish {
+        theme: visual.theme,
+        high_contrast,
+    };
     let Some(layout) = &visual.layout else {
         return el();
     };
     let t = visual.elapsed;
     let pose = Pose {
-        scale: visual.entrance(t),
-        pop_opacity: visual.entrance_opacity(t),
+        scale: if reduced_motion {
+            1.0
+        } else {
+            visual.entrance(t)
+        },
+        pop_opacity: if reduced_motion {
+            1.0
+        } else {
+            visual.entrance_opacity(t)
+        },
         orb_opacity: 1.0,
         elapsed: t,
         reduced_motion,
-        high_contrast,
+        finish,
     };
     match &visual.mode {
         Mode::Blank => el(),
         Mode::Busy => match orb_frame(&visual.mode, layout) {
-            Some((rect, kind)) => el().children([orb(rect, kind, t, reduced_motion)]),
+            Some((rect, kind)) => el().children([finish.orb(rect, kind, t, reduced_motion)]),
             None => el(),
         },
         Mode::Applied(flash) => flash_view(layout, flash, pose),
@@ -1641,8 +1679,8 @@ fn surfaces(visual: &Visual, reduced_motion: bool, high_contrast: bool) -> El {
         } => capsule_view(layout, label, *tone, *has_orb, pose),
         Mode::Spelling(original, replacement) => {
             let rect = layout.capsule;
-            let ink = primary_ink(high_contrast);
-            let accent = if high_contrast { ink } else { warm() };
+            let ink = finish.ink();
+            let accent = if finish.high_contrast { ink } else { warm() };
             el().child(
                 glass_surface(
                     rect,
@@ -1651,7 +1689,7 @@ fn surfaces(visual: &Visual, reduced_motion: bool, high_contrast: bool) -> El {
                         above: layout.above,
                         cast_shadow: true,
                         orb_glow: false,
-                        high_contrast,
+                        finish,
                     },
                 )
                 .child(
@@ -1671,9 +1709,13 @@ fn surfaces(visual: &Visual, reduced_motion: bool, high_contrast: bool) -> El {
                 ),
             )
         }
-        Mode::Found(label) => capsule_view(layout, label, Tone::Warm, false, pose),
+        Mode::Found(label) => {
+            let pulse = finish.hint_pulse(t, reduced_motion);
+            capsule_view(layout, label, Tone::Warm(pulse), false, pose)
+        }
         Mode::Review(face) => review_view(layout, face, pose, true),
-        Mode::Closing(closing) => closing_view(layout, closing, t, reduced_motion, high_contrast),
+        Mode::Closing(_) if reduced_motion => el(),
+        Mode::Closing(closing) => closing_view(layout, closing, t, reduced_motion, finish),
     }
 }
 
@@ -1682,7 +1724,7 @@ fn closing_view(
     closing: &Closing,
     t: f32,
     reduced_motion: bool,
-    high_contrast: bool,
+    finish: Finish,
 ) -> El {
     if matches!(closing, Closing::Orb) {
         let Some(rect) = layout.orb else {
@@ -1690,7 +1732,8 @@ fn closing_view(
         };
         let p = (t / ORB_FADE).clamp(0.0, 1.0);
         return el().child(
-            orb(rect, OrbKind::Steady, 0.0, reduced_motion)
+            finish
+                .orb(rect, OrbKind::Steady, 0.0, reduced_motion)
                 .origin(0.5, 0.5)
                 .scale(1.0 - 0.28 * p)
                 .opacity(1.0 - p),
@@ -1703,7 +1746,8 @@ fn closing_view(
             };
             let p = ((t - FOLD) / ORB_FADE).clamp(0.0, 1.0);
             return el().child(
-                orb(rect, OrbKind::Steady, 0.0, reduced_motion)
+                finish
+                    .orb(rect, OrbKind::Steady, 0.0, reduced_motion)
                     .origin(0.5, 0.5)
                     .scale(1.0 - 0.28 * p)
                     .opacity(1.0 - p),
@@ -1716,7 +1760,7 @@ fn closing_view(
             orb_opacity: 1.0,
             elapsed: 0.0,
             reduced_motion,
-            high_contrast,
+            finish,
         };
         return match closing {
             Closing::Applied(flash) => flash_view(layout, flash, pose),
@@ -1739,7 +1783,7 @@ fn closing_view(
         orb_opacity: opacity,
         elapsed: 0.0,
         reduced_motion,
-        high_contrast,
+        finish,
     };
     match closing {
         Closing::Applied(flash) => flash_view(layout, flash, pose),
@@ -1783,7 +1827,7 @@ fn rewrite_view(
             streaming,
             opens_upward,
             layout.orb.is_some(),
-            pose.high_contrast,
+            pose.finish,
             interactive,
         )
         .origin(ox, oy)
@@ -1797,7 +1841,9 @@ fn rewrite_view(
             } else {
                 OrbKind::Steady
             };
-            orb(rect, kind, pose.elapsed, pose.reduced_motion).opacity(pose.orb_opacity)
+            pose.finish
+                .orb(rect, kind, pose.elapsed, pose.reduced_motion)
+                .opacity(pose.orb_opacity)
         }
         None => capsule(
             layout.capsule,
@@ -1806,7 +1852,7 @@ fn rewrite_view(
             false,
             layout.above,
             true,
-            pose.high_contrast,
+            pose.finish,
         )
         .scale(pose.scale)
         .opacity(pose.pop_opacity),
@@ -1825,17 +1871,17 @@ fn capsule_view(layout: &Layout, label: &str, tone: Tone, has_orb: bool, pose: P
             orb_rect.is_some(),
             layout.above,
             true,
-            pose.high_contrast,
+            pose.finish,
         )
         .origin(ox, oy)
         .scale(pose.scale)
         .opacity(pose.pop_opacity),
     )
-    .children(
-        orb_rect.map(|rect| {
-            orb(rect, OrbKind::Steady, 0.0, pose.reduced_motion).opacity(pose.orb_opacity)
-        }),
-    )
+    .children(orb_rect.map(|rect| {
+        pose.finish
+            .orb(rect, OrbKind::Steady, 0.0, pose.reduced_motion)
+            .opacity(pose.orb_opacity)
+    }))
 }
 
 /// Review's card with the orb on its corner.
@@ -1848,18 +1894,18 @@ fn review_view(layout: &Layout, face: &ReviewFace, pose: Pose, interactive: bool
             face,
             opens_upward,
             layout.orb.is_some(),
-            pose.high_contrast,
+            pose.finish,
             interactive,
         )
         .origin(ox, oy)
         .scale(pose.scale)
         .opacity(pose.pop_opacity)
     }))
-    .children(
-        layout.orb.map(|rect| {
-            orb(rect, OrbKind::Steady, 0.0, pose.reduced_motion).opacity(pose.orb_opacity)
-        }),
-    )
+    .children(layout.orb.map(|rect| {
+        pose.finish
+            .orb(rect, OrbKind::Steady, 0.0, pose.reduced_motion)
+            .opacity(pose.orb_opacity)
+    }))
 }
 
 /// Header, "from → to", context, progress dots and action buttons, with room for the corner orb.
@@ -1868,7 +1914,7 @@ fn review_card(
     face: &ReviewFace,
     above: bool,
     has_orb: bool,
-    high_contrast: bool,
+    finish: Finish,
     interactive: bool,
 ) -> El {
     const PAD: f32 = 10.0;
@@ -1877,8 +1923,8 @@ fn review_card(
     let width = rect.width as f32;
     let inner = width - 2.0 * PAD;
     let (x, mut y) = (PAD, 6.0);
-    let ink = primary_ink(high_contrast);
-    let dim = muted_ink(high_contrast);
+    let ink = finish.ink();
+    let dim = finish.muted();
 
     let header_w = if !above && has_orb {
         (inner - 20.0).max(0.0)
@@ -1896,7 +1942,7 @@ fn review_card(
                 250,
                 245,
                 235,
-                if high_contrast { 0.85 } else { 0.55 },
+                if finish.high_contrast { 0.85 } else { 0.55 },
             )))
             .child(
                 text(step)
@@ -1998,8 +2044,18 @@ fn review_card(
         .map(|(index, mark)| {
             let color = match mark {
                 ReviewMark::Accepted => green(),
-                ReviewMark::Skipped => rgb(205, 212, 224, if high_contrast { 0.70 } else { 0.45 }),
-                ReviewMark::Pending => rgb(250, 245, 235, if high_contrast { 0.42 } else { 0.22 }),
+                ReviewMark::Skipped => rgb(
+                    205,
+                    212,
+                    224,
+                    if finish.high_contrast { 0.70 } else { 0.45 },
+                ),
+                ReviewMark::Pending => rgb(
+                    250,
+                    245,
+                    235,
+                    if finish.high_contrast { 0.42 } else { 0.22 },
+                ),
             };
             let size = if index == face.current {
                 DOT + 2.0
@@ -2034,7 +2090,7 @@ fn review_card(
             "Accept",
             accept_hint,
             true,
-            high_contrast,
+            finish,
             interactive,
             face.frame,
             CardAction::Review(ReviewAction::Accept),
@@ -2044,7 +2100,7 @@ fn review_card(
             "Skip",
             skip_hint,
             false,
-            high_contrast,
+            finish,
             interactive,
             face.frame,
             CardAction::Review(ReviewAction::Skip),
@@ -2055,7 +2111,7 @@ fn review_card(
             "Close",
             close_hint,
             false,
-            high_contrast,
+            finish,
             interactive,
             face.frame,
             CardAction::Review(ReviewAction::Close),
@@ -2068,7 +2124,7 @@ fn review_card(
             above,
             cast_shadow: true,
             orb_glow: has_orb,
-            high_contrast,
+            finish,
         },
     )
     .child(header)
@@ -2088,10 +2144,10 @@ struct ReviewButtonPalette {
     key_ink: Color,
 }
 
-fn review_button_palette(primary: bool, high_contrast: bool) -> ReviewButtonPalette {
-    match (primary, high_contrast) {
+fn review_button_palette(primary: bool, finish: Finish) -> ReviewButtonPalette {
+    match (primary, finish.high_contrast) {
         (true, false) => ReviewButtonPalette {
-            fill: blue(),
+            fill: finish.action(),
             hover: rgb(255, 255, 255, 0.36),
             press: rgb(20, 38, 72, 0.24),
             border: None,
@@ -2111,7 +2167,7 @@ fn review_button_palette(primary: bool, high_contrast: bool) -> ReviewButtonPale
             hover: rgb(179, 199, 230, 0.14),
             press: rgb(6, 9, 16, 0.72),
             border: None,
-            label_ink: primary_ink(false),
+            label_ink: finish.ink(),
             key_ink: rgb(222, 228, 238, 1.0),
         },
         (false, true) => ReviewButtonPalette {
@@ -2255,12 +2311,12 @@ fn card_button(
     label: &'static str,
     shortcut: Option<FittedShortcut<'_>>,
     primary: bool,
-    high_contrast: bool,
+    finish: Finish,
     interactive: bool,
     frame: SurfaceFrame,
     action: CardAction,
 ) -> El {
-    let palette = review_button_palette(primary, high_contrast);
+    let palette = review_button_palette(primary, finish);
     let under = shortcut.is_some_and(|shortcut| shortcut.under);
     let mut btn = if under { col() } else { row() }
         .key(key)
@@ -2331,14 +2387,14 @@ fn flash_view(layout: &Layout, flash: &Flash, pose: Pose) -> El {
             layout.capsule,
             &flash.label,
             Some(if flash.preview.is_some() {
-                Tone::Warm
+                Tone::Warm(0.0)
             } else {
                 Tone::Notice
             }),
             layout.orb.is_some(),
             opens_upward,
             !has_card,
-            pose.high_contrast,
+            pose.finish,
         )
         .origin(cap_ox, cap_oy)
         .scale(pose.scale)
@@ -2346,25 +2402,25 @@ fn flash_view(layout: &Layout, flash: &Flash, pose: Pose) -> El {
     )
     .children(layout.card.map(|rect| {
         let (ox, oy) = origin_toward(rect, layout.orb, opens_upward);
-        card(rect, flash, opens_upward, pose.high_contrast)
+        card(rect, flash, opens_upward, pose.finish)
             .origin(ox, oy)
             .scale(pose.scale)
             .opacity(pose.pop_opacity)
     }))
-    .children(
-        layout.orb.map(|rect| {
-            orb(rect, OrbKind::Steady, 0.0, pose.reduced_motion).opacity(pose.orb_opacity)
-        }),
-    )
+    .children(layout.orb.map(|rect| {
+        pose.finish
+            .orb(rect, OrbKind::Steady, 0.0, pose.reduced_motion)
+            .opacity(pose.orb_opacity)
+    }))
 }
 
-/// Shared glass surface options for capsules and cards.
+/// Shared plate options for capsules and cards.
 #[derive(Clone, Copy)]
 pub(crate) struct GlassSpec {
     pub(crate) above: bool,
     pub(crate) cast_shadow: bool,
     pub(crate) orb_glow: bool,
-    pub(crate) high_contrast: bool,
+    pub(crate) finish: Finish,
 }
 
 fn glass_grain() -> &'static rune::Pixels {
@@ -2392,12 +2448,11 @@ fn glass_grain() -> &'static rune::Pixels {
     })
 }
 
-/// Shared glass surface: nearly opaque behind text, more see-through near the edges, thin
-/// light border, top highlight, soft shadow cast away from the field, and faint grain.
+/// A matte plate or Cobalt glass, with the same placement and text bounds.
 /// In high contrast: solid card with clear double borders and no shadow.
 pub(crate) fn glass_surface(rect: ScreenRect, radius: f32, spec: GlassSpec) -> El {
     let (width, height) = (rect.width as f32, rect.height as f32);
-    if spec.high_contrast {
+    if spec.finish.high_contrast {
         let inner_w = (width - 2.0).max(0.0);
         let inner_h = (height - 2.0).max(0.0);
         let inner_r = (radius - 1.0).max(0.0);
@@ -2412,6 +2467,20 @@ pub(crate) fn glass_surface(rect: ScreenRect, radius: f32, spec: GlassSpec) -> E
                     .size(inner_w, inner_h)
                     .radius(inner_r)
                     .border(1.5, rgb(255, 255, 255, 1.0)),
+            );
+    }
+    if let Some((top, body, rule)) = spec.finish.matte() {
+        return el()
+            .absolute(rect.x as f32, rect.y as f32)
+            .size(width, height)
+            .radius(radius)
+            .fill(body)
+            .linear_gradient(std::f32::consts::PI, [(0.0, top), (1.0, body)])
+            .border(1.0, rgb(255, 255, 255, 0.16))
+            .child(
+                el().absolute(radius, 0.0)
+                    .size((width - 2.0 * radius).max(0.0), 1.0)
+                    .fill(rule),
             );
     }
     let mut plate = el()
@@ -2502,7 +2571,7 @@ fn capsule(
     has_orb: bool,
     above: bool,
     cast_shadow: bool,
-    high_contrast: bool,
+    finish: Finish,
 ) -> El {
     let radius = rect.height as f32 / 2.0;
     let plate = glass_surface(
@@ -2512,10 +2581,10 @@ fn capsule(
             above,
             cast_shadow,
             orb_glow: has_orb,
-            high_contrast,
+            finish,
         },
     );
-    let ink = primary_ink(high_contrast);
+    let ink = finish.ink();
     if has_orb {
         return plate.child(
             row()
@@ -2532,14 +2601,22 @@ fn capsule(
                 ),
         );
     }
+    let marker = tone.and_then(|tone| finish.marker(tone));
     let dot = match tone {
         Some(Tone::Error) => Some(rgb(232, 112, 104, 1.0)),
         Some(Tone::Notice) => Some(rgb(107, 213, 134, 1.0)),
-        Some(Tone::Warm) => Some(warm()),
-        Some(Tone::Blue) => Some(blue()),
+        Some(Tone::Warm(_)) => Some(warm()),
+        Some(Tone::Blue) => Some(finish.action()),
         Some(Tone::Plain) | None => None,
     };
-    let applied = dot.is_some();
+    let padding = if marker.is_some() {
+        34.0
+    } else if dot.is_some() {
+        25.0
+    } else {
+        12.0
+    };
+    let marker = marker.or_else(|| dot.map(|dot| el().size(7.0, 7.0).radius(3.5).fill(dot)));
     plate.child(
         row()
             .absolute(0.0, 0.0)
@@ -2547,19 +2624,19 @@ fn capsule(
             .items_center()
             .justify_center()
             .gap(6.0)
-            .children(dot.map(|dot| el().size(7.0, 7.0).radius(3.5).fill(dot)))
+            .children(marker)
             .child(
                 text(label)
                     .font(TextStyle::new(11.0, 500.0))
                     .color(ink)
                     .truncate()
-                    .max_w((rect.width as f32 - if applied { 25.0 } else { 12.0 }).max(0.0)),
+                    .max_w((rect.width as f32 - padding).max(0.0)),
             ),
     )
 }
 
 /// One line per change, "from → to", on the shared glass plate.
-fn card(rect: ScreenRect, flash: &Flash, above: bool, high_contrast: bool) -> El {
+fn card(rect: ScreenRect, flash: &Flash, above: bool, finish: Finish) -> El {
     const ROW: f32 = 24.0;
     const PAD: f32 = 8.0;
     let width = rect.width as f32;
@@ -2575,14 +2652,14 @@ fn card(rect: ScreenRect, flash: &Flash, above: bool, high_contrast: bool) -> El
     let from = |value: &str| {
         text(value)
             .font(TextStyle::new(12.0, 400.0))
-            .color(muted_ink(high_contrast))
+            .color(finish.muted())
             .truncate()
             .max_w(text_width)
     };
     let to = |value: &str| {
         text(value)
             .font(TextStyle::new(12.0, 500.0))
-            .color(primary_ink(high_contrast))
+            .color(finish.ink())
             .truncate()
             .max_w(text_width)
     };
@@ -2599,7 +2676,7 @@ fn card(rect: ScreenRect, flash: &Flash, above: bool, high_contrast: bool) -> El
             above,
             cast_shadow: true,
             orb_glow: false,
-            high_contrast,
+            finish,
         },
     )
     .children(
@@ -2619,12 +2696,12 @@ fn card(rect: ScreenRect, flash: &Flash, above: bool, high_contrast: bool) -> El
             .child(
                 text(format!("+{} more", flash.more))
                     .font(TextStyle::new(12.0, 400.0))
-                    .color(muted_ink(high_contrast)),
+                    .color(finish.muted()),
             )
     }))
 }
 
-/// The pixelated status orb's state: a compact, calm indicator that reads on both white
+/// The status orb's state: a compact, calm indicator that reads on both white
 /// and black fields.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OrbKind {
@@ -2647,7 +2724,13 @@ const ORB_GRID: [[u8; 5]; 5] = [
     [0, 1, 2, 1, 0],
 ];
 
-pub(crate) fn orb(rect: ScreenRect, kind: OrbKind, elapsed: f32, reduced_motion: bool) -> El {
+fn cobalt_orb(
+    rect: ScreenRect,
+    kind: OrbKind,
+    elapsed: f32,
+    reduced_motion: bool,
+    high_contrast: bool,
+) -> El {
     let size = rect.width as f32;
     let glow = orb_glow(kind, elapsed, reduced_motion);
     let pulse = ((glow - 0.45) / 0.5).clamp(0.0, 1.0);
@@ -2694,12 +2777,20 @@ pub(crate) fn orb(rect: ScreenRect, kind: OrbKind, elapsed: f32, reduced_motion:
     let radius = size / 2.0;
     // Soft outer halo keeps the orb legible on white, black, and busy backdrops without a
     // hard dark disc.
-    el().absolute(rect.x as f32, rect.y as f32)
+    let body = el()
+        .absolute(rect.x as f32, rect.y as f32)
         .size(size, size)
         .radius(radius)
         .fill(base_fill)
         .radial_gradient([0.41, 0.30], size * 0.82, body_stops)
-        .border(1.0, rgb(228, 246, 255, 0.72))
+        .border(
+            1.0,
+            if high_contrast {
+                rgb(255, 255, 255, 1.0)
+            } else {
+                rgb(228, 246, 255, 0.72)
+            },
+        )
         .box_shadow(Shadow {
             x: 0.0,
             y: -2.0,
@@ -2707,8 +2798,16 @@ pub(crate) fn orb(rect: ScreenRect, kind: OrbKind, elapsed: f32, reduced_motion:
             spread: 0.0,
             color: rgb(8, 25, 86, 0.44),
             inset: true,
-        })
-        .box_shadow(Shadow {
+        });
+    let body = if high_contrast {
+        body.child(
+            el().absolute(1.0, 1.0)
+                .size(size - 2.0, size - 2.0)
+                .radius(radius - 1.0)
+                .border(1.0, rgb(0, 0, 0, 1.0)),
+        )
+    } else {
+        body.box_shadow(Shadow {
             x: 0.0,
             y: 0.0,
             blur: 3.1 + 0.6 * pulse,
@@ -2732,28 +2831,29 @@ pub(crate) fn orb(rect: ScreenRect, kind: OrbKind, elapsed: f32, reduced_motion:
             color: rgb(8, 23, 54, 0.20),
             inset: false,
         })
-        .child(
-            el().size(size, size)
-                .clip_rounded(radius)
-                .child(el().size(size, size).radial_gradient(
-                    [0.58, 1.0],
-                    [size * 0.66, size * 0.38],
-                    bounce_stops,
-                ))
-                .children(pixels)
-                .child(el().size(size, size).radial_gradient(
-                    [0.37, 0.21],
-                    [size * 0.46, size * 0.30],
-                    [
-                        (0.0, rgb(255, 255, 255, 0.92)),
-                        (0.24, rgb(255, 255, 255, 0.50)),
-                        (0.83, rgb(255, 255, 255, 0.0)),
-                    ],
-                )),
-        )
+    };
+    body.child(
+        el().size(size, size)
+            .clip_rounded(radius)
+            .child(el().size(size, size).radial_gradient(
+                [0.58, 1.0],
+                [size * 0.66, size * 0.38],
+                bounce_stops,
+            ))
+            .children(pixels)
+            .child(el().size(size, size).radial_gradient(
+                [0.37, 0.21],
+                [size * 0.46, size * 0.30],
+                [
+                    (0.0, rgb(255, 255, 255, 0.92)),
+                    (0.24, rgb(255, 255, 255, 0.50)),
+                    (0.83, rgb(255, 255, 255, 0.0)),
+                ],
+            )),
+    )
 }
 
-/// The pixelated orb a standalone or streaming frame draws: its slot and state.
+/// The orb a standalone or streaming frame draws: its slot and state.
 /// Pop-up modes that embed a steady orb (Applied, Rewritten, Review, settled Rewrite)
 /// draw `OrbKind::Steady` directly in their views; Always-on (`Found`) never shows an orb.
 fn orb_frame(mode: &Mode, layout: &Layout) -> Option<(ScreenRect, OrbKind)> {
@@ -3983,7 +4083,7 @@ mod tests {
     }
 
     #[test]
-    fn glass_and_high_contrast_inks_meet_wcag_aa_on_white() {
+    fn all_surface_themes_meet_wcag_aa_on_white() {
         let luminance = |color: rune::Color| 0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b;
         let contrast = |a: rune::Color, b: rune::Color| {
             let (la, lb) = (luminance(a), luminance(b));
@@ -4032,27 +4132,85 @@ mod tests {
             glass_bottom_srgb[2].round() as u8,
             1.0,
         );
-        for high_contrast in [false, true] {
-            let card_bg = if high_contrast { hc_bg } else { glass_bottom };
-            for primary in [true, false] {
-                let p = review_button_palette(primary, high_contrast);
-                let rest_bg = over_srgb(p.fill, card_bg);
-                let hover_bg = over_srgb(p.hover, rest_bg);
-                let press_bg = over_srgb(p.press, hover_bg);
-                for (state_name, bg) in [
-                    ("resting", rest_bg),
-                    ("hover", hover_bg),
-                    ("pressed", press_bg),
-                ] {
-                    assert!(
-                        contrast(p.label_ink, bg) >= 4.5,
-                        "button label contrast failed ({state_name}, primary={primary}, hc={high_contrast})"
-                    );
-                    assert!(
-                        contrast(over_srgb(p.key_ink, bg), bg) >= 4.5,
-                        "button shortcut contrast failed ({state_name}, primary={primary}, hc={high_contrast})"
-                    );
+        for theme in SurfaceTheme::ALL {
+            for high_contrast in [false, true] {
+                let finish = Finish {
+                    theme,
+                    high_contrast,
+                };
+                let card_bg = if high_contrast {
+                    hc_bg
+                } else {
+                    finish.matte().map_or(glass_bottom, |(_, body, _)| body)
+                };
+                for ink in [finish.ink(), finish.muted(), warm(), green()] {
+                    assert!(contrast(ink, card_bg) >= 4.5, "{theme:?} text on card");
                 }
+                for primary in [true, false] {
+                    let p = review_button_palette(primary, finish);
+                    let rest_bg = over_srgb(p.fill, card_bg);
+                    let hover_bg = over_srgb(p.hover, rest_bg);
+                    let press_bg = over_srgb(p.press, hover_bg);
+                    for (state_name, bg) in [
+                        ("resting", rest_bg),
+                        ("hover", hover_bg),
+                        ("pressed", press_bg),
+                    ] {
+                        assert!(
+                            contrast(p.label_ink, bg) >= 4.5,
+                            "button label contrast failed ({state_name}, primary={primary}, hc={high_contrast})"
+                        );
+                        assert!(
+                            contrast(over_srgb(p.key_ink, bg), bg) >= 4.5,
+                            "button shortcut contrast failed ({state_name}, primary={primary}, hc={high_contrast})"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_finish_renders_a_solid_high_contrast_card_and_stops_with_reduced_motion() {
+        for theme in SurfaceTheme::ALL {
+            let face = review_face_with_keys(gram_core::ReviewKeys::captured());
+            let visual = Visual {
+                theme,
+                mode: Mode::Review(Box::new(face)),
+                layout: Some(Layout {
+                    capsule: rect(0.0, 0.0, 96.0, 22.0),
+                    orb: Some(rect(330.0, 0.0, 20.0, 20.0)),
+                    card: Some(rect(0.0, 0.0, 340.0, REVIEW_CARD_HEIGHT)),
+                    above: false,
+                }),
+                reduced_motion: true,
+                high_contrast: true,
+                ..Visual::default()
+            };
+            assert_eq!(visual.pace(0.0), Pace::Rest);
+            assert_eq!(visual.entrance(0.0), 1.0);
+            let mut rt = rune::Runtime::new(
+                visual,
+                |v, _| surfaces(v, true, true),
+                (360.0, 150.0),
+                rune::Env::new(true, 1.0),
+            );
+            rt.frame(0.0);
+            assert!(
+                rt.elements()
+                    .iter()
+                    .any(|e| e.fill == rgb(17, 21, 29, 1.0) && e.rect[2] == 340.0)
+            );
+            assert!(
+                rt.elements()
+                    .iter()
+                    .any(|e| e.text.as_deref() == Some("Review")
+                        && e.text_color == Some(Color::WHITE))
+            );
+            assert_eq!(rt.state.leave(), Some(KEEP_WARM));
+            for mode in [Mode::Busy, Mode::Found("2 to fix".into())] {
+                rt.state.set_mode(mode);
+                assert_eq!(rt.state.pace(0.0), Pace::Rest);
             }
         }
     }

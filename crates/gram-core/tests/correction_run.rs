@@ -1536,6 +1536,42 @@ fn open_peek(ctl: &mut Ctl<'_>) {
 }
 
 #[test]
+fn theme_reload_preserves_the_peek_guard_unless_labs_is_disabled() {
+    session(field(TEXT), each_second([first()]), |ctl| {
+        ctl.send(Command::ConfigChanged(labs()));
+        ctl.trigger(Trigger::Fix);
+        ctl.next_part();
+        let preview = ctl.last();
+        let SurfaceState::Peek { frame, .. } = preview else {
+            panic!("expected preview");
+        };
+        ctl.send(Command::SurfaceDrawn(frame));
+        ctl.clock.advance(Duration::from_millis(249));
+        ctl.send(Command::ConfigChanged(Config {
+            theme: gram_core::SurfaceTheme::Graphite,
+            ..labs()
+        }));
+        ctl.trigger(Trigger::Fix);
+        assert_eq!(ctl.last(), preview);
+        assert_eq!(ctl.adapter.replace_count(), 0);
+        ctl.clock.advance(Duration::from_millis(1));
+        ctl.trigger(Trigger::Fix);
+        assert_eq!(ctl.adapter.replace_count(), 1);
+        ctl.press(CaughtKey::Undo);
+        assert_eq!(ctl.text(), TEXT);
+    });
+    session(field(TEXT), each_second([first()]), |ctl| {
+        open_peek(ctl);
+        ctl.send(Command::ConfigChanged(Config {
+            theme: gram_core::SurfaceTheme::Ember,
+            ..Config::default()
+        }));
+        assert_eq!(ctl.last(), SurfaceState::Idle);
+        assert_eq!(ctl.adapter.replace_count(), 0);
+    });
+}
+
+#[test]
 fn peek_dismisses_quietly_and_releases_keys_without_writing() {
     for case in [
         "type",

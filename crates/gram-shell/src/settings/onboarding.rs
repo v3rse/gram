@@ -32,9 +32,9 @@ pub(super) fn press_on_enter<F: Fn(&mut Model, &mut Tx) + 'static>(el: El, on_pr
     })
 }
 
-pub(super) fn orb_box(size: f32, kind: OrbKind, reduced_motion: bool) -> El {
+pub(super) fn orb_box(finish: crate::Finish, size: f32, kind: OrbKind, reduced_motion: bool) -> El {
     let side = f64::from(size);
-    el().size(size, size).a11y_hidden().child(crate::orb(
+    el().size(size, size).a11y_hidden().child(finish.orb(
         ScreenRect {
             x: 0.0,
             y: 0.0,
@@ -104,7 +104,7 @@ pub(super) fn page(model: &Model, p: Palette, reduced_motion: bool) -> El {
         OnboardingStep::Model => model_sheet(model, p, reduced_motion),
         OnboardingStep::Practice => practice_sheet(model, p, reduced_motion),
         OnboardingStep::Setup => accessibility_sheet(model, p, reduced_motion),
-        OnboardingStep::Assistance => assistance_sheet(model, p, p.high_contrast, reduced_motion),
+        OnboardingStep::Assistance => assistance_sheet(model, p, reduced_motion),
         OnboardingStep::Shortcut => shortcut_sheet(model, p, reduced_motion),
     };
 
@@ -160,7 +160,7 @@ fn sheet_header(model: &Model, p: Palette, title: &'static str, reduced_motion: 
             row()
                 .items_center()
                 .gap(10.0)
-                .child(orb_box(24.0, OrbKind::Steady, reduced_motion))
+                .child(orb_box(p.finish, 24.0, OrbKind::Steady, reduced_motion))
                 .child(
                     text(title)
                         .key("onboarding-heading")
@@ -173,7 +173,7 @@ fn sheet_header(model: &Model, p: Palette, title: &'static str, reduced_motion: 
         .child(step_position_label(model, p))
 }
 
-fn assistance_sheet(model: &Model, p: Palette, high_contrast: bool, reduced_motion: bool) -> El {
+fn assistance_sheet(model: &Model, p: Palette, reduced_motion: bool) -> El {
     let quiet = model.preview_assistance();
     let header = sheet_header(model, p, "How much help do you want?", reduced_motion);
     let options = [
@@ -227,7 +227,7 @@ fn assistance_sheet(model: &Model, p: Palette, high_contrast: bool, reduced_moti
         .w_full()
         .gap(10.0)
         .child(radios)
-        .child(assistance_preview(p, quiet, high_contrast));
+        .child(assistance_preview(p, quiet));
     if let Some(notice) = model.info.corrections_notice() {
         body = body.child(remote_notice(p, "onboarding-remote-notice", [notice]));
     }
@@ -321,7 +321,7 @@ fn shortcut_sheet(model: &Model, p: Palette, reduced_motion: bool) -> El {
     )
 }
 
-fn assistance_preview(p: Palette, quiet: bool, high_contrast: bool) -> El {
+fn assistance_preview(p: Palette, quiet: bool) -> El {
     let status = if quiet {
         let label = "2 to fix";
         let rect = ScreenRect {
@@ -338,11 +338,11 @@ fn assistance_preview(p: Palette, quiet: bool, high_contrast: bool) -> El {
                 crate::capsule(
                     rect,
                     label,
-                    Some(crate::Tone::Warm),
+                    Some(crate::Tone::Warm(0.0)),
                     false,
                     false,
                     false,
-                    high_contrast,
+                    p.finish,
                 )
                 .a11y_hidden(),
             )
@@ -417,7 +417,7 @@ fn welcome_sheet(model: &Model, p: Palette, reduced_motion: bool) -> El {
         .items_center()
         .gap(20.0)
         .py(12.0)
-        .child(orb_box(52.0, OrbKind::Steady, reduced_motion).key("welcome-orb"))
+        .child(orb_box(p.finish, 52.0, OrbKind::Steady, reduced_motion).key("welcome-orb"))
         .child(
             text("gram checks your writing in any text field on your desktop and lets you accept or skip each fix.")
                 .key("onboarding-copy")
@@ -467,7 +467,7 @@ fn practice_sheet(model: &Model, p: Palette, reduced_motion: bool) -> El {
                 .grow(1.0)
                 .shrink()
                 .min_w(0.0)
-                .child(orb_box(24.0, OrbKind::Steady, reduced_motion))
+                .child(orb_box(p.finish, 24.0, OrbKind::Steady, reduced_motion))
                 .child(
                     text("Practice fixing and undoing")
                         .key("onboarding-heading")
@@ -557,7 +557,7 @@ pub(super) fn practice_controls(model: &Model, p: Palette, reduced_motion: bool)
                 .radius(14.0)
                 .hover(p.selected)
                 .on_press_tx(|model: &mut Model, tx: &mut Tx| model.fix_practice(tx))
-                .child(orb_box(22.0, OrbKind::Steady, reduced_motion)),
+                .child(orb_box(p.finish, 22.0, OrbKind::Steady, reduced_motion)),
             |model, tx| model.fix_practice(tx),
         ));
 
@@ -615,12 +615,7 @@ fn practice_deck(model: &Model, phase: &PracticePhase, p: Palette, reduced_motio
                     "Text changed. Click the orb to check again.".into(),
                 )
             };
-            deck.child(fixed_popup_card(
-                changes,
-                status,
-                p.high_contrast,
-                reduced_motion,
-            ))
+            deck.child(fixed_popup_card(changes, status, p.finish, reduced_motion))
         }
         PracticePhase::Undone
         | PracticePhase::UndoSkipped
@@ -653,7 +648,7 @@ fn practice_deck(model: &Model, phase: &PracticePhase, p: Palette, reduced_motio
                             .grow(1.0)
                             .shrink()
                             .min_w(0.0)
-                            .child(orb_box(18.0, OrbKind::Steady, reduced_motion))
+                            .child(orb_box(p.finish, 18.0, OrbKind::Steady, reduced_motion))
                             .child(
                                 text(label)
                                     .key("practice-status")
@@ -677,11 +672,12 @@ fn practice_deck(model: &Model, phase: &PracticePhase, p: Palette, reduced_motio
 fn fixed_popup_card(
     changes: &[AppliedCorrection],
     status: String,
-    high_contrast: bool,
+    finish: crate::Finish,
     reduced_motion: bool,
 ) -> El {
-    let primary = crate::primary_ink(high_contrast);
-    let muted = crate::muted_ink(high_contrast);
+    let high_contrast = finish.high_contrast;
+    let primary = finish.ink();
+    let muted = finish.muted();
     let undo_label = format!("Undo ({})", crate::platform::UNDO_KEY_HINT);
     let mut card = col()
         .key("practice-popup")
@@ -694,7 +690,9 @@ fn fixed_popup_card(
             if high_contrast { 1.5 } else { 1.0 },
             popup_border(high_contrast),
         );
-    if !high_contrast {
+    if !high_contrast && let Some((_, body, _)) = finish.matte() {
+        card = card.fill(body);
+    } else if !high_contrast {
         card = card.box_shadow(Shadow {
             x: 0.0,
             y: 5.0,
@@ -737,7 +735,7 @@ fn fixed_popup_card(
             row()
                 .items_center()
                 .gap(8.0)
-                .child(orb_box(18.0, OrbKind::Steady, reduced_motion))
+                .child(orb_box(finish, 18.0, OrbKind::Steady, reduced_motion))
                 .child(
                     text(status)
                         .key("practice-status")

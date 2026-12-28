@@ -3,7 +3,7 @@
 use gram_core::platform::ScreenRect;
 use rune::{El, el};
 
-use crate::{OrbKind, orb};
+use crate::{Finish, OrbKind};
 
 /// Freedesktop icon theme name for gram's full-colour application icon (`Icon=gram`).
 pub const APP_ICON_NAME: &str = "gram";
@@ -36,10 +36,10 @@ pub(crate) fn apply_app_icon() {
 }
 
 /// Draw the steady field-edge orb in a square with room for its halo.
-pub(crate) fn brand_mark(size: f32) -> El {
+pub(crate) fn brand_mark(finish: Finish, size: f32) -> El {
     let body = f64::from(size * 0.75);
     let inset = (f64::from(size) - body) / 2.0;
-    el().size(size, size).a11y_hidden().child(orb(
+    el().size(size, size).a11y_hidden().child(finish.orb(
         ScreenRect {
             x: inset,
             y: inset,

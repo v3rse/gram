@@ -2984,7 +2984,7 @@ dependencies = [
 
 [[package]]
 name = "gram"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "async-stream",
  "bytes",
@@ -3021,7 +3021,7 @@ dependencies = [
 
 [[package]]
 name = "gram-core"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "ed25519-dalek",
  "futures",
@@ -3036,7 +3036,7 @@ dependencies = [
 
 [[package]]
 name = "gram-linux"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "atspi-proxies",
  "futures",
@@ -3050,7 +3050,7 @@ dependencies = [
 
 [[package]]
 name = "gram-macos"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "core-foundation 0.10.1",
  "core-foundation-sys",
@@ -3072,7 +3072,7 @@ dependencies = [
 
 [[package]]
 name = "gram-shell"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "core-foundation-sys",
  "dispatch2",
@@ -3086,7 +3086,7 @@ dependencies = [
 
 [[package]]
 name = "gram-spelling"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "futures",
  "gram-core",

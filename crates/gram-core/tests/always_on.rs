@@ -1335,6 +1335,30 @@ fn spelling_field() -> FakeField {
 }
 
 #[test]
+fn changing_only_the_theme_keeps_the_spelling_hint_on_screen() {
+    let (rig, core, inbox) = Rig::new(spelling_field());
+    let mut core = core.with_local_spelling(spelling);
+    let mut run = pin!(core.run(inbox, rig.emit()));
+    rig.send(spelling_config(false));
+    step!(run);
+    rig.adapter.set_field_text("Please send teh ");
+    step!(run);
+    rig.advance(100);
+    step!(run);
+    assert_eq!(rig.labels(), [Some("Spelling suggestion".into())]);
+    rig.send(Command::ConfigChanged(Config {
+        theme: gram_core::SurfaceTheme::Ember,
+        live_spelling_other_apps: true,
+        ..Config::default()
+    }));
+    step!(run);
+    assert_eq!(rig.labels(), [Some("Spelling suggestion".into())]);
+    rig.send(Command::ConfigChanged(Config::default()));
+    step!(run);
+    assert_eq!(rig.labels().last(), Some(&None));
+}
+
+#[test]
 fn spelling_hint_leaves_typing_and_the_full_pause_alone() {
     let (rig, core, inbox) = Rig::new(spelling_field());
     let mut core =

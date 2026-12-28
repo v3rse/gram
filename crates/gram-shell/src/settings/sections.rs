@@ -17,6 +17,7 @@ pub(crate) enum Page {
     General,
     Writing,
     Rewrite,
+    Theme,
     Dictionary,
     Privacy,
     Labs,
@@ -25,10 +26,11 @@ pub(crate) enum Page {
 }
 
 impl Page {
-    pub(crate) const ALL: [Page; 8] = [
+    pub(crate) const ALL: [Page; 9] = [
         Page::General,
         Page::Writing,
         Page::Rewrite,
+        Page::Theme,
         Page::Dictionary,
         Page::Privacy,
         Page::Labs,
@@ -91,7 +93,7 @@ impl Entry {
 }
 
 /// The sections in sidebar order, the order of [`Page`].
-const SECTIONS: [Section; 8] = [
+const SECTIONS: [Section; Page::ALL.len()] = [
     Section {
         id: "general",
         title: "General",
@@ -193,6 +195,18 @@ const SECTIONS: [Section; 8] = [
                 tone,
             ),
         ],
+    },
+    Section {
+        id: "theme",
+        title: "Theme",
+        description: "Choose how the orb and writing pop-ups look.",
+        entries: &[entry(
+            "surface-theme",
+            "Orb and pop-ups",
+            "Preview Cobalt, Graphite or Ember.",
+            "appearance style color colour finish lens glass matte popup",
+            super::theme::view,
+        )],
     },
     Section {
         id: "dictionary",
@@ -974,6 +988,7 @@ mod tests {
                 "general",
                 "writing",
                 "rewrite",
+                "theme",
                 "dictionary",
                 "privacy",
                 "labs",
@@ -987,6 +1002,7 @@ mod tests {
                 "General",
                 "Writing",
                 "Rewrite",
+                "Theme",
                 "Personal Dictionary",
                 "Privacy & Apps",
                 "Labs",
