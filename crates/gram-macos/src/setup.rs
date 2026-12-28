@@ -2,15 +2,20 @@
 
 use gram_core::platform::SetupStatus;
 
+mod guidance;
+
 #[cfg(target_os = "macos")]
 pub const ACCESSIBILITY: &str = "mac-accessibility";
+
+const RESET_FAILED: &str = "Could not clear gram's permission. In System Settings → Privacy & Security, \
+    remove gram from Accessibility (macOS 14–26) or System & App Protection Override (macOS 27+).";
 
 fn accessibility_status(trusted: bool) -> SetupStatus {
     if trusted {
         SetupStatus::Ready { warning: None }
     } else {
         SetupStatus::NeedsFix {
-            guidance: "gram needs Accessibility to read and fix text in other apps. Turn on gram in System Settings → Privacy & Security → Accessibility. Then return to gram. If gram is missing, add gram.app with +. If access stays off after you turn it on, quit and reopen gram.".into(),
+            guidance: guidance::access_off(),
         }
     }
 }
@@ -34,7 +39,7 @@ pub(crate) fn open_accessibility_settings() -> Result<(), gram_core::platform::S
         Ok(())
     } else {
         Err(gram_core::platform::SetupError::Failed(
-            "Could not open Accessibility settings. Try again, or open System Settings → Privacy & Security → Accessibility. Turn on gram or add gram.app with + if it is missing.".into(),
+            guidance::open_failed(),
         ))
     }
 }
@@ -52,9 +57,7 @@ pub(crate) fn reset_accessibility() -> Result<(), gram_core::platform::SetupErro
     if result.is_ok_and(|status| status.success()) {
         Ok(())
     } else {
-        Err(gram_core::platform::SetupError::Failed(
-            "Could not clear gram's permission. Remove gram in System Settings → Privacy & Security → Accessibility.".into(),
-        ))
+        Err(gram_core::platform::SetupError::failed(RESET_FAILED))
     }
 }
 
@@ -71,7 +74,23 @@ mod tests {
         let SetupStatus::NeedsFix { guidance } = accessibility_status(false) else {
             panic!("a missing grant must offer setup");
         };
-        assert!(guidance.contains("System Settings"));
-        assert!(!guidance.contains("Input Monitoring"));
+        assert!(guidance.contains("quit and reopen gram"));
+        for message in [guidance, guidance::open_failed()] {
+            assert!(message.contains("System Settings → Privacy & Security"));
+            assert!(message.contains("macOS 14–26, turn on gram in Accessibility"));
+            assert!(message.contains("add gram.app with +"));
+            assert!(message.contains("macOS 27+, open System & App Protection Override"));
+            assert!(message.contains("Choose Apps"));
+            assert!(message.contains("Always"));
+            assert!(message.contains("Override System Protections gives gram control of all apps"));
+            assert!(!message.contains("Input Monitoring"));
+        }
+    }
+
+    #[test]
+    fn reset_failure_points_to_both_panes_without_asking_for_access() {
+        assert!(RESET_FAILED.contains("remove gram from Accessibility"));
+        assert!(RESET_FAILED.contains("System & App Protection Override"));
+        assert!(!RESET_FAILED.contains("Choose Apps"));
     }
 }
