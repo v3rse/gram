@@ -31,16 +31,16 @@ With the Local LLM engine, sentences are checked one at a time, so the first car
 
 | Where gram can catch keys in the field | Key | Effect |
 |---|---|---|
-| Yes (GTK, Chromium, Electron, Firefox, Qt6) | `Enter` | Accept. The Correction lands in the field at once. |
+| Yes (macOS with capture, Linux with a compatible input context) | `Enter` | Accept. The Correction lands in the field at once. |
 | | `Shift+Enter` | Skip. |
 | | `Esc` | Stop, including while gram checks the text before showing a card. Previously accepted changes stay in the field. |
-| No (for example a Qt5 field, and every field on macOS) | The Fix shortcut (`Super+.` on Hyprland, `Ctrl+.` on macOS by default) | Accept. |
+| No (for example Qt5 or a denied macOS event tap) | The Fix shortcut (`Super+.` on Hyprland, `Ctrl+.` on macOS by default) | Accept. |
 | | The Review shortcut (`Super+Shift+.` on Hyprland, `Ctrl+Shift+.` on macOS by default) | Skip. |
 | | The Rewrite shortcut (`Super+Alt+.` on Hyprland, `Ctrl+,` on macOS by default) | Close. What was accepted stays and nothing else changes. No Rewrite starts. The card shows the active shortcuts. |
 
-On macOS, the card follows the current keyboard layout even while it is open. For example, switch from US to plain Dvorak with the defaults and the buttons show `Ctrl+V`, `Ctrl+Shift+V` and `Ctrl+W`. If a shortcut becomes unavailable, click its button instead.
+On macOS, use Return for Enter. If gram cannot capture the card keys, the card follows the current keyboard layout even while it is open. For example, switch from US to plain Dvorak with the defaults and the buttons show `Ctrl+V`, `Ctrl+Shift+V` and `Ctrl+W`. If a shortcut becomes unavailable, click its button instead.
 
-If gram rejects the settings file at startup on macOS, it registers no shortcuts. You can still run `gram trigger review`. The card shows **Accept**, **Skip** and **Close** without shortcut hints. Fix the file and restart gram to register the shortcuts.
+If gram rejects the settings file at startup on macOS, it registers no shortcuts. You can still run `gram trigger review`. If key capture also fails, the card shows **Accept**, **Skip** and **Close** without shortcut hints. Fix the file and restart gram to register the shortcuts.
 
 Where gram cannot catch keys, `Esc` goes to the app, so the Rewrite shortcut closes Review instead. The **Close** button shows it only if the system uses it. If the shortcut is not set up, the button shows none; click it. When the three shortcuts do not fit on one line, Close's goes under its label. Long custom shortcuts or a narrow card put all three under their labels. The app's own `Ctrl+Z` may not undo an accepted change there, see [linux-writes.md](linux-writes.md#the-apps-own-undo-in-qt).
 
@@ -61,7 +61,7 @@ Other presses of the trigger keys follow the usual rule: where keys are caught, 
 
 ## Key lease
 
-The add-on catches keys only while a gram surface is open, and only with a deadline. Review arms `Enter`, `Shift+Enter` and `Esc` for 60 s and arms them again, for a fresh 60 s, after every accept or skip. If the daemon stalls, the add-on lets the keys go to the app when the deadline passes. While the busy orb shows, Review arms `Esc` alone on the same lease.
+On Linux, the fcitx5 add-on catches the keys. On macOS, gram uses a temporary event tap for the focused editor process. Review requests only Esc while the busy orb shows. Once the card appears, Review requests Enter, Shift+Enter and Esc for 60 seconds. Each accept or skip starts a fresh 60 seconds for the next card. Capture ends when the field loses focus or the deadline passes.
 
 gram shows each card first. It catches `Enter` and `Shift+Enter` and accepts button clicks only after the shell reports that card drawn and presented (`Command::SurfaceDrawn`), so no key or click answers a card that is not on screen yet. A card that replaces another waits for its own report; until then `Enter`, `Shift+Enter`, and button clicks do nothing. (GRAM-36's Rewrite pages use the same idea; the two share `Command::SurfaceDrawn`.) The 60 s lease is the life of the card. A key, button click, or trigger that arrives at or after the deadline is handled as if the timer had fired first: the card is gone, so the key or click answers nothing. A press of the Fix shortcut that arrives then starts a fresh Fix: the old card is cleared without an Idle surface, so the waiting `gram trigger fix` is answered by the new Fix and not by the old card's dismissal. The Rewrite shortcut at that point likewise starts a fresh Rewrite.
 
@@ -69,15 +69,15 @@ If focus moves while a card is prepared, Review ends without a card. Where the t
 
 If the focus moves to another field while Review reads and checks the text, gram drops the card and shows nothing. It looks at what holds focus before it shows the card, so a focus event from another object in the same window does not cancel the check.
 
-After the last step the keys become `Ctrl+Z` and `Esc` for 4 s, as for Apply-and-undo.
+After the last step, Linux can capture Ctrl+Z and Esc for four seconds. macOS can capture Cmd+Z once and leaves Esc with the editor.
 
 ## Writing and undo
 
 * Each accepted step is its own guarded replace. gram checks that the field still holds the text it last wrote, writes, then moves later ranges by the length change.
 * If the field changed meanwhile, gram writes nothing, shows "Text changed. Press again." and ends Review. What was accepted before stays.
 * If part of the text could not be checked, the result adds "Only part of this field was checked".
-* At the end the Apply card lists only the accepted changes, as "N fixed · M skipped", with the capsule adding "· Ctrl+Z undo" while gram holds that key. Where gram cannot catch keys, the capsule shows only the outcome. If every step was skipped, gram says "No changes · M skipped".
-* `Ctrl+Z` within 4 s puts the original text back over the span the accepted steps cover, in one guarded replace, and leaves everything outside it alone.
+* At the end the Apply card lists only the accepted changes, as "N fixed · M skipped", with the capsule showing the Undo shortcut while gram holds it. Where gram cannot catch keys, the capsule shows only the outcome. If every step was skipped, gram says "No changes · M skipped".
+* The Undo shortcut within 4 s puts the original text back over the span the accepted steps cover, in one guarded replace, and leaves everything outside it alone.
 * `Esc` stops at once and shows no Apply card. What was accepted stays; the app's own undo applies.
 
 ## Steps and dependent Corrections

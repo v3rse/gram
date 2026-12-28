@@ -907,7 +907,7 @@ fn silent_focus_loss_dismisses_a_streaming_rewrite_and_drops_the_stream() {
 }
 
 #[test]
-fn key_capture_restart_re_arms_rewrite_keys_or_closes_the_card_when_unavailable() {
+fn key_capture_restart_re_arms_rewrite_keys_or_falls_back_to_clicks() {
     let adapter = FakePlatformAdapter::new(placed("Original"));
     let clock = FakeClock::default();
     run_with(
@@ -937,11 +937,67 @@ fn key_capture_restart_re_arms_rewrite_keys_or_closes_the_card_when_unavailable(
             step(Some(Command::Trigger(Trigger::Rewrite)));
             step(Some(Command::SurfaceDrawn(rewrite_frame(surfaces))));
 
-            // Add-on is gone: close the un-answerable card instead of leaving it stale.
+            // Capture disappeared after draw. Drop the hints and require a fresh frame.
+            let old = rewrite_frame(surfaces);
             adapter.set_can_catch_keys(false);
             adapter.drop_key_capture();
             step(None);
-            assert_eq!(surfaces.lock().unwrap().last(), Some(&SurfaceState::Idle));
+            let frame = rewrite_frame(surfaces);
+            assert_ne!(frame, old);
+            assert!(
+                matches!(surfaces.lock().unwrap().last(), Some(SurfaceState::Rewrite {card, ..}) if !card.catches_keys)
+            );
+            step(Some(Command::SurfaceDrawn(frame)));
+            step(Some(Command::RewriteAction {
+                frame,
+                action: RewriteAction::Accept,
+            }));
+            assert_eq!(adapter.field_text().as_deref(), Some("Revised"));
         },
     );
+}
+
+#[test]
+fn tone_clicks_use_the_original_selection_and_only_the_current_drawn_frame() {
+    for catches_keys in [true, false] {
+        let mut field = placed("This is really long!");
+        field.selection = Some(8..19);
+        field.can_catch_keys = catches_keys;
+        let adapter = FakePlatformAdapter::new(field);
+        run_with(
+            &adapter,
+            &FakeClock::default(),
+            FakeRewrite(|passage, tone: Tone| {
+                assert_eq!(passage, "really long");
+                stream::iter([Ok(tone.label().to_owned())]).boxed()
+            }),
+            |step, surfaces| {
+                let click = |frame, action| Some(Command::RewriteAction { frame, action });
+                step(Some(Command::Trigger(Trigger::Rewrite)));
+                let mut frame = rewrite_frame(surfaces);
+                for tone in [Tone::Formal, Tone::Friendly, Tone::Concise] {
+                    let select = RewriteAction::SelectTone(tone);
+                    step(click(frame, select));
+                    assert_eq!(rewrite_frame(surfaces), frame, "undrawn card");
+                    step(Some(Command::SurfaceDrawn(frame)));
+                    step(click(frame, select));
+                    let next = rewrite_frame(surfaces);
+                    assert_ne!(frame, next);
+                    step(click(frame, RewriteAction::SelectTone(Tone::Friendly)));
+                    step(click(frame, RewriteAction::Accept));
+                    assert_eq!(rewrite_frame(surfaces), next);
+                    assert_eq!(adapter.replace_count(), 0);
+                    assert!(matches!(surfaces.lock().unwrap().last(),
+                        Some(SurfaceState::Rewrite {card, streaming:false, ..})
+                        if card.tone == tone && card.text == tone.label() && card.catches_keys == catches_keys));
+                    frame = next;
+                }
+                step(Some(Command::SurfaceDrawn(frame)));
+                step(click(frame, RewriteAction::SelectTone(Tone::Concise)));
+                assert_eq!(rewrite_frame(surfaces), frame, "selected tab is inert");
+                step(click(frame, RewriteAction::Accept));
+                assert_eq!(adapter.field_text().as_deref(), Some("This is Concise!"));
+            },
+        );
+    }
 }

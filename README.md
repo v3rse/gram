@@ -42,7 +42,7 @@ When focus leaves the active field, gram dismisses the Fix orb or the Review or 
 
 Near the left edge of the screen, gram can hide the orb to make room for a Review or Rewrite card.
 
-On macOS, and in Linux fields where gram cannot capture keys, click **Accept** or **Dismiss** in the [Rewrite card](docs/rewrite.md). Use **Next page** if the preview spans pages.
+In the [Rewrite card](docs/rewrite.md), click Concise, Friendly or Formal to change the tone. Use Next page, Accept or Dismiss without leaving the editor. On macOS and Linux, the card also shows keyboard hints when gram can capture keys.
 
 The three global shortcuts (Fix, Review and Rewrite) default to the keys shown above. Change or restore them in Settings → General. On macOS, restart gram after saving new shortcuts. When you switch keyboard layouts, gram releases shortcuts that conflict with reserved commands and restores them when available. On Linux, `gram reset` also removes your custom shortcuts after it asks. Custom shortcuts are written to the `[hotkeys]` table of `config.toml`. See [`docs/config.md`](docs/config.md#shortcuts-hotkeys).
 
@@ -63,7 +63,7 @@ Use **Search settings** in the sidebar to find a setting across all seven sectio
 | Platform | Status | What works |
 | --- | --- | --- |
 | Linux x86-64, Wayland (Omarchy / Hyprland) | Supported | AT-SPI2 Text access, Chromium/Electron handling, fcitx5 key capture, D-Bus control, tray icon, PipeWire sounds |
-| macOS 14+ on Apple Silicon | Build, test, and dev bundle | Finder launch, menu bar item, Accessibility setup, `gram doctor`, `gram report`, `gram reset`, global shortcuts, and [guarded Accessibility edits](docs/macos-writes.md). Build the signed dev bundle with the offline Correction assets for Fix. The local Rewrite provider downloads the arm64 runtime after consent. See the [web editor checks](docs/chromium-electron.md#macos) for the current app matrix. [ADR 0006](docs/adr/0006-macos-platform-adapter.md) |
+| macOS 14+ on Apple Silicon | Build, test, and dev bundle | Finder launch, menu bar item, Accessibility setup, `gram doctor`, `gram report`, `gram reset`, global shortcuts, card keys, and [guarded Accessibility edits](docs/macos-writes.md). Build the signed dev bundle with the offline Correction assets for Fix. The local Rewrite provider downloads the arm64 runtime after consent. See the [web editor checks](docs/chromium-electron.md#macos) for the current app matrix. [ADR 0006](docs/adr/0006-macos-platform-adapter.md) |
 
 On macOS, gram uses [guarded keyboard input](docs/macos-writes.md#write-methods) in recognized Chromium, Electron and Gecko web editors. Gram stops if it cannot confirm the selected text.
 
@@ -190,7 +190,7 @@ crates/
 ├── gram/           # CLI and daemon (src/bin/gram), cfg-selected host seam (src/host), config watcher, providers (local llama-server, OpenAI, Anthropic, OpenCode), setup & report
 ├── gram-core/      # Platform-free state machine, CorrectionPipeline, Protected text guards, Review/Rewrite/Always-on logic, PlatformAdapter trait
 ├── gram-linux/     # Linux PlatformAdapter: AT-SPI2 Text access, Chromium/Electron support, dynamic app launcher setup, Hyprland geometry and surface anchors, fcitx5 D-Bus bridge, keyring, setup
-├── gram-macos/     # macOS PlatformAdapter: app identity, guarded Accessibility edits, geometry/work areas, AXObserver focus watch, Undo capture, secrets, login items
+├── gram-macos/     # macOS PlatformAdapter: app identity, guarded Accessibility edits, geometry/work areas, AXObserver focus watch, card keys and Undo, secrets, login items
 ├── gram-shell/     # Rune field-edge surfaces (status orb, Review/Rewrite/change cards), Settings window, and first-run Welcome/Practice flow
 └── gram-spelling/  # Harper spelling and bundled word-frequency data
 addon/              # Thin C++17 fcitx5 module that reports focused input context and catches requested keys over D-Bus

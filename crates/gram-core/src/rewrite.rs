@@ -19,9 +19,8 @@ pub(crate) const REQUEST_DEADLINE: Duration = Duration::from_secs(30);
 pub(crate) const PREVIEW_LEASE: Duration = Duration::from_secs(60);
 pub(crate) const MIN_CARD_HEIGHT: f64 = 94.0;
 const CHROME_HEIGHT: f64 = 76.0;
-/// Space around the consent card's text: a top inset and a line of key hints.
-const CONSENT_CHROME_HEIGHT: f64 = 42.0;
-const CONSENT_BUTTON_CHROME_HEIGHT: f64 = 54.0;
+/// Top inset, progress bar, optional key hints and buttons.
+const CONSENT_CHROME_HEIGHT: f64 = 54.0;
 const ROW_HEIGHT: f64 = 18.0;
 const TEXT_INSET: f64 = 12.0;
 const COLUMN_WIDTH: f64 = 10.0;
@@ -165,9 +164,10 @@ pub enum CardKind {
     Downloading(DownloadProgress),
 }
 
-/// An explicit action on a Rewrite card when the field does not offer key capture.
+/// An explicit click on a Rewrite card.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RewriteAction {
+    SelectTone(Tone),
     Accept,
     NextPage,
     Dismiss,
@@ -329,6 +329,11 @@ impl<'a> RewriteDraft<'a> {
 
     pub fn matches_drawn_card(&self, frame: SurfaceFrame, now: Instant) -> bool {
         self.drawn && self.frame == frame && now < self.deadline
+    }
+
+    pub fn use_pointer_controls(&mut self) {
+        self.input.catches_keys = false;
+        self.await_draw();
     }
 
     pub fn is_ready(&self) -> bool {
@@ -501,11 +506,7 @@ impl<'a> DownloadPrompt<'a> {
             )
         };
         let columns = card_columns(self.rect);
-        let chrome = if self.input.catches_keys {
-            CONSENT_CHROME_HEIGHT
-        } else {
-            CONSENT_BUTTON_CHROME_HEIGHT
-        };
+        let chrome = CONSENT_CHROME_HEIGHT;
         let room = card_rows(self.rect, chrome);
         let mut lines = preview_lines(&message, columns);
         lines.truncate(room);

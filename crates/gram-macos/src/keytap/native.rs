@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use futures::{StreamExt, channel::oneshot, future, stream};
+use futures::{StreamExt, channel::oneshot, stream};
 use gram_core::{
     CaughtKey,
     platform::{EventStream, FieldId, PlatformError, PlatformResult},
@@ -21,7 +21,7 @@ use objc2_core_graphics::{
 };
 use objc2_foundation::NSString;
 
-use super::{Context, Guard, Lease, is_undo_chord};
+use super::{Context, Guard, Lease};
 use crate::{adapter::MacAdapter, sys::SysBackend};
 
 const FOCUS_POLL: Duration = Duration::from_millis(40);
@@ -84,13 +84,31 @@ impl Removal {
     }
 }
 
+/// Probe the actual process tap. Accessibility trust alone does not guarantee
+/// that the system will let us install one. Never schedule the probe for delivery.
+pub(crate) fn can_catch(adapter: &MacAdapter<SysBackend>, field: &FieldId) -> PlatformResult<bool> {
+    let target = adapter.target_for(field)?;
+    match adapter.verify_writable(&target) {
+        Ok(_) => {}
+        Err(PlatformError::AccessDenied | PlatformError::Unavailable) => return Ok(false),
+        Err(error) => return Err(error),
+    }
+    let Some(port) = create_port(target.pid, None) else {
+        return Ok(false);
+    };
+    let enabled = CGEvent::tap_is_enabled(&port);
+    port.invalidate();
+    Ok(enabled)
+}
+
 pub(crate) async fn catch(
     adapter: Arc<MacAdapter<SysBackend>>,
     field: FieldId,
+    keys: &[CaughtKey],
     deadline: Instant,
 ) -> PlatformResult<EventStream<CaughtKey>> {
     let pid = adapter.target_for(&field)?.pid;
-    let (lease, events) = Lease::new(deadline);
+    let (lease, events) = Lease::new(deadline, keys);
     let lease = Arc::new(lease);
     let guard = Guard(lease.clone());
     if let Ok(runtime) = tokio::runtime::Handle::try_current() {
@@ -105,7 +123,7 @@ pub(crate) async fn catch(
 
     let (ready, result) = oneshot::channel();
     thread::Builder::new()
-        .name("gram-undo-tap".into())
+        .name("gram-key-tap".into())
         .spawn(move || {
             let capture = Capture {
                 adapter,
@@ -117,13 +135,13 @@ pub(crate) async fn catch(
         })
         .map_err(|_| PlatformError::Unavailable)?;
     result.await.map_err(|_| PlatformError::Unavailable)??;
-    Ok(stream::once(async move {
-        let result = events.await.ok();
-        drop(guard);
-        result
-    })
-    .filter_map(future::ready)
-    .boxed())
+    Ok(
+        stream::unfold((events, guard), |(mut events, guard)| async move {
+            let key = events.next().await?;
+            Some((key, (events, guard)))
+        })
+        .boxed(),
+    )
 }
 
 fn run(capture: &Capture, ready: oneshot::Sender<PlatformResult<()>>) {
@@ -155,6 +173,7 @@ fn run(capture: &Capture, ready: oneshot::Sender<PlatformResult<()>>) {
             continue;
         }
         let result = CFRunLoop::run_in_mode(mode, remaining.as_secs_f64(), true);
+        capture.lease.returned();
         if matches!(
             result,
             CFRunLoopRunResult::Finished | CFRunLoopRunResult::Stopped
@@ -172,21 +191,11 @@ fn install(capture: &Capture) -> PlatformResult<CFRetained<CFMachPort>> {
         return Err(PlatformError::Changed);
     }
     let run_loop = CFRunLoop::current().ok_or(PlatformError::Unavailable)?;
-    // SAFETY: Only this thread runs the source. Capture's destructor invalidates the
-    // tap before the context storage is freed. Core Graphics owns the callback event.
-    let raw = unsafe {
-        CGEventTapCreateForPid(
-            capture.pid,
-            CGEventTapPlacement::HeadInsertEventTap,
-            CGEventTapOptions::Default,
-            1 << CGEventType::KeyDown.0,
-            handle_event,
-            ptr::from_ref(capture).cast_mut().cast(),
-        )
+    let port = create_port(capture.pid, Some(capture)).ok_or(PlatformError::AccessDenied)?;
+    if !CGEvent::tap_is_enabled(&port) {
+        port.invalidate();
+        return Err(PlatformError::Unavailable);
     }
-    .ok_or(PlatformError::AccessDenied)?;
-    // SAFETY: The Create function returns an owned (+1) port.
-    let port = unsafe { CFRetained::from_raw(raw) };
     let stop = Removal(port.clone());
     if !capture.lease.set_removal(move || stop.invalidate()) {
         return Err(PlatformError::Changed);
@@ -198,6 +207,25 @@ fn install(capture: &Capture) -> PlatformResult<CFRetained<CFMachPort>> {
     Ok(port)
 }
 
+fn create_port(pid: i32, capture: Option<&Capture>) -> Option<CFRetained<CFMachPort>> {
+    // SAFETY: Only this thread runs the source. Capture's destructor invalidates the
+    // tap before the context storage is freed. Core Graphics owns the callback event.
+    let raw = unsafe {
+        CGEventTapCreateForPid(
+            pid,
+            CGEventTapPlacement::HeadInsertEventTap,
+            CGEventTapOptions::Default,
+            1 << CGEventType::KeyDown.0,
+            handle_event,
+            capture.map_or(ptr::null_mut(), |capture| {
+                ptr::from_ref(capture).cast_mut().cast()
+            }),
+        )
+    }?;
+    // SAFETY: The Create function returns an owned (+1) port.
+    Some(unsafe { CFRetained::from_raw(raw) })
+}
+
 unsafe extern "C" fn handle_event(
     _: CGEventTapProxy,
     event_type: CGEventType,
@@ -206,7 +234,9 @@ unsafe extern "C" fn handle_event(
 ) -> *mut CGEvent {
     // SAFETY: install() supplies a Capture that lives until the tap is invalidated and
     // the worker's run loop returns. Only borrow the Core Graphics event for this call.
-    let capture = unsafe { &*info.cast::<Capture>() };
+    let Some(capture) = (unsafe { info.cast::<Capture>().as_ref() }) else {
+        return event;
+    };
     let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         if event_type != CGEventType::KeyDown {
             // macOS can disable a tap. End the lease instead of re-enabling it.
@@ -214,9 +244,16 @@ unsafe extern "C" fn handle_event(
             return false;
         }
         // SAFETY: The event is valid for this call, unless Core Graphics passed null.
+        let Some(event) = (unsafe { event.as_ref() }) else {
+            return false;
+        };
+        let code = CGEvent::integer_value_field(Some(event), CGEventField::KeyboardEventKeycode);
+        let flags = CGEvent::flags(Some(event)).0;
+        let repeat =
+            CGEvent::integer_value_field(Some(event), CGEventField::KeyboardEventAutorepeat) != 0;
         capture
             .lease
-            .event(capture, || unsafe { event.as_ref() }.is_some_and(is_undo))
+            .event(capture, code, flags, repeat, || command_z(event))
     }));
     if caught.unwrap_or(false) {
         ptr::null_mut()
@@ -225,21 +262,12 @@ unsafe extern "C" fn handle_event(
     }
 }
 
-fn is_undo(event: &CGEvent) -> bool {
-    let flags = CGEvent::flags(Some(event)).0;
-    let repeat =
-        CGEvent::integer_value_field(Some(event), CGEventField::KeyboardEventAutorepeat) != 0;
+fn command_z(event: &CGEvent) -> bool {
     // Ask AppKit for the key equivalent under Command in the active layout. A fixed
     // ANSI key code could turn Cmd+Y into Undo on layouts such as QWERTZ.
-    is_undo_chord(flags, repeat, || {
-        autoreleasepool(|_| {
-            NSEvent::eventWithCGEvent(event)
-                .and_then(|event| {
-                    event.charactersByApplyingModifiers(NSEventModifierFlags::Command)
-                })
-                .is_some_and(|key| {
-                    *key == *NSString::from_str("z") || *key == *NSString::from_str("Z")
-                })
-        })
+    autoreleasepool(|_| {
+        NSEvent::eventWithCGEvent(event)
+            .and_then(|event| event.charactersByApplyingModifiers(NSEventModifierFlags::Command))
+            .is_some_and(|key| *key == *NSString::from_str("z") || *key == *NSString::from_str("Z"))
     })
 }

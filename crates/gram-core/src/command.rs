@@ -170,7 +170,7 @@ pub enum Command {
         frame: SurfaceFrame,
         action: ReviewAction,
     },
-    /// A button on a drawn Rewrite card in a field without pre-edit key capture.
+    /// A tone tab or button on a drawn Rewrite card.
     RewriteAction {
         frame: SurfaceFrame,
         action: RewriteAction,
@@ -772,16 +772,24 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                 }
                 Event::Command(
                     Command::Trigger(Trigger::Rewrite) | Command::CaughtKey(CaughtKey::Tab),
-                ) if active
-                    .as_ref()
-                    .and_then(|flow| flow.rewrite.as_ref())
-                    .is_some_and(|draft| self.clock.now() < draft.deadline) =>
+                )
+                | Event::RewriteButton(RewriteAction::SelectTone(_))
+                    if active
+                        .as_ref()
+                        .and_then(|flow| flow.rewrite.as_ref())
+                        .is_some_and(|draft| self.clock.now() < draft.deadline) =>
                 {
                     let flow = active.as_mut().unwrap();
                     let draft = flow.rewrite.as_mut().unwrap();
                     // A new Tone always starts from the original passage. The card stays
                     // up; Enter still checks the field has not changed before it writes.
-                    let tone = self.rewrite_tone.next();
+                    let tone = match event {
+                        Event::RewriteButton(RewriteAction::SelectTone(tone)) => tone,
+                        _ => self.rewrite_tone.next(),
+                    };
+                    if tone == self.rewrite_tone {
+                        continue;
+                    }
                     self.rewrite_tone = tone;
                     if let Some(remember) = &self.remember_tone {
                         remember(tone);
@@ -1981,14 +1989,11 @@ impl Flow<'_> {
         now: Instant,
     ) -> Option<&FieldId> {
         if let Some(draft) = &self.rewrite {
-            return (action != RewriteAction::Download
-                && !draft.input.catches_keys
-                && draft.matches_drawn_card(frame, now))
-            .then_some(&draft.input.field);
+            return (action != RewriteAction::Download && draft.matches_drawn_card(frame, now))
+                .then_some(&draft.input.field);
         }
         let prompt = self.prompt.as_ref()?;
         (matches!(action, RewriteAction::Download | RewriteAction::Dismiss)
-            && !prompt.input.catches_keys
             && prompt.matches_drawn_card(frame, now))
         .then_some(&prompt.input.field)
     }
@@ -2275,25 +2280,29 @@ async fn handle_keys_ended<'a>(
             } else {
                 prompt.deadline
             };
-            if let Ok(keys) = platform
+            match platform
                 .catch_keys(&field, prompt.keys(), Some(deadline))
                 .await
             {
-                flow.keys = Some(keys.boxed());
-                if downloading {
-                    flow.job = lease_timer(clock, deadline).boxed();
+                Ok(keys) => {
+                    flow.keys = Some(keys.boxed());
+                    if downloading {
+                        flow.job = lease_timer(clock, deadline).boxed();
+                    }
                 }
-            } else if downloading {
-                prompt.use_pointer_controls();
-                emit(rewrite_state(flow, tone));
-            } else {
-                *active = None;
-                emit(SurfaceState::Idle);
+                Err(PlatformError::Changed | PlatformError::NoField) => {
+                    *active = None;
+                    emit(SurfaceState::Idle);
+                }
+                Err(_) => {
+                    prompt.use_pointer_controls();
+                    emit(rewrite_state(flow, tone));
+                }
             }
         }
         return;
     }
-    if let Some(draft) = flow.rewrite.as_ref() {
+    if let Some(draft) = flow.rewrite.as_mut() {
         if draft.is_ready() && now >= draft.deadline {
             *active = None;
             emit(SurfaceState::Idle);
@@ -2305,9 +2314,13 @@ async fn handle_keys_ended<'a>(
                 .await
             {
                 Ok(keys) => flow.keys = Some(keys.boxed()),
-                Err(_) => {
+                Err(PlatformError::Changed | PlatformError::NoField) => {
                     *active = None;
                     emit(SurfaceState::Idle);
+                }
+                Err(_) => {
+                    draft.use_pointer_controls();
+                    emit(rewrite_state(flow, tone));
                 }
             }
         }
@@ -2789,13 +2802,10 @@ async fn review_state(
     review: &mut ReviewSession,
 ) -> SurfaceState {
     let keys = if review.catches_keys {
-        ReviewKeys {
-            accept: "Enter".into(),
-            skip: "Shift+Enter".into(),
-            stop: Some("Esc".into()),
-        }
+        ReviewKeys::captured()
     } else {
         ReviewKeys {
+            captured: false,
             accept: hotkey_label(platform, &review.hotkeys, Trigger::Fix).await,
             skip: hotkey_label(platform, &review.hotkeys, Trigger::Review).await,
             // Only a live shortcut: a configured one the system does not use closes nothing.

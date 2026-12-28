@@ -310,7 +310,7 @@ pub(crate) fn format_key_hint(label: &str) -> String {
 }
 
 pub(crate) fn format_key_hint_for(label: &str, is_macos: bool) -> String {
-    if !is_macos {
+    if !is_macos || label == "Esc" {
         return label.to_owned();
     }
     if let Ok(chord) = Chord::parse(label) {
@@ -443,13 +443,11 @@ pub(crate) const NO_SECRET_STORE_PROMPT: &str = if cfg!(target_os = "macos") {
     "No system keyring is available. Save this key in a file only you can read?"
 };
 
-pub(crate) fn rewrite_next_hint(page: usize, pages: usize) -> String {
-    if cfg!(target_os = "macos") {
-        format!("{page}/{pages}  ·  Shift+Return next")
-    } else {
-        format!("{page}/{pages}  ·  Shift+Enter next")
-    }
-}
+pub(crate) const REWRITE_NEXT_HINT: &str = if cfg!(target_os = "macos") {
+    "Shift+Return next  ·  Tab Tone  ·  Esc"
+} else {
+    "Shift+Enter next  ·  Tab Tone  ·  Esc"
+};
 
 pub(crate) const REWRITE_STREAMING_HINT: &str = "Tab next Tone  ·  Esc close";
 
@@ -788,6 +786,7 @@ mod tests {
         assert_eq!(format_chord_for(&chord, false), "Super+Alt+.");
 
         assert_eq!(format_key_hint_for("Enter", true), "Return");
+        assert_eq!(format_key_hint_for("Esc", true), "Esc");
         assert_eq!(format_key_hint_for("Shift+Enter", true), "Shift+Return");
         assert_eq!(format_key_hint_for("Ctrl+Alt+.", true), "Ctrl+Option+.");
         assert_eq!(format_key_hint_for("Enter", false), "Enter");

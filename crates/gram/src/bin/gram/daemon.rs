@@ -1494,6 +1494,7 @@ mod tests {
                 },
                 marks: Vec::new(),
                 keys: ReviewKeys {
+                    captured: false,
                     accept: "Super+.".into(),
                     skip: "Super+Shift+.".into(),
                     stop: None,

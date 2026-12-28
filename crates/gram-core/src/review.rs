@@ -52,10 +52,23 @@ impl fmt::Debug for ReviewContext {
 /// trigger keys: `Esc` goes to the app, so the Rewrite shortcut closes Review.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReviewKeys {
+    /// Captured card keys stay fixed when the global shortcut labels change.
+    pub captured: bool,
     pub accept: String,
     pub skip: String,
     /// `None` when gram cannot catch keys and the system uses no Rewrite shortcut.
     pub stop: Option<String>,
+}
+
+impl ReviewKeys {
+    pub fn captured() -> Self {
+        Self {
+            captured: true,
+            accept: "Enter".into(),
+            skip: "Shift+Enter".into(),
+            stop: Some("Esc".into()),
+        }
+    }
 }
 
 /// One Review step: the change, its context and how far Review has come.
