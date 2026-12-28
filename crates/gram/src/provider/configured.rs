@@ -1,9 +1,13 @@
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex, MutexGuard},
+    time::Duration,
+};
 
 use futures::{StreamExt, stream};
 use gram_core::{
-    CorrectionEngine, DownloadOffer, DownloadProgress, DownloadStream, RewriteError, RewriteStream,
-    Rewriter, Tone,
+    CorrectionEngine, DownloadOffer, DownloadProgress, DownloadStream, LocalModelTier,
+    RewriteError, RewriteStream, Rewriter, Tone,
     logline::{DiagnosticLog, Flow, ProviderId},
 };
 #[cfg(not(feature = "local-only"))]
@@ -14,7 +18,7 @@ use tokio::sync::watch;
 
 use super::{
     ProviderStart,
-    local::{DownloadSnapshot, LocalProvider},
+    local::{DownloadSnapshot, LocalAssets, LocalProvider},
 };
 use crate::{
     SystemClock,
@@ -68,12 +72,15 @@ struct Inner {
     source: ConfigSource,
     #[cfg(not(feature = "local-only"))]
     client: Result<Client, RewriteError>,
-    local: Option<LocalProvider<SystemClock>>,
+    local: Option<Mutex<LocalProvider<SystemClock>>>,
 }
 
 enum Chosen {
     /// `idle` is how long the local model may sit unused before it unloads.
-    Local { idle: Option<Duration> },
+    Local {
+        tier: LocalModelTier,
+        idle: Option<Duration>,
+    },
     #[cfg(not(feature = "local-only"))]
     Remote(RewriteChoice, RewriteFields),
 }
@@ -87,7 +94,22 @@ impl ConfiguredRewriter {
         snapshot: SharedConfig,
         local: Option<LocalProvider<SystemClock>>,
     ) -> Self {
-        Self::with_source(ConfigSource::Shared(snapshot), local)
+        let rewriter = Self::with_source(ConfigSource::Shared(snapshot.clone()), local);
+        // Stop the previous model immediately on publication, even if the new one is missing
+        // or a remote provider delays the next Settings refresh.
+        let weak = Arc::downgrade(&rewriter.inner);
+        snapshot.on_change(move || {
+            if let Some(inner) = weak.upgrade()
+                && let Some(local) = &inner.local
+                && let ConfigSource::Shared(shared) = &inner.source
+            {
+                local
+                    .lock()
+                    .unwrap()
+                    .select(shared.get().rewrite.local_model);
+            }
+        });
+        rewriter
     }
 
     fn with_source(source: ConfigSource, local: Option<LocalProvider<SystemClock>>) -> Self {
@@ -96,7 +118,7 @@ impl ConfiguredRewriter {
                 source,
                 #[cfg(not(feature = "local-only"))]
                 client: client(DEADLINE),
-                local,
+                local: local.map(Mutex::new),
             }),
             #[cfg(not(feature = "local-only"))]
             keys: Arc::new(|variable| Ok(env::var(variable).ok())),
@@ -180,6 +202,7 @@ impl ConfiguredRewriter {
             return Chosen::Remote(rewrite.provider, rewrite);
         }
         Chosen::Local {
+            tier: rewrite.local_model,
             idle: Self::idle_duration(rewrite.idle_minutes),
         }
     }
@@ -211,12 +234,10 @@ impl ConfiguredRewriter {
         });
         let output_limit = engine.map(|_| correction_token_limit(&text));
         let stream = match chosen {
-            Chosen::Local { idle } => {
+            Chosen::Local { tier, idle } => {
                 let local = self
-                    .inner
-                    .local
-                    .as_ref()
-                    .filter(|local| local.assets().installed())
+                    .selected_local()
+                    .filter(|local| local.assets().tier() == tier)
                     .ok_or(RewriteError::Unavailable)?;
                 local.complete_with_limit(idle, text, prompt, output_limit, start)
             }
@@ -292,11 +313,10 @@ impl ConfiguredRewriter {
     /// Run a greedy completion against the local `llama-server` regardless of the chosen Rewrite
     /// provider (used by the `Local LLM` Correction tier).
     pub fn complete_local(&self, text: String, prompt: String) -> RewriteStream<'_> {
-        let idle = self
-            .snapshot()
-            .map(|snap| Self::idle_duration(snap.rewrite.idle_minutes))
-            .unwrap_or(Some(super::local::DEFAULT_IDLE));
-        self.local_correction(idle, Flow::Fix, text, prompt)
+        match self.snapshot() {
+            Ok(snap) => self.local_correction(&snap.rewrite, Flow::Fix, text, prompt),
+            Err(error) => stream::iter([Err(error)]).boxed(),
+        }
     }
 
     /// Run a completion against whichever Provider is chosen in Settings → Advanced
@@ -328,13 +348,11 @@ impl ConfiguredRewriter {
     ) -> RewriteStream<'_> {
         let request = match engine {
             CorrectionEngine::LocalLlm => {
-                let idle = Self::idle_duration(rewrite.idle_minutes);
-                return self.local_correction(idle, flow, text, prompt);
+                return self.local_correction(&rewrite, flow, text, prompt);
             }
             #[cfg(feature = "local-only")]
             CorrectionEngine::Provider => {
-                let idle = Self::idle_duration(rewrite.idle_minutes);
-                return self.local_correction(idle, flow, text, prompt);
+                return self.local_correction(&rewrite, flow, text, prompt);
             }
             #[cfg(not(feature = "local-only"))]
             CorrectionEngine::Provider => {
@@ -350,16 +368,14 @@ impl ConfiguredRewriter {
 
     fn local_correction(
         &self,
-        idle: Option<Duration>,
+        rewrite: &RewriteFields,
         flow: Flow,
         text: String,
         prompt: String,
     ) -> RewriteStream<'_> {
         let Some(local) = self
-            .inner
-            .local
-            .as_ref()
-            .filter(|local| local.assets().installed())
+            .selected_local()
+            .filter(|local| local.assets().tier() == rewrite.local_model)
         else {
             return stream::iter([Err(RewriteError::Unavailable)]).boxed();
         };
@@ -370,97 +386,125 @@ impl ConfiguredRewriter {
             provider: ProviderId::Local,
         });
         let limit = correction_token_limit(&text);
-        local.complete_with_limit(idle, text, prompt, Some(limit), start)
+        local.complete_with_limit(
+            Self::idle_duration(rewrite.idle_minutes),
+            text,
+            prompt,
+            Some(limit),
+            start,
+        )
     }
 
-    /// The local provider, when the settings choose it.
-    fn local(&self) -> Option<(&LocalProvider<SystemClock>, Option<Duration>)> {
-        match (self.chosen(), &self.inner.local) {
-            (Ok(Chosen::Local { idle }), Some(local)) => Some((local, idle)),
-            _ => None,
+    /// Serialize tier selection with capturing a server epoch or starting a download.
+    /// Never keep the lock across verification, launch or network I/O.
+    fn selected_local(&self) -> Option<MutexGuard<'_, LocalProvider<SystemClock>>> {
+        let mut local = self.inner.local.as_ref()?.lock().unwrap();
+        let tier = self.snapshot().ok()?.rewrite.local_model;
+        local.select(tier).then_some(local)
+    }
+
+    fn local(&self) -> Option<MutexGuard<'_, LocalProvider<SystemClock>>> {
+        match self.chosen().ok()? {
+            Chosen::Local { tier, .. } => self
+                .selected_local()
+                .filter(|local| local.assets().tier() == tier),
+            #[cfg(not(feature = "local-only"))]
+            Chosen::Remote(..) => None,
         }
     }
 
     /// The file the local model runs from. Its folder names the pinned revision.
     pub fn local_model(&self) -> Option<PathBuf> {
-        let local = self.inner.local.as_ref()?;
-        Some(local.assets().model_path().to_owned())
+        Some(self.selected_local()?.assets().model_path().to_owned())
     }
 
-    /// Whether the local files are ready, and how many bytes they take.
+    /// Whether the selected tier is ready, and bytes used by the entire catalog.
     pub fn local_status(&self) -> (bool, u64) {
-        match &self.inner.local {
-            Some(local) => (local.assets().installed(), local.on_disk()),
-            None => (false, 0),
-        }
+        self.selected_local().map_or((false, 0), |local| {
+            (local.assets().installed(), local.on_disk())
+        })
     }
 
-    /// Stop the local server and delete its files.
+    /// Capture the files and transfer together so a late progress notification cannot
+    /// label the newly selected tier with the previous tier's download.
+    pub(crate) fn local_files(&self) -> Option<(LocalAssets, DownloadSnapshot)> {
+        let local = self.selected_local()?;
+        Some((local.assets().clone(), local.download_snapshot()))
+    }
+
+    /// Stop the local server and delete all catalog files and the shared runtime.
     pub fn delete_local_model(&self) -> Result<(), String> {
-        match &self.inner.local {
-            Some(local) => local
+        if let Some(local) = &self.inner.local {
+            local
+                .lock()
+                .unwrap()
                 .delete()
-                .map_err(|_| "The local model could not be deleted".into()),
-            None => Ok(()),
+                .map_err(|_| "The local models could not be deleted".to_owned())?;
         }
+        Ok(())
     }
 
-    /// Start downloading the local model in the background (works regardless of which Rewrite
-    /// provider is currently selected, so `Local LLM` Corrections can download it directly).
-    pub fn start_local_download(&self) -> Result<(), String> {
-        let Some(local) = &self.inner.local else {
-            return Err("The local model directory is unavailable.".into());
-        };
+    /// Consent applies only to the tier shown in Settings, including for Local LLM Corrections
+    /// with a remote Rewrite provider.
+    pub fn start_local_download(&self, tier: LocalModelTier) -> Result<(), String> {
+        let local = self
+            .selected_local()
+            .ok_or("The local model directory is unavailable.")?;
+        if local.assets().tier() != tier {
+            return Err("The selected model changed. Choose Download model again.".into());
+        }
         local.start_download();
         Ok(())
     }
 
-    /// Cancel any in-flight local model download.
     pub fn cancel_local_download(&self) {
         if let Some(local) = &self.inner.local {
-            local.cancel_download();
+            local.lock().unwrap().cancel_download();
         }
     }
 
     /// Stop any running local `llama-server` and cancel any download in flight.
     pub fn stop_local(&self) {
         if let Some(local) = &self.inner.local {
+            let local = local.lock().unwrap();
             local.cancel_download();
             local.supervisor().stop();
         }
     }
 
-    /// Latest local model download snapshot for Settings.
     pub fn local_download_snapshot(&self) -> DownloadSnapshot {
-        self.inner
-            .local
-            .as_ref()
-            .map_or(DownloadSnapshot::Idle, LocalProvider::download_snapshot)
+        self.selected_local()
+            .map_or(DownloadSnapshot::Idle, |local| local.download_snapshot())
     }
 
-    /// Subscribe to local model download progress and completion events.
     pub fn subscribe_local_download(&self) -> Option<watch::Receiver<DownloadSnapshot>> {
-        self.inner
-            .local
-            .as_ref()
-            .map(LocalProvider::subscribe_download)
+        Some(
+            self.inner
+                .local
+                .as_ref()?
+                .lock()
+                .unwrap()
+                .subscribe_download(),
+        )
     }
 
     /// Load the local model now, as gram starts at login, when it is downloaded and chosen
     /// for either Rewrite or Corrections. A failure shows up as `Unavailable` on the next
     /// request, so it is not reported here.
     pub async fn warm_up(&self) {
-        let wants_local = self.snapshot().ok().is_some_and(|snap| {
-            matches!(Self::choose(snap.rewrite), Chosen::Local { .. })
-                || snap.core.correction_engine == CorrectionEngine::LocalLlm
-        });
-        if wants_local && let Some(local) = &self.inner.local {
-            let idle = self
-                .snapshot()
-                .ok()
-                .map(|snap| Self::idle_duration(snap.rewrite.idle_minutes))
-                .unwrap_or(Some(super::local::DEFAULT_IDLE));
-            let _ = local.warm_up(idle).await;
+        let Ok(snap) = self.snapshot() else { return };
+        let tier = snap.rewrite.local_model;
+        let idle = Self::idle_duration(snap.rewrite.idle_minutes);
+        if matches!(Self::choose(snap.rewrite), Chosen::Local { .. })
+            || snap.core.correction_engine == CorrectionEngine::LocalLlm
+        {
+            let warm = self
+                .selected_local()
+                .filter(|local| local.assets().tier() == tier)
+                .map(|local| local.warm_up(idle));
+            if let Some(warm) = warm {
+                let _ = warm.await;
+            }
         }
     }
 }
@@ -475,18 +519,18 @@ impl Rewriter for ConfiguredRewriter {
 
     /// Only the local Provider downloads anything, and only when the settings choose it.
     fn download_offer(&self) -> Option<DownloadOffer> {
-        self.local()?.0.download_offer()
+        self.local()?.download_offer()
     }
 
-    fn download(&self) -> DownloadStream<'_> {
+    fn download(&self, offer: &DownloadOffer) -> DownloadStream<'_> {
         match self.local() {
-            Some((local, _)) => local.download(),
-            None => stream::empty().boxed(),
+            Some(local) if local.download_offer().as_ref() == Some(offer) => local.download(),
+            _ => stream::iter([Err(gram_core::DownloadError::Cancelled)]).boxed(),
         }
     }
 
     fn download_progress(&self) -> Option<DownloadProgress> {
-        self.local()?.0.download_progress()
+        self.local()?.download_progress()
     }
 
     fn cancel_download(&self) {
@@ -548,7 +592,7 @@ mod tests {
         let path = dir.path().join("config.toml");
         fs::write(&path, config).unwrap();
         match ConfiguredRewriter::new(Some(path), None).chosen() {
-            Ok(Chosen::Local { idle }) => idle,
+            Ok(Chosen::Local { idle, .. }) => idle,
             _ => panic!("expected the local Provider"),
         }
     }

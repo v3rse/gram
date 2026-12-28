@@ -91,7 +91,8 @@ impl Rewriter for NeedsModel {
         })
     }
 
-    fn download(&self) -> DownloadStream<'_> {
+    fn download(&self, offer: &DownloadOffer) -> DownloadStream<'_> {
+        assert_eq!(Some(offer), self.download_offer().as_ref());
         self.downloads.fetch_add(1, Ordering::SeqCst);
         let (send, receive) = mpsc::unbounded();
         *self.progress.lock().unwrap() = Some(send);

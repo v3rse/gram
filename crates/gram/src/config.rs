@@ -9,14 +9,14 @@ use std::{
     fmt, fs, io,
     io::Write,
     path::{Path, PathBuf},
-    sync::{Arc, OnceLock, RwLock},
+    sync::{Arc, Mutex, RwLock},
 };
 
 use futures::channel::mpsc;
 use gram_core::{
     Chord, Config, CorrectionEngine, DEFAULT_BLOCKLIST, HotkeyOverrides, HotkeyPolicy,
-    HotkeySource, Hotkeys, ParentLock, Pause, Trigger, app_ids_match, is_protectable_word,
-    lock_parent,
+    HotkeySource, Hotkeys, LocalModelTier, ParentLock, Pause, Trigger, app_ids_match,
+    is_protectable_word, lock_parent,
 };
 use gram_shell::{RewriteChoice, SettingsChange};
 use serde::Deserialize;
@@ -128,11 +128,13 @@ fn default_core() -> Config {
     }
 }
 
+type ChangeHook = Box<dyn Fn() + Send + Sync>;
+
 /// Thread-safe handle to the last valid [`ValidatedConfig`].
 #[derive(Clone, Default)]
 pub struct SharedConfig {
     current: Arc<RwLock<ValidatedConfig>>,
-    on_change: Arc<OnceLock<Box<dyn Fn() + Send + Sync>>>,
+    on_change: Arc<Mutex<Vec<ChangeHook>>>,
 }
 
 impl SharedConfig {
@@ -143,9 +145,9 @@ impl SharedConfig {
         }
     }
 
-    /// Run `hook` each time another config is put in force. Only the first hook is kept.
+    /// Run `hook` each time another config is put in force.
     pub fn on_change(&self, hook: impl Fn() + Send + Sync + 'static) {
-        let _ = self.on_change.set(Box::new(hook));
+        self.on_change.lock().unwrap().push(Box::new(hook));
     }
 
     pub fn get(&self) -> ValidatedConfig {
@@ -160,7 +162,7 @@ impl SharedConfig {
             .current
             .write()
             .unwrap_or_else(|error| error.into_inner()) = next;
-        if let Some(hook) = self.on_change.get() {
+        for hook in self.on_change.lock().unwrap().iter() {
             hook();
         }
     }
@@ -338,6 +340,7 @@ pub struct RewriteFields {
     pub provider: RewriteChoice,
     pub endpoint: String,
     pub model: String,
+    pub local_model: LocalModelTier,
     pub idle_minutes: u64,
 }
 
@@ -347,6 +350,7 @@ impl Default for RewriteFields {
             provider: RewriteChoice::Local,
             endpoint: String::new(),
             model: String::new(),
+            local_model: LocalModelTier::default(),
             idle_minutes: 15,
         }
     }
@@ -367,14 +371,22 @@ pub fn rewrite_from(text: &str) -> Result<RewriteFields, ConfigError> {
         endpoint: Option<String>,
         #[cfg(not(feature = "local-only"))]
         model: Option<String>,
+        local_model: Option<String>,
         idle_minutes: Option<u64>,
     }
     let file: File =
         toml::from_str(text).map_err(|_| ConfigError("config.toml is not valid".into()))?;
     let section = file.rewrite.unwrap_or_default();
+    let local_model = match section.local_model.as_deref() {
+        None => LocalModelTier::default(),
+        Some(id) => LocalModelTier::parse(id).ok_or_else(|| {
+            ConfigError("rewrite.local_model must be fast, balanced or accurate".into())
+        })?,
+    };
     #[cfg(feature = "local-only")]
     {
         Ok(RewriteFields {
+            local_model,
             idle_minutes: section.idle_minutes.unwrap_or(15),
             ..RewriteFields::default()
         })
@@ -390,6 +402,7 @@ pub fn rewrite_from(text: &str) -> Result<RewriteFields, ConfigError> {
             provider,
             endpoint: section.endpoint.unwrap_or_default(),
             model: section.model.unwrap_or_default(),
+            local_model,
             idle_minutes: section.idle_minutes.unwrap_or(15),
         })
     }
@@ -509,6 +522,9 @@ fn save_locked(path: &Path, change: SettingsChange) -> Result<(), ConfigError> {
                 "This setting is unavailable in the local build.".into(),
             ));
         }
+        SettingsChange::LocalModel(tier) => {
+            set_in(&mut document, "rewrite", "local_model", tier.id().into())?
+        }
         SettingsChange::IdleMinutes(minutes) => set_in(
             &mut document,
             "rewrite",
@@ -534,7 +550,7 @@ fn save_locked(path: &Path, change: SettingsChange) -> Result<(), ConfigError> {
         SettingsChange::StoreApiKey(_, _) | SettingsChange::StoreApiKeyInFile(_, _) => {
             return Err(ConfigError("An API key is not saved in config.toml".into()));
         }
-        SettingsChange::DownloadLocalModel | SettingsChange::CancelLocalModelDownload => {
+        SettingsChange::DownloadLocalModel(_) | SettingsChange::CancelLocalModelDownload => {
             return Err(ConfigError(
                 "Downloading the model does not change config.toml".into(),
             ));

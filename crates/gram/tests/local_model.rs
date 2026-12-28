@@ -27,7 +27,8 @@ use gram::{
     },
 };
 use gram_core::{
-    Clock, DownloadError, DownloadProgress, RewriteError, Rewriter, Tone, testing::FakeClock,
+    Clock, DownloadError, DownloadProgress, LocalModelTier, RewriteError, Rewriter, Tone,
+    testing::FakeClock,
 };
 use sha2::{Digest, Sha256};
 use tokio::{
@@ -378,6 +379,7 @@ enum Mode {
 #[derive(Clone)]
 struct FakeLauncher {
     launches: Arc<AtomicUsize>,
+    models: Arc<Mutex<Vec<PathBuf>>>,
     stopped: Arc<AtomicUsize>,
     exited: Arc<AtomicBool>,
     fail: Arc<AtomicBool>,
@@ -389,6 +391,7 @@ impl FakeLauncher {
     fn new() -> Self {
         Self {
             launches: Arc::default(),
+            models: Arc::default(),
             stopped: Arc::default(),
             exited: Arc::default(),
             fail: Arc::default(),
@@ -424,11 +427,12 @@ impl Drop for FakeServer {
 }
 
 impl Launch for FakeLauncher {
-    fn launch(&self) -> BoxFuture<'_, io::Result<Box<dyn Running>>> {
+    fn launch(&self, model: PathBuf) -> BoxFuture<'_, io::Result<Box<dyn Running>>> {
         async move {
             if self.fail.load(Ordering::SeqCst) {
                 return Err(io::Error::other("no GPU, no CPU, no luck"));
             }
+            self.models.lock().unwrap().push(model);
             self.launches.fetch_add(1, Ordering::SeqCst);
             self.exited.store(false, Ordering::SeqCst);
             let folder = tempfile::tempdir().unwrap();
@@ -837,19 +841,19 @@ async fn llama_server_starts_with_its_arguments_and_no_shell() {
     );
     // Spaces and shell syntax stay one argument: nothing runs through a shell.
     let model = root.path().join("a model; $(touch pwned).gguf");
-    let launcher = gram::provider::local::ProcessLauncher::new(
-        binary,
-        model.clone(),
-        Some(root.path().to_owned()),
-        6,
-    )
-    .with_supervisor(PathBuf::from(env!("CARGO_BIN_EXE_gram")));
+    let launcher =
+        gram::provider::local::ProcessLauncher::new(binary, Some(root.path().to_owned()), 6)
+            .with_supervisor(PathBuf::from(env!("CARGO_BIN_EXE_gram")));
 
     // The stand-in exits at once, so the launch fails; the arguments are what is under test.
     // A just-written script can briefly be busy while another test forks, so try again.
     let mut launched = None;
     for _ in 0..5 {
-        launched = Some(timeout(LIMIT, launcher.launch()).await.unwrap());
+        launched = Some(
+            timeout(LIMIT, launcher.launch(model.clone()))
+                .await
+                .unwrap(),
+        );
         if report.exists() {
             break;
         }
@@ -941,7 +945,14 @@ async fn nothing_downloads_when_another_provider_is_chosen() {
             rewriter.warm_up().await;
         } else {
             assert_eq!(rewriter.download_offer(), None);
-            assert_eq!(rewriter.download().count().await, 0, "no request is made");
+            let stale = gram_core::DownloadOffer {
+                name: "Qwen3.5-0.8B".into(),
+                bytes: 532_517_120,
+            };
+            assert_eq!(
+                rewriter.download(&stale).next().await,
+                Some(Err(DownloadError::Cancelled))
+            );
         }
         assert!(!dir.path().join("data").exists());
     }
@@ -1091,7 +1102,7 @@ async fn deleting_the_model_cancels_an_in_flight_start() {
     }
 
     impl Launch for BlockingLauncher {
-        fn launch(&self) -> BoxFuture<'_, io::Result<Box<dyn Running>>> {
+        fn launch(&self, _model: PathBuf) -> BoxFuture<'_, io::Result<Box<dyn Running>>> {
             let started = Arc::clone(&self.started);
             let gate = Arc::clone(&self.gate);
             let socket = self.socket.clone();
@@ -1197,10 +1208,9 @@ fn pdeathsig_parent_helper() {
             .build()
             .unwrap();
         rt.block_on(async move {
-            let launcher =
-                gram::provider::local::ProcessLauncher::new(binary, model, Some(sock_dir), 1)
-                    .with_supervisor(PathBuf::from(env!("CARGO_BIN_EXE_gram")));
-            launcher.launch().await.unwrap()
+            let launcher = gram::provider::local::ProcessLauncher::new(binary, Some(sock_dir), 1)
+                .with_supervisor(PathBuf::from(env!("CARGO_BIN_EXE_gram")));
+            launcher.launch(model.clone()).await.unwrap()
         })
     })
     .join()
@@ -1316,15 +1326,14 @@ async fn llama_server_stops_when_running_handle_is_dropped() {
     let model = root.path().join("model.gguf");
     fs::write(&model, b"m").unwrap();
 
-    let launcher = gram::provider::local::ProcessLauncher::new(
-        wrapper,
-        model,
-        Some(root.path().to_owned()),
-        1,
-    )
-    .with_supervisor(PathBuf::from(env!("CARGO_BIN_EXE_gram")));
+    let launcher =
+        gram::provider::local::ProcessLauncher::new(wrapper, Some(root.path().to_owned()), 1)
+            .with_supervisor(PathBuf::from(env!("CARGO_BIN_EXE_gram")));
 
-    let mut running = timeout(LIMIT, launcher.launch()).await.unwrap().unwrap();
+    let mut running = timeout(LIMIT, launcher.launch(model.clone()))
+        .await
+        .unwrap()
+        .unwrap();
     assert!(!running.has_exited());
     let child_pid: u32 = fs::read_to_string(&pid_file)
         .unwrap()
@@ -1354,15 +1363,14 @@ async fn llama_server_handle_reports_exit_when_child_exits() {
     let model = root.path().join("model.gguf");
     fs::write(&model, b"m").unwrap();
 
-    let launcher = gram::provider::local::ProcessLauncher::new(
-        wrapper,
-        model,
-        Some(root.path().to_owned()),
-        1,
-    )
-    .with_supervisor(PathBuf::from(env!("CARGO_BIN_EXE_gram")));
+    let launcher =
+        gram::provider::local::ProcessLauncher::new(wrapper, Some(root.path().to_owned()), 1)
+            .with_supervisor(PathBuf::from(env!("CARGO_BIN_EXE_gram")));
 
-    let mut running = timeout(LIMIT, launcher.launch()).await.unwrap().unwrap();
+    let mut running = timeout(LIMIT, launcher.launch(model.clone()))
+        .await
+        .unwrap()
+        .unwrap();
     let child_pid: u32 = fs::read_to_string(&pid_file)
         .unwrap()
         .trim()
@@ -1561,4 +1569,159 @@ async fn persistent_download_survives_dropped_subscriber_and_reattaches_while_ca
         "old task's drop guard must not reset the restarted download"
     );
     restart_provider.cancel_download();
+}
+
+#[tokio::test]
+async fn switching_tiers_verifies_each_model_restarts_the_server_and_shares_the_runtime() {
+    use gram::config::SharedConfig;
+    use gram_shell::RewriteView;
+    let files = Files::new();
+    let mut routes = files.routes();
+    routes.push(("/balanced", Body::Whole(b"balanced".to_vec())));
+    routes.push(("/accurate", Body::Whole(b"accurate".to_vec())));
+    let (base, _server) = stub(routes).await;
+    let mut assets = files.assets(&base);
+    let fast = assets.model_path().to_owned();
+    for tier in [LocalModelTier::Balanced, LocalModelTier::Accurate] {
+        let id = tier.id();
+        assets = assets.with_model(
+            tier,
+            files.root.path().join(id),
+            Asset {
+                url: format!("{base}/{id}"),
+                size: id.len() as u64,
+                sha256: sha(id.as_bytes()),
+            },
+        );
+    }
+    let launcher = FakeLauncher::new();
+    let local = LocalProvider::new(assets, launcher.clone(), SystemClock);
+    let shared = SharedConfig::default();
+    let rewriter = ConfiguredRewriter::from_snapshot(shared.clone(), Some(local));
+    let mut view = RewriteView::default();
+    let mut disk = 0;
+    let mut paths = Vec::new();
+    for (i, tier) in LocalModelTier::ALL.into_iter().enumerate() {
+        let mut next = shared.get();
+        next.rewrite.local_model = tier;
+        shared.set(next);
+        assert_eq!(launcher.stopped.load(Ordering::SeqCst), i);
+        assert_eq!(rewriter.local_status(), (false, disk));
+        let offer = rewriter.download_offer().unwrap();
+        assert_eq!(offer.name, tier.model_name());
+        if i == 0 {
+            assert_eq!(
+                offer.bytes,
+                (files.model.len() + files.runtime.len()) as u64
+            );
+            paths.push(fast.clone());
+        } else {
+            assert_eq!(
+                offer.bytes,
+                tier.id().len() as u64,
+                "runtime already installed"
+            );
+            paths.push(files.root.path().join(tier.id()));
+        }
+        let chunks = rewriter
+            .rewrite("sample".into(), Tone::Formal)
+            .collect::<Vec<_>>()
+            .await;
+        assert_eq!(chunks, [Err(RewriteError::Unavailable)]);
+        assert_eq!(launcher.launches.load(Ordering::SeqCst), i);
+        let progress = timeout(LIMIT, rewriter.download(&offer).collect::<Vec<_>>())
+            .await
+            .unwrap();
+        assert!(progress.iter().all(Result::is_ok), "{progress:?}");
+        assert!(rewriter.download_offer().is_none());
+        let (installed, bytes) = rewriter.local_status();
+        assert!(installed);
+        if i > 0 {
+            assert_eq!(bytes, disk + offer.bytes);
+        }
+        disk = bytes;
+        gram::rewrite_page::update_download(&mut view, &rewriter);
+        assert_eq!(view.ready_models, LocalModelTier::ALL[..=i]);
+        assert_eq!(view.model_bytes, disk);
+        rewriter.warm_up().await;
+        assert_eq!(*launcher.models.lock().unwrap(), paths);
+        let answer = rewriter
+            .complete_local("sample".into(), "Correct".into())
+            .collect::<Vec<_>>()
+            .await;
+        assert_eq!(answer, [Ok("Hello".into()), Ok(" world".into())]);
+        assert_eq!(
+            launcher.bodies.lock().unwrap().last().unwrap()["model"],
+            tier.model_name()
+        );
+    }
+    let mut delayed = rewriter.rewrite("delayed".into(), Tone::Formal);
+    let mut answering = rewriter.rewrite("answering".into(), Tone::Formal);
+    assert_eq!(answering.next().await, Some(Ok("Hello".into())));
+    shared.set(Default::default());
+    rewriter.warm_up().await;
+    assert_eq!(launcher.models.lock().unwrap().last(), Some(&fast));
+    assert_eq!(delayed.next().await, Some(Err(RewriteError::Unavailable)));
+    assert_eq!(answering.next().await, Some(Err(RewriteError::Unavailable)));
+    let unrelated = fast.with_file_name("unrelated.gguf");
+    fs::write(&unrelated, b"keep").unwrap();
+    assert_eq!(rewriter.local_status(), (true, disk));
+    rewriter.delete_local_model().unwrap();
+    assert_eq!(launcher.stopped.load(Ordering::SeqCst), 4);
+    assert_eq!(rewriter.local_status(), (false, 0));
+    assert_eq!(files_under(files.root.path()), [unrelated]);
+    assert_eq!(
+        rewriter.download_offer().unwrap().bytes,
+        (files.model.len() + files.runtime.len()) as u64
+    );
+}
+
+#[tokio::test]
+async fn switching_tiers_cancels_the_old_download_and_rejects_stale_consent() {
+    let dir = tempfile::tempdir().unwrap();
+    let shared = gram::config::SharedConfig::default();
+    let local = LocalProvider::installed_under(dir.path().into(), None, SystemClock);
+    let rewriter = ConfiguredRewriter::from_snapshot(shared.clone(), Some(local));
+    let fast = rewriter.download_offer().unwrap();
+    let mut next = shared.get();
+    next.rewrite.local_model = LocalModelTier::Accurate;
+    shared.set(next);
+    assert_eq!(
+        rewriter.download(&fast).next().await,
+        Some(Err(DownloadError::Cancelled))
+    );
+    assert!(rewriter.start_local_download(LocalModelTier::Fast).is_err());
+    assert_eq!(rewriter.download_progress(), None);
+    assert!(files_under(dir.path()).is_empty());
+
+    let files = Files::new();
+    let (base, _server) = stub(files.routes()).await;
+    let assets = files.assets(&base).with_model(
+        LocalModelTier::Balanced,
+        files.root.path().join("balanced"),
+        Asset {
+            url: format!("{base}/balanced"),
+            size: 7,
+            sha256: sha(b"fixture"),
+        },
+    );
+    let local = LocalProvider::new(assets, FakeLauncher::new(), SystemClock);
+    let shared = gram::config::SharedConfig::default();
+    let rewriter = ConfiguredRewriter::from_snapshot(shared.clone(), Some(local));
+    let mut old = rewriter.download(&rewriter.download_offer().unwrap());
+    assert!(old.next().await.unwrap().is_ok());
+    let mut next = shared.get();
+    next.rewrite.local_model = LocalModelTier::Balanced;
+    shared.set(next);
+    assert_eq!(
+        rewriter.local_download_snapshot(),
+        gram::provider::local::DownloadSnapshot::Idle
+    );
+    rewriter
+        .start_local_download(LocalModelTier::Balanced)
+        .unwrap();
+    assert_eq!(old.next().await, Some(Err(DownloadError::Cancelled)));
+    rewriter.delete_local_model().unwrap();
+    settle().await;
+    assert!(files_under(files.root.path()).is_empty());
 }

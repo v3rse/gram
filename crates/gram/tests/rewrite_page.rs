@@ -195,7 +195,7 @@ fn fields(provider: RewriteChoice) -> gram::config::RewriteFields {
         provider,
         endpoint: String::new(),
         model: String::new(),
-        idle_minutes: 15,
+        ..Default::default()
     }
 }
 
