@@ -56,11 +56,19 @@ back into selection coordinates. It also checks the actual selected
 text before typing. The keyboard path refuses edits across line breaks,
 new line breaks, tabs and other control characters.
 
-Gram leaves an unchanged suffix in place. To change `i've` to `I've`,
-it selects only the first letter. Each key-down and key-up pair carries
-one Unicode scalar, including both UTF-16 units for a supplementary character.
-Gram checks the field and selection before and after each key. If the app
-changes a quote or the letter case, Gram stops. Only exact, complete
+Gram leaves an unchanged suffix and then a shared prefix in place when
+both sides of the replacement still contain text. To change `i've` to
+`I've`, Gram selects only the first letter. To change `workin` to
+`working`, Gram selects the word and sends `working` in one key-down
+and key-up pair. Each pair carries up to 20 UTF-16 units. Gram never
+splits a surrogate pair between keys.
+
+Gram checks the field and selection before and after each key. The editor
+can update `AXValue` and `AXSelectedTextRange` in either order. Gram waits
+up to 500 ms while each attribute shows its old or expected value.
+Any other text or range stops the edit immediately. When Gram only moves
+the selection, the text must stay unchanged. Gram continues only when
+both attributes match the expected result. Only complete, confirmed
 Corrections count toward Undo.
 
 ## Guards and privacy invariants
@@ -126,7 +134,8 @@ read-back shows a mismatch, gram stops and reports an unconfirmed result.
   fallback, UTF-16 emoji/combining/CRLF math, caret/selection restoration, partial apply,
   changed-text refusal, Undo, Review, `U+FFFC`, and secure-field refusal).
   The web editor cases cover paragraph offsets, mismatched selections,
-  mixed case, smart quotes, deletions, line-break refusal, Firefox Undo and
+  mixed case, smart quotes, deletions, line-break refusal, Firefox Undo,
+  staggered text and selection updates, UTF-16 chunk boundaries and
   focus or text changes between keys. On macOS, a separate test reads the
   Unicode text and flags from local Core Graphics events without posting them.
 - **Live macOS AppKit check (requires a real Mac with Accessibility granted):**
