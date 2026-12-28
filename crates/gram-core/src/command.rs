@@ -202,6 +202,7 @@ pub enum TriggerRoute<'a> {
 pub struct Core<P, C, T> {
     platform: P,
     corrector: C,
+    practice_corrector: Option<Box<dyn Corrector>>,
     local_spelling: Option<Box<Spell>>,
     clock: T,
     config: Config,
@@ -225,6 +226,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
         Self {
             platform,
             corrector,
+            practice_corrector: None,
             local_spelling: None,
             clock,
             config: Config::default(),
@@ -241,6 +243,12 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
             update_checked_hook: None,
             log: DiagnosticLog::default(),
         }
+    }
+
+    /// Apply offline spelling through the guarded desktop Fix path in Setup.
+    pub fn with_practice_corrector(mut self, corrector: impl Corrector + 'static) -> Self {
+        self.practice_corrector = Some(Box::new(corrector));
+        self
     }
 
     /// The spelling-only worker is independent of the configured Corrector.
@@ -802,11 +810,13 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                     flow.job = request_timeout(&self.clock, deadline).boxed();
                     emit(rewrite_state(flow, tone));
                 }
-                // A second Rewrite request must not act on the consent or progress card.
-                Event::Command(Command::Trigger(Trigger::Rewrite))
-                    if active.as_ref().is_some_and(|flow| {
-                        flow.trigger == Trigger::Rewrite && flow.prompt.is_some()
-                    }) => {}
+                // Keep the drawn consent or progress card on repeated shortcut presses.
+                // Fix has a waiting caller and must still issue a reply.
+                Event::Command(Command::Trigger(
+                    trigger @ (Trigger::Review | Trigger::Rewrite),
+                )) if active
+                    .as_ref()
+                    .is_some_and(|flow| flow.trigger == trigger && flow.prompt.is_some()) => {}
                 Event::Command(Command::Trigger(trigger)) => {
                     let flow_log = FlowLog::new(log, trigger.into(), &now);
                     flow_log.record(
@@ -840,6 +850,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                             )
                             .boxed(),
                             check: None,
+                            practice: None,
                             review: None,
                             field,
                             lease: None,
@@ -1472,7 +1483,28 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                 Event::Job(result) => {
                     let flow = active.as_mut().expect("only active flows run jobs");
                     match result {
-                        Ok(JobResult::FieldFound(field)) => {
+                        Ok(JobResult::FieldFound { field, practice }) => {
+                            if practice {
+                                // Only an explicit Fix checks the Setup sample. Never pass it
+                                // to the configured engine, even when no practice engine exists.
+                                let Some(corrector) = self
+                                    .practice_corrector
+                                    .as_deref()
+                                    .filter(|_| flow.trigger == Trigger::Fix)
+                                else {
+                                    finish(
+                                        &mut active,
+                                        &self.platform,
+                                        &self.clock,
+                                        notice_state(Notice::NoTextField),
+                                        &mut emit,
+                                        &mut self.sounds,
+                                    )
+                                    .await;
+                                    continue;
+                                };
+                                flow.practice = Some(corrector);
+                            }
                             if flow.trigger == Trigger::Fix {
                                 flow.field = Some(field.clone());
                             }
@@ -1485,6 +1517,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                             placement,
                             field_hidden,
                         }) if flow.trigger != Trigger::Rewrite
+                            && flow.practice.is_none()
                             && let Some(rewriter) = self.rewriter.as_deref()
                             && let Some(offer) = rewriter.download_offer(flow.trigger) =>
                         {
@@ -1570,7 +1603,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                             review_rect,
                         }) => {
                             let parts = crate::correction_run::passage_parts(
-                                &self.corrector,
+                                flow.practice.unwrap_or(&self.corrector),
                                 &snapshot,
                                 passage.clone(),
                                 &self.config.dictionary,
@@ -1774,6 +1807,7 @@ struct Flow<'a> {
     log: FlowLog<'a>,
     /// The check of a Fix or Review, until its last part arrived.
     check: Option<Check<'a>>,
+    practice: Option<&'a dyn Corrector>,
     review: Option<ReviewSession>,
     /// The field the flow targets, once known.
     field: Option<FieldId>,
@@ -2074,7 +2108,10 @@ enum Event {
 #[allow(clippy::large_enum_variant)]
 enum JobResult {
     /// The focused field passed the privacy checks. Its bounds are still to come.
-    FieldFound(FieldId),
+    FieldFound {
+        field: FieldId,
+        practice: bool,
+    },
     FieldLocated {
         field: FieldId,
         placement: Option<SurfacePlacement>,
@@ -2106,6 +2143,7 @@ fn resting_flow<'a>(trigger: Trigger, log: FlowLog<'a>) -> Flow<'a> {
         trigger,
         log,
         check: None,
+        practice: None,
         review: None,
         field: None,
         lease: None,
@@ -2473,7 +2511,13 @@ async fn prepare_field(
         return Ok(JobResult::Done(notice_state(notice)));
     }
     match focused? {
-        Focused::Field(field) => Ok(JobResult::FieldFound(field)),
+        Focused::Field(field) => Ok(JobResult::FieldFound {
+            practice: platform
+                .is_setup_practice(&field)
+                .await
+                .map_err(SurfaceError::Platform)?,
+            field,
+        }),
         Focused::Blocked(app) => {
             log.refused(Kind::BlockedApp);
             Ok(JobResult::Done(notice_state(Notice::OffIn(

@@ -424,6 +424,12 @@ impl LinuxPlatform {
 }
 
 impl PlatformAdapter for LinuxPlatform {
+    async fn is_setup_practice(&self, field: &FieldId) -> PlatformResult<bool> {
+        // Focus lookup admits only the Setup practice ID from this process.
+        // verify_window checks it again before each read and write.
+        Ok(self.target_for(field).await?.window.pid == std::process::id())
+    }
+
     async fn focused_app(&self) -> PlatformResult<Option<AppIdentity>> {
         self.hyprland
             .active_window()

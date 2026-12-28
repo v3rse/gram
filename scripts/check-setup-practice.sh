@@ -354,7 +354,7 @@ printf 'ok: offline keyboard onboarding (Welcome, model choice, Practice fix/und
 if [[ -n $corrections ]]; then
     ln -sfn "$corrections" "$XDG_DATA_HOME/gram/corrections"
 fi
-ps_spawn "$gram" daemon >"$scratch/gram.log" 2>&1
+ps_spawn env GRAM_LOG=trace "$gram" daemon >"$scratch/gram.log" 2>&1
 gram_pid=$PS_PID
 gdbus wait --session --timeout=45 org.gram.Gram || {
     cat "$scratch/gram.log" >&2
@@ -585,6 +585,7 @@ if [[ $enabled != *false* ]]; then
     exit 0
 fi
 ps_hyprctl -j activewindow | jq -e --argjson pid "$gram_pid" '.pid == $pid and .class == "gram"' >/dev/null
+trace_lines=$(wc -l <"$XDG_STATE_HOME/gram/gram.log")
 : >"$scratch/trigger.log"
 wtype -M ctrl -k a -m ctrl 'Teh meeting starts at noon.'
 wtype -M logo -s 100 -k period -s 100 -m logo
@@ -594,4 +595,6 @@ for _ in {1..350}; do
 done
 [[ $(<"$scratch/trigger.log") == '1 fixed' ]] ||
     ps_fail "First Fix in Help with idle accessibility returned: $(<"$scratch/trigger.log")"
+tail -n "+$((trace_lines + 1))" "$XDG_STATE_HOME/gram/gram.log" | grep -q ' TRACE read flow=fix result=started$' ||
+    ps_fail 'The idle Help shortcut did not reach the desktop Fix path.'
 printf 'ok: the first Fix in Help works with idle accessibility\n'

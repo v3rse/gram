@@ -30,6 +30,7 @@ pub struct FakeField {
     pub range_geometry: HashMap<Range<usize>, FieldGeometry>,
     pub app: AppIdentity,
     pub is_password: bool,
+    pub is_setup_practice: bool,
     pub can_catch_keys: bool,
     /// The most bytes `read` returns, as in Chromium (about 4000). A longer field gives
     /// its first bytes (never half a character) with `truncated` set.
@@ -55,6 +56,7 @@ impl FakeField {
                 name: "Fake Editor".into(),
             },
             is_password: false,
+            is_setup_practice: false,
             can_catch_keys: true,
             read_limit: None,
             unreachable: false,
@@ -576,6 +578,10 @@ impl FakePlatformAdapter {
 }
 
 impl PlatformAdapter for FakePlatformAdapter {
+    async fn is_setup_practice(&self, field: &FieldId) -> PlatformResult<bool> {
+        Ok(self.state().field(field)?.is_setup_practice)
+    }
+
     async fn read(&self, field: &FieldId) -> PlatformResult<TextSnapshot> {
         self.read_window(field, None).await
     }

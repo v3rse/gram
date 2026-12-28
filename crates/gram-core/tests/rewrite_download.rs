@@ -195,6 +195,52 @@ fn missing_models_respect_password_fields_and_give_a_settings_path_without_card_
 }
 
 #[test]
+fn setup_shortcut_uses_offline_spelling_and_the_desktop_undo_guard() {
+    for changed in [false, true] {
+        let mut sample = placed("teh dog");
+        sample.is_setup_practice = true;
+        let adapter = FakePlatformAdapter::new(sample);
+        let remote = FakeCorrector::new([]);
+        let practice = FakeCorrector::new([gram_core::Correction::new(0..3, "the")]);
+        let mut core = Core::new(adapter.clone(), remote.clone(), FakeClock::default())
+            .with_practice_corrector(practice.clone())
+            .with_rewriter(NeedsModel::default());
+        let (send, receive) = mpsc::unbounded();
+        let mut run = pin!(core.run(receive, |_| {}));
+        for trigger in [Trigger::Review, Trigger::Rewrite] {
+            send.unbounded_send(Command::Trigger(trigger)).unwrap();
+            assert!(run.as_mut().now_or_never().is_none());
+            assert_eq!(adapter.read_count(), 0);
+        }
+        send.unbounded_send(Command::Trigger(Trigger::Fix)).unwrap();
+        assert!(run.as_mut().now_or_never().is_none());
+        assert_eq!(adapter.field_text().as_deref(), Some("the dog"));
+        assert_eq!(practice.requests().len(), 1);
+        assert!(remote.requests().is_empty());
+        if changed {
+            adapter.set_field_text("the dog!");
+        }
+        assert!(adapter.press_key(CaughtKey::Undo));
+        assert!(run.as_mut().now_or_never().is_none());
+        let expected = if changed { "the dog!" } else { "teh dog" };
+        assert_eq!(adapter.field_text().as_deref(), Some(expected));
+    }
+}
+
+#[test]
+fn repeating_review_does_not_replace_a_drawn_consent_card() {
+    let fixture = Fixture::new();
+    fixture.run(|step, surfaces| {
+        step(Some(Command::Trigger(Trigger::Review)));
+        draw(step, surfaces);
+        let shown = surfaces.lock().unwrap().len();
+        step(Some(Command::Trigger(Trigger::Review)));
+        assert_eq!(surfaces.lock().unwrap().len(), shown);
+        assert_eq!(fixture.provider.downloads.load(Ordering::SeqCst), 0);
+    });
+}
+
+#[test]
 fn fix_and_review_ask_before_download_and_never_apply_a_delayed_edit() {
     for trigger in [Trigger::Fix, Trigger::Review] {
         let fixture = Fixture::new();

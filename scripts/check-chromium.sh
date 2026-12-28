@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Set GRAM_ACCEPTANCE_REWRITE_DIR to the Fast model fixture (docs/onboarding.md, section 5).
 # Live check for Chromium and Electron text access (GRAM-34).
 #
 # From an Omarchy session:
@@ -110,6 +111,7 @@ electron=${4:-}
 suite=${5:-all}
 lexical=${6:-}
 ps_begin "$scratch"
+if [[ $suite != position ]]; then ps_stage_local_model; fi
 
 fail() {
     printf 'FAIL: %s\n' "$*" >&2

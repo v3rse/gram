@@ -139,10 +139,10 @@ gram setup
 
 ### 0.3 Scripted checks
 
-These run in a private, headless session. Nothing opens on your desktop. They use a debug build, separate from the installed one.
+These run in a private, headless session with a debug build. [Prepare a Fast model and Linux runtime fixture](onboarding.md#5-live--headless-desktop-checks) for the checks that exercise desktop Corrections.
 
 ```sh
-scripts/run-acceptance.sh
+GRAM_ACCEPTANCE_REWRITE_DIR=/path/to/fixture/gram/rewrite scripts/run-acceptance.sh
 ```
 
 Logs go to `target/acceptance-logs/<check>.log`. The placement check uses two virtual displays at `1.25×` and `1.5×` (rotated), with a top bar. The surfaces check saves PNGs in `target/acceptance-logs/surfaces-*/`.
@@ -153,7 +153,7 @@ Logs go to `target/acceptance-logs/<check>.log`. The placement check uses two vi
 
 ### 0.4 Turn on Always-on
 
-Run `gram settings`. Open **Writing** and choose **Quiet hints**. Keep the pause at **Normal** (700 ms). This writes `enabled = true` under `[always_on]` in `~/.config/gram/config.toml`, and gram applies it at once.
+Run `gram settings`. Under **Advanced**, confirm that the selected Local AI model is **Ready**. Open **Writing** and choose **Quiet hints**. Keep the pause at **Normal** (700 ms). This writes `enabled = true` under `[always_on]` in `~/.config/gram/config.toml`, and gram applies it at once.
 
 ### 0.5 Tray icon (#4, #80, #100)
 
@@ -429,6 +429,7 @@ This runs in a private, headless session with its own Chromium and GTK fixture. 
 cargo build --locked --release -p gram
 mkdir -p target/release/lib
 cp "$(uv run scripts/prepare-proofbird.py --runtime)" target/release/lib/
+export GRAM_ACCEPTANCE_REWRITE_DIR=/path/to/fixture/gram/rewrite
 export GRAM_PROOFBIRD_DIR="$(uv run scripts/prepare-proofbird.py)"
 export GRAM_SCRATCH="$HOME/.cache/gram-scratch"
 mkdir -p "$GRAM_SCRATCH"

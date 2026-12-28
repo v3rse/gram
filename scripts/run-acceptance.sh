@@ -7,6 +7,8 @@
 # Usage:
 #   scripts/run-acceptance.sh [--no-build] [--no-stage-assets] [--only <regex>]
 #
+# Set GRAM_ACCEPTANCE_REWRITE_DIR to a trusted fixture rewrite directory
+# containing the Fast tier and Linux runtime for desktop correction checks.
 # By default, ONNX Runtime and Proofbird assets are staged via uv. Pass
 # --no-stage-assets only when those assets are already installed (or set
 # GRAM_PROOFBIRD_DIR) and libonnxruntime.so.1.32.0 is in target/debug/lib/.
@@ -29,7 +31,7 @@ while [[ $# -gt 0 ]]; do
             only=${1:?Pass a regex after --only}
             ;;
         -h | --help)
-            sed -n '2,12p' "$0"
+            sed -n '2,14p' "$0"
             exit 0
             ;;
         *)
@@ -160,11 +162,11 @@ else
 fi
 
 if ((assets_ready)); then
+    run_case check-setup-practice scripts/check-setup-practice.sh "$gram_bin" "$corrections_dir"
     run_case check-addon          scripts/check-addon.sh "$gram_bin" "$addon_dir"
     run_case check-chromium       scripts/check-chromium.sh "$gram_bin" "$addon_dir"
     run_case check-privacy        scripts/check-privacy.sh "$gram_bin"
     run_case check-review         scripts/check-review.sh "$gram_bin" "$addon_dir"
-    run_case check-setup-practice scripts/check-setup-practice.sh "$gram_bin" "$corrections_dir"
     run_case check-reset-reinstall scripts/check-reset-reinstall.sh \
         "$gram_bin" "$addon_dir" "$proofbird_dir" "$repo/target/debug/lib/libonnxruntime.so.1.32.0"
 else
@@ -173,7 +175,7 @@ else
     skip_case check-chromium       "$asset_reason"
     skip_case check-privacy        "$asset_reason"
     skip_case check-review         "$asset_reason"
-    skip_case check-setup-practice "$asset_reason"
+    run_case check-setup-practice scripts/check-setup-practice.sh "$gram_bin"
     skip_case check-reset-reinstall "$asset_reason"
 fi
 

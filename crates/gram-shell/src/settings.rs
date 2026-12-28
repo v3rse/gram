@@ -504,7 +504,7 @@ const PRACTICE_FIX_STALE: Duration = Duration::from_secs(1);
 enum FixTarget {
     Desktop,
     Settings,
-    Practice(&'static str),
+    Practice,
     Writing,
 }
 
@@ -955,18 +955,12 @@ impl Model {
         tx.wake_after(std::time::Duration::ZERO);
     }
 
+    // Linux Try it forwards to desktop Fix for the real AT-SPI write and Undo.
     fn fix_target(&self) -> FixTarget {
         if !self.window_focused {
             FixTarget::Desktop
         } else if self.practice.focused && self.shows_practice() {
-            FixTarget::Practice("practice-field")
-        } else if self.practice.focused
-            && self.page == Page::Help
-            && !self.in_onboarding()
-            && !search::active(self)
-            && !self.guided_accessibility_setup
-        {
-            FixTarget::Practice(gram_core::SETUP_SHORTCUT_PRACTICE_FIELD)
+            FixTarget::Practice
         } else if self.page == Page::Writing
             && self.writing_practice.input.focused
             && !search::active(self)
@@ -1042,10 +1036,6 @@ impl Model {
     }
 
     pub(crate) fn fix_practice(&mut self, tx: &mut Tx) {
-        self.fix_practice_field(tx, "practice-field");
-    }
-
-    fn fix_practice_field(&mut self, tx: &mut Tx, field: &'static str) {
         if self.reduced_motion {
             tx.instant();
         }
@@ -1053,7 +1043,7 @@ impl Model {
         if let PracticePhase::Fixed { undo, .. } = &self.onboarding.practice().phase
             && undo.applies_to(&self.onboarding.practice().text)
         {
-            tx.focus(field, false);
+            tx.focus("practice-field", false);
             return;
         }
         let passage = self.onboarding.practice().text.clone();
@@ -1066,7 +1056,7 @@ impl Model {
         self.onboarding.practice_mut().apply_fix(outcome);
         self.practice
             .replace_text(self.onboarding.practice().text.clone());
-        tx.focus(field, false);
+        tx.focus("practice-field", false);
     }
 
     pub(crate) fn undo_practice(&mut self, tx: &mut Tx) {
@@ -1496,12 +1486,12 @@ fn answer_practice_fix(
         super::PracticeFixAnswer::Drop
     } else {
         match request.target {
-            FixTarget::Practice(field) if tx.focused() == Some(field) => {
-                model.fix_practice_field(tx, field);
+            FixTarget::Practice if tx.focused() == Some("practice-field") => {
+                model.fix_practice(tx);
                 let (ok, label) = practice_result(&model.onboarding.practice().phase);
                 super::PracticeFixAnswer::Taken(ok, label)
             }
-            FixTarget::Practice(_) => super::PracticeFixAnswer::Drop,
+            FixTarget::Practice => super::PracticeFixAnswer::Drop,
             FixTarget::Writing => match model.shortcut_fix_writing_practice(tx) {
                 Some((ok, label)) => super::PracticeFixAnswer::Taken(ok, label),
                 None => super::PracticeFixAnswer::Drop,
@@ -4809,6 +4799,29 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn linux_try_it_forwards_fix_to_the_guarded_desktop_path() {
+        let _lock = settings_lock();
+        let mut state = model(None);
+        state.page = Page::Help;
+        state.guided_accessibility_setup = false;
+        state.info.setup.steps = vec![step(
+            "try-it",
+            "Try it",
+            gram_core::setup::StepState::Ready { warning: None },
+        )];
+        state.on_practice = Some(fake_practice_fixer());
+        publish(state.info.clone());
+        let mut rt = shortcut_runtime(state);
+        rt.update(|_, tx| tx.focus_when_shown(gram_core::SETUP_SHORTCUT_PRACTICE_FIELD, true));
+        rt.frame(0.0);
+        assert!(rt.state.practice.focused);
+        assert_eq!(offer_fix(&mut rt), crate::PracticeFixAnswer::Forward);
+        assert_eq!(rt.state.practice.text, gram_core::PRACTICE_TEXT);
+        settings_visibility(false);
+        publish(SettingsInfo::default());
+    }
+
+    #[test]
     fn mac_setup_shortcut_stays_in_first_run_practice() {
         let _lock = settings_lock();
         let mut state = mac_setup();
@@ -4926,7 +4939,7 @@ pub(super) mod tests {
         click(&mut rt, "setup-download");
         rt.update(|model, _| model.info.rewrite.model_installed = true);
         rt.frame(0.0);
-        assert!(page_text(&rt).contains("Installed."));
+        assert!(page_text(&rt).contains("Installed. Local AI runs on this computer."));
         assert!(rt.find("setup-download").is_none());
         assert!(rt.find("setup-cancel-download").is_none());
         assert_eq!(

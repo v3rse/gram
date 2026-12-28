@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Set GRAM_ACCEPTANCE_REWRITE_DIR to the Fast model fixture (docs/onboarding.md, section 5).
 # Private-session check for #127 / checklist 8.1 (simulated re-login) and 9.2
 # (gram reset --yes and reinstall round trip):
 #   1. Pack a release bundle from the passed freshly-built gram binary and add-on.
@@ -93,6 +94,7 @@ repo=$3
 proofbird_dir=$4
 # This check needs its own asset cache so the installer can copy the weights.
 GRAM_PROOFBIRD_DIR= ps_begin "$scratch"
+ps_stage_local_model
 
 export HOME="$scratch/home"
 export GRAM_SYSTEM_ROOT=""

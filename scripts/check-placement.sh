@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Set GRAM_ACCEPTANCE_REWRITE_DIR to the Fast model fixture (docs/onboarding.md, section 5).
 # Live placement check (GRAM-32). From an Omarchy session:
 #   cargo build --locked -p gram --bins --examples && scripts/check-placement.sh target/debug
 # Needs GTK3 and GTK4 headers, Hyprland, a private headless parent compositor
@@ -36,6 +37,7 @@ scratch=$1
 bin=$2
 out=${3:-}
 ps_begin "$scratch"
+ps_stage_local_model
 cat > "$scratch/hyprland.lua" <<'LUA'
 hl.monitor({ output = "WAYLAND-1", disabled = true })
 hl.monitor({ output = "HEADLESS-1", mode = "1920x1080@60", position = "0x0", scale = 1.25 })

@@ -163,7 +163,7 @@ Choose a model after Welcome or in Settings → Advanced. Repairing Proofbird fi
 Run `scripts/check-privacy.sh /path/to/gram` in an Omarchy session with the
 library in the adjacent `lib/` and the model installed. The script runs gram
 in a private headless Hyprland session. It checks a GTK entry for both grammar
-and spelling Corrections, then removes the model path inside that session and
+and spelling Corrections with [staged Local AI files](onboarding.md#5-live--headless-desktop-checks), then removes the private Proofbird link and
 checks a second entry with the same daemon. It also checks the existing privacy
 refusals. To use a development model cache, pass its path in
 `GRAM_PROOFBIRD_DIR`. For a source build, the preparation script can supply
@@ -174,5 +174,6 @@ cargo build --locked --release -p gram
 mkdir -p target/release/lib
 cp "$(uv run scripts/prepare-proofbird.py --runtime)" target/release/lib/
 GRAM_PROOFBIRD_DIR="$(uv run scripts/prepare-proofbird.py)" \
+  GRAM_ACCEPTANCE_REWRITE_DIR=/path/to/fixture/gram/rewrite \
   scripts/check-privacy.sh target/release/gram
 ```

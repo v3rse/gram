@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Set GRAM_ACCEPTANCE_REWRITE_DIR to the Fast model fixture (docs/onboarding.md, section 5).
 # Live check for gram's fcitx5 add-on and Apply-and-undo (GRAM-29).
 #
 # From an Omarchy session:
@@ -38,6 +39,7 @@ scratch=$1
 gram=$2
 addon=$3
 ps_begin "$scratch"
+ps_stage_local_model
 
 # A stopped daemon must never be left that way, even when the run fails.
 paused_daemon=

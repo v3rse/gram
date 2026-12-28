@@ -44,7 +44,7 @@ The three global shortcuts (Fix, Review and Rewrite) default to the keys shown a
 
 The daemon applies Settings saves and hand edits through the same file watcher. If the file changes again before the daemon reads it, the newer valid settings take effect.
 
-On Linux, open **Settings → Help & Troubleshooting** and scroll to **Try it** to test the desktop shortcut. Click the **Practice text box** and press your Fix shortcut. With Text access enabled, the first press also works when accessibility is idle.
+On Linux, open **Settings → Help & Troubleshooting** and scroll to **Try it** to test the desktop shortcut. Click the **Practice text box** and press your Fix shortcut. The sample uses offline spelling and the same guarded write and Undo as a desktop editor. With Text access enabled, the first press also works when accessibility is idle.
 
 In **Settings → Writing**, use **Try it here** to check, fix and undo sample text on your computer. Your Fix shortcut works in that field and stays on this computer. Turn on **Live spelling** there to try one spelling suggestion after each word; nothing changes until you accept, and it affects only that field.
 
@@ -169,7 +169,7 @@ On macOS, `gram setup` opens Settings → Help & Troubleshooting. Run the comman
 | `cargo deny --locked --all-features check` | Audit crate licenses, advisories, and bans |
 | `scripts/build-release.sh --fetch --out target/release-bundle` | Package the Linux x86-64 release bundle |
 | `scripts/mac-dev.sh [--correction-assets] [--dmg]` | Build and sign the macOS dev bundle. Optionally add Correction assets or create an unsigned disk image. |
-| `scripts/run-acceptance.sh` | Run scripted acceptance checks inside a headless private session. The manual release checks are in [`docs/acceptance-checklist.md`](docs/acceptance-checklist.md). |
+| `scripts/run-acceptance.sh` | Run scripted acceptance checks inside a headless private session. [Stage a local model](docs/onboarding.md#5-live--headless-desktop-checks) for desktop Corrections. The manual release checks are in [`docs/acceptance-checklist.md`](docs/acceptance-checklist.md). |
 
 CI lints and tests the workspace on Ubuntu 24.04 and Apple Silicon `macos-15`.
 Website-only changes run validation on Linux and skip the Mac build.

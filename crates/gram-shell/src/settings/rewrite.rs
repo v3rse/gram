@@ -70,13 +70,12 @@ pub(super) fn setup_offer(model: &Model, p: Palette) -> Option<El> {
         .radius(8.0)
         .fill(p.input_bg)
         .border(1.0, p.border)
-        .child(
-            text("Local Rewrite (optional)")
-                .font(ITEM_TITLE)
-                .color(p.text),
-        );
+        .child(text("Local AI (optional)").font(ITEM_TITLE).color(p.text));
     let (description, action) = if view.model_installed {
-        ("Installed. Rewrite runs on this computer.".to_owned(), None)
+        (
+            "Installed. Local AI runs on this computer.".to_owned(),
+            None,
+        )
     } else if let LocalDownloadState::Downloading { done, total } = view.download {
         let cancel = |model: &mut Model, _: &mut Tx| model.cancel_local_model_download();
         (

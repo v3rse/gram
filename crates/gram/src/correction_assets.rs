@@ -240,10 +240,14 @@ pub async fn fix_practice_text(
     clock: &impl Clock,
     passage: &str,
 ) -> Result<Option<TextFix>, SurfaceError> {
-    let spelling = CorrectionPipeline::spelling_only(SharedSpelling(shared_spelling()))
+    fix_text(&practice_corrector(dictionary), clock, passage).await
+}
+
+/// The same spelling and protection rules for in-window and desktop practice.
+pub fn practice_corrector(dictionary: &Dictionary) -> CorrectionPipeline {
+    CorrectionPipeline::spelling_only(SharedSpelling(shared_spelling()))
         .with_lexical_capitals(gram_spelling::has_lexical_capital)
-        .share_dictionary(dictionary.clone());
-    fix_text(&spelling, clock, passage).await
+        .share_dictionary(dictionary.clone())
 }
 
 fn shared_spelling() -> Arc<SpellingCorrector> {

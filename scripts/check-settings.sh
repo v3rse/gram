@@ -4,8 +4,8 @@
 # Needs Hyprland (Lua config), labwc, grim, jq, rg, at-spi2-core, dbus, wtype, wlrctl,
 # ImageMagick and Python GI with Atspi. labwc is the private headless parent compositor (see
 # scripts/lib/private-session.sh).
-# The Always-on step needs the Correction assets: scripts/run-acceptance.sh stages them and
-# exports GRAM_PROOFBIRD_DIR; run that with --only '^check-settings$' for a single check.
+# Keep this profile model-free to exercise Quiet hints and explicit download consent.
+# check-always-on.sh covers positive hint counts with staged Local AI files.
 # The script takes the shared desktop lock itself; don't wrap it in flock.
 # It runs a private session that cannot reach yours, and a private XDG_CONFIG_HOME and
 # XDG_DATA_HOME, so it never touches your config or launcher entries.
@@ -340,7 +340,7 @@ int main(int argc, char **argv) {
 C
 
 start_daemon() {
-    ps_spawn env GRAM_TRACE_SURFACES=1 GRAM_OPENAI_API_KEY=fixture "$gram" daemon >"$scratch/gram.log" 2>&1
+    ps_spawn env GRAM_LOG=trace GRAM_TRACE_SURFACES=1 GRAM_OPENAI_API_KEY=fixture "$gram" daemon >"$scratch/gram.log" 2>&1
     gram_pid=$PS_PID
     gdbus wait --session --timeout=60 org.gram.Gram || fail 'gram daemon did not register org.gram.Gram'
 }
@@ -377,7 +377,7 @@ trigger() { # trigger: runs gram trigger fix; sets status and reply
     reply=$("$gram" trigger fix 2>&1) || status=$?
 }
 always_on_found() {
-    tail -n "+$((trace_line + 1))" "$scratch/gram.log" | rg -q '^surface: 1 to fix · Super\+\.$'
+    tail -n "+$((trace_line + 1))" "$XDG_STATE_HOME/gram/gram.log" | rg -q ' TRACE read flow=always_on result=started$'
 }
 
 # A startup read failure is visible on the first open and clears after repair.
@@ -466,14 +466,18 @@ wait_until 'pause 1200 in config.toml' config_has 'pause_ms = 1200'
 shot_window writing-quiet-hints
 pass 'Quiet hints and the Long pause (1200 ms) work from the window'
 fixture other
-trace_line=$(wc -l <"$scratch/gram.log")
+trace_line=$(wc -l <"$XDG_STATE_HOME/gram/gram.log")
 kill -USR1 "$fixture_pid"
 wait_until 'Always-on to notice an edit after enabling it in Settings' always_on_found
+wait_until 'the offline check to end without a model' rg -q 'error flow=always_on kind=corrector_unavailable' "$XDG_STATE_HOME/gram/gram.log"
+if rg -q '^surface: (Download|Downloading|[0-9]+ to fix)' "$scratch/gram.log"; then
+    fail 'Quiet hints offered a download or a correction without a model.'
+fi
 ps_stop "$fixture_pid"
 click_node 'radio button' 'Only when asked'
 wait_until 'always_on disabled' config_has 'enabled = false'
 fixture other
-trace_line=$(wc -l <"$scratch/gram.log")
+trace_line=$(wc -l <"$XDG_STATE_HOME/gram/gram.log")
 kill -USR1 "$fixture_pid"
 sleep 2
 if always_on_found; then fail 'Always-on kept checking after being disabled in Settings.'; fi
@@ -555,7 +559,7 @@ if [[ $("$gram" build-info) == local-only ]]; then
     click_node 'page tab' Advanced
     wait_until 'Local model setup' a11y_node '' 'Download model'
     shot_window advanced
-    if a11y_node '' 'OpenAI' || a11y_node '' 'Rewrite provider'; then
+    if a11y_node '' 'OpenAI' || a11y_node '' 'Bring your own AI'; then
         fail 'The tester offers a saved external Provider.'
     fi
     click_node 'page tab' Writing
@@ -673,7 +677,8 @@ fresh_window
 wait_until 'the hand edit in a new window' switch_is_off Sounds
 fixture other
 trigger
-[[ $status == 0 && $reply == '1 fixed' ]] || fail "The fixture entry was not fixed (got: $reply)."
+[[ $status != 0 && $reply == 'Download Qwen3.5-0.8B to use Local AI' ]] ||
+    fail "Expected an explicit Local AI download offer (got: $reply)."
 ps_stop "$fixture_pid"
 # The window that is open follows a hand edit too.
 printf '[general]\nsounds = true\n' >"$config"

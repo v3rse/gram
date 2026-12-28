@@ -331,6 +331,7 @@ async fn serve(
     let hint_dictionary = dictionary.clone();
     let hint_worker = Arc::new(tokio::sync::Semaphore::new(1));
     let mut core = Core::new(platform.clone(), corrector, SystemClock)
+        .with_practice_corrector(gram::correction_assets::practice_corrector(&dictionary))
         .with_local_spelling(move |text| {
             let dictionary = hint_dictionary.clone();
             let worker = hint_worker.clone();
