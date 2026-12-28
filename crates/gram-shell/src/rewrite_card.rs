@@ -29,48 +29,48 @@ pub(super) fn view(
         .gap(4.0)
         .children(Tone::ALL.map(|tone| {
             let selected = card.tone == tone;
-            let chip = row()
-                .size(chip_width, 22.0)
-                .radius(11.0)
-                .items_center()
-                .justify_center();
-            let chip = match (selected, high_contrast) {
-                (true, true) => chip
-                    .fill(rgb(219, 236, 255, 1.0))
-                    .border(1.0, rgb(255, 255, 255, 1.0)),
-                (true, false) => chip.fill(blue()),
-                (false, true) => chip
-                    .fill(rgb(25, 31, 43, 1.0))
-                    .border(1.5, rgb(255, 255, 255, 0.90)),
-                (false, false) => chip
-                    .fill(rgb(255, 255, 255, 0.08))
-                    .border(1.0, rgb(255, 255, 255, 0.14)),
-            };
-            chip.child(
-                text(tone.label())
-                    .font(TextStyle::new(11.0, if selected { 650.0 } else { 500.0 }))
-                    .color(if selected {
-                        rgb(17, 21, 29, 1.0)
-                    } else {
-                        light
-                    }),
+            let chip = card_button(
+                tone.label(),
+                tone.label(),
+                None,
+                selected,
+                high_contrast,
+                interactive,
+                card.frame,
+                CardAction::Rewrite(RewriteAction::SelectTone(tone)),
             )
+            .role("radio")
+            .checked(selected)
+            .size(chip_width, 22.0)
+            .px(0.0)
+            .radius(11.0)
+            .justify_center();
+            if !selected && !high_contrast {
+                chip.fill(rgb(255, 255, 255, 0.08))
+                    .border(1.0, rgb(255, 255, 255, 0.14))
+            } else {
+                chip
+            }
         }));
 
-    let hint = if card.page < card.pages {
-        crate::platform::rewrite_next_hint(card.page, card.pages)
-    } else if streaming {
-        crate::platform::REWRITE_STREAMING_HINT.into()
-    } else {
-        crate::platform::REWRITE_READY_HINT.into()
+    let mut footer = match (card.pages > 1, card.capped) {
+        (true, true) => format!("{}/{}  ·  Read limit reached", card.page, card.pages),
+        (true, false) => format!("{}/{}", card.page, card.pages),
+        (false, true) => "Read limit reached".into(),
+        (false, false) => String::new(),
     };
-    let label = |value: &str, y: f32| {
-        text(value)
-            .absolute(INSET, y)
-            .max_w(content_width)
-            .font(TextStyle::new(10.0, 500.0))
-            .color(muted)
-    };
+    if card.catches_keys {
+        if !footer.is_empty() {
+            footer.push_str("  ·  ");
+        }
+        footer.push_str(if streaming {
+            crate::platform::REWRITE_STREAMING_HINT
+        } else if card.page < card.pages {
+            crate::platform::REWRITE_NEXT_HINT
+        } else {
+            crate::platform::REWRITE_READY_HINT
+        });
+    }
     let body = glass_surface(
         rect,
         10.0,
@@ -93,23 +93,17 @@ pub(super) fn view(
             .font(TextStyle::new(12.0, 400.0).mono().lh(ROW_HEIGHT))
             .color(light)
     }));
-    if card.catches_keys {
-        return body
-            .children(
-                card.capped
-                    .then(|| label("Read limit reached", height - 33.0)),
-            )
-            .child(label(&hint, height - 18.0));
-    }
-
-    let page = match (card.pages > 1, card.capped) {
-        (true, true) => format!("{}/{}  ·  Read limit reached", card.page, card.pages),
-        (true, false) => format!("{}/{}", card.page, card.pages),
-        (false, true) => "Read limit reached".into(),
-        (false, false) => String::new(),
-    };
-    body.children((!page.is_empty()).then(|| label(&page, height - 37.0)))
+    body.children((!footer.is_empty()).then(|| footer_label(&footer, height, content_width, muted)))
         .child(buttons(card, streaming, height, high_contrast, interactive))
+}
+
+fn footer_label(label: &str, height: f32, width: f32, ink: rune::Color) -> El {
+    text(label)
+        .absolute(INSET, height - 38.0)
+        .max_w(width)
+        .truncate()
+        .font(TextStyle::new(10.0, 500.0).lh(12.0))
+        .color(ink)
 }
 
 /// The card that asks before a download, then shows how far it has got.
@@ -153,7 +147,7 @@ fn consent_view(
     }))
     .children(progress.map(|fraction| {
         let track = rune::el()
-            .absolute(INSET, height - if card.catches_keys { 26.0 } else { 31.0 })
+            .absolute(INSET, height - 42.0)
             .size(content_width, 3.0)
             .radius(1.5)
             .fill(rgb(255, 255, 255, if high_contrast { 0.35 } else { 0.14 }));
@@ -164,17 +158,11 @@ fn consent_view(
                 .fill(blue()),
         )
     }));
-    if card.catches_keys {
-        body.child(
-            text(hint)
-                .absolute(INSET, height - 18.0)
-                .max_w(content_width)
-                .font(TextStyle::new(10.0, 500.0))
-                .color(muted),
-        )
-    } else {
-        body.child(buttons(card, false, height, high_contrast, interactive))
-    }
+    body.children(
+        card.catches_keys
+            .then(|| footer_label(hint, height, content_width, muted)),
+    )
+    .child(buttons(card, false, height, high_contrast, interactive))
 }
 
 fn buttons(

@@ -103,14 +103,15 @@ Near the left edge, gram can hide the orb to fit the Rewrite card. The status
 capsule stays clear of the Tone choices when the orb is hidden.
 
 The card previews your selection or the field text, up to 4,000 UTF-8 bytes.
-Press the Rewrite shortcut again to cycle the Tone.
+Click Concise, Friendly or Formal to switch Tone, even while the preview streams.
+The Rewrite shortcut also cycles through the Tones. Each new request uses the
+original text. Click Next page to continue, Accept on the last page, or Dismiss
+to close the card. Only the tabs and buttons take clicks. The editor keeps focus.
 
-- If gram can catch keys in the field, press Tab to cycle the Tone or Shift+Enter
-  for the next page. Press Enter to accept the completed preview on its last page.
-  Press Esc to dismiss the card.
-- On macOS and in other fields where gram cannot catch those keys, click
-  **Next page** to continue, **Accept** on the last page, or **Dismiss** to close
-  the card. The editor keeps focus and receives keys such as Return as usual.
+When the card shows key hints, press Tab to cycle the Tone or Shift+Enter
+to turn the page. Press Enter to accept the completed preview on its last page.
+Press Esc to dismiss the card. On macOS, use Return for Enter.
+If gram cannot capture keys, the editor receives them and the controls still work.
 
 gram checks that the original field, text and selection still match before it
 applies the Rewrite. For four seconds after a replacement, Ctrl+Z on Linux or
@@ -151,7 +152,7 @@ Help shows progress, offers a retry after failure and shows when the model is in
 In development builds, setup leaves other selected providers alone.
 
 **First Rewrite.** If the model is missing, the card shows the model name and
-download size. Click **Download** or **Cancel** when the card shows buttons.
+download size. Click **Download** or **Cancel**.
 If the field supports key capture, press Enter to download or Esc to cancel.
 The card accepts consent after it appears on screen. In a build with all providers,
 you can choose another Provider in Settings → Advanced.

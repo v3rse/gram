@@ -494,7 +494,7 @@ fn an_unrelated_focus_event_does_not_cancel_the_offer_or_download() {
 }
 
 #[test]
-fn key_capture_exit_closes_an_offer_card_and_updates_a_running_download() {
+fn key_capture_exit_keeps_the_offer_and_download_clickable() {
     let fixture = Fixture::new();
     fixture.run(|step, surfaces| {
         step(Some(Command::Trigger(Trigger::Rewrite)));
@@ -502,10 +502,15 @@ fn key_capture_exit_closes_an_offer_card_and_updates_a_running_download() {
         fixture.adapter.set_can_catch_keys(false);
         fixture.adapter.drop_key_capture();
         step(None);
-        assert!(matches!(
-            surfaces.lock().unwrap().last(),
-            Some(SurfaceState::Idle)
-        ));
+        let offer = last_card(surfaces);
+        assert!(matches!(offer.kind, CardKind::Offer(_)));
+        assert!(!offer.catches_keys);
+        draw(step, surfaces);
+        step(Some(Command::RewriteAction {
+            frame: offer.frame,
+            action: RewriteAction::Download,
+        }));
+        assert_eq!(fixture.provider.downloads.load(Ordering::SeqCst), 1);
     });
 
     let fixture = Fixture::new();

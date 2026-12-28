@@ -48,6 +48,7 @@ struct State {
     on_after_value_read: Option<(usize, Hook)>,
     value_reads: usize,
     key_tx: Option<mpsc::UnboundedSender<CaughtKey>>,
+    keys: Vec<CaughtKey>,
     undo_only: bool,
 }
 
@@ -108,6 +109,7 @@ impl HarnessBackend {
             on_after_value_read: None,
             value_reads: 0,
             key_tx: None,
+            keys: vec![],
             undo_only: false,
         })))
     }
@@ -121,6 +123,7 @@ impl HarnessBackend {
     }
 
     fn send_key(&self, key: CaughtKey) {
+        assert!(self.state().keys.contains(&key));
         let tx = self.state().key_tx.clone().expect("catch_keys not armed");
         tx.unbounded_send(key).unwrap();
     }
@@ -411,6 +414,7 @@ impl PlatformAdapter for CoreHarness {
             return Err(PlatformError::Unsupported);
         }
         let (tx, rx) = mpsc::unbounded();
+        state.keys = keys.to_vec();
         state.key_tx = Some(tx);
         Ok(rx.boxed())
     }
@@ -469,7 +473,7 @@ fn core_rewrite_button_replaces_the_mac_selection_and_arms_only_post_edit_undo()
 
     let original = "😀 truly really long!";
     let backend = HarnessBackend::new("AXTextArea", original, Some((9, 11)));
-    // macOS offers no capture while a card is open. It can arm Undo after the write.
+    // Simulate unavailable card capture and a working Undo after the write.
     backend.state().undo_only = true;
     let harness = CoreHarness {
         adapter: MacAdapter::new(backend.clone()),
@@ -871,6 +875,10 @@ fn core_review_accepts_and_skips_steps_individually_over_mac_adapter() {
             .unwrap();
         assert!(run.as_mut().now_or_never().is_none());
 
+        assert_eq!(
+            backend.state().keys,
+            [CaughtKey::Enter, CaughtKey::ShiftEnter, CaughtKey::Escape]
+        );
         // Accept step 1 ("teh" -> "the"), skip step 2 ("qwick"), accept step 3 ("foxx" -> "fox").
         backend.send_key(CaughtKey::Enter);
         assert!(run.as_mut().now_or_never().is_none());
@@ -889,4 +897,83 @@ fn core_review_accepts_and_skips_steps_individually_over_mac_adapter() {
             .iter()
             .any(|s| matches!(s, SurfaceState::Review { .. }))
     );
+}
+
+#[test]
+fn core_rewrite_uses_card_keys_then_switches_to_undo_or_clicks_on_tap_failure() {
+    struct ByTone;
+    impl Rewriter for ByTone {
+        fn rewrite(&self, passage: String, tone: Tone) -> RewriteStream<'_> {
+            assert_eq!(passage, "really long");
+            stream::iter([Ok(tone.label().to_owned())]).boxed()
+        }
+    }
+    for denied in [false, true] {
+        let original = "😀 truly really long!";
+        let backend = HarnessBackend::new("AXTextArea", original, Some((9, 11)));
+        let harness = CoreHarness {
+            adapter: MacAdapter::new(backend.clone()),
+            backend: backend.clone(),
+        };
+        let mut core =
+            Core::new(harness, FakeCorrector::new([]), FakeClock::default()).with_rewriter(ByTone);
+        let (commands, inbox) = mpsc::unbounded();
+        let last = Mutex::new(SurfaceState::Idle);
+        let mut run = pin!(core.run(inbox, |state| *last.lock().unwrap() = state));
+        let mut step = |command| {
+            if let Some(command) = command {
+                commands.unbounded_send(command).unwrap();
+            }
+            assert!(run.as_mut().now_or_never().is_none());
+        };
+        let preview = |tone, captured| match &*last.lock().unwrap() {
+            SurfaceState::Rewrite {
+                card,
+                streaming: false,
+                ..
+            } => {
+                assert_eq!(card.tone, tone);
+                assert_eq!(card.catches_keys, captured);
+                card.frame
+            }
+            other => panic!("expected preview, got {other:?}"),
+        };
+        step(Some(Command::Trigger(Trigger::Rewrite)));
+        let frame = preview(Tone::Concise, true);
+        // Permission can change after the capability probe.
+        backend.state().undo_only = denied;
+        step(Some(Command::SurfaceDrawn(frame)));
+        if denied {
+            let frame = preview(Tone::Concise, false);
+            step(Some(Command::SurfaceDrawn(frame)));
+            step(Some(Command::RewriteAction {
+                frame,
+                action: RewriteAction::SelectTone(Tone::Friendly),
+            }));
+        } else {
+            assert_eq!(
+                backend.state().keys,
+                [CaughtKey::Enter, CaughtKey::Tab, CaughtKey::Escape]
+            );
+            backend.send_key(CaughtKey::Tab);
+            step(None);
+        }
+        let frame = preview(Tone::Friendly, !denied);
+        assert_eq!(backend.text(), original);
+        step(Some(Command::SurfaceDrawn(frame)));
+        if denied {
+            step(Some(Command::RewriteAction {
+                frame,
+                action: RewriteAction::Accept,
+            }));
+        } else {
+            backend.send_key(CaughtKey::Enter);
+            step(None);
+        }
+        assert_eq!(backend.text(), "😀 truly Friendly!");
+        assert_eq!(backend.state().keys, [CaughtKey::Undo]);
+        backend.send_key(CaughtKey::Undo);
+        step(None);
+        assert_eq!(backend.text(), original);
+    }
 }

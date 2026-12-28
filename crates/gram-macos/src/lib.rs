@@ -6,7 +6,7 @@
 //! macOS. Field geometry, display work areas and the notice anchor live in [`geometry`];
 //! the focus watch's rules live in [`watch`] and its `AXObserver` thread in `observe`.
 //! Keychain secrets (with host-configured `0600` file fallback) and `SMAppService.mainApp`
-//! login items live in `secrets` and `autostart`. The undo key uses a lease-scoped event
+//! login items live in `secrets` and `autostart`. Card keys and Undo use a lease-scoped event
 //! tap. Setup checks and clears the app’s Accessibility permission.
 
 pub mod adapter;
@@ -348,13 +348,18 @@ impl PlatformAdapter for MacPlatform {
         "Cmd+Z".into()
     }
 
-    async fn can_catch_keys(&self, _: &FieldId) -> PlatformResult<bool> {
-        // Review and Rewrite use this capability for their pre-edit card keys.
-        // Only the post-edit Undo can arm a tap on macOS.
+    async fn can_catch_keys(&self, field: &FieldId) -> PlatformResult<bool> {
         #[cfg(target_os = "macos")]
-        return Ok(false);
+        {
+            let inner = Arc::clone(&self.inner);
+            let field = field.clone();
+            run_blocking(move || keytap::native::can_catch(&inner, &field)).await
+        }
         #[cfg(not(target_os = "macos"))]
-        Err(PlatformError::Unsupported)
+        {
+            let _ = field;
+            Err(PlatformError::Unsupported)
+        }
     }
 
     async fn catch_keys(
@@ -365,15 +370,11 @@ impl PlatformAdapter for MacPlatform {
     ) -> PlatformResult<EventStream<CaughtKey>> {
         #[cfg(target_os = "macos")]
         {
-            // Fix requests Escape with Undo. This backend passes Escape through.
-            if !matches!(
-                keys,
-                [CaughtKey::Undo] | [CaughtKey::Undo, CaughtKey::Escape]
-            ) {
+            if keys.is_empty() {
                 return Err(PlatformError::Unsupported);
             }
             let deadline = deadline.ok_or(PlatformError::Unsupported)?;
-            keytap::native::catch(Arc::clone(&self.inner), field.clone(), deadline).await
+            keytap::native::catch(Arc::clone(&self.inner), field.clone(), keys, deadline).await
         }
         #[cfg(not(target_os = "macos"))]
         {

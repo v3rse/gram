@@ -140,11 +140,7 @@ fn main() {
                             after: after.into(),
                         },
                         marks,
-                        keys: ReviewKeys {
-                            accept: "Enter".into(),
-                            skip: "Shift+Enter".into(),
-                            stop: Some("Esc".into()),
-                        },
+                        keys: ReviewKeys::captured(),
                     },
                 });
                 thread::sleep(Duration::from_secs(2));
@@ -263,11 +259,7 @@ fn fixtures(area: ScreenRect, stepped: bool) {
             after: " dog and recieve it".into(),
         },
         marks: vec![ReviewMark::Pending, ReviewMark::Pending],
-        keys: ReviewKeys {
-            accept: "Enter".into(),
-            skip: "Shift+Enter".into(),
-            stop: Some("Esc".into()),
-        },
+        keys: ReviewKeys::captured(),
     };
     gram_shell::run(move |shell| {
         thread::spawn(move || {

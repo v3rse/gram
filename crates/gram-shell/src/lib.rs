@@ -350,7 +350,7 @@ impl Shell {
         });
     }
 
-    /// Call `callback` when a Rewrite card's button is clicked.
+    /// Call `callback` when a Rewrite tone tab or button is clicked.
     pub fn on_rewrite_action(
         &self,
         callback: impl Fn(SurfaceFrame, RewriteAction) + Send + 'static,
@@ -831,6 +831,7 @@ struct ReviewFace {
     after: String,
     marks: Vec<ReviewMark>,
     current: usize,
+    catches_keys: bool,
     keys: [Option<String>; 3],
 }
 
@@ -847,6 +848,7 @@ impl ReviewFace {
             after: card.context.after.clone(),
             marks: card.marks.clone(),
             current: card.index,
+            catches_keys: keys.captured,
             keys: [
                 Some(keys.accept.clone()),
                 Some(keys.skip.clone()),
@@ -980,7 +982,7 @@ struct CardClickState {
 
 #[derive(Default)]
 struct Visual {
-    /// Mac registrations in action order. None for fields using the card's keys.
+    /// Registered macOS shortcuts for cards without key capture. None on Linux.
     review_shortcuts: Option<[Option<String>; 3]>,
     layout: Option<Layout>,
     mode: Mode,
@@ -1008,8 +1010,7 @@ struct Visual {
 
 fn overlay_input_for(mode: &Mode) -> OverlayInput {
     match mode {
-        Mode::Review(_) => OverlayInput::Regions,
-        Mode::Rewrite(card, _) if !card.catches_keys => OverlayInput::Regions,
+        Mode::Review(_) | Mode::Rewrite(..) => OverlayInput::Regions,
         _ => OverlayInput::None,
     }
 }
@@ -1033,7 +1034,7 @@ struct DrawRenderer {
 impl Visual {
     fn for_platform(is_macos: bool) -> Self {
         Self {
-            // Mac Review only advertises registered shortcuts. An invalid
+            // Mac Review fallback only advertises registered shortcuts. An invalid
             // startup file can prevent the first registration update entirely.
             review_shortcuts: is_macos.then_some([None, None, None]),
             ..Self::default()
@@ -1091,9 +1092,14 @@ impl Visual {
     fn is_card_frame_ready(&self, frame: SurfaceFrame, action: CardAction) -> bool {
         let active_frame = match (&self.mode, action) {
             (Mode::Review(face), CardAction::Review(_)) => Some(face.frame),
-            (Mode::Rewrite(card, _), CardAction::Rewrite(_)) if !card.catches_keys => {
-                Some(card.frame)
+            // The selected tab still blocks click-through. It must not consume
+            // the one answer allowed for this frame.
+            (Mode::Rewrite(card, _), CardAction::Rewrite(RewriteAction::SelectTone(tone)))
+                if card.tone == tone =>
+            {
+                None
             }
+            (Mode::Rewrite(card, _), CardAction::Rewrite(_)) => Some(card.frame),
             _ => None,
         };
         active_frame == Some(frame)
@@ -1253,7 +1259,9 @@ impl Visual {
             return false;
         }
         self.review_shortcuts = Some(labels.clone());
-        if let Mode::Review(face) = &mut self.mode {
+        if let Mode::Review(face) = &mut self.mode
+            && !face.catches_keys
+        {
             // Preserve the frame, action guard, click state and animation.
             face.keys = labels;
             return true;
@@ -1264,11 +1272,17 @@ impl Visual {
     /// Put `mode` on screen. Returns true when it opens anew and needs frames.
     fn show(&mut self, outcome: Option<Instant>, mut mode: Mode) -> bool {
         if let Mode::Review(face) = &mut mode {
-            face.keys = self.review_shortcuts.clone().unwrap_or_else(|| {
-                face.keys
-                    .each_ref()
-                    .map(|key| key.as_deref().map(platform::format_key_hint))
-            });
+            if let Some(labels) = &self.review_shortcuts
+                && !face.catches_keys
+            {
+                face.keys.clone_from(labels);
+            } else {
+                let mac = self.review_shortcuts.is_some();
+                face.keys = face.keys.each_ref().map(|key| {
+                    key.as_deref()
+                        .map(|label| platform::format_key_hint_for(label, mac))
+                });
+            }
         }
         let same_outcome = outcome.is_some() && self.outcome == outcome;
         self.outcome = outcome;
@@ -2916,7 +2930,7 @@ mod tests {
     }
 
     #[test]
-    fn rewrite_uses_pointer_regions_only_when_pre_edit_keys_are_unavailable() {
+    fn rewrite_uses_pointer_regions_with_or_without_pre_edit_keys() {
         let mut card = RewriteCard {
             frame: SurfaceFrame::new(),
             kind: gram_core::CardKind::Preview,
@@ -2930,14 +2944,89 @@ mod tests {
         };
         assert_eq!(
             overlay_input_for(&Mode::Rewrite(Box::new(card.clone()), false)),
-            OverlayInput::None
+            OverlayInput::Regions
         );
-        // macOS only catches Undo, after the write.
         card.catches_keys = false;
         assert_eq!(
             overlay_input_for(&Mode::Rewrite(Box::new(card), false)),
             OverlayInput::Regions
         );
+    }
+
+    #[test]
+    fn rewrite_tones_and_buttons_keep_their_hit_regions_with_or_without_hints() {
+        use gram_core::Tone;
+        use rune::{Env, Runtime};
+
+        for catches_keys in [true, false] {
+            for (key, action) in [
+                ("Concise", RewriteAction::SelectTone(Tone::Concise)),
+                ("Friendly", RewriteAction::SelectTone(Tone::Friendly)),
+                ("Formal", RewriteAction::SelectTone(Tone::Formal)),
+                ("rewrite-primary", RewriteAction::Accept),
+                ("rewrite-dismiss", RewriteAction::Dismiss),
+            ] {
+                let frame = SurfaceFrame::new();
+                let rect = rect(0.0, 0.0, 188.0, 94.0);
+                let card = RewriteCard {
+                    frame,
+                    kind: gram_core::CardKind::Preview,
+                    rect,
+                    text: "Shorter".into(),
+                    page: 1,
+                    pages: 1,
+                    tone: if key == "Concise" {
+                        Tone::Formal
+                    } else {
+                        Tone::Concise
+                    },
+                    capped: false,
+                    catches_keys,
+                };
+                let sent = Arc::new(Mutex::new(Vec::new()));
+                let tx = sent.clone();
+                let visual = Visual {
+                    layout: Some(Layout {
+                        capsule: rect,
+                        orb: None,
+                        card: Some(rect),
+                        above: false,
+                    }),
+                    mode: Mode::Rewrite(Box::new(card), false),
+                    on_rewrite_action: Some(Box::new(move |frame, action| {
+                        tx.lock().unwrap().push((frame, action));
+                    })),
+                    last_drawn: Some(frame),
+                    reduced_motion: true,
+                    ..Visual::default()
+                };
+                let mut rt = Runtime::new(visual, view, (188.0, 94.0), Env::new(true, 1.0));
+                rt.frame(0.0);
+                let tree = rt.accessibility_json().to_string();
+                for hint in ["Tab", platform::ENTER_KEY_HINT, "Esc"] {
+                    assert_eq!(tree.contains(hint), catches_keys, "{hint}: {tree}");
+                }
+                assert_eq!(rt.hit_regions().len(), 5);
+                if key == "rewrite-primary" {
+                    // The current tone still takes the click, but leaves Accept usable.
+                    let (x, y) = rt.find("Concise").unwrap();
+                    rt.pointer_down(x, y);
+                    rt.pointer_up(x, y);
+                    rt.frame(0.60);
+                    assert!(sent.lock().unwrap().is_empty());
+                }
+                let (x, y) = rt.find(key).unwrap();
+                assert!(
+                    rt.hit_regions()
+                        .iter()
+                        .any(|r| r[0] <= x && x <= r[2] && r[1] <= y && y <= r[3])
+                );
+                rt.pointer_down(x, y);
+                rt.pointer_up(x, y);
+                rt.frame(1.0 / 60.0);
+                assert_eq!(*sent.lock().unwrap(), [(frame, action)]);
+            }
+        }
     }
 
     #[test]
@@ -2981,12 +3070,10 @@ mod tests {
         let mut rt = Runtime::new(visual, view, (212.0, 112.0), Env::new(true, 1.0));
         rt.frame(0.0);
         let regions = rt.hit_regions();
-        assert_eq!(regions.len(), 2);
-        assert!(
-            regions
-                .iter()
-                .all(|r| r[0] >= 12.0 && r[2] <= 200.0 && r[1] >= 69.0 && r[3] <= 94.0)
-        );
+        assert_eq!(regions.len(), 5);
+        assert!(regions.iter().all(|r| r[0] >= 12.0
+            && r[2] <= 200.0
+            && ((r[1] >= 8.0 && r[3] <= 30.0) || (r[1] >= 69.0 && r[3] <= 94.0))));
 
         let (x, y) = rt.find("rewrite-primary").unwrap();
         let click = |rt: &mut Runtime<Visual>| {
@@ -3742,11 +3829,7 @@ mod tests {
                 },
                 marks: vec![gram_core::ReviewMark::Pending],
                 rect: rect(80.0, 120.0, 380.0, 96.0),
-                keys: gram_core::ReviewKeys {
-                    accept: "Enter".into(),
-                    skip: "Shift+Enter".into(),
-                    stop: Some("Escape".into()),
-                },
+                keys: gram_core::ReviewKeys::captured(),
             },
             placement,
         );
@@ -3898,9 +3981,22 @@ mod tests {
     }
 
     #[test]
+    fn mac_review_keeps_captured_keys_when_global_shortcuts_change() {
+        let mut visual = Visual::for_platform(true);
+        visual.update_review_shortcuts(MAC_POLICY.default_chords.map(|key| Some(key.to_owned())));
+        let face = review_face_with_keys(gram_core::ReviewKeys::captured());
+        visual.show(None, Mode::Review(Box::new(face)));
+        let expected = ["Return", "Shift+Return", "Esc"].map(|key| Some(key.to_owned()));
+        assert!(matches!(&visual.mode, Mode::Review(face) if face.keys == expected));
+        assert!(!visual.update_review_shortcuts([None, None, None]));
+        assert!(matches!(&visual.mode, Mode::Review(face) if face.keys == expected));
+    }
+
+    #[test]
     fn review_layout_change_updates_the_open_card_and_the_next_step() {
         let card = || {
             review_face_with_keys(gram_core::ReviewKeys {
+                captured: false,
                 accept: "Ctrl+.".into(),
                 skip: "Ctrl+Shift+.".into(),
                 stop: Some("Ctrl+,".into()),
@@ -3955,38 +4051,20 @@ mod tests {
             };
             face
         };
-        let caught = show(gram_core::ReviewKeys {
-            accept: "Enter".into(),
-            skip: "Shift+Enter".into(),
-            stop: Some("Esc".into()),
-        });
+        let caught = show(gram_core::ReviewKeys::captured());
         assert_eq!(caught.rect.height, REVIEW_CARD_HEIGHT);
-        assert_eq!(
-            caught.keys[0].as_deref().unwrap(),
-            platform::format_key_hint("Enter")
-        );
-        assert_eq!(
-            caught.keys[1].as_deref().unwrap(),
-            platform::format_key_hint("Shift+Enter")
-        );
-        assert_eq!(
-            caught.keys[2].as_deref(),
-            Some(platform::format_key_hint("Esc").as_str())
-        );
+        assert_eq!(caught.keys[0].as_deref().unwrap(), "Enter");
+        assert_eq!(caught.keys[1].as_deref().unwrap(), "Shift+Enter");
+        assert_eq!(caught.keys[2].as_deref(), Some("Esc"));
 
         let fallback = show(gram_core::ReviewKeys {
+            captured: false,
             accept: "Super+.".into(),
             skip: "Super+Shift+.".into(),
             stop: None,
         });
-        assert_eq!(
-            fallback.keys[0].as_deref().unwrap(),
-            platform::format_key_hint("Super+.")
-        );
-        assert_eq!(
-            fallback.keys[1].as_deref().unwrap(),
-            platform::format_key_hint("Super+Shift+.")
-        );
+        assert_eq!(fallback.keys[0].as_deref().unwrap(), "Super+.");
+        assert_eq!(fallback.keys[1].as_deref().unwrap(), "Super+Shift+.");
         assert_eq!(fallback.keys[2], None);
     }
 
@@ -3994,12 +4072,8 @@ mod tests {
     fn review_input_regions_cover_only_the_buttons_and_clear_on_close_or_fold() {
         check_review_buttons(
             Visual::for_platform(false),
-            gram_core::ReviewKeys {
-                accept: "Enter".into(),
-                skip: "Shift+Enter".into(),
-                stop: Some("Esc".into()),
-            },
-            ["Enter", "Shift+Enter", "Esc"].map(|key| Some(platform::format_key_hint(key))),
+            gram_core::ReviewKeys::captured(),
+            ["Enter", "Shift+Enter", "Esc"].map(|key| Some(key.to_owned())),
         );
     }
 
@@ -4037,6 +4111,7 @@ mod tests {
         check_review_buttons(
             visual,
             gram_core::ReviewKeys {
+                captured: false,
                 accept: "Ctrl+.".into(),
                 skip: "Ctrl+Shift+.".into(),
                 stop: None,
@@ -4233,11 +4308,7 @@ mod tests {
                         after: " dog".into(),
                     },
                     marks: vec![ReviewMark::Pending, ReviewMark::Pending],
-                    keys: gram_core::ReviewKeys {
-                        accept: "Enter".into(),
-                        skip: "Shift+Enter".into(),
-                        stop: Some("Escape".into()),
-                    },
+                    keys: gram_core::ReviewKeys::captured(),
                 },
                 placement,
             )
@@ -4485,6 +4556,7 @@ mod tests {
                 },
                 marks: vec![ReviewMark::Pending, ReviewMark::Pending],
                 keys: gram_core::ReviewKeys {
+                    captured: false,
                     accept: "Ctrl+Alt+Space".into(),
                     skip: "Ctrl+Alt+Shift+Space".into(),
                     stop: None,
