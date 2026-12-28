@@ -1,6 +1,6 @@
 # Use the published licenses for Proofbird and Harper
 
-- Status: accepted (2026-12-26) for [#343](https://github.com/v3rse/gram/issues/343)
+- Status: [ADR 0012](0012-remove-proofbird.md) supersedes the Proofbird terms and baseline below. The Harper decision for [#343](https://github.com/v3rse/gram/issues/343) remains in force.
 - Supersedes [ADR 0009](0009-proofbird-distribution.md)
 
 ## Decision

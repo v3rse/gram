@@ -17,7 +17,6 @@ use super::{
 const STEP_TITLE: TextStyle = TextStyle::new(16.0, 600.0);
 const DESKTOP_SETUP_KEY: &str = "desktop-text-access";
 const MAC_ACCESSIBILITY: &str = "mac-accessibility";
-const CORRECTION_ASSETS: &str = "correction-assets";
 
 fn is_unsupported_platform(step: &StepReport) -> bool {
     matches!(
@@ -421,7 +420,7 @@ fn step_card(model: &Model, p: Palette, step: &StepReport, guided: bool) -> El {
     let fix_still_needed =
         model.attempted_fix.contains(&step.id) && matches!(step.state, StepState::NeedsFix { .. });
     if fix_still_needed
-        && !matches!(step.id.as_str(), MAC_ACCESSIBILITY | CORRECTION_ASSETS)
+        && !matches!(step.id.as_str(), MAC_ACCESSIBILITY)
         && !is_unsupported_platform(step)
     {
         card = card.child(
@@ -513,7 +512,7 @@ fn step_card(model: &Model, p: Palette, step: &StepReport, guided: bool) -> El {
             (&step.state, step.id.as_str()),
             (
                 StepState::NeedsFix { .. },
-                "accessibility" | MAC_ACCESSIBILITY | "input-method" | "keys" | CORRECTION_ASSETS
+                "accessibility" | MAC_ACCESSIBILITY | "input-method" | "keys"
             )
         );
     if can_fix || guided {
@@ -548,11 +547,6 @@ fn step_card(model: &Model, p: Palette, step: &StepReport, guided: bool) -> El {
                     primary_button(p, key, label, request_fix.clone())
                 };
                 super::onboarding::press_on_enter(action, request_fix)
-            } else if step.id == CORRECTION_ASSETS {
-                super::onboarding::press_on_enter(
-                    primary_button(p, key, "Repair files", request_fix.clone()),
-                    request_fix,
-                )
             } else {
                 primary_button(p, key, "Fix", request_fix)
             };
@@ -810,15 +804,6 @@ fn friendly_summary(step: &StepReport, shortcuts: &[String; 3]) -> String {
         (StepState::NeedsFix { .. }, "keys") => {
             format!("Add gram's keyboard shortcuts ({fix}, {review}, {rewrite}) so you can trigger gram from any app. Click Fix to set them up.")
         }
-        (StepState::Ready { warning: None }, CORRECTION_ASSETS) => {
-            "Proofbird files are ready. Local AI uses a separate model.".into()
-        }
-        (StepState::Ready { warning: Some(_) }, CORRECTION_ASSETS) => {
-            "Proofbird files are installed. See the note below.".into()
-        }
-        (StepState::NeedsFix { .. }, CORRECTION_ASSETS) => {
-            "Repair can download missing support files. Download the Local AI model separately in Settings → Advanced. If you are offline, try again when you reconnect. Practice works offline.".into()
-        }
         (StepState::Ready { .. }, "restarts") => {
             "All open apps are ready to work with gram.".into()
         }
@@ -847,7 +832,6 @@ fn friendly_step_name(id: &str) -> &str {
         "accessibility" => "Accessibility",
         "input-method" => "Input method",
         "keys" => "Keys",
-        "correction-assets" => "Correction assets",
         "restarts" => "Restarts",
         other => other,
     }

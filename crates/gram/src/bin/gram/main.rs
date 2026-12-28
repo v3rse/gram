@@ -22,9 +22,6 @@ fn verify_signature(message: &OsString, signature: &OsString) -> Result<(), Stri
 }
 
 fn main() -> ExitCode {
-    // The pinned runtime reads this before its environment API can disable telemetry.
-    // SAFETY: This runs at process entry, before Tokio or ONNX starts any threads.
-    unsafe { env::set_var("ORT_DISABLE_TELEMETRY", "1") };
     let args: Vec<_> = env::args_os().skip(1).collect();
     let result = match args.as_slice() {
         [command] if command == "licenses" => {

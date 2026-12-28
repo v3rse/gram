@@ -6,7 +6,7 @@
 
 ## Decision
 
-This record sets a direction. The interface described here is not built yet.
+[ADR 0012](0012-remove-proofbird.md) retires the Fast pipeline discussed below. This record sets a direction. The interface described here is not built yet.
 
 Use one validation interface for Fast, the local LLM and the configured Provider. Start with English. Adding a writing language should require its own linguistic checks, suitable engines and test cases. The code that applies, reviews and undoes Corrections should stay the same.
 

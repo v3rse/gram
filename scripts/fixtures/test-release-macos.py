@@ -81,6 +81,22 @@ class ReleaseTest(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 release["main"]()
 
+    def test_signed_app_needs_notices_and_excludes_legacy_assets(self):
+        app = self.directory / "gram.app"
+        resources = app / "Contents/Resources"
+        resources.mkdir(parents=True)
+        for name in ("LICENSE", "NOTICE"):
+            (resources / name).write_bytes((root / name).read_bytes())
+        release["check_app"](app)
+        for name in ("proofbird", "model.per-tensor.onnx", "libonnxruntime.1.32.0.dylib"):
+            (resources / name).touch()
+            with self.assertRaisesRegex(SystemExit, "legacy asset"):
+                release["check_app"](app)
+            (resources / name).unlink()
+        (resources / "NOTICE").write_text("wrong")
+        with self.assertRaisesRegex(SystemExit, "NOTICE"):
+            release["check_app"](app)
+
     def test_empty_image_stops_before_upload(self):
         (self.directory / dmg).write_bytes(b"")
         with self.assertRaises(SystemExit):

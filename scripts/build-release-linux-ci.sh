@@ -12,7 +12,6 @@ marker=$(cat /proc/sys/kernel/random/uuid)
 echo "::stop-commands::$marker"
 trap 'echo "::$marker::"' EXIT
 docker run --rm -i -v "$PWD:/src:ro" -v "$toolchain:/rust:ro" \
-    -v "$RUNNER_TEMP/uv-x86_64-unknown-linux-musl/uv:/usr/local/bin/uv:ro" \
     -v "$archive:/bundle" -e "VERSION=$version" -w /src gram-tools bash -euo pipefail <<'BUILD'
 export PATH=/rust/bin:$PATH
 # The checkout stays read-only. Cargo and CMake write inside this container.
@@ -24,7 +23,8 @@ cargo build --locked --release -j 4 -p gram --features local-only
 test "$(target/release/gram version | awk 'NR==1 { print $1 }')" = "$VERSION"
 cmake -S addon -B target/addon -G Ninja
 cmake --build target/addon -j 4
-scripts/build-release.sh --fetch --out target/release-bundle
+scripts/build-release.sh --out target/release-bundle
+python3 -I scripts/release_linux.py check-archive target/release-bundle/*.tar.gz
 scripts/check-release-signature.sh target/signature-check
 cd target/release-bundle
 sha256sum --check *.tar.gz.sha256

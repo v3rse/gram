@@ -6,7 +6,6 @@
 # Needs GTK3 headers, Chromium, Hyprland, a private headless parent compositor (see
 # scripts/lib/private-session.sh), wtype, grim, at-spi2-core, dbus, busctl, jq, rg,
 # python3 with PIL and cc. Chromium runs with a disposable profile (--password-store=basic).
-# GRAM_PROOFBIRD_DIR optionally stages legacy files alongside the Local AI fixture.
 # It takes the shared desktop lock itself and runs a private session that cannot reach
 # yours, so nothing opens on your desktop and no window of yours is touched.
 # It never changes the power profile; it records it so you can read the numbers in context.

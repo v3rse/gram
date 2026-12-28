@@ -1,26 +1,18 @@
 #!/usr/bin/env bash
-# Run against a built gram with its ONNX Runtime next to it in lib/.
-# Optionally pass the directory holding installed Correction models (gram/corrections) as $2
-# to check the returning-user flow with legacy assets installed too.
+# Run against a built gram without any downloaded model.
 # Needs headless labwc (or PS_PARENT_CMD), Hyprland, wtype, gdbus, jq, and Python GI with Atspi.
 set -euo pipefail
 source "$(dirname "$(realpath -- "${BASH_SOURCE[0]}")")/lib/private-session.sh"
 
 if [[ ${1:-} != --inside ]]; then
     gram=$(realpath -- "${1:?Pass the path to gram.}")
-    corrections=${2:-}
-    if [[ -n $corrections ]]; then
-        corrections=$(realpath -- "$corrections")
-        [[ -d $corrections ]] || ps_fail "Expected Correction models directory: $corrections"
-    fi
     [[ -x $gram ]] || ps_fail 'Expected executable gram binary.'
     script=$(realpath -- "${BASH_SOURCE[0]}")
-    ps_enter "$script" "$gram" "$corrections"
+    ps_enter "$script" "$gram"
 fi
 
 scratch=$2
 gram=$3
-corrections=${4:-}
 shots=${GRAM_CHECK_SHOTS:-}
 [[ -z $shots ]] || mkdir -p "$shots"
 
@@ -68,7 +60,7 @@ export GSETTINGS_BACKEND=keyfile
 ps_start_a11y
 
 # Phase 1: first run with NO grammar files and NO network, driven by keyboard alone.
-rm -rf "$XDG_DATA_HOME/gram/corrections" "$XDG_DATA_HOME/gram/setup-complete"
+rm -rf "$XDG_DATA_HOME/gram/setup-complete"
 touch "$XDG_DATA_HOME/gram/first-run"
 if command -v unshare >/dev/null && unshare --map-current-user -n true 2>/dev/null; then
     ps_spawn unshare --map-current-user -n "$gram" daemon >"$scratch/gram-offline.log" 2>&1
@@ -351,9 +343,6 @@ fi
 printf 'ok: offline keyboard onboarding (Welcome, model choice, Practice fix/undo/Back/Skip, no grammar files, no network)\n'
 
 # Phase 2: returning user never enters Welcome intro; Help -> Run setup opens it; Super+. works.
-if [[ -n $corrections ]]; then
-    ln -sfn "$corrections" "$XDG_DATA_HOME/gram/corrections"
-fi
 ps_spawn env GRAM_LOG=trace "$gram" daemon >"$scratch/gram.log" 2>&1
 gram_pid=$PS_PID
 gdbus wait --session --timeout=45 org.gram.Gram || {
@@ -466,7 +455,7 @@ show_help()
 wait("SetupGuide Welcome for returning user", lambda: find("Welcome"))
 assert find("Welcome to gram", "heading") is None
 
-for step in ("Welcome", "Accessibility", "Input method", "Keys", "Correction assets", "Restarts"):
+for step in ("Welcome", "Accessibility", "Input method", "Keys", "Restarts"):
     wait(step, lambda: find(step))
     button = wait(f"Continue on {step}", lambda: find("Continue", "button"))
     assert button.get_action_iface().do_action(0)

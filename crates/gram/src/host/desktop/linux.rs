@@ -71,26 +71,14 @@ impl Desktop {
         control::register(&self.session, handler).await
     }
 
-    /// Runs the Setup page with Omarchy's checks. The Correction assets step asks
-    /// `assets_available` and repairs through `reload_assets`. With no Omarchy session the page
-    /// shows no checks.
-    pub fn setup_page(
-        &self,
-        shell: &Shell,
-        view: Arc<Mutex<SettingsInfo>>,
-        assets_available: impl Fn() -> bool + Send + Sync + 'static,
-        reload_assets: impl Fn() -> Result<(), String> + Send + Sync + 'static,
-    ) -> SetupPage {
+    /// Show Omarchy's Setup checks when a session is available.
+    pub fn setup_page(&self, shell: &Shell, view: Arc<Mutex<SettingsInfo>>) -> SetupPage {
         let Ok(engine) = OmarchySetup::from_env() else {
             return SetupPage(None);
         };
         // Read from the file, not the last good config: with a broken file at startup
         // that would be the defaults, and Fix would replace the user's shortcuts.
         let engine = engine.with_hotkeys(config::hotkey_source(config::default_path()));
-        let engine = engine.with_assets(setup::AssetsStep::with_reload(
-            assets_available,
-            reload_assets,
-        ));
         let slot = Arc::new(Mutex::new(None));
         let (setup_actions, setup_inbox) = mpsc::unbounded();
         let answers = Arc::clone(&slot);
@@ -115,11 +103,6 @@ impl SetupPage {
     pub async fn prepare_open(&self) {
         setup_ui::prepare_open(self.0.as_ref()).await;
     }
-}
-
-/// Every desktop command works here.
-pub fn supported(_args: &[OsString]) -> Result<(), String> {
-    Ok(())
 }
 
 /// Starts `gram.service`, for `gram settings` when gram is not running.

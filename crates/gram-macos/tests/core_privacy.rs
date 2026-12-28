@@ -480,7 +480,7 @@ fn run_fix_with_corrections(
     let harness = Harness {
         adapter: MacAdapter::new(backend),
     };
-    let corrector = CorrectionPipeline::proofbird_only(FakeCorrector::new(corrections));
+    let corrector = CorrectionPipeline::spelling_only(FakeCorrector::new(corrections));
     let clock = FakeClock::default();
     let mut core = Core::new(harness, corrector, clock);
     let (commands, inbox) = mpsc::unbounded();

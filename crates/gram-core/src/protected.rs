@@ -406,14 +406,13 @@ fn likely_name(word: &str) -> bool {
     // This is deliberately broad: any other capitalised token (`I'm`, `It's`,
     // a sentence-initial `Yesterday`) counts as a name, so an insertion right
     // after it is dropped. That costs little on the corpus and protects real
-    // names. Do not tighten it without re-running the composed corpus and the
+    // names. Do not tighten it without rerunning the Correction corpus and the
     // Protected samples (docs/correction-benchmark.md).
-    const PROOFBIRD_STARTERS: &str = concat!(
+    const SENTENCE_STARTERS: &str = concat!(
         "A An And Are As At But By Can Could Did Do Does For Had Has Have He Her Here His ",
         "However I If In Is It Its May My No Not Of On Or Our Please She So Some That The ",
         "Their Them Then There These They This Those To Was We Were What When Where Which ",
         "Who Why Will With Would Yes You Your",
     );
-    word.chars().any(char::is_uppercase)
-        && !PROOFBIRD_STARTERS.split(' ').any(|start| start == word)
+    word.chars().any(char::is_uppercase) && !SENTENCE_STARTERS.split(' ').any(|start| start == word)
 }

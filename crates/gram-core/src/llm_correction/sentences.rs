@@ -1,8 +1,7 @@
 //! Where English sentences end.
 //!
 //! This is the language side of [`super::passage`]: another writing language brings its own
-//! version, and the code that checks, applies and reviews stays the same (ADR 0008). Fast has
-//! its own boundaries, which match Proofbird's.
+//! version, and the code that checks, applies and reviews stays the same (ADR 0008).
 //!
 //! When in doubt, do not split. A piece that is too long only takes longer to check.
 

@@ -1,7 +1,6 @@
 # Corrections come from guarded taggers, not an LLM, and Mindtype does not ship
 
-- Status: accepted (2026-12-01)
-- [ADR 0011](0011-local-ai-default.md) supersedes the default Correction engine and picker.
+- Status: superseded by [ADR 0011](0011-local-ai-default.md) and [ADR 0012](0012-remove-proofbird.md). The training data limits and Mindtype exclusion remain in force.
 - Ticket: GRAM-10 "Grilling: Model layer: local runtime and provider interface"
 - Inputs: GRAM-3 (local models research), GRAM-9 (benchmark, branch `spike/model-bench`), GRAM-15 (fast Correction engines, branch `research/fast-corrections`, commits `8d3ff79` and `3ed2ce4`)
 

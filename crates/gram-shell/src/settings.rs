@@ -54,7 +54,7 @@ pub struct OpenApp {
 }
 
 /// The licences of every package gram is built from, generated at build time from the
-/// dependency list, with Proofbird's notice, Rune's MIT notice and the Wikipedia credit.
+/// dependency list, project notices and Rune's MIT notice.
 pub const THIRD_PARTY_LICENSES: &str =
     include_str!(concat!(env!("OUT_DIR"), "/THIRD_PARTY_LICENSES.txt"));
 
@@ -3238,16 +3238,8 @@ pub(super) mod tests {
         assert!(rt.find("about-brand").is_some());
         assert!(rt.find("version").is_some());
         assert!(rt.find("licence").is_some());
-        for credit in ["credit-proofbird", "credit-wikipedia", "credit-spelling"] {
-            assert!(rt.find(credit).is_some(), "{credit}");
-        }
-        let credits = page_text(&rt);
-        assert!(
-            credits
-                .contains("The Proofbird model card lists English Wikipedia as a training source")
-        );
-        assert!(credits.contains("© Wikipedia contributors, CC BY-SA 4.0"));
-        assert!(credits.contains("creativecommons.org/licenses/by-sa/4.0"));
+        assert!(rt.find("credit-spelling").is_some());
+        assert!(page_text(&rt).contains("Spelling comes from Harper"));
         assert!(rt.find("copy-licences").is_some());
         assert_eq!(pages::VERSION, env!("CARGO_PKG_VERSION"));
     }
@@ -3563,11 +3555,6 @@ pub(super) mod tests {
                 StepState::Ready { warning: None },
             ),
             step(
-                "correction-assets",
-                "Correction assets",
-                StepState::Ready { warning: None },
-            ),
-            step(
                 "keys",
                 "Keys",
                 StepState::Manual {
@@ -3636,64 +3623,6 @@ pub(super) mod tests {
             actions.lock().unwrap().as_slice(),
             &[SetupAction::Fix("mac-accessibility".into())]
         );
-    }
-
-    #[test]
-    fn setup_can_retry_correction_asset_repair_after_an_offline_failure() {
-        use gram_core::setup::StepState;
-        let mut model = model(None);
-        model.page = Page::Help;
-        model.info.setup.guided = true;
-        model.info.setup.steps = vec![step(
-            "correction-assets",
-            "Correction assets",
-            StepState::NeedsFix {
-                guidance: "Missing config.json".into(),
-            },
-        )];
-        let actions = Arc::new(Mutex::new(Vec::new()));
-        let sink = actions.clone();
-        model.on_setup = Some(Arc::new(move |action| sink.lock().unwrap().push(action)));
-
-        let mut rt = runtime(model);
-        assert!(actions.lock().unwrap().is_empty());
-        click(&mut rt, "fix-correction-assets");
-        rt.update(|model, _| {
-            model.info.setup.steps[0].state = StepState::NeedsFix {
-                guidance: "Cannot install config.json: curl exited with exit status: 6".into(),
-            };
-        });
-        rt.frame(1.0 / 60.0);
-        let visible = page_text(&rt);
-        assert!(visible.contains("Repair can download missing support files."));
-        assert!(visible.contains("Practice works offline."));
-        assert!(visible.contains("try again when you reconnect"));
-        assert!(visible.contains("curl exited with exit status: 6"));
-        assert!(rt.find("continue-correction-assets").is_some());
-
-        rt.update(|_, tx| tx.focus_when_shown("fix-correction-assets", true));
-        rt.frame(1.0 / 60.0);
-        assert_eq!(focused(&rt).key.as_deref(), Some("fix-correction-assets"));
-        tap(&mut rt, Key::Enter);
-        click(&mut rt, "continue-correction-assets");
-        assert_eq!(
-            actions.lock().unwrap().as_slice(),
-            &[
-                SetupAction::Fix("correction-assets".into()),
-                SetupAction::Fix("correction-assets".into()),
-                SetupAction::Advance,
-            ]
-        );
-
-        rt.update(|model, _| {
-            model.info.setup.steps[0].state = StepState::Ready { warning: None };
-        });
-        rt.frame(1.0 / 60.0);
-        assert!(
-            page_text(&rt).contains("Proofbird files are ready. Local AI uses a separate model.")
-        );
-        assert!(rt.find("fix-correction-assets").is_none());
-        assert!(rt.find("continue-correction-assets").is_some());
     }
 
     #[test]
@@ -3991,11 +3920,6 @@ pub(super) mod tests {
                 StepState::NeedsFix {
                     guidance: "Add shortcuts".into(),
                 },
-            ),
-            step(
-                "correction-assets",
-                "Correction assets",
-                StepState::Ready { warning: None },
             ),
             step("restarts", "Restarts", StepState::Ready { warning: None }),
             step("try-it", "Try it", StepState::Ready { warning: None }),

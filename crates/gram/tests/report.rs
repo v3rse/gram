@@ -356,7 +356,7 @@ fn report_surfaces_recent_backends_from_provider_events() {
             "2026-12-04T20:00:00Z INFO trigger flow=fix result=started\n",
             "2026-12-04T20:00:01Z INFO provider flow=fix engine=local_llm provider=local result=started\n",
             "2026-12-04T20:00:02Z INFO provider flow=rewrite provider=opencode result=started\n",
-            "2026-12-04T20:00:03Z INFO provider flow=review engine=fast provider=fast result=started\n",
+            "2026-12-04T20:00:03Z INFO provider flow=review engine=local_llm provider=local result=started\n",
         )
         .into()),
     };
@@ -376,7 +376,7 @@ fn report_surfaces_recent_backends_from_provider_events() {
         "{bundle}"
     );
     assert!(
-        bundle.contains("INFO provider flow=review engine=fast provider=fast result=started"),
+        bundle.contains("INFO provider flow=review engine=local_llm provider=local result=started"),
         "{bundle}"
     );
 }

@@ -3,12 +3,11 @@ mod correction_score;
 
 use std::{
     collections::HashSet,
-    path::PathBuf,
     time::{Duration, Instant},
 };
 
 use futures::{TryStreamExt, executor::block_on};
-use gram_core::{Correction, CorrectionPipeline, Corrector, engines::proofbird::Proofbird};
+use gram_core::{Correction, Corrector};
 use gram_spelling::SpellingCorrector;
 use serde_json::Value;
 
@@ -335,63 +334,4 @@ fn spelling_engine_leaves_everyday_clean_controls_untouched_and_records_misses()
     // Non-contextual spelling errors are fixed while contextual homophones are missed.
     assert!(report.errors_exact_fixed >= 1);
     assert!(report.errors_missed_all > 0);
-}
-
-#[test]
-#[ignore = "requires pinned Proofbird assets; see docs/correction-benchmark.md"]
-fn composed_stack_everyday_benchmark() {
-    let threads = std::env::var("GRAM_PROOFBIRD_THREADS")
-        .map_or(6, |value| value.parse::<usize>().unwrap().max(2));
-    let model =
-        PathBuf::from(std::env::var_os("GRAM_PROOFBIRD_DIR").expect("prepare Proofbird assets"));
-    let runtime = PathBuf::from(
-        std::env::var_os("GRAM_ONNX_RUNTIME").expect("set the ONNX Runtime library path"),
-    );
-
-    let load_start = Instant::now();
-    let pipeline = CorrectionPipeline::new(
-        Proofbird::load(&model, &runtime, threads).unwrap(),
-        SpellingCorrector::new(),
-    );
-    let load_ms = load_start.elapsed().as_secs_f64() * 1_000.0;
-
-    let filter = std::env::var("GRAM_BENCH_FILTER").ok();
-    let items: Vec<_> = parse_everyday(EVERYDAY_FIXTURE)
-        .into_iter()
-        .filter(|item| {
-            filter
-                .as_deref()
-                .is_none_or(|needle| item.id.contains(needle) || item.category.contains(needle))
-        })
-        .collect();
-    assert!(!items.is_empty(), "GRAM_BENCH_FILTER matched no items");
-
-    let mut report = EverydayReport::default();
-    let mut warm_latencies = Vec::new();
-    let mut cold_ms = None;
-
-    for (index, item) in items.iter().enumerate() {
-        let (output, elapsed) = apply_edits(&pipeline, &item.input);
-        let ms = elapsed.as_secs_f64() * 1_000.0;
-        if index == 0 {
-            cold_ms = Some(ms);
-        } else {
-            warm_latencies.push(ms);
-        }
-        report.record(item, &output, false);
-    }
-
-    report.print_summary("Composed (Proofbird + Harper spelling) everyday");
-    println!(
-        "load {:.1} ms; first check {:.1} ms",
-        load_ms,
-        cold_ms.unwrap_or(0.0)
-    );
-    if !warm_latencies.is_empty() {
-        warm_latencies.sort_by(f64::total_cmp);
-        let n = warm_latencies.len();
-        let p50 = (warm_latencies[(n - 1) / 2] + warm_latencies[n / 2]) / 2.0;
-        let p95 = warm_latencies[(n * 95).div_ceil(100) - 1];
-        println!("warm everyday items ({n}): p50 {p50:.1} ms, p95 {p95:.1} ms");
-    }
 }

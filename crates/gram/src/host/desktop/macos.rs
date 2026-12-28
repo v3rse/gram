@@ -15,7 +15,7 @@ use std::{
     time::Duration,
 };
 
-use gram_core::platform::{PlatformError, PlatformResult};
+use gram_core::platform::PlatformResult;
 use gram_shell::{SettingsInfo, Shell};
 
 use super::super::{
@@ -65,29 +65,9 @@ impl Desktop {
         Ok(())
     }
 
-    pub fn setup_page(
-        &self,
-        shell: &Shell,
-        view: Arc<Mutex<SettingsInfo>>,
-        assets_available: impl Fn() -> bool + Send + Sync + 'static,
-        _reload_assets: impl Fn() -> Result<(), String> + Send + Sync + 'static,
-    ) -> SetupPage {
-        SetupPage::start(shell, view, Arc::clone(&self.platform), assets_available)
+    pub fn setup_page(&self, shell: &Shell, view: Arc<Mutex<SettingsInfo>>) -> SetupPage {
+        SetupPage::start(shell, view, Arc::clone(&self.platform))
     }
-}
-
-/// Correction assets are staged and verified in the bundle before it is signed.
-pub fn supported(args: &[OsString]) -> Result<(), String> {
-    if args
-        .first()
-        .is_some_and(|command| command == "install-correction-assets")
-    {
-        return Err(format!(
-            "gram desktop on macOS: {}",
-            PlatformError::Unsupported
-        ));
-    }
-    Ok(())
 }
 
 pub fn is_app_launch() -> bool {

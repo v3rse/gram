@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Stage the real pinned assets, then exercise Fix or Rewrite without IP access.
+# Test offline Practice, or explicitly stage Local AI for an offline Rewrite.
 set -euo pipefail
 
 repo=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 cd "$repo"
-check=fix_from_dev_bundle
-bundle_args=(--correction-assets)
+check=offline_practice_and_bundle_doctor
+bundle_args=()
 build_dmg=0
 dmg_out=
 while [ "$#" -gt 0 ]; do
@@ -71,8 +71,11 @@ if [ "$build_dmg" -eq 1 ]; then
     dmg_out=${dmg_out:-$scratch/gram-arm64.dmg}
     bundle_args+=(--dmg-out "$dmg_out")
 fi
-scripts/mac-dev.sh "${bundle_args[@]}" --out "$scratch"
-cargo test --locked -p gram --test local_real -- --ignored --exact real_download
+bundle_args+=(--out "$scratch")
+scripts/mac-dev.sh "${bundle_args[@]}"
+if [ "$check" = rewrite_with_bundled_supervisor ]; then
+    cargo test --locked -p gram --test local_real -- --ignored --exact real_download
+fi
 cargo test --locked -p gram --test macos_assets --no-run
 
 GRAM_MACOS_APP="$scratch/gram.app"
@@ -83,16 +86,6 @@ if [ "$build_dmg" -eq 1 ]; then
     mounted=1
     GRAM_MACOS_APP="$mount_dir/gram.app"
     codesign --verify --deep --strict --verbose=2 "$GRAM_MACOS_APP"
-    resources="$GRAM_MACOS_APP/Contents/Resources"
-    for file in LICENSE NOTICE proofbird/NOTICE ONNXRuntime-LICENSE ONNXRuntime-ThirdPartyNotices.txt; do
-        test -s "$resources/$file"
-    done
-    cmp "$repo/LICENSE" "$resources/LICENSE"
-    cmp "$repo/NOTICE" "$resources/NOTICE"
-    grep -Fq 'FP32 model.onnx to per-tensor int8' "$resources/NOTICE"
-    grep -Fq 'model.per-tensor.onnx' "$resources/NOTICE"
-    upstream_hash=$(shasum -a 256 < "$resources/proofbird/NOTICE" | cut -d ' ' -f1)
-    test "$upstream_hash" = b1db6f06881c41881f7defbde425122f6c4c29c1eaec33fea7c43bde4170e7a3
     binary="$GRAM_MACOS_APP/Contents/MacOS/gram"
     test "$("$binary" target)" = aarch64-apple-darwin
     if [ -n "${GRAM_EXPECTED_VERSION:-}" ] && [ "$("$binary" version)" != "$GRAM_EXPECTED_VERSION" ]; then
@@ -100,8 +93,9 @@ if [ "$build_dmg" -eq 1 ]; then
         exit 1
     fi
     scripts/check-local-only.sh "$binary"
-    printf 'check-macos-assets: verified the mounted Local-only arm64 app and notices\n'
+    printf 'check-macos-assets: verified the mounted Local-only arm64 app\n'
 fi
+python3 -I scripts/release-macos.py check-app "$GRAM_MACOS_APP"
 export GRAM_MACOS_APP
 # llama-server and its client still need Unix sockets. Block IP for the tests and their children.
 profile='(version 1) (allow default) (deny network-bind (local ip "*:*")) (deny network-outbound (remote ip "*:*"))'

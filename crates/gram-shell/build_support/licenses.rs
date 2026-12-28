@@ -175,16 +175,9 @@ fn licence_files(dir: &Path, from_git: bool) -> Vec<(String, String)> {
 
 /// What gram must say besides its dependencies' licences.
 pub struct Notices<'a> {
-    /// Proofbird's NOTICE, as the repository keeps it.
+    /// The repository's NOTICE file.
     pub notice: &'a str,
 }
-
-const WIKIPEDIA: &str = "\
-The Proofbird model card lists English Wikipedia as a training source
-(© Wikipedia contributors, licensed under the Creative Commons
-Attribution-ShareAlike 4.0 International licence, CC BY-SA 4.0).
-https://creativecommons.org/licenses/by-sa/4.0/
-https://huggingface.co/proofbird/gector-bert-en/blob/1b999f25dd798388efa517dd0ab7c8746b90b75c/README.md#licence-and-attribution";
 
 const MIT_TEXT: &str = "
 The MIT licence, for the packages above that use it. The copyright holders are the
@@ -217,10 +210,7 @@ pub fn render(packages: &[Package], notices: &Notices) -> String {
     out.push_str("This file is generated at build time from the packages gram is built from.\n\n");
 
     out.push_str(&format!("{rule}\nNotices\n{rule}\n\n"));
-    out.push_str("Proofbird (NOTICE)\n------------------\n");
     out.push_str(notices.notice.trim_end());
-    out.push_str("\n\nWikipedia (CC BY-SA 4.0)\n------------------------\n");
-    out.push_str(WIKIPEDIA);
     out.push_str("\n\nRune (MIT)\n----------\n");
     out.push_str(
         "gram draws its windows with Rune (https://github.com/anomalyco/rune), which is\n",

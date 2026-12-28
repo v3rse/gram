@@ -472,26 +472,11 @@ pub(super) fn credits(p: Palette) -> El {
             .child(text(title.to_owned()).font(ITEM_TITLE).color(p.text))
             .child(text(line.to_owned()).font(UI).color(p.muted).wrap())
     };
-    col()
-        .key("credits")
-        .gap(12.0)
-        .child(credit(
-            "credit-proofbird",
-            "Proofbird",
-            "gram includes support for the Proofbird GECToR model (English), \
-             copyright 2026 Patrick Andrew Hartnett, under Apache-2.0. proofbird.app",
-        ))
-        .child(credit(
-            "credit-wikipedia",
-            "Wikipedia",
-            "The Proofbird model card lists English Wikipedia as a training source \
-             (© Wikipedia contributors, CC BY-SA 4.0). creativecommons.org/licenses/by-sa/4.0",
-        ))
-        .child(credit(
-            "credit-spelling",
-            "Harper and Rune",
-            "Spelling comes from Harper (Apache-2.0). gram draws its windows with Rune (MIT).",
-        ))
+    col().key("credits").gap(12.0).child(credit(
+        "credit-spelling",
+        "Harper and Rune",
+        "Spelling comes from Harper (Apache-2.0). gram draws its windows with Rune (MIT).",
+    ))
 }
 
 pub(super) fn licences(p: Palette, title: &str) -> El {
@@ -499,7 +484,7 @@ pub(super) fn licences(p: Palette, title: &str) -> El {
         p,
         "about-third-party",
         title,
-        "The licences of every package gram is built from, with Proofbird's notice.",
+        "Third-party licences and notices for gram.",
         button(
             p,
             "copy-licences".into(),

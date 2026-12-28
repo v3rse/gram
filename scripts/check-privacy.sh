@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Set GRAM_ACCEPTANCE_REWRITE_DIR to the Fast model fixture (docs/onboarding.md, section 5).
-# From an Omarchy session, stage gram and its Correction assets as described in
-# docs/correction-assets.md. Then run scripts/check-privacy.sh <path-to-gram>.
+# Run scripts/check-privacy.sh <path-to-gram>.
 # Needs GTK3 headers, Hyprland, a private headless parent compositor (see
 # scripts/lib/private-session.sh), wtype, at-spi2-core, dbus, busctl, jq, rg and cc.
 # KeePassXC is optional: without it, a GTK stand-in with KeePassXC's app id is used
@@ -12,8 +11,6 @@ set -euo pipefail
 source "$(dirname "$(realpath -- "${BASH_SOURCE[0]}")")/lib/private-session.sh"
 source "$(dirname "$(realpath -- "${BASH_SOURCE[0]}")")/lib/check-logs.sh"
 source "$(dirname "$(realpath -- "${BASH_SOURCE[0]}")")/lib/atspi-calls.sh"
-
-model_path=gram/corrections/proofbird/1b999f25dd798388efa517dd0ab7c8746b90b75c
 
 fail() {
     printf '%s\n' "$*" >&2
@@ -26,20 +23,13 @@ fail() {
 if [[ ${1:-} != --inside ]]; then
     gram=$(realpath -- "${1:-target/release/gram}")
     [[ -x $gram ]] || fail 'Build gram first with cargo build --locked --release -p gram.'
-    model=$(realpath -- "${GRAM_PROOFBIRD_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/$model_path}")
-    [[ -d $model ]] || fail 'Install the Correction assets first.'
-    ps_enter "$(realpath -- "${BASH_SOURCE[0]}")" "$gram" "$model"
+    ps_enter "$(realpath -- "${BASH_SOURCE[0]}")" "$gram"
 fi
 shift
 scratch=$1
 gram=$2
-model=$3
 ps_begin "$scratch"
 ps_stage_local_model
-
-# The daemon reads the model through the private data dir, from the staged copy.
-mkdir -p "$XDG_DATA_HOME/${model_path%/*}"
-ln -sfn "$model" "$XDG_DATA_HOME/$model_path"
 
 cat > "$scratch/hyprland.lua" <<'LUA'
 hl.monitor({ output = "", mode = "preferred", position = "auto", scale = 1 })
@@ -128,10 +118,6 @@ check_normal_entry() {
 }
 
 check_normal_entry
-rm -- "$XDG_DATA_HOME/$model_path"
-check_normal_entry
-[[ ! -e $XDG_CACHE_HOME/Microsoft/DeveloperTools/.onnxruntime ]] ||
-    fail 'ONNX Runtime created a telemetry cache.'
 
 first_call=$(ac_mark)
 ps_spawn "$scratch/gram-privacy-gtk" password
@@ -155,7 +141,7 @@ if awk -F '\t' '$1 == "org.freedesktop.DBus.Properties" { found = 1 } END { exit
 else
     printf '%s\n' 'GTK password entry refused without text reads or property reads.'
 fi
-printf '%s\n' 'Grammar and spelling passed twice with the same loaded engines.'
+printf '%s\n' 'Local AI corrected grammar and spelling.'
 
 first_call=$(ac_mark)
 if command -v keepassxc >/dev/null; then

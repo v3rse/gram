@@ -7,13 +7,11 @@
 //! - [`Desktop`] with `connect`, `platform`, `key_labels`, `focus_own_window`,
 //!   `addon_outdated`, `serve_control` and `setup_page`;
 //! - [`SetupPage`] with `prepare_open`;
-//! - [`is_app_launch`], [`lock_daemon`], [`supported`], [`start_daemon`],
+//! - [`is_app_launch`], [`lock_daemon`], [`start_daemon`],
 //!   [`wait_for_shutdown`], [`run_command`],
 //!   [`DAEMON_UNREACHABLE`] and [`SETTINGS_START_FAILED`].
 //!
 //! Linux serves control requests over the session bus, macOS over a private Unix socket.
-//! macOS refuses the commands whose native pieces have not landed before it touches the shell
-//! or user data (ADR 0006).
 //!
 //! [`PlatformAdapter`]: gram_core::PlatformAdapter
 
@@ -42,7 +40,6 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn linux_runs_desktop_commands_and_leaves_the_shared_ones_to_the_cli() {
-        assert!(supported(&args(&["daemon"])).is_ok());
         for shared in [
             &["mute"][..],
             &["daemon"],
@@ -55,14 +52,7 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[tokio::test]
-    async fn macos_connects_and_refuses_unfinished_commands() {
-        assert!(supported(&args(&["daemon"])).is_ok());
-        for command in ["setup", "doctor", "report", "reset"] {
-            assert!(supported(&args(&[command])).is_ok(), "{command}");
-        }
-        assert!(supported(&args(&["install-correction-assets", "model.onnx"])).is_err());
-        assert!(supported(&args(&["trigger", "fix"])).is_ok());
-        assert!(supported(&args(&[])).is_ok());
+    async fn macos_connects_and_handles_daemon_start_failure() {
         assert!(Desktop::connect().await.is_ok());
         assert!(!macos::spawn_daemon_program(std::path::Path::new(
             "/nonexistent/gram"

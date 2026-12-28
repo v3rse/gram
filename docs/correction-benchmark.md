@@ -1,59 +1,16 @@
 # Correction corpus and latency
 
-On a Linux machine with Rust and uv, prepare the assets and run the test in
-release mode.
-
-```sh
-GRAM_PROOFBIRD_DIR=$(uv run scripts/prepare-proofbird.py) &&
-GRAM_ONNX_RUNTIME=$(uv run scripts/prepare-proofbird.py --runtime) &&
-export GRAM_PROOFBIRD_DIR GRAM_ONNX_RUNTIME ORT_DISABLE_TELEMETRY=1 &&
-cargo test --locked --release -p gram-spelling --test composed -- --ignored --nocapture --test-threads=1
-```
-
-The preparation script verifies the pinned Proofbird inputs with SHA-256,
-generates per-tensor int8 ONNX weights, and verifies the result. Assets live
-under `$XDG_CACHE_HOME/gram/proofbird` or `~/.cache/gram/proofbird`. The Rust
-engine runs in-process on the CPU and reuses a loaded session. The Python
-environment is used to prepare the assets and supply the runtime library.
-
-`composed` builds `CorrectionPipeline::new(Proofbird, SpellingCorrector)`. The
-engine-only check for Proofbird stays in `crates/gram-core/tests/proofbird.rs`
-and uses the same assets and environment variables.
-
-The test uses the 15 seeded samples from `spike/model-bench:bench/samples`.
-It scores the 38 seeded errors at word and punctuation boundaries against one
-reference per sample. It checks all three clean samples and every listed
-Protected text literal. The 42 probes and 30 traps come from
-`research/fast-corrections` and report exact matches and changes separately.
-The test asserts the floor of 23 of 38 seeded errors fixed on the composed stack
-(Proofbird plus Harper spelling), at most 1 of the 30 traps changed, and a
-full-paragraph p95 under 1 s. It prints the probe counts without asserting them.
-
-The six email and long samples warm up during the corpus check. The harness
-then runs each paragraph five times and measures first Correction and full
-output wall time. It reports p50 and p95, model load, cold check time, and
-machine conditions. Set `GRAM_PROOFBIRD_THREADS` to change the default of six
-ONNX intra-op threads. Run on the benchmark laptop on AC, record the power
-profile and host load, and compare the warm full-paragraph latency against the
-1 s budget. Trigger-to-display latency requires the live desktop run.
+The [daemon benchmark](#reproducing-target-checks) measures Local AI. Use `full_correction_benchmark` for the seeded corpus, clean controls, Protected text and warm latency.
+The historical Fast results below refer to the [retired tagger](adr/0012-remove-proofbird.md).
+Run the spelling tests separately with `cargo test --locked -p gram-spelling`.
 
 ### Apple Silicon macOS
 
-Build the signed dev bundle and use its pinned files for the same corpus.
+Use the same [daemon benchmark](#reproducing-target-checks) with the arm64 runtime. Replace the Linux copy command with `cp -R "$HOME/Library/Application Support/gram/rewrite" "$scratch/local/"`.
 Run on AC power, with other workloads stopped. Record the Mac model, macOS
 version and power mode. The test reports cold load, first check, p50 and p95.
 Its Linux-only CPU and memory counters are unavailable on macOS.
 
-```sh
-scripts/mac-dev.sh --release --correction-assets
-contents="$PWD/target/macos-dev/gram.app/Contents"
-GRAM_PROOFBIRD_DIR="$contents/Resources/proofbird" \
-  GRAM_ONNX_RUNTIME="$contents/Frameworks/libonnxruntime.1.32.0.dylib" \
-  cargo test --locked --release -p gram-spelling --test composed -- --ignored --nocapture --test-threads=1
-```
-
-Record whether the composed stack fixes at least 23 of 38 seeded errors,
-changes at most one clean trap, and keeps warm full-paragraph p95 under 1 s.
 Record trigger-to-display time separately in the [live offline check](onboarding.md#offline-fix-and-rewrite-on-macos).
 
 ## Local LLM Correction prompt (#109)
@@ -87,7 +44,7 @@ Protected literals):
 
 - The rerun used this repo's harness unchanged (`hex_correction_benchmark`
   with `GRAM_BENCH_ENGINE=local_llm`, CPU only, see
-  [Hex on-device models](hex-correction-spike.md#reproduce)). It scored 2
+  [Hex on-device models](hex-correction-spike.md)). It scored 2
   wrong seeded edits and 1 wrong probe change, and rejected no requests.
   Clean text and Protected text stayed at 0 changes.
 - The rerun did not record timing. The host was busy with other jobs (load
@@ -134,13 +91,9 @@ and left 31 of 32 everyday controls unchanged. Neither rejected a benchmark requ
 With the model warm and the sentence cache empty, 30 checks of short passages
 took a median of 1,066 ms before and 906 ms after (p95 1,603 and 1,539 ms).
 These were consecutive runs with varying load, so they give no reliable
-speedup estimate. The local-only benchmark skips the normal startup load of
-Correction assets. With Harper still cold, the first assisted check took
-2,987 ms against 697 ms for the baseline. This cost can also occur if the
-daemon starts with missing Correction assets. Loading the verified Correction
-assets as the daemon normally does brought the first assisted check to 727 ms
-in a separate run. Peak memory in the benchmark process rose from 27 to
-35 MiB. The model server stayed at about 232 MiB.
+speedup estimate. In this historical run, cold Harper initialization took the first assisted check to 2,987 ms.
+With the old daemon startup path, that check took 727 ms in a separate run.
+Peak memory in the benchmark process rose from 27 to 35 MiB. The model server stayed at about 232 MiB.
 
 ## Model spikes
 
@@ -334,18 +287,8 @@ a [human-written evaluation set](#human-written-evaluation-set-17).
 
 ### Reproducing target checks
 
-Fast Proofbird + Harper run on `everyday.json` (skips the 30-paragraph loop;
-takes ~2–3 s once compiled; set `GRAM_BENCH_FILTER` to run one category or id):
-
-```sh
-GRAM_PROOFBIRD_DIR=$(uv run scripts/prepare-proofbird.py) &&
-GRAM_ONNX_RUNTIME=$(uv run scripts/prepare-proofbird.py --runtime) &&
-export GRAM_PROOFBIRD_DIR GRAM_ONNX_RUNTIME ORT_DISABLE_TELEMETRY=1 &&
-cargo test --locked --release -p gram-spelling --test everyday composed_stack_everyday_benchmark -- --ignored --nocapture --test-threads=1
-```
-
 Daemon `RoutedCorrector` check (`crates/gram/src/bin/gram/daemon/correction_benchmark.rs`)
-supports `GRAM_BENCH_ENGINE=fast` or `local_llm`, optional `GRAM_BENCH_MODEL=/path/to/model.gguf`
+supports `GRAM_BENCH_ENGINE=local_llm`, optional `GRAM_BENCH_MODEL=/path/to/model.gguf`
 (computes and prints the file's size and SHA-256 without modifying the file, and
 checks it against `GRAM_BENCH_MODEL_SHA` when set), `GRAM_BENCH_FILTER`, and
 `full_correction_benchmark` with `GRAM_BENCH_WARM_ROUNDS=0..5`:
@@ -356,9 +299,6 @@ mkdir -m 700 "$scratch/run" "$scratch/local"
 cp -a --reflink=auto "${XDG_DATA_HOME:-$HOME/.local/share}/gram/rewrite" "$scratch/local/"
 XDG_RUNTIME_DIR="$scratch/run" \
 DBUS_SESSION_BUS_ADDRESS="unix:path=$scratch/nobus" \
-ORT_DISABLE_TELEMETRY=1 \
-GRAM_PROOFBIRD_DIR="$(uv run scripts/prepare-proofbird.py)" \
-GRAM_ONNX_RUNTIME="$(uv run scripts/prepare-proofbird.py --runtime)" \
 GRAM_BENCH_LOCAL_DATA="$scratch/local" \
 GRAM_BENCH_ENGINE=local_llm \
 cargo test --locked --release -p gram --bin gram everyday_correction_benchmark -- --ignored --nocapture --test-threads=1
@@ -513,16 +453,13 @@ scratch=$(mktemp -d)
 mkdir -m 700 "$scratch/run"
 XDG_RUNTIME_DIR="$scratch/run" \
 DBUS_SESSION_BUS_ADDRESS="unix:path=$scratch/nobus" \
-ORT_DISABLE_TELEMETRY=1 \
-GRAM_PROOFBIRD_DIR="$(uv run scripts/prepare-proofbird.py)" \
-GRAM_ONNX_RUNTIME="$(uv run scripts/prepare-proofbird.py --runtime)" \
+GRAM_BENCH_LOCAL_DATA=/path/to/isolated/data-containing-rewrite \
 GRAM_BENCH_CORPUS=/path/to/corpus.json \
 cargo test --locked --release -p gram --bin gram external_correction_benchmark -- --ignored --nocapture --test-threads=1
 rm -rf "$scratch"
 ```
 
-`GRAM_BENCH_ENGINE=local_llm` also works, with the variables in
-[Reproducing target checks](#reproducing-target-checks).
+Stage the local model and runtime as in [Reproducing target checks](#reproducing-target-checks).
 
 The scorer is `crates/gram-spelling/tests/support/corpus_score.rs`. Its unit
 tests use invented sentences.
@@ -538,7 +475,7 @@ tests use invented sentences.
 
 ### Fast baseline
 
-Build `1235482` with the pinned Proofbird v2.0.0 int8 and Harper. The harness
+Build `1235482` used the pinned Proofbird v2.0.0 int8 and Harper. The harness
 change does not touch the engine. Each edit cell shows matched / missed / extra.
 
 Both splits were scored again after the split and joined word fix for #106. No item changed

@@ -325,7 +325,7 @@ mod settings_lists {
         let mut daemon = Daemon::new("settings-dictionary");
         let adapter = FakePlatformAdapter::new(FakeField::new("teh gram"));
         let pipeline =
-            CorrectionPipeline::proofbird_only(FakeCorrector::new([Correction::new(0..3, "the")]));
+            CorrectionPipeline::spelling_only(FakeCorrector::new([Correction::new(0..3, "the")]));
         let dictionary = pipeline.dictionary();
         let mut core = Core::new(adapter.clone(), pipeline, FakeClock::default());
 

@@ -11,7 +11,7 @@
 #      an enabled session login does without re-running Setup, and verify gram +
 #      the fcitx5 add-on come back and Fix + Undo work.
 #   5. Run `gram reset --yes`: verify installed/setup files are removed while
-#      kept settings and Correction weights stay.
+#      kept settings and Local AI weights stay.
 #   6. Reinstall with scripts/install.sh, confirm first-run Setup opens once,
 #      run `gram setup --yes`, verify `gram doctor` and Fix + Undo work.
 #
@@ -21,7 +21,7 @@
 # Run via scripts/run-acceptance.sh --only '^check-reset-reinstall$'.
 #
 # Needs Hyprland (Lua config), labwc (or PS_PARENT_CMD), fcitx5, jq, rg, gdbus,
-# wtype, desktop-file-validate, cc, GTK3 headers, and staged Correction assets.
+# wtype, desktop-file-validate, cc, GTK3 headers, and the Local AI fixture.
 set -euo pipefail
 source "$(dirname "$(realpath -- "${BASH_SOURCE[0]}")")/lib/private-session.sh"
 
@@ -43,30 +43,10 @@ pass() { printf 'ok: %s\n' "$*"; }
 if [[ ${1:-} != --inside ]]; then
     gram=$(realpath -- "${1:?Pass the path to gram.}")
     addon_dir=$(realpath -- "${2:?Pass the path to the built add-on directory.}")
-    proofbird_dir=$(realpath -- "${3:?Pass the path to the staged Proofbird directory.}")
-    runtime_so=$(realpath -- "${4:?Pass the path to libonnxruntime.so.1.32.0.}")
     [[ -x $gram ]] || fail "gram binary is missing or not executable: $gram"
     [[ -f $addon_dir/libgramaddon.so ]] || fail "libgramaddon.so missing in $addon_dir"
-    [[ -f $proofbird_dir/model.per-tensor.onnx ]] || fail "model.per-tensor.onnx missing in $proofbird_dir"
-    [[ -f $runtime_so ]] || fail "ONNX Runtime library missing: $runtime_so"
 
     repo=$(dirname -- "$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")")
-    runtime_dir=$(dirname -- "$runtime_so")
-    onnx_license=${5:-}
-    onnx_notices=${6:-}
-    if [[ -z $onnx_license && -f $runtime_dir/onnxruntime-LICENSE ]]; then
-        onnx_license=$runtime_dir/onnxruntime-LICENSE
-    fi
-    if [[ -z $onnx_notices && -f $runtime_dir/onnxruntime-ThirdPartyNotices.txt ]]; then
-        onnx_notices=$runtime_dir/onnxruntime-ThirdPartyNotices.txt
-    fi
-    if [[ -z $onnx_license || -z $onnx_notices ]]; then
-        pkg_runtime=$(uv run "$repo/scripts/prepare-proofbird.py" --runtime)
-        pkg_root=$(dirname -- "$(dirname -- "$pkg_runtime")")
-        onnx_license=${onnx_license:-$pkg_root/LICENSE}
-        onnx_notices=${onnx_notices:-$pkg_root/ThirdPartyNotices.txt}
-    fi
-    [[ -f $onnx_license && -f $onnx_notices ]] || fail 'Missing ONNX Runtime LICENSE or ThirdPartyNotices.txt.'
 
     bundle_out=$(mktemp -d "$repo/target/acceptance-bundle-XXXXXX")
     # shellcheck disable=SC2064
@@ -78,22 +58,16 @@ if [[ ${1:-} != --inside ]]; then
         "$repo/scripts/build-release.sh" "${fixture_args[@]}" \
             --binary "$gram" \
             --addon "$addon_dir/libgramaddon.so" \
-            --runtime "$runtime_so" \
-            --weights "$proofbird_dir/model.per-tensor.onnx" \
-            --onnx-license "$onnx_license" \
-            --onnx-notices "$onnx_notices" \
             --out "$bundle_out" | tail -n 1
     )
     [[ -f $bundle ]] || fail "build-release.sh did not produce bundle at: $bundle"
-    ps_enter "$(realpath -- "${BASH_SOURCE[0]}")" "$bundle" "$repo" "$proofbird_dir"
+    ps_enter "$(realpath -- "${BASH_SOURCE[0]}")" "$bundle" "$repo"
 fi
 shift
 scratch=$1
 bundle=$2
 repo=$3
-proofbird_dir=$4
-# This check needs its own asset cache so the installer can copy the weights.
-GRAM_PROOFBIRD_DIR= ps_begin "$scratch"
+ps_begin "$scratch"
 ps_stage_local_model
 
 export HOME="$scratch/home"
@@ -342,7 +316,7 @@ int main(int argc, char **argv) {
     gtk_window_set_title(GTK_WINDOW(window), "gram reset fixture");
     gtk_window_set_default_size(GTK_WINDOW(window), 500, 160);
     GtkWidget *entry = gtk_entry_new();
-    gtk_entry_set_text(GTK_ENTRY(entry), "teh dog and recieve it");
+    gtk_entry_set_text(GTK_ENTRY(entry), "I can recieve teh file.");
     fprintf(texts, "%s\n", gtk_entry_get_text(GTK_ENTRY(entry)));
     fflush(texts);
     g_signal_connect(entry, "changed", G_CALLBACK(changed), NULL);
@@ -392,28 +366,20 @@ verify_fix_and_undo() {
     wait_until 'fcitx5 input context' bash -c 'gdbus call --session --dest org.gram.Addon --object-path /org/gram/Addon --method org.gram.Addon3.CanCatch | grep -q true'
     # Trigger Fix with Super+. via Hyprland bind (and check Shift_L tap so first key is never lost).
     wtype -M shift -s 80 -m shift -s 80 -M logo -s 100 -k period -s 100 -m logo
-    wait_until 'Fix to correct text' bash -c '[[ $(tail -n 1 "'"$scratch"'/texts") == "The dog and receive it" ]]'
+    wait_until 'Fix to correct text' bash -c '[[ $(tail -n 1 "'"$scratch"'/texts") == "I can receive the file." ]]'
     wtype -M shift -s 80 -m shift -s 80 -M ctrl -s 100 -k z -s 100 -m ctrl
-    wait_until 'Ctrl+Z undo to restore text' bash -c '[[ $(tail -n 1 "'"$scratch"'/texts") == "teh dog and recieve it" ]]'
+    wait_until 'Ctrl+Z undo to restore text' bash -c '[[ $(tail -n 1 "'"$scratch"'/texts") == "I can recieve teh file." ]]'
     ps_stop "$fixture_pid"
 }
 
-rev="1b999f25dd798388efa517dd0ab7c8746b90b75c"
-model_dir="$XDG_DATA_HOME/gram/corrections/proofbird/$rev"
-weights="$model_dir/model.per-tensor.onnx"
-# Stage metadata for offline verification. Leave the weights for the bundle installer.
-mkdir -p "$model_dir"
-cp -- "$proofbird_dir"/{config.json,tokenizer.json,verb-form-vocab.txt} "$model_dir/"
-[[ ! -e $weights && ! -L $weights ]] || fail 'Correction weights are already present before first install.'
+weights="$XDG_DATA_HOME/gram/rewrite/models/6ab461498e20/Qwen3.5-0.8B-Q4_K_M.gguf"
 
 # 1. First install into throwaway $HOME.
 systemctl --user start omarchy-fcitx5.service
 systemctl --user is-active omarchy-fcitx5.service || fail 'Private omarchy-fcitx5.service did not stay active.'
 
 GRAM_BUNDLE="$bundle" sh "$repo/scripts/install.sh"
-[[ -f $weights && ! -L $weights ]] && cmp -s -- "$proofbird_dir/model.per-tensor.onnx" "$weights" ||
-    fail 'First install did not copy the bundle weights into the private model cache.'
-pass 'First install copied the bundle weights into the private model cache'
+[[ ! -e $XDG_DATA_HOME/gram/corrections ]] || fail 'The installer staged legacy model files.'
 systemctl --user is-enabled gram.service || fail 'gram.service was not enabled on install.'
 systemctl --user is-active gram.service || fail 'gram.service is not active after install.'
 gdbus wait --session --timeout=45 org.gram.Gram || fail 'gram daemon did not register on private bus.'
@@ -444,7 +410,7 @@ wait_until 'org.gram.Addon on private bus after setup' bus_has org.gram.Addon
 assert_addon_version
 
 doctor_out=$("$HOME/.local/bin/gram" doctor)
-for check in 'Accessibility: ✓' 'Input method: ✓' 'Keys: ✓' 'Correction assets: ✓'; do
+for check in 'Accessibility: ✓' 'Input method: ✓' 'Keys: ✓'; do
     grep -qF "$check" <<< "$doctor_out" || fail "gram doctor missing '$check':\n$doctor_out"
 done
 [[ -f $XDG_DATA_HOME/applications/fixture-electron.desktop ]] || fail 'Electron launcher override missing.'
@@ -522,7 +488,7 @@ done
 ! grep -qF '[hotkeys]' "$XDG_CONFIG_HOME/gram/config.toml" || fail '[hotkeys] remained in config.toml after reset.'
 grep -qF 'pause_ms = 1200' "$XDG_CONFIG_HOME/gram/config.toml" || fail '[always_on] setting was lost on reset.'
 [[ -f $weights ]] ||
-    fail 'Correction weights were deleted by non-purge reset.'
+    fail 'Local AI weights were deleted by non-purge reset.'
 pass 'gram reset --yes removed install, units, desktop/flag/key files, and [hotkeys] while keeping user settings'
 
 # 5. Reinstall round trip (checklist 9.2b & 9.2c).
@@ -544,7 +510,7 @@ windows_are 0 || fail 'Setup opened again on restart after reinstall.'
 wait_until 'org.gram.Addon on private bus after reinstall setup' bus_has org.gram.Addon
 assert_addon_version
 doctor_final=$("$HOME/.local/bin/gram" doctor)
-for check in 'Accessibility: ✓' 'Input method: ✓' 'Keys: ✓' 'Correction assets: ✓'; do
+for check in 'Accessibility: ✓' 'Input method: ✓' 'Keys: ✓'; do
     grep -qF "$check" <<< "$doctor_final" || fail "Post-reinstall gram doctor missing '$check':\n$doctor_final"
 done
 verify_fix_and_undo

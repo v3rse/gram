@@ -5,9 +5,7 @@
 # should confirm the final AUR pkgname (e.g. `gram-writing-bin`) before upload.
 #
 # Installs the verified Linux x86-64 release bundle under `/usr/lib/gram` with
-# `/usr/bin/gram` symlinked there so `gram` finds its pinned ONNX Runtime
-# (`lib/libonnxruntime.so.1.32.0`) and bundled Proofbird weights
-# (`model.per-tensor.onnx`). A `.package-managed` marker disables the in-app
+# a symlink at `/usr/bin/gram`. A `.package-managed` marker disables the in-app
 # self-updater so pacman owns upgrades.
 
 pkgname=gram-writing-bin
@@ -38,9 +36,7 @@ optdepends=(
 # Do not set `provides=('gram')`: this is a different application.
 conflicts=('gram')
 install="${pkgname}.install"
-# Prebuilt bundle includes pinned ONNX Runtime (`libonnxruntime.so.1.32.0`) whose
-# SHA-256 is verified at startup; stripping it would break integrity checks, and
-# `!debug` prevents makepkg from emitting an empty debug package directory.
+# Keep prebuilt binaries intact.
 options=('!strip' '!debug')
 source=(
   "${_pkgname}-${pkgver}-x86_64-unknown-linux-gnu.tar.gz::${url}/releases/download/v${pkgver}/${_pkgname}-${pkgver}-x86_64-unknown-linux-gnu.tar.gz"
@@ -52,15 +48,9 @@ sha256sums=('0000000000000000000000000000000000000000000000000000000000000000')
 package() {
   local bundle="${srcdir}/${_pkgname}-${pkgver}-x86_64-unknown-linux-gnu"
 
-  # Install the release bundle payload under /usr/lib/gram so resolving
-  # /usr/bin/gram locates lib/libonnxruntime.so.1.32.0 and model.per-tensor.onnx.
   install -Dm755 "${bundle}/gram" "${pkgdir}/usr/lib/gram/gram"
   install -Dm755 "${bundle}/lib/libgramaddon.so" \
     "${pkgdir}/usr/lib/gram/lib/libgramaddon.so"
-  install -Dm755 "${bundle}/lib/libonnxruntime.so.1.32.0" \
-    "${pkgdir}/usr/lib/gram/lib/libonnxruntime.so.1.32.0"
-  install -Dm644 "${bundle}/model.per-tensor.onnx" \
-    "${pkgdir}/usr/lib/gram/model.per-tensor.onnx"
   install -Dm644 "${bundle}/VERSION" "${pkgdir}/usr/lib/gram/VERSION"
   install -Dm644 "${bundle}/TARGET" "${pkgdir}/usr/lib/gram/TARGET"
 
@@ -109,8 +99,4 @@ package() {
     "${pkgdir}/usr/share/licenses/${pkgname}/NOTICE"
   install -Dm644 "${bundle}/share/THIRD_PARTY_LICENSES.txt" \
     "${pkgdir}/usr/share/licenses/${pkgname}/THIRD_PARTY_LICENSES.txt"
-  install -Dm644 "${bundle}/share/onnxruntime/LICENSE" \
-    "${pkgdir}/usr/share/licenses/${pkgname}/onnxruntime/LICENSE"
-  install -Dm644 "${bundle}/share/onnxruntime/ThirdPartyNotices.txt" \
-    "${pkgdir}/usr/share/licenses/${pkgname}/onnxruntime/ThirdPartyNotices.txt"
 }

@@ -16,7 +16,7 @@ Local AI is the default for Fix, Review, Quiet hints and Rewrite. In setup, choo
 - **Text access for apps** — Finds supported Electron and Chromium app launchers. On Linux, [the first Fix after launch](docs/chromium-electron.md#first-fix-after-launch) can request the active window state when desktop accessibility is enabled. If gram cannot reach one of these apps, it points you to **Settings → Help & Troubleshooting** to enable or restore Text access. Setup skips launcher changes for known password managers, but [shared Electron settings can still apply](docs/chromium-electron.md#setup-finds-app-launchers). `gram reset` restores a launcher only if nothing changed it since gram wrote it; after an app update it [may ask you to remove two settings by hand](docs/chromium-electron.md#what-reset-does-with-a-launcher).
 - **First-run onboarding** — Choose a local model or skip the download. Fix and undo a sample sentence before granting permissions. Practice uses built-in spelling and works offline. On Linux, **Try it** shows the shortcut test result in Settings. **Continue** opens the assistance choice, even if you closed Settings before reaching it. Preview **Only when asked** and **Quiet hints**, then see your configured Fix shortcut. Reopen onboarding from **Settings → Help & Troubleshooting → Run setup**.
 - **Tray / menu bar icon** — Shows whether gram is active, muted or needs setup. Its menu opens Settings, turns **Quiet hints** on or off, mutes or unmutes sounds, and quits gram. On macOS, gram appears in the Dock and Cmd+Tab while Settings is open.
-- **Privacy by default** — Gram skips password fields and apps on your **Blocklist**. Corrections preserve names, numbers, URLs, emails, recognized paths and shell literals, code, Markdown marks, embedded-object placeholders (`U+FFFC`), and words in your **Dictionary**. Gram disables ONNX Runtime telemetry at startup.
+- **Privacy by default** — Gram skips password fields and apps on your **Blocklist**. Corrections preserve names, numbers, URLs, emails, recognized paths and shell literals, code, Markdown marks, embedded-object placeholders (`U+FFFC`), and words in your **Dictionary**.
 
 If you press Fix again while gram checks the same text, the check continues.
 If there’s nothing to fix, both requests get that result. A later press starts a new check.
@@ -59,7 +59,7 @@ Use **Search settings** in the sidebar to find a setting across all seven sectio
 | Platform | Status | What works |
 | --- | --- | --- |
 | Linux x86-64, Wayland (Omarchy / Hyprland) | Supported | AT-SPI2 Text access, Chromium/Electron handling, fcitx5 key capture, D-Bus control, tray icon, PipeWire sounds |
-| macOS 14+ on Apple Silicon | Build, test, and dev bundle | Finder launch, menu bar item, Accessibility setup, `gram doctor`, `gram report`, `gram reset`, global shortcuts, card keys, and [guarded Accessibility edits](docs/macos-writes.md). Build the signed dev bundle with the offline Correction assets for Fix. The local Rewrite provider downloads the arm64 runtime after consent. See the [web editor checks](docs/chromium-electron.md#macos) for the current app matrix. [ADR 0006](docs/adr/0006-macos-platform-adapter.md) |
+| macOS 14+ on Apple Silicon | Build, test, and dev bundle | Finder launch, menu bar item, Accessibility setup, `gram doctor`, `gram report`, `gram reset`, global shortcuts, card keys, and [guarded Accessibility edits](docs/macos-writes.md). Local AI downloads the selected model and arm64 runtime after consent. See the [web editor checks](docs/chromium-electron.md#macos) for the current app matrix. [ADR 0006](docs/adr/0006-macos-platform-adapter.md) |
 
 On macOS, gram uses [guarded keyboard input](docs/macos-writes.md#write-methods) in recognized Chromium, Electron and Gecko web editors. Gram checks the selected text before typing. After each key it confirms the exact text and caret, even across paragraphs.
 
@@ -70,7 +70,7 @@ If macOS menu bar startup times out, gram keeps running. Restart the daemon to t
 
 ### Install a release bundle (Linux x86-64, no root)
 
-Release bundles contain the `gram` binary, the fcitx5 add-on, int8 Proofbird weights, ONNX Runtime, systemd user unit, launcher entry, and hicolor icons:
+Linux bundles include the `gram` binary, fcitx5 add-on, systemd user unit, launcher, icons and notices. Built-in spelling works immediately.
 
 ```sh
 # From a local release bundle built with scripts/build-release.sh.
@@ -101,7 +101,7 @@ To use Fix in other apps, continue to **Set up gram**. Choose **Open Accessibili
 
 After the assistance choice, setup offers the [local model](docs/rewrite.md#local-provider) again. **Download model** starts the optional download (about 550 MB on a new Mac profile). Choose **Done** or **Skip** to finish offline. You can try the sample again under **Help & Troubleshooting → Try a Fix**, grant access or download the model later.
 
-CI keeps the dev disk image on the runner. On your Mac, `scripts/mac-dev.sh --dmg` builds it without Correction assets. Practice can still fix spelling. For offline Fix in TextEdit, download a local model before disconnecting.
+CI keeps the dev disk image on the runner. On your Mac, `scripts/mac-dev.sh --dmg` builds it without a model download. Practice can still fix spelling. For offline Fix in TextEdit, download a local model before disconnecting.
 
 ### Build from source
 
@@ -129,12 +129,9 @@ PATH="$(brew --prefix openssl@3)/bin:$PATH" cargo test --workspace --locked
 
 # Build and sign the dev gram.app bundle (creates a local "gram Dev" signing identity once if needed)
 scripts/mac-dev.sh
-
-# Include Correction assets (requires uv)
-scripts/mac-dev.sh --correction-assets
 ```
 
-See [`docs/onboarding.md`](docs/onboarding.md) for full prerequisites (Arch/Omarchy and Ubuntu/Debian), Correction asset setup, isolated testing, and desktop safety rules.
+See [`docs/onboarding.md`](docs/onboarding.md) for full prerequisites (Arch/Omarchy and Ubuntu/Debian), model setup, isolated testing, and desktop safety rules.
 
 ## Common Commands
 
@@ -149,13 +146,13 @@ See [`docs/onboarding.md`](docs/onboarding.md) for full prerequisites (Arch/Omar
 | `gram settings` | Open the Settings window and start gram when needed. Its sections are General, Writing, Rewrite, Personal Dictionary, Privacy & Apps, Help & Troubleshooting and Advanced ([details](docs/config.md#the-settings-window)). |
 | `gram mute` | Toggle feedback sounds in `config.toml` |
 | `gram setup [--yes]` | Run Linux setup, or open Settings → Help & Troubleshooting on macOS. Changes that need macOS permission still ask for it. |
-| `gram doctor` | Check setup without making changes. On macOS, check Accessibility, Correction assets, and the login item. |
+| `gram doctor` | Check setup without making changes. On macOS, check Accessibility and the login item. |
 | `gram report` | Review setup checks and recent filtered logs, then choose whether to open a pre-filled GitHub issue. |
 | `gram reset [--purge] [--yes]` | Undo platform setup after confirmation. Linux uses `--purge` to remove local data. macOS includes local cleanup in every reset. The tester leaves saved credentials alone. |
 | `gram build-info` | Print `local-only` (default) or `development` (built with `--no-default-features`). |
 | `gram version` / `gram target` / `gram licenses` | Print version, build target triple, or third-party license notices |
 
-On macOS, `gram setup` opens Settings → Help & Troubleshooting. Run the commands from the installed bundle, for example `/Applications/gram.app/Contents/MacOS/gram doctor`. Run `reset` before moving the app to the Trash. It stops gram and clears its login item, Accessibility grant, Keychain entries, settings, logs, caches, and downloaded assets. The signed bundle contains its own Correction assets and goes to the Trash with the app.
+On macOS, `gram setup` opens Settings → Help & Troubleshooting. Run the commands from the installed bundle, for example `/Applications/gram.app/Contents/MacOS/gram doctor`. Run `reset` before moving the app to the Trash. It stops gram and clears its login item, Accessibility grant, Keychain entries, settings, logs, caches, and downloaded assets.
 
 ### Development & CI
 
@@ -167,15 +164,14 @@ On macOS, `gram setup` opens Settings → Help & Troubleshooting. Run the comman
 | `cargo test --workspace --locked` | Run workspace tests on macOS with OpenSSL 3 on `PATH` |
 | `cargo test -p gram --example rewrite_eval --locked --offline` | Test [Rewrite evaluation](docs/rewrite-evaluation.md) with a fake provider and synthetic passages |
 | `cargo deny --locked --all-features check` | Audit crate licenses, advisories, and bans |
-| `scripts/build-release.sh --fetch --out target/release-bundle` | Package the Linux x86-64 release bundle |
-| `scripts/mac-dev.sh [--correction-assets] [--dmg]` | Build and sign the macOS dev bundle. Optionally add Correction assets or create an unsigned disk image. |
+| `scripts/build-release.sh --out target/release-bundle` | Package the Linux x86-64 release bundle |
+| `scripts/mac-dev.sh [--dmg]` | Build and sign the macOS dev bundle. Optionally create an unsigned disk image. |
 | `scripts/run-acceptance.sh` | Run scripted acceptance checks inside a headless private session. [Stage a local model](docs/onboarding.md#5-live--headless-desktop-checks) for desktop Corrections. The manual release checks are in [`docs/acceptance-checklist.md`](docs/acceptance-checklist.md). |
 
 CI lints and tests the workspace on Ubuntu 24.04 and Apple Silicon `macos-15`.
 Website-only changes run validation on Linux and skip the Mac build.
-The `macos` job builds the dev app and unsigned disk image. It also verifies
-the local Rewrite downloads and tests offline Fix with the
-[Correction assets inside a signed test bundle](docs/correction-assets.md#macos-dev-bundle).
+The `macos` job builds the dev app and unsigned disk image. It checks the
+[notices and offline Practice](docs/correction-assets.md#macos-dev-bundle) on a signed app.
 
 ## Architecture Overview
 
@@ -201,7 +197,7 @@ See [`docs/architecture.md`](docs/architecture.md) for module boundaries, data f
 - **Correction benchmarks:** [Corpus, latency, and model spikes](docs/correction-benchmark.md)
 - **Architecture Decision Records:** [`docs/adr/`](docs/adr/)
   - [0001 — Rust daemon with Rune shell behind two seams](docs/adr/0001-rust-daemon-with-rune-shell.md)
-  - [0002 — Guarded taggers for Corrections](docs/adr/0002-guarded-taggers-for-corrections.md)
+  - [0002 — Guarded taggers for Corrections](docs/adr/0002-guarded-taggers-for-corrections.md) (superseded)
   - [0003 — Apache-2.0 license](docs/adr/0003-apache-2-licence.md)
   - [0004 — Seamless, reversible platform setup](docs/adr/0004-seamless-reversible-platform-setup.md)
   - [0005 — Optional diff-guarded LLM tiers for Corrections](docs/adr/0005-optional-diff-guarded-llm-corrections.md)
@@ -209,12 +205,13 @@ See [`docs/architecture.md`](docs/architecture.md) for module boundaries, data f
   - [0007 — Private desktop sessions for QA](docs/adr/0007-private-desktop-qa.md)
   - [0008 — Language-independent Correction pipeline](docs/adr/0008-language-independent-corrections.md)
   - [0009 — Licensing review for public distribution of Proofbird](docs/adr/0009-proofbird-distribution.md) (superseded)
-  - [0010 — Published licenses for Proofbird and Harper](docs/adr/0010-published-correction-licenses.md)
+  - [0010 — Published licenses for Proofbird and Harper](docs/adr/0010-published-correction-licenses.md) (Harper terms remain in force)
   - [0011 — Default to Local AI for Corrections](docs/adr/0011-local-ai-default.md)
+  - [0012 — Remove the bundled Proofbird engine](docs/adr/0012-remove-proofbird.md)
 - **Subsystem guides:** [`docs/config.md`](docs/config.md) · [`docs/linux-writes.md`](docs/linux-writes.md) · [`docs/macos-writes.md`](docs/macos-writes.md) · [`docs/chromium-electron.md`](docs/chromium-electron.md) · [`docs/addon-dbus.md`](docs/addon-dbus.md) · [`docs/review.md`](docs/review.md) · [`docs/rewrite.md`](docs/rewrite.md) · [`docs/correction-assets.md`](docs/correction-assets.md) · [`docs/updates.md`](docs/updates.md) · [`docs/acceptance-checklist.md`](docs/acceptance-checklist.md)
 
 ## License
 
 Licensed under the [Apache License, Version 2.0](LICENSE). Third-party attributions live in [`NOTICE`](NOTICE).
 
-Gram relies on the [published Apache-2.0 terms](docs/adr/0010-published-correction-licenses.md) for the pinned Proofbird files and Harper packages, including embedded assets. See the [release checks](docs/correction-assets.md#release-checks).
+Gram relies on the [published Apache-2.0 terms](docs/adr/0010-published-correction-licenses.md) for Harper packages, including embedded assets. See the [release checks](docs/correction-assets.md#release-checks).

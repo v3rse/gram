@@ -121,6 +121,8 @@ fn mac_dev_script_is_executable_and_avoids_sudo() {
     assert!(script.contains("packaging/macos/Info.plist"));
     assert!(script.contains("io.github.v3rse.gram"));
     assert!(script.contains("codesign --verify"));
+    assert!(!script.contains("prepare-proofbird"));
+    assert!(script.contains(r#""$repo/NOTICE" "$repo/LICENSE""#));
 
     for (idx, line) in script.lines().enumerate() {
         let trimmed = line.trim_start();
@@ -150,6 +152,7 @@ fn mac_dev_script_prints_usage_on_help() {
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(!stdout.contains("--correction-assets"));
     for flag in [
         "--release",
         "--binary",

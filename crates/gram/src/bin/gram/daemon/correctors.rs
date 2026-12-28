@@ -1,113 +1,31 @@
-//! The Correctors the core calls: the Fast pipeline, which Setup can reload, and the router
-//! that picks Fast or an LLM tier from the live config.
+//! Routes Corrections through Local AI or the configured Rewrite provider.
 
-use std::{
-    panic::AssertUnwindSafe,
-    sync::{Arc, RwLock},
-    task::Poll,
-};
+use std::{panic::AssertUnwindSafe, task::Poll};
 
-use futures::{StreamExt, TryStreamExt, stream};
+use futures::{StreamExt, stream};
 use gram::{
     config::{self, SharedConfig},
     provider::ConfiguredRewriter,
 };
 use gram_core::{
-    CORRECTION_INSTRUCTIONS, CorrectionEngine, CorrectionError, CorrectionPipeline,
-    CorrectionRequest, CorrectionStream, Corrector, Dictionary, PartStream, Passage, PassageStart,
-    RewriteError, RewriteStream,
-    logline::{DiagnosticLog, EventCode, Field, Flow, Level, Outcome, ProviderId},
-    platform::PlatformError,
+    CORRECTION_INSTRUCTIONS, CorrectionEngine, CorrectionError, CorrectionRequest,
+    CorrectionStream, Corrector, Dictionary, PartStream, Passage, RewriteError, RewriteStream,
+    logline::Flow, platform::PlatformError,
 };
 
 use super::sentence_cache::{Scope, SentenceCache};
 
-/// Hot-swappable handle to the Correction pipeline so Setup can repair and reload
-/// Correction assets after starting in degraded mode.
-#[derive(Clone)]
-pub(crate) struct SharedCorrector {
-    pipeline: Arc<RwLock<Arc<CorrectionPipeline>>>,
-    dictionary: Dictionary,
-}
-
-impl SharedCorrector {
-    pub(crate) fn new(pipeline: CorrectionPipeline) -> Self {
-        let dictionary = pipeline.dictionary();
-        Self {
-            pipeline: Arc::new(RwLock::new(Arc::new(pipeline))),
-            dictionary,
-        }
-    }
-
-    pub(crate) fn unavailable() -> Self {
-        Self::new(CorrectionPipeline::unavailable())
-    }
-
-    pub(crate) fn current(&self) -> Arc<CorrectionPipeline> {
-        self.pipeline
-            .read()
-            .unwrap_or_else(|error| error.into_inner())
-            .clone()
-    }
-
-    pub(crate) fn replace(&self, pipeline: CorrectionPipeline) {
-        let next = Arc::new(pipeline.share_dictionary(self.dictionary.clone()));
-        *self
-            .pipeline
-            .write()
-            .unwrap_or_else(|error| error.into_inner()) = next;
-    }
-
-    pub(crate) fn dictionary(&self) -> Dictionary {
-        self.dictionary.clone()
-    }
-}
-
-impl Corrector for SharedCorrector {
-    fn correct<'a>(&'a self, text: &'a str) -> CorrectionStream<'a> {
-        self.correct_with_start(text, PassageStart::Standalone)
-    }
-}
-
-impl SharedCorrector {
-    fn correct_with_start<'a>(
-        &'a self,
-        text: &'a str,
-        start: PassageStart,
-    ) -> CorrectionStream<'a> {
-        let pipeline = self.current();
-        // Keep inference inside the returned stream so canceling a check releases
-        // the engine future and its session lock.
-        let corrections = async_stream::stream! {
-            let mut stream = pipeline.correct_with_start(text, start);
-            while let Some(item) = stream.next().await {
-                yield item;
-            }
-        };
-        Box::pin(
-            AssertUnwindSafe(corrections)
-                .catch_unwind()
-                .map(|result| result.unwrap_or(Err(CorrectionError::Unavailable))),
-        )
-    }
-}
-
-/// Routes Corrections to either the fast offline tagger+spelling pipeline or a diff-guarded
-/// LLM tier (local `llama-server` or the configured Rewrite provider) based on live config.
 #[derive(Clone)]
 pub(crate) struct RoutedCorrector {
-    fast: SharedCorrector,
+    dictionary: Dictionary,
     config: SharedConfig,
     rewriter: ConfiguredRewriter,
     cache: SentenceCache,
-    log: DiagnosticLog,
-    #[cfg(feature = "hex-spike")]
-    hex: Arc<tokio::sync::OnceCell<gram_core::engines::hex_typing::TypingLm>>,
 }
 
 impl RoutedCorrector {
     pub(crate) fn new(
-        fast: SharedCorrector,
+        dictionary: Dictionary,
         config: SharedConfig,
         rewriter: ConfiguredRewriter,
     ) -> Self {
@@ -115,19 +33,11 @@ impl RoutedCorrector {
         let stale = cache.clone();
         config.on_change(move || stale.clear());
         Self {
-            fast,
+            dictionary,
             config,
             rewriter,
             cache,
-            log: DiagnosticLog::default(),
-            #[cfg(feature = "hex-spike")]
-            hex: Arc::default(),
         }
-    }
-
-    pub(crate) fn with_log(mut self, log: DiagnosticLog) -> Self {
-        self.log = log;
-        self
     }
 }
 
@@ -199,101 +109,21 @@ impl Corrector for RoutedCorrector {
     }
 
     fn prepare(&self, text: String, flow: Flow) -> CorrectionRequest<'_> {
-        self.prepare_with_start(text, flow, PassageStart::Standalone)
-    }
-
-    fn prepare_with_start(
-        &self,
-        text: String,
-        flow: Flow,
-        start: PassageStart,
-    ) -> CorrectionRequest<'_> {
         let config = self.config.get();
         CorrectionRequest {
             source: correction_source(&config),
-            parts: self.answer(config, text, flow, start),
+            parts: self.answer(config, text, flow),
         }
     }
 }
 
 impl RoutedCorrector {
-    #[cfg(feature = "hex-spike")]
-    pub(crate) async fn hex(
-        &self,
-    ) -> Result<&gram_core::engines::hex_typing::TypingLm, CorrectionError> {
-        self.hex
-            .get_or_try_init(|| async {
-                tokio::task::spawn_blocking(|| {
-                    use gram_core::engines::hex_typing::TypingLm;
-                    let folder = std::env::var_os("GRAM_HEX_SPIKE_DIR")
-                        .ok_or(CorrectionError::Unavailable)?;
-                    let runtime = std::env::var_os("GRAM_ONNX_RUNTIME")
-                        .ok_or(CorrectionError::Unavailable)?;
-                    let threads =
-                        std::thread::available_parallelism().map_or(2, |count| count.get().min(6));
-                    TypingLm::load(
-                        std::path::Path::new(&folder),
-                        std::path::Path::new(&runtime),
-                        threads,
-                    )
-                })
-                .await
-                .map_err(|_| CorrectionError::Unavailable)?
-            })
-            .await
-    }
-
     /// Corrections from the engine and Rewrite settings in this one reading of the config.
-    fn answer(
-        &self,
-        config: config::ValidatedConfig,
-        text: String,
-        flow: Flow,
-        start: PassageStart,
-    ) -> PartStream<'_> {
-        let engine = config.core.correction_engine;
-        let parts = match engine {
-            #[cfg(feature = "hex-spike")]
-            CorrectionEngine::Hex => stream::once(async move {
-                let hex = self.hex().await?;
-                let mut kept = Vec::new();
-                let mut corrections = self.fast.correct(&text);
-                while let Some(edit) = corrections.next().await {
-                    let edit = edit?;
-                    if hex.keeps(&text, &edit).await? {
-                        kept.push(edit);
-                    }
-                }
-                Ok(kept)
-            })
-            .boxed(),
-            CorrectionEngine::Fast => stream::once(async move {
-                let level = if flow == Flow::AlwaysOn {
-                    Level::Debug
-                } else {
-                    Level::Info
-                };
-                self.log.record(
-                    level,
-                    EventCode::Provider,
-                    &[
-                        Field::flow(flow),
-                        Field::engine(CorrectionEngine::Fast),
-                        Field::provider(ProviderId::Fast),
-                        Field::result(Outcome::Started),
-                    ],
-                );
-                self.fast
-                    .correct_with_start(&text, start)
-                    .try_collect()
-                    .await
-            })
-            .boxed(),
-            CorrectionEngine::LocalLlm | CorrectionEngine::Provider
-                if text.len() > LLM_CORRECTION_INPUT_LIMIT =>
-            {
-                return stream::iter([Err(CorrectionError::InvalidOutput)]).boxed();
-            }
+    fn answer(&self, config: config::ValidatedConfig, text: String, flow: Flow) -> PartStream<'_> {
+        if text.len() > LLM_CORRECTION_INPUT_LIMIT {
+            return stream::iter([Err(CorrectionError::InvalidOutput)]).boxed();
+        }
+        let parts = match config.core.correction_engine {
             CorrectionEngine::LocalLlm => self.by_sentence(config, text, flow),
             // One request for the passage. A request for each sentence could cost more and reach
             // a rate limit sooner, and gram cannot tell for which Provider that is true.
@@ -302,7 +132,7 @@ impl RoutedCorrector {
             #[cfg(not(feature = "local-only"))]
             CorrectionEngine::Provider => stream::once(async move {
                 let output = self.ask(&config, flow, text.clone()).await?;
-                gram_core::diff_llm_corrections(&text, &output, &self.fast.dictionary().snapshot())
+                gram_core::diff_llm_corrections(&text, &output, &self.dictionary.snapshot())
             })
             .boxed(),
         };
@@ -321,7 +151,7 @@ impl RoutedCorrector {
         flow: Flow,
     ) -> PartStream<'_> {
         Box::pin(async_stream::stream! {
-            let dictionary = self.fast.dictionary().snapshot();
+            let dictionary = self.dictionary.snapshot();
             let answers = self.cache.run(Scope {
                 engine: config.core.correction_engine,
                 model: self.rewriter.local_model(),
@@ -412,145 +242,9 @@ impl RoutedCorrector {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
     use super::*;
-
-    #[tokio::test]
-    async fn fast_logs_started_only_when_the_engine_runs() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("daemon.log");
-        let mut snapshot = gram::config::ValidatedConfig::default();
-        snapshot.core.correction_engine = CorrectionEngine::Fast;
-        let config = SharedConfig::new(snapshot);
-        let corrector = RoutedCorrector::new(
-            SharedCorrector::unavailable(),
-            config.clone(),
-            ConfiguredRewriter::from_snapshot(config, None),
-        )
-        .with_log(gram::daemon_log::DaemonLog::new(path.clone()).sink());
-
-        drop(corrector.prepare("A draft".into(), Flow::Review));
-        let started = if cfg!(feature = "local-only") {
-            "INFO inference flow=review engine=fast backend=fast result=started"
-        } else {
-            "INFO provider flow=review engine=fast provider=fast result=started"
-        };
-        assert!(
-            !std::fs::read_to_string(&path)
-                .unwrap_or_default()
-                .contains(started)
-        );
-
-        corrector
-            .prepare("A draft".into(), Flow::Review)
-            .parts
-            .next()
-            .await;
-        assert_eq!(
-            std::fs::read_to_string(path)
-                .unwrap()
-                .matches(started)
-                .count(),
-            1
-        );
-    }
-
-    #[tokio::test]
-    async fn shared_corrector_recovers_on_reload_and_keeps_dictionary() {
-        use futures::TryStreamExt;
-        use gram_core::{Correction, CorrectionError};
-
-        struct Stub(bool);
-        impl Corrector for Stub {
-            fn correct<'a>(&'a self, _text: &'a str) -> CorrectionStream<'a> {
-                if self.0 {
-                    Box::pin(stream::iter([Ok(Correction::new(0..3, "the"))]))
-                } else {
-                    Box::pin(stream::empty())
-                }
-            }
-        }
-
-        let shared = SharedCorrector::unavailable();
-        shared.dictionary().replace(["teh".to_owned()]);
-        let err = shared
-            .correct("teh cat")
-            .try_collect::<Vec<_>>()
-            .await
-            .unwrap_err();
-        assert_eq!(err, CorrectionError::Unavailable);
-
-        shared.replace(CorrectionPipeline::proofbird_only(Stub(true)));
-        let skipped = shared
-            .correct("teh cat")
-            .try_collect::<Vec<_>>()
-            .await
-            .unwrap();
-        assert!(skipped.is_empty());
-
-        shared.dictionary().replace(std::iter::empty());
-        let fixed = shared
-            .correct("teh cat")
-            .try_collect::<Vec<_>>()
-            .await
-            .unwrap();
-        assert_eq!(fixed, vec![Correction::new(0..3, "the")]);
-    }
-
-    #[tokio::test]
-    async fn dropping_shared_correction_cancels_the_engine_future() {
-        use std::{
-            future,
-            task::{Context, Poll, Waker},
-        };
-
-        struct PendingEngine(Arc<()>);
-        impl Corrector for PendingEngine {
-            fn correct<'a>(&'a self, _: &'a str) -> CorrectionStream<'a> {
-                let in_flight = Arc::clone(&self.0);
-                Box::pin(stream::once(async move {
-                    future::pending::<()>().await;
-                    drop(in_flight);
-                    Err(gram_core::CorrectionError::Unavailable)
-                }))
-            }
-        }
-
-        let in_flight = Arc::new(());
-        let shared = SharedCorrector::new(CorrectionPipeline::proofbird_only(PendingEngine(
-            Arc::clone(&in_flight),
-        )));
-        let mut corrections = shared.correct("text");
-        assert_eq!(
-            corrections
-                .as_mut()
-                .poll_next(&mut Context::from_waker(Waker::noop())),
-            Poll::Pending
-        );
-        tokio::task::yield_now().await;
-        assert_eq!(Arc::strong_count(&in_flight), 3);
-        drop(corrections);
-        assert_eq!(Arc::strong_count(&in_flight), 2);
-    }
-
-    #[tokio::test]
-    async fn shared_correction_reports_engine_panics_as_errors() {
-        struct PanickingEngine;
-        impl Corrector for PanickingEngine {
-            fn correct<'a>(&'a self, _: &'a str) -> CorrectionStream<'a> {
-                panic!("engine failed");
-            }
-        }
-
-        let shared = SharedCorrector::new(CorrectionPipeline::proofbird_only(PanickingEngine));
-        let mut corrections = shared.correct("text");
-        assert_eq!(
-            corrections.next().await,
-            Some(Err(gram_core::CorrectionError::Unavailable))
-        );
-        assert_eq!(corrections.next().await, None);
-    }
 
     #[test]
     fn provider_rate_limit_remains_distinct_for_corrections() {
@@ -568,13 +262,6 @@ mod tests {
             io::{AsyncReadExt, AsyncWriteExt},
             net::TcpListener,
         };
-
-        struct Unused;
-        impl Corrector for Unused {
-            fn correct<'a>(&'a self, _: &'a str) -> CorrectionStream<'a> {
-                panic!("the fast engine is not chosen");
-            }
-        }
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -597,8 +284,7 @@ mod tests {
         snap.rewrite.model = "first-model".into();
         let shared = SharedConfig::new(snap);
         let rewriter = ConfiguredRewriter::from_snapshot(shared.clone(), None);
-        let fast = SharedCorrector::new(CorrectionPipeline::proofbird_only(Unused));
-        let routed = RoutedCorrector::new(fast, shared.clone(), rewriter);
+        let routed = RoutedCorrector::new(Dictionary::default(), shared.clone(), rewriter);
 
         let request = routed.prepare("teh dog".into(), Flow::Fix);
         assert_eq!(request.source, routed.source());
@@ -635,8 +321,10 @@ mod tests {
             keys(&seen);
             None
         });
-        let fast = SharedCorrector::new(CorrectionPipeline::unavailable());
-        (RoutedCorrector::new(fast, shared.clone(), rewriter), shared)
+        (
+            RoutedCorrector::new(Dictionary::default(), shared.clone(), rewriter),
+            shared,
+        )
     }
 
     fn choose_local(shared: &SharedConfig) {
@@ -714,20 +402,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn routed_corrector_switches_between_fast_local_llm_and_provider() {
+    async fn routed_corrector_switches_between_local_llm_and_provider() {
         use futures::TryStreamExt;
-        use gram_core::Correction;
         use tokio::{
             io::{AsyncReadExt, AsyncWriteExt},
             net::TcpListener,
         };
-
-        struct FastStub;
-        impl Corrector for FastStub {
-            fn correct<'a>(&'a self, _: &'a str) -> CorrectionStream<'a> {
-                Box::pin(stream::iter([Ok(Correction::new(0..3, "The"))]))
-            }
-        }
 
         // Mock OpenAI-compatible SSE server returning a copy-edited passage.
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -773,29 +453,16 @@ mod tests {
             socket.write_all(response.as_bytes()).await.unwrap();
         });
 
-        let fast = SharedCorrector::new(CorrectionPipeline::proofbird_only(FastStub));
-        fast.dictionary().replace(["gramword".to_owned()]);
+        let dictionary = Dictionary::default();
+        dictionary.replace(["gramword".to_owned()]);
         let mut snap = config::ValidatedConfig::default();
-        snap.core.correction_engine = CorrectionEngine::Fast;
         snap.rewrite.provider = gram_shell::RewriteChoice::LlamaCpp;
         snap.rewrite.endpoint = format!("http://{addr}/v1");
         snap.rewrite.model = "test-model".into();
         let shared_config = SharedConfig::new(snap);
         let rewriter = ConfiguredRewriter::from_snapshot(shared_config.clone(), None);
-        let routed = RoutedCorrector::new(fast, shared_config.clone(), rewriter);
+        let routed = RoutedCorrector::new(dictionary, shared_config.clone(), rewriter);
 
-        // 1. Legacy `Fast` uses the fast pipeline.
-        let fast_edits = routed
-            .correct("teh dog")
-            .try_collect::<Vec<_>>()
-            .await
-            .unwrap();
-        assert_eq!(fast_edits, vec![Correction::new(0..3, "The")]);
-
-        // 2. `LocalLlm` without a local model returns Unavailable cleanly.
-        let mut next = shared_config.get();
-        next.core.correction_engine = CorrectionEngine::LocalLlm;
-        shared_config.set(next);
         let local_err = routed
             .correct("teh dog")
             .try_collect::<Vec<_>>()
@@ -803,7 +470,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(local_err, CorrectionError::Unavailable);
 
-        // 3. `Provider` streams from the configured Rewrite provider and applies diff + Dictionary.
+        // `Provider` streams from the configured Rewrite provider and applies diff + Dictionary.
         let mut next = shared_config.get();
         next.core.correction_engine = CorrectionEngine::Provider;
         shared_config.set(next);
@@ -839,7 +506,7 @@ mod tests {
         // A remote server also gets room for the model to think.
         assert_eq!(payload["max_tokens"], 64 + input.len().div_ceil(2) + 8_192);
 
-        // 4. Oversized input (> 4,000 bytes) is rejected before contacting the provider.
+        // Oversized input (> 4,000 bytes) is rejected before contacting the provider.
         let oversized = "a".repeat(LLM_CORRECTION_INPUT_LIMIT + 1);
         let oversize_err = routed
             .correct(&oversized)
@@ -853,7 +520,12 @@ mod tests {
 /// The local LLM tier against a stand-in for `llama-server` on a Unix socket.
 #[cfg(test)]
 mod by_sentence {
-    use std::{fs, io, path::Path, sync::Mutex, time::Duration};
+    use std::{
+        fs, io,
+        path::Path,
+        sync::{Arc, Mutex},
+        time::Duration,
+    };
 
     use futures::{FutureExt, future::BoxFuture};
     use gram::{
@@ -1006,7 +678,7 @@ mod by_sentence {
         snapshot.core.correction_engine = CorrectionEngine::LocalLlm;
         let config = SharedConfig::new(snapshot);
         let routed = RoutedCorrector::new(
-            SharedCorrector::unavailable(),
+            Dictionary::default(),
             config.clone(),
             ConfiguredRewriter::from_snapshot(config.clone(), Some(local)),
         );
@@ -1069,7 +741,7 @@ mod by_sentence {
         assert_eq!(fixed.undo.apply(&fixed.text).unwrap(), original);
         assert_eq!(rig.fixed(original).await, fixed.text);
         assert!(rig.model.take().is_empty());
-        rig.routed.fast.dictionary().replace(["gettin".to_owned()]);
+        rig.routed.dictionary.replace(["gettin".to_owned()]);
         rig.check(original).await;
         assert_eq!(rig.model.take(), [original]);
     }
@@ -1162,10 +834,7 @@ mod by_sentence {
         let rig = rig(|input| Some(input.replace("gramword", "grammar word")));
         let text = "We all use gramword daily.";
         assert_eq!(rig.fixed(text).await, "We all use grammar word daily.");
-        rig.routed
-            .fast
-            .dictionary()
-            .replace(["gramword".to_owned()]);
+        rig.routed.dictionary.replace(["gramword".to_owned()]);
         assert_eq!(rig.fixed(text).await, text);
     }
 
@@ -1175,7 +844,7 @@ mod by_sentence {
         rig.check(TEXT).await;
         rig.model.take();
         let mut next = rig.config.get();
-        next.core.correction_engine = CorrectionEngine::Fast;
+        next.core.correction_engine = CorrectionEngine::Provider;
         rig.config.set(next.clone());
         next.core.correction_engine = CorrectionEngine::LocalLlm;
         rig.config.set(next);
@@ -1232,7 +901,7 @@ mod by_sentence {
         let mut parts = rig.routed.prepare(TEXT.to_owned(), Flow::AlwaysOn).parts;
         assert!(parts.next().await.unwrap().is_ok());
         let mut next = rig.config.get();
-        next.core.correction_engine = CorrectionEngine::Fast;
+        next.core.correction_engine = CorrectionEngine::Provider;
         rig.config.set(next);
         assert_eq!(parts.next().await, Some(Err(CorrectionError::Unavailable)));
         assert_eq!(parts.next().await, None);
@@ -1368,7 +1037,7 @@ mod by_sentence {
                 let config = SharedConfig::new(snapshot);
                 let rewriter = ConfiguredRewriter::from_snapshot(config.clone(), None)
                     .with_key_lookup(move |_| lookup.map(|key| key.map(str::to_owned)));
-                let routed = RoutedCorrector::new(SharedCorrector::unavailable(), config, rewriter);
+                let routed = RoutedCorrector::new(Dictionary::default(), config, rewriter);
                 let adapter = FakePlatformAdapter::new(field.clone());
                 let mut core = Core::new(adapter.clone(), routed, FakeClock::default());
                 let (commands, inbox) = mpsc::unbounded();

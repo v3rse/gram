@@ -10,7 +10,7 @@ use gram_core::{
 fn dictionary_additions_and_removals_apply_to_the_next_fix() {
     let adapter = FakePlatformAdapter::new(FakeField::new("teh dog"));
     let grammar = FakeCorrector::new([Correction::new(0..3, "the")]);
-    let pipeline = CorrectionPipeline::proofbird_only(grammar.clone());
+    let pipeline = CorrectionPipeline::spelling_only(grammar.clone());
     let dictionary = pipeline.dictionary();
     let mut core = Core::new(adapter.clone(), pipeline, FakeClock::default());
 
@@ -42,7 +42,7 @@ fn a_dictionary_entry_with_digits_is_protected_in_full() {
     // `teh2` is one Dictionary entry. The correction inside it must not apply.
     let adapter = FakePlatformAdapter::new(FakeField::new("teh2 and teh"));
     let grammar = FakeCorrector::new([Correction::new(0..3, "the"), Correction::new(9..12, "the")]);
-    let pipeline = CorrectionPipeline::proofbird_only(grammar);
+    let pipeline = CorrectionPipeline::spelling_only(grammar);
     pipeline.dictionary().replace(["TEH2".to_owned()]);
     let mut core = Core::new(adapter.clone(), pipeline, FakeClock::default());
 

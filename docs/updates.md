@@ -5,9 +5,11 @@ gram looks for a newer build once a day. It never installs one on its own. Setti
 ## What a release contains
 
 The v0.2.0 tester uses the [Local-only build](onboarding.md#tester-builds).
-Both bundle scripts check `gram build-info` and scan the executable for external service URLs, client names and key variables. Linux checks before fetching assets.
-Only test fixtures use `--fixture` to skip this check and the pinned asset checksums.
-Fixture mode rejects signing and asset fetching. Normal update checks and signature verification stay enabled.
+Both bundle scripts check `gram build-info` and scan the executable for external service URLs, client names and key variables.
+Only test fixtures use `--fixture` to skip this check. Fixture mode rejects signing.
+The Linux tarball contains `VERSION`, `TARGET`, `gram`, `lib/libgramaddon.so` and `share/`.
+Inside the archive, `share/SHA256SUMS` covers the executable and add-on. The installer never provisions a model.
+Setup offers the [separate Local AI download](correction-assets.md#release-inputs).
 
 A release on GitHub has these files for each supported target (Linux x86-64 ships `x86_64-unknown-linux-gnu`):
 
@@ -118,7 +120,7 @@ that the [release inputs and notices](correction-assets.md#release-checks) match
    Inspect the [files, hashes and notices](correction-assets.md#release-checks) in the draft archive and installed build.
    Keep the release in draft until all release checks pass and the maintainer authorizes publication.
    Only then publish the GitHub Release.
-5. **AUR package (`packaging/arch/PKGBUILD`):** Arch's official `extra/gram` is an unrelated code editor that owns the `gram` package name, `/usr/bin/gram`, and `gram.svg`, so the PKGBUILD uses `pkgname=gram-writing-bin` (`conflicts=('gram')`, no `provides=('gram')`; confirm the final AUR name before first upload). It installs the published Linux x86-64 release bundle under `/usr/lib/gram` (with `/usr/bin/gram` symlinked there so Corrections find `lib/libonnxruntime.so.1.32.0` and `model.per-tensor.onnx`, and `/usr/lib/gram/.package-managed` disables the in-app self-updater so pacman owns upgrades; source distro builds can also pass `GRAM_DISABLE_SELF_UPDATE=1`). Once the GitHub Release is published, update checksums, regenerate `.SRCINFO`, test locally, and push to AUR:
+5. **AUR package (`packaging/arch/PKGBUILD`):** Arch's official `extra/gram` is an unrelated code editor that owns the `gram` package name, `/usr/bin/gram`, and `gram.svg`, so the PKGBUILD uses `pkgname=gram-writing-bin` (`conflicts=('gram')`, no `provides=('gram')`; confirm the final AUR name before first upload). It installs the published Linux x86-64 release bundle under `/usr/lib/gram` and links `/usr/bin/gram` to the executable. The marker `/usr/lib/gram/.package-managed` disables the in-app updater so pacman owns upgrades. Source distro builds can also pass `GRAM_DISABLE_SELF_UPDATE=1`. Once the GitHub Release is published, update checksums, regenerate `.SRCINFO`, test locally, and push to AUR:
    ```sh
    cd packaging/arch
    updpkgsums
@@ -136,7 +138,7 @@ that the [release inputs and notices](correction-assets.md#release-checks) match
 
 ### Other Linux formats (deferred)
 
-Evaluating an AppImage or Nix flake for non-Arch distributions is deferred until after the MVP Linux release. Bundling the pinned ONNX Runtime, Proofbird weights, and the host-loaded fcitx5 C++ add-on makes both non-trivial to package and verify cleanly.
+AppImage and Nix packaging remain deferred. The host must load the fcitx5 C++ add-on.
 
 ## Install on click
 
@@ -154,7 +156,7 @@ Clicking Install asks the platform to do this, holding the lock `gram/install.lo
 4. Point `versions/current` at it and `versions/previous` at the one it replaced.
 5. Start a transient systemd unit that restarts `gram.service` and `omarchy-fcitx5.service`. Both restarts always run. If either fails, the unit points `current` back at the old version (both directories stay on disk), restarts both again, and writes the outcome to `gram/update-outcome`. gram then shows "gram could not finish the update" and keeps the offer.
 
-`~/.local/bin/gram` and the fcitx5 descriptor already go through `current`, so they do not need a new path. The add-on `.so` and the ONNX Runtime library live inside the version directory and change with the symlink.
+`~/.local/bin/gram` and the fcitx5 descriptor already go through `current`, so they do not need a new path. The add-on `.so` lives inside the version directory and changes with the symlink.
 
 The tray advertises the new bundle's `share/icons` directory so panels such as Waybar can load the updated symbolic icons. The directory also holds an extensionless copy of each tray SVG, named like the icon, which Quickshell loads when its theme lookup misses.
 

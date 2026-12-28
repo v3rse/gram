@@ -12,11 +12,11 @@ use gram_core::Clock;
 pub mod provider;
 pub mod rewrite_page;
 
-pub mod correction_assets;
 pub mod daemon_log;
 pub mod first_run;
 pub mod public_key;
 pub mod release_key;
+pub mod spelling;
 pub mod updates;
 
 pub mod report;

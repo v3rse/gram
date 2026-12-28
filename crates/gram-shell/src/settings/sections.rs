@@ -829,7 +829,6 @@ fn correction_engine(title: &'static str, model: &Model, p: Palette) -> Option<E
     let download = &info.rewrite.download;
     let model_name = info.rewrite.local_model.model_name();
     let description = |engine: CorrectionEngine| match engine {
-        CorrectionEngine::Fast => unreachable!("legacy engine is not selectable"),
         CorrectionEngine::LocalLlm if info.rewrite.model_installed => {
             format!(
                 "{model_name} runs on this computer. gram checks its answer and applies only small corrections."
@@ -851,8 +850,6 @@ fn correction_engine(title: &'static str, model: &Model, p: Palette) -> Option<E
             "Uses the Rewrite provider below ({}). gram checks its answer and applies only small corrections.",
             info.rewrite.provider.label()
         ),
-        #[cfg(feature = "hex-spike")]
-        CorrectionEngine::Hex => engine.label().to_owned(),
     };
     let mut section = col()
         .key("correction-engine")

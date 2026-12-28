@@ -117,6 +117,18 @@ def upload(env, version, directory, api):
         pending.remove(file.name)
 
 
+def check_app(app):
+    """Inspect the signed app, including the copy mounted from a release image."""
+    repo = Path(__file__).resolve().parents[1]
+    contents = app / "Contents"
+    for name in ("LICENSE", "NOTICE"):
+        if (contents / "Resources" / name).read_bytes() != (repo / name).read_bytes():
+            raise SystemExit(f"Incorrect bundled {name}.")
+    for path in contents.rglob("*"):
+        if re.search(r"proofbird|onnxruntime|\.onnx$", path.name, re.I):
+            raise SystemExit(f"Unexpected legacy asset: {path.name}")
+
+
 def main():
     env = os.environ
     token = env.pop("GH_TOKEN", None)
@@ -139,4 +151,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:2] == ["check-app"]:
+        check_app(Path(sys.argv[2]))
+    else:
+        main()

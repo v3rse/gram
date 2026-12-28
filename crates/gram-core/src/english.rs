@@ -1,15 +1,11 @@
 //! English checks for sentence boundaries, capitalization and edits that can change meaning.
 
-use std::{ops::Range, sync::LazyLock};
-
-use regex::Regex;
+use std::ops::Range;
 
 use crate::{
     Correction, PassageStart,
     text::{TOKEN, WORD},
 };
-
-static WHITESPACE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").unwrap());
 
 const OPENING_MARKS: &[char] = &['"', '\'', '“', '‘', '(', '['];
 const CLOSING_MARKS: &[char] = &['"', '\'', '”', '’', ')', ']', '*', '_'];
@@ -84,49 +80,6 @@ pub(crate) fn keep_continuation_case(
     edit.replacement = first.to_lowercase().chain(chars).collect();
 }
 
-/// At a sentence ending, "too" can mean "also". Proofbird cannot establish that
-/// the writer meant a final "to" instead, so leave that word as written.
-pub(crate) fn changes_final_too(text: &str, original: &str, edit: &Correction) -> bool {
-    if !original.eq_ignore_ascii_case("too") || !edit.replacement.eq_ignore_ascii_case("to") {
-        return false;
-    }
-
-    let before = text[..edit.range.start].trim_end_matches(['\'', '’']);
-    if before.ends_with(|ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '-')) {
-        return false;
-    }
-
-    let after = skip_closing_marks_and_citation(&text[edit.range.end..]);
-    if after.trim().is_empty() {
-        return true;
-    }
-    let tail = after.trim_start_matches(['.', '!', '?', '…']);
-    if tail.len() == after.len() {
-        return false;
-    }
-    let tail = skip_closing_marks_and_citation(tail);
-    // An ellipsis followed by more text can be a pause before the next word.
-    tail.trim().is_empty()
-        || (!after.starts_with("..")
-            && !after.starts_with('…')
-            && tail.starts_with(char::is_whitespace))
-}
-
-// Skip a directly attached citation such as [12] when checking an English ending.
-fn skip_closing_marks_and_citation(text: &str) -> &str {
-    let text = text.trim_start_matches(CLOSING_MARKS);
-    let Some(citation) = text.strip_prefix('[') else {
-        return text;
-    };
-    let close = citation.trim_start_matches(|ch: char| ch.is_ascii_digit());
-    if close.len() == citation.len() {
-        return text;
-    }
-    close
-        .strip_prefix(']')
-        .map_or(text, |tail| tail.trim_start_matches(CLOSING_MARKS))
-}
-
 /// Abbreviations that a capital letter often follows inside a sentence (`Dr. Mensah`).
 const ABBREVIATIONS: &[&str] = &[
     "approx", "apt", "ave", "capt", "cf", "co", "col", "corp", "dept", "dr", "eg", "est", "ext",
@@ -155,55 +108,9 @@ pub(crate) fn is_abbreviation(word: &str, after: &str) -> bool {
             && after.starts_with(|c: char| c.is_ascii_digit()))
 }
 
-/// Sentence ranges shared by Proofbird and the spelling follow-up.
-pub(crate) fn fast_sentences(text: &str) -> Vec<Range<usize>> {
-    let mut ranges = Vec::new();
-    let mut start = 0;
-    for gap in WHITESPACE.find_iter(text) {
-        let prefix = &text[start..gap.start()];
-        let following = &text[gap.end()..];
-        let before = prefix.as_bytes().last();
-        let after = following.as_bytes().first();
-        let abbreviation = before == Some(&b'.')
-            && after.is_some()
-            && prefix
-                .split_whitespace()
-                .next_back()
-                .is_some_and(|word| is_abbreviation(word, following));
-        let sentence_break = matches!(before, Some(b'.' | b'!' | b'?'))
-            && after.is_none_or(u8::is_ascii_uppercase)
-            && !abbreviation;
-        if sentence_break || gap.as_str().contains(['\n', '\r']) {
-            ranges.push(start..gap.start());
-            start = gap.end();
-        }
-    }
-    ranges.push(start..text.len());
-    ranges
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn fast_sentences_keep_titles_and_initials_with_their_names() {
-        let text =
-            "Did Dr. J. Wren send it? The meeting ended at 9 a.m. We left.\r\nDr. Finch stayed.";
-        let parts: Vec<_> = fast_sentences(text)
-            .into_iter()
-            .map(|range| &text[range])
-            .collect();
-        assert_eq!(
-            parts,
-            [
-                "Did Dr. J. Wren send it?",
-                "The meeting ended at 9 a.m.",
-                "We left.",
-                "Dr. Finch stayed.",
-            ]
-        );
-    }
 
     #[test]
     fn selection_position_uses_the_field_prefix_and_leading_marks() {
@@ -249,41 +156,6 @@ mod tests {
                 expected,
                 "{field}"
             );
-        }
-    }
-
-    #[test]
-    fn final_too_requires_a_whole_word_and_an_ending() {
-        for (marked, blocked) in [
-            ("They came |too|.", true),
-            ("They came |too|. We stayed.", true),
-            ("They came |too|[12]", true),
-            ("They came |too|[12]. We stayed.", true),
-            ("“They came |too|?”[12] We stayed.", true),
-            ("They came |too|.[12] We stayed.", true),
-            ("They came |too|  \n", true),
-            ("“They came |too|?” she asked.", true),
-            ("(They came |too|).", true),
-            ("They came |TOO|!", true),
-            ("They came |too|…", true),
-            ("I want |too| leave.", false),
-            ("I want |too|[12] leave.", false),
-            ("I want |too|.[draft] leave.", false),
-            ("I want |too|.[] leave.", false),
-            ("I want |too|.[1]leave.", false),
-            ("I want |too|…[12] leave.", false),
-            ("I want |too|\nleave.", false),
-            ("I want |too|... leave.", false),
-            ("I want |too|… leave.", false),
-            ("I said “|too|” out loud.", false),
-            ("Visit |too|.example.", false),
-            ("A tat|too|.", false),
-        ] {
-            let (before, rest) = marked.split_once('|').unwrap();
-            let (word, after) = rest.split_once('|').unwrap();
-            let text = format!("{before}{word}{after}");
-            let edit = Correction::new(before.len()..before.len() + word.len(), "to");
-            assert_eq!(changes_final_too(&text, word, &edit), blocked, "{text}");
         }
     }
 }

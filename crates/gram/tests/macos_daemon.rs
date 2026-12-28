@@ -164,7 +164,7 @@ fn macos_daemon_starts_answers_cli_and_shuts_down_cleanly() {
     let (_, doctor, _) = run_gram(home.path(), &["doctor"]);
     assert!(doctor.contains("Accessibility:"), "{doctor}");
     assert!(!doctor.contains("gram is not running"), "{doctor}");
-    assert!(doctor.contains("Correction assets:"), "{doctor}");
+    assert!(!doctor.contains("Correction assets:"), "{doctor}");
 
     let (dup_status, _dup_out, dup_err) = run_gram(home.path(), &["daemon"]);
     assert!(!dup_status.success());

@@ -7,7 +7,7 @@
 # Then run:
 #   PS_PARENT_CMD='env WLR_BACKENDS=headless WLR_RENDERER=gles2 WLR_LIBINPUT_NO_DEVICES=1 labwc --config-dir <dir>' \
 #     scripts/check-launcher-restart.sh target/debug/gram
-# Or run via scripts/run-acceptance.sh --no-stage-assets --only '^check-launcher-restart$'.
+# Or run via scripts/run-acceptance.sh --only '^check-launcher-restart$'.
 #
 # Needs Hyprland (Lua config), labwc (or PS_PARENT_CMD), jq, rg, at-spi2-core,
 # dbus, gdbus, desktop-file-validate, gtk-launch and wtype.

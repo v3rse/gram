@@ -7,7 +7,6 @@ publish.workspace = true
 
 [features]
 local-only = ["gram-core/local-only"]
-hex-spike = ["gram-core/hex-spike"]
 
 [dependencies]
 gram-core.workspace = true
