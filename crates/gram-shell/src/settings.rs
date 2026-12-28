@@ -700,6 +700,7 @@ pub(crate) fn opening_page(attention: bool) -> Page {
 }
 
 pub(crate) struct Model {
+    pub(crate) window_generation: u64,
     release_errors: Vec<(Trigger, String)>,
     pub(crate) page: Page,
     pub(crate) info: SettingsInfo,
@@ -755,6 +756,7 @@ impl Model {
         // The default snapshot has no steps while the setup checks are still running.
         let setup_completed = !shared.info.setup.steps.is_empty() && !shared.info.setup.guided;
         Self {
+            window_generation: 0,
             release_errors: shared.release_errors.clone(),
             page: opening_page(first_run || start_intro || shared.info.setup.attention),
             info: shared.info.clone(),
@@ -2113,6 +2115,7 @@ pub(super) mod tests {
 
     pub(super) fn model(error: Option<&str>) -> Model {
         Model {
+            window_generation: 0,
             release_errors: Vec::new(),
             page: Page::General,
             info: SettingsInfo {

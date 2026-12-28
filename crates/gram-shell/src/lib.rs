@@ -5,6 +5,7 @@ mod icon;
 mod mac_shortcuts;
 mod platform;
 mod settings;
+mod settings_window;
 
 pub use icon::{APP_ICON_NAME, APP_ICON_PNG, SYMBOLIC_ICON_NAME, SYMBOLIC_ICON_SVG};
 pub use settings::{
@@ -62,38 +63,52 @@ static OPEN_SETTINGS: Mutex<Option<bool>> = Mutex::new(None);
 
 thread_local! {
     /// The Settings window, on the UI thread: created on open, gone when closed.
-    static SETTINGS: RefCell<Option<WindowHandle>> = const { RefCell::new(None) };
+    static SETTINGS: RefCell<settings_window::SettingsWindow<WindowHandle>> =
+        const { RefCell::new(settings_window::SettingsWindow::new()) };
 }
 
 /// Runs on the UI thread when the daemon wakes the host app.
 fn host_poll(_: &mut (), _: f64, _: &mut Tx) -> bool {
     let request = OPEN_SETTINGS.lock().unwrap().take();
     if let Some(first_run) = request {
-        SETTINGS.with(|window| {
-            let mut window = window.borrow_mut();
-            match window.as_ref() {
-                Some(open) => {
-                    settings::show_setup(first_run);
-                    open.open();
-                }
-                None => {
-                    let app = App::new(settings::spec(first_run))
-                        .float_on_open()
-                        .on_focus(settings::Model::window_focus)
-                        .on_close(|_, _| {
-                            SETTINGS.with(|window| window.borrow_mut().take());
-                            settings::settings_visibility(false);
-                        });
-                    *window = Some(rune::open_window(WindowSpec::from_app(
-                        "gram-settings",
-                        app,
-                    )));
-                }
-            }
-            settings::settings_visibility(true);
+        let existing = SETTINGS.with_borrow_mut(|window| {
+            window.request(|generation| create_settings(first_run, generation))
         });
+        if let Some(open) = existing {
+            settings::show_setup(first_run);
+            open.open();
+            #[cfg(target_os = "macos")]
+            settings_window::macos::raise(&open);
+        } else {
+            settings::settings_visibility(true);
+        }
     }
     false
+}
+
+fn create_settings(first_run: bool, generation: u64) -> WindowHandle {
+    let app = App::new(settings::spec(first_run))
+        .init(move || {
+            let mut model = settings::Model::new(first_run);
+            model.window_generation = generation;
+            model
+        })
+        .float_on_open()
+        .on_focus(settings::Model::window_focus)
+        .on_close(|model, _| {
+            if SETTINGS.with_borrow_mut(|window| window.close(model.window_generation)) {
+                settings::settings_visibility(false);
+                #[cfg(target_os = "macos")]
+                settings_window::macos::restore_accessory();
+            }
+        });
+    #[cfg(target_os = "macos")]
+    let app = app.on_ready(move |handle| {
+        if SETTINGS.with_borrow(|window| window.is_current(generation)) {
+            settings_window::macos::raise(handle);
+        }
+    });
+    rune::open_window(WindowSpec::from_app("gram-settings", app))
 }
 
 /// Run only the Settings window, for a visual check: `cargo run -p gram-shell --example settings`.

@@ -217,6 +217,9 @@ The `macos_tray` test drives AppKit directly on the main thread. It checks all t
    - Click **Mute sounds**. Make sure that the orb becomes hollow when Setup checks pass and `~/.config/gram/config.toml` shows `sounds = false`. Click **Unmute sounds** to restore the filled orb.
    - Click **Quiet hints**. Make sure that the checkmark and `[always_on] enabled` change. With a remote Provider selected for Corrections, make sure that the menu item names the Provider.
    - Click **Open Settings**. Make sure that Settings opens or comes to the front. When setup needs attention, close Settings and click **Open Settings (setup needed)**. Make sure that Settings opens on **Help & Troubleshooting**.
+   - Switch to TextEdit. Use **Open Settings** again. Make sure that the same window comes forward and accepts keyboard input. Repeat with Settings minimized and with gram hidden.
+   - While Settings is open, find gram in the Dock and switch back with Cmd+Tab. In **Search settings**, make sure that Fix and Rewrite leave the text alone. Try the displayed Fix shortcut in [Practice](#macos-setup-and-reset-checks).
+   - Close Settings. Make sure that gram leaves the Dock and Cmd+Tab and the menu bar item stays available. Reopen Settings and close it again.
    - Click **Quit gram**. Make sure that the icon, `~/Library/Application Support/gram/run/control.sock`, and any `llama-server` that gram started are gone.
    - Reopen gram in Finder. Make sure that Settings opens and the menu bar shows one gram icon.
 
