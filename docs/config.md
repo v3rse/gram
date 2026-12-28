@@ -2,7 +2,7 @@
 
 In the v0.2.0 tester, `[corrections] engine = "provider"` runs as `local_llm`.
 Fast remains the default. The tester ignores `[rewrite]` keys `provider`, `endpoint` and `model`, even for servers on localhost. It uses `local_model` and `idle_minutes`.
-It still uses `idle_minutes`. Startup and reload leave the file alone.
+Startup and reload leave the file alone.
 Settings edits change only the requested preference. For example, changing Sounds preserves the saved engine, model and endpoint.
 The provider controls and key settings below apply only to development builds with `--no-default-features`.
 Explicit reset still removes settings when requested. The tester leaves the old secrets file and system credentials alone.

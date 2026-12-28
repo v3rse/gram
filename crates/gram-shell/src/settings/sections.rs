@@ -678,7 +678,13 @@ fn rewrite_where(title: &'static str, model: &Model, p: Palette) -> Option<El> {
     });
     let local = (view.provider == RewriteChoice::Local)
         .then(|| rewrite::local_model(model, p, "Local model"));
-    Some(col().child(row).children(notice).children(local))
+    Some(
+        col()
+            .child(row)
+            .children(notice)
+            .children(local)
+            .children(rewrite_error(title, model, p)),
+    )
 }
 
 fn tone(title: &'static str, _: &Model, p: Palette) -> Option<El> {

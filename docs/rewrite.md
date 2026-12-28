@@ -158,6 +158,7 @@ Changing tiers stops the previous server and cancels any unfinished download. Co
 If the selected model is missing, choose **Download model**. gram waits for that model and never uses a different tier as a fallback.
 Settings shows **Ready** for installed tiers and the total size of all models and the shared runtime.
 **Delete all models** stops the server and removes all three catalog files and the shared runtime. It keeps your selection.
+If gram cannot start a download or delete the files, Settings shows the error on the page where you tried the action.
 
 **Mac setup.** The optional offer shows the size of the missing files, about 550 MB for Fast with the runtime.
 Choose **Done** or **Skip** to finish without starting a download. Practice and Fast Correction work independently of Rewrite.

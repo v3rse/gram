@@ -901,10 +901,12 @@ impl Model {
                 self.info.rewrite.download = LocalDownloadState::Idle;
             }
             SettingsChange::DeleteLocalModel => {
-                self.info.rewrite.model_installed = false;
-                self.info.rewrite.model_bytes = 0;
-                self.info.rewrite.ready_models.clear();
-                self.info.rewrite.download = LocalDownloadState::Idle;
+                let view = &mut self.info.rewrite;
+                view.model_installed = false;
+                view.model_bytes = 0;
+                view.ready_models.clear();
+                view.download = LocalDownloadState::Idle;
+                view.offer = None;
             }
             SettingsChange::InstallUpdate(_) => {}
         }
@@ -4249,6 +4251,43 @@ pub(super) mod tests {
         assert!(rt.find("config-error").is_none());
         assert!(rt.find("rewrite-error").is_some());
         assert!(!rt.state.info.rewrite.key_present);
+    }
+
+    #[test]
+    fn rewrite_shows_local_model_action_errors_and_clears_them_on_retry() {
+        let mut info = model(None);
+        let view = &mut info.info.rewrite;
+        view.provider = RewriteChoice::Local;
+        view.ready_models = vec![LocalModelTier::Balanced];
+        view.model_bytes = 1_320_000_000;
+        view.offer = Some(gram_core::DownloadOffer {
+            name: view.local_model.model_name().into(),
+            bytes: 532_517_120,
+        });
+        info.on_change = Some(Arc::new(|change| match change {
+            SettingsChange::DownloadLocalModel(_) => Err("The selected model changed.".into()),
+            SettingsChange::DeleteLocalModel => Err("Could not delete the models.".into()),
+            _ => panic!("unexpected change: {change:?}"),
+        }));
+        let mut rt = runtime(info);
+        click(&mut rt, "nav-rewrite");
+        for (button, message) in [
+            ("download-model", "The selected model changed."),
+            ("delete-model", "Could not delete the models."),
+        ] {
+            click(&mut rt, button);
+            assert!(rt.find("config-error").is_none());
+            assert!(rt.find("rewrite-error").is_some());
+            assert!(page_text(&rt).contains(message));
+            assert!(page_text(&rt).contains("533 MB to download"));
+            assert!(rt.find("model-disk").is_some());
+        }
+
+        rt.update(|model, _| model.on_change = Some(Arc::new(|_| Ok(SettingsSave::Applied))));
+        click(&mut rt, "delete-model");
+        assert!(rt.find("rewrite-error").is_none());
+        assert!(rt.find("model-disk").is_none());
+        assert!(!page_text(&rt).contains("533 MB to download"));
     }
 
     #[test]
