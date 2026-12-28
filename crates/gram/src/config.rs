@@ -15,7 +15,7 @@ use std::{
 use futures::channel::mpsc;
 use gram_core::{
     Chord, Config, CorrectionEngine, DEFAULT_BLOCKLIST, HotkeyOverrides, HotkeyPolicy,
-    HotkeySource, Hotkeys, LocalModelTier, ParentLock, Pause, Trigger, app_ids_match,
+    HotkeySource, Hotkeys, LocalModelTier, ParentLock, Pause, SurfaceTheme, Trigger, app_ids_match,
     is_protectable_word, lock_parent,
 };
 use gram_shell::{RewriteChoice, SettingsChange};
@@ -52,6 +52,7 @@ struct File {
     blocklist_defaults: Option<Vec<String>>,
     dictionary: Option<Vec<String>>,
     general: Option<General>,
+    appearance: Option<Appearance>,
     always_on: Option<AlwaysOn>,
     live_spelling: Option<LiveSpelling>,
     corrections: Option<Corrections>,
@@ -68,6 +69,11 @@ struct HotkeyFields {
 #[derive(Deserialize)]
 struct Corrections {
     engine: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Appearance {
+    theme: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -211,6 +217,11 @@ pub fn parse_snapshot_with(
             .into_iter()
             .map(|word| word.to_lowercase())
             .collect();
+    }
+    if let Some(theme) = file.appearance.and_then(|appearance| appearance.theme) {
+        config.theme = SurfaceTheme::parse(&theme).ok_or_else(|| {
+            ConfigError("appearance.theme must be cobalt, graphite or ember".into())
+        })?;
     }
     if let Some(general) = file.general {
         config.launch_at_login = general.launch_at_login.unwrap_or(config.launch_at_login);
@@ -453,6 +464,9 @@ fn save_locked(path: &Path, change: SettingsChange) -> Result<(), ConfigError> {
     let edited = match change {
         SettingsChange::LaunchAtLogin(on) => {
             set_in(&mut document, "general", "launch_at_login", on.into())?
+        }
+        SettingsChange::Theme(theme) => {
+            set_in(&mut document, "appearance", "theme", theme.id().into())?
         }
         SettingsChange::Sounds(on) => set_in(&mut document, "general", "sounds", on.into())?,
         SettingsChange::UpdateCheck(on) => {
@@ -768,6 +782,9 @@ pub enum Update {
     Restored,
 }
 
+// The watcher returns one event directly to its caller. Keep the config inline
+// instead of allocating a box on each edit to shrink the SnapshotOnly case.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WatchUpdate {
     /// Core settings changed, failed validation, or became valid again.

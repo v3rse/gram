@@ -49,6 +49,9 @@ launch_at_login = true
 sounds = true
 update_check = true   # daily check; a new version installs only when you click Install
 
+[appearance]         # Settings → Theme
+theme = "cobalt"     # "cobalt" (default), "graphite" or "ember"
+
 [corrections]        # Settings → Advanced (Correction engine)
 engine = "local_llm" # Local AI by default, or "provider" for Bring your own AI in development builds
 
@@ -62,6 +65,19 @@ other_apps = false   # Spelling in other apps (Linux, display only)
 ```
 
 Settings → Personal Dictionary adds and removes `dictionary` words. gram stores each word in lowercase.
+
+## Orb and pop-up theme
+
+Open **Settings → Theme** to choose a finish. The preview uses a sample Review card. A saved change also updates any open writing pop-up.
+
+| `[appearance] theme` | Orb and pop-ups |
+| --- | --- |
+| `"cobalt"` | The original blue pixel orb and translucent navy glass. gram uses Cobalt when the key is absent. |
+| `"graphite"` | A titanium orb with moving waves during checks and Rewrite, plus matte charcoal cards. Quiet hints pulse amber once. Errors show a crimson warning. |
+| `"ember"` | A crimson lens and black cards with a red highlight. Errors show an amber exclamation mark inside a broken ring. |
+
+Reduced motion keeps the orb still. High contrast gives pop-ups a solid background, black and white borders and no outer shadow.
+The Settings window still follows the system light or dark mode.
 
 ## Blocklist upgrades
 
@@ -241,13 +257,14 @@ If gram cannot save a change because `config.toml` is not valid, it leaves the f
 
 `gram settings` (and the launcher entry, `data/gram.desktop`) opens the Settings window through the running daemon. If the daemon is stopped, it starts `gram.service`, waits for it, and then opens Settings. Closing the window destroys it.
 
-The sidebar has seven sections:
+The sidebar groups settings by section.
 
 | Section | What it holds |
 | --- | --- |
 | General | Launch at login, sounds and the three shortcuts. |
 | Writing | Choose **Only when asked** (the default) or **Quiet hints** for full checks. Choose a pause of **Short** (500 ms), **Normal** (700 ms, the default) or **Long** (1200 ms) with Quiet hints. Linux also offers [Spelling in other apps](#spelling-in-other-apps-on-linux). |
 | Rewrite | Where Rewrites run, local model selection and downloads, and where you pick a **Tone**. |
+| Theme | [Orb and pop-up theme](#orb-and-pop-up-theme) and a live preview. |
 | Personal Dictionary | The Dictionary words. |
 | Privacy & Apps | What gram never does, and **Pause gram in an app** (the Blocklist). |
 | Help & Troubleshooting | Setup status, **Run setup**, the Mac practice field and optional local Rewrite download, the `gram report` command to copy, updates, version, licences and credits. |
@@ -259,9 +276,9 @@ Onboarding starts its assistance preview from your saved choice. **Only when ask
 
 Settings opens on General. A first run, and on macOS `gram setup` or opening `gram.app`, open Help & Troubleshooting. So does any request while a setup check is failing. Otherwise the Linux app launcher, which runs `gram settings`, opens General. `gram settings` takes no section name.
 
-Type in **Search settings** in the sidebar. Search matches names, descriptions and related words across all seven sections. For example, `hotkey` finds **Shortcuts**. Each result names its section. Choose a result to open the section and go to that setting. Search shows settings that are available with your current choices.
+Type in **Search settings** in the sidebar. Search matches names, descriptions and related words across all sections. For example, `hotkey` finds **Shortcuts**. Each result names its section. Choose a result to open the section and go to that setting. Search shows settings that are available with your current choices.
 
-`Tab` and `Shift+Tab` move between controls. From the search box, press `Down` to focus the first result, then use the arrow keys and `Enter` to choose one. `Enter` in the search box opens the first result. **Clear search** and `Esc` return focus to the section you were in. The seven section tabs share one stop. Use the arrow keys to change sections and `Space` to press a focused control.
+`Tab` and `Shift+Tab` move between controls. From the search box, press `Down` to focus the first result, then use the arrow keys and `Enter` to choose one. `Enter` in the search box opens the first result. **Clear search** and `Esc` return focus to the section you were in. The section tabs share one stop. Use the arrow keys to change sections and `Space` to press a focused control.
 
 Search uses public labels and descriptions. It does not read Dictionary words, app names, or keys. Search text stays in the Settings window and is never added to logs or reports.
 

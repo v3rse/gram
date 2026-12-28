@@ -100,6 +100,10 @@ A newer gram build that has passed the signature check. gram looks for one once 
 
 _Avoid_: silent upgrade, auto-update
 
+## Theme
+
+The appearance of the status orb and writing pop-ups. Settings → Theme offers Cobalt, Graphite and Ember. The system controls light and dark mode for Settings.
+
 ## Tray
 
 gram's icon in the desktop's panel, with a short menu. It shows whether gram is active, muted or needs setup. It shows settings only, never text.

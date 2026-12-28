@@ -1,7 +1,7 @@
 use gram_core::{CardKind, RewriteAction, RewriteCard, Tone, platform::ScreenRect};
 use rune::{El, TextStyle, row, text};
 
-use super::{CardAction, GlassSpec, blue, card_button, glass_surface, muted_ink, primary_ink, rgb};
+use super::{CardAction, Finish, GlassSpec, card_button, glass_surface, rgb};
 
 const INSET: f32 = 12.0;
 const ROW_HEIGHT: f32 = 18.0;
@@ -12,17 +12,17 @@ pub(super) fn view(
     streaming: bool,
     above: bool,
     has_orb: bool,
-    high_contrast: bool,
+    finish: Finish,
     interactive: bool,
 ) -> El {
     let (width, height) = (rect.width as f32, rect.height as f32);
     let content_width = width - 2.0 * INSET;
     if card.kind != CardKind::Preview {
-        return consent_view(rect, card, above, has_orb, high_contrast, interactive);
+        return consent_view(rect, card, above, has_orb, finish, interactive);
     }
     let chip_width = (content_width - 8.0) / 3.0;
-    let light = primary_ink(high_contrast);
-    let muted = muted_ink(high_contrast);
+    let light = finish.ink();
+    let muted = finish.muted();
 
     let tones = row()
         .absolute(INSET, 8.0)
@@ -34,7 +34,7 @@ pub(super) fn view(
                 tone.label(),
                 None,
                 selected,
-                high_contrast,
+                finish,
                 interactive,
                 card.frame,
                 CardAction::Rewrite(RewriteAction::SelectTone(tone)),
@@ -45,7 +45,7 @@ pub(super) fn view(
             .px(0.0)
             .radius(11.0)
             .justify_center();
-            if !selected && !high_contrast {
+            if !selected && !finish.high_contrast {
                 chip.fill(rgb(255, 255, 255, 0.08))
                     .border(1.0, rgb(255, 255, 255, 0.14))
             } else {
@@ -78,7 +78,7 @@ pub(super) fn view(
             above,
             cast_shadow: true,
             orb_glow: has_orb,
-            high_contrast,
+            finish,
         },
     )
     .child(tones)
@@ -94,7 +94,7 @@ pub(super) fn view(
             .color(light)
     }));
     body.children((!footer.is_empty()).then(|| footer_label(&footer, height, content_width, muted)))
-        .child(buttons(card, streaming, height, high_contrast, interactive))
+        .child(buttons(card, streaming, height, finish, interactive))
 }
 
 fn footer_label(label: &str, height: f32, width: f32, ink: rune::Color) -> El {
@@ -112,13 +112,13 @@ fn consent_view(
     card: &RewriteCard,
     above: bool,
     has_orb: bool,
-    high_contrast: bool,
+    finish: Finish,
     interactive: bool,
 ) -> El {
     let (width, height) = (rect.width as f32, rect.height as f32);
     let content_width = width - 2.0 * INSET;
-    let light = primary_ink(high_contrast);
-    let muted = muted_ink(high_contrast);
+    let light = finish.ink();
+    let muted = finish.muted();
     let hint = match card.kind {
         CardKind::Downloading(_) => "Esc cancel",
         _ => crate::platform::CONSENT_DOWNLOAD_HINT,
@@ -136,7 +136,7 @@ fn consent_view(
             above,
             cast_shadow: true,
             orb_glow: has_orb,
-            high_contrast,
+            finish,
         },
     )
     .children(card.text.split('\n').enumerate().map(|(index, line)| {
@@ -150,26 +150,31 @@ fn consent_view(
             .absolute(INSET, height - 42.0)
             .size(content_width, 3.0)
             .radius(1.5)
-            .fill(rgb(255, 255, 255, if high_contrast { 0.35 } else { 0.14 }));
+            .fill(rgb(
+                255,
+                255,
+                255,
+                if finish.high_contrast { 0.35 } else { 0.14 },
+            ));
         track.child(
             rune::el()
                 .size(content_width * fraction.clamp(0.0, 1.0), 3.0)
                 .radius(1.5)
-                .fill(blue()),
+                .fill(finish.action()),
         )
     }));
     body.children(
         card.catches_keys
             .then(|| footer_label(hint, height, content_width, muted)),
     )
-    .child(buttons(card, false, height, high_contrast, interactive))
+    .child(buttons(card, false, height, finish, interactive))
 }
 
 fn buttons(
     card: &RewriteCard,
     streaming: bool,
     height: f32,
-    high_contrast: bool,
+    finish: Finish,
     interactive: bool,
 ) -> El {
     let button = |key, label, action| {
@@ -178,7 +183,7 @@ fn buttons(
             label,
             None,
             action != RewriteAction::Dismiss,
-            high_contrast,
+            finish,
             interactive,
             card.frame,
             CardAction::Rewrite(action),

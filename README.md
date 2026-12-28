@@ -52,7 +52,9 @@ On Linux, turn on **Settings → Writing → Spelling in other apps** to see a s
 
 New Blocklist defaults apply on upgrade. If you remove a built-in entry in **Settings → Privacy & Apps**, gram keeps that choice. [Blocklist upgrades](docs/config.md#blocklist-upgrades)
 
-Use **Search settings** in the sidebar to find a setting across all seven sections. For example, type `hotkey` to find **Shortcuts**. See [Settings keyboard navigation](docs/config.md#the-settings-window).
+Choose **Settings → Theme** to preview the orb and writing pop-ups in [Cobalt, Graphite or Ember](docs/config.md#orb-and-pop-up-theme). Cobalt is the default.
+
+Use **Search settings** in the sidebar to find a setting across all sections. For example, type `hotkey` to find **Shortcuts**. See [Settings keyboard navigation](docs/config.md#the-settings-window).
 
 ## Platform support
 
@@ -63,7 +65,7 @@ Use **Search settings** in the sidebar to find a setting across all seven sectio
 
 On macOS, gram uses [guarded keyboard input](docs/macos-writes.md#write-methods) in recognized Chromium, Electron and Gecko web editors. Gram checks the selected text before typing. After each key it confirms the exact text and caret, even across paragraphs.
 
-The launcher and Settings use the same luminous blue orb as the writing pop-ups. The tray and macOS menu bar icon show a filled Pixel Orb when active, a hollow orb when sounds are muted, and an exclamation point beside the orb when gram needs setup.
+The launcher keeps the blue orb. Settings and writing pop-ups use your chosen theme. The tray and macOS menu bar icon show a filled Pixel Orb when active, a hollow orb when sounds are muted, and an exclamation point beside the orb when gram needs setup.
 If macOS menu bar startup times out, gram keeps running. Restart the daemon to try again.
 
 ## Quick Start
@@ -143,7 +145,7 @@ See [`docs/onboarding.md`](docs/onboarding.md) for full prerequisites (Arch/Omar
 | `gram trigger fix` | Trigger **Apply-and-undo** Corrections on the focused field and wait up to 35 seconds for the final reply |
 | `gram trigger review` | Trigger step-by-step **Review** on the focused field |
 | `gram trigger rewrite` | Trigger **Rewrite** on the current selection |
-| `gram settings` | Open the Settings window and start gram when needed. Its sections are General, Writing, Rewrite, Personal Dictionary, Privacy & Apps, Help & Troubleshooting and Advanced ([details](docs/config.md#the-settings-window)). |
+| `gram settings` | Open the Settings window and start gram when needed. Its sections are General, Writing, Rewrite, Theme, Personal Dictionary, Privacy & Apps, Help & Troubleshooting and Advanced ([details](docs/config.md#the-settings-window)). |
 | `gram mute` | Toggle feedback sounds in `config.toml` |
 | `gram setup [--yes]` | Run Linux setup, or open Settings → Help & Troubleshooting on macOS. Changes that need macOS permission still ask for it. |
 | `gram doctor` | Check setup without making changes. On macOS, check Accessibility and the login item. |
