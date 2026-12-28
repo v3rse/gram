@@ -257,6 +257,7 @@ If gram cannot save a change because `config.toml` is not valid, it leaves the f
 
 `gram settings` (and the launcher entry, `data/gram.desktop`) opens the Settings window through the running daemon. If the daemon is stopped, it starts `gram.service`, waits for it, and then opens Settings. Closing the window destroys it.
 
+On macOS, the Settings sidebar, page titles and onboarding sheets start below the window controls.
 The sidebar groups settings by section.
 
 | Section | What it holds |
