@@ -78,11 +78,7 @@ async fn startup_reload_and_settings_saves_keep_the_saved_connection_dormant() {
         );
         assert_eq!(info.rewrite.provider, RewriteChoice::Local);
         assert_eq!(rewriter.download_offer().unwrap().name, "Qwen3.5-0.8B");
-        rewrite_page::update_download(
-            &mut info.rewrite,
-            &rewriter,
-            rewriter.local_download_snapshot(),
-        );
+        rewrite_page::update_download(&mut info.rewrite, &rewriter);
         assert_eq!(info.rewrite.offer, rewriter.download_offer());
         assert_eq!(info.rewrite.download, gram_shell::LocalDownloadState::Idle);
         rewriter.warm_up().await;
@@ -138,6 +134,27 @@ async fn startup_reload_and_settings_saves_keep_the_saved_connection_dormant() {
                 .as_deref(),
             Some("original")
         );
+    }
+}
+
+#[test]
+fn tester_honors_the_local_tier_and_preserves_a_dormant_provider() {
+    use gram_core::LocalModelTier;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let dormant = "[rewrite]\nprovider = 'openai'\nmodel = ['legacy']\nendpoint = 'unused'\n";
+    fs::write(&path, dormant).unwrap();
+    let local = LocalProvider::installed_under(dir.path().join("data"), None, SystemClock);
+    let rewriter = ConfiguredRewriter::new(Some(path.clone()), Some(local));
+    for tier in LocalModelTier::ALL {
+        config::save(&path, SettingsChange::LocalModel(tier)).unwrap();
+        let fields = config::load_snapshot(&path).unwrap().rewrite;
+        assert_eq!(fields.provider, RewriteChoice::Local);
+        assert!(fields.model.is_empty() && fields.endpoint.is_empty());
+        assert_eq!(fields.local_model, tier);
+        assert_eq!(rewriter.download_offer().unwrap().name, tier.model_name());
+        assert!(fs::read_to_string(&path).unwrap().contains(dormant));
+        assert!(!dir.path().join("data").exists());
     }
 }
 

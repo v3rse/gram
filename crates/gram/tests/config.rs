@@ -1130,3 +1130,38 @@ fn spelling_in_other_apps_is_a_separate_opt_in() {
     config::save(&path, SettingsChange::LiveSpellingOtherApps(false)).unwrap();
     assert_eq!(config::load(&path).unwrap(), before);
 }
+
+#[test]
+fn local_model_accepts_only_catalog_ids() {
+    for invalid in ["'custom.gguf'", "'Fast'", "42"] {
+        assert!(config::parse_snapshot(&format!("[rewrite]\nlocal_model = {invalid}\n")).is_err());
+    }
+}
+
+#[test]
+fn local_model_defaults_to_fast_and_round_trips_independently_of_the_provider() {
+    use gram_core::LocalModelTier;
+    let path = dir("local-model").join("config.toml");
+    let original = "[rewrite]\nmodel = 'custom' # keep\nidle_minutes = 2\n";
+    fs::write(&path, original).unwrap();
+    assert_eq!(
+        config::load_snapshot(&path).unwrap().rewrite.local_model,
+        LocalModelTier::Fast
+    );
+    for (id, tier) in [
+        ("balanced", LocalModelTier::Balanced),
+        ("accurate", LocalModelTier::Accurate),
+        ("fast", LocalModelTier::Fast),
+    ] {
+        config::save(&path, SettingsChange::LocalModel(tier)).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains(original));
+        assert!(text.contains(&format!("local_model = \"{id}\"")));
+        let snapshot = config::load_snapshot(&path).unwrap();
+        assert_eq!(snapshot.rewrite.local_model, tier);
+        assert_eq!(
+            snapshot.core.correction_engine,
+            gram_core::CorrectionEngine::Fast
+        );
+    }
+}

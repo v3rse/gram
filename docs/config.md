@@ -1,8 +1,8 @@
 # config.toml
 
 In the v0.2.0 tester, `[corrections] engine = "provider"` runs as `local_llm`.
-Fast remains the default. The tester ignores `[rewrite]` provider, endpoint and model values, even for servers on localhost.
-It still uses `idle_minutes`. Startup and reload leave the file alone.
+Fast remains the default. The tester ignores `[rewrite]` keys `provider`, `endpoint` and `model`, even for servers on localhost. It uses `local_model` and `idle_minutes`.
+Startup and reload leave the file alone.
 Settings edits change only the requested preference. For example, changing Sounds preserves the saved engine, model and endpoint.
 The provider controls and key settings below apply only to development builds with `--no-default-features`.
 Explicit reset still removes settings when requested. The tester leaves the old secrets file and system credentials alone.
@@ -50,7 +50,7 @@ sounds = true
 update_check = true   # daily check; a new version installs only when you click Install
 
 [corrections]        # Settings → Advanced (Correction engine)
-engine = "fast"      # "fast" (built-in offline tagger + spelling), "local_llm" (Qwen3.5-0.8B), or "provider" (the Rewrite provider below)
+engine = "fast"      # "fast" (built-in offline tagger + spelling), "local_llm" (selected local model), or "provider" (the Rewrite provider below)
 
 [always_on]          # Settings → Writing (How much help, Pause before checking)
 enabled = false
@@ -88,6 +88,7 @@ On Linux, developer builds with the `hex-spike` Cargo feature also accept `[corr
 provider = "local"   # the default; "openai", "google", "openrouter", "ollama", "llama_cpp", "anthropic" or "opencode"
 endpoint = ""        # empty (the default) uses the Provider's default endpoint; "local" and "opencode" ignore it
 model = ""           # empty by default; set the model name your Provider accepts; "local" ignores it
+local_model = "fast" # "fast", "balanced" or "accurate"
 idle_minutes = 15    # local model only: unload it after this long unused; 0 never unloads
 ```
 
@@ -97,6 +98,11 @@ fix = "Super+."
 review = "Super+Shift+."
 rewrite = "Super+Alt+."
 ```
+
+`local_model` selects the [local model tier](rewrite.md#local-provider) for both local Rewrite and Local LLM Corrections.
+If you omit it, gram uses Fast (Qwen3.5-0.8B). Balanced uses Qwen3.5-2B and Accurate uses Qwen3.5-4B.
+This setting accepts only the three lowercase names. It cannot specify a file, URL or external Provider.
+Choosing a tier leaves `[corrections] engine` unchanged. The default Correction engine still uses Proofbird and Harper.
 
 `idle_minutes` applies to the local model that gram runs on your machine. It covers both the local Rewrite Provider (`provider = "local"`) and the Local LLM Correction engine (`[corrections] engine = "local_llm"`), whichever Rewrite Provider is chosen. It does not unload a model on another server, such as a remote API or an Ollama or llama.cpp server you run yourself.
 
@@ -236,7 +242,7 @@ The sidebar has seven sections:
 | --- | --- |
 | General | Launch at login, sounds and the three shortcuts. |
 | Writing | Choose **Only when asked** (the default) or **Quiet hints** for full checks. Choose a pause of **Short** (500 ms), **Normal** (700 ms, the default) or **Long** (1200 ms) with Quiet hints. Linux also offers [Spelling in other apps](#spelling-in-other-apps-on-linux). |
-| Rewrite | Where Rewrites run, and where you pick a **Tone**. |
+| Rewrite | Where Rewrites run, local model selection and downloads, and where you pick a **Tone**. |
 | Personal Dictionary | The Dictionary words. |
 | Privacy & Apps | What gram never does, and **Pause gram in an app** (the Blocklist). |
 | Help & Troubleshooting | Setup status, **Run setup**, the Mac practice field and optional local Rewrite download, the `gram report` command to copy, updates, version, licences and credits. |

@@ -91,7 +91,6 @@ async fn rewrite_with_bundled_supervisor() {
     let socket_parent = tempfile::tempdir_in("/tmp").expect("short path for the Unix socket");
     let launcher = ProcessLauncher::new(
         assets.server_binary(),
-        assets.model_path().into(),
         Some(socket_parent.path().to_owned()),
         6,
     )

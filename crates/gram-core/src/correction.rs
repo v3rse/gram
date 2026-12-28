@@ -38,7 +38,7 @@ pub enum CorrectionEngine {
     /// Built-in Proofbird 60M tagger + Harper spelling (offline, fast).
     #[default]
     Fast,
-    /// Local Qwen3.5-0.8B via gram's `llama-server`, diff-guarded (offline, higher accuracy).
+    /// Selected local Qwen3.5 model via gram's `llama-server`, diff-guarded (offline, higher accuracy).
     LocalLlm,
     /// Uses the Provider chosen in Settings → Advanced, diff-guarded.
     Provider,

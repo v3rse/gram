@@ -150,6 +150,12 @@ const LLM_CORRECTION_INPUT_LIMIT: usize = 4_000;
 /// The engine, and for the Rewrite provider tier the Provider, model and endpoint.
 fn correction_source(config: &config::ValidatedConfig) -> String {
     let engine = config.core.correction_engine;
+    if engine == CorrectionEngine::LocalLlm
+        || (engine == CorrectionEngine::Provider
+            && config.rewrite.provider == gram_shell::RewriteChoice::Local)
+    {
+        return format!("{engine:?} {:?}", config.rewrite.local_model);
+    }
     #[cfg(not(feature = "local-only"))]
     if engine == CorrectionEngine::Provider {
         let rewrite = &config.rewrite;
@@ -324,6 +330,10 @@ impl RoutedCorrector {
             });
             let mut passage = Passage::new(text, dictionary.clone());
             while let Some(request) = passage.next_request() {
+                if self.config.get().rewrite.local_model != config.rewrite.local_model {
+                    yield Err(CorrectionError::Unavailable);
+                    return;
+                }
                 let known = answers.get(&request.input);
                 let fresh = known.is_none();
                 let output = match known {
@@ -944,7 +954,7 @@ mod by_sentence {
     }
 
     impl Launch for Model {
-        fn launch(&self) -> BoxFuture<'_, io::Result<Box<dyn Running>>> {
+        fn launch(&self, _path: std::path::PathBuf) -> BoxFuture<'_, io::Result<Box<dyn Running>>> {
             let model = self.clone();
             async move {
                 let folder = tempfile::tempdir()?;
@@ -1022,6 +1032,24 @@ mod by_sentence {
             }
             out
         }
+    }
+
+    #[tokio::test]
+    async fn tier_changes_invalidate_prepared_and_cached_local_corrections() {
+        let rig = rig(fix);
+        let text = "We was late.";
+        assert_eq!(rig.fixed(text).await, "We were late.");
+        let request = rig.routed.prepare(text.into(), Flow::Fix);
+        let mut next = rig.config.get();
+        next.rewrite.local_model = gram_core::LocalModelTier::Accurate;
+        rig.config.set(next);
+        assert_ne!(rig.routed.source(), request.source);
+        assert_eq!(
+            request.parts.collect::<Vec<_>>().await,
+            [Err(CorrectionError::Unavailable)]
+        );
+        assert_eq!(rig.check(text).await, [Err(CorrectionError::Unavailable)]);
+        assert_eq!(rig.model.take(), [text]);
     }
 
     #[tokio::test]

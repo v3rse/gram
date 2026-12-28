@@ -22,8 +22,9 @@ use std::{
 };
 
 use gram_core::{
-    Chord, Config, CorrectionEngine, HotkeyOverrides, HotkeyPolicy, Hotkeys, OnboardingFlow,
-    OnboardingStep, Pause, PracticePhase, SetupView, SurfaceError, TextFix, Trigger,
+    Chord, Config, CorrectionEngine, HotkeyOverrides, HotkeyPolicy, Hotkeys, LocalModelTier,
+    OnboardingFlow, OnboardingStep, Pause, PracticePhase, SetupView, SurfaceError, TextFix,
+    Trigger,
 };
 pub(crate) use sections::Page;
 
@@ -149,21 +150,13 @@ pub enum LocalDownloadState {
     Failed(String),
 }
 
-impl LocalDownloadState {
-    pub(crate) fn percent(&self) -> u64 {
-        match *self {
-            Self::Downloading { done, total } if total > 0 => (done * 100 / total).min(100),
-            _ => 0,
-        }
-    }
-}
-
 /// What the Rewrite page shows. The key itself is never here.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RewriteView {
     pub provider: RewriteChoice,
     pub endpoint: String,
     pub model: String,
+    pub local_model: LocalModelTier,
     pub idle_minutes: u64,
     pub key_read_only: bool,
     pub key_present: bool,
@@ -173,7 +166,9 @@ pub struct RewriteView {
     /// Set when the keyring has no password.
     pub key_note: String,
     pub model_installed: bool,
+    /// All downloaded tiers and the shared runtime, counted once.
     pub model_bytes: u64,
+    pub ready_models: Vec<LocalModelTier>,
     /// Missing files for the selected local Rewrite provider, from the installer.
     pub offer: Option<gram_core::DownloadOffer>,
     pub download: LocalDownloadState,
@@ -185,6 +180,7 @@ impl Default for RewriteView {
             provider: RewriteChoice::Local,
             endpoint: String::new(),
             model: String::new(),
+            local_model: LocalModelTier::default(),
             idle_minutes: 15,
             key_read_only: false,
             key_present: false,
@@ -193,6 +189,7 @@ impl Default for RewriteView {
             key_note: String::new(),
             model_installed: false,
             model_bytes: 0,
+            ready_models: Vec::new(),
             offer: None,
             download: LocalDownloadState::Idle,
         }
@@ -361,6 +358,7 @@ pub enum SettingsChange {
     RewriteEndpoint(String),
     /// Empty means the provider's own default model, where it has one.
     RewriteModel(String),
+    LocalModel(LocalModelTier),
     /// Minutes before the local model unloads. Zero keeps it loaded.
     IdleMinutes(u64),
     /// A key the user typed for `provider`. The daemon stores it outside config.toml.
@@ -369,7 +367,7 @@ pub enum SettingsChange {
     /// Store an API key in the `0600` file fallback after the user explicitly confirmed
     /// saving without a system keyring. Debug prints `<redacted>` in place of the key.
     StoreApiKeyInFile(RewriteChoice, String),
-    DownloadLocalModel,
+    DownloadLocalModel(LocalModelTier),
     CancelLocalModelDownload,
     DeleteLocalModel,
     /// Install the verified update Settings showed. This is not written to config.toml.
@@ -382,7 +380,7 @@ impl SettingsChange {
             self,
             Self::StoreApiKey(_, _)
                 | Self::StoreApiKeyInFile(_, _)
-                | Self::DownloadLocalModel
+                | Self::DownloadLocalModel(_)
                 | Self::CancelLocalModelDownload
                 | Self::DeleteLocalModel
                 | Self::InstallUpdate(_)
@@ -436,6 +434,7 @@ impl fmt::Debug for SettingsChange {
             Self::RewriteModel(model) => {
                 formatter.debug_tuple("RewriteModel").field(model).finish()
             }
+            Self::LocalModel(tier) => formatter.debug_tuple("LocalModel").field(tier).finish(),
             Self::IdleMinutes(minutes) => {
                 formatter.debug_tuple("IdleMinutes").field(minutes).finish()
             }
@@ -445,7 +444,10 @@ impl fmt::Debug for SettingsChange {
             Self::StoreApiKeyInFile(provider, _key) => {
                 write!(formatter, "StoreApiKeyInFile({provider:?}, <redacted>)")
             }
-            Self::DownloadLocalModel => formatter.write_str("DownloadLocalModel"),
+            Self::DownloadLocalModel(tier) => formatter
+                .debug_tuple("DownloadLocalModel")
+                .field(tier)
+                .finish(),
             Self::CancelLocalModelDownload => formatter.write_str("CancelLocalModelDownload"),
             Self::DeleteLocalModel => formatter.write_str("DeleteLocalModel"),
             Self::InstallUpdate(update) => write!(formatter, "InstallUpdate({update:?})"),
@@ -875,11 +877,20 @@ impl Model {
             SettingsChange::RewriteModel(model) => {
                 self.info.rewrite.model = model.trim().to_owned();
             }
+            SettingsChange::LocalModel(tier) => {
+                let view = &mut self.info.rewrite;
+                if view.local_model != tier {
+                    view.local_model = tier;
+                    view.model_installed = view.ready_models.contains(&tier);
+                    view.download = LocalDownloadState::Idle;
+                    view.offer = None;
+                }
+            }
             SettingsChange::IdleMinutes(minutes) => self.info.rewrite.idle_minutes = minutes,
             SettingsChange::StoreApiKey(_, _) | SettingsChange::StoreApiKeyInFile(_, _) => {
                 self.info.rewrite.key_present = true;
             }
-            SettingsChange::DownloadLocalModel => {
+            SettingsChange::DownloadLocalModel(_) => {
                 if !matches!(
                     self.info.rewrite.download,
                     LocalDownloadState::Downloading { .. }
@@ -892,9 +903,12 @@ impl Model {
                 self.info.rewrite.download = LocalDownloadState::Idle;
             }
             SettingsChange::DeleteLocalModel => {
-                self.info.rewrite.model_installed = false;
-                self.info.rewrite.model_bytes = 0;
-                self.info.rewrite.download = LocalDownloadState::Idle;
+                let view = &mut self.info.rewrite;
+                view.model_installed = false;
+                view.model_bytes = 0;
+                view.ready_models.clear();
+                view.download = LocalDownloadState::Idle;
+                view.offer = None;
             }
             SettingsChange::InstallUpdate(_) => {}
         }
@@ -1355,7 +1369,9 @@ impl Model {
 
     pub(crate) fn download_local_model(&mut self) {
         self.list_error = None;
-        self.change(SettingsChange::DownloadLocalModel);
+        self.change(SettingsChange::DownloadLocalModel(
+            self.info.rewrite.local_model,
+        ));
     }
 
     pub(crate) fn cancel_local_model_download(&mut self) {
@@ -1836,13 +1852,14 @@ fn content(model: &Model, p: Palette, reduced_motion: bool) -> El {
     )
 }
 
-pub(crate) fn format_download_progress(done: u64, total: u64) -> String {
+pub(crate) fn format_download_progress(tier: LocalModelTier, done: u64, total: u64) -> String {
+    let name = tier.model_name();
     if total == 0 {
-        return "Starting Qwen3.5-0.8B download…".to_owned();
+        return format!("Starting {name} download…");
     }
     let percent = (done * 100 / total).min(100);
     format!(
-        "Downloading Qwen3.5-0.8B… {percent}% ({:.0} / {:.0} MB)",
+        "Downloading {name}… {percent}% ({:.0} / {:.0} MB)",
         done as f64 / 1_000_000.0,
         total as f64 / 1_000_000.0
     )
@@ -1867,57 +1884,6 @@ pub(crate) fn download_progress_bar(p: Palette, done: u64, total: u64) -> El {
                 .fill(p.accent)
                 .a11y_hidden(),
         )
-}
-
-fn local_download_banner(p: Palette, download: &LocalDownloadState) -> El {
-    match download {
-        LocalDownloadState::Downloading { done, total } => row()
-            .key("correction-engine-note")
-            .pb(10.0)
-            .gap(12.0)
-            .items_center()
-            .child(download_progress_bar(p, *done, *total))
-            .child(button(
-                p,
-                "general-cancel-download".into(),
-                "Cancel",
-                |model: &mut Model, _: &mut Tx| model.cancel_local_model_download(),
-            )),
-        LocalDownloadState::Failed(_) => row()
-            .key("correction-engine-note")
-            .pb(10.0)
-            .gap(12.0)
-            .items_center()
-            .child(
-                text("Download did not finish. Try again to install Qwen3.5-0.8B (~570 MB).")
-                    .font(DESCRIPTION)
-                    .color(p.danger)
-                    .wrap(),
-            )
-            .child(primary_button(
-                p,
-                "general-download-model".into(),
-                "Retry download",
-                |model: &mut Model, _: &mut Tx| model.download_local_model(),
-            )),
-        LocalDownloadState::Idle => row()
-            .key("correction-engine-note")
-            .pb(10.0)
-            .gap(12.0)
-            .items_center()
-            .child(
-                text("Download Qwen3.5-0.8B (~570 MB) to run local LLM corrections offline.")
-                    .font(DESCRIPTION)
-                    .color(p.muted)
-                    .wrap(),
-            )
-            .child(primary_button(
-                p,
-                "general-download-model".into(),
-                "Download model",
-                |model: &mut Model, _: &mut Tx| model.download_local_model(),
-            )),
-    }
 }
 
 fn toggle_row(
@@ -2797,6 +2763,70 @@ pub(super) mod tests {
             rt.frame(0.0);
             assert!(rt.find("settings-search-empty").is_some(), "{query}");
         }
+    }
+
+    #[test]
+    fn both_local_model_pickers_share_selection_download_and_disk_status() {
+        let mut info = model(None);
+        info.page = Page::Advanced;
+        info.info.rewrite.model_installed = true;
+        info.info.rewrite.ready_models = vec![LocalModelTier::Fast, LocalModelTier::Balanced];
+        info.info.rewrite.model_bytes = 1_900_000_000;
+        let (info, saved) = recording(info);
+        let mut rt = runtime(info);
+        let labels = page_text(&rt);
+        for line in [
+            "Fast · Qwen3.5-0.8B · ~530 MB · Ready",
+            "Balanced · Qwen3.5-2B · ~1.3 GB · Ready",
+            "Accurate · Qwen3.5-4B · ~2.7 GB",
+            "Models and runtime · 1900.0 MB on disk",
+        ] {
+            assert!(labels.contains(line), "missing {line}");
+        }
+        click(&mut rt, "local-model-accurate");
+        assert_eq!(
+            rt.state.info.config.correction_engine,
+            CorrectionEngine::Fast
+        );
+        assert!(page_text(&rt).contains("Not downloaded"));
+        assert!(rt.find("delete-model").is_some());
+        click(&mut rt, "download-model");
+        assert!(page_text(&rt).contains("Starting Qwen3.5-4B download"));
+        click(&mut rt, "nav-rewrite");
+        click(&mut rt, "cancel-download");
+        click(&mut rt, "local-model-balanced");
+        assert!(rt.find("download-model").is_none());
+        assert_eq!(rt.state.info.rewrite.local_model, LocalModelTier::Balanced);
+        assert!(rt.state.info.rewrite.model_installed);
+        click(&mut rt, "delete-model");
+        assert!(rt.state.info.rewrite.ready_models.is_empty());
+        assert!(rt.find("model-disk").is_none());
+        assert!(rt.find("download-model").is_some());
+        assert_eq!(
+            *saved.lock().unwrap(),
+            [
+                SettingsChange::LocalModel(LocalModelTier::Accurate),
+                SettingsChange::DownloadLocalModel(LocalModelTier::Accurate),
+                SettingsChange::CancelLocalModelDownload,
+                SettingsChange::LocalModel(LocalModelTier::Balanced),
+                SettingsChange::DeleteLocalModel,
+            ]
+        );
+    }
+
+    #[test]
+    fn switching_while_downloading_waits_for_the_published_selection() {
+        let mut info = model(None);
+        info.page = Page::Advanced;
+        info.info.rewrite.download = LocalDownloadState::Downloading { done: 1, total: 10 };
+        info.on_change = Some(Arc::new(|change| {
+            assert_eq!(change, SettingsChange::LocalModel(LocalModelTier::Balanced));
+            Ok(SettingsSave::AwaitingReload)
+        }));
+        let mut rt = runtime(info);
+        click(&mut rt, "local-model-balanced");
+        assert_eq!(rt.state.info.rewrite.local_model, LocalModelTier::Fast);
+        assert!(page_text(&rt).contains("Downloading Qwen3.5-0.8B"));
     }
 
     #[test]
@@ -4227,6 +4257,43 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn rewrite_shows_local_model_action_errors_and_clears_them_on_retry() {
+        let mut info = model(None);
+        let view = &mut info.info.rewrite;
+        view.provider = RewriteChoice::Local;
+        view.ready_models = vec![LocalModelTier::Balanced];
+        view.model_bytes = 1_320_000_000;
+        view.offer = Some(gram_core::DownloadOffer {
+            name: view.local_model.model_name().into(),
+            bytes: 532_517_120,
+        });
+        info.on_change = Some(Arc::new(|change| match change {
+            SettingsChange::DownloadLocalModel(_) => Err("The selected model changed.".into()),
+            SettingsChange::DeleteLocalModel => Err("Could not delete the models.".into()),
+            _ => panic!("unexpected change: {change:?}"),
+        }));
+        let mut rt = runtime(info);
+        click(&mut rt, "nav-rewrite");
+        for (button, message) in [
+            ("download-model", "The selected model changed."),
+            ("delete-model", "Could not delete the models."),
+        ] {
+            click(&mut rt, button);
+            assert!(rt.find("config-error").is_none());
+            assert!(rt.find("rewrite-error").is_some());
+            assert!(page_text(&rt).contains(message));
+            assert!(page_text(&rt).contains("533 MB to download"));
+            assert!(rt.find("model-disk").is_some());
+        }
+
+        rt.update(|model, _| model.on_change = Some(Arc::new(|_| Ok(SettingsSave::Applied))));
+        click(&mut rt, "delete-model");
+        assert!(rt.find("rewrite-error").is_none());
+        assert!(rt.find("model-disk").is_none());
+        assert!(!page_text(&rt).contains("533 MB to download"));
+    }
+
+    #[test]
     fn delete_local_model_and_install_update_errors_use_page_error_not_config_error() {
         let mut model = model(None);
         model.info.rewrite.provider = RewriteChoice::Local;
@@ -4378,11 +4445,11 @@ pub(super) mod tests {
         );
         let text = page_text(&rt);
         assert!(text.contains("not downloaded yet"));
-        assert!(rt.find("general-download-model").is_some());
+        assert!(rt.find("download-model").is_some());
 
-        click(&mut rt, "general-download-model");
+        click(&mut rt, "download-model");
         assert!(rt.find("download-progress-bar").is_some());
-        assert!(rt.find("general-cancel-download").is_some());
+        assert!(rt.find("cancel-download").is_some());
 
         rt.update(|model, _| {
             model.info.rewrite.download = LocalDownloadState::Downloading {
@@ -4393,8 +4460,8 @@ pub(super) mod tests {
         rt.frame(1.0 / 60.0);
         assert!(page_text(&rt).contains("50%"));
 
-        click(&mut rt, "general-cancel-download");
-        assert!(rt.find("general-download-model").is_some());
+        click(&mut rt, "cancel-download");
+        assert!(rt.find("download-model").is_some());
 
         rt.update(|model, _| {
             model.info.rewrite.model_installed = true;
@@ -4419,7 +4486,7 @@ pub(super) mod tests {
             saved.lock().unwrap().as_slice(),
             &[
                 SettingsChange::CorrectionEngine(CorrectionEngine::LocalLlm),
-                SettingsChange::DownloadLocalModel,
+                SettingsChange::DownloadLocalModel(LocalModelTier::Fast),
                 SettingsChange::CancelLocalModelDownload,
                 SettingsChange::CorrectionEngine(CorrectionEngine::Provider),
             ]
@@ -4506,7 +4573,7 @@ pub(super) mod tests {
         assert_eq!(
             saved.lock().unwrap().as_slice(),
             &[
-                SettingsChange::DownloadLocalModel,
+                SettingsChange::DownloadLocalModel(LocalModelTier::Fast),
                 SettingsChange::CancelLocalModelDownload,
             ]
         );
@@ -4830,9 +4897,9 @@ pub(super) mod tests {
         assert_eq!(
             saved.lock().unwrap().as_slice(),
             [
-                SettingsChange::DownloadLocalModel,
+                SettingsChange::DownloadLocalModel(LocalModelTier::Fast),
                 SettingsChange::CancelLocalModelDownload,
-                SettingsChange::DownloadLocalModel,
+                SettingsChange::DownloadLocalModel(LocalModelTier::Fast),
             ]
         );
     }

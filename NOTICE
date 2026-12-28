@@ -35,11 +35,12 @@ ONNX Runtime is distributed under the MIT License
 (https://github.com/microsoft/onnxruntime). Include the runtime wheel's
 onnxruntime/LICENSE and onnxruntime/ThirdPartyNotices.txt in release notices.
 
-Qwen3.5-0.8B (local Rewrite model, downloaded on the user's request)
+Qwen3.5-0.8B, Qwen3.5-2B and Qwen3.5-4B (optional local models)
 Copyright (c) Alibaba Cloud / Qwen team. Apache License 2.0
-(https://huggingface.co/Qwen/Qwen3.5-0.8B). gram downloads the Q4_K_M GGUF repack from
-https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF at the pinned revision, only after the user
-agrees on the Rewrite card.
+gram downloads only the requested Q4_K_M GGUF repack at its pinned revision.
+https://huggingface.co/Qwen/Qwen3.5-0.8B and https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF
+https://huggingface.co/Qwen/Qwen3.5-2B and https://huggingface.co/unsloth/Qwen3.5-2B-GGUF
+https://huggingface.co/Qwen/Qwen3.5-4B and https://huggingface.co/unsloth/Qwen3.5-4B-GGUF
 
 llama.cpp b12867 (`llama-server`, downloaded with the local Rewrite model)
 Copyright (c) 2023-2026 The ggml authors. MIT License

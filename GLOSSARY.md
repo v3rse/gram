@@ -90,6 +90,10 @@ Where the model that does a job runs: on the user's machine (local), or at a ser
 
 _Avoid_: backend, engine (when the provider is meant)
 
+## Local model tier
+
+The Qwen3.5 model that gram runs on this computer for local Rewrite and Local LLM Corrections. Fast (0.8B) is the default. Balanced (2B) and Accurate (4B) trade speed and memory for accuracy. The separate Fast Correction engine uses Proofbird and Harper without a local model download.
+
 ## Update
 
 A newer gram build that has passed the signature check. gram looks for one once a day when the check is on, and installs it only when you click. The previous version stays on disk.

@@ -1,4 +1,4 @@
-//! The local Provider's files: the Qwen3.5-0.8B model and the pinned `llama-server` runtime.
+//! The local Provider's files: the Qwen3.5 catalog and the pinned `llama-server` runtime.
 //!
 //! Both are fetched only after the user agrees on the consent card. Each file is staged in a
 //! temporary file beside its final place, checked against its pinned size and SHA-256, and only
@@ -11,24 +11,70 @@ use std::{
     io::{self, Read, Write},
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
+    sync::Arc,
     time::Duration,
 };
 
 use futures::{StreamExt, stream};
-use gram_core::{DownloadError, DownloadOffer, DownloadProgress, DownloadStream};
+use gram_core::{DownloadError, DownloadOffer, DownloadProgress, DownloadStream, LocalModelTier};
 use reqwest::{Client, Response, Url, redirect};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tempfile::{NamedTempFile, TempDir};
 
+use super::download::Transfer;
 use crate::provider::secure_transport;
 
-/// The model's name on the consent card.
-pub const MODEL_NAME: &str = "Qwen3.5-0.8B";
-const MODEL_FILE: &str = "Qwen3.5-0.8B-Q4_K_M.gguf";
-const MODEL_REVISION: &str = "6ab461498e2023f6e3c1baea90a8f0fe38ab64d0";
-const MODEL_SIZE: u64 = 532_517_120;
-const MODEL_SHA256: &str = "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517";
+#[derive(Clone, Debug)]
+struct ModelFile {
+    tier: LocalModelTier,
+    path: PathBuf,
+    asset: Asset,
+}
+
+impl ModelFile {
+    fn pinned(data: &Path, tier: LocalModelTier) -> Self {
+        let (revision, size, sha256) = match tier {
+            LocalModelTier::Fast => (
+                "6ab461498e2023f6e3c1baea90a8f0fe38ab64d0",
+                532_517_120,
+                "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
+            ),
+            LocalModelTier::Balanced => (
+                "f6d5376be1edb4d416d56da11e5397a961aca8ae",
+                1_280_835_840,
+                "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
+            ),
+            LocalModelTier::Accurate => (
+                "e87f176479d0855a907a41277aca2f8ee7a09523",
+                2_740_937_888,
+                "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
+            ),
+        };
+        let name = tier.model_name();
+        let file = format!("{name}-Q4_K_M.gguf");
+        Self {
+            tier,
+            path: data
+                .join("rewrite/models")
+                .join(&revision[..12])
+                .join(&file),
+            asset: Asset {
+                url: format!(
+                    "https://huggingface.co/unsloth/{name}-GGUF/resolve/{revision}/{file}"
+                ),
+                size,
+                sha256: sha256.into(),
+            },
+        }
+    }
+
+    fn present(&self) -> bool {
+        fs::symlink_metadata(&self.path)
+            .is_ok_and(|file| file.is_file() && file.len() == self.asset.size)
+    }
+}
+
 const SERVER_FILE: &str = "llama-server";
 const MANIFEST_FILE: &str = ".gram-runtime.json";
 /// Report progress after this many bytes. The consent card redraws once per percent.
@@ -91,9 +137,9 @@ pub struct Asset {
 
 #[derive(Clone, Debug)]
 pub struct LocalAssets {
-    model_path: PathBuf,
+    models: Arc<[ModelFile]>,
+    selected: usize,
     runtime_dir: PathBuf,
-    model: Asset,
     /// A `.tar.gz` whose single top folder holds `llama-server` and its libraries.
     /// `None` when the current target has no pinned runtime yet (fails closed).
     runtime: Option<Asset>,
@@ -101,20 +147,37 @@ pub struct LocalAssets {
 }
 
 impl LocalAssets {
-    fn pinned_model_path(data: &Path) -> PathBuf {
-        data.join("rewrite/models")
-            .join(&MODEL_REVISION[..12])
-            .join(MODEL_FILE)
+    fn catalog(data: &Path) -> Arc<[ModelFile]> {
+        LocalModelTier::ALL
+            .map(|tier| ModelFile::pinned(data, tier))
+            .into()
     }
 
-    fn pinned_model_asset() -> Asset {
-        Asset {
-            url: format!(
-                "https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/{MODEL_REVISION}/{MODEL_FILE}"
-            ),
-            size: MODEL_SIZE,
-            sha256: MODEL_SHA256.into(),
+    fn model(&self) -> &ModelFile {
+        &self.models[self.selected]
+    }
+
+    pub fn tier(&self) -> LocalModelTier {
+        self.model().tier
+    }
+
+    pub(super) fn select(&mut self, tier: LocalModelTier) -> bool {
+        let Some(index) = self.models.iter().position(|file| file.tier == tier) else {
+            return false;
+        };
+        self.selected = index;
+        true
+    }
+
+    pub fn ready_models(&self) -> Vec<LocalModelTier> {
+        if !self.runtime_present() {
+            return Vec::new();
         }
+        self.models
+            .iter()
+            .filter(|file| file.present())
+            .map(|file| file.tier)
+            .collect()
     }
 
     /// Resolve the pinned files for `target` under `data`, failing closed when unpinned.
@@ -127,16 +190,17 @@ impl LocalAssets {
                 ));
             }
         };
-        Ok(Self::new(
-            Self::pinned_model_path(data),
-            data.join("rewrite/runtime").join(runtime_pin.dir_name),
-            Self::pinned_model_asset(),
-            Asset {
+        Ok(Self {
+            models: Self::catalog(data),
+            selected: 0,
+            runtime_dir: data.join("rewrite/runtime").join(runtime_pin.dir_name),
+            runtime: Some(Asset {
                 url: runtime_pin.url.into(),
                 size: runtime_pin.size,
                 sha256: runtime_pin.sha256.into(),
-            },
-        ))
+            }),
+            pin_error: None,
+        })
     }
 
     /// Resolve the pinned files for the current build target under `data`, failing closed when
@@ -150,9 +214,9 @@ impl LocalAssets {
     /// whose [`Self::pin_error`] explains why and that never offers or downloads unpinned files.
     pub fn pinned(data: &Path) -> Self {
         Self::try_pinned(data).unwrap_or_else(|error| Self {
-            model_path: Self::pinned_model_path(data),
+            models: Self::catalog(data),
+            selected: 0,
             runtime_dir: data.join("rewrite/runtime/unpinned"),
-            model: Self::pinned_model_asset(),
             runtime: None,
             pin_error: Some(error),
         })
@@ -161,12 +225,24 @@ impl LocalAssets {
     /// Files at other places, for tests.
     pub fn new(model_path: PathBuf, runtime_dir: PathBuf, model: Asset, runtime: Asset) -> Self {
         Self {
-            model_path,
+            models: Arc::new([ModelFile {
+                tier: LocalModelTier::Fast,
+                path: model_path,
+                asset: model,
+            }]),
+            selected: 0,
             runtime_dir,
-            model,
             runtime: Some(runtime),
             pin_error: None,
         }
+    }
+
+    /// Add a tier to a fixture with its own local server and small test files.
+    pub fn with_model(mut self, tier: LocalModelTier, path: PathBuf, asset: Asset) -> Self {
+        let mut files = self.models.to_vec();
+        files.push(ModelFile { tier, path, asset });
+        self.models = files.into();
+        self
     }
 
     /// Non-empty when this target has no pinned local runtime yet.
@@ -175,16 +251,11 @@ impl LocalAssets {
     }
 
     pub fn model_path(&self) -> &Path {
-        &self.model_path
+        &self.model().path
     }
 
     pub fn server_binary(&self) -> PathBuf {
         self.runtime_dir.join(SERVER_FILE)
-    }
-
-    fn model_present(&self) -> bool {
-        fs::metadata(&self.model_path)
-            .is_ok_and(|file| file.is_file() && file.len() == self.model.size)
     }
 
     fn runtime_present(&self) -> bool {
@@ -202,18 +273,26 @@ impl LocalAssets {
     /// Both files are in place. A quick check: it checks manifest entries and file sizes
     /// without reading file contents.
     pub fn installed(&self) -> bool {
-        self.runtime.is_some() && self.model_present() && self.runtime_present()
+        self.runtime.is_some() && self.model().present() && self.runtime_present()
     }
 
-    /// Bytes of the model file and the runtime folder. Zero when neither is there.
+    /// Bytes of all catalog files and the shared runtime. Zero when neither is there.
     pub fn on_disk(&self) -> u64 {
-        file_len(&self.model_path) + dir_size(&self.runtime_dir)
+        self.models
+            .iter()
+            .map(|model| file_len(&model.path))
+            .sum::<u64>()
+            + dir_size(&self.runtime_dir)
     }
 
-    /// Remove the model and the runtime. Missing files are fine.
+    /// Delete only known model files. Keep unrelated files under models/.
     pub fn remove(&self) -> io::Result<()> {
-        if self.model_path.exists() {
-            fs::remove_file(&self.model_path)?;
+        for model in self.models.iter() {
+            match fs::remove_file(&model.path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
         }
         if self.runtime_dir.exists() {
             fs::remove_dir_all(&self.runtime_dir)?;
@@ -226,7 +305,7 @@ impl LocalAssets {
     pub fn offer(&self) -> Option<DownloadOffer> {
         let bytes: u64 = self.missing_jobs().iter().map(|job| job.asset().size).sum();
         (bytes > 0).then(|| DownloadOffer {
-            name: MODEL_NAME.into(),
+            name: self.tier().model_name().into(),
             bytes,
         })
     }
@@ -239,8 +318,11 @@ impl LocalAssets {
         if !self.runtime_present() {
             missing.push(Job::Runtime(runtime.clone(), self.runtime_dir.clone()));
         }
-        if !self.model_present() {
-            missing.push(Job::Model(self.model.clone(), self.model_path.clone()));
+        if !self.model().present() {
+            missing.push(Job::Model(
+                self.model().asset.clone(),
+                self.model().path.clone(),
+            ));
         }
         missing
     }
@@ -248,10 +330,10 @@ impl LocalAssets {
     /// Read the whole model and compare its SHA-256. Blocks while it reads. A model that fails
     /// the check is removed, so the next Rewrite offers the download again.
     pub fn verify_model(&self) -> bool {
-        let intact = sha256_file(&self.model_path, self.model.size)
-            .is_ok_and(|hash| hash == self.model.sha256);
+        let intact = sha256_file(self.model_path(), self.model().asset.size)
+            .is_ok_and(|hash| hash == self.model().asset.sha256);
         if !intact {
-            let _ = fs::remove_file(&self.model_path);
+            let _ = fs::remove_file(self.model_path());
         }
         intact
     }
@@ -283,6 +365,10 @@ impl LocalAssets {
     /// stream ends without an error once every file is in place and checked. Dropping it
     /// cancels the transfer and removes the partial file.
     pub fn download(&self) -> DownloadStream<'static> {
+        self.download_for(Transfer::default())
+    }
+
+    pub(super) fn download_for(&self, transfer: Transfer) -> DownloadStream<'static> {
         if self.runtime.is_none() {
             return stream::iter([Err(DownloadError::Failed)]).boxed();
         }
@@ -290,6 +376,7 @@ impl LocalAssets {
         let total = jobs.iter().map(|job| job.asset().size).sum();
         let client = download_client();
         let state = Some(Download {
+            transfer,
             client,
             jobs,
             active: None,
@@ -310,7 +397,7 @@ impl LocalAssets {
 }
 
 fn file_len(path: &Path) -> u64 {
-    fs::metadata(path)
+    fs::symlink_metadata(path)
         .ok()
         .filter(|meta| meta.is_file())
         .map(|meta| meta.len())
@@ -325,7 +412,7 @@ fn dir_size(path: &Path) -> u64 {
         .flatten()
         .map(|entry| {
             let path = entry.path();
-            if path.is_dir() {
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                 dir_size(&path)
             } else {
                 entry.metadata().map(|meta| meta.len()).unwrap_or(0)
@@ -362,6 +449,7 @@ struct Active {
 }
 
 struct Download {
+    transfer: Transfer,
     client: Result<Client, DownloadError>,
     jobs: VecDeque<Job>,
     active: Option<Active>,
@@ -395,7 +483,7 @@ impl Download {
                 .map_err(|_| DownloadError::Failed)?;
             let Some(chunk) = chunk else {
                 let active = self.active.take().unwrap();
-                finish(active).await?;
+                finish(active, &self.transfer).await?;
                 self.reported = self.done;
                 return Ok(Some(self.progress()));
             };
@@ -449,7 +537,7 @@ impl Download {
 }
 
 /// Check the finished transfer, then put it in its place.
-async fn finish(active: Active) -> Result<(), DownloadError> {
+async fn finish(active: Active, transfer: &Transfer) -> Result<(), DownloadError> {
     let Active {
         job,
         file,
@@ -463,10 +551,9 @@ async fn finish(active: Active) -> Result<(), DownloadError> {
     }
     match job {
         Job::Model(_, destination) => {
-            file.persist(&destination)
-                .map_err(|_| DownloadError::Failed)?;
+            transfer.publish(|| file.persist(destination).map(drop).map_err(|e| e.error))?;
         }
-        Job::Runtime(_, destination) => install_runtime(file, destination).await?,
+        Job::Runtime(_, destination) => install_runtime(file, destination, transfer).await?,
     }
     Ok(())
 }
@@ -476,6 +563,7 @@ async fn finish(active: Active) -> Result<(), DownloadError> {
 async fn install_runtime(
     archive: NamedTempFile,
     destination: PathBuf,
+    transfer: &Transfer,
 ) -> Result<(), DownloadError> {
     let parent = destination
         .parent()
@@ -500,12 +588,14 @@ async fn install_runtime(
     .await
     .map_err(|_| DownloadError::Failed)?
     .map_err(|_| DownloadError::Failed)?;
-    match fs::remove_dir_all(&destination) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(_) => return Err(DownloadError::Failed),
-    }
-    fs::rename(staging.path(), &destination).map_err(|_| DownloadError::Failed)
+    transfer.publish(|| {
+        match fs::remove_dir_all(&destination) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        fs::rename(staging.path(), &destination)
+    })
 }
 
 /// HTTPS only (or loopback for tests), at most five redirects, and no hang on a dead
@@ -649,6 +739,90 @@ mod tests {
     use super::*;
 
     #[test]
+    fn catalog_pins_match_the_apache_q4_k_m_files_and_share_one_runtime() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut assets =
+            LocalAssets::pinned_for_target("x86_64-unknown-linux-gnu", dir.path()).unwrap();
+        for (tier, name, revision, size, hash) in [
+            (
+                LocalModelTier::Fast,
+                "Qwen3.5-0.8B",
+                "6ab461498e2023f6e3c1baea90a8f0fe38ab64d0",
+                532_517_120,
+                "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
+            ),
+            (
+                LocalModelTier::Balanced,
+                "Qwen3.5-2B",
+                "f6d5376be1edb4d416d56da11e5397a961aca8ae",
+                1_280_835_840,
+                "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
+            ),
+            (
+                LocalModelTier::Accurate,
+                "Qwen3.5-4B",
+                "e87f176479d0855a907a41277aca2f8ee7a09523",
+                2_740_937_888,
+                "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
+            ),
+        ] {
+            assert!(assets.select(tier));
+            let file = format!("{name}-Q4_K_M.gguf");
+            let path = dir
+                .path()
+                .join("rewrite/models")
+                .join(&revision[..12])
+                .join(&file);
+            assert_eq!(assets.model_path(), path);
+            let model = &assets.model().asset;
+            assert_eq!(
+                model.url,
+                format!("https://huggingface.co/unsloth/{name}-GGUF/resolve/{revision}/{file}")
+            );
+            assert_eq!(model.size, size);
+            assert_eq!(model.sha256, hash);
+            let offer = assets.offer().unwrap();
+            assert_eq!(offer.name, name);
+            assert_eq!(offer.bytes, size + 37_437_143);
+            assert_eq!(
+                assets.server_binary(),
+                dir.path()
+                    .join("rewrite/runtime/llama-b12867-vulkan/llama-server")
+            );
+        }
+    }
+
+    #[test]
+    fn checksum_failure_removes_only_the_selected_tier_and_offers_it_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut assets =
+            LocalAssets::pinned_for_target("aarch64-apple-darwin", dir.path()).unwrap();
+        fs::create_dir_all(&assets.runtime_dir).unwrap();
+        fs::write(assets.server_binary(), "runtime").unwrap();
+        LocalAssets::write_runtime_manifest(&assets.runtime_dir).unwrap();
+        for file in Arc::make_mut(&mut assets.models) {
+            fs::create_dir_all(file.path.parent().unwrap()).unwrap();
+            let bytes = file.tier.id().as_bytes();
+            file.asset.size = bytes.len() as u64;
+            file.asset.sha256 = format!("{:x}", Sha256::digest(bytes));
+            fs::write(&file.path, bytes).unwrap();
+        }
+        for tier in LocalModelTier::ALL {
+            assert!(assets.select(tier));
+            assert!(assets.installed() && assets.verify_model());
+            assert!(assets.offer().is_none());
+            fs::write(assets.model_path(), vec![0; tier.id().len()]).unwrap();
+            assert!(!assets.verify_model());
+            assert!(!assets.model_path().exists());
+            assert_eq!(assets.ready_models().len(), 2);
+            let offer = assets.offer().unwrap();
+            assert_eq!(offer.name, tier.model_name());
+            assert_eq!(offer.bytes, tier.id().len() as u64);
+            fs::write(assets.model_path(), tier.id()).unwrap();
+        }
+    }
+
+    #[test]
     fn pinned_for_target_resolves_linux_and_macos_and_rejects_unknown_targets() {
         let dir = tempfile::tempdir().unwrap();
         let linux = LocalAssets::pinned_for_target("x86_64-unknown-linux-gnu", dir.path())
@@ -679,9 +853,9 @@ mod tests {
     async fn unpinned_local_assets_fail_closed_without_offering_or_downloading() {
         let dir = tempfile::tempdir().unwrap();
         let unpinned = LocalAssets {
-            model_path: LocalAssets::pinned_model_path(dir.path()),
+            models: LocalAssets::catalog(dir.path()),
+            selected: 0,
             runtime_dir: dir.path().join("rewrite/runtime/unpinned"),
-            model: LocalAssets::pinned_model_asset(),
             runtime: None,
             pin_error: Some("unpinned for test".into()),
         };

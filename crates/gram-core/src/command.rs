@@ -897,7 +897,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                     let download = self
                         .rewriter
                         .as_ref()
-                        .map(|rewriter| rewriter.download())
+                        .map(|rewriter| rewriter.download(&prompt.offer))
                         .unwrap_or_else(|| stream::iter([Err(DownloadError::Failed)]).boxed());
                     prompt.start(download);
                     let deadline = self.clock.now() + DOWNLOAD_LEASE;
@@ -1615,7 +1615,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                                     let download = self
                                         .rewriter
                                         .as_ref()
-                                        .map(|rewriter| rewriter.download())
+                                        .map(|rewriter| rewriter.download(&prompt.offer))
                                         .unwrap_or_else(|| {
                                             stream::iter([Err(DownloadError::Failed)]).boxed()
                                         });

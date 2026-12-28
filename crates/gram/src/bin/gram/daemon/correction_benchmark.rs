@@ -180,12 +180,7 @@ fn build_local_provider(
             sha256: String::new(),
         },
     );
-    let launcher = ProcessLauncher::new(
-        assets.server_binary(),
-        override_path,
-        Some(socket_parent),
-        6,
-    );
+    let launcher = ProcessLauncher::new(assets.server_binary(), Some(socket_parent), 6);
     (LocalProvider::new(assets, launcher, SystemClock), label)
 }
 

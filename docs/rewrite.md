@@ -145,7 +145,23 @@ seconds to decide. After that the keys go back to the app, even if the daemon ha
 
 `provider = "local"` is the default. Nothing is downloaded until you agree.
 
-**Mac setup.** The optional offer shows the size of the missing files, about 550 MB for a full download.
+Choose a tier under **Settings → Advanced → Local model** or on the **Rewrite** page when Rewrite runs locally.
+Local Rewrite and Local LLM Corrections share the selection. The default Fast Correction engine uses its own offline files.
+
+| Tier | `[rewrite] local_model` | Model | Model download | Tradeoff |
+| --- | --- | --- | ---: | --- |
+| Fast (default) | `"fast"` | [Qwen3.5-0.8B](https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/tree/6ab461498e2023f6e3c1baea90a8f0fe38ab64d0) | 532,517,120 bytes | Quickest replies and lowest memory use |
+| Balanced | `"balanced"` | [Qwen3.5-2B](https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/tree/f6d5376be1edb4d416d56da11e5397a961aca8ae) | 1,280,835,840 bytes | A balance of speed and accuracy |
+| Accurate | `"accurate"` | [Qwen3.5-4B](https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/tree/e87f176479d0855a907a41277aca2f8ee7a09523) | 2,740,937,888 bytes | Favors accuracy, with the highest memory use and longest waits |
+
+All three use Apache-2.0 Q4_K_M GGUF files from Unsloth on Hugging Face.
+Changing tiers stops the previous server and cancels any unfinished download. Completed files stay on disk.
+If the selected model is missing, choose **Download model**. gram waits for that model and never uses a different tier as a fallback.
+Settings shows **Ready** for installed tiers and the total size of all models and the shared runtime.
+**Delete all models** stops the server and removes all three catalog files and the shared runtime. It keeps your selection.
+If gram cannot start a download or delete the files, Settings shows the error on the page where you tried the action.
+
+**Mac setup.** The optional offer shows the size of the missing files, about 550 MB for Fast with the runtime.
 Choose **Done** or **Skip** to finish without starting a download. Practice and Fast Correction work independently of Rewrite.
 If you start a download, you can finish setup while it runs. Use **Cancel** to stop it.
 Help shows progress, offers a retry after failure and shows when the model is installed.
@@ -158,14 +174,11 @@ The card accepts consent after it appears on screen. In a build with all provide
 you can choose another Provider in Settings → Advanced.
 
 **Download.** `crates/gram/src/provider/local/assets.rs` resolves runtime pins per target triple.
-On `x86_64-unknown-linux-gnu`, gram fetches two files over HTTPS: the pinned Qwen3.5-0.8B Q4_K_M GGUF (532,517,120
-bytes) from Hugging Face and the pinned llama.cpp b12867 Vulkan release archive (37,437,143
-bytes) from GitHub (about 570 MB total). On `aarch64-apple-darwin`, gram fetches the same GGUF and
-the [pinned llama.cpp b12867 macOS arm64 archive](correction-assets.md#release-inputs)
-(16,968,447 bytes, about 550 MB total with the model). Targets without a pin
-offer no download. You can start the download from **Settings → Advanced**
-(under **Rewrite provider**, or under **Correction engine** when the local AI model is selected)
-or by agreeing on the first Rewrite card. Each file is written to a temporary file and checked against its size and SHA-256
+The download includes the selected model and any missing runtime files. All tiers use the same llama.cpp b12867 runtime from GitHub.
+Linux x86-64 uses the Vulkan archive (37,437,143 bytes).
+Apple Silicon uses the [macOS arm64 archive](correction-assets.md#release-inputs) (16,968,447 bytes).
+Targets without a pin offer no download. gram downloads files over HTTPS.
+Each file is written to a temporary file and checked against its size and SHA-256
 before it is moved into place, and the archive is unpacked only after its check. A mismatch shows
 "Model download failed its SHA-256 check" and discards the file.
 
@@ -180,11 +193,11 @@ in place is kept, so a second try fetches only what is missing.
 On Linux, files live under `$XDG_DATA_HOME/gram/rewrite/` (default
 `~/.local/share/gram/rewrite/`). On macOS, they live under
 `~/Library/Application Support/gram/rewrite/`. Each keeps the model in
-`models/<revision>/` and the runtime in `runtime/llama-b12867-vulkan/` or
+`models/<first 12 revision characters>/<model>-Q4_K_M.gguf` and the runtime in `runtime/llama-b12867-vulkan/` or
 `runtime/llama-b12867-macos-arm64/` for its platform. The files stay across
 gram upgrades and outside the app bundle.
 
-**The server.** gram starts `llama-server` with thinking and its web interface disabled.
+**The server.** gram starts `llama-server` with thinking (`--reasoning off`) and its web interface disabled.
 It uses Vulkan on Linux or Metal on macOS when the GPU is available. Otherwise, it
 uses six CPU threads. It accepts connections through a Unix socket. On Linux, the
 socket is under `$XDG_RUNTIME_DIR`. On macOS, it is in a temporary `gram-llama-*`
@@ -213,7 +226,7 @@ most; a Rewrite copies less and gains less. See
 - **Crash.** If `llama-server` dies, the Rewrite in flight shows "Rewrite provider unavailable".
   The daemon keeps running, and the next Rewrite starts a new server.
 
-**Timing.** On the benchmark laptop (AMD Renoir iGPU, Vulkan, power-saver profile), warm, six
+**Timing for Fast (0.8B).** On the benchmark laptop (AMD Renoir iGPU, Vulkan, power-saver profile), warm, six
 passages of 100 to 130 words, 30 runs: first text p95 0.57 s, done p95 3.3 s. The budget is 1.2 s
 and 6 s. The same run on 6 CPU threads missed the first-text budget (p95 about 2 s).
 `cargo test -p gram --test local_real -- --ignored --nocapture real_timing` repeats it (see the

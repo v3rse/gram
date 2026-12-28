@@ -37,6 +37,29 @@ struct Inner {
     task: Mutex<TaskState>,
 }
 
+/// Bind publication and subscribers to one task. Aborting a Tokio task alone cannot
+/// interrupt synchronous code between the last network read and the final rename.
+#[derive(Default)]
+pub(super) struct Transfer(Option<(Arc<Inner>, u64)>);
+
+impl Transfer {
+    pub(super) fn publish(
+        &self,
+        install: impl FnOnce() -> std::io::Result<()>,
+    ) -> Result<(), DownloadError> {
+        let _guard = if let Some((inner, generation)) = &self.0 {
+            let state = inner.task.lock().unwrap();
+            if state.generation != *generation {
+                return Err(DownloadError::Cancelled);
+            }
+            Some(state)
+        } else {
+            None
+        };
+        install().map_err(|_| DownloadError::Failed)
+    }
+}
+
 impl Default for DownloadHub {
     fn default() -> Self {
         let (tx, _) = watch::channel(DownloadSnapshot::Idle);
@@ -68,15 +91,28 @@ impl DownloadHub {
         }
     }
 
+    /// Wake Settings to recheck the files after startup discards a damaged file.
+    pub(super) fn files_changed(&self) {
+        self.inner.tx.send_if_modified(|snapshot| {
+            if matches!(snapshot, DownloadSnapshot::Running(_)) {
+                return false;
+            }
+            *snapshot = DownloadSnapshot::Idle;
+            true
+        });
+    }
+
     /// Start downloading missing local assets if no download is currently running, and return
     /// a receiver observing progress and completion.
-    pub(crate) fn ensure_started(&self, assets: &LocalAssets) -> watch::Receiver<DownloadSnapshot> {
+    pub(crate) fn ensure_started(
+        &self,
+        assets: &LocalAssets,
+    ) -> (watch::Receiver<DownloadSnapshot>, u64) {
         let mut state = self.inner.task.lock().unwrap();
         if assets.installed() {
             state.handle.take();
-            state.generation = state.generation.wrapping_add(1);
             self.inner.tx.send_replace(DownloadSnapshot::Done);
-            return self.inner.tx.subscribe();
+            return (self.inner.tx.subscribe(), state.generation);
         }
         if assets.pin_error().is_some() {
             state.handle.take();
@@ -84,14 +120,14 @@ impl DownloadHub {
             self.inner
                 .tx
                 .send_replace(DownloadSnapshot::Failed(DownloadError::Failed));
-            return self.inner.tx.subscribe();
+            return (self.inner.tx.subscribe(), state.generation);
         }
         if state
             .handle
             .as_ref()
             .is_some_and(|handle| !handle.is_finished())
         {
-            return self.inner.tx.subscribe();
+            return (self.inner.tx.subscribe(), state.generation);
         }
         state.generation = state.generation.wrapping_add(1);
         let my_gen = state.generation;
@@ -134,7 +170,7 @@ impl DownloadHub {
                 generation: my_gen,
                 finished: false,
             };
-            let mut stream = assets.download();
+            let mut stream = assets.download_for(Transfer(Some((inner.clone(), my_gen))));
             while let Some(item) = stream.next().await {
                 let state = inner.task.lock().unwrap();
                 if state.generation != my_gen {
@@ -159,7 +195,7 @@ impl DownloadHub {
             }
         });
         state.handle = Some(handle);
-        rx
+        (rx, my_gen)
     }
 
     /// Explicitly cancel any in-flight background download (aborts the task and drops
@@ -179,10 +215,11 @@ impl DownloadHub {
     /// Dropping the returned stream only detaches this subscriber; the background task
     /// continues until completion or explicit [`cancel`].
     pub(crate) fn stream(&self, assets: &LocalAssets) -> DownloadStream<'static> {
-        let mut rx = self.ensure_started(assets);
+        let (mut rx, generation) = self.ensure_started(assets);
+        let inner = self.inner.clone();
         let initial = *rx.borrow_and_update();
-        let state = (rx, Some(initial), false);
-        stream::unfold(state, |(mut rx, pending, done)| async move {
+        let state = (rx, Some(initial), false, inner);
+        stream::unfold(state, move |(mut rx, pending, done, inner)| async move {
             if done {
                 return None;
             }
@@ -195,13 +232,21 @@ impl DownloadHub {
                     *rx.borrow_and_update()
                 }
             };
+            // A watch receiver can skip Idle if the next tier starts immediately.
+            if inner.task.lock().unwrap().generation != generation {
+                return Some((Err(DownloadError::Cancelled), (rx, None, true, inner)));
+            }
             match snapshot {
-                DownloadSnapshot::Running(progress) => Some((Ok(progress), (rx, None, false))),
+                DownloadSnapshot::Running(progress) => {
+                    Some((Ok(progress), (rx, None, false, inner)))
+                }
                 DownloadSnapshot::Done => None,
-                DownloadSnapshot::Failed(error) => Some((Err(error), (rx, None, true))),
+                DownloadSnapshot::Failed(error) => Some((Err(error), (rx, None, true, inner))),
                 // Cancelled explicitly (e.g. from Settings) while this subscriber was attached:
                 // report `Cancelled` so `Core` closes the toast quietly without an error banner.
-                DownloadSnapshot::Idle => Some((Err(DownloadError::Cancelled), (rx, None, true))),
+                DownloadSnapshot::Idle => {
+                    Some((Err(DownloadError::Cancelled), (rx, None, true, inner)))
+                }
             }
         })
         .boxed()

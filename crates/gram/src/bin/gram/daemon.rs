@@ -465,7 +465,7 @@ async fn serve(
                 }
                 {
                     let mut info = view.lock().unwrap();
-                    rewrite_page::update_download(&mut info.rewrite, &rewriter, snapshot);
+                    rewrite_page::update_download(&mut info.rewrite, &rewriter);
                     gram_shell::publish_settings(info.clone());
                 }
                 match snapshot {

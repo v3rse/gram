@@ -1,7 +1,7 @@
 //! Keeps one `llama-server` running while the local Provider is in use.
 //!
 //! The supervisor starts the server on the first request (or at login, see
-//! [`Supervisor::warm_up`]), shares it between requests and stops it once it has been idle for
+//! [`super::LocalProvider::warm_up`]), shares it between requests and stops it once it has been idle for
 //! the configured time. A request that finds the server gone starts a new one. A crash never
 //! reaches the daemon: the request in flight ends with `Unavailable`.
 
@@ -34,7 +34,7 @@ pub trait Running: Send {
 
 /// Starts servers. A launch that returns has a server that answers requests.
 pub trait Launch: Send + Sync + 'static {
-    fn launch(&self) -> BoxFuture<'_, io::Result<Box<dyn Running>>>;
+    fn launch(&self, model: PathBuf) -> BoxFuture<'_, io::Result<Box<dyn Running>>>;
 }
 
 struct Slot {
@@ -80,6 +80,7 @@ impl<C: Clock + Clone + Send + Sync + 'static> Clone for Supervisor<C> {
 /// Use of the server by one request. Hold it until the request ends; dropping it starts the
 /// idle time.
 pub struct Lease<C: Clock + Clone + Send + Sync + 'static> {
+    generation: u64,
     client: Client,
     inner: Arc<Inner<C>>,
 }
@@ -88,6 +89,11 @@ impl<C: Clock + Clone + Send + Sync + 'static> Lease<C> {
     /// A client that talks to the server's socket.
     pub fn client(&self) -> &Client {
         &self.client
+    }
+
+    /// A stopped or replaced server cannot deliver buffered text to a later request.
+    pub(super) fn current(&self) -> bool {
+        self.inner.state.lock().unwrap().generation == self.generation
     }
 
     /// Whether the server's process has ended. The process can take a moment to show as gone
@@ -113,6 +119,9 @@ impl<C: Clock + Clone + Send + Sync + 'static> Lease<C> {
 impl<C: Clock + Clone + Send + Sync + 'static> Drop for Lease<C> {
     fn drop(&mut self) {
         let mut state = self.inner.state.lock().unwrap();
+        if state.generation != self.generation {
+            return;
+        }
         state.active = state.active.saturating_sub(1);
         state.last_used = self.inner.clock.now();
     }
@@ -167,20 +176,11 @@ impl<C: Clock + Clone + Send + Sync + 'static> Supervisor<C> {
             .is_some_and(|slot| !slot.server.has_exited())
     }
 
-    /// Start the server if it is not up, so the first Rewrite finds it loaded.
-    pub async fn warm_up(&self, idle: Option<Duration>) -> Result<(), RewriteError> {
-        self.acquire(idle).await.map(drop)
-    }
-
-    /// Get the running server, starting it when needed. `idle` is how long the server may
-    /// sit unused before it is stopped; `None` keeps it until gram exits.
-    pub async fn acquire(&self, idle: Option<Duration>) -> Result<Lease<C>, RewriteError> {
-        self.acquire_since(idle, self.stop_count()).await
-    }
-
-    /// Same as [`acquire`], failing immediately if [`stop`] was called after `stop_epoch`.
-    pub async fn acquire_since(
+    /// The caller captures the stop count before verification. A tier change or delete
+    /// invalidates the launch even when it happens before the first poll.
+    pub(super) async fn acquire_since(
         &self,
+        model: &Path,
         idle: Option<Duration>,
         stop_epoch: u64,
     ) -> Result<Lease<C>, RewriteError> {
@@ -201,7 +201,7 @@ impl<C: Clock + Clone + Send + Sync + 'static> Supervisor<C> {
             biased;
             _ = stop_rx.changed() => return Err(RewriteError::Unavailable),
             _ = Delay::new(START_DEADLINE) => return Err(RewriteError::Unavailable),
-            launched = inner.launcher.launch() => match launched {
+            launched = inner.launcher.launch(model.to_owned()) => match launched {
                 Ok(server) => server,
                 Err(_) => return Err(RewriteError::Unavailable),
             },
@@ -219,6 +219,7 @@ impl<C: Clock + Clone + Send + Sync + 'static> Supervisor<C> {
                 drop(server);
                 return Err(RewriteError::Unavailable);
             }
+            state.active = 0;
             state.slot = Some(Slot { server, client });
             state.generation += 1;
         }
@@ -253,6 +254,7 @@ impl<C: Clock + Clone + Send + Sync + 'static> Supervisor<C> {
             tokio::spawn(stop_when_idle(Arc::downgrade(inner), generation));
         }
         Some(Lease {
+            generation,
             client,
             inner: inner.clone(),
         })
@@ -324,7 +326,6 @@ impl Running for Process {
 /// speculative decoding.
 pub struct ProcessLauncher {
     pub binary: PathBuf,
-    pub model: PathBuf,
     /// Where the socket's private folder goes: `$XDG_RUNTIME_DIR`, or the temp dir.
     pub socket_parent: Option<PathBuf>,
     /// CPU threads. When the runtime finds a GPU, these threads feed it.
@@ -334,15 +335,9 @@ pub struct ProcessLauncher {
 }
 
 impl ProcessLauncher {
-    pub fn new(
-        binary: PathBuf,
-        model: PathBuf,
-        socket_parent: Option<PathBuf>,
-        threads: usize,
-    ) -> Self {
+    pub fn new(binary: PathBuf, socket_parent: Option<PathBuf>, threads: usize) -> Self {
         Self {
             binary,
-            model,
             socket_parent,
             threads,
             supervisor: None,
@@ -358,7 +353,7 @@ impl ProcessLauncher {
 }
 
 impl Launch for ProcessLauncher {
-    fn launch(&self) -> BoxFuture<'_, io::Result<Box<dyn Running>>> {
+    fn launch(&self, model: PathBuf) -> BoxFuture<'_, io::Result<Box<dyn Running>>> {
         Box::pin(async move {
             let folder = match &self.socket_parent {
                 Some(parent) => tempfile::Builder::new()
@@ -383,7 +378,7 @@ impl Launch for ProcessLauncher {
             }
             command
                 .arg("--model")
-                .arg(&self.model)
+                .arg(model)
                 .arg("--host")
                 .arg(&socket)
                 .args(["--no-webui", "--no-mmproj"])

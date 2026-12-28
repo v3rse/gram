@@ -3,7 +3,7 @@
 //! A key from the environment wins. Otherwise the key is in the system keyring, or in
 //! the file fallback when no keyring is available. `config.toml` never holds a key.
 
-use gram_core::{DownloadError, PlatformAdapter, Rewriter};
+use gram_core::{DownloadError, PlatformAdapter};
 use gram_shell::{LocalDownloadState, RewriteView, SettingsChange, SettingsInfo, publish_settings};
 use std::{path::Path, sync::Mutex};
 #[cfg(not(feature = "local-only"))]
@@ -128,14 +128,16 @@ pub fn download_state(snapshot: DownloadSnapshot) -> LocalDownloadState {
 }
 
 /// Keep Setup's consent offer in sync with downloads that can also start outside Settings.
-pub fn update_download(
-    view: &mut RewriteView,
-    rewriter: &ConfiguredRewriter,
-    snapshot: DownloadSnapshot,
-) {
-    (view.model_installed, view.model_bytes) = rewriter.local_status();
+pub fn update_download(view: &mut RewriteView, rewriter: &ConfiguredRewriter) {
+    let Some((assets, snapshot)) = rewriter.local_files() else {
+        return;
+    };
+    view.local_model = assets.tier();
+    view.ready_models = assets.ready_models();
+    view.model_installed = view.ready_models.contains(&view.local_model);
+    view.model_bytes = assets.on_disk();
     view.download = download_state(snapshot);
-    view.offer = rewriter.download_offer();
+    view.offer = assets.offer();
 }
 
 /// What the Rewrite page shows. `env_set` reports whether that variable is set to a
@@ -152,6 +154,7 @@ pub async fn view<P: PlatformAdapter + Clone>(
     {
         let _ = (platform, env_set);
         RewriteView {
+            local_model: fields.local_model,
             idle_minutes: fields.idle_minutes,
             model_installed: installed,
             model_bytes: bytes,
@@ -164,6 +167,7 @@ pub async fn view<P: PlatformAdapter + Clone>(
             provider: fields.provider,
             endpoint: fields.endpoint.clone(),
             model: fields.model.clone(),
+            local_model: fields.local_model,
             idle_minutes: fields.idle_minutes,
             model_installed: installed,
             model_bytes: bytes,
@@ -214,6 +218,12 @@ pub fn disclose(info: &mut SettingsInfo, config: &ValidatedConfig) {
     page.provider = fields.provider;
     page.endpoint.clone_from(&fields.endpoint);
     page.model.clone_from(&fields.model);
+    if page.local_model != fields.local_model {
+        page.model_installed = page.ready_models.contains(&fields.local_model);
+        page.download = LocalDownloadState::Idle;
+        page.offer = None;
+        page.local_model = fields.local_model;
+    }
     page.idle_minutes = fields.idle_minutes;
 }
 
@@ -240,7 +250,7 @@ pub async fn refresh<P: PlatformAdapter + Clone>(
     if shared.get().rewrite != fields {
         return;
     }
-    update_download(&mut rewrite, rewriter, rewriter.local_download_snapshot());
+    update_download(&mut rewrite, rewriter);
     info.rewrite = rewrite;
     publish_settings(info.clone());
 }
@@ -265,7 +275,7 @@ pub async fn apply<P: PlatformAdapter + Clone>(
         SettingsChange::StoreApiKeyInFile(provider, key) => {
             store_key(provider, &key, true, platform, cache).await
         }
-        SettingsChange::DownloadLocalModel => rewriter.start_local_download(),
+        SettingsChange::DownloadLocalModel(tier) => rewriter.start_local_download(tier),
         SettingsChange::CancelLocalModelDownload => {
             rewriter.cancel_local_download();
             Ok(())

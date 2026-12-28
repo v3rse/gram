@@ -8,8 +8,7 @@ const LOCAL_ONLY: bool = cfg!(feature = "local-only");
 
 use super::{
     DESCRIPTION, ITEM_TITLE, LocalDownloadState, Model, Palette, RewriteChoice, SettingsChange, UI,
-    button, format_download_progress, hotkeys, local_download_banner, pages, rewrite, setting_row,
-    setup, toggle_row,
+    button, format_download_progress, hotkeys, pages, rewrite, setting_row, setup, toggle_row,
 };
 
 /// One sidebar section.
@@ -354,11 +353,13 @@ const SECTIONS: [Section; 7] = [
             entry(
                 "local-model",
                 "Local model",
-                "Download or delete the model on this computer.",
-                "offline disk storage weights",
+                "Choose, download or delete local models.",
+                "offline disk storage weights fast balanced accurate qwen",
                 local_model,
             )
-            .when(|m| m.info.rewrite.provider == RewriteChoice::Local),
+            .when(|m| m.info.rewrite.provider == RewriteChoice::Local
+                || m.info.config.correction_engine == CorrectionEngine::LocalLlm
+                || m.info.rewrite.model_bytes > 0),
             entry(
                 "idle-unload",
                 "Idle unload",
@@ -646,13 +647,7 @@ fn pause(title: &'static str, model: &Model, p: Palette) -> Option<El> {
 fn rewrite_where(title: &'static str, model: &Model, p: Palette) -> Option<El> {
     let view = &model.info.rewrite;
     let line = match view.provider {
-        RewriteChoice::Local if view.model_installed => "On this computer.".to_owned(),
-        RewriteChoice::Local => match view.download {
-            LocalDownloadState::Downloading { done, total } => {
-                format_download_progress(done, total)
-            }
-            _ => "On this computer. The local model is not downloaded yet.".to_owned(),
-        },
+        RewriteChoice::Local => format!("{} runs on this computer.", view.local_model.model_name()),
         #[cfg(not(feature = "local-only"))]
         provider => format!("Rewrite provider: {}.", provider.label()),
         #[cfg(feature = "local-only")]
@@ -681,7 +676,15 @@ fn rewrite_where(title: &'static str, model: &Model, p: Palette) -> Option<El> {
             .py(8.0)
             .child(remote_notice(p, "rewrite-remote-note", [line]))
     });
-    Some(col().child(row).children(notice))
+    let local = (view.provider == RewriteChoice::Local)
+        .then(|| rewrite::local_model(model, p, "Local model"));
+    Some(
+        col()
+            .child(row)
+            .children(notice)
+            .children(local)
+            .children(rewrite_error(title, model, p)),
+    )
 }
 
 fn tone(title: &'static str, _: &Model, p: Palette) -> Option<El> {
@@ -824,6 +827,7 @@ fn correction_engine(title: &'static str, model: &Model, p: Palette) -> Option<E
     let info = &model.info;
     let selected = info.config.correction_engine;
     let download = &info.rewrite.download;
+    let model_name = info.rewrite.local_model.model_name();
     let name = |engine: CorrectionEngine| match engine {
         CorrectionEngine::Fast => "Fast, works offline",
         CorrectionEngine::LocalLlm => "Local AI model, works offline, slower",
@@ -834,30 +838,31 @@ fn correction_engine(title: &'static str, model: &Model, p: Palette) -> Option<E
         #[cfg(feature = "hex-spike")]
         CorrectionEngine::Hex => engine.label(),
     };
-    let description = |engine: CorrectionEngine| {
-        match engine {
+    let description = |engine: CorrectionEngine| match engine {
         CorrectionEngine::Fast => "Built-in offline grammar and spelling (~60–250 ms).".to_owned(),
         CorrectionEngine::LocalLlm if info.rewrite.model_installed => {
-            "Qwen3.5-0.8B runs on this computer. gram checks its answer and applies only small corrections.".to_owned()
+            format!(
+                "{model_name} runs on this computer. gram checks its answer and applies only small corrections."
+            )
         }
         CorrectionEngine::LocalLlm => match download {
             LocalDownloadState::Downloading { done, total } => {
-                format_download_progress(*done, *total)
+                format_download_progress(info.rewrite.local_model, *done, *total)
             }
             LocalDownloadState::Failed(message) => format!("Download failed: {message}"),
-            LocalDownloadState::Idle if LOCAL_ONLY => "Download Qwen3.5-0.8B under Local model to use it.".to_owned(),
-            LocalDownloadState::Idle => "Qwen3.5-0.8B is not downloaded yet.".to_owned(),
+            LocalDownloadState::Idle => format!(
+                "{model_name} is not downloaded yet. Choose Download model under Local model."
+            ),
         },
-#[cfg(feature = "local-only")]
-CorrectionEngine::Provider => String::new(),
-#[cfg(not(feature = "local-only"))]
-CorrectionEngine::Provider => format!(
+        #[cfg(feature = "local-only")]
+        CorrectionEngine::Provider => String::new(),
+        #[cfg(not(feature = "local-only"))]
+        CorrectionEngine::Provider => format!(
             "Uses the Rewrite provider below ({}). gram checks its answer and applies only small corrections.",
             info.rewrite.provider.label()
         ),
         #[cfg(feature = "hex-spike")]
         CorrectionEngine::Hex => engine.label().to_owned(),
-    }
     };
     let mut section = col()
         .key("correction-engine")
@@ -887,13 +892,6 @@ CorrectionEngine::Provider => format!(
                         }),
                 ),
         );
-    // With the Local Rewrite provider, the Local model row below downloads the same model.
-    if selected == CorrectionEngine::LocalLlm
-        && !info.rewrite.model_installed
-        && info.rewrite.provider != RewriteChoice::Local
-    {
-        section = section.child(local_download_banner(p, download));
-    }
     if let Some(line) = info.corrections_notice() {
         section = section.child(remote_notice(p, "correction-engine-note", [line]));
     }

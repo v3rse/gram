@@ -136,8 +136,8 @@ pub trait Rewriter: Send + Sync {
         None
     }
 
-    /// Fetch what `download_offer` described.
-    fn download(&self) -> DownloadStream<'_> {
+    /// Fetch only the files on the offer the user saw.
+    fn download(&self, _offer: &DownloadOffer) -> DownloadStream<'_> {
         Box::pin(futures::stream::empty())
     }
 
@@ -394,7 +394,7 @@ pub(crate) struct DownloadPrompt<'a> {
     pub input: RewriteInput,
     pub rect: ScreenRect,
     pub above: bool,
-    offer: DownloadOffer,
+    pub offer: DownloadOffer,
     pub download: Option<DownloadStream<'a>>,
     progress: DownloadProgress,
     frame: SurfaceFrame,

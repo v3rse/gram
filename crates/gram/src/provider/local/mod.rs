@@ -1,4 +1,4 @@
-//! The local Provider: Qwen3.5-0.8B on a pinned `llama-server`, started and stopped by gram.
+//! The local Provider: Qwen3.5 on a pinned `llama-server`, started and stopped by gram.
 
 mod assets;
 mod download;
@@ -8,7 +8,8 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use futures::{StreamExt, TryStreamExt, stream};
 use gram_core::{
-    Clock, DownloadOffer, DownloadProgress, DownloadStream, RewriteError, RewriteStream, Tone,
+    Clock, DownloadOffer, DownloadProgress, DownloadStream, LocalModelTier, RewriteError,
+    RewriteStream, Tone,
 };
 use tokio::sync::watch;
 
@@ -20,8 +21,6 @@ use super::{ProviderStart, completion::ChatCompletion};
 
 /// How long the server may sit unused before it is stopped.
 pub const DEFAULT_IDLE: Duration = Duration::from_secs(15 * 60);
-/// The server serves one model, so the name only has to be present.
-const MODEL: &str = "qwen3.5-0.8b";
 
 pub struct LocalProvider<C: Clock + Clone + Send + Sync + 'static> {
     assets: LocalAssets,
@@ -41,12 +40,7 @@ impl<C: Clock + Clone + Send + Sync + 'static> LocalProvider<C> {
     /// The real thing: pinned files under `data`, `llama-server` as a child process.
     pub fn installed_under(data: PathBuf, socket_parent: Option<PathBuf>, clock: C) -> Self {
         let assets = LocalAssets::pinned(&data);
-        let launcher = ProcessLauncher::new(
-            assets.server_binary(),
-            assets.model_path().to_owned(),
-            socket_parent,
-            6,
-        );
+        let launcher = ProcessLauncher::new(assets.server_binary(), socket_parent, 6);
         Self::new(assets, launcher, clock)
     }
 
@@ -59,7 +53,17 @@ impl<C: Clock + Clone + Send + Sync + 'static> LocalProvider<C> {
         &self.assets
     }
 
-    /// Bytes the model and runtime take on disk.
+    /// The configured provider serializes selection with starting requests and downloads.
+    pub(super) fn select(&mut self, tier: LocalModelTier) -> bool {
+        if self.assets.tier() == tier {
+            return true;
+        }
+        self.downloads.cancel();
+        self.supervisor.stop();
+        self.assets.select(tier)
+    }
+
+    /// Bytes all models and the runtime take on disk.
     pub fn on_disk(&self) -> u64 {
         self.assets.on_disk()
     }
@@ -112,17 +116,30 @@ impl<C: Clock + Clone + Send + Sync + 'static> LocalProvider<C> {
     }
 
     /// Load the model now, if it is downloaded, so the first Rewrite does not wait for it.
-    pub async fn warm_up(&self, idle: Option<Duration>) -> Result<(), RewriteError> {
-        if !self.assets.installed() {
-            return Ok(());
+    pub fn warm_up(
+        &self,
+        idle: Option<Duration>,
+    ) -> impl Future<Output = Result<(), RewriteError>> + use<C> {
+        let provider = self.clone_handles();
+        let epoch = self.supervisor.stop_count();
+        async move {
+            if !provider.assets.installed() {
+                return Ok(());
+            }
+            provider.start(idle, epoch).await.map(drop)
         }
-        self.start(idle).await.map(drop)
     }
 
     /// Check the model and runtime manifest, then get a running server. Damaged files are
     /// removed so the next Rewrite offers the download again.
-    async fn start(&self, idle: Option<Duration>) -> Result<Lease<C>, RewriteError> {
-        let stop_epoch = self.supervisor.stop_count();
+    async fn start(
+        &self,
+        idle: Option<Duration>,
+        stop_epoch: u64,
+    ) -> Result<Lease<C>, RewriteError> {
+        if self.supervisor.stop_count() != stop_epoch {
+            return Err(RewriteError::Unavailable);
+        }
         if !self.supervisor.is_running() {
             let assets = self.assets.clone();
             let intact = tokio::task::spawn_blocking(move || {
@@ -131,10 +148,15 @@ impl<C: Clock + Clone + Send + Sync + 'static> LocalProvider<C> {
             .await
             .unwrap_or(false);
             if !intact {
+                if self.supervisor.stop_count() == stop_epoch {
+                    self.downloads.files_changed();
+                }
                 return Err(RewriteError::Unavailable);
             }
         }
-        self.supervisor.acquire_since(idle, stop_epoch).await
+        self.supervisor
+            .acquire_since(self.assets.model_path(), idle, stop_epoch)
+            .await
     }
 
     pub fn rewrite(
@@ -168,9 +190,11 @@ impl<C: Clock + Clone + Send + Sync + 'static> LocalProvider<C> {
             return stream::iter([Err(RewriteError::Unavailable)]).boxed();
         }
         let provider = self.clone_handles();
+        let epoch = self.supervisor.stop_count();
         stream::once(async move {
-            let lease = provider.start(idle).await?;
-            let request = ChatCompletion::local(lease.client().clone(), MODEL);
+            let lease = provider.start(idle, epoch).await?;
+            let request =
+                ChatCompletion::local(lease.client().clone(), provider.assets.tier().model_name());
             let lease = Arc::new(lease);
             // A server that dies mid-answer ends the stream early. Say so, not "bad output".
             Ok(request
@@ -183,6 +207,9 @@ impl<C: Clock + Clone + Send + Sync + 'static> LocalProvider<C> {
                 .then(move |item| {
                     let lease = lease.clone();
                     async move {
+                        if !lease.current() {
+                            return Err(RewriteError::Unavailable);
+                        }
                         match item {
                             Err(RewriteError::BadOutput) if lease.server_gone().await => {
                                 Err(RewriteError::Unavailable)
