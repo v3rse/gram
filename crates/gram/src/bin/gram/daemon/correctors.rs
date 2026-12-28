@@ -420,7 +420,9 @@ mod tests {
     async fn fast_logs_started_only_when_the_engine_runs() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("daemon.log");
-        let config = SharedConfig::default();
+        let mut snapshot = gram::config::ValidatedConfig::default();
+        snapshot.core.correction_engine = CorrectionEngine::Fast;
+        let config = SharedConfig::new(snapshot);
         let corrector = RoutedCorrector::new(
             SharedCorrector::unavailable(),
             config.clone(),
@@ -774,6 +776,7 @@ mod tests {
         let fast = SharedCorrector::new(CorrectionPipeline::proofbird_only(FastStub));
         fast.dictionary().replace(["gramword".to_owned()]);
         let mut snap = config::ValidatedConfig::default();
+        snap.core.correction_engine = CorrectionEngine::Fast;
         snap.rewrite.provider = gram_shell::RewriteChoice::LlamaCpp;
         snap.rewrite.endpoint = format!("http://{addr}/v1");
         snap.rewrite.model = "test-model".into();
@@ -781,7 +784,7 @@ mod tests {
         let rewriter = ConfiguredRewriter::from_snapshot(shared_config.clone(), None);
         let routed = RoutedCorrector::new(fast, shared_config.clone(), rewriter);
 
-        // 1. Default `Fast` uses the fast pipeline.
+        // 1. Legacy `Fast` uses the fast pipeline.
         let fast_edits = routed
             .correct("teh dog")
             .try_collect::<Vec<_>>()

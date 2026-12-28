@@ -24,7 +24,7 @@ pub const CORRECTION_DEADLINE: Duration = Duration::from_secs(30);
 
 /// Locate cut spans and the sentence position from the snapshot. Only passage bytes go to engines.
 pub(crate) fn passage_parts<'a>(
-    corrector: &'a impl crate::Corrector,
+    corrector: &'a dyn crate::Corrector,
     snapshot: &TextSnapshot,
     passage: Range<usize>,
     dictionary: &std::collections::HashSet<String>,

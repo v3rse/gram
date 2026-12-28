@@ -236,11 +236,11 @@ pub fn parse_snapshot_with(
         // so switching builds restores the user's provider and engine together.
         config.correction_engine = CorrectionEngine::parse(&engine).ok_or_else(|| {
             #[cfg(feature = "hex-spike")]
-            let choices = "fast, local_llm, provider or hex";
+            let choices = "local_llm, provider or hex";
             #[cfg(not(feature = "hex-spike"))]
-            let choices = "fast, local_llm or provider";
+            let choices = "local_llm or provider";
             let choices = if cfg!(feature = "local-only") {
-                "fast or local_llm"
+                "local_llm"
             } else {
                 choices
             };
@@ -476,7 +476,7 @@ fn save_locked(path: &Path, change: SettingsChange) -> Result<(), ConfigError> {
         )?,
         #[cfg(feature = "local-only")]
         SettingsChange::CorrectionEngine(CorrectionEngine::Provider) => {
-            return Err(ConfigError("Choose Fast or the local model.".into()));
+            return Err(ConfigError("Choose Local AI.".into()));
         }
         SettingsChange::CorrectionEngine(engine) => {
             set_in(&mut document, "corrections", "engine", engine.id().into())?

@@ -322,6 +322,10 @@ async fn check(
         }
         Err(error) => return Checked::Failed(error),
     };
+    // The Setup shortcut sample is for explicit offline practice only.
+    if !matches!(platform.is_setup_practice(&field).await, Ok(false)) {
+        return Checked::Clear;
+    }
     let snapshot = match log.read(platform, &field).await {
         Ok(snapshot) => snapshot,
         Err(PlatformError::Changed | PlatformError::NoField) => return Checked::Clear,

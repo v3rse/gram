@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Set GRAM_ACCEPTANCE_REWRITE_DIR to the Fast model fixture (docs/onboarding.md, section 5).
 # Live check for GRAM-30 (flow guards and notices). Needs the user's Omarchy laptop.
 # From an Omarchy session: cargo build --locked -p gram
 # Then run scripts/check-flow-guards.sh target/debug/gram.
@@ -30,6 +31,7 @@ shift
 scratch=$1
 gram=$2
 ps_begin "$scratch"
+ps_stage_local_model
 
 cat > "$scratch/hyprland.lua" <<'LUA'
 hl.monitor({ output = "", mode = "preferred", position = "auto", scale = 1 })

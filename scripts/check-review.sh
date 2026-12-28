@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Set GRAM_ACCEPTANCE_REWRITE_DIR to the Fast model fixture (docs/onboarding.md, section 5).
 # Live check for Review (GRAM-35): accept, skip and stop one Correction at a time with focus
 # kept in the field, and the no-key-catch fallback.
 #
@@ -48,6 +49,7 @@ fi
 shift
 scratch=$1 gram=$2 addon=$3 model=$4 model_path=$5
 ps_begin "$scratch"
+ps_stage_local_model
 # The lease case stops the daemon with SIGSTOP. A stopped process does not act on the
 # SIGTERM cleanup sends it, so every way out of the script resumes it first.
 daemon_stopped=

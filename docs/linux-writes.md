@@ -6,7 +6,7 @@ gram changes a field through AT-SPI, the accessibility interface. AT-SPI has no
 
 ## Settings shortcut test
 
-In **Help & Troubleshooting → Try it**, the practice box uses the same desktop Fix path as an editor. AccessKit can withdraw the Settings tree when the last AT-SPI listener leaves.
+In **Help & Troubleshooting → Try it**, the practice box uses the same guarded desktop read, write and Undo as an editor. Core runs offline spelling even when the user skipped the model download. Review, Rewrite and Quiet hints leave the sample alone. AccessKit can withdraw the Settings tree when the last AT-SPI listener leaves.
 
 After the Blocklist check, gram recognizes its own process and checks the saved accessibility setting. With that setting on and no existing watch, gram requests active state and waits up to one second for its window. It checks the active window again before looking for the focused field. Only the editable, non-password field with the setup practice ID qualifies.
 

@@ -26,7 +26,12 @@ const TRAPS: &str =
 async fn hex_correction_benchmark() {
     // One engine per process so peak RSS and cold start have a fresh process.
     let engine = env::var("GRAM_BENCH_ENGINE").expect("set GRAM_BENCH_ENGINE");
-    let snapshot = config::parse_snapshot(&format!("[corrections]\nengine = {engine:?}")).unwrap();
+    // The benchmark still measures Proofbird. User profiles migrate "fast" to Local AI.
+    let mut snapshot =
+        config::parse_snapshot(&format!("[corrections]\nengine = {engine:?}")).unwrap();
+    if engine == "fast" {
+        snapshot.core.correction_engine = CorrectionEngine::Fast;
+    }
     let local_engine = snapshot.core.correction_engine == CorrectionEngine::LocalLlm;
     let hex_engine = snapshot.core.correction_engine == CorrectionEngine::Hex;
     let local = local_engine.then(|| {

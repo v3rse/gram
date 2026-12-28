@@ -118,6 +118,22 @@ ps_begin() {
     trap ps_cleanup EXIT
 }
 
+# Copy just the pinned Fast tier and Linux runtime from a trusted fixture.
+# gram can discard damaged files, so never link the session to the originals.
+ps_stage_local_model() {
+    local source=${GRAM_ACCEPTANCE_REWRITE_DIR:-}
+    local dest="$XDG_DATA_HOME/gram/rewrite"
+    local model=models/6ab461498e20/Qwen3.5-0.8B-Q4_K_M.gguf
+    local runtime=runtime/llama-b12867-vulkan
+    [[ -n $PS_SCRATCH && $XDG_DATA_HOME == "$PS_SCRATCH/data" ]] ||
+        ps_fail 'Expected a private data directory.'
+    [[ $source == /* && -f $source/$model && -x $source/$runtime/llama-server ]] ||
+        ps_fail 'Set GRAM_ACCEPTANCE_REWRITE_DIR to an absolute fixture rewrite directory containing the Fast model and Linux runtime. See docs/onboarding.md.'
+    mkdir -p "$dest/${model%/*}" "$dest/runtime"
+    cp --reflink=auto -- "$source/$model" "$dest/$model"
+    cp -a --reflink=auto -- "$source/$runtime/." "$dest/$runtime/"
+}
+
 # ps_tree PID: PID's descendants, deepest first, then PID, each as PID:START.
 # Recording the start time during the walk lets ps_kill_tree detect PID reuse
 # between the walk and the signal. They are all ours: we started PID.

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Set GRAM_ACCEPTANCE_REWRITE_DIR to the Fast model fixture (docs/onboarding.md, section 5).
 # From an Omarchy session, stage gram and its Correction assets as described in
 # docs/correction-assets.md. Then run scripts/check-privacy.sh <path-to-gram>.
 # Needs GTK3 headers, Hyprland, a private headless parent compositor (see
@@ -34,6 +35,7 @@ scratch=$1
 gram=$2
 model=$3
 ps_begin "$scratch"
+ps_stage_local_model
 
 # The daemon reads the model through the private data dir, from the staged copy.
 mkdir -p "$XDG_DATA_HOME/${model_path%/*}"

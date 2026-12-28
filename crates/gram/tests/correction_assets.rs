@@ -131,7 +131,7 @@ fn daemon_loads_the_engines_without_creating_an_onnx_runtime_telemetry_cache() {
 async fn clean_offline_profile_fixes_and_undoes_practice_sentence_without_grammar_files() {
     use gram::SystemClock;
     use gram::correction_assets::{CorrectionAssets, fix_practice_text};
-    use gram_core::{CorrectionPipeline, Dictionary, PRACTICE_FIXED, PRACTICE_TEXT};
+    use gram_core::{Dictionary, PRACTICE_FIXED, PRACTICE_TEXT};
 
     let empty = tempfile::tempdir().unwrap();
     let assets = CorrectionAssets::for_target(
@@ -142,8 +142,11 @@ async fn clean_offline_profile_fixes_and_undoes_practice_sentence_without_gramma
     .unwrap();
     assert!(assets.load().is_err());
 
-    let loaded = CorrectionPipeline::unavailable();
-    let fixed = fix_practice_text(&loaded, &Dictionary::default(), &SystemClock, PRACTICE_TEXT)
+    let mut setup = gram_core::OnboardingFlow::new(true, false);
+    setup.advance(0);
+    setup.skip();
+    assert_eq!(setup.step(), gram_core::OnboardingStep::Practice);
+    let fixed = fix_practice_text(&Dictionary::default(), &SystemClock, &setup.practice().text)
         .await
         .unwrap()
         .expect("built-in spelling must fix the practice sentence without grammar files");

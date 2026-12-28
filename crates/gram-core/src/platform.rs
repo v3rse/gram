@@ -381,6 +381,15 @@ pub struct VerifiedBuild {
 pub trait PlatformAdapter: Send + Sync {
     // Text access
 
+    /// Only the app's own verified Setup shortcut field may use the offline
+    /// practice engine through the desktop write path.
+    fn is_setup_practice(
+        &self,
+        _field: &FieldId,
+    ) -> impl Future<Output = PlatformResult<bool>> + Send {
+        async { Ok(false) }
+    }
+
     /// Read only if this field is still focused and can safely be read.
     fn read(&self, field: &FieldId) -> impl Future<Output = PlatformResult<TextSnapshot>> + Send;
 
@@ -566,6 +575,12 @@ pub trait PlatformAdapter: Send + Sync {
 /// A shared adapter is an adapter. The daemon hands one handle to the core and keeps another
 /// for jobs the user starts, such as listing open apps for the Blocklist picker.
 impl<P: PlatformAdapter> PlatformAdapter for std::sync::Arc<P> {
+    fn is_setup_practice(
+        &self,
+        field: &FieldId,
+    ) -> impl Future<Output = PlatformResult<bool>> + Send {
+        (**self).is_setup_practice(field)
+    }
     fn read(&self, field: &FieldId) -> impl Future<Output = PlatformResult<TextSnapshot>> + Send {
         (**self).read(field)
     }

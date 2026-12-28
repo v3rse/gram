@@ -811,13 +811,13 @@ fn friendly_summary(step: &StepReport, shortcuts: &[String; 3]) -> String {
             format!("Add gram's keyboard shortcuts ({fix}, {review}, {rewrite}) so you can trigger gram from any app. Click Fix to set them up.")
         }
         (StepState::Ready { warning: None }, CORRECTION_ASSETS) => {
-            "The offline grammar and spelling model is installed and ready.".into()
+            "Proofbird files are ready. Local AI uses a separate model.".into()
         }
         (StepState::Ready { warning: Some(_) }, CORRECTION_ASSETS) => {
-            "The offline grammar model is installed, with a note you can inspect below.".into()
+            "Proofbird files are installed. See the note below.".into()
         }
         (StepState::NeedsFix { .. }, CORRECTION_ASSETS) => {
-            "Fast Correction checks text on your device. It needs grammar files. Repair can download missing support files. If you are offline, try again when you reconnect. Practice works offline.".into()
+            "Repair can download missing support files. Download the Local AI model separately in Settings → Advanced. If you are offline, try again when you reconnect. Practice works offline.".into()
         }
         (StepState::Ready { .. }, "restarts") => {
             "All open apps are ready to work with gram.".into()

@@ -6,10 +6,6 @@ Start Review with the [Review shortcut](config.md#shortcuts-hotkeys) or run `gra
 
 When a selection cuts through a word or Protected text, Fix and Review skip edits to the fragment. For example, selecting the end of a link and the words after it still lets you fix a typo in those words. Select the whole word to check its spelling.
 
-If a selection starts in the middle of a sentence, Fast uses the surrounding field text to recognize that position. It can still correct spelling and capitals that a word needs in that position, such as the capital in `I`. Only the selected text goes to the correction engine.
-
-Fast leaves sentence-final “too” as written when Proofbird suggests “to”. This includes endings with an attached numbered citation, such as “too[1].” or “too.[1]”. Review still offers separate fixes, such as a nearby typo.
-
 Fix and Review preserve recognized paths, shell assignments such as `PATH=/opt/teh/bin`, and shell command lines that start with a `$` prompt. Put a bare command such as `cargo check` in backticks to mark it as code in prose.
 
 ## What the user sees
@@ -18,14 +14,14 @@ Fix and Review preserve recognized paths, shell assignments such as `PATH=/opt/t
 * The card shows `from → to`, a line of context, one dot per step, and clickable **Accept**, **Skip**, and **Close** buttons, each with its shortcut beside or under its label. The dots are green for accepted, dim for skipped and warm for the current step.
 * Review needs the card. If the field has no room for it, or gram cannot place the field, Review shows "No room for the Review card" and the keys stay with the app.
 
-The v0.2.0 tester uses Fast or the built-in Local model for Review.
-If you chose local AI Corrections, download the model in Settings → Advanced → Local model before you start.
+Review defaults to Local AI. If you skip the download after Welcome, Review offers the selected model before checking the passage.
+Choose **Download** or **Cancel**. Once the model is ready, press the Review shortcut again.
 
 In builds with all providers, if Review asks you to unlock the keyring,
 unlock it and press the Review shortcut again. See
 [Provider key handling](rewrite.md).
 
-With the Local LLM engine, sentences are checked one at a time, so the first card shows while the rest of the text is still being checked. The total and the dots on the card grow as more steps are found, for example from "1/1" to "1/3". The card keeps its place and its keys. If the user answers faster than the model, the busy orb shows until the next step, with `Esc` caught where gram can catch keys. Where it cannot, a trigger key pressed during that wait does nothing. It is still one Review, with one result and one undo. Fast and a Rewrite provider check the whole text first, so their total is right from the start.
+With Local AI, sentences are checked one at a time, so the first card shows while the rest of the text is still being checked. The total and the dots on the card grow as more steps are found, for example from "1/1" to "1/3". The card keeps its place and its keys. If the user answers faster than the model, the busy orb shows until the next step, with `Esc` caught where gram can catch keys. Where it cannot, a trigger key pressed during that wait does nothing. It is still one Review, with one result and one undo. Bring your own AI checks the whole text first, so the total appears with the first card.
 
 ## Keys
 

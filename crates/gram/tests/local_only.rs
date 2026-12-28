@@ -11,8 +11,8 @@ use gram::{
     rewrite_page::{self, KeyCache},
 };
 use gram_core::{
-    CorrectionEngine, PlatformAdapter, RewriteError, Rewriter, Tone, platform::SecretStore,
-    testing::FakePlatformAdapter,
+    CorrectionEngine, PlatformAdapter, RewriteError, Rewriter, Tone, Trigger,
+    platform::SecretStore, testing::FakePlatformAdapter,
 };
 use gram_shell::{RewriteChoice, SettingsChange, SettingsInfo};
 
@@ -38,7 +38,7 @@ async fn startup_reload_and_settings_saves_keep_the_saved_connection_dormant() {
     assert!(watcher.poll_snapshot().is_some());
     assert_eq!(
         watcher.current().core.correction_engine,
-        CorrectionEngine::Fast
+        CorrectionEngine::LocalLlm
     );
     assert_eq!(watcher.current().rewrite, RewriteFields::default());
 
@@ -77,9 +77,15 @@ async fn startup_reload_and_settings_saves_keep_the_saved_connection_dormant() {
             }
         );
         assert_eq!(info.rewrite.provider, RewriteChoice::Local);
-        assert_eq!(rewriter.download_offer().unwrap().name, "Qwen3.5-0.8B");
+        assert_eq!(
+            rewriter.download_offer(Trigger::Rewrite).unwrap().name,
+            "Qwen3.5-0.8B"
+        );
         rewrite_page::update_download(&mut info.rewrite, &rewriter);
-        assert_eq!(info.rewrite.offer, rewriter.download_offer());
+        assert_eq!(
+            info.rewrite.offer,
+            rewriter.download_offer(Trigger::Rewrite)
+        );
         assert_eq!(info.rewrite.download, gram_shell::LocalDownloadState::Idle);
         rewriter.warm_up().await;
         assert_eq!(
@@ -152,7 +158,10 @@ fn tester_honors_the_local_tier_and_preserves_a_dormant_provider() {
         assert_eq!(fields.provider, RewriteChoice::Local);
         assert!(fields.model.is_empty() && fields.endpoint.is_empty());
         assert_eq!(fields.local_model, tier);
-        assert_eq!(rewriter.download_offer().unwrap().name, tier.model_name());
+        assert_eq!(
+            rewriter.download_offer(Trigger::Rewrite).unwrap().name,
+            tier.model_name()
+        );
         assert!(fs::read_to_string(&path).unwrap().contains(dormant));
         assert!(!dir.path().join("data").exists());
     }

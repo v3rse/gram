@@ -1,9 +1,9 @@
 # Rewrite
 
 The v0.2.0 tester runs [the local model](#local-provider) on your computer.
-To install the model, choose Download model in Settings → Advanced → Local model or accept the first Rewrite offer.
+Choose **Download model** after Welcome or in Settings → Advanced → Local model. You can also accept a download offer in a text field.
 On macOS, you can also choose **Download model** on the last setup screen or in **Help & Troubleshooting**.
-Without the files, model requests stop. Fast still works with its own Correction assets.
+Practice and Live spelling work without model files.
 The tester contains no external clients, including clients for Ollama, llama.cpp endpoints and OpenCode on this computer.
 It leaves saved keys alone and ignores provider key variables. Update checks and requested downloads still use the network.
 
@@ -145,8 +145,8 @@ seconds to decide. After that the keys go back to the app, even if the daemon ha
 
 `provider = "local"` is the default. Nothing is downloaded until you agree.
 
-Choose a tier under **Settings → Advanced → Local model** or on the **Rewrite** page when Rewrite runs locally.
-Local Rewrite and Local LLM Corrections share the selection. The default Fast Correction engine uses its own offline files.
+Choose a tier during setup, under **Settings → Advanced → Local model** or on the **Rewrite** page when Rewrite runs locally.
+Local Rewrite and Local AI Corrections share the selection. Choosing a tier saves the choice without starting a download.
 
 | Tier | `[rewrite] local_model` | Model | Model download | Tradeoff |
 | --- | --- | --- | ---: | --- |
@@ -162,12 +162,12 @@ Settings shows **Ready** for installed tiers and the total size of all models an
 If gram cannot start a download or delete the files, Settings shows the error on the page where you tried the action.
 
 **Mac setup.** The optional offer shows the size of the missing files, about 550 MB for Fast with the runtime.
-Choose **Done** or **Skip** to finish without starting a download. Practice and Fast Correction work independently of Rewrite.
+Choose **Done** or **Skip** to finish without starting a download. Practice works offline.
 If you start a download, you can finish setup while it runs. Use **Cancel** to stop it.
 Help shows progress, offers a retry after failure and shows when the model is installed.
 In development builds, setup leaves other selected providers alone.
 
-**First Rewrite.** If the model is missing, the card shows the model name and
+**First local Fix, Review or Rewrite.** If the model is missing, the card shows the model name and
 download size. Click **Download** or **Cancel**.
 If the field supports key capture, press Enter to download or Esc to cancel.
 The card accepts consent after it appears on screen. In a build with all providers,
@@ -183,12 +183,13 @@ before it is moved into place, and the archive is unpacked only after its check.
 "Model download failed its SHA-256 check" and discards the file.
 
 Downloads run in the daemon background so focusing another field or closing Settings only detaches
-the view—progress continues in Settings, and pressing the Rewrite key again re-attaches directly
+the view—progress continues in Settings, and triggering another local action reattaches directly
 to the live progress card. To stop the transfer and remove temporary files,
 click **Cancel** on the progress card or in Settings. If the progress card
 shows the Esc hint, press Esc to cancel there. When a download finishes while the Rewrite card
 is attached, gram runs the Rewrite you asked for without another key press. A file that is already
 in place is kept, so a second try fetches only what is missing.
+After a download for Fix or Review, press the shortcut again to check the current text.
 
 On Linux, files live under `$XDG_DATA_HOME/gram/rewrite/` (default
 `~/.local/share/gram/rewrite/`). On macOS, they live under
@@ -309,19 +310,17 @@ therefore does not wait for the rest of the text. The times are in
 cached. One request for each sentence repeats the prompt and the context every time. That can cost
 more and reach a rate limit sooner, and gram cannot know the terms of every Provider. This also
 holds when the Provider is `local`, `ollama` or `llama_cpp`. To get the first Correction sooner
-on your own machine, choose **Local LLM** as the Correction engine.
+on your own machine, choose **Local AI** as the Correction engine.
 
 ### What LLM Corrections leave as written
 
-The Local LLM and Rewrite provider Correction tiers use the same Protected text
-filter as Fast. Fix and Review drop proposed edits to recognized paths and
+Local AI and Bring your own AI use the same Protected text filter as spelling. Fix and Review drop proposed edits to recognized paths and
 shell literals such as `PATH=/opt/teh/bin`. If a word split or merge shifts words
 between adjacent edits, gram [keeps those edits together](review.md#steps-and-dependent-corrections).
 
 A model often changes text that is already right. gram puts these changes back
 before Fix, Review or Always-on sees them. A real fix in the same sentence still
-applies. The rules cover the Local LLM and Rewrite provider tiers. They have no
-setting, and they do not change the Fast engine.
+applies. The rules apply to both Correction engines. They have no setting.
 
 | Kept as written | Example | Still corrected |
 | --- | --- | --- |

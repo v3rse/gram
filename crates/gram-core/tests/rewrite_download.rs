@@ -84,15 +84,15 @@ impl Rewriter for NeedsModel {
         stream::iter([Ok("Shorter".into())]).boxed()
     }
 
-    fn download_offer(&self) -> Option<DownloadOffer> {
+    fn download_offer(&self, _trigger: Trigger) -> Option<DownloadOffer> {
         (!self.installed.load(Ordering::SeqCst)).then(|| DownloadOffer {
             name: "Qwen3.5-0.8B".into(),
             bytes: 570_000_000,
         })
     }
 
-    fn download(&self, offer: &DownloadOffer) -> DownloadStream<'_> {
-        assert_eq!(Some(offer), self.download_offer().as_ref());
+    fn download(&self, trigger: Trigger, offer: &DownloadOffer) -> DownloadStream<'_> {
+        assert_eq!(Some(offer), self.download_offer(trigger).as_ref());
         self.downloads.fetch_add(1, Ordering::SeqCst);
         let (send, receive) = mpsc::unbounded();
         *self.progress.lock().unwrap() = Some(send);
@@ -161,6 +161,124 @@ fn last_card(surfaces: &Mutex<Vec<SurfaceState>>) -> gram_core::RewriteCard {
 
 fn draw(step: &mut dyn FnMut(Option<Command>), surfaces: &Mutex<Vec<SurfaceState>>) {
     step(Some(Command::SurfaceDrawn(last_card(surfaces).frame)));
+}
+
+#[test]
+fn missing_models_respect_password_fields_and_give_a_settings_path_without_card_space() {
+    for trigger in Trigger::ALL {
+        let fixture = Fixture::new();
+        let mut password = placed("protected");
+        password.is_password = true;
+        fixture.adapter.set_focused_field(Some(password));
+        fixture.run(|step, surfaces| {
+            step(Some(Command::Trigger(trigger)));
+            assert_eq!(surfaces.lock().unwrap().last(), Some(&SurfaceState::Idle));
+            assert_eq!(fixture.adapter.read_count(), 0);
+        });
+
+        fixture
+            .adapter
+            .set_focused_field(Some(FakeField::new("sample")));
+        fixture.adapter.set_field_geometry_missing();
+        fixture.run(|step, surfaces| {
+            step(Some(Command::Trigger(trigger)));
+            assert!(matches!(
+                surfaces.lock().unwrap().last(),
+                Some(SurfaceState::Notice {
+                    notice: gram_core::Notice::DownloadModel,
+                    ..
+                })
+            ));
+            assert_eq!(fixture.provider.downloads.load(Ordering::SeqCst), 0);
+        });
+    }
+}
+
+#[test]
+fn setup_shortcut_uses_offline_spelling_and_the_desktop_undo_guard() {
+    for changed in [false, true] {
+        let mut sample = placed("teh dog");
+        sample.is_setup_practice = true;
+        let adapter = FakePlatformAdapter::new(sample);
+        let remote = FakeCorrector::new([]);
+        let practice = FakeCorrector::new([gram_core::Correction::new(0..3, "the")]);
+        let mut core = Core::new(adapter.clone(), remote.clone(), FakeClock::default())
+            .with_practice_corrector(practice.clone())
+            .with_rewriter(NeedsModel::default());
+        let (send, receive) = mpsc::unbounded();
+        let mut run = pin!(core.run(receive, |_| {}));
+        for trigger in [Trigger::Review, Trigger::Rewrite] {
+            send.unbounded_send(Command::Trigger(trigger)).unwrap();
+            assert!(run.as_mut().now_or_never().is_none());
+            assert_eq!(adapter.read_count(), 0);
+        }
+        send.unbounded_send(Command::Trigger(Trigger::Fix)).unwrap();
+        assert!(run.as_mut().now_or_never().is_none());
+        assert_eq!(adapter.field_text().as_deref(), Some("the dog"));
+        assert_eq!(practice.requests().len(), 1);
+        assert!(remote.requests().is_empty());
+        if changed {
+            adapter.set_field_text("the dog!");
+        }
+        assert!(adapter.press_key(CaughtKey::Undo));
+        assert!(run.as_mut().now_or_never().is_none());
+        let expected = if changed { "the dog!" } else { "teh dog" };
+        assert_eq!(adapter.field_text().as_deref(), Some(expected));
+    }
+}
+
+#[test]
+fn repeating_review_does_not_replace_a_drawn_consent_card() {
+    let fixture = Fixture::new();
+    fixture.run(|step, surfaces| {
+        step(Some(Command::Trigger(Trigger::Review)));
+        draw(step, surfaces);
+        let shown = surfaces.lock().unwrap().len();
+        step(Some(Command::Trigger(Trigger::Review)));
+        assert_eq!(surfaces.lock().unwrap().len(), shown);
+        assert_eq!(fixture.provider.downloads.load(Ordering::SeqCst), 0);
+    });
+}
+
+#[test]
+fn fix_and_review_ask_before_download_and_never_apply_a_delayed_edit() {
+    for trigger in [Trigger::Fix, Trigger::Review] {
+        let fixture = Fixture::new();
+        fixture.run(|step, surfaces| {
+            step(Some(Command::Trigger(trigger)));
+            let card = last_card(surfaces);
+            assert!(matches!(card.kind, CardKind::Offer(_)));
+            assert!(card.text.contains("Qwen3.5-0.8B"));
+            assert_eq!(fixture.adapter.read_count(), 0);
+            assert_eq!(fixture.provider.downloads.load(Ordering::SeqCst), 0);
+            assert!(!fixture.adapter.press_key(CaughtKey::Enter));
+            draw(step, surfaces);
+            assert!(fixture.adapter.press_key(CaughtKey::Escape));
+            step(None);
+            assert_eq!(fixture.provider.downloads.load(Ordering::SeqCst), 0);
+
+            step(Some(Command::Trigger(trigger)));
+            draw(step, surfaces);
+            assert!(fixture.adapter.press_key(CaughtKey::Enter));
+            step(None);
+            assert_eq!(fixture.provider.downloads.load(Ordering::SeqCst), 1);
+            fixture.provider.send(Ok(DownloadProgress {
+                done: 50,
+                total: 100,
+            }));
+            step(None);
+            assert!(last_card(surfaces).text.contains("50%"));
+            fixture.provider.finish();
+            step(None);
+            assert!(
+                matches!(surfaces.lock().unwrap().last(), Some(SurfaceState::Notice {
+                notice: gram_core::Notice::ModelReady(action), ..
+            }) if *action == trigger)
+            );
+            assert!(fixture.provider.rewrites.lock().unwrap().is_empty());
+            assert_eq!(fixture.adapter.replace_count(), 0);
+        });
+    }
 }
 
 #[test]

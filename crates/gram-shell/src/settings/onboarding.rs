@@ -1,4 +1,4 @@
-//! First-run Welcome, in-window Practice, macOS Accessibility, assistance, and shortcut.
+//! First-run Welcome, model choice, in-window Practice, macOS Accessibility, assistance, and shortcut.
 //!
 //! Linux hands off to the existing SetupGuide after Practice.
 
@@ -101,6 +101,7 @@ pub(super) fn handle_practice_key(model: &mut Model, event: &KeyEvent, tx: &mut 
 pub(super) fn page(model: &Model, p: Palette, reduced_motion: bool) -> El {
     let sheet = match model.onboarding.step() {
         OnboardingStep::Welcome => welcome_sheet(model, p, reduced_motion),
+        OnboardingStep::Model => model_sheet(model, p, reduced_motion),
         OnboardingStep::Practice => practice_sheet(model, p, reduced_motion),
         OnboardingStep::Setup => accessibility_sheet(model, p, reduced_motion),
         OnboardingStep::Assistance => assistance_sheet(model, p, p.high_contrast, reduced_motion),
@@ -134,7 +135,7 @@ fn frame(model: &Model, p: Palette, header: El, body: El) -> El {
 }
 
 fn step_position_label(model: &Model, p: Palette) -> El {
-    let (current, total) = model.onboarding.step_position().unwrap_or((3, 5));
+    let (current, total) = model.onboarding.step_position().unwrap_or((4, 6));
     let label = format!("{current} of {total}");
     text(label)
         .key("onboarding-step-position")
@@ -426,6 +427,32 @@ fn welcome_sheet(model: &Model, p: Palette, reduced_motion: bool) -> El {
         );
 
     frame(model, p, header, body)
+}
+
+fn model_sheet(model: &Model, p: Palette, reduced_motion: bool) -> El {
+    let mut body = col().w_full().gap(10.0)
+        .child(text("Local AI runs on this computer. Model sizes exclude the shared runtime. You can skip the download and practice offline.")
+            .font(UI).color(p.muted).wrap())
+        .child(super::rewrite::model_picker(model, p, "Local model"));
+    if let Some(error) = &model.list_error {
+        body = body.child(
+            text(error.clone())
+                .role("alert")
+                .font(DESCRIPTION)
+                .color(p.danger)
+                .wrap(),
+        );
+    }
+    if !cfg!(feature = "local-only") {
+        body = body.child(text("To use your own AI, skip this download and choose a provider in Settings → Advanced.")
+            .font(DESCRIPTION).color(p.muted).wrap());
+    }
+    frame(
+        model,
+        p,
+        sheet_header(model, p, "Choose your model", reduced_motion),
+        body,
+    )
 }
 
 fn practice_sheet(model: &Model, p: Palette, reduced_motion: bool) -> El {

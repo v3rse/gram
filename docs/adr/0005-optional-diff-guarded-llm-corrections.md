@@ -1,6 +1,7 @@
 # Optional diff-guarded LLM tiers for Corrections
 
 - Status: accepted (2026-12-04)
+- [ADR 0011](0011-local-ai-default.md) supersedes the default Correction engine and picker.
 - Ticket: GRAM-65 "Add Correction model tier picker: fast local tagger vs accurate LLM"
 - Amends: [ADR 0002](0002-guarded-taggers-for-corrections.md)
 

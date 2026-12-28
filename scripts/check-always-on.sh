@@ -1,14 +1,12 @@
 #!/usr/bin/env bash
+# Set GRAM_ACCEPTANCE_REWRITE_DIR to the Fast model fixture (docs/onboarding.md, section 5).
 # Live check for Always-on (GRAM-31): events, indicator lifetime, no writes, privacy, CPU.
 # Usage: scripts/check-always-on.sh [gram binary] [functional|cpu|cpu-gtk|all]
 #   Build first: cargo build --locked -p gram   (cargo build --release -p gram for CPU)
 # Needs GTK3 headers, Chromium, Hyprland, a private headless parent compositor (see
 # scripts/lib/private-session.sh), wtype, grim, at-spi2-core, dbus, busctl, jq, rg,
 # python3 with PIL and cc. Chromium runs with a disposable profile (--password-store=basic).
-# The Correction assets must be staged: set GRAM_PROOFBIRD_DIR to the Proofbird directory
-# (see docs/correction-assets.md). It is required, because the private session has its own
-# XDG_DATA_HOME and links this directory in. Without it the daemon cannot correct and the
-# first step fails.
+# GRAM_PROOFBIRD_DIR optionally stages legacy files alongside the Local AI fixture.
 # It takes the shared desktop lock itself and runs a private session that cannot reach
 # yours, so nothing opens on your desktop and no window of yours is touched.
 # It never changes the power profile; it records it so you can read the numbers in context.
@@ -38,6 +36,7 @@ gram=$2
 stage=$3
 power=$4
 ps_begin "$scratch"
+ps_stage_local_model
 
 # Browser profiles are large: keep them out of /tmp's RAM disk. ps_cleanup owns
 # gram's children; the profiles go when the run ends.
@@ -265,8 +264,9 @@ functional() {
     echo 'Coming back to the field re-checks it.'
 
     mark=$(lines)
-    # Re-focusing a GTK entry selects its text, so typing replaces it.
-    if [[ $kind == GTK3 ]]; then type_text 'teh dog teh cat'; else type_text '. teh cat'; fi
+    # Use the same input in both editors. GTK selects the old text on focus,
+    # while Chromium appends. A sentence boundary adds a capitalization edit.
+    if [[ $kind == GTK3 ]]; then type_text 'teh dog teh cat'; else type_text ' teh cat'; fi
     expect_surface '2 to fix · Super+.' "$mark" 4
     echo 'Typing more re-checks after the pause.'
 

@@ -478,7 +478,7 @@ pub(super) fn credits(p: Palette) -> El {
         .child(credit(
             "credit-proofbird",
             "Proofbird",
-            "Grammar Corrections come from the Proofbird GECToR model (English), \
+            "gram includes support for the Proofbird GECToR model (English), \
              copyright 2026 Patrick Andrew Hartnett, under Apache-2.0. proofbird.app",
         ))
         .child(credit(

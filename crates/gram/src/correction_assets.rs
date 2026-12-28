@@ -234,23 +234,20 @@ impl Corrector for SharedSpelling {
     }
 }
 
-/// Run the real Correction pipeline and Undo builder on an in-window practice field.
-///
-/// When Proofbird grammar assets are missing on a clean offline profile, this runs the
-/// built-in spelling engine alone through [`CorrectionPipeline::spelling_only`] while
-/// keeping [`CorrectionPipeline::is_available`] false so Setup still flags missing assets.
+/// Keep Practice independent of the desktop engine and all downloaded files.
 pub async fn fix_practice_text(
-    loaded: &CorrectionPipeline,
     dictionary: &Dictionary,
     clock: &impl Clock,
     passage: &str,
 ) -> Result<Option<TextFix>, SurfaceError> {
-    if loaded.is_available() {
-        return fix_text(loaded, clock, passage).await;
-    }
-    let fallback = CorrectionPipeline::spelling_only(SharedSpelling(shared_spelling()))
-        .share_dictionary(dictionary.clone());
-    fix_text(&fallback, clock, passage).await
+    fix_text(&practice_corrector(dictionary), clock, passage).await
+}
+
+/// The same spelling and protection rules for in-window and desktop practice.
+pub fn practice_corrector(dictionary: &Dictionary) -> CorrectionPipeline {
+    CorrectionPipeline::spelling_only(SharedSpelling(shared_spelling()))
+        .with_lexical_capitals(gram_spelling::has_lexical_capital)
+        .share_dictionary(dictionary.clone())
 }
 
 fn shared_spelling() -> Arc<SpellingCorrector> {
@@ -266,10 +263,7 @@ pub async fn spell_practice_text(
     clock: &impl Clock,
     passage: &str,
 ) -> Result<Vec<Correction>, SurfaceError> {
-    let spelling = CorrectionPipeline::spelling_only(SharedSpelling(shared_spelling()))
-        .with_lexical_capitals(gram_spelling::has_lexical_capital)
-        .share_dictionary(dictionary.clone());
-    Ok(fix_text(&spelling, clock, passage)
+    Ok(fix_practice_text(dictionary, clock, passage)
         .await?
         .map(|fix| fix.undo.original_corrections())
         .unwrap_or_default())
