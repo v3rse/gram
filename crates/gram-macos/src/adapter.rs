@@ -143,7 +143,7 @@ pub trait AxBackend: Send + Sync {
     ) -> AttrResult<()> {
         AttrResult::Missing
     }
-    /// Send one Unicode scalar in UTF-16 to the verified process. Empty units mean Backspace
+    /// Send up to 20 UTF-16 units to the verified process. Empty units mean Backspace
     /// over a verified nonempty selection. Errors mean no event was posted.
     fn post_editor_key(
         &self,

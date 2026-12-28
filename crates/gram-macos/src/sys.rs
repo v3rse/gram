@@ -848,24 +848,33 @@ mod tests {
     #[test]
     fn editor_key_pairs_carry_exact_unicode_without_modifiers() {
         // Inspect local events only. Never post to the desktop.
-        for ch in "I've I’ve 😀".chars() {
-            let mut buffer = [0; 2];
-            let units = ch.encode_utf16(&mut buffer);
+        for text in [
+            "I",
+            "'",
+            "’",
+            "😀",
+            "I've",
+            "I’ve",
+            "working",
+            "every time",
+            "abcdefghijklmnopqr😀",
+        ] {
+            let units: Vec<_> = text.encode_utf16().collect();
             for down in [true, false] {
-                let event = editor_key(units, down).unwrap();
+                let event = editor_key(&units, down).unwrap();
                 assert!(CGEvent::flags(Some(&event)).is_empty());
-                let mut actual = [0; 2];
+                let mut actual = [0; crate::write::MAX_KEY_UNITS];
                 let mut len = 0;
-                // SAFETY: Both out pointers are valid and actual holds two UTF-16 units.
+                // SAFETY: Both out pointers are valid for the supplied capacity.
                 unsafe {
                     CGEvent::keyboard_get_unicode_string(
                         Some(&event),
-                        2,
+                        actual.len() as _,
                         &mut len,
                         actual.as_mut_ptr(),
                     );
                 }
-                assert_eq!(&actual[..len as usize], &*units);
+                assert_eq!(&actual[..len as usize], units.as_slice());
             }
         }
     }
