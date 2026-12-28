@@ -6,6 +6,38 @@
 
 use super::{DiffOp, Token, char_similarity};
 
+/// Align before tokenization so quote changes cannot widen a word edit.
+/// Match each mark independently. An inserted apostrophe has no style to restore.
+pub(super) fn keep_quotes(
+    original: &str,
+    answer: String,
+) -> Result<String, super::CorrectionError> {
+    let curly = ['‘', '’', '“', '”'];
+    let straight = ['\'', '"'];
+    if !(original.contains(curly) && answer.contains(straight)
+        || original.contains(straight) && answer.contains(curly))
+    {
+        return Ok(answer);
+    }
+    let fold = |ch| match ch {
+        '‘' | '’' => '\'',
+        '“' | '”' => '"',
+        _ => ch,
+    };
+    let before: Vec<_> = original.chars().collect();
+    let mut after: Vec<_> = answer.chars().collect();
+    let left: Vec<_> = before.iter().copied().map(fold).collect();
+    let right: Vec<_> = after.iter().copied().map(fold).collect();
+    let ops = super::myers_diff(&left, &right, super::MAX_DIFF_OPS)
+        .ok_or(super::CorrectionError::InvalidOutput)?;
+    for op in ops {
+        if let DiffOp::Equal(old, new) = op {
+            after[new] = before[old];
+        }
+    }
+    Ok(after.into_iter().collect())
+}
+
 /// Spellings where US and British English differ in one word. Both forms may take `s`.
 const SPELLINGS: &str = "\
     acknowledgement/acknowledgment ageing/aging aluminium/aluminum amongst/among analogue/analog \

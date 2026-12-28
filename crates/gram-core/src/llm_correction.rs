@@ -229,12 +229,10 @@ pub fn diff_llm_corrections(
     if looks_like_chat_wrapper(original, &cleaned) {
         return Err(CorrectionError::InvalidOutput);
     }
-    if added_outer_quotes(original, &cleaned) {
+    if added_outer_quotes(original, &cleaned) || length_drifted(original, &cleaned) {
         return Err(CorrectionError::InvalidOutput);
     }
-    if length_drifted(original, &cleaned) {
-        return Err(CorrectionError::InvalidOutput);
-    }
+    let cleaned = writer_forms::keep_quotes(original, cleaned)?;
     let orig_tokens = tokenize(original);
     let corr_tokens = tokenize(&cleaned);
     let orig_word_count = orig_tokens.iter().filter(|t| t.is_word).count();
@@ -851,15 +849,22 @@ fn starts_similar_refusal(orig_words: &[String], w1: &str, w2: &str) -> bool {
 fn added_outer_quotes(original: &str, cleaned: &str) -> bool {
     let orig = original.trim().trim_end_matches(['.', '!', '?']);
     let clean = cleaned.trim().trim_end_matches(['.', '!', '?']);
-    for (open, close) in [('"', '"'), ('“', '”'), ('\'', '\''), ('‘', '’'), ('«', '»')] {
-        if clean.starts_with(open)
-            && clean.ends_with(close)
-            && !(orig.starts_with(open) && orig.ends_with(close))
-        {
-            return true;
-        }
-    }
-    false
+    // A style change to an existing pair is not a new wrapper. Check
+    // both boundaries before restoring any individual quote characters.
+    let pair = |text: &str| {
+        [
+            ('"', '"', '"'),
+            ('“', '”', '"'),
+            ('\'', '\'', '\''),
+            ('‘', '’', '\''),
+            ('«', '»', '«'),
+        ]
+        .into_iter()
+        .find_map(|(open, close, kind)| {
+            (text.starts_with(open) && text.ends_with(close)).then_some(kind)
+        })
+    };
+    pair(clean).is_some_and(|kind| pair(orig) != Some(kind))
 }
 
 fn length_drifted(original: &str, cleaned: &str) -> bool {

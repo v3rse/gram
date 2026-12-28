@@ -214,10 +214,9 @@ impl WebOffsets {
         Ok(Self { gaps })
     }
 
-    /// Web edits cannot change line breaks. Earlier edits change the current
-    /// location, but the number of gaps before the original edit stays fixed.
-    pub(crate) fn location(&self, original_byte: usize, current: isize) -> isize {
-        current - self.gaps.partition_point(|&(byte, _)| byte < original_byte) as isize
+    /// Both offsets refer to the same point in the AXValue used to build this map.
+    pub(crate) fn location(&self, byte: usize, units: isize) -> isize {
+        units - self.gaps.partition_point(|&(gap, _)| gap < byte) as isize
     }
 
     /// The two sides of an omitted break have the same raw caret.

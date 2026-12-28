@@ -261,6 +261,8 @@ fn handles_passage_tags_and_rejects_chatty_wrappers_notes_quotes_and_qa_answers(
         ("We was waiting.", "\"We were waiting.\""),
         ("We was waiting.", "'We were waiting.'"),
         ("We was waiting.", "«We were waiting.»"),
+        ("i’ve been waiting.", "‘I've been waiting.’"),
+        ("“teh fox”", "'the fox'"),
         ("We was waiting.", "\"We were waiting\"."),
         (
             "We was waiting at the station for the early bus.",
@@ -455,5 +457,54 @@ fn allows_normal_greeting_and_signoff_punctuation() {
     for (original, corrected) in cases {
         let edits = diff_llm_corrections(original, corrected, &dict).unwrap();
         assert_eq!(apply(original, &edits), corrected, "for {original:?}");
+    }
+}
+
+#[test]
+fn web_passage_preserves_curly_apostrophe_in_the_sixth_correction() {
+    let original = "Teh peoples jumps evertime their workin were they are staying.\n\ni’ve been thinging about christmas allday";
+    let answer = "The people jump every time their working were they are staying.\n\nI've been thinking about Christmas all day.";
+    let edits = diff_llm_corrections(original, answer, &HashSet::new()).unwrap();
+    let start = original.find("i’ve").unwrap();
+    assert_eq!(
+        edits[5],
+        Correction::new(start..start + "i’ve".len(), "I’ve")
+    );
+    assert_eq!(edits.len(), 9);
+    assert_eq!(apply(original, &edits), answer.replace("I've", "I’ve"));
+}
+
+#[test]
+fn web_passage_keeps_mixed_quotes_without_losing_real_fixes() {
+    for (original, answer, expected) in [
+        ("“teh fox”", "\"the fox\"", "“the fox”"),
+        (
+            "I said 'teh fox' twice.",
+            "I said ‘the fox’ twice.",
+            "I said 'the fox' twice.",
+        ),
+        (
+            "I said ‘teh’ and “teh”.",
+            "I said 'the' and \"the\".",
+            "I said ‘the’ and “the”.",
+        ),
+        (
+            "i've seen it. i’ve tried it.",
+            "I’ve seen it. I've tried it.",
+            "I've seen it. I’ve tried it.",
+        ),
+        (
+            "we dont think it’s late.",
+            "we don't think it's late.",
+            "we don't think it’s late.",
+        ),
+        (
+            "It’s “fine” as is.",
+            "It's \"fine\" as is.",
+            "It’s “fine” as is.",
+        ),
+    ] {
+        let edits = diff_llm_corrections(original, answer, &HashSet::new()).unwrap();
+        assert_eq!(apply(original, &edits), expected, "{original}");
     }
 }

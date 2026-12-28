@@ -311,6 +311,7 @@ setting, and they do not change the Fast engine.
 
 | Kept as written | Example | Still corrected |
 | --- | --- | --- |
+| Straight or curly apostrophes and quotation marks | `it’s` and `it's`, `“yes”` and `"yes"` | `i’ve` → `I’ve`, `dont` → `don't` |
 | US or British spelling, in both directions | `colour` and `color`, `organise` and `organize` | `humourous` → `humorous`, `surprize` → `surprise` |
 | Singular or plural agreement after a collective noun, in both directions | `The team are ready` and `The team is ready` | `The team members is` → `are`, `Each team are` → `is` |
 | A word repeated on purpose | `I know that that is true`, `very very good` | `the the` → `the`, `It is is` → `It is` |
