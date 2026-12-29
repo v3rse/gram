@@ -77,7 +77,7 @@ Native sound playback and target-specific asset pins complete the supporting wor
 
 Keep Accessibility activation scoped to the app that needs it. Use Rune's nonactivating panels so the edited app keeps focus.
 
-Keep the password-field, Protected text, and Blocklist guards. Fail closed on secure input. If an editor refuses an Accessibility write, the fallback may send bounded Unicode keystrokes after validating the focus and edit. The original rule to skip replacements containing a newline or Return now has an exception for [multiline web editors](0013-macos-web-paragraphs.md). Keep the clipboard out of every write path.
+Keep the password-field, Protected text, and Blocklist guards. Fail closed on secure input. [ADR 0015](0015-macos-atomic-web-paste.md) supersedes the original clipboard ban only inside a same-process web area. It replaces chunked typing and Shift+Return with a single guarded paste. Native fields keep direct Accessibility writes.
 
 ## Alternatives considered
 

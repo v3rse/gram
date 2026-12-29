@@ -274,6 +274,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn trailing_word_ends_before_an_omitted_signature_break() {
+        let value = "😀 allday\n-- \nTeam";
+        let map = WebOffsets::align(value, "😀 allday-- \nTeam").unwrap();
+        let start = "😀 ".len();
+        let end = start + "allday".len();
+        assert_eq!(map.selection_bytes(value, 3, 6), Ok(start..end));
+        assert_eq!(map.location(end, 9), map.location(end + 1, 10));
+        assert!(map.ambiguous_caret(end));
+        assert_eq!(map.selection_bytes(value, 9, 2), Ok(end + 1..end + 3));
+    }
+
+    #[test]
     fn omitted_separators_use_one_raw_position_and_both_utf8_edges() {
         for separator in ["\r\n", "\n\n", "\u{0085}", "\u{2028}", "\u{2029}"] {
             let text = format!("😀{separator}i’ve");

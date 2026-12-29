@@ -143,6 +143,7 @@ impl PracticeState {
 fn practice_error(error: SurfaceError) -> String {
     match error {
         SurfaceError::Correction(reason) => reason.message().into(),
+        SurfaceError::WriteRefused(_) => crate::platform::PlatformError::Changed.message().into(),
         SurfaceError::Platform(reason) => reason.message().into(),
         SurfaceError::Rewrite(reason) => reason.message().into(),
         SurfaceError::Download(reason) => reason.message().into(),

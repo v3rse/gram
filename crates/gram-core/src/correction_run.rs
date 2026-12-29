@@ -215,8 +215,7 @@ impl FixRun {
                     edits: &moved,
                 },
             )
-            .await
-            .map_err(SurfaceError::Platform)?;
+            .await?;
         if outcome.applied == 0 {
             return Err(SurfaceError::Platform(
                 outcome.error.unwrap_or(PlatformError::Changed),

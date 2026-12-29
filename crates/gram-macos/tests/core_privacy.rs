@@ -64,6 +64,7 @@ struct State {
     focused: Option<u64>,
     nodes: HashMap<u64, Node>,
     calls: Vec<Call>,
+    pasteboard_touches: usize,
 }
 
 #[derive(Clone)]
@@ -106,6 +107,7 @@ impl RecordingBackend {
             focused: None,
             nodes,
             calls: Vec::new(),
+            pasteboard_touches: 0,
         })))
     }
 
@@ -152,6 +154,11 @@ impl RecordingBackend {
 
 impl AxBackend for RecordingBackend {
     type Element = u64;
+
+    fn pasteboard(&self) -> PlatformResult<&dyn gram_macos::pasteboard::Pasteboard> {
+        self.0.lock().unwrap().pasteboard_touches += 1;
+        Err(PlatformError::Unsupported)
+    }
 
     fn post_editor_key(&self, _: i32, _: &u64, _: EditorKey<'_>) -> PlatformResult<()> {
         self.0.lock().unwrap().calls.push(Call::PostEditorKey);
@@ -526,6 +533,7 @@ fn blocklisted_macos_app_stops_before_any_accessibility_call() {
     }
 
     let states = run_fix(backend.clone());
+    assert_eq!(backend.0.lock().unwrap().pasteboard_touches, 0);
     assert!(
         states.iter().any(|state| matches!(
             state,
@@ -571,6 +579,7 @@ fn secure_text_field_stops_at_core_password_guard_with_zero_content_reads() {
     }
 
     let states = run_fix(backend.clone());
+    assert_eq!(backend.0.lock().unwrap().pasteboard_touches, 0);
     assert!(
         !states.iter().any(|s| matches!(
             s,
@@ -611,6 +620,7 @@ fn secure_event_input_stops_at_core_password_guard_with_zero_ax_calls() {
     }
 
     let states = run_fix(backend.clone());
+    assert_eq!(backend.0.lock().unwrap().pasteboard_touches, 0);
     assert!(
         !states.iter().any(|s| matches!(
             s,

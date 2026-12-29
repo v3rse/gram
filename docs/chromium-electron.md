@@ -225,17 +225,18 @@ switch apps or quit gram normally.
 When the app cannot measure a text range, gram tries the caret and then the
 editor's frame. If neither is available, gram uses the visible window.
 
-Gram uses Unicode keyboard events for editable fields inside an `AXWebArea`
+Gram uses guarded keyboard events for editable fields inside an `AXWebArea`
 in the same process. This works without an app list or an activation switch.
 Native text fields outside the web area use direct Accessibility writes,
 even in the same app. Chrome and VS Code can report
 success for an Accessibility selected-text write without changing the text.
 gram selects the keyboard path before the first edit. It requires a readable
 selection and confirms both the range and the selected text. In multiline
-fields, Rewrite can span paragraphs. gram keeps matching breaks in place
-and uses Shift+Return for new breaks. It never posts plain Return.
-It refuses tabs and other control characters and uses no clipboard. gram checks
-the field, text, and selection before and after each event.
+fields, Rewrite can span paragraphs. Gram pastes the whole Rewrite and
+its Undo with one Cmd+V each. It also pastes long or multiline edits.
+Gram restores the saved clipboard if the owner stays the same. Short
+single-line Corrections use one Unicode key or Backspace. Gram never
+posts Return and refuses tabs and other control characters.
 See [macOS writes](macos-writes.md).
 
 The macOS CI job runs live AppKit fixtures for guarded edits, geometry, and
@@ -266,6 +267,11 @@ keep and change the blank line. Each draft must stay unsent and match
 the preview. When gram shows the Undo cue, press Cmd+Z once and compare
 the entire original, including the blank line. If you type after a Rewrite,
 gram must leave your edit alone on Undo.
+
+In Confluence and T3 Code, let the gram Undo cue expire. Press Cmd+Z once.
+Check for the entire original draft, real paragraphs and no intermediate chunks.
+In Gmail, end the draft with `allday` before a signature. Run Fix and
+Undo. Check the last word, period, signature and intervening breaks.
 
 Switch apps and confirm the previous app's Accessibility setting is restored
 if gram changed it.

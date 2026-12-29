@@ -358,7 +358,8 @@ Practice and Live spelling use the built-in spelling engine on your computer, ev
 By default, gram logs `info`, `warn`, and `error` events. On Linux it uses `~/.local/state/gram/gram.log` or `$XDG_STATE_HOME/gram/gram.log`. On macOS it uses `~/Library/Logs/gram/gram.log`. Set `GRAM_LOG` in the daemon's environment before it starts to change the minimum level. The levels are `trace`, `debug`, `info`, `warn`, and `error`, from most to least detail. For example, `GRAM_LOG=trace gram daemon` includes every level.
 
 For a `replace` event, `count` is the number of confirmed edits.
-Only `result=partial` and `result=unconfirmed` include a `reason`, such as
-`reason=selection_timeout`. The logger and `gram report` accept only
+Partial and unconfirmed writes include a reason such as `reason=selection_timeout`.
+A macOS `refused` event before the first edit can include `reason=text_mismatch`,
+`reason=selection_mismatch` or `reason=focus_lost`. The logger and `gram report` accept only
 [fixed reason codes](../crates/gram-core/src/logline.rs). These codes contain
 no field text, app names, word counts, lengths or offsets.
