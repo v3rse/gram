@@ -75,15 +75,15 @@ Settings → Personal Dictionary adds and removes `dictionary` words. gram store
 
 ## Orb and pop-up theme
 
-Open **Settings → Theme** to choose a finish. The preview uses a sample Review card. A saved change also updates any open writing pop-up.
+Open **Settings → Theme** to choose a finish. The preview starts as soon as you open the page from the sidebar or search. It shows the working orb, then the resting orb on a sample Review card. A saved change also updates any open writing pop-up.
 
 | `[appearance] theme` | Orb and pop-ups |
 | --- | --- |
 | `"cobalt"` | The original blue pixel orb and translucent navy glass. gram uses Cobalt when the key is absent. |
-| `"graphite"` | A titanium orb with moving waves during checks and Rewrite, plus matte charcoal cards. Quiet hints pulse amber once. Errors show a crimson warning. |
-| `"ember"` | A crimson lens and black cards with a red highlight. Errors show an amber exclamation mark inside a broken ring. |
+| `"graphite"` | The [titanium orb](images/theme/after.png) shows waves during checks and Rewrite, then a grid at rest. Cards are matte charcoal. An amber ring pulses once when a Quiet hint appears or you switch an open hint to Graphite. Errors show a crimson warning. |
+| `"ember"` | The [crimson lens](images/theme/ember.png) expands and contracts during checks and Rewrite. Cards have a black top with a red highlight above a charcoal body. Errors show an amber exclamation mark inside a broken ring. |
 
-Reduced motion keeps the orb still. High contrast gives pop-ups a solid background, black and white borders and no outer shadow.
+Reduced motion keeps the orb and the hint ring still. High contrast gives pop-ups a solid background, black and white borders and no outer shadow.
 The Settings window still follows the system light or dark mode.
 
 ## Labs

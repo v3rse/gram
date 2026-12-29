@@ -845,9 +845,12 @@ impl Model {
     }
 
     /// Show a section, and drop what was half done on the one left behind.
-    pub(crate) fn go_to(&mut self, page: Page) {
+    pub(crate) fn go_to(&mut self, page: Page, tx: &mut Tx) {
         self.page = page;
-        self.theme_preview = (page == Page::Theme).then(Instant::now);
+        self.theme_preview = None;
+        if page == Page::Theme {
+            theme::start_preview(self, tx);
+        }
         self.search_input = TextEdit::new("");
         self.search_destination = None;
         self.list_error = None;
@@ -1253,7 +1256,7 @@ impl Model {
         self.onboarding.run_again();
         self.assistance_draft = None;
         self.reseed_practice();
-        self.go_to(Page::Help);
+        self.go_to(Page::Help, tx);
         tx.focus_when_shown("onboarding-continue", false);
     }
 
@@ -1469,10 +1472,10 @@ fn poll(model: &mut Model, now: f64, tx: &mut Tx) -> bool {
         model.onboarding = OnboardingFlow::new(true, false);
         model.assistance_draft = None;
         model.reseed_practice();
-        model.go_to(Page::Help);
+        model.go_to(Page::Help, tx);
         model.focus_welcome_continue = true;
     } else if show_setup {
-        model.go_to(Page::Help);
+        model.go_to(Page::Help, tx);
     }
     let focus_welcome = std::mem::take(&mut model.focus_welcome_continue);
     if focus_welcome && model.onboarding.step() == OnboardingStep::Welcome {
@@ -1806,7 +1809,7 @@ fn nav_entry(page: Page, model: &Model, p: Palette) -> El {
             Color::TRANSPARENT
         })
         .hover(p.selected)
-        .on_press(move |model: &mut Model| model.go_to(page))
+        .on_press_tx(move |model: &mut Model, tx| model.go_to(page, tx))
         .child(
             text(section.title)
                 .font(UI)
@@ -3609,7 +3612,7 @@ pub(super) mod tests {
         let mut tx = Tx::default();
         publish(SettingsInfo::default());
         let mut model = Model::new(false);
-        model.go_to(Page::Advanced);
+        model.go_to(Page::Advanced, &mut tx);
 
         show_setup(false);
         poll(&mut model, 0.0, &mut tx);
@@ -3622,7 +3625,7 @@ pub(super) mod tests {
         let mut broken = SettingsInfo::default();
         broken.setup.attention = true;
         publish(broken);
-        model.go_to(Page::Advanced);
+        model.go_to(Page::Advanced, &mut tx);
         show_setup(false);
         poll(&mut model, 0.0, &mut tx);
         assert_eq!(model.page, Page::Help);
@@ -6032,34 +6035,45 @@ pub(super) mod tests {
                 );
             }
 
-            // Check pop-up and Undo pill text contrast >= 4.5:1 over surface/panel.
-            let p = Palette::new(dark, high_contrast);
-            let popup_bg = onboarding::test_popup_bg(high_contrast);
-            let undo_ink = rgb(0x11151D);
-            for (label, fg, layers) in [
-                (
-                    "popup primary ink",
-                    crate::primary_ink(high_contrast),
-                    vec![p.surface, popup_bg],
-                ),
-                (
-                    "popup muted ink",
-                    crate::muted_ink(high_contrast),
-                    vec![p.surface, popup_bg],
-                ),
-                (
-                    "popup green arrow",
-                    crate::green(),
-                    vec![p.surface, popup_bg],
-                ),
-                (
-                    "undo button ink",
-                    undo_ink,
-                    vec![p.surface, popup_bg, crate::primary_ink(high_contrast)],
-                ),
-            ] {
-                let ratio = contrast(fg, &layers);
-                assert!(ratio >= 4.5, "{name}: {label} contrast {ratio:.2} < 4.5");
+            // Read the colors Rune actually uses, including the opaque matte finishes.
+            let surface = Palette::new(dark, high_contrast).surface;
+            for theme in SurfaceTheme::ALL {
+                rt.update(|model, tx| {
+                    model.info.config.theme = theme;
+                    tx.instant();
+                });
+                rt.frame(0.0);
+                let elements = rt.elements();
+                let keyed = |key| {
+                    elements
+                        .iter()
+                        .find(|e| e.key.as_deref() == Some(key))
+                        .unwrap()
+                };
+                let popup = keyed("practice-popup");
+                let undo = keyed("practice-undo");
+                let mut labels = 0;
+                for element in &elements {
+                    let Some(ink) = element.text_color else {
+                        continue;
+                    };
+                    if !element.path.starts_with(&popup.path) {
+                        continue;
+                    }
+                    let mut layers = vec![surface, popup.fill];
+                    if element.path.starts_with(&undo.path) {
+                        layers.push(undo.fill);
+                    }
+                    let ratio = contrast(ink, &layers);
+                    assert!(
+                        ratio >= 4.5,
+                        "{name} {theme:?}: {} contrast {ratio:.2} < 4.5",
+                        element.path
+                    );
+                    labels += 1;
+                }
+                // Status, Undo, and at least one before / arrow / after row.
+                assert!(labels >= 5, "{name} {theme:?}: missing practice labels");
             }
         }
         publish(SettingsInfo::default());

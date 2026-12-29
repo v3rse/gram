@@ -19,7 +19,7 @@ impl ResultRow {
     }
 
     fn open(&self, model: &mut Model, tx: &mut Tx) {
-        model.go_to(self.page);
+        model.go_to(self.page, tx);
         model.search_destination = Some(self.entry.id);
         tx.focus_when_shown(destination_key(self.entry), true);
         tx.scroll_into_view(destination_key(self.entry));
