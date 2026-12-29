@@ -52,7 +52,7 @@ Continue to **Set up gram**. Use **Back** to make sure that Practice keeps its t
 
 Leave access off in System Settings and return to gram. Make sure that the card still shows **Access off** and gives you a way to try again. Use **Skip** to reach Help & Troubleshooting. In **Try a Fix**, use **Fix** and **Undo**. Try Return on a correct sentence and check for **Nothing to fix**. Repeat without a downloaded model or a registered shortcut. The sample must still work. Quit and reopen the app. Make sure that it opens Help & Troubleshooting and that **Run setup** reopens Welcome.
 
-In Set up gram and Help & Troubleshooting, make sure that the instructions match. Follow the [steps for your macOS version](../README.md#first-fix-on-macos) to grant access to TextEdit.
+In Set up gram and Help & Troubleshooting, make sure that the instructions match. Follow the [steps for your macOS version](README.md#first-fix-on-macos) to grant access to TextEdit.
 
 Return to gram and check for **Ready**. If access stays off, quit and reopen gram from Finder. Check the status again in **Help & Troubleshooting**.
 

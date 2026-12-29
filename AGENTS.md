@@ -22,7 +22,7 @@ If `AGENTS.local.md` exists next to this file, read it too. It holds a maintaine
 
 [Human contributor handbook](docs/human-onboarding/README.md) · [Field guide](docs/human-onboarding/04-where-the-bodies-are-buried.md)
 
-Agents, skip the handbook at startup and open only the relevant section when you need a playbook or a trap lookup.
+Agents, skip the handbook and its diagrams at startup and open only the relevant section when you need a playbook or a trap lookup.
 
 ### Git and pull requests
 
@@ -53,7 +53,8 @@ Documentation must not drift from the code. Whenever your change modifies user-f
 | What changed | Docs you must update |
 | --- | --- |
 | Workspace crates, platform boundaries, runtime paths or core flows | [Architecture](docs/architecture.md) |
-| CLI commands, default shortcuts, installation or platform support | [README](README.md) and the affected setup or shortcut guide |
+| CLI commands, default shortcuts or guide navigation | [Documentation hub](docs/README.md) and the affected guide |
+| Installation, platform support or first-run commands | [Quick Start](README.md#quick-start) and the affected setup guide |
 | Prerequisites, scripts, CI, tests or developer pitfalls | [Developer onboarding](docs/onboarding.md) and any affected Quick Start steps |
 | Window, placement, input regions or tray lifecycle | [Shell](docs/shell.md) |
 | Settings, keys or defaults | [Configuration](docs/config.md) and [timing inventory](docs/defaults-inventory.md) for tunable limits |

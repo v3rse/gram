@@ -6,7 +6,7 @@ For every task, read [`AGENTS.md`](../AGENTS.md) for branch, review, public hygi
 
 [Human contributor handbook](human-onboarding/README.md) · [Field guide](human-onboarding/04-where-the-bodies-are-buried.md)
 
-Agents, skip the handbook at startup and open only the relevant section when you need a playbook or a trap lookup.
+Agents, skip the handbook and its diagrams at startup and open only the relevant section when you need a playbook or a trap lookup.
 
 Choose the row for your task.
 
@@ -16,7 +16,7 @@ Choose the row for your task.
 | Beta homepage | [Build and preview the static site](../site/README.md) |
 | Change a subsystem | [Subsystem reading map](#7-subsystem-reading-map), relevant [architecture sections](architecture.md#workspace-crates--components) and linked ADRs |
 | macOS | [macOS prerequisites](#macos-apple-silicon), [macOS checks](#macos-checks), [ADR 0006](adr/0006-macos-platform-adapter.md) |
-| Install or use the CLI | [Quick Start](../README.md#quick-start), [commands](../README.md#common-commands) |
+| Install or use the CLI | [Quick Start](../README.md#quick-start), [commands](README.md#command-line) |
 | Desktop QA | [Desktop checks and safety](#5-live--headless-desktop-checks), [ADR 0007](adr/0007-private-desktop-qa.md) |
 | Domain or architectural decision | [Domain guidance](agents/domain.md), [decision index](architecture.md#architectural-decisions-adrs) |
 
