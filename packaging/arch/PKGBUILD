@@ -10,7 +10,7 @@
 
 pkgname=gram-writing-bin
 _pkgname=gram
-pkgver=0.2.4
+pkgver=0.2.5
 pkgrel=1
 pkgdesc='Desktop writing assistant with local corrections and bring-your-own-AI rewrites'
 arch=('x86_64')
