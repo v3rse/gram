@@ -120,15 +120,23 @@ impl<'a> LocalSpellingInput<'a> {
             let (written, contraction) = either.split_once('/')?;
             let (_, tail) = self.text.split_once(either)?;
             let (chosen, previous) = choice_in_answer(tail, &answer)?;
-            let is_contraction = |word: &str| word.replace('’', "'") == contraction;
+            let is_choice = |word: &str| {
+                word.eq_ignore_ascii_case(written)
+                    || word.replace('’', "'").eq_ignore_ascii_case(contraction)
+            };
             // A model can copy both alternatives with a space instead of the slash.
-            if previous.is_some_and(|word| word == written || is_contraction(word)) {
+            if previous.is_some_and(is_choice) {
                 return None;
             }
             if chosen == either {
                 let at = answer.rfind(either)?;
                 answer.replace_range(at..at + either.len(), written);
-            } else if chosen != written && !is_contraction(chosen) {
+            } else if !is_choice(chosen)
+                || chosen
+                    .chars()
+                    .skip(usize::from(previous.is_none()))
+                    .any(|c| c.is_ascii_uppercase())
+            {
                 return None;
             }
         }
@@ -148,6 +156,7 @@ impl<'a> LocalSpellingInput<'a> {
 fn choice_in_answer<'a>(tail: &'a str, answer: &'a str) -> Option<(&'a str, Option<&'a str>)> {
     let punctuation = ['.', '!', '?'];
     let sentence = answer
+        .trim_end()
         .trim_end_matches(punctuation)
         .rsplit(punctuation)
         .next()?;
@@ -275,6 +284,25 @@ mod tests {
         }
         for word in ["their", "playing", "were"] {
             assert!(LocalSpellingInput::prepare(text, &HashSet::from([word.into()])).is_none());
+        }
+    }
+
+    #[test]
+    fn sentence_initial_choices_allow_capitalization_but_never_both_alternatives() {
+        let text = "their working were they are staying.";
+        let input = LocalSpellingInput::prepare(text, &HashSet::new()).unwrap();
+        for good in [
+            "They're working where they are staying.",
+            "They’re working where they are staying.\n",
+        ] {
+            assert_eq!(input.resolve(good.into()).as_deref(), Some(good));
+        }
+        for bad in [
+            "Their they're working where they are staying.",
+            "They’re their working where they are staying.",
+            "THEY'RE working where they are staying.",
+        ] {
+            assert_eq!(input.resolve(bad.into()), None);
         }
     }
 
