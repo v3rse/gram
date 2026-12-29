@@ -4,183 +4,267 @@
 
 [Platform code](#two-places-to-put-platform-code) · [Privacy](#privacy-comes-before-text) · [Fix](#fix-and-apply-and-undo) · [Labs](#how-labs-changes-fix) · [Writes and Undo](#the-guarded-write-contract) · [Review](#review) · [Rewrite](#rewrite) · [Hints](#quiet-hints-and-live-spelling) · [Settings](#settings-onboarding-and-theme)
 
-Follow one request through [daemon.rs](../../crates/gram/src/bin/gram/daemon.rs). Start at `run`, then `serve`.
-The daemon creates `Core` with a platform, corrector and clock. It connects a rewriter, spelling, logs and other services.
-`Core::run_with_routes` consumes commands. Its output drives both `shell.present` and pending command replies.
+A daemon stays active between commands. In [daemon.rs](../../crates/gram/src/bin/gram/daemon.rs), start at `run`. Follow the call to `serve`.
 
-```text
-CLI or shortcut → command → Core → SurfaceState → Rune draws a frame
-                              ↑                        │
-                              └── frame ID + action ───┘
+The daemon creates `Core` with a platform adapter, a corrector and a clock.
+The adapter connects Core to the desktop. A shortcut combines keys to start an action. The corrector proposes small changes called Corrections.
+The daemon also connects the spelling engine, a rewriter and logs.
+
+A card shows a result or asks for input. A frame is one view of a card.
+A frame ID identifies that view. It keeps a late click on one word from accepting the next word.
+`Core::run_with_routes` receives commands. The output supplies `shell.present` and replies to pending commands.
+
+```mermaid
+sequenceDiagram
+    participant D as Daemon
+    participant C as Core
+    participant S as Rune
+    D->>C: Command from a shortcut or command line
+    C->>S: SurfaceState via shell.present
+    S-->>C: Frame ID and action
+    C-->>D: Result for a pending request
 ```
-
-A frame ID identifies a particular view of a card. Without it, a late click on the previous word can accept the next one.
 
 ## Two places to put platform code
 
+The host manages the process. The adapter manages access to other apps.
+Keep the choice of operating system in the host.
+[The binary](../../crates/gram/src/bin/gram/) has conditions for tests, features and debug builds. It has no `target_os` branches.
+For drawing changes alone, use [gram-shell](../../crates/gram-shell/src/lib.rs).
+
 | Question | Owner |
 | --- | --- |
-| Can Core read this field, locate it, watch it or change it? | [PlatformAdapter](../../crates/gram-core/src/platform.rs). Implement the same contract in [LinuxPlatform](../../crates/gram-linux/src/lib.rs) and [MacPlatform](../../crates/gram-macos/src/lib.rs). A test can substitute a fake. |
-| How does the process connect, serve commands or stop? | The [host modules](../../crates/gram/src/host/mod.rs). [Desktop](../../crates/gram/src/host/desktop.rs) exposes matching operations such as `connect` and `serve_control` on each target. |
-
-Keep operating system selection in the host. [The binary](../../crates/gram/src/bin/gram/) has feature, debug and test conditions, but no `target_os` forks.
-For a change to drawing alone, stay in [gram-shell](../../crates/gram-shell/src/lib.rs).
+| Can Core read, locate, watch or change a field? | [PlatformAdapter](../../crates/gram-core/src/platform.rs) defines the rules for [LinuxPlatform](../../crates/gram-linux/src/lib.rs) and [MacPlatform](../../crates/gram-macos/src/lib.rs). A test can use a fake. |
+| How does the process connect, serve commands or stop? | The [host modules](../../crates/gram/src/host/mod.rs) supply [Desktop](../../crates/gram/src/host/desktop.rs) operations such as `connect` and `serve_control` on each platform. |
 
 ## Privacy comes before text
 
-Read [`lookup_field`](../../crates/gram-core/src/focus.rs) before adding any path into an editor.
-A watch event says something changed. It contains no passage and grants no permission to read one.
+Focus identifies the target for keyboard input.
+The Blocklist names apps that gram never reads.
+A watch event reports a possible change. It carries no passage and gives no permission to read.
+Before you add an editor request, read [`lookup_field`](../../crates/gram-core/src/focus.rs).
 
-```text
-focused_app() → Blocklist → focus_for_app() or focus_for_repeat()
-                  │                   │
-               blocked                ├─ Mac: Secure Event Input, AX roles and parents
-                  ↓                   └─ Linux: AT-SPI roles and parents
-                 stop                 ↓
-                         recheck returned app and password flag
-                                      ↓
-                             read() → TextSnapshot
-                                      ↓
-                          authorized action → guarded replace()
-                                      ↓
-                            confirmed changes → guarded Undo
+Ancestry means the chain of parent controls. A password control can contain an ordinary editor.
+Secure Event Input protects sensitive input on Mac.
+
+A guard sets the conditions for a write. Undo reverses changes that gram saw.
+A snapshot records field text and positions. A `FieldId` identifies one field.
+
+```mermaid
+flowchart TD
+    A["focused_app()"] --> B{"Known app outside Blocklist?"}
+    B -->|No| X["Stop before read()"]
+    B -->|Yes| C["focus_for_app() or focus_for_repeat()"]
+    C --> D["Mac secure input and platform password ancestry"]
+    D --> E{"Allowed app and safe field on return?"}
+    E -->|No| X
+    E -->|Yes| F["read() returns TextSnapshot"]
+    F --> G["Authorized action and guarded replace()"]
+    G --> H["Undo only changes that gram saw"]
 ```
 
-1. Get the app identity without querying its field. A blocked app must receive no field probe, even to position a refusal notice.
-2. On Mac, [the adapter](../../crates/gram-macos/src/adapter.rs) tests `IsSecureEventInputEnabled()` through [the system backend](../../crates/gram-macos/src/sys.rs). It inspects role, subrole and ancestors. On Linux, [AT-SPI](../../crates/gram-linux/src/atspi.rs) looks for a password ancestor even if the child looks ordinary.
-3. Recheck the app because focus can move during lookup. Stop on a password field or uncertain identity. Only then read text.
-4. Bind the snapshot to its `FieldId`. A second field with identical text is a different target. Recheck before writing.
+1. Identify the app without a field request.
+2. If the Blocklist includes the app, stop before any field request, even for notice placement.
+3. On Mac, test `IsSecureEventInputEnabled()` through the [system code](../../crates/gram-macos/src/sys.rs).
+4. On Mac, inspect roles, subroles and parents in the [adapter](../../crates/gram-macos/src/adapter.rs).
+5. On Linux, look for a password parent through [AT-SPI](../../crates/gram-linux/src/atspi.rs).
+6. After lookup, make sure that the returned app still passes the Blocklist test.
+7. If identity remains uncertain or the field holds a password, stop.
+8. Read the text with the field ID.
 
-> A filter that runs after `read()` already loses the privacy guarantee. Assert that the read never happened in [privacy tests](../../crates/gram-core/tests/privacy.rs).
+In the [privacy tests](../../crates/gram-core/tests/privacy.rs), make sure that gram never calls `read()` on a forbidden field.
+A filter after the read comes too late. Two fields with identical text still have different IDs.
 
 ## Fix and Apply-and-undo
 
-```text
-read_passage → selection or field window → corrector → finished part
-                                                         │
-        more parts ← advance offsets ← confirmed edits ← FixRun::write
-                                              ↓
-                                finish → one batch Undo
+A field window is the part gram can read safely.
+A passage is the text for one request.
+[`read_passage` and `take_part`](../../crates/gram-core/src/command.rs) use a nonempty selection first.
+Otherwise, gram uses the field window.
+
+A range identifies a section of text. An offset measures distance from the start of text. Core measures offsets in UTF-8 bytes.
+[Local AI](../../crates/gram/src/bin/gram/daemon/correctors.rs) processes sentences in order.
+[`FixRun`](../../crates/gram-core/src/correction_run.rs) converts passage offsets to field offsets.
+It shifts later ranges by the actual change in byte count.
+
+```mermaid
+flowchart TD
+    A["read_passage"] --> B["Selection or field window"]
+    B --> C["Corrector finishes a part"]
+    C --> D["FixRun::write for ready Corrections"]
+    D --> E["Update offsets for changes that took effect"]
+    E -->|More parts| C
+    E -->|Done with changes| F["One Undo for the batch"]
 ```
 
-[`read_passage` and `take_part`](../../crates/gram-core/src/command.rs) use a nonempty selection when present.
-The field window is the portion the adapter can safely read.
-[Local AI](../../crates/gram/src/bin/gram/daemon/correctors.rs) checks sentences in order. The first finished Corrections can land while later sentences are pending.
-[`FixRun`](../../crates/gram-core/src/correction_run.rs) converts passage offsets to field offsets and shifts later edits by the actual byte change.
-
-A duplicate Fix on unchanged input can share the running result. During Undo it keeps the original deadline.
-If gram catches Esc during the check, it stops further work. A started write must finish reporting what happened.
-A placement or focus check can dismiss the view if the writer leaves the field.
+The first changes can appear while later sentences still need work.
+Another Fix on unchanged input can share the running result.
+During Undo, it keeps the original deadline.
+If gram catches Esc, it stops further work. A write that already started must report its result.
+If focus moves, gram can close the card.
 
 ### How Labs changes Fix
 
-| Option | Difference to test |
+Labs offers experiments. A batch groups changes for one action.
+A truncated read omits part of the field.
+Linked edits form one decision. For example, an article and the next word can change together.
+
+| Experiment | Behavior to test |
 | --- | --- |
 | [Instant spelling-only Fix](../../crates/gram/src/spelling.rs) | Fix uses built-in spelling without a download. Review and Quiet hints keep their chosen engine. |
-| [Peek before Fix](../../crates/gram-core/src/command/peek.rs) | Collect all parts before writing. The first request returns a preview count. The next Fix can apply the batch after the frame is visible for 250 ms. If the rows cannot fit, offer Review. |
-| [Pre-checked checklist](../review.md#peek-before-fix) | Opens Peek independently. A toggle needs a fresh frame. Only checked rows apply. Keep linked edits together and refuse a truncated field. |
-| [Click to revert](../../crates/gram-core/src/command/revert.rs) | With a full read, a visible row can undo its own change. Recalculate remaining ranges without extending the seven-second deadline. A truncated read keeps ordinary four-second Undo. |
+| [Peek before Fix](../../crates/gram-core/src/command/peek.rs) | The first Fix collects all parts and shows a count. After 250 ms on screen, another Fix can apply the batch. If the rows do not fit, gram offers Review. |
+| [Pre-checked checklist](../review.md#peek-before-fix) | This switch opens Peek on its own. Each toggle needs a fresh frame. Only selected rows apply. Linked edits stay together. The checklist refuses a truncated read. |
+| [Click to revert](../../crates/gram-core/src/command/revert.rs) | With a full read, a visible row can undo its change. Core adjusts the remaining ranges without extending the seven seconds. A truncated read keeps the usual four seconds. |
 
-Try the [stream and checklist cases](../../crates/gram-core/tests/correction_run.rs). Change the field between preview and acceptance. The old batch must never land.
+In [the stream and checklist tests](../../crates/gram-core/tests/correction_run.rs), change the field between preview and acceptance.
+Make sure that gram discards the old batch.
 
 ## The guarded write contract
 
-[`GuardedReplace`](../../crates/gram-core/src/platform.rs) binds edits to a field, expected snapshot and comparison rule.
-Adapters recheck focus and security. A shortcut, captured key or matching frame alone cannot authorize a write.
+The caret marks the insertion point.
+[`GuardedReplace`](../../crates/gram-core/src/platform.rs) ties the edits to a field, snapshot and guard.
+The adapter tests focus and safety again. A key or frame ID alone cannot authorize a write.
 
-- `Snapshot` protects the first Fix write, first Review acceptance and Rewrite. Compare text and selection. Linux also checks the required caret position.
-- An edit can collapse the selection. Later Fix and Review writes use `TextOnly` against the updated text. Undo also uses `TextOnly` so a caret move alone need not cancel it.
-- A successful system call can precede a delayed or partial change. Read back the result. Neither [Linux](../linux-writes.md) nor [macOS](../macos-writes.md) makes the comparison and write atomic across processes.
-
-| Result | What Core can rely on |
+| Guard | When and what to compare |
 | --- | --- |
-| `Err` | No edit from this request remains in the field or on its way. |
-| `ReplaceOutcome.applied = n` | The first `n` edits were confirmed. Use `confirmed` to recover actual replacements, including normalized quotes. |
-| `unconfirmed = true` | The next edit can still be in flight. Stop. Never retry it or include it in the confirmed count. |
+| `Snapshot` | For the first Fix write, first Review acceptance or Rewrite, compare the text and selection. Linux also compares the required caret position. |
+| `TextOnly` | An edit can collapse the selection. Later Fix and Review writes compare the updated text. Undo also uses this guard. A caret move alone need not cancel Undo. |
 
-In the [first exercise](01-first-hour.md#your-first-15-minute-exercise), the second change never lands. Undo reverses only the first.
-If another change arrives later, the expected text no longer matches. Refusing Undo protects the writer's new work.
-Use Ctrl+Z on Linux or Cmd+Z on Mac only while gram shows the cue. Without capture, the editor controls Undo.
+A system call can succeed before the editor applies a change.
+Another process can act between comparison and write on [Linux](../linux-writes.md) or [macOS](../macos-writes.md).
+Read the result back. An edit in flight can still arrive.
+
+| Result | Meaning |
+| --- | --- |
+| `Err` | No edit from the request remains in the field or in flight. |
+| `ReplaceOutcome.applied = n` | gram saw the first `n` edits. Use `confirmed` to recover the actual replacements, even if the editor changed quotes. |
+| `unconfirmed = true` | The next edit can still arrive. Stop. Never retry that edit or count it in `applied`. |
+
+![The Blocklist precedes field access. A write needs a matching field. Undo excludes an uncertain second edit.](diagrams/privacy-and-guarded-writes.svg)
+
+[Interactive version](diagrams/privacy-and-guarded-writes.html)
+
+In the [first exercise](01-first-hour.md#your-first-15-minute-exercise), the second change never arrives. Undo reverses only the first.
+If a later edit changes the expected text, gram refuses Undo.
+While gram shows the key hint, use Ctrl+Z on Linux or Cmd+Z on Mac.
+Without key capture, the editor controls Undo.
 
 ## Review
 
-```text
-finished Corrections → review_steps → drawn card
-                                        ├─ Accept → guarded write → record result
-                                        └─ Skip   → leave text alone
-                             more steps → draw next card
-                              last step → offer Undo for accepted changes
+[`review_steps`](../../crates/gram-core/src/review.rs) sorts edits and rejects invalid ranges.
+A change between `a` and `an` joins a change to the next word across whitespace.
+A spelling change alone turns `a aple` into `a apple`. The linked step gives `a aple → an apple`.
+A case change alone does not link edits.
+
+```mermaid
+flowchart TD
+    A["review_steps groups Corrections"] --> B["Draw the current card"]
+    B -->|Accept| C["Guard the write and record the result"]
+    B -->|Skip| D["Leave the field alone"]
+    C -->|Success| E{"More steps?"}
+    D --> E
+    E -->|Yes| B
+    E -->|No| F["Offer Undo if any edits took effect"]
 ```
 
-[`review_steps`](../../crates/gram-core/src/review.rs) sorts and validates edits. A change between `a` and `an` joins a following word change across whitespace.
-For `a aple → an apple`, accepting only the spelling leaves `a apple`. A case change alone does not link the edits.
-Each acceptance writes one step. The session shifts later ranges, remembers accepted changes and skips without writing.
+Each acceptance writes one step. Core shifts later ranges and records accepted changes.
+The shell reports the drawn frame before Core handles an answer.
+A key lease grants temporary control of specific keys.
+Review renews the 60-second lease after each answer.
 
-The shell confirms the frame before Core handles an answer. Key capture is a lease, permission to intercept specific keys for a limited time.
-With hints, Enter accepts, Shift+Enter skips and Esc closes. On Mac, use Return for Enter.
-Review renews its 60-second lease after each answer.
-Without capture, use Accept, Skip or Close. Available Fix, Review and Rewrite shortcuts can also answer the visible card in that order.
+With key hints, Enter accepts, Shift+Enter skips and Esc closes.
+On Mac, use Return for Enter. Without capture, use Accept, Skip or Close.
+Available Fix, Review and Rewrite shortcuts can perform those actions in that order.
 See the [key rules](../review.md#keys) and [step tests](../../crates/gram-core/tests/review.rs).
 
 ## Rewrite
 
-```text
-snapshot → original passage + tone → stream chunks → complete → draw pages
-              ↑                          │                         │
-              └──── change tone ─────────┘                last page + Accept
-                                                                   ↓
-                                               one confirmed edit → one Undo
+A tone sets the style of a Rewrite.
+[`RewriteInput`](../../crates/gram-core/src/rewrite.rs) takes the selection or field text.
+It limits input to 4,000 UTF-8 bytes at a character boundary.
+gram remembers the last tone. The first tone is Concise.
+
+```mermaid
+flowchart TD
+    A["Original passage and tone"] --> B["Preview pieces as they arrive"]
+    B --> C["Restore quote style and split the final text into pages"]
+    B -->|Change tone| A
+    C -->|Change tone| A
+    C -->|Accept on final page| D["Submit one replacement"]
+    D -->|Complete| E["One Undo"]
+    D -->|Partial| F["No whole-passage Undo"]
 ```
 
-[`RewriteInput`](../../crates/gram-core/src/rewrite.rs) uses the selection or field text and caps input at 4,000 UTF-8 bytes on a character boundary.
-Start with the remembered tone, initially Concise. Tab with capture or a tone button starts a fresh draft from the original passage.
-The cycle runs through Concise, Friendly and Formal.
-
-Chunks are preview text. Completion restores quote style and paginates again. Acceptance needs the current final page drawn before the deadline.
+With capture, Tab cycles through Concise, Friendly and Formal. A tone button also starts a new draft from the original passage.
+Acceptance requires the current last page on screen before the deadline.
 [`accept_rewrite`](../../crates/gram-core/src/command.rs) submits one logical replacement.
-In [multiline Mac web editors](../macos-writes.md#multiline-rewrite-and-undo), keep matching breaks in place. For new breaks use Shift+Return.
-If typing stops halfway through, gram cannot safely offer a whole-passage Undo.
+In [multiline Mac web editors](../macos-writes.md#multiline-rewrite-and-undo), gram preserves matching breaks and uses Shift+Return for new ones.
+If typing stops halfway, gram cannot offer Undo for the passage.
 
-> Return can send a chat draft if the tap stops. Use the buttons when key hints disappear. [Streaming tests](../../crates/gram-core/tests/rewrite.rs) cover Return during a tone change.
+> If key hints disappear, use the buttons. Return can send a chat draft.
+> The [streaming tests](../../crates/gram-core/tests/rewrite.rs) cover Return during a tone change.
 
 ## Quiet hints and Live spelling
 
-```text
-field event → restart pause → permitted read → full check → count only
-word boundary in Practice → local offer → accept or keep
-word boundary in Linux Labs → local hint near caret → disappears
+[Always-on](../../crates/gram-core/src/always_on.rs) starts off. Quiet hints wait for a pause of 700 ms by default.
+The other delays are 500 and 1,200 ms.
+Live spelling offers a change for one word in practice. Linux can show a separate hint in other apps.
+
+```mermaid
+flowchart LR
+    A["Field event"] --> B["Restart pause"]
+    B --> C["Read if safe"]
+    C --> D["Count Corrections"]
+    E["Word ends in practice"] --> F["Local offer"] --> G["Accept or keep"]
+    H["Word ends in Linux app"] --> I["Local hint by caret"] --> J["Hint disappears"]
 ```
 
-[Always-on](../../crates/gram-core/src/always_on.rs) is off by default. Quiet hints wait 700 ms by default, with 500 and 1,200 ms alternatives.
-A rate-limited check with no corrections puts that source on hold for 30 seconds. Other sources and explicit Fix remain available.
-The [source key](../../crates/gram/src/bin/gram/daemon/correctors.rs) distinguishes configured providers, models and endpoints.
-Quiet hints never start a download or write.
+A provider runs a model. A rate limit restricts how often gram can ask.
+If a request hits that limit without Corrections, Quiet hints pause that source for 30 seconds.
+The [source key](../../crates/gram/src/bin/gram/daemon/correctors.rs) distinguishes providers, models and service addresses.
+Other sources and explicit Fix remain available. Quiet hints never download a model or write text.
 
-A focus event can come from an unrelated control. Confirm the original field before clearing its count.
-Periodic follow checks catch missed focus loss. On Mac, [watch.rs](../../crates/gram-macos/src/watch.rs) lets verified focus repair a transient observation only if no newer transition intervened.
+An unrelated control can send a focus event.
+Before you clear the count, make sure that the original field lost focus.
+Periodic requests catch missed focus changes.
+On Mac, [watch.rs](../../crates/gram-macos/src/watch.rs) can correct a temporary observation after it establishes focus again.
+A newer transition prevents that repair.
 
-[Live spelling](../../crates/gram-core/src/live_spelling.rs) in Writing practice tracks one word occurrence. Keeping a word there leaves the next occurrence eligible.
-[Spelling in other apps](../../crates/gram-core/src/spelling_hint.rs) is a separate Linux experiment. It requires a visible caret and never catches keys or edits.
-A full check takes priority.
+[Live spelling](../../crates/gram-core/src/live_spelling.rs) in Writing practice remembers one occurrence.
+If you keep a word, the next occurrence stays eligible.
+[Spelling in other apps](../../crates/gram-core/src/spelling_hint.rs) needs a visible caret on Linux.
+It never captures keys or writes text. A full request takes priority.
 
-## Settings, onboarding and theme
+## Settings onboarding and theme
 
-```text
-Settings change → lock parent → reread, edit and swap config.toml ─┐
-hand edit → folder event ──────────────────────────────────────────┤
-                                                                   ↓
-               Core, providers, Settings and pop-ups ← watcher rereads disk
+A watcher detects changes to files. An exclusive lock admits one writer at a time.
+[`config.rs`](../../crates/gram/src/config.rs) uses a [directory lock](../../crates/gram-core/src/folder_lock.rs) for saves.
+Only the watcher publishes the current file. A callback runs after an event.
+If a save callback publishes its older copy, it can erase a later hand edit.
+
+```mermaid
+flowchart TD
+    A["Settings change"] --> B["Lock parent folder"]
+    B --> C["Read, edit and replace config.toml"]
+    C --> D["Folder event"]
+    E["Hand edit"] --> D
+    D --> F{"Watcher reads valid configuration?"}
+    F -->|Yes| G["Update Core, providers, Settings and cards"]
+    F -->|No| H["Keep the last good configuration"]
+    G -->|Next save| A
 ```
-
-[`config.rs`](../../crates/gram/src/config.rs) uses an [exclusive directory lock](../../crates/gram-core/src/folder_lock.rs) to serialize gram writers.
-Only the watcher publishes the file's current contents. On invalid reload, keep the last good settings.
-Publishing the save callback's older copy can undo a newer hand edit.
 
 [OnboardingFlow](../../crates/gram-core/src/onboarding.rs) starts with Welcome, model choice and Practice.
 After platform setup, the writer chooses how much help to receive and sees the Fix shortcut.
-Choosing a tier saves a preference. Download needs consent. Practice uses offline spelling even before the writer grants desktop access.
-After installation, Fix and Review need a fresh trigger. A still-open Rewrite card can resume its preview.
+A tier selects a model size. The choice saves a preference. A download needs consent.
+Practice uses offline spelling before desktop access.
 
-[The section table](../../crates/gram-shell/src/settings/sections.rs) feeds navigation, content and search.
-[`Palette`](../../crates/gram-shell/src/settings.rs) uses the selected theme, appearance and contrast. Its [`Finish`](../../crates/gram-shell/src/finish.rs) also drives the pop-up preview and floating controls.
-If only the Settings preview changes, follow the published theme into the running overlay.
+After installation, Fix and Review need a new request. An open Rewrite card can resume its preview.
+The [section table](../../crates/gram-shell/src/settings/sections.rs) supplies navigation, content and search.
+[`Palette`](../../crates/gram-shell/src/settings.rs) combines theme, appearance and contrast.
+[`Finish`](../../crates/gram-shell/src/finish.rs) styles the preview and floating controls.
+If only the Settings preview changes, trace the theme to the live card.
+
+![Fix, Review and Rewrite differ in when they write. Hints and the configuration watcher follow separate rules.](diagrams/core-flows.svg)
+
+[Interactive version](diagrams/core-flows.html)

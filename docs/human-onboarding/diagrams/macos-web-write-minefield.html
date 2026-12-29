@@ -1,0 +1,454 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Why the same offset can lose a line | gram</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; }
+    :root {
+      --color-paper: #f7f3ee;
+      --color-ink: #131010;
+      --color-muted: #5c5555;
+      --color-soft: #5c5555;
+      --color-accent: #7f6345;
+      --color-rule: #cbbfb1;
+      --font-sans: 'Geist', Arial, sans-serif;
+      --font-serif: 'Instrument Serif', Georgia, serif;
+      --font-mono: 'Geist Mono', 'Liberation Mono', monospace;
+      --motion-fast: 160ms;
+      --motion-step: 480ms;
+      --motion-hold: 720ms;
+      --motion-total: 3600ms;
+      --motion-ease: cubic-bezier(.2,.8,.2,1);
+    }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      padding: 24px 16px;
+      color: var(--color-ink);
+      background: var(--color-paper);
+      font-family: var(--font-sans);
+    }
+    [data-motion-root] { width: min(100%, 960px); }
+    .eyebrow {
+      margin: 0 0 8px;
+      color: var(--color-muted);
+      font: 500 12px/1.4 var(--font-mono);
+      letter-spacing: .18em;
+      text-transform: uppercase;
+    }
+    h1 { margin: 0 0 24px; font: 400 32px/1.15 var(--font-serif); }
+    svg { display: block; width: 100%; min-width: 960px; }
+    /* The SVG holds its readable width (min-width == the viewBox width, so the
+       type ramp is never silently scaled down). This wrapper lets a narrow
+       screen scroll the diagram instead of the whole page. body is a centred
+       grid, so the root needs max-width/min-width to stop the grid item from
+       sizing itself to the SVG's max-content width. */
+    [data-motion-root] { max-width: 100%; min-width: 0; }
+    .diagram-container { width: 100%; overflow-x: auto; }
+
+    /* Static source is complete. Only an initialized enhancement hides items. */
+    .motion-ready [data-motion-item] {
+      opacity: .58;
+      transform: none;
+      transform-box: fill-box;
+      transform-origin: center;
+      transition: opacity var(--motion-step) var(--motion-ease),
+                  transform var(--motion-step) var(--motion-ease);
+    }
+    .motion-ready[data-frame="start"] [data-motion-item],
+    .motion-ready [data-motion-item].is-visible,
+    .motion-ready[data-frame="end"] [data-motion-item],
+    .motion-ready[data-frame="static"] [data-motion-item] {
+      opacity: 1;
+      transform: none;
+    }
+    [data-motion-controls] {
+      display: none;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 16px;
+      padding-top: 16px;
+      border-top: 1px solid var(--color-rule);
+    }
+    .motion-ready [data-motion-controls] { display: flex; }
+    [data-motion-controls][hidden] { display: none !important; }
+    [data-motion-controls] button {
+      min-width: 44px;
+      min-height: 44px;
+      padding: 8px 12px;
+      border: 1px solid var(--color-muted);
+      border-radius: 4px;
+      color: var(--color-ink);
+      background: var(--color-paper);
+      font: 600 12px/1 var(--font-sans);
+      cursor: pointer;
+    }
+    [data-motion-controls] button:hover { border-color: var(--color-accent); }
+    [data-motion-controls] button:focus-visible {
+      outline: 3px solid var(--color-accent);
+      outline-offset: 2px;
+    }
+    [data-motion-controls] button:disabled { cursor: not-allowed; opacity: .45; }
+    [data-motion-status-visible] {
+      margin-left: auto;
+      color: var(--color-muted);
+      font: 500 12px/1.4 var(--font-mono);
+    }
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0,0,0,0);
+      white-space: nowrap;
+      border: 0;
+    }
+    noscript p {
+      margin: 12px 0 0;
+      color: var(--color-muted);
+      font: 500 12px/1.4 var(--font-mono);
+    }
+
+    html[data-motion="static"] [data-motion-controls],
+    html[data-motion="static"] [data-motion-decorative] { display: none !important; }
+    html[data-motion="static"] [data-motion-item] {
+      opacity: 1 !important;
+      transform: none !important;
+      animation: none !important;
+      transition: none !important;
+    }
+    html[data-motion="step"] [data-motion-controls],
+    html[data-motion="step"] [data-motion-decorative] { display: none !important; }
+    html[data-motion="step"] [data-motion-item] {
+      animation: none !important;
+      transition: none !important;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: .001ms !important;
+        animation-iteration-count: 1 !important;
+        scroll-behavior: auto !important;
+        transition-duration: .001ms !important;
+      }
+      [data-motion-item] { opacity: 1 !important; transform: none !important; }
+      [data-motion-decorative] { display: none !important; }
+      [data-motion-controls] { display: none !important; }
+    }
+    @media print {
+      /* Paper has no scrollbar, so the local scroller would clip instead of
+         scroll. Let the diagram scale down to the sheet: smaller but whole
+         beats sharp but cut off. */
+      .diagram-container { overflow-x: visible; }
+      svg { min-width: 0; }
+      [data-motion-controls], [data-motion-decorative] { display: none !important; }
+      [data-motion-item] {
+        opacity: 1 !important;
+        transform: none !important;
+        animation: none !important;
+        transition: none !important;
+      }
+    }
+    .cap { font: 600 13px var(--font-mono); letter-spacing: 1.2px; }
+    .code { font: 15px var(--font-mono); }
+    .copy { font: 16px var(--font-sans); }
+    .name { font: 600 19px var(--font-sans); }
+    .display { font: 32px var(--font-serif); }
+    .specimen { font: 24px var(--font-mono); }
+    .keyboard-help { font-size: 13px; color: var(--color-muted); }
+    .motion-ready[data-frame="step"] .is-current { outline: 2px solid var(--color-accent); outline-offset: 4px; }
+    @media print { .is-current { outline: none !important; } }
+  </style>
+</head>
+<body>
+  <main data-motion-root data-motion-mode="step" data-step-count="5" data-step-current="5" data-frame="static" data-static-frame="complete">
+    <p class="eyebrow">gram   /   Contributor handbook   /   04</p>
+    <h1>Why the same offset can lose a line</h1>
+
+    <div class="diagram-container">
+      <svg viewBox="0 0 960 640" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="macos-web-write-minefield-title macos-web-write-minefield-desc">
+        <title id="macos-web-write-minefield-title">Why the same offset can lose a line</title>
+        <desc id="macos-web-write-minefield-desc">A web editor can omit breaks in selection offsets, delay updates or change quotes after a key.</desc>
+        <defs>
+          <marker id="tip" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto">
+            <path d="M0 0 L6 3 L0 6 Z" fill="#5c5555"/>
+          </marker>
+        </defs>
+        <rect width="960" height="640" fill="#f7f3ee"/>
+        <g data-motion-item data-step="1" aria-label="WebOffsets maps two omitted breaks in this example.">
+          <rect x="20" y="12" width="920" height="188" rx="6" fill="#131010" stroke="#131010" />
+          <text x="44" y="46" text-anchor="start" class="cap" fill="#f7f3ee">WEBOFFSETS   /   EXAMPLE WITH TWO OMITTED BREAKS</text>
+          <text x="44" y="99" text-anchor="start" class="code" fill="#f7f3ee">AXValue</text>
+          <text x="44" y="146" text-anchor="start" class="code" fill="#f7f3ee">Selection index</text>
+          <rect x="232" y="68" width="64" height="48" rx="4" fill="#f7f3ee" stroke="none"/>
+          <text x="264" y="100" text-anchor="middle" class="specimen" fill="#131010">A</text>
+          <text x="264" y="147" text-anchor="middle" class="code" fill="#f7f3ee">0</text>
+          <rect x="308" y="68" width="64" height="48" rx="4" fill="#f2e3cd" stroke="none"/>
+          <text x="340" y="100" text-anchor="middle" class="specimen" fill="#131010">\n</text>
+          <text x="340" y="147" text-anchor="middle" class="code" fill="#f7f3ee">1</text>
+          <rect x="384" y="68" width="64" height="48" rx="4" fill="#f2e3cd" stroke="none"/>
+          <text x="416" y="100" text-anchor="middle" class="specimen" fill="#131010">\n</text>
+          <text x="416" y="147" text-anchor="middle" class="code" fill="#f7f3ee">1</text>
+          <rect x="460" y="68" width="64" height="48" rx="4" fill="#f7f3ee" stroke="none"/>
+          <text x="492" y="100" text-anchor="middle" class="specimen" fill="#131010">B</text>
+          <text x="492" y="147" text-anchor="middle" class="code" fill="#f7f3ee">1</text>
+          <rect x="536" y="68" width="64" height="48" rx="4" fill="#f7f3ee" stroke="none"/>
+          <text x="568" y="100" text-anchor="middle" class="specimen" fill="#131010">C</text>
+          <text x="568" y="147" text-anchor="middle" class="code" fill="#f7f3ee">2</text>
+          <text x="636" y="92" text-anchor="start" class="copy" fill="#f7f3ee">B starts at UTF-16 unit 3.</text>
+          <text x="636" y="124" text-anchor="start" class="copy" fill="#f7f3ee">Its selection starts at 1.</text>
+          <text x="44" y="180" text-anchor="start" class="copy" fill="#f7f3ee">AXStringForRange reveals which breaks take no space in the selection.</text>
+        </g>
+        <g data-motion-item data-step="2" aria-label="Chrome   /   Selection Retry only the ignored AX range, at most twice. Wait 50 ms then 100 ms within 500 ms. Never retry keys.">
+          <path d="M24 224h912" stroke="#cbbfb1"/>
+          <text x="32" y="256" text-anchor="start" class="cap" fill="#5c5555">CHROME   /   SELECTION</text>
+          <text x="32" y="287" text-anchor="start" class="name" fill="#131010">The old range stays</text>
+          <text x="344" y="258" text-anchor="start" class="copy" fill="#131010">Retry only the ignored AX range, at most twice.</text>
+          <text x="344" y="287" text-anchor="start" class="copy" fill="#131010">Wait 50 ms then 100 ms within 500 ms. Never retry keys.</text>
+        </g>
+        <g data-motion-item data-step="3" aria-label="Gecko can anchor the start in the previous paragraph.">
+          <path d="M24 316h912" stroke="#cbbfb1"/>
+          <text x="32" y="348" text-anchor="start" class="cap" fill="#5c5555">GECKO   /   PARAGRAPH START</text>
+          <text x="32" y="379" text-anchor="start" class="name" fill="#131010">One index, two blocks</text>
+          <text x="344" y="348" text-anchor="start" class="copy" fill="#131010">Place the caret at the end. Extend backward.</text>
+          <rect x="344" y="364" width="124" height="36" rx="4" fill="#f2e3cd" stroke="none" />
+          <text x="360" y="389" text-anchor="start" class="code" fill="#131010">B C</text>
+          <path d="M452 383 H404" stroke="#5c5555" stroke-width="1.7" fill="none" marker-end="url(#tip)"/>
+          <text x="484" y="389" text-anchor="start" class="copy" fill="#131010">Compare line gaps when bounds return.</text>
+        </g>
+        <g data-motion-item data-step="4" aria-label="Slack   /   Quote A straight quote can curl after 17 ms. Allow 25 ms to settle. Snapshot permits this only in the new chunk. TextOnly refuses it.">
+          <path d="M24 420h912" stroke="#cbbfb1"/>
+          <text x="32" y="452" text-anchor="start" class="cap" fill="#5c5555">SLACK   /   QUOTE</text>
+          <text x="32" y="483" text-anchor="start" class="name" fill="#131010">A later frame curls it</text>
+          <text x="344" y="454" text-anchor="start" class="copy" fill="#131010">A straight quote can curl after 17 ms. Allow 25 ms to settle.</text>
+          <text x="344" y="483" text-anchor="start" class="copy" fill="#131010">Snapshot permits this only in the new chunk. TextOnly refuses it.</text>
+        </g>
+        <g data-motion-item data-step="5" aria-label="CGEventTap   /   Card keys A separate worker tests focus after each 40 ms pause. The callback uses cached focus. It makes no AX request.">
+          <path d="M24 512h912" stroke="#cbbfb1"/>
+          <text x="32" y="544" text-anchor="start" class="cap" fill="#5c5555">CGEVENTTAP   /   CARD KEYS</text>
+          <text x="32" y="575" text-anchor="start" class="name" fill="#131010">Return can send a draft</text>
+          <text x="344" y="546" text-anchor="start" class="copy" fill="#131010">A separate worker tests focus after each 40 ms pause.</text>
+          <text x="344" y="575" text-anchor="start" class="copy" fill="#131010">The callback uses cached focus. It makes no AX request.</text>
+        </g>
+        <path d="M24 604h912" stroke="#cbbfb1"/>
+        <text x="32" y="630" text-anchor="start" class="copy" fill="#5c5555">If the editor loses a blank line, stop even when the text and caret match.</text>
+      </svg>
+    </div>
+
+    <div data-motion-controls role="group" aria-label="Diagram playback controls">
+      <button type="button" data-motion-action="prev">Previous</button>
+      <button type="button" data-motion-action="play" aria-pressed="false">Play</button>
+      <button type="button" data-motion-action="pause" aria-pressed="true">Pause</button>
+      <button type="button" data-motion-action="next">Next</button>
+      <button type="button" data-motion-action="replay">Replay</button>
+      <span class="keyboard-help">←/→ step · Space play/pause · R replay · Home/End jump</span>
+      <span data-motion-status-visible aria-hidden="true">Step <span data-motion-step-label>5</span> of 5</span>
+    </div>
+    <p class="sr-only" data-motion-status role="status" aria-live="polite" aria-atomic="true"></p>
+    <noscript><p>Animation controls require JavaScript. The diagram above shows every step.</p></noscript>
+  </main>
+
+  <script data-diagram-controls>
+    (() => {
+      const params = new URLSearchParams(location.search);
+      const staticOverride = params.get('motion') === 'static' || document.documentElement.dataset.motion === 'static';
+      const requestedStep = params.get('step');
+      const reduce = matchMedia('(prefers-reduced-motion: reduce)');
+      document.fonts.ready.then(() => { document.documentElement.dataset.fontsReady = 'true'; });
+
+      document.querySelectorAll('[data-motion-root]').forEach((root) => {
+        const count = Number(root.dataset.stepCount);
+        const hold = parseFloat(getComputedStyle(root).getPropertyValue('--motion-hold')) || 720;
+        const parsedStep = requestedStep !== null && /^\d+$/.test(requestedStep) ? Number(requestedStep) : null;
+        const exactStep = params.get('motion') === 'step' && Number.isSafeInteger(parsedStep) && parsedStep >= 0 && parsedStep <= count ? parsedStep : null;
+        const items = [...root.querySelectorAll('[data-motion-item]')];
+        const labels = Array.from({ length: count + 1 }, (_, index) => index === 0
+          ? 'Ready'
+          : items.filter((item) => !item.hasAttribute('data-motion-decorative') && Number(item.dataset.step) === index)
+              .map((item) => item.getAttribute('aria-label')).join('; '));
+        const controls = root.querySelector('[data-motion-controls]');
+        const status = root.querySelector('[data-motion-status]');
+        const visibleStep = root.querySelector('[data-motion-step-label]');
+        let step = count;
+        let timer = 0;
+        let playing = false;
+        let stepBeforeReduce = 0;
+        let resumeAfterReduce = root.dataset.motionMode === 'reveal';
+
+        const buttons = (action) => controls.querySelector(`[data-motion-action="${action}"]`);
+        const clearClock = () => { window.clearTimeout(timer); timer = 0; };
+        const announce = () => { status.textContent = `Step ${step} of ${count}: ${labels[step] || 'Complete'}`; };
+        const setControlsAvailable = (available) => {
+          controls.hidden = !available;
+          controls.setAttribute('aria-hidden', String(!available));
+          controls.dataset.playbackDisabled = String(!available);
+          controls.querySelectorAll('button').forEach((control) => { control.disabled = !available; });
+        };
+
+        function render(next, userInitiated = false) {
+          step = Math.max(0, Math.min(count, next));
+          root.dataset.stepCurrent = String(step);
+          root.dataset.frame = step === count ? 'end' : step === 0 ? 'start' : 'step';
+          items.forEach((item) => {
+            const itemStep = Number(item.dataset.step);
+            item.classList.toggle('is-visible', itemStep <= step);
+            item.classList.toggle('is-current', itemStep === step);
+          });
+          if (visibleStep) visibleStep.textContent = String(step);
+          const unavailable = controls.dataset.playbackDisabled === 'true';
+          buttons('prev').disabled = unavailable || step === 0;
+          buttons('next').disabled = unavailable || step === count;
+          if (userInitiated) announce();
+        }
+
+        function pause(userInitiated = false) {
+          clearClock();
+          playing = false;
+          root.classList.remove('is-playing');
+          buttons('play').setAttribute('aria-pressed', 'false');
+          buttons('pause').setAttribute('aria-pressed', 'true');
+          if (userInitiated) status.textContent = `Paused at step ${step} of ${count}`;
+        }
+
+        function finish() {
+          pause(false);
+          root.dataset.frame = 'end';
+          status.textContent = `Complete · step ${count} of ${count}`;
+        }
+
+        function tick() {
+          if (!playing) return;
+          if (step >= count) { finish(); return; }
+          render(step + 1, false);
+          if (step >= count) { finish(); return; }
+          timer = window.setTimeout(tick, hold);
+        }
+
+        function play(fromStart = false, userInitiated = false) {
+          clearClock();
+          if (fromStart || step >= count) render(0, userInitiated);
+          playing = true;
+          root.classList.add('is-playing');
+          buttons('play').setAttribute('aria-pressed', 'true');
+          buttons('pause').setAttribute('aria-pressed', 'false');
+          timer = window.setTimeout(tick, hold);
+        }
+
+        controls.addEventListener('click', (event) => {
+          const button = event.target.closest('[data-motion-action]');
+          if (!button) return;
+          const action = button.dataset.motionAction;
+          if (action === 'play') play(false, true);
+          if (action === 'pause') pause(true);
+          if (action === 'replay') play(true, true);
+          if (action === 'prev') { pause(false); render(step - 1, true); }
+          if (action === 'next') { pause(false); render(step + 1, true); }
+        });
+
+        root.addEventListener('keydown', (event) => {
+          if (event.target.matches('input, textarea, select, a[href]')) return;
+          const keys = { ArrowLeft: step - 1, ArrowRight: step + 1, Home: 0, End: count };
+          if (event.code === 'Space' && !event.target.closest('button')) {
+            event.preventDefault();
+            playing ? pause(true) : play(false, true);
+            return;
+          }
+          if (!event.ctrlKey && !event.metaKey && !event.altKey && event.key.toLowerCase() === 'r') {
+            event.preventDefault();
+            play(true, true);
+            return;
+          }
+          if (!(event.key in keys)) return;
+          event.preventDefault();
+          pause(false);
+          render(keys[event.key], true);
+        });
+
+        document.addEventListener('visibilitychange', () => {
+          if (document.visibilityState === 'hidden' && playing) pause(false);
+        });
+        reduce.addEventListener('change', (event) => {
+          if (event.matches && root.dataset.motionState !== 'reduced') {
+            stepBeforeReduce = step;
+            resumeAfterReduce = playing;
+          }
+          pause(false);
+          if (event.matches) {
+            setControlsAvailable(false);
+            render(count, false);
+            root.dataset.frame = 'static';
+            root.dataset.motionState = 'reduced';
+            status.textContent = 'Reduced motion · complete static frame · playback controls unavailable';
+          } else if (staticOverride || root.dataset.motionMode === 'none') {
+            setControlsAvailable(false);
+            render(count, false);
+            root.dataset.frame = 'static';
+            root.dataset.motionState = 'static';
+            status.textContent = 'Static frame · complete diagram · playback controls unavailable';
+          } else {
+            delete root.dataset.motionState;
+            if (exactStep !== null) {
+              setControlsAvailable(false);
+              render(exactStep, false);
+              root.dataset.frame = 'step';
+              root.dataset.motionState = 'test';
+              status.textContent = `Test frame · step ${step} of ${count} · playback controls unavailable`;
+            } else {
+              setControlsAvailable(true);
+              render(stepBeforeReduce, false);
+              status.textContent = `Ready · step ${step} of ${count}`;
+              if (resumeAfterReduce && root.dataset.motionMode === 'reveal') {
+                play(false, false);
+              }
+            }
+            resumeAfterReduce = false;
+          }
+        });
+
+        if (staticOverride) {
+          document.documentElement.dataset.motion = 'static';
+          pause(false);
+          setControlsAvailable(false);
+          render(count, false);
+          root.dataset.frame = 'static';
+          root.dataset.motionState = 'static';
+          status.textContent = 'Static frame · complete diagram · playback controls unavailable';
+        } else if (reduce.matches || root.dataset.motionMode === 'none') {
+          pause(false);
+          setControlsAvailable(false);
+          render(count, false);
+          root.dataset.frame = 'static';
+          root.dataset.motionState = reduce.matches ? 'reduced' : 'static';
+          status.textContent = reduce.matches
+            ? 'Reduced motion · complete static frame · playback controls unavailable'
+            : 'Static frame · complete diagram · playback controls unavailable';
+        } else if (exactStep !== null) {
+          document.documentElement.dataset.motion = 'step';
+          pause(false);
+          setControlsAvailable(false);
+          render(exactStep, false);
+          root.dataset.frame = 'step';
+          root.dataset.motionState = 'test';
+          status.textContent = `Test frame · step ${step} of ${count} · playback controls unavailable`;
+        } else if (root.dataset.motionMode === 'reveal') {
+          setControlsAvailable(true);
+          render(0, false);
+          play(false, false);
+        } else {
+          pause(false);
+          setControlsAvailable(true);
+          render(0, false);
+          status.textContent = `Ready · step 0 of ${count}`;
+        }
+        root.classList.add('motion-ready');
+      });
+    })();
+  </script>
+</body>
+</html>
