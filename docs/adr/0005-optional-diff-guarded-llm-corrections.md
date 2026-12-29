@@ -35,5 +35,5 @@ Every LLM-backed Correction runs through `diff_llm_corrections` in `gram-core` b
 ## Consequences
 
 - `fast` stays the default and remains the required baseline for gram's own clean-data tagger. [ADR 0010](0010-published-correction-licenses.md) makes that training optional for accuracy.
-- `local_llm` reuses the existing local `llama-server` and `Qwen3.5-0.8B` weights without downloading a second model, and warms up at login when chosen.
+- `local_llm` reuses the existing local `llama-server` and `Qwen3.5-0.8B` weights without downloading a second model. Startup warm-up now requires [the Labs switch](../config.md#labs).
 - `provider` avoids forcing `temperature: 0.0` on remote OpenAI/Google/OpenRouter endpoints so reasoning models that reject `temperature: 0` remain compatible, while local `llama-server`/`Ollama`/`llama.cpp` endpoints decode greedily.

@@ -488,8 +488,7 @@ async fn serve(
         gram::host::desktop::wait_for_shutdown().await;
         let _ = quit.unbounded_send(());
     });
-    // As gram starts at login, load the local model, if it is downloaded and chosen, so the
-    // first Rewrite does not wait for it. (After the initial config snapshot is loaded.)
+    // After the initial snapshot, warm the installed model in the background if Labs enables it.
     tokio::spawn({
         let rewriter = rewriter.clone();
         async move { rewriter.warm_up().await }

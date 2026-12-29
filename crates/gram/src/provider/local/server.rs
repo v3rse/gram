@@ -1,7 +1,7 @@
 //! Keeps one `llama-server` running while the local Provider is in use.
 //!
-//! The supervisor starts the server on the first request (or at login, see
-//! [`super::LocalProvider::warm_up`]), shares it between requests and stops it once it has been idle for
+//! The first request, an approved download or opt-in startup warm-up can start the server.
+//! The supervisor shares it between requests and stops it once it has been idle for
 //! the configured time. A request that finds the server gone starts a new one. A crash never
 //! reaches the daemon: the request in flight ends with `Unavailable`.
 
