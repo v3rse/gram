@@ -107,6 +107,8 @@ pub struct Config {
     pub live_spelling_other_apps: bool,
     /// Labs: preview the complete batch before a second Fix can write it.
     pub peek_before_fix: bool,
+    /// Labs: use built-in spelling for explicit Fix, including Peek.
+    pub instant_spelling_only_fix: bool,
     /// Labs: ask the Correction engine to check commonly confused words in context.
     pub catch_homophones: bool,
     /// Labs: preload the installed local model when the daemon starts.
@@ -165,6 +167,7 @@ impl Default for Config {
             live_spelling_practice: false,
             live_spelling_other_apps: false,
             peek_before_fix: false,
+            instant_spelling_only_fix: false,
             catch_homophones: false,
             warm_up_on_startup: false,
             speculative_decoding: false,
@@ -243,7 +246,7 @@ pub enum TriggerRoute<'a> {
 pub struct Core<P, C, T> {
     platform: P,
     corrector: C,
-    practice_corrector: Option<Box<dyn Corrector>>,
+    spelling_corrector: Option<Box<dyn Corrector>>,
     local_spelling: Option<Box<Spell>>,
     clock: T,
     config: Config,
@@ -267,7 +270,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
         Self {
             platform,
             corrector,
-            practice_corrector: None,
+            spelling_corrector: None,
             local_spelling: None,
             clock,
             config: Config::default(),
@@ -286,9 +289,9 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
         }
     }
 
-    /// Apply offline spelling through the guarded desktop Fix path in Setup.
-    pub fn with_practice_corrector(mut self, corrector: impl Corrector + 'static) -> Self {
-        self.practice_corrector = Some(Box::new(corrector));
+    /// Use built-in spelling for the Setup sample and Instant spelling-only Fix.
+    pub fn with_spelling_corrector(mut self, corrector: impl Corrector + 'static) -> Self {
+        self.spelling_corrector = Some(Box::new(corrector));
         self
     }
 
@@ -553,7 +556,8 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                         Event::Command(Command::Trigger(_) | Command::CaughtKey(_))
                     )
                     || matches!(&event, Event::Command(Command::ConfigChanged(config))
-                        if self.config.blocklist != config.blocklist))
+                        if self.config.blocklist != config.blocklist
+                            || self.config.instant_spelling_only_fix != config.instant_spelling_only_fix))
             {
                 pending_fix = None;
                 route(TriggerRoute::CancelFix);
@@ -948,7 +952,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                             check: None,
                             peek: (trigger == Trigger::Fix && self.config.peek_before_fix)
                                 .then(peek::Peek::default),
-                            practice: None,
+                            spelling: None,
                             review: None,
                             field,
                             lease: None,
@@ -974,24 +978,15 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                     }
                 }
                 Event::Command(Command::CaughtKey(CaughtKey::Escape)) => {
-                    // A Fix stopped halfway still says what it changed and offers its undo.
-                    if let Some(fix) = active
-                        .as_mut()
-                        .and_then(|flow| flow.check.as_mut())
-                        .and_then(Check::written_fix)
-                    {
-                        fix.interrupted = true;
-                        end_check(
-                            &mut active,
-                            &self.platform,
-                            &self.clock,
-                            &mut emit,
-                            &mut self.sounds,
-                        )
-                        .await;
-                    } else {
-                        cancel_active_flow(&mut active, &self.rewriter, &mut emit);
-                    }
+                    stop_active_flow(
+                        &mut active,
+                        &self.platform,
+                        &self.clock,
+                        &self.rewriter,
+                        &mut emit,
+                        &mut self.sounds,
+                    )
+                    .await;
                 }
                 Event::RewriteButton(RewriteAction::Dismiss) => {
                     cancel_active_flow(&mut active, &self.rewriter, &mut emit);
@@ -1202,10 +1197,35 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                             || prompt_changed
                             || config.dictionary != self.config.dictionary
                             || config.hotkeys != self.config.hotkeys);
+                    let mode_changed =
+                        self.config.instant_spelling_only_fix != config.instant_spelling_only_fix;
                     let flow_ended =
                         (blocklist_changed || stale_preview) && active.take().is_some();
+                    // Stop the old engine before its next write. Leave Undo and
+                    // downloads the writer already approved alone.
+                    if mode_changed
+                        && active.as_ref().is_some_and(|flow| {
+                            flow.trigger == Trigger::Fix
+                                && flow.undo.is_none()
+                                && !flow.lingering
+                                && !flow
+                                    .prompt
+                                    .as_ref()
+                                    .is_some_and(DownloadPrompt::is_downloading)
+                        })
+                    {
+                        stop_active_flow(
+                            &mut active,
+                            &self.platform,
+                            &self.clock,
+                            &self.rewriter,
+                            &mut emit,
+                            &mut self.sounds,
+                        )
+                        .await;
+                    }
                     let indicator_ended =
-                        (blocklist_changed || prompt_changed || !config.always_on)
+                        (blocklist_changed || mode_changed || prompt_changed || !config.always_on)
                             && always_on.cancel();
                     let hint_ended = spelling.cancel();
                     if flow_ended || indicator_ended || hint_ended {
@@ -1617,11 +1637,13 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                     let flow = active.as_mut().expect("only active flows run jobs");
                     match result {
                         Ok(JobResult::FieldFound { field, practice }) => {
-                            if practice {
-                                // Only an explicit Fix checks the Setup sample. Never pass it
-                                // to the configured engine, even when no practice engine exists.
+                            if practice
+                                || (flow.trigger == Trigger::Fix
+                                    && self.config.instant_spelling_only_fix)
+                            {
+                                // Neither the Setup sample nor spelling-only Fix can fall back to AI.
                                 let Some(corrector) = self
-                                    .practice_corrector
+                                    .spelling_corrector
                                     .as_deref()
                                     .filter(|_| flow.trigger == Trigger::Fix)
                                 else {
@@ -1636,8 +1658,10 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                                     .await;
                                     continue;
                                 };
-                                flow.peek = None;
-                                flow.practice = Some(corrector);
+                                if practice {
+                                    flow.peek = None;
+                                }
+                                flow.spelling = Some(corrector);
                             }
                             if flow.trigger == Trigger::Fix {
                                 flow.field = Some(field.clone());
@@ -1651,7 +1675,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                             placement,
                             field_hidden,
                         }) if flow.trigger != Trigger::Rewrite
-                            && flow.practice.is_none()
+                            && flow.spelling.is_none()
                             && let Some(rewriter) = self.rewriter.as_deref()
                             && let Some(offer) = rewriter.download_offer(flow.trigger) =>
                         {
@@ -1738,7 +1762,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                             review_rect,
                         }) => {
                             let parts = crate::correction_run::passage_parts(
-                                flow.practice.unwrap_or(&self.corrector),
+                                flow.spelling.unwrap_or(&self.corrector),
                                 &snapshot,
                                 passage.clone(),
                                 &self.config.dictionary,
@@ -1943,7 +1967,7 @@ struct Flow<'a> {
     /// A Fix or Review check. Peek keeps the completed check until confirmation.
     check: Option<Check<'a>>,
     peek: Option<peek::Peek>,
-    practice: Option<&'a dyn Corrector>,
+    spelling: Option<&'a dyn Corrector>,
     review: Option<ReviewSession>,
     /// The field the flow targets, once known.
     field: Option<FieldId>,
@@ -2280,7 +2304,7 @@ fn resting_flow<'a>(trigger: Trigger, log: FlowLog<'a>) -> Flow<'a> {
         log,
         check: None,
         peek: None,
-        practice: None,
+        spelling: None,
         review: None,
         field: None,
         lease: None,
@@ -3062,6 +3086,27 @@ async fn review_state(
     SurfaceState::Review {
         placement: placement.expect("a Review card is placed"),
         card: review.card(keys),
+    }
+}
+
+/// A Fix stopped halfway still says what it changed and offers its Undo.
+async fn stop_active_flow<'a>(
+    active: &mut Option<Flow<'a>>,
+    platform: &'a impl PlatformAdapter,
+    clock: &'a impl Clock,
+    rewriter: &Option<Box<dyn Rewriter>>,
+    emit: &mut impl FnMut(SurfaceState),
+    sounds: &mut Sounds,
+) {
+    if let Some(fix) = active
+        .as_mut()
+        .and_then(|flow| flow.check.as_mut())
+        .and_then(Check::written_fix)
+    {
+        fix.interrupted = true;
+        end_check(active, platform, clock, emit, sounds).await;
+    } else {
+        cancel_active_flow(active, rewriter, emit);
     }
 }
 

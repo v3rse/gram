@@ -262,8 +262,13 @@ impl SettingsInfo {
         #[cfg(not(feature = "local-only"))]
         {
             self.always_on_sends_to().map(|service| {
-            format!("Corrections send text to {service}. With Quiet hints, gram also sends it each time you pause.")
-        })
+                let action = if self.config.instant_spelling_only_fix {
+                    "Review sends"
+                } else {
+                    "Corrections send"
+                };
+                format!("{action} text to {service}. With Quiet hints, gram also sends it each time you pause.")
+            })
         }
     }
 
@@ -345,6 +350,7 @@ pub enum SettingsChange {
     LiveSpellingPractice(bool),
     LiveSpellingOtherApps(bool),
     PeekBeforeFix(bool),
+    InstantSpellingOnlyFix(bool),
     CatchHomophones(bool),
     WarmUpOnStartup(bool),
     SpeculativeDecoding(bool),
@@ -412,6 +418,10 @@ impl fmt::Debug for SettingsChange {
                 .field(on)
                 .finish(),
             Self::PeekBeforeFix(on) => formatter.debug_tuple("PeekBeforeFix").field(on).finish(),
+            Self::InstantSpellingOnlyFix(on) => formatter
+                .debug_tuple("InstantSpellingOnlyFix")
+                .field(on)
+                .finish(),
             Self::CatchHomophones(on) => {
                 formatter.debug_tuple("CatchHomophones").field(on).finish()
             }
@@ -886,6 +896,7 @@ impl Model {
             SettingsChange::LiveSpellingPractice(on) => config.live_spelling_practice = on,
             SettingsChange::LiveSpellingOtherApps(on) => config.live_spelling_other_apps = on,
             SettingsChange::PeekBeforeFix(on) => config.peek_before_fix = on,
+            SettingsChange::InstantSpellingOnlyFix(on) => config.instant_spelling_only_fix = on,
             SettingsChange::CatchHomophones(on) => config.catch_homophones = on,
             SettingsChange::WarmUpOnStartup(on) => config.warm_up_on_startup = on,
             SettingsChange::SpeculativeDecoding(on) => config.speculative_decoding = on,
@@ -2632,6 +2643,16 @@ pub(super) mod tests {
         tap(&mut rt, Key::Tab);
         tap(&mut rt, Key::Text("spelling".into()));
         tap(&mut rt, Key::Down);
+        assert_eq!(
+            focused(&rt).key.as_deref(),
+            Some("search-result-dictionary")
+        );
+        tap(&mut rt, Key::Down);
+        assert_eq!(
+            focused(&rt).key.as_deref(),
+            Some("search-result-instant-spelling-only-fix")
+        );
+        tap(&mut rt, Key::Down);
         if cfg!(target_os = "linux") {
             assert_eq!(
                 focused(&rt).key.as_deref(),
@@ -2639,11 +2660,6 @@ pub(super) mod tests {
             );
             tap(&mut rt, Key::Down);
         }
-        assert_eq!(
-            focused(&rt).key.as_deref(),
-            Some("search-result-dictionary")
-        );
-        tap(&mut rt, Key::Down);
         assert_eq!(
             focused(&rt).key.as_deref(),
             Some("search-result-correction-engine")
@@ -2688,6 +2704,11 @@ pub(super) mod tests {
             (Page::Dictionary, "words gram treats", "dictionary"),
             (Page::Privacy, "blocklist", "blocklist"),
             (Page::Labs, "labs preview", "peek-before-fix"),
+            (Page::Labs, "instant spelling", "instant-spelling-only-fix"),
+            #[cfg(target_os = "linux")]
+            (Page::Labs, "live spelling", "spelling-other-apps"),
+            #[cfg(target_os = "linux")]
+            (Page::Labs, "labs", "spelling-other-apps"),
             (Page::Labs, "warm up", "warm-up-on-startup"),
             (Page::Labs, "ngram-simple", "speculative-decoding"),
             (Page::Labs, "speculative decoding", "speculative-decoding"),
@@ -4560,6 +4581,11 @@ pub(super) mod tests {
             assert_eq!(rt.find("correction-engine-note").is_some(), corrections);
             assert_eq!(rt.find("provider-remote-note").is_some(), rewrite);
             assert_eq!(shown(&mut rt, "rewrite"), (false, rewrite), "{case}");
+            if corrections {
+                rt.update(|model, _| model.info.config.instant_spelling_only_fix = true);
+                click(&mut rt, "nav-writing");
+                assert!(page_text(&rt).contains("Review sends text to OpenAI. With Quiet hints"));
+            }
         }
     }
 

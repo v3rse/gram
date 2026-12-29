@@ -861,6 +861,37 @@ fn changing_the_homophone_prompt_clears_the_previous_count() {
 }
 
 #[test]
+fn instant_spelling_only_fix_clears_quiet_hints_and_points_new_counts_to_review() {
+    let (rig, mut core, inbox) = Rig::new(FakeField::new("a dog"));
+    let mut run = pin!(core.run(inbox, rig.emit()));
+    rig.adapter.set_bind_label(Trigger::Review, "Alt+R");
+    rig.configure(true, Pause::Ms700);
+    step!(run);
+    for (enabled, text) in [(true, "teh dog"), (false, "teh cat")] {
+        rig.adapter.set_field_text(text);
+        step!(run);
+        rig.advance(700);
+        step!(run);
+        assert!(matches!(
+            rig.surfaces().last(),
+            Some(SurfaceState::ToFix { .. })
+        ));
+        if !enabled {
+            assert_eq!(
+                rig.labels().last().unwrap().as_deref(),
+                Some("1 to fix · Alt+R")
+            );
+        }
+        rig.send(Command::ConfigChanged(Config {
+            instant_spelling_only_fix: enabled,
+            ..Config::default().with_always_on(true)
+        }));
+        step!(run);
+        assert!(matches!(rig.surfaces().last(), Some(SurfaceState::Idle)));
+    }
+}
+
+#[test]
 fn the_indicator_shows_the_configured_fix_key_when_the_platform_reports_none() {
     let (rig, mut core, inbox) = Rig::new(FakeField::new("a dog"));
     let mut run = pin!(core.run(inbox, rig.emit()));

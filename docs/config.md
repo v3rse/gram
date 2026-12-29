@@ -59,12 +59,13 @@ engine = "local_llm" # Local AI by default, or "provider" for Bring your own AI 
 enabled = false
 pause_ms = 700       # 500, 700 or 1200; anything else is an error
 
-[live_spelling]      # Settings → Writing
+[live_spelling]      # Practice in Writing, other apps in Labs
 practice = false     # Live spelling in Try it here
 other_apps = false   # Spelling in other apps (Linux, display only)
 
 [labs]               # Settings → Labs
 peek_before_fix = false
+instant_spelling_only_fix = false
 catch_homophones = false
 warm_up_on_startup = false
 speculative_decoding = false
@@ -91,9 +92,17 @@ Labs contains optional experiments. They are off by default and can change or di
 To try [Peek before Fix](review.md#peek-before-fix), turn it on in Settings → Labs or set `peek_before_fix = true`.
 The daemon applies the change without a restart. Turning it off dismisses a pending preview.
 
+Turn on **Instant spelling-only Fix** or set `instant_spelling_only_fix = true` to check spelling offline on Linux and macOS.
+Fix uses the built-in Harper checker. It skips model downloads and AI requests, including checks for homophones.
+For example, Fix changes “We was near teh park” to “We was near the park”.
+Your Personal Dictionary, Protected text, Peek and Undo still apply.
+Review and Quiet hints keep using the selected Correction engine. Quiet hints shows the Review shortcut for the full list.
+Changing the switch clears the hint count and closes any pending Fix preview without a restart.
+If Fix is running, gram stops before the next write. You can still undo the changes it already made.
+
 Turn on **Catch homophones** or set `catch_homophones = true` to ask the [Correction engine](rewrite.md#correction-requests) to check commonly confused words in context.
 For example, gram can suggest "I know where they live" for "I know were they live".
-The next Fix, Review or Quiet hints check uses the new setting without a restart.
+The next AI check for Fix, Review or Quiet hints uses the new setting without a restart.
 Changing it clears the previous hint count and closes any pending Fix preview.
 
 Turn on **Warm up local model at startup** or set `warm_up_on_startup = true` to load the selected model in the background.
@@ -288,12 +297,12 @@ The sidebar groups settings by section.
 | Section | What it holds |
 | --- | --- |
 | General | Launch at login, sounds and the three shortcuts. |
-| Writing | Choose **Only when asked** (the default) or **Quiet hints** for full checks. Choose a pause of **Short** (500 ms), **Normal** (700 ms, the default) or **Long** (1200 ms) with Quiet hints. Linux also offers [Spelling in other apps](#spelling-in-other-apps-on-linux). |
+| Writing | Choose **Only when asked** (the default) or **Quiet hints** for full checks. Choose a pause of **Short** (500 ms), **Normal** (700 ms, the default) or **Long** (1200 ms) with Quiet hints. Try spelling in the practice field. |
 | Rewrite | Where Rewrites run, local model selection and downloads, and where you pick a **Tone**. |
 | Theme | [Orb and pop-up theme](#orb-and-pop-up-theme) and a live preview. |
 | Personal Dictionary | The Dictionary words. |
 | Privacy & Apps | What gram never does, and **Pause gram in an app** (the Blocklist). |
-| Labs | [Writing and local model experiments](#labs). |
+| Labs | [Writing and local model experiments](#labs), including [Spelling in other apps](#spelling-in-other-apps-on-linux) on Linux. |
 | Help & Troubleshooting | Setup status, **Run setup**, the Mac practice field and optional local Rewrite download, the `gram report` command to copy, updates, version, licences and credits. |
 | Advanced | Correction engine, Rewrite provider, endpoint, model, API key, local model, idle unload and the settings file. |
 
@@ -317,7 +326,7 @@ Linux bundles include the same output in `share/THIRD_PARTY_LICENSES.txt`. See [
 
 ### Spelling in other apps on Linux
 
-In **Settings → Writing**, turn on **Spelling in other apps** to see one suggestion beside a word you finish with a space or punctuation. For example, **teh → the** suggests a spelling. Correct the word in the editor or keep typing. The suggestion takes no clicks or keys. It disappears after three seconds or sooner if you type, move the caret, select text, change fields or turn the option off.
+In **Settings → Labs**, turn on **Spelling in other apps** to see one suggestion beside a word you finish with a space or punctuation. For example, **teh → the** suggests a spelling. Correct the word in the editor or keep typing. The suggestion takes no clicks or keys. It disappears after three seconds or sooner if you type, move the caret, select text, change fields or turn the option off.
 
 The setting defaults to off for new and existing profiles. It works independently of **Live spelling** in Practice and **Quiet hints**. Only the built-in English spelling engine checks the word. The Dictionary, Protected text, password and Blocklist rules still apply. If gram cannot read the word or place the suggestion reliably, it stays quiet.
 

@@ -161,3 +161,90 @@ async fn live_practice_spelling_asks_once_per_unchanged_occurrence_with_the_real
         }
     }
 }
+
+#[test]
+fn instant_spelling_only_fix_works_without_a_model_and_preserves_undo() {
+    use std::{pin::pin, sync::Mutex, time::Duration};
+
+    use futures::{FutureExt, channel::mpsc};
+    use gram::{
+        SystemClock, config,
+        provider::{ConfiguredRewriter, local::LocalProvider},
+        spelling::practice_corrector,
+    };
+    use gram_core::{
+        CaughtKey, Command, Core, Dictionary, Rewriter, SurfaceState, Trigger,
+        platform::{FieldGeometry, ScreenRect},
+        testing::{FakeClock, FakeCorrector, FakeField, FakePlatformAdapter},
+    };
+
+    let data = tempfile::tempdir().unwrap();
+    let local = LocalProvider::installed_under(data.path().into(), None, SystemClock);
+    let provider = ConfiguredRewriter::from_snapshot(config::SharedConfig::default(), Some(local));
+    assert!(provider.download_offer(Trigger::Fix).is_some());
+    let config = config::parse(
+        "dictionary = ['runing']\n[labs]\ninstant_spelling_only_fix = true\npeek_before_fix = true",
+    )
+    .unwrap();
+    let dictionary = Dictionary::default();
+    dictionary.replace(config.dictionary.iter().cloned());
+    let original = "We was runing near `teh` and teh dog.";
+    let mut field = FakeField::new(original);
+    let bounds = ScreenRect {
+        x: 100.,
+        y: 200.,
+        width: 480.,
+        height: 40.,
+    };
+    let area = ScreenRect {
+        x: 0.,
+        y: 0.,
+        width: 900.,
+        height: 600.,
+    };
+    field.geometry = Some(FieldGeometry {
+        bounds: Some(bounds),
+        visible_bounds: Some(bounds),
+        caret: None,
+        window: area,
+        work_area: area,
+    });
+    let adapter = FakePlatformAdapter::new(field);
+    let ai = FakeCorrector::new([]);
+    let clock = FakeClock::default();
+    let mut core = Core::new(adapter.clone(), ai.clone(), clock.clone())
+        .with_spelling_corrector(practice_corrector(&dictionary))
+        .with_rewriter(provider);
+    let (send, receive) = mpsc::unbounded();
+    let last = Mutex::new(SurfaceState::Idle);
+    let mut run = pin!(core.run(receive, |state| *last.lock().unwrap() = state));
+    let mut step = |command| {
+        send.unbounded_send(command).unwrap();
+        assert!(run.as_mut().now_or_never().is_none());
+    };
+    step(Command::ConfigChanged(config));
+    step(Command::Trigger(Trigger::Review));
+    assert!(
+        matches!(*last.lock().unwrap(), SurfaceState::Rewrite { .. }),
+        "Review still offers the model"
+    );
+    assert_eq!(adapter.read_count(), 0);
+    step(Command::Trigger(Trigger::Fix));
+    assert_eq!(adapter.replace_count(), 0);
+    let SurfaceState::Peek { frame, .. } = last.lock().unwrap().clone() else {
+        panic!("expected a spelling preview");
+    };
+    step(Command::SurfaceDrawn(frame));
+    clock.advance(Duration::from_millis(250));
+    step(Command::Trigger(Trigger::Fix));
+    assert_eq!(
+        adapter.field_text().unwrap(),
+        "We was runing near `teh` and the dog."
+    );
+    assert!(ai.requests().is_empty());
+    step(Command::ConfigChanged(Default::default()));
+    assert!(adapter.press_key(CaughtKey::Undo));
+    assert!(run.as_mut().now_or_never().is_none());
+    assert_eq!(adapter.field_text().unwrap(), original);
+    assert_eq!(data.path().read_dir().unwrap().count(), 0);
+}

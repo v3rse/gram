@@ -87,6 +87,7 @@ struct General {
 #[derive(Deserialize)]
 struct Labs {
     peek_before_fix: Option<bool>,
+    instant_spelling_only_fix: Option<bool>,
     catch_homophones: Option<bool>,
     warm_up_on_startup: Option<bool>,
     speculative_decoding: Option<bool>,
@@ -246,6 +247,9 @@ pub fn parse_snapshot_with(
     }
     if let Some(labs) = file.labs {
         config.peek_before_fix = labs.peek_before_fix.unwrap_or(config.peek_before_fix);
+        config.instant_spelling_only_fix = labs
+            .instant_spelling_only_fix
+            .unwrap_or(config.instant_spelling_only_fix);
         config.catch_homophones = labs.catch_homophones.unwrap_or(config.catch_homophones);
         config.warm_up_on_startup = labs.warm_up_on_startup.unwrap_or(config.warm_up_on_startup);
         config.speculative_decoding = labs
@@ -493,6 +497,12 @@ fn save_locked(path: &Path, change: SettingsChange) -> Result<(), ConfigError> {
         SettingsChange::PeekBeforeFix(on) => {
             set_in(&mut document, "labs", "peek_before_fix", on.into())?
         }
+        SettingsChange::InstantSpellingOnlyFix(on) => set_in(
+            &mut document,
+            "labs",
+            "instant_spelling_only_fix",
+            on.into(),
+        )?,
         SettingsChange::CatchHomophones(on) => {
             set_in(&mut document, "labs", "catch_homophones", on.into())?
         }

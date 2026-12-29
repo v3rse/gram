@@ -1572,6 +1572,28 @@ fn theme_reload_preserves_the_peek_guard_unless_labs_is_disabled() {
 }
 
 #[test]
+fn changing_fix_mode_stops_pending_edits_and_keeps_undo_for_finished_parts() {
+    for written in [false, true] {
+        session(field(TEXT), each_second([first(), second()]), |ctl| {
+            ctl.trigger(Trigger::Fix);
+            if written {
+                ctl.next_part();
+            }
+            ctl.send(Command::ConfigChanged(Config {
+                instant_spelling_only_fix: true,
+                ..Config::default()
+            }));
+            ctl.next_part();
+            assert_eq!(ctl.adapter.replace_count(), usize::from(written));
+            if written {
+                ctl.press(CaughtKey::Undo);
+            }
+            assert_eq!(ctl.text(), TEXT);
+        });
+    }
+}
+
+#[test]
 fn peek_dismisses_quietly_and_releases_keys_without_writing() {
     for case in [
         "type",
@@ -1582,6 +1604,7 @@ fn peek_dismisses_quietly_and_releases_keys_without_writing() {
         "block",
         "disable",
         "homophones",
+        "instant",
         "timeout",
     ] {
         session(field(TEXT), each_second([first()]), |ctl| {
@@ -1604,6 +1627,10 @@ fn peek_dismisses_quietly_and_releases_keys_without_writing() {
                     ctl.send(Command::ConfigChanged(config));
                 }
                 "disable" => ctl.send(Command::ConfigChanged(Config::default())),
+                "instant" => ctl.send(Command::ConfigChanged(Config {
+                    instant_spelling_only_fix: true,
+                    ..labs()
+                })),
                 "homophones" => ctl.send(Command::ConfigChanged(Config {
                     catch_homophones: true,
                     ..labs()

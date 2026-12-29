@@ -3,7 +3,7 @@
 The v0.2.0 tester runs [the local model](#local-provider) on your computer.
 Choose **Download model** after Welcome or in Settings → Advanced → Local model. You can also accept a download offer in a text field.
 On macOS, you can also choose **Download model** on the last setup screen or in **Help & Troubleshooting**.
-Practice and Live spelling work without model files.
+[Instant spelling-only Fix](config.md#labs), Practice and Live spelling work without model files.
 The tester contains no external clients, including clients for Ollama, llama.cpp endpoints and OpenCode on this computer.
 It leaves saved keys alone and ignores provider key variables. Update checks and requested downloads still use the network.
 
@@ -169,7 +169,7 @@ If you start a download, you can finish setup while it runs. Use **Cancel** to s
 Help shows progress, offers a retry after failure and shows when the model is installed.
 In development builds, setup leaves other selected providers alone.
 
-**First local Fix, Review or Rewrite.** If the model is missing, the card shows the model name and
+**First Fix, Review or Rewrite with Local AI.** If the model is missing, the card shows the model name and
 download size. Click **Download** or **Cancel**.
 If the field supports key capture, press Enter to download or Esc to cancel.
 The card accepts consent after it appears on screen. In a build with all providers,
@@ -244,7 +244,7 @@ By default, gram asks for only necessary spelling, grammar and punctuation fixes
 The examples are `their/they're`, `were/where`, `your/you're`, `its/it's` and `to/too`.
 Local AI and the configured provider use the same instructions for Corrections.
 The experiment adds no extra request. The same small-edit and Protected text checks apply.
-Rewrite, Practice and Live spelling stay unchanged.
+Instant spelling-only Fix, Rewrite, Practice and Live spelling stay unchanged.
 
 The Local LLM and Rewrite provider tiers cap output. The base cap is
 `64 + ceil((input UTF-8 bytes + ASCII digits) / 2)` tokens. This allows roughly

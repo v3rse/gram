@@ -8,6 +8,11 @@ use super::{
 const PEEK_DESCRIPTION: &str =
     "Press Fix to preview all changes. Press Fix again to apply them, or keep typing to dismiss.";
 
+const INSTANT_DESCRIPTION: &str =
+    "Fix typos offline without an AI model. Review and Quiet hints still use the selected engine.";
+
+const LIVE_DESCRIPTION: &str = "Show a spelling suggestion beside the word as you type. Make the change yourself or keep typing.";
+
 const HOMOPHONES_DESCRIPTION: &str =
     "Ask gram to check whether words like their and they're fit the sentence.";
 
@@ -29,6 +34,21 @@ pub(super) const SECTION: Section = Section {
             "experiment batch corrections shortcut two taps",
             peek_before_fix,
         ),
+        entry(
+            "instant-spelling-only-fix",
+            "Instant spelling-only Fix",
+            INSTANT_DESCRIPTION,
+            "experiment local harper no download",
+            instant_spelling_only_fix,
+        ),
+        entry(
+            "spelling-other-apps",
+            "Spelling in other apps",
+            LIVE_DESCRIPTION,
+            "live spelling offline typing",
+            spelling_other_apps,
+        )
+        .when(|_| cfg!(target_os = "linux")),
         entry(
             "catch-homophones",
             "Catch homophones",
@@ -61,6 +81,28 @@ fn peek_before_fix(title: &'static str, model: &Model, p: Palette) -> Option<run
         PEEK_DESCRIPTION,
         model.info.config.peek_before_fix,
         SettingsChange::PeekBeforeFix,
+    ))
+}
+
+fn instant_spelling_only_fix(title: &'static str, model: &Model, p: Palette) -> Option<rune::El> {
+    Some(toggle_row(
+        p,
+        "instant-spelling-only-fix",
+        title,
+        INSTANT_DESCRIPTION,
+        model.info.config.instant_spelling_only_fix,
+        SettingsChange::InstantSpellingOnlyFix,
+    ))
+}
+
+fn spelling_other_apps(title: &'static str, model: &Model, p: Palette) -> Option<rune::El> {
+    Some(toggle_row(
+        p,
+        "spelling-other-apps",
+        title,
+        LIVE_DESCRIPTION,
+        model.info.config.live_spelling_other_apps,
+        SettingsChange::LiveSpellingOtherApps,
     ))
 }
 
@@ -101,6 +143,33 @@ fn speculative_decoding(title: &'static str, model: &Model, p: Palette) -> Optio
 mod tests {
     use super::*;
     use crate::settings::tests::{click, model, recording, runtime};
+
+    #[test]
+    fn instant_spelling_only_fix_saves_independently_on_every_platform() {
+        let (model, saved) = recording(model(None));
+        let before = model.info.config.clone();
+        let mut rt = runtime(model);
+        click(&mut rt, "nav-writing");
+        assert!(rt.find("instant-spelling-only-fix-switch").is_none());
+        assert!(rt.find("spelling-other-apps-switch").is_none());
+        click(&mut rt, "nav-labs");
+        assert_eq!(
+            rt.find("spelling-other-apps-switch").is_some(),
+            cfg!(target_os = "linux")
+        );
+        assert!(!rt.state.info.config.instant_spelling_only_fix);
+        click(&mut rt, "instant-spelling-only-fix-switch");
+        assert!(rt.state.info.config.instant_spelling_only_fix);
+        click(&mut rt, "instant-spelling-only-fix-switch");
+        assert_eq!(rt.state.info.config, before);
+        assert_eq!(
+            *saved.lock().unwrap(),
+            [
+                SettingsChange::InstantSpellingOnlyFix(true),
+                SettingsChange::InstantSpellingOnlyFix(false),
+            ]
+        );
+    }
 
     #[test]
     fn local_model_switches_save_independently() {
