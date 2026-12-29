@@ -39,6 +39,7 @@
 //! |---|---|
 //! | `count`, `bytes` | integer `0`–`9999999999`, no leading zero |
 //! | `duration` | `<n>us`, `<n>ms`, or `<n>s`; `ms` and `s` may have a fraction of 1–3 digits |
+//! | `reason` | one of the fixed [`ReplaceReason`] labels |
 //! | `flow` | `fix`, `review`, `rewrite`, or `always_on` |
 //! | `app` | app id, 1–64 of `A–Z a–z 0–9 . _ -` |
 //! | `toolkit` | 1–32 of `A–Z a–z 0–9 . _ - +` |
@@ -156,11 +157,12 @@ pub enum FieldKey {
     Engine,
     Flow,
     Result,
+    Reason,
     Bytes,
 }
 
 impl FieldKey {
-    pub const ALL: [FieldKey; 11] = [
+    pub const ALL: [FieldKey; 12] = [
         FieldKey::App,
         FieldKey::Toolkit,
         FieldKey::Kind,
@@ -171,6 +173,7 @@ impl FieldKey {
         FieldKey::Engine,
         FieldKey::Flow,
         FieldKey::Result,
+        FieldKey::Reason,
         FieldKey::Bytes,
     ];
 
@@ -192,6 +195,7 @@ impl FieldKey {
             FieldKey::Engine => "engine",
             FieldKey::Flow => "flow",
             FieldKey::Result => "result",
+            FieldKey::Reason => "reason",
             FieldKey::Bytes => "bytes",
         }
     }
@@ -207,6 +211,8 @@ macro_rules! labels {
         pub enum $name { $($variant),+ }
 
         impl $name {
+            pub const ALL: &'static [Self] = &[$(Self::$variant),+];
+
             fn as_str(self) -> &'static str {
                 match self { $(Self::$variant => $label),+ }
             }
@@ -265,6 +271,40 @@ labels!(Outcome {
     Blocked => "blocked",
     NeedsFix => "needs_fix",
 });
+
+labels!(ReplaceReason {
+    SelectionTimeout => "selection_timeout",
+    KeyTimeout => "key_timeout",
+    SelectionMismatch => "selection_mismatch",
+    TextMismatch => "text_mismatch",
+    SelectedTextMismatch => "selected_text_mismatch",
+    FocusLost => "focus_lost",
+    AmbiguousBoundary => "ambiguous_boundary",
+    RangeUnsupported => "range_unsupported",
+    KeyPostFailed => "key_post_failed",
+    Changed => "changed",
+    AccessDenied => "access_denied",
+    InvalidRange => "invalid_range",
+    Unsupported => "unsupported",
+    Unavailable => "unavailable",
+    Incomplete => "incomplete",
+});
+
+impl From<PlatformError> for ReplaceReason {
+    fn from(error: PlatformError) -> Self {
+        match error {
+            PlatformError::Changed => Self::Changed,
+            PlatformError::NoField => Self::FocusLost,
+            PlatformError::AccessDenied => Self::AccessDenied,
+            PlatformError::InvalidRange => Self::InvalidRange,
+            PlatformError::Unsupported => Self::Unsupported,
+            PlatformError::Unavailable
+            | PlatformError::NeedsRestart
+            | PlatformError::KeyringUnavailable
+            | PlatformError::KeyringLocked => Self::Unavailable,
+        }
+    }
+}
 
 /// The source of an error or refusal. Each mapping uses a closed error type or a fixed label.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -356,6 +396,15 @@ impl<'a> Field<'a> {
 
     pub fn result(value: Outcome) -> Self {
         Self(FieldKey::Result, value.as_str().into())
+    }
+
+    /// Only fixed codes can reach the log.
+    /// ```compile_fail
+    /// use gram_core::logline::Field;
+    /// Field::reason("freeform");
+    /// ```
+    pub fn reason(value: ReplaceReason) -> Self {
+        Self(FieldKey::Reason, value.as_str().into())
     }
 
     pub fn step(value: Step) -> Self {
@@ -550,6 +599,9 @@ fn value_allowed(key: FieldKey, value: &str) -> bool {
     match key {
         FieldKey::Count | FieldKey::Bytes => is_count(value),
         FieldKey::Duration => is_duration(value),
+        FieldKey::Reason => ReplaceReason::ALL
+            .iter()
+            .any(|reason| reason.as_str() == value),
         FieldKey::Flow => matches!(value, "fix" | "review" | "rewrite" | "always_on"),
         FieldKey::App => is_token(value, 64, "._-"),
         FieldKey::Toolkit => is_token(value, 32, "._-+"),

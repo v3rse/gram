@@ -2,7 +2,7 @@ use std::time::Instant;
 
 use crate::{
     SurfaceError,
-    logline::{DiagnosticLog, EventCode, Field, Flow, Kind, Level, Outcome},
+    logline::{DiagnosticLog, EventCode, Field, Flow, Kind, Level, Outcome, ReplaceReason},
     platform::{
         FieldId, GuardedReplace, PlatformAdapter, PlatformError, PlatformResult, ReplaceOutcome,
         TextSnapshot,
@@ -85,21 +85,26 @@ impl<'a> FlowLog<'a> {
         let count = request.edits.len();
         let outcome = platform.replace(request).await?;
         if self.log.enabled(Level::Info) && (outcome.applied > 0 || outcome.unconfirmed) {
-            self.log.record(
-                Level::Info,
-                EventCode::Replace,
-                &[
-                    Field::flow(self.flow),
-                    Field::count(outcome.applied),
-                    Field::result(if outcome.is_complete(count) {
-                        Outcome::Ok
-                    } else if outcome.unconfirmed {
-                        Outcome::Unconfirmed
-                    } else {
-                        Outcome::Partial
-                    }),
-                ],
-            );
+            let result = if outcome.is_complete(count) {
+                Outcome::Ok
+            } else if outcome.unconfirmed {
+                Outcome::Unconfirmed
+            } else {
+                Outcome::Partial
+            };
+            let mut fields = vec![
+                Field::flow(self.flow),
+                Field::count(outcome.applied),
+                Field::result(result),
+            ];
+            if result != Outcome::Ok {
+                let reason = outcome
+                    .reason
+                    .or_else(|| outcome.error.map(ReplaceReason::from))
+                    .unwrap_or(ReplaceReason::Incomplete);
+                fields.push(Field::reason(reason));
+            }
+            self.log.record(Level::Info, EventCode::Replace, &fields);
         }
         Ok(outcome)
     }

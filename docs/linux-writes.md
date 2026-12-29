@@ -134,8 +134,8 @@ Undo turns this into the capsule's notice: "Undo skipped. Text changed." for `Er
 "Undo partly applied." for a known part, and "Undo could not be verified." for an
 unconfirmed edit. A Fix builds its undo from the confirmed edits only. If it
 confirmed none, it reports the error and has no undo, even though the field text
-may have changed. The log says `result=unconfirmed` with the number of confirmed
-edits.
+may have changed. For partial and unconfirmed writes, the [log](config.md#diagnostic-log)
+records the number of confirmed edits and a fixed reason code.
 
 ## Chromium paragraphs
 

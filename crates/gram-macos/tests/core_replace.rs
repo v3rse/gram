@@ -1245,3 +1245,82 @@ fn web_fix_and_review_use_the_actual_quote_for_the_next_edit_and_undo() {
         assert_eq!(backend.text(), original);
     }
 }
+
+#[test]
+fn web_timeouts_log_only_the_confirmed_edit_count_and_fixed_reason() {
+    use gram_core::logline::{
+        DiagnosticLog, EventCode, Level, LogEvent, accepted_line, format_line,
+    };
+
+    fn ignore_selection(s: &mut State) {
+        s.nodes.get_mut(&3).unwrap().selection = Some((1, 0));
+        s.on_after_set_range = Some((s.set_range_calls, Box::new(ignore_selection)));
+    }
+
+    let original = "i’ve been thinging";
+    for (ignore_range, expected) in [
+        (true, "count=1 result=partial reason=selection_timeout"),
+        (false, "count=0 result=unconfirmed reason=key_timeout"),
+    ] {
+        let backend = slack(original);
+        if ignore_range {
+            backend.state().on_after_set_range = Some((1, Box::new(ignore_selection)));
+        } else {
+            backend.state().after_key = Some((
+                1,
+                Box::new(move |s| {
+                    let node = s.nodes.get_mut(&3).unwrap();
+                    node.value = original.into();
+                    node.selection = Some((0, 1));
+                }),
+            ));
+        }
+        let harness = CoreHarness {
+            adapter: MacAdapter::new(backend.clone()),
+            backend: backend.clone(),
+        };
+        let corrections = [
+            Correction::new(word(original, "i’ve"), "I’ve"),
+            Correction::new(word(original, "thinging"), "thinking"),
+        ];
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let captured = lines.clone();
+        let time = "2026-12-02T18:04:00Z";
+        let log = DiagnosticLog::filtered(Level::Info, move |level, code, fields| {
+            if code == EventCode::Replace {
+                let line = format_line(&LogEvent {
+                    time,
+                    level,
+                    code,
+                    fields,
+                })
+                .unwrap();
+                assert_eq!(accepted_line(&line).as_deref(), Some(line.as_str()));
+                captured.lock().unwrap().push(line);
+            }
+        });
+        let mut core = Core::new(
+            harness,
+            CorrectionPipeline::spelling_only(FakeCorrector::new(corrections)),
+            FakeClock::default(),
+        )
+        .with_log(log);
+        let (commands, inbox) = mpsc::unbounded();
+        let mut run = pin!(core.run(inbox, |_| {}));
+        commands
+            .unbounded_send(Command::Trigger(Trigger::Fix))
+            .unwrap();
+        let start = Instant::now();
+        assert!(run.as_mut().now_or_never().is_none());
+        assert!(start.elapsed() >= std::time::Duration::from_millis(500));
+        assert_eq!(
+            *lines.lock().unwrap(),
+            [format!("{time} INFO replace flow=fix {expected}")]
+        );
+        assert_eq!(backend.state().posted, ["I"]);
+        assert_eq!(
+            backend.state().set_range_calls,
+            if ignore_range { 4 } else { 1 }
+        );
+    }
+}
