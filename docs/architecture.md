@@ -73,7 +73,7 @@ For task-based entry points and safety rules, start with [developer onboarding](
   - The Mac Review overlay starts with all three shortcuts unavailable. If an invalid file prevents registration, a Review opened from the CLI keeps its buttons and shows no fallback shortcut hints.
   - On a keyboard input source notification, `mac_shortcuts` rechecks the startup chords against reserved commands. It keeps valid Rune registrations, releases conflicts by ID and retries missing bindings. The callback also checks the current layout before dispatch. Settings redraws even if only the key labels changed.
   - If Carbon cannot release a shortcut, gram hides its hint and retries on the Mac main queue with a delay that grows to five seconds. Each refresh or shutdown invalidates the previous retry. Settings reports the failure until the release succeeds or the shortcut becomes valid again.
-- **Key capture:** `keytap.rs` limits each macOS `CGEventTap` to the editor process and the keys requested for the current card or check. After a write, it can catch Cmd+Z once. Each tap checks focus through Accessibility metadata and stops on focus loss, stream drop, deadline or tap disable.
+- **Key capture:** `keytap.rs` limits each macOS `CGEventTap` to the editor process and the keys requested for the current card or check. After a write, it can catch Cmd+Z once. A worker verifies focus through Accessibility metadata. The tap checks the frontmost process, cached field, Secure Event Input and deadline. Rewrite keeps the tap and pending keys across tone changes. Core shows captured key hints only while it holds a stream and withdraws them before retrying. [ADR 0014](adr/0014-macos-card-key-capture.md)
 - **Setup:** The adapter checks Accessibility, opens the privacy pane on request, and clears gram's saved grant during reset. The host checks the login item.
 
 ### 4. `crates/gram-shell` — Rune UI Surfaces & Settings
@@ -288,3 +288,4 @@ All major, hard-to-reverse decisions live in [`docs/adr/`](adr/):
 - [0011 — Default to Local AI for Corrections](adr/0011-local-ai-default.md)
 - [0012 — Remove the bundled Proofbird engine](adr/0012-remove-proofbird.md)
 - [0013 — Write across paragraphs in macOS web editors](adr/0013-macos-web-paragraphs.md)
+- [0014 — Keep Accessibility calls off the macOS key tap](adr/0014-macos-card-key-capture.md)

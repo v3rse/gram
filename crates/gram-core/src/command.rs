@@ -481,7 +481,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
             // Typing or Esc can already be waiting when the next Fix arrives.
             if let Some(flow) = &mut active
                 && flow.peek.is_some()
-                && let Some(event) = poll_field_input(&mut flow.watch, &mut flow.keys, cx)
+                && let Some(event) = poll_field_input(&mut flow.watch, flow.keys.as_mut(), cx)
             {
                 return Poll::Ready(Some(event));
             }
@@ -497,7 +497,20 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
             let Some(flow) = &mut active else {
                 return spelling.poll(cx).map(|state| Some(Event::Spelling(state)));
             };
-            if let Some(event) = poll_field_input(&mut flow.watch, &mut flow.keys, cx) {
+            // Hold the old stream through every renewal, including a renewal
+            // superseded by another tone change. Only poll the new subscription:
+            // the Linux add-on can broadcast the same key to both.
+            if let Some(capture) = &mut flow.card_capture
+                && let Poll::Ready(result) = capture.as_mut().poll(cx)
+            {
+                flow.card_capture = None;
+                return Poll::Ready(Some(Event::CardArmed(result)));
+            }
+            if let Some(event) = poll_field_input(
+                &mut flow.watch,
+                flow.keys.as_mut().filter(|_| flow.card_capture.is_none()),
+                cx,
+            ) {
                 return Poll::Ready(Some(event));
             }
             if let Some(follow) = &mut flow.follow
@@ -526,7 +539,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                 if let Poll::Ready(command) = commands.as_mut().poll_next(cx) {
                     return Poll::Ready(command.map(Event::Command));
                 }
-                if let Some(event) = poll_field_input(&mut flow.watch, &mut flow.keys, cx) {
+                if let Some(event) = poll_field_input(&mut flow.watch, flow.keys.as_mut(), cx) {
                     return Poll::Ready(Some(event));
                 }
                 return check
@@ -924,7 +937,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                     let deadline = self.clock.now() + REQUEST_DEADLINE;
                     let stream = rewrite_stream(&self.rewriter, draft.input.passage(), tone);
                     draft.restart(stream, deadline);
-                    flow.keys = rewrite_keys(&self.platform, draft, flow.keys.take());
+                    flow.card_capture = rewrite_keys(&self.platform, draft);
                     flow.job = request_timeout(&self.clock, deadline).boxed();
                     emit(rewrite_state(flow, tone));
                 }
@@ -984,6 +997,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                             prompt: None,
                             watch: None,
                             keys: None,
+                            card_capture: None,
                             undo: None,
                             observe_selection: None,
                             selection_kept: None,
@@ -1030,7 +1044,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                         .unwrap_or_else(|| stream::iter([Err(DownloadError::Failed)]).boxed());
                     prompt.start(download);
                     let deadline = self.clock.now() + DOWNLOAD_LEASE;
-                    flow.keys = prompt_keys(&self.platform, prompt, deadline, flow.keys.take());
+                    flow.card_capture = prompt_keys(&self.platform, prompt, deadline);
                     flow.job = lease_timer(&self.clock, deadline).boxed();
                     emit(rewrite_state(flow, self.rewrite_tone));
                 }
@@ -1043,11 +1057,14 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                     }) =>
                 {
                     let flow = active.as_mut().unwrap();
+                    flow.card_capture = None;
+                    if flow.keys.take().is_some() {
+                        emit(rewrite_state(flow, self.rewrite_tone));
+                    }
                     let Some(draft) = flow.rewrite.take() else {
                         unreachable!();
                     };
                     let placement = flow.placement.expect("a Rewrite card is placed");
-                    flow.keys = None;
                     // Finish any started write before accepting another command.
                     match accept_rewrite(&self.platform, draft, flow.log).await {
                         Ok(undo) => {
@@ -1227,12 +1244,8 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                                 prompt.confirm_draw(frame);
                                 if !was_drawn && prompt.can_start(now_time) {
                                     let deadline = prompt.deadline;
-                                    flow.keys = prompt_keys(
-                                        &self.platform,
-                                        prompt,
-                                        deadline,
-                                        flow.keys.take(),
-                                    );
+                                    flow.card_capture =
+                                        prompt_keys(&self.platform, prompt, deadline);
                                 }
                             }
                         } else if let Some(draft) = &mut flow.rewrite
@@ -1241,7 +1254,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                             let was_visible = draft.visible;
                             draft.confirm_draw(frame);
                             if !was_visible && draft.visible {
-                                flow.keys = rewrite_keys(&self.platform, draft, None);
+                                flow.card_capture = rewrite_keys(&self.platform, draft);
                             }
                         }
                     }
@@ -1419,7 +1432,12 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                     | Command::RewriteAction { .. },
                 )
                 | Event::RewriteButton(_) => {}
-                Event::KeysEnded => {
+                Event::CardArmed(Ok(keys)) => {
+                    let flow = active.as_mut().unwrap();
+                    flow.keys = Some(keys);
+                    emit(rewrite_state(flow, self.rewrite_tone));
+                }
+                Event::KeysEnded | Event::CardArmed(Err(_)) => {
                     handle_keys_ended(
                         &mut active,
                         &self.platform,
@@ -1622,7 +1640,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                             let deadline = self.clock.now() + PREVIEW_LEASE;
                             draft.complete(deadline).map(|()| {
                                 flow.job = dismiss_at(&self.clock, deadline).boxed();
-                                flow.keys = rewrite_keys(&self.platform, draft, flow.keys.take());
+                                flow.card_capture = rewrite_keys(&self.platform, draft);
                             })
                         }
                     };
@@ -1660,6 +1678,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                         }
                         None => {
                             let prompt = flow.prompt.take().unwrap();
+                            flow.card_capture = None;
                             flow.keys = None;
                             if let Some(input) = prompt.rewrite {
                                 emit(start_draft(
@@ -1971,8 +1990,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                                 && prompt.is_downloading()
                             {
                                 let deadline = self.clock.now() + DOWNLOAD_LEASE;
-                                flow.keys =
-                                    prompt_keys(&self.platform, prompt, deadline, flow.keys.take());
+                                flow.card_capture = prompt_keys(&self.platform, prompt, deadline);
                                 flow.job = lease_timer(&self.clock, deadline).boxed();
                             }
                         }
@@ -2024,7 +2042,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
 
 fn poll_field_input(
     watch: &mut Option<BoxStream<'_, Invalidation>>,
-    keys: &mut Option<BoxStream<'_, CaughtKey>>,
+    keys: Option<&mut BoxStream<'_, CaughtKey>>,
     cx: &mut std::task::Context<'_>,
 ) -> Option<Event> {
     if let Some(watch) = watch
@@ -2066,6 +2084,7 @@ struct Flow<'a> {
     job: BoxFuture<'a, Result<JobResult, SurfaceError>>,
     watch: Option<BoxStream<'a, Invalidation>>,
     keys: Option<BoxStream<'a, CaughtKey>>,
+    card_capture: Option<CardCapture<'a>>,
     undo: Option<(Undo, Instant)>,
     /// Only a confirmed observation distinguishes a cleared selection from
     /// an editor that never restored it.
@@ -2334,6 +2353,7 @@ enum Event {
     Spelling(SurfaceState),
     Job(Result<JobResult, SurfaceError>),
     KeysEnded,
+    CardArmed(PlatformResult<EventStream<CaughtKey>>),
     /// The capture of the undo keys finished.
     Armed {
         captured: PlatformResult<EventStream<CaughtKey>>,
@@ -2401,6 +2421,7 @@ fn resting_flow<'a>(trigger: Trigger, log: FlowLog<'a>) -> Flow<'a> {
         job: async { Ok(JobResult::Done(SurfaceState::Idle)) }.boxed(),
         watch: None,
         keys: None,
+        card_capture: None,
         undo: None,
         observe_selection: None,
         selection_kept: None,
@@ -2484,6 +2505,7 @@ async fn finish<'a>(
         };
         let deadline = clock.now() + duration;
         flow.keys = None;
+        flow.card_capture = None;
         flow.busy_lease = None;
         flow.lease_renew = None;
         flow.undo = None;
@@ -2564,6 +2586,15 @@ async fn handle_keys_ended<'a>(
         return;
     }
     flow.keys = None;
+    flow.card_capture = None;
+    // Withdraw hints before any focus, shortcut or capture lookup can block.
+    if let Some(review) = &mut flow.review {
+        if review.catches_keys && review.is_drawn() {
+            emit(pending_review(flow.placement, review));
+        }
+    } else if flow.rewrite.is_some() || flow.prompt.is_some() {
+        emit(rewrite_state(flow, tone));
+    }
     // The cue goes the moment capture ends, before anything slow.
     if flow
         .undo
@@ -2618,6 +2649,7 @@ async fn handle_keys_ended<'a>(
             {
                 Ok(keys) => {
                     flow.keys = Some(keys.boxed());
+                    emit(rewrite_state(flow, tone));
                     if downloading {
                         flow.job = lease_timer(clock, deadline).boxed();
                     }
@@ -2645,7 +2677,10 @@ async fn handle_keys_ended<'a>(
                 .catch_keys(&field, draft.keys(), Some(draft.deadline))
                 .await
             {
-                Ok(keys) => flow.keys = Some(keys.boxed()),
+                Ok(keys) => {
+                    flow.keys = Some(keys.boxed());
+                    emit(rewrite_state(flow, tone));
+                }
                 Err(PlatformError::Changed | PlatformError::NoField) => {
                     *active = None;
                     emit(SurfaceState::Idle);
@@ -3153,16 +3188,22 @@ async fn arm_review_keys<'a>(
         )
         .await;
     match keys {
-        Ok(keys) => flow.keys = Some(keys.boxed()),
+        Ok(keys) => flow.keys = Some(keys),
         Err(PlatformError::Changed | PlatformError::NoField) => return false,
         Err(_) => {
-            // The card promised keys gram cannot catch: show the trigger keys instead.
             flow.keys = None;
             review.catches_keys = false;
-            emit(review_state(platform, flow.placement, review).await);
         }
     }
+    emit(review_state(platform, flow.placement, review).await);
     true
+}
+
+fn pending_review(placement: Option<SurfacePlacement>, review: &mut ReviewSession) -> SurfaceState {
+    SurfaceState::Review {
+        placement: placement.expect("a Review card is placed"),
+        card: review.card(ReviewKeys::default()),
+    }
 }
 
 async fn review_state(
@@ -3171,6 +3212,9 @@ async fn review_state(
     review: &mut ReviewSession,
 ) -> SurfaceState {
     let keys = if review.catches_keys {
+        if !review.is_drawn() {
+            return pending_review(placement, review);
+        }
         ReviewKeys::captured()
     } else {
         ReviewKeys {
@@ -3342,7 +3386,7 @@ fn offer_download<'a>(
         let deadline = clock.now() + DOWNLOAD_LEASE;
         prompt.start(rewriter.download(flow.trigger, &prompt.offer));
         prompt.record(progress);
-        flow.keys = prompt_keys(platform, &prompt, deadline, flow.keys.take());
+        flow.card_capture = prompt_keys(platform, &prompt, deadline);
         flow.job = lease_timer(clock, deadline).boxed();
     } else {
         flow.job = dismiss_at(clock, prompt.deadline).boxed();
@@ -3351,11 +3395,12 @@ fn offer_download<'a>(
 }
 
 fn rewrite_state(flow: &Flow<'_>, tone: Tone) -> SurfaceState {
-    let card = match (&flow.rewrite, &flow.prompt) {
+    let mut card = match (&flow.rewrite, &flow.prompt) {
         (Some(draft), _) => draft.card(tone),
         (None, Some(prompt)) => prompt.card(tone),
         (None, None) => unreachable!("an active Rewrite card"),
     };
+    card.catches_keys &= flow.keys.is_some() && flow.card_capture.is_none();
     SurfaceState::Rewrite {
         placement: flow.placement.expect("a Rewrite card is placed"),
         card,
@@ -3386,24 +3431,18 @@ fn start_draft<'a>(
     rewrite_state(flow, tone)
 }
 
-/// Catch the keys the consent card answers to, with a lease that ends at `deadline`.
+type CardCapture<'a> = BoxFuture<'a, PlatformResult<EventStream<CaughtKey>>>;
+
 fn prompt_keys<'a>(
     platform: &'a impl PlatformAdapter,
     prompt: &DownloadPrompt<'_>,
     deadline: Instant,
-    previous: Option<BoxStream<'a, CaughtKey>>,
-) -> Option<BoxStream<'a, CaughtKey>> {
-    if !prompt.catches_keys {
-        return None;
-    }
+) -> Option<CardCapture<'a>> {
     let field = prompt.field.clone();
     let keys = prompt.keys();
-    Some(subscribe(async move {
-        // Keep the old lease until the adapter replaces it so Esc stays caught.
-        let renewed = platform.catch_keys(&field, keys, Some(deadline)).await;
-        drop(previous);
-        renewed
-    }))
+    prompt
+        .catches_keys
+        .then(|| async move { platform.catch_keys(&field, keys, Some(deadline)).await }.boxed())
 }
 
 async fn lease_timer(clock: &impl Clock, deadline: Instant) -> Result<JobResult, SurfaceError> {
@@ -3414,20 +3453,14 @@ async fn lease_timer(clock: &impl Clock, deadline: Instant) -> Result<JobResult,
 fn rewrite_keys<'a>(
     platform: &'a impl PlatformAdapter,
     draft: &RewriteDraft<'_>,
-    previous: Option<BoxStream<'a, CaughtKey>>,
-) -> Option<BoxStream<'a, CaughtKey>> {
+) -> Option<CardCapture<'a>> {
     if !draft.visible || !draft.input.catches_keys {
         return None;
     }
     let field = draft.input.field.clone();
     let keys = draft.keys();
     let deadline = draft.deadline;
-    Some(subscribe(async move {
-        // Keep the old lease until the adapter replaces it so Enter stays caught.
-        let renewed = platform.catch_keys(&field, keys, Some(deadline)).await;
-        drop(previous);
-        renewed
-    }))
+    Some(async move { platform.catch_keys(&field, keys, Some(deadline)).await }.boxed())
 }
 
 async fn prepare_rewrite(

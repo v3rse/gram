@@ -926,7 +926,7 @@ struct ReviewFace {
     after: String,
     marks: Vec<ReviewMark>,
     current: usize,
-    catches_keys: bool,
+    use_shortcuts: bool,
     keys: [Option<String>; 3],
 }
 
@@ -943,10 +943,10 @@ impl ReviewFace {
             after: card.context.after.clone(),
             marks: card.marks.clone(),
             current: card.index,
-            catches_keys: keys.captured,
+            use_shortcuts: !keys.captured && !keys.accept.is_empty(),
             keys: [
-                Some(keys.accept.clone()),
-                Some(keys.skip.clone()),
+                (!keys.accept.is_empty()).then(|| keys.accept.clone()),
+                (!keys.skip.is_empty()).then(|| keys.skip.clone()),
                 keys.stop.clone(),
             ],
         }
@@ -1397,7 +1397,7 @@ impl Visual {
         }
         self.review_shortcuts = Some(labels.clone());
         if let Mode::Review(face) = &mut self.mode
-            && !face.catches_keys
+            && face.use_shortcuts
         {
             // Preserve the frame, action guard, click state and animation.
             face.keys = labels;
@@ -1410,7 +1410,7 @@ impl Visual {
     fn show(&mut self, outcome: Option<Instant>, mut mode: Mode) -> bool {
         if let Mode::Review(face) = &mut mode {
             if let Some(labels) = &self.review_shortcuts
-                && !face.catches_keys
+                && face.use_shortcuts
             {
                 face.keys.clone_from(labels);
             } else {
@@ -4473,6 +4473,17 @@ mod tests {
             keys,
         };
         ReviewFace::new("Review 1/2".into(), &card, placement)
+    }
+
+    #[test]
+    fn pending_review_never_shows_captured_or_fallback_shortcuts() {
+        let mut visual = Visual::for_platform(true);
+        visual.update_review_shortcuts(MAC_POLICY.default_chords.map(|key| Some(key.to_owned())));
+        let face = review_face_with_keys(gram_core::ReviewKeys::default());
+        visual.show(None, Mode::Review(Box::new(face)));
+        assert!(matches!(&visual.mode, Mode::Review(face) if face.keys == [None, None, None]));
+        assert!(!visual.update_review_shortcuts([Some("Ctrl+V".into()), None, None]));
+        assert!(matches!(&visual.mode, Mode::Review(face) if face.keys == [None, None, None]));
     }
 
     #[test]

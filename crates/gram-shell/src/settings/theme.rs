@@ -104,7 +104,7 @@ fn preview(model: &Model, p: Palette) -> El {
         after: " my note?".into(),
         marks: vec![ReviewMark::Pending; 3],
         current: 0,
-        catches_keys: false,
+        use_shortcuts: false,
         keys: [None, None, None],
     };
     let (kind, elapsed) = match model.theme_preview {

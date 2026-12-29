@@ -63,6 +63,8 @@ pub struct MacPlatform {
     inner: Arc<adapter::MacAdapter<sys::SysBackend>>,
     #[cfg(target_os = "macos")]
     registered_shortcuts: Mutex<[Option<String>; 3]>,
+    #[cfg(target_os = "macos")]
+    rewrite_tap: keytap::RewriteTap,
     #[cfg(not(feature = "local-only"))]
     secrets_file: Option<PathBuf>,
 }
@@ -121,6 +123,7 @@ impl MacPlatform {
         Ok(Self {
             inner,
             registered_shortcuts: Mutex::default(),
+            rewrite_tap: keytap::RewriteTap::default(),
             #[cfg(not(feature = "local-only"))]
             secrets_file: None,
         })
@@ -374,7 +377,14 @@ impl PlatformAdapter for MacPlatform {
                 return Err(PlatformError::Unsupported);
             }
             let deadline = deadline.ok_or(PlatformError::Unsupported)?;
-            keytap::native::catch(Arc::clone(&self.inner), field.clone(), keys, deadline).await
+            keytap::native::catch(
+                Arc::clone(&self.inner),
+                &self.rewrite_tap,
+                field.clone(),
+                keys,
+                deadline,
+            )
+            .await
         }
         #[cfg(not(target_os = "macos"))]
         {

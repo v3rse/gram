@@ -119,6 +119,8 @@ To use Fix in other apps, choose **Open Accessibility Settings** in **Set up gra
 
 The last step confirms your Fix shortcut and assistance choice. Choose **Done** or **Skip** to finish offline. You can try the sample again under **Help & Troubleshooting → Try a Fix** and download the [local model](docs/rewrite.md#local-provider) later in **Settings → Models**.
 
+Use Return on a Rewrite or Review card only when the card shows the Return hint. Otherwise, use the buttons. In a chat app, Return can send the draft.
+
 CI keeps the dev disk image on the runner. On your Mac, `scripts/mac-dev.sh --dmg` builds it without a model download. Practice can still fix spelling. For offline Fix in TextEdit, download a local model before disconnecting.
 
 ### Build from source
@@ -227,6 +229,7 @@ See [`docs/architecture.md`](docs/architecture.md) for module boundaries, data f
   - [0011 — Default to Local AI for Corrections](docs/adr/0011-local-ai-default.md)
   - [0012 — Remove the bundled Proofbird engine](docs/adr/0012-remove-proofbird.md)
   - [0013 — Write across paragraphs in macOS web editors](docs/adr/0013-macos-web-paragraphs.md)
+  - [0014 — Keep Accessibility calls off the macOS key tap](docs/adr/0014-macos-card-key-capture.md)
 - **Subsystem guides:** [`docs/config.md`](docs/config.md) · [`docs/linux-writes.md`](docs/linux-writes.md) · [`docs/macos-writes.md`](docs/macos-writes.md) · [`docs/chromium-electron.md`](docs/chromium-electron.md) · [`docs/addon-dbus.md`](docs/addon-dbus.md) · [`docs/review.md`](docs/review.md) · [`docs/rewrite.md`](docs/rewrite.md) · [`docs/correction-assets.md`](docs/correction-assets.md) · [`docs/updates.md`](docs/updates.md) · [`docs/acceptance-checklist.md`](docs/acceptance-checklist.md)
 
 ## License

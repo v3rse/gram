@@ -80,7 +80,7 @@ The Rewrite shortcut closes only a card that is on screen. A press before the ca
 
 Review ends by itself after a minute of no answer, or when focus leaves the field.
 
-The core asks the platform whether keys can be caught in this field (`can_catch_keys`) and then arms them. If arming fails, Review uses the trigger keys. The card buttons show the keys that work, truncating long custom shortcuts or dropping shortcuts only if the card has no room for them.
+Review shows captured key hints only after the platform confirms capture. If capture ends, Review hides the hints before it checks focus and tries again. If capture fails in the same field, Review uses the trigger keys. The card buttons show the keys that work, truncating long custom shortcuts or dropping shortcuts only if the card has no room for them.
 
 Other presses of the trigger keys follow the usual rule: where keys are caught, the Fix shortcut starts a Fix, the Review shortcut starts Review again and the Rewrite shortcut starts a Rewrite, and each cancels the Review that is open.
 

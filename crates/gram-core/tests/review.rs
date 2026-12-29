@@ -919,8 +919,9 @@ fn where_keys_are_caught_the_rewrite_shortcut_still_starts_a_rewrite() {
     adapter.set_bind_label(Trigger::Rewrite, "Super+Alt+.");
     let surfaces = session_on(adapter, three(), |ctl| {
         ctl.trigger(Trigger::Review);
-        assert_eq!(ctl.card().keys.stop.as_deref(), Some("Esc"));
+        assert_eq!(ctl.card().keys.stop, None);
         ctl.draw();
+        assert_eq!(ctl.card().keys.stop.as_deref(), Some("Esc"));
         ctl.trigger(Trigger::Rewrite);
         assert!(!matches!(ctl.last(), SurfaceState::Review { .. }));
     });
@@ -1485,7 +1486,7 @@ fn review_catches_enter_only_after_its_card_is_shown() {
         .iter()
         .filter(|(surface, _)| matches!(surface, SurfaceState::Review { .. }))
         .collect();
-    assert_eq!(cards.len(), 2);
+    assert_eq!(cards.len(), 3); // First draw, captured hints, then the next step.
     // The first card goes up before Enter is caught. The next step's card replaces the
     // one the user just answered, whose keys are still held.
     let keys = cards[0].1.as_deref().unwrap_or_default();
@@ -1786,8 +1787,23 @@ fn key_capture_restart_re_arms_review_keys_when_available() {
     session(field(TEXT), three(), |ctl| {
         ctl.trigger(Trigger::Review);
         ctl.draw();
+        let focus = ctl.adapter.pause_next_focus_reply();
+        let capture = ctl.adapter.pause_next_catch_keys();
         ctl.adapter.drop_key_capture();
         (ctl.settle)();
+        assert!(
+            !ctl.card().keys.captured,
+            "Return advertised during focus lookup"
+        );
+        drop(focus);
+        (ctl.settle)();
+        assert!(
+            !ctl.card().keys.captured,
+            "Return advertised before capture succeeded"
+        );
+        drop(capture);
+        (ctl.settle)();
+        assert!(ctl.card().keys.captured);
         let (keys, _) = ctl.adapter.key_lease().expect("Review keys re-armed");
         assert_eq!(
             keys,
