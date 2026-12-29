@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Set GRAM_ACCEPTANCE_REWRITE_DIR to the Fast model fixture (docs/onboarding.md, section 5).
+# Set GRAM_ACCEPTANCE_REWRITE_DIR to the Fast model fixture (docs/development.md, section 5).
 # Live check for Chromium and Electron text access (GRAM-34).
 #
 # From an Omarchy session:

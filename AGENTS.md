@@ -14,13 +14,13 @@ Use the [GitHub triage labels](docs/agents/triage-labels.md).
 
 ### Implementing
 
-For every task, follow the [contributor entry points](docs/onboarding.md#1-read-first-5-minutes), including isolated testing and desktop safety. Use its task map to find the relevant build, platform, architecture and decision guides.
+For every task, follow the [contributor entry points](docs/development.md#1-read-first-5-minutes), including isolated testing and desktop safety. Use its task map to find the relevant build, platform, architecture and decision guides.
 
 If `AGENTS.local.md` exists next to this file, read it too. It holds a maintainer's local workflow notes and is never committed.
 
 ### Optional reference
 
-[Human contributor handbook](docs/human-onboarding/README.md) · [Field guide](docs/human-onboarding/04-where-the-bodies-are-buried.md)
+[Human contributor handbook](docs/handbook/README.md) · [Field guide](docs/handbook/04-where-the-bodies-are-buried.md)
 
 Agents, skip the handbook and its diagrams at startup and open only the relevant section when you need a playbook or a trap lookup.
 
@@ -55,7 +55,7 @@ Documentation must not drift from the code. Whenever your change modifies user-f
 | Workspace crates, platform boundaries, runtime paths or core flows | [Architecture](docs/architecture.md) |
 | CLI commands, default shortcuts or guide navigation | [Documentation hub](docs/README.md) and the affected guide |
 | Installation, platform support or first-run commands | [Quick Start](README.md#quick-start) and the affected setup guide |
-| Prerequisites, scripts, CI, tests or developer pitfalls | [Developer onboarding](docs/onboarding.md) and any affected Quick Start steps |
+| Prerequisites, scripts, CI, tests or developer pitfalls | [Development guide](docs/development.md) and any affected Quick Start steps |
 | Window, placement, input regions or tray lifecycle | [Shell](docs/shell.md) |
 | Settings, keys or defaults | [Configuration](docs/config.md) and [timing inventory](docs/defaults-inventory.md) for tunable limits |
 | Correction rules, providers or models | [Fix and Review](docs/review.md), [Rewrite](docs/rewrite.md), [Correction benchmarks](docs/correction-benchmark.md) or [Rewrite evaluation](docs/rewrite-evaluation.md), as applicable |
@@ -63,6 +63,6 @@ Documentation must not drift from the code. Whenever your change modifies user-f
 | Packaging, releases or live acceptance | [Assets](docs/correction-assets.md), [updates](docs/updates.md) or the relevant [Linux](docs/acceptance-checklist.md) or [Mac](docs/macos-acceptance.md) checklist |
 | New or renamed domain concepts | [Glossary](GLOSSARY.md) |
 | Significant decisions that are hard to reverse | Add a numbered record in [docs/adr/](docs/adr/) and link it in the [decision index](docs/architecture.md#architectural-decisions-adrs). Keep earlier records intact. |
-| Agent workflow, git rules or desktop rules | Update this file, the relevant [agent guide](docs/agents/) and [developer onboarding](docs/onboarding.md). |
+| Agent workflow, git rules or desktop rules | Update this file, the relevant [agent guide](docs/agents/) and the [development guide](docs/development.md). |
 
 Reviewers must treat missing doc updates for the changes above as review findings, not optional follow-ups.

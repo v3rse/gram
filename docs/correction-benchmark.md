@@ -11,7 +11,7 @@ Run on AC power, with other workloads stopped. Record the Mac model, macOS
 version and power mode. The test reports cold load, first check, p50 and p95.
 Its Linux-only CPU and memory counters are unavailable on macOS.
 
-Record trigger-to-display time separately in the [live offline check](onboarding.md#offline-fix-and-rewrite-on-macos).
+Record trigger-to-display time separately in the [live offline check](development.md#offline-fix-and-rewrite-on-macos).
 
 ## Homophone checks
 

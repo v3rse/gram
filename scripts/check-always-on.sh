@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Set GRAM_ACCEPTANCE_REWRITE_DIR to the Fast model fixture (docs/onboarding.md, section 5).
+# Set GRAM_ACCEPTANCE_REWRITE_DIR to the Fast model fixture (docs/development.md, section 5).
 # Live check for Always-on (GRAM-31): events, indicator lifetime, no writes, privacy, CPU.
 # Usage: scripts/check-always-on.sh [gram binary] [functional|cpu|cpu-gtk|all]
 #   Build first: cargo build --locked -p gram   (cargo build --release -p gram for CPU)

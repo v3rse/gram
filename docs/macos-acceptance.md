@@ -1,8 +1,8 @@
 # macOS acceptance checklist
 
-These checks need a person at an Apple Silicon Mac. Use a disposable account and throwaway documents. Reset removes local data. Follow the [desktop safety rules](onboarding.md#5-live--headless-desktop-checks).
+These checks need a person at an Apple Silicon Mac. Use a disposable account and throwaway documents. Reset removes local data. Follow the [desktop safety rules](development.md#5-live--headless-desktop-checks).
 
-Start with the [signed development bundle](onboarding.md#macos-dev-bundle-and-signing). Run the [offline tests](#offline-fix-and-rewrite-on-macos) and [shortcut checks](#live-macos-shortcut-and-undo-checks) before the final reset.
+Start with the [signed development bundle](development.md#macos-dev-bundle-and-signing). Run the [offline tests](#offline-fix-and-rewrite-on-macos) and [shortcut checks](#live-macos-shortcut-and-undo-checks) before the final reset.
 
 ## Native services and displays
 
@@ -27,8 +27,8 @@ Start with the [signed development bundle](onboarding.md#macos-dev-bundle-and-si
 
 Use a Mac with macOS 14 or later and internet access. You do not need a paid Apple membership. Keep the image private.
 
-1. Install the [build tools](onboarding.md#macos-apple-silicon) and [rustup](https://rustup.rs/).
-2. [Clone the repository](../README.md#build-from-source) and read the [signing and trust rules](onboarding.md#macos-dev-bundle-and-signing).
+1. Install the [build tools](development.md#macos-apple-silicon) and [rustup](https://rustup.rs/).
+2. [Clone the repository](../README.md#build-from-source) and read the [signing and trust rules](development.md#macos-dev-bundle-and-signing).
 3. From the repository root, run `scripts/mac-dev.sh --dmg`. Inspect the [files and notices](correction-assets.md#release-checks) in the app.
 
 The script signs the Local-only app and prints the path to the unsigned
@@ -66,7 +66,7 @@ Repeat the first launch with a clean account and a running background daemon. Op
 
 ## Offline Fix and Rewrite on macOS
 
-Run the [mounted image and local provider tests](onboarding.md#offline-fix-and-rewrite-on-macos) first.
+Run the [mounted image and local provider tests](development.md#offline-fix-and-rewrite-on-macos) first.
 
 For the live Fix and Rewrite checks, use a disposable account and a plain-text
 TextEdit document.

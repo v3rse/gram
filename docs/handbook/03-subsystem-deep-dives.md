@@ -79,7 +79,7 @@ flowchart TD
 | Web write | In a same-process `AXWebArea`, [`pasteboard.rs`](../../crates/gram-macos/src/pasteboard.rs) saves and restores the clipboard for Rewrite, its Undo, and long or multiline edits. Short single-line Corrections use one key. Read `extend_backwards` and `check_web_state` for selection retries and how gram confirms the editor’s exact quotes and paragraph breaks. |
 | Keys | A `CGEventTap` filters editor keys. [`keytap.rs`](../../crates/gram-macos/src/keytap.rs) sets the rules. [`native.rs`](../../crates/gram-macos/src/keytap/native.rs) manages the tap. A separate worker tests focus. Rune registers global [shortcuts](../../crates/gram-shell/src/mac_shortcuts.rs). |
 | Placement and events | [Geometry](../../crates/gram-macos/src/geometry.rs) resolves displays and work areas. [`observe.rs`](../../crates/gram-macos/src/observe.rs) receives AX events. [`watch.rs`](../../crates/gram-macos/src/watch.rs) discards events from old observers. |
-| Permission help | Match the [setup guidance](../../crates/gram-macos/src/setup/guidance.rs) to the [manual tests](../onboarding.md#macos-setup-and-reset-checks). On macOS 14 through 26, use Accessibility. On 27+, explain the per-app choice under System & App Protection Override. |
+| Permission help | Match the [setup guidance](../../crates/gram-macos/src/setup/guidance.rs) to the [manual tests](../development.md#macos-setup-and-reset-checks). On macOS 14 through 26, use Accessibility. On 27+, explain the per-app choice under System & App Protection Override. |
 
 On Linux or Mac, run these tests with the fake AX implementation.
 It can delay a property update or ignore a selection. It cannot prove that macOS delivers keys.
@@ -91,8 +91,8 @@ gram_test -p gram-macos --test core_privacy --test core_replace
 ```
 
 For permission tests, use a stable app identity in a disposable Mac account.
-Before you run the bundler, read [the signing steps](../onboarding.md#macos-dev-bundle-and-signing). The bundler can create a certificate and change user trust.
-On that account, run [the native tests](../onboarding.md#macos-checks). Use the [web editor matrix](../chromium-electron.md#macos) for browser cases.
+Before you run the bundler, read [the signing steps](../development.md#macos-dev-bundle-and-signing). The bundler can create a certificate and change user trust.
+On that account, run [the native tests](../development.md#macos-checks). Use the [web editor matrix](../chromium-electron.md#macos) for browser cases.
 
 ## gram-linux and the fcitx5 add-on
 
@@ -145,7 +145,7 @@ The [real add-on tests](../../crates/gram-linux/src/addon/fcitx.rs) can return e
 They need `dbus-daemon`, `fcitx5`, `gram.conf` and `libgramaddon.so`.
 Unless you set `GRAM_ADDON_BUILD` to another build folder, put the last two files in `target/addon`.
 
-For desktop tests, follow the [private desktop instructions](../onboarding.md#5-live--headless-desktop-checks). For selection changes, use the [Chromium position cases](../chromium-electron.md#caret-checks-before-a-write).
+For desktop tests, follow the [private desktop instructions](../development.md#5-live--headless-desktop-checks). For selection changes, use the [Chromium position cases](../chromium-electron.md#caret-checks-before-a-write).
 For message types and version rules, read [the add-on protocol](../addon-dbus.md).
 
 ## gram-shell
@@ -177,7 +177,7 @@ GRAM_CHECK_SHOTS="$shots" gram_test -p gram-shell --lib theme_screenshots -- --i
 printf '%s\n' "$shots"
 ```
 
-For real clicks, install [the optional tools](../onboarding.md#optional-tools) on Linux. Run [`check-settings.sh`](../../scripts/check-settings.sh) through the private session below.
+For real clicks, install [the optional tools](../development.md#optional-tools) on Linux. Run [`check-settings.sh`](../../scripts/check-settings.sh) through the private session below.
 Make sure that the case ran. The script can skip it if tools are missing.
 
 ```sh

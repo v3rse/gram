@@ -4,7 +4,7 @@ gram looks for a newer build once a day. It never installs one on its own. Setti
 
 ## What a release contains
 
-The tester uses the [Local-only build](onboarding.md#tester-builds).
+The tester uses the [Local-only build](development.md#tester-builds).
 Both bundle scripts check `gram build-info` and scan the executable for external service URLs, client names and key variables.
 Only test fixtures use `--fixture` to skip this check. Fixture mode rejects signing.
 The Linux tarball contains `VERSION`, `TARGET`, `gram`, `lib/libgramaddon.so` and `share/`.
@@ -145,7 +145,7 @@ AppImage and Nix packaging remain deferred. The host must load the fcitx5 C++ ad
 ## Retain a private macOS beta
 
 Routine CI discards the test image. [Retain macOS beta](../.github/workflows/release-macos.yml)
-keeps the release DMG that passes the mounted checks and [offline Practice](onboarding.md#offline-fix-and-rewrite-on-macos).
+keeps the release DMG that passes the mounted checks and [offline Practice](development.md#offline-fix-and-rewrite-on-macos).
 The app has an ad-hoc signature. The DMG is unsigned and unnotarized.
 Keep macOS protections enabled. A maintainer still needs to test the app on a Mac.
 

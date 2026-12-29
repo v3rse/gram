@@ -5,14 +5,14 @@ For installation and your first Fix, start with [Quick Start](../README.md#quick
 | Reader | Start here |
 | --- | --- |
 | Users and configuration | [Settings and shortcuts](config.md) · [Fix and Review](review.md) · [Rewrite and models](rewrite.md) · [Updates](updates.md) · [Command line](#command-line) |
-| New human contributors | [Four-level handbook](human-onboarding/README.md) with diagrams, exercises and a field guide |
-| Developers and coding agents | [Project rules](../AGENTS.md) · [Build, test and desktop safety](onboarding.md) · [Architecture](architecture.md) · [Glossary](../GLOSSARY.md) · [Decision records](adr/) |
+| New human contributors | [Four-level handbook](handbook/README.md) with diagrams, exercises and a field guide |
+| Developers and coding agents | [Project rules](../AGENTS.md) · [Build, test and desktop safety](development.md) · [Architecture](architecture.md) · [Glossary](../GLOSSARY.md) · [Decision records](adr/) |
 
-Agents, skip the handbook and its diagrams at startup. Use the [task map](onboarding.md#1-read-first-5-minutes). Open only the relevant handbook section when you need a playbook or a trap lookup.
+Agents, skip the handbook and its diagrams at startup. Use the [task map](development.md#1-read-first-5-minutes). Open only the relevant handbook section when you need a playbook or a trap lookup.
 
 ## Writing in another app
 
-Choose [Fast, Balanced or Accurate](rewrite.md#local-provider) for Local AI. Only [development builds](onboarding.md#tester-builds) can connect to other providers. [Theme](config.md#orb-and-pop-up-theme) changes Settings and writing pop-ups. [Labs](config.md#labs) includes batch previews, individual undo and offline spelling.
+Choose [Fast, Balanced or Accurate](rewrite.md#local-provider) for Local AI. Only [development builds](development.md#tester-builds) can connect to other providers. [Theme](config.md#orb-and-pop-up-theme) changes Settings and writing pop-ups. [Labs](config.md#labs) includes batch previews, individual undo and offline spelling.
 
 | Action | Hyprland | macOS | Result |
 | --- | --- | --- | --- |
@@ -30,13 +30,13 @@ gram skips password fields and apps on your [Blocklist](config.md#blocklist-upgr
 | --- | --- |
 | Set up a Linux editor | [Text access and write limits](linux-writes.md) · [Chromium and Electron launchers](chromium-electron.md#setup-finds-app-launchers) · [fcitx5 add-on](addon-dbus.md) |
 | Use gram on a Mac | [Accessibility settings](#first-fix-on-macos) · [Web editors](chromium-electron.md#macos) · [Guarded writes and clipboard limits](macos-writes.md) |
-| Change a subsystem | [Subsystem reading map](onboarding.md#7-subsystem-reading-map) · [Decision index](architecture.md#architectural-decisions-adrs) |
+| Change a subsystem | [Subsystem reading map](development.md#7-subsystem-reading-map) · [Decision index](architecture.md#architectural-decisions-adrs) |
 
 Track platform work in the [Linux](https://github.com/v3rse/gram/milestone/1), [macOS](https://github.com/v3rse/gram/milestone/3) and [broader desktop support](https://github.com/v3rse/gram/milestone/2) milestones.
 
 ### Linux setup and upgrades
 
-The [Linux bundle](onboarding.md#build-a-linux-release-bundle) includes the executable, fcitx5 add-on, systemd user unit, launcher, icons and notices. No root access is needed. Keep the matching `.sha256` beside the archive.
+The [Linux bundle](development.md#build-a-linux-release-bundle) includes the executable, fcitx5 add-on, systemd user unit, launcher, icons and notices. No root access is needed. Keep the matching `.sha256` beside the archive.
 
 Setup asks before changing shortcuts, Text access or fcitx5. For [Chromium and Electron](chromium-electron.md#setup-finds-app-launchers), review the app launchers in Help & Troubleshooting. Shared Electron settings can also affect password managers.
 

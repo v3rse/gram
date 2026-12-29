@@ -123,7 +123,7 @@ ps_stage_local_model() {
     [[ -n $PS_SCRATCH && $XDG_DATA_HOME == "$PS_SCRATCH/data" ]] ||
         ps_fail 'Expected a private data directory.'
     [[ $source == /* && -f $source/$model && -x $source/$runtime/llama-server ]] ||
-        ps_fail 'Set GRAM_ACCEPTANCE_REWRITE_DIR to an absolute fixture rewrite directory containing the Fast model and Linux runtime. See docs/onboarding.md.'
+        ps_fail 'Set GRAM_ACCEPTANCE_REWRITE_DIR to an absolute fixture rewrite directory containing the Fast model and Linux runtime. See docs/development.md.'
     mkdir -p "$dest/${model%/*}" "$dest/runtime"
     cp --reflink=auto -- "$source/$model" "$dest/$model"
     cp -a --reflink=auto -- "$source/$runtime/." "$dest/$runtime/"

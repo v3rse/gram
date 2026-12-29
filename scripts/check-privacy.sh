@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Set GRAM_ACCEPTANCE_REWRITE_DIR to the Fast model fixture (docs/onboarding.md, section 5).
+# Set GRAM_ACCEPTANCE_REWRITE_DIR to the Fast model fixture (docs/development.md, section 5).
 # Run scripts/check-privacy.sh <path-to-gram>.
 # Needs GTK3 headers, Hyprland, a private headless parent compositor (see
 # scripts/lib/private-session.sh), wtype, at-spi2-core, dbus, busctl, jq, rg and cc.

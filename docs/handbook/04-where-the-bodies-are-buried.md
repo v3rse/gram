@@ -188,7 +188,7 @@ A callback from an older window must leave a new one visible.
 Use the [shared wording](../../crates/gram-macos/src/setup/guidance.rs). On macOS 14 through 26, direct the writer to Accessibility.
 On 27+, System & App Protection Override can offer Choose Apps.
 Explain Always for selected apps. Override System Protections covers all apps.
-Use [these steps](../onboarding.md#macos-setup-and-reset-checks) to test the setup sheet and Help.
+Use [these steps](../development.md#macos-setup-and-reset-checks) to test the setup sheet and Help.
 
 ## Linux editors, Wayland and tray
 

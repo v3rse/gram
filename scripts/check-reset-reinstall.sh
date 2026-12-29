@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Set GRAM_ACCEPTANCE_REWRITE_DIR to the Fast model fixture (docs/onboarding.md, section 5).
+# Set GRAM_ACCEPTANCE_REWRITE_DIR to the Fast model fixture (docs/development.md, section 5).
 # Private-session check for #127 / checklist 8.1 (simulated re-login) and 9.2
 # (gram reset --yes and reinstall round trip):
 #   1. Pack a release bundle from the passed freshly-built gram binary and add-on.

@@ -108,7 +108,7 @@ The add-on accepts calls only from the connection that owns `org.gram.Gram`. It 
 
 ## Install
 
-`gram setup` writes `~/.local/share/fcitx5/addon/gram.conf` with an absolute `Library=` path and restarts fcitx5. To install the descriptor by hand on a test account, [build the add-on](onboarding.md#build-the-fcitx5-c-add-on) with a C++17 compiler first. Agents must [use a private session](onboarding.md#5-live--headless-desktop-checks).
+`gram setup` writes `~/.local/share/fcitx5/addon/gram.conf` with an absolute `Library=` path and restarts fcitx5. To install the descriptor by hand on a test account, [build the add-on](development.md#build-the-fcitx5-c-add-on) with a C++17 compiler first. Agents must [use a private session](development.md#5-live--headless-desktop-checks).
 
 ```sh
 mkdir -p ~/.local/share/fcitx5/addon
