@@ -363,7 +363,7 @@ pub(super) fn view(title: &'static str, model: &Model, p: Palette) -> Option<El>
         .py(8.0)
         .radius(8.0)
         .fill(p.input_bg)
-        .border(1.0, p.border)
+        .border(1.0, p.control)
         .focus_ring(2.0, 1.0, p.accent_text)
         .on_edit(|model: &mut Model| &mut model.writing_practice.input)
         .on_input_change(Model::edit_writing_practice)
@@ -523,7 +523,12 @@ fn live_actions(model: &Model, p: Palette) -> Option<El> {
                     .px(10.0)
                     .radius(14.0)
                     .fill(p.selected)
-                    .child(el().size(6.0, 6.0).radius(3.0).fill(p.accent).a11y_hidden())
+                    .child(
+                        el().size(6.0, 6.0)
+                            .radius(3.0)
+                            .fill(p.accent_text)
+                            .a11y_hidden(),
+                    )
                     .child(
                         text(label)
                             .role("status")
@@ -573,7 +578,12 @@ fn actions(model: &Model, p: Palette) -> El {
         } else {
             rune::Color::TRANSPARENT
         })
-        .children(pill.then(|| el().size(6.0, 6.0).radius(3.0).fill(p.accent).a11y_hidden()))
+        .children(pill.then(|| {
+            el().size(6.0, 6.0)
+                .radius(3.0)
+                .fill(p.accent_text)
+                .a11y_hidden()
+        }))
         .child(
             text(label)
                 .role("status")

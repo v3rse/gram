@@ -215,7 +215,7 @@ fn progress_header(focus_index: usize, total: usize, p: Palette) -> El {
     let current = (focus_index + 1).min(total.max(1));
     let segments = (0..total).map(|index| {
         let color = if index < focus_index {
-            p.accent
+            p.control
         } else if index == focus_index {
             p.accent_text
         } else {
@@ -249,7 +249,7 @@ fn setup_changes(model: &Model, p: Palette) -> El {
         (
             "Permission needed",
             "Review what gram will change before allowing it.",
-            p.accent,
+            p.accent_text,
         )
     } else {
         (
@@ -668,9 +668,9 @@ fn practice_box(model: &Model, p: Palette) -> El {
     let border_color = if is_fixed {
         p.success
     } else if focused {
-        p.accent
+        p.accent_text
     } else {
-        p.off
+        p.control
     };
 
     col()

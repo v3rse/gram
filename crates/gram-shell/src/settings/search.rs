@@ -129,7 +129,7 @@ pub(super) fn field(model: &Model, p: Palette) -> El {
         .items_center()
         .radius(6.0)
         .fill(p.input_bg)
-        .border(1.0, p.border)
+        .border(1.0, p.control)
         .focus_ring_for(FIELD, 2.0, 1.0, p.accent_text)
         .child(
             text_input(&model.search_input, UI)
@@ -188,7 +188,7 @@ pub(super) fn results(model: &Model, p: Palette) -> El {
                 .padding(10.0)
                 .gap(3.0)
                 .radius(6.0)
-                .border(1.0, p.border)
+                .border(1.0, p.control)
                 .hover(p.selected)
                 .focus_fill(p.selected)
                 .focus_ring(2.0, 1.0, p.accent_text)

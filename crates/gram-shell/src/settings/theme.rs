@@ -140,7 +140,7 @@ mod tests {
     use super::*;
     use crate::settings::{
         Page,
-        tests::{click, model, recording, runtime},
+        tests::{click, element_fill, model, recording, runtime},
     };
 
     #[test]
@@ -216,16 +216,14 @@ mod tests {
         ] {
             click(&mut rt, &format!("theme-{}", theme.id()));
             assert_eq!(rt.state.info.config.theme, theme);
-            let accept = rt
-                .elements()
-                .into_iter()
-                .find(|e| e.key.as_deref() == Some("review-accept"))
-                .unwrap();
-            let finish = crate::Finish {
-                theme,
-                high_contrast: false,
-            };
-            assert_eq!(accept.fill, finish.action());
+            let elements = rt.elements();
+            let fill = |key| element_fill(&elements, key);
+            let p = Palette::new(theme, true, false);
+            assert_eq!(fill("sidebar"), p.sidebar);
+            assert_eq!(fill("content"), p.panel);
+            assert_eq!(fill("theme-preview"), p.surface);
+            assert_eq!(fill("nav-theme"), p.selected);
+            assert_eq!(fill("review-accept"), p.finish.action());
             assert_eq!(
                 saved.lock().unwrap().last(),
                 Some(&SettingsChange::Theme(theme))

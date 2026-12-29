@@ -10,6 +10,8 @@ mod labs;
 mod onboarding;
 mod pages;
 mod rewrite;
+#[cfg(test)]
+mod screenshots;
 mod search;
 mod sections;
 mod setup;
@@ -1506,6 +1508,11 @@ fn poll(model: &mut Model, now: f64, tx: &mut Tx) -> bool {
     {
         tx.focus_when_shown("onboarding-continue", true);
     }
+    // A save and the watcher publication can land in different frames.
+    // Swap the whole palette at once, including light-on-dark button labels.
+    if model.info.config.theme != shared.info.config.theme {
+        tx.instant();
+    }
     model.seen = shared.version;
     model.release_errors.clone_from(&shared.release_errors);
     model.info = shared.info.clone();
@@ -1577,6 +1584,7 @@ pub(crate) struct Palette {
     pub(crate) muted: Color,
     pub(crate) faint: Color,
     pub(crate) border: Color,
+    control: Color,
     pub(crate) accent: Color,
     pub(crate) accent_hover: Color,
     pub(crate) accent_ink: Color,
@@ -1606,13 +1614,157 @@ fn rgba(hex: u32, alpha: f32) -> Color {
 }
 
 impl Palette {
-    /// Text keeps a contrast of at least 4.5:1 in all four.
-    pub(crate) fn new(dark: bool, high_contrast: bool) -> Self {
+    fn new(theme: SurfaceTheme, dark: bool, high_contrast: bool) -> Self {
         let finish = crate::Finish {
+            theme,
             high_contrast,
-            ..Default::default()
         };
-        match (dark, high_contrast) {
+        // Share the status inks and the black/white high-contrast grounds.
+        // Set the finish here so every orb and the window use the same snapshot.
+        let base = Self::base(finish, dark);
+        match (theme, dark, high_contrast) {
+            (SurfaceTheme::Cobalt, _, _) => base,
+            (SurfaceTheme::Graphite, true, false) => Self {
+                sidebar: rgb(0x0D0E11),
+                panel: rgb(0x151619),
+                surface: rgb(0x202226),
+                input_bg: rgb(0x111215),
+                text: rgb(0xF6F4EF),
+                muted: rgb(0xC6C8CE),
+                faint: rgb(0xAFB4BD),
+                border: rgba(0xDDE2EC, 0.18),
+                control: rgb(0x858A95),
+                accent: finish.action(),
+                accent_hover: rgb(0xD2D5DB),
+                accent_ink: rgb(0x131519),
+                accent_text: finish.ink(),
+                selected: rgba(0xDDE2EC, 0.10),
+                off: rgb(0x383B42),
+                danger: rgb(0xFF908B),
+                ..base
+            },
+            (SurfaceTheme::Graphite, false, false) => Self {
+                sidebar: rgb(0xE9EBEF),
+                panel: rgb(0xFAFAFB),
+                surface: rgb(0xEFF0F3),
+                input_bg: Color::WHITE,
+                text: rgb(0x15161A),
+                muted: rgb(0x41454D),
+                faint: rgb(0x50545F),
+                border: rgba(0x272D38, 0.18),
+                control: rgb(0x737984),
+                accent: rgb(0x2D3036),
+                accent_hover: rgb(0x101115),
+                accent_ink: finish.ink(),
+                warning: rgb(0x795000),
+                accent_text: rgb(0x181A20),
+                selected: rgba(0x333C4E, 0.09),
+                off: rgb(0xD3D6DC),
+                ..base
+            },
+            (SurfaceTheme::Ember, true, false) => Self {
+                sidebar: rgb(0x080809),
+                panel: rgb(0x111113),
+                surface: rgb(0x1E1D20),
+                input_bg: rgb(0x0C0B0D),
+                text: rgb(0xFFF9F5),
+                muted: rgb(0xCFC6C4),
+                faint: rgb(0xBEB2AF),
+                border: rgba(0xFFDECE, 0.17),
+                control: rgb(0x9C8280),
+                accent: rgb(0xFF7068),
+                accent_hover: rgb(0xFF9689),
+                accent_ink: rgb(0x210606),
+                accent_text: rgb(0xFF9B8F),
+                selected: rgba(0xFF7565, 0.11),
+                off: rgb(0x40393A),
+                danger: rgb(0xFF9588),
+                warning: rgb(0xFFC260),
+                warning_bg: rgba(0xFFAB32, 0.13),
+                ..base
+            },
+            (SurfaceTheme::Ember, false, false) => Self {
+                sidebar: rgb(0xF2EDE9),
+                panel: rgb(0xFFFCF9),
+                surface: rgb(0xF6F1EE),
+                input_bg: Color::WHITE,
+                text: rgb(0x211C1B),
+                muted: rgb(0x574947),
+                faint: rgb(0x645452),
+                border: rgba(0x4C2521, 0.16),
+                control: rgb(0x907370),
+                accent: rgb(0xAA2027),
+                accent_hover: rgb(0x85151C),
+                accent_text: rgb(0x951920),
+                selected: rgba(0xB32024, 0.08),
+                off: rgb(0xDFD5D1),
+                danger: rgb(0x9F1923),
+                warning: rgb(0x784500),
+                warning_bg: rgba(0xC47500, 0.13),
+                ..base
+            },
+            (SurfaceTheme::Graphite, true, true) => Self {
+                accent: finish.action(),
+                accent_hover: rgb(0xCCD1DA),
+                accent_text: finish.ink(),
+                accent_ink: Color::BLACK,
+                selected: rgba(0xDDE2EC, 0.16),
+                ..base
+            },
+            (SurfaceTheme::Graphite, false, true) => Self {
+                accent: Color::BLACK,
+                accent_hover: rgb(0x282B30),
+                accent_text: Color::BLACK,
+                selected: rgba(0x333C4E, 0.12),
+                ..base
+            },
+            (SurfaceTheme::Ember, true, true) => Self {
+                accent: rgb(0xFF8C81),
+                accent_hover: rgb(0xFFB4A8),
+                accent_text: rgb(0xFFB4A8),
+                accent_ink: Color::BLACK,
+                selected: rgba(0xFF7565, 0.16),
+                ..base
+            },
+            (SurfaceTheme::Ember, false, true) => Self {
+                accent: rgb(0x850F17),
+                accent_hover: rgb(0x550B0E),
+                accent_text: rgb(0x760B13),
+                selected: rgba(0xB32024, 0.10),
+                ..base
+            },
+        }
+    }
+
+    // Rune layers hover over the fill. Do not double the selection tint in high contrast.
+    fn hover(self, selected: bool) -> Color {
+        if selected && self.finish.high_contrast {
+            Color::TRANSPARENT
+        } else {
+            self.selected
+        }
+    }
+
+    // White labels on Cobalt blue reach 5.91:1. Use the darker action blues
+    // for 7:1 text in high contrast, keeping the original blue switch tracks.
+    fn primary_fills(self) -> (Color, Color) {
+        if self.finish.high_contrast && self.finish.theme == SurfaceTheme::Cobalt {
+            (rgb(0x2540D0), rgb(0x1B31A8))
+        } else {
+            (self.accent, self.accent_hover)
+        }
+    }
+
+    fn progress_ink(self) -> Color {
+        if self.finish.high_contrast {
+            self.text
+        } else {
+            self.accent_text
+        }
+    }
+
+    fn base(finish: crate::Finish, dark: bool) -> Self {
+        match (dark, finish.high_contrast) {
             (true, false) => Self {
                 finish,
                 reduced_motion: false,
@@ -1624,6 +1776,7 @@ impl Palette {
                 muted: rgb(0xB5BECD),
                 faint: rgb(0xA9B3C4),
                 border: rgba(0xFFFFFF, 0.10),
+                control: rgb(0x818B9B),
                 accent: rgb(0x245FC9),
                 accent_hover: rgb(0x194DAF),
                 accent_ink: rgb(0xFFFFFF),
@@ -1647,6 +1800,7 @@ impl Palette {
                 muted: rgb(0x4F5869),
                 faint: rgb(0x545F71),
                 border: rgba(0x000000, 0.10),
+                control: rgb(0x777F8D),
                 accent: rgb(0x245FC9),
                 accent_hover: rgb(0x194DAF),
                 accent_ink: rgb(0xFFFFFF),
@@ -1670,6 +1824,7 @@ impl Palette {
                 muted: rgb(0xFFFFFF),
                 faint: rgb(0xD6D6D6),
                 border: rgba(0xFFFFFF, 0.70),
+                control: rgb(0xD6D6D6),
                 accent: rgb(0x245FC9),
                 accent_hover: rgb(0x194DAF),
                 accent_ink: rgb(0xFFFFFF),
@@ -1693,6 +1848,7 @@ impl Palette {
                 muted: rgb(0x000000),
                 faint: rgb(0x2E2E2E),
                 border: rgba(0x000000, 0.70),
+                control: rgb(0x2E2E2E),
                 accent: rgb(0x2540D0),
                 accent_hover: rgb(0x1B31A8),
                 accent_ink: rgb(0xFFFFFF),
@@ -1728,8 +1884,8 @@ fn view_for_platform<const MACOS: bool>(model: &Model, cx: &mut Cx<Model>) -> El
         || cx.system_reduced_motion();
     cx.reduced_motion(reduced_motion);
     let in_intro = model.in_onboarding();
-    let mut palette = Palette::new(cx.system_dark(), high_contrast);
-    palette.finish.theme = model.info.config.theme;
+    let mut palette = Palette::new(model.info.config.theme, cx.system_dark(), high_contrast);
+    cx.focus_ring(2.0, 1.0, palette.accent_text);
     palette.reduced_motion = reduced_motion;
     let mut shell = row()
         .key("settings")
@@ -1770,12 +1926,10 @@ fn sidebar(model: &Model, p: Palette, titlebar: f32) -> El {
                 .gap(8.0)
                 .items_center()
                 .a11y_hidden()
-                .child(onboarding::orb_box(
-                    p.finish,
-                    22.0,
-                    crate::OrbKind::Steady,
-                    true,
-                ))
+                .child(
+                    onboarding::orb_box(p.finish, 22.0, crate::OrbKind::Steady, true)
+                        .key("sidebar-orb"),
+                )
                 .child(text("gram").font(ITEM_TITLE).color(p.text).a11y_hidden()),
         )
         .children(model.search_available().then(|| search::field(model, p)))
@@ -1810,7 +1964,14 @@ fn nav_entry(page: Page, model: &Model, p: Palette) -> El {
         } else {
             Color::TRANSPARENT
         })
-        .hover(p.selected)
+        .hover(p.hover(selected))
+        .children(selected.then(|| {
+            el().absolute(3.0, 8.0)
+                .size(3.0, 16.0)
+                .radius(1.5)
+                .fill(p.accent_text)
+                .a11y_hidden()
+        }))
         .on_press_tx(move |model: &mut Model, tx| model.go_to(page, tx))
         .child(
             text(section.title)
@@ -1975,7 +2136,7 @@ pub(crate) fn download_progress_bar(p: Palette, done: u64, total: u64) -> El {
             el().w((TRACK * ratio).clamp(0.0, TRACK))
                 .h(6.0)
                 .radius(3.0)
-                .fill(p.accent)
+                .fill(p.progress_ink())
                 .a11y_hidden(),
         )
 }
@@ -2008,6 +2169,7 @@ fn switch(p: Palette, key: &str, label: &str, on: bool, change: SettingsChange) 
         .size(width, height)
         .radius(height / 2.0)
         .fill(if on { p.accent } else { p.off })
+        .border(1.0, if on { p.accent_text } else { p.control })
         .on_press(move |model: &mut Model| {
             model.change(change.clone());
         })
@@ -2015,7 +2177,7 @@ fn switch(p: Palette, key: &str, label: &str, on: bool, change: SettingsChange) 
             el().size(knob, knob)
                 .absolute(if on { width - knob - inset } else { inset }, inset)
                 .radius(knob / 2.0)
-                .fill(rgb(0xFFFFFF))
+                .fill(if on { p.accent_ink } else { p.text })
                 .a11y_hidden(),
         )
 }
@@ -2037,7 +2199,7 @@ fn button(
         .radius(7.0)
         .focus_ring(2.0, 1.0, p.accent_text)
         .fill(p.surface)
-        .border(1.0, p.border)
+        .border(1.0, p.control)
         .hover(p.selected)
         .on_press_tx(on_press)
         .child(text(label.to_owned()).font(UI).color(p.text).a11y_hidden())
@@ -2063,6 +2225,7 @@ fn primary_button(
     label: &str,
     on_press: impl Fn(&mut Model, &mut Tx) + 'static,
 ) -> El {
+    let (fill, hover) = p.primary_fills();
     row()
         .key(key)
         .role("button")
@@ -2073,8 +2236,9 @@ fn primary_button(
         .items_center()
         .radius(7.0)
         .focus_ring(2.0, 1.0, p.accent_text)
-        .fill(p.accent)
-        .hover(p.accent_hover)
+        .fill(fill)
+        .border(1.0, p.accent_text)
+        .hover(hover)
         .on_press_tx(on_press)
         .child(
             text(label.to_owned())
@@ -2294,9 +2458,11 @@ pub(super) mod tests {
 
     #[test]
     fn design_values_are_decoded_from_srgb() {
-        assert_eq!(Palette::new(true, false).sidebar.hex(), "#131720ff");
-        assert_eq!(Palette::new(false, false).panel.hex(), "#ffffffff");
-        assert_eq!(Palette::new(true, false).accent_text.hex(), "#b6d6ffff");
+        let dark = Palette::new(SurfaceTheme::Cobalt, true, false);
+        let light = Palette::new(SurfaceTheme::Cobalt, false, false);
+        assert_eq!(dark.sidebar.hex(), "#131720ff");
+        assert_eq!(light.panel.hex(), "#ffffffff");
+        assert_eq!(dark.accent_text.hex(), "#b6d6ffff");
     }
 
     #[test]
@@ -2451,88 +2617,128 @@ pub(super) mod tests {
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
     }
 
+    pub(super) fn element_fill(elements: &[rune::ElementInfo], key: &str) -> Color {
+        elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("missing element {key}"))
+            .fill
+    }
+
     #[test]
-    fn text_has_a_contrast_of_at_least_4_5_in_every_palette() {
-        let mut low = Vec::new();
-        for (mode, dark, high) in [
-            ("light", false, false),
-            ("dark", true, false),
-            ("light high contrast", false, true),
-            ("dark high contrast", true, true),
-        ] {
-            let p = Palette::new(dark, high);
-            let grounds: [(&str, &[Color]); 11] = [
-                ("panel", &[p.panel]),
-                ("surface", &[p.surface]),
-                ("input", &[p.input_bg]),
-                ("selected on input", &[p.input_bg, p.selected]),
-                ("sidebar", &[p.sidebar]),
-                ("selected on panel", &[p.panel, p.selected]),
-                (
-                    "hovered selection on panel",
-                    &[p.panel, p.selected, p.selected],
-                ),
-                ("selected on sidebar", &[p.sidebar, p.selected]),
-                ("selected on surface", &[p.surface, p.selected]),
-                ("notice on panel", &[p.panel, p.warning_bg]),
-                ("badge on surface", &[p.surface, p.warning_bg]),
-            ];
-            let mut pairs: Vec<(&str, Color, &str, Vec<Color>)> = Vec::new();
-            for (ground, layers) in grounds {
-                pairs.push(("text", p.text, ground, layers.to_vec()));
-                if !ground.starts_with("notice") && !ground.starts_with("badge") {
-                    pairs.push(("muted", p.muted, ground, layers.to_vec()));
-                    pairs.push(("faint", p.faint, ground, layers.to_vec()));
-                }
+    fn published_theme_repaints_open_settings_and_welcome_in_one_frame() {
+        let _lock = settings_lock();
+        let original = SHARED.lock().unwrap().info.clone();
+        for welcome in [false, true] {
+            let mut state = model(None);
+            if welcome {
+                state.page = Page::Help;
+                state.onboarding = OnboardingFlow::new(true, false);
             }
-            for (ground, layers) in [
-                ("selected on panel", vec![p.panel, p.selected]),
-                (
-                    "hovered selection on sidebar",
-                    vec![p.sidebar, p.selected, p.selected],
-                ),
-                ("surface", vec![p.surface]),
-                ("keycap", vec![p.input_bg]),
-                ("practice status", vec![p.surface, p.selected]),
+            publish(state.info.clone());
+            let mut rt = runtime(state);
+            for theme in [
+                SurfaceTheme::Graphite,
+                SurfaceTheme::Ember,
+                SurfaceTheme::Cobalt,
             ] {
-                pairs.push(("accent text", p.accent_text, ground, layers));
-            }
-            for (name, color) in [
-                ("danger", p.danger),
-                ("warning", p.warning),
-                ("success", p.success),
-            ] {
-                pairs.push((name, color, "panel", vec![p.panel]));
-                pairs.push((name, color, "surface", vec![p.surface]));
-            }
-            pairs.push((
-                "warning",
-                p.warning,
-                "badge on surface",
-                vec![p.surface, p.warning_bg],
-            ));
-            pairs.push((
-                "success",
-                p.success,
-                "badge on surface",
-                vec![p.surface, p.success_bg],
-            ));
-            pairs.push(("button label", p.accent_ink, "accent", vec![p.accent]));
-            pairs.push((
-                "button label",
-                p.accent_ink,
-                "accent hover",
-                vec![p.accent_hover],
-            ));
-            for (name, color, ground, layers) in pairs {
-                let ratio = contrast(color, &layers);
-                println!("{mode}: {name} on {ground}: {ratio:.2}");
-                if ratio < 4.5 {
-                    low.push(format!("{mode}: {name} on {ground}: {ratio:.2}"));
+                let mut info = rt.state.info.clone();
+                info.config.theme = theme;
+                publish(info);
+                rt.update(|model, tx| assert!(poll(model, 0.0, tx)));
+                rt.frame(0.0);
+                let p = Palette::new(theme, true, false);
+                let elements = rt.elements();
+                let fill = |key| element_fill(&elements, key);
+                assert_eq!(fill("settings"), p.panel);
+                if welcome {
+                    assert_eq!(fill("onboarding-sheet"), p.surface);
+                    assert_eq!(fill("onboarding-continue"), p.primary_fills().0);
+                } else {
+                    assert_eq!(fill("sidebar"), p.sidebar);
+                    assert_eq!(fill("settings-search-box"), p.input_bg);
+                    assert_eq!(fill("sounds-switch"), p.accent);
                 }
             }
         }
-        assert!(low.is_empty(), "{}", low.join("\n"));
+        publish(original);
+    }
+
+    #[test]
+    fn settings_contrast_in_every_finish_and_appearance() {
+        for theme in SurfaceTheme::ALL {
+            for dark in [false, true] {
+                for high in [false, true] {
+                    check_contrast(theme, dark, high);
+                }
+            }
+        }
+    }
+
+    fn check_contrast(theme: SurfaceTheme, dark: bool, high: bool) {
+        let p = Palette::new(theme, dark, high);
+        let text = if high { 7.0 } else { 4.5 };
+        let ui = if high { 4.5 } else { 3.0 };
+        let check = |name: &str, ink: Color, layers: &[Color], minimum| {
+            let ratio = contrast(ink, layers);
+            assert!(
+                ratio >= minimum,
+                "{theme:?} dark={dark} high={high}: {name} {} on {:?}: {ratio:.3} < {minimum}",
+                ink.hex(),
+                layers.iter().map(|c| c.hex()).collect::<Vec<_>>(),
+            );
+        };
+
+        for bg in [p.sidebar, p.panel, p.surface, p.input_bg] {
+            for (name, ink) in [
+                ("body and secondary button", p.text),
+                ("description", p.muted),
+                ("placeholder and radio ring", p.faint),
+                ("link, selection, focus ring and radio dot", p.accent_text),
+            ] {
+                check(name, ink, &[bg], text);
+                check(name, ink, &[bg, p.selected], text);
+                check(name, ink, &[bg, p.selected, p.hover(true)], text);
+            }
+            check("control outline", p.control, &[bg], ui);
+            check(
+                "hovered control outline",
+                p.control,
+                &[bg, p.hover(false)],
+                ui,
+            );
+            check("error", p.danger, &[bg], text);
+            check("warning", p.warning, &[bg], text);
+            check("success", p.success, &[bg], text);
+        }
+        for bg in [p.panel, p.surface, p.input_bg] {
+            check("warning badge", p.warning, &[bg, p.warning_bg], text);
+            check("notice", p.text, &[bg, p.warning_bg], text);
+            check("success badge", p.success, &[bg, p.success_bg], text);
+        }
+        for ink in [p.text, p.muted] {
+            check(
+                "focused search result on hover",
+                ink,
+                &[p.panel, p.selected, p.selected],
+                text,
+            );
+        }
+        check("hovered Remove", p.danger, &[p.panel, p.selected], text);
+        check(
+            "setup indicator",
+            p.danger,
+            &[p.sidebar, p.selected, p.hover(true)],
+            ui,
+        );
+        for bg in [p.panel, p.surface, p.input_bg] {
+            check("switch off", p.text, &[bg, p.off], ui);
+            check("download progress", p.progress_ink(), &[bg, p.off], ui);
+        }
+        check("switch on", p.accent_ink, &[p.accent], ui);
+        let (normal, hover) = p.primary_fills();
+        check("primary button", p.accent_ink, &[normal], text);
+        check("hovered primary button", p.accent_ink, &[hover], text);
     }
 
     fn tap(rt: &mut Runtime<Model>, key: Key) {
@@ -6062,8 +6268,8 @@ pub(super) mod tests {
             }
 
             // Read the colors Rune actually uses, including the opaque matte finishes.
-            let surface = Palette::new(dark, high_contrast).surface;
             for theme in SurfaceTheme::ALL {
+                let surface = Palette::new(theme, dark, high_contrast).surface;
                 rt.update(|model, tx| {
                     model.info.config.theme = theme;
                     tx.instant();
@@ -6091,9 +6297,10 @@ pub(super) mod tests {
                         layers.push(undo.fill);
                     }
                     let ratio = contrast(ink, &layers);
+                    let minimum = if high_contrast { 7.0 } else { 4.5 };
                     assert!(
-                        ratio >= 4.5,
-                        "{name} {theme:?}: {} contrast {ratio:.2} < 4.5",
+                        ratio >= minimum,
+                        "{name} {theme:?}: {} contrast {ratio:.2} < {minimum}",
                         element.path
                     );
                     labels += 1;

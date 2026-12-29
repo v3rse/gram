@@ -122,7 +122,7 @@ _Avoid_: silent upgrade, auto-update
 
 ## Theme
 
-The appearance of the status orb and writing pop-ups. Settings → Theme offers Cobalt, Graphite and Ember. The system controls light and dark mode for Settings.
+The appearance of Settings, onboarding, the status orb and writing pop-ups. Settings → Theme offers Cobalt, Graphite and Ember. The system controls light and dark mode for Settings.
 
 ## Tray
 

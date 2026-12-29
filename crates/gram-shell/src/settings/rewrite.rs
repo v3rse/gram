@@ -29,9 +29,9 @@ pub(super) fn providers(model: &Model, p: Palette, title: &str) -> El {
                 .px(12.0)
                 .items_center()
                 .radius(6.0)
-                .border(1.0, if on { p.accent } else { p.border })
+                .border(1.0, if on { p.accent_text } else { p.control })
                 .fill(if on { p.selected } else { Color::TRANSPARENT })
-                .hover(p.selected)
+                .hover(p.hover(on))
                 .on_press(move |model: &mut Model| model.choose_provider(choice))
                 .child(
                     text(choice.label())
