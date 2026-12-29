@@ -19,7 +19,7 @@ Use Settings or edit `~/.config/gram/config.toml`. On Linux, an absolute `$XDG_C
 - `[corrections]` → `engine` (`"local_llm"` for the tester).
 - `[rewrite]` → `idle_minutes` (`0` keeps the local model loaded).
 - `[live_spelling]` → `practice` (spelling suggestions in the Settings practice field).
-- `[labs]` → `peek_before_fix`, `pre_checked_checklist`, `click_to_revert`, `instant_spelling_only_fix`, `catch_homophones`, `warm_up_on_startup`, `speculative_decoding` (all off by default). See [Labs](config.md#labs).
+- `[labs]` → `peek_before_fix`, `pre_checked_checklist`, `click_to_revert`, `instant_spelling_only_fix`, `warm_up_on_startup`, `speculative_decoding` (all off by default). See [Labs](config.md#labs).
 - `[general]` → `launch_at_login`, `sounds` (or run `gram mute`), `update_check`
 - `[hotkeys]` → `fix`, `review`, `rewrite` (use **Apply to Hyprland** in Settings → General on Hyprland, or restart gram on macOS).
 - Top-level arrays → `blocklist`, `blocklist_defaults`, `dictionary`
@@ -53,7 +53,6 @@ The pause starts from the last text or focus event that reaches the core. New ty
 
 | Name & config key | Current value (`file:line`) | If too low / too high | Proposed value & reason | How to test by real typing |
 | --- | --- | --- | --- | --- |
-| Catch homophones (`[labs] catch_homophones`) | Off. [Correction instructions](../crates/gram-core/src/correction.rs) | Extra checks can change a correct word. | Keep the extra instructions optional. | Compare "I know were they live" and "I know where they live" in Review with the switch off and on. |
 | Peek before Fix (`[labs] peek_before_fix`) | Off. A second Fix can apply the batch 250 ms after the shell confirms the draw. The card expires after 60 s. [Preview guard](../crates/gram-core/src/command/peek.rs) | An early repeat can arrive during a cold check. | Keep the timer tied to the visible card. | Press Fix twice during a slow check. After the list appears, press Fix again and undo the batch. |
 | Pre-checked checklist (`[labs] pre_checked_checklist`) | Off. [Peek](review.md#peek-before-fix) starts with every row checked. | A skipped change must stay untouched. | Keep one guarded write. | Uncheck the middle change, press Fix again and undo the batch. |
 | Click to revert (`[labs] click_to_revert`) | Off. [Revert](review.md#click-to-revert) allows seven seconds after Fix on a fully read field. | An old click can target a different edit. | Keep the original deadline and require the drawn row. | Undo one row, then use the Undo shortcut to restore the rest. |
@@ -76,6 +75,7 @@ The pause starts from the last text or focus event that reaches the core. New ty
 
 | Name & config key | Current value (`file:line`) | If too low / too high | Proposed value & reason | How to test by real typing |
 | --- | --- | --- | --- | --- |
+| Homophone checks | Always on for [AI Corrections](../crates/gram-core/src/correction.rs). | A model can change a correct word. | Ask for necessary changes only. | Run the [homophone benchmark](correction-benchmark.md#homophone-checks) on errors and clean text. |
 | Correction deadline (`CORRECTION_DEADLINE`) | `30 s` for the whole Correction stream, including all Local LLM sentence requests. This applies to Fix, Review, and Quiet hints. [`correction_run.rs`](../crates/gram-core/src/correction_run.rs), [`always_on.rs`](../crates/gram-core/src/always_on.rs#L327-L340) | A short deadline can cut off a cold model or a long passage. A long one can delay feedback after a stall. | Keep `30 s`. The Fix CLI reply allows extra time. | Compare cold and warm Local LLM Fix on about 3,000 bytes of prose. |
 | Rewrite and request deadlines | `30 s` for the Rewrite stream and `30 s` for each local server HTTP request. The development build also uses a `30 s` external HTTP client deadline. [`rewrite.rs`](../crates/gram-core/src/rewrite.rs#L16-L19), [`server.rs`](../crates/gram/src/provider/local/server.rs#L24-L26), [`configured.rs`](../crates/gram/src/provider/configured.rs#L31-L32) | A short deadline can cut off long Rewrites. A long one delays timeout feedback. | Keep `30 s`. | Try local Rewrite on about 3,500 bytes of prose with the model cold and warm. |
 | Local LLM Correction output cap (`correction_token_limit`) | `64 + ceil((input_bytes + ascii_digits) / 2)` tokens per request. The Local LLM sends each sentence with up to two prior corrected sentences as context. Each reply also has a `16_000` byte cap. [`configured.rs`](../crates/gram/src/provider/configured.rs#L34-L39), [`correctors.rs`](../crates/gram/src/bin/gram/daemon/correctors.rs#L304-L384) | A short cap can truncate code-heavy or non-ASCII edits. A high cap can let a repeat loop consume the time budget. | Keep the formula pending real text checks. | Run Local LLM Fix on short chat, prose, and digit-heavy or non-ASCII text. Check that the edits reach the end of the passage. |

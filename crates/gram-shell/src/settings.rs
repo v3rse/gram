@@ -348,7 +348,6 @@ pub enum SettingsChange {
     PreCheckedChecklist(bool),
     PeekBeforeFix(bool),
     InstantSpellingOnlyFix(bool),
-    CatchHomophones(bool),
     WarmUpOnStartup(bool),
     SpeculativeDecoding(bool),
     Pause(Pause),
@@ -424,9 +423,6 @@ impl fmt::Debug for SettingsChange {
                 .debug_tuple("InstantSpellingOnlyFix")
                 .field(on)
                 .finish(),
-            Self::CatchHomophones(on) => {
-                formatter.debug_tuple("CatchHomophones").field(on).finish()
-            }
             Self::WarmUpOnStartup(on) => {
                 formatter.debug_tuple("WarmUpOnStartup").field(on).finish()
             }
@@ -904,7 +900,6 @@ impl Model {
             SettingsChange::PreCheckedChecklist(on) => config.pre_checked_checklist = on,
             SettingsChange::PeekBeforeFix(on) => config.peek_before_fix = on,
             SettingsChange::InstantSpellingOnlyFix(on) => config.instant_spelling_only_fix = on,
-            SettingsChange::CatchHomophones(on) => config.catch_homophones = on,
             SettingsChange::WarmUpOnStartup(on) => config.warm_up_on_startup = on,
             SettingsChange::SpeculativeDecoding(on) => config.speculative_decoding = on,
             SettingsChange::Pause(pause) => config.pause = pause,
@@ -2914,8 +2909,6 @@ pub(super) mod tests {
             (Page::Labs, "warm up", "warm-up-on-startup"),
             (Page::Labs, "ngram-simple", "speculative-decoding"),
             (Page::Labs, "speculative decoding", "speculative-decoding"),
-            (Page::Labs, "homophones", "catch-homophones"),
-            (Page::Labs, "correction strictness", "catch-homophones"),
             (Page::Help, "diagnostic report", "report"),
             #[cfg(not(feature = "local-only"))]
             (Page::Models, "credential", "api-key"),
@@ -2932,6 +2925,8 @@ pub(super) mod tests {
             assert!(result.label.unwrap().ends_with(page.section().title));
         }
         for value in [
+            "homophones",
+            "correction strictness",
             "fixturelexeme",
             "fixtureappid",
             "fixturewindowid",

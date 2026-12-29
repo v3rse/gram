@@ -68,7 +68,6 @@ peek_before_fix = false
 click_to_revert = false
 pre_checked_checklist = false
 instant_spelling_only_fix = false
-catch_homophones = false
 warm_up_on_startup = false
 speculative_decoding = false
 ```
@@ -113,11 +112,6 @@ Review and Quiet hints keep using the selected Correction engine. Quiet hints sh
 Changing the switch clears the hint count and closes any pending Fix preview without a restart.
 If Fix is running, gram stops before the next write. You can still undo the changes it already made.
 
-Turn on **Catch homophones** or set `catch_homophones = true` to ask the [Correction engine](rewrite.md#correction-requests) to check commonly confused words in context.
-For example, gram can suggest "I know where they live" for "I know were they live".
-The next AI check for Fix, Review or Quiet hints uses the new setting without a restart.
-Changing it clears the previous hint count and closes any pending Fix preview.
-
 Turn on **Warm up local model at startup** or set `warm_up_on_startup = true` to load the selected model in the background.
 gram does this when it starts and when you turn the switch on. It skips missing files and never starts a download.
 The usual [idle timeout](#correction-and-rewrite-settings) still applies. Turning the switch off leaves the current model in memory until it goes idle.
@@ -141,6 +135,10 @@ Reading the file keeps its contents as written. Other Settings changes leave bot
 The macOS defaults include 1Password 7 and 8, Apple Passwords, Keychain Access, Bitwarden, KeePassXC, and Enpass. The macOS IDs are based on vendor documentation and publicly reported app metadata: [1Password deployment](https://support.1password.com/deploy-1password/) and [1Password 7 diagnostics](https://support.1password.com/diagnostics-privacy/), [community-reported Apple Passwords Info.plist](https://github.com/f/awesome-deeplinks#passwords), [community-reported Keychain Access Info.plist inventory](https://github.com/wazuh/wazuh/issues/10401), [Bitwarden build settings](https://github.com/bitwarden/desktop/blob/master/electron-builder.json), [KeePassXC Info.plist](https://github.com/keepassxreboot/keepassxc/issues/8454), and [Enpass support](https://www.enpass.io/master-password-not-working/).
 
 ## Correction and Rewrite settings
+
+AI checks for Fix, Review and Quiet hints include [commonly confused words](rewrite.md#correction-requests) by default.
+Older profiles can keep `[labs] catch_homophones = true` or `false`. Both values have the same effect as omitting the key.
+Settings preserves the old value when you save another preference.
 
 Local AI checks [one sentence at a time](rewrite.md#the-local-llm-checks-one-sentence-at-a-time), so its first Correction comes sooner. Rewrite provider sends the whole text in one request. The Local LLM and Rewrite provider tiers cap Correction output on providers that accept a request limit. When a provider rate-limits Fix or Review, gram shows **"Correction rate-limited"**. After a rate-limited Always-on check, gram skips checks for 30 seconds for the source that returned the rate limit (the Correction engine, or its Rewrite provider, model and endpoint) and resumes on a later typing pause. See [Correction requests](rewrite.md#correction-requests).
 

@@ -19,9 +19,6 @@ const INSTANT_DESCRIPTION: &str =
 
 const LIVE_DESCRIPTION: &str = "Show a spelling suggestion beside the word as you type. Make the change yourself or keep typing.";
 
-const HOMOPHONES_DESCRIPTION: &str =
-    "Ask gram to check whether words like their and they're fit the sentence.";
-
 const WARM_UP_DESCRIPTION: &str =
     "Load the installed model when gram starts so the first local request can start sooner.";
 
@@ -69,13 +66,6 @@ pub(super) const SECTION: Section = Section {
             spelling_other_apps,
         )
         .when(|_| cfg!(target_os = "linux")),
-        entry(
-            "catch-homophones",
-            "Catch homophones",
-            HOMOPHONES_DESCRIPTION,
-            "experiment correction strictness phrasing confused words were where your you're its it's to too",
-            catch_homophones,
-        ),
         entry(
             "warm-up-on-startup",
             "Warm up local model at startup",
@@ -145,17 +135,6 @@ fn spelling_other_apps(title: &'static str, model: &Model, p: Palette) -> Option
         LIVE_DESCRIPTION,
         model.info.config.live_spelling_other_apps,
         SettingsChange::LiveSpellingOtherApps,
-    ))
-}
-
-fn catch_homophones(title: &'static str, model: &Model, p: Palette) -> Option<rune::El> {
-    Some(toggle_row(
-        p,
-        "catch-homophones",
-        title,
-        HOMOPHONES_DESCRIPTION,
-        model.info.config.catch_homophones,
-        SettingsChange::CatchHomophones,
     ))
 }
 
@@ -258,27 +237,6 @@ mod tests {
                 SettingsChange::SpeculativeDecoding(true),
                 SettingsChange::WarmUpOnStartup(false),
                 SettingsChange::SpeculativeDecoding(false),
-            ]
-        );
-    }
-
-    #[test]
-    fn homophones_toggle_independently_of_peek() {
-        let (model, saved) = recording(model(None));
-        let before = model.info.config.clone();
-        let mut rt = runtime(model);
-        click(&mut rt, "nav-labs");
-        assert!(!rt.state.info.config.catch_homophones);
-        click(&mut rt, "catch-homophones-switch");
-        assert!(rt.state.info.config.catch_homophones);
-        assert!(!rt.state.info.config.peek_before_fix);
-        click(&mut rt, "catch-homophones-switch");
-        assert_eq!(rt.state.info.config, before);
-        assert_eq!(
-            *saved.lock().unwrap(),
-            [
-                SettingsChange::CatchHomophones(true),
-                SettingsChange::CatchHomophones(false)
             ]
         );
     }

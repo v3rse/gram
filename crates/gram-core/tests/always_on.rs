@@ -841,26 +841,6 @@ fn a_configured_blocklist_entry_stops_checks_and_clears_the_indicator() {
 }
 
 #[test]
-fn changing_the_homophone_prompt_clears_the_previous_count() {
-    let (rig, mut core, inbox) = Rig::new(FakeField::new("a dog"));
-    let mut run = pin!(core.run(inbox, rig.emit()));
-    rig.configure(true, Pause::Ms700);
-    step!(run);
-    rig.adapter.set_field_text("teh dog");
-    step!(run);
-    rig.advance(700);
-    step!(run);
-    assert_eq!(rig.surfaces().len(), 1);
-
-    rig.send(Command::ConfigChanged(Config {
-        catch_homophones: true,
-        ..Config::default().with_always_on(true)
-    }));
-    step!(run);
-    assert!(matches!(rig.surfaces().last(), Some(SurfaceState::Idle)));
-}
-
-#[test]
 fn instant_spelling_only_fix_clears_quiet_hints_and_points_new_counts_to_review() {
     let (rig, mut core, inbox) = Rig::new(FakeField::new("a dog"));
     let mut run = pin!(core.run(inbox, rig.emit()));

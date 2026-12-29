@@ -1603,7 +1603,6 @@ fn peek_dismisses_quietly_and_releases_keys_without_writing() {
         "selection",
         "block",
         "disable",
-        "homophones",
         "instant",
         "timeout",
     ] {
@@ -1629,10 +1628,6 @@ fn peek_dismisses_quietly_and_releases_keys_without_writing() {
                 "disable" => ctl.send(Command::ConfigChanged(Config::default())),
                 "instant" => ctl.send(Command::ConfigChanged(Config {
                     instant_spelling_only_fix: true,
-                    ..labs()
-                })),
-                "homophones" => ctl.send(Command::ConfigChanged(Config {
-                    catch_homophones: true,
                     ..labs()
                 })),
                 "timeout" => ctl.clock.advance(Duration::from_secs(61)),

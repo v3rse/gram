@@ -84,6 +84,8 @@ Otherwise, gram uses the field window.
 
 A range identifies a section of text. An offset measures distance from the start of text. Core measures offsets in UTF-8 bytes.
 [Local AI](../../crates/gram/src/bin/gram/daemon/correctors.rs) processes sentences in order.
+Both AI engines use the same [Correction instructions](../../crates/gram-core/src/correction.rs) to check commonly confused words in context.
+Only Local AI adds [spelling clues](../../crates/gram-spelling/src/cluster.rs) before it asks the model.
 [`FixRun`](../../crates/gram-core/src/correction_run.rs) converts passage offsets to field offsets.
 It shifts later ranges by the actual change in byte count.
 

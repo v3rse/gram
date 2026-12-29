@@ -338,6 +338,31 @@ async fn external_correction_benchmark() {
 
 #[tokio::test]
 #[ignore = "requires pinned assets and a private runtime directory; see docs/correction-benchmark.md"]
+async fn homophone_correction_benchmark() {
+    let harness = setup_harness().await;
+    let corrected = "The people jump every time they're working where they are staying.\n\nI’ve been thinking about Christmas all day.";
+    for input in [
+        "Teh peoples jumps evertime their workin were they are staying.\n\ni’ve been thinging about christmas allday",
+        "The people jump every time their working were they are staying.\n\nI’ve been thinking about Christmas all day.",
+    ] {
+        let run = check_parts(&harness.corrector, input).await;
+        assert_eq!(run.failed, 0);
+        assert_eq!(run.output, corrected);
+    }
+    for clean in [
+        "Their car is over there.",
+        "We were at the store where you work.",
+        "Your team did its best, and you're ready.",
+        "The heater turns off on its own once the room warms up.",
+    ] {
+        let run = check_parts(&harness.corrector, clean).await;
+        assert_eq!(run.failed, 0);
+        assert_eq!(run.output, clean);
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires pinned assets and a private runtime directory; see docs/correction-benchmark.md"]
 async fn full_correction_benchmark() {
     let harness = setup_harness().await;
     let mut seeds = correction_score::Score::default();

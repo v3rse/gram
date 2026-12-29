@@ -271,12 +271,11 @@ file's header for the data folder).
 
 ## Correction requests
 
-By default, gram asks for only necessary spelling, grammar and punctuation fixes.
-[Catch homophones](config.md#labs) asks the model to change commonly confused words only when the context makes the mistake clear.
-The examples are `their/they're`, `were/where`, `your/you're`, `its/it's` and `to/too`.
-Local AI and the configured provider use the same instructions for Corrections.
-The experiment adds no extra request. The same small-edit and Protected text checks apply.
-Instant spelling-only Fix, Rewrite, Practice and Live spelling stay unchanged.
+For Fix, Review and Quiet hints, gram asks the model to make only necessary spelling, grammar and punctuation fixes.
+The same request asks the model to check commonly confused words in context.
+Examples include `their/they're`, `were/where`, `your/you're`, `its/it's` and `to/too`.
+Local AI and the configured provider use the same instructions and the same small-edit and Protected text checks.
+Instant spelling-only Fix, Rewrite, Practice and Live spelling skip this check.
 
 The Local LLM and Rewrite provider tiers cap output. The base cap is
 `64 + ceil((input UTF-8 bytes + ASCII digits) / 2)` tokens. This allows roughly
@@ -330,6 +329,9 @@ therefore does not wait for the rest of the text. The times are in
   the model's task in the same request. It can remove an extra plural ending before a
   singular verb, restore a missing final `g` on a verb, or offer the model both a possessive
   and a contraction before a final verb. A casual ending alone does not trigger this.
+  When a verb in `-ing` precedes a clause such as `were they are staying`, gram can also suggest `where` to the model.
+  For example, it sends `their/they're working where they are staying` for `their working were they are staying`.
+  The answer must keep the verb and the start of the clause, such as `working where they are`. Later words can still change.
   The clues skip Dictionary words, names with capitals inside the sentence and explicit
   elisions such as `goin'`. If the model copies both choices, gram keeps the original word.
   It rejects a stray slash, a missing choice or a lower word count on these requests.
