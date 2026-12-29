@@ -181,7 +181,7 @@ pub fn run(start: impl FnOnce(Shell) + 'static) {
             if let Some(overlay) = theme_overlay.upgrade() {
                 overlay.update_if(move |visual, tx| {
                     tx.instant();
-                    visual.set_theme(theme)
+                    visual.set_theme(theme, tx)
                 });
             }
         });
@@ -1131,10 +1131,23 @@ struct DrawRenderer {
 }
 
 impl Visual {
-    fn set_theme(&mut self, theme: SurfaceTheme) -> bool {
-        let changed = self.theme != theme;
+    fn set_theme(&mut self, theme: SurfaceTheme, tx: &mut Tx) -> bool {
+        if self.theme == theme {
+            return false;
+        }
+        // A resting capsule stopped requesting frames. Restart at the end of its
+        // entrance so only the amber ring moves, without replaying the fade.
+        if theme == SurfaceTheme::Graphite
+            && matches!(self.mode, Mode::Found(_))
+            && !self.reduced_motion
+            && self.elapsed >= ENTRANCE
+        {
+            self.elapsed = ENTRANCE;
+            self.started = Some(Instant::now() - Duration::from_secs_f32(ENTRANCE));
+            tx.wake_after(FRAME);
+        }
         self.theme = theme;
-        changed
+        true
     }
 
     fn for_platform(is_macos: bool) -> Self {
@@ -1341,7 +1354,7 @@ impl Visual {
             Mode::Found(_)
                 if self.theme == SurfaceTheme::Graphite
                     && !self.reduced_motion
-                    && self.elapsed < finish::HINT_DURATION =>
+                    && self.elapsed < ENTRANCE + finish::HINT_DURATION =>
             {
                 Pace::Animate
             }
@@ -1752,7 +1765,7 @@ fn surfaces(visual: &Visual, reduced_motion: bool, high_contrast: bool) -> El {
             )
         }
         Mode::Found(label) => {
-            let pulse = finish.hint_pulse(t, reduced_motion);
+            let pulse = finish.hint_pulse((t - ENTRANCE).max(0.0), reduced_motion);
             capsule_view(layout, label, Tone::Warm(pulse), false, pose)
         }
         Mode::Review(face) => review_view(layout, face, pose, true),
@@ -2520,18 +2533,26 @@ pub(crate) fn glass_surface(rect: ScreenRect, radius: f32, spec: GlassSpec) -> E
             );
     }
     if let Some((top, body, rule)) = spec.finish.matte() {
-        return el()
+        // Keep the cap within the header on tall cards and scale it down on capsules.
+        let cap = (28.0 / height).min(0.38);
+        let plate = el()
             .absolute(rect.x as f32, rect.y as f32)
             .size(width, height)
             .radius(radius)
-            .fill(body)
-            .linear_gradient(std::f32::consts::PI, [(0.0, top), (1.0, body)])
-            .border(1.0, rgb(255, 255, 255, 0.16))
-            .child(
-                el().absolute(radius, 0.0)
-                    .size((width - 2.0 * radius).max(0.0), 1.0)
-                    .fill(rule),
-            );
+            .fill(body);
+        let plate = if spec.finish.theme == SurfaceTheme::Ember {
+            plate.linear_gradient(
+                std::f32::consts::PI,
+                [(0.0, top), (cap, top), (cap, body), (1.0, body)],
+            )
+        } else {
+            plate.gradient(top, body)
+        };
+        return plate.border(1.0, rgb(255, 255, 255, 0.16)).child(
+            el().absolute(radius, 0.0)
+                .size((width - 2.0 * radius).max(0.0), 1.0)
+                .fill(rule),
+        );
     }
     let mut plate = el()
         .absolute(rect.x as f32, rect.y as f32)
@@ -3572,6 +3593,32 @@ mod tests {
             wide.capsule.x >= area.x,
             "the capsule stays inside the work area"
         );
+    }
+
+    #[test]
+    fn switching_a_resting_hint_to_graphite_pulses_once_without_reopening() {
+        let visual = Visual {
+            mode: Mode::Found("2 to fix".into()),
+            started: Some(Instant::now() - Duration::from_secs(30)),
+            elapsed: ENTRANCE,
+            ..Visual::default()
+        };
+        assert_eq!(visual.pace(visual.elapsed), Pace::Rest);
+        let mut rt = rune::Runtime::new(visual, view, (150.0, 40.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.update(|visual, tx| assert!(visual.set_theme(SurfaceTheme::Graphite, tx)));
+        rt.frame(0.0);
+        assert_eq!(rt.wake_deadline(), Some(FRAME.as_secs_f64()));
+        let visual = &mut rt.state;
+        let start = visual.started;
+        assert!(animate(visual, 0.0, &mut Tx::default()));
+        assert_eq!(visual.entrance(visual.elapsed), 1.0);
+        assert_eq!(visual.pace(visual.elapsed), Pace::Animate);
+        assert!(!visual.set_theme(SurfaceTheme::Graphite, &mut Tx::default()));
+        assert!(!visual.show(None, Mode::Found("3 to fix".into())));
+        assert_eq!(visual.started, start);
+        visual.elapsed = ENTRANCE + finish::HINT_DURATION;
+        assert_eq!(visual.pace(visual.elapsed), Pace::Rest);
     }
 
     #[test]

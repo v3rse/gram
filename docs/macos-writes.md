@@ -93,16 +93,30 @@ To change `i’ve` to `I’ve`, Gram selects only the first letter. To change `w
 and key-up pair. Each pair carries up to 20 UTF-16 units. Gram never
 splits a surrogate pair between keys.
 
-Gram checks the field and selection before and after each key. The editor
-can update `AXValue` and `AXSelectedTextRange` in either order. Gram waits
-up to 500 ms while each attribute shows its old or expected value.
-After a key, Gram also waits if the only difference from the expected text
-is one missing line break immediately after the new text. A mail editor can
-briefly show this state before a signature. Any other text or range stops
-the edit immediately. When Gram only moves the selection, the text must
-stay unchanged. Gram continues only when the full text, including the break,
-and the caret match the expected result. Only complete, confirmed
-Corrections count toward Undo.
+Web editors can update `AXValue` and `AXSelectedTextRange` in either order.
+After moving the selection or posting a key, Gram can start another poll
+for up to 500 ms. If a poll finishes after that deadline, Gram still
+accepts an exact match. It never starts another poll after the deadline.
+While the selection moves, the text must stay unchanged. The old selection
+can persist, or the caret can appear at either end of the old or requested
+selection. Gram requires the exact requested selection before posting a key.
+
+After a key, Gram can see the old text, the deletion of the selected span,
+or a prefix of the posted text. The surrounding text must match exactly.
+For example, Gram selects `ever` in `evertime` and types `every` followed by
+a space. The editor can briefly show `time` or `everytime`. Gram also waits
+for one missing line break immediately after the complete insertion, as can
+happen before a mail signature.
+
+The old selection can remain or collapse at either end. Inside that span,
+an intermediate caret must match the end of the visible prefix. Beyond the
+old span, the caret can lead or lag the text at a character boundary in the
+posted text.
+
+Each poll rechecks focus, secure input and the field's `AXWebArea` ancestry.
+Unrelated text or range changes stop the edit immediately. Gram continues
+only when the full text, including any break, and the mapped caret match.
+Only complete, confirmed Corrections count toward Undo.
 
 ## Guards and privacy invariants
 
@@ -172,7 +186,7 @@ read-back shows a mismatch, gram stops and reports an unconfirmed result.
   temporary and permanent signature break loss, deletions, matching and changed
   paragraphs, refused breaks, single-use Rewrite Undo, Firefox Undo,
   exact Undo in an unlisted Electron app, staggered text and selection updates,
-  UTF-16 chunk boundaries and
+  partial insertions during a nine-edit Fix, UTF-16 chunk boundaries and
   focus or text changes between keys. On macOS, a separate test reads the
   Unicode text, Return key code and flags from local Core Graphics events without posting them.
 - **Live macOS AppKit check (requires a real Mac with Accessibility granted):**

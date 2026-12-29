@@ -9,6 +9,13 @@ use crate::{OrbKind, ReviewFace, review_card};
 
 const DEMO: Duration = Duration::from_millis(2200);
 
+pub(super) fn start_preview(model: &mut Model, tx: &mut Tx) {
+    if !model.reduced_motion && model.window_focused {
+        model.theme_preview = Some(Instant::now());
+        tx.wake_after(crate::FRAME);
+    }
+}
+
 pub(super) fn poll(model: &mut Model, tx: &mut Tx) -> bool {
     let Some(started) = model.theme_preview else {
         return false;
@@ -60,8 +67,7 @@ pub(super) fn view(title: &'static str, model: &Model, p: Palette) -> Option<El>
                         || model.change(SettingsChange::Theme(theme))
                     {
                         tx.instant();
-                        model.theme_preview = Some(Instant::now());
-                        tx.wake_after(crate::FRAME);
+                        start_preview(model, tx);
                     }
                 },
             )
@@ -146,7 +152,7 @@ mod tests {
         let visual = Arc::new(Mutex::new(Visual::default()));
         let target = Arc::clone(&visual);
         settings::set_on_theme(move |theme| {
-            target.lock().unwrap().set_theme(theme);
+            target.lock().unwrap().set_theme(theme, &mut Tx::default());
         });
         visual.lock().unwrap().show(None, Mode::Busy);
         let started = visual.lock().unwrap().started;
@@ -166,6 +172,32 @@ mod tests {
         }
         settings::SHARED.lock().unwrap().on_theme = None;
         crate::publish_settings(original);
+    }
+
+    #[test]
+    fn opening_theme_requests_the_next_frame_from_sidebar_and_search() {
+        for (query, key) in [
+            ("", "nav-theme"),
+            ("graphite orb", "search-result-surface-theme"),
+        ] {
+            for reduced in [false, true] {
+                let mut state = model(None);
+                state.search_input = rune::TextEdit::new(query);
+                state.reduced_motion = reduced;
+                let mut rt = runtime(state);
+                let (x, y) = rt.find(key).unwrap();
+                rt.pointer_down(x, y);
+                rt.pointer_up(x, y);
+                rt.frame(0.0);
+                assert_eq!(rt.state.page, Page::Theme);
+                assert_eq!(rt.state.theme_preview.is_some(), !reduced);
+                assert_eq!(
+                    rt.wake_deadline(),
+                    (!reduced).then_some(crate::FRAME.as_secs_f64()),
+                    "{key}"
+                );
+            }
+        }
     }
 
     #[test]

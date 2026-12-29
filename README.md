@@ -52,7 +52,7 @@ On Linux, turn on **Settings → Labs → Spelling in other apps** to see a sugg
 
 New Blocklist defaults apply on upgrade. If you remove a built-in entry in **Settings → Privacy & Apps**, gram keeps that choice. [Blocklist upgrades](docs/config.md#blocklist-upgrades)
 
-Choose **Settings → Theme** to preview the orb and writing pop-ups in [Cobalt, Graphite or Ember](docs/config.md#orb-and-pop-up-theme). Cobalt is the default.
+Choose **Settings → Theme** to preview the orb and writing pop-ups in [Cobalt, Graphite or Ember](docs/config.md#orb-and-pop-up-theme). Cobalt is the default. Graphite shows waves while gram works. Ember has a pulsing crimson lens. Reduced motion keeps the orb still.
 
 For offline typo fixes on Linux and macOS, turn on [Instant spelling-only Fix](docs/config.md#labs) in **Settings → Labs**. Fix uses built-in spelling without a model download. Review and Quiet hints still use the selected Correction engine.
 
