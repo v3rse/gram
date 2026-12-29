@@ -486,10 +486,16 @@ pass 'The running daemon starts and stops Always-on checks after changes in Sett
 
 # Every section opens from the sidebar, and the arrow keys move between them.
 fresh_window
-for section in General Writing Rewrite Theme 'Personal Dictionary' 'Privacy & Apps' Labs \
+for section in General Writing Models Theme 'Personal Dictionary' 'Privacy & Apps' Labs \
     'Help & Troubleshooting' Advanced; do
     click_node 'page tab' "$section"
     wait_until "$section to open" page_selected "$section"
+    if [[ $section == Models ]]; then
+        wait_until 'Local model in Models' a11y_node '' 'Download model'
+        wait_until 'Idle unload in Models' a11y_node '' 'Idle unload'
+    elif [[ $section == Advanced ]] && { a11y_node '' 'Download model' || a11y_node '' 'Idle unload'; }; then
+        fail 'Advanced repeats controls from Models.'
+    fi
     shot_window "section-$(printf '%s' "$section" | tr -cs 'A-Za-z' -)"
 done
 click_node 'page tab' General
@@ -573,6 +579,13 @@ wait_until 'opening the search result in General' general_selected
 wait_until 'the Shortcuts heading' a11y_node heading Shortcuts
 click_node 'page tab' Writing
 wtype -M shift -k Tab -m shift
+wait_until 'focus on Search settings for Models' a11y_node '' 'Search settings' 0 focused
+wtype 'idle unload'
+wait_until 'the idle unload result' a11y_node '' 'Idle unload, Models'
+wtype -k Return
+wait_until 'opening the search result in Models' page_selected Models
+click_node 'page tab' Writing
+wtype -M shift -k Tab -m shift
 wait_until 'focus on Search settings again' a11y_node '' 'Search settings' 0 focused
 wtype fixturesearchprobe
 wait_until 'the empty search state' a11y_node '' 'No matching settings.'
@@ -617,9 +630,9 @@ endpoint = "http://127.0.0.1:$(<"$scratch/provider-port")/v1"
 model = "fixture"
 TOML
 if [[ $("$gram" build-info) == local-only ]]; then
-    click_node 'page tab' Advanced
+    click_node 'page tab' Models
     wait_until 'Local model setup' a11y_node '' 'Download model'
-    shot_window advanced
+    shot_window models
     if a11y_node '' 'OpenAI' || a11y_node '' 'Bring your own AI'; then
         fail 'The tester offers a saved external Provider.'
     fi
@@ -628,9 +641,9 @@ else
     click_node 'page tab' Writing
     wait_until 'the Provider warning' a11y_node '' 'Corrections send text to OpenAI. With Quiet hints, gram also sends it each time you pause.'
     if [[ -n $shots ]]; then
-        click_node 'page tab' Advanced
+        click_node 'page tab' Models
         wait_until 'saved service' a11y_node '' 'OpenAI'
-        shot_window advanced
+        shot_window models
         click_node 'page tab' Writing
     fi
 fi

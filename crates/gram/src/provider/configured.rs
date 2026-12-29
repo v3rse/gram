@@ -321,7 +321,7 @@ impl ConfiguredRewriter {
         }
     }
 
-    /// Run a completion against whichever Provider is chosen in Settings → Advanced
+    /// Run a completion against whichever Provider is chosen in Settings → Models
     /// (used by the `Rewrite provider` Correction tier). Sets greedy decoding (`temperature: 0.0`)
     /// on local servers (`Local`, `Ollama`, `llama.cpp`) and omits `temperature` on remote APIs
     /// so models that reject `temperature: 0` (such as OpenAI reasoning models) keep working.

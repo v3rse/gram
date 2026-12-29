@@ -1,8 +1,8 @@
 # Rewrite
 
 The v0.2.0 tester runs [the local model](#local-provider) on your computer.
-Choose **Download model** after Welcome or in Settings → Advanced → Local model. You can also accept a download offer in a text field.
-On macOS, you can also choose **Download model** on the last setup screen or in **Help & Troubleshooting**.
+Choose **Download model** after Welcome or in Settings → Models → Local model. You can also accept a download offer in a text field.
+On macOS, you can also choose **Download model** in **Help & Troubleshooting**.
 [Instant spelling-only Fix](config.md#labs), Practice and Live spelling work without model files.
 The tester contains no external clients, including clients for Ollama, llama.cpp endpoints and OpenCode on this computer.
 It leaves saved keys alone and ignores provider key variables. Update checks and requested downloads still use the network.
@@ -81,7 +81,7 @@ there, under that provider's terms. A live Rewrite through the running OpenCode
 took 3.4 s (`cargo run -p gram --example gram38_live opencode`).
 
 The daemon reads the settings at the start of each Rewrite request. A key
-placed in the TOML file has no effect. Set the key in Settings → Advanced, or
+placed in the TOML file has no effect. Set the key in Settings → Models, or
 with `GRAM_<PROVIDER>_API_KEY` in the daemon's environment. The environment
 variable wins and Settings shows it as read-only. A key entered in Settings is
 stored in the system keyring (Secret Service on Linux; login Keychain generic
@@ -147,7 +147,7 @@ seconds to decide. After that the keys go back to the app, even if the daemon ha
 
 `provider = "local"` is the default. Nothing is downloaded until you agree.
 
-Choose a tier during setup, under **Settings → Advanced → Local model** or on the **Rewrite** page when Rewrite runs locally.
+Choose a tier during setup or under **Settings → Models → Local model**.
 Local Rewrite and Local AI Corrections share the selection. Choosing a tier saves the choice without starting a download.
 
 | Tier | `[rewrite] local_model` | Model | Model download | Tradeoff |
@@ -163,8 +163,8 @@ Settings shows **Ready** for installed tiers and the total size of all models an
 **Delete all models** stops the server and removes all three catalog files and the shared runtime. It keeps your selection.
 If gram cannot start a download or delete the files, Settings shows the error on the page where you tried the action.
 
-**Mac setup.** The optional offer shows the size of the missing files, about 550 MB for Fast with the runtime.
-Choose **Done** or **Skip** to finish without starting a download. Practice works offline.
+**Mac setup.** **Choose your model** shows the size of the missing files, about 550 MB for Fast with the runtime.
+Choose **Skip** to practice offline. The last step confirms your Fix shortcut and assistance choice.
 If you start a download, you can finish setup while it runs. Use **Cancel** to stop it.
 Help shows progress, offers a retry after failure and shows when the model is installed.
 In development builds, setup leaves other selected providers alone.
@@ -173,7 +173,7 @@ In development builds, setup leaves other selected providers alone.
 download size. Click **Download** or **Cancel**.
 If the field supports key capture, press Enter to download or Esc to cancel.
 The card accepts consent after it appears on screen. In a build with all providers,
-you can choose another Provider in Settings → Advanced.
+you can choose another Provider in Settings → Models.
 
 **Download.** `crates/gram/src/provider/local/assets.rs` resolves runtime pins per target triple.
 The download includes the selected model and any missing runtime files. All tiers use the same llama.cpp b12867 runtime from GitHub.
@@ -225,7 +225,7 @@ The next local request starts a server with the new setting.
   gram loads it in the background at startup and when you enable the switch if local Rewrite or Corrections use it.
   Warm-up skips missing files. After a download you approved, gram can load the model with either setting.
 - **Idle.** After 15 minutes without a local request, the server stops and frees its memory. The next
-  local request starts it again (about 3 s). Change the time in Settings → Advanced, or with
+  local request starts it again (about 3 s). Change the time in Settings → Models, or with
   `idle_minutes` under `[rewrite]`; `0` keeps it loaded. The same page shows whether the
   model is on disk and how large it is, and can delete it.
 - **Crash.** If `llama-server` dies, the Rewrite in flight shows "Rewrite provider unavailable".

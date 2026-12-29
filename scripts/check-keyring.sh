@@ -2,7 +2,7 @@
 # Private-session check for #127 / checklist 7.2:
 #   - Locked Secret Service keyring: unlock prompt answered -> key stored in keyring,
 #     no ~/.config/gram/secrets file created.
-#   - Locked Secret Service keyring: unlock prompt cancelled -> Rewrite shows
+#   - Locked Secret Service keyring: unlock prompt cancelled -> Models shows
 #     "Your keyring is locked. Unlock it and try again.", no secrets file created,
 #     and reopening Settings while locked shows the same message.
 #   - No keyring at all: Settings asks before writing ~/.config/gram/secrets.
@@ -345,12 +345,12 @@ start_daemon() {
     gdbus wait --session --timeout=45 org.gram.Gram || fail 'gram daemon did not register org.gram.Gram.'
 }
 
-# The Rewrite Provider and its key are in Settings → Advanced.
-open_rewrite_settings() {
+# The Rewrite Provider and its key are in Settings → Models.
+open_models_settings() {
     "$gram" settings
     wait_until 'Settings window to open' class_are gram 1
     wait_until 'Settings first paint' window_painted
-    click_gram_node 'page tab' Advanced
+    click_gram_node 'page tab' Models
     wait_gram_node 'radio button' OpenAI
 }
 
@@ -376,7 +376,7 @@ pass 'Private gnome-keyring-daemon started with a locked login collection'
 
 # 2. Unlock prompt answered: key lands in keyring, no secrets file created.
 start_daemon
-open_rewrite_settings
+open_models_settings
 click_gram_node 'radio button' OpenAI
 wait_gram_node 'password text' 'API key'
 assert_no_secrets_file
@@ -422,7 +422,7 @@ collection_locked || fail 'Keyring unlocked despite Cancel.'
 ps_hyprctl dispatch "hl.dsp.window.close({ window = \"address:$(class_address gram)\" })" >/dev/null
 wait_until 'Settings window to close' class_are gram 0
 
-open_rewrite_settings
+open_models_settings
 wait_gram_node label 'Your keyring is locked. Unlock it and try again.'
 assert_no_secrets_file
 pass 'Unlock prompt cancelled: locked message shown, no secrets file, and reopening Settings shows the same message'
@@ -443,7 +443,7 @@ rm -rf "$XDG_DATA_HOME/keyrings"
 assert_no_secrets_file
 
 start_daemon
-open_rewrite_settings
+open_models_settings
 read -r _ _ _ _ checked < <(a11y_node_for "$gram_pid" window 0 'radio button' OpenAI 0)
 ((checked == 1)) || click_gram_node 'radio button' OpenAI
 wait_gram_node label 'No system keyring is available. The key is in a file only you can read.'

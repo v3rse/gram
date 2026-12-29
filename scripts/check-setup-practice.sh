@@ -516,6 +516,9 @@ for target in ("Back", "Skip", "Continue"):
 subprocess.run(["wtype", "-k", "Return"], check=True)
 wait("final shortcut after saving assistance", lambda: find("You’re all set", "heading"))
 wait("Fix shortcut label", lambda: find("Super+."))
+wait("saved assistance mode", lambda: find("Assistance: Quiet hints"))
+assert find("Local AI (optional)") is None
+assert find("Download model", "button") is None
 wait("Done focus", lambda: (n := focused_node()) and n.get_name() == "Done")
 assert tomllib.loads(config.read_text())["always_on"]["enabled"] is True
 saved = config.read_bytes()

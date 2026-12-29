@@ -509,7 +509,7 @@ impl<'a> DownloadPrompt<'a> {
                 if cfg!(feature = "local-only") {
                     ""
                 } else {
-                    " Or choose another Provider in Settings → Advanced."
+                    " Or choose another Provider in Settings → Models."
                 },
             )
         };

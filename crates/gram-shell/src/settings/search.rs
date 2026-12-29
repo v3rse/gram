@@ -27,10 +27,10 @@ impl ResultRow {
 }
 
 fn matches(model: &Model) -> impl Iterator<Item = ResultRow> + '_ {
-    let query = model.search_input.text.to_lowercase();
-    Page::ALL.into_iter().flat_map(move |page| {
+    let query = model.search_input.text.trim().to_lowercase();
+    let matches = Page::ALL.into_iter().flat_map(|page| {
         let section = page.section();
-        let query = query.clone();
+        let query = &query;
         section.entries.iter().filter_map(move |entry| {
             let metadata = entry.search.as_ref()?;
             let fields = [
@@ -40,7 +40,7 @@ fn matches(model: &Model) -> impl Iterator<Item = ResultRow> + '_ {
                 section.title,
             ];
             let searchable = fields.join(" ").to_lowercase();
-            (!query.trim().is_empty()
+            (!query.is_empty()
                 && query
                     .split_whitespace()
                     .all(|word| searchable.contains(word))
@@ -51,7 +51,12 @@ fn matches(model: &Model) -> impl Iterator<Item = ResultRow> + '_ {
                 description: metadata.description,
             })
         })
-    })
+    });
+    // Enter opens the first result. Put title matches first and preserve
+    // sidebar order within each group.
+    let (titles, related): (Vec<_>, Vec<_>) =
+        matches.partition(|row| row.entry.title.to_lowercase().contains(&query));
+    titles.into_iter().chain(related)
 }
 
 pub(super) fn active(model: &Model) -> bool {

@@ -790,7 +790,7 @@ fn config_updates(
     (initial, changes)
 }
 
-/// Fill the Rewrite page for the config in force. The key variables come from the environment.
+/// Fill the Models page for the config in force. The key variables come from the environment.
 async fn refresh_rewrite(
     view: &Mutex<SettingsInfo>,
     platform: &Arc<Platform>,

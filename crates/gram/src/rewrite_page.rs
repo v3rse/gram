@@ -140,7 +140,7 @@ pub fn update_download(view: &mut RewriteView, rewriter: &ConfiguredRewriter) {
     view.offer = assets.offer();
 }
 
-/// What the Rewrite page shows. `env_set` reports whether that variable is set to a
+/// What the Models page shows. `env_set` reports whether that variable is set to a
 /// non-empty value. It does not receive the value, and the view never contains a key.
 /// A key store that cannot be read says so on the page; the Provider is still named.
 pub async fn view<P: PlatformAdapter + Clone>(
@@ -234,7 +234,7 @@ pub fn put_in_force(info: &mut SettingsInfo, shared: &SharedConfig, next: Valida
     shared.set(next);
 }
 
-/// Fill the Rewrite page from the config in force and the key store, and publish it.
+/// Fill the Models page from the config in force and the key store, and publish it.
 /// The page never receives a key.
 pub async fn refresh<P: PlatformAdapter + Clone>(
     view: &Mutex<SettingsInfo>,

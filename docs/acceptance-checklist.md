@@ -153,7 +153,7 @@ Logs go to `target/acceptance-logs/<check>.log`. The placement check uses two vi
 
 ### 0.4 Turn on Always-on
 
-Run `gram settings`. Under **Advanced**, confirm that the selected Local AI model is **Ready**. Open **Writing** and choose **Quiet hints**. Keep the pause at **Normal** (700 ms). This writes `enabled = true` under `[always_on]` in `~/.config/gram/config.toml`, and gram applies it at once.
+Run `gram settings`. Under **Models**, confirm that the selected Local AI model is **Ready**. Open **Writing** and choose **Quiet hints**. Keep the pause at **Normal** (700 ms). This writes `enabled = true` under `[always_on]` in `~/.config/gram/config.toml`, and gram applies it at once.
 
 ### 0.5 Tray icon (#4, #80, #100)
 
@@ -498,8 +498,8 @@ Run `gram build-info` to identify the build.
 If the command prints `local-only`, run this check in the tester. [Configuration guide](config.md)
 
 1. Note whether `~/.config/gram/secrets` exists. If it exists, record its checksum with `sha256sum`.
-2. Open **Settings → Advanced**. Under **Correction engine**, check that only **Local AI** is available. Under **Local model**, check for Fast, Balanced and Accurate.
-3. Make sure that **Advanced** has no controls for external providers or API keys.
+2. Open **Settings → Models**. Check for Fast, Balanced and Accurate under **Local model**. Check for **Idle unload**.
+3. Make sure that **Models** has no external provider or API key controls. **Advanced** must show only the settings file.
 4. In **General**, change **Sounds**. Make sure that the change saves without a keyring prompt. Restore your original choice.
 5. Make sure that an existing `secrets` file has the same checksum. If it was absent, it must still be absent.
 
@@ -512,12 +512,12 @@ If the command prints `local-only`, run this check in the tester. [Configuration
 If `gram build-info` prints `development`, use a throwaway Linux account with a test keyring and a fresh gram configuration. Secret Service is the Linux interface that gram uses to store API keys in the system keyring.
 
 1. Lock your keyring with your keyring tool (for example Seahorse: right-click **Login** → **Lock**).
-2. Run `gram settings`. On **Advanced**, note the current Rewrite provider so you can put it back. Choose **OpenAI**. Type the fake key `gram-test-not-a-key` and press **Save key**.
+2. Run `gram settings`. On **Models**, note the current Rewrite provider so you can put it back. Choose **OpenAI**. Type the fake key `gram-test-not-a-key` and press **Save key**.
 3. Pass: your keyring asks you to unlock it. Unlock it. The page shows no error and says `stored in your system keyring`. That line can show before you save, too; step 7 is the proof that the key is in the keyring.
 4. Run `ls ~/.config/gram/`. Pass: there is **no** `secrets` file.
 5. Lock the keyring again. Type the fake key again and press **Save key**. When the keyring asks to unlock, cancel it.
 6. Pass: the page says `Your keyring is locked. Unlock it and try again.`, and `ls ~/.config/gram/` still shows no `secrets` file.
-7. Close Settings and run `gram settings` again with the keyring still locked. Pass: **Advanced** shows the same locked message.
+7. Close Settings and run `gram settings` again with the keyring still locked. Pass: **Models** shows the same locked message.
 8. Unlock the test keyring. Restore the original provider. Delete the dummy gram key in the keyring tool.
 
 If no keyring is available at all, Settings asks before it saves to a file (`No system keyring is available. Save this key in a file only you can read?`). That is the only time a `secrets` file is correct.

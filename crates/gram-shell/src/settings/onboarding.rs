@@ -306,8 +306,7 @@ fn shortcut_sheet(model: &Model, p: Palette, reduced_motion: bool) -> El {
             text(format!("Assistance: {assistance}"))
                 .font(DESCRIPTION)
                 .color(p.muted),
-        )
-        .children(super::rewrite::setup_offer(model, p));
+        );
     frame(
         model,
         p,
@@ -439,7 +438,7 @@ fn model_sheet(model: &Model, p: Palette, reduced_motion: bool) -> El {
         );
     }
     if !cfg!(feature = "local-only") {
-        body = body.child(text("To use your own AI, skip this download and choose a provider in Settings → Advanced.")
+        body = body.child(text("To use your own AI, skip this download and choose a provider in Settings → Models.")
             .font(DESCRIPTION).color(p.muted).wrap());
     }
     frame(

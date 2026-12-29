@@ -1,4 +1,4 @@
-//! The Rewrite Provider, its key, and the local model's files. Settings → Advanced shows them.
+//! The Rewrite Provider, its key, and the local model's files. Settings → Models shows them.
 
 use super::onboarding::press_on_enter;
 use gram_core::LocalModelTier;
@@ -55,7 +55,7 @@ pub(super) fn providers(model: &Model, p: Palette, title: &str) -> El {
         .child(choices)
 }
 
-/// The same optional download on the last Mac setup sheet and in Help.
+/// Download status and actions in Help on macOS.
 pub(super) fn setup_offer(model: &Model, p: Palette) -> Option<El> {
     let view = &model.info.rewrite;
     if !model.guided_accessibility_setup || view.provider != super::RewriteChoice::Local {
@@ -70,7 +70,7 @@ pub(super) fn setup_offer(model: &Model, p: Palette) -> Option<El> {
         .radius(8.0)
         .fill(p.input_bg)
         .border(1.0, p.border)
-        .child(text("Local AI (optional)").font(ITEM_TITLE).color(p.text));
+        .child(text("Local AI").font(ITEM_TITLE).color(p.text));
     let (description, action) = if view.model_installed {
         (
             "Installed. Local AI runs on this computer.".to_owned(),
