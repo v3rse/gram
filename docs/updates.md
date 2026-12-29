@@ -220,7 +220,7 @@ gram was updated. Press <Fix shortcut> to finish
 
 A missing add-on does not show that notice. Setup reports a missing add-on on its own.
 
-The first install script checks the signature only when a public key is configured (`GRAM_UPDATE_PUBLIC_KEY`, or the key embedded in a signed release's `install.sh`). With a key, it downloads the manifest and the signature first, verifies them, takes the version and the SHA-256 from the manifest, and only then reads the bundle. It refuses to install an older version over a newer one. A copy of the script with no key still checks the SHA-256, which is the GRAM-44 install.
+The first install script checks the signature only when a public key is configured (`GRAM_UPDATE_PUBLIC_KEY`, or the key embedded in a signed release's `install.sh`). With a key, it downloads the manifest and the signature first, verifies them, takes the version and the SHA-256 from the manifest, and only then reads the bundle. It refuses to install an older version over a newer one. Without a key, the script still checks the SHA-256.
 
 Every download in the script is HTTPS only, including redirects, and has a size and time limit. The script works in one private directory and unpacks the file it hashed. It takes the same lock as the updater. The release build stamps `install.sh` with its own version, so the default URL is the bundle of the release that shipped it. A copy that no release stamped needs `GRAM_URL`.
 

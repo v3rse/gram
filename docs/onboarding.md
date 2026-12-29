@@ -236,7 +236,7 @@ To test launch and permission after a rebuild, use a disposable Mac account.
 1. Run `scripts/mac-dev.sh`.
 2. Inspect the signature: `codesign -dvv target/macos-dev/gram.app` (confirm `Identifier=io.github.v3rse.gram` and `Authority=gram Dev` or your `Apple Development:` certificate).
 3. Run `target/macos-dev/gram.app/Contents/MacOS/gram version` and `open -W -n target/macos-dev/gram.app --args version`.
-4. Open `target/macos-dev/gram.app` in Finder. In **Help & Troubleshooting**, [grant access](#macos-setup-and-reset-checks) to that copy of gram.
+4. Open `target/macos-dev/gram.app` in Finder. In **Help & Troubleshooting**, [grant access](README.md#first-fix-on-macos) to that copy of gram.
 5. Rebuild after a code change with `scripts/mac-dev.sh`. Make sure that `codesign -dvv target/macos-dev/gram.app` shows the same `Authority=` and `Identifier=`. Check that gram keeps the same permissions in **Privacy & Security**.
 
 ### Private tester disk image on Apple Silicon
