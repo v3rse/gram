@@ -8,9 +8,8 @@ use gram::{
     provider::ConfiguredRewriter,
 };
 use gram_core::{
-    CORRECTION_INSTRUCTIONS, CorrectionEngine, CorrectionError, CorrectionRequest,
-    CorrectionStream, Corrector, Dictionary, PartStream, Passage, RewriteError, RewriteStream,
-    logline::Flow, platform::PlatformError,
+    CorrectionEngine, CorrectionError, CorrectionRequest, CorrectionStream, Corrector, Dictionary,
+    PartStream, Passage, RewriteError, RewriteStream, logline::Flow, platform::PlatformError,
 };
 
 use super::sentence_cache::{Scope, SentenceCache};
@@ -155,7 +154,7 @@ impl RoutedCorrector {
             let answers = self.cache.run(Scope {
                 engine: config.core.correction_engine,
                 model: self.rewriter.local_model(),
-                prompt: CORRECTION_INSTRUCTIONS,
+                prompt: config.core.correction_instructions(),
                 dictionary: dictionary.clone(),
             });
             let mut passage = Passage::new(text, dictionary.clone());
@@ -222,7 +221,7 @@ impl RoutedCorrector {
             config.rewrite.clone(),
             flow,
             input,
-            CORRECTION_INSTRUCTIONS.into(),
+            config.core.correction_instructions().into(),
         );
         // Always-on runs unasked, so it may only send where Settings and the tray say.
         if flow == Flow::AlwaysOn {
@@ -547,6 +546,7 @@ mod by_sentence {
     #[derive(Clone)]
     struct Model {
         sent: Arc<Mutex<Vec<String>>>,
+        prompts: Arc<Mutex<Vec<String>>>,
         answer: fn(&str) -> Option<String>,
     }
 
@@ -554,6 +554,7 @@ mod by_sentence {
         fn new(answer: fn(&str) -> Option<String>) -> Self {
             Self {
                 sent: Arc::default(),
+                prompts: Arc::default(),
                 answer,
             }
         }
@@ -580,6 +581,8 @@ mod by_sentence {
                 }
             };
             let input = body["messages"][1]["content"].as_str().unwrap().to_owned();
+            let prompt = body["messages"][0]["content"].as_str().unwrap();
+            self.prompts.lock().unwrap().push(prompt.to_owned());
             let answer = (self.answer)(&input);
             self.sent.lock().unwrap().push(input);
             let Some(answer) = answer else {
@@ -706,6 +709,45 @@ mod by_sentence {
                 out.replace_range(edit.range, &edit.replacement);
             }
             out
+        }
+    }
+
+    #[tokio::test]
+    async fn homophone_prompt_scopes_even_a_late_local_cache_entry() {
+        let rig = rig(fix);
+        let text = "I know where they live.";
+        // A Fix prepared before reload can start after the settings change clears the cache.
+        let old = rig.routed.prepare(text.into(), Flow::Fix);
+        let mut next = rig.config.get();
+        next.core.catch_homophones = true;
+        rig.config.set(next.clone());
+        assert_eq!(old.parts.collect::<Vec<_>>().await, [Ok(vec![])]);
+        assert_eq!(rig.fixed(text).await, text);
+        assert_eq!(rig.fixed(text).await, text);
+        next.core.catch_homophones = false;
+        rig.config.set(next);
+        assert_eq!(rig.fixed(text).await, text);
+        let prompts = rig.model.prompts.lock().unwrap();
+        assert_eq!(
+            prompts.len(),
+            3,
+            "only the repeated check should hit the cache"
+        );
+        assert_eq!(
+            prompts[0],
+            "Correct spelling, grammar, and punctuation in the user's text. Make only necessary changes. \
+             Keep names, numbers, links, code and Markdown unchanged. Output only the full corrected text, \
+             with no introduction or explanation."
+        );
+        assert_eq!(prompts[2], prompts[0]);
+        for pair in [
+            "their/they're",
+            "were/where",
+            "your/you're",
+            "its/it's",
+            "to/too",
+        ] {
+            assert!(prompts[1].contains(pair), "{pair}");
         }
     }
 
@@ -963,6 +1005,14 @@ mod by_sentence {
             assert_eq!(parts[0].as_ref().unwrap().len(), 3);
             assert_eq!(model.take(), [TEXT]);
         }
+        let mut next = rig.config.get();
+        next.core.catch_homophones = true;
+        rig.config.set(next);
+        assert_eq!(rig.check(TEXT).await.len(), 1);
+        assert_eq!(model.take(), [TEXT]);
+        let prompts = model.prompts.lock().unwrap();
+        assert_eq!(prompts[0], gram_core::CORRECTION_INSTRUCTIONS);
+        assert!(prompts[2].contains("were/where"));
         assert!(rig.model.take().is_empty());
         accepting.abort();
     }

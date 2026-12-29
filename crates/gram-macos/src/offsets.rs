@@ -219,6 +219,21 @@ impl WebOffsets {
         units - self.gaps.partition_point(|&(gap, _)| gap < byte) as isize
     }
 
+    /// AXSelectedText can use the shorter AXStringForRange representation.
+    /// Omit only the exact breaks already proven by the full-field probe.
+    pub(crate) fn matches_range_text(&self, start: usize, expected: &str, selected: &str) -> bool {
+        let first = self.gaps.partition_point(|&(gap, _)| gap < start);
+        let mut gaps = self.gaps[first..].iter().peekable();
+        expected
+            .char_indices()
+            .filter_map(|(byte, ch)| {
+                gaps.next_if(|&&(gap, _)| gap == start + byte)
+                    .is_none()
+                    .then_some(ch)
+            })
+            .eq(selected.chars())
+    }
+
     /// The two sides of an omitted break have the same raw caret.
     pub(crate) fn ambiguous_caret(&self, byte: usize) -> bool {
         self.gaps

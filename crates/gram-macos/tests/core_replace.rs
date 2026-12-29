@@ -22,7 +22,7 @@ use gram_core::{
     testing::{FakeClock, FakeCorrector},
 };
 use gram_macos::{
-    adapter::{AttrResult, AxBackend, MacAdapter, RunningApp, Utf16Range},
+    adapter::{AttrResult, AxBackend, EditorKey, MacAdapter, RunningApp, Utf16Range},
     hotkey_policy, offsets,
 };
 
@@ -250,6 +250,26 @@ impl AxBackend for HarnessBackend {
         AttrResult::Value(node.value[bytes].into())
     }
 
+    fn string_for_range(&self, element: &u64, range: Utf16Range) -> AttrResult<String> {
+        let state = self.state();
+        let value = &state.nodes[element].value;
+        let bytes = offsets::cf_range_to_bytes(value, range.location, range.length).unwrap();
+        AttrResult::Value(value[bytes].into())
+    }
+
+    fn post_editor_key(&self, _: i32, element: &u64, key: EditorKey<'_>) -> PlatformResult<()> {
+        let text = match key {
+            EditorKey::Text(units) => String::from_utf16(units).unwrap(),
+            EditorKey::ShiftReturn => "\n".to_owned(),
+            EditorKey::Backspace => String::new(),
+        };
+        assert_eq!(
+            self.set_selected_text(element, &text),
+            AttrResult::Value(())
+        );
+        Ok(())
+    }
+
     fn set_selected_text_range(&self, element: &u64, range: Utf16Range) -> AttrResult<()> {
         let mut s = self.state();
         let idx = s.set_range_calls;
@@ -463,24 +483,49 @@ fn word(text: &str, needle: &str) -> Range<usize> {
 
 #[test]
 fn core_rewrite_button_replaces_the_mac_selection_and_arms_only_post_edit_undo() {
-    struct Shorten;
+    let backend = HarnessBackend::new("AXTextArea", "😀 truly really long!", Some((9, 11)));
+    check_rewrite_undo(backend, "really long", "😀 truly short!", false);
+}
+
+#[test]
+fn core_web_rewrite_captures_one_undo_for_the_entire_passage_and_refuses_changed_text() {
+    let original = "Paragraph 1\n\nParagraph 2";
+    for changed in [false, true] {
+        let backend =
+            HarnessBackend::new("AXTextArea", original, Some((0, original.len() as isize)));
+        {
+            let mut state = backend.state();
+            state.frontmost.bundle_id = Some("com.tinyspeck.slackmacgap".into());
+            state.nodes.get_mut(&2).unwrap().role = "AXWebArea";
+            state.nodes.get_mut(&3).unwrap().selected_text_settable = false;
+        }
+        check_rewrite_undo(backend, original, "short", changed);
+    }
+}
+
+fn check_rewrite_undo(
+    backend: HarnessBackend,
+    passage: &'static str,
+    expected: &str,
+    changed: bool,
+) {
+    struct Shorten(&'static str);
     impl Rewriter for Shorten {
         fn rewrite(&self, passage: String, _: Tone) -> RewriteStream<'_> {
-            assert_eq!(passage, "really long");
+            assert_eq!(passage, self.0);
             stream::iter([Ok("short".into())]).boxed()
         }
     }
 
-    let original = "😀 truly really long!";
-    let backend = HarnessBackend::new("AXTextArea", original, Some((9, 11)));
+    let original = backend.text();
     // Simulate unavailable card capture and a working Undo after the write.
     backend.state().undo_only = true;
     let harness = CoreHarness {
         adapter: MacAdapter::new(backend.clone()),
         backend: backend.clone(),
     };
-    let mut core =
-        Core::new(harness, FakeCorrector::new([]), FakeClock::default()).with_rewriter(Shorten);
+    let mut core = Core::new(harness, FakeCorrector::new([]), FakeClock::default())
+        .with_rewriter(Shorten(passage));
     let (commands, inbox) = mpsc::unbounded();
     let last = Mutex::new(SurfaceState::Idle);
     let mut run = pin!(core.run(inbox, |state| *last.lock().unwrap() = state));
@@ -513,16 +558,32 @@ fn core_rewrite_button_replaces_the_mac_selection_and_arms_only_post_edit_undo()
         })
         .unwrap();
     assert!(run.as_mut().now_or_never().is_none());
-    assert_eq!(backend.text(), "😀 truly short!");
+    assert_eq!(backend.text(), expected);
     assert_eq!(backend.state().focused, Some(3));
     assert_eq!(
         last.lock().unwrap().capsule_label().as_deref(),
         Some("Rewritten · Cmd+Z undo")
     );
 
+    assert_eq!(backend.state().keys, [CaughtKey::Undo]);
+    if changed {
+        backend.state().nodes.get_mut(&3).unwrap().value.push('!');
+    }
     backend.send_key(CaughtKey::Undo);
     assert!(run.as_mut().now_or_never().is_none());
-    assert_eq!(backend.text(), original);
+    assert!(backend.state().key_tx.as_ref().unwrap().is_closed());
+    if changed {
+        assert_eq!(backend.text(), format!("{expected}!"));
+        assert!(matches!(
+            *last.lock().unwrap(),
+            SurfaceState::Notice {
+                notice: Notice::UndoSkipped,
+                ..
+            }
+        ));
+    } else {
+        assert_eq!(backend.text(), original);
+    }
 }
 
 #[test]

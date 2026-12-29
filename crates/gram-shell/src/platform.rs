@@ -370,6 +370,13 @@ pub(crate) fn surface_capsule_label_for(state: &SurfaceState, is_macos: bool) ->
     }
     let label = surface_label_for(state, true)?;
     Some(match state {
+        SurfaceState::Peek { hotkey, escape, .. } => {
+            let dismiss = if *escape { "Esc" } else { "type to dismiss" };
+            format!(
+                "{label} · {} apply · {dismiss}",
+                format_key_hint_for(hotkey, true)
+            )
+        }
         SurfaceState::Error {
             hotkey: Some(hotkey),
             ..

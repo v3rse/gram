@@ -116,8 +116,10 @@ If gram cannot capture keys, the editor receives them and the controls still wor
 gram checks that the original field, text and selection still match before it
 applies the Rewrite. For four seconds after a replacement, Ctrl+Z on Linux or
 Cmd+Z on macOS restores the original if the capsule shows the undo key.
-In Chromium editors with separate paragraph blocks, accept a Rewrite within one
-paragraph at a time. gram refuses a replacement that would overwrite a block break or insert a newline.
+On macOS, Rewrite can join or split paragraphs in [multiline web editors](macos-writes.md#web-editor-selections).
+If the editor changes a break or refuses the write, gram stops. Check the draft before sending it.
+On Linux, accept a Rewrite one paragraph at a time in Chromium editors with separate paragraph blocks.
+gram refuses a replacement that would overwrite a block break or insert a newline there.
 
 The first Rewrite ever uses Concise. Later ones start with the Tone you used
 last. gram stores it for all apps in `$XDG_STATE_HOME/gram/last-tone` (or
@@ -234,6 +236,13 @@ and 6 s. The same run on 6 CPU threads missed the first-text budget (p95 about 2
 file's header for the data folder).
 
 ## Correction requests
+
+By default, gram asks for only necessary spelling, grammar and punctuation fixes.
+[Catch homophones](config.md#labs) asks the model to change commonly confused words only when the context makes the mistake clear.
+The examples are `their/they're`, `were/where`, `your/you're`, `its/it's` and `to/too`.
+Local AI and the configured provider use the same instructions for Corrections.
+The experiment adds no extra request. The same small-edit and Protected text checks apply.
+Rewrite, Practice and Live spelling stay unchanged.
 
 The Local LLM and Rewrite provider tiers cap output. The base cap is
 `64 + ceil((input UTF-8 bytes + ASCII digits) / 2)` tokens. This allows roughly

@@ -26,7 +26,7 @@ pub const ORB_RESERVE: f64 = ORB_SIZE / 2.0 + ORB_HALO;
 /// What the capsule says when a field gave gram only part of its text.
 const PARTIAL_CHECK: &str = "Only part of this field was checked";
 
-/// Names one showing of a Review or Rewrite card. The shell reports it back once that card
+/// Names one showing of a preview or Review card. The shell reports it back once that card
 /// is on screen. The core uses that report to gate keys and button actions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SurfaceFrame(u64);
@@ -52,6 +52,16 @@ pub enum SurfaceState {
     Idle,
     Busy {
         placement: Option<SurfacePlacement>,
+    },
+    /// All changes must fit. Only a second Fix can apply the drawn batch.
+    Peek {
+        frame: SurfaceFrame,
+        changes: Vec<AppliedCorrection>,
+        placement: SurfacePlacement,
+        card: ChangeCard,
+        hotkey: String,
+        escape: bool,
+        partial: bool,
     },
     /// The green capsule and its change list. `card` is `None` when the field
     /// is not placed or no room is left for the list.
@@ -119,6 +129,12 @@ impl SurfaceState {
     pub fn label(&self) -> Option<Cow<'_, str>> {
         Some(match self {
             Self::Idle | Self::Busy { .. } => return None,
+            Self::Peek {
+                changes, partial, ..
+            } => {
+                let suffix = if *partial { " · Partial check" } else { "" };
+                format!("{} to fix{suffix}", changes.len()).into()
+            }
             Self::Applied {
                 changes,
                 partial,
@@ -160,6 +176,7 @@ impl SurfaceState {
                 Notice::ModelReady(trigger) => {
                     format!("Model ready. Run {} again.", trigger.name()).into()
                 }
+                Notice::NoPeekCard => "No room for preview. Try Review.".into(),
                 Notice::NoReviewCard => "No room for the Review card".into(),
                 Notice::ReviewKept { skipped, partial } => {
                     if *partial {
@@ -198,6 +215,10 @@ impl SurfaceState {
     pub fn capsule_label(&self) -> Option<Cow<'_, str>> {
         let label = self.label()?;
         Some(match self {
+            Self::Peek { hotkey, escape, .. } => {
+                let dismiss = if *escape { "Esc" } else { "type to dismiss" };
+                format!("{label} · {hotkey} apply · {dismiss}").into()
+            }
             Self::Error {
                 hotkey: Some(hotkey),
                 ..
@@ -240,6 +261,7 @@ pub enum Notice {
     NothingToFix,
     DownloadModel,
     ModelReady(crate::Trigger),
+    NoPeekCard,
     /// The field has no room for the Review card, so Review does not start.
     NoReviewCard,
     /// Review ended with every Correction skipped.
@@ -319,6 +341,13 @@ pub struct ChangeCard {
     /// How many changes the card lists, from the first. The rest read "+N more".
     pub rows: usize,
     pub more: usize,
+}
+
+impl ChangeCard {
+    /// Each half of a change row shares the space left after padding and the arrow.
+    pub fn column_width(width: f64) -> f64 {
+        (width - 2.0 * CARD_PADDING - 20.0) / 2.0
+    }
 }
 
 impl CardSlot {

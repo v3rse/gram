@@ -19,7 +19,7 @@ element and expected text.
 | Strategy | When used | Accessibility calls |
 | --- | --- | --- |
 | Accessibility range replace | Outside the web editor keyboard path, when both `AXSelectedTextRange` and `AXSelectedText` are settable | Per edit, in ascending offset order: `AXUIElementSetAttributeValue(AXSelectedTextRange)` with a UTF-16 `CFRange`, then `AXUIElementSetAttributeValue(AXSelectedText)` with the replacement string |
-| Web editor keyboard write | A focused editable field has a same-process `AXWebArea` ancestor and accepts `AXSelectedTextRange` | `CGEventKeyboardSetUnicodeString` and `CGEventPostToPid` with cleared modifiers. A deletion sends Backspace over the verified selection. |
+| Web editor keyboard write | A focused editable field has a same-process `AXWebArea` ancestor and accepts `AXSelectedTextRange` | `CGEventPostToPid` sends Unicode text or Backspace with cleared modifiers. Line breaks use Shift+Return in multiline fields. |
 | Whole-value fallback | Outside the web editor keyboard path, when the range write is unavailable before any text changed | One `AXUIElementSetAttributeValue(AXValue)` with the full updated text |
 
 Range replace edits one Correction at a time in ascending offset order so formatting,
@@ -56,12 +56,37 @@ back into selection coordinates. A web editor can change which paragraph
 breaks count as positions when it rebuilds a paragraph. In a multiline field,
 Gram reads `AXStringForRange` after each key and before the next edit.
 The new map must place the caret at the end of the text Gram just typed.
-Gram also uses the map to restore the selection. It checks the actual
-selected text before typing. The keyboard path refuses edits across line breaks,
-new line breaks, tabs and other control characters.
+Gram maps both ends of a selection and requires the range to map back to
+the same span. A nonempty span must occupy at least one selection position.
+Gram also uses the latest map to restore the selection, even after the
+last break disappears.
+
+### Multiline Rewrite and Undo
+
+When the separators and blank lines match, gram edits the changed text
+inside each paragraph. Otherwise, the first key replaces the verified
+span, including any breaks in it. The remaining keys insert text at the
+confirmed caret. Gram never sets the entire web field through `AXValue`.
+
+Gram sends each new break as Shift+Return. It checks the Shift flag on
+both key-down and key-up before posting either event. Plain Return can
+send a chat message. Gram never posts it or embeds a break in a Unicode
+text event. CRLF counts as one key. LF, CR, NEL, line separator and
+paragraph separator each take one key. The editor must report the exact
+requested separator. Gram rejects tabs and other control characters in
+both directions before the first edit.
+
+A Rewrite counts as one edit. Only a complete, confirmed passage can
+arm gram's Cmd+Z. Undo uses the same rules to restore the original
+paragraphs. A refused key or an unexpected change stops the write. Some
+text can already have changed. Gram sends no retry or automatic rollback.
+See [ADR 0013](adr/0013-macos-web-paragraphs.md).
+
+### Text keys and confirmation
 
 Gram leaves an unchanged suffix and then a shared prefix in place when
-both sides of the replacement still contain text. LLM Corrections keep
+both sides of the replacement still contain text. It keeps the wider
+span if trimming it exposes a break at either edge. LLM Corrections keep
 [the original quote style](rewrite.md#what-llm-corrections-leave-as-written).
 To change `i’ve` to `I’ve`, Gram selects only the first letter. To change `workin` to
 `working`, Gram selects the word and sends `working` in one key-down
@@ -98,7 +123,8 @@ Every write path runs the same fail-closed checks:
    `AXSelectedTextRange` and before writing text or sending a key, gram re-verifies focus and
    secure-input state, confirms `AXValue` is still unchanged, and confirms
    `AXSelectedTextRange` matches the requested UTF-16 `CFRange`. Gram also requires
-   `AXSelectedText` to match the original slice exactly. If a control omits this
+   `AXSelectedText` to match the original slice exactly. A web selection can omit
+   only the breaks that the full `AXStringForRange` map omits. If a control omits this
    attribute at a caret, Gram checks the empty range with `AXStringForRange`.
    A mismatch or failed read stops the edit without a whole-field retry.
 5. **Post-write confirmation:** After each write, gram re-verifies focus and secure-input
@@ -107,7 +133,7 @@ Every write path runs the same fail-closed checks:
 6. **UTF-16 offsets & line breaks:** All `CFRange` offsets are converted through
    `crates/gram-macos/src/offsets.rs`, rejecting negative values, overflows, out-of-bounds
    offsets, and split UTF-16 surrogate pairs. Native multiline fields allow line breaks.
-   Single-line fields and the keyboard path refuse them. gram preserves embedded-object
+   Only multiline web fields (`AXTextArea`) can use Shift+Return. gram preserves embedded-object
    placeholders (`U+FFFC`) outside edits and refuses any edit that touches one.
 7. **No clipboard:** The macOS clipboard (`NSPasteboard`) is never touched.
 
@@ -143,10 +169,12 @@ read-back shows a mismatch, gram stops and reports an unconfirmed result.
   changed-text refusal, Undo, Review, `U+FFFC`, and secure-field refusal).
   The web editor cases cover paragraph offsets, mismatched selections,
   mixed case, smart quotes, changes to paragraph offsets during Fix,
-  temporary and permanent signature break loss, deletions, line-break refusal, Firefox Undo,
-  exact Undo in an unlisted Electron app, staggered text and selection updates, UTF-16 chunk boundaries and
+  temporary and permanent signature break loss, deletions, matching and changed
+  paragraphs, refused breaks, single-use Rewrite Undo, Firefox Undo,
+  exact Undo in an unlisted Electron app, staggered text and selection updates,
+  UTF-16 chunk boundaries and
   focus or text changes between keys. On macOS, a separate test reads the
-  Unicode text and flags from local Core Graphics events without posting them.
+  Unicode text, Return key code and flags from local Core Graphics events without posting them.
 - **Live macOS AppKit check (requires a real Mac with Accessibility granted):**
   `cargo test -p gram-macos --test macos_ax -- --nocapture` exercises `MacPlatform::replace`
   and Undo against the native AppKit `examples/ax_fixture.rs` (`NSTextField`, `NSTextView`,
