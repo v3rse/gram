@@ -180,7 +180,7 @@ impl SurfaceState {
                 Notice::UndoPartlyApplied => "Undo partly applied.".into(),
                 Notice::UndoUnverified => "Undo could not be verified.".into(),
                 Notice::NothingToFix => "Nothing to fix".into(),
-                Notice::DownloadModel => "Download a model in Settings → Advanced".into(),
+                Notice::DownloadModel => "Download a model in Settings → Models".into(),
                 Notice::ModelReady(trigger) => {
                     format!("Model ready. Run {} again.", trigger.name()).into()
                 }

@@ -213,7 +213,7 @@ impl<P: PlatformAdapter> ApiKeys<P> {
         Ok(key)
     }
 
-    /// What the Rewrite page can show. `from_env` means the environment variable is set
+    /// What the Models page can show. `from_env` means the environment variable is set
     /// to a non-empty value. The value itself is not passed in, so it cannot leak here.
     pub async fn report(
         &self,

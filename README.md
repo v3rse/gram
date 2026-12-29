@@ -2,7 +2,7 @@
 
 **gram** is a free, Apache-2.0 desktop writing assistant that fixes and rewrites text in the focused field.
 
-Local AI is the default for Fix, Review, Quiet hints and Rewrite. In setup, choose [Fast, Balanced or Accurate](docs/rewrite.md#local-provider), then select **Download model**. You can skip the download and try spelling offline. The next action that needs Local AI offers the selected model. The [tester build](docs/onboarding.md#tester-builds) keeps your saved connections and keys for a later build with all providers.
+Local AI is the default for Fix, Review, Quiet hints and Rewrite. In setup, choose [Fast, Balanced or Accurate](docs/rewrite.md#local-provider), then select **Download model**. You can skip the download and try spelling offline. The next action that needs Local AI offers the selected model. Use **Settings → Models** to change the tier, manage downloads or set the idle timeout. The [tester build](docs/onboarding.md#tester-builds) keeps your saved connections and keys for a later build with all providers.
 
 > **Status:** Linux / Wayland MVP (`v0.1.0`, targeting Omarchy / Hyprland). The Linux tester release is tracked in the [MVP milestone](https://github.com/v3rse/gram/milestone/1), macOS support in the [macOS milestone](https://github.com/v3rse/gram/milestone/3), and broader Wayland desktop support in the [v1.0 milestone](https://github.com/v3rse/gram/milestone/2).
 
@@ -115,7 +115,7 @@ To use Fix in other apps, choose **Open Accessibility Settings** in **Set up gra
 
 [Apple's guide](https://support.apple.com/en-us/149699) calls these options **At Any Time** and **Bypass System Protections**. Return to gram. If access stays off, quit and reopen gram.
 
-After the assistance choice, setup offers the [local model](docs/rewrite.md#local-provider) again. **Download model** starts the optional download (about 550 MB on a new Mac profile). Choose **Done** or **Skip** to finish offline. You can try the sample again under **Help & Troubleshooting → Try a Fix**, grant access or download the model later.
+The last step confirms your Fix shortcut and assistance choice. Choose **Done** or **Skip** to finish offline. You can try the sample again under **Help & Troubleshooting → Try a Fix** and download the [local model](docs/rewrite.md#local-provider) later in **Settings → Models**.
 
 CI keeps the dev disk image on the runner. On your Mac, `scripts/mac-dev.sh --dmg` builds it without a model download. Practice can still fix spelling. For offline Fix in TextEdit, download a local model before disconnecting.
 
@@ -159,7 +159,7 @@ See [`docs/onboarding.md`](docs/onboarding.md) for full prerequisites (Arch/Omar
 | `gram trigger fix` | Run Fix on the focused field and wait up to 35 seconds for the result. With Peek enabled, the first call returns the preview count. |
 | `gram trigger review` | Trigger step-by-step **Review** on the focused field |
 | `gram trigger rewrite` | Trigger **Rewrite** on the current selection |
-| `gram settings` | Open the Settings window and start gram when needed. Its sections are General, Writing, Rewrite, Theme, Personal Dictionary, Privacy & Apps, Labs, Help & Troubleshooting and Advanced ([details](docs/config.md#the-settings-window)). |
+| `gram settings` | Open the Settings window and start gram when needed. Its sections are General, Writing, Models, Theme, Personal Dictionary, Privacy & Apps, Labs, Help & Troubleshooting and Advanced ([details](docs/config.md#the-settings-window)). |
 | `gram mute` | Toggle feedback sounds in `config.toml` |
 | `gram setup [--yes]` | Run Linux setup, or open Settings → Help & Troubleshooting on macOS. Changes that need macOS permission still ask for it. |
 | `gram doctor` | Check setup without making changes. On macOS, check Accessibility and the login item. |

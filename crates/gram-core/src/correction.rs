@@ -38,7 +38,7 @@ pub enum CorrectionEngine {
     /// Selected local Qwen3.5 model via gram's `llama-server`, diff-guarded (offline, higher accuracy).
     #[default]
     LocalLlm,
-    /// Uses the Provider chosen in Settings → Advanced, diff-guarded.
+    /// Uses the Provider chosen in Settings → Models, diff-guarded.
     Provider,
 }
 

@@ -152,7 +152,7 @@ pub enum LocalDownloadState {
     Failed(String),
 }
 
-/// What the Rewrite page shows. The key itself is never here.
+/// What the Models page shows. The key itself is never here.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RewriteView {
     pub provider: RewriteChoice,
@@ -251,9 +251,8 @@ impl SettingsInfo {
         }
     }
 
-    /// The notice for a Correction engine that sends text off this machine. It and
-    /// [`Self::rewrite_notice`] are the only wording of it: Advanced shows each next to its
-    /// choice, and Writing shows both at the top.
+    /// Models and Writing show the Corrections and Rewrite notices together.
+    /// Advanced shows this notice next to the Correction engine choice.
     pub(crate) fn corrections_notice(&self) -> Option<String> {
         #[cfg(feature = "local-only")]
         {
@@ -273,21 +272,15 @@ impl SettingsInfo {
     }
 
     /// The notice for a Rewrite Provider that is not on this machine.
+    #[cfg(not(feature = "local-only"))]
     pub(crate) fn rewrite_notice(&self) -> Option<String> {
-        #[cfg(feature = "local-only")]
-        {
-            None
-        }
-        #[cfg(not(feature = "local-only"))]
-        {
-            let provider = self.rewrite.provider;
-            (provider != RewriteChoice::Local).then(|| {
-                format!(
-                    "Rewrite sends the text you rewrite to {}.",
-                    provider.label()
-                )
-            })
-        }
+        let provider = self.rewrite.provider;
+        (provider != RewriteChoice::Local).then(|| {
+            format!(
+                "Rewrite sends the text you rewrite to {}.",
+                provider.label()
+            )
+        })
     }
 }
 
@@ -2654,28 +2647,17 @@ pub(super) mod tests {
 
         tap(&mut rt, Key::Tab);
         tap(&mut rt, Key::Text("spelling".into()));
-        tap(&mut rt, Key::Down);
-        assert_eq!(
-            focused(&rt).key.as_deref(),
-            Some("search-result-dictionary")
-        );
-        tap(&mut rt, Key::Down);
-        assert_eq!(
-            focused(&rt).key.as_deref(),
-            Some("search-result-instant-spelling-only-fix")
-        );
-        tap(&mut rt, Key::Down);
-        if cfg!(target_os = "linux") {
-            assert_eq!(
-                focused(&rt).key.as_deref(),
-                Some("search-result-spelling-other-apps")
-            );
+        for id in [
+            "instant-spelling-only-fix",
+            #[cfg(target_os = "linux")]
+            "spelling-other-apps",
+            "dictionary",
+            #[cfg(not(feature = "local-only"))]
+            "correction-engine",
+        ] {
             tap(&mut rt, Key::Down);
+            assert_eq!(focused(&rt).key.unwrap(), format!("search-result-{id}"));
         }
-        assert_eq!(
-            focused(&rt).key.as_deref(),
-            Some("search-result-correction-engine")
-        );
         tap(&mut rt, Key::Escape);
         assert_eq!(focused(&rt).key.as_deref(), Some("nav-writing"));
 
@@ -2686,7 +2668,7 @@ pub(super) mod tests {
         tap(&mut rt, Key::Enter);
         assert_eq!(focused(&rt).key.as_deref(), Some("nav-writing"));
         tap(&mut rt, Key::Down);
-        assert_eq!(rt.state.page, Page::Rewrite);
+        assert_eq!(rt.state.page, Page::Models);
     }
 
     #[test]
@@ -2711,7 +2693,7 @@ pub(super) mod tests {
         for (page, query, id) in [
             (Page::General, "sign in", "launch-at-login"),
             (Page::Writing, "quiet hints", "how-much-help"),
-            (Page::Rewrite, "friendly", "tone"),
+            (Page::Models, "friendly", "tone"),
             (Page::Theme, "theme graphite", "surface-theme"),
             (Page::Dictionary, "words gram treats", "dictionary"),
             (Page::Privacy, "blocklist", "blocklist"),
@@ -2730,9 +2712,8 @@ pub(super) mod tests {
             (Page::Labs, "correction strictness", "catch-homophones"),
             (Page::Help, "diagnostic report", "report"),
             #[cfg(not(feature = "local-only"))]
-            (Page::Advanced, "credential", "api-key"),
-            #[cfg(feature = "local-only")]
-            (Page::Advanced, "grammar", "correction-engine"),
+            (Page::Models, "credential", "api-key"),
+            (Page::Advanced, "toml", "settings-file"),
         ] {
             rt.update(|model, _| model.search_input = TextEdit::new(query));
             rt.frame(0.0);
@@ -2858,13 +2839,9 @@ pub(super) mod tests {
     #[test]
     fn tester_settings_offer_only_local_ai() {
         let mut info = model(None);
-        info.page = Page::Advanced;
+        info.page = Page::Models;
         let mut rt = runtime(info);
-        for key in [
-            "correction-engine-local_llm",
-            "download-model",
-            "idle-current",
-        ] {
+        for key in ["download-model", "idle-current"] {
             assert!(rt.find(key).is_some(), "{key}");
         }
         for key in [
@@ -2878,12 +2855,8 @@ pub(super) mod tests {
         ] {
             assert!(rt.find(key).is_none(), "{key}");
         }
-        click(&mut rt, "correction-engine-local_llm");
-        assert_eq!(
-            rt.state.info.config.correction_engine,
-            CorrectionEngine::LocalLlm
-        );
-        assert!(rt.find("download-model").is_some());
+        click(&mut rt, "nav-advanced");
+        assert!(rt.find("correction-engine").is_none());
         for query in ["remote", "credential", "endpoint", "opencode"] {
             rt.update(|model, _| model.search_input = TextEdit::new(query));
             rt.frame(0.0);
@@ -2892,9 +2865,9 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn both_local_model_pickers_share_selection_download_and_disk_status() {
+    fn models_shows_selection_download_and_disk_status() {
         let mut info = model(None);
-        info.page = Page::Advanced;
+        info.page = Page::Models;
         info.info.rewrite.model_installed = true;
         info.info.rewrite.ready_models = vec![LocalModelTier::Fast, LocalModelTier::Balanced];
         info.info.rewrite.model_bytes = 1_900_000_000;
@@ -2918,7 +2891,7 @@ pub(super) mod tests {
         assert!(rt.find("delete-model").is_some());
         click(&mut rt, "download-model");
         assert!(page_text(&rt).contains("Starting Qwen3.5-4B download"));
-        click(&mut rt, "nav-rewrite");
+
         click(&mut rt, "cancel-download");
         click(&mut rt, "local-model-balanced");
         assert!(rt.find("download-model").is_none());
@@ -2943,7 +2916,7 @@ pub(super) mod tests {
     #[test]
     fn switching_while_downloading_waits_for_the_published_selection() {
         let mut info = model(None);
-        info.page = Page::Advanced;
+        info.page = Page::Models;
         info.info.rewrite.download = LocalDownloadState::Downloading { done: 1, total: 10 };
         info.on_change = Some(Arc::new(|change| {
             assert_eq!(change, SettingsChange::LocalModel(LocalModelTier::Balanced));
@@ -2956,21 +2929,54 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn advanced_offers_one_download_for_the_local_model() {
-        let mut info = model(None);
-        info.page = Page::Advanced;
-        info.info.config.correction_engine = CorrectionEngine::LocalLlm;
-        info.info.rewrite.provider = RewriteChoice::Local;
-        let rt = runtime(info);
-        assert!(rt.find("download-model").is_some());
-        assert!(rt.find("general-download-model").is_none());
+    fn models_is_the_only_home_for_the_local_model_and_idle_unload() {
+        let mut rt = runtime(model(None));
+        assert!(rt.find("nav-rewrite").is_none());
+        click(&mut rt, "nav-models");
+        for key in ["local-model", "download-model", "idle-current", "tone"] {
+            assert!(rt.find(key).is_some(), "{key}");
+        }
+        click(&mut rt, "nav-advanced");
+        assert!(rt.find("settings-file-path").is_some());
+        for key in ["local-model", "download-model", "idle-current", "providers"] {
+            assert!(rt.find(key).is_none(), "{key}");
+        }
+    }
+
+    #[test]
+    fn model_search_opens_models_with_enter() {
+        for query in [
+            "rewrite",
+            "tone",
+            "model",
+            "models",
+            "local",
+            "qwen",
+            "idle",
+            "unload",
+            "idle unload",
+            "provider",
+        ] {
+            let mut state = model(None);
+            state.info.config.always_on = true;
+            #[cfg(not(feature = "local-only"))]
+            {
+                state.info.rewrite.provider = RewriteChoice::OpenAi;
+            }
+            let mut rt = runtime(state);
+            tap(&mut rt, Key::Tab);
+            tap(&mut rt, Key::Text(query.into()));
+            tap(&mut rt, Key::Enter);
+            assert_eq!(rt.state.page, Page::Models, "{query}");
+            assert!(rt.state.search_destination.is_some(), "{query}");
+        }
     }
 
     #[cfg(not(feature = "local-only"))]
     #[test]
     fn a_long_endpoint_and_model_name_stay_inside_the_smallest_window() {
         let mut info = model(None);
-        info.page = Page::Advanced;
+        info.page = Page::Models;
         info.info.rewrite.provider = RewriteChoice::OpenAi;
         info.info.rewrite.endpoint = format!("https://{}.example/v1", "long".repeat(40));
         info.info.rewrite.model = "model".repeat(40);
@@ -4199,13 +4205,13 @@ pub(super) mod tests {
 
     #[cfg(not(feature = "local-only"))]
     #[test]
-    fn the_rewrite_page_stores_a_key_outside_the_settings_and_names_the_keyring() {
+    fn the_models_page_stores_a_key_outside_the_settings_and_names_the_keyring() {
         let mut info = model(None);
         info.info.rewrite.key_line = gram_core::KEYRING_STORED.into();
         info.info.rewrite.key_note = gram_core::NO_PASSWORD_NOTE.into();
         let (info, saved) = recording(info);
         let mut rt = runtime(info);
-        click(&mut rt, "nav-advanced");
+        click(&mut rt, "nav-models");
         click(&mut rt, "provider-openai");
         type_into(&mut rt, "api-key-field", "sk-typed-key");
         click(&mut rt, "save-key");
@@ -4230,7 +4236,7 @@ pub(super) mod tests {
     #[test]
     fn the_api_key_field_hides_the_key_on_screen_and_in_the_accessibility_tree() {
         let mut rt = runtime(model(None));
-        click(&mut rt, "nav-advanced");
+        click(&mut rt, "nav-models");
         click(&mut rt, "provider-openai");
         type_into(&mut rt, "api-key-field", "sk-typed-key");
 
@@ -4252,7 +4258,7 @@ pub(super) mod tests {
         let mut info = model(None);
         info.info.rewrite.provider = RewriteChoice::OpenCode;
         let mut rt = runtime(info);
-        click(&mut rt, "nav-advanced");
+        click(&mut rt, "nav-models");
 
         let text = page_text(&rt);
         assert!(
@@ -4277,7 +4283,7 @@ pub(super) mod tests {
     fn choosing_another_provider_clears_a_key_typed_for_the_previous_one() {
         let (model, saved) = recording(model(None));
         let mut rt = runtime(model);
-        click(&mut rt, "nav-advanced");
+        click(&mut rt, "nav-models");
         click(&mut rt, "provider-openai");
         type_into(&mut rt, "api-key-field", "sk-typed-key");
         click(&mut rt, "provider-anthropic");
@@ -4299,7 +4305,7 @@ pub(super) mod tests {
         model.info.rewrite.provider = RewriteChoice::OpenAi;
         model.on_change = Some(Arc::new(|_| Err("The key could not be stored.".into())));
         let mut rt = runtime(model);
-        click(&mut rt, "nav-advanced");
+        click(&mut rt, "nav-models");
         type_into(&mut rt, "api-key-field", "sk-typed-key");
         click(&mut rt, "save-key");
 
@@ -4310,7 +4316,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn rewrite_shows_local_model_action_errors_and_clears_them_on_retry() {
+    fn models_shows_local_model_action_errors_and_clears_them_on_retry() {
         let mut info = model(None);
         let view = &mut info.info.rewrite;
         view.provider = RewriteChoice::Local;
@@ -4326,7 +4332,7 @@ pub(super) mod tests {
             _ => panic!("unexpected change: {change:?}"),
         }));
         let mut rt = runtime(info);
-        click(&mut rt, "nav-rewrite");
+        click(&mut rt, "nav-models");
         for (button, message) in [
             ("download-model", "The selected model changed."),
             ("delete-model", "Could not delete the models."),
@@ -4367,7 +4373,7 @@ pub(super) mod tests {
         assert!(rt.find("config-error").is_none());
         assert!(rt.find("update-error").is_some());
 
-        click(&mut rt, "nav-advanced");
+        click(&mut rt, "nav-models");
         click(&mut rt, "delete-model");
         assert!(rt.find("config-error").is_none());
         assert!(rt.find("rewrite-error").is_some());
@@ -4388,13 +4394,13 @@ pub(super) mod tests {
 
     #[cfg(not(feature = "local-only"))]
     #[test]
-    fn an_environment_key_is_read_only_on_the_rewrite_page() {
+    fn an_environment_key_is_read_only_on_the_models_page() {
         let mut info = model(None);
         info.info.rewrite.provider = RewriteChoice::Anthropic;
         info.info.rewrite.key_read_only = true;
         let rt = runtime(info);
         let mut rt = rt;
-        click(&mut rt, "nav-advanced");
+        click(&mut rt, "nav-models");
         assert!(rt.find("api-key-locked").is_some());
         assert!(rt.find("api-key-field").is_none());
         let text = page_text(&rt);
@@ -4409,7 +4415,7 @@ pub(super) mod tests {
         info.info.rewrite.model_bytes = 532_517_120;
         let (info, saved) = recording(info);
         let mut rt = runtime(info);
-        click(&mut rt, "nav-advanced");
+        click(&mut rt, "nav-models");
         let before = page_text(&rt);
         assert!(before.contains("Ready"));
         assert!(before.contains("MB"));
@@ -4427,7 +4433,7 @@ pub(super) mod tests {
     fn idle_unload_writes_only_the_minutes() {
         let (info, saved) = recording(model(None));
         let mut rt = runtime(info);
-        click(&mut rt, "nav-advanced");
+        click(&mut rt, "nav-models");
         assert!(rt.find("idle-current").is_some());
         type_into(&mut rt, "idle-input-field", "2");
         rt.update(|model, _| model.save_idle());
@@ -4447,7 +4453,7 @@ pub(super) mod tests {
         info.info.rewrite.key_line = gram_core::FILE_WARNING.into();
         let (info, saved) = recording(info);
         let mut rt = runtime(info);
-        click(&mut rt, "nav-advanced");
+        click(&mut rt, "nav-models");
         type_into(&mut rt, "api-key-field", "sk-typed-key");
         click(&mut rt, "save-key");
 
@@ -4499,8 +4505,10 @@ pub(super) mod tests {
             CorrectionEngine::LocalLlm
         );
         let text = page_text(&rt);
-        assert!(text.contains("not downloaded yet"));
-        assert!(rt.find("download-model").is_some());
+        assert!(text.contains("Choose Download model in Settings → Models."));
+        assert!(rt.find("download-model").is_none());
+        click(&mut rt, "nav-models");
+        assert!(rt.find("idle-current").is_some());
 
         click(&mut rt, "download-model");
         assert!(rt.find("download-progress-bar").is_some());
@@ -4523,6 +4531,7 @@ pub(super) mod tests {
             model.info.rewrite.download = LocalDownloadState::Idle;
         });
         rt.frame(1.0 / 60.0);
+        click(&mut rt, "nav-advanced");
         assert!(page_text(&rt).contains("Qwen3.5-0.8B runs on this computer"));
         assert!(rt.find("correction-engine-note").is_none());
 
@@ -4532,7 +4541,7 @@ pub(super) mod tests {
             CorrectionEngine::Provider
         );
         let text = page_text(&rt);
-        assert!(text.contains("Uses the Rewrite provider below (Anthropic). gram checks its answer and applies only small corrections."));
+        assert!(text.contains("Uses Anthropic from Settings → Models. gram checks its answer and applies only small corrections."));
         assert!(text.contains("Corrections send text to Anthropic"));
 
         assert!(rt.find("correction-engine-note").is_some());
@@ -4591,10 +4600,10 @@ pub(super) mod tests {
             let case = format!("{engine:?} {provider:?}");
 
             assert_eq!(shown(&mut rt, "writing"), (corrections, rewrite), "{case}");
-            assert_eq!(shown(&mut rt, "advanced"), (corrections, rewrite), "{case}");
+            assert_eq!(shown(&mut rt, "advanced"), (corrections, false), "{case}");
             assert_eq!(rt.find("correction-engine-note").is_some(), corrections);
+            assert_eq!(shown(&mut rt, "models"), (corrections, rewrite), "{case}");
             assert_eq!(rt.find("provider-remote-note").is_some(), rewrite);
-            assert_eq!(shown(&mut rt, "rewrite"), (false, rewrite), "{case}");
             if corrections {
                 rt.update(|model, _| model.info.config.instant_spelling_only_fix = true);
                 click(&mut rt, "nav-writing");
@@ -4604,14 +4613,14 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn rewrite_page_can_download_show_progress_and_cancel_local_model() {
+    fn models_page_can_download_show_progress_and_cancel_local_model() {
         let mut info = model(None);
         info.info.rewrite.provider = RewriteChoice::Local;
         info.info.rewrite.model_installed = false;
         let (info, saved) = recording(info);
         let mut rt = runtime(info);
 
-        click(&mut rt, "nav-advanced");
+        click(&mut rt, "nav-models");
         assert!(page_text(&rt).contains("Not downloaded"));
         assert!(rt.find("download-model").is_some());
 
@@ -4926,9 +4935,13 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn mac_setup_rewrite_waits_for_consent_and_can_finish_offline() {
+    fn mac_setup_finishes_with_the_shortcut_and_assistance_without_a_second_offer() {
         for finish in ["onboarding-skip", "onboarding-continue"] {
             let (mut state, saved) = recording(mac_setup());
+            state.info.config.hotkeys.set(
+                Trigger::Fix,
+                gram_core::Chord::parse("Ctrl+Shift+F8").unwrap(),
+            );
             state.onboarding.show_assistance();
             let mut rt = Runtime::new(
                 state,
@@ -4940,12 +4953,16 @@ pub(super) mod tests {
             rt.frame(0.0);
             assert!(element_rect(&rt, "onboarding-heading")[1] >= 36.0);
             click(&mut rt, "onboarding-continue");
-            assert!(page_text(&rt).contains("Sample model (about 550 MB)"));
+            let text = page_text(&rt);
+            assert!(text.contains("Ctrl+Shift+F8"));
+            assert!(text.contains("Assistance: Only when asked"));
+            assert!(!text.contains("Local AI (optional)"));
+            assert!(rt.find("setup-rewrite").is_none());
+            assert!(rt.find("setup-download").is_none());
             for key in [
                 "onboarding-heading",
                 "onboarding-back",
-                "setup-rewrite",
-                "setup-download",
+                "onboarding-fix-key",
                 "onboarding-skip",
                 "onboarding-continue",
             ] {
@@ -4965,11 +4982,10 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn mac_setup_shares_download_progress_cancellation_and_retry_with_help() {
-        let (mut state, saved) = recording(mac_setup());
-        state.onboarding.show_assistance();
-        state.onboarding.advance(0);
+    fn mac_help_shows_download_progress_cancellation_and_retry() {
+        let (state, saved) = recording(mac_setup());
         let mut rt = runtime(state);
+        assert!(page_text(&rt).contains("Sample model (about 550 MB)"));
         click(&mut rt, "setup-download");
         assert!(rt.find("setup-download").is_none());
         rt.update(|model, _| {
@@ -4980,7 +4996,6 @@ pub(super) mod tests {
         });
         rt.frame(0.0);
         assert!(page_text(&rt).contains("50%"));
-        click(&mut rt, "onboarding-continue");
         click(&mut rt, "setup-cancel-download");
         rt.update(|model, _| {
             model.info.rewrite.offer.as_mut().unwrap().bytes = 16_968_447;

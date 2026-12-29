@@ -145,7 +145,7 @@ Local AI checks [one sentence at a time](rewrite.md#the-local-llm-checks-one-sen
 Older profiles with `[corrections] engine = "fast"` load as `local_llm`. The separate `[rewrite] local_model` value still selects Fast, Balanced or Accurate.
 
 ```toml
-[rewrite]            # Settings → Advanced; see rewrite.md
+[rewrite]            # Settings → Models; see rewrite.md
 provider = "local"   # the default; "openai", "google", "openrouter", "ollama", "llama_cpp", "anthropic" or "opencode"
 endpoint = ""        # empty (the default) uses the Provider's default endpoint; "local" and "opencode" ignore it
 model = ""           # empty by default; set the model name your Provider accepts; "local" ignores it
@@ -168,11 +168,11 @@ Choosing a tier leaves `[corrections] engine` unchanged. Saving the engine as Lo
 After Welcome, **Choose your model** saves the tier without starting a download.
 Choose **Download model** to fetch and verify the missing files, or **Skip** to try Practice offline.
 Fix, Review and Rewrite offer the chosen model when a local action needs it.
-In development builds, choose **Bring your own AI** in Settings → Advanced and set the Rewrite provider there.
+In development builds, choose the Rewrite provider in Settings → Models. To use it for Corrections, select **Bring your own AI** in Settings → Advanced.
 
 `idle_minutes` applies to the local model that gram runs on your machine. It covers both the local Rewrite Provider (`provider = "local"`) and the Local LLM Correction engine (`[corrections] engine = "local_llm"`), whichever Rewrite Provider is chosen. Changing the timeout applies to the time since the last local request. It never starts a server. The timeout does not unload a model on another server, such as a remote API or an Ollama or llama.cpp server you run yourself.
 
-Settings → Advanced chooses the Rewrite provider, the endpoint and model name, and the idle-unload time. It also takes an API key for a Provider that needs one. The key is not written here. gram stores it in the system keyring (Secret Service on Linux; login Keychain generic password under `io.github.v3rse.gram` on macOS), or, when no keyring is available, in a file only your user can read (`secrets`, mode `0600`, next to this file via `host::paths::secrets_path`). `GRAM_<PROVIDER>_API_KEY` overrides that stored key. A key typed into this file is ignored.
+Set **Idle unload** in Settings → Models. In development builds, Models also lets you choose the Rewrite provider and enter its endpoint, model name and API key. The key is not written here. gram stores it in the system keyring (Secret Service on Linux; login Keychain generic password under `io.github.v3rse.gram` on macOS), or, when no keyring is available, in a file only your user can read (`secrets`, mode `0600`, next to this file via `host::paths::secrets_path`). `GRAM_<PROVIDER>_API_KEY` overrides that stored key. A key typed into this file is ignored.
 
 With `provider = "opencode"`, the Model row says the model is optional and shows **OpenCode's default model** when the field is blank. Enter a `provider/model` name if you want to override the default. See [rewrite.md](rewrite.md).
 
@@ -184,7 +184,7 @@ Settings applies the selected change and keeps your other settings and their com
 - If gram cannot read or validate the file, it keeps the last good settings in force or uses the defaults on startup. Settings shows the error without quoting the file.
 - Keys gram does not know are ignored and kept when gram saves the file.
 - Settings saves replace `config.toml` atomically, so a symlinked `config.toml` becomes a regular file; symlink the `~/.config/gram` directory instead if you manage dotfiles with symlinks.
-- API keys never live here. Settings → Advanced stores them in the system keyring.
+- API keys never live here. Settings → Models stores them in the system keyring.
 
 ## Shortcuts (`[hotkeys]`)
 
@@ -309,23 +309,23 @@ The sidebar groups settings by section.
 | --- | --- |
 | General | Launch at login, sounds and the three shortcuts. |
 | Writing | Choose **Only when asked** (the default) or **Quiet hints** for full checks. Choose a pause of **Short** (500 ms), **Normal** (700 ms, the default) or **Long** (1200 ms) with Quiet hints. Try spelling in the practice field. |
-| Rewrite | Where Rewrites run, local model selection and downloads, and where you pick a **Tone**. |
+| Models | Local model selection, downloads, disk usage, deletion, idle unload and where to choose the Rewrite tone. Development builds also show the provider and its connection settings. |
 | Theme | [Orb and pop-up theme](#orb-and-pop-up-theme) and a live preview. |
 | Personal Dictionary | The Dictionary words. |
 | Privacy & Apps | What gram never does, and **Pause gram in an app** (the Blocklist). |
 | Labs | [Writing and local model experiments](#labs), including [Spelling in other apps](#spelling-in-other-apps-on-linux) on Linux. |
-| Help & Troubleshooting | Setup status, **Run setup**, the Mac practice field and optional local Rewrite download, the `gram report` command to copy, updates, version, licences and credits. |
-| Advanced | Correction engine, Rewrite provider, endpoint, model, API key, local model, idle unload and the settings file. |
+| Help & Troubleshooting | Setup status, **Run setup**, the Mac practice field and local model download, the `gram report` command to copy, updates, version, licences and credits. |
+| Advanced | The settings file. Development builds also show the Correction engine. |
 
-When the Correction engine or Rewrite sends text to a Provider that is not **Local**, Settings says so next to that choice in Advanced and at the top of Writing. The Rewrite section repeats the Rewrite notice.
+When gram sends text to a remote Provider, **Models** and **Writing** name the Provider and explain when it receives text. **Advanced** also shows the notice for Corrections next to the engine choice.
 
 Onboarding starts its assistance preview from your saved choice. **Only when asked** is the default for a fresh profile. **Continue** saves a changed choice to `[always_on].enabled`. **Skip** or closing the window discards the preview choice. You can change this setting later in **Writing**.
 
 Settings opens on General. A first run, and on macOS `gram setup` or opening `gram.app`, open Help & Troubleshooting. So does any request while a setup check is failing. Otherwise the Linux app launcher, which runs `gram settings`, opens General. `gram settings` takes no section name.
 
-Type in **Search settings** in the sidebar. Search matches names, descriptions and related words across all sections. For example, `hotkey` finds **Shortcuts**. Each result names its section. Choose a result to open the section and go to that setting. Search shows settings that are available with your current choices.
+Type in **Search settings** in the sidebar. Search matches names, descriptions and related words across all sections. For example, `hotkey` finds **Shortcuts**. Search for `rewrite`, `tone`, `qwen` or `idle unload` to go to **Models**. Each result names its section. Choose a result to open the section and go to that setting. Search shows settings that are available with your current choices.
 
-`Tab` and `Shift+Tab` move between controls. From the search box, press `Down` to focus the first result, then use the arrow keys and `Enter` to choose one. `Enter` in the search box opens the first result. **Clear search** and `Esc` return focus to the section you were in. The section tabs share one stop. Use the arrow keys to change sections and `Space` to press a focused control.
+`Tab` and `Shift+Tab` move between controls. From the search box, press `Down` to focus the first result, then use the arrow keys and `Enter` to choose one. Matches in setting titles appear before matches in descriptions or keywords. `Enter` in the search box opens the first result. **Clear search** and `Esc` return focus to the section you were in. The section tabs share one stop. Use the arrow keys to change sections and `Space` to press a focused control.
 
 Search uses public labels and descriptions. It does not read Dictionary words, app names, or keys. Search text stays in the Settings window and is never added to logs or reports.
 
