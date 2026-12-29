@@ -69,6 +69,7 @@ fn main() {
         },
     };
     let card = ChangeCard {
+        revert: None,
         rect: rect(12),
         rows: 2,
         more: 0,
@@ -241,6 +242,7 @@ fn fixtures(area: ScreenRect, stepped: bool) {
         },
     ];
     let many_card = card.map(|base| ChangeCard {
+        revert: None,
         rect: ScreenRect {
             height: 160.0,
             ..base.rect

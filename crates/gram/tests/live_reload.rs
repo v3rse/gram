@@ -522,3 +522,27 @@ fn labs_save_changes_the_next_fix_without_a_restart() {
     )));
     assert_eq!(adapter.field_text().unwrap(), "the fixture");
 }
+
+#[test]
+fn change_card_switches_reload_independently_without_restarting() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let mut watcher = ConfigWatcher::new(path.clone());
+    assert!(matches!(watcher.poll(), Some(Update::Changed(_))));
+    for (change, expected) in [
+        (SettingsChange::PreCheckedChecklist(true), (true, false)),
+        (SettingsChange::ClickToRevert(true), (true, true)),
+        (SettingsChange::PreCheckedChecklist(false), (false, true)),
+        (SettingsChange::ClickToRevert(false), (false, false)),
+    ] {
+        gram::config::save(&path, change).unwrap();
+        let Some(Update::Changed(config)) = watcher.poll() else {
+            panic!("missing reload")
+        };
+        assert_eq!(
+            (config.pre_checked_checklist, config.click_to_revert),
+            expected
+        );
+        assert!(!config.peek_before_fix);
+    }
+}

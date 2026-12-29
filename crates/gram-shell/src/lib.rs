@@ -369,6 +369,14 @@ impl Shell {
         });
     }
 
+    /// Forward a click on a checklist or post-Fix change row.
+    pub fn on_change_row(&self, callback: impl Fn(SurfaceFrame, usize) + Send + 'static) {
+        self.overlay.update_if(move |visual, _| {
+            visual.on_change_row = Some(Box::new(callback));
+            false
+        });
+    }
+
     /// Call `callback` when a Review card's Accept, Skip, or Close button is clicked.
     pub fn on_review_action(&self, callback: impl Fn(SurfaceFrame, ReviewAction) + Send + 'static) {
         self.overlay.update_if(move |visual, _| {
@@ -426,13 +434,15 @@ impl Shell {
             } if placement.orb.is_some() => (*placement, Mode::Busy),
             SurfaceState::Peek {
                 frame,
+                checked,
                 changes,
                 placement,
                 card,
                 ..
             } => {
                 let label = platform::surface_capsule_label(state).unwrap();
-                let flash = Flash::preview(*frame, label, changes, *card);
+                let mut flash = Flash::preview(*frame, label, changes, *card);
+                flash.checked.clone_from(checked);
                 (
                     outcome_placement(state).unwrap_or(*placement),
                     Mode::Applied(Box::new(flash)),
@@ -824,7 +834,7 @@ impl Layout {
 /// What the apply flash shows: the capsule label and the change list.
 #[derive(Clone)]
 struct Flash {
-    /// Only a pending batch needs a draw acknowledgement.
+    checked: Option<Vec<bool>>,
     preview: Option<SurfaceFrame>,
     label: String,
     card: Option<ChangeCard>,
@@ -833,6 +843,14 @@ struct Flash {
 }
 
 impl Flash {
+    fn interactive_frame(&self) -> Option<SurfaceFrame> {
+        if self.checked.is_some() {
+            self.preview
+        } else {
+            self.card?.revert
+        }
+    }
+
     fn preview(
         frame: SurfaceFrame,
         label: String,
@@ -842,8 +860,13 @@ impl Flash {
         debug_assert_eq!(card.rows, changes.len());
         let mut flash = Self::new(label, changes, Some(card));
         flash.preview = Some(frame);
-        // Keep insertions, deletions and changes to spaces visible before confirmation.
-        for (before, after) in &mut flash.rows {
+        flash.mark_spaces();
+        flash
+    }
+
+    // Distinguish insertions, deletions and changes to spaces on actionable cards.
+    fn mark_spaces(&mut self) {
+        for (before, after) in &mut self.rows {
             for side in [before, after] {
                 if side.is_empty() {
                     side.push('∅');
@@ -852,7 +875,6 @@ impl Flash {
                 }
             }
         }
-        flash
     }
 
     fn new(
@@ -861,8 +883,9 @@ impl Flash {
         card: Option<ChangeCard>,
     ) -> Self {
         let shown = card.map_or(0, |card| card.rows);
-        Self {
+        let mut flash = Self {
             preview: None,
+            checked: None,
             label,
             card,
             rows: changes
@@ -871,7 +894,11 @@ impl Flash {
                 .map(|change| (change.before.clone(), change.after.clone()))
                 .collect(),
             more: card.map_or(0, |card| card.more),
+        };
+        if card.is_some_and(|card| card.revert.is_some()) {
+            flash.mark_spaces();
         }
+        flash
     }
 }
 
@@ -1031,6 +1058,7 @@ enum Mode {
 
 #[derive(Clone, Copy)]
 enum CardAction {
+    ChangeRow(usize),
     Review(ReviewAction),
     Rewrite(RewriteAction),
 }
@@ -1059,6 +1087,7 @@ struct Visual {
     elapsed: f32,
     overlay: Weak<OverlayHandle<Self>>,
     on_drawn: Option<Box<dyn Fn(SurfaceFrame) + Send>>,
+    on_change_row: Option<Box<dyn Fn(SurfaceFrame, usize) + Send>>,
     on_review_action: Option<Box<dyn Fn(SurfaceFrame, ReviewAction) + Send>>,
     on_rewrite_action: Option<Box<dyn Fn(SurfaceFrame, RewriteAction) + Send>>,
     last_drawn: Option<SurfaceFrame>,
@@ -1079,6 +1108,7 @@ struct Visual {
 
 fn overlay_input_for(mode: &Mode) -> OverlayInput {
     match mode {
+        Mode::Applied(flash) if flash.interactive_frame().is_some() => OverlayInput::Regions,
         Mode::Review(_) | Mode::Rewrite(..) => OverlayInput::Regions,
         _ => OverlayInput::None,
     }
@@ -1132,7 +1162,7 @@ impl Visual {
 
     fn current_frame(&self) -> Option<SurfaceFrame> {
         match &self.mode {
-            Mode::Applied(flash) => flash.preview,
+            Mode::Applied(flash) => flash.preview.or_else(|| flash.interactive_frame()),
             Mode::Review(face) => Some(face.frame),
             Mode::Rewrite(card, _) => Some(card.frame),
             _ => None,
@@ -1142,9 +1172,7 @@ impl Visual {
     /// The card now in `mode`, unless it was already reported or is still invisible on its
     /// first entrance frame.
     fn unreported(&self) -> Option<SurfaceFrame> {
-        if matches!(&self.mode, Mode::Applied(flash) if flash.preview.is_some())
-            && self.entrance_opacity(self.elapsed) < 1.0
-        {
+        if matches!(&self.mode, Mode::Applied(_)) && self.entrance_opacity(self.elapsed) < 1.0 {
             return None;
         }
         if !self.reduced_motion
@@ -1172,6 +1200,9 @@ impl Visual {
 
     fn is_card_frame_ready(&self, frame: SurfaceFrame, action: CardAction) -> bool {
         let active_frame = match (&self.mode, action) {
+            (Mode::Applied(flash), CardAction::ChangeRow(row)) if row < flash.rows.len() => {
+                flash.interactive_frame()
+            }
             (Mode::Review(face), CardAction::Review(_)) => Some(face.frame),
             // The selected tab still blocks click-through. It must not consume
             // the one answer allowed for this frame.
@@ -1195,6 +1226,11 @@ impl Visual {
         }
         self.acted_card_frame = Some(frame);
         match action {
+            CardAction::ChangeRow(row) => {
+                if let Some(callback) = &self.on_change_row {
+                    callback(frame, row);
+                }
+            }
             CardAction::Review(action) => {
                 if let Some(callback) = &self.on_review_action {
                     callback(frame, action);
@@ -1379,6 +1415,12 @@ impl Visual {
             (Mode::Found(shown), Mode::Found(label)) => *shown = label,
             // The next Review step swaps the card's text without opening it again.
             (Mode::Review(shown), Mode::Review(next)) => *shown = next,
+            // Checking a row should not replay the entrance animation.
+            (Mode::Applied(shown), Mode::Applied(next))
+                if shown.checked.is_some() && next.checked.is_some() =>
+            {
+                *shown = next
+            }
             // The undo cue joins or leaves the capsule already there.
             (shown @ (Mode::Applied(_) | Mode::Capsule { .. }), next) if same_outcome => {
                 *shown = next;
@@ -1670,7 +1712,7 @@ fn surfaces(visual: &Visual, reduced_motion: bool, high_contrast: bool) -> El {
             Some((rect, kind)) => el().children([finish.orb(rect, kind, t, reduced_motion)]),
             None => el(),
         },
-        Mode::Applied(flash) => flash_view(layout, flash, pose),
+        Mode::Applied(flash) => flash_view(layout, flash, pose, true),
         Mode::Rewrite(card, streaming) => rewrite_view(layout, card, *streaming, pose, true),
         Mode::Capsule {
             label,
@@ -1763,7 +1805,7 @@ fn closing_view(
             finish,
         };
         return match closing {
-            Closing::Applied(flash) => flash_view(layout, flash, pose),
+            Closing::Applied(flash) => flash_view(layout, flash, pose, false),
             Closing::Review(face) => review_view(layout, face, pose, false),
             Closing::Rewrite(card, streaming) => {
                 rewrite_view(layout, card, *streaming, pose, false)
@@ -1786,7 +1828,7 @@ fn closing_view(
         finish,
     };
     match closing {
-        Closing::Applied(flash) => flash_view(layout, flash, pose),
+        Closing::Applied(flash) => flash_view(layout, flash, pose, false),
         Closing::Review(face) => review_view(layout, face, pose, false),
         Closing::Rewrite(card, streaming) => rewrite_view(layout, card, *streaming, pose, false),
         Closing::Capsule {
@@ -2305,6 +2347,25 @@ fn fit_review_shortcuts<'a>(
         .unwrap_or([None, None, None])
 }
 
+fn bind_card_action(
+    button: El,
+    frame: SurfaceFrame,
+    action: CardAction,
+    palette: ReviewButtonPalette,
+) -> El {
+    button
+        .hit()
+        .hover(palette.hover)
+        .press(palette.press)
+        .cursor(Cursor::Pointer)
+        .on_drag(move |visual: &mut Visual, drag, tx| {
+            visual.handle_card_button_drag(frame, action, drag, tx);
+        })
+        .on_press_tx(move |visual: &mut Visual, tx: &mut Tx| {
+            visual.handle_card_button_press(frame, action, tx);
+        })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn card_button(
     key: &'static str,
@@ -2334,18 +2395,7 @@ fn card_button(
         btn = btn.justify_center();
     }
     if interactive {
-        btn = btn
-            .hit()
-            .hover(palette.hover)
-            .press(palette.press)
-            .press_scale(0.97)
-            .cursor(Cursor::Pointer)
-            .on_drag(move |visual: &mut Visual, drag, tx| {
-                visual.handle_card_button_drag(frame, action, drag, tx);
-            })
-            .on_press_tx(move |visual: &mut Visual, tx: &mut Tx| {
-                visual.handle_card_button_press(frame, action, tx);
-            });
+        btn = bind_card_action(btn, frame, action, palette).press_scale(0.97);
     }
     if let Some((width, color)) = palette.border {
         btn = btn.border(width, color);
@@ -2378,7 +2428,7 @@ fn entrance_scale(t: f32) -> f32 {
 }
 
 /// The result capsule with the orb at its end, and the change card when shown.
-fn flash_view(layout: &Layout, flash: &Flash, pose: Pose) -> El {
+fn flash_view(layout: &Layout, flash: &Flash, pose: Pose, interactive: bool) -> El {
     let opens_upward = layout.above;
     let has_card = layout.card.is_some();
     let (cap_ox, cap_oy) = origin_toward(layout.capsule, layout.orb, opens_upward);
@@ -2402,7 +2452,7 @@ fn flash_view(layout: &Layout, flash: &Flash, pose: Pose) -> El {
     )
     .children(layout.card.map(|rect| {
         let (ox, oy) = origin_toward(rect, layout.orb, opens_upward);
-        card(rect, flash, opens_upward, pose.finish)
+        card(rect, flash, opens_upward, pose.finish, interactive)
             .origin(ox, oy)
             .scale(pose.scale)
             .opacity(pose.pop_opacity)
@@ -2636,18 +2686,22 @@ fn capsule(
 }
 
 /// One line per change, "from → to", on the shared glass plate.
-fn card(rect: ScreenRect, flash: &Flash, above: bool, finish: Finish) -> El {
+fn card(rect: ScreenRect, flash: &Flash, above: bool, finish: Finish, interactive: bool) -> El {
     const ROW: f32 = 24.0;
     const PAD: f32 = 8.0;
     let width = rect.width as f32;
-    let text_width = ChangeCard::column_width(rect.width) as f32;
-    let line = |y: f32, children: [El; 3]| {
+    let frame = flash.interactive_frame();
+    let text_width = if frame.is_some() {
+        ChangeCard::interactive_column_width(rect.width)
+    } else {
+        ChangeCard::column_width(rect.width)
+    } as f32;
+    let line = |y: f32| {
         row()
             .absolute(PAD, y)
             .size(width - 2.0 * PAD, ROW)
             .items_center()
             .gap(6.0)
-            .children(children)
     };
     let from = |value: &str| {
         text(value)
@@ -2685,7 +2739,53 @@ fn card(rect: ScreenRect, flash: &Flash, above: bool, finish: Finish) -> El {
             .iter()
             .enumerate()
             .map(|(index, (before, after))| {
-                line(top + index as f32 * ROW, [from(before), arrow(), to(after)])
+                let mut row = line(top + index as f32 * ROW);
+                if let Some(frame) = frame {
+                    row = row
+                        .key(format!("change-row-{index}"))
+                        .focusable(false)
+                        .preserve_focus_on_press(true)
+                        .radius(4.0);
+                    row = if let Some(checked) = &flash.checked {
+                        let on = checked[index];
+                        let mut mark = el()
+                            .size(14.0, 14.0)
+                            .radius(3.0)
+                            .border(1.0, finish.ink())
+                            .items_center()
+                            .justify_center();
+                        if on {
+                            let palette = review_button_palette(true, finish);
+                            mark = mark.fill(palette.fill).child(
+                                text("✓")
+                                    .font(TextStyle::new(12.0, 650.0))
+                                    .color(palette.label_ink),
+                            );
+                        }
+                        row.role("checkbox")
+                            .label(format!("Include change {}", index + 1))
+                            .checked(on)
+                            .child(mark)
+                    } else {
+                        row.role("button")
+                            .label(format!("Revert change {}", index + 1))
+                            .child(
+                                text("↶")
+                                    .w(14.0)
+                                    .font(TextStyle::new(14.0, 600.0))
+                                    .color(finish.action()),
+                            )
+                    };
+                    if interactive {
+                        row = bind_card_action(
+                            row,
+                            frame,
+                            CardAction::ChangeRow(index),
+                            review_button_palette(false, finish),
+                        );
+                    }
+                }
+                row.children([from(before), arrow(), to(after)])
             }),
     )
     .children((flash.more > 0).then(|| {
@@ -2979,6 +3079,7 @@ mod tests {
         let applied = || {
             Mode::Applied(Box::new(Flash {
                 preview: None,
+                checked: None,
                 label: "1 fixed".into(),
                 card: None,
                 rows: Vec::new(),
@@ -3353,6 +3454,7 @@ mod tests {
         };
         let flash = Flash {
             preview: None,
+            checked: None,
             label: String::new(),
             card: None,
             rows: Vec::new(),
@@ -3969,6 +4071,82 @@ mod tests {
     }
 
     #[test]
+    fn change_rows_use_only_drawn_hit_regions_in_every_theme() {
+        use rune::{Env, Runtime};
+
+        for theme in SurfaceTheme::ALL {
+            for (high_contrast, reduced_motion) in [(false, false), (true, true)] {
+                for checklist in [true, false] {
+                    let frame = SurfaceFrame::new();
+                    let bounds = rect(0.0, 26.0, 300.0, 64.0);
+                    let card = ChangeCard {
+                        rect: bounds,
+                        rows: 2,
+                        more: 0,
+                        revert: (!checklist).then_some(frame),
+                    };
+                    let changes = ["teh", "hte"].map(|before| gram_core::AppliedCorrection {
+                        before: before.into(),
+                        after: "the".into(),
+                    });
+                    let flash = if checklist {
+                        let mut preview = Flash::preview(frame, "1 to fix".into(), &changes, card);
+                        preview.checked = Some(vec![true, false]);
+                        preview
+                    } else {
+                        Flash::new("2 fixed".into(), &changes, Some(card))
+                    };
+                    let sent = Arc::new(Mutex::new(Vec::new()));
+                    let tx = sent.clone();
+                    let visual = Visual {
+                        theme,
+                        high_contrast,
+                        reduced_motion,
+                        layout: Some(Layout {
+                            capsule: rect(0.0, 0.0, 180.0, 22.0),
+                            orb: None,
+                            card: Some(bounds),
+                            above: false,
+                        }),
+                        mode: Mode::Applied(Box::new(flash)),
+                        elapsed: ENTRANCE,
+                        on_drawn: Some(Box::new(|_| {})),
+                        on_change_row: Some(Box::new(move |frame, row| {
+                            tx.lock().unwrap().push((frame, row));
+                        })),
+                        ..Visual::default()
+                    };
+                    assert_eq!(overlay_input_for(&visual.mode), OverlayInput::Regions);
+                    let mut rt = Runtime::new(visual, view, (300.0, 90.0), Env::new(true, 1.0));
+                    rt.frame(0.0);
+                    assert_eq!(rt.hit_regions().len(), 2);
+                    let (x, y) = rt.find("change-row-1").unwrap();
+                    assert!(y > 58.0 && y < 82.0);
+                    assert!(
+                        !rt.state
+                            .trigger_card_action(frame, CardAction::ChangeRow(1))
+                    );
+                    rt.state.report(frame);
+                    rt.pointer_down(x, y);
+                    rt.pointer_up(x, y);
+                    rt.frame(0.01);
+                    assert_eq!(*sent.lock().unwrap(), [(frame, 1)]);
+                    assert!(
+                        !rt.state
+                            .trigger_card_action(frame, CardAction::ChangeRow(0))
+                    );
+                    rt.update(|visual, _| {
+                        visual.leave();
+                    });
+                    rt.frame(0.0);
+                    assert_eq!(overlay_input_for(&rt.state.mode), OverlayInput::None);
+                    assert!(rt.hit_regions().is_empty());
+                }
+            }
+        }
+    }
+
+    #[test]
     fn peek_reports_only_a_visible_batch_once_and_takes_no_clicks() {
         let frame = SurfaceFrame::new();
         let flash = Flash::preview(
@@ -3985,6 +4163,7 @@ mod tests {
                 },
             ],
             ChangeCard {
+                revert: None,
                 rect: rect(0.0, 0.0, 380.0, 64.0),
                 rows: 2,
                 more: 0,

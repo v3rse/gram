@@ -1,4 +1,5 @@
 mod peek;
+mod revert;
 
 use std::{
     collections::HashSet,
@@ -107,6 +108,10 @@ pub struct Config {
     pub live_spelling_other_apps: bool,
     /// Labs: preview the complete batch before a second Fix can write it.
     pub peek_before_fix: bool,
+    /// Labs: let a click undo one change during the seven-second Fix window.
+    pub click_to_revert: bool,
+    /// Labs: preview Fix with every proposed change checked.
+    pub pre_checked_checklist: bool,
     /// Labs: use built-in spelling for explicit Fix, including Peek.
     pub instant_spelling_only_fix: bool,
     /// Labs: ask the Correction engine to check commonly confused words in context.
@@ -167,6 +172,8 @@ impl Default for Config {
             live_spelling_practice: false,
             live_spelling_other_apps: false,
             peek_before_fix: false,
+            click_to_revert: false,
+            pre_checked_checklist: false,
             instant_spelling_only_fix: false,
             catch_homophones: false,
             warm_up_on_startup: false,
@@ -209,6 +216,11 @@ pub enum Command {
     Invalidated(Invalidation),
     /// The shell drew a preview or Review card. The card answers only after this.
     SurfaceDrawn(SurfaceFrame),
+    /// A check box or single-change Undo on this exact change card.
+    ChangeRow {
+        frame: SurfaceFrame,
+        row: usize,
+    },
     /// A Review card button was clicked on `frame`.
     ReviewAction {
         frame: SurfaceFrame,
@@ -568,12 +580,18 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                 && let Some(flow) = &mut active
                 && let Some(peek) = &flow.peek
             {
-                let Some(state @ SurfaceState::Peek { .. }) = &flow.shown else {
+                let Some(state @ SurfaceState::Peek { checked, .. }) = &flow.shown else {
                     route(TriggerRoute::JoinFix);
                     continue;
                 };
                 if !peek.ready(now_time) {
                     route(TriggerRoute::RepeatFix(state));
+                    continue;
+                }
+                if checked.as_ref().is_some_and(|rows| !rows.contains(&true)) {
+                    route(TriggerRoute::RepeatFix(state));
+                    active = None;
+                    emit(SurfaceState::Idle);
                     continue;
                 }
                 route(TriggerRoute::New);
@@ -592,7 +610,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                     emit(SurfaceState::Idle);
                     continue;
                 }
-                let edits = flow.peek.take().unwrap().edits;
+                let edits = flow.peek.take().unwrap().selected(checked.as_deref());
                 flow.keys = None;
                 flow.lease = None;
                 take_part(
@@ -950,7 +968,11 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                             )
                             .boxed(),
                             check: None,
-                            peek: (trigger == Trigger::Fix && self.config.peek_before_fix)
+                            click_to_revert: trigger == Trigger::Fix && self.config.click_to_revert,
+                            drawn_revert: None,
+                            peek: (trigger == Trigger::Fix
+                                && (self.config.peek_before_fix
+                                    || self.config.pre_checked_checklist))
                                 .then(peek::Peek::default),
                             spelling: None,
                             review: None,
@@ -1138,12 +1160,52 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                         emit(rewrite_state(flow, self.rewrite_tone));
                     }
                 }
+                Event::Command(Command::ChangeRow { frame, row }) => {
+                    let Some(flow) = &mut active else { continue };
+                    if let Some(peek) = &mut flow.peek {
+                        if flow.lease.is_some_and(|until| now_time < until)
+                            && let Some(state) = &mut flow.shown
+                            && peek.toggle(state, frame, row)
+                        {
+                            emit(state.clone());
+                        }
+                    } else if !expired && flow.can_revert(frame, row) {
+                        if pending_fix.take().is_some() {
+                            route(TriggerRoute::CancelFix);
+                        }
+                        if let Some(state) = revert::one(
+                            flow,
+                            row,
+                            &self.platform,
+                            &self.config,
+                            &self.clock,
+                            &mut emit,
+                        )
+                        .await
+                        {
+                            finish(
+                                &mut active,
+                                &self.platform,
+                                &self.clock,
+                                state,
+                                &mut emit,
+                                &mut self.sounds,
+                            )
+                            .await;
+                        }
+                    }
+                }
                 Event::Command(Command::SurfaceDrawn(frame)) => {
                     if let Some(flow) = &mut active {
                         if let Some(peek) = &mut flow.peek {
                             if matches!(flow.shown, Some(SurfaceState::Peek { frame: shown, .. }) if frame == shown)
                             {
                                 peek.drawn(now_time);
+                            }
+                        } else if flow.click_to_revert && flow.undo.is_some() {
+                            if matches!(&flow.shown, Some(SurfaceState::Applied { card: Some(card), .. }) if card.revert == Some(frame))
+                            {
+                                flow.drawn_revert = Some(frame);
                             }
                         } else if let Some(review) = &mut flow.review {
                             if review.confirm_draw(frame)
@@ -1193,7 +1255,8 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                     let launch_at_login = config.launch_at_login;
                     let prompt_changed = self.config.catch_homophones != config.catch_homophones;
                     let stale_preview = active.as_ref().is_some_and(|flow| flow.peek.is_some())
-                        && (!config.peek_before_fix
+                        && (config.peek_before_fix != self.config.peek_before_fix
+                            || config.pre_checked_checklist != self.config.pre_checked_checklist
                             || prompt_changed
                             || config.dictionary != self.config.dictionary
                             || config.hotkeys != self.config.hotkeys);
@@ -1201,6 +1264,20 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                         self.config.instant_spelling_only_fix != config.instant_spelling_only_fix;
                     let flow_ended =
                         (blocklist_changed || stale_preview) && active.take().is_some();
+                    if !config.click_to_revert
+                        && let Some(flow) = &mut active
+                        && flow.click_to_revert
+                    {
+                        flow.click_to_revert = false;
+                        if flow.undo.is_some()
+                            && let Some(SurfaceState::Applied {
+                                card: Some(card), ..
+                            }) = &mut flow.shown
+                            && card.revert.take().is_some()
+                        {
+                            emit(flow.shown.clone().unwrap());
+                        }
+                    }
                     // Stop the old engine before its next write. Leave Undo and
                     // downloads the writer already approved alone.
                     if mode_changed
@@ -1442,8 +1519,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                                 undo_key,
                                 ..
                             } => SurfaceState::Applied {
-                                card: placement
-                                    .and_then(|placement| placement.applied_card(changes.len())),
+                                card: revert::card(flow, changes.len()),
                                 changes,
                                 skipped,
                                 shown_at,
@@ -1659,6 +1735,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                                     continue;
                                 };
                                 if practice {
+                                    flow.click_to_revert = false;
                                     flow.peek = None;
                                 }
                                 flow.spelling = Some(corrector);
@@ -1967,6 +2044,8 @@ struct Flow<'a> {
     /// A Fix or Review check. Peek keeps the completed check until confirmation.
     check: Option<Check<'a>>,
     peek: Option<peek::Peek>,
+    click_to_revert: bool,
+    drawn_revert: Option<SurfaceFrame>,
     spelling: Option<&'a dyn Corrector>,
     review: Option<ReviewSession>,
     /// The field the flow targets, once known.
@@ -2304,6 +2383,8 @@ fn resting_flow<'a>(trigger: Trigger, log: FlowLog<'a>) -> Flow<'a> {
         log,
         check: None,
         peek: None,
+        click_to_revert: false,
+        drawn_revert: None,
         spelling: None,
         review: None,
         field: None,
@@ -2806,6 +2887,20 @@ async fn take_part<'a>(
         }
         None => return end_check(active, platform, clock, emit, sounds).await,
     };
+    let corrections = if flow.click_to_revert
+        && !matches!(flow.shown, Some(SurfaceState::Peek { .. }))
+        && let Run::Fix(fix) = &check.run
+    {
+        match crate::review_steps(fix.passage(), corrections) {
+            Ok(steps) => steps,
+            Err(error) => {
+                check.fail(error);
+                return None;
+            }
+        }
+    } else {
+        corrections
+    };
     let checked = match &mut check.run {
         // Once the adapter starts a write, it commits or recovers before the next command.
         Run::Fix(fix) => match fix.write(platform, flow.log, corrections).await {
@@ -2936,9 +3031,7 @@ async fn end_check<'a>(
                 }
                 let shown_at = clock.now();
                 start_undo(flow, platform, clock, undo, shown_at);
-                let card = flow
-                    .placement
-                    .and_then(|placement| placement.applied_card(changes.len()));
+                let card = revert::card(flow, changes.len());
                 let state = SurfaceState::Applied {
                     changes,
                     skipped: 0,
@@ -3398,7 +3491,7 @@ async fn accept_rewrite(
     Ok(Undo::after_replace(field, snapshot, range, &replacement))
 }
 
-/// Keep the inverse ready for four seconds from `shown_at`, and start capturing Ctrl+Z
+/// Keep the inverse ready from `shown_at`, and start capturing Ctrl+Z
 /// and Esc beside the loop, so a slow adapter never holds back the outcome.
 fn start_undo<'a>(
     flow: &mut Flow<'a>,
@@ -3407,7 +3500,14 @@ fn start_undo<'a>(
     undo: Undo,
     shown_at: Instant,
 ) {
-    let deadline = shown_at + UNDO_WINDOW;
+    // A clipped window cannot prove that the entire field is unchanged.
+    flow.click_to_revert &= !undo.expected.truncated;
+    let deadline = shown_at
+        + if flow.click_to_revert {
+            Duration::from_secs(7)
+        } else {
+            UNDO_WINDOW
+        };
     flow.keys = None;
     // Keep the result for repeat requests even in a field with no visible cue.
     flow.undo = Some((undo, deadline));

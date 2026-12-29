@@ -21,8 +21,28 @@ Keep typing, switch fields or press `Esc` to dismiss the preview. If gram cannot
 The preview closes after one minute or when you change [Catch homophones or Instant spelling-only Fix](config.md#labs). If the text or selection changes before the write, gram discards the batch.
 If the full list cannot fit, gram suggests Review and makes no changes. You can also select a shorter passage.
 
+**Pre-checked checklist** in Labs opens this preview even if **Peek before Fix** is off.
+Every row starts checked. Click a row to skip it or include it again. The count shows how many changes you selected.
+Press Fix again after the updated list appears. If you clear every check box, Fix closes the preview without writing.
+Linked edits, such as `a aple → an apple`, share one row. If gram can read only part of the field, use Review instead.
+
+![Peek with the middle change unchecked](images/change-card-labs/checklist.png)
+
 The Review shortcut still starts step-by-step Review. During a preview it discards the batch and starts a fresh Review of the current selection or field.
 Practice in Settings keeps its usual controls.
+
+## Click to revert
+
+Turn on **Click to revert** in [Settings → Labs](config.md#labs) to undo one change after Fix.
+Click a row marked ↶ to restore its original text. Linked edits stay together. The row disappears and the count drops.
+Only the listed changes take clicks. The `+N more` line and the capsule do not.
+
+You have seven seconds from the end of Fix. A click does not restart the timer.
+While the Undo cue is visible, press `Ctrl+Z` on Linux or `Cmd+Z` on macOS to undo all remaining changes.
+If the field loses focus or its text changes, gram refuses the click.
+If gram can read only part of the field, the card keeps its usual four-second Undo window without clickable rows.
+
+![Fix result with one revert arrow per row](images/change-card-labs/revert.png)
 
 ## What the user sees
 

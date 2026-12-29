@@ -56,6 +56,8 @@ pub enum SurfaceState {
     /// All changes must fit. Only a second Fix can apply the drawn batch.
     Peek {
         frame: SurfaceFrame,
+        /// One inclusion flag per row, only for the Labs checklist.
+        checked: Option<Vec<bool>>,
         changes: Vec<AppliedCorrection>,
         placement: SurfacePlacement,
         card: ChangeCard,
@@ -130,10 +132,16 @@ impl SurfaceState {
         Some(match self {
             Self::Idle | Self::Busy { .. } => return None,
             Self::Peek {
-                changes, partial, ..
+                changes,
+                checked,
+                partial,
+                ..
             } => {
                 let suffix = if *partial { " · Partial check" } else { "" };
-                format!("{} to fix{suffix}", changes.len()).into()
+                let count = checked
+                    .as_ref()
+                    .map_or(changes.len(), |rows| rows.iter().filter(|&&on| on).count());
+                format!("{count} to fix{suffix}").into()
             }
             Self::Applied {
                 changes,
@@ -337,6 +345,8 @@ pub struct CardSlot {
 /// The change list opened from the capsule.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ChangeCard {
+    /// Only a post-Fix card with an active single-edit Undo accepts these clicks.
+    pub revert: Option<SurfaceFrame>,
     pub rect: ScreenRect,
     /// How many changes the card lists, from the first. The rest read "+N more".
     pub rows: usize,
@@ -344,6 +354,11 @@ pub struct ChangeCard {
 }
 
 impl ChangeCard {
+    /// Leave space for a 14 px check box or revert icon and its gap.
+    pub fn interactive_column_width(width: f64) -> f64 {
+        Self::column_width(width - 20.0)
+    }
+
     /// Each half of a change row shares the space left after padding and the arrow.
     pub fn column_width(width: f64) -> f64 {
         (width - 2.0 * CARD_PADDING - 20.0) / 2.0
@@ -416,6 +431,7 @@ impl CardSlot {
             self.from_y + CARD_GAP
         };
         Some(ChangeCard {
+            revert: None,
             rect: ScreenRect {
                 x: self.right - width,
                 y,
