@@ -87,6 +87,7 @@ struct General {
 #[derive(Deserialize)]
 struct Labs {
     peek_before_fix: Option<bool>,
+    catch_homophones: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -241,8 +242,9 @@ pub fn parse_snapshot_with(
                 .ok_or_else(|| ConfigError("always_on.pause_ms must be 500, 700 or 1200".into()))?;
         }
     }
-    if let Some(enabled) = file.labs.and_then(|labs| labs.peek_before_fix) {
-        config.peek_before_fix = enabled;
+    if let Some(labs) = file.labs {
+        config.peek_before_fix = labs.peek_before_fix.unwrap_or(config.peek_before_fix);
+        config.catch_homophones = labs.catch_homophones.unwrap_or(config.catch_homophones);
     }
     if let Some(live) = file.live_spelling {
         config.live_spelling_practice = live.practice.unwrap_or(config.live_spelling_practice);
@@ -484,6 +486,9 @@ fn save_locked(path: &Path, change: SettingsChange) -> Result<(), ConfigError> {
         SettingsChange::AlwaysOn(on) => set_in(&mut document, "always_on", "enabled", on.into())?,
         SettingsChange::PeekBeforeFix(on) => {
             set_in(&mut document, "labs", "peek_before_fix", on.into())?
+        }
+        SettingsChange::CatchHomophones(on) => {
+            set_in(&mut document, "labs", "catch_homophones", on.into())?
         }
         SettingsChange::LiveSpellingPractice(on) => {
             set_in(&mut document, "live_spelling", "practice", on.into())?

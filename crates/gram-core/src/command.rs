@@ -107,6 +107,8 @@ pub struct Config {
     pub live_spelling_other_apps: bool,
     /// Labs: preview the complete batch before a second Fix can write it.
     pub peek_before_fix: bool,
+    /// Labs: ask the Correction engine to check commonly confused words in context.
+    pub catch_homophones: bool,
     /// Which engine runs Corrections.
     pub correction_engine: CorrectionEngine,
     /// The global shortcuts the user chose; the platform's policy fills in the rest. The
@@ -159,6 +161,7 @@ impl Default for Config {
             live_spelling_practice: false,
             live_spelling_other_apps: false,
             peek_before_fix: false,
+            catch_homophones: false,
             correction_engine: CorrectionEngine::default(),
             hotkeys: HotkeyOverrides::default(),
         }
@@ -1187,14 +1190,17 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                     let launch_at_login_changed =
                         config.launch_at_login != self.config.launch_at_login;
                     let launch_at_login = config.launch_at_login;
+                    let prompt_changed = self.config.catch_homophones != config.catch_homophones;
                     let stale_preview = active.as_ref().is_some_and(|flow| flow.peek.is_some())
                         && (!config.peek_before_fix
+                            || prompt_changed
                             || config.dictionary != self.config.dictionary
                             || config.hotkeys != self.config.hotkeys);
                     let flow_ended =
                         (blocklist_changed || stale_preview) && active.take().is_some();
                     let indicator_ended =
-                        (blocklist_changed || !config.always_on) && always_on.cancel();
+                        (blocklist_changed || prompt_changed || !config.always_on)
+                            && always_on.cancel();
                     let hint_ended = spelling.cancel();
                     if flow_ended || indicator_ended || hint_ended {
                         emit(SurfaceState::Idle);
