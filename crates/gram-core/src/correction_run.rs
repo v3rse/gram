@@ -147,6 +147,10 @@ impl FixRun {
         }
     }
 
+    pub(crate) fn passage(&self) -> &str {
+        &self.original.text[self.passage.clone()]
+    }
+
     /// Only part of the field was read.
     pub(crate) fn truncated(&self) -> bool {
         self.original.truncated
@@ -170,7 +174,7 @@ impl FixRun {
         log: FlowLog<'_>,
         corrections: Vec<Correction>,
     ) -> Result<bool, SurfaceError> {
-        let passage = &self.original.text[self.passage.clone()];
+        let passage = self.passage();
         let mut edits = normalize_edits(passage, corrections).map_err(SurfaceError::Correction)?;
         for edit in &mut edits {
             edit.range.start += self.passage.start;

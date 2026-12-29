@@ -20,18 +20,20 @@ pub(crate) enum Page {
     Theme,
     Dictionary,
     Privacy,
+    Labs,
     Help,
     Advanced,
 }
 
 impl Page {
-    pub(crate) const ALL: [Page; 8] = [
+    pub(crate) const ALL: [Page; 9] = [
         Page::General,
         Page::Writing,
         Page::Rewrite,
         Page::Theme,
         Page::Dictionary,
         Page::Privacy,
+        Page::Labs,
         Page::Help,
         Page::Advanced,
     ];
@@ -64,7 +66,7 @@ pub(crate) struct SearchMetadata {
     pub(crate) keywords: &'static str,
 }
 
-const fn entry(
+pub(super) const fn entry(
     id: &'static str,
     title: &'static str,
     description: &'static str,
@@ -91,7 +93,7 @@ impl Entry {
 }
 
 /// The sections in sidebar order, the order of [`Page`].
-const SECTIONS: [Section; 8] = [
+const SECTIONS: [Section; Page::ALL.len()] = [
     Section {
         id: "general",
         title: "General",
@@ -239,6 +241,7 @@ const SECTIONS: [Section; 8] = [
             ),
         ],
     },
+    super::labs::SECTION,
     Section {
         id: "help",
         title: "Help & Troubleshooting",
@@ -988,6 +991,7 @@ mod tests {
                 "theme",
                 "dictionary",
                 "privacy",
+                "labs",
                 "help",
                 "advanced",
             ]
@@ -1001,6 +1005,7 @@ mod tests {
                 "Theme",
                 "Personal Dictionary",
                 "Privacy & Apps",
+                "Labs",
                 "Help & Troubleshooting",
                 "Advanced",
             ]

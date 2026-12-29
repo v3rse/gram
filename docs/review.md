@@ -8,6 +8,22 @@ When a selection cuts through a word or Protected text, Fix and Review skip edit
 
 Fix and Review preserve recognized paths, shell assignments such as `PATH=/opt/teh/bin`, and shell command lines that start with a `$` prompt. Put a bare command such as `cargo check` in backticks to mark it as code in prose.
 
+## Peek before Fix
+
+Turn on **Peek before Fix** in [Settings → Labs](config.md#labs) to preview a whole batch in another app. It is off by default.
+
+1. Press Fix once. gram checks the selection or field and lists each proposed change as `from → to`. The text stays unchanged.
+2. Read the list. gram ignores extra presses during the check and for the first 250 ms after the card appears.
+3. Press Fix again to apply the list in one guarded write. One Undo restores the original text.
+
+In the list, `∅` marks an empty side of an insertion or deletion. Dots show repeated spaces and spaces at the edges of a change.
+Keep typing, switch fields or press `Esc` to dismiss the preview. If gram cannot capture `Esc`, the cue says “type to dismiss”.
+The preview closes after one minute. If the text or selection changes before the write, gram discards the batch.
+If the full list cannot fit, gram suggests Review and makes no changes. You can also select a shorter passage.
+
+The Review shortcut still starts step-by-step Review. During a preview it discards the batch and starts a fresh Review of the current selection or field.
+Practice in Settings keeps its usual controls.
+
 ## What the user sees
 
 * The card header reads "Review · i/N", with the status orb on the card's corner when there is room. Near the left edge, gram can extend the card to the right of a field or caret and omit the orb. The card still needs room above or below the anchor, inside the editor window and the current display's work area.

@@ -208,7 +208,9 @@ fn fix_outcome(state: &SurfaceState) -> Option<(bool, String)> {
     Some(match state {
         SurfaceState::Busy { .. } | SurfaceState::Spelling { .. } => return None,
         // Applied after a Review also says how many were skipped.
-        SurfaceState::Applied { .. } => (true, state.label()?.into_owned()),
+        SurfaceState::Applied { .. } | SurfaceState::Peek { .. } => {
+            (true, state.label()?.into_owned())
+        }
         // Where gram cannot catch keys, `gram trigger fix` accepts a Review step.
         SurfaceState::Review { .. } => (true, state.label()?.into_owned()),
         SurfaceState::Notice {
@@ -814,6 +816,7 @@ fn publish_config_update(
     }
     let command = match update {
         WatchUpdate::Update(Update::Changed(config)) => {
+            let config = *config;
             view.config_error = None;
             if view.config.hotkeys != config.hotkeys {
                 view.hotkeys_error = None;
