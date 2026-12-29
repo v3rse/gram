@@ -19,7 +19,8 @@ element and expected text.
 | Strategy | When used | Accessibility calls |
 | --- | --- | --- |
 | Accessibility range replace | Outside the web editor keyboard path, when both `AXSelectedTextRange` and `AXSelectedText` are settable | Per edit, in ascending offset order: `AXUIElementSetAttributeValue(AXSelectedTextRange)` with a UTF-16 `CFRange`, then `AXUIElementSetAttributeValue(AXSelectedText)` with the replacement string |
-| Web editor keyboard write | A focused editable field has a same-process `AXWebArea` ancestor and accepts `AXSelectedTextRange` | `CGEventPostToPid` sends Unicode text or Backspace with cleared modifiers. Line breaks use Shift+Return in multiline fields. |
+| Web paste | A web Rewrite, its Undo, a replacement longer than 20 UTF-16 units, or a break on either side of the edit | One plain-text item on `NSPasteboard` and one Cmd+V pair through `CGEventPostToPid` |
+| Web text key | A short single-line Correction, or an empty replacement | One Unicode key pair or Backspace with cleared modifiers |
 | Whole-value fallback | Outside the web editor keyboard path, when the range write is unavailable before any text changed | One `AXUIElementSetAttributeValue(AXValue)` with the full updated text |
 
 Range replace edits one Correction at a time in ascending offset order so formatting,
@@ -35,7 +36,7 @@ rather than switching to whole-value `AXValue`.
 
 Chrome and VS Code can report success for `AXSelectedText` without changing
 the text. Firefox can flatten rich text when it replaces the whole field.
-Gram chooses keys before the first edit based on the field's `AXWebArea`
+Gram chooses keyboard input before the first edit based on the field's `AXWebArea`
 ancestry. The app's bundle ID and [renderer activation](chromium-electron.md#macos)
 do not select the write method. If selection fails, Gram stops.
 
@@ -90,12 +91,10 @@ before typing. It never retries a navigation key or switches to a forward
 selection. A bare insertion or deletion at a measured line change stops
 before typing because one direction would need a bare caret there.
 
-Gram confirms the text and caret after every key, including leading spaces
-and Shift+Return. To check a measured line change, gram needs a non-whitespace
-character on the right. It can use an unchanged word after the selection.
-Otherwise, it waits until a key supplies a character on that line. If neither
-the replacement nor the rest of the line can supply one, gram refuses the
-edit before typing.
+Gram confirms the text and caret after each edit. To measure a line change,
+gram needs a non-whitespace character on the right. It can use the first
+visible character after leading spaces and breaks or an unchanged word
+after the selection. If neither can supply a character, gram refuses the edit.
 
 Once the character is available, gram allows one frame for layout and
 checks the separation again. If a blank line shrinks to a single break,
@@ -107,51 +106,54 @@ Undo uses the same checks.
 
 ### Multiline Rewrite and Undo
 
-When the separators and blank lines match, gram edits the changed text
-inside each paragraph. Otherwise, the first key replaces the verified
-span, including any breaks in it. The remaining keys insert text at the
-confirmed caret. Gram never sets the entire web field through `AXValue`.
+Core identifies a Rewrite and its Undo even when the passage is short.
+Gram replaces the entire verified selection in one paste. It also pastes a
+Correction if either side contains a break or the replacement exceeds
+20 UTF-16 units. An empty replacement uses one Backspace instead.
+Gram never sends Return or Shift+Return. It rejects tabs and other control
+characters in both directions. Only multiline fields accept breaks.
 
-Gram sends each new break as Shift+Return. It checks the Shift flag on
-both key-down and key-up before posting either event. Plain Return can
-send a chat message. Gram never posts it or embeds a break in a Unicode
-text event. CRLF counts as one key. LF, CR, NEL, line separator and
-paragraph separator each take one key. The editor must report the exact
-requested separator. Gram rejects tabs and other control characters in
-both directions before the first edit.
+After the focus, privacy and selection checks, gram saves every item,
+type identifier and byte from the general pasteboard. A failed read or
+changed owner stops the edit. Gram rechecks the field before clearing
+the clipboard. It publishes only UTF-8 text and the three empty markers
+listed in [ADR 0015](adr/0015-macos-atomic-web-paste.md). It checks the
+selection and ownership again and posts one layout-aware Cmd+V pair
+to the verified process. The editor decides how to format paragraphs
+and record native Undo.
 
-A Rewrite counts as one edit. Only a complete, confirmed passage can
-arm gram's Cmd+Z. Undo uses the same rules to restore the original
-paragraphs. A refused key or an unexpected change stops the write. Some
-text can already have changed. Gram never resends a key or rolls back a write automatically.
-If the write stops after a key, gram leaves Undo to the editor and shows
+The [pasteboard guard](../crates/gram-macos/src/pasteboard.rs) restores
+the original items immediately on confirmation. An unconfirmed shortcut
+gets another 50 ms for delivery. The guard also runs on errors, focus
+loss, timeout and panic unwinding. It checks the change count before
+restoring so a newer copy wins. Clipboard managers can ignore the markers.
+A crash or a system error can prevent restoration.
+
+Only a complete, confirmed Rewrite arms gram's Cmd+Z. Gram never resends
+a key or rolls back a write automatically. If confirmation fails after
+sending the key, gram leaves Undo to the editor and shows
 “Rewrite stopped. Use the editor’s Undo.”
-See [ADR 0013](adr/0013-macos-web-paragraphs.md).
 
 ### Text keys and confirmation
 
-Gram leaves an unchanged suffix and then a shared prefix in place when
+For a short Correction, gram leaves an unchanged suffix and then a shared prefix in place when
 both sides of the replacement still contain text. It keeps the wider
 span if trimming it exposes a break at either edge. LLM Corrections keep
 [the original quote style](rewrite.md#what-llm-corrections-leave-as-written).
 To change `i’ve` to `I’ve`, Gram selects only the first letter. To change `workin` to
 `working`, Gram selects the word and sends `working` in one key-down
-and key-up pair. Each pair carries up to 20 UTF-16 units. Gram never
-splits a surrogate pair between keys.
+and key-up pair. Each pair carries up to 20 UTF-16 units.
 
-Some web editors replace straight quotes with smart quotes as they type.
-For a write guarded by the original snapshot, Gram accepts a straight single
-quote in place of `‘` or `’`, or a straight double quote in place of `“` or
-`”`, in either direction. Only the current key can differ. The prefix,
-suffix, number of characters, UTF-16 length and mapped caret must match.
-Gram checks a key with quotes again after 25 ms if the first match comes
-sooner. The editor can apply smart punctuation one frame later.
+For a paste or a text key guarded by the original snapshot, gram accepts
+a straight quote and its curly counterpart in either direction. A paste
+can also change one LF to two or two LFs to one between paragraphs.
+Gram requires the exact prefix, suffix and mapped caret. It checks quotes
+and paragraph layout again after 25 ms if the first match comes sooner.
 
-Gram uses the confirmed `AXValue` for the next key. The replacement can
-now take a different number of UTF-8 bytes. Gram adjusts the following
-ranges and returns the actual replacements in `ReplaceOutcome.normalized`
-so Core builds Undo against the text the editor kept. A later change to
-any quote fails the usual exact comparison. Undo itself stays exact.
+Gram uses the confirmed `AXValue` for the next edit. Normalization can
+change both UTF-8 and UTF-16 lengths. Gram adjusts following ranges and
+the saved selection. It returns the actual replacements in
+`ReplaceOutcome.normalized` so Core checks the exact text on Undo.
 
 Web editors can update `AXValue` and `AXSelectedTextRange` in either order.
 After moving the selection or posting a key, Gram can start another poll
@@ -166,9 +168,11 @@ Some web editors report success but ignore `AXSelectedTextRange`. Gram waits
 before a second and final retry. Both retries share the original 500 ms
 deadline. Each requires a fresh poll that confirms the unchanged text,
 the same focused web editor, Accessibility trust and inactive secure input.
-The range must still match the old selection or a caret at either old edge.
-A caret that reaches only an edge of the requested selection stops retries.
-Gram keeps polling for an exact match and never retries a posted key.
+The old selection or a caret at either old edge permits a retry.
+A direct selection that ends just before a paragraph break can also
+collapse to either requested edge. Gram retries that same range, then
+requires the exact selection and selected text. In other positions,
+a new edge stops retries. Gram never retries a posted key.
 
 After a key, Gram can see the old text, the deletion of the selected span,
 or a prefix of the posted text. The surrounding text must match exactly.
@@ -180,7 +184,10 @@ happen before a mail signature.
 The old selection can remain or collapse at either end. Inside that span,
 an intermediate caret must match the end of the visible prefix. Beyond the
 old span, the caret can lead or lag the text at a character boundary in the
-posted text.
+posted text. A multiline paste can also publish its final caret before the
+value arrives. Gram waits if the offset fits the pasted text after omitting
+breaks or expanding internal single LFs to pairs. Confirmation still requires
+the exact caret mapped from the new value.
 
 Each poll rechecks focus, secure input and the field's `AXWebArea` ancestry.
 Unrelated text or range changes stop the edit immediately. Gram continues
@@ -202,6 +209,12 @@ Every write path runs the same fail-closed checks:
    `ReplaceGuard::Snapshot` is set) is re-read and compared against `expected` before any
    write. Undo uses `ReplaceGuard::TextOnly` so a moved caret or selection does not block
    Undo, while any text edit refuses Undo with `PlatformError::Changed`.
+   A web editor can publish the text, paragraph map and selection separately.
+   Before any edit, gram allows one 25 ms recheck of a mismatched snapshot.
+   A selection change on the final poll before edit zero also requires a fresh
+   snapshot match. A moved caret still counts as no selection. A persistent
+   change to selected text or range stops the write. Focus or privacy failures
+   always stop immediately.
 4. **Re-verification between select and replace:** After setting
    `AXSelectedTextRange` and before writing text or sending a key, gram re-verifies focus and
    secure-input state, confirms `AXValue` is still unchanged, and confirms
@@ -213,13 +226,14 @@ Every write path runs the same fail-closed checks:
 5. **Post-write confirmation:** After each write, gram re-verifies focus and secure-input
    state before reading `AXValue` back (so a sudden switch to a password field never reads
    from it), then compares `AXValue` with the expected post-edit text. Only the
-   [current web key](#text-keys-and-confirmation) allows quote substitutions.
+   [current web edit](#text-keys-and-confirmation) allows normalization.
 6. **UTF-16 offsets & line breaks:** All `CFRange` offsets are converted through
    `crates/gram-macos/src/offsets.rs`, rejecting negative values, overflows, out-of-bounds
    offsets, and split UTF-16 surrogate pairs. Native multiline fields allow line breaks.
-   Only multiline web fields (`AXTextArea`) can use Shift+Return. gram preserves embedded-object
+   Only multiline web fields (`AXTextArea`) can paste breaks. gram preserves embedded-object
    placeholders (`U+FFFC`) outside edits and refuses any edit that touches one.
-7. **No clipboard:** The macOS clipboard (`NSPasteboard`) is never touched.
+7. **Clipboard:** Only verified web pastes access the general clipboard.
+   Saved bytes stay in memory and never enter logs, reports or Provider requests.
 
 ## What a write reports
 
@@ -238,11 +252,11 @@ outcomes into the same notices as Linux ("Undo skipped. Text changed.", "Undo pa
 applied.", "Undo could not be verified.").
 
 The [diagnostic log](config.md#diagnostic-log) records a fixed reason for
-each partial or unconfirmed write. `selection_timeout` means the editor
+a refused preflight or a partial or unconfirmed write. `selection_timeout` means the editor
 never confirmed the requested selection. `key_timeout` means gram sent a
 key and could not confirm the resulting text and caret in time.
-A selection timeout after an earlier paragraph of one Rewrite still
-reports the whole Rewrite as unconfirmed.
+A `refused` warning can distinguish `text_mismatch`, `selection_mismatch`
+and `focus_lost` without recording field text or clipboard data.
 
 ## Known limit
 
@@ -250,6 +264,8 @@ Because macOS Accessibility cannot make "re-read and compare, then write" atomic
 processes, a keystroke typed in the instant between gram's pre-write check and
 `AXUIElementSetAttributeValue` or event delivery can collide with the write. If the
 read-back shows a mismatch, gram stops and reports an unconfirmed result.
+AppKit also lacks a conditional clear. A copy can race the last count check
+or arrive after Cmd+V is posted but before the editor reads it.
 
 ## Verification
 
@@ -260,16 +276,12 @@ read-back shows a mismatch, gram stops and reports an unconfirmed result.
   changed-text refusal, Undo, Review, `U+FFFC`, and secure-field refusal).
   The web editor cases cover paragraph offsets, omitted Unicode separators,
   backward selections, lost blank lines with unchanged text and caret, mismatched selections,
-  leading spaces and breaks across keys, mixed case, delayed smart quotes,
-  six-key Rewrite and exact Undo,
-  refusal of quote changes outside the current key, changes to paragraph offsets during Fix,
-  temporary and permanent signature break loss, deletions, matching and changed
-  paragraphs, refused breaks, single-use Rewrite Undo, Firefox Undo,
-  exact Undo in an unlisted Electron app, staggered text and selection updates,
-  partial insertions and an ignored seventh selection during a nine-edit Fix,
-  bounded retries, timeout reasons, UTF-16 chunk boundaries and
-  focus or text changes between keys. On macOS, a separate test reads the
-  Unicode text, Return key code and flags from local Core Graphics events without posting them.
+  leading spaces and breaks, delayed smart quotes, one-paste Rewrite and Undo,
+  structural paragraph normalization, changes to paragraph offsets during Fix,
+  signature breaks and collapsed selections, and a nine-edit Fix with exact Undo.
+  The pasteboard tests use memory only. They exercise item preservation, ownership,
+  errors, privacy guards and panic unwinding. The macOS event tests inspect
+  Unicode text, key codes and modifiers without posting events.
 - **Live macOS AppKit check (requires a real Mac with Accessibility granted):**
   `cargo test -p gram-macos --test macos_ax -- --nocapture` exercises `MacPlatform::replace`
   and Undo against the native AppKit `examples/ax_fixture.rs` (`NSTextField`, `NSTextView`,

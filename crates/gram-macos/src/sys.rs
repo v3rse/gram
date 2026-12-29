@@ -15,8 +15,11 @@ use std::{
 
 use dispatch2::DispatchQueue;
 use gram_core::platform::{PlatformError, PlatformResult, ScreenRect};
-use objc2::{MainThreadMarker, rc::autoreleasepool};
-use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication, NSScreen, NSWorkspace};
+use objc2::{MainThreadMarker, rc::autoreleasepool, runtime::ProtocolObject};
+use objc2_app_kit::{
+    NSApplicationActivationPolicy, NSEvent, NSEventModifierFlags, NSPasteboard, NSPasteboardItem,
+    NSPasteboardWriting, NSRunningApplication, NSScreen, NSWorkspace,
+};
 use objc2_core_foundation::{
     CFBoolean, CFDictionary, CFGetTypeID, CFNumber, CFRange, CFRetained, CFString, CFType,
     CFTypeID, CGPoint, CGRect, CGSize,
@@ -26,11 +29,12 @@ use objc2_core_graphics::{
     CGMainDisplayID, CGRectMakeWithDictionaryRepresentation, CGWindowListCopyWindowInfo,
     CGWindowListOption, kCGNullWindowID, kCGWindowBounds, kCGWindowLayer, kCGWindowOwnerPID,
 };
-use objc2_foundation::NSRect;
+use objc2_foundation::{NSArray, NSData, NSRect, NSString};
 
 use crate::{
     adapter::{AttrResult, AxBackend, EditorAccess, EditorKey, RunningApp, Utf16Range},
     geometry::{AppKitScreen, Displays},
+    pasteboard::{Item, Pasteboard},
 };
 
 impl EditorAccess {
@@ -527,12 +531,90 @@ impl SysBackend {
     }
 }
 
-fn editor_key(key: EditorKey<'_>, down: bool) -> PlatformResult<CFRetained<CGEvent>> {
+impl Pasteboard for SysBackend {
+    fn change_count(&self) -> isize {
+        autoreleasepool(|_| NSPasteboard::generalPasteboard().changeCount())
+    }
+
+    fn items(&self) -> PlatformResult<Vec<Item>> {
+        autoreleasepool(|_| {
+            let board = NSPasteboard::generalPasteboard();
+            // An inaccessible board is not evidence that the user copied nothing.
+            let items = board.pasteboardItems().ok_or(PlatformError::Unavailable)?;
+            let mut saved = Vec::with_capacity(items.len());
+            for item in items.iter() {
+                let mut representations = Vec::new();
+                for ty in item.types().iter() {
+                    let bytes = item.dataForType(&ty).ok_or(PlatformError::Unavailable)?;
+                    representations.push((ty.to_string(), bytes.to_vec()));
+                }
+                if representations.is_empty() {
+                    return Err(PlatformError::Unavailable);
+                }
+                saved.push(representations);
+            }
+            Ok(saved)
+        })
+    }
+
+    fn clear(&self) -> isize {
+        autoreleasepool(|_| NSPasteboard::generalPasteboard().clearContents())
+    }
+
+    fn write(&self, owner: isize, items: &[Item]) -> PlatformResult<()> {
+        autoreleasepool(|_| {
+            let mut objects = Vec::with_capacity(items.len());
+            for representations in items {
+                let item = NSPasteboardItem::new();
+                for (ty, bytes) in representations {
+                    if !item.setData_forType(&NSData::with_bytes(bytes), &NSString::from_str(ty)) {
+                        return Err(PlatformError::Unavailable);
+                    }
+                }
+                objects.push(ProtocolObject::<dyn NSPasteboardWriting>::from_retained(
+                    item,
+                ));
+            }
+            let objects = NSArray::from_retained_slice(&objects);
+            let board = NSPasteboard::generalPasteboard();
+            if board.changeCount() != owner || !board.writeObjects(&objects) {
+                return Err(PlatformError::Unavailable);
+            }
+            Ok(())
+        })
+    }
+}
+
+// As for Cmd+Z capture, use the active layout's Command equivalent. Resolve
+// once so a layout switch cannot give the two halves different keycodes.
+fn paste_keycode() -> u16 {
+    autoreleasepool(|_| {
+        let v = NSString::from_str("v");
+        let upper = NSString::from_str("V");
+        crate::pasteboard::resolve_paste_key(|&code| {
+            let Some(event) = CGEvent::new_keyboard_event(None, code, true) else {
+                return false;
+            };
+            CGEvent::set_flags(Some(&event), CGEventFlags::MaskCommand);
+            NSEvent::eventWithCGEvent(&event)
+                .and_then(|event| {
+                    event.charactersByApplyingModifiers(NSEventModifierFlags::Command)
+                })
+                .is_some_and(|key| *key == *v || *key == *upper)
+        })
+    })
+}
+
+fn editor_key(
+    key: EditorKey<'_>,
+    down: bool,
+    paste_code: u16,
+) -> PlatformResult<CFRetained<CGEvent>> {
     // Never send plain Return. In a chat composer it can submit the draft.
     let (code, flags) = match key {
         EditorKey::ShiftLeft => (0x7b, CGEventFlags::MaskShift),
         EditorKey::ShiftOptionUp => (0x7e, CGEventFlags::MaskShift | CGEventFlags::MaskAlternate),
-        EditorKey::ShiftReturn => (0x24, CGEventFlags::MaskShift),
+        EditorKey::Paste(_) => (paste_code, CGEventFlags::MaskCommand),
         EditorKey::Backspace => (0x33, CGEventFlags::empty()),
         EditorKey::Text(_) => (0, CGEventFlags::empty()),
     };
@@ -621,14 +703,23 @@ impl AxBackend for SysBackend {
         app.set_attribute(attribute.name(), CFBoolean::new(enabled).as_ref())
     }
 
+    fn pasteboard(&self) -> PlatformResult<&dyn Pasteboard> {
+        Ok(self)
+    }
+
     fn post_editor_key(
         &self,
         pid: i32,
         element: &AxElement,
         key: EditorKey<'_>,
     ) -> PlatformResult<()> {
-        let down = editor_key(key, true)?;
-        let up = editor_key(key, false)?;
+        let paste_code = if matches!(key, EditorKey::Paste(_)) {
+            paste_keycode()
+        } else {
+            0
+        };
+        let down = editor_key(key, true, paste_code)?;
+        let up = editor_key(key, false, paste_code)?;
 
         if !matches!(self.focused_element(pid), AttrResult::Value(focused) if focused == *element)
             || !self.frontmost_app().is_some_and(|app| app.pid == pid)
@@ -637,6 +728,11 @@ impl AxBackend for SysBackend {
         }
         if self.is_secure_input_enabled() || !self.is_trusted() {
             return Err(PlatformError::AccessDenied);
+        }
+        if let EditorKey::Paste(owner) = key
+            && self.change_count() != owner
+        {
+            return Err(PlatformError::Unavailable);
         }
         CGEvent::post_to_pid(pid, Some(&down));
         CGEvent::post_to_pid(pid, Some(&up));
@@ -861,11 +957,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn editor_navigation_and_return_have_exact_modifiers_on_both_events() {
+    fn editor_navigation_and_paste_have_exact_modifiers_on_both_events() {
         use objc2_core_graphics::CGEventField;
 
         for (key, code, flags) in [
-            (EditorKey::ShiftReturn, 0x24, CGEventFlags::MaskShift),
+            (EditorKey::Paste(1), 0x0b, CGEventFlags::MaskCommand),
             (EditorKey::ShiftLeft, 0x7b, CGEventFlags::MaskShift),
             (
                 EditorKey::ShiftOptionUp,
@@ -874,7 +970,7 @@ mod tests {
             ),
         ] {
             for down in [true, false] {
-                let event = editor_key(key, down).unwrap();
+                let event = editor_key(key, down, 0x0b).unwrap();
                 assert_eq!(
                     CGEvent::integer_value_field(Some(&event), CGEventField::KeyboardEventKeycode),
                     code
@@ -900,7 +996,7 @@ mod tests {
         ] {
             let units: Vec<_> = text.encode_utf16().collect();
             for down in [true, false] {
-                let event = editor_key(EditorKey::Text(&units), down).unwrap();
+                let event = editor_key(EditorKey::Text(&units), down, 0).unwrap();
                 assert!(CGEvent::flags(Some(&event)).is_empty());
                 let mut actual = [0; crate::write::MAX_KEY_UNITS];
                 let mut len = 0;

@@ -186,6 +186,31 @@ pub enum ReplaceGuard {
     TextOnly,
 }
 
+/// A definite refusal before any edit, with text-free diagnostic detail.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WriteFailure {
+    pub error: PlatformError,
+    pub reason: crate::logline::ReplaceReason,
+}
+
+impl From<PlatformError> for WriteFailure {
+    fn from(error: PlatformError) -> Self {
+        Self {
+            error,
+            reason: error.into(),
+        }
+    }
+}
+
+impl WriteFailure {
+    pub fn changed(reason: crate::logline::ReplaceReason) -> Self {
+        Self {
+            error: PlatformError::Changed,
+            reason,
+        }
+    }
+}
+
 /// Outcome of a [`PlatformAdapter::replace`] batch.
 ///
 /// `replace` returns `Err` only when none of its edits is in the field or on its way
@@ -202,7 +227,7 @@ pub struct ReplaceOutcome {
     /// The edit after those may or may not be in the field: it was sent, or may have
     /// been, and gram did not see the result.
     pub unconfirmed: bool,
-    /// When the editor normalized quotes, the confirmed prefix with the
+    /// When the editor normalized quotes or paragraph breaks, the confirmed prefix with the
     /// actual replacement strings, in the original request coordinates.
     pub normalized: Option<Vec<Correction>>,
 }
@@ -486,6 +511,15 @@ pub trait PlatformAdapter: Send + Sync {
         &self,
         request: GuardedReplace<'_>,
     ) -> impl Future<Output = PlatformResult<ReplaceOutcome>> + Send;
+    /// The originating flow stays the same for Undo. Adapters can use it
+    /// to keep a Rewrite atomic even when its replacement is short.
+    fn replace_for_flow(
+        &self,
+        request: GuardedReplace<'_>,
+        _flow: crate::logline::Flow,
+    ) -> impl Future<Output = Result<ReplaceOutcome, WriteFailure>> + Send {
+        async move { self.replace(request).await.map_err(Into::into) }
+    }
     fn watch(&self) -> impl Future<Output = PlatformResult<EventStream<Invalidation>>> + Send;
 
     // Setup
@@ -664,6 +698,13 @@ impl<P: PlatformAdapter> PlatformAdapter for std::sync::Arc<P> {
         request: GuardedReplace<'_>,
     ) -> impl Future<Output = PlatformResult<ReplaceOutcome>> + Send {
         (**self).replace(request)
+    }
+    fn replace_for_flow(
+        &self,
+        request: GuardedReplace<'_>,
+        flow: crate::logline::Flow,
+    ) -> impl Future<Output = Result<ReplaceOutcome, WriteFailure>> + Send {
+        (**self).replace_for_flow(request, flow)
     }
     fn watch(&self) -> impl Future<Output = PlatformResult<EventStream<Invalidation>>> + Send {
         (**self).watch()

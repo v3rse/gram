@@ -272,6 +272,7 @@ labels!(Outcome {
     NeedsFix => "needs_fix",
 });
 
+// Shared by refused preflights and partial or unconfirmed writes.
 labels!(ReplaceReason {
     SelectionTimeout => "selection_timeout",
     KeyTimeout => "key_timeout",

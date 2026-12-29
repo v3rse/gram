@@ -19,6 +19,7 @@ mod keytap;
 #[cfg(target_os = "macos")]
 mod observe;
 pub mod offsets;
+pub mod pasteboard;
 #[cfg(not(feature = "local-only"))]
 mod secrets;
 #[cfg(any(target_os = "macos", test))]
@@ -247,6 +248,16 @@ impl PlatformAdapter for MacPlatform {
     }
 
     async fn replace(&self, request: GuardedReplace<'_>) -> PlatformResult<ReplaceOutcome> {
+        self.replace_for_flow(request, gram_core::logline::Flow::Fix)
+            .await
+            .map_err(|failure| failure.error)
+    }
+
+    async fn replace_for_flow(
+        &self,
+        request: GuardedReplace<'_>,
+        flow: gram_core::logline::Flow,
+    ) -> Result<ReplaceOutcome, gram_core::platform::WriteFailure> {
         #[cfg(target_os = "macos")]
         {
             let inner = Arc::clone(&self.inner);
@@ -255,19 +266,22 @@ impl PlatformAdapter for MacPlatform {
             let guard = request.guard;
             let edits = request.edits.to_vec();
             run_blocking(move || {
-                inner.replace(GuardedReplace {
-                    field: &field,
-                    expected: &expected,
-                    guard,
-                    edits: &edits,
-                })
+                Ok(inner.replace_for_flow(
+                    GuardedReplace {
+                        field: &field,
+                        expected: &expected,
+                        guard,
+                        edits: &edits,
+                    },
+                    flow,
+                ))
             })
-            .await
+            .await?
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = request;
-            Err(PlatformError::Unsupported)
+            let _ = (request, flow);
+            Err(PlatformError::Unsupported.into())
         }
     }
 

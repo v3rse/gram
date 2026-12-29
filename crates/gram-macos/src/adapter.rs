@@ -54,12 +54,12 @@ pub struct Utf16Range {
     pub length: isize,
 }
 
-/// One web-editor key pair. A line break always requires Shift on both events.
+/// One web-editor key pair. Paste carries the required ownership count.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EditorKey<'a> {
     Text(&'a [u16]),
     Backspace,
-    ShiftReturn,
+    Paste(isize),
     ShiftLeft,
     ShiftOptionUp,
 }
@@ -153,6 +153,10 @@ pub trait AxBackend: Send + Sync {
     ) -> AttrResult<()> {
         AttrResult::Missing
     }
+    fn pasteboard(&self) -> PlatformResult<&dyn crate::pasteboard::Pasteboard> {
+        Err(PlatformError::Unsupported)
+    }
+
     /// Send one key to the verified process. Text carries up to 20 UTF-16 units.
     /// Backspace requires a verified nonempty selection. Errors mean no event was posted.
     fn post_editor_key(
@@ -871,7 +875,8 @@ impl<B: AxBackend> MacAdapter<B> {
         target: &Target<B::Element>,
         value: &str,
         probe_flat: bool,
-    ) -> PlatformResult<offsets::WebOffsets> {
+    ) -> Result<offsets::WebOffsets, gram_core::platform::WriteFailure> {
+        use gram_core::{logline::ReplaceReason, platform::WriteFailure};
         let breaks = value.matches(gram_core::platform::LINE_BREAKS).count();
         // On write preflight, a multiline editor can expose a break only
         // in range coordinates. Reject that mismatch before selecting.
@@ -880,10 +885,7 @@ impl<B: AxBackend> MacAdapter<B> {
         }
         let total = offsets::utf16_len(value);
         for length in (total - breaks..=total).rev().take(8) {
-            let verified = self.verify_writable(target)?;
-            if !verified.web_editor {
-                return Err(PlatformError::Changed);
-            }
+            let verified = write::verify_editor(self, target, true)?;
             let range = Utf16Range {
                 location: 0,
                 length: length as isize,
@@ -892,15 +894,16 @@ impl<B: AxBackend> MacAdapter<B> {
                 AttrResult::Value(raw) => raw,
                 AttrResult::Missing if breaks == 0 => return Ok(offsets::WebOffsets::default()),
                 AttrResult::Missing => continue,
-                AttrResult::Denied => return Err(PlatformError::AccessDenied),
-                AttrResult::Error => return Err(PlatformError::Unavailable),
+                AttrResult::Denied => return Err(PlatformError::AccessDenied.into()),
+                AttrResult::Error => return Err(PlatformError::Unavailable.into()),
             };
             if offsets::utf16_len(&raw) > length {
-                return Err(PlatformError::Changed);
+                return Err(WriteFailure::changed(ReplaceReason::TextMismatch));
             }
-            return offsets::WebOffsets::align(value, &raw);
+            return offsets::WebOffsets::align(value, &raw)
+                .map_err(|_| WriteFailure::changed(ReplaceReason::TextMismatch));
         }
-        Err(PlatformError::Unsupported)
+        Err(PlatformError::Unsupported.into())
     }
 
     /// Read text and selection for `field` only while it remains focused, editable, and
@@ -920,11 +923,9 @@ impl<B: AxBackend> MacAdapter<B> {
         let selection = match self.backend.selected_text_range(element) {
             AttrResult::Value(range) => {
                 let bytes = if web_editor {
-                    self.web_offsets(&target, &text, false)?.selection_bytes(
-                        &text,
-                        range.location,
-                        range.length,
-                    )?
+                    self.web_offsets(&target, &text, false)
+                        .map_err(|failure| failure.error)?
+                        .selection_bytes(&text, range.location, range.length)?
                 } else {
                     offsets::cf_range_to_bytes(&text, range.location, range.length)?
                 };
@@ -951,8 +952,17 @@ impl<B: AxBackend> MacAdapter<B> {
     /// Apply a guarded batch of Corrections to `request.field`. Serialize batches so
     /// one request cannot change another request's selection between keys.
     pub fn replace(&self, request: GuardedReplace<'_>) -> PlatformResult<ReplaceOutcome> {
+        self.replace_for_flow(request, gram_core::logline::Flow::Fix)
+            .map_err(|failure| failure.error)
+    }
+
+    pub fn replace_for_flow(
+        &self,
+        request: GuardedReplace<'_>,
+        flow: gram_core::logline::Flow,
+    ) -> Result<ReplaceOutcome, gram_core::platform::WriteFailure> {
         let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
-        write::replace(self, request)
+        write::replace(self, request, flow)
     }
 
     /// Bounds of `field` (or a range of it), its window and its screen's work area, while

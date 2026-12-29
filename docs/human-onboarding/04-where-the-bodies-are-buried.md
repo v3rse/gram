@@ -91,7 +91,9 @@ If the ending changes or the caret moves elsewhere, stop.
 
 If the old selection persists without progress, retry only `AXSelectedTextRange`.
 The 500 ms limit allows at most two retries. The first wait lasts 50 ms and the second lasts 100 ms.
-A caret at a new edge shows progress. Never resend a navigation or text key.
+Before a paragraph break, the editor can leave a caret at either edge of the requested word.
+Retry that same range within the limit. Never resend a navigation or content key.
+Run `gmail_trailing_word_recovers_a_collapsed_end_before_the_signature`.
 Run `chrome_retries_the_ignored_seventh_selection_and_undo_restores_all_nine`.
 
 ### Slack curls a quote after the first read
@@ -100,7 +102,7 @@ A frame is one screen update. Slack can show `'` and change it to `’` one fram
 The forms take different byte counts. [The writer](../../crates/gram-macos/src/write.rs) allows 25 ms for the frame to settle.
 The `Snapshot` guard compares text and selection. `TextOnly` compares text without requiring the same selection.
 
-Only `Snapshot` permits this quote change inside the new piece of text.
+A paste or a `Snapshot` text key permits this quote change only inside the new text.
 For later offsets and Undo, use the bytes that the editor actually wrote.
 In [the Slack cases](../../crates/gram-macos/tests/core_replace.rs), require an exact match for surrounding text.
 
@@ -122,7 +124,7 @@ flowchart TD
     B --> C["Extend backward through the editor"]
     C --> D{"Exact range and selected text?"}
     D -->|No| X["Stop without a forward retry"]
-    D -->|Yes| E["Type once and read back each key"]
+    D -->|Yes| E["Send one edit and read it back"]
     E --> F["When the right side is visible, compare the gap"]
     F -->|Gap lost| G["Even if text and caret match, stop"]
     F -->|Gap intact| H["Continue with the actual bytes"]
@@ -136,6 +138,13 @@ Without a visible break or usable bounds, gram cannot independently establish th
 An architecture decision record (ADR) explains a design choice.
 When you change this logic, read [ADR 0013](../adr/0013-macos-web-paragraphs.md).
 Keep [`lost_blank_line_stops_even_when_text_and_caret_match`](../../crates/gram-macos/src/write.rs) as a test for matching text with missing structure.
+
+### A Rewrite can empty a web editor
+
+The first chunk can delete the selection before the editor rebuilds the paragraphs.
+Keep Rewrite and its Undo as one paste each. See [ADR 0015](../adr/0015-macos-atomic-web-paste.md).
+The [drop guard](../../crates/gram-macos/src/pasteboard.rs) must leave a newer copy alone.
+Use the fake pasteboard for tests. Never log the saved bytes or type names.
 
 ## macOS keys, windows and setup
 

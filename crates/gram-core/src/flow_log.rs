@@ -36,7 +36,23 @@ impl<'a> FlowLog<'a> {
 
     pub(crate) fn failure(self, error: SurfaceError) {
         let (code, kind) = match error {
-            SurfaceError::Platform(reason @ (PlatformError::Changed | PlatformError::NoField)) => {
+            SurfaceError::WriteRefused(_) | SurfaceError::Platform(PlatformError::Changed) => {
+                let reason = match error {
+                    SurfaceError::WriteRefused(reason) => reason,
+                    _ => ReplaceReason::Changed,
+                };
+                self.log.record(
+                    Level::Warn,
+                    EventCode::Refused,
+                    &[
+                        Field::flow(self.flow),
+                        Field::kind(Kind::Platform(PlatformError::Changed)),
+                        Field::reason(reason),
+                    ],
+                );
+                return;
+            }
+            SurfaceError::Platform(reason @ PlatformError::NoField) => {
                 self.refused(Kind::Platform(reason));
                 return;
             }
@@ -81,9 +97,20 @@ impl<'a> FlowLog<'a> {
         self,
         platform: &impl PlatformAdapter,
         request: GuardedReplace<'_>,
-    ) -> PlatformResult<ReplaceOutcome> {
+    ) -> Result<ReplaceOutcome, SurfaceError> {
         let count = request.edits.len();
-        let outcome = platform.replace(request).await?;
+        let outcome = platform
+            .replace_for_flow(request, self.flow)
+            .await
+            .map_err(|failure| {
+                if failure.error == PlatformError::Changed
+                    && failure.reason != ReplaceReason::Changed
+                {
+                    SurfaceError::WriteRefused(failure.reason)
+                } else {
+                    SurfaceError::Platform(failure.error)
+                }
+            })?;
         if self.log.enabled(Level::Info) && (outcome.applied > 0 || outcome.unconfirmed) {
             let result = if outcome.is_complete(count) {
                 Outcome::Ok

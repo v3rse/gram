@@ -210,6 +210,7 @@ impl SurfaceState {
                 Notice::RestartApp(app) => format!("Restart {app} so gram can reach it").into(),
             },
             Self::Error { error, .. } => match error {
+                SurfaceError::WriteRefused(_) => PlatformError::Changed.message().into(),
                 SurfaceError::Platform(reason) => reason.message().into(),
                 SurfaceError::Rewrite(reason) => reason.message().into(),
                 SurfaceError::Download(reason) => reason.message().into(),
@@ -299,6 +300,7 @@ pub enum Notice {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SurfaceError {
     Platform(PlatformError),
+    WriteRefused(crate::logline::ReplaceReason),
     Correction(CorrectionError),
     Rewrite(RewriteError),
     Download(DownloadError),

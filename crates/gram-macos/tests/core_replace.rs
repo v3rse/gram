@@ -25,6 +25,7 @@ use gram_core::{
 use gram_macos::{
     adapter::{AttrResult, AxBackend, EditorKey, MacAdapter, RunningApp, Utf16Range},
     hotkey_policy, offsets,
+    pasteboard::{Item, Pasteboard},
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -53,6 +54,9 @@ struct State {
     keys: Vec<CaughtKey>,
     undo_only: bool,
     posted: Vec<String>,
+    owner: isize,
+    board: Vec<Item>,
+    pastes: usize,
     after_key: Option<(usize, Hook)>,
 }
 
@@ -116,6 +120,9 @@ impl HarnessBackend {
             keys: vec![],
             undo_only: false,
             posted: Vec::new(),
+            owner: 0,
+            board: Vec::new(),
+            pastes: 0,
             after_key: None,
         })))
     }
@@ -132,6 +139,27 @@ impl HarnessBackend {
         assert!(self.state().keys.contains(&key));
         let tx = self.state().key_tx.clone().expect("catch_keys not armed");
         tx.unbounded_send(key).unwrap();
+    }
+}
+
+impl Pasteboard for HarnessBackend {
+    fn change_count(&self) -> isize {
+        self.state().owner
+    }
+    fn items(&self) -> PlatformResult<Vec<Item>> {
+        Ok(self.state().board.clone())
+    }
+    fn clear(&self) -> isize {
+        let mut state = self.state();
+        state.owner += 1;
+        state.board.clear();
+        state.owner
+    }
+    fn write(&self, owner: isize, items: &[Item]) -> PlatformResult<()> {
+        let mut state = self.state();
+        assert_eq!(owner, state.owner);
+        state.board = items.to_vec();
+        Ok(())
     }
 }
 
@@ -263,10 +291,19 @@ impl AxBackend for HarnessBackend {
         AttrResult::Value(value[bytes].into())
     }
 
+    fn pasteboard(&self) -> PlatformResult<&dyn Pasteboard> {
+        Ok(self)
+    }
+
     fn post_editor_key(&self, _: i32, element: &u64, key: EditorKey<'_>) -> PlatformResult<()> {
         let text = match key {
             EditorKey::Text(units) => String::from_utf16(units).unwrap(),
-            EditorKey::ShiftReturn => "\n".to_owned(),
+            EditorKey::Paste(owner) => {
+                let mut state = self.state();
+                assert_eq!(owner, state.owner);
+                state.pastes += 1;
+                String::from_utf8(state.board[0][0].1.clone()).unwrap()
+            }
             EditorKey::Backspace => String::new(),
             EditorKey::ShiftLeft | EditorKey::ShiftOptionUp => {
                 let mut state = self.state();
@@ -412,6 +449,14 @@ impl PlatformAdapter for CoreHarness {
         self.adapter.replace(request)
     }
 
+    async fn replace_for_flow(
+        &self,
+        request: GuardedReplace<'_>,
+        flow: gram_core::logline::Flow,
+    ) -> Result<ReplaceOutcome, gram_core::platform::WriteFailure> {
+        self.adapter.replace_for_flow(request, flow)
+    }
+
     async fn watch(&self) -> PlatformResult<EventStream<Invalidation>> {
         Err(PlatformError::Unsupported)
     }
@@ -546,35 +591,20 @@ fn slack(original: &str) -> HarnessBackend {
     backend
 }
 
-fn slack_smart_quote(
-    original: &'static str,
-    answer: &'static str,
-    key: usize,
-    chunk: &'static str,
-    count: usize,
-) {
+fn slack_smart_quote(original: &'static str, answer: &'static str) {
     let backend = slack(original);
     backend.state().after_key = Some((
-        key,
-        Box::new(move |s| {
-            assert_eq!(s.posted.last().unwrap(), chunk);
-            fn curl(s: &mut State) {
-                let node = s.nodes.get_mut(&3).unwrap();
-                node.value = node.value.replace('\'', "’");
-            }
-            if count == 1 {
-                // The first AXValue read sees the exact key. Slack curls
-                // the quote before the next read, even on a final key.
-                s.on_after_value_read = Some((
-                    s.value_reads,
-                    Box::new(|s| {
-                        std::thread::sleep(std::time::Duration::from_millis(17));
-                        curl(s);
-                    }),
-                ));
-            } else {
-                curl(s);
-            }
+        1,
+        Box::new(|s| {
+            // The first AXValue read sees straight quotes. Slack curls them a frame later.
+            s.on_after_value_read = Some((
+                s.value_reads,
+                Box::new(|s| {
+                    std::thread::sleep(std::time::Duration::from_millis(17));
+                    let node = s.nodes.get_mut(&3).unwrap();
+                    node.value = node.value.replace('\'', "’");
+                }),
+            ));
         }),
     ));
     check_rewrite_undo(
@@ -584,42 +614,44 @@ fn slack_smart_quote(
         Some(&answer.replace('\'', "’")),
         false,
     );
-    assert_eq!(backend.state().posted[..count].concat(), answer);
+    assert_eq!(backend.state().posted, [answer, original]);
+    assert_eq!(backend.state().pastes, 2);
+    assert!(backend.state().board.is_empty());
 }
 
 #[test]
-fn slack_concise_confirms_a_curled_final_apostrophe_and_undo() {
-    slack_smart_quote(
-        "Original draft",
-        "y are staying. I'",
-        1,
-        "y are staying. I'",
-        1,
-    );
+fn short_rewrite_and_undo_both_paste_and_confirm_a_delayed_apostrophe() {
+    slack_smart_quote("Original draft", "y are staying. I'");
 }
 
 #[test]
-fn slack_formal_finishes_all_six_keys_and_undo_restores_both_paragraphs() {
+fn slack_formal_pastes_once_and_undo_restores_both_paragraphs() {
     let answer = "The team will have more time to talk at their planning meeting. I've been thinking about Christmas as well.";
     assert_eq!(answer.len(), 107);
-    slack_smart_quote(
-        "We can talk later.\n\nI have plans",
-        answer,
-        4,
-        "ng. I've been thinki",
-        6,
-    );
+    slack_smart_quote("We can talk later.\n\nI have plans", answer);
 }
 
 #[test]
-fn slack_friendly_continues_after_a_curled_first_key_and_undo() {
-    slack_smart_quote(
-        "We can talk later.\n\nI have plans",
-        "I've been thinking about our next meeting.",
+fn confluence_undo_uses_exact_normalized_paragraphs() {
+    let original = "One. Two.";
+    let backend = slack(original);
+    backend.state().after_key = Some((
         1,
-        "I've been thinking a",
-        3,
+        Box::new(|s| {
+            let node = s.nodes.get_mut(&3).unwrap();
+            node.value = node.value.replace("\n\n", "\n");
+            node.selection = Some((node.value.len() as isize, 0));
+        }),
+    ));
+    check_rewrite_undo(
+        backend.clone(),
+        original,
+        "First.\n\nSecond.",
+        Some("First.\nSecond."),
+        false,
     );
+    assert_eq!(backend.state().posted, ["First.\n\nSecond.", original]);
+    assert_eq!(backend.state().pastes, 2);
 }
 
 #[test]
@@ -657,8 +689,14 @@ fn slack_concurrent_typing_stops_rewrite_without_inviting_a_retry() {
         None,
         false,
     );
-    assert_eq!(backend.state().posted, ["I've been thinking a"]);
-    assert_eq!(backend.text(), "I've been thinking ax");
+    assert_eq!(
+        backend.state().posted,
+        ["I've been thinking about our next meeting."]
+    );
+    assert_eq!(
+        backend.text(),
+        "I've been thinking about our next meeting.x"
+    );
 }
 
 fn check_rewrite_undo(
@@ -1338,5 +1376,61 @@ fn web_timeouts_log_only_the_confirmed_edit_count_and_fixed_reason() {
             backend.state().set_range_calls,
             if ignore_range { 4 } else { 1 }
         );
+    }
+}
+
+#[test]
+fn web_fix_preflight_logs_a_single_fixed_refusal_reason() {
+    use gram_core::logline::{
+        DiagnosticLog, EventCode, Level, LogEvent, accepted_line, format_line,
+    };
+    for reason in ["selection_mismatch", "text_mismatch", "focus_lost"] {
+        let backend = slack("teh fox");
+        backend.state().on_after_value_read = Some((
+            1,
+            Box::new(move |s| match reason {
+                "selection_mismatch" => s.nodes.get_mut(&3).unwrap().selection = Some((0, 0)),
+                "text_mismatch" => s.nodes.get_mut(&3).unwrap().value.push('!'),
+                _ => s.focused = None,
+            }),
+        ));
+        let harness = CoreHarness {
+            adapter: MacAdapter::new(backend.clone()),
+            backend: backend.clone(),
+        };
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let captured = lines.clone();
+        let log = DiagnosticLog::filtered(Level::Warn, move |level, code, fields| {
+            if code == EventCode::Refused {
+                let line = format_line(&LogEvent {
+                    time: "2026-12-02T18:04:00Z",
+                    level,
+                    code,
+                    fields,
+                })
+                .unwrap();
+                assert_eq!(accepted_line(&line).as_deref(), Some(line.as_str()));
+                captured.lock().unwrap().push(line);
+            }
+        });
+        let mut core = Core::new(
+            harness,
+            CorrectionPipeline::spelling_only(FakeCorrector::new([Correction::new(0..3, "the")])),
+            FakeClock::default(),
+        )
+        .with_log(log);
+        let (commands, inbox) = mpsc::unbounded();
+        let mut run = pin!(core.run(inbox, |_| {}));
+        commands
+            .unbounded_send(Command::Trigger(Trigger::Fix))
+            .unwrap();
+        assert!(run.as_mut().now_or_never().is_none());
+        assert_eq!(
+            *lines.lock().unwrap(),
+            [format!(
+                "2026-12-02T18:04:00Z WARN refused flow=fix kind=text_changed reason={reason}"
+            )]
+        );
+        assert!(backend.state().posted.is_empty());
     }
 }

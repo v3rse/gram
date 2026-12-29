@@ -200,8 +200,8 @@ flowchart TD
 With capture, Tab cycles through Concise, Friendly and Formal. A tone button also starts a new draft from the original passage.
 Acceptance requires the current last page on screen before the deadline.
 [`accept_rewrite`](../../crates/gram-core/src/command.rs) submits one logical replacement.
-In [multiline Mac web editors](../macos-writes.md#multiline-rewrite-and-undo), gram preserves matching breaks and uses Shift+Return for new ones.
-If typing stops halfway, gram cannot offer Undo for the passage.
+In [Mac web editors](../macos-writes.md#multiline-rewrite-and-undo), gram pastes a Rewrite in one edit.
+It offers Undo only after it confirms the text and caret. Undo uses the exact quotes and paragraph breaks the editor kept.
 
 > If key hints disappear, use the buttons. Return can send a chat draft.
 > The [streaming tests](../../crates/gram-core/tests/rewrite.rs) cover Return during a tone change.

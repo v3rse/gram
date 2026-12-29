@@ -1080,13 +1080,8 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                             let state = match failure {
                                 RewriteFailure::Stopped => notice_state(Notice::RewriteStopped),
                                 RewriteFailure::Refused(error) => {
-                                    failure_state(
-                                        &self.platform,
-                                        flow.log,
-                                        Trigger::Rewrite,
-                                        SurfaceError::Platform(error),
-                                    )
-                                    .await
+                                    failure_state(&self.platform, flow.log, Trigger::Rewrite, error)
+                                        .await
                                 }
                             };
                             finish(
@@ -1117,18 +1112,15 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                                 notice,
                                 placement: Some(placement.for_undo_notice()),
                             },
-                            Err(PlatformError::Changed) => SurfaceState::Notice {
+                            Err(
+                                SurfaceError::Platform(PlatformError::Changed)
+                                | SurfaceError::WriteRefused(_),
+                            ) => SurfaceState::Notice {
                                 notice: Notice::UndoSkipped,
                                 placement: Some(placement.for_undo_notice()),
                             },
                             Err(error) => {
-                                failure_state(
-                                    &self.platform,
-                                    flow.log,
-                                    flow.trigger,
-                                    SurfaceError::Platform(error),
-                                )
-                                .await
+                                failure_state(&self.platform, flow.log, flow.trigger, error).await
                             }
                         };
                         finish(
@@ -2444,7 +2436,9 @@ async fn failure_state(
 ) -> SurfaceState {
     log.failure(error);
     match error {
-        SurfaceError::Platform(PlatformError::Changed) => notice_state(Notice::TextChanged),
+        SurfaceError::WriteRefused(_) | SurfaceError::Platform(PlatformError::Changed) => {
+            notice_state(Notice::TextChanged)
+        }
         SurfaceError::Platform(PlatformError::NoField) => notice_state(Notice::NoTextField),
         // No accessibility root on an app that grows one after a restart.
         // `focus` walks that tree again and drops the last field, so the name
@@ -2960,9 +2954,10 @@ async fn take_part<'a>(
             }
             Err(SurfaceError::Correction(error)) => Err(error),
             // An edit can race the last snapshot check. Dismiss the stale preview quietly.
-            Err(SurfaceError::Platform(PlatformError::Changed | PlatformError::NoField))
-                if matches!(flow.shown, Some(SurfaceState::Peek { .. })) =>
-            {
+            Err(
+                SurfaceError::WriteRefused(_)
+                | SurfaceError::Platform(PlatformError::Changed | PlatformError::NoField),
+            ) if matches!(flow.shown, Some(SurfaceState::Peek { .. })) => {
                 *active = None;
                 emit(SurfaceState::Idle);
                 return None;
@@ -3286,13 +3281,7 @@ async fn review_step<'a>(
     if let Err(error) = step {
         flow.review = None;
         flow.keys = None;
-        let state = failure_state(
-            platform,
-            flow.log,
-            Trigger::Review,
-            SurfaceError::Platform(error),
-        )
-        .await;
+        let state = failure_state(platform, flow.log, Trigger::Review, error).await;
         finish(active, platform, clock, state, emit, sounds).await;
         return;
     }
@@ -3491,7 +3480,7 @@ async fn request_timeout(clock: &impl Clock, deadline: Instant) -> Result<JobRes
 }
 
 enum RewriteFailure {
-    Refused(PlatformError),
+    Refused(SurfaceError),
     Stopped,
 }
 
@@ -3737,7 +3726,7 @@ impl Undo {
         self,
         platform: &impl PlatformAdapter,
         log: FlowLog<'_>,
-    ) -> PlatformResult<Option<Notice>> {
+    ) -> Result<Option<Notice>, SurfaceError> {
         let outcome = log
             .replace(
                 platform,

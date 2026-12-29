@@ -7,8 +7,8 @@ use crate::{
     command::Undo,
     flow_log::FlowLog,
     platform::{
-        FieldId, GuardedReplace, PlatformAdapter, PlatformError, PlatformResult, ReplaceGuard,
-        ScreenRect, TextSnapshot,
+        FieldId, GuardedReplace, PlatformAdapter, PlatformError, ReplaceGuard, ScreenRect,
+        TextSnapshot,
     },
 };
 
@@ -252,7 +252,7 @@ impl ReviewSession {
         &mut self,
         platform: &impl PlatformAdapter,
         log: FlowLog<'_>,
-    ) -> PlatformResult<()> {
+    ) -> Result<(), crate::SurfaceError> {
         let Some(step) = self.steps.get(self.position) else {
             return Ok(());
         };
@@ -277,12 +277,15 @@ impl ReviewSession {
             )
             .await?;
         if let Some(error) = outcome.error {
-            return Err(error);
+            return Err(crate::SurfaceError::Platform(error));
         }
         if !outcome.is_complete(1) {
-            return Err(PlatformError::Changed);
+            return Err(crate::SurfaceError::Platform(PlatformError::Changed));
         }
-        let written = &outcome.confirmed(&edits)?[0].replacement;
+        let written = &outcome
+            .confirmed(&edits)
+            .map_err(crate::SurfaceError::Platform)?[0]
+            .replacement;
         let before = self.current.text[start..end].to_owned();
         self.current.text.replace_range(start..end, written);
         self.current.selection = None;

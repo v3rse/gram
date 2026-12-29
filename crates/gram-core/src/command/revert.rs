@@ -58,7 +58,10 @@ pub(super) async fn one(
         .await;
     match result {
         Ok(outcome) if outcome.is_complete(1) => {}
-        Err(PlatformError::Changed | PlatformError::NoField) => return Some(SurfaceState::Idle),
+        Err(
+            SurfaceError::WriteRefused(_)
+            | SurfaceError::Platform(PlatformError::Changed | PlatformError::NoField),
+        ) => return Some(SurfaceState::Idle),
         other => {
             return Some(SurfaceState::Notice {
                 notice: if other.is_ok_and(|outcome| outcome.unconfirmed) {
