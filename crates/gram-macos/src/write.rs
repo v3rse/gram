@@ -1928,6 +1928,7 @@ mod tests {
     fn web_edits_and_undo_preserve_paragraphs_and_selection() {
         for bundle in [
             "com.google.Chrome",
+            "com.apple.Safari",
             "com.tinyspeck.slackmacgap",
             "org.mozilla.firefox",
             "org.mozilla.firefoxdeveloperedition",
@@ -2924,24 +2925,65 @@ mod tests {
     }
 
     #[test]
-    fn other_controls_still_use_ax_selected_text_when_available() {
-        for (bundle, role, in_web_area) in [
-            ("com.google.Chrome", "AXTextField", false),
-            ("com.microsoft.VSCode", "AXTextArea", false),
-            ("com.apple.TextEdit", "AXTextArea", false),
-            ("com.apple.Safari", "AXTextArea", true),
+    fn unlisted_electron_editor_confirms_multi_edit_fix_and_exact_undo() {
+        let backend = FakeBackend::web_editor("Teh 😀 fox jump");
+        {
+            let mut state = backend.state();
+            state.frontmost.as_mut().unwrap().bundle_id = Some("org.example.composer".into());
+            state.nodes.get_mut(&3).unwrap().selected_text_settable = AttrResult::Value(true);
+            // The renderer reports success for AXSelectedText but ignores the write.
+            state.fail_selected_text_at = Some((0, AttrResult::Value(()), false));
+        }
+        let adapter = MacAdapter::new(backend.clone());
+        let (field, before) = focus_and_read(&adapter);
+        assert_eq!(
+            adapter.replace(GuardedReplace {
+                field: &field,
+                expected: &before,
+                guard: ReplaceGuard::Snapshot,
+                edits: &[
+                    Correction::new(word(&before.text, "Teh"), "The"),
+                    Correction::new(word(&before.text, "jump"), "jumps"),
+                ],
+            }),
+            Ok(ReplaceOutcome::complete(2))
+        );
+        let after = adapter.read(&field).unwrap();
+        assert_eq!(after.text, "The 😀 fox jumps");
+        assert_eq!(
+            adapter.replace(GuardedReplace {
+                field: &field,
+                expected: &after,
+                guard: ReplaceGuard::TextOnly,
+                edits: &[
+                    Correction::new(word(&after.text, "The"), "Teh"),
+                    Correction::new(word(&after.text, "jumps"), "jump"),
+                ],
+            }),
+            Ok(ReplaceOutcome::complete(2))
+        );
+        assert!(adapter.read(&field).unwrap() == before);
+        assert_eq!(backend.state().keys, ["he", "jumps", "eh", "jump"]);
+        assert!(
+            backend
+                .write_calls()
+                .iter()
+                .all(|call| matches!(call, Call::SetSelectedTextRange(_)))
+        );
+    }
+
+    #[test]
+    fn native_controls_still_use_ax_selected_text_when_available() {
+        for (bundle, role) in [
+            ("com.google.Chrome", "AXTextField"),
+            ("com.microsoft.VSCode", "AXTextArea"),
+            ("com.apple.TextEdit", "AXTextArea"),
+            ("com.apple.TextEdit", "AXTextField"),
+            ("com.apple.Safari", "AXTextField"),
+            ("org.example.composer", "AXTextArea"),
         ] {
-            let backend = FakeBackend::web_editor("teh fox");
-            {
-                let mut state = backend.state();
-                state.frontmost.as_mut().unwrap().bundle_id = Some(bundle.into());
-                let field = state.nodes.get_mut(&3).unwrap();
-                field.role = role;
-                if !in_web_area {
-                    field.parent = Some(2);
-                }
-                field.selected_text_settable = AttrResult::Value(true);
-            }
+            let backend = FakeBackend::new(role, "teh fox", Some((0, 0)));
+            backend.state().frontmost.as_mut().unwrap().bundle_id = Some(bundle.into());
             let adapter = MacAdapter::new(backend.clone());
             let (field, snapshot) = focus_and_read(&adapter);
             let edits = [Correction::new(0..3, "the")];

@@ -270,14 +270,13 @@ pub fn classify_element<B: AxBackend>(
     element: &B::Element,
     expected_pid: i32,
 ) -> PlatformResult<ElementClass> {
-    classify_element_detail(backend, element, expected_pid, false).map(|(class, _, _)| class)
+    classify_element_detail(backend, element, expected_pid).map(|(class, _, _)| class)
 }
 
 fn classify_element_detail<B: AxBackend>(
     backend: &B,
     element: &B::Element,
     expected_pid: i32,
-    known_web_app: bool,
 ) -> PlatformResult<(ElementClass, bool, bool)> {
     if backend.is_secure_input_enabled() {
         return Ok((ElementClass::Secure, false, false));
@@ -367,9 +366,8 @@ fn classify_element_detail<B: AxBackend>(
         AttrResult::Value(true) | AttrResult::Missing => {}
         AttrResult::Denied | AttrResult::Error => return Err(PlatformError::AccessDenied),
     }
-    let web_editor = known_web_app && in_web_area;
     let settable = match backend.is_value_settable(element) {
-        AttrResult::Value(false) | AttrResult::Missing if web_editor => {
+        AttrResult::Value(false) | AttrResult::Missing if in_web_area => {
             // Chromium exposes selection writes on editable web nodes even when
             // it cannot replace their entire value (for example contenteditable).
             backend.is_selected_text_range_settable(element)
@@ -377,9 +375,11 @@ fn classify_element_detail<B: AxBackend>(
         result => result,
     };
     match settable {
-        AttrResult::Value(true) => {
-            Ok((ElementClass::Editable, is_multiline_role(&role), web_editor))
-        }
+        AttrResult::Value(true) => Ok((
+            ElementClass::Editable,
+            is_multiline_role(&role),
+            in_web_area,
+        )),
         AttrResult::Value(false) | AttrResult::Missing => {
             Ok((ElementClass::NotEditable, false, false))
         }
@@ -561,12 +561,7 @@ impl<B: AxBackend> MacAdapter<B> {
             AttrResult::Denied => return Err(PlatformError::AccessDenied),
             AttrResult::Error => return Err(PlatformError::Unavailable),
         };
-        let (class, _, _) = classify_element_detail(
-            &self.backend,
-            &element,
-            app.pid,
-            editor_access::uses_web_keys(app),
-        )?;
+        let class = classify_element(&self.backend, &element, app.pid)?;
         Ok(Some((element, class)))
     }
 
@@ -702,18 +697,20 @@ impl<B: AxBackend> MacAdapter<B> {
         // A placeholder can hold focus while the renderer's tree is still off.
         // Never set the switch for an already accessible field or a secure element.
         if let Some(approved) = approved
-            && let Some(attribute) = editor_access::for_app(&running)
-            && focused.as_ref().is_none_or(|(element, class)| {
-                *class == ElementClass::NotEditable
-                    && matches!(self.backend.role(element), AttrResult::Value(role)
-                        if matches!(role.as_str(), "AXApplication" | "AXWindow"
-                            | "AXGroup" | "AXScrollArea" | "AXWebArea" | "AXUnknown"))
-            })
+            && running.regular
+            && focused
+                .as_ref()
+                .is_none_or(|(_, class)| *class == ElementClass::NotEditable)
         {
             let activated = {
                 let mut activation = self.activation.lock().unwrap_or_else(|e| e.into_inner());
                 if activation.is_none() && !self.activation_closed.load(Ordering::Relaxed) {
-                    *activation = Activation::start(&self.backend, &running, approved, attribute);
+                    *activation = Activation::start(
+                        &self.backend,
+                        &running,
+                        approved,
+                        focused.as_ref().map(|(element, _)| element),
+                    );
                     activation.is_some()
                 } else {
                     false
@@ -837,12 +834,7 @@ impl<B: AxBackend> MacAdapter<B> {
         if !self.backend.elements_equal(&focused, element) {
             return Err(PlatformError::Changed);
         }
-        match classify_element_detail(
-            &self.backend,
-            element,
-            target.pid,
-            editor_access::uses_web_keys(&running),
-        )? {
+        match classify_element_detail(&self.backend, element, target.pid)? {
             (ElementClass::Editable, multiline, web_editor) => Ok(VerifiedTarget {
                 element,
                 multiline,
@@ -986,6 +978,7 @@ mod tests {
         SetSelectedTextRange(u64, Utf16Range),
         SetSelectedText(u64),
         SetValueString(u64),
+        EditorAccess(EditorAccess),
         SetEditorAccess(u64, EditorAccess, bool),
         Frame(u64),
         Window(u64),
@@ -1091,7 +1084,18 @@ mod tests {
         /// Window-server bounds by PID.
         server_windows: HashMap<i32, ScreenRect>,
         displays: Option<Displays>,
-        editor_access: AttrResult<bool>,
+        on_access_read: Option<fn(&mut FakeState)>,
+        manual: AttrResult<bool>,
+        enhanced: AttrResult<bool>,
+    }
+
+    impl FakeState {
+        fn setting(&mut self, attribute: EditorAccess) -> &mut AttrResult<bool> {
+            match attribute {
+                EditorAccess::Manual => &mut self.manual,
+                EditorAccess::Enhanced => &mut self.enhanced,
+            }
+        }
     }
 
     #[derive(Clone)]
@@ -1116,7 +1120,9 @@ mod tests {
                 range_bounds: HashMap::new(),
                 server_windows: HashMap::new(),
                 displays: None,
-                editor_access: AttrResult::Missing,
+                on_access_read: None,
+                manual: AttrResult::Missing,
+                enhanced: AttrResult::Missing,
             })))
         }
 
@@ -1263,9 +1269,14 @@ mod tests {
             (pid == 4242).then_some(1)
         }
 
-        fn editor_access(&self, app: &u64, _: EditorAccess) -> AttrResult<bool> {
+        fn editor_access(&self, app: &u64, attribute: EditorAccess) -> AttrResult<bool> {
             assert_eq!(*app, 1);
-            self.state().editor_access.clone()
+            let mut state = self.state();
+            state.calls.push(AxCall::EditorAccess(attribute));
+            if let Some(hook) = state.on_access_read.take() {
+                hook(&mut state);
+            }
+            state.setting(attribute).clone()
         }
 
         fn set_editor_access(
@@ -1278,7 +1289,7 @@ mod tests {
             state
                 .calls
                 .push(AxCall::SetEditorAccess(*app, attribute, enabled));
-            state.editor_access = AttrResult::Value(enabled);
+            *state.setting(attribute) = AttrResult::Value(enabled);
             if enabled {
                 state.focused = AttrResult::Value(3);
             }
@@ -1897,19 +1908,36 @@ mod tests {
 
     #[test]
     fn editor_activation_is_scoped_to_the_approved_front_app_and_restored() {
-        for (bundle, attribute) in [
-            ("com.google.Chrome", EditorAccess::Enhanced),
-            ("com.tinyspeck.slackmacgap", EditorAccess::Manual),
+        for (bundle, attribute, placeholder) in [
+            ("com.google.Chrome", EditorAccess::Enhanced, None),
+            ("com.tinyspeck.slackmacgap", EditorAccess::Manual, None),
+            (
+                "org.example.composer",
+                EditorAccess::Manual,
+                Some("AXGroup"),
+            ),
+            (
+                "org.example.browser",
+                EditorAccess::Enhanced,
+                Some("AXWebArea"),
+            ),
         ] {
             let mut app = textedit_app();
             app.bundle_id = Some(bundle.into());
             let backend = FakeBackend::new(app.clone());
             {
                 let mut state = backend.state();
-                state.editor_access = AttrResult::Value(false);
+                *state.setting(attribute) = AttrResult::Value(false);
+                if let Some(role) = placeholder {
+                    state.nodes.get_mut(&2).unwrap().role = AttrResult::Value(role.into());
+                    state.focused = AttrResult::Value(2);
+                }
+                let mut area = FakeNode::window(4242, 1);
+                area.role = AttrResult::Value("AXWebArea".into());
+                state.nodes.insert(4, area);
                 state
                     .nodes
-                    .insert(3, FakeNode::text_field(4242, 2, "text", Some((0, 0))));
+                    .insert(3, FakeNode::text_field(4242, 4, "text", Some((0, 0))));
             }
             let adapter = MacAdapter::new(backend.clone());
             let approved = app_identity(&app).unwrap();
@@ -1917,24 +1945,32 @@ mod tests {
 
             assert!(adapter.focus().unwrap().unwrap().field.is_none());
             assert_eq!(adapter.focus_for_app(&other), Err(PlatformError::Changed));
-            assert_eq!(backend.state().editor_access, AttrResult::Value(false));
             assert!(
-                adapter
-                    .focus_for_app(&approved)
-                    .unwrap()
-                    .unwrap()
-                    .field
-                    .is_some()
+                !backend
+                    .calls()
+                    .iter()
+                    .any(|call| matches!(call, AxCall::EditorAccess(_)))
             );
-            assert_eq!(backend.state().editor_access, AttrResult::Value(true));
+            let field = adapter
+                .focus_for_app(&approved)
+                .unwrap()
+                .unwrap()
+                .field
+                .unwrap();
+            let target = adapter.target_for(&field.id).unwrap();
+            assert!(adapter.verify_writable(&target).unwrap().web_editor);
+            assert_eq!(*backend.state().setting(attribute), AttrResult::Value(true));
 
             backend.state().frontmost = None;
             adapter.reap_editor_access();
-            assert_eq!(backend.state().editor_access, AttrResult::Value(false));
+            assert_eq!(
+                *backend.state().setting(attribute),
+                AttrResult::Value(false)
+            );
             {
                 let mut state = backend.state();
                 state.frontmost = Some(app);
-                state.focused = AttrResult::Missing;
+                state.focused = placeholder.map_or(AttrResult::Missing, |_| AttrResult::Value(2));
             }
             adapter.focus_for_app(&approved).unwrap();
             drop(adapter);
@@ -1967,18 +2003,98 @@ mod tests {
             app.bundle_id = Some("com.google.Chrome".into());
             let approved = app_identity(&app).unwrap();
             let backend = FakeBackend::new(app);
-            backend.state().editor_access = value.clone();
+            backend.state().enhanced = value.clone();
             backend.state().secure_input = secure;
             let adapter = MacAdapter::new(backend.clone());
             adapter.focus_for_app(&approved).unwrap();
             drop(adapter);
-            assert_eq!(backend.state().editor_access, value);
+            assert_eq!(backend.state().enhanced, value);
             assert!(
                 !backend
                     .calls()
                     .iter()
                     .any(|call| matches!(call, AxCall::SetEditorAccess(..)))
             );
+        }
+    }
+
+    #[test]
+    fn editor_activation_never_guesses_from_an_uncertain_manual_switch_or_native_window() {
+        for manual in [
+            AttrResult::Value(true),
+            AttrResult::Denied,
+            AttrResult::Error,
+            AttrResult::Missing,
+        ] {
+            let backend = FakeBackend::new(textedit_app());
+            {
+                let mut state = backend.state();
+                state.focused = AttrResult::Value(2);
+                if manual != AttrResult::Missing {
+                    state.nodes.get_mut(&2).unwrap().role = AttrResult::Value("AXWebArea".into());
+                }
+                state.manual = manual;
+                state.enhanced = AttrResult::Value(false);
+            }
+            let adapter = MacAdapter::new(backend.clone());
+            let app = adapter.focused_app().unwrap().unwrap();
+            let focus = adapter.focus_for_app(&app).unwrap().unwrap();
+            assert!(focus.field.is_none());
+            assert!(!backend.calls().iter().any(|call| matches!(
+                call,
+                AxCall::EditorAccess(EditorAccess::Enhanced) | AxCall::SetEditorAccess(..)
+            )));
+        }
+    }
+
+    #[test]
+    fn editor_activation_rechecks_focus_and_privacy_after_probing() {
+        for change in [
+            (|s: &mut FakeState| s.focused = AttrResult::Value(2)) as fn(&mut FakeState),
+            |s| s.frontmost = None,
+            |s| s.secure_input = true,
+            |s| s.trusted = false,
+        ] {
+            let backend = FakeBackend::new(textedit_app());
+            backend.state().manual = AttrResult::Value(false);
+            backend.state().on_access_read = Some(change);
+            let adapter = MacAdapter::new(backend.clone());
+            let app = adapter.focused_app().unwrap().unwrap();
+            let focus = adapter.focus_for_app(&app).unwrap().unwrap();
+            assert!(focus.field.is_none());
+            assert!(backend.state().on_access_read.is_none());
+            assert!(
+                !backend
+                    .calls()
+                    .iter()
+                    .any(|call| matches!(call, AxCall::SetEditorAccess(..)))
+            );
+        }
+    }
+
+    #[test]
+    fn editor_activation_skips_accessible_and_secure_fields() {
+        for secure in [false, true] {
+            let backend = located("text", Some((0, 0)));
+            {
+                let mut state = backend.state();
+                state.manual = AttrResult::Value(false);
+                if secure {
+                    state.nodes.get_mut(&2).unwrap().subrole =
+                        AttrResult::Value("AXSecureTextField".into());
+                }
+            }
+            let adapter = MacAdapter::new(backend.clone());
+            let app = adapter.focused_app().unwrap().unwrap();
+            let field = adapter.focus_for_app(&app).unwrap().unwrap().field.unwrap();
+            assert_eq!(field.is_password, secure);
+            assert!(
+                !backend.calls().iter().any(|call| matches!(
+                    call,
+                    AxCall::EditorAccess(_) | AxCall::SetEditorAccess(..)
+                ))
+            );
+            assert!(backend.content_reads().is_empty());
         }
     }
 

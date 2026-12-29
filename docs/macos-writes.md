@@ -19,7 +19,7 @@ element and expected text.
 | Strategy | When used | Accessibility calls |
 | --- | --- | --- |
 | Accessibility range replace | Outside the web editor keyboard path, when both `AXSelectedTextRange` and `AXSelectedText` are settable | Per edit, in ascending offset order: `AXUIElementSetAttributeValue(AXSelectedTextRange)` with a UTF-16 `CFRange`, then `AXUIElementSetAttributeValue(AXSelectedText)` with the replacement string |
-| Web editor keyboard write | A focused editable field in a recognized Chromium, Electron or Gecko app has a same-process `AXWebArea` ancestor and accepts `AXSelectedTextRange` | `CGEventKeyboardSetUnicodeString` and `CGEventPostToPid` with cleared modifiers. A deletion sends Backspace over the verified selection. |
+| Web editor keyboard write | A focused editable field has a same-process `AXWebArea` ancestor and accepts `AXSelectedTextRange` | `CGEventKeyboardSetUnicodeString` and `CGEventPostToPid` with cleared modifiers. A deletion sends Backspace over the verified selection. |
 | Whole-value fallback | Outside the web editor keyboard path, when the range write is unavailable before any text changed | One `AXUIElementSetAttributeValue(AXValue)` with the full updated text |
 
 Range replace edits one Correction at a time in ascending offset order so formatting,
@@ -35,9 +35,9 @@ rather than switching to whole-value `AXValue`.
 
 Chrome and VS Code can report success for `AXSelectedText` without changing
 the text. Firefox can flatten rich text when it replaces the whole field.
-Gram chooses keys before the first edit in these web editors. If selection
-fails, Gram stops. Firefox, Developer Edition, Nightly and Zen use this path
-without changing Chromium or Electron accessibility settings.
+Gram chooses keys before the first edit based on the field's `AXWebArea`
+ancestry. The app's bundle ID and [renderer activation](chromium-electron.md#macos)
+do not select the write method. If selection fails, Gram stops.
 
 In a multiline editor, `AXValue` can include a paragraph break that takes
 no space in `AXSelectedTextRange`. Gram asks `AXStringForRange` for the
@@ -144,7 +144,7 @@ read-back shows a mismatch, gram stops and reports an unconfirmed result.
   The web editor cases cover paragraph offsets, mismatched selections,
   mixed case, smart quotes, changes to paragraph offsets during Fix,
   temporary and permanent signature break loss, deletions, line-break refusal, Firefox Undo,
-  staggered text and selection updates, UTF-16 chunk boundaries and
+  exact Undo in an unlisted Electron app, staggered text and selection updates, UTF-16 chunk boundaries and
   focus or text changes between keys. On macOS, a separate test reads the
   Unicode text and flags from local Core Graphics events without posting them.
 - **Live macOS AppKit check (requires a real Mac with Accessibility granted):**

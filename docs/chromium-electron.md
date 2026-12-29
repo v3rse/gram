@@ -209,19 +209,26 @@ The adapter tests cover delayed commits.
 
 ## macOS
 
-Grant gram Accessibility permission in **Settings → Help & Troubleshooting**. When gram needs to
-find the editor, it can enable renderer Accessibility in the frontmost app.
-It uses `AXEnhancedUserInterface` in supported Chromium browsers and
-`AXManualAccessibility` in supported Electron apps. gram leaves an existing
-enabled setting alone. It restores a setting it changed when you switch apps
-or quit gram normally. See [Electron's Accessibility guide](https://www.electronjs.org/docs/latest/tutorial/accessibility).
+Grant gram Accessibility permission in **Settings → Help & Troubleshooting**.
+After the Blocklist and secure input checks, gram looks for the focused field.
+If focus is missing or on a placeholder, gram checks the frontmost app for
+[Electron's `AXManualAccessibility` switch](https://www.electronjs.org/docs/latest/tutorial/accessibility).
+If the switch is absent, gram can try `AXEnhancedUserInterface` when the
+placeholder is an `AXWebArea`. In known Chromium browsers, gram can also
+try it before the web area appears. A native window alone gives gram no
+evidence of a web editor.
+
+Gram enables a switch only if it reads as off. It leaves enabled settings
+alone and stops on a failed read. It restores a setting it changed when you
+switch apps or quit gram normally.
 
 When the app cannot measure a text range, gram tries the caret and then the
 editor's frame. If neither is available, gram uses the visible window.
 
-gram uses Unicode keyboard events in editable fields inside an `AXWebArea`
-in recognized Chromium, Electron and Gecko apps. Firefox uses this path
-without a renderer switch. Chrome and VS Code can report
+Gram uses Unicode keyboard events for editable fields inside an `AXWebArea`
+in the same process. This works without an app list or an activation switch.
+Native text fields outside the web area use direct Accessibility writes,
+even in the same app. Chrome and VS Code can report
 success for an Accessibility selected-text write without changing the text.
 gram selects the keyboard path before the first edit. It requires a readable
 selection and confirms both the range and the selected text. It
@@ -239,15 +246,16 @@ maintainer check on a Mac.
 | App | Field to check |
 | --- | --- |
 | Chrome and Chromium | A plain textarea, a read-only textarea, and a rich text editor |
-| Firefox | A rich text editor with a blank paragraph |
+| Firefox and Safari | A rich text editor with a blank paragraph |
+| An unlisted Electron app such as T3 Code | An unsent draft with two corrections |
 | Slack and Discord | A draft in the message composer |
 | VS Code | The editor and the search input |
 | Notion and Obsidian | A document with several paragraphs |
 
 Use an unsent draft or a disposable document. Type `😀 teh fox`, run Fix,
 and make sure that only `teh` changes. Try Undo where gram shows its cue.
-In Chrome, Slack and Firefox, put `teh` in the first paragraph. Leave a blank
-line and type `i've been teh`. Run Fix and check the first letter, apostrophe,
+In the unlisted app, Chrome, Slack and Firefox, put `teh` in the first paragraph.
+Leave a blank line and type `i've been teh`. Run Fix and check the first letter, apostrophe,
 spaces and paragraph breaks. Undo must restore the exact original text.
 Switch apps and confirm the previous app's Accessibility setting is restored
 if gram changed it.
