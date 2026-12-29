@@ -42,6 +42,7 @@ When focus leaves the active field, gram dismisses the Fix orb or the Review or 
 
 Near the left edge of the screen, gram can hide the orb to make room for a Review or Rewrite card.
 
+All three Rewrite tones ask the model to correct errors and keep your meaning and sentence order. Local Rewrite keeps your line breaks and blank lines.
 The completed [Rewrite preview](docs/rewrite.md) keeps your quote style. In macOS web editors, gram tracks smart quotes as it types so one Undo can restore the original passage.
 
 In the [Rewrite card](docs/rewrite.md), click Concise, Friendly or Formal to change the tone. Use Next page, Accept or Dismiss without leaving the editor. On macOS and Linux, the card also shows keyboard hints when gram can capture keys.
@@ -78,7 +79,7 @@ Use **Search settings** in the sidebar to find a setting across all sections. Fo
 | Linux x86-64, Wayland (Omarchy / Hyprland) | Supported | AT-SPI2 Text access, Chromium/Electron handling, fcitx5 key capture, D-Bus control, tray icon, PipeWire sounds |
 | macOS 14+ on Apple Silicon | Build, test, and dev bundle | Finder launch, menu bar item, Accessibility setup, `gram doctor`, `gram report`, `gram reset`, global shortcuts, card keys, and [guarded Accessibility edits](docs/macos-writes.md). Local AI downloads the selected model and arm64 runtime after consent. See the [web editor checks](docs/chromium-electron.md#macos) for the current app matrix. [ADR 0006](docs/adr/0006-macos-platform-adapter.md) |
 
-On macOS, gram uses [guarded keyboard input](docs/macos-writes.md#write-methods) when Accessibility places the focused editor inside a web area. Native text fields use direct Accessibility writes. Rewrite can join or split paragraphs in multiline fields. Gram can retry an ignored selection twice within 500 ms. At a paragraph start, gram selects backward from inside the paragraph. It checks the selected text before typing and never resends a key. After each key it confirms the exact text and caret, even across paragraphs.
+On macOS, gram uses [guarded keyboard input](docs/macos-writes.md#write-methods) when Accessibility places the focused editor inside a web area. Native text fields use direct Accessibility writes. The editor adapter can apply paragraph changes from an external Rewrite provider in multiline fields. Gram can retry an ignored selection twice within 500 ms. At a paragraph start, gram selects backward from inside the paragraph. It checks the selected text before typing and never resends a key. After each key it confirms the exact text and caret, even across paragraphs.
 
 The launcher keeps the blue orb. Settings and writing pop-ups use your chosen theme. The tray and macOS menu bar icon show a filled Pixel Orb when active, a hollow orb when sounds are muted, and an exclamation point beside the orb when gram needs setup.
 If macOS menu bar startup times out, gram keeps running. Restart the daemon to try again.

@@ -48,6 +48,15 @@ The model and runtime must already be installed. If either is missing or damaged
 Use Linux for the local provider. If you compare latency, run both candidates on the same quiet machine.
 Save or remove the run directory before you commit.
 
+### Repeat the paragraph regression cases
+
+Add `--set paragraphs` to the `run` command for ten passages and 30 answers.
+Cases A to C vary the errors in the same two paragraphs. Check that the people jump when they work where they stay.
+The second paragraph must still say that the writer spent all day thinking about Christmas.
+Check both clauses, spelling, capitals and punctuation in each Tone. Compare the three voices side by side.
+The other cases cover an email, a chat message, a clean update, code and a URL, a short question, a delivery and a negated deadline.
+The records contain the Provider text before the card restores the writer’s quote style.
+
 ## Judge the result
 
 1. **Run** the frozen candidate on the `development` set while you build, and on the `confirmation` set only once the candidate, prompts and settings are frozen.
@@ -92,6 +101,8 @@ These are **leads for a reviewer, never a verdict**. A fluent answer can pass al
 | `promise_words_added` | More "I will", "we promise", "guarantee" and similar than the source (English). |
 | `placeholder`, `wrapper` | A template slot such as `[INSERT_ID]`, or a preamble, code fence or surrounding quotes. |
 | `language_drift` | A non-English passage lost its language markers or gained English function words. |
+| `line_breaks_changed` | The sequence of line separators or the positions of blank lines changed. |
+| `error_left` | A known mistake listed in the fixture’s `errors` still appears in the answer. |
 | `list_flattened` | Fewer list lines than the source. |
 | Concise: `longer_than_source`, `filler_left` | The answer is longer, or keeps phrases the fixture marks as filler. |
 | Friendly: `added_apology`, `added_pleasantry`, `exclamation_surplus`, `padded` | Unrequested apology, greeting or sign-off, extra exclamation marks, or padding. |
@@ -101,14 +112,15 @@ Unchanged output is neither a pass nor a failure by itself. A source that alread
 
 ## Fixtures
 
-Both sets are original, synthetic and redistributable. They cover conditional offers, refusals, changed deadlines, numbers, quoted instructions, technical identifiers, lists, passages in other languages, filler, a casual register, and passages that are already good.
+The sets contain synthetic, redistributable passages. They cover conditional offers, refusals, changed deadlines, numbers, quoted instructions, technical identifiers, lists, passages in other languages, filler, a casual register, and passages that are already good.
 
 | Set | File | Use |
 | --- | --- | --- |
 | `development` | `fixtures/development.json` | Building and debugging. Tune against it freely. |
+| `paragraphs` | `fixtures/paragraphs.json` | Regression cases for paragraph breaks, error correction and tone. Use for development. |
 | `confirmation` | `fixtures/confirmation.json` | Fresh passages for a frozen candidate. Once a result guides a change, retire those passages and write new ones. |
 
-The tests make sure that the sets share no task ID or five-word sequence.
+The tests make sure that development and confirmation share no task ID or five-word sequence.
 Each task records `retain` (the meaning to keep and accepted wordings), `literals` and `forbidden` wordings.
 Use `filler`, `list_items` and `language_markers` where they apply.
 Tests check the expected patterns against each original passage.

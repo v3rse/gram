@@ -246,10 +246,10 @@ fn every_source_satisfies_its_own_checks() {
                     forbidden.id
                 );
             }
-            for phrase in &task.filler {
+            for phrase in task.filler.iter().chain(&task.errors) {
                 assert!(
                     lower.contains(&phrase.to_lowercase()),
-                    "{id}: filler {phrase:?} not in source"
+                    "{id}: phrase {phrase:?} not in source"
                 );
             }
             if task.language != "en" {
@@ -312,6 +312,29 @@ fn a_fitting_source_is_a_positive_control_for_every_tone_it_fits() {
 }
 
 // ------------------------------------------------------------------ checks
+
+#[test]
+fn paragraph_checks_flag_flattened_text_and_lost_clauses_in_every_tone() {
+    let passages = set("paragraphs");
+    let source = task(&passages, "paragraph-C");
+    let fixed = "The people jump whenever they work where they stay.\n\nI’ve been thinking about Christmas all day.";
+    for tone in Tone::ALL {
+        let flags = codes(source, tone, fixed);
+        assert!(!flags.contains(&"line_breaks_changed"));
+        assert!(!flags.contains(&"anchor_missing"));
+        assert!(!flags.contains(&"error_left"));
+        assert!(codes(source, tone, &source.text).contains(&"error_left"));
+        let (first, last) = fixed.split_once("\n\n").unwrap();
+        let swapped = format!("{last}\n\n{first}");
+        assert!(codes(source, tone, &swapped).contains(&"forbidden_pattern"));
+        for separator in [" ", "\n", "\n\n\n", "\r\n\r\n"] {
+            let changed = fixed.replace("\n\n", separator);
+            assert!(codes(source, tone, &changed).contains(&"line_breaks_changed"));
+        }
+        let dropped = fixed.replace("work where they ", "");
+        assert!(codes(source, tone, &dropped).contains(&"anchor_missing"));
+    }
+}
 
 #[test]
 fn checks_flag_fluent_answers_that_lose_a_condition_or_invent_a_promise() {

@@ -178,6 +178,7 @@ The Linux installer tests cover an interrupted switch, a retry with the same bun
 Run only the Rewrite evaluation tests with `cargo test -p gram --example rewrite_eval --locked --offline`.
 Use the Linux isolation above. The tests use a fake provider and synthetic passages.
 See the [Rewrite evaluation guide](rewrite-evaluation.md) for running and rating a baseline.
+Use `run --set paragraphs` with the guide’s provider and output options to compare tone and line breaks.
 
 ### macOS checks
 

@@ -108,6 +108,17 @@ The Rewrite shortcut also cycles through the Tones. Each new request uses the
 original text. Click Next page to continue, Accept on the last page, or Dismiss
 to close the card. Only the tabs and buttons take clicks. The editor keeps focus.
 
+All three Tones ask the model to fix spelling, grammar, punctuation and confused words such as `their` and `they’re`.
+The prompt asks for the original language, facts, intent, sentence order, paragraph breaks and blank lines.
+It calls out negatives, conditions and deadlines.
+
+- Concise cuts filler and keeps the meaning of each clause.
+- Friendly uses a warm, conversational voice and natural contractions.
+- Formal uses clear professional language and spells out contractions.
+
+Friendly and Formal aim for about the original length. No Tone asks for new greetings or sign-offs.
+Read the preview before you accept. The model can still miss a mistake or change the meaning.
+
 The completed preview keeps the quote style of your passage. For example,
 if you wrote `we’re`, a new `I've` becomes `I’ve`. When the passage mixes
 styles, gram restores the marks it can match. The text you accept uses
@@ -121,7 +132,7 @@ If gram cannot capture keys, the editor receives them and the controls still wor
 gram checks that the original field, text and selection still match before it
 applies the Rewrite. For four seconds after a replacement, Ctrl+Z on Linux or
 Cmd+Z on macOS restores the original if the capsule shows the undo key.
-On macOS, Rewrite can join or split paragraphs in [multiline web editors](macos-writes.md#web-editor-selections).
+On macOS, the editor adapter can also apply a changed paragraph layout from an external Provider in [multiline web editors](macos-writes.md#web-editor-selections).
 If the editor changes a straight quote to a smart quote as gram types,
 gram uses the editor’s text for the remaining keys and Undo.
 If the write stops partway through, gram shows “Rewrite stopped. Use the
@@ -243,7 +254,16 @@ The next local request starts a server with the new setting.
 - **Crash.** If `llama-server` dies, the Rewrite in flight shows "Rewrite provider unavailable".
   The daemon keeps running, and the next Rewrite starts a new server.
 
-**Timing for Fast (0.8B).** On the benchmark laptop (AMD Renoir iGPU, Vulkan, power-saver profile), warm, six
+**Local Rewrite.** gram sends each nonblank line in order on the same server.
+It copies the original line breaks, blank lines, indentation and trailing whitespace into the preview.
+It also keeps common bullet markers followed by a space (`-`, `+`, `*` and `•`).
+If the model adds a line break, gram stops the Rewrite and reports invalid text.
+The model sees a few editing examples and the current line. It cannot use context from other lines.
+Many short lines can take longer. The 30-second limit still covers the whole passage.
+Other Providers receive the whole passage once and rely on the model to keep its layout.
+
+**Earlier timing for Fast (0.8B).** These measurements predate the line-by-line Rewrite prompt.
+On the benchmark laptop (AMD Renoir iGPU, Vulkan, power-saver profile), warm, six
 passages of 100 to 130 words, 30 runs: first text p95 0.57 s, done p95 3.3 s. The budget is 1.2 s
 and 6 s. The same run on 6 CPU threads missed the first-text budget (p95 about 2 s).
 `cargo test -p gram --test local_real -- --ignored --nocapture real_timing` repeats it (see the
@@ -289,6 +309,7 @@ finishes with the settings it started with.
 
 For LLM-backed flows, the diagnostic log records `provider result=started` when gram
 begins the completion request, after validation and any local server startup or OpenCode identity check.
+Local Rewrite logs only the first line request. The log does not count lines in the passage.
 The line records a dispatch attempt. A cancelled request that never reached that
 point leaves no start line. The log carries the Provider name and flow, with no
 passage, key, model name or endpoint. For Fast, the same event marks the start of
@@ -329,8 +350,8 @@ therefore does not wait for the rest of the text. The times are in
   for the same text, context, engine, model, prompt and Dictionary. gram does not know when the
   screen locks, so a lock does not empty it.
 
-**A Rewrite provider gets one request for the whole text**, as before, and its answers are not
-cached. One request for each sentence repeats the prompt and the context every time. That can cost
+**For Corrections with the Rewrite provider tier**, gram sends the whole text once and does not cache the answer.
+One request for each sentence repeats the prompt and the context every time. That can cost
 more and reach a rate limit sooner, and gram cannot know the terms of every Provider. This also
 holds when the Provider is `local`, `ollama` or `llama_cpp`. To get the first Correction sooner
 on your own machine, choose **Local AI** as the Correction engine.
@@ -359,7 +380,7 @@ applies. The rules apply to both Correction engines. They have no setting.
   apostrophe. Gram compares characters within each change. If a change
   is too large to match, gram still checks the rest of the passage.
 * **Line breaks** stay in place during Fix and Review. Gram rejects changes
-  to CR, LF, NEL, line separators and paragraph separators. Rewrite can
+  to CR, LF, NEL, line separators and paragraph separators. Local Rewrite copies those breaks. Other Rewrite Providers can
   still change the paragraph structure.
 * **Spelling** uses a fixed list of word pairs and endings. A pair that is also a
   common mix-up, such as `check` and `cheque`, stays as written.

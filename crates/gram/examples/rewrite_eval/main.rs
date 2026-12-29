@@ -31,7 +31,7 @@ use records::{Manifest, SCHEMA};
 const USAGE: &str = "\
 usage: rewrite_eval <command> [options]
 
-  run          --out DIR --provider echo|local [--set development|confirmation] [--seed N]
+  run          --out DIR --provider echo|local [--set development|paragraphs|confirmation] [--seed N]
                [--deadline-secs N] [--prompt-label TEXT]
                local also needs --data DIR --runtime-dir DIR
   blind        --run DIR                          write blind/ (answers without tone or provider)
