@@ -18,7 +18,7 @@ Turn on **Peek before Fix** in [Settings → Labs](config.md#labs) to preview a 
 
 In the list, `∅` marks an empty side of an insertion or deletion. Dots show repeated spaces and spaces at the edges of a change.
 Keep typing, switch fields or press `Esc` to dismiss the preview. If gram cannot capture `Esc`, the cue says “type to dismiss”.
-The preview closes after one minute. If the text or selection changes before the write, gram discards the batch.
+The preview closes after one minute or when you change [Catch homophones](config.md#labs). If the text or selection changes before the write, gram discards the batch.
 If the full list cannot fit, gram suggests Review and makes no changes. You can also select a shorter passage.
 
 The Review shortcut still starts step-by-step Review. During a preview it discards the batch and starts a fresh Review of the current selection or field.

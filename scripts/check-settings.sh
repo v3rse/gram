@@ -515,14 +515,21 @@ pass 'Theme saves and reloads each orb and pop-up finish'
 
 click_node 'page tab' Labs
 wait_until 'Peek before Fix off by default' switch_is_off 'Peek before Fix'
+wait_until 'Catch homophones off by default' switch_is_off 'Catch homophones'
+click_node 'toggle button' 'Catch homophones'
+wait_until 'Catch homophones saved' config_has 'catch_homophones = true'
 click_node 'toggle button' 'Peek before Fix'
 wait_until 'Peek before Fix saved' config_has 'peek_before_fix = true'
 fresh_window
 click_node 'page tab' Labs
 wait_until 'Peek before Fix on in a fresh window' switch_is_on 'Peek before Fix'
+wait_until 'Catch homophones on in a fresh window' switch_is_on 'Catch homophones'
+shot_window labs-enabled
+click_node 'toggle button' 'Catch homophones'
+wait_until 'Catch homophones disabled' config_has 'catch_homophones = false'
 click_node 'toggle button' 'Peek before Fix'
 wait_until 'Peek before Fix disabled' config_has 'peek_before_fix = false'
-pass 'Labs saves and reloads Peek before Fix'
+pass 'Labs saves and reloads Peek before Fix and Catch homophones'
 
 # Search from a different section, then select the result and clear an empty search by keyboard.
 click_node 'page tab' Writing

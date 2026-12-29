@@ -841,6 +841,26 @@ fn a_configured_blocklist_entry_stops_checks_and_clears_the_indicator() {
 }
 
 #[test]
+fn changing_the_homophone_prompt_clears_the_previous_count() {
+    let (rig, mut core, inbox) = Rig::new(FakeField::new("a dog"));
+    let mut run = pin!(core.run(inbox, rig.emit()));
+    rig.configure(true, Pause::Ms700);
+    step!(run);
+    rig.adapter.set_field_text("teh dog");
+    step!(run);
+    rig.advance(700);
+    step!(run);
+    assert_eq!(rig.surfaces().len(), 1);
+
+    rig.send(Command::ConfigChanged(Config {
+        catch_homophones: true,
+        ..Config::default().with_always_on(true)
+    }));
+    step!(run);
+    assert!(matches!(rig.surfaces().last(), Some(SurfaceState::Idle)));
+}
+
+#[test]
 fn the_indicator_shows_the_configured_fix_key_when_the_platform_reports_none() {
     let (rig, mut core, inbox) = Rig::new(FakeField::new("a dog"));
     let mut run = pin!(core.run(inbox, rig.emit()));

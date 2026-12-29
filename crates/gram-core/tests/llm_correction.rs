@@ -33,6 +33,23 @@ fn extracts_minimal_word_corrections_from_llm_output() {
 }
 
 #[test]
+fn homophone_fixes_stay_local_and_respect_protected_text() {
+    let original = "I know were their going. Keep `were` here.";
+    let answer = "I know where they're going. Keep `where` here.";
+    let edits = diff_llm_corrections(original, answer, &HashSet::new()).unwrap();
+    assert_eq!(
+        edits,
+        [
+            Correction::new(7..11, "where"),
+            Correction::new(12..17, "they're")
+        ]
+    );
+    let dictionary = HashSet::from(["their".to_owned()]);
+    let edits = diff_llm_corrections(original, answer, &dictionary).unwrap();
+    assert_eq!(edits, [Correction::new(7..11, "where")]);
+}
+
+#[test]
 fn a_dictionary_veto_cannot_leave_half_a_word_shift() {
     let original = "We chek howoftn shes bakng and seling pies.";
     let answer = "We check how often she's baking and selling pies.";

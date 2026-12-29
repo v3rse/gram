@@ -1239,3 +1239,33 @@ fn labs_peek_before_fix_is_an_independent_opt_in() {
     config::save(&path, SettingsChange::PeekBeforeFix(false)).unwrap();
     assert_eq!(config::load(&path).unwrap(), before);
 }
+
+#[test]
+fn labs_homophones_are_off_by_default_and_reload_independently() {
+    let path = dir("homophones").join("config.toml");
+    let defaults = config::load(&path).unwrap();
+    assert!(!defaults.catch_homophones);
+    assert_eq!(config::parse("[labs]").unwrap(), defaults);
+    assert_eq!(
+        config::parse("[labs]\ncatch_homophones = false").unwrap(),
+        defaults
+    );
+    assert!(config::parse("[labs]\ncatch_homophones = 'yes'").is_err());
+    fs::write(&path, "[labs]\npeek_before_fix = true\n").unwrap();
+    let mut watcher = ConfigWatcher::new(path.clone());
+    watcher.poll();
+    for enabled in [true, false] {
+        config::save(&path, SettingsChange::CatchHomophones(enabled)).unwrap();
+        let saved = config::load(&path).unwrap();
+        assert_eq!(saved.catch_homophones, enabled);
+        assert!(saved.peek_before_fix);
+        assert!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .contains(&format!("catch_homophones = {enabled}"))
+        );
+        assert!(
+            matches!(watcher.poll(), Some(Update::Changed(c)) if c.catch_homophones == enabled)
+        );
+    }
+}

@@ -52,6 +52,10 @@ _Avoid_: auto-fix, autocorrect
 
 An optional experiment in Settings → Labs. The first Fix shows the proposed Corrections together. The second Fix applies the batch. Typing dismisses it.
 
+## Catch homophones
+
+An optional experiment in Settings → Labs. It asks the Correction engine to use context to spot commonly confused words, such as `their` and `they're`.
+
 ## Review
 
 The flow where gram shows the proposed Corrections and the user accepts or rejects each one. The user chooses Review or Apply-and-undo with a keystroke each time they trigger gram. Review asks about one step at a time. A step is one Correction, except that an `a`/`an` change and the Correction on the word right after it are one step, because accepting only one of them would leave a new error.

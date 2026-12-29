@@ -1581,6 +1581,7 @@ fn peek_dismisses_quietly_and_releases_keys_without_writing() {
         "selection",
         "block",
         "disable",
+        "homophones",
         "timeout",
     ] {
         session(field(TEXT), each_second([first()]), |ctl| {
@@ -1603,6 +1604,10 @@ fn peek_dismisses_quietly_and_releases_keys_without_writing() {
                     ctl.send(Command::ConfigChanged(config));
                 }
                 "disable" => ctl.send(Command::ConfigChanged(Config::default())),
+                "homophones" => ctl.send(Command::ConfigChanged(Config {
+                    catch_homophones: true,
+                    ..labs()
+                })),
                 "timeout" => ctl.clock.advance(Duration::from_secs(61)),
                 _ => unreachable!(),
             }

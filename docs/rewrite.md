@@ -235,6 +235,13 @@ file's header for the data folder).
 
 ## Correction requests
 
+By default, gram asks for only necessary spelling, grammar and punctuation fixes.
+[Catch homophones](config.md#labs) asks the model to change commonly confused words only when the context makes the mistake clear.
+The examples are `their/they're`, `were/where`, `your/you're`, `its/it's` and `to/too`.
+Local AI and the configured provider use the same instructions for Corrections.
+The experiment adds no extra request. The same small-edit and Protected text checks apply.
+Rewrite, Practice and Live spelling stay unchanged.
+
 The Local LLM and Rewrite provider tiers cap output. The base cap is
 `64 + ceil((input UTF-8 bytes + ASCII digits) / 2)` tokens. This allows roughly
 twice the expected English output and gives short passages extra room. A digit

@@ -15,8 +15,8 @@ Record trigger-to-display time separately in the [live offline check](onboarding
 
 ## Local LLM Correction prompt (#109)
 
-`CORRECTION_INSTRUCTIONS` (`crates/gram-core/src/correction.rs`) is the system
-prompt for both LLM engines, `local_llm` and `provider`. The old prompt asked
+`CORRECTION_INSTRUCTIONS` (`crates/gram-core/src/correction.rs`) is the default system
+prompt for both LLM engines, `local_llm` and `provider`. The results below use the default settings with [Catch homophones](config.md#labs) off. The old prompt asked
 for a strict copy editor with a long list of things to preserve. It held a
 small model back more than the model did. The plain prompt is:
 

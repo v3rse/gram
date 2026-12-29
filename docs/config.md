@@ -65,6 +65,7 @@ other_apps = false   # Spelling in other apps (Linux, display only)
 
 [labs]               # Settings → Labs
 peek_before_fix = false
+catch_homophones = false
 ```
 
 Settings → Personal Dictionary adds and removes `dictionary` words. gram stores each word in lowercase.
@@ -87,6 +88,11 @@ The Settings window still follows the system light or dark mode.
 Labs contains optional experiments. They are off by default and can change or disappear.
 To try [Peek before Fix](review.md#peek-before-fix), turn it on in Settings → Labs or set `peek_before_fix = true`.
 The daemon applies the change without a restart. Turning it off dismisses a pending preview.
+
+Turn on **Catch homophones** or set `catch_homophones = true` to ask the [Correction engine](rewrite.md#correction-requests) to check commonly confused words in context.
+For example, gram can suggest "I know where they live" for "I know were they live".
+The next Fix, Review or Quiet hints check uses the new setting without a restart.
+Changing it clears the previous hint count and closes any pending Fix preview.
 
 ## Blocklist upgrades
 
@@ -277,7 +283,7 @@ The sidebar groups settings by section.
 | Theme | [Orb and pop-up theme](#orb-and-pop-up-theme) and a live preview. |
 | Personal Dictionary | The Dictionary words. |
 | Privacy & Apps | What gram never does, and **Pause gram in an app** (the Blocklist). |
-| Labs | Optional experiments, including [Peek before Fix](#labs). |
+| Labs | [Peek before Fix and Catch homophones](#labs). |
 | Help & Troubleshooting | Setup status, **Run setup**, the Mac practice field and optional local Rewrite download, the `gram report` command to copy, updates, version, licences and credits. |
 | Advanced | Correction engine, Rewrite provider, endpoint, model, API key, local model, idle unload and the settings file. |
 
