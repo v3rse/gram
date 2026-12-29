@@ -290,17 +290,77 @@ fn missing_break(actual: &str, expected: &str, end: usize) -> bool {
     actual.strip_prefix(prefix) == Some(rest)
 }
 
+/// Only an outstanding AX selection change or posted key can justify polling.
+/// Rechecks between writes must match on the first read.
+enum WebUpdate<'a> {
+    Selection(Utf16Range),
+    Key {
+        before: &'a str,
+        selection: Utf16Range,
+        inserted: Range<usize>,
+    },
+}
+
+fn collapsed_at_edge(range: Utf16Range, selection: Utf16Range) -> bool {
+    range.length == 0
+        && (range.location == selection.location
+            || selection.location.checked_add(selection.length) == Some(range.location))
+}
+
+impl WebUpdate<'_> {
+    fn pending(&self, text: &str, range: Utf16Range, expected: (&str, Utf16Range)) -> bool {
+        let (after, wanted) = expected;
+        match self {
+            Self::Selection(previous) => {
+                text == after
+                    && (range == *previous
+                        || collapsed_at_edge(range, *previous)
+                        || collapsed_at_edge(range, wanted))
+            }
+            Self::Key {
+                before,
+                selection,
+                inserted,
+            } => {
+                // The posted chunk can include unchanged letters. For
+                // "evertime" we replace "ever" with "every " and keep "time".
+                let chunk = &after[inserted.clone()];
+                let prefix = text
+                    .strip_prefix(&after[..inserted.start])
+                    .and_then(|rest| rest.strip_suffix(&after[inserted.end..]))
+                    .filter(|part| chunk.starts_with(part));
+                if text != *before && prefix.is_none() && !missing_break(text, after, inserted.end)
+                {
+                    return false;
+                }
+                if range == *selection || range == wanted || collapsed_at_edge(range, *selection) {
+                    return true;
+                }
+                // Inside the old selection, require evidence of the matching
+                // prefix. Beyond it AX can report the new caret before the text.
+                if range.length != 0 || range.location < selection.location {
+                    return false;
+                }
+                let units = range.location - selection.location;
+                prefix.is_some_and(|part| offsets::utf16_len(part) as isize == units)
+                    || (units > selection.length
+                        && offsets::utf16_to_byte(chunk, units as usize).is_ok())
+            }
+        }
+    }
+}
+
 /// AXValue and AXSelectedTextRange can settle in either order. Only the exact
 /// expected pair confirms a key. Any unrelated value or range stops the edit.
 fn check_web_state<B: AxBackend>(
     adapter: &MacAdapter<B>,
     target: &Target<B::Element>,
     expected: (&str, Utf16Range),
-    waiting_on: Option<(&str, Utf16Range)>,
+    waiting_on: Option<WebUpdate<'_>>,
     mut caret: Option<WebCaret<'_>>,
 ) -> PlatformResult<Utf16Range> {
     let deadline = Instant::now() + KEY_SETTLE;
-    loop {
+    while Instant::now() < deadline {
         let verified = adapter.verify_writable(target)?;
         if !verified.web_editor {
             return Err(PlatformError::Changed);
@@ -334,22 +394,21 @@ fn check_web_state<B: AxBackend>(
                 return Err(PlatformError::Changed);
             }
         }
+        if waiting_on.is_some() && Instant::now() >= deadline {
+            return Err(PlatformError::Changed);
+        }
         if text == expected.0 && range == wanted {
             return Ok(range);
         }
-        let settling = waiting_on.is_some_and(|(old_text, old_range)| {
-            (range == old_range || range == expected.1)
-                && (text == old_text
-                    || text == expected.0
-                    || caret
-                        .as_ref()
-                        .is_some_and(|c| missing_break(&text, expected.0, c.byte)))
-        });
-        if !settling || Instant::now() >= deadline {
+        let settling = waiting_on
+            .as_ref()
+            .is_some_and(|update| update.pending(&text, range, expected));
+        if !settling {
             return Err(PlatformError::Changed);
         }
         std::thread::sleep(Duration::from_millis(10));
     }
+    Err(PlatformError::Changed)
 }
 
 /// A numeric range can round-trip even when it selects different text.
@@ -493,7 +552,11 @@ fn replace_by_key<B: AxBackend>(
             adapter,
             target,
             (&after, caret),
-            Some((&before, selection)),
+            Some(WebUpdate::Key {
+                before: &before,
+                selection,
+                inserted: bytes.start..bytes.start + consumed,
+            }),
             Some(WebCaret {
                 byte: bytes.start + consumed,
                 mapping,
@@ -831,7 +894,7 @@ fn replace_by_range<B: AxBackend>(
                 adapter,
                 target,
                 (&window, target_range),
-                web_selection.map(|previous| (window.as_str(), previous)),
+                web_selection.map(WebUpdate::Selection),
                 None,
             ) {
                 return RangeAttempt::Done(finish_definite_error(applied, wrote_any, error));
@@ -1143,7 +1206,7 @@ fn finish_definite_error(
 #[cfg(test)]
 mod tests {
     use std::{
-        collections::HashMap,
+        collections::{HashMap, VecDeque},
         ops::Range,
         sync::{Arc, Mutex},
     };
@@ -1276,6 +1339,8 @@ mod tests {
         range_text: Option<AttrResult<String>>,
         after_selected_read: Option<Hook>,
         hook_key: usize,
+        // Report one temporary value and caret per poll after this key.
+        key_polls: VecDeque<(String, isize)>,
         on_after_key: Option<fn(&mut FakeState)>,
     }
 
@@ -1321,6 +1386,7 @@ mod tests {
                 range_text: None,
                 after_selected_read: None,
                 hook_key: 1,
+                key_polls: VecDeque::new(),
                 on_after_key: None,
             })))
         }
@@ -1489,6 +1555,11 @@ mod tests {
         fn value_string(&self, element: &u64) -> AttrResult<String> {
             let mut s = self.state();
             s.calls.push(Call::ValueString);
+            if s.key_events == s.hook_key
+                && let Some((text, _)) = s.key_polls.front()
+            {
+                return AttrResult::Value(text.clone());
+            }
             let res = s
                 .nodes
                 .get(element)
@@ -1502,10 +1573,18 @@ mod tests {
         fn selected_text_range(&self, element: &u64) -> AttrResult<Utf16Range> {
             let mut s = self.state();
             s.calls.push(Call::SelectedTextRange);
-            let range = s
-                .nodes
-                .get(element)
-                .map_or(AttrResult::Error, |n| n.selection.clone());
+            let range = if s.key_events == s.hook_key
+                && let Some((_, location)) = s.key_polls.pop_front()
+            {
+                AttrResult::Value(Utf16Range {
+                    location,
+                    length: 0,
+                })
+            } else {
+                s.nodes
+                    .get(element)
+                    .map_or(AttrResult::Error, |n| n.selection.clone())
+            };
             if let Some(hook) = s.after_range_read.take() {
                 hook(&mut s);
             }
@@ -1752,11 +1831,17 @@ mod tests {
             location: 1,
             length: 0,
         };
+        let prefix_end = Utf16Range {
+            location: 3,
+            length: 0,
+        };
         for (text, range, result, polls) in [
             ("working", selection, Ok(()), 2),
             ("workin", caret, Ok(()), 2),
             ("workin", selection, Ok(()), 2),
             ("working", caret, Ok(()), 1),
+            ("wor", prefix_end, Ok(()), 2),
+            ("wor", other, Err(PlatformError::Changed), 1),
             ("unrelated", selection, Err(PlatformError::Changed), 1),
             ("workin\ng", caret, Err(PlatformError::Changed), 1),
             ("workin", other, Err(PlatformError::Changed), 1),
@@ -1779,7 +1864,11 @@ mod tests {
                     &adapter,
                     &target,
                     ("working", caret),
-                    Some(("workin", selection)),
+                    Some(super::WebUpdate::Key {
+                        before: "workin",
+                        selection,
+                        inserted: 0.."working".len(),
+                    }),
                     Some(super::WebCaret {
                         byte: "working".len(),
                         mapping: &mut offsets::WebOffsets::default(),
@@ -1798,6 +1887,30 @@ mod tests {
                 polls
             );
         }
+    }
+
+    #[test]
+    fn web_selection_can_collapse_at_the_requested_edge_before_settling() {
+        let backend = FakeBackend::web_editor("a workin");
+        backend.state().on_after_set_range = Some((
+            0,
+            Box::new(|s| {
+                let node = s.nodes.get_mut(&3).unwrap();
+                let requested = node.selection.clone();
+                node.selection = AttrResult::Value(Utf16Range {
+                    location: 2,
+                    length: 0,
+                });
+                s.after_range_read = Some(Box::new(move |s| {
+                    s.nodes.get_mut(&3).unwrap().selection = requested;
+                }));
+            }),
+        ));
+        assert_eq!(
+            apply(&backend, &[Correction::new(2..8, "working")]),
+            Ok(ReplaceOutcome::complete(1))
+        );
+        assert_eq!(backend.state().keys, ["working"]);
     }
 
     #[test]
@@ -1880,15 +1993,170 @@ mod tests {
 
     #[test]
     fn web_passage_remaps_a_blank_line_before_the_sixth_edit() {
-        check_web_passage(5);
+        check_remapped_passage(5);
     }
 
     #[test]
     fn web_passage_remaps_the_caret_after_the_sixth_edit() {
-        check_web_passage(6);
+        check_remapped_passage(6);
     }
 
-    fn check_web_passage(change_at: usize) {
+    #[test]
+    fn web_key_tracks_a_prefix_in_utf16_selection_coordinates() {
+        let backend = FakeBackend::web_editor("😀\n\nab");
+        backend.state().collapse_blank_line = true;
+        // The insertion at byte 7 starts at AX position 4. Position 5 splits the emoji.
+        let edit = [Correction::new(7..7, "🐱x")];
+        backend.state().key_polls = [("😀\n\na🐱b".into(), 6)].into();
+        assert_eq!(apply(&backend, &edit), Ok(ReplaceOutcome::complete(1)));
+        assert_eq!(backend.text(), "😀\n\na🐱xb");
+        let split = FakeBackend::web_editor("😀\n\nab");
+        split.state().collapse_blank_line = true;
+        split.state().key_polls = [("😀\n\na🐱b".into(), 5)].into();
+        assert_eq!(
+            apply(&split, &edit),
+            Ok(ReplaceOutcome::unconfirmed(0, PlatformError::Changed))
+        );
+    }
+
+    #[test]
+    fn web_key_rejects_typing_or_an_unrelated_caret_during_partial_insertion() {
+        for (text, caret) in [
+            ("a everXtime b", 7), // User typed inside the edit.
+            ("x everytime b", 7), // Changed prefix.
+            ("a everytime c", 7), // Changed suffix.
+            ("a everytime b", 1), // Moved outside the edit.
+        ] {
+            let backend = FakeBackend::web_editor("a evertime b");
+            // A further poll would see the exact result. Do not retry.
+            backend.state().key_polls = [("a time b".into(), 2), (text.into(), caret)].into();
+            assert_eq!(
+                apply(
+                    &backend,
+                    &[
+                        Correction::new(2..10, "every time"),
+                        Correction::new(11..12, "c")
+                    ]
+                ),
+                Ok(ReplaceOutcome::unconfirmed(0, PlatformError::Changed))
+            );
+            assert_eq!(backend.state().keys, ["every "]);
+            assert!(backend.state().key_polls.is_empty());
+        }
+    }
+
+    #[test]
+    fn web_key_stops_if_the_target_becomes_unsafe_while_settling() {
+        for (hook, error) in [
+            (
+                (|s: &mut FakeState| {
+                    s.after_range_read = Some(Box::new(|s| s.focused = AttrResult::Value(2)))
+                }) as fn(&mut FakeState),
+                PlatformError::Changed,
+            ),
+            (
+                |s| {
+                    s.after_range_read =
+                        Some(Box::new(|s| s.nodes.get_mut(&3).unwrap().parent = Some(2)))
+                },
+                PlatformError::Changed,
+            ),
+            (
+                |s| s.after_range_read = Some(Box::new(|s| s.secure_input = true)),
+                PlatformError::AccessDenied,
+            ),
+        ] {
+            let backend = FakeBackend::web_editor("evertime");
+            backend.state().key_polls = [("everytime".into(), 5)].into();
+            backend.state().on_after_key = Some(hook);
+            assert_eq!(
+                apply(&backend, &[Correction::new(0..8, "every time")]),
+                Ok(ReplaceOutcome::unconfirmed(0, error))
+            );
+            assert_eq!(backend.state().keys, ["every "]);
+        }
+    }
+
+    #[test]
+    fn web_key_times_out_without_confirming_a_partial_insertion() {
+        let backend = FakeBackend::web_editor("evertime now");
+        backend.state().on_after_key = Some(|s| {
+            let node = s.nodes.get_mut(&3).unwrap();
+            node.value = AttrResult::Value("everytime now".into());
+            node.selection = AttrResult::Value(Utf16Range {
+                location: 5,
+                length: 0,
+            });
+            s.calls.clear();
+        });
+        assert_eq!(
+            apply(
+                &backend,
+                &[
+                    Correction::new(0..8, "every time"),
+                    Correction::new(9..12, "then")
+                ]
+            ),
+            Ok(ReplaceOutcome::unconfirmed(0, PlatformError::Changed))
+        );
+        assert_eq!(backend.state().keys, ["every "]);
+        assert!(
+            backend
+                .calls()
+                .iter()
+                .filter(|c| **c == Call::ValueString)
+                .count()
+                > 1
+        );
+    }
+
+    #[test]
+    fn firefox_web_passage_settles_on_edit_four_and_undo_restores_all_nine() {
+        let backend = FakeBackend::web_editor(WEB_PASSAGE);
+        {
+            let mut s = backend.state();
+            s.frontmost.as_mut().unwrap().bundle_id = Some("org.mozilla.firefox".into());
+            s.hook_key = 4;
+            // Gram selects "ever" and posts "every " before the untouched "time".
+            let before = WEB_PASSAGE.replace("Teh peoples jumps", "The people jump");
+            let start = word(&before, "evertime").start as isize;
+            s.key_polls = [
+                ("ever", 4),
+                ("", 0),
+                ("ever", 5),
+                ("every", 5),
+                ("every ", 5),
+            ]
+            .into_iter()
+            .map(|(prefix, caret)| (before.replacen("ever", prefix, 1), start + caret))
+            .collect();
+        }
+        check_web_passage(&backend, 0);
+        assert!(backend.state().key_polls.is_empty());
+        assert_eq!(backend.state().keys[3], "every ");
+    }
+
+    fn check_remapped_passage(change_at: usize) {
+        let backend = FakeBackend::web_editor(WEB_PASSAGE);
+        {
+            let mut s = backend.state();
+            s.hook_key = change_at;
+            // The editor rebuilds the paragraph nodes. AXValue keeps both newlines.
+            s.on_after_key = Some(|s| {
+                s.collapse_blank_line = true;
+                if s.key_events == 6 {
+                    let AttrResult::Value(caret) = &mut s.nodes.get_mut(&3).unwrap().selection
+                    else {
+                        unreachable!()
+                    };
+                    caret.location -= 1;
+                }
+            });
+        }
+        check_web_passage(&backend, 1);
+    }
+
+    fn check_web_passage(backend: &FakeBackend, gaps: isize) {
         let pairs = [
             ("Teh", "The"),
             ("peoples", "people"),
@@ -1903,24 +2171,11 @@ mod tests {
         let edits = pairs.map(|(from, to)| Correction::new(word(WEB_PASSAGE, from), to));
         let undo = pairs.map(|(from, to)| Correction::new(word(WEB_FIXED, to), from));
 
-        let backend = FakeBackend::web_editor(WEB_PASSAGE);
         {
             let mut s = backend.state();
             s.nodes.get_mut(&3).unwrap().selection = AttrResult::Value(Utf16Range {
                 location: offsets::utf16_len(WEB_PASSAGE) as isize,
                 length: 0,
-            });
-            // The editor rebuilds the paragraph nodes. AXValue keeps both newlines.
-            s.hook_key = change_at;
-            s.on_after_key = Some(|s| {
-                s.collapse_blank_line = true;
-                if s.key_events == 6 {
-                    let AttrResult::Value(caret) = &mut s.nodes.get_mut(&3).unwrap().selection
-                    else {
-                        unreachable!()
-                    };
-                    caret.location -= 1;
-                }
             });
         }
         let adapter = MacAdapter::new(backend.clone());
@@ -1932,14 +2187,14 @@ mod tests {
                 guard: ReplaceGuard::Snapshot,
                 edits: &edits,
             }),
-            Ok(ReplaceOutcome::complete(9)),
-            "after key {change_at}"
+            Ok(ReplaceOutcome::complete(9))
         );
         let fixed = adapter.read(&field).unwrap();
         assert_eq!(fixed.text, WEB_FIXED);
+
         assert_eq!(
             backend.selection().unwrap().location,
-            offsets::utf16_len(WEB_FIXED) as isize - 1
+            offsets::utf16_len(WEB_FIXED) as isize - gaps
         );
         assert_eq!(
             adapter.replace(GuardedReplace {
@@ -1953,7 +2208,7 @@ mod tests {
         assert_eq!(backend.text(), WEB_PASSAGE);
         assert_eq!(
             backend.selection().unwrap().location,
-            offsets::utf16_len(WEB_PASSAGE) as isize - 1
+            offsets::utf16_len(WEB_PASSAGE) as isize - gaps
         );
         assert!(
             backend
