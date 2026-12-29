@@ -222,16 +222,21 @@ impl WebOffsets {
     /// AXSelectedText can use the shorter AXStringForRange representation.
     /// Omit only the exact breaks already proven by the full-field probe.
     pub(crate) fn matches_range_text(&self, start: usize, expected: &str, selected: &str) -> bool {
+        self.range_chars(start, expected).eq(selected.chars())
+    }
+
+    pub(crate) fn range_chars<'a>(
+        &'a self,
+        start: usize,
+        expected: &'a str,
+    ) -> impl Iterator<Item = char> + 'a {
         let first = self.gaps.partition_point(|(gap, _)| gap.start < start);
         let mut gaps = self.gaps[first..].iter().peekable();
-        expected
-            .char_indices()
-            .filter_map(|(byte, ch)| {
-                gaps.next_if(|(gap, _)| gap.start == start + byte)
-                    .is_none()
-                    .then_some(ch)
-            })
-            .eq(selected.chars())
+        expected.char_indices().filter_map(move |(byte, ch)| {
+            gaps.next_if(|(gap, _)| gap.start == start + byte)
+                .is_none()
+                .then_some(ch)
+        })
     }
 
     /// The two sides of an omitted break have the same raw caret.

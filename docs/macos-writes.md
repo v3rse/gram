@@ -75,18 +75,25 @@ can both match even when the editor loses a blank line.
 
 In multiline web fields, gram compares `AXBoundsForRange` for the nearest
 non-whitespace characters on either side of the edit start. A gap of at
-least half the shorter character height counts as a blank line.
+least half the shorter character height counts as a blank line. Adjacent
+lines can overlap by up to half that height.
+
 For an explicit break, a visible line change or unavailable bounds, gram
-places the caret at the end of the range. It extends the selection backward
-with Shift+Left once per grapheme. For a range longer than 20 UTF-16 units
-or one that spans a break, it uses Shift+Option+Up to select to the paragraph start.
+places the caret at the end of the range. It selects backward one paragraph
+at a time. Shift+Option+Up selects a run longer than 20 UTF-16 units only
+when it starts immediately after an explicit break. For shorter runs and
+partial paragraphs, gram uses Shift+Left once per grapheme. It also uses
+Shift+Left to cross each separator that occupies a selection position.
+A wrap, indentation or missing bounds cannot justify a paragraph jump.
 Gram checks each movement and requires the exact range and selected text
 before typing. It never retries a navigation key or switches to a forward
 selection. A bare insertion or deletion at a measured line change stops
 before typing because one direction would need a bare caret there.
 
 After the first text key at a measured line change, gram allows one frame
-for layout and checks the separation again. If the gap shrinks from a blank
+for layout and checks the separation again. When a Rewrite or Undo starts
+with Shift+Return, gram confirms the text and caret after each break and
+waits for the first text key to measure the new line. If the gap shrinks from a blank
 line to a single break, disappears or becomes unreadable, gram reports
 `ambiguous_boundary` and stops. A soft wrap can also trigger this guard.
 When the editor exposes neither the break nor usable bounds, gram can

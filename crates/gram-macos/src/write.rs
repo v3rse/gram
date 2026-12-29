@@ -726,7 +726,8 @@ fn web_boundary<B: AxBackend>(
     let gap = next.y - previous.bottom();
     Ok(if gap >= previous.height.min(next.height) / 2. {
         WebBoundary::BlankLine
-    } else if gap >= 0. {
+    } else if gap >= -previous.height.min(next.height) / 2. {
+        // Adjacent lines can have overlapping glyph boxes.
         WebBoundary::NextLine
     } else {
         WebBoundary::Inline
@@ -740,12 +741,16 @@ fn extend_backwards<B: AxBackend>(
     adapter: &MacAdapter<B>,
     target: &Target<B::Element>,
     text: &str,
-    selected: &str,
+    mapping: &offsets::WebOffsets,
+    bytes: Range<usize>,
     mut current: Utf16Range,
     wanted: Utf16Range,
 ) -> Result<(), WriteFailure> {
-    let mut range = current;
-    let mut extend = |key, next| {
+    let mut extend = |key, units: usize| {
+        let next = Utf16Range {
+            location: current.location - units as isize,
+            length: current.length + units as isize,
+        };
         let element = verify_editor(adapter, target, true)?.element;
         adapter
             .backend()
@@ -764,15 +769,36 @@ fn extend_backwards<B: AxBackend>(
         current = next;
         Ok::<_, WriteFailure>(())
     };
-    // Bound the number of key pairs for a long paragraph Rewrite.
-    if wanted.length > MAX_KEY_UNITS as isize || selected.contains(LINE_BREAKS) {
-        return extend(EditorKey::ShiftOptionUp, wanted);
+    // A paragraph jump can only reach the start of the current block.
+    // Walk partial lines and separators individually, skipping only gaps
+    // proven by the AXStringForRange probe.
+    let mut rest = &text[bytes.clone()];
+    while !rest.is_empty() {
+        let line = rest.rsplit(LINE_BREAKS).next().unwrap();
+        let prefix = &rest[..rest.len() - line.len()];
+        let at_start = !prefix.is_empty() || text[..bytes.start].ends_with(LINE_BREAKS);
+        let units = offsets::utf16_len(line);
+        if at_start && units > MAX_KEY_UNITS {
+            extend(EditorKey::ShiftOptionUp, units)?;
+        } else {
+            for grapheme in line.graphemes(true).rev() {
+                extend(EditorKey::ShiftLeft, offsets::utf16_len(grapheme))?;
+            }
+        }
+        let Some(separator) = prefix.graphemes(true).next_back() else {
+            break;
+        };
+        rest = &prefix[..prefix.len() - separator.len()];
+        let units = mapping
+            .range_chars(bytes.start + rest.len(), separator)
+            .map(char::len_utf16)
+            .sum();
+        if units > 0 {
+            extend(EditorKey::ShiftLeft, units)?;
+        }
     }
-    for grapheme in selected.graphemes(true).rev() {
-        let units = offsets::utf16_len(grapheme) as isize;
-        range.location -= units;
-        range.length += units;
-        extend(EditorKey::ShiftLeft, range)?;
+    if current != wanted {
+        return Err(WriteFailure::changed(ReplaceReason::AmbiguousBoundary));
     }
     Ok(())
 }
@@ -796,6 +822,7 @@ fn replace_by_key<B: AxBackend>(
     let (mut bytes, mut selection, boundary) = selected;
     let suffix_len = before.len() - bytes.end;
     let mut posted = false;
+    let mut pending_layout = boundary.separated();
     loop {
         let mut buffer = [0; MAX_KEY_UNITS];
         let (key, consumed) = next_editor_key(remaining, &mut buffer);
@@ -835,6 +862,8 @@ fn replace_by_key<B: AxBackend>(
                     posted,
                 )
             })?;
+        // Leading breaks have no glyph on the right to measure yet.
+        let check_layout = pending_layout && key != EditorKey::ShiftReturn;
         let confirmed = check_web_state(
             adapter,
             target,
@@ -844,7 +873,7 @@ fn replace_by_key<B: AxBackend>(
                 selection,
                 inserted: bytes.start..bytes.start + consumed,
                 allow_quotes: guard == ReplaceGuard::Snapshot,
-                check_layout: !posted && boundary.separated(),
+                check_layout,
             }),
             Some(WebCaret {
                 byte: bytes.start + consumed,
@@ -852,7 +881,8 @@ fn replace_by_key<B: AxBackend>(
             }),
         )
         .map_err(|error| (error, true))?;
-        if !posted && boundary.separated() {
+        if check_layout {
+            pending_layout = false;
             let actual = web_boundary(adapter, target, mapping, &confirmed.1, bytes.start)
                 .map_err(|error| (error, true))?;
             if actual != boundary && actual != WebBoundary::BlankLine {
@@ -1217,7 +1247,8 @@ fn replace_by_range<B: AxBackend>(
                     adapter,
                     target,
                     &window,
-                    &window[start..end],
+                    &mapping,
+                    start..end,
                     initial,
                     target_range,
                 )
@@ -1684,6 +1715,8 @@ mod tests {
         collapse_blank_line: bool,
         // A DOM boundary can be absent from both Accessibility strings.
         dom_break: Option<isize>,
+        wrap: Option<isize>,
+        missing_bounds: bool,
         backward: bool,
         ignore_extend: bool,
         selected: Option<AttrResult<String>>,
@@ -1734,6 +1767,8 @@ mod tests {
                 keys: Vec::new(),
                 collapse_blank_line: false,
                 dom_break: None,
+                wrap: None,
+                missing_bounds: false,
                 backward: false,
                 ignore_extend: false,
                 selected: None,
@@ -1992,16 +2027,25 @@ mod tests {
 
         fn bounds_for_range(
             &self,
-            _: &u64,
+            element: &u64,
             range: Utf16Range,
         ) -> AttrResult<gram_core::platform::ScreenRect> {
-            let below = self
-                .state()
-                .dom_break
-                .is_some_and(|at| range.location >= at);
+            let state = self.state();
+            let AttrResult::Value(text) = &state.nodes[element].value else {
+                return AttrResult::Missing;
+            };
+            if state.missing_bounds {
+                return AttrResult::Missing;
+            }
+            let byte = selected_bytes(text, range, state.collapse_blank_line).start;
+            let mut line = text[..byte].matches(super::LINE_BREAKS).count();
+            if state.dom_break.is_some_and(|at| range.location >= at) {
+                line += 2;
+            }
+            let wrap = state.wrap.is_some_and(|at| range.location >= at);
             AttrResult::Value(gram_core::platform::ScreenRect {
                 x: 0.,
-                y: if below { 40. } else { 0. },
+                y: line as f64 * 20. + if wrap { 18. } else { 0. },
                 width: 10.,
                 height: 20.,
             })
@@ -2794,15 +2838,98 @@ mod tests {
             Correction::new(8..text.len(), "Short."),
             Correction::new(8..14, line),
         );
-        // A wrap can look like a break. Refuse when the editor extends
-        // farther than the requested range.
-        let backend = FakeBackend::web_editor(&text);
-        backend.state().dom_break = Some(11);
+    }
+
+    fn rewrite_tail(backend: FakeBackend, prefix: &str, from: &str, to: &str) {
+        let adapter = MacAdapter::new(backend);
+        let (field, snapshot) = focus_and_read(&adapter);
+        let replace = |expected: &TextSnapshot, guard, old: &str, new: &str| {
+            adapter.replace(GuardedReplace {
+                field: &field,
+                expected,
+                guard,
+                edits: &[Correction::new(prefix.len()..prefix.len() + old.len(), new)],
+            })
+        };
         assert_eq!(
-            apply(&backend, &[Correction::new(11..text.len(), "Short.")]),
+            replace(&snapshot, ReplaceGuard::Snapshot, from, to),
+            Ok(ReplaceOutcome::complete(1))
+        );
+        let after = adapter.read(&field).unwrap();
+        assert_eq!(after.text, format!("{prefix}{to}"));
+        assert_eq!(
+            replace(&after, ReplaceGuard::TextOnly, to, from),
+            Ok(ReplaceOutcome::complete(1))
+        );
+        assert!(adapter.read(&field).unwrap() == snapshot);
+    }
+
+    #[test]
+    fn boundary_rewrite_joins_and_splits_an_exact_multiline_selection() {
+        let prefix = "Intro.\n\n";
+        for collapse in [false, true] {
+            for (from, to) in [
+                ("Second.\n\nThird.", "Two and three!"),
+                ("Short.", "Part 1.\n\nPart 2!"),
+                (
+                    "😀 Longer paragraph for selection.\n\nAnother long paragraph here.",
+                    "Joined!",
+                ),
+            ] {
+                let backend = FakeBackend::web_editor(&format!("{prefix}{from}"));
+                backend.state().collapse_blank_line = collapse;
+                rewrite_tail(backend, prefix, from, to);
+            }
+        }
+    }
+
+    #[test]
+    fn boundary_rewrite_extends_only_to_the_requested_mid_paragraph_start() {
+        let from = "Long sentence that needs rewriting.";
+        let to = "Another long sentence after the rewrite!";
+        for (prefix, missing, wrap) in [
+            ("Intro. ", true, false),
+            ("Intro. ", false, true),
+            ("Intro.\n\n  ", false, false),
+        ] {
+            let backend = FakeBackend::web_editor(&format!("{prefix}{from}"));
+            backend.state().missing_bounds = missing;
+            backend.state().wrap = wrap.then_some(prefix.len() as isize);
+            rewrite_tail(backend, prefix, from, to);
+        }
+    }
+
+    #[test]
+    fn boundary_rewrite_undo_can_restore_a_leading_break() {
+        for (from, to) in [("\nSecond", "Second"), ("Second", "\nSecond")] {
+            let backend = FakeBackend::web_editor(&format!("First.\n{from}"));
+            rewrite_tail(backend, "First.\n", from, to);
+        }
+    }
+
+    #[test]
+    fn overlapping_line_boxes_still_require_a_backward_selection() {
+        let backend = FakeBackend::web_editor("Done.i’ve left");
+        backend.state().wrap = Some(5);
+        backend.state().ignore_extend = true;
+        assert_eq!(
+            apply(&backend, &[Correction::new(5..6, "I")]),
             Err(PlatformError::Changed)
         );
         assert!(backend.state().keys.is_empty());
+    }
+
+    #[test]
+    fn leading_break_does_not_disable_the_first_text_key_layout_check() {
+        let backend = FakeBackend::web_editor("Done.Second");
+        backend.state().dom_break = Some(5);
+        backend.state().hook_key = 2;
+        backend.state().on_after_key = Some(|s| s.dom_break = None);
+        assert_eq!(
+            apply(&backend, &[Correction::new(5..11, "\nSecond")]),
+            Ok(unconfirmed_change(ReplaceReason::AmbiguousBoundary))
+        );
+        assert_eq!(backend.state().keys, ["\n", "Second"]);
     }
 
     #[test]
@@ -2960,6 +3087,8 @@ mod tests {
                 }));
             }));
         }
+        // Exercise the remap between edits, outside any layout-settle poll.
+        backend.state().missing_bounds = true;
         backend.state().on_after_key = Some(|s| after_key(s, true));
         let edits = [
             Correction::new(word(text, "i’ve"), "I’ve"),
@@ -2969,6 +3098,7 @@ mod tests {
         assert_eq!(backend.text(), WEB_FIXED);
         assert_eq!(backend.state().keys, ["I", "k"]);
         let moved = FakeBackend::web_editor(text);
+        moved.state().missing_bounds = true;
         moved.state().on_after_key = Some(|s| after_key(s, false));
         assert_eq!(
             apply(&moved, &edits),

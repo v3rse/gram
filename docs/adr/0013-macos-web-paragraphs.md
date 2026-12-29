@@ -6,7 +6,7 @@ For [#392](https://github.com/v3rse/gram/issues/392), this decision supersedes t
 
 Keep matching paragraph boundaries in place. When the structure changes, replace the verified selection and send each new break as Shift+Return. Never send plain Return, which can submit a chat message. Keep the clipboard out of the write path.
 
-For [#414](https://github.com/v3rse/gram/issues/414), select backward into a paragraph start from the end of the text to replace. Two positions in the document can share one Accessibility offset. The selected text alone cannot tell which block owns the start. When character bounds reveal a line or blank line, require that separation after the first key.
+For [#414](https://github.com/v3rse/gram/issues/414), select backward into a paragraph start from the end of the text to replace. Two positions in the document can share one Accessibility offset. The selected text alone cannot tell which block owns the start. A paragraph jump can reach only the start of the current paragraph. Cross mapped breaks separately and select partial paragraphs by grapheme. When character bounds reveal a line or blank line, require that separation after the first text key. Leading Shift+Return keys still require exact text and caret confirmation.
 
 ## Consequences
 
