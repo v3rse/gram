@@ -103,7 +103,12 @@ After a pacman upgrade, restart `gram.service` and `omarchy-fcitx5.service`. Run
 
 Copy `gram.app` to Applications and open it in Finder. In **Practice**, edit the sample and press the Fix shortcut shown in the box. You can also choose **Fix** or press Return. gram shows the changes it made. Choose **Undo** or press Cmd+Z to restore your text. Practice works offline before you grant access.
 
-To use Fix in other apps, continue to **Set up gram**. Choose **Open Accessibility Settings** and turn on gram. If gram is missing, add `gram.app` with **+**. If access stays off, quit and reopen gram.
+To use Fix in other apps, choose **Open Accessibility Settings** in **Set up gram** or **Help & Troubleshooting**. The button opens **System Settings → Privacy & Security**.
+
+- On macOS 14–26, turn on gram in **Accessibility**. If gram is missing, add `gram.app` with **+**.
+- On macOS 27 or later, the button can open **System & App Protection Override**. If prompted, click **Choose Apps**. Change **Ask First** to **Always** for each app where you want to use gram. **Override System Protections** gives gram control of all apps.
+
+[Apple's guide](https://support.apple.com/en-us/149699) calls these options **At Any Time** and **Bypass System Protections**. Return to gram. If access stays off, quit and reopen gram.
 
 After the assistance choice, setup offers the [local model](docs/rewrite.md#local-provider) again. **Download model** starts the optional download (about 550 MB on a new Mac profile). Choose **Done** or **Skip** to finish offline. You can try the sample again under **Help & Troubleshooting → Try a Fix**, grant access or download the model later.
 

@@ -235,7 +235,7 @@ The bundler includes the [license and notices](correction-assets.md#macos-dev-bu
 
 **Stable signing identity (required so Accessibility grants survive rebuilds):**
 
-- macOS ties Privacy & Security → Accessibility grants to the bundle identifier (`io.github.v3rse.gram`) and code-signing designated requirement. An ad-hoc signature (`-`) changes on every compile and invalidates the grant, so dev builds never fall back to ad-hoc signing.
+- macOS ties Accessibility grants to the bundle identifier (`io.github.v3rse.gram`) and code-signing designated requirement. An ad-hoc signature (`-`) changes on every compile and invalidates the grant, so dev builds never fall back to ad-hoc signing.
 - `scripts/mac-dev.sh` selects a signing identity in this order (override with `--identity <name-or-sha1>` or `GRAM_MACOS_SIGN_IDENTITY`):
   1. An existing valid `gram Dev` identity in the login keychain.
   2. An existing valid `Apple Development:` certificate in the login keychain.
@@ -248,8 +248,8 @@ The bundler includes the [license and notices](correction-assets.md#macos-dev-bu
 1. Run `scripts/mac-dev.sh`.
 2. Inspect the signature: `codesign -dvv target/macos-dev/gram.app` (confirm `Identifier=io.github.v3rse.gram` and `Authority=gram Dev` or your `Apple Development:` certificate).
 3. Run `target/macos-dev/gram.app/Contents/MacOS/gram version` and `open -W -n target/macos-dev/gram.app --args version`.
-4. Open `target/macos-dev/gram.app` in Finder. Use **Open Accessibility Settings** in Settings → Help & Troubleshooting. Add gram with **+** if necessary, then turn it on.
-5. Rebuild after a code change with `scripts/mac-dev.sh`, check `codesign -dvv target/macos-dev/gram.app` shows the same `Authority=` and `Identifier=`, and confirm `gram.app` stays enabled in **Privacy & Security → Accessibility**.
+4. Open `target/macos-dev/gram.app` in Finder. In **Help & Troubleshooting**, [grant access](#macos-setup-and-reset-checks) to that copy of gram.
+5. Rebuild after a code change with `scripts/mac-dev.sh`. Make sure that `codesign -dvv target/macos-dev/gram.app` shows the same `Authority=` and `Identifier=`. Check that gram keeps the same permissions in **Privacy & Security**.
 
 ### Private tester disk image on Apple Silicon
 
@@ -281,7 +281,7 @@ build. It has no Developer ID signature or notarization for distribution.
 1. Quit any running copy of gram. Open the disk image in Finder.
 2. Copy `gram.app` from the image to Applications. Eject the image.
 3. Open the copy in Applications. After Welcome, select **Download model**. Wait for **Ready**, then disconnect the Mac from the network.
-4. In Setup, enable Accessibility for that copy. If macOS requests a restart, reopen gram.
+4. In Setup, [give that copy of gram access to TextEdit](#macos-setup-and-reset-checks). If macOS requests a restart, reopen gram.
 5. In a plain-text TextEdit document, type `We was waiting.` Press Ctrl+Period.
 6. Make sure that Fix produces `We were waiting.` Press Cmd+Z during the Undo cue to restore the original.
 
@@ -297,7 +297,12 @@ Continue to **Set up gram**. Use **Back** to make sure that Practice keeps its t
 
 Leave access off in System Settings and return to gram. Make sure that the card still shows **Access off** and gives you a way to try again. Use **Skip** to reach Help & Troubleshooting. In **Try a Fix**, use **Fix** and **Undo**. Try Return on a correct sentence and check for **Nothing to fix**. Repeat without a downloaded model or a registered shortcut. The sample must still work. Quit and reopen the app. Make sure that it opens Help & Troubleshooting and that **Run setup** reopens Welcome.
 
-Return to **Set up gram** and turn on gram in System Settings. Return to the window to make sure that the card updates to **Ready**. If macOS requires a restart, reopen gram from Finder and check the new status in Help & Troubleshooting.
+In **Set up gram** and **Help & Troubleshooting**, check that the instructions match. Click **Open Accessibility Settings**. Under **System Settings → Privacy & Security**, follow the instructions for the pane that opens.
+
+- On macOS 14–26, turn on gram in **Accessibility**. If gram is missing, add `gram.app` with **+**.
+- On macOS 27 or later, look for **System & App Protection Override**. If prompted, click **Choose Apps**. Change **Ask First** to **Always** for TextEdit. **Override System Protections** gives gram control of all apps. [Apple's guide](https://support.apple.com/en-us/149699) uses **At Any Time** and **Bypass System Protections** for these options.
+
+Return to gram and check for **Ready**. If access stays off, quit and reopen gram from Finder. Check the status again in **Help & Troubleshooting**.
 
 Continue to the assistance choice. Make sure that choosing **Quiet hints** shows **2 to fix** beside the sample sentence. Use **Back** and **Continue** to make sure that the choice stays selected. Use **Skip** and make sure that **Writing** still shows the saved setting.
 
@@ -317,7 +322,7 @@ In the same disposable account, enable **Launch at login** in Settings → Gener
 /Applications/gram.app/Contents/MacOS/gram reset
 ```
 
-Decline the report. Confirm the reset prompt, then check that the daemon is gone and the gram entry is gone from Login Items and Accessibility. The tester leaves credentials in place. Check that the settings file, logs, caches, and data paths listed in [Architecture](architecture.md#macos) are gone. Look for app files named `io.github.v3rse.gram` in `~/Library/Preferences` and `~/Library/Saved Application State`. Run reset again to check that it succeeds twice. Reopen gram in Finder to test setup again. Check key storage separately in a development build.
+Decline the report. Confirm the reset prompt. Check that the daemon stops and gram disappears from Login Items and the pane where you granted access. The tester leaves credentials in place. Check that the settings file, logs, caches, and data paths listed in [Architecture](architecture.md#macos) are gone. Look for app files named `io.github.v3rse.gram` in `~/Library/Preferences` and `~/Library/Saved Application State`. Run reset again to check that it succeeds twice. Reopen gram in Finder to test setup again. Check key storage separately in a development build.
 
 If you run reset from a script, pass `--yes` after reviewing what it removes. An unfinished reset prints the operations to retry. Reset uses the main app login item through Service Management, so gram does not place a LaunchAgent plist in your Library. Move the app to the Trash for a full uninstall.
 
@@ -388,7 +393,7 @@ For the live Fix and Rewrite checks, use a disposable account and a plain-text
 TextEdit document.
 
 1. Run `scripts/mac-dev.sh --release`.
-2. Grant Accessibility to the signed app. Grant Input Monitoring if macOS asks.
+2. [Give the signed app access to TextEdit](#macos-setup-and-reset-checks). Grant Input Monitoring if macOS asks.
 3. Run `open -n target/macos-dev/gram.app --args daemon`.
 4. In Settings → Advanced, select the local Provider and download the model.
 5. Disconnect Wi-Fi and Ethernet. Quit gram and restart the same signed bundle.
@@ -414,7 +419,7 @@ Use a disposable user account and throwaway editor documents.
 
 1. Build the signed bundle with `scripts/mac-dev.sh`. Start it with `open -n target/macos-dev/gram.app --args daemon`.
 2. Before granting privacy permissions, run `target/macos-dev/gram.app/Contents/MacOS/gram settings`. Make sure that the three default chords show as active. If Cmd+Shift+3 is enabled for screenshots, set `fix = "Cmd+Shift+3"` under `[hotkeys]` in `~/.config/gram/config.toml`. Restart gram and make sure that the Fix row stays inactive while Review and Rewrite stay active. Remove the test override and restart again.
-3. In **System Settings → Privacy & Security**, enable Accessibility for that `gram.app`. Enable Input Monitoring for the same bundle if macOS requires it. Quit and restart gram after changing either permission.
+3. [Give that copy of gram access to the test editors](#macos-setup-and-reset-checks). Enable Input Monitoring for the same bundle if macOS requires it. Quit and restart gram after changing either permission.
 4. With the local model available, focus a throwaway editor document. Press Ctrl+Period, Ctrl+Shift+Period and Ctrl+Comma. Run each action separately. Make sure that Fix, Review and Rewrite keep focus in the editor. Check that Cmd+Period still cancels an editor dialog. Save a custom Fix shortcut with Option and restart gram. Compare the shortcut in onboarding, Help and General. Try the old and new shortcuts.
    - With General open, switch from US to plain Dvorak without restarting gram. Look for `Ctrl+V`, `Ctrl+Shift+V` and `Ctrl+W` with the defaults. Compare Fix in General, Help and onboarding.
    - With key hints visible, click each Rewrite tone and press Tab. Make sure that the editor keeps focus and the selection stays unchanged. Use Shift+Return to turn a page, Return to accept and Esc to dismiss a new preview.

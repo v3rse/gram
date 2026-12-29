@@ -2106,6 +2106,11 @@ pub(crate) fn spec(first_run: bool) -> AppSpec<Model> {
     }
 }
 
+// Exercise the adapter's actual copy at the minimum window size on both platforms.
+#[cfg(test)]
+#[path = "../../gram-macos/src/setup/guidance.rs"]
+mod mac_guidance;
+
 #[cfg(test)]
 pub(super) mod tests {
     use std::sync::Mutex;
@@ -3671,7 +3676,7 @@ pub(super) mod tests {
             "mac-accessibility",
             "Accessibility",
             StepState::NeedsFix {
-                guidance: "Allow gram in System Settings.".into(),
+                guidance: mac_guidance::access_off(),
             },
         )];
         let actions = Arc::new(Mutex::new(Vec::new()));
@@ -3680,6 +3685,7 @@ pub(super) mod tests {
 
         let mut rt = runtime(model);
         assert!(actions.lock().unwrap().is_empty());
+        assert!(page_text(&rt).contains(&mac_guidance::access_off()));
         click(&mut rt, "fix-mac-accessibility");
         assert_eq!(
             actions.lock().unwrap().as_slice(),
@@ -5392,7 +5398,7 @@ pub(super) mod tests {
         let permission = |state| step("mac-accessibility", "Accessibility", state);
         let missing = || {
             permission(StepState::NeedsFix {
-                guidance: "Turn on gram. If gram is missing, add gram.app with +.".into(),
+                guidance: mac_guidance::access_off(),
             })
         };
         let mut info = SettingsInfo::default();
@@ -5434,7 +5440,7 @@ pub(super) mod tests {
         assert_eq!(focused(&rt).key.as_deref(), Some("practice-field"));
         click(&mut rt, "onboarding-continue");
         assert!(page_text(&rt).contains("Access off"));
-        assert!(page_text(&rt).contains("add gram.app with +"));
+        assert!(page_text(&rt).contains(&mac_guidance::access_off()));
         assert!(page_text(&rt).contains("gram never reads password fields."));
         assert!(actions.lock().unwrap().is_empty());
 
@@ -5447,10 +5453,10 @@ pub(super) mod tests {
         );
 
         info.setup.steps = vec![permission(StepState::NeedsFix {
-            guidance: "Could not open Accessibility settings. Try again.".into(),
+            guidance: mac_guidance::open_failed(),
         })];
         show(&mut rt, &info);
-        assert!(page_text(&rt).contains("Try again."));
+        assert!(page_text(&rt).contains(&mac_guidance::open_failed()));
         click(&mut rt, "fix-mac-accessibility");
         assert_eq!(actions.lock().unwrap().len(), 2);
 
@@ -5459,6 +5465,8 @@ pub(super) mod tests {
         info.setup.steps = vec![permission(StepState::Ready { warning: None })];
         show(&mut rt, &info);
         assert!(page_text(&rt).contains("Accessibility is on."));
+        assert!(page_text(&rt).contains("in the apps you allow"));
+        assert!(!page_text(&rt).contains("Override System Protections"));
         assert!(rt.find("fix-mac-accessibility").is_none());
         assert_eq!(focused(&rt).key.as_deref(), Some("onboarding-continue"));
         click(&mut rt, "onboarding-continue");
@@ -5847,10 +5855,10 @@ pub(super) mod tests {
             for high_contrast in [false, true] {
                 for state in [
                     StepState::NeedsFix {
-                        guidance: "gram needs Accessibility to read and fix text in other apps. Turn on gram in System Settings → Privacy & Security → Accessibility. Then return to gram. If gram is missing, add gram.app with +. If access stays off after you turn it on, quit and reopen gram.".into(),
+                        guidance: mac_guidance::access_off(),
                     },
                     StepState::NeedsFix {
-                        guidance: "Could not open Accessibility settings. Try again, or open System Settings → Privacy & Security → Accessibility. Turn on gram or add gram.app with + if it is missing.".into(),
+                        guidance: mac_guidance::open_failed(),
                     },
                     StepState::Ready { warning: None },
                 ] {
@@ -5859,9 +5867,18 @@ pub(super) mod tests {
                     model.guided_accessibility_setup = true;
                     model.reduced_motion = true;
                     model.onboarding = OnboardingFlow::new(true, false);
-                    for _ in 0..3 { model.onboarding.advance(0); }
-                    model.info.setup.steps = vec![step("mac-accessibility", "Accessibility", state)];
-                    let mut rt = Runtime::new(model, view_for_platform::<true>, MIN_SIZE, Env::new(dark, 1.0));
+                    for _ in 0..3 {
+                        model.onboarding.advance(0);
+                    }
+                    let needs_access = matches!(state, StepState::NeedsFix { .. });
+                    model.info.setup.steps =
+                        vec![step("mac-accessibility", "Accessibility", state)];
+                    let mut rt = Runtime::new(
+                        model,
+                        view_for_platform::<true>,
+                        MIN_SIZE,
+                        Env::new(dark, 1.0),
+                    );
                     rt.set_system_increased_contrast(high_contrast);
                     rt.set_system_reduced_motion(true);
                     rt.frame(0.0);
@@ -5869,15 +5886,20 @@ pub(super) mod tests {
                     for key in [
                         "onboarding-heading",
                         "step-mac-accessibility",
+                        "step-line-mac-accessibility",
                         "onboarding-privacy",
                         "onboarding-back",
                         "onboarding-skip",
                         "onboarding-continue",
-                    ] {
+                    ]
+                    .into_iter()
+                    .chain(needs_access.then_some("fix-mac-accessibility"))
+                    {
                         let [x, y, w, h] = element_rect(&rt, key);
                         assert!(
                             x >= 0.0 && y >= 36.0 && x + w <= MIN_SIZE.0 && y + h <= MIN_SIZE.1,
-                            "{key} is outside the minimum window: {:?}", [x, y, w, h]
+                            "{key} is outside the minimum window: {:?}",
+                            [x, y, w, h]
                         );
                     }
                 }

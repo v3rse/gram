@@ -778,7 +778,7 @@ fn friendly_summary(step: &StepReport, shortcuts: &[String; 3]) -> String {
             "Apps can share their text fields with gram.".into()
         }
         (StepState::Ready { .. }, MAC_ACCESSIBILITY) => {
-            "Accessibility is on. gram can now read the focused text field.".into()
+            "Accessibility is on. gram can read and fix text in the apps you allow.".into()
         }
         (StepState::Ready { warning: Some(_) }, "accessibility") => {
             "Accessibility is set up, with a note you can inspect below.".into()
