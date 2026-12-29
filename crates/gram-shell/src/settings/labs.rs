@@ -8,6 +8,12 @@ use super::{
 const PEEK_DESCRIPTION: &str =
     "Press Fix to preview all changes. Press Fix again to apply them, or keep typing to dismiss.";
 
+const REVERT_DESCRIPTION: &str =
+    "After Fix, click a change to undo just that edit. You have seven seconds to undo the batch.";
+
+const CHECKLIST_DESCRIPTION: &str =
+    "Preview every Fix with all changes checked. Uncheck any to skip, then press Fix again.";
+
 const INSTANT_DESCRIPTION: &str =
     "Fix typos offline without an AI model. Review and Quiet hints still use the selected engine.";
 
@@ -33,6 +39,20 @@ pub(super) const SECTION: Section = Section {
             PEEK_DESCRIPTION,
             "experiment batch corrections shortcut two taps",
             peek_before_fix,
+        ),
+        entry(
+            "click-to-revert",
+            "Click to revert",
+            REVERT_DESCRIPTION,
+            "experiment undo single edit change card changecard",
+            click_to_revert,
+        ),
+        entry(
+            "pre-checked-checklist",
+            "Pre-checked checklist",
+            CHECKLIST_DESCRIPTION,
+            "experiment peek before fix review select subset",
+            pre_checked_checklist,
         ),
         entry(
             "instant-spelling-only-fix",
@@ -81,6 +101,28 @@ fn peek_before_fix(title: &'static str, model: &Model, p: Palette) -> Option<run
         PEEK_DESCRIPTION,
         model.info.config.peek_before_fix,
         SettingsChange::PeekBeforeFix,
+    ))
+}
+
+fn click_to_revert(title: &'static str, model: &Model, p: Palette) -> Option<rune::El> {
+    Some(toggle_row(
+        p,
+        "click-to-revert",
+        title,
+        REVERT_DESCRIPTION,
+        model.info.config.click_to_revert,
+        SettingsChange::ClickToRevert,
+    ))
+}
+
+fn pre_checked_checklist(title: &'static str, model: &Model, p: Palette) -> Option<rune::El> {
+    Some(toggle_row(
+        p,
+        "pre-checked-checklist",
+        title,
+        CHECKLIST_DESCRIPTION,
+        model.info.config.pre_checked_checklist,
+        SettingsChange::PreCheckedChecklist,
     ))
 }
 
@@ -143,6 +185,30 @@ fn speculative_decoding(title: &'static str, model: &Model, p: Palette) -> Optio
 mod tests {
     use super::*;
     use crate::settings::tests::{click, model, recording, runtime};
+
+    #[test]
+    fn change_card_switches_are_independent() {
+        let (model, saved) = recording(model(None));
+        let before = model.info.config.clone();
+        let mut rt = runtime(model);
+        click(&mut rt, "nav-labs");
+        for key in ["click-to-revert-switch", "pre-checked-checklist-switch"] {
+            click(&mut rt, key);
+            assert_ne!(rt.state.info.config, before);
+            assert!(!rt.state.info.config.peek_before_fix);
+            click(&mut rt, key);
+            assert_eq!(rt.state.info.config, before);
+        }
+        assert_eq!(
+            *saved.lock().unwrap(),
+            [
+                SettingsChange::ClickToRevert(true),
+                SettingsChange::ClickToRevert(false),
+                SettingsChange::PreCheckedChecklist(true),
+                SettingsChange::PreCheckedChecklist(false),
+            ]
+        );
+    }
 
     #[test]
     fn instant_spelling_only_fix_saves_independently_on_every_platform() {

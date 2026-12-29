@@ -1799,3 +1799,294 @@ fn peek_does_not_change_review_from_idle() {
         assert_eq!(ctl.text(), TEXT);
     });
 }
+
+fn card_labs() -> Config {
+    Config {
+        click_to_revert: true,
+        pre_checked_checklist: true,
+        ..Config::default()
+    }
+}
+
+impl Ctl<'_> {
+    fn draw_changes(&mut self) -> gram_core::SurfaceFrame {
+        let frame = match self.last() {
+            SurfaceState::Peek { frame, .. } => frame,
+            SurfaceState::Applied {
+                card: Some(card), ..
+            } => card.revert.unwrap(),
+            state => panic!("missing change card: {state:?}"),
+        };
+        self.send(Command::SurfaceDrawn(frame));
+        frame
+    }
+
+    fn click_change(&mut self, row: usize) {
+        let frame = self.draw_changes();
+        self.send(Command::ChangeRow { frame, row });
+    }
+
+    fn start_card(&mut self, checklist: bool) {
+        self.send(Command::ConfigChanged(Config {
+            pre_checked_checklist: checklist,
+            ..card_labs()
+        }));
+        self.trigger(Trigger::Fix);
+        self.next_part();
+    }
+}
+
+fn batch() -> Vec<TimedPart> {
+    each_second([Ok([first(), second(), third()]
+        .into_iter()
+        .flat_map(Result::unwrap)
+        .collect())])
+}
+
+#[test]
+fn checklist_only_writes_the_checked_rows_once_after_the_new_frame_is_drawn() {
+    session(field(TEXT), batch(), |ctl| {
+        ctl.start_card(true);
+        let SurfaceState::Peek { frame, checked, .. } = ctl.last() else {
+            panic!()
+        };
+        assert_eq!(checked.unwrap(), [true; 3]);
+        ctl.send(Command::ChangeRow { frame, row: 1 });
+        assert_eq!(ctl.label(), "3 to fix");
+        ctl.click_change(1);
+        ctl.send(Command::ChangeRow { frame, row: 1 });
+        assert_eq!(ctl.label(), "2 to fix");
+        ctl.click_change(0);
+        ctl.click_change(0);
+        ctl.next_part();
+        ctl.trigger(Trigger::Fix);
+        assert_eq!(ctl.adapter.replace_count(), 0);
+        ctl.draw_changes();
+        ctl.next_part();
+        ctl.trigger(Trigger::Fix);
+        assert_eq!(ctl.adapter.replace_count(), 1);
+        assert_eq!(ctl.text(), "We were late. He dont mind. They were tired.");
+        ctl.press(CaughtKey::Undo);
+        assert_eq!(ctl.adapter.replace_count(), 2);
+        assert_eq!(ctl.text(), TEXT);
+    });
+}
+
+#[test]
+fn checklist_with_no_selection_or_stale_input_never_writes() {
+    for case in ["none", "text", "focus", "selection", "disabled"] {
+        session(field(TEXT), batch(), |ctl| {
+            ctl.start_card(true);
+            ctl.click_change(0);
+            if case == "none" {
+                ctl.click_change(1);
+                ctl.click_change(2);
+            }
+            ctl.draw_changes();
+            ctl.next_part();
+            match case {
+                "text" | "focus" => {
+                    let resume = ctl.adapter.pause_next_read();
+                    ctl.trigger(Trigger::Fix);
+                    if case == "text" {
+                        ctl.adapter.set_field_text("new typing");
+                    } else {
+                        ctl.adapter.lose_focus_without_event();
+                    }
+                    resume.send(()).unwrap();
+                    (ctl.settle)();
+                }
+                "selection" => ctl.adapter.set_field_selection(Some(1..4)),
+                "disabled" => ctl.send(Command::ConfigChanged(labs())),
+                _ => {}
+            }
+            if matches!(case, "none" | "selection") {
+                ctl.trigger(Trigger::Fix);
+            }
+            assert_eq!(ctl.adapter.replace_count(), 0, "{case}");
+            assert_eq!(ctl.last(), SurfaceState::Idle, "{case}");
+        });
+    }
+}
+
+#[test]
+fn revert_one_then_another_rebases_the_remaining_batch_undo() {
+    session(
+        field(TEXT),
+        each_second([first(), second(), third()]),
+        |ctl| {
+            ctl.start_card(false);
+            ctl.next_part();
+            ctl.next_part();
+            assert_eq!(ctl.text(), FIXED);
+            let SurfaceState::Applied {
+                card: Some(card), ..
+            } = ctl.last()
+            else {
+                panic!()
+            };
+            let frame = card.revert.unwrap();
+            ctl.send(Command::ChangeRow { frame, row: 0 });
+            assert_eq!(ctl.adapter.replace_count(), 3);
+            ctl.clock.advance(SECOND * 5);
+            ctl.click_change(0);
+            assert_eq!(ctl.text(), "We was late. He doesn't mind. They were tired.");
+            ctl.send(Command::ChangeRow { frame, row: 0 });
+            assert_eq!(ctl.label(), "2 fixed");
+            ctl.click_change(1);
+            assert_eq!(ctl.text(), "We was late. He doesn't mind. They was tired.");
+            ctl.press(CaughtKey::Undo);
+            assert_eq!(ctl.text(), TEXT);
+            assert_eq!(ctl.adapter.replace_count(), 6);
+        },
+    );
+}
+
+#[test]
+fn revert_refuses_changed_text_focus_and_expired_or_disabled_cards() {
+    for case in ["text", "focus", "expires", "slow read", "disable", "race"] {
+        session(field(TEXT), batch(), |ctl| {
+            ctl.start_card(false);
+            let frame = ctl.draw_changes();
+            let held = match case {
+                "text" => {
+                    ctl.adapter.set_field_text("new typing");
+                    None
+                }
+                "focus" => {
+                    ctl.adapter.lose_focus_without_event();
+                    None
+                }
+                "expires" => {
+                    ctl.clock.advance(SECOND * 7);
+                    None
+                }
+                "disable" => {
+                    ctl.send(Command::ConfigChanged(Config::default()));
+                    None
+                }
+                "race" => Some(ctl.adapter.hold_next_replace()),
+                _ => Some(ctl.adapter.pause_next_read()),
+            };
+            ctl.send(Command::ChangeRow { frame, row: 1 });
+            if let Some(held) = held {
+                if case == "race" {
+                    ctl.adapter.set_field_text("new typing");
+                } else {
+                    ctl.clock.advance(SECOND * 7);
+                }
+                held.send(()).unwrap();
+                (ctl.settle)();
+            }
+            assert_eq!(
+                ctl.adapter.replace_count(),
+                1 + usize::from(case == "race"),
+                "{case}"
+            );
+            if matches!(case, "race" | "text") {
+                assert_eq!(ctl.text(), "new typing");
+            }
+        });
+    }
+}
+
+#[test]
+fn reverting_does_not_restart_the_seven_second_window() {
+    session(field(TEXT), batch(), |ctl| {
+        ctl.start_card(false);
+        ctl.clock.advance(SECOND * 6);
+        ctl.click_change(1);
+        let frame = ctl.draw_changes();
+        ctl.clock.advance(SECOND);
+        ctl.send(Command::ChangeRow { frame, row: 0 });
+        assert_eq!(ctl.last(), SurfaceState::Idle);
+        assert_eq!(ctl.adapter.replace_count(), 2);
+        assert_eq!(ctl.text(), "We were late. He dont mind. They were tired.");
+    });
+}
+
+#[test]
+fn checklist_and_revert_keep_linked_edits_together_and_release_the_last_undo() {
+    let parts = each_second([Ok(vec![
+        Correction::new(0..1, "an"),
+        Correction::new(2..6, "apple"),
+        Correction::new(6..6, "!"),
+    ])]);
+    session(field("a aple"), parts, |ctl| {
+        ctl.start_card(true);
+        assert_eq!(ctl.label(), "2 to fix");
+        ctl.click_change(1);
+        ctl.draw_changes();
+        ctl.next_part();
+        ctl.trigger(Trigger::Fix);
+        assert_eq!(ctl.text(), "an apple");
+        ctl.click_change(0);
+        assert_eq!(ctl.text(), "a aple");
+        assert_eq!(ctl.last(), SurfaceState::Idle);
+        assert!(!ctl.adapter.press_key(CaughtKey::Undo));
+    });
+}
+
+#[test]
+fn reverting_a_deletion_in_a_selection_shifts_the_remaining_unicode_edits() {
+    let text = "前: aßé?!";
+    let mut target = field(text);
+    target.selection = Some("前: ".len()..text.len());
+    let parts = each_second([Ok(vec![
+        Correction::new(0..1, ""),
+        Correction::new(1..3, ""),
+        Correction::new(5..5, "λ"),
+    ])]);
+    session(target, parts, |ctl| {
+        ctl.start_card(false);
+        assert_eq!(ctl.text(), "前: éλ?!");
+        ctl.click_change(0);
+        assert_eq!(ctl.text(), "前: aéλ?!");
+        ctl.press(CaughtKey::Undo);
+        assert_eq!(ctl.text(), text);
+    });
+}
+
+#[test]
+fn clipped_snapshots_never_offer_interactive_rows() {
+    let mut target = field(TEXT);
+    target.read_limit = Some(12);
+    session(target.clone(), each_second([first()]), |ctl| {
+        ctl.start_card(true);
+        assert!(matches!(
+            ctl.last(),
+            SurfaceState::Notice {
+                notice: Notice::PartialCheck,
+                ..
+            }
+        ));
+        assert_eq!(ctl.adapter.replace_count(), 0);
+    });
+    session(target, each_second([first()]), |ctl| {
+        ctl.start_card(false);
+        assert!(
+            matches!(ctl.last(), SurfaceState::Applied { card: Some(card), .. } if card.revert.is_none())
+        );
+    });
+}
+
+#[test]
+fn an_unconfirmed_revert_drops_the_batch_and_rejects_replayed_clicks() {
+    session(field(TEXT), batch(), |ctl| {
+        ctl.start_card(false);
+        let frame = ctl.draw_changes();
+        ctl.adapter
+            .fail_next_replace_after(0, PlatformError::Changed);
+        ctl.click_change(1);
+        assert!(matches!(
+            ctl.last(),
+            SurfaceState::Notice {
+                notice: Notice::UndoUnverified,
+                ..
+            }
+        ));
+        ctl.send(Command::ChangeRow { frame, row: 1 });
+        assert_eq!(ctl.adapter.replace_count(), 2);
+        assert!(!ctl.adapter.press_key(CaughtKey::Undo));
+    });
+}

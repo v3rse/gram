@@ -88,7 +88,7 @@ Modifiers must match exactly: `Ctrl+Enter` is not `enter`.
 3. The user presses an armed key. The add-on sends `KeyCaught` and, only if the send reached the bus, keeps the key from the app.
 4. The daemon calls `Disarm` when it drops capture. If `ArmIn` is still in flight, cleanup waits until the call returns or times out. The add-on enforces its key deadline on its own.
 
-The undo window is four seconds from the end of the write. The add-on stops catching new Undo presses 250 ms before the window closes. If a caught key and a focus event or trigger are ready together, gram handles the key first. Undo writes only when the original field still has focus and its text matches.
+The default Undo window is four seconds from the end of the write. With [Click to revert](review.md#click-to-revert), Fix uses seven seconds for a fully read field. Row clicks do not renew capture. The add-on stops catching new Undo presses 250 ms before the window closes. If a caught key and a focus event or trigger are ready together, gram handles the key first. Undo writes only when the original field still has focus and its text matches.
 
 The add-on keeps `Ctrl+Z` repeats from a press it caught until Z is released, the input context loses focus, or the daemon loses its bus name. If the first press went to the app, its repeats also go to the app.
 

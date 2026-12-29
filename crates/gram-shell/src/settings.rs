@@ -349,6 +349,8 @@ pub enum SettingsChange {
     /// Live spelling in Writing → Try it here only.
     LiveSpellingPractice(bool),
     LiveSpellingOtherApps(bool),
+    ClickToRevert(bool),
+    PreCheckedChecklist(bool),
     PeekBeforeFix(bool),
     InstantSpellingOnlyFix(bool),
     CatchHomophones(bool),
@@ -415,6 +417,11 @@ impl fmt::Debug for SettingsChange {
                 .finish(),
             Self::LiveSpellingOtherApps(on) => formatter
                 .debug_tuple("LiveSpellingOtherApps")
+                .field(on)
+                .finish(),
+            Self::ClickToRevert(on) => formatter.debug_tuple("ClickToRevert").field(on).finish(),
+            Self::PreCheckedChecklist(on) => formatter
+                .debug_tuple("PreCheckedChecklist")
                 .field(on)
                 .finish(),
             Self::PeekBeforeFix(on) => formatter.debug_tuple("PeekBeforeFix").field(on).finish(),
@@ -898,6 +905,8 @@ impl Model {
             SettingsChange::AlwaysOn(on) => config.always_on = on,
             SettingsChange::LiveSpellingPractice(on) => config.live_spelling_practice = on,
             SettingsChange::LiveSpellingOtherApps(on) => config.live_spelling_other_apps = on,
+            SettingsChange::ClickToRevert(on) => config.click_to_revert = on,
+            SettingsChange::PreCheckedChecklist(on) => config.pre_checked_checklist = on,
             SettingsChange::PeekBeforeFix(on) => config.peek_before_fix = on,
             SettingsChange::InstantSpellingOnlyFix(on) => config.instant_spelling_only_fix = on,
             SettingsChange::CatchHomophones(on) => config.catch_homophones = on,
@@ -2707,6 +2716,8 @@ pub(super) mod tests {
             (Page::Dictionary, "words gram treats", "dictionary"),
             (Page::Privacy, "blocklist", "blocklist"),
             (Page::Labs, "labs preview", "peek-before-fix"),
+            (Page::Labs, "click to revert", "click-to-revert"),
+            (Page::Labs, "pre-checked checklist", "pre-checked-checklist"),
             (Page::Labs, "instant spelling", "instant-spelling-only-fix"),
             #[cfg(target_os = "linux")]
             (Page::Labs, "live spelling", "spelling-other-apps"),

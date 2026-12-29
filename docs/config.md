@@ -65,6 +65,8 @@ other_apps = false   # Spelling in other apps (Linux, display only)
 
 [labs]               # Settings → Labs
 peek_before_fix = false
+click_to_revert = false
+pre_checked_checklist = false
 instant_spelling_only_fix = false
 catch_homophones = false
 warm_up_on_startup = false
@@ -91,6 +93,15 @@ The Settings window still follows the system light or dark mode.
 Labs contains optional experiments. They are off by default and can change or disappear.
 To try [Peek before Fix](review.md#peek-before-fix), turn it on in Settings → Labs or set `peek_before_fix = true`.
 The daemon applies the change without a restart. Turning it off dismisses a pending preview.
+
+Turn on **Pre-checked checklist** or set `pre_checked_checklist = true` to open Peek with every change selected.
+This works even when `peek_before_fix` is off. Uncheck changes to skip them. Press Fix again to apply the rest in one write.
+Changing either preview switch closes a pending preview.
+
+Turn on [Click to revert](review.md#click-to-revert) or set `click_to_revert = true` to undo individual changes after Fix.
+This extends the Undo window for a fully read field from four to seven seconds.
+Turning it off disables clicks immediately and keeps the existing Undo shortcut until its deadline.
+Both switches work without a restart. They leave the Review shortcut and Settings practice unchanged.
 
 Turn on **Instant spelling-only Fix** or set `instant_spelling_only_fix = true` to check spelling offline on Linux and macOS.
 Fix uses the built-in Harper checker. It skips model downloads and AI requests, including checks for homophones.

@@ -1328,3 +1328,34 @@ fn labs_local_options_default_off_and_reload_independently() {
     assert!(text.contains("warm_up_on_startup = false"));
     assert!(text.contains("speculative_decoding = false"));
 }
+
+#[test]
+fn labs_change_card_experiments_are_independent_opt_ins() {
+    let defaults = config::parse("[labs]").unwrap();
+    assert!(!defaults.click_to_revert && !defaults.pre_checked_checklist);
+    let path = dir("change-card-labs").join("config.toml");
+    fs::write(&path, "[labs]\npeek_before_fix = true # keep\n").unwrap();
+    config::save(&path, SettingsChange::PreCheckedChecklist(true)).unwrap();
+    config::save(&path, SettingsChange::ClickToRevert(true)).unwrap();
+    let saved = config::load(&path).unwrap();
+    assert!(saved.click_to_revert && saved.pre_checked_checklist && saved.peek_before_fix);
+    config::save(&path, SettingsChange::ClickToRevert(false)).unwrap();
+    let saved = config::load(&path).unwrap();
+    assert!(!saved.click_to_revert && saved.pre_checked_checklist);
+    assert!(
+        fs::read_to_string(path)
+            .unwrap()
+            .contains("peek_before_fix = true # keep")
+    );
+    for key in ["click_to_revert", "pre_checked_checklist"] {
+        assert_eq!(
+            config::parse(&format!("[labs]\n{key} = false")).unwrap(),
+            defaults
+        );
+        assert_ne!(
+            config::parse(&format!("[labs]\n{key} = true")).unwrap(),
+            defaults
+        );
+        assert!(config::parse(&format!("[labs]\n{key} = 1")).is_err());
+    }
+}

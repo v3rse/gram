@@ -56,6 +56,14 @@ An optional experiment in Settings → Labs. Fix uses built-in spelling without 
 
 An optional experiment in Settings → Labs. The first Fix shows the proposed Corrections together. The second Fix applies the batch. Typing dismisses it.
 
+## Pre-checked checklist
+
+A Peek before Fix preview with all changes selected. The writer can uncheck changes before the second Fix applies the rest.
+
+## Click to revert
+
+A Labs option that lets the writer undo one change on the Fix result card. The Undo shortcut restores all remaining changes within the same seven seconds.
+
 ## Catch homophones
 
 An optional experiment in Settings → Labs. It asks the Correction engine to use context to spot commonly confused words, such as `their` and `they're`.

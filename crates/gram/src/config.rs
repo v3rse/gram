@@ -87,6 +87,8 @@ struct General {
 #[derive(Deserialize)]
 struct Labs {
     peek_before_fix: Option<bool>,
+    click_to_revert: Option<bool>,
+    pre_checked_checklist: Option<bool>,
     instant_spelling_only_fix: Option<bool>,
     catch_homophones: Option<bool>,
     warm_up_on_startup: Option<bool>,
@@ -246,6 +248,10 @@ pub fn parse_snapshot_with(
         }
     }
     if let Some(labs) = file.labs {
+        config.click_to_revert = labs.click_to_revert.unwrap_or(config.click_to_revert);
+        config.pre_checked_checklist = labs
+            .pre_checked_checklist
+            .unwrap_or(config.pre_checked_checklist);
         config.peek_before_fix = labs.peek_before_fix.unwrap_or(config.peek_before_fix);
         config.instant_spelling_only_fix = labs
             .instant_spelling_only_fix
@@ -494,6 +500,12 @@ fn save_locked(path: &Path, change: SettingsChange) -> Result<(), ConfigError> {
             set_in(&mut document, "general", "update_check", on.into())?
         }
         SettingsChange::AlwaysOn(on) => set_in(&mut document, "always_on", "enabled", on.into())?,
+        SettingsChange::ClickToRevert(on) => {
+            set_in(&mut document, "labs", "click_to_revert", on.into())?
+        }
+        SettingsChange::PreCheckedChecklist(on) => {
+            set_in(&mut document, "labs", "pre_checked_checklist", on.into())?
+        }
         SettingsChange::PeekBeforeFix(on) => {
             set_in(&mut document, "labs", "peek_before_fix", on.into())?
         }

@@ -584,6 +584,10 @@ async fn serve(
     shell.on_drawn(move |frame| {
         let _ = drawn_tx.unbounded_send(Command::SurfaceDrawn(frame));
     });
+    let change_tx = ui_tx.clone();
+    shell.on_change_row(move |frame, row| {
+        let _ = change_tx.unbounded_send(Command::ChangeRow { frame, row });
+    });
     let review_tx = ui_tx.clone();
     shell.on_review_action(move |frame, action| {
         let _ = review_tx.unbounded_send(Command::ReviewAction { frame, action });
