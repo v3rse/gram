@@ -103,7 +103,7 @@ Peak memory in the benchmark process rose from 27 to 35 MiB. The model server st
 
 ## Local server speculation
 
-gram's managed `llama-server` starts with n-gram speculative decoding
+When you enable [Speculative decoding](config.md#labs), gram starts `llama-server` with n-gram speculation
 (`--spec-type ngram-simple --spec-ngram-simple-size-n 3 --spec-ngram-simple-size-m 16`, in
 `ProcessLauncher`). A Correction mostly copies its input, so most drafted tokens are right. The
 model still checks every drafted token, so the output does not change. The pinned llama.cpp

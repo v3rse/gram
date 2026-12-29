@@ -632,7 +632,11 @@ mod by_sentence {
     }
 
     impl Launch for Model {
-        fn launch(&self, _path: std::path::PathBuf) -> BoxFuture<'_, io::Result<Box<dyn Running>>> {
+        fn launch(
+            &self,
+            _path: std::path::PathBuf,
+            _speculative: bool,
+        ) -> BoxFuture<'_, io::Result<Box<dyn Running>>> {
             let model = self.clone();
             async move {
                 let folder = tempfile::tempdir()?;

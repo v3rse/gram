@@ -1269,3 +1269,38 @@ fn labs_homophones_are_off_by_default_and_reload_independently() {
         );
     }
 }
+
+#[test]
+fn labs_local_options_require_booleans() {
+    for key in ["warm_up_on_startup", "speculative_decoding"] {
+        assert!(config::parse(&format!("[labs]\n{key} = 'yes'")).is_err());
+    }
+}
+
+#[test]
+fn labs_local_options_default_off_and_reload_independently() {
+    let path = dir("labs-local").join("config.toml");
+    let defaults = config::load(&path).unwrap();
+    assert!(!defaults.warm_up_on_startup && !defaults.speculative_decoding);
+    fs::write(&path, "[labs]\npeek_before_fix = true # keep\n").unwrap();
+    let mut watcher = ConfigWatcher::new(path.clone());
+    watcher.poll();
+    for (change, warm, speculate) in [
+        (SettingsChange::WarmUpOnStartup(true), true, false),
+        (SettingsChange::SpeculativeDecoding(true), true, true),
+        (SettingsChange::WarmUpOnStartup(false), false, true),
+        (SettingsChange::SpeculativeDecoding(false), false, false),
+    ] {
+        config::save(&path, change).unwrap();
+        let saved = config::load(&path).unwrap();
+        assert_eq!(saved.warm_up_on_startup, warm);
+        assert_eq!(saved.speculative_decoding, speculate);
+        assert!(saved.peek_before_fix);
+        assert!(matches!(watcher.poll(), Some(Update::Changed(c)) if *c == saved));
+        assert_eq!(watcher.poll(), None);
+    }
+    let text = fs::read_to_string(path).unwrap();
+    assert!(text.contains("peek_before_fix = true # keep"));
+    assert!(text.contains("warm_up_on_startup = false"));
+    assert!(text.contains("speculative_decoding = false"));
+}

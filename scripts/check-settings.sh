@@ -516,6 +516,12 @@ pass 'Theme saves and reloads each orb and pop-up finish'
 click_node 'page tab' Labs
 wait_until 'Peek before Fix off by default' switch_is_off 'Peek before Fix'
 wait_until 'Catch homophones off by default' switch_is_off 'Catch homophones'
+wait_until 'Warm-up off by default' switch_is_off 'Warm up local model at startup'
+wait_until 'Speculation off by default' switch_is_off 'Speculative decoding'
+click_node 'toggle button' 'Warm up local model at startup'
+wait_until 'Warm-up saved' config_has 'warm_up_on_startup = true'
+click_node 'toggle button' 'Speculative decoding'
+wait_until 'Speculation saved' config_has 'speculative_decoding = true'
 click_node 'toggle button' 'Catch homophones'
 wait_until 'Catch homophones saved' config_has 'catch_homophones = true'
 click_node 'toggle button' 'Peek before Fix'
@@ -524,12 +530,18 @@ fresh_window
 click_node 'page tab' Labs
 wait_until 'Peek before Fix on in a fresh window' switch_is_on 'Peek before Fix'
 wait_until 'Catch homophones on in a fresh window' switch_is_on 'Catch homophones'
+wait_until 'Warm-up on in a fresh window' switch_is_on 'Warm up local model at startup'
+wait_until 'Speculation on in a fresh window' switch_is_on 'Speculative decoding'
 shot_window labs-enabled
+click_node 'toggle button' 'Speculative decoding'
+wait_until 'Speculation disabled' config_has 'speculative_decoding = false'
+click_node 'toggle button' 'Warm up local model at startup'
+wait_until 'Warm-up disabled' config_has 'warm_up_on_startup = false'
 click_node 'toggle button' 'Catch homophones'
 wait_until 'Catch homophones disabled' config_has 'catch_homophones = false'
 click_node 'toggle button' 'Peek before Fix'
 wait_until 'Peek before Fix disabled' config_has 'peek_before_fix = false'
-pass 'Labs saves and reloads Peek before Fix and Catch homophones'
+pass 'Labs saves and reloads all four experiments'
 
 # Search from a different section, then select the result and clear an empty search by keyboard.
 click_node 'page tab' Writing

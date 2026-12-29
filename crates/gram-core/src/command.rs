@@ -109,6 +109,10 @@ pub struct Config {
     pub peek_before_fix: bool,
     /// Labs: ask the Correction engine to check commonly confused words in context.
     pub catch_homophones: bool,
+    /// Labs: preload the installed local model when the daemon starts.
+    pub warm_up_on_startup: bool,
+    /// Labs: let the local model verify drafts from repeated text.
+    pub speculative_decoding: bool,
     /// Which engine runs Corrections.
     pub correction_engine: CorrectionEngine,
     /// The global shortcuts the user chose; the platform's policy fills in the rest. The
@@ -162,6 +166,8 @@ impl Default for Config {
             live_spelling_other_apps: false,
             peek_before_fix: false,
             catch_homophones: false,
+            warm_up_on_startup: false,
+            speculative_decoding: false,
             correction_engine: CorrectionEngine::default(),
             hotkeys: HotkeyOverrides::default(),
         }

@@ -57,6 +57,7 @@ Choose **Settings → Theme** to preview the orb and writing pop-ups in [Cobalt,
 In **Settings → Labs**, turn on [Peek before Fix](docs/review.md#peek-before-fix) to see all proposed changes before applying them. Press Fix again to apply them or keep typing to dismiss the preview.
 
 In Labs, [Catch homophones](docs/config.md#labs) asks gram to check whether words such as `their` and `they're` fit the sentence.
+You can also [warm up the installed local model at startup or try speculative decoding](docs/config.md#labs). Both switches default to off.
 
 Use **Search settings** in the sidebar to find a setting across all sections. For example, type `hotkey` to find **Shortcuts**. See [Settings keyboard navigation](docs/config.md#the-settings-window).
 

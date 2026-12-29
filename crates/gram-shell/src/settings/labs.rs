@@ -11,6 +11,12 @@ const PEEK_DESCRIPTION: &str =
 const HOMOPHONES_DESCRIPTION: &str =
     "Ask gram to check whether words like their and they're fit the sentence.";
 
+const WARM_UP_DESCRIPTION: &str =
+    "Load the installed model when gram starts so the first local request can start sooner.";
+
+const SPECULATION_DESCRIPTION: &str =
+    "Let Local AI predict repeated text with ngram-simple. This can speed up corrections.";
+
 pub(super) const SECTION: Section = Section {
     id: "labs",
     title: "Labs",
@@ -29,6 +35,20 @@ pub(super) const SECTION: Section = Section {
             HOMOPHONES_DESCRIPTION,
             "experiment correction strictness phrasing confused words were where your you're its it's to too",
             catch_homophones,
+        ),
+        entry(
+            "warm-up-on-startup",
+            "Warm up local model at startup",
+            WARM_UP_DESCRIPTION,
+            "experiment local ai preload warmup login latency",
+            warm_up_on_startup,
+        ),
+        entry(
+            "speculative-decoding",
+            "Speculative decoding",
+            SPECULATION_DESCRIPTION,
+            "experiment local model latency n-gram llama-server",
+            speculative_decoding,
         ),
     ],
 };
@@ -55,10 +75,57 @@ fn catch_homophones(title: &'static str, model: &Model, p: Palette) -> Option<ru
     ))
 }
 
+fn warm_up_on_startup(title: &'static str, model: &Model, p: Palette) -> Option<rune::El> {
+    Some(toggle_row(
+        p,
+        "warm-up-on-startup",
+        title,
+        WARM_UP_DESCRIPTION,
+        model.info.config.warm_up_on_startup,
+        SettingsChange::WarmUpOnStartup,
+    ))
+}
+
+fn speculative_decoding(title: &'static str, model: &Model, p: Palette) -> Option<rune::El> {
+    Some(toggle_row(
+        p,
+        "speculative-decoding",
+        title,
+        SPECULATION_DESCRIPTION,
+        model.info.config.speculative_decoding,
+        SettingsChange::SpeculativeDecoding,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::settings::tests::{click, model, recording, runtime};
+
+    #[test]
+    fn local_model_switches_save_independently() {
+        let (model, saved) = recording(model(None));
+        let before = model.info.config.clone();
+        let mut rt = runtime(model);
+        click(&mut rt, "nav-labs");
+        click(&mut rt, "warm-up-on-startup-switch");
+        assert!(rt.state.info.config.warm_up_on_startup);
+        assert!(!rt.state.info.config.speculative_decoding);
+        click(&mut rt, "speculative-decoding-switch");
+        click(&mut rt, "warm-up-on-startup-switch");
+        assert!(rt.state.info.config.speculative_decoding);
+        click(&mut rt, "speculative-decoding-switch");
+        assert_eq!(rt.state.info.config, before);
+        assert_eq!(
+            *saved.lock().unwrap(),
+            [
+                SettingsChange::WarmUpOnStartup(true),
+                SettingsChange::SpeculativeDecoding(true),
+                SettingsChange::WarmUpOnStartup(false),
+                SettingsChange::SpeculativeDecoding(false),
+            ]
+        );
+    }
 
     #[test]
     fn homophones_toggle_independently_of_peek() {

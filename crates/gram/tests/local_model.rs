@@ -391,6 +391,7 @@ enum Mode {
 struct FakeLauncher {
     launches: Arc<AtomicUsize>,
     models: Arc<Mutex<Vec<PathBuf>>>,
+    speculation: Arc<Mutex<Vec<bool>>>,
     stopped: Arc<AtomicUsize>,
     exited: Arc<AtomicBool>,
     fail: Arc<AtomicBool>,
@@ -403,6 +404,7 @@ impl FakeLauncher {
         Self {
             launches: Arc::default(),
             models: Arc::default(),
+            speculation: Arc::default(),
             stopped: Arc::default(),
             exited: Arc::default(),
             fail: Arc::default(),
@@ -438,12 +440,17 @@ impl Drop for FakeServer {
 }
 
 impl Launch for FakeLauncher {
-    fn launch(&self, model: PathBuf) -> BoxFuture<'_, io::Result<Box<dyn Running>>> {
+    fn launch(
+        &self,
+        model: PathBuf,
+        speculative: bool,
+    ) -> BoxFuture<'_, io::Result<Box<dyn Running>>> {
         async move {
             if self.fail.load(Ordering::SeqCst) {
                 return Err(io::Error::other("no GPU, no CPU, no luck"));
             }
             self.models.lock().unwrap().push(model);
+            self.speculation.lock().unwrap().push(speculative);
             self.launches.fetch_add(1, Ordering::SeqCst);
             self.exited.store(false, Ordering::SeqCst);
             let folder = tempfile::tempdir().unwrap();
@@ -726,6 +733,58 @@ async fn a_request_in_flight_keeps_the_server_loaded_and_the_idle_time_starts_af
 }
 
 #[tokio::test]
+async fn labs_startup_warms_only_an_installed_model_with_consent() {
+    let launcher = FakeLauncher::new();
+    let (provider, root) = provider(&launcher, &SystemClock);
+    let shared = gram::config::SharedConfig::default();
+    let rewriter = ConfiguredRewriter::from_snapshot(shared.clone(), Some(provider));
+    rewriter.warm_up().await;
+    assert_eq!(launcher.launches.load(Ordering::SeqCst), 0);
+    shared.set(gram::config::parse_snapshot("[labs]\nwarm_up_on_startup = true").unwrap());
+    rewriter.warm_up().await;
+    assert_eq!(launcher.launches.load(Ordering::SeqCst), 1);
+    rewriter.stop_local();
+    fs::remove_file(root.path().join("model.gguf")).unwrap();
+    rewriter.warm_up().await;
+    assert_eq!(launcher.launches.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        rewriter.local_download_snapshot(),
+        gram::provider::local::DownloadSnapshot::Idle
+    );
+    assert!(rewriter.download_offer(Trigger::Rewrite).is_some());
+}
+
+#[tokio::test]
+async fn labs_speculation_drains_an_answer_then_relaunches_with_the_new_flags() {
+    let launcher = FakeLauncher::new();
+    let (provider, _root) = provider(&launcher, &SystemClock);
+    let shared = gram::config::SharedConfig::default();
+    let rewriter = ConfiguredRewriter::from_snapshot(shared.clone(), Some(provider));
+    let mut answer = rewriter.rewrite("sample".into(), Tone::Formal);
+    assert_eq!(answer.next().await, Some(Ok("Hello".into())));
+    shared.set(gram::config::parse_snapshot("[labs]\nspeculative_decoding = true").unwrap());
+    assert_eq!(launcher.stopped.load(Ordering::SeqCst), 0);
+    let mut next = rewriter.rewrite("next".into(), Tone::Formal);
+    assert!(next.next().now_or_never().is_none());
+    assert_eq!(answer.collect::<Vec<_>>().await, [Ok(" world".into())]);
+    assert_eq!(launcher.stopped.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        timeout(LIMIT, next.collect::<Vec<_>>()).await.unwrap(),
+        [Ok("Hello".into()), Ok(" world".into())]
+    );
+    shared.set(Default::default());
+    assert_eq!(launcher.stopped.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        rewriter
+            .complete_local("last".into(), "Correct".into())
+            .collect::<Vec<_>>()
+            .await,
+        [Ok("Hello".into()), Ok(" world".into())]
+    );
+    assert_eq!(*launcher.speculation.lock().unwrap(), [false, true, false]);
+}
+
+#[tokio::test]
 async fn warming_up_loads_the_server_before_the_first_rewrite() {
     let launcher = FakeLauncher::new();
     let clock = FakeClock::default();
@@ -737,6 +796,29 @@ async fn warming_up_loads_the_server_before_the_first_rewrite() {
         .collect()
         .await;
     assert_eq!(launcher.launches.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn warm_up_alone_obeys_the_idle_timeout() {
+    let launcher = FakeLauncher::new();
+    let clock = FakeClock::default();
+    let (provider, _root) = provider(&launcher, &clock);
+    provider
+        .warm_up(Some(Duration::from_secs(60)))
+        .await
+        .unwrap();
+    settle().await;
+    clock.advance(Duration::from_secs(60));
+    settle().await;
+    assert!(!provider.supervisor().is_running());
+    provider.warm_up(None).await.unwrap();
+    clock.advance(Duration::from_secs(3600));
+    settle().await;
+    assert!(provider.supervisor().is_running());
+    provider.supervisor().set_idle(FIFTEEN);
+    settle().await;
+    assert!(!provider.supervisor().is_running());
+    assert_eq!(launcher.launches.load(Ordering::SeqCst), 2);
 }
 
 #[tokio::test]
@@ -840,6 +922,11 @@ async fn nothing_is_installed_means_unavailable_not_a_download() {
 /// A stand-in `llama-server` that writes the arguments it got, one per line, and exits.
 #[tokio::test]
 async fn llama_server_starts_with_its_arguments_and_no_shell() {
+    check_server_arguments(false).await;
+    check_server_arguments(true).await;
+}
+
+async fn check_server_arguments(speculative: bool) {
     let root = tempfile::tempdir().unwrap();
     let report = root.path().join("args.txt");
     let binary = root.path().join("llama-server");
@@ -861,7 +948,7 @@ async fn llama_server_starts_with_its_arguments_and_no_shell() {
     let mut launched = None;
     for _ in 0..5 {
         launched = Some(
-            timeout(LIMIT, launcher.launch(model.clone()))
+            timeout(LIMIT, launcher.launch(model.clone(), speculative))
                 .await
                 .unwrap(),
         );
@@ -877,38 +964,40 @@ async fn llama_server_starts_with_its_arguments_and_no_shell() {
     let socket = Path::new(args[3]);
     assert_eq!(socket.file_name().unwrap(), "llama.sock");
     assert!(socket.starts_with(root.path()), "inside the given parent");
-    assert_eq!(
-        args,
-        [
-            "--model",
-            model.to_str().unwrap(),
-            "--host",
-            socket.to_str().unwrap(),
-            "--no-webui",
-            "--no-mmproj",
-            "--ctx-size",
-            "16384",
-            "--parallel",
-            "1",
-            "--threads",
-            "6",
-            "--threads-batch",
-            "6",
-            "--gpu-layers",
-            "999",
-            "--reasoning",
-            "off",
-            "--cache-prompt",
-            "--cache-ram",
-            "0",
+    let mut expected = vec![
+        "--model",
+        model.to_str().unwrap(),
+        "--host",
+        socket.to_str().unwrap(),
+        "--no-webui",
+        "--no-mmproj",
+        "--ctx-size",
+        "16384",
+        "--parallel",
+        "1",
+        "--threads",
+        "6",
+        "--threads-batch",
+        "6",
+        "--gpu-layers",
+        "999",
+        "--reasoning",
+        "off",
+        "--cache-prompt",
+        "--cache-ram",
+        "0",
+    ];
+    if speculative {
+        expected.extend([
             "--spec-type",
             "ngram-simple",
             "--spec-ngram-simple-size-n",
             "3",
             "--spec-ngram-simple-size-m",
             "16",
-        ]
-    );
+        ]);
+    }
+    assert_eq!(args, expected);
     assert!(!root.path().join("pwned").exists());
 }
 
@@ -1120,7 +1209,11 @@ async fn deleting_the_model_cancels_an_in_flight_start() {
     }
 
     impl Launch for BlockingLauncher {
-        fn launch(&self, _model: PathBuf) -> BoxFuture<'_, io::Result<Box<dyn Running>>> {
+        fn launch(
+            &self,
+            _model: PathBuf,
+            _speculative: bool,
+        ) -> BoxFuture<'_, io::Result<Box<dyn Running>>> {
             let started = Arc::clone(&self.started);
             let gate = Arc::clone(&self.gate);
             let socket = self.socket.clone();
@@ -1228,7 +1321,7 @@ fn pdeathsig_parent_helper() {
         rt.block_on(async move {
             let launcher = gram::provider::local::ProcessLauncher::new(binary, Some(sock_dir), 1)
                 .with_supervisor(PathBuf::from(env!("CARGO_BIN_EXE_gram")));
-            launcher.launch(model.clone()).await.unwrap()
+            launcher.launch(model.clone(), false).await.unwrap()
         })
     })
     .join()
@@ -1348,7 +1441,7 @@ async fn llama_server_stops_when_running_handle_is_dropped() {
         gram::provider::local::ProcessLauncher::new(wrapper, Some(root.path().to_owned()), 1)
             .with_supervisor(PathBuf::from(env!("CARGO_BIN_EXE_gram")));
 
-    let mut running = timeout(LIMIT, launcher.launch(model.clone()))
+    let mut running = timeout(LIMIT, launcher.launch(model.clone(), false))
         .await
         .unwrap()
         .unwrap();
@@ -1385,7 +1478,7 @@ async fn llama_server_handle_reports_exit_when_child_exits() {
         gram::provider::local::ProcessLauncher::new(wrapper, Some(root.path().to_owned()), 1)
             .with_supervisor(PathBuf::from(env!("CARGO_BIN_EXE_gram")));
 
-    let mut running = timeout(LIMIT, launcher.launch(model.clone()))
+    let mut running = timeout(LIMIT, launcher.launch(model.clone(), false))
         .await
         .unwrap()
         .unwrap();
@@ -1755,7 +1848,7 @@ async fn switching_tiers_verifies_each_model_restarts_the_server_and_shares_the_
         gram::rewrite_page::update_download(&mut view, &rewriter);
         assert_eq!(view.ready_models, LocalModelTier::ALL[..=i]);
         assert_eq!(view.model_bytes, disk);
-        rewriter.warm_up().await;
+        rewriter.warm_up_after_download().await;
         assert_eq!(*launcher.models.lock().unwrap(), paths);
         let answer = rewriter
             .complete_local("sample".into(), "Correct".into())
@@ -1770,7 +1863,7 @@ async fn switching_tiers_verifies_each_model_restarts_the_server_and_shares_the_
     let mut delayed = rewriter.rewrite("delayed".into(), Tone::Formal);
     let mut answering = rewriter.rewrite("answering".into(), Tone::Formal);
     assert_eq!(answering.next().await, Some(Ok("Hello".into())));
-    shared.set(Default::default());
+    shared.set(gram::config::parse_snapshot("[labs]\nwarm_up_on_startup = true").unwrap());
     rewriter.warm_up().await;
     assert_eq!(launcher.models.lock().unwrap().last(), Some(&fast));
     assert_eq!(delayed.next().await, Some(Err(RewriteError::Unavailable)));

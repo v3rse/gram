@@ -212,18 +212,20 @@ dedicated spawn thread, and macOS runs a small supervisor (`gram __supervise-lla
 both `kqueue` `EVFILT_PROC` (`NOTE_EXIT`) on the parent PID and a `CLOEXEC` control pipe so
 `llama-server` never outlives `gram` on normal quit, crash, or `SIGKILL`.
 
-**Speculative decoding.** The server runs with n-gram speculation (`--spec-type ngram-simple`,
-lookup size 3, draft size 16). It looks for the last 3 tokens in the text already in the context
-and drafts the 16 tokens that followed them. The model checks every drafted token before it
-keeps it, so the output is the same as without speculation; only the time changes. Rewrites and
-Local LLM Corrections share this server. A Correction copies most of its input and gains the
-most; a Rewrite copies less and gains less. See
-[Local server speculation](correction-benchmark.md#local-server-speculation) for the numbers.
+**Speculative decoding.** This [Labs experiment](config.md#labs) is off by default.
+When enabled, gram adds `--spec-type ngram-simple --spec-ngram-simple-size-n 3 --spec-ngram-simple-size-m 16` to the [b12867 server command](https://github.com/ggml-org/llama.cpp/blob/b12867/common/arg.cpp#L4237-L4300).
+The server looks for the last three tokens in earlier text and drafts the next 16 tokens from that match.
+The model checks each draft. Corrections often repeat more of the input than Rewrites do, so they can gain more time.
+See [Local server speculation](correction-benchmark.md#local-server-speculation) for the measurements.
 
-- **At login.** Once the model is downloaded, the daemon loads it as it starts, so the first
-  Rewrite does not wait for the load.
-- **Idle.** After 15 minutes with no Rewrite the server stops and its memory is freed. The next
-  Rewrite starts it again (about 3 s). Change the time in Settings → Advanced, or with
+Local Rewrite and Local AI Corrections share one server. If you change the setting, the server stops after active requests finish.
+The next local request starts a server with the new setting.
+
+- **Startup.** By default, the daemon waits for a local request. To preload the selected tier, turn on **Settings → Labs → Warm up local model at startup**.
+  gram loads it in the background at startup and when you enable the switch if local Rewrite or Corrections use it.
+  Warm-up skips missing files. After a download you approved, gram can load the model with either setting.
+- **Idle.** After 15 minutes without a local request, the server stops and frees its memory. The next
+  local request starts it again (about 3 s). Change the time in Settings → Advanced, or with
   `idle_minutes` under `[rewrite]`; `0` keeps it loaded. The same page shows whether the
   model is on disk and how large it is, and can delete it.
 - **Crash.** If `llama-server` dies, the Rewrite in flight shows "Rewrite provider unavailable".
