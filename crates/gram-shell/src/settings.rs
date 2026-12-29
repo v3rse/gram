@@ -6,6 +6,7 @@
 //! each sidebar section holds.
 
 mod hotkeys;
+mod labs;
 mod onboarding;
 mod pages;
 mod rewrite;
@@ -343,6 +344,7 @@ pub enum SettingsChange {
     /// Live spelling in Writing → Try it here only.
     LiveSpellingPractice(bool),
     LiveSpellingOtherApps(bool),
+    PeekBeforeFix(bool),
     Pause(Pause),
     CorrectionEngine(CorrectionEngine),
     /// A new shortcut for one action.
@@ -406,6 +408,7 @@ impl fmt::Debug for SettingsChange {
                 .debug_tuple("LiveSpellingOtherApps")
                 .field(on)
                 .finish(),
+            Self::PeekBeforeFix(on) => formatter.debug_tuple("PeekBeforeFix").field(on).finish(),
             Self::Pause(pause) => formatter.debug_tuple("Pause").field(pause).finish(),
             Self::CorrectionEngine(engine) => formatter
                 .debug_tuple("CorrectionEngine")
@@ -473,7 +476,11 @@ pub type OnListApps = Arc<dyn Fn() + Send + Sync>;
 pub(crate) const SIZE: (f32, f32) = (980.0, 760.0);
 pub(crate) const MIN_SIZE: (f32, f32) = (860.0, 560.0);
 const SIDEBAR_WIDTH: f32 = 220.0;
+const SIDEBAR_PADDING: f32 = 12.0;
 const CONTENT_PADDING: f32 = 32.0;
+// Rune draws under AppKit's transparent titlebar. Its titlebar_inset() is a width,
+// so reserve the top 36 points separately for the buttons and their drag area.
+const MACOS_TITLEBAR_HEIGHT: f32 = 36.0;
 /// Room inside the scroll view so it does not clip a control's focus ring.
 const RING_ROOM: f32 = 4.0;
 const REFRESH: Duration = Duration::from_millis(500);
@@ -865,6 +872,7 @@ impl Model {
             SettingsChange::AlwaysOn(on) => config.always_on = on,
             SettingsChange::LiveSpellingPractice(on) => config.live_spelling_practice = on,
             SettingsChange::LiveSpellingOtherApps(on) => config.live_spelling_other_apps = on,
+            SettingsChange::PeekBeforeFix(on) => config.peek_before_fix = on,
             SettingsChange::Pause(pause) => config.pause = pause,
             SettingsChange::CorrectionEngine(engine) => config.correction_engine = engine,
             SettingsChange::Hotkey(trigger, chord) => {
@@ -1675,6 +1683,11 @@ const DESCRIPTION: TextStyle = TextStyle::new(12.0, 440.0);
 const DISPLAY: TextStyle = TextStyle::new(18.0, 600.0);
 
 pub(crate) fn view(model: &Model, cx: &mut Cx<Model>) -> El {
+    view_for_platform::<{ cfg!(target_os = "macos") }>(model, cx)
+}
+
+fn view_for_platform<const MACOS: bool>(model: &Model, cx: &mut Cx<Model>) -> El {
+    let titlebar = if MACOS { MACOS_TITLEBAR_HEIGHT } else { 0.0 };
     let high_contrast = crate::platform::high_contrast_env_override().unwrap_or_else(|| {
         crate::platform::prefers_high_contrast() || cx.system_increased_contrast()
     });
@@ -1694,7 +1707,7 @@ pub(crate) fn view(model: &Model, cx: &mut Cx<Model>) -> El {
         .fill(palette.panel)
         .on_key(search::escape);
     if !in_intro {
-        shell = shell.child(sidebar(model, palette)).child(
+        shell = shell.child(sidebar(model, palette, titlebar)).child(
             el().key("divider")
                 .w(1.0)
                 .h_full()
@@ -1702,10 +1715,10 @@ pub(crate) fn view(model: &Model, cx: &mut Cx<Model>) -> El {
                 .a11y_hidden(),
         );
     }
-    shell.child(content(model, palette))
+    shell.child(content(model, palette, titlebar))
 }
 
-fn sidebar(model: &Model, p: Palette) -> El {
+fn sidebar(model: &Model, p: Palette, titlebar: f32) -> El {
     col()
         .key("sidebar")
         .role("navigation")
@@ -1713,7 +1726,8 @@ fn sidebar(model: &Model, p: Palette) -> El {
         .w(SIDEBAR_WIDTH)
         .h_full()
         .fill(p.sidebar)
-        .padding(12.0)
+        .padding(SIDEBAR_PADDING)
+        .pt(SIDEBAR_PADDING.max(titlebar))
         .gap(2.0)
         .child(
             row()
@@ -1789,7 +1803,7 @@ fn nav_entry(page: Page, model: &Model, p: Palette) -> El {
     entry
 }
 
-fn content(model: &Model, p: Palette) -> El {
+fn content(model: &Model, p: Palette, titlebar: f32) -> El {
     let section = model.page.section();
     let in_intro = model.in_onboarding();
     let searching = search::active(model);
@@ -1801,6 +1815,7 @@ fn content(model: &Model, p: Palette) -> El {
         .h_full()
         .fill(p.panel)
         .padding(CONTENT_PADDING - RING_ROOM)
+        .pt((CONTENT_PADDING - RING_ROOM).max(titlebar))
         .gap(24.0 - RING_ROOM);
     if !in_intro {
         column = column.child(
@@ -2653,8 +2668,10 @@ pub(super) mod tests {
             (Page::General, "sign in", "launch-at-login"),
             (Page::Writing, "quiet hints", "how-much-help"),
             (Page::Rewrite, "friendly", "tone"),
+            (Page::Theme, "theme graphite", "surface-theme"),
             (Page::Dictionary, "words gram treats", "dictionary"),
             (Page::Privacy, "blocklist", "blocklist"),
+            (Page::Labs, "labs preview", "peek-before-fix"),
             (Page::Help, "diagnostic report", "report"),
             #[cfg(not(feature = "local-only"))]
             (Page::Advanced, "credential", "api-key"),
@@ -4852,12 +4869,20 @@ pub(super) mod tests {
         for finish in ["onboarding-skip", "onboarding-continue"] {
             let (mut state, saved) = recording(mac_setup());
             state.onboarding.show_assistance();
-            let mut rt = Runtime::new(state, view, MIN_SIZE, Env::new(true, 1.0));
+            let mut rt = Runtime::new(
+                state,
+                view_for_platform::<true>,
+                MIN_SIZE,
+                Env::new(true, 1.0),
+            );
             rt.set_system_increased_contrast(true);
             rt.frame(0.0);
+            assert!(element_rect(&rt, "onboarding-heading")[1] >= 36.0);
             click(&mut rt, "onboarding-continue");
             assert!(page_text(&rt).contains("Sample model (about 550 MB)"));
             for key in [
+                "onboarding-heading",
+                "onboarding-back",
                 "setup-rewrite",
                 "setup-download",
                 "onboarding-skip",
@@ -4865,7 +4890,7 @@ pub(super) mod tests {
             ] {
                 let [x, y, w, h] = element_rect(&rt, key);
                 assert!(
-                    x >= 0.0 && y >= 0.0 && x + w <= MIN_SIZE.0 && y + h <= MIN_SIZE.1,
+                    x >= 0.0 && y >= 36.0 && x + w <= MIN_SIZE.0 && y + h <= MIN_SIZE.1,
                     "{key}"
                 );
             }
@@ -5787,6 +5812,35 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn settings_headers_clear_the_macos_titlebar_and_keep_linux_spacing() {
+        for (macos, brand_top, title_top, viewport_top) in
+            [(false, 12.0, 32.0, 28.0), (true, 36.0, 40.0, 36.0)]
+        {
+            let render = if macos {
+                view_for_platform::<true>
+            } else {
+                view_for_platform::<false>
+            };
+            let mut rt = Runtime::new(model(None), render, MIN_SIZE, Env::new(false, 1.0));
+            rt.frame(0.0);
+            assert_eq!(element_rect(&rt, "sidebar-brand")[1], brand_top);
+            assert_eq!(element_rect(&rt, "page-title")[1], title_top);
+
+            rt.update(|model, _| {
+                model.page = Page::Help;
+                model.onboarding.run_again();
+            });
+            rt.frame(0.0);
+            assert!(rt.find("sidebar").is_none());
+            assert_eq!(element_rect(&rt, "help")[1], viewport_top);
+            for key in ["onboarding-heading", "onboarding-back"] {
+                let [_, y, _, h] = element_rect(&rt, key);
+                assert!(y >= 36.0 && y + h <= MIN_SIZE.1, "{key}: {y} + {h}");
+            }
+        }
+    }
+
+    #[test]
     fn macos_onboarding_accessibility_fits_the_minimum_window() {
         use gram_core::setup::StepState;
 
@@ -5812,7 +5866,12 @@ pub(super) mod tests {
                     let needs_access = matches!(state, StepState::NeedsFix { .. });
                     model.info.setup.steps =
                         vec![step("mac-accessibility", "Accessibility", state)];
-                    let mut rt = Runtime::new(model, view, MIN_SIZE, Env::new(dark, 1.0));
+                    let mut rt = Runtime::new(
+                        model,
+                        view_for_platform::<true>,
+                        MIN_SIZE,
+                        Env::new(dark, 1.0),
+                    );
                     rt.set_system_increased_contrast(high_contrast);
                     rt.set_system_reduced_motion(true);
                     rt.frame(0.0);
@@ -5831,7 +5890,7 @@ pub(super) mod tests {
                     {
                         let [x, y, w, h] = element_rect(&rt, key);
                         assert!(
-                            x >= 0.0 && y >= 0.0 && x + w <= MIN_SIZE.0 && y + h <= MIN_SIZE.1,
+                            x >= 0.0 && y >= 36.0 && x + w <= MIN_SIZE.0 && y + h <= MIN_SIZE.1,
                             "{key} is outside the minimum window: {:?}",
                             [x, y, w, h]
                         );
@@ -5843,6 +5902,11 @@ pub(super) mod tests {
 
     #[test]
     fn onboarding_reduced_motion_high_contrast_and_min_size() {
+        check_onboarding_min_size::<false>();
+        check_onboarding_min_size::<true>();
+    }
+
+    fn check_onboarding_min_size<const MACOS: bool>() {
         let _lock = settings_lock();
         publish(first_run_info_with_steps());
         set_on_practice(fake_practice_fixer());
@@ -5855,8 +5919,14 @@ pub(super) mod tests {
         ] {
             request_first_run();
             let mut model = Model::new(true);
+            model.guided_accessibility_setup = MACOS;
             model.reduced_motion = true;
-            let mut rt = Runtime::new(model, view, MIN_SIZE, Env::new(dark, 1.0));
+            let mut rt = Runtime::new(
+                model,
+                view_for_platform::<MACOS>,
+                MIN_SIZE,
+                Env::new(dark, 1.0),
+            );
             rt.set_system_increased_contrast(high_contrast);
             rt.set_system_reduced_motion(true);
             rt.frame(0.0);

@@ -33,7 +33,7 @@ fn a_blocklist_edit_applies_to_the_next_fix() {
         let apply = |watcher: &mut ConfigWatcher| {
             if let Some(Update::Changed(config)) = watcher.poll() {
                 commands
-                    .unbounded_send(Command::ConfigChanged(config))
+                    .unbounded_send(Command::ConfigChanged(*config))
                     .unwrap();
             }
         };
@@ -80,7 +80,7 @@ fn settings_edits_change_the_running_always_on_check_and_pause() {
             panic!("expected the setting to change");
         };
         commands
-            .unbounded_send(Command::ConfigChanged(config))
+            .unbounded_send(Command::ConfigChanged(*config))
             .unwrap();
     };
 
@@ -302,7 +302,7 @@ mod settings_lists {
         fn settings(&mut self, change: SettingsChange) -> gram_core::Config {
             gram::config::save(&self.path, change).unwrap();
             match self.watcher.poll() {
-                Some(Update::Changed(config)) => config,
+                Some(Update::Changed(config)) => *config,
                 other => panic!("expected the change to be seen, got {other:?}"),
             }
         }
@@ -478,4 +478,47 @@ mod settings_lists {
             Err("Cannot list your open windows.".into())
         );
     }
+}
+
+#[test]
+fn labs_save_changes_the_next_fix_without_a_restart() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("labs-reload");
+    let _ = fs::remove_dir_all(&dir);
+    let path = dir.join("config.toml");
+    let mut watcher = ConfigWatcher::new(path.clone());
+    assert!(matches!(watcher.poll(), Some(Update::Changed(_))));
+    // No geometry. Peek must report the missing space and leave the field alone.
+    let adapter = FakePlatformAdapter::new(FakeField::new("teh fixture"));
+    let mut core = Core::new(
+        adapter.clone(),
+        FakeCorrector::new([Correction::new(0..3, "the")]),
+        FakeClock::default(),
+    );
+    let (commands, inbox) = mpsc::unbounded();
+    let mut surfaces = Vec::new();
+    {
+        let mut run = pin!(core.run(inbox, |state| surfaces.push(state)));
+        for enabled in [true, false] {
+            gram::config::save(&path, SettingsChange::PeekBeforeFix(enabled)).unwrap();
+            let Some(Update::Changed(config)) = watcher.poll() else {
+                panic!("missing reload")
+            };
+            commands
+                .unbounded_send(Command::ConfigChanged(*config))
+                .unwrap();
+            commands
+                .unbounded_send(Command::Trigger(Trigger::Fix))
+                .unwrap();
+            assert!(run.as_mut().now_or_never().is_none());
+            assert_eq!(adapter.replace_count(), usize::from(!enabled));
+        }
+    }
+    assert!(surfaces.iter().any(|state| matches!(
+        state,
+        SurfaceState::Notice {
+            notice: Notice::NoPeekCard,
+            ..
+        }
+    )));
+    assert_eq!(adapter.field_text().unwrap(), "the fixture");
 }

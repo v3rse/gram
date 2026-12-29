@@ -62,6 +62,9 @@ pause_ms = 700       # 500, 700 or 1200; anything else is an error
 [live_spelling]      # Settings → Writing
 practice = false     # Live spelling in Try it here
 other_apps = false   # Spelling in other apps (Linux, display only)
+
+[labs]               # Settings → Labs
+peek_before_fix = false
 ```
 
 Settings → Personal Dictionary adds and removes `dictionary` words. gram stores each word in lowercase.
@@ -78,6 +81,12 @@ Open **Settings → Theme** to choose a finish. The preview uses a sample Review
 
 Reduced motion keeps the orb still. High contrast gives pop-ups a solid background, black and white borders and no outer shadow.
 The Settings window still follows the system light or dark mode.
+
+## Labs
+
+Labs contains optional experiments. They are off by default and can change or disappear.
+To try [Peek before Fix](review.md#peek-before-fix), turn it on in Settings → Labs or set `peek_before_fix = true`.
+The daemon applies the change without a restart. Turning it off dismisses a pending preview.
 
 ## Blocklist upgrades
 
@@ -257,6 +266,7 @@ If gram cannot save a change because `config.toml` is not valid, it leaves the f
 
 `gram settings` (and the launcher entry, `data/gram.desktop`) opens the Settings window through the running daemon. If the daemon is stopped, it starts `gram.service`, waits for it, and then opens Settings. Closing the window destroys it.
 
+On macOS, the Settings sidebar, page titles and onboarding sheets start below the window controls.
 The sidebar groups settings by section.
 
 | Section | What it holds |
@@ -267,6 +277,7 @@ The sidebar groups settings by section.
 | Theme | [Orb and pop-up theme](#orb-and-pop-up-theme) and a live preview. |
 | Personal Dictionary | The Dictionary words. |
 | Privacy & Apps | What gram never does, and **Pause gram in an app** (the Blocklist). |
+| Labs | Optional experiments, including [Peek before Fix](#labs). |
 | Help & Troubleshooting | Setup status, **Run setup**, the Mac practice field and optional local Rewrite download, the `gram report` command to copy, updates, version, licences and credits. |
 | Advanced | Correction engine, Rewrite provider, endpoint, model, API key, local model, idle unload and the settings file. |
 

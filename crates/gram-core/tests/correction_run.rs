@@ -1452,3 +1452,318 @@ fn during_lookup_lost_focus_still_blocks_the_card() {
             .any(|s| matches!(s, SurfaceState::Review { .. }))
     );
 }
+
+fn labs() -> Config {
+    Config {
+        peek_before_fix: true,
+        ..Config::default()
+    }
+}
+
+#[test]
+fn peek_waits_for_the_whole_batch_and_the_drawn_frame_then_writes_once() {
+    session(
+        field(TEXT),
+        each_second([first(), second(), third()]),
+        |ctl| {
+            assert!(!Config::default().peek_before_fix);
+            ctl.send(Command::ConfigChanged(labs()));
+            ctl.adapter.set_bind_label(Trigger::Fix, "Alt+F");
+            ctl.trigger(Trigger::Fix);
+            for _ in 0..2 {
+                ctl.next_part();
+                ctl.trigger(Trigger::Fix);
+                assert!(matches!(ctl.last(), SurfaceState::Busy { .. }));
+                assert_eq!(ctl.adapter.replace_count(), 0);
+            }
+            ctl.next_part();
+            let SurfaceState::Peek {
+                frame,
+                changes,
+                card,
+                ..
+            } = ctl.last()
+            else {
+                panic!("expected preview, got {:?}", ctl.last());
+            };
+            assert_eq!((card.rows, card.more), (3, 0));
+            assert_eq!(
+                changes
+                    .iter()
+                    .map(|edit| (edit.before.as_str(), edit.after.as_str()))
+                    .collect::<Vec<_>>(),
+                [("was", "were"), ("dont", "doesn't"), ("was", "were")]
+            );
+            assert!(
+                ctl.last()
+                    .capsule_label()
+                    .unwrap()
+                    .contains("3 to fix · Alt+F apply")
+            );
+            assert!(!format!("{:?}", ctl.last()).contains("dont"));
+            ctl.send(Command::SurfaceDrawn(gram_core::SurfaceFrame::new()));
+            ctl.next_part();
+            ctl.trigger(Trigger::Fix);
+            assert_eq!(ctl.adapter.replace_count(), 0);
+            ctl.send(Command::SurfaceDrawn(frame));
+            ctl.clock.advance(Duration::from_millis(249));
+            ctl.trigger(Trigger::Fix);
+            assert_eq!(ctl.text(), TEXT);
+            assert_eq!(ctl.adapter.replace_count(), 0);
+            ctl.send(Command::SurfaceDrawn(frame));
+            ctl.clock.advance(Duration::from_millis(1));
+            ctl.trigger(Trigger::Fix);
+            assert_eq!(ctl.text(), FIXED);
+            assert_eq!(ctl.adapter.replace_count(), 1);
+            assert_eq!(ctl.corrector.requests().len(), 1);
+            assert_eq!(ctl.label(), "3 fixed");
+            ctl.press(CaughtKey::Undo);
+            assert_eq!(ctl.text(), TEXT);
+            assert_eq!(ctl.adapter.replace_count(), 2);
+        },
+    );
+}
+
+fn open_peek(ctl: &mut Ctl<'_>) {
+    ctl.send(Command::ConfigChanged(labs()));
+    ctl.trigger(Trigger::Fix);
+    ctl.next_part();
+    let SurfaceState::Peek { frame, .. } = ctl.last() else {
+        panic!("expected preview, got {:?}", ctl.last());
+    };
+    ctl.send(Command::SurfaceDrawn(frame));
+    ctl.clock.advance(Duration::from_millis(250));
+}
+
+#[test]
+fn theme_reload_preserves_the_peek_guard_unless_labs_is_disabled() {
+    session(field(TEXT), each_second([first()]), |ctl| {
+        ctl.send(Command::ConfigChanged(labs()));
+        ctl.trigger(Trigger::Fix);
+        ctl.next_part();
+        let preview = ctl.last();
+        let SurfaceState::Peek { frame, .. } = preview else {
+            panic!("expected preview");
+        };
+        ctl.send(Command::SurfaceDrawn(frame));
+        ctl.clock.advance(Duration::from_millis(249));
+        ctl.send(Command::ConfigChanged(Config {
+            theme: gram_core::SurfaceTheme::Graphite,
+            ..labs()
+        }));
+        ctl.trigger(Trigger::Fix);
+        assert_eq!(ctl.last(), preview);
+        assert_eq!(ctl.adapter.replace_count(), 0);
+        ctl.clock.advance(Duration::from_millis(1));
+        ctl.trigger(Trigger::Fix);
+        assert_eq!(ctl.adapter.replace_count(), 1);
+        ctl.press(CaughtKey::Undo);
+        assert_eq!(ctl.text(), TEXT);
+    });
+    session(field(TEXT), each_second([first()]), |ctl| {
+        open_peek(ctl);
+        ctl.send(Command::ConfigChanged(Config {
+            theme: gram_core::SurfaceTheme::Ember,
+            ..Config::default()
+        }));
+        assert_eq!(ctl.last(), SurfaceState::Idle);
+        assert_eq!(ctl.adapter.replace_count(), 0);
+    });
+}
+
+#[test]
+fn peek_dismisses_quietly_and_releases_keys_without_writing() {
+    for case in [
+        "type",
+        "escape",
+        "focus",
+        "silent focus",
+        "selection",
+        "block",
+        "disable",
+        "timeout",
+    ] {
+        session(field(TEXT), each_second([first()]), |ctl| {
+            open_peek(ctl);
+            match case {
+                "type" => ctl.adapter.set_field_text("writing more"),
+                "escape" => ctl.press(CaughtKey::Escape),
+                "focus" => ctl.adapter.set_focused_field(None),
+                "silent focus" => {
+                    ctl.adapter.lose_focus_without_event();
+                    ctl.next_part();
+                }
+                "selection" => {
+                    ctl.adapter.set_field_selection(Some(1..5));
+                    ctl.trigger(Trigger::Fix);
+                }
+                "block" => {
+                    let mut config = labs();
+                    config.blocklist.insert("fake-editor".into());
+                    ctl.send(Command::ConfigChanged(config));
+                }
+                "disable" => ctl.send(Command::ConfigChanged(Config::default())),
+                "timeout" => ctl.clock.advance(Duration::from_secs(61)),
+                _ => unreachable!(),
+            }
+            (ctl.settle)();
+            assert_eq!(ctl.last(), SurfaceState::Idle, "{case}");
+            assert_eq!(ctl.adapter.replace_count(), 0, "{case}");
+            assert!(!ctl.adapter.press_key(CaughtKey::Escape));
+        });
+    }
+}
+
+#[test]
+fn peek_never_reads_passwords_or_blocklisted_apps() {
+    for password in [true, false] {
+        let mut target = field(TEXT);
+        target.is_password = password;
+        if !password {
+            target.app.id = "keepassxc".into();
+        }
+        session(target, each_second([first()]), |ctl| {
+            ctl.send(Command::ConfigChanged(labs()));
+            ctl.trigger(Trigger::Fix);
+            ctl.next_part();
+            assert_eq!(ctl.adapter.read_count(), 0);
+            assert!(ctl.corrector.requests().is_empty());
+            assert_eq!(ctl.adapter.replace_count(), 0);
+        });
+    }
+}
+
+#[test]
+fn peek_never_offers_a_clipped_batch() {
+    let mut unplaced = field(TEXT);
+    unplaced.geometry = None;
+    for (target, part) in [
+        (unplaced, first()),
+        (
+            field(TEXT),
+            Ok(vec![Correction::new(0..TEXT.len(), "short")]),
+        ),
+        (
+            field(TEXT),
+            Ok((0..25).map(|i| Correction::new(i..i + 1, "X")).collect()),
+        ),
+    ] {
+        session(target, each_second([part]), |ctl| {
+            ctl.send(Command::ConfigChanged(labs()));
+            ctl.trigger(Trigger::Fix);
+            ctl.next_part();
+            assert!(ctl.label().contains("Review"));
+            assert_eq!(ctl.adapter.replace_count(), 0);
+            assert!(!ctl.adapter.press_key(CaughtKey::Escape));
+        });
+    }
+}
+
+#[test]
+fn peek_honors_the_selection_and_review_can_replace_it() {
+    let mut target = field(TEXT);
+    target.selection = Some(13..TEXT.len());
+    let part = Ok(vec![
+        Correction::new(3..7, "doesn't"),
+        Correction::new(19..22, "were"),
+    ]);
+    session(target, each_second([part]), |ctl| {
+        open_peek(ctl);
+        ctl.trigger(Trigger::Fix);
+        assert_eq!(ctl.text(), "We was late. He doesn't mind. They were tired.");
+        ctl.press(CaughtKey::Undo);
+        assert_eq!(ctl.text(), TEXT);
+    });
+    session(field(TEXT), each_second([first()]), |ctl| {
+        open_peek(ctl);
+        ctl.trigger(Trigger::Review);
+        ctl.next_part();
+        assert_eq!(ctl.card().index, 0);
+        assert_eq!(ctl.adapter.replace_count(), 0);
+        ctl.answer(CaughtKey::Enter);
+        assert_eq!(ctl.adapter.replace_count(), 1);
+    });
+}
+
+#[test]
+fn peek_drops_a_cold_check_when_the_writer_keeps_typing() {
+    session(field(TEXT), each_second([first(), second()]), |ctl| {
+        ctl.send(Command::ConfigChanged(labs()));
+        ctl.trigger(Trigger::Fix);
+        ctl.next_part();
+        ctl.adapter.set_field_text("new input");
+        ctl.next_part();
+        assert_eq!(ctl.text(), "new input");
+        assert_eq!(ctl.last(), SurfaceState::Idle);
+        assert!(ctl.corrector.requests()[0].cancelled);
+        assert_eq!(ctl.adapter.replace_count(), 0);
+    });
+}
+
+#[test]
+fn peek_snapshot_guard_catches_typing_during_the_write() {
+    session(field(TEXT), each_second([first()]), |ctl| {
+        open_peek(ctl);
+        let release = ctl.adapter.hold_next_replace();
+        ctl.trigger(Trigger::Fix);
+        ctl.adapter.set_field_text("keep this edit");
+        release.send(()).unwrap();
+        (ctl.settle)();
+        assert_eq!(ctl.text(), "keep this edit");
+        assert_eq!(ctl.last(), SurfaceState::Idle);
+        assert!(!ctl.adapter.press_key(CaughtKey::Undo));
+    });
+}
+
+#[test]
+fn peek_with_no_key_capture_still_dismisses_on_text_and_does_not_offer_escape() {
+    let mut target = field(TEXT);
+    target.can_catch_keys = false;
+    session(target, each_second([first()]), |ctl| {
+        open_peek(ctl);
+        assert!(
+            ctl.last()
+                .capsule_label()
+                .unwrap()
+                .contains("type to dismiss")
+        );
+        assert!(ctl.adapter.key_lease().is_none());
+        ctl.send(Command::Invalidated(gram_core::Invalidation::Text));
+        assert_eq!(ctl.last(), SurfaceState::Idle);
+        assert_eq!(ctl.adapter.replace_count(), 0);
+    });
+}
+
+#[test]
+fn peek_only_offers_the_unprotected_part_of_a_selection() {
+    let mut target = field("only teh mesage@example.test");
+    target.selection = Some(5..15);
+    let proposals = Ok(vec![
+        Correction::new(0..3, "the"),
+        Correction::new(4..10, "message"),
+    ]);
+    session(target, each_second([proposals]), |ctl| {
+        open_peek(ctl);
+        assert_eq!(ctl.label(), "1 to fix");
+        ctl.trigger(Trigger::Fix);
+        assert_eq!(ctl.text(), "only the mesage@example.test");
+        ctl.press(CaughtKey::Undo);
+        assert_eq!(ctl.text(), "only teh mesage@example.test");
+    });
+}
+
+#[test]
+fn peek_does_not_change_review_from_idle() {
+    session(field(TEXT), each_second([first(), second()]), |ctl| {
+        ctl.send(Command::ConfigChanged(labs()));
+        ctl.trigger(Trigger::Review);
+        ctl.next_part();
+        ctl.answer(CaughtKey::Enter);
+        assert_eq!(ctl.text(), "We were late. He dont mind. They was tired.");
+        ctl.next_part();
+        ctl.answer(CaughtKey::ShiftEnter);
+        assert_eq!(ctl.label(), "1 fixed · 1 skipped");
+        ctl.press(CaughtKey::Undo);
+        assert_eq!(ctl.text(), TEXT);
+    });
+}

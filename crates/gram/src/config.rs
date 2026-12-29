@@ -55,6 +55,7 @@ struct File {
     appearance: Option<Appearance>,
     always_on: Option<AlwaysOn>,
     live_spelling: Option<LiveSpelling>,
+    labs: Option<Labs>,
     corrections: Option<Corrections>,
     hotkeys: Option<HotkeyFields>,
 }
@@ -81,6 +82,11 @@ struct General {
     launch_at_login: Option<bool>,
     sounds: Option<bool>,
     update_check: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct Labs {
+    peek_before_fix: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -234,6 +240,9 @@ pub fn parse_snapshot_with(
             config.pause = Pause::from_millis(millis)
                 .ok_or_else(|| ConfigError("always_on.pause_ms must be 500, 700 or 1200".into()))?;
         }
+    }
+    if let Some(enabled) = file.labs.and_then(|labs| labs.peek_before_fix) {
+        config.peek_before_fix = enabled;
     }
     if let Some(live) = file.live_spelling {
         config.live_spelling_practice = live.practice.unwrap_or(config.live_spelling_practice);
@@ -473,6 +482,9 @@ fn save_locked(path: &Path, change: SettingsChange) -> Result<(), ConfigError> {
             set_in(&mut document, "general", "update_check", on.into())?
         }
         SettingsChange::AlwaysOn(on) => set_in(&mut document, "always_on", "enabled", on.into())?,
+        SettingsChange::PeekBeforeFix(on) => {
+            set_in(&mut document, "labs", "peek_before_fix", on.into())?
+        }
         SettingsChange::LiveSpellingPractice(on) => {
             set_in(&mut document, "live_spelling", "practice", on.into())?
         }
@@ -775,7 +787,7 @@ fn toggle(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Update {
     /// The config in force changed. Sent once at the start, too.
-    Changed(Config),
+    Changed(Box<Config>),
     /// The file is not valid; the previous config stays in force. Sent once per bad content.
     Invalid(ConfigError),
     /// The file is valid again. Settings outside the core may differ.
@@ -850,9 +862,9 @@ impl ConfigWatcher {
                 let core_changed = first || self.in_force.core != snapshot.core;
                 self.in_force = snapshot;
                 if core_changed {
-                    Some(WatchUpdate::Update(Update::Changed(
+                    Some(WatchUpdate::Update(Update::Changed(Box::new(
                         self.in_force.core.clone(),
-                    )))
+                    ))))
                 } else if was_invalid {
                     Some(WatchUpdate::Update(Update::Restored))
                 } else {

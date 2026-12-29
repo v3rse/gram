@@ -54,6 +54,8 @@ New Blocklist defaults apply on upgrade. If you remove a built-in entry in **Set
 
 Choose **Settings → Theme** to preview the orb and writing pop-ups in [Cobalt, Graphite or Ember](docs/config.md#orb-and-pop-up-theme). Cobalt is the default.
 
+In **Settings → Labs**, turn on [Peek before Fix](docs/review.md#peek-before-fix) to see all proposed changes before applying them. Press Fix again to apply them or keep typing to dismiss the preview.
+
 Use **Search settings** in the sidebar to find a setting across all sections. For example, type `hotkey` to find **Shortcuts**. See [Settings keyboard navigation](docs/config.md#the-settings-window).
 
 ## Platform support
@@ -147,10 +149,10 @@ See [`docs/onboarding.md`](docs/onboarding.md) for full prerequisites (Arch/Omar
 | Command | Description |
 | --- | --- |
 | `gram daemon` | Run the background daemon. Linux uses session D-Bus and macOS uses a private socket. |
-| `gram trigger fix` | Trigger **Apply-and-undo** Corrections on the focused field and wait up to 35 seconds for the final reply |
+| `gram trigger fix` | Run Fix on the focused field and wait up to 35 seconds for the result. With Peek enabled, the first call returns the preview count. |
 | `gram trigger review` | Trigger step-by-step **Review** on the focused field |
 | `gram trigger rewrite` | Trigger **Rewrite** on the current selection |
-| `gram settings` | Open the Settings window and start gram when needed. Its sections are General, Writing, Rewrite, Theme, Personal Dictionary, Privacy & Apps, Help & Troubleshooting and Advanced ([details](docs/config.md#the-settings-window)). |
+| `gram settings` | Open the Settings window and start gram when needed. Its sections are General, Writing, Rewrite, Theme, Personal Dictionary, Privacy & Apps, Labs, Help & Troubleshooting and Advanced ([details](docs/config.md#the-settings-window)). |
 | `gram mute` | Toggle feedback sounds in `config.toml` |
 | `gram setup [--yes]` | Run Linux setup, or open Settings → Help & Troubleshooting on macOS. Changes that need macOS permission still ask for it. |
 | `gram doctor` | Check setup without making changes. On macOS, check Accessibility and the login item. |
