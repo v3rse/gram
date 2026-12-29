@@ -256,8 +256,10 @@ maintainer check on a Mac.
 Use an unsent draft or a disposable document. Type `😀 teh fox`, run Fix,
 and make sure that only `teh` changes. Try Undo where gram shows its cue.
 In the unlisted app, Chrome, Slack and Firefox, put `teh` in the first paragraph.
-Leave a blank line and type `i've been teh`. Run Fix and check the first letter, apostrophe,
-spaces and paragraph breaks. Undo must restore the exact original text.
+Leave a blank line and type `i’ve been teh`. Run Fix and check the first letter, apostrophe,
+spaces and paragraph breaks. Repeat with `teh` at the start of the second paragraph.
+Check the blank line after each edit, even if gram reports success.
+Undo must restore the exact original text and blank line.
 In a disposable draft, select both paragraphs with Cmd+A. Use Rewrite and
 click **Accept** on a preview that joins them. Repeat with previews that
 keep and change the blank line. Each draft must stay unsent and match

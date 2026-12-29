@@ -353,9 +353,14 @@ applies. The rules apply to both Correction engines. They have no setting.
 | A word repeated on purpose | `I know that that is true`, `very very good` | `the the` → `the`, `It is is` → `It is` |
 | Lower case in chat | `lol that was fun`, `ok cool` | `i think we should go` → `I think we should go` |
 
-* **Quote style** stays as written for marks that gram can match. For a
-  changed word, gram compares the characters in that change. If the change
+* **Quote style** stays as written for marks that gram can match. Fix,
+  Review and Rewrite match words and punctuation across spacing changes.
+  For example, `Done.i’ve` can become `Done. I’ve` without changing the
+  apostrophe. Gram compares characters within each change. If a change
   is too large to match, gram still checks the rest of the passage.
+* **Line breaks** stay in place during Fix and Review. Gram rejects changes
+  to CR, LF, NEL, line separators and paragraph separators. Rewrite can
+  still change the paragraph structure.
 * **Spelling** uses a fixed list of word pairs and endings. A pair that is also a
   common mix-up, such as `check` and `cheque`, stays as written.
 * **Collective nouns** come from a fixed list (`team`, `staff`, `family` and

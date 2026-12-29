@@ -17,11 +17,11 @@ fn fold_quote(ch: char) -> char {
 /// Keep aligned marks even in mixed text. For new marks, infer each
 /// style separately and only when the passage uses it consistently.
 pub(crate) fn rewrite_quotes(original: &str, answer: String) -> String {
+    let tokens = super::tokenize(original);
+    let answer = keep_quotes(original, &tokens, answer);
     if !original.contains(['‘', '’', '“', '”']) || !answer.contains(['\'', '"']) {
         return answer;
     }
-    let tokens = super::tokenize(original);
-    let answer = keep_quotes(original, &tokens, answer);
     let singles = original.contains(['‘', '’']) && !original.contains('\'');
     let doubles = original.contains(['“', '”']) && !original.contains('"');
     // Straight quotation marks around a word do not override the
@@ -67,14 +67,21 @@ pub(super) fn keep_quotes(original: &str, tokens: &[Token<'_>], answer: String) 
         return answer;
     }
 
+    // A space inserted before "I've" in ".i’ve been" can match the space
+    // *after* "i’ve" and split the two apostrophes across different hunks.
+    // Use content as anchors. Align the intervening whitespace with the
+    // changed characters, retaining the answer's spacing and capitalization.
+    let content = |t: &&Token<'_>| !t.text.starts_with(char::is_whitespace);
+    let tokens: Vec<_> = tokens.iter().filter(content).collect();
     let proposed = super::tokenize(&answer);
-    let keys = |tokens: &[Token<'_>]| {
+    let proposed: Vec<_> = proposed.iter().filter(content).collect();
+    let keys = |tokens: &[&Token<'_>]| {
         tokens
             .iter()
             .map(|t| t.text.chars().map(fold_quote).collect::<String>())
             .collect::<Vec<_>>()
     };
-    let Some(ops) = super::myers_diff(&keys(tokens), &keys(&proposed), super::MAX_DIFF_OPS) else {
+    let Some(ops) = super::myers_diff(&keys(&tokens), &keys(&proposed), super::MAX_DIFF_OPS) else {
         // Leave rejection to the normal token diff and drift guards.
         return answer;
     };

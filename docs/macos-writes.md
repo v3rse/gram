@@ -46,8 +46,11 @@ of the value. If the editor reports a missing range, Gram shortens the
 request by one unit at a time, up to eight probes in total.
 Starting at the full length preserves trailing line breaks and avoids
 a partial emoji at the end of a probe.
-Gram accepts only a match with the field value after omitted CR or LF
-characters. It never searches for the nearest copy of a word.
+Before a multiline write, gram also probes a flat value once. If the range
+string reveals an extra break, gram stops before selecting. A flat value
+can still use direct offsets when the editor lacks this attribute.
+Gram accepts only a match with the field value after omitted CR, LF,
+NEL, line separator or paragraph separator characters. It never searches for the nearest copy of a word.
 If both sides of a break share one caret position, Gram refuses an
 insertion there or a deletion that needs that position for Undo.
 
@@ -60,6 +63,47 @@ Gram maps both ends of a selection and requires the range to map back to
 the same span. A nonempty span must occupy at least one selection position.
 Gram also uses the latest map to restore the selection, even after the
 last break disappears.
+
+### Paragraph starts
+
+A selection can highlight the right letters and still start in the previous
+block. For example, [Gecko maps a range to text markers](https://github.com/mozilla-firefox/firefox/blob/main/accessible/mac/mozTextAccessible.mm#L51-L62).
+At a shared offset, [the first segment that reaches the offset wins](https://github.com/mozilla-firefox/firefox/blob/main/accessible/mac/GeckoTextMarker.mm#L74-L104).
+Typing over that range can join the blocks. If Accessibility reports
+`Done.i’ve` before the edit and `Done. I’ve` after it, the text and caret
+can both match even when the editor loses a blank line.
+
+In multiline web fields, gram compares `AXBoundsForRange` for the nearest
+non-whitespace characters on either side of the edit start. A gap of at
+least half the shorter character height counts as a blank line. Adjacent
+lines can overlap by up to half that height.
+
+For an explicit break, a visible line change or unavailable bounds, gram
+places the caret at the end of the range. It selects backward one paragraph
+at a time. Shift+Option+Up selects a run longer than 20 UTF-16 units only
+when it starts immediately after an explicit break. For shorter runs and
+partial paragraphs, gram uses Shift+Left once per grapheme. It also uses
+Shift+Left to cross each separator that occupies a selection position.
+A wrap, indentation or missing bounds cannot justify a paragraph jump.
+Gram checks each movement and requires the exact range and selected text
+before typing. It never retries a navigation key or switches to a forward
+selection. A bare insertion or deletion at a measured line change stops
+before typing because one direction would need a bare caret there.
+
+Gram confirms the text and caret after every key, including leading spaces
+and Shift+Return. To check a measured line change, gram needs a non-whitespace
+character on the right. It can use an unchanged word after the selection.
+Otherwise, it waits until a key supplies a character on that line. If neither
+the replacement nor the rest of the line can supply one, gram refuses the
+edit before typing.
+
+Once the character is available, gram allows one frame for layout and
+checks the separation again. If a blank line shrinks to a single break,
+the gap disappears or the bounds become unreadable, gram reports
+`ambiguous_boundary` and stops. A soft wrap can also trigger this guard.
+When the editor exposes neither the break nor usable bounds, gram can
+select backward but cannot independently confirm the document structure.
+Undo uses the same checks.
 
 ### Multiline Rewrite and Undo
 
@@ -214,8 +258,10 @@ read-back shows a mismatch, gram stops and reports an unconfirmed result.
   `gram-core::Core` over fake `AxBackend` implementations (range replace, `AXValue`
   fallback, UTF-16 emoji/combining/CRLF math, caret/selection restoration, partial apply,
   changed-text refusal, Undo, Review, `U+FFFC`, and secure-field refusal).
-  The web editor cases cover paragraph offsets, mismatched selections,
-  mixed case, delayed smart quotes, six-key Rewrite and exact Undo,
+  The web editor cases cover paragraph offsets, omitted Unicode separators,
+  backward selections, lost blank lines with unchanged text and caret, mismatched selections,
+  leading spaces and breaks across keys, mixed case, delayed smart quotes,
+  six-key Rewrite and exact Undo,
   refusal of quote changes outside the current key, changes to paragraph offsets during Fix,
   temporary and permanent signature break loss, deletions, matching and changed
   paragraphs, refused breaks, single-use Rewrite Undo, Firefox Undo,

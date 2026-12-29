@@ -572,3 +572,41 @@ fn quote_matching_keeps_the_token_edit_limit() {
         Err(CorrectionError::InvalidOutput)
     );
 }
+
+#[test]
+fn quote_alignment_survives_spacing_changes_at_a_sentence_boundary() {
+    for (before, after) in [
+        ("", " "),
+        (" ", ""),
+        ("\u{a0}", " "),
+        ("\n\n", "\n\n"),
+        ("\r\n", "\r\n"),
+    ] {
+        let original = format!(
+            "Teh peoples jumps evertime their workin were they are staying.{before}i’ve been thinging about christmas allday"
+        );
+        let answer = format!(
+            "The peoples jump every time their workin were they are staying.{after}I've been thinking about Christmas all day."
+        );
+        let edits = diff_llm_corrections(&original, &answer, &HashSet::new()).unwrap();
+        assert_eq!(apply(&original, &edits), answer.replace("I've", "I’ve"));
+        assert_eq!(edits.len(), 7);
+    }
+}
+
+#[test]
+fn corrections_cannot_replace_unicode_paragraph_breaks_with_spaces() {
+    for separator in ["\u{2028}", "\u{2029}", "\u{85}", "\n\n"] {
+        let original = format!("We were staying.{separator}i’ve been thinging about that.");
+        let edits = diff_llm_corrections(
+            &original,
+            "We were staying. I've been thinking about that.",
+            &HashSet::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            apply(&original, &edits),
+            original.replace("thinging", "thinking")
+        );
+    }
+}

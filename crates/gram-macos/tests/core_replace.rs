@@ -16,8 +16,9 @@ use gram_core::{
     PlatformAdapter, RewriteAction, RewriteStream, Rewriter, SurfaceState, Tone, Trigger,
     platform::{
         AppIdentity, CaughtKey, EventStream, FieldGeometry, FieldId, FieldIdentity, Focus,
-        GuardedReplace, KeyringStatus, LocateTarget, PlatformError, PlatformResult, ReplaceOutcome,
-        ScreenRect, SecretStore, SetupError, SetupStatus, SetupStep, TextSnapshot, VerifiedBuild,
+        GuardedReplace, KeyringStatus, LINE_BREAKS, LocateTarget, PlatformError, PlatformResult,
+        ReplaceOutcome, ScreenRect, SecretStore, SetupError, SetupStatus, SetupStep, TextSnapshot,
+        VerifiedBuild,
     },
     testing::{FakeClock, FakeCorrector},
 };
@@ -25,6 +26,7 @@ use gram_macos::{
     adapter::{AttrResult, AxBackend, EditorKey, MacAdapter, RunningApp, Utf16Range},
     hotkey_policy, offsets,
 };
+use unicode_segmentation::UnicodeSegmentation;
 
 type Hook = Box<dyn FnOnce(&mut State) + Send>;
 
@@ -266,6 +268,20 @@ impl AxBackend for HarnessBackend {
             EditorKey::Text(units) => String::from_utf16(units).unwrap(),
             EditorKey::ShiftReturn => "\n".to_owned(),
             EditorKey::Backspace => String::new(),
+            EditorKey::ShiftLeft | EditorKey::ShiftOptionUp => {
+                let mut state = self.state();
+                let node = state.nodes.get_mut(element).unwrap();
+                let (loc, len) = node.selection.unwrap();
+                let byte = offsets::utf16_to_byte(&node.value, loc as usize).unwrap();
+                let before = &node.value[..byte];
+                let units = if key == EditorKey::ShiftLeft {
+                    offsets::utf16_len(before.graphemes(true).next_back().unwrap())
+                } else {
+                    offsets::utf16_len(before.rsplit(LINE_BREAKS).next().unwrap())
+                } as isize;
+                node.selection = Some((loc - units, len + units));
+                return Ok(());
+            }
         };
         assert_eq!(
             self.set_selected_text(element, &text),

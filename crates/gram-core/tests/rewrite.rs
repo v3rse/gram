@@ -1062,6 +1062,16 @@ fn rewrite_uses_the_writers_quotes_in_the_final_preview_and_write() {
             "It’s “fine”. I’ve agreed.",
         ),
         ("We’re 'ready'.", "I've said 'yes'.", "I’ve said 'yes'."),
+        (
+            "It's late.i’ve been here.",
+            "It's late. I've been here.",
+            "It's late. I’ve been here.",
+        ),
+        (
+            "It's late.i've been here.",
+            "It’s late. I’ve been here.",
+            "It's late. I've been here.",
+        ),
         ("We’re ready.", "I've finished.", "I’ve finished."),
         ("‘Yes’ and “OK”", "'Sure' and \"no\"", "‘Sure’ and “no”"),
         ("I have plans.", "I've made plans.", "I've made plans."),
