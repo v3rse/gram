@@ -224,9 +224,10 @@ in recognized Chromium, Electron and Gecko apps. Firefox uses this path
 without a renderer switch. Chrome and VS Code can report
 success for an Accessibility selected-text write without changing the text.
 gram selects the keyboard path before the first edit. It requires a readable
-selection and confirms both the range and the selected text. It
-refuses edits that cross or insert a line break and replacement text that
-contains tabs or other control characters. It uses no clipboard. gram checks
+selection and confirms both the range and the selected text. In multiline
+fields, Rewrite can span paragraphs. gram keeps matching breaks in place
+and uses Shift+Return for new breaks. It never posts plain Return.
+It refuses tabs and other control characters and uses no clipboard. gram checks
 the field, text, and selection before and after each event.
 See [macOS writes](macos-writes.md).
 
@@ -249,6 +250,13 @@ and make sure that only `teh` changes. Try Undo where gram shows its cue.
 In Chrome, Slack and Firefox, put `teh` in the first paragraph. Leave a blank
 line and type `i've been teh`. Run Fix and check the first letter, apostrophe,
 spaces and paragraph breaks. Undo must restore the exact original text.
+In a disposable draft, select both paragraphs with Cmd+A. Use Rewrite and
+click **Accept** on a preview that joins them. Repeat with previews that
+keep and change the blank line. Each draft must stay unsent and match
+the preview. When gram shows the Undo cue, press Cmd+Z once and compare
+the entire original, including the blank line. If you type after a Rewrite,
+gram must leave your edit alone on Undo.
+
 Switch apps and confirm the previous app's Accessibility setting is restored
 if gram changed it.
 Try Fix in the read-only textarea and make sure its value stays the same.

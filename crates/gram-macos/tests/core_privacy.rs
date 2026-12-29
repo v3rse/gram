@@ -20,7 +20,7 @@ use gram_core::{
     testing::{FakeClock, FakeCorrector},
 };
 use gram_macos::{
-    adapter::{AttrResult, AxBackend, MacAdapter, RunningApp, Utf16Range},
+    adapter::{AttrResult, AxBackend, EditorKey, MacAdapter, RunningApp, Utf16Range},
     hotkey_policy,
 };
 
@@ -153,7 +153,7 @@ impl RecordingBackend {
 impl AxBackend for RecordingBackend {
     type Element = u64;
 
-    fn post_editor_key(&self, _: i32, _: &u64, _: &[u16]) -> PlatformResult<()> {
+    fn post_editor_key(&self, _: i32, _: &u64, _: EditorKey<'_>) -> PlatformResult<()> {
         self.0.lock().unwrap().calls.push(Call::PostEditorKey);
         Err(PlatformError::Unsupported)
     }

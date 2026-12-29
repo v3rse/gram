@@ -63,7 +63,7 @@ Use **Search settings** in the sidebar to find a setting across all sections. Fo
 | Linux x86-64, Wayland (Omarchy / Hyprland) | Supported | AT-SPI2 Text access, Chromium/Electron handling, fcitx5 key capture, D-Bus control, tray icon, PipeWire sounds |
 | macOS 14+ on Apple Silicon | Build, test, and dev bundle | Finder launch, menu bar item, Accessibility setup, `gram doctor`, `gram report`, `gram reset`, global shortcuts, card keys, and [guarded Accessibility edits](docs/macos-writes.md). Local AI downloads the selected model and arm64 runtime after consent. See the [web editor checks](docs/chromium-electron.md#macos) for the current app matrix. [ADR 0006](docs/adr/0006-macos-platform-adapter.md) |
 
-On macOS, gram uses [guarded keyboard input](docs/macos-writes.md#write-methods) in recognized Chromium, Electron and Gecko web editors. Gram checks the selected text before typing. After each key it confirms the exact text and caret, even across paragraphs.
+On macOS, gram uses [guarded keyboard input](docs/macos-writes.md#write-methods) in recognized Chromium, Electron and Gecko web editors. Rewrite can join or split paragraphs in multiline fields. Gram checks the selected text before typing. After each key it confirms the exact text and caret, even across paragraphs.
 
 The launcher keeps the blue orb. Settings and writing pop-ups use your chosen theme. The tray and macOS menu bar icon show a filled Pixel Orb when active, a hollow orb when sounds are muted, and an exclamation point beside the orb when gram needs setup.
 If macOS menu bar startup times out, gram keeps running. Restart the daemon to try again.
@@ -210,6 +210,7 @@ See [`docs/architecture.md`](docs/architecture.md) for module boundaries, data f
   - [0010 — Published licenses for Proofbird and Harper](docs/adr/0010-published-correction-licenses.md) (Harper terms remain in force)
   - [0011 — Default to Local AI for Corrections](docs/adr/0011-local-ai-default.md)
   - [0012 — Remove the bundled Proofbird engine](docs/adr/0012-remove-proofbird.md)
+  - [0013 — Write across paragraphs in macOS web editors](docs/adr/0013-macos-web-paragraphs.md)
 - **Subsystem guides:** [`docs/config.md`](docs/config.md) · [`docs/linux-writes.md`](docs/linux-writes.md) · [`docs/macos-writes.md`](docs/macos-writes.md) · [`docs/chromium-electron.md`](docs/chromium-electron.md) · [`docs/addon-dbus.md`](docs/addon-dbus.md) · [`docs/review.md`](docs/review.md) · [`docs/rewrite.md`](docs/rewrite.md) · [`docs/correction-assets.md`](docs/correction-assets.md) · [`docs/updates.md`](docs/updates.md) · [`docs/acceptance-checklist.md`](docs/acceptance-checklist.md)
 
 ## License

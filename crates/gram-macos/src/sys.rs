@@ -29,7 +29,7 @@ use objc2_core_graphics::{
 use objc2_foundation::NSRect;
 
 use crate::{
-    adapter::{AttrResult, AxBackend, EditorAccess, RunningApp, Utf16Range},
+    adapter::{AttrResult, AxBackend, EditorAccess, EditorKey, RunningApp, Utf16Range},
     geometry::{AppKitScreen, Displays},
 };
 
@@ -525,13 +525,19 @@ impl SysBackend {
     }
 }
 
-fn editor_key(units: &[u16], down: bool) -> PlatformResult<CFRetained<CGEvent>> {
-    // 0x33 is kVK_Delete (Backspace). For text, override the key string
-    // on both halves of the event pair without simulating Shift.
-    let code = if units.is_empty() { 0x33 } else { 0 };
+fn editor_key(key: EditorKey<'_>, down: bool) -> PlatformResult<CFRetained<CGEvent>> {
+    // Never send plain Return. In a chat composer it can submit the draft.
+    let (code, flags) = match key {
+        EditorKey::ShiftReturn => (0x24, CGEventFlags::MaskShift),
+        EditorKey::Backspace => (0x33, CGEventFlags::empty()),
+        EditorKey::Text(_) => (0, CGEventFlags::empty()),
+    };
     let event = CGEvent::new_keyboard_event(None, code, down).ok_or(PlatformError::Unavailable)?;
-    CGEvent::set_flags(Some(&event), CGEventFlags::empty());
-    if !units.is_empty() {
+    CGEvent::set_flags(Some(&event), flags);
+    if CGEvent::flags(Some(&event)) != flags {
+        return Err(PlatformError::Unavailable);
+    }
+    if let EditorKey::Text(units) = key {
         // SAFETY: units is a live slice with exactly the supplied UTF-16 length.
         unsafe {
             CGEvent::keyboard_set_unicode_string(Some(&event), units.len() as _, units.as_ptr())
@@ -611,9 +617,14 @@ impl AxBackend for SysBackend {
         app.set_attribute(attribute.name(), CFBoolean::new(enabled).as_ref())
     }
 
-    fn post_editor_key(&self, pid: i32, element: &AxElement, units: &[u16]) -> PlatformResult<()> {
-        let down = editor_key(units, true)?;
-        let up = editor_key(units, false)?;
+    fn post_editor_key(
+        &self,
+        pid: i32,
+        element: &AxElement,
+        key: EditorKey<'_>,
+    ) -> PlatformResult<()> {
+        let down = editor_key(key, true)?;
+        let up = editor_key(key, false)?;
 
         if !matches!(self.focused_element(pid), AttrResult::Value(focused) if focused == *element)
             || !self.frontmost_app().is_some_and(|app| app.pid == pid)
@@ -846,6 +857,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn editor_key_line_break_has_shift_on_both_return_events() {
+        use objc2_core_graphics::CGEventField;
+
+        for down in [true, false] {
+            let event = editor_key(EditorKey::ShiftReturn, down).unwrap();
+            assert_eq!(
+                CGEvent::integer_value_field(Some(&event), CGEventField::KeyboardEventKeycode),
+                0x24
+            );
+            assert_eq!(CGEvent::flags(Some(&event)), CGEventFlags::MaskShift);
+        }
+    }
+
+    #[test]
     fn editor_key_pairs_carry_exact_unicode_without_modifiers() {
         // Inspect local events only. Never post to the desktop.
         for text in [
@@ -861,7 +886,7 @@ mod tests {
         ] {
             let units: Vec<_> = text.encode_utf16().collect();
             for down in [true, false] {
-                let event = editor_key(&units, down).unwrap();
+                let event = editor_key(EditorKey::Text(&units), down).unwrap();
                 assert!(CGEvent::flags(Some(&event)).is_empty());
                 let mut actual = [0; crate::write::MAX_KEY_UNITS];
                 let mut len = 0;
