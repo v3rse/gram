@@ -510,9 +510,9 @@ pub(super) fn practice_controls(model: &Model, p: Palette, reduced_motion: bool)
     let is_fixed = matches!(phase, PracticePhase::Fixed { .. });
     let focused = model.practice.focused;
     let border_color = if focused || is_fixed {
-        p.accent
+        p.accent_text
     } else {
-        p.border
+        p.control
     };
 
     let field_row = row()
@@ -620,7 +620,7 @@ fn practice_deck(model: &Model, phase: &PracticePhase, p: Palette, reduced_motio
                 PracticePhase::UndoSkipped | PracticePhase::NothingToFix => {
                     (p.warning_bg, p.warning)
                 }
-                PracticePhase::Failed(_) => (p.selected, p.danger),
+                PracticePhase::Failed(_) => (p.input_bg, p.danger),
                 PracticePhase::Ready | PracticePhase::Fixed { .. } => unreachable!(),
             };
             let label = phase.status_label().unwrap_or_default();
@@ -709,6 +709,7 @@ fn fixed_popup_card(
             .items_center()
             .radius(6.0)
             .fill(primary)
+            .focus_ring(2.0, 1.0, primary)
             .hover(crate::rgb(255, 255, 255, 1.0))
             .border(1.0, popup_border(high_contrast))
             .on_press_tx(|model: &mut Model, tx: &mut Tx| {

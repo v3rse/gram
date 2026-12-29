@@ -146,7 +146,9 @@ fn field_row(p: Palette, key: &str, width: f32, input: El) -> El {
         .px(10.0)
         .items_center()
         .radius(6.0)
-        .border(1.0, p.border)
+        .fill(p.input_bg)
+        .border(1.0, p.control)
+        .focus_ring_for(format!("{key}-field"), 2.0, 1.0, p.accent_text)
         .child(input)
 }
 
@@ -166,7 +168,7 @@ fn remove_button(
         .px(12.0)
         .items_center()
         .radius(6.0)
-        .border(1.0, p.border)
+        .border(1.0, p.control)
         .hover(p.selected)
         .on_press(on_press)
         .child(text("Remove").font(UI).color(p.danger).a11y_hidden())

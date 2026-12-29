@@ -217,7 +217,11 @@ window_painted() {
     pn=$(pixel $((x + w + 16)) $((y + h / 2)))
     sb=${sb^^}
     pn=${pn^^}
-    [[ ($sb == 131720* && $pn == 191D25*) || ($sb == F5F7FB* && $pn == FFFFFF*) ]]
+    case ${1:-Cobalt} in
+        Cobalt)   [[ ($sb == 131720* && $pn == 191D25*) || ($sb == F5F7FB* && $pn == FFFFFF*) ]] ;;
+        Graphite) [[ ($sb == 0D0E11* && $pn == 151619*) || ($sb == E9EBEF* && $pn == FAFAFB*) ]] ;;
+        Ember)    [[ ($sb == 080809* && $pn == 111113*) || ($sb == F2EDE9* && $pn == FFFCF9*) ]] ;;
+    esac
 }
 # The page tab is selected when it is checked in the tree and drawn with a fill of its own.
 page_selected() { # page_selected PAGE
@@ -516,8 +520,10 @@ for theme in Graphite Ember Cobalt; do
     click_node 'radio button' "$theme"
     wait_until "$theme saved" config_has "^theme = \"${theme,,}\"$"
     wait_until "$theme selected after reload" theme_selected "$theme"
+    wait_until "$theme sidebar and content" window_painted "$theme"
+    shot_window "theme-${theme,,}"
 done
-pass 'Theme saves and reloads each orb and pop-up finish'
+pass 'Each saved theme repaints the open Settings window'
 
 click_node 'page tab' Labs
 wait_until 'Instant Fix off by default' switch_is_off 'Instant spelling-only Fix'

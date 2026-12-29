@@ -247,10 +247,10 @@ const SECTIONS: [Section; Page::ALL.len()] = [
     Section {
         id: "theme",
         title: "Theme",
-        description: "Choose how the orb and writing pop-ups look.",
+        description: "Choose a finish for Settings and writing pop-ups.",
         entries: &[entry(
             "surface-theme",
-            "Orb and pop-ups",
+            "Settings, orb and pop-ups",
             "Preview Cobalt, Graphite or Ember.",
             "appearance style color colour finish lens glass matte popup",
             super::theme::view,
@@ -426,14 +426,14 @@ pub(super) fn choice(
     let dot = el()
         .size(14.0, 14.0)
         .radius(7.0)
-        .border(1.0, if on { p.accent } else { p.faint })
+        .border(1.0, if on { p.accent_text } else { p.faint })
         .a11y_hidden();
     let dot = if on {
         dot.child(
             el().size(8.0, 8.0)
                 .absolute(3.0, 3.0)
                 .radius(4.0)
-                .fill(p.accent)
+                .fill(p.accent_text)
                 .a11y_hidden(),
         )
     } else {
@@ -451,10 +451,10 @@ pub(super) fn choice(
         .gap(10.0)
         .items_center()
         .radius(8.0)
-        .border(1.0, if on { p.accent } else { p.border })
+        .border(1.0, if on { p.accent_text } else { p.control })
         .focus_ring(2.0, 1.0, p.accent_text)
         .fill(if on { p.selected } else { Color::TRANSPARENT })
-        .hover(p.selected)
+        .hover(p.hover(on))
         .on_press_tx(press)
         .child(dot)
         .child(
@@ -612,7 +612,15 @@ fn pause(title: &'static str, model: &Model, p: Palette) -> Option<El> {
                 } else {
                     Color::TRANSPARENT
                 })
-                .hover(p.selected)
+                .border(
+                    1.0,
+                    if selected {
+                        p.accent_text
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                )
+                .hover(p.hover(selected))
                 .on_press(move |model: &mut Model| {
                     model.change(SettingsChange::Pause(pause));
                 })

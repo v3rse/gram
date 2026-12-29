@@ -58,7 +58,7 @@ const DOUBLE_PRESS_INTERVAL: Duration = Duration::from_millis(500);
 /// How long a notice or error capsule stays before it fades. The spec asks for 4 to 6 seconds.
 const NOTICE_DURATION: Duration = Duration::from_secs(5);
 
-/// The finish of the status orb and writing pop-ups.
+/// The finish of Settings, onboarding, the status orb and writing pop-ups.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SurfaceTheme {
     #[default]
