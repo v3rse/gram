@@ -90,7 +90,7 @@ Chromium can update the value and selection in either order. A prefix is the beg
 If the ending changes or the caret moves elsewhere, stop.
 
 If the old selection persists without progress, retry only `AXSelectedTextRange`.
-Allow at most two retries after waits of 50 ms and 100 ms within 500 ms.
+The 500 ms limit allows at most two retries. The first wait lasts 50 ms and the second lasts 100 ms.
 A caret at a new edge shows progress. Never resend a navigation or text key.
 Run `chrome_retries_the_ignored_seventh_selection_and_undo_restores_all_nine`.
 
@@ -123,8 +123,8 @@ flowchart TD
     C --> D{"Exact range and selected text?"}
     D -->|No| X["Stop without a forward retry"]
     D -->|Yes| E["Type once and read back each key"]
-    E --> F["Compare the measured gap when the right side is visible"]
-    F -->|Gap lost| G["Stop even if text and caret match"]
+    E --> F["When the right side is visible, compare the gap"]
+    F -->|Gap lost| G["Even if text and caret match, stop"]
     F -->|Gap intact| H["Continue with the actual bytes"]
 ```
 
@@ -194,7 +194,7 @@ Movement across inline elements can reveal hidden punctuation and invalidate off
 Use a zero-length selection to place the caret. `SetCaretOffset` can move focus to a link.
 
 A handle identifies a control. A new paragraph can invalidate child handles.
-For a fresh Fix, refresh handles only while the original editor still owns focus.
+If the original editor still owns focus, gram can refresh the handles for a fresh Fix. Otherwise, gram stops.
 [Refresh tests](../../crates/gram-linux/src/atspi/refresh_tests.rs) make sure that gram never reads the new editor.
 Even after AT-SPI shows the selection, keep [the fcitx5 revision guard](../../crates/gram-linux/src/chromium.rs).
 
@@ -213,13 +213,13 @@ sequenceDiagram
     end
     R->>F: GuardedCommit with range and minimum revision
     F-->>R: Delivery result
-    R->>A: Read back text and caret after delivery
+    R->>A: After delivery, read back text and caret
 ```
 
 ### The card covers a Qt field or swallows a click
 
 Qt 5 Designer reported a dock 99 px high for a 22 px input.
-[The measurements](../linux-writes.md#surface-placement-in-qt-on-wayland) explain the coordinate correction. Keep the [corrected field clear](../../crates/gram-linux/src/geometry.rs) even when the caret supplies a better horizontal position.
+[The measurements](../linux-writes.md#surface-placement-in-qt-on-wayland) explain the coordinate correction. Even when the caret supplies a better horizontal position, keep the [corrected field clear](../../crates/gram-linux/src/geometry.rs).
 
 The Wayland layer-shell path in Rune supplies no background blur. [Draw Cobalt](../../crates/gram-shell/src/lib.rs) on both platforms.
 Limit the transparent shadow to the work area on three sides.

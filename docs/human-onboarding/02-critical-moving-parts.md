@@ -53,7 +53,7 @@ A snapshot records field text and positions. A `FieldId` identifies one field.
 ```mermaid
 flowchart TD
     A["focused_app()"] --> B{"Known app outside Blocklist?"}
-    B -->|No| X["Stop before read()"]
+    B -->|No| X["Stop without calling read()"]
     B -->|Yes| C["focus_for_app() or focus_for_repeat()"]
     C --> D["Mac secure input and platform password ancestry"]
     D --> E{"Allowed app and safe field on return?"}
@@ -64,7 +64,7 @@ flowchart TD
 ```
 
 1. Identify the app without a field request.
-2. If the Blocklist includes the app, stop before any field request, even for notice placement.
+2. If the Blocklist includes the app, send no field requests. This includes requests to place notices.
 3. On Mac, test `IsSecureEventInputEnabled()` through the [system code](../../crates/gram-macos/src/sys.rs).
 4. On Mac, inspect roles, subroles and parents in the [adapter](../../crates/gram-macos/src/adapter.rs).
 5. On Linux, look for a password parent through [AT-SPI](../../crates/gram-linux/src/atspi.rs).
@@ -164,7 +164,7 @@ flowchart TD
     C -->|Success| E{"More steps?"}
     D --> E
     E -->|Yes| B
-    E -->|No| F["Offer Undo if any edits took effect"]
+    E -->|No| F["If edits took effect, offer Undo"]
 ```
 
 Each acceptance writes one step. Core shifts later ranges and records accepted changes.
@@ -213,7 +213,7 @@ Live spelling offers a change for one word in practice. Linux can show a separat
 ```mermaid
 flowchart LR
     A["Field event"] --> B["Restart pause"]
-    B --> C["Read if safe"]
+    B --> C["If safe, read the field"]
     C --> D["Count Corrections"]
     E["Word ends in practice"] --> F["Local offer"] --> G["Accept or keep"]
     H["Word ends in Linux app"] --> I["Local hint by caret"] --> J["Hint disappears"]

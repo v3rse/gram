@@ -66,15 +66,15 @@ flowchart TD
     E --> F{"Nonempty range at a break or uncertain boundary?"}
     F -->|Yes| G["Place caret at end and extend backward"]
     F -->|No| H["Request the mapped range"]
-    G --> I["Require the expected selection before keys"]
+    G --> I["Before typing, require the expected selection"]
     H --> I
-    I --> J["Read back after each key"]
+    I --> J["After each key, read back the result"]
 ```
 
 | Area | What to preserve |
 | --- | --- |
 | Identity | [`adapter.rs`](../../crates/gram-macos/src/adapter.rs) classifies the field and its parents. [`editor_access.rs`](../../crates/gram-macos/src/editor_access.rs) records temporary access changes on the original app element. |
-| Position | [`offsets.rs`](../../crates/gram-macos/src/offsets.rs) converts UTF-8 bytes to UTF-16 `CFRange` units. [`WebOffsets`](../../crates/gram-macos/src/offsets.rs) maps breaks that the selection omits. Rebuild the map after changes. |
+| Position | [`offsets.rs`](../../crates/gram-macos/src/offsets.rs) converts UTF-8 bytes to UTF-16 `CFRange` units. [`WebOffsets`](../../crates/gram-macos/src/offsets.rs) maps breaks that the selection omits. After each edit, rebuild the map. |
 | Native write | [`write.rs`](../../crates/gram-macos/src/write.rs) prefers `AXSelectedTextRange` and `AXSelectedText`. A whole-value write requires a safe field, no previous edits and no embedded objects. |
 | Web write | Editable fields under a same-process `AXWebArea` use guarded keys. Read `check_web_state` and `extend_backwards`. Retry only an ignored range assignment. Record the quote that the editor inserted. |
 | Keys | A `CGEventTap` filters editor keys. [`keytap.rs`](../../crates/gram-macos/src/keytap.rs) sets the rules. [`native.rs`](../../crates/gram-macos/src/keytap/native.rs) manages the tap. A separate worker tests focus. Rune registers global [shortcuts](../../crates/gram-shell/src/mac_shortcuts.rs). |
@@ -114,7 +114,7 @@ flowchart TD
     B --> E["Chromium blocks and selection"]
     E --> F["D-Bus BeginWrite binds the context"]
     F --> G["WriteRevision before each edit"]
-    G --> H["Move the AT-SPI2 selection if necessary"]
+    G --> H["If the range differs, move the AT-SPI2 selection"]
     H --> I["GuardedCommit requires matching context, revision and range"]
     I --> J["Read back text and caret"]
     J -->|More edits| G
@@ -129,7 +129,7 @@ A whole-field write loses rich formatting and native Undo history.
 [Chromium blocks](../../crates/gram-linux/src/atspi/chromium_field.rs) turn child placeholders into a limited passage.
 Map the [selection](../../crates/gram-linux/src/atspi/chromium_field/selection.rs) to its block. [`chromium.rs`](../../crates/gram-linux/src/chromium.rs) limits reads to 4,000 bytes and plans one commit per edit.
 Compare [the Rust proxy](../../crates/gram-linux/src/addon.rs) with the [C++ methods](../../addon/gram.cpp).
-After the selection moves, require a newer revision before `GuardedCommit`.
+If the selection moves, `GuardedCommit` requires a newer revision.
 For key capture, `ArmIn` names a context, keys and a deadline.
 
 [`OmarchySetup`](../../crates/gram-linux/src/setup.rs) manages setup and reset. Rollback restores the exact previous files.
