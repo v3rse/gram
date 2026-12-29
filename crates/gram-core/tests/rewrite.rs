@@ -1001,3 +1001,74 @@ fn tone_clicks_use_the_original_selection_and_only_the_current_drawn_frame() {
         );
     }
 }
+
+#[test]
+fn rewrite_uses_the_writers_quotes_in_the_final_preview_and_write() {
+    for (original, answer, expected) in [
+        (
+            "It’s “fine”.",
+            "It's \"fine\". I've agreed.",
+            "It’s “fine”. I’ve agreed.",
+        ),
+        ("We’re 'ready'.", "I've said 'yes'.", "I’ve said 'yes'."),
+        ("We’re ready.", "I've finished.", "I’ve finished."),
+        ("‘Yes’ and “OK”", "'Sure' and \"no\"", "‘Sure’ and “no”"),
+        ("I have plans.", "I've made plans.", "I've made plans."),
+        (
+            "It’s Bob's.",
+            "It's Bob's. I've left.",
+            "It’s Bob's. I've left.",
+        ),
+    ] {
+        let adapter = FakePlatformAdapter::new(placed(original));
+        run_with(
+            &adapter,
+            &FakeClock::default(),
+            FakeRewrite(move |_, _| {
+                stream::iter([Ok(answer[..1].into()), Ok(answer[1..].into())]).boxed()
+            }),
+            |step, surfaces| {
+                step(Some(Command::Trigger(Trigger::Rewrite)));
+                let frame = rewrite_frame(surfaces);
+                assert!(
+                    matches!(surfaces.lock().unwrap().last(), Some(SurfaceState::Rewrite {card, streaming: false, ..}) if card.text == expected)
+                );
+                step(Some(Command::SurfaceDrawn(frame)));
+                assert!(adapter.press_key(CaughtKey::Enter));
+                step(None);
+                assert_eq!(adapter.field_text().as_deref(), Some(expected));
+            },
+        );
+    }
+}
+
+#[test]
+fn an_incomplete_rewrite_leaves_undo_to_the_editor() {
+    for unconfirmed in [false, true] {
+        let adapter = FakePlatformAdapter::new(placed("Original"));
+        if unconfirmed {
+            adapter.fail_next_replace_after(0, gram_core::platform::PlatformError::Changed);
+        } else {
+            adapter.limit_next_replace(0);
+        }
+        run_with(
+            &adapter,
+            &FakeClock::default(),
+            FakeRewrite(|_, _| stream::iter([Ok("Preview".into())]).boxed()),
+            |step, surfaces| {
+                step(Some(Command::Trigger(Trigger::Rewrite)));
+                step(Some(Command::SurfaceDrawn(rewrite_frame(surfaces))));
+                assert!(adapter.press_key(CaughtKey::Enter));
+                step(None);
+                assert!(matches!(
+                    surfaces.lock().unwrap().last(),
+                    Some(SurfaceState::Notice {
+                        notice: gram_core::Notice::RewriteStopped,
+                        ..
+                    })
+                ));
+                assert!(!adapter.press_key(CaughtKey::Undo));
+            },
+        );
+    }
+}

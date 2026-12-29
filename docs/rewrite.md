@@ -108,6 +108,11 @@ The Rewrite shortcut also cycles through the Tones. Each new request uses the
 original text. Click Next page to continue, Accept on the last page, or Dismiss
 to close the card. Only the tabs and buttons take clicks. The editor keeps focus.
 
+The completed preview keeps the quote style of your passage. For example,
+if you wrote `we’re`, a new `I've` becomes `I’ve`. When the passage mixes
+styles, gram restores the marks it can match. The text you accept uses
+the same style as the completed preview.
+
 When the card shows key hints, press Tab to cycle the Tone or Shift+Enter
 to turn the page. Press Enter to accept the completed preview on its last page.
 Press Esc to dismiss the card. On macOS, use Return for Enter.
@@ -117,7 +122,11 @@ gram checks that the original field, text and selection still match before it
 applies the Rewrite. For four seconds after a replacement, Ctrl+Z on Linux or
 Cmd+Z on macOS restores the original if the capsule shows the undo key.
 On macOS, Rewrite can join or split paragraphs in [multiline web editors](macos-writes.md#web-editor-selections).
-If the editor changes a break or refuses the write, gram stops. Check the draft before sending it.
+If the editor changes a straight quote to a smart quote as gram types,
+gram uses the editor’s text for the remaining keys and Undo.
+If the write stops partway through, gram shows “Rewrite stopped. Use the
+editor’s Undo.” Check the draft before sending it. Only a complete Rewrite
+gets one Undo from gram.
 On Linux, accept a Rewrite one paragraph at a time in Chromium editors with separate paragraph blocks.
 gram refuses a replacement that would overwrite a block break or insert a newline there.
 

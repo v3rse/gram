@@ -278,22 +278,21 @@ impl ReviewSession {
         if let Some(error) = outcome.error {
             return Err(error);
         }
-        if outcome.applied != 1 {
+        if !outcome.is_complete(1) {
             return Err(PlatformError::Changed);
         }
+        let written = &outcome.confirmed(&edits)?[0].replacement;
         let before = self.current.text[start..end].to_owned();
-        self.current
-            .text
-            .replace_range(start..end, &step.replacement);
+        self.current.text.replace_range(start..end, written);
         self.current.selection = None;
-        self.shift += step.replacement.len() as isize - (end - start) as isize;
+        self.shift += written.len() as isize - (end - start) as isize;
         let covered = self.covered.take().map_or(step.range.clone(), |covered| {
             covered.start.min(step.range.start)..covered.end.max(step.range.end)
         });
         self.covered = Some(covered);
         self.accepted.push(AppliedCorrection {
             before,
-            after: step.replacement.clone(),
+            after: written.clone(),
         });
         self.marks[self.position] = ReviewMark::Accepted;
         self.position += 1;

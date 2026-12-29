@@ -14,6 +14,48 @@ fn fold_quote(ch: char) -> char {
     }
 }
 
+/// Keep aligned marks even in mixed text. For new marks, infer each
+/// style separately and only when the passage uses it consistently.
+pub(crate) fn rewrite_quotes(original: &str, answer: String) -> String {
+    if !original.contains(['‘', '’', '“', '”']) || !answer.contains(['\'', '"']) {
+        return answer;
+    }
+    let tokens = super::tokenize(original);
+    let answer = keep_quotes(original, &tokens, answer);
+    let singles = original.contains(['‘', '’']) && !original.contains('\'');
+    let doubles = original.contains(['“', '”']) && !original.contains('"');
+    // Straight quotation marks around a word do not override the
+    // writer’s choice of apostrophe inside a contraction.
+    let in_word = |mark| {
+        tokens
+            .iter()
+            .any(|token| token.is_word && token.text.contains(mark))
+    };
+    let contractions = in_word('’') && !in_word('\'');
+    let mut opening = true;
+    answer
+        .char_indices()
+        .map(|(i, ch)| {
+            let mark = match (ch, opening) {
+                ('\'', true) if singles => '‘',
+                ('\'', false) if singles => '’',
+                ('\'', _)
+                    if contractions
+                        && answer[..i].ends_with(char::is_alphanumeric)
+                        && answer[i + 1..].starts_with(char::is_alphanumeric) =>
+                {
+                    '’'
+                }
+                ('"', true) if doubles => '“',
+                ('"', false) if doubles => '”',
+                _ => ch,
+            };
+            opening = mark.is_whitespace() || matches!(mark, '(' | '[' | '{' | '“' | '‘' | '—');
+            mark
+        })
+        .collect()
+}
+
 /// Match tokens without regard to quote style. Only changed spans need
 /// character alignment, so unrelated typos cannot use up its budget.
 pub(super) fn keep_quotes(original: &str, tokens: &[Token<'_>], answer: String) -> String {

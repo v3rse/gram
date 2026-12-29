@@ -189,7 +189,7 @@ pub enum ReplaceGuard {
 /// there: it sent none, the app refused, or gram took the edit back and saw that. In
 /// every other case `error` records the failure, so single-edit callers cannot mistake
 /// a partial or unconfirmed batch for a clean success.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReplaceOutcome {
     /// The edits gram saw in the field, counted from the first.
     pub applied: usize,
@@ -197,6 +197,9 @@ pub struct ReplaceOutcome {
     /// The edit after those may or may not be in the field: it was sent, or may have
     /// been, and gram did not see the result.
     pub unconfirmed: bool,
+    /// When the editor normalized quotes, the confirmed prefix with the
+    /// actual replacement strings, in the original request coordinates.
+    pub normalized: Option<Vec<Correction>>,
 }
 
 impl ReplaceOutcome {
@@ -205,6 +208,7 @@ impl ReplaceOutcome {
             applied,
             error: None,
             unconfirmed: false,
+            normalized: None,
         }
     }
 
@@ -214,11 +218,31 @@ impl ReplaceOutcome {
             applied,
             error: Some(error),
             unconfirmed: true,
+            normalized: None,
         }
     }
 
-    pub fn is_complete(self, expected: usize) -> bool {
-        self.error.is_none() && self.applied == expected
+    /// Use the same confirmed text for later edits, the change list and Undo.
+    pub(crate) fn confirmed<'a>(
+        &'a self,
+        edits: &'a [Correction],
+    ) -> PlatformResult<&'a [Correction]> {
+        let prefix = edits
+            .get(..self.applied)
+            .ok_or(PlatformError::InvalidRange)?;
+        let Some(actual) = &self.normalized else {
+            return Ok(prefix);
+        };
+        if actual.len() != prefix.len()
+            || actual.iter().zip(prefix).any(|(a, b)| a.range != b.range)
+        {
+            return Err(PlatformError::InvalidRange);
+        }
+        Ok(actual)
+    }
+
+    pub fn is_complete(&self, expected: usize) -> bool {
+        !self.unconfirmed && self.error.is_none() && self.applied == expected
     }
 }
 

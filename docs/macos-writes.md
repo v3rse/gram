@@ -80,6 +80,8 @@ A Rewrite counts as one edit. Only a complete, confirmed passage can
 arm gram's Cmd+Z. Undo uses the same rules to restore the original
 paragraphs. A refused key or an unexpected change stops the write. Some
 text can already have changed. Gram sends no retry or automatic rollback.
+If the write stops after a key, gram leaves Undo to the editor and shows
+“Rewrite stopped. Use the editor’s Undo.”
 See [ADR 0013](adr/0013-macos-web-paragraphs.md).
 
 ### Text keys and confirmation
@@ -92,6 +94,20 @@ To change `i’ve` to `I’ve`, Gram selects only the first letter. To change `w
 `working`, Gram selects the word and sends `working` in one key-down
 and key-up pair. Each pair carries up to 20 UTF-16 units. Gram never
 splits a surrogate pair between keys.
+
+Some web editors replace straight quotes with smart quotes as they type.
+For a write guarded by the original snapshot, Gram accepts a straight single
+quote in place of `‘` or `’`, or a straight double quote in place of `“` or
+`”`, in either direction. Only the current key can differ. The prefix,
+suffix, number of characters, UTF-16 length and mapped caret must match.
+Gram checks a key with quotes again after 25 ms if the first match comes
+sooner. The editor can apply smart punctuation one frame later.
+
+Gram uses the confirmed `AXValue` for the next key. The replacement can
+now take a different number of UTF-8 bytes. Gram adjusts the following
+ranges and returns the actual replacements in `ReplaceOutcome.normalized`
+so Core builds Undo against the text the editor kept. A later change to
+any quote fails the usual exact comparison. Undo itself stays exact.
 
 Web editors can update `AXValue` and `AXSelectedTextRange` in either order.
 After moving the selection or posting a key, Gram can start another poll
@@ -143,7 +159,8 @@ Every write path runs the same fail-closed checks:
    A mismatch or failed read stops the edit without a whole-field retry.
 5. **Post-write confirmation:** After each write, gram re-verifies focus and secure-input
    state before reading `AXValue` back (so a sudden switch to a password field never reads
-   from it), then checks that `AXValue` equals the expected post-edit text.
+   from it), then compares `AXValue` with the expected post-edit text. Only the
+   [current web key](#text-keys-and-confirmation) allows quote substitutions.
 6. **UTF-16 offsets & line breaks:** All `CFRange` offsets are converted through
    `crates/gram-macos/src/offsets.rs`, rejecting negative values, overflows, out-of-bounds
    offsets, and split UTF-16 surrogate pairs. Native multiline fields allow line breaks.
@@ -182,7 +199,8 @@ read-back shows a mismatch, gram stops and reports an unconfirmed result.
   fallback, UTF-16 emoji/combining/CRLF math, caret/selection restoration, partial apply,
   changed-text refusal, Undo, Review, `U+FFFC`, and secure-field refusal).
   The web editor cases cover paragraph offsets, mismatched selections,
-  mixed case, smart quotes, changes to paragraph offsets during Fix,
+  mixed case, delayed smart quotes, six-key Rewrite and exact Undo,
+  refusal of quote changes outside the current key, changes to paragraph offsets during Fix,
   temporary and permanent signature break loss, deletions, matching and changed
   paragraphs, refused breaks, single-use Rewrite Undo, Firefox Undo,
   exact Undo in an unlisted Electron app, staggered text and selection updates,

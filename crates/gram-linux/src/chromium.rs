@@ -388,6 +388,7 @@ pub(crate) async fn replace(
         applied,
         error,
         unconfirmed: in_doubt,
+        normalized: None,
     })
 }
 
@@ -1506,6 +1507,7 @@ mod tests {
                 applied: 1,
                 error: Some(PlatformError::Changed),
                 unconfirmed: false,
+                normalized: None,
             }),
         );
         assert_eq!(fake.text(), "the dog and recieve it");
@@ -2036,6 +2038,7 @@ mod tests {
                 applied: 1,
                 error: Some(PlatformError::Changed),
                 unconfirmed: true,
+                normalized: None,
             })
         );
     }
