@@ -667,8 +667,8 @@ fn rewrite_where(title: &'static str, model: &Model, p: Palette) -> Option<El> {
             } else {
                 "Change in Advanced"
             },
-            |model, _| {
-                model.go_to(Page::Advanced);
+            |model, tx| {
+                model.go_to(Page::Advanced, tx);
             },
         ),
     );

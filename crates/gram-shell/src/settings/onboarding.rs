@@ -47,11 +47,6 @@ pub(super) fn orb_box(finish: crate::Finish, size: f32, kind: OrbKind, reduced_m
     ))
 }
 
-#[cfg(test)]
-pub(super) fn test_popup_bg(high_contrast: bool) -> Color {
-    popup_fill(high_contrast)
-}
-
 fn popup_fill(high_contrast: bool) -> Color {
     if high_contrast {
         crate::rgb(17, 21, 29, 1.0)

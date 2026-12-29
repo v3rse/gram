@@ -748,14 +748,14 @@ mod tests {
         rt.update(|model, tx| model.window_focus(true, tx));
 
         // So does the guided setup, whose own practice field uses the desktop path.
-        rt.update(|model, _| {
+        rt.update(|model, tx| {
             model.onboarding = gram_core::OnboardingFlow::new(true, false);
-            model.go_to(Page::Help);
+            model.go_to(Page::Help, tx);
         });
         rt.update(|model, tx| assert_eq!(model.shortcut_fix_writing_practice(tx), None));
-        rt.update(|model, _| {
+        rt.update(|model, tx| {
             model.onboarding = gram_core::OnboardingFlow::new(false, true);
-            model.go_to(Page::Writing);
+            model.go_to(Page::Writing, tx);
         });
 
         // And so does an active search, which keeps its own privacy rules.
