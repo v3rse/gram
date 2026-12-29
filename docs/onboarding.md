@@ -8,6 +8,10 @@ This guide gets humans and coding agents from a fresh clone of `gram` to green t
 
 For every task, read [`AGENTS.md`](../AGENTS.md) for branch, review, public hygiene and required documentation rules. Use [`GLOSSARY.md`](../GLOSSARY.md) for domain terms. Isolate Linux tests from the desktop D-Bus and runtime directory; use the [test commands](#fast-local-checks-matches-ci-checks-job). Follow the [desktop safety rules](#5-live--headless-desktop-checks): use private sessions for scripted desktop checks, never target other windows, and stop on credential prompts. Agents leave live release acceptance to people.
 
+[Human contributor handbook](human-onboarding/README.md) · [Field guide](human-onboarding/04-where-the-bodies-are-buried.md)
+
+Agents, skip the handbook at startup and open only the relevant section when you need a playbook or a trap lookup.
+
 Then follow the links that fit your task:
 
 | Task | Read |

@@ -10,6 +10,12 @@ How the engineering skills should consume this repo's domain documentation when 
 
 If any of these files don't exist, **proceed silently**. Don't flag their absence; don't suggest creating them upfront. The `/domain-modeling` skill (reached via `/grill-with-docs` and `/improve-codebase-architecture`) creates them lazily when terms or decisions actually get resolved.
 
+## Optional reference
+
+[Human contributor handbook](../human-onboarding/README.md) · [Field guide](../human-onboarding/04-where-the-bodies-are-buried.md)
+
+Agents, skip the handbook at startup and open only the relevant section when you need a playbook or a trap lookup.
+
 ## File structure
 
 Single-context repo (most repos):

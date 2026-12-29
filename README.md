@@ -6,6 +6,10 @@ Local AI is the default for Fix, Review, Quiet hints and Rewrite. In setup, choo
 
 > **Status:** Linux / Wayland MVP (`v0.1.0`, targeting Omarchy / Hyprland). The Linux tester release is tracked in the [MVP milestone](https://github.com/v3rse/gram/milestone/1), macOS support in the [macOS milestone](https://github.com/v3rse/gram/milestone/3), and broader Wayland desktop support in the [v1.0 milestone](https://github.com/v3rse/gram/milestone/2).
 
+[Human contributor handbook](docs/human-onboarding/README.md) · [Field guide](docs/human-onboarding/04-where-the-bodies-are-buried.md)
+
+Agents, skip the handbook at startup and open only the relevant section when you need a playbook or a trap lookup.
+
 ## What it does
 
 - **Correction** — Fixes spelling, grammar, punctuation, and clarity in the focused text field. Local AI uses Qwen3.5-0.8B by default. In development builds, **Bring your own AI** uses your Rewrite **Provider**. The local LLM checks one sentence at a time, gets [spelling clues for some sentences with several errors](docs/rewrite.md#the-local-llm-checks-one-sentence-at-a-time) and reuses unchanged results in memory. [The first fix arrives sooner on long passages, but the full check can take longer.](docs/correction-benchmark.md)
