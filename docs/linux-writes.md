@@ -4,11 +4,29 @@ gram changes a field through AT-SPI, the accessibility interface. AT-SPI has no
 "replace this range" call and no atomic "check, then write". The code is in
 `crates/gram-linux/src/write.rs`.
 
+## Focus and placement
+
+Check the active Hyprland window before its AT-SPI field. A closed window can lose its accessibility objects before Core receives an event. The watch clears focus on deactivation only for the matching bus sender. A verified non-password `focus()` lookup repairs stale watch state.
+
+If the field reaches one third of the window height, the adapter requests a caret location with a 300 ms deadline. Anchor to a visible caret when the visible field exceeds half the window height after clipping to the work area. Otherwise use field placement. See [web coordinates](chromium-electron.md#caret-placement-in-tall-editors) and [Qt exceptions](#surface-placement-in-qt-on-wayland).
+
+## Accessibility bus
+
+Setup reads `org.a11y.Status.IsEnabled` immediately, after 100 ms and after another 250 ms. It reads the saved `org.gnome.desktop.interface toolkit-accessibility` switch with `gsettings`.
+
+| Result | Condition | Setup action |
+| --- | --- | --- |
+| On | A true reply, or a false reply with the saved switch on | No change |
+| Off | A false reply, no true reply and the saved switch off or unreadable | Offer Turn on the accessibility bus. Only here can Fix offer to set `IsEnabled`. |
+| Unknown | No reply | Show “Cannot tell whether the accessibility bus is on” with the error. Make no change. |
+
+Before at-spi2-core 2.61, `IsEnabled` read the saved switch. Since 2.61, `at-spi-bus-launcher` starts with it off and keeps it on only while listeners exist. Turning it on saves the switch. Losing the last listener leaves that saved value intact. AccessKit can hide its tree then, so `scripts/check-settings.sh` enables the bus before each lookup.
+
 ## Settings shortcut test
 
 In **Help & Troubleshooting → Try it**, the practice box uses the same guarded desktop read, write and Undo as an editor. Core runs offline spelling even when the user skipped the model download. Review, Rewrite and Quiet hints leave the sample alone. AccessKit can withdraw the Settings tree when the last AT-SPI listener leaves.
 
-After the Blocklist check, gram recognizes its own process and checks the saved accessibility setting. With that setting on and no existing watch, gram requests active state and waits up to one second for its window. It checks the active window again before looking for the focused field. Only the editable, non-password field with the setup practice ID qualifies.
+After the Blocklist check, gram recognizes its own process and checks the saved accessibility setting. With that setting on and no existing watch, gram requests active state and waits up to one second for its window. It checks the active window again before looking for the focused field. `PlatformAdapter::is_setup_practice` accepts only the editable, non-password field with the setup practice ID. Repeat Fix guards still apply. Rune shows the result inside the setup card, separate from the other checks.
 
 The temporary registration collects no signals. For a matching field, it keeps the tree available until the regular watch starts or one more second passes. All other Settings fields remain outside the desktop Fix path.
 
@@ -20,7 +38,13 @@ Other apps can see the registration on the shared accessibility bus. If the save
 
 The switch leaves Fix, Review, Rewrite and their Undo actions available. These can still write through the methods below. In some editors, typing during a manual edit can replace selected text or land at the wrong position. See [#302](https://github.com/v3rse/gram/issues/302). Wait for the edit to finish before typing.
 
+Core shares the Always-on watch. Only a text event schedules `SpellingHint` after 65 ms. `PlatformAdapter::spelling_context` supplies the surrounding text and a verified byte offset. One worker runs `spell_practice_text` outside the configured Corrector. It skips new requests while busy. Only a matching finished word can reach the click-through capsule. Diagnostics omit both words.
+
+Core compares the field, text, caret and measured placement before display and every 100 ms while visible. A selection or failed read invalidates the result. Pending work expires after 1.2 seconds. The capsule expires after three seconds. Field events, settings changes and manual triggers cancel both. The Quiet hints timer takes priority.
+
 ## Write methods
+
+These calls cover native edits. [Chromium paragraphs](#chromium-paragraphs) use the input method instead.
 
 | Change | Fields | Call |
 | --- | --- | --- |
@@ -77,7 +101,7 @@ caret after applying a correction still allows one Undo.
 
 GTK, Qt, Gecko and Rune can receive several Corrections in one write.
 To restore the caret and each end of a selection, gram uses the individual
-edits. In unchanged text, only earlier edits shift the position. A caret at
+edits in UTF-8 byte ranges before converting back to toolkit offsets. In unchanged text, only earlier edits shift the position. A caret at
 the start of an edit stays before it. A caret inside the edit or at its end
 moves to the end of the replacement. Undo uses the current position, so it
 respects a move you made after Fix. Restoration depends on the editor
@@ -190,7 +214,7 @@ Basic Multilingual Plane, such as an emoji. `chromium_field::selection` corrects
 them from a fresh read of the text before the reported selection end. That
 read grows with the selection offset and can exceed the 4000-byte correction
 window. The write guard skips it while the add-on waits for new surrounding
-text and while a sent edit still has a selection. Once the edit settles, gram
+text and while a sent edit still has a selection. After sending an edit, gram waits for the selection to clear before confirming the new text. Once the edit settles, gram
 discards the range it requested for that edit. See the limits in
 [chromium-electron.md](chromium-electron.md#limits).
 
@@ -203,6 +227,8 @@ fixture checks that a stale caret refuses the write, a fresh snapshot applies
 the correction, and a text-only Undo restores the original after another move.
 
 ### Privacy rule for reads
+
+Core checks the Blocklist after `focused_app()` and before any field lookup. For an approved app, `focus_for_app()` checks identity. `find_field` and `find_field_via_collection` use `GetState`. `window_ancestry` reads `GetRole` and `Accessible.Parent` up to the window. A password ancestor stops `field_nodes` before descent. Only after proving editability and safety can `field_nodes`, `chromium_blocks` and `descend_active_block` read `character_count`, `caret_offset`, text or selection.
 
 `scripts/check-privacy.sh` and `scripts/check-always-on.sh` check that gram reads no
 text from a password field or a Blocklisted app. They share one rule, in

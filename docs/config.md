@@ -1,7 +1,9 @@
 # config.toml
 
-In the v0.2.0 tester, `[corrections] engine = "provider"` runs as `local_llm`.
-Local AI (`local_llm`) is the default. Older profiles with `engine = "fast"` also load as `local_llm`. The tester ignores `[rewrite]` keys `provider`, `endpoint` and `model`, even for servers on localhost. It uses `local_model` and `idle_minutes`.
+Use [Settings](#the-settings-window) to change a preference, or edit the file directly. See [Shortcuts](#shortcuts-hotkeys), [Labs](#labs) and the [diagnostic log](#diagnostic-log).
+
+In the tester, `[corrections] engine = "provider"` runs as `local_llm`.
+Local AI (`local_llm`) is the default. Older profiles with `[corrections] engine = "fast"` also load as `local_llm`. The tester ignores `[rewrite]` keys `provider`, `endpoint` and `model`, even for servers on localhost. It uses `local_model` and `idle_minutes`.
 Startup and reload leave the file alone.
 Settings edits change only the requested preference. For example, changing Sounds preserves the saved engine, model and endpoint.
 The provider controls and key settings below apply only to development builds with `--no-default-features`.
@@ -13,8 +15,6 @@ Explicit reset still removes settings when requested. The tester leaves the old 
 | --- | --- | --- |
 | File | `$XDG_CONFIG_HOME/gram/config.toml` if `XDG_CONFIG_HOME` is an absolute path, else `~/.config/gram/config.toml` | `~/.config/gram/config.toml`. `XDG_CONFIG_HOME` is ignored |
 | File events | inotify, after a finished write or rename | FSEvents, after the folder is quiet for 100 ms (1 s at most) |
-
-The macOS daemon uses the same live config loading and FSEvents folder watcher.
 
 For every user-visible default, timer, timeout, and whether each setting tunes live here or needs a rebuild, see [defaults-inventory.md](defaults-inventory.md).
 
@@ -44,7 +44,7 @@ dictionary = ["gram", "hyprland"]
 ```
 
 ```toml
-[general]            # Settings → General; update_check is in Help & Troubleshooting. A missing launch_at_login means on.
+[general]            # Settings → General; update_check is in Help & Troubleshooting. Launch at login defaults to on for Linux and off for macOS.
 launch_at_login = true
 sounds = true
 update_check = true   # daily check; a new version installs only when you click Install
@@ -117,7 +117,6 @@ gram does this when it starts and when you turn the switch on. It skips missing 
 The usual [idle timeout](#correction-and-rewrite-settings) still applies. Turning the switch off leaves the current model in memory until it goes idle.
 
 Turn on **Speculative decoding** or set `speculative_decoding = true` to try `ngram-simple` on the [local server](rewrite.md#local-provider).
-When you change this setting, gram lets active requests finish. The next local request starts the server with the new setting.
 Neither switch changes a remote Provider.
 
 ## Blocklist upgrades
@@ -140,9 +139,7 @@ AI checks for Fix, Review and Quiet hints include [commonly confused words](rewr
 Older profiles can keep `[labs] catch_homophones = true` or `false`. Both values have the same effect as omitting the key.
 Settings preserves the old value when you save another preference.
 
-Local AI checks [one sentence at a time](rewrite.md#the-local-llm-checks-one-sentence-at-a-time), so its first Correction comes sooner. Rewrite provider sends the whole text in one request. The Local LLM and Rewrite provider tiers cap Correction output on providers that accept a request limit. When a provider rate-limits Fix or Review, gram shows **"Correction rate-limited"**. After a rate-limited Always-on check, gram skips checks for 30 seconds for the source that returned the rate limit (the Correction engine, or its Rewrite provider, model and endpoint) and resumes on a later typing pause. See [Correction requests](rewrite.md#correction-requests).
-
-Older profiles with `[corrections] engine = "fast"` load as `local_llm`. The separate `[rewrite] local_model` value still selects Fast, Balanced or Accurate.
+See [Correction requests](rewrite.md#correction-requests) for sentence boundaries, output limits and the rate-limit cooldown.
 
 ```toml
 [rewrite]            # Settings → Models; see rewrite.md
@@ -153,40 +150,33 @@ local_model = "fast" # "fast", "balanced" or "accurate"
 idle_minutes = 15    # local model only: unload it after this long unused; 0 never unloads
 ```
 
+`local_model` selects the [local model tier](rewrite.md#local-provider) for both local Rewrite and Local LLM Corrections.
+This setting accepts only the three lowercase names. It cannot specify a file, URL or external Provider.
+Choosing a tier leaves `[corrections] engine` unchanged. Saving the engine as Local AI writes `local_llm`, even if the old file said `fast`.
+
+`idle_minutes` applies to the local model that gram runs on your machine. It covers both the local Rewrite Provider (`provider = "local"`) and the Local LLM Correction engine (`[corrections] engine = "local_llm"`), whichever Rewrite Provider is chosen. Changing the timeout applies to the time since the last local request. It never starts a server. The timeout does not unload a model on another server, such as a remote API or an Ollama or llama.cpp server you run yourself.
+
+Set Idle unload in Settings → Models. In development builds, enter provider keys there too. A key in this file has no effect. See [provider keys](rewrite.md#provider-keys) for environment overrides, system keyrings and private file storage.
+
+With `provider = "opencode"`, the Model row says the model is optional and shows **OpenCode's default model** when the field is blank. Enter a `provider/model` name if you want to override the default. See [rewrite.md](rewrite.md).
+
+Settings applies the selected change and keeps your other settings and their comments. A successful save wakes the same daemon watcher used for hand edits, tray toggles and CLI changes. The watcher reads the file as it exists at that point, and Settings shows the result once the daemon applies it. A save notification arriving late cannot put an older copy of the settings back into force.
+
+`launch_at_login` controls the `gram.service` systemd user unit on Linux and the `SMAppService.mainApp` login item on macOS. The default is on for Linux and off for macOS. Settings → General enables or disables launch at login and does not start or stop a gram that is already running. On Linux, the installer enables the unit. The [active install](architecture.md#linux) is at `~/.local/share/gram/versions/current`. `gram doctor` prints that path.
+
+- A missing file, or a missing key, means the default.
+- If gram cannot read or validate the file, it keeps the last good settings in force or uses the defaults on startup. Settings shows the error without quoting the file.
+- Keys gram does not know are ignored and kept when gram saves the file.
+- Settings saves replace `config.toml` atomically, so a symlinked `config.toml` becomes a regular file; symlink the `~/.config/gram` directory instead if you manage dotfiles with symlinks.
+
+## Shortcuts (`[hotkeys]`)
+
 ```toml
 [hotkeys]                # Hyprland example. See below for macOS defaults.
 fix = "Super+."
 review = "Super+Shift+."
 rewrite = "Super+Alt+."
 ```
-
-`local_model` selects the [local model tier](rewrite.md#local-provider) for both local Rewrite and Local LLM Corrections.
-If you omit it, gram uses Fast (Qwen3.5-0.8B). Balanced uses Qwen3.5-2B and Accurate uses Qwen3.5-4B.
-This setting accepts only the three lowercase names. It cannot specify a file, URL or external Provider.
-Choosing a tier leaves `[corrections] engine` unchanged. Saving the engine as Local AI writes `local_llm`, even if the old file said `fast`.
-
-After Welcome, **Choose your model** saves the tier without starting a download.
-Choose **Download model** to fetch and verify the missing files, or **Skip** to try Practice offline.
-Fix, Review and Rewrite offer the chosen model when a local action needs it.
-In development builds, choose the Rewrite provider in Settings → Models. To use it for Corrections, select **Bring your own AI** in Settings → Advanced.
-
-`idle_minutes` applies to the local model that gram runs on your machine. It covers both the local Rewrite Provider (`provider = "local"`) and the Local LLM Correction engine (`[corrections] engine = "local_llm"`), whichever Rewrite Provider is chosen. Changing the timeout applies to the time since the last local request. It never starts a server. The timeout does not unload a model on another server, such as a remote API or an Ollama or llama.cpp server you run yourself.
-
-Set **Idle unload** in Settings → Models. In development builds, Models also lets you choose the Rewrite provider and enter its endpoint, model name and API key. The key is not written here. gram stores it in the system keyring (Secret Service on Linux; login Keychain generic password under `io.github.v3rse.gram` on macOS), or, when no keyring is available, in a file only your user can read (`secrets`, mode `0600`, next to this file via `host::paths::secrets_path`). `GRAM_<PROVIDER>_API_KEY` overrides that stored key. A key typed into this file is ignored.
-
-With `provider = "opencode"`, the Model row says the model is optional and shows **OpenCode's default model** when the field is blank. Enter a `provider/model` name if you want to override the default. See [rewrite.md](rewrite.md).
-
-Settings applies the selected change and keeps your other settings and their comments. A successful save wakes the same daemon watcher used for hand edits, tray toggles and CLI changes. The watcher reads the file as it exists at that point, and Settings shows the result once the daemon applies it. A save notification arriving late cannot put an older copy of the settings back into force.
-
-`launch_at_login` controls the `gram.service` systemd user unit on Linux and the `SMAppService.mainApp` login item on macOS. The default is on for Linux and off for macOS. Settings → General enables or disables launch at login and does not start or stop a gram that is already running. On Linux, the installer enables the unit. ADR 0001 puts the active install at `~/.local/share/gram/versions/current` (the spec text says `~/.local/share/gram/current`; the ADR wins). `gram doctor` prints that path.
-
-- A missing file, or a missing key, means the default.
-- If gram cannot read or validate the file, it keeps the last good settings in force or uses the defaults on startup. Settings shows the error without quoting the file.
-- Keys gram does not know are ignored and kept when gram saves the file.
-- Settings saves replace `config.toml` atomically, so a symlinked `config.toml` becomes a regular file; symlink the `~/.config/gram` directory instead if you manage dotfiles with symlinks.
-- API keys never live here. Settings → Models stores them in the system keyring.
-
-## Shortcuts (`[hotkeys]`)
 
 Three global shortcuts start the actions: `fix` (Apply-and-undo), `review` and `rewrite`. Each value is one chord: modifiers, `+`, and a key. For example, `Super+Shift+.`
 
@@ -267,6 +257,16 @@ To go back, move your own binds to `hyprland.lua`, delete `hypr/gram.lua`, then 
 
 **Restore default shortcuts** appears when a shortcut differs from its default. It removes `[hotkeys]` from the file. Other settings stay. On Linux, `gram reset` also removes the custom shortcuts after it asks. On macOS, reset clears the full configuration.
 
+A hand-written Hyprland bind needs its description so gram can find the shortcut for error messages.
+
+```lua
+hl.bind("SUPER + ALT + PERIOD", hl.dsp.exec_cmd("gram trigger rewrite"), { description = "gram rewrite" })
+```
+
+On macOS, `host::shortcuts` registers physical chords through Carbon. `mac_shortcuts` rechecks the layout before dispatch and on input source changes. It releases conflicts by ID, retries missing bindings and redraws Settings even when only key labels change. Fallback Review hints start empty and show only registered shortcuts. Captured Return, Shift+Return and Esc stay fixed.
+
+If Carbon cannot release a binding, gram hides its hint and retries on the main queue. The delay grows to five seconds. A refresh or shutdown cancels the previous retry. Settings reports the failure until release succeeds or the chord becomes valid again.
+
 ## Sounds and `gram mute`
 
 gram plays a short sound when a Fix starts (the busy orb opens), when it is done (Corrections applied, a Review finished with changes, or a Rewrite accepted) and when it fails (the error capsule). Notices such as "Nothing to fix" are silent. The sounds are gram's own; see `crates/gram/assets/sounds/README.md`.
@@ -300,7 +300,7 @@ If gram cannot save a change because `config.toml` is not valid, it leaves the f
 
 ## The Settings window
 
-`gram settings` (and the launcher entry, `data/gram.desktop`) opens the Settings window through the running daemon. If the daemon is stopped, it starts `gram.service`, waits for it, and then opens Settings. Closing the window destroys it.
+`gram settings` (and the launcher entry, `data/gram.desktop`) opens the Settings window through the running daemon. If the daemon is stopped, it starts `gram.service` on Linux or the daemon on macOS, waits for it, and then opens Settings. Closing the window destroys it.
 
 On macOS, the Settings sidebar, page titles and onboarding sheets start below the window controls.
 The sidebar groups settings by section.
@@ -321,7 +321,7 @@ When gram sends text to a remote Provider, **Models** and **Writing** name the P
 
 Onboarding starts its assistance preview from your saved choice. **Only when asked** is the default for a fresh profile. **Continue** saves a changed choice to `[always_on].enabled`. **Skip** or closing the window discards the preview choice. You can change this setting later in **Writing**.
 
-Settings opens on General. A first run, and on macOS `gram setup` or opening `gram.app`, open Help & Troubleshooting. So does any request while a setup check is failing. Otherwise the Linux app launcher, which runs `gram settings`, opens General. `gram settings` takes no section name.
+On [first launch](shell.md#settings-and-first-launch), Setup opens Welcome. Later, `gram setup` or opening `gram.app` on macOS opens Help & Troubleshooting. A failed setup check also opens Help. Otherwise `gram settings` and the Linux launcher open General. `gram settings` takes no section name.
 
 Type in **Search settings** in the sidebar. Search matches names, descriptions and related words across all sections. For example, `hotkey` finds **Shortcuts**. Search for `rewrite`, `tone`, `qwen` or `idle unload` to go to **Models**. Each result names its section. Choose a result to open the section and go to that setting. Search shows settings that are available with your current choices.
 
@@ -347,7 +347,19 @@ The setting defaults to off for new and existing profiles. It works independentl
 
 Open **Writing → Try it here**. **Only when asked** waits for **Check now** or Enter. **Quiet hints** uses your chosen pause to show how many fixes are ready. Choose **Fix**, press Enter, or press your Fix shortcut with the field focused to apply the suggestion. Choose **Undo** or press Ctrl+Z (Cmd+Z on macOS) in the field to restore the previous text. **Reset** restores the sample.
 
-**Live spelling** is an experiment for this field only. It is off by default, also for existing profiles, and saves `[live_spelling] practice`. When it is on, finishing a word with a space or with `. , ! ? ; : )` or a closing double quote runs the built-in spelling engine on your computer. The word is what the engine treats as one: letters, with apostrophes only between them, so `'teh'` and `2teh` are both the word `teh`. A misspelled word shows one suggestion, such as **teh → the**. Nothing changes until you choose **Accept** or press Enter. **Keep** or Esc leaves the word as typed, and later checks, including the paused check, do not propose that same edit at that occurrence again. Other corrections still come through. The same word elsewhere is still checked. After you accept, **Undo** or Ctrl+Z (Cmd+Z on macOS) restores the word while the fix is unchanged, and the restored word counts as kept. Live spelling does not ask again about a word it already checked that has not changed; the paused check and **Check now** still check the whole text. An offer you do not answer is not a Keep: with **Quiet hints**, it holds the paused check for one more pause, then the paused check runs, replaces the offer and counts that word. Changing the text around an offered word, such as turning `teh.` into `teh.com`, withdraws the offer. Accept checks the current text again first and writes nothing if the word is now Protected text, such as inside a finished code span, or a Dictionary word. Undo likewise refuses once the fixed word, or the word it would restore, is Protected text with the current Dictionary, or the text around it changed; then the **Undo** button is hidden and Ctrl+Z goes to the field as usual. With **Quiet hints**, **Undo** stays beside the count and **Fix** while the paused check has fixes waiting, and it stays beside a later suggestion too. With **Only when asked**, **Check now** stays available while a suggestion is open; it withdraws the suggestion without keeping the word and checks the whole text. Words in quotes or next to digits, such as `'teh'` or `2teh`, can be kept and undone like any other word. Your Fix shortcut also accepts an offer, and its reply names no words from the field. Turning it off restores the earlier behavior: it forgets kept words and drops any check result that may have left them out (a count, **Nothing to fix** or a failure), so **Quiet hints** checks again after the pause without more typing and **Only when asked** shows **Check now** and waits for you. A full **Fix** already applied keeps its **Undo**, and the outcome of that **Undo** stays. The **Undo** for an accepted live suggestion goes with live spelling; Ctrl+Z then reaches the field as usual. It never changes text in other apps and never sends text to a Provider.
+### Live spelling
+
+Live spelling is an experiment for this field only. It is off by default, also for existing profiles, and saves `[live_spelling] practice`. When it is on, finishing a word with a space or with `. , ! ? ; : )` or a closing double quote runs the built-in spelling engine on your computer. The word is what the engine treats as one: letters, with apostrophes only between them, so `'teh'` and `2teh` are both the word `teh`.
+
+A misspelled word shows one suggestion, such as **teh → the**. Nothing changes until you choose **Accept** or press Enter. **Keep** or Esc leaves the word as typed, and later checks, including the paused check, do not propose that same edit at that occurrence again. Other corrections still come through. The same word elsewhere is still checked. After you accept, **Undo** or Ctrl+Z (Cmd+Z on macOS) restores the word while the fix is unchanged, and the restored word counts as kept. Live spelling does not ask again about a word it already checked that has not changed; the paused check and **Check now** still check the whole text.
+
+An offer you do not answer is not a Keep: with **Quiet hints**, it holds the paused check for one more pause, then the paused check runs, replaces the offer and counts that word. Changing the text around an offered word, such as turning `teh.` into `teh.com`, withdraws the offer.
+
+Accept checks the current text again first and writes nothing if the word is now Protected text, such as inside a finished code span, or a Dictionary word. Undo likewise refuses once the fixed word, or the word it would restore, is Protected text with the current Dictionary, or the text around it changed; then the **Undo** button is hidden and Ctrl+Z goes to the field as usual.
+
+With **Quiet hints**, **Undo** stays beside the count and **Fix** while the paused check has fixes waiting, and it stays beside a later suggestion too. With **Only when asked**, **Check now** stays available while a suggestion is open; it withdraws the suggestion without keeping the word and checks the whole text. Words in quotes or next to digits, such as `'teh'` or `2teh`, can be kept and undone like any other word. Your Fix shortcut also accepts an offer, and its reply names no words from the field.
+
+Turning off Live spelling restores the earlier behavior: it forgets kept words and drops any check result that may have left them out (a count, **Nothing to fix** or a failure), so **Quiet hints** checks again after the pause without more typing and **Only when asked** shows **Check now** and waits for you. A full **Fix** already applied keeps its **Undo**, and the outcome of that **Undo** stays. The **Undo** for an accepted live suggestion goes with live spelling; Ctrl+Z then reaches the field as usual. It never changes text in other apps and never sends text to a Provider.
 
 Practice and Live spelling use the built-in spelling engine on your computer, even when Corrections in other apps use a remote Provider. The practice text stays in the window. The Writing practice and search fields stay out of desktop Correction and Rewrite requests.
 
@@ -361,3 +373,9 @@ A macOS `refused` event before the first edit can include `reason=text_mismatch`
 `reason=selection_mismatch` or `reason=focus_lost`. The logger and `gram report` accept only
 [fixed reason codes](../crates/gram-core/src/logline.rs). These codes contain
 no field text, app names, word counts, lengths or offsets.
+
+The tester logs `inference` events with `backend=local`. Reports omit old `provider` events. Development builds use `provider` and name the provider. Neither build logs the passage, key, model name or endpoint.
+
+`result=started` marks dispatch after validation, local startup or the OpenCode identity check. Earlier cancellation leaves no start line. Local Rewrite logs only the first line request, so the log does not reveal the line count.
+
+For a partial or unconfirmed write, Core uses `ReplaceOutcome.reason` when available. Otherwise it maps the platform error to a fixed code.

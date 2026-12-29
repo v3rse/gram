@@ -1,16 +1,16 @@
 # gram
 
-A desktop app that replaces Grammarly. It helps you improve what you type in any text field without getting in your way. Bring your own AI subscription, or download a model and run it locally. Settings and Writing pop-ups share gram’s orb, accent colors and compact controls.
+gram helps people correct or rewrite text in a desktop app. The tester uses Local AI. Development builds also support external providers. Settings and writing pop-ups share the orb, accent colors and compact controls.
 
 ## Agent skills
 
 ### Issue tracker
 
-Issues live in GitHub Issues on `v3rse/gram`, grouped by milestone (`MVP`, `macOS`, `v1.0`). See `docs/agents/issue-tracker.md`.
+Use [GitHub Issues](https://github.com/v3rse/gram/issues) and the [milestone and issue conventions](docs/agents/issue-tracker.md).
 
 ### Triage labels
 
-Default vocabulary: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`, applied as GitHub labels. See `docs/agents/triage-labels.md`.
+Use the [GitHub triage labels](docs/agents/triage-labels.md).
 
 ### Implementing
 
@@ -22,7 +22,7 @@ If `AGENTS.local.md` exists next to this file, read it too. It holds a maintaine
 
 [Human contributor handbook](docs/human-onboarding/README.md) · [Field guide](docs/human-onboarding/04-where-the-bodies-are-buried.md)
 
-Agents, skip the handbook at startup and open only the relevant section when you need a playbook or a trap lookup.
+Agents, skip the handbook and its diagrams at startup and open only the relevant section when you need a playbook or a trap lookup.
 
 ### Git and pull requests
 
@@ -44,7 +44,7 @@ Run `scripts/check-public-hygiene.sh` before you push. CI runs it on every PR.
 
 ### Domain docs
 
-Single-context: one `GLOSSARY.md` + `docs/adr/` at the repo root. See `docs/agents/domain.md`.
+Follow the [glossary and decision rules](docs/agents/domain.md).
 
 ### Documentation maintenance (required)
 
@@ -52,12 +52,17 @@ Documentation must not drift from the code. Whenever your change modifies user-f
 
 | What changed | Docs you must update |
 | --- | --- |
-| Workspace crates, seams, runtime paths, or core flows | `docs/architecture.md` and `README.md` |
-| CLI subcommands, default hotkeys, installation, or platform support | `README.md` and `docs/onboarding.md` |
-| Prerequisites, build/lint/test commands, scripts, or dev gotchas | `docs/onboarding.md` (and `README.md` if in Quick Start / Commands) |
-| `config.toml` keys, Rewrite providers, Review rules, AT-SPI/Chromium writes, fcitx5 D-Bus protocol, assets, or updates | The matching guide in `docs/` (`config.md`, `rewrite.md`, `review.md`, `linux-writes.md`, `chromium-electron.md`, `addon-dbus.md`, `correction-assets.md`, `updates.md`) |
-| New or renamed domain concepts | `GLOSSARY.md` |
-| Significant, hard-to-reverse technical decisions (or superseding an old one) | Add a new numbered ADR in `docs/adr/` (`NNNN-short-title.md`) and link it in `README.md` and `docs/architecture.md` |
-| Agent workflow, git rules, or desktop rules | `AGENTS.md`, `docs/agents/*.md`, and `docs/onboarding.md` |
+| Workspace crates, platform boundaries, runtime paths or core flows | [Architecture](docs/architecture.md) |
+| CLI commands, default shortcuts or guide navigation | [Documentation hub](docs/README.md) and the affected guide |
+| Installation, platform support or first-run commands | [Quick Start](README.md#quick-start) and the affected setup guide |
+| Prerequisites, scripts, CI, tests or developer pitfalls | [Developer onboarding](docs/onboarding.md) and any affected Quick Start steps |
+| Window, placement, input regions or tray lifecycle | [Shell](docs/shell.md) |
+| Settings, keys or defaults | [Configuration](docs/config.md) and [timing inventory](docs/defaults-inventory.md) for tunable limits |
+| Correction rules, providers or models | [Fix and Review](docs/review.md), [Rewrite](docs/rewrite.md), [Correction benchmarks](docs/correction-benchmark.md) or [Rewrite evaluation](docs/rewrite-evaluation.md), as applicable |
+| Text access or key capture | The affected guide for [Linux](docs/linux-writes.md), [macOS](docs/macos-writes.md), [Chromium and Electron](docs/chromium-electron.md) or [fcitx5 D-Bus](docs/addon-dbus.md) |
+| Packaging, releases or live acceptance | [Assets](docs/correction-assets.md), [updates](docs/updates.md) or the relevant [Linux](docs/acceptance-checklist.md) or [Mac](docs/macos-acceptance.md) checklist |
+| New or renamed domain concepts | [Glossary](GLOSSARY.md) |
+| Significant decisions that are hard to reverse | Add a numbered record in [docs/adr/](docs/adr/) and link it in the [decision index](docs/architecture.md#architectural-decisions-adrs). Keep earlier records intact. |
+| Agent workflow, git rules or desktop rules | Update this file, the relevant [agent guide](docs/agents/) and [developer onboarding](docs/onboarding.md). |
 
 Reviewers must treat missing doc updates for the changes above as review findings, not optional follow-ups.

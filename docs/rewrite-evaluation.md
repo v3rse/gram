@@ -18,7 +18,7 @@ cargo run -p gram --example rewrite_eval --locked --offline -- report --run "$sc
 
 `--provider echo` returns every passage unchanged. This baseline shows which sources already fit the requested tone and which still need work.
 With dependencies already cached, `--offline` makes Cargo use the cache.
-Run the same two commands to make and report a baseline again. Use a fresh output directory.
+Repeat these commands to create and score another baseline. Use a fresh output directory.
 
 | Command | What it does |
 | --- | --- |
