@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg viewBox="0 0 960 632" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="privacy-and-guarded-writes-title privacy-and-guarded-writes-desc" id="privacy-and-guarded-writes-root">
+        <title id="privacy-and-guarded-writes-title">What can Undo restore?</title>
+        <desc id="privacy-and-guarded-writes-desc">Core refuses unsafe reads, compares the field before a write and reverses only changes it saw.</desc>
+        <defs>
+          <style>
+            #privacy-and-guarded-writes-root {
+              --font-sans: 'Geist', Arial, sans-serif;
+              --font-mono: 'Geist Mono', 'Liberation Mono', monospace;
+            }
+            #privacy-and-guarded-writes-root .cap { font: 600 13px var(--font-mono); letter-spacing: 1.2px; }
+            #privacy-and-guarded-writes-root .code { font: 15px var(--font-mono); }
+            #privacy-and-guarded-writes-root .copy { font: 16px var(--font-sans); }
+            #privacy-and-guarded-writes-root .name { font: 600 19px var(--font-sans); }
+          </style>
+          <marker id="privacy-and-guarded-writes-tip" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto">
+            <path d="M0 0 L6 3 L0 6 Z" fill="#5c5555"/>
+          </marker>
+        </defs>
+        <rect width="960" height="632" fill="#f7f3ee"/>
+        <text x="28" y="32" text-anchor="start" class="cap" fill="#5c5555">01   /   CAN GRAM READ?</text>
+        <text x="504" y="32" text-anchor="start" class="cap" fill="#5c5555">02   /   CAN GRAM WRITE?</text>
+        <path d="M224 136 V176" stroke="#5c5555" stroke-width="1.7" fill="none" marker-end="url(#privacy-and-guarded-writes-tip)"/>
+        <path d="M224 296 V336" stroke="#5c5555" stroke-width="1.7" fill="none" marker-end="url(#privacy-and-guarded-writes-tip)"/>
+        <path d="M420 376 H448 Q456 376 456 368 V100 Q456 92 464 92 H504" stroke="#5c5555" stroke-width="1.7" fill="none" marker-end="url(#privacy-and-guarded-writes-tip)"/>
+        <path d="M720 220 V264" stroke="#5c5555" stroke-width="1.7" fill="none" marker-end="url(#privacy-and-guarded-writes-tip)"/>
+        <path d="M720 392 V432" stroke="#5c5555" stroke-width="1.7" fill="none" marker-end="url(#privacy-and-guarded-writes-tip)"/>
+        <g data-motion-item="" data-step="1" aria-label="Identify the app before any field request.">
+          <rect x="28" y="56" width="392" height="80" rx="6" fill="#131010" stroke="#131010"/>
+          <text x="48" y="88" text-anchor="start" class="name" fill="#f7f3ee">focused_app()</text>
+          <text x="48" y="114" text-anchor="start" class="code" fill="#f7f3ee">Blocklist before field lookup</text>
+        </g>
+        <g data-motion-item="" data-step="2" aria-label="Stop before reading a password or secure field.">
+          <rect x="28" y="176" width="392" height="120" rx="6" fill="#fffdfa" stroke="#cbbfb1" />
+          <text x="48" y="206" text-anchor="start" class="name" fill="#131010">Field and parents</text>
+          <text x="48" y="233" text-anchor="start" class="copy" fill="#131010">Mac · Secure Event Input, AX roles</text>
+          <text x="48" y="258" text-anchor="start" class="copy" fill="#131010">Linux · AT-SPI2 roles</text>
+          <text x="48" y="282" text-anchor="start" class="code" fill="#5c5555">Test returned app and password flag.</text>
+        </g>
+        <g data-motion-item="" data-step="3" aria-label="Read only an allowed field. Stop on uncertainty.">
+          <rect x="28" y="336" width="392" height="80" rx="6" fill="#f2e3cd" stroke="#7f6345"/>
+          <text x="48" y="368" text-anchor="start" class="name" fill="#131010">read() returns TextSnapshot</text>
+          <text x="48" y="394" text-anchor="start" class="code" fill="#5c5555">Keep the FieldId with the result</text>
+          <rect x="28" y="448" width="392" height="128" rx="6" fill="#eee8df" stroke="none" />
+          <text x="48" y="476" text-anchor="start" class="cap" fill="#5c5555">STOP BEFORE READ()</text>
+          <text x="48" y="507" text-anchor="start" class="copy" fill="#131010">A blocked app gets no field request.</text>
+          <text x="48" y="533" text-anchor="start" class="copy" fill="#131010">If identity or safety remains uncertain,</text>
+          <text x="48" y="556" text-anchor="start" class="copy" fill="#131010">gram reads no text.</text>
+        </g>
+        <g data-motion-item="" data-step="4" aria-label="Compare the same field again before each write.">
+          <rect x="504" y="56" width="432" height="164" rx="6" fill="#fffdfa" stroke="#cbbfb1" />
+          <text x="524" y="88" text-anchor="start" class="name" fill="#131010">Same field, focus and safety</text>
+          <text x="524" y="119" text-anchor="start" class="code" fill="#7f6345">Snapshot   /   first write</text>
+          <text x="524" y="144" text-anchor="start" class="copy" fill="#131010">Match text, selection and any required caret.</text>
+          <text x="524" y="177" text-anchor="start" class="code" fill="#7f6345">TextOnly   /   later writes and Undo</text>
+          <text x="524" y="201" text-anchor="start" class="copy" fill="#131010">Match the updated text. The caret can move.</text>
+        </g>
+        <g data-motion-item="" data-step="5" aria-label="Read back the result. Never resend an uncertain edit.">
+          <rect x="504" y="264" width="432" height="128" rx="6" fill="#fffdfa" stroke="#cbbfb1" />
+          <text x="524" y="294" text-anchor="start" class="name" fill="#131010">replace() and read back</text>
+          <text x="524" y="321" text-anchor="start" class="code" fill="#5c5555">applied = 1    unconfirmed = true</text>
+          <text x="524" y="350" text-anchor="start" class="copy" fill="#131010">Only the first change is certain.</text>
+          <text x="524" y="374" text-anchor="start" class="copy" fill="#131010">Stop. Never resend the second change.</text>
+        </g>
+        <g data-motion-item="" data-step="6" aria-label="Undo needs matching text and the actual replacement.">
+          <rect x="504" y="432" width="432" height="144" rx="6" fill="#f2e3cd" stroke="#7f6345" />
+          <text x="524" y="464" text-anchor="start" class="name" fill="#131010">Undo requires matching text</text>
+          <text x="524" y="500" text-anchor="start" class="code" fill="#131010">the dog runing</text>
+          <path d="M708 492 H752" stroke="#5c5555" stroke-width="1.7" fill="none" marker-end="url(#privacy-and-guarded-writes-tip)"/>
+          <text x="768" y="500" text-anchor="start" class="code" fill="#131010">teh dog runing</text>
+          <text x="524" y="534" text-anchor="start" class="copy" fill="#131010">If the second change arrives before Undo,</text>
+          <text x="524" y="557" text-anchor="start" class="copy" fill="#131010">the text differs. gram refuses Undo.</text>
+        </g>
+        <path d="M24 598h912" stroke="#cbbfb1"/>
+        <text x="28" y="622" text-anchor="start" class="copy" fill="#5c5555">Err means that no edit from this request remains in the field or on its way.</text>
+      </svg>

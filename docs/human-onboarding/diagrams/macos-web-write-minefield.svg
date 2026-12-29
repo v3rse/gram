@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg viewBox="0 0 960 640" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="macos-web-write-minefield-title macos-web-write-minefield-desc" id="macos-web-write-minefield-root">
+        <title id="macos-web-write-minefield-title">Why the same offset can lose a line</title>
+        <desc id="macos-web-write-minefield-desc">A web editor can omit breaks in selection offsets, delay updates or change quotes after a key.</desc>
+        <defs>
+          <style>
+            #macos-web-write-minefield-root {
+              --font-sans: 'Geist', Arial, sans-serif;
+              --font-mono: 'Geist Mono', 'Liberation Mono', monospace;
+            }
+            #macos-web-write-minefield-root .cap { font: 600 13px var(--font-mono); letter-spacing: 1.2px; }
+            #macos-web-write-minefield-root .code { font: 15px var(--font-mono); }
+            #macos-web-write-minefield-root .copy { font: 16px var(--font-sans); }
+            #macos-web-write-minefield-root .name { font: 600 19px var(--font-sans); }
+            #macos-web-write-minefield-root .specimen { font: 24px var(--font-mono); }
+          </style>
+          <marker id="macos-web-write-minefield-tip" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto">
+            <path d="M0 0 L6 3 L0 6 Z" fill="#5c5555"/>
+          </marker>
+        </defs>
+        <rect width="960" height="640" fill="#f7f3ee"/>
+        <g data-motion-item="" data-step="1" aria-label="WebOffsets maps two omitted breaks in this example.">
+          <rect x="20" y="12" width="920" height="188" rx="6" fill="#131010" stroke="#131010" />
+          <text x="44" y="46" text-anchor="start" class="cap" fill="#f7f3ee">WEBOFFSETS   /   EXAMPLE WITH TWO OMITTED BREAKS</text>
+          <text x="44" y="99" text-anchor="start" class="code" fill="#f7f3ee">AXValue</text>
+          <text x="44" y="146" text-anchor="start" class="code" fill="#f7f3ee">Selection index</text>
+          <rect x="232" y="68" width="64" height="48" rx="4" fill="#f7f3ee" stroke="none"/>
+          <text x="264" y="100" text-anchor="middle" class="specimen" fill="#131010">A</text>
+          <text x="264" y="147" text-anchor="middle" class="code" fill="#f7f3ee">0</text>
+          <rect x="308" y="68" width="64" height="48" rx="4" fill="#f2e3cd" stroke="none"/>
+          <text x="340" y="100" text-anchor="middle" class="specimen" fill="#131010">\n</text>
+          <text x="340" y="147" text-anchor="middle" class="code" fill="#f7f3ee">1</text>
+          <rect x="384" y="68" width="64" height="48" rx="4" fill="#f2e3cd" stroke="none"/>
+          <text x="416" y="100" text-anchor="middle" class="specimen" fill="#131010">\n</text>
+          <text x="416" y="147" text-anchor="middle" class="code" fill="#f7f3ee">1</text>
+          <rect x="460" y="68" width="64" height="48" rx="4" fill="#f7f3ee" stroke="none"/>
+          <text x="492" y="100" text-anchor="middle" class="specimen" fill="#131010">B</text>
+          <text x="492" y="147" text-anchor="middle" class="code" fill="#f7f3ee">1</text>
+          <rect x="536" y="68" width="64" height="48" rx="4" fill="#f7f3ee" stroke="none"/>
+          <text x="568" y="100" text-anchor="middle" class="specimen" fill="#131010">C</text>
+          <text x="568" y="147" text-anchor="middle" class="code" fill="#f7f3ee">2</text>
+          <text x="636" y="92" text-anchor="start" class="copy" fill="#f7f3ee">B starts at UTF-16 unit 3.</text>
+          <text x="636" y="124" text-anchor="start" class="copy" fill="#f7f3ee">Its selection starts at 1.</text>
+          <text x="44" y="180" text-anchor="start" class="copy" fill="#f7f3ee">AXStringForRange reveals which breaks take no space in the selection.</text>
+        </g>
+        <g data-motion-item="" data-step="2" aria-label="Chrome   /   Selection Retry only the ignored AX range, at most twice. Wait 50 ms then 100 ms within 500 ms. Never retry keys.">
+          <path d="M24 224h912" stroke="#cbbfb1"/>
+          <text x="32" y="256" text-anchor="start" class="cap" fill="#5c5555">CHROME   /   SELECTION</text>
+          <text x="32" y="287" text-anchor="start" class="name" fill="#131010">The old range stays</text>
+          <text x="344" y="258" text-anchor="start" class="copy" fill="#131010">Retry only the ignored AX range, at most twice.</text>
+          <text x="344" y="287" text-anchor="start" class="copy" fill="#131010">Wait 50 ms then 100 ms within 500 ms. Never retry keys.</text>
+        </g>
+        <g data-motion-item="" data-step="3" aria-label="Gecko can anchor the start in the previous paragraph.">
+          <path d="M24 316h912" stroke="#cbbfb1"/>
+          <text x="32" y="348" text-anchor="start" class="cap" fill="#5c5555">GECKO   /   PARAGRAPH START</text>
+          <text x="32" y="379" text-anchor="start" class="name" fill="#131010">One index, two blocks</text>
+          <text x="344" y="348" text-anchor="start" class="copy" fill="#131010">Place the caret at the end. Extend backward.</text>
+          <rect x="344" y="364" width="124" height="36" rx="4" fill="#f2e3cd" stroke="none" />
+          <text x="360" y="389" text-anchor="start" class="code" fill="#131010">B C</text>
+          <path d="M452 383 H404" stroke="#5c5555" stroke-width="1.7" fill="none" marker-end="url(#macos-web-write-minefield-tip)"/>
+          <text x="484" y="389" text-anchor="start" class="copy" fill="#131010">When bounds return, compare line gaps.</text>
+        </g>
+        <g data-motion-item="" data-step="4" aria-label="Slack   /   Quote A straight quote can curl after 17 ms. Allow 25 ms to settle. Snapshot permits this only in the new chunk. TextOnly refuses it.">
+          <path d="M24 420h912" stroke="#cbbfb1"/>
+          <text x="32" y="452" text-anchor="start" class="cap" fill="#5c5555">SLACK   /   QUOTE</text>
+          <text x="32" y="483" text-anchor="start" class="name" fill="#131010">A later frame curls it</text>
+          <text x="344" y="454" text-anchor="start" class="copy" fill="#131010">A straight quote can curl after 17 ms. Allow 25 ms to settle.</text>
+          <text x="344" y="483" text-anchor="start" class="copy" fill="#131010">Snapshot permits this only in the new chunk. TextOnly refuses it.</text>
+        </g>
+        <g data-motion-item="" data-step="5" aria-label="CGEventTap   /   Card keys A separate worker tests focus after each 40 ms pause. The callback uses cached focus. It makes no AX request.">
+          <path d="M24 512h912" stroke="#cbbfb1"/>
+          <text x="32" y="544" text-anchor="start" class="cap" fill="#5c5555">CGEVENTTAP   /   CARD KEYS</text>
+          <text x="32" y="575" text-anchor="start" class="name" fill="#131010">Return can send a draft</text>
+          <text x="344" y="546" text-anchor="start" class="copy" fill="#131010">A separate worker tests focus after each 40 ms pause.</text>
+          <text x="344" y="575" text-anchor="start" class="copy" fill="#131010">The callback uses cached focus. It makes no AX request.</text>
+        </g>
+        <path d="M24 604h912" stroke="#cbbfb1"/>
+        <text x="32" y="630" text-anchor="start" class="copy" fill="#5c5555">Even if the text and caret match, a lost blank line stops the write.</text>
+      </svg>

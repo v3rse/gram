@@ -1,0 +1,111 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg viewBox="0 0 960 676" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="core-flows-title core-flows-desc" id="core-flows-root">
+        <title id="core-flows-title">Which actions change text?</title>
+        <desc id="core-flows-desc">Fix, Review and Rewrite can write to the editor, while hints and configuration events follow separate rules.</desc>
+        <defs>
+          <style>
+            #core-flows-root {
+              --font-sans: 'Geist', Arial, sans-serif;
+              --font-mono: 'Geist Mono', 'Liberation Mono', monospace;
+            }
+            #core-flows-root .cap { font: 600 13px var(--font-mono); letter-spacing: 1.2px; }
+            #core-flows-root .code { font: 15px var(--font-mono); }
+            #core-flows-root .copy { font: 16px var(--font-sans); }
+            #core-flows-root .name { font: 600 19px var(--font-sans); }
+          </style>
+          <marker id="core-flows-tip" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto">
+            <path d="M0 0 L6 3 L0 6 Z" fill="#5c5555"/>
+          </marker>
+        </defs>
+        <rect width="960" height="676" fill="#f7f3ee"/>
+        <rect x="16" y="56" width="928" height="92" rx="6" fill="#f2e3cd" stroke="none" />
+        <rect x="16" y="424" width="928" height="184" rx="6" fill="#eee8df" stroke="none" />
+        <text x="32" y="32" text-anchor="start" class="cap" fill="#5c5555">COMMAND</text>
+        <text x="220" y="32" text-anchor="start" class="cap" fill="#5c5555">START</text>
+        <text x="472" y="32" text-anchor="start" class="cap" fill="#5c5555">DECISION</text>
+        <text x="724" y="32" text-anchor="start" class="cap" fill="#5c5555">RESULT</text>
+        <g data-motion-item="" data-step="1" aria-label="Fix Apply-and-undo Local AI finishes one sentence at a time. Write each ready part. Shift later ranges. One Undo covers the changes gram saw.">
+          <rect class="row" x="16" y="56" width="928" height="92" rx="6" fill="none"/>
+          <path d="M24 56h912" stroke="#cbbfb1"/>
+          <text x="32" y="95" text-anchor="start" class="name" fill="#131010">Fix</text>
+          <text x="32" y="120" text-anchor="start" class="code" fill="#5c5555">Apply-and-undo</text>
+          <path d="M427 102 h28" stroke="#5c5555" stroke-width="1.7" fill="none" marker-end="url(#core-flows-tip)"/>
+          <text x="220" y="95" text-anchor="start" class="copy" fill="#131010">Local AI finishes</text>
+          <text x="220" y="120" text-anchor="start" class="copy" fill="#131010">one sentence at a time.</text>
+          <path d="M679 102 h28" stroke="#5c5555" stroke-width="1.7" fill="none" marker-end="url(#core-flows-tip)"/>
+          <text x="472" y="95" text-anchor="start" class="copy" fill="#131010">Write each ready part.</text>
+          <text x="472" y="120" text-anchor="start" class="copy" fill="#131010">Shift later ranges.</text>
+          <text x="724" y="95" text-anchor="start" class="copy" fill="#131010">One Undo covers the</text>
+          <text x="724" y="120" text-anchor="start" class="copy" fill="#131010">changes gram saw.</text>
+        </g>
+        <g data-motion-item="" data-step="2" aria-label="Labs Fix experiments Peek previews the batch. The checklist starts full. Fix again applies the selected rows. Click to revert undoes one row on a full read.">
+          <rect class="row" x="16" y="148" width="928" height="92" rx="6" fill="none"/>
+          <path d="M24 148h912" stroke="#cbbfb1"/>
+          <text x="32" y="187" text-anchor="start" class="name" fill="#131010">Labs</text>
+          <text x="32" y="212" text-anchor="start" class="code" fill="#5c5555">Fix experiments</text>
+          <path d="M427 194 h28" stroke="#5c5555" stroke-width="1.7" fill="none" marker-end="url(#core-flows-tip)"/>
+          <text x="220" y="187" text-anchor="start" class="copy" fill="#131010">Peek previews the batch.</text>
+          <text x="220" y="212" text-anchor="start" class="copy" fill="#131010">The checklist starts full.</text>
+          <path d="M679 194 h28" stroke="#5c5555" stroke-width="1.7" fill="none" marker-end="url(#core-flows-tip)"/>
+          <text x="472" y="187" text-anchor="start" class="copy" fill="#131010">Fix again applies</text>
+          <text x="472" y="212" text-anchor="start" class="copy" fill="#131010">the selected rows.</text>
+          <text x="724" y="187" text-anchor="start" class="copy" fill="#131010">Click to revert undoes</text>
+          <text x="724" y="212" text-anchor="start" class="copy" fill="#131010">one row on a full read.</text>
+        </g>
+        <g data-motion-item="" data-step="3" aria-label="Review Linked steps Link a ↔ an with an adjacent word edit. Accept writes one step. Skip writes nothing. Each answer renews the 60 s key lease.">
+          <rect class="row" x="16" y="240" width="928" height="92" rx="6" fill="none"/>
+          <path d="M24 240h912" stroke="#cbbfb1"/>
+          <text x="32" y="279" text-anchor="start" class="name" fill="#131010">Review</text>
+          <text x="32" y="304" text-anchor="start" class="code" fill="#5c5555">Linked steps</text>
+          <path d="M427 286 h28" stroke="#5c5555" stroke-width="1.7" fill="none" marker-end="url(#core-flows-tip)"/>
+          <text x="220" y="279" text-anchor="start" class="copy" fill="#131010">Link a ↔ an with</text>
+          <text x="220" y="304" text-anchor="start" class="copy" fill="#131010">an adjacent word edit.</text>
+          <path d="M679 286 h28" stroke="#5c5555" stroke-width="1.7" fill="none" marker-end="url(#core-flows-tip)"/>
+          <text x="472" y="279" text-anchor="start" class="copy" fill="#131010">Accept writes one step.</text>
+          <text x="472" y="304" text-anchor="start" class="copy" fill="#131010">Skip writes nothing.</text>
+          <text x="724" y="279" text-anchor="start" class="copy" fill="#131010">Each answer renews</text>
+          <text x="724" y="304" text-anchor="start" class="copy" fill="#131010">the 60 s key lease.</text>
+        </g>
+        <g data-motion-item="" data-step="4" aria-label="Rewrite Tone cycle Concise → Friendly → Formal → Concise Each tone starts from the original passage. Accept on the last page. One edit, one Undo.">
+          <rect class="row" x="16" y="332" width="928" height="92" rx="6" fill="none"/>
+          <path d="M24 332h912" stroke="#cbbfb1"/>
+          <text x="32" y="371" text-anchor="start" class="name" fill="#131010">Rewrite</text>
+          <text x="32" y="396" text-anchor="start" class="code" fill="#5c5555">Tone cycle</text>
+          <path d="M427 378 h28" stroke="#5c5555" stroke-width="1.7" fill="none" marker-end="url(#core-flows-tip)"/>
+          <text x="220" y="371" text-anchor="start" class="copy" fill="#131010">Concise → Friendly</text>
+          <text x="220" y="396" text-anchor="start" class="copy" fill="#131010">→ Formal → Concise</text>
+          <path d="M679 378 h28" stroke="#5c5555" stroke-width="1.7" fill="none" marker-end="url(#core-flows-tip)"/>
+          <text x="472" y="371" text-anchor="start" class="copy" fill="#131010">Each tone starts from</text>
+          <text x="472" y="396" text-anchor="start" class="copy" fill="#131010">the original passage.</text>
+          <text x="724" y="371" text-anchor="start" class="copy" fill="#131010">Accept on the last page.</text>
+          <text x="724" y="396" text-anchor="start" class="copy" fill="#131010">One edit, one Undo.</text>
+        </g>
+        <g data-motion-item="" data-step="5" aria-label="Hints No silent edits Quiet hints count after a pause in typing. Live spelling offers a word in practice. Linux Labs shows a hint near the caret.">
+          <rect class="row" x="16" y="424" width="928" height="92" rx="6" fill="none"/>
+          <path d="M24 424h912" stroke="#cbbfb1"/>
+          <text x="32" y="463" text-anchor="start" class="name" fill="#131010">Hints</text>
+          <text x="32" y="488" text-anchor="start" class="code" fill="#5c5555">No silent edits</text>
+          <text x="220" y="463" text-anchor="start" class="copy" fill="#131010">Quiet hints count after</text>
+          <text x="220" y="488" text-anchor="start" class="copy" fill="#131010">a pause in typing.</text>
+          <text x="472" y="463" text-anchor="start" class="copy" fill="#131010">Live spelling offers a</text>
+          <text x="472" y="488" text-anchor="start" class="copy" fill="#131010">word in practice.</text>
+          <text x="724" y="463" text-anchor="start" class="copy" fill="#131010">Linux Labs shows a</text>
+          <text x="724" y="488" text-anchor="start" class="copy" fill="#131010">hint near the caret.</text>
+        </g>
+        <g data-motion-item="" data-step="6" aria-label="Configuration Reload loop Settings saves a file. A hand edit works too. The watcher reads config.toml again. Publish a valid change. Otherwise, keep old values.">
+          <rect class="row" x="16" y="516" width="928" height="92" rx="6" fill="none"/>
+          <path d="M24 516h912" stroke="#cbbfb1"/>
+          <text x="32" y="555" text-anchor="start" class="name" fill="#131010">Configuration</text>
+          <text x="32" y="580" text-anchor="start" class="code" fill="#5c5555">Reload loop</text>
+          <path d="M427 562 h28" stroke="#5c5555" stroke-width="1.7" fill="none" marker-end="url(#core-flows-tip)"/>
+          <text x="220" y="555" text-anchor="start" class="copy" fill="#131010">Settings saves a file.</text>
+          <text x="220" y="580" text-anchor="start" class="copy" fill="#131010">A hand edit works too.</text>
+          <path d="M679 562 h28" stroke="#5c5555" stroke-width="1.7" fill="none" marker-end="url(#core-flows-tip)"/>
+          <text x="472" y="555" text-anchor="start" class="copy" fill="#131010">The watcher reads</text>
+          <text x="472" y="580" text-anchor="start" class="copy" fill="#131010">config.toml again.</text>
+          <text x="724" y="555" text-anchor="start" class="copy" fill="#131010">Publish a valid change.</text>
+          <text x="724" y="580" text-anchor="start" class="copy" fill="#131010">Otherwise, keep old values.</text>
+        </g>
+        <path d="M24 608h912" stroke="#cbbfb1"/>
+        <text x="32" y="649" text-anchor="start" class="copy" fill="#5c5555">Hints are separate choices. A full request takes priority over a Linux spelling hint.</text>
+      </svg>
