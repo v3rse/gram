@@ -188,10 +188,10 @@ pub fn bytes_to_cf_range(text: &str, range: Range<usize>) -> Result<(isize, isiz
 
 /// Some web editors include paragraph separators in AXValue that do not
 /// occupy a position in AXSelectedTextRange. Each gap records its byte
-/// index in AXValue and its UTF-16 position in the shorter range string.
+/// range in AXValue and its UTF-16 position in the shorter range string.
 #[derive(Default)]
 pub(crate) struct WebOffsets {
-    gaps: Vec<(usize, usize)>,
+    gaps: Vec<(Range<usize>, usize)>,
 }
 
 impl WebOffsets {
@@ -202,8 +202,8 @@ impl WebOffsets {
         for (byte, ch) in value.char_indices() {
             if raw.next_if_eq(&ch).is_some() {
                 units += ch.len_utf16();
-            } else if matches!(ch, '\r' | '\n') {
-                gaps.push((byte, units));
+            } else if gram_core::platform::LINE_BREAKS.contains(&ch) {
+                gaps.push((byte..byte + ch.len_utf8(), units));
             } else {
                 return Err(PlatformError::Changed);
             }
@@ -216,18 +216,18 @@ impl WebOffsets {
 
     /// Both offsets refer to the same point in the AXValue used to build this map.
     pub(crate) fn location(&self, byte: usize, units: isize) -> isize {
-        units - self.gaps.partition_point(|&(gap, _)| gap < byte) as isize
+        units - self.gaps.partition_point(|(gap, _)| gap.start < byte) as isize
     }
 
     /// AXSelectedText can use the shorter AXStringForRange representation.
     /// Omit only the exact breaks already proven by the full-field probe.
     pub(crate) fn matches_range_text(&self, start: usize, expected: &str, selected: &str) -> bool {
-        let first = self.gaps.partition_point(|&(gap, _)| gap < start);
+        let first = self.gaps.partition_point(|(gap, _)| gap.start < start);
         let mut gaps = self.gaps[first..].iter().peekable();
         expected
             .char_indices()
             .filter_map(|(byte, ch)| {
-                gaps.next_if(|&&(gap, _)| gap == start + byte)
+                gaps.next_if(|(gap, _)| gap.start == start + byte)
                     .is_none()
                     .then_some(ch)
             })
@@ -238,7 +238,7 @@ impl WebOffsets {
     pub(crate) fn ambiguous_caret(&self, byte: usize) -> bool {
         self.gaps
             .iter()
-            .any(|&(gap, _)| byte == gap || byte == gap + 1)
+            .any(|(gap, _)| byte == gap.start || byte == gap.end)
     }
 
     pub(crate) fn selection_bytes(
@@ -267,6 +267,20 @@ impl WebOffsets {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn omitted_separators_use_one_raw_position_and_both_utf8_edges() {
+        for separator in ["\r\n", "\n\n", "\u{0085}", "\u{2028}", "\u{2029}"] {
+            let text = format!("😀{separator}i’ve");
+            let map = WebOffsets::align(&text, "😀i’ve").unwrap();
+            let start = "😀".len() + separator.len();
+            assert!(map.ambiguous_caret("😀".len()));
+            assert!(map.ambiguous_caret(start));
+            assert!(!map.ambiguous_caret(start + 1));
+            assert_eq!(map.selection_bytes(&text, 2, 1), Ok(start..start + 1));
+            assert!(map.matches_range_text(0, &text, "😀i’ve"));
+        }
+    }
 
     #[test]
     fn empty_string_allows_zero_and_rejects_past_end() {

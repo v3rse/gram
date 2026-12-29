@@ -6,6 +6,9 @@ use futures::stream::BoxStream;
 
 use crate::{Correction, HotkeyPolicy, SurfacePlacement};
 
+/// Hard separators preserved by Corrections. Each occupies one UTF-16 unit.
+pub const LINE_BREAKS: [char; 5] = ['\n', '\r', '\u{0085}', '\u{2028}', '\u{2029}'];
+
 pub type PlatformResult<T> = Result<T, PlatformError>;
 pub type EventStream<T> = BoxStream<'static, T>;
 

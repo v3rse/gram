@@ -60,6 +60,8 @@ pub enum EditorKey<'a> {
     Text(&'a [u16]),
     Backspace,
     ShiftReturn,
+    ShiftLeft,
+    ShiftOptionUp,
 }
 
 /// Process and bundle metadata read from `NSRunningApplication` (no Accessibility calls).
@@ -868,9 +870,12 @@ impl<B: AxBackend> MacAdapter<B> {
         &self,
         target: &Target<B::Element>,
         value: &str,
+        probe_flat: bool,
     ) -> PlatformResult<offsets::WebOffsets> {
-        let breaks = value.matches(['\n', '\r']).count();
-        if breaks == 0 {
+        let breaks = value.matches(gram_core::platform::LINE_BREAKS).count();
+        // On write preflight, a multiline editor can expose a break only
+        // in range coordinates. Reject that mismatch before selecting.
+        if value.is_empty() || (breaks == 0 && !probe_flat) {
             return Ok(offsets::WebOffsets::default());
         }
         let total = offsets::utf16_len(value);
@@ -885,6 +890,7 @@ impl<B: AxBackend> MacAdapter<B> {
             };
             let raw = match self.backend.string_for_range(verified.element, range) {
                 AttrResult::Value(raw) => raw,
+                AttrResult::Missing if breaks == 0 => return Ok(offsets::WebOffsets::default()),
                 AttrResult::Missing => continue,
                 AttrResult::Denied => return Err(PlatformError::AccessDenied),
                 AttrResult::Error => return Err(PlatformError::Unavailable),
@@ -914,7 +920,7 @@ impl<B: AxBackend> MacAdapter<B> {
         let selection = match self.backend.selected_text_range(element) {
             AttrResult::Value(range) => {
                 let bytes = if web_editor {
-                    self.web_offsets(&target, &text)?.selection_bytes(
+                    self.web_offsets(&target, &text, false)?.selection_bytes(
                         &text,
                         range.location,
                         range.length,

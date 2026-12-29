@@ -19,6 +19,7 @@ use std::{
 use crate::{
     Correction, CorrectionError,
     correction::normalize_edits,
+    platform::LINE_BREAKS,
     protected::{ProtectedText, introduces_protected_syntax, newly_formed_structured_spans},
 };
 
@@ -337,7 +338,7 @@ pub fn diff_llm_corrections(
             && original[prev.range.end..hunk.range.start]
                 .chars()
                 .all(char::is_whitespace)
-            && !original[prev.range.end..hunk.range.start].contains(['\n', '\r'])
+            && !original[prev.range.end..hunk.range.start].contains(LINE_BREAKS)
             && (prev.is_one_sided() || hunk.is_one_sided())
         {
             let gap = &original[prev.range.end..hunk.range.start];
@@ -368,7 +369,7 @@ pub fn diff_llm_corrections(
             && original[prev.range.end..curr.range.start]
                 .chars()
                 .all(char::is_whitespace)
-            && original[prev.range.end..curr.range.start].contains(['\n', '\r'])
+            && original[prev.range.end..curr.range.start].contains(LINE_BREAKS)
             && ((prev.deleted_words > 0
                 && prev.inserted_words == 0
                 && curr.deleted_words == 0
@@ -405,7 +406,7 @@ pub fn diff_llm_corrections(
                 .chars()
                 .all(char::is_whitespace)
             && !original[raw_hunks[run_end - 1].range.end..raw_hunks[run_end].range.start]
-                .contains(['\n', '\r'])
+                .contains(LINE_BREAKS)
         {
             run_end += 1;
         }
@@ -577,15 +578,9 @@ fn checked_edit(
 }
 
 fn changes_line_breaks(original: &str, replacement: &str) -> bool {
-    let orig_breaks: Vec<char> = original
-        .chars()
-        .filter(|&c| c == '\n' || c == '\r')
-        .collect();
-    let repl_breaks: Vec<char> = replacement
-        .chars()
-        .filter(|&c| c == '\n' || c == '\r')
-        .collect();
-    orig_breaks != repl_breaks
+    !original
+        .matches(LINE_BREAKS)
+        .eq(replacement.matches(LINE_BREAKS))
 }
 
 /// Allow edits outside `ProtectedText::all`, plus single-word replacements on non-signature

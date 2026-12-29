@@ -430,6 +430,28 @@ fn undo_after_a_length_changing_review_restores_the_original_text() {
 }
 
 #[test]
+fn fix_and_review_preserve_the_apostrophe_across_a_missing_space() {
+    let original = "We were staying.i’ve been here.";
+    let mut passage = Passage::new(original.into(), Default::default());
+    let request = passage.next_request().unwrap();
+    let edits = passage
+        .answer(&request, "We were staying. I've been here.")
+        .unwrap();
+    for trigger in [Trigger::Fix, Trigger::Review] {
+        session(field(original), edits.clone(), |ctl| {
+            ctl.trigger(trigger);
+            if trigger == Trigger::Review {
+                assert!(ctl.card().to.contains("I’ve"));
+                ctl.press(CaughtKey::Enter);
+            }
+            assert_eq!(ctl.text(), "We were staying. I’ve been here.");
+            ctl.press(CaughtKey::Undo);
+            assert_eq!(ctl.text(), original);
+        });
+    }
+}
+
+#[test]
 fn a_shifted_word_split_is_one_choice_in_review_and_fix() {
     let original = "At the café 🥐 we chek howoftn shes bakng.";
     let answer = "At the café 🥐 we check how often she’s baking.";

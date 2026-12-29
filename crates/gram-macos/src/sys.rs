@@ -50,6 +50,7 @@ const K_AX_ERROR_ATTRIBUTE_UNSUPPORTED: AXError = -25205;
 const K_AX_ERROR_NOT_IMPLEMENTED: AXError = -25208;
 const K_AX_ERROR_API_DISABLED: AXError = -25211;
 const K_AX_ERROR_NO_VALUE: AXError = -25212;
+const K_AX_ERROR_PARAMETERIZED_ATTRIBUTE_UNSUPPORTED: AXError = -25213;
 
 const K_AX_VALUE_TYPE_CG_POINT: AXValueType = 1;
 const K_AX_VALUE_TYPE_CG_SIZE: AXValueType = 2;
@@ -221,9 +222,10 @@ impl AxElement {
                 None => AttrResult::Missing,
             },
             K_AX_ERROR_API_DISABLED => AttrResult::Denied,
-            K_AX_ERROR_NO_VALUE | K_AX_ERROR_ATTRIBUTE_UNSUPPORTED | K_AX_ERROR_NOT_IMPLEMENTED => {
-                AttrResult::Missing
-            }
+            K_AX_ERROR_NO_VALUE
+            | K_AX_ERROR_ATTRIBUTE_UNSUPPORTED
+            | K_AX_ERROR_PARAMETERIZED_ATTRIBUTE_UNSUPPORTED
+            | K_AX_ERROR_NOT_IMPLEMENTED => AttrResult::Missing,
             _ => AttrResult::Error,
         }
     }
@@ -528,6 +530,8 @@ impl SysBackend {
 fn editor_key(key: EditorKey<'_>, down: bool) -> PlatformResult<CFRetained<CGEvent>> {
     // Never send plain Return. In a chat composer it can submit the draft.
     let (code, flags) = match key {
+        EditorKey::ShiftLeft => (0x7b, CGEventFlags::MaskShift),
+        EditorKey::ShiftOptionUp => (0x7e, CGEventFlags::MaskShift | CGEventFlags::MaskAlternate),
         EditorKey::ShiftReturn => (0x24, CGEventFlags::MaskShift),
         EditorKey::Backspace => (0x33, CGEventFlags::empty()),
         EditorKey::Text(_) => (0, CGEventFlags::empty()),
@@ -857,16 +861,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn editor_key_line_break_has_shift_on_both_return_events() {
+    fn editor_navigation_and_return_have_exact_modifiers_on_both_events() {
         use objc2_core_graphics::CGEventField;
 
-        for down in [true, false] {
-            let event = editor_key(EditorKey::ShiftReturn, down).unwrap();
-            assert_eq!(
-                CGEvent::integer_value_field(Some(&event), CGEventField::KeyboardEventKeycode),
-                0x24
-            );
-            assert_eq!(CGEvent::flags(Some(&event)), CGEventFlags::MaskShift);
+        for (key, code, flags) in [
+            (EditorKey::ShiftReturn, 0x24, CGEventFlags::MaskShift),
+            (EditorKey::ShiftLeft, 0x7b, CGEventFlags::MaskShift),
+            (
+                EditorKey::ShiftOptionUp,
+                0x7e,
+                CGEventFlags::MaskShift | CGEventFlags::MaskAlternate,
+            ),
+        ] {
+            for down in [true, false] {
+                let event = editor_key(key, down).unwrap();
+                assert_eq!(
+                    CGEvent::integer_value_field(Some(&event), CGEventField::KeyboardEventKeycode),
+                    code
+                );
+                assert_eq!(CGEvent::flags(Some(&event)), flags);
+            }
         }
     }
 
