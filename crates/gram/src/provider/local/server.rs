@@ -17,7 +17,7 @@ use futures::future::BoxFuture;
 use futures_timer::Delay;
 use gram_core::{Clock, RewriteError};
 use reqwest::Client;
-use tokio::sync::{Mutex as AsyncMutex, watch};
+use tokio::sync::{Mutex as AsyncMutex, Notify, watch};
 
 use crate::host::process;
 
@@ -34,25 +34,63 @@ pub trait Running: Send {
 
 /// Starts servers. A launch that returns has a server that answers requests.
 pub trait Launch: Send + Sync + 'static {
-    fn launch(&self, model: PathBuf) -> BoxFuture<'_, io::Result<Box<dyn Running>>>;
+    fn launch(
+        &self,
+        model: PathBuf,
+        speculative: bool,
+    ) -> BoxFuture<'_, io::Result<Box<dyn Running>>>;
 }
 
 struct Slot {
+    /// Wake this server's timer on the last release or an idle setting change.
+    idle_changed: watch::Sender<()>,
+    speculative: bool,
     server: Box<dyn Running>,
     client: Client,
 }
 
 struct State {
     slot: Option<Slot>,
+    /// Requested mode. A busy server can finish its outstanding answers in the old mode.
+    speculative: bool,
     /// Requests using the server right now. The idle timer never stops a busy server.
     active: usize,
     last_used: Instant,
     idle: Option<Duration>,
-    watching: bool,
     /// Counts starts, so an old idle timer never stops a newer server.
     generation: u64,
     /// Counts explicit `stop()` calls so an in-flight start is cancelled if deleted/stopped.
     stops: u64,
+}
+
+impl State {
+    fn set_idle(&mut self, idle: Option<Duration>) {
+        if self.idle != idle {
+            self.idle = idle;
+            self.wake_idle_timer();
+        }
+    }
+
+    fn wake_idle_timer(&self) {
+        if let Some(slot) = &self.slot {
+            slot.idle_changed.send_replace(());
+        }
+    }
+
+    fn needs_restart(&self) -> bool {
+        self.slot
+            .as_ref()
+            .is_some_and(|slot| slot.speculative != self.speculative)
+    }
+
+    fn retire_if_unused(&mut self) -> bool {
+        if self.active != 0 || !self.needs_restart() {
+            return false;
+        }
+        self.slot = None;
+        self.generation += 1;
+        true
+    }
 }
 
 struct Inner<C> {
@@ -61,6 +99,8 @@ struct Inner<C> {
     state: Mutex<State>,
     /// Only one request starts the server; the others wait for it.
     starting: AsyncMutex<()>,
+    /// At most one waiter, the holder of `starting`, waits for the old server to drain.
+    drained: Notify,
     stop_tx: watch::Sender<u64>,
     stop_rx: watch::Receiver<u64>,
 }
@@ -124,6 +164,11 @@ impl<C: Clock + Clone + Send + Sync + 'static> Drop for Lease<C> {
         }
         state.active = state.active.saturating_sub(1);
         state.last_used = self.inner.clock.now();
+        if state.retire_if_unused() {
+            self.inner.drained.notify_one();
+        } else if state.active == 0 {
+            state.wake_idle_timer();
+        }
     }
 }
 
@@ -137,14 +182,15 @@ impl<C: Clock + Clone + Send + Sync + 'static> Supervisor<C> {
                 clock,
                 state: Mutex::new(State {
                     slot: None,
+                    speculative: false,
                     active: 0,
                     last_used: now,
                     idle: None,
-                    watching: false,
                     generation: 0,
                     stops: 0,
                 }),
                 starting: AsyncMutex::new(()),
+                drained: Notify::new(),
                 stop_tx,
                 stop_rx,
             }),
@@ -155,14 +201,29 @@ impl<C: Clock + Clone + Send + Sync + 'static> Supervisor<C> {
         self.inner.state.lock().unwrap().stops
     }
 
+    /// Change the unload time without starting a server or resetting its last use.
+    pub fn set_idle(&self, idle: Option<Duration>) {
+        self.inner.state.lock().unwrap().set_idle(idle);
+    }
+
+    pub(super) fn set_speculative(&self, enabled: bool) {
+        let mut state = self.inner.state.lock().unwrap();
+        if state.speculative != enabled {
+            state.speculative = enabled;
+            state.retire_if_unused();
+            // Switching back can make a busy server usable again.
+            self.inner.drained.notify_one();
+        }
+    }
+
     /// Stop the server now, so deleting the model frees its memory as well as its files.
     pub fn stop(&self) {
         let mut state = self.inner.state.lock().unwrap();
         state.slot = None;
-        state.watching = false;
         state.generation += 1;
         state.stops += 1;
         let _ = self.inner.stop_tx.send(state.stops);
+        self.inner.drained.notify_one();
     }
 
     /// Whether a server is up right now.
@@ -183,15 +244,29 @@ impl<C: Clock + Clone + Send + Sync + 'static> Supervisor<C> {
         model: &Path,
         idle: Option<Duration>,
         stop_epoch: u64,
+        verify: impl Future<Output = Result<(), RewriteError>>,
     ) -> Result<Lease<C>, RewriteError> {
         let inner = &self.inner;
         let _start = inner.starting.lock().await;
-        if self.stop_count() != stop_epoch {
-            return Err(RewriteError::Unavailable);
+        loop {
+            {
+                let mut state = inner.state.lock().unwrap();
+                if state.stops != stop_epoch {
+                    return Err(RewriteError::Unavailable);
+                }
+                if !state.needs_restart() {
+                    state.set_idle(idle);
+                    if let Some(lease) = self.lease_running(&mut state) {
+                        return Ok(lease);
+                    }
+                    break;
+                }
+            }
+            inner.drained.notified().await;
         }
-        if let Some(lease) = self.lease_running(idle) {
-            return Ok(lease);
-        }
+        // Verify only after any previous server has drained. Every launch needs its own check.
+        verify.await?;
+        let speculative = inner.state.lock().unwrap().speculative;
         let mut stop_rx = inner.stop_rx.clone();
         if *stop_rx.borrow_and_update() != stop_epoch {
             return Err(RewriteError::Unavailable);
@@ -201,7 +276,7 @@ impl<C: Clock + Clone + Send + Sync + 'static> Supervisor<C> {
             biased;
             _ = stop_rx.changed() => return Err(RewriteError::Unavailable),
             _ = Delay::new(START_DEADLINE) => return Err(RewriteError::Unavailable),
-            launched = inner.launcher.launch(model.to_owned()) => match launched {
+            launched = inner.launcher.launch(model.to_owned(), speculative) => match launched {
                 Ok(server) => server,
                 Err(_) => return Err(RewriteError::Unavailable),
             },
@@ -220,39 +295,38 @@ impl<C: Clock + Clone + Send + Sync + 'static> Supervisor<C> {
                 return Err(RewriteError::Unavailable);
             }
             state.active = 0;
-            state.slot = Some(Slot { server, client });
+            let (idle_changed, wake) = watch::channel(());
+            state.slot = Some(Slot {
+                idle_changed,
+                server,
+                client,
+                speculative,
+            });
             state.generation += 1;
+            tokio::spawn(stop_when_idle(
+                Arc::downgrade(inner),
+                state.generation,
+                wake,
+            ));
+            // The request that started this process owns its first lease even if the mode
+            // changed during launch. Its last lease then retires the obsolete process.
+            self.lease_running(&mut state)
+                .ok_or(RewriteError::Unavailable)
         }
-        self.lease_running(idle).ok_or(RewriteError::Unavailable)
     }
 
-    fn lease_running(&self, idle: Option<Duration>) -> Option<Lease<C>> {
+    fn lease_running(&self, state: &mut State) -> Option<Lease<C>> {
         let inner = &self.inner;
-        let mut state = inner.state.lock().unwrap();
         if state
             .slot
             .as_mut()
             .is_some_and(|slot| slot.server.has_exited())
         {
-            // It crashed while nobody was asking. Drop it so a new one starts. Its idle
-            // watcher belongs to the dead server and quits on the next start, so the
-            // replacement must arm its own.
             state.slot = None;
-            state.watching = false;
         }
         let client = state.slot.as_ref()?.client.clone();
         state.active += 1;
-        state.last_used = inner.clock.now();
-        state.idle = idle;
-        let watch = idle.is_some() && !state.watching;
-        if watch {
-            state.watching = true;
-        }
         let generation = state.generation;
-        drop(state);
-        if watch {
-            tokio::spawn(stop_when_idle(Arc::downgrade(inner), generation));
-        }
         Some(Lease {
             generation,
             client,
@@ -265,40 +339,32 @@ impl<C: Clock + Clone + Send + Sync + 'static> Supervisor<C> {
 async fn stop_when_idle<C: Clock + Clone + Send + Sync + 'static>(
     inner: Weak<Inner<C>>,
     generation: u64,
+    mut wake: watch::Receiver<()>,
 ) {
     loop {
-        let (deadline, clock) = {
+        let timer = {
             let Some(inner) = inner.upgrade() else { return };
             let mut state = inner.state.lock().unwrap();
-            if state.generation != generation {
-                // A newer server has its own watcher; leave its flag alone.
+            if state.generation != generation || state.slot.is_none() {
                 return;
             }
-            let Some(idle) = state.idle.filter(|_| state.slot.is_some()) else {
-                state.watching = false;
+            wake.borrow_and_update();
+            let deadline = state
+                .idle
+                .filter(|_| state.active == 0)
+                .and_then(|idle| state.last_used.checked_add(idle));
+            if deadline.is_some_and(|at| inner.clock.now() >= at) {
+                state.slot = None;
                 return;
-            };
-            // A busy server is checked again after another idle time, not in a tight loop.
-            let from = if state.active > 0 {
-                inner.clock.now()
-            } else {
-                state.last_used
-            };
-            (from + idle, inner.clock.clone())
+            }
+            deadline.map(|at| (inner.clock.clone(), at))
         };
-        clock.sleep_until(deadline).await;
-        let Some(inner) = inner.upgrade() else { return };
-        let mut state = inner.state.lock().unwrap();
-        if state.generation != generation {
-            return;
-        }
-        let expired = state
-            .idle
-            .is_some_and(|idle| state.active == 0 && inner.clock.now() >= state.last_used + idle);
-        if expired {
-            // Dropping the slot stops the server and frees the model's memory.
-            state.slot = None;
-            state.watching = false;
+        if let Some((clock, deadline)) = timer {
+            tokio::select! {
+                _ = clock.sleep_until(deadline) => {}
+                _ = wake.changed() => {}
+            }
+        } else if wake.changed().await.is_err() {
             return;
         }
     }
@@ -322,7 +388,7 @@ impl Running for Process {
     }
 }
 
-/// Starts the pinned `llama-server` with the model, no web interface, thinking off and n-gram
+/// Starts the pinned `llama-server` with the model, no web interface, thinking off and optional n-gram
 /// speculative decoding.
 pub struct ProcessLauncher {
     pub binary: PathBuf,
@@ -353,7 +419,11 @@ impl ProcessLauncher {
 }
 
 impl Launch for ProcessLauncher {
-    fn launch(&self, model: PathBuf) -> BoxFuture<'_, io::Result<Box<dyn Running>>> {
+    fn launch(
+        &self,
+        model: PathBuf,
+        speculative: bool,
+    ) -> BoxFuture<'_, io::Result<Box<dyn Running>>> {
         Box::pin(async move {
             let folder = match &self.socket_parent {
                 Some(parent) => tempfile::Builder::new()
@@ -388,13 +458,15 @@ impl Launch for ProcessLauncher {
                 // Offload every layer to the GPU when available.
                 .args(["--gpu-layers", "999"])
                 .args(["--reasoning", "off"])
-                .args(["--cache-prompt", "--cache-ram", "0"])
-                // Corrected text mostly copies the input, so n-gram lookup drafts most tokens.
-                // Lossless: the model still checks every drafted token. Supported by the pinned
-                // llama.cpp b12867; n=3 and m=16 were the fastest of the sizes tried.
-                .args(["--spec-type", "ngram-simple"])
-                .args(["--spec-ngram-simple-size-n", "3"])
-                .args(["--spec-ngram-simple-size-m", "16"])
+                .args(["--cache-prompt", "--cache-ram", "0"]);
+            if speculative {
+                // b12867 verifies each draft against the model. Corrections often copy the input.
+                command
+                    .args(["--spec-type", "ngram-simple"])
+                    .args(["--spec-ngram-simple-size-n", "3"])
+                    .args(["--spec-ngram-simple-size-m", "16"]);
+            }
+            command
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());

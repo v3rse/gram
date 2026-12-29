@@ -54,7 +54,8 @@ impl<C: Clock + Clone + Send + Sync + 'static> LocalProvider<C> {
     }
 
     /// The configured provider serializes selection with starting requests and downloads.
-    pub(super) fn select(&mut self, tier: LocalModelTier) -> bool {
+    pub(super) fn select(&mut self, tier: LocalModelTier, speculative: bool) -> bool {
+        self.supervisor.set_speculative(speculative);
         if self.assets.tier() == tier {
             return true;
         }
@@ -137,10 +138,7 @@ impl<C: Clock + Clone + Send + Sync + 'static> LocalProvider<C> {
         idle: Option<Duration>,
         stop_epoch: u64,
     ) -> Result<Lease<C>, RewriteError> {
-        if self.supervisor.stop_count() != stop_epoch {
-            return Err(RewriteError::Unavailable);
-        }
-        if !self.supervisor.is_running() {
+        let verify = async {
             let assets = self.assets.clone();
             let intact = tokio::task::spawn_blocking(move || {
                 assets.verify_model() && assets.verify_runtime()
@@ -153,9 +151,10 @@ impl<C: Clock + Clone + Send + Sync + 'static> LocalProvider<C> {
                 }
                 return Err(RewriteError::Unavailable);
             }
-        }
+            Ok(())
+        };
         self.supervisor
-            .acquire_since(self.assets.model_path(), idle, stop_epoch)
+            .acquire_since(self.assets.model_path(), idle, stop_epoch, verify)
             .await
     }
 

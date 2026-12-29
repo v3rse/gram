@@ -88,6 +88,8 @@ struct General {
 struct Labs {
     peek_before_fix: Option<bool>,
     catch_homophones: Option<bool>,
+    warm_up_on_startup: Option<bool>,
+    speculative_decoding: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -245,6 +247,10 @@ pub fn parse_snapshot_with(
     if let Some(labs) = file.labs {
         config.peek_before_fix = labs.peek_before_fix.unwrap_or(config.peek_before_fix);
         config.catch_homophones = labs.catch_homophones.unwrap_or(config.catch_homophones);
+        config.warm_up_on_startup = labs.warm_up_on_startup.unwrap_or(config.warm_up_on_startup);
+        config.speculative_decoding = labs
+            .speculative_decoding
+            .unwrap_or(config.speculative_decoding);
     }
     if let Some(live) = file.live_spelling {
         config.live_spelling_practice = live.practice.unwrap_or(config.live_spelling_practice);
@@ -489,6 +495,12 @@ fn save_locked(path: &Path, change: SettingsChange) -> Result<(), ConfigError> {
         }
         SettingsChange::CatchHomophones(on) => {
             set_in(&mut document, "labs", "catch_homophones", on.into())?
+        }
+        SettingsChange::WarmUpOnStartup(on) => {
+            set_in(&mut document, "labs", "warm_up_on_startup", on.into())?
+        }
+        SettingsChange::SpeculativeDecoding(on) => {
+            set_in(&mut document, "labs", "speculative_decoding", on.into())?
         }
         SettingsChange::LiveSpellingPractice(on) => {
             set_in(&mut document, "live_spelling", "practice", on.into())?

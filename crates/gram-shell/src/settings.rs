@@ -346,6 +346,8 @@ pub enum SettingsChange {
     LiveSpellingOtherApps(bool),
     PeekBeforeFix(bool),
     CatchHomophones(bool),
+    WarmUpOnStartup(bool),
+    SpeculativeDecoding(bool),
     Pause(Pause),
     CorrectionEngine(CorrectionEngine),
     /// A new shortcut for one action.
@@ -413,6 +415,13 @@ impl fmt::Debug for SettingsChange {
             Self::CatchHomophones(on) => {
                 formatter.debug_tuple("CatchHomophones").field(on).finish()
             }
+            Self::WarmUpOnStartup(on) => {
+                formatter.debug_tuple("WarmUpOnStartup").field(on).finish()
+            }
+            Self::SpeculativeDecoding(on) => formatter
+                .debug_tuple("SpeculativeDecoding")
+                .field(on)
+                .finish(),
             Self::Pause(pause) => formatter.debug_tuple("Pause").field(pause).finish(),
             Self::CorrectionEngine(engine) => formatter
                 .debug_tuple("CorrectionEngine")
@@ -878,6 +887,8 @@ impl Model {
             SettingsChange::LiveSpellingOtherApps(on) => config.live_spelling_other_apps = on,
             SettingsChange::PeekBeforeFix(on) => config.peek_before_fix = on,
             SettingsChange::CatchHomophones(on) => config.catch_homophones = on,
+            SettingsChange::WarmUpOnStartup(on) => config.warm_up_on_startup = on,
+            SettingsChange::SpeculativeDecoding(on) => config.speculative_decoding = on,
             SettingsChange::Pause(pause) => config.pause = pause,
             SettingsChange::CorrectionEngine(engine) => config.correction_engine = engine,
             SettingsChange::Hotkey(trigger, chord) => {
@@ -2672,6 +2683,9 @@ pub(super) mod tests {
             (Page::Dictionary, "words gram treats", "dictionary"),
             (Page::Privacy, "blocklist", "blocklist"),
             (Page::Labs, "labs preview", "peek-before-fix"),
+            (Page::Labs, "warm up", "warm-up-on-startup"),
+            (Page::Labs, "ngram-simple", "speculative-decoding"),
+            (Page::Labs, "speculative decoding", "speculative-decoding"),
             (Page::Labs, "homophones", "catch-homophones"),
             (Page::Labs, "correction strictness", "catch-homophones"),
             (Page::Help, "diagnostic report", "report"),

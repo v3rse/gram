@@ -103,10 +103,12 @@ impl ConfiguredRewriter {
                 && let Some(local) = &inner.local
                 && let ConfigSource::Shared(shared) = &inner.source
             {
+                let mut local = local.lock().unwrap();
+                let snap = shared.get();
+                local.select(snap.rewrite.local_model, snap.core.speculative_decoding);
                 local
-                    .lock()
-                    .unwrap()
-                    .select(shared.get().rewrite.local_model);
+                    .supervisor()
+                    .set_idle(Self::idle_duration(snap.rewrite.idle_minutes));
             }
         });
         rewriter
@@ -390,8 +392,10 @@ impl ConfiguredRewriter {
     /// Never keep the lock across verification, launch or network I/O.
     fn selected_local(&self) -> Option<MutexGuard<'_, LocalProvider<SystemClock>>> {
         let mut local = self.inner.local.as_ref()?.lock().unwrap();
-        let tier = self.snapshot().ok()?.rewrite.local_model;
-        local.select(tier).then_some(local)
+        let snap = self.snapshot().ok()?;
+        local
+            .select(snap.rewrite.local_model, snap.core.speculative_decoding)
+            .then_some(local)
     }
 
     fn local(&self, trigger: Trigger) -> Option<MutexGuard<'_, LocalProvider<SystemClock>>> {
@@ -484,11 +488,23 @@ impl ConfiguredRewriter {
         )
     }
 
-    /// Load the local model now, as gram starts at login, when it is downloaded and chosen
-    /// for either Rewrite or Corrections. A failure shows up as `Unavailable` on the next
-    /// request, so it is not reported here.
+    /// Background load on startup or when the user turns on the experiment.
     pub async fn warm_up(&self) {
-        let Ok(snap) = self.snapshot() else { return };
+        if let Ok(snap) = self.snapshot()
+            && snap.core.warm_up_on_startup
+        {
+            self.load_installed_model(snap).await;
+        }
+    }
+
+    /// A completed, user-approved download can still load the model immediately.
+    pub async fn warm_up_after_download(&self) {
+        if let Ok(snap) = self.snapshot() {
+            self.load_installed_model(snap).await;
+        }
+    }
+
+    async fn load_installed_model(&self, snap: config::ValidatedConfig) {
         let tier = snap.rewrite.local_model;
         let idle = Self::idle_duration(snap.rewrite.idle_minutes);
         if matches!(Self::choose(snap.rewrite), Chosen::Local { .. })

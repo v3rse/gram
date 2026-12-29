@@ -306,7 +306,11 @@ impl Running for ReadySocket {
 }
 
 impl Launch for ReadySocket {
-    fn launch(&self, _path: std::path::PathBuf) -> BoxFuture<'_, io::Result<Box<dyn Running>>> {
+    fn launch(
+        &self,
+        _path: std::path::PathBuf,
+        _speculative: bool,
+    ) -> BoxFuture<'_, io::Result<Box<dyn Running>>> {
         Box::pin(async { Ok(Box::new(self.clone()) as Box<dyn Running>) })
     }
 }

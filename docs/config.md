@@ -66,6 +66,8 @@ other_apps = false   # Spelling in other apps (Linux, display only)
 [labs]               # Settings → Labs
 peek_before_fix = false
 catch_homophones = false
+warm_up_on_startup = false
+speculative_decoding = false
 ```
 
 Settings → Personal Dictionary adds and removes `dictionary` words. gram stores each word in lowercase.
@@ -93,6 +95,14 @@ Turn on **Catch homophones** or set `catch_homophones = true` to ask the [Correc
 For example, gram can suggest "I know where they live" for "I know were they live".
 The next Fix, Review or Quiet hints check uses the new setting without a restart.
 Changing it clears the previous hint count and closes any pending Fix preview.
+
+Turn on **Warm up local model at startup** or set `warm_up_on_startup = true` to load the selected model in the background.
+gram does this when it starts and when you turn the switch on. It skips missing files and never starts a download.
+The usual [idle timeout](#correction-and-rewrite-settings) still applies. Turning the switch off leaves the current model in memory until it goes idle.
+
+Turn on **Speculative decoding** or set `speculative_decoding = true` to try `ngram-simple` on the [local server](rewrite.md#local-provider).
+When you change this setting, gram lets active requests finish. The next local request starts the server with the new setting.
+Neither switch changes a remote Provider.
 
 ## Blocklist upgrades
 
@@ -140,7 +150,7 @@ Choose **Download model** to fetch and verify the missing files, or **Skip** to 
 Fix, Review and Rewrite offer the chosen model when a local action needs it.
 In development builds, choose **Bring your own AI** in Settings → Advanced and set the Rewrite provider there.
 
-`idle_minutes` applies to the local model that gram runs on your machine. It covers both the local Rewrite Provider (`provider = "local"`) and the Local LLM Correction engine (`[corrections] engine = "local_llm"`), whichever Rewrite Provider is chosen. It does not unload a model on another server, such as a remote API or an Ollama or llama.cpp server you run yourself.
+`idle_minutes` applies to the local model that gram runs on your machine. It covers both the local Rewrite Provider (`provider = "local"`) and the Local LLM Correction engine (`[corrections] engine = "local_llm"`), whichever Rewrite Provider is chosen. Changing the timeout applies to the time since the last local request. It never starts a server. The timeout does not unload a model on another server, such as a remote API or an Ollama or llama.cpp server you run yourself.
 
 Settings → Advanced chooses the Rewrite provider, the endpoint and model name, and the idle-unload time. It also takes an API key for a Provider that needs one. The key is not written here. gram stores it in the system keyring (Secret Service on Linux; login Keychain generic password under `io.github.v3rse.gram` on macOS), or, when no keyring is available, in a file only your user can read (`secrets`, mode `0600`, next to this file via `host::paths::secrets_path`). `GRAM_<PROVIDER>_API_KEY` overrides that stored key. A key typed into this file is ignored.
 
@@ -283,7 +293,7 @@ The sidebar groups settings by section.
 | Theme | [Orb and pop-up theme](#orb-and-pop-up-theme) and a live preview. |
 | Personal Dictionary | The Dictionary words. |
 | Privacy & Apps | What gram never does, and **Pause gram in an app** (the Blocklist). |
-| Labs | [Peek before Fix and Catch homophones](#labs). |
+| Labs | [Writing and local model experiments](#labs). |
 | Help & Troubleshooting | Setup status, **Run setup**, the Mac practice field and optional local Rewrite download, the `gram report` command to copy, updates, version, licences and credits. |
 | Advanced | Correction engine, Rewrite provider, endpoint, model, API key, local model, idle unload and the settings file. |
 
