@@ -346,6 +346,29 @@ fn collapsed_at_edge(range: Utf16Range, selection: Utf16Range) -> bool {
             || selection.location.checked_add(selection.length) == Some(range.location))
 }
 
+// AX can publish the final caret before the value. Selection coordinates
+// can omit every break, and each isolated internal LF can become two.
+// These bounds only allow another poll. The final mapped caret must be exact.
+fn possible_paragraph_end(text: &str, units: isize) -> bool {
+    let mut shortest = 0;
+    let mut longest = 0;
+    let mut after_text = false;
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        let width = ch.len_utf16() as isize;
+        longest += width;
+        if ch == '\n' && after_text && chars.peek().is_some_and(|next| !LINE_BREAKS.contains(next))
+        {
+            longest += 1;
+        }
+        after_text = !LINE_BREAKS.contains(&ch);
+        if after_text {
+            shortest += width;
+        }
+    }
+    (shortest..=longest).contains(&units)
+}
+
 impl WebUpdate<'_> {
     fn pending(
         &self,
@@ -389,8 +412,9 @@ impl WebUpdate<'_> {
                 if range == *selection || range == wanted || collapsed_at_edge(range, *selection) {
                     return Ok(());
                 }
-                // Inside the old selection, require evidence of the matching
-                // prefix. Beyond it AX can report the new caret before the text.
+                // Only a collapsed caret can lead the text. Inside the old
+                // selection it must end a visible prefix or be a possible
+                // paragraph end while the value is still catching up.
                 if range.length != 0 || range.location < selection.location {
                     return Err(WriteFailure::changed(ReplaceReason::SelectionMismatch));
                 }
@@ -398,6 +422,9 @@ impl WebUpdate<'_> {
                 prefix.is_some_and(|part| offsets::utf16_len(part) as isize == units)
                     || (units > selection.length
                         && offsets::utf16_to_byte(chunk, units as usize).is_ok())
+                    || (text != after
+                        && chunk.contains(LINE_BREAKS)
+                        && possible_paragraph_end(chunk, units))
             }
         };
         valid_range
@@ -433,7 +460,9 @@ fn normalized_insert(expected: &str, actual: &str, inserted: Range<usize>, quote
             while chars.next_if_eq(&'\n').is_some() {
                 b += 1;
             }
-            if a != b && (a > 2 || b > 2 || wanted.peek().is_none()) {
+            if a != b
+                && (a > 2 || b > 2 || wanted.peek().is_none_or(|next| LINE_BREAKS.contains(next)))
+            {
                 return false;
             }
         } else if ch != other
@@ -1449,7 +1478,7 @@ fn replace_by_range<B: AxBackend>(
                     }
                     if failure.error == PlatformError::Unsupported
                         && !wrote_any
-                        && let Some(original) = initial_raw_range
+                        && let Some(original) = web_selection
                     {
                         best_effort_restore_raw_selection(
                             adapter,
@@ -3417,6 +3446,117 @@ mod tests {
                 assert_eq!(result, Ok(ReplaceOutcome::complete(1)));
                 assert_eq!(backend.selection().unwrap().location, 7);
             }
+        }
+    }
+
+    #[test]
+    fn refused_web_edit_restores_the_caret_from_the_last_preflight() {
+        let backend = FakeBackend::web_editor("teh fox");
+        let adapter = MacAdapter::new(backend.clone());
+        let (field, snapshot) = focus_and_read(&adapter);
+        let caret = Utf16Range {
+            location: 7,
+            length: 0,
+        };
+        backend.state().after_range_read = Some(Box::new(move |s| {
+            s.nodes.get_mut(&3).unwrap().selection = AttrResult::Value(caret);
+        }));
+        backend.state().selected = Some(AttrResult::Missing);
+        assert_eq!(
+            adapter.replace(GuardedReplace {
+                field: &field,
+                expected: &snapshot,
+                guard: ReplaceGuard::Snapshot,
+                edits: &[Correction::new(0..3, "the")],
+            }),
+            Err(PlatformError::Unsupported)
+        );
+        assert_eq!(backend.selection(), Some(caret));
+        assert!(backend.state().keys.is_empty());
+    }
+
+    #[test]
+    fn paragraph_caret_can_precede_the_pasted_value() {
+        for (before, requested, actual, caret, omit_break) in [
+            (
+                "One. Two.",
+                "First.\nSecond.",
+                "First.\n\nSecond.",
+                15,
+                false,
+            ),
+            (
+                "This is a longer draft.",
+                "First.\n\nSecond.",
+                "First.\nSecond.",
+                14,
+                false,
+            ),
+            (
+                "This is a longer draft.",
+                "First.\n\nSecond.",
+                "First.\n\nSecond.",
+                14,
+                true,
+            ),
+        ] {
+            let backend = FakeBackend::web_editor(before);
+            backend.state().collapse_blank_line = omit_break;
+            backend.state().key_polls = [(before.into(), caret)].into();
+            if !omit_break {
+                backend.state().on_after_key = Some(if caret == 15 {
+                    |s| set_paragraphs(s, "First.\n\nSecond.")
+                } else {
+                    |s| set_paragraphs(s, "First.\nSecond.")
+                });
+            }
+            fn set_paragraphs(s: &mut FakeState, text: &str) {
+                let node = s.nodes.get_mut(&3).unwrap();
+                node.value = AttrResult::Value(text.into());
+                node.selection = AttrResult::Value(Utf16Range {
+                    location: offsets::utf16_len(text) as isize,
+                    length: 0,
+                });
+            }
+            let edits = [Correction::new(0..before.len(), requested)];
+            let result = apply(&backend, &edits).unwrap();
+            assert!(result.is_complete(1), "{result:?}");
+            assert_eq!(
+                result.normalized.as_deref().unwrap_or(&edits)[0].replacement,
+                actual
+            );
+            assert_eq!(backend.state().pastes, 1);
+        }
+    }
+
+    #[test]
+    fn paragraph_caret_outside_the_possible_end_stops_the_paste() {
+        for caret in [12, 16] {
+            let before = "This is a longer draft.";
+            let backend = FakeBackend::web_editor(before);
+            backend.state().key_polls = [(before.into(), caret)].into();
+            assert_eq!(
+                apply(
+                    &backend,
+                    &[Correction::new(0..before.len(), "First.\nSecond.")]
+                ),
+                Ok(unconfirmed_change(ReplaceReason::SelectionMismatch))
+            );
+            assert_eq!(backend.state().pastes, 1);
+        }
+    }
+
+    #[test]
+    fn paragraph_normalization_cannot_expand_a_mixed_break() {
+        for end in ["\r", "\u{2028}", "\rnext"] {
+            let requested = format!("one\n{end}");
+            let actual = format!("one\n\n{end}");
+            assert!(!super::normalized_insert(
+                &requested,
+                &actual,
+                0..requested.len(),
+                true
+            ));
         }
     }
 

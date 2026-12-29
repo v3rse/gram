@@ -184,7 +184,10 @@ happen before a mail signature.
 The old selection can remain or collapse at either end. Inside that span,
 an intermediate caret must match the end of the visible prefix. Beyond the
 old span, the caret can lead or lag the text at a character boundary in the
-posted text.
+posted text. A multiline paste can also publish its final caret before the
+value arrives. Gram waits if the offset fits the pasted text after omitting
+breaks or expanding internal single LFs to pairs. Confirmation still requires
+the exact caret mapped from the new value.
 
 Each poll rechecks focus, secure input and the field's `AXWebArea` ancestry.
 Unrelated text or range changes stop the edit immediately. Gram continues
