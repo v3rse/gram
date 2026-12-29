@@ -6,6 +6,8 @@ Each entry explains a symptom and its cause. Start with the problem that you see
 Use the linked tests to reproduce it. A private session isolates tests from your desktop.
 For desktop tests, use a private session.
 
+Coding agents, do not load the optional `diagrams/*.html` or `diagrams/*.svg` files into context.
+
 ## Privacy and security
 
 Focus identifies the target for keyboard input.
@@ -62,7 +64,7 @@ In `😀a`, the letter starts at byte 4 and unit 2. Unit 1 splits the pair.
 [`utf16_to_byte`](../../crates/gram-macos/src/offsets.rs) rejects that position. Never round it to a nearby character.
 
 An inverse edit undoes a change. Test both ends of the original range.
-Repeat the test for the inverse edit.
+For the inverse edit, run the test again.
 
 ### A successful AX call changes nothing
 
@@ -70,7 +72,7 @@ A browser can ignore `AXSelectedText`. A whole `AXValue` write can erase formatt
 
 A web area contains web content. [Classify the focused element](../../crates/gram-macos/src/adapter.rs) by its `AXWebArea` ancestry in the same process.
 A native Cocoa field in that browser can use a different [write method](../../crates/gram-macos/src/write.rs).
-Choose the method before the first change. If a key can still arrive, never switch methods.
+Before the first change, choose the method. If a key can still arrive, never switch methods.
 
 ### The sixth edit lands a paragraph late
 
@@ -149,7 +151,7 @@ The [tap](../../crates/gram-macos/src/keytap.rs) uses saved focus information, t
 A tone sets the style of a Rewrite. Keep one queue for captured keys across tone changes.
 When capture ends, hide the hints. gram cannot recover a Return that reached the editor.
 
-![Two omitted breaks give B a shared index. Chrome, Firefox and Slack need different safeguards. The key callback avoids AX requests.](diagrams/macos-web-write-minefield.svg)
+![Two omitted breaks give B a shared index. Chrome, Firefox and Slack need different safeguards. The key callback makes no AX request.](diagrams/macos-web-write-minefield.svg)
 
 [Interactive version](diagrams/macos-web-write-minefield.html)
 
@@ -274,7 +276,7 @@ The examples below pair a failure with a test that can catch it.
 
 | Symptom | Cause and test |
 | --- | --- |
-| A mention vanishes | `U+FFFC` can represent a rich object. [Protect it](../../crates/gram-core/src/protected.rs) even when a model removes it. On Mac, its presence anywhere rules out [whole-value fallback](../../crates/gram-macos/src/write.rs). Test an adjacent edit. |
+| A mention vanishes | `U+FFFC` can represent a rich object. Even when a model removes it, [protect it](../../crates/gram-core/src/protected.rs). On Mac, its presence anywhere rules out [whole-value fallback](../../crates/gram-macos/src/write.rs). Test an adjacent edit. |
 | Fix straightens an apostrophe | For `staying.i’ve` the model returns `staying. I've`. The space shifts the quote. [Align words and marks](../../crates/gram-core/src/llm_correction/writer_forms.rs) so that [Fix and Review](../../crates/gram-core/tests/review.rs) produce `staying. I’ve`. Undo must restore the original. |
 | Paragraphs merge after a Correction | [`LINE_BREAKS`](../../crates/gram-core/src/platform.rs) includes LF, CR, NEL (`\u{0085}`), `\u{2028}` and `\u{2029}`. Test [CRLF and Unicode separators](../../crates/gram-core/tests/llm_correction.rs). Splitting only on LF misses boundaries. |
 | Review creates a grammar error | For `a` ↔ `an`, [link the article and following word](../../crates/gram-core/src/review.rs). Keep them together in checklist and revert rows. Test acceptance and refusal. |

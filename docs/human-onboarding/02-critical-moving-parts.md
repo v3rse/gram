@@ -137,7 +137,7 @@ Read the result back. An edit in flight can still arrive.
 | Result | Meaning |
 | --- | --- |
 | `Err` | No edit from the request remains in the field or in flight. |
-| `ReplaceOutcome.applied = n` | gram saw the first `n` edits. Use `confirmed` to recover the actual replacements, even if the editor changed quotes. |
+| `ReplaceOutcome.applied = n` | gram saw the first `n` edits. Even if the editor changed quotes, use `confirmed` to recover the actual replacements. |
 | `unconfirmed = true` | The next edit can still arrive. Stop. Never retry that edit or count it in `applied`. |
 
 ![The Blocklist precedes field access. A write needs a matching field. Undo excludes an uncertain second edit.](diagrams/privacy-and-guarded-writes.svg)
@@ -173,8 +173,8 @@ A key lease grants temporary control of specific keys.
 Review renews the 60-second lease after each answer.
 
 With key hints, Enter accepts, Shift+Enter skips and Esc closes.
-On Mac, use Return for Enter. Without capture, use Accept, Skip or Close.
-Available Fix, Review and Rewrite shortcuts can perform those actions in that order.
+On Mac, use Return for Enter. Without capture, use the Accept, Skip or Close button.
+If the shortcuts are available without capture, Fix accepts, Review skips and Rewrite closes the card.
 See the [key rules](../review.md#keys) and [step tests](../../crates/gram-core/tests/review.rs).
 
 ## Rewrite
@@ -235,7 +235,7 @@ If you keep a word, the next occurrence stays eligible.
 [Spelling in other apps](../../crates/gram-core/src/spelling_hint.rs) needs a visible caret on Linux.
 It never captures keys or writes text. A full request takes priority.
 
-## Settings onboarding and theme
+## Settings, onboarding and theme
 
 A watcher detects changes to files. An exclusive lock admits one writer at a time.
 [`config.rs`](../../crates/gram/src/config.rs) uses a [directory lock](../../crates/gram-core/src/folder_lock.rs) for saves.

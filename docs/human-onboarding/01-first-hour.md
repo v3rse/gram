@@ -117,8 +117,8 @@ An assertion states what a test expects. A fixture supplies test data or behavio
 
 1. Open [the Core case](../../crates/gram-core/tests/core_seam.rs).
 2. Find `limit_next_replace(1)`.
-3. Predict the text after the editor accepts only the first change.
-4. Insert `assert_eq!(adapter.field_text().as_deref(), Some("Keep teh dog runing today."));` before `adapter.limit_next_replace(1);`.
+3. If the editor accepts only the first change, predict the resulting text.
+4. Above `adapter.limit_next_replace(1);`, insert `assert_eq!(adapter.field_text().as_deref(), Some("Keep teh dog runing today."));`.
 5. Run the first command again.
 6. Remove your extra assertion.
 7. Compare [the Mac case](../../crates/gram-macos/tests/core_replace.rs) with the Core case.
@@ -139,7 +139,7 @@ cmake --build target/addon
 ```
 
 On Apple Silicon, skip CMake. The signature fixture needs OpenSSL 3.
-If you use Homebrew, run these commands before the workspace tests.
+The workspace tests need OpenSSL on your path. If you use Homebrew, run these commands.
 
 ```sh
 brew install openssl@3
@@ -150,7 +150,7 @@ export PATH="$(brew --prefix openssl@3)/bin:$PATH"
 
 A provider runs the model locally or through a service.
 Both [builds](../../crates/gram/Cargo.toml) replace the same program file.
-For desktop work, quit the old daemon before you switch builds.
+Before you switch builds for desktop work, quit the old daemon.
 The `--release` flag changes optimization. It does not select providers.
 
 On either platform, compare the builds with the default Cargo output folder.

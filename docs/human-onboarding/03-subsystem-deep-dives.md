@@ -5,7 +5,7 @@
 [Core](#gram-core) · [Mac](#gram-macos) · [Linux and fcitx5](#gram-linux-and-the-fcitx5-add-on) · [Shell](#gram-shell) · [Spelling](#gram-spelling) · [Daemon](#gram) · [Release](#packaging-and-release)
 
 A crate is a unit of Rust code. Start with the crate that makes the first wrong decision.
-At the repository root, define [`gram_test`](01-first-hour.md#set-up-a-safe-test-command) before you run the Cargo tests below.
+Before you run the Cargo tests below, define [`gram_test`](01-first-hour.md#set-up-a-safe-test-command) at the repository root.
 A fixture supplies test data or behavior. Use the smallest fixture that shows the failure.
 
 ## gram-core
@@ -19,7 +19,7 @@ If two editors show the same wrong change, start in Core.
 1. In [`command.rs`](../../crates/gram-core/src/command.rs), trace `Core::run_with_routes`, `prepare_field`, `read_passage` and `take_part`.
 2. Follow the active command through cancellation.
 3. Identify the source of the proposed Correction.
-4. Use [the fakes](../../crates/gram-core/src/testing/) to move focus before a result arrives.
+4. Before a result arrives, use [the fakes](../../crates/gram-core/src/testing/) to move focus.
 5. Make sure that the new field receives no read or write.
 
 [Peek](../../crates/gram-core/src/command/peek.rs) holds changes until the writer accepts them. An inverse edit reverses a change.
@@ -134,7 +134,7 @@ For key capture, `ArmIn` names a context, keys and a deadline.
 
 [`OmarchySetup`](../../crates/gram-linux/src/setup.rs) manages setup and reset. Rollback restores the exact previous files.
 Keep consent and rollback for [launchers](../../crates/gram-linux/src/desktop.rs) and [shortcut files](../../crates/gram-linux/src/setup/shortcuts.rs). See [ADR 0004](../adr/0004-seamless-reversible-platform-setup.md) for the decision.
-On Linux, [rebuild the add-on](01-first-hour.md#build-and-widen-the-test-run) before you test a protocol change.
+Before you test a protocol change on Linux, [rebuild the add-on](01-first-hour.md#build-and-widen-the-test-run).
 
 ```sh
 gram_test -p gram-linux --lib
@@ -158,7 +158,7 @@ Both keep keyboard focus in the editor.
 | Task | Where to start |
 | --- | --- |
 | Convert rectangles | Follow [`flip_appkit_rect`](../../crates/gram-shell/src/platform.rs) into [`ScreenRect::from_appkit`](../../crates/gram-core/src/platform.rs). AppKit measures upward. Keep the visible edges separate from shadow space. |
-| Route clicks | In [`overlay_input_for`](../../crates/gram-shell/src/lib.rs), use `OverlayInput::None` for a passive hint. Use `Regions` for active buttons, tabs or rows. Clear the regions when the card folds or closes. |
+| Route clicks | In [`overlay_input_for`](../../crates/gram-shell/src/lib.rs), use `OverlayInput::None` for a passive hint. Use `Regions` for active buttons, tabs or rows. When the card folds or closes, clear the regions. |
 | Add a control | Add its entry in [`sections.rs`](../../crates/gram-shell/src/settings/sections.rs). Follow it through [search](../../crates/gram-shell/src/settings/search.rs) and [the page renderer](../../crates/gram-shell/src/settings.rs). Test keyboard access. |
 | Change a theme | Compare [the theme preview](../../crates/gram-shell/src/settings/theme.rs) with [`Finish`](../../crates/gram-shell/src/finish.rs) for Cobalt, Graphite and Ember. Reduced motion keeps the orb still. High contrast needs legible solid backgrounds. |
 
@@ -198,7 +198,7 @@ An architecture decision record (ADR) explains a design choice.
 [ADR 0011](../adr/0011-local-ai-default.md) made Local AI the default. [ADR 0012](../adr/0012-remove-proofbird.md) removed the unused Proofbird tagger and ONNX runtime.
 They increased download size. Their repair step sometimes failed even when the chosen engine worked.
 
-Fast now names a Qwen model size. Keep the [Harper notices](../adr/0010-published-correction-licenses.md) in both packages.
+Fast names a Qwen model size. Keep the [Harper notices](../adr/0010-published-correction-licenses.md) in both packages.
 
 ```sh
 gram_test -p gram-spelling --test confidence --test everyday

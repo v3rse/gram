@@ -33,6 +33,7 @@
       font-family: var(--font-sans);
     }
     [data-motion-root] { width: min(100%, 960px); }
+    [data-motion-root]:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 8px; }
     .eyebrow {
       margin: 0 0 8px;
       color: var(--color-muted);
@@ -52,7 +53,7 @@
 
     /* Static source is complete. Only an initialized enhancement hides items. */
     .motion-ready [data-motion-item] {
-      opacity: .58;
+      opacity: .86;
       transform: none;
       transform-box: fill-box;
       transform-origin: center;
@@ -142,6 +143,7 @@
       [data-motion-controls] { display: none !important; }
     }
     @media print {
+      [data-motion-root]:focus-visible { outline: none; }
       /* Paper has no scrollbar, so the local scroller would clip instead of
          scroll. Let the diagram scale down to the sheet: smaller but whole
          beats sharp but cut off. */
@@ -162,12 +164,16 @@
     .display { font: 32px var(--font-serif); }
     .specimen { font: 24px var(--font-mono); }
     .keyboard-help { font-size: 13px; color: var(--color-muted); }
-    .motion-ready[data-frame="step"] .is-current { outline: 2px solid var(--color-accent); outline-offset: 4px; }
-    @media print { .is-current { outline: none !important; } }
+    @media screen {
+      .motion-ready[data-frame="step"] .is-current .row {
+        stroke: var(--color-accent);
+        stroke-width: 2;
+      }
+    }
   </style>
 </head>
 <body>
-  <main data-motion-root data-motion-mode="step" data-step-count="6" data-step-current="6" data-frame="static" data-static-frame="complete">
+  <main tabindex="0" autofocus data-motion-root data-motion-mode="step" data-step-count="6" data-step-current="6" data-frame="static" data-static-frame="complete">
     <p class="eyebrow">gram   /   Contributor handbook   /   03</p>
     <h1>Which actions change text?</h1>
 
@@ -188,6 +194,7 @@
         <text x="472" y="32" text-anchor="start" class="cap" fill="#5c5555">DECISION</text>
         <text x="724" y="32" text-anchor="start" class="cap" fill="#5c5555">RESULT</text>
         <g data-motion-item data-step="1" aria-label="Fix Apply-and-undo Local AI finishes one sentence at a time. Write each ready part. Shift later ranges. One Undo covers the changes gram saw.">
+          <rect class="row" x="16" y="56" width="928" height="92" rx="6" fill="none"/>
           <path d="M24 56h912" stroke="#cbbfb1"/>
           <text x="32" y="95" text-anchor="start" class="name" fill="#131010">Fix</text>
           <text x="32" y="120" text-anchor="start" class="code" fill="#5c5555">Apply-and-undo</text>
@@ -201,6 +208,7 @@
           <text x="724" y="120" text-anchor="start" class="copy" fill="#131010">changes gram saw.</text>
         </g>
         <g data-motion-item data-step="2" aria-label="Labs Fix experiments Peek previews the batch. The checklist starts full. Fix again applies the selected rows. Click to revert undoes one row on a full read.">
+          <rect class="row" x="16" y="148" width="928" height="92" rx="6" fill="none"/>
           <path d="M24 148h912" stroke="#cbbfb1"/>
           <text x="32" y="187" text-anchor="start" class="name" fill="#131010">Labs</text>
           <text x="32" y="212" text-anchor="start" class="code" fill="#5c5555">Fix experiments</text>
@@ -214,6 +222,7 @@
           <text x="724" y="212" text-anchor="start" class="copy" fill="#131010">one row on a full read.</text>
         </g>
         <g data-motion-item data-step="3" aria-label="Review Linked steps Link a ↔ an with an adjacent word edit. Accept writes one step. Skip writes nothing. Renew the 60 s key lease after an answer.">
+          <rect class="row" x="16" y="240" width="928" height="92" rx="6" fill="none"/>
           <path d="M24 240h912" stroke="#cbbfb1"/>
           <text x="32" y="279" text-anchor="start" class="name" fill="#131010">Review</text>
           <text x="32" y="304" text-anchor="start" class="code" fill="#5c5555">Linked steps</text>
@@ -227,6 +236,7 @@
           <text x="724" y="304" text-anchor="start" class="copy" fill="#131010">lease after an answer.</text>
         </g>
         <g data-motion-item data-step="4" aria-label="Rewrite Tone cycle Concise → Friendly → Formal → Concise Each tone starts from the original passage. Accept on the last page. One edit, one Undo.">
+          <rect class="row" x="16" y="332" width="928" height="92" rx="6" fill="none"/>
           <path d="M24 332h912" stroke="#cbbfb1"/>
           <text x="32" y="371" text-anchor="start" class="name" fill="#131010">Rewrite</text>
           <text x="32" y="396" text-anchor="start" class="code" fill="#5c5555">Tone cycle</text>
@@ -240,6 +250,7 @@
           <text x="724" y="396" text-anchor="start" class="copy" fill="#131010">One edit, one Undo.</text>
         </g>
         <g data-motion-item data-step="5" aria-label="Hints No silent edits Quiet hints count after a pause in typing. Live spelling offers a word in practice. Linux Labs shows a hint near the caret.">
+          <rect class="row" x="16" y="424" width="928" height="92" rx="6" fill="none"/>
           <path d="M24 424h912" stroke="#cbbfb1"/>
           <text x="32" y="463" text-anchor="start" class="name" fill="#131010">Hints</text>
           <text x="32" y="488" text-anchor="start" class="code" fill="#5c5555">No silent edits</text>
@@ -250,7 +261,8 @@
           <text x="724" y="463" text-anchor="start" class="copy" fill="#131010">Linux Labs shows a</text>
           <text x="724" y="488" text-anchor="start" class="copy" fill="#131010">hint near the caret.</text>
         </g>
-        <g data-motion-item data-step="6" aria-label="Configuration Reload loop Settings saves a file. A hand edit works too. The watcher reads config.toml again. Publish a valid change. Else keep old values.">
+        <g data-motion-item data-step="6" aria-label="Configuration Reload loop Settings saves a file. A hand edit works too. The watcher reads config.toml again. Publish a valid change. Otherwise, keep old values.">
+          <rect class="row" x="16" y="516" width="928" height="92" rx="6" fill="none"/>
           <path d="M24 516h912" stroke="#cbbfb1"/>
           <text x="32" y="555" text-anchor="start" class="name" fill="#131010">Configuration</text>
           <text x="32" y="580" text-anchor="start" class="code" fill="#5c5555">Reload loop</text>
@@ -261,7 +273,7 @@
           <text x="472" y="555" text-anchor="start" class="copy" fill="#131010">The watcher reads</text>
           <text x="472" y="580" text-anchor="start" class="copy" fill="#131010">config.toml again.</text>
           <text x="724" y="555" text-anchor="start" class="copy" fill="#131010">Publish a valid change.</text>
-          <text x="724" y="580" text-anchor="start" class="copy" fill="#131010">Else keep old values.</text>
+          <text x="724" y="580" text-anchor="start" class="copy" fill="#131010">Otherwise, keep old values.</text>
         </g>
         <path d="M24 608h912" stroke="#cbbfb1"/>
         <text x="32" y="649" text-anchor="start" class="copy" fill="#5c5555">Hints are separate choices. A full request takes priority over a Linux spelling hint.</text>
