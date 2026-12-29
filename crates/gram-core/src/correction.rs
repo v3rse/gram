@@ -77,27 +77,10 @@ impl CorrectionEngine {
 
 /// Default system prompt sent to LLM-backed Correction engines.
 pub const CORRECTION_INSTRUCTIONS: &str = "\
-Correct spelling, grammar, and punctuation in the user's text. Make only necessary changes. \
-Keep names, numbers, links, code and Markdown unchanged. Output only the full corrected text, \
-with no introduction or explanation.";
-
-impl crate::Config {
-    /// Use the same prompt for a Correction request and its sentence cache.
-    pub fn correction_instructions(&self) -> &'static str {
-        static HOMOPHONES: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-            format!(
-                "{CORRECTION_INSTRUCTIONS} Check for commonly confused words, including \
-                 their/they're, were/where, your/you're, its/it's and to/too. \
-                 Change a word only when the context makes the mistake clear. Do not rephrase."
-            )
-        });
-        if self.catch_homophones {
-            &HOMOPHONES
-        } else {
-            CORRECTION_INSTRUCTIONS
-        }
-    }
-}
+Fix all typos, punctuation and grammatical mistakes in the text, including misused homophones like \
+their/they're, were/where, your/you're, its/it's and to/too. Make only necessary changes. \
+Do not rephrase. Keep names, numbers, links, code and Markdown unchanged. \
+Return only the corrected text.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CorrectionError {

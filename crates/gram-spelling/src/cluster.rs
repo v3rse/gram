@@ -26,21 +26,26 @@ impl<'a> LocalSpellingInput<'a> {
         }
         let mut words: Vec<_> = sentence.split(' ').collect();
         let plural = double_plural(&words);
-        let choice = match words.as_slice() {
+        // A possessive before an -ing word can be right ("their working hours").
+        // Offer a choice only with a second conflict: "were" cannot introduce
+        // a location clause with its own subject and present-tense verb.
+        let location = words.windows(5).position(|w| {
+            contraction_choice(w[0]).is_some()
+                && matches!(
+                    &w[2..],
+                    ["were", "they" | "we" | "you", "are"] | ["were", "he" | "she" | "it", "is"]
+                )
+        });
+        let final_choice = match words.as_slice() {
             [.., previous, last]
                 if (last.ends_with("in") && frequency(last).is_none())
                     || (plural.is_some() && last.ends_with("ing")) =>
             {
-                match *previous {
-                    "its" => Some("its/it's"),
-                    "your" => Some("your/you're"),
-                    "their" => Some("their/they're"),
-                    "whose" => Some("whose/who's"),
-                    _ => None,
-                }
+                contraction_choice(previous).map(|_| words.len() - 2)
             }
             _ => None,
         };
+        let choice = location.or(final_choice);
         if plural.is_none() && choice.is_none() {
             return None;
         }
@@ -50,7 +55,8 @@ impl<'a> LocalSpellingInput<'a> {
 
         let lexicon = MutableDictionary::curated();
         let unknown = |w: &str| frequency(w).is_none() && !lexicon.contains_word_str(w);
-        if choose_sentence_start(&words[0].to_ascii_lowercase()).is_none()
+        if location.is_none()
+            && choose_sentence_start(&words[0].to_ascii_lowercase()).is_none()
             && !words.iter().enumerate().skip(1).any(|(i, &w)| {
                 (i != 1 || plural.is_none())
                     && w.len() >= 4
@@ -81,16 +87,14 @@ impl<'a> LocalSpellingInput<'a> {
                 *word = &full;
             }
         }
-        // A following noun can make a possessive unambiguous. Offer both
-        // readings only before a final verb and let the model choose.
-        if let Some(choice) = choice {
-            let [.., previous, last] = words.as_mut_slice() else {
-                return None;
-            };
-            if !progressive(last) {
+        if let Some(at) = choice {
+            if !progressive(words[at + 1]) {
                 return None;
             }
-            *previous = choice;
+            words[at] = contraction_choice(words[at])?;
+            if location.is_some() {
+                words[at + 2] = "where";
+            }
         }
 
         let mut text = original.to_owned();
@@ -108,11 +112,21 @@ impl<'a> LocalSpellingInput<'a> {
         if answer.split_whitespace().count() < self.original.split_whitespace().count() {
             return None;
         }
-        if let Some((either, verb)) = ending(&self.text)
-            && let Some((written, contraction)) = either.split_once('/')
-        {
-            let (chosen, last) = ending(&answer)?;
-            if last != verb {
+        if let Some(either) = self.text.split_whitespace().find(|word| word.contains('/')) {
+            let (written, contraction) = either.split_once('/')?;
+            // Require the verb and any location clause to survive intact.
+            let (_, tail) = self.text.split_once(either)?;
+            let punctuation = ['.', '!', '?'];
+            let before = answer
+                .trim_end_matches(punctuation)
+                .strip_suffix(tail.trim_end_matches(punctuation))?;
+            let mut words = before.split_whitespace().rev();
+            let chosen = words.next()?;
+            // A model can copy both alternatives with a space instead of the slash.
+            if words
+                .next()
+                .is_some_and(|word| word == written || word == contraction)
+            {
                 return None;
             }
             if chosen == either {
@@ -133,13 +147,14 @@ impl<'a> LocalSpellingInput<'a> {
     }
 }
 
-fn ending(text: &str) -> Option<(&str, &str)> {
-    let mut words = text
-        .trim_end_matches(['.', '!', '?'])
-        .split_whitespace()
-        .rev();
-    let last = words.next()?;
-    Some((words.next()?, last))
+fn contraction_choice(word: &str) -> Option<&'static str> {
+    match word {
+        "its" => Some("its/it's"),
+        "your" => Some("your/you're"),
+        "their" => Some("their/they're"),
+        "whose" => Some("whose/who's"),
+        _ => None,
+    }
 }
 
 // A second plural ending can itself make a valid word. Only consider a
@@ -180,6 +195,15 @@ mod tests {
     #[test]
     fn informal_endings_real_plurals_and_names_do_not_supply_enough_evidence() {
         for text in [
+            "Their car is over there.",
+            "We were at the store where you work.",
+            "Your team did its best, and you're ready.",
+            "We know their working hours.",
+            "I think their friends were we are staying.",
+            "We saw `their working were they are staying`.",
+            "I think their workin' were we are staying.",
+            "I enjoy their singing where we live.",
+            "They asked if their singing were too loud.",
             "Many peoples live along this river.",
             "Many peoples live alnog this river.",
             "That a report covers several peoples matters grealty.",
@@ -197,6 +221,29 @@ mod tests {
                 LocalSpellingInput::prepare(text, &HashSet::new()).is_none(),
                 "{text}"
             );
+        }
+    }
+
+    #[test]
+    fn location_clue_needs_a_progressive_verb_and_a_separate_clause() {
+        let text = "I think their playing were we are staying.";
+        let input = LocalSpellingInput::prepare(text, &HashSet::new()).unwrap();
+        assert_eq!(
+            input.text(),
+            "I think their/they're playing where we are staying."
+        );
+        let good = "I think they're playing where we are staying.";
+        assert_eq!(input.resolve(good.into()).as_deref(), Some(good));
+        for bad in [
+            "I think they're playing were where we are staying.",
+            "I think their they're playing where we are staying.",
+            "I think they're playing where we were staying.",
+            "I think playing where we are staying.",
+        ] {
+            assert_eq!(input.resolve(bad.into()), None);
+        }
+        for word in ["their", "playing", "were"] {
+            assert!(LocalSpellingInput::prepare(text, &HashSet::from([word.into()])).is_none());
         }
     }
 

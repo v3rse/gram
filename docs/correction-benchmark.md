@@ -13,10 +13,16 @@ Its Linux-only CPU and memory counters are unavailable on macOS.
 
 Record trigger-to-display time separately in the [live offline check](onboarding.md#offline-fix-and-rewrite-on-macos).
 
+## Homophone checks
+
+The [Correction prompt](../crates/gram-core/src/correction.rs) asks both AI engines to check commonly confused words in context.
+To test the pinned Fast model, follow [the benchmark setup](#reproducing-target-checks) and replace `everyday_correction_benchmark` with `homophone_correction_benchmark`.
+The test sends two passages through the local sentence pipeline. It requires `they're working where they are staying` in both results.
+It also checks that four correct sentences stay unchanged. These cases cover one reported error. They cannot establish general accuracy.
+
 ## Local LLM Correction prompt (#109)
 
-`CORRECTION_INSTRUCTIONS` (`crates/gram-core/src/correction.rs`) is the default system
-prompt for both LLM engines, `local_llm` and `provider`. The results below use the default settings with [Catch homophones](config.md#labs) off. The old prompt asked
+The historical results below predate the homophone instructions. The old prompt asked
 for a strict copy editor with a long list of things to preserve. It held a
 small model back more than the model did. The plain prompt is:
 

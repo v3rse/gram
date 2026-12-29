@@ -90,7 +90,9 @@ struct Labs {
     click_to_revert: Option<bool>,
     pre_checked_checklist: Option<bool>,
     instant_spelling_only_fix: Option<bool>,
-    catch_homophones: Option<bool>,
+    // Validate the retired switch in old profiles, but never use it to select a prompt.
+    #[serde(rename = "catch_homophones")]
+    _catch_homophones: Option<bool>,
     warm_up_on_startup: Option<bool>,
     speculative_decoding: Option<bool>,
 }
@@ -256,7 +258,6 @@ pub fn parse_snapshot_with(
         config.instant_spelling_only_fix = labs
             .instant_spelling_only_fix
             .unwrap_or(config.instant_spelling_only_fix);
-        config.catch_homophones = labs.catch_homophones.unwrap_or(config.catch_homophones);
         config.warm_up_on_startup = labs.warm_up_on_startup.unwrap_or(config.warm_up_on_startup);
         config.speculative_decoding = labs
             .speculative_decoding
@@ -515,9 +516,6 @@ fn save_locked(path: &Path, change: SettingsChange) -> Result<(), ConfigError> {
             "instant_spelling_only_fix",
             on.into(),
         )?,
-        SettingsChange::CatchHomophones(on) => {
-            set_in(&mut document, "labs", "catch_homophones", on.into())?
-        }
         SettingsChange::WarmUpOnStartup(on) => {
             set_in(&mut document, "labs", "warm_up_on_startup", on.into())?
         }

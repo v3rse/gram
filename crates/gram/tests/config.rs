@@ -1265,38 +1265,33 @@ fn instant_spelling_only_fix_reloads_without_changing_live_spelling_or_the_engin
 }
 
 #[test]
-fn labs_homophones_are_off_by_default_and_reload_independently() {
+fn old_homophone_settings_are_inert_and_survive_a_settings_save() {
     let path = dir("homophones").join("config.toml");
-    let defaults = config::load(&path).unwrap();
-    assert!(!defaults.catch_homophones);
-    assert_eq!(config::parse("[labs]").unwrap(), defaults);
-    assert_eq!(
-        config::parse("[labs]\ncatch_homophones = false").unwrap(),
-        defaults
-    );
-    assert!(config::parse("[labs]\ncatch_homophones = 'yes'").is_err());
-    fs::write(&path, "[labs]\npeek_before_fix = true\n").unwrap();
-    let mut watcher = ConfigWatcher::new(path.clone());
-    watcher.poll();
+    let profile = "dictionary = ['gram']\n[general]\nsounds = false\n[rewrite]\nlocal_model = 'balanced'\n[labs]\npeek_before_fix = true # keep\n";
     for enabled in [true, false] {
-        config::save(&path, SettingsChange::CatchHomophones(enabled)).unwrap();
-        let saved = config::load(&path).unwrap();
-        assert_eq!(saved.catch_homophones, enabled);
-        assert!(saved.peek_before_fix);
-        assert!(
-            fs::read_to_string(&path)
-                .unwrap()
-                .contains(&format!("catch_homophones = {enabled}"))
-        );
-        assert!(
-            matches!(watcher.poll(), Some(Update::Changed(c)) if c.catch_homophones == enabled)
-        );
+        let mut expected = config::parse_snapshot(profile).unwrap();
+        let legacy = format!("catch_homophones = {enabled} # old preference");
+        let text = format!("{profile}{legacy}\n");
+        fs::write(&path, &text).unwrap();
+        assert_eq!(config::load_snapshot(&path).unwrap(), expected);
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+
+        config::save(&path, SettingsChange::WarmUpOnStartup(true)).unwrap();
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(saved.contains(&legacy));
+        assert!(saved.contains("peek_before_fix = true # keep"));
+        expected.core.warm_up_on_startup = true;
+        assert_eq!(config::load_snapshot(&path).unwrap(), expected);
     }
 }
 
 #[test]
 fn labs_local_options_require_booleans() {
-    for key in ["warm_up_on_startup", "speculative_decoding"] {
+    for key in [
+        "warm_up_on_startup",
+        "speculative_decoding",
+        "catch_homophones",
+    ] {
         assert!(config::parse(&format!("[labs]\n{key} = 'yes'")).is_err());
     }
 }

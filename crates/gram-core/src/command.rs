@@ -114,8 +114,6 @@ pub struct Config {
     pub pre_checked_checklist: bool,
     /// Labs: use built-in spelling for explicit Fix, including Peek.
     pub instant_spelling_only_fix: bool,
-    /// Labs: ask the Correction engine to check commonly confused words in context.
-    pub catch_homophones: bool,
     /// Labs: preload the installed local model when the daemon starts.
     pub warm_up_on_startup: bool,
     /// Labs: let the local model verify drafts from repeated text.
@@ -175,7 +173,6 @@ impl Default for Config {
             click_to_revert: false,
             pre_checked_checklist: false,
             instant_spelling_only_fix: false,
-            catch_homophones: false,
             warm_up_on_startup: false,
             speculative_decoding: false,
             correction_engine: CorrectionEngine::default(),
@@ -1271,11 +1268,9 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                     let launch_at_login_changed =
                         config.launch_at_login != self.config.launch_at_login;
                     let launch_at_login = config.launch_at_login;
-                    let prompt_changed = self.config.catch_homophones != config.catch_homophones;
                     let stale_preview = active.as_ref().is_some_and(|flow| flow.peek.is_some())
                         && (config.peek_before_fix != self.config.peek_before_fix
                             || config.pre_checked_checklist != self.config.pre_checked_checklist
-                            || prompt_changed
                             || config.dictionary != self.config.dictionary
                             || config.hotkeys != self.config.hotkeys);
                     let mode_changed =
@@ -1319,9 +1314,8 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                         )
                         .await;
                     }
-                    let indicator_ended =
-                        (blocklist_changed || mode_changed || prompt_changed || !config.always_on)
-                            && always_on.cancel();
+                    let indicator_ended = (blocklist_changed || mode_changed || !config.always_on)
+                        && always_on.cancel();
                     let hint_ended = spelling.cancel();
                     if flow_ended || indicator_ended || hint_ended {
                         emit(SurfaceState::Idle);

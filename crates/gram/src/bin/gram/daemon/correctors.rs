@@ -8,8 +8,9 @@ use gram::{
     provider::ConfiguredRewriter,
 };
 use gram_core::{
-    CorrectionEngine, CorrectionError, CorrectionRequest, CorrectionStream, Corrector, Dictionary,
-    PartStream, Passage, RewriteError, RewriteStream, logline::Flow, platform::PlatformError,
+    CORRECTION_INSTRUCTIONS, CorrectionEngine, CorrectionError, CorrectionRequest,
+    CorrectionStream, Corrector, Dictionary, PartStream, Passage, RewriteError, RewriteStream,
+    logline::Flow, platform::PlatformError,
 };
 
 use super::sentence_cache::{Scope, SentenceCache};
@@ -154,7 +155,7 @@ impl RoutedCorrector {
             let answers = self.cache.run(Scope {
                 engine: config.core.correction_engine,
                 model: self.rewriter.local_model(),
-                prompt: config.core.correction_instructions(),
+                prompt: CORRECTION_INSTRUCTIONS,
                 dictionary: dictionary.clone(),
             });
             let mut passage = Passage::new(text, dictionary.clone());
@@ -221,7 +222,7 @@ impl RoutedCorrector {
             config.rewrite.clone(),
             flow,
             input,
-            config.core.correction_instructions().into(),
+            CORRECTION_INSTRUCTIONS.into(),
         );
         // Always-on runs unasked, so it may only send where Settings and the tray say.
         if flow == Flow::AlwaysOn {
@@ -492,16 +493,10 @@ mod tests {
             "The people jump every time they're working with GramWord."
         );
         let body = seen_body.lock().unwrap().clone();
-        // The benchmarked plain prompt (docs/correction-benchmark.md), not a reworded one.
-        assert!(
-            body.contains(
-                "Correct spelling, grammar, and punctuation in the user's text. Make only necessary changes. Keep names, numbers, links, code and Markdown unchanged. Output only the full corrected text, with no introduction or explanation."
-            ),
-            "{body}"
-        );
         assert!(body.contains("\"temperature\":0.0"), "{body}");
         let (_, json) = body.split_once("\r\n\r\n").unwrap();
         let payload: serde_json::Value = serde_json::from_str(json).unwrap();
+        assert_eq!(payload["messages"][0]["content"], CORRECTION_INSTRUCTIONS);
         // A remote server also gets room for the model to think.
         assert_eq!(payload["max_tokens"], 64 + input.len().div_ceil(2) + 8_192);
 
@@ -526,7 +521,7 @@ mod by_sentence {
         time::Duration,
     };
 
-    use futures::{FutureExt, future::BoxFuture};
+    use futures::{FutureExt, TryStreamExt, future::BoxFuture};
     use gram::{
         SystemClock,
         provider::local::{Asset, Launch, LocalAssets, LocalProvider, Running},
@@ -717,41 +712,29 @@ mod by_sentence {
     }
 
     #[tokio::test]
-    async fn homophone_prompt_scopes_even_a_late_local_cache_entry() {
-        let rig = rig(fix);
-        let text = "I know where they live.";
-        // A Fix prepared before reload can start after the settings change clears the cache.
-        let old = rig.routed.prepare(text.into(), Flow::Fix);
-        let mut next = rig.config.get();
-        next.core.catch_homophones = true;
-        rig.config.set(next.clone());
-        assert_eq!(old.parts.collect::<Vec<_>>().await, [Ok(vec![])]);
-        assert_eq!(rig.fixed(text).await, text);
-        assert_eq!(rig.fixed(text).await, text);
-        next.core.catch_homophones = false;
-        rig.config.set(next);
-        assert_eq!(rig.fixed(text).await, text);
-        let prompts = rig.model.prompts.lock().unwrap();
-        assert_eq!(
-            prompts.len(),
-            3,
-            "only the repeated check should hit the cache"
-        );
-        assert_eq!(
-            prompts[0],
-            "Correct spelling, grammar, and punctuation in the user's text. Make only necessary changes. \
-             Keep names, numbers, links, code and Markdown unchanged. Output only the full corrected text, \
-             with no introduction or explanation."
-        );
-        assert_eq!(prompts[2], prompts[0]);
-        for pair in [
-            "their/they're",
-            "were/where",
-            "your/you're",
-            "its/it's",
-            "to/too",
-        ] {
-            assert!(prompts[1].contains(pair), "{pair}");
+    async fn every_local_correction_flow_checks_homophones_by_default() {
+        let input = "The people jump every time their working were they are staying.";
+        let expected = "The people jump every time they're working where they are staying.";
+        for flow in [Flow::Fix, Flow::Review, Flow::AlwaysOn] {
+            let rig = rig(|text| Some(text.replace("their/they're", "they're")));
+            let parts = rig.routed.prepare(input.into(), flow).parts;
+            let edits = parts.try_collect::<Vec<_>>().await.unwrap();
+            let fixed = gram_core::apply_corrections_to_text(input, edits.concat())
+                .unwrap()
+                .unwrap();
+            assert_eq!(fixed.text, expected);
+            assert_eq!(fixed.undo.apply(&fixed.text).unwrap(), input);
+            let prompts = rig.model.prompts.lock().unwrap();
+            assert_eq!(*prompts, [CORRECTION_INSTRUCTIONS]);
+            for pair in [
+                "their/they're",
+                "were/where",
+                "your/you're",
+                "its/it's",
+                "to/too",
+            ] {
+                assert!(prompts[0].contains(pair), "{pair}");
+            }
         }
     }
 
@@ -1009,14 +992,8 @@ mod by_sentence {
             assert_eq!(parts[0].as_ref().unwrap().len(), 3);
             assert_eq!(model.take(), [TEXT]);
         }
-        let mut next = rig.config.get();
-        next.core.catch_homophones = true;
-        rig.config.set(next);
-        assert_eq!(rig.check(TEXT).await.len(), 1);
-        assert_eq!(model.take(), [TEXT]);
         let prompts = model.prompts.lock().unwrap();
-        assert_eq!(prompts[0], gram_core::CORRECTION_INSTRUCTIONS);
-        assert!(prompts[2].contains("were/where"));
+        assert_eq!(*prompts, [CORRECTION_INSTRUCTIONS; 2]);
         assert!(rig.model.take().is_empty());
         accepting.abort();
     }
