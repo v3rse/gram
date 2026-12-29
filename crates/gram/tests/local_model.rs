@@ -599,14 +599,14 @@ async fn local_rewrite_keeps_blank_lines_and_indentation_out_of_the_model() {
         let chunks: Result<String, _> = provider
             .rewrite(
                 FIFTEEN,
-                "\n  One \r\n\t\r\nTwo\n\nThree\u{2029}".into(),
+                "\n  One \r\n\t\r\n- Two\n\n• Three\u{2029}".into(),
                 tone,
             )
             .try_collect()
             .await;
         assert_eq!(
             chunks.unwrap(),
-            "\n  Hello world \r\n\t\r\nHello world\n\nHello world\u{2029}"
+            "\n  Hello world \r\n\t\r\n- Hello world\n\n• Hello world\u{2029}"
         );
     }
     let bodies = launcher.bodies.lock().unwrap();
@@ -637,6 +637,19 @@ async fn local_rewrite_stops_on_an_invented_break_or_cancellation() {
     let chunks: Vec<_> = rewrite().collect().await;
     assert_eq!(chunks, [Ok("Hello".into()), Err(RewriteError::BadOutput)]);
     assert_eq!(launcher.bodies.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn stopping_a_lease_prevents_the_next_line_even_when_polled_again() {
+    let launcher = FakeLauncher::new();
+    let (provider, _root) = provider(&launcher, &SystemClock);
+    let mut stream = provider.rewrite(FIFTEEN, "First.\nSecond.".into(), Tone::Friendly);
+    assert_eq!(stream.next().await, Some(Ok("Hello".into())));
+    assert_eq!(stream.next().await, Some(Ok(" world".into())));
+    provider.supervisor().stop();
+    assert_eq!(stream.next().await, Some(Err(RewriteError::Unavailable)));
+    assert_eq!(stream.next().await, None);
+    assert_eq!(launcher.bodies.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]

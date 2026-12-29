@@ -4,7 +4,7 @@
 #[cfg(test)]
 use std::collections::BTreeSet;
 
-use gram_core::Tone;
+use gram_core::{Tone, platform::LINE_BREAKS};
 use regex::Regex;
 
 use crate::fixtures::{Task, regex};
@@ -88,13 +88,12 @@ const ENGLISH: [&str; 11] = [
 // Preserve both the separator sequence and which lines were blank. A count alone
 // misses a blank line moved elsewhere in a list.
 fn same_lines(source: &str, output: &str) -> bool {
-    const BREAKS: [char; 5] = ['\r', '\n', '\u{85}', '\u{2028}', '\u{2029}'];
     let blank = |line: &str| line.trim().is_empty();
-    source.matches(BREAKS).eq(output.matches(BREAKS))
+    source.matches(LINE_BREAKS).eq(output.matches(LINE_BREAKS))
         && source
-            .split(BREAKS)
+            .split(LINE_BREAKS)
             .map(blank)
-            .eq(output.split(BREAKS).map(blank))
+            .eq(output.split(LINE_BREAKS).map(blank))
 }
 
 pub fn check(task: &Task, tone: Tone, output: &str) -> Findings {

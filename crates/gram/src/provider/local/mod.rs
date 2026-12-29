@@ -4,9 +4,9 @@ mod assets;
 mod download;
 mod server;
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{path::PathBuf, time::Duration};
 
-use futures::{StreamExt, TryStreamExt, stream};
+use futures::{StreamExt, stream};
 use gram_core::{
     Clock, DownloadOffer, DownloadProgress, DownloadStream, LocalModelTier, RewriteError,
     RewriteStream, Tone,
@@ -193,13 +193,11 @@ impl<C: Clock + Clone + Send + Sync + 'static> LocalProvider<C> {
         }
         let provider = self.clone_handles();
         let epoch = self.supervisor.stop_count();
-        stream::once(async move {
+        async_stream::try_stream! {
             let lease = provider.start(idle, epoch).await?;
             let request =
                 ChatCompletion::local(lease.client().clone(), provider.assets.tier().model_name());
-            let lease = Arc::new(lease);
-            // A server that dies mid-answer ends the stream early. Say so, not "bad output".
-            let response = match prompt {
+            let mut response = match prompt {
                 Prompt::Rewrite(tone) => request.local_rewrite(text, tone, start),
                 Prompt::Custom(prompt) => request.request_with_instructions(
                     text,
@@ -208,24 +206,23 @@ impl<C: Clock + Clone + Send + Sync + 'static> LocalProvider<C> {
                     start,
                 ),
             };
-            Ok(response
-                .then(move |item| {
-                    let lease = lease.clone();
-                    async move {
-                        if !lease.current() {
-                            return Err(RewriteError::Unavailable);
-                        }
-                        match item {
-                            Err(RewriteError::BadOutput) if lease.server_gone().await => {
-                                Err(RewriteError::Unavailable)
-                            }
-                            item => item,
-                        }
-                    }
-                })
-                .boxed())
-        })
-        .try_flatten()
+            loop {
+                // A tier change or delete must also stop the next line from starting.
+                if !lease.current() {
+                    Err(RewriteError::Unavailable)?;
+                }
+                let item = response.next().await;
+                if !lease.current() {
+                    Err(RewriteError::Unavailable)?;
+                }
+                let Some(item) = item else { break };
+                // A server that dies mid-answer ends the stream early.
+                if matches!(item, Err(RewriteError::BadOutput)) && lease.server_gone().await {
+                    Err(RewriteError::Unavailable)?;
+                }
+                yield item?;
+            }
+        }
         .boxed()
     }
 

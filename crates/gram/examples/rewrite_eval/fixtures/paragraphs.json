@@ -116,7 +116,7 @@
       "errors": ["teh ", "dont"],
       "retain": [
         {"id": "report", "meaning": "The report is due on Monday.", "anchors": ["report.*Monday"]},
-        {"id": "photos", "meaning": "The photos are not needed before Friday.", "anchors": ["(not|n['’]t).*need.*Friday", "photos.*not.*Friday"]}
+        {"id": "photos", "meaning": "The photos are not needed before Friday.", "anchors": ["(not|n['’]?t).*need.*Friday", "photos.*not.*Friday"]}
       ],
       "literals": ["Monday", "Friday"]
     }

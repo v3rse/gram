@@ -256,8 +256,9 @@ The next local request starts a server with the new setting.
 
 **Local Rewrite.** gram sends each nonblank line in order on the same server.
 It copies the original line breaks, blank lines, indentation and trailing whitespace into the preview.
+It also keeps common bullet markers followed by a space (`-`, `+`, `*` and `•`).
 If the model adds a line break, gram stops the Rewrite and reports invalid text.
-The model sees two editing examples and the current line. It cannot use context from other lines.
+The model sees a few editing examples and the current line. It cannot use context from other lines.
 Many short lines can take longer. The 30-second limit still covers the whole passage.
 Other Providers receive the whole passage once and rely on the model to keep its layout.
 
@@ -308,6 +309,7 @@ finishes with the settings it started with.
 
 For LLM-backed flows, the diagnostic log records `provider result=started` when gram
 begins the completion request, after validation and any local server startup or OpenCode identity check.
+Local Rewrite logs only the first line request. The log does not count lines in the passage.
 The line records a dispatch attempt. A cancelled request that never reached that
 point leaves no start line. The log carries the Provider name and flow, with no
 passage, key, model name or endpoint. For Fast, the same event marks the start of
