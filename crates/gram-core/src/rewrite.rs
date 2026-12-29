@@ -294,20 +294,32 @@ impl<'a> RewriteDraft<'a> {
             return Err(RewriteError::BadOutput);
         }
         self.output.push_str(chunk);
+        self.paginate();
+        self.page = self.pages.len() - 1;
+        Ok(())
+    }
+
+    fn paginate(&mut self) {
         let columns = card_columns(self.rect);
         let rows = card_rows(self.rect, CHROME_HEIGHT);
         self.pages = preview_lines(&self.output, columns)
             .chunks(rows)
             .map(|lines| lines.join("\n"))
             .collect();
-        self.page = self.pages.len() - 1;
-        Ok(())
     }
 
     pub fn complete(&mut self, deadline: Instant) -> Result<(), RewriteError> {
         if self.output.trim().is_empty() {
             return Err(RewriteError::BadOutput);
         }
+        self.output = crate::llm_correction::rewrite_quotes(
+            self.input.passage(),
+            std::mem::take(&mut self.output),
+        );
+        if self.output.len() > OUTPUT_LIMIT {
+            return Err(RewriteError::BadOutput);
+        }
+        self.paginate();
         self.stream = None;
         self.deadline = deadline;
         self.page = 0;
@@ -563,7 +575,7 @@ fn card_rect(slot: ScreenRect, above: bool, height: f64) -> ScreenRect {
 }
 
 /// Wrap by grapheme boundaries so a page can show a long word, URL or Unicode
-/// text in the same fixed-width card. The exact Provider output is kept for the write.
+/// text in the same fixed-width card. Wrapping never changes the text written to the field.
 fn preview_lines(output: &str, columns: usize) -> Vec<String> {
     let output = output
         .replace("\r\n", "\n")

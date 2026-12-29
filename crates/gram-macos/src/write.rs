@@ -37,6 +37,8 @@ enum RangeAttempt {
 
 pub(crate) const MAX_KEY_UNITS: usize = 20;
 const KEY_SETTLE: Duration = Duration::from_millis(500);
+// Slack can publish a straight quote, then curl it one frame later (17 ms).
+const QUOTE_SETTLE: Duration = Duration::from_millis(25);
 
 /// Apply `request` to the focused macOS element behind full focus, security, and
 /// snapshot-comparison guards.
@@ -145,7 +147,8 @@ pub(crate) fn replace<B: AxBackend>(
         } else {
             None
         };
-        let request = GuardedReplace {
+        let mut normalized = None;
+        let batch = GuardedReplace {
             edits: paragraphs.as_deref().unwrap_or(request.edits),
             ..request
         };
@@ -153,19 +156,36 @@ pub(crate) fn replace<B: AxBackend>(
             adapter,
             &target,
             &verified,
-            &request,
-            initial_raw_range,
-            saved_range.clone(),
+            &batch,
+            (initial_raw_range, saved_range.clone()),
             mapping,
+            &mut normalized,
         ) {
-            RangeAttempt::Done(Ok(outcome)) if paragraphs.is_some() => {
-                // Core requested one edit. Never arm Undo for a partial passage.
-                return Ok(match outcome.error {
-                    None => ReplaceOutcome::complete(1),
-                    Some(error) => ReplaceOutcome::unconfirmed(0, error),
-                });
+            RangeAttempt::Done(result) => {
+                let mut outcome = result?;
+                if paragraphs.is_some() {
+                    // Core requested one edit. Never arm Undo for a partial passage.
+                    if let Some(error) = outcome.error {
+                        return Ok(ReplaceOutcome::unconfirmed(0, error));
+                    }
+                    outcome.applied = 1;
+                    if let Some(parts) = normalized {
+                        let range = request.edits[0].range.clone();
+                        let mut passage = request.expected.text[range.clone()].to_owned();
+                        for part in parts.into_iter().rev() {
+                            passage.replace_range(
+                                part.range.start - range.start..part.range.end - range.start,
+                                &part.replacement,
+                            );
+                        }
+                        outcome.normalized = Some(vec![Correction::new(range, passage)]);
+                    }
+                } else if let Some(mut edits) = normalized {
+                    edits.truncate(outcome.applied);
+                    outcome.normalized = Some(edits);
+                }
+                return Ok(outcome);
             }
-            RangeAttempt::Done(outcome) => return outcome,
             RangeAttempt::FallbackToAxValue { selection_mutated } => {
                 return replace_by_value(
                     adapter,
@@ -298,6 +318,7 @@ enum WebUpdate<'a> {
         before: &'a str,
         selection: Utf16Range,
         inserted: Range<usize>,
+        allow_quotes: bool,
     },
 }
 
@@ -321,6 +342,7 @@ impl WebUpdate<'_> {
                 before,
                 selection,
                 inserted,
+                ..
             } => {
                 // The posted chunk can include unchanged letters. For
                 // "evertime" we replace "ever" with "every " and keep "time".
@@ -350,17 +372,55 @@ impl WebUpdate<'_> {
     }
 }
 
-/// AXValue and AXSelectedTextRange can settle in either order. Only the exact
-/// expected pair confirms a key. Any unrelated value or range stops the edit.
+/// The only permitted substitution is a straight quote and its curly
+/// counterpart. Each pair occupies one UTF-16 unit but can differ in bytes.
+fn smart_quotes(expected: &str, actual: &str, inserted: Range<usize>) -> bool {
+    let Some(part) = actual
+        .strip_prefix(&expected[..inserted.start])
+        .and_then(|rest| rest.strip_suffix(&expected[inserted.end..]))
+    else {
+        return false;
+    };
+    let mut chars = part.chars();
+    for ch in expected[inserted].chars() {
+        let Some(other) = chars.next() else {
+            return false;
+        };
+        if ch != other
+            && !matches!(
+                (ch, other),
+                ('\'', '‘' | '’') | ('‘' | '’', '\'') | ('"', '“' | '”') | ('“' | '”', '"')
+            )
+        {
+            return false;
+        }
+    }
+    chars.next().is_none()
+}
+
+/// AXValue and AXSelectedTextRange can settle in either order. Return the
+/// actual text only with its exact mapped caret. Never relax a preflight.
 fn check_web_state<B: AxBackend>(
     adapter: &MacAdapter<B>,
     target: &Target<B::Element>,
     expected: (&str, Utf16Range),
     waiting_on: Option<WebUpdate<'_>>,
     mut caret: Option<WebCaret<'_>>,
-) -> PlatformResult<Utf16Range> {
-    let deadline = Instant::now() + KEY_SETTLE;
+) -> PlatformResult<(Utf16Range, String)> {
+    let started = Instant::now();
+    let deadline = started + KEY_SETTLE;
+    let quote_chunk = match &waiting_on {
+        Some(WebUpdate::Key {
+            inserted,
+            allow_quotes: true,
+            ..
+        }) if expected.0[inserted.clone()].contains(['\'', '"', '‘', '’', '“', '”']) => {
+            Some(inserted)
+        }
+        _ => None,
+    };
     loop {
+        let read_at = Instant::now();
         let verified = adapter.verify_writable(target)?;
         if !verified.web_editor {
             return Err(PlatformError::Changed);
@@ -380,29 +440,41 @@ fn check_web_state<B: AxBackend>(
             return Err(PlatformError::Changed);
         }
         let mut wanted = expected.1;
-        if text == expected.0
-            && let Some(caret) = &mut caret
-        {
+        let matches = text == expected.0
+            || quote_chunk.is_some_and(|chunk| smart_quotes(expected.0, &text, chunk.clone()));
+        if matches && let Some(caret) = &mut caret {
             // A DOM update can change which breaks occupy selection positions,
             // even after a key was confirmed. Never infer a gap from a moved caret.
             *caret.mapping = adapter.web_offsets(target, &text)?;
-            wanted.location = caret.mapping.location(
-                caret.byte,
-                offsets::byte_to_utf16(&text, caret.byte)? as isize,
-            );
+            // The suffix is byte-identical even when a quote grew or shrank.
+            let byte = text.len() - (expected.0.len() - caret.byte);
+            wanted.location = caret
+                .mapping
+                .location(byte, offsets::byte_to_utf16(&text, byte)? as isize);
             if !adapter.verify_writable(target)?.web_editor {
                 return Err(PlatformError::Changed);
             }
         }
         // The deadline limits retries. An AX read already in flight can
         // still confirm the exact text and mapped caret.
-        if text == expected.0 && range == wanted {
-            return Ok(range);
+        if matches && range == wanted {
+            // A key can contain several quotes that settle separately.
+            // Read once more after one frame, even for the final key.
+            if quote_chunk.is_some() && read_at < started + QUOTE_SETTLE {
+                std::thread::sleep(
+                    (started + QUOTE_SETTLE).saturating_duration_since(Instant::now()),
+                );
+                if Instant::now() < deadline {
+                    continue;
+                }
+            }
+            return Ok((range, text));
         }
         // The original caret can persist while AX adopts the new paragraph map.
-        let settling = waiting_on
-            .as_ref()
-            .is_some_and(|update| update.pending(&text, range, expected));
+        let settling = waiting_on.as_ref().is_some_and(|update| {
+            let value = if matches { expected.0 } else { &text };
+            update.pending(value, range, expected)
+        });
         if !settling {
             return Err(PlatformError::Changed);
         }
@@ -509,14 +581,16 @@ fn replace_by_key<B: AxBackend>(
     target: &Target<B::Element>,
     mapping: &mut offsets::WebOffsets,
     mut before: String,
-    mut bytes: Range<usize>,
-    mut selection: Utf16Range,
+    selected: (Range<usize>, Utf16Range),
+    guard: ReplaceGuard,
     mut remaining: &str,
-) -> Result<Utf16Range, (PlatformError, bool)> {
+) -> Result<(Utf16Range, String), (PlatformError, bool)> {
     let element = target
         .element
         .as_ref()
         .ok_or((PlatformError::AccessDenied, false))?;
+    let (mut bytes, mut selection) = selected;
+    let suffix_len = before.len() - bytes.end;
     let mut posted = false;
     loop {
         let mut buffer = [0; MAX_KEY_UNITS];
@@ -559,6 +633,7 @@ fn replace_by_key<B: AxBackend>(
                 before: &before,
                 selection,
                 inserted: bytes.start..bytes.start + consumed,
+                allow_quotes: guard == ReplaceGuard::Snapshot,
             }),
             Some(WebCaret {
                 byte: bytes.start + consumed,
@@ -570,9 +645,9 @@ fn replace_by_key<B: AxBackend>(
             return Ok(confirmed);
         }
         posted = true;
-        before = after;
-        bytes = bytes.start + consumed..bytes.start + consumed;
-        selection = confirmed;
+        (selection, before) = confirmed;
+        let end = before.len() - suffix_len;
+        bytes = end..end;
         remaining = rest;
     }
 }
@@ -773,10 +848,11 @@ fn replace_by_range<B: AxBackend>(
     target: &Target<B::Element>,
     verified: &VerifiedTarget<'_, B::Element>,
     request: &GuardedReplace<'_>,
-    initial_raw_range: Option<Utf16Range>,
-    mut saved_range: Option<Range<usize>>,
+    selection: (Option<Utf16Range>, Option<Range<usize>>),
     mut mapping: offsets::WebOffsets,
+    normalized: &mut Option<Vec<Correction>>,
 ) -> RangeAttempt {
+    let (initial_raw_range, mut saved_range) = selection;
     let backend = adapter.backend();
     let mut window = request.expected.text.clone();
     let mut applied = 0usize;
@@ -820,7 +896,7 @@ fn replace_by_range<B: AxBackend>(
                         mapping: &mut mapping,
                     });
                     check_web_state(adapter, target, (&window, previous), None, caret)
-                        .map(|current| web_selection = Some(current))
+                        .map(|(range, _)| web_selection = Some(range))
                 })
         } else {
             check_current_text(adapter, target, verified.element, &window)
@@ -920,6 +996,7 @@ fn replace_by_range<B: AxBackend>(
                         applied,
                         error: Some(PlatformError::Unsupported),
                         unconfirmed: false,
+                        normalized: None,
                     }));
                 }
                 Ok(Some(_)) => {
@@ -986,6 +1063,7 @@ fn replace_by_range<B: AxBackend>(
                             applied,
                             error: Some(PlatformError::Unsupported),
                             unconfirmed: false,
+                            normalized: None,
                         }));
                     }
                     AttrResult::Error => {
@@ -1008,13 +1086,22 @@ fn replace_by_range<B: AxBackend>(
                 target,
                 &mut mapping,
                 window.clone(),
-                start..end,
-                target_range,
+                (start..end, target_range),
+                request.guard,
                 replacement,
             ) {
-                Ok(caret) => {
+                Ok((caret, actual)) => {
+                    // Preserve the untouched suffix. A normalized quote
+                    // shifts later UTF-8 ranges, but never UTF-16 offsets.
+                    let inserted_end = actual.len() - (window.len() - end);
+                    if actual != next_window {
+                        let edits = normalized.get_or_insert_with(|| request.edits.to_vec());
+                        new_end = inserted_end + suffix;
+                        edits[applied].replacement = actual[start - prefix..new_end].to_owned();
+                        next_window = actual;
+                    }
                     web_selection = Some(caret);
-                    web_caret = Some(start + replacement.len());
+                    web_caret = Some(inserted_end);
                 }
                 Err((error, posted)) => {
                     if posted {
@@ -1202,6 +1289,7 @@ fn finish_definite_error(
             applied,
             error: Some(error),
             unconfirmed: false,
+            normalized: None,
         })
     }
 }
@@ -1871,6 +1959,7 @@ mod tests {
                         before: "workin",
                         selection,
                         inserted: 0.."working".len(),
+                        allow_quotes: true,
                     }),
                     Some(super::WebCaret {
                         byte: "working".len(),
@@ -2283,6 +2372,7 @@ mod tests {
                 applied: 1,
                 error: Some(PlatformError::Changed),
                 unconfirmed: false,
+                normalized: None,
             })
         );
         assert_eq!(moved.state().keys, ["I"]);
@@ -2336,6 +2426,7 @@ mod tests {
                 applied: 1,
                 error: Some(PlatformError::Unsupported),
                 unconfirmed: false,
+                normalized: None,
             })
         );
         assert_eq!(backend.text(), "the\n\nfox");
@@ -2542,18 +2633,99 @@ mod tests {
     }
 
     #[test]
-    fn slack_smart_quote_is_not_exact_undo_evidence() {
+    fn slack_smart_quote_shifts_the_next_edit_and_reports_exact_undo_evidence() {
         let backend = FakeBackend::web_editor("x fox");
         backend.state().frontmost.as_mut().unwrap().bundle_id =
             Some("com.tinyspeck.slackmacgap".into());
         backend.state().on_after_key =
             Some(|s| s.nodes.get_mut(&3).unwrap().value = AttrResult::Value("’s fox".into()));
         let edits = [Correction::new(0..1, "'s"), Correction::new(2..5, "dog")];
+        let result = apply(&backend, &edits).unwrap();
+        assert!(result.is_complete(2));
         assert_eq!(
-            apply(&backend, &edits),
-            Ok(ReplaceOutcome::unconfirmed(0, PlatformError::Changed))
+            result.normalized.unwrap(),
+            [Correction::new(0..1, "’s"), edits[1].clone()]
         );
-        assert_eq!(backend.state().keys, ["'s"]);
+        assert_eq!(backend.state().keys, ["'s", "dog"]);
+        assert_eq!(backend.text(), "’s dog");
+    }
+
+    #[test]
+    fn only_straight_and_curly_pairs_in_the_current_chunk_can_differ() {
+        let expected = "'😀 \"one\" 'two'!";
+        let chunk = "'😀 ".len()..expected.len() - 1;
+        assert!(super::smart_quotes(
+            expected,
+            "'😀 “one” ‘two’!",
+            chunk.clone()
+        ));
+        assert!(super::smart_quotes(
+            "“a” ‘b’",
+            "\"a\" 'b'",
+            0.."“a” ‘b’".len()
+        ));
+        for other in [
+            "’😀 \"one\" 'two'!",
+            "'😀 “one” ‘two’?",
+            "'😀 “one” ‘two’x!",
+            "'😀 “one” ‘two!",
+            "'😀 “one” “two”!",
+            "'😀 “one” ‘twx’!",
+        ] {
+            assert!(
+                !super::smart_quotes(expected, other, chunk.clone()),
+                "{other}"
+            );
+        }
+        assert!(!super::smart_quotes("‘", "’", 0.."‘".len()));
+        assert!(!super::smart_quotes("“", "”", 0.."“".len()));
+    }
+
+    #[test]
+    fn a_smart_quote_cannot_confirm_an_unrelated_caret_or_a_text_only_undo() {
+        for guard in [ReplaceGuard::Snapshot, ReplaceGuard::TextOnly] {
+            let backend = FakeBackend::web_editor("draft");
+            let adapter = MacAdapter::new(backend.clone());
+            let (field, snapshot) = focus_and_read(&adapter);
+            // The next poll would return the straight quote and correct caret.
+            let caret = if guard == ReplaceGuard::Snapshot {
+                2
+            } else {
+                4
+            };
+            backend.state().key_polls.push_back(("I’ve".into(), caret));
+            assert_eq!(
+                adapter.replace(GuardedReplace {
+                    field: &field,
+                    expected: &snapshot,
+                    guard,
+                    edits: &[Correction::new(0..5, "I've")],
+                }),
+                Ok(ReplaceOutcome::unconfirmed(0, PlatformError::Changed))
+            );
+        }
+    }
+
+    #[test]
+    fn web_rewrite_rejects_a_quote_change_to_a_previous_key_or_suffix() {
+        let answer = "'aaaaaaaaaaaaaaaaaaa'abc'";
+        let suffix = answer.len() - 1;
+        for outside in [0, suffix] {
+            let backend = FakeBackend::web_editor("draft'");
+            // The final apostrophe is trimmed. The first is in key one.
+            let mut other = answer.to_owned();
+            other.replace_range(outside..outside + 1, "’");
+            {
+                let mut s = backend.state();
+                s.hook_key = 2;
+                s.key_polls.push_back((other, suffix as isize));
+            }
+            assert_eq!(
+                apply(&backend, &[Correction::new(0..6, answer)]),
+                Ok(ReplaceOutcome::unconfirmed(0, PlatformError::Changed))
+            );
+            assert_eq!(backend.state().key_events, 2);
+        }
     }
 
     #[test]
@@ -2757,6 +2929,7 @@ mod tests {
                 applied: 1,
                 error: Some(PlatformError::Changed),
                 unconfirmed: false,
+                normalized: None,
             }
         );
         // Edit 0 landed, user's "!" preserved, edits 1 & 2 never written.
@@ -2797,6 +2970,7 @@ mod tests {
                 applied: 1,
                 error: Some(PlatformError::AccessDenied),
                 unconfirmed: false,
+                normalized: None,
             }
         );
         assert_eq!(backend.text(), "the qwick foxx");
@@ -2865,6 +3039,7 @@ mod tests {
                 applied: 1,
                 error: Some(PlatformError::Unsupported),
                 unconfirmed: false,
+                normalized: None,
             }
         );
         assert_eq!(backend.text(), "the qwick");

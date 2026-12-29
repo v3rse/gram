@@ -222,10 +222,13 @@ impl FixRun {
                 outcome.error.unwrap_or(PlatformError::Changed),
             ));
         }
-        let applied = moved
-            .get(..outcome.applied)
-            .ok_or(SurfaceError::Platform(PlatformError::InvalidRange))?;
-        self.interrupted = outcome.error.is_some() || applied.len() < moved.len();
+        let applied = outcome.confirmed(&moved).map_err(SurfaceError::Platform)?;
+        self.interrupted = !outcome.is_complete(moved.len());
+        if outcome.normalized.is_some() {
+            for (edit, actual) in edits.iter_mut().zip(applied) {
+                edit.replacement.clone_from(&actual.replacement);
+            }
+        }
         for edit in applied.iter().rev() {
             self.current
                 .text

@@ -38,6 +38,8 @@ When focus leaves the active field, gram dismisses the Fix orb or the Review or 
 
 Near the left edge of the screen, gram can hide the orb to make room for a Review or Rewrite card.
 
+The completed [Rewrite preview](docs/rewrite.md) keeps your quote style. In macOS web editors, gram tracks smart quotes as it types so one Undo can restore the original passage.
+
 In the [Rewrite card](docs/rewrite.md), click Concise, Friendly or Formal to change the tone. Use Next page, Accept or Dismiss without leaving the editor. On macOS and Linux, the card also shows keyboard hints when gram can capture keys.
 
 The three global shortcuts (Fix, Review and Rewrite) default to the keys shown above. Change or restore them in Settings → General. On macOS, restart gram after saving new shortcuts. When you switch keyboard layouts, gram releases shortcuts that conflict with reserved commands and restores them when available. On Linux, `gram reset` also removes your custom shortcuts after it asks. Custom shortcuts are written to the `[hotkeys]` table of `config.toml`. See [`docs/config.md`](docs/config.md#shortcuts-hotkeys).

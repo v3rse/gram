@@ -463,6 +463,7 @@ impl FakePlatformAdapter {
                 applied: request.edits.len(),
                 error: stopped,
                 unconfirmed: false,
+                normalized: None,
             },
             state.next_replace_reply.take(),
         ))

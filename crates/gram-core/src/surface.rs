@@ -193,6 +193,7 @@ impl SurfaceState {
                         format!("No changes · {skipped} skipped").into()
                     }
                 }
+                Notice::RewriteStopped => "Rewrite stopped. Use the editor’s Undo.".into(),
                 Notice::NothingToRewrite => "Nothing to rewrite".into(),
                 Notice::NoRewritePreview => "No room for the Rewrite card".into(),
                 Notice::PartialCheck => PARTIAL_CHECK.into(),
@@ -277,6 +278,7 @@ pub enum Notice {
         skipped: usize,
         partial: bool,
     },
+    RewriteStopped,
     NothingToRewrite,
     NoRewritePreview,
     /// The adapter could read only part of the field (Chromium caps at about 4000 bytes)

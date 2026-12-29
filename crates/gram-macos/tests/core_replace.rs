@@ -50,6 +50,8 @@ struct State {
     key_tx: Option<mpsc::UnboundedSender<CaughtKey>>,
     keys: Vec<CaughtKey>,
     undo_only: bool,
+    posted: Vec<String>,
+    after_key: Option<(usize, Hook)>,
 }
 
 #[derive(Clone)]
@@ -111,6 +113,8 @@ impl HarnessBackend {
             key_tx: None,
             keys: vec![],
             undo_only: false,
+            posted: Vec::new(),
+            after_key: None,
         })))
     }
 
@@ -267,6 +271,16 @@ impl AxBackend for HarnessBackend {
             self.set_selected_text(element, &text),
             AttrResult::Value(())
         );
+        let mut state = self.state();
+        state.posted.push(text);
+        if state
+            .after_key
+            .as_ref()
+            .is_some_and(|(key, _)| *key == state.posted.len())
+        {
+            let (_, hook) = state.after_key.take().unwrap();
+            hook(&mut state);
+        }
         Ok(())
     }
 
@@ -484,36 +498,165 @@ fn word(text: &str, needle: &str) -> Range<usize> {
 #[test]
 fn core_rewrite_button_replaces_the_mac_selection_and_arms_only_post_edit_undo() {
     let backend = HarnessBackend::new("AXTextArea", "😀 truly really long!", Some((9, 11)));
-    check_rewrite_undo(backend, "really long", "😀 truly short!", false);
+    check_rewrite_undo(
+        backend,
+        "really long",
+        "short",
+        Some("😀 truly short!"),
+        false,
+    );
 }
 
 #[test]
 fn core_web_rewrite_captures_one_undo_for_the_entire_passage_and_refuses_changed_text() {
     let original = "Paragraph 1\n\nParagraph 2";
     for changed in [false, true] {
-        let backend =
-            HarnessBackend::new("AXTextArea", original, Some((0, original.len() as isize)));
-        {
-            let mut state = backend.state();
-            state.frontmost.bundle_id = Some("com.tinyspeck.slackmacgap".into());
-            state.nodes.get_mut(&2).unwrap().role = "AXWebArea";
-            state.nodes.get_mut(&3).unwrap().selected_text_settable = false;
-        }
-        check_rewrite_undo(backend, original, "short", changed);
+        check_rewrite_undo(slack(original), original, "short", Some("short"), changed);
     }
+}
+
+fn slack(original: &str) -> HarnessBackend {
+    let backend = HarnessBackend::new(
+        "AXTextArea",
+        original,
+        Some((0, offsets::utf16_len(original) as isize)),
+    );
+    {
+        let mut state = backend.state();
+        state.frontmost.bundle_id = Some("com.tinyspeck.slackmacgap".into());
+        state.nodes.get_mut(&2).unwrap().role = "AXWebArea";
+        state.nodes.get_mut(&3).unwrap().selected_text_settable = false;
+    }
+    backend
+}
+
+fn slack_smart_quote(
+    original: &'static str,
+    answer: &'static str,
+    key: usize,
+    chunk: &'static str,
+    count: usize,
+) {
+    let backend = slack(original);
+    backend.state().after_key = Some((
+        key,
+        Box::new(move |s| {
+            assert_eq!(s.posted.last().unwrap(), chunk);
+            fn curl(s: &mut State) {
+                let node = s.nodes.get_mut(&3).unwrap();
+                node.value = node.value.replace('\'', "’");
+            }
+            if count == 1 {
+                // The first AXValue read sees the exact key. Slack curls
+                // the quote before the next read, even on a final key.
+                s.on_after_value_read = Some((
+                    s.value_reads,
+                    Box::new(|s| {
+                        std::thread::sleep(std::time::Duration::from_millis(17));
+                        curl(s);
+                    }),
+                ));
+            } else {
+                curl(s);
+            }
+        }),
+    ));
+    check_rewrite_undo(
+        backend.clone(),
+        original,
+        answer,
+        Some(&answer.replace('\'', "’")),
+        false,
+    );
+    assert_eq!(backend.state().posted[..count].concat(), answer);
+}
+
+#[test]
+fn slack_concise_confirms_a_curled_final_apostrophe_and_undo() {
+    slack_smart_quote(
+        "Original draft",
+        "y are staying. I'",
+        1,
+        "y are staying. I'",
+        1,
+    );
+}
+
+#[test]
+fn slack_formal_finishes_all_six_keys_and_undo_restores_both_paragraphs() {
+    let answer = "The team will have more time to talk at their planning meeting. I've been thinking about Christmas as well.";
+    assert_eq!(answer.len(), 107);
+    slack_smart_quote(
+        "We can talk later.\n\nI have plans",
+        answer,
+        4,
+        "ng. I've been thinki",
+        6,
+    );
+}
+
+#[test]
+fn slack_friendly_continues_after_a_curled_first_key_and_undo() {
+    slack_smart_quote(
+        "We can talk later.\n\nI have plans",
+        "I've been thinking about our next meeting.",
+        1,
+        "I've been thinking a",
+        3,
+    );
+}
+
+#[test]
+fn slack_rewrite_tracks_normalized_quotes_across_preserved_paragraphs() {
+    let original = "Before\n\nOld ending";
+    let backend = slack(original);
+    backend.state().after_key = Some((
+        1,
+        Box::new(|s| {
+            let node = s.nodes.get_mut(&3).unwrap();
+            node.value = node.value.replace("\"Hello\"", "“Hello”");
+        }),
+    ));
+    check_rewrite_undo(
+        backend,
+        original,
+        "\"Hello\"\n\nNew ending",
+        Some("“Hello”\n\nNew ending"),
+        false,
+    );
+}
+
+#[test]
+fn slack_concurrent_typing_stops_rewrite_without_inviting_a_retry() {
+    let original = "Original draft";
+    let backend = slack(original);
+    backend.state().after_key = Some((
+        1,
+        Box::new(|s| s.nodes.get_mut(&3).unwrap().value.push('x')),
+    ));
+    check_rewrite_undo(
+        backend.clone(),
+        original,
+        "I've been thinking about our next meeting.",
+        None,
+        false,
+    );
+    assert_eq!(backend.state().posted, ["I've been thinking a"]);
+    assert_eq!(backend.text(), "I've been thinking ax");
 }
 
 fn check_rewrite_undo(
     backend: HarnessBackend,
     passage: &'static str,
-    expected: &str,
+    answer: &'static str,
+    expected: Option<&str>,
     changed: bool,
 ) {
-    struct Shorten(&'static str);
-    impl Rewriter for Shorten {
+    struct Rewrite(&'static str, &'static str);
+    impl Rewriter for Rewrite {
         fn rewrite(&self, passage: String, _: Tone) -> RewriteStream<'_> {
             assert_eq!(passage, self.0);
-            stream::iter([Ok("short".into())]).boxed()
+            stream::iter([Ok(self.1.into())]).boxed()
         }
     }
 
@@ -525,7 +668,7 @@ fn check_rewrite_undo(
         backend: backend.clone(),
     };
     let mut core = Core::new(harness, FakeCorrector::new([]), FakeClock::default())
-        .with_rewriter(Shorten(passage));
+        .with_rewriter(Rewrite(passage, answer));
     let (commands, inbox) = mpsc::unbounded();
     let last = Mutex::new(SurfaceState::Idle);
     let mut run = pin!(core.run(inbox, |state| *last.lock().unwrap() = state));
@@ -558,6 +701,14 @@ fn check_rewrite_undo(
         })
         .unwrap();
     assert!(run.as_mut().now_or_never().is_none());
+    let Some(expected) = expected else {
+        assert_eq!(
+            last.lock().unwrap().capsule_label().as_deref(),
+            Some("Rewrite stopped. Use the editor’s Undo.")
+        );
+        assert!(backend.state().key_tx.is_none());
+        return;
+    };
     assert_eq!(backend.text(), expected);
     assert_eq!(backend.state().focused, Some(3));
     assert_eq!(
@@ -1035,6 +1186,54 @@ fn core_rewrite_uses_card_keys_then_switches_to_undo_or_clicks_on_tap_failure() 
         assert_eq!(backend.state().keys, [CaughtKey::Undo]);
         backend.send_key(CaughtKey::Undo);
         step(None);
+        assert_eq!(backend.text(), original);
+    }
+}
+
+#[test]
+fn web_fix_and_review_use_the_actual_quote_for_the_next_edit_and_undo() {
+    let original = "dont be lat";
+    for trigger in [Trigger::Fix, Trigger::Review] {
+        let backend = slack(original);
+        backend.state().after_key = Some((
+            1,
+            Box::new(|s| {
+                let node = s.nodes.get_mut(&3).unwrap();
+                node.value = node.value.replace('\'', "’");
+            }),
+        ));
+        let harness = CoreHarness {
+            adapter: MacAdapter::new(backend.clone()),
+            backend: backend.clone(),
+        };
+        let corrections = [
+            Correction::new(word(original, "dont"), "don't"),
+            Correction::new(word(original, "lat"), "late"),
+        ];
+        let mut core = Core::new(
+            harness,
+            CorrectionPipeline::spelling_only(FakeCorrector::new(corrections)),
+            FakeClock::default(),
+        );
+        let (commands, inbox) = mpsc::unbounded();
+        let mut run = pin!(core.run(inbox, |state| {
+            if let SurfaceState::Review { card, .. } = state {
+                commands
+                    .unbounded_send(Command::SurfaceDrawn(card.frame))
+                    .unwrap();
+            }
+        }));
+        commands.unbounded_send(Command::Trigger(trigger)).unwrap();
+        assert!(run.as_mut().now_or_never().is_none());
+        if trigger == Trigger::Review {
+            for _ in 0..2 {
+                backend.send_key(CaughtKey::Enter);
+                assert!(run.as_mut().now_or_never().is_none());
+            }
+        }
+        assert_eq!(backend.text(), "don’t be late");
+        backend.send_key(CaughtKey::Undo);
+        assert!(run.as_mut().now_or_never().is_none());
         assert_eq!(backend.text(), original);
     }
 }

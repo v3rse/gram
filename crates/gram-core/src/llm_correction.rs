@@ -48,6 +48,8 @@ mod passage;
 mod sentences;
 mod writer_forms;
 
+pub(crate) use writer_forms::rewrite_quotes;
+
 pub use passage::{Passage, SentenceRequest};
 
 /// Meta-commentary preambles that never belong in copy-edited output unless already present.

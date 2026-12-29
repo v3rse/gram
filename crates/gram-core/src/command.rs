@@ -1062,14 +1062,19 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                             emit(state);
                             self.sounds.play(Sound::Done);
                         }
-                        Err(error) => {
-                            let state = failure_state(
-                                &self.platform,
-                                flow.log,
-                                Trigger::Rewrite,
-                                SurfaceError::Platform(error),
-                            )
-                            .await;
+                        Err(failure) => {
+                            let state = match failure {
+                                RewriteFailure::Stopped => notice_state(Notice::RewriteStopped),
+                                RewriteFailure::Refused(error) => {
+                                    failure_state(
+                                        &self.platform,
+                                        flow.log,
+                                        Trigger::Rewrite,
+                                        SurfaceError::Platform(error),
+                                    )
+                                    .await
+                                }
+                            };
                             finish(
                                 &mut active,
                                 &self.platform,
@@ -3458,19 +3463,23 @@ async fn request_timeout(clock: &impl Clock, deadline: Instant) -> Result<JobRes
     Err(SurfaceError::Rewrite(RewriteError::Timeout))
 }
 
+enum RewriteFailure {
+    Refused(PlatformError),
+    Stopped,
+}
+
 async fn accept_rewrite(
     platform: &impl PlatformAdapter,
     draft: RewriteDraft<'_>,
     log: FlowLog<'_>,
-) -> PlatformResult<Undo> {
+) -> Result<Undo, RewriteFailure> {
     let RewriteInput {
         field,
         snapshot,
         range,
         ..
     } = draft.input;
-    let replacement = draft.output;
-    let edits = [Correction::new(range.clone(), replacement.clone())];
+    let edits = [Correction::new(range.clone(), draft.output)];
     let outcome = log
         .replace(
             platform,
@@ -3481,14 +3490,22 @@ async fn accept_rewrite(
                 edits: &edits,
             },
         )
-        .await?;
-    if let Some(error) = outcome.error {
-        return Err(error);
+        .await
+        .map_err(RewriteFailure::Refused)?;
+    if !outcome.is_complete(1) {
+        // A sent write can leave a partial passage. Retrying would use it
+        // as input, and only the editor knows what its Undo can restore.
+        return Err(RewriteFailure::Stopped);
     }
-    if outcome.applied != 1 {
-        return Err(PlatformError::Changed);
-    }
-    Ok(Undo::after_replace(field, snapshot, range, &replacement))
+    let written = outcome
+        .confirmed(&edits)
+        .map_err(|_| RewriteFailure::Stopped)?;
+    Ok(Undo::after_replace(
+        field,
+        snapshot,
+        range,
+        &written[0].replacement,
+    ))
 }
 
 /// Keep the inverse ready from `shown_at`, and start capturing Ctrl+Z
