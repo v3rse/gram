@@ -54,6 +54,14 @@ pub struct Utf16Range {
     pub length: isize,
 }
 
+/// One web-editor key pair. A line break always requires Shift on both events.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditorKey<'a> {
+    Text(&'a [u16]),
+    Backspace,
+    ShiftReturn,
+}
+
 /// Process and bundle metadata read from `NSRunningApplication` (no Accessibility calls).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunningApp {
@@ -143,13 +151,13 @@ pub trait AxBackend: Send + Sync {
     ) -> AttrResult<()> {
         AttrResult::Missing
     }
-    /// Send up to 20 UTF-16 units to the verified process. Empty units mean Backspace
-    /// over a verified nonempty selection. Errors mean no event was posted.
+    /// Send one key to the verified process. Text carries up to 20 UTF-16 units.
+    /// Backspace requires a verified nonempty selection. Errors mean no event was posted.
     fn post_editor_key(
         &self,
         _pid: i32,
         _element: &Self::Element,
-        _units: &[u16],
+        _key: EditorKey<'_>,
     ) -> PlatformResult<()> {
         Err(PlatformError::Unsupported)
     }
