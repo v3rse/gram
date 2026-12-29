@@ -388,6 +388,7 @@ pub(crate) async fn replace(
         applied,
         error,
         unconfirmed: in_doubt,
+        reason: None,
         normalized: None,
     })
 }
@@ -1507,6 +1508,7 @@ mod tests {
                 applied: 1,
                 error: Some(PlatformError::Changed),
                 unconfirmed: false,
+                reason: None,
                 normalized: None,
             }),
         );
@@ -2038,6 +2040,7 @@ mod tests {
                 applied: 1,
                 error: Some(PlatformError::Changed),
                 unconfirmed: true,
+                reason: None,
                 normalized: None,
             })
         );

@@ -20,6 +20,7 @@ use std::{
 
 use gram_core::{
     Correction,
+    logline::ReplaceReason,
     platform::{GuardedReplace, PlatformError, PlatformResult, ReplaceGuard, ReplaceOutcome},
 };
 
@@ -37,6 +38,7 @@ enum RangeAttempt {
 
 pub(crate) const MAX_KEY_UNITS: usize = 20;
 const KEY_SETTLE: Duration = Duration::from_millis(500);
+const SELECTION_BACKOFF: [Duration; 2] = [Duration::from_millis(50), Duration::from_millis(100)];
 // Slack can publish a straight quote, then curl it one frame later (17 ms).
 const QUOTE_SETTLE: Duration = Duration::from_millis(25);
 
@@ -165,8 +167,10 @@ pub(crate) fn replace<B: AxBackend>(
                 let mut outcome = result?;
                 if paragraphs.is_some() {
                     // Core requested one edit. Never arm Undo for a partial passage.
-                    if let Some(error) = outcome.error {
-                        return Ok(ReplaceOutcome::unconfirmed(0, error));
+                    if outcome.error.is_some() {
+                        outcome.applied = 0;
+                        outcome.unconfirmed = true;
+                        return Ok(outcome);
                     }
                     outcome.applied = 1;
                     if let Some(parts) = normalized {
@@ -310,6 +314,59 @@ fn missing_break(actual: &str, expected: &str, end: usize) -> bool {
     actual.strip_prefix(prefix) == Some(rest)
 }
 
+/// Keep the public platform error for notices and a separate, closed diagnostic code.
+#[derive(Debug)]
+struct WriteFailure {
+    error: PlatformError,
+    reason: ReplaceReason,
+}
+
+impl From<PlatformError> for WriteFailure {
+    fn from(error: PlatformError) -> Self {
+        Self {
+            error,
+            reason: error.into(),
+        }
+    }
+}
+
+impl WriteFailure {
+    fn changed(reason: ReplaceReason) -> Self {
+        Self {
+            error: PlatformError::Changed,
+            reason,
+        }
+    }
+}
+
+fn verify_editor<'a, B: AxBackend>(
+    adapter: &MacAdapter<B>,
+    target: &'a Target<B::Element>,
+    web: bool,
+) -> Result<VerifiedTarget<'a, B::Element>, WriteFailure> {
+    match adapter.verify_writable(target) {
+        Ok(verified) if verified.web_editor == web => Ok(verified),
+        Ok(_) | Err(PlatformError::Changed) => Err(WriteFailure::changed(ReplaceReason::FocusLost)),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn set_selection<B: AxBackend>(
+    backend: &B,
+    element: &B::Element,
+    range: Utf16Range,
+) -> Result<(), WriteFailure> {
+    match backend.set_selected_text_range(element, range) {
+        AttrResult::Value(()) => Ok(()),
+        AttrResult::Missing => Err(WriteFailure {
+            error: PlatformError::Unsupported,
+            reason: ReplaceReason::RangeUnsupported,
+        }),
+        AttrResult::Denied => Err(PlatformError::AccessDenied.into()),
+        AttrResult::Error => Err(PlatformError::Unavailable.into()),
+    }
+}
+
 /// Only an outstanding AX selection change or posted key can justify polling.
 /// Rechecks between writes must match on the first read.
 enum WebUpdate<'a> {
@@ -329,14 +386,21 @@ fn collapsed_at_edge(range: Utf16Range, selection: Utf16Range) -> bool {
 }
 
 impl WebUpdate<'_> {
-    fn pending(&self, text: &str, range: Utf16Range, expected: (&str, Utf16Range)) -> bool {
+    fn pending(
+        &self,
+        text: &str,
+        range: Utf16Range,
+        expected: (&str, Utf16Range),
+    ) -> Result<(), WriteFailure> {
         let (after, wanted) = expected;
-        match self {
+        let valid_range = match self {
             Self::Selection(previous) => {
-                text == after
-                    && (range == *previous
-                        || collapsed_at_edge(range, *previous)
-                        || collapsed_at_edge(range, wanted))
+                if text != after {
+                    return Err(WriteFailure::changed(ReplaceReason::TextMismatch));
+                }
+                range == *previous
+                    || collapsed_at_edge(range, *previous)
+                    || collapsed_at_edge(range, wanted)
             }
             Self::Key {
                 before,
@@ -353,22 +417,25 @@ impl WebUpdate<'_> {
                     .filter(|part| chunk.starts_with(part));
                 if text != *before && prefix.is_none() && !missing_break(text, after, inserted.end)
                 {
-                    return false;
+                    return Err(WriteFailure::changed(ReplaceReason::TextMismatch));
                 }
                 if range == *selection || range == wanted || collapsed_at_edge(range, *selection) {
-                    return true;
+                    return Ok(());
                 }
                 // Inside the old selection, require evidence of the matching
                 // prefix. Beyond it AX can report the new caret before the text.
                 if range.length != 0 || range.location < selection.location {
-                    return false;
+                    return Err(WriteFailure::changed(ReplaceReason::SelectionMismatch));
                 }
                 let units = range.location - selection.location;
                 prefix.is_some_and(|part| offsets::utf16_len(part) as isize == units)
                     || (units > selection.length
                         && offsets::utf16_to_byte(chunk, units as usize).is_ok())
             }
-        }
+        };
+        valid_range
+            .then_some(())
+            .ok_or(WriteFailure::changed(ReplaceReason::SelectionMismatch))
     }
 }
 
@@ -406,9 +473,12 @@ fn check_web_state<B: AxBackend>(
     expected: (&str, Utf16Range),
     waiting_on: Option<WebUpdate<'_>>,
     mut caret: Option<WebCaret<'_>>,
-) -> PlatformResult<(Utf16Range, String)> {
+) -> Result<(Utf16Range, String), WriteFailure> {
     let started = Instant::now();
     let deadline = started + KEY_SETTLE;
+    let mut retries = SELECTION_BACKOFF.into_iter();
+    let mut retry_at = retries.next().map(|delay| started + delay);
+    let verify_web = || verify_editor(adapter, target, true);
     let quote_chunk = match &waiting_on {
         Some(WebUpdate::Key {
             inserted,
@@ -421,24 +491,18 @@ fn check_web_state<B: AxBackend>(
     };
     loop {
         let read_at = Instant::now();
-        let verified = adapter.verify_writable(target)?;
-        if !verified.web_editor {
-            return Err(PlatformError::Changed);
-        }
-        let element = verified.element;
+        let element = verify_web()?.element;
         let text = match adapter.backend().value_string(element) {
             AttrResult::Value(text) => text,
-            AttrResult::Denied => return Err(PlatformError::AccessDenied),
-            AttrResult::Missing | AttrResult::Error => return Err(PlatformError::Unavailable),
+            AttrResult::Denied => return Err(PlatformError::AccessDenied.into()),
+            AttrResult::Missing | AttrResult::Error => {
+                return Err(PlatformError::Unavailable.into());
+            }
         };
-        if !adapter.verify_writable(target)?.web_editor {
-            return Err(PlatformError::Changed);
-        }
-        let range =
-            read_selected_range(adapter.backend(), element)?.ok_or(PlatformError::Changed)?;
-        if !adapter.verify_writable(target)?.web_editor {
-            return Err(PlatformError::Changed);
-        }
+        verify_web()?;
+        let range = read_selected_range(adapter.backend(), element)?
+            .ok_or(WriteFailure::changed(ReplaceReason::RangeUnsupported))?;
+        verify_web()?;
         let mut wanted = expected.1;
         let matches = text == expected.0
             || quote_chunk.is_some_and(|chunk| smart_quotes(expected.0, &text, chunk.clone()));
@@ -448,12 +512,11 @@ fn check_web_state<B: AxBackend>(
             *caret.mapping = adapter.web_offsets(target, &text)?;
             // The suffix is byte-identical even when a quote grew or shrank.
             let byte = text.len() - (expected.0.len() - caret.byte);
-            wanted.location = caret
-                .mapping
-                .location(byte, offsets::byte_to_utf16(&text, byte)? as isize);
-            if !adapter.verify_writable(target)?.web_editor {
-                return Err(PlatformError::Changed);
-            }
+            wanted.location = caret.mapping.location(
+                byte,
+                offsets::byte_to_utf16(&text, byte).map_err(PlatformError::from)? as isize,
+            );
+            verify_web()?;
         }
         // The deadline limits retries. An AX read already in flight can
         // still confirm the exact text and mapped caret.
@@ -471,17 +534,31 @@ fn check_web_state<B: AxBackend>(
             return Ok((range, text));
         }
         // The original caret can persist while AX adopts the new paragraph map.
-        let settling = waiting_on.as_ref().is_some_and(|update| {
-            let value = if matches { expected.0 } else { &text };
-            update.pending(value, range, expected)
-        });
-        if !settling {
-            return Err(PlatformError::Changed);
+        let Some(update) = &waiting_on else {
+            return Err(WriteFailure::changed(if matches {
+                ReplaceReason::SelectionMismatch
+            } else {
+                ReplaceReason::TextMismatch
+            }));
+        };
+        update.pending(if matches { expected.0 } else { &text }, range, expected)?;
+        if let WebUpdate::Selection(previous) = update {
+            // A caret at the new edge is progress. Only retry a stuck old
+            // selection, using a fresh guarded poll started after the backoff.
+            if range != *previous && !collapsed_at_edge(range, *previous) {
+                retry_at = None;
+            } else if retry_at.is_some_and(|at| read_at >= at) && Instant::now() < deadline {
+                set_selection(adapter.backend(), element, wanted)?;
+                retry_at = retries.next().map(|delay| Instant::now() + delay);
+            }
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
         std::thread::sleep(remaining.min(Duration::from_millis(10)));
         if Instant::now() >= deadline {
-            return Err(PlatformError::Changed);
+            return Err(WriteFailure::changed(match update {
+                WebUpdate::Selection(_) => ReplaceReason::SelectionTimeout,
+                WebUpdate::Key { .. } => ReplaceReason::KeyTimeout,
+            }));
         }
     }
 }
@@ -494,18 +571,13 @@ fn confirm_selected_text<B: AxBackend>(
     web_map: Option<(&offsets::WebOffsets, usize)>,
     range: Utf16Range,
     expected: &str,
-) -> PlatformResult<()> {
+) -> Result<(), WriteFailure> {
     let web = web_map.is_some();
-    let verified = adapter.verify_writable(target)?;
-    if verified.web_editor != web {
-        return Err(PlatformError::Changed);
-    }
+    let verified = verify_editor(adapter, target, web)?;
     let selected = match adapter.backend().selected_text(verified.element) {
         // Some controls omit AXSelectedText for a collapsed selection.
         AttrResult::Missing if expected.is_empty() => {
-            if adapter.verify_writable(target)?.web_editor != web {
-                return Err(PlatformError::Changed);
-            }
+            verify_editor(adapter, target, web)?;
             adapter.backend().string_for_range(verified.element, range)
         }
         result => result,
@@ -516,21 +588,21 @@ fn confirm_selected_text<B: AxBackend>(
                 && !web_map
                     .is_some_and(|(map, start)| map.matches_range_text(start, expected, &text))
             {
-                return Err(PlatformError::Changed);
+                return Err(WriteFailure::changed(ReplaceReason::SelectedTextMismatch));
             }
         }
-        AttrResult::Missing => return Err(PlatformError::Unsupported),
-        AttrResult::Denied => return Err(PlatformError::AccessDenied),
-        AttrResult::Error => return Err(PlatformError::Unavailable),
+        AttrResult::Missing => return Err(PlatformError::Unsupported.into()),
+        AttrResult::Denied => return Err(PlatformError::AccessDenied.into()),
+        AttrResult::Error => return Err(PlatformError::Unavailable.into()),
     }
     // The key path checks the full web state next. Native writes must
     // also catch a selection move during the selected-text read.
-    if !web
-        && (adapter.verify_writable(target)?.web_editor
-            || read_selected_range(adapter.backend(), verified.element)? != Some(range)
-            || adapter.verify_writable(target)?.web_editor)
-    {
-        return Err(PlatformError::Changed);
+    if !web {
+        verify_editor(adapter, target, web)?;
+        if read_selected_range(adapter.backend(), verified.element)? != Some(range) {
+            return Err(WriteFailure::changed(ReplaceReason::SelectionMismatch));
+        }
+        verify_editor(adapter, target, web)?;
     }
     Ok(())
 }
@@ -584,11 +656,11 @@ fn replace_by_key<B: AxBackend>(
     selected: (Range<usize>, Utf16Range),
     guard: ReplaceGuard,
     mut remaining: &str,
-) -> Result<(Utf16Range, String), (PlatformError, bool)> {
+) -> Result<(Utf16Range, String), (WriteFailure, bool)> {
     let element = target
         .element
         .as_ref()
-        .ok_or((PlatformError::AccessDenied, false))?;
+        .ok_or((PlatformError::AccessDenied.into(), false))?;
     let (mut bytes, mut selection) = selected;
     let suffix_len = before.len() - bytes.end;
     let mut posted = false;
@@ -614,17 +686,23 @@ fn replace_by_key<B: AxBackend>(
         check_web_state(adapter, target, (&before, selection), None, None)
             .map_err(|error| (error, posted))?;
         if key == EditorKey::ShiftReturn {
-            let verified = adapter
-                .verify_writable(target)
-                .map_err(|error| (error, posted))?;
-            if !verified.web_editor || !verified.multiline {
-                return Err((PlatformError::Changed, posted));
+            let verified = verify_editor(adapter, target, true).map_err(|error| (error, posted))?;
+            if !verified.multiline {
+                return Err((WriteFailure::changed(ReplaceReason::FocusLost), posted));
             }
         }
         adapter
             .backend()
             .post_editor_key(target.pid, element, key)
-            .map_err(|error| (error, posted))?;
+            .map_err(|error| {
+                (
+                    WriteFailure {
+                        error,
+                        reason: ReplaceReason::KeyPostFailed,
+                    },
+                    posted,
+                )
+            })?;
         let confirmed = check_web_state(
             adapter,
             target,
@@ -884,12 +962,16 @@ fn replace_by_range<B: AxBackend>(
         let (loc, len) = match offsets::bytes_to_cf_range(&window, start..end) {
             Ok(pair) => pair,
             Err(err) => {
-                return RangeAttempt::Done(finish_definite_error(applied, wrote_any, err.into()));
+                return RangeAttempt::Done(finish_definite_error(
+                    applied,
+                    wrote_any,
+                    PlatformError::from(err),
+                ));
             }
         };
         let before_selection = if verified.web_editor {
             web_selection
-                .ok_or(PlatformError::Unsupported)
+                .ok_or_else(|| WriteFailure::from(PlatformError::Unsupported))
                 .and_then(|previous| {
                     let caret = web_caret.map(|byte| WebCaret {
                         byte,
@@ -900,6 +982,7 @@ fn replace_by_range<B: AxBackend>(
                 })
         } else {
             check_current_text(adapter, target, verified.element, &window)
+                .map_err(WriteFailure::from)
         };
         if let Err(error) = before_selection {
             return RangeAttempt::Done(finish_definite_error(applied, wrote_any, error));
@@ -912,7 +995,10 @@ fn replace_by_range<B: AxBackend>(
             return RangeAttempt::Done(finish_definite_error(
                 applied,
                 wrote_any,
-                PlatformError::Unsupported,
+                WriteFailure {
+                    error: PlatformError::Unsupported,
+                    reason: ReplaceReason::AmbiguousBoundary,
+                },
             ));
         }
         // An omitted break inside the selection shortens its length too.
@@ -931,41 +1017,23 @@ fn replace_by_range<B: AxBackend>(
             return RangeAttempt::Done(finish_definite_error(
                 applied,
                 wrote_any,
-                PlatformError::Unsupported,
+                WriteFailure {
+                    error: PlatformError::Unsupported,
+                    reason: ReplaceReason::RangeUnsupported,
+                },
             ));
         }
         let utf16_start = loc as usize;
         let utf16_end = utf16_start + len as usize;
         let inserted_utf16 = offsets::utf16_len(replacement);
 
-        match backend.set_selected_text_range(verified.element, target_range) {
-            AttrResult::Value(()) => {}
-            AttrResult::Missing => {
-                if !wrote_any && !verified.web_editor {
-                    return RangeAttempt::FallbackToAxValue {
-                        selection_mutated: None,
-                    };
-                }
-                return RangeAttempt::Done(finish_definite_error(
-                    applied,
-                    wrote_any,
-                    PlatformError::Unsupported,
-                ));
+        if let Err(failure) = set_selection(backend, verified.element, target_range) {
+            if failure.error == PlatformError::Unsupported && !wrote_any && !verified.web_editor {
+                return RangeAttempt::FallbackToAxValue {
+                    selection_mutated: None,
+                };
             }
-            AttrResult::Denied => {
-                return RangeAttempt::Done(finish_definite_error(
-                    applied,
-                    wrote_any,
-                    PlatformError::AccessDenied,
-                ));
-            }
-            AttrResult::Error => {
-                return RangeAttempt::Done(finish_definite_error(
-                    applied,
-                    wrote_any,
-                    PlatformError::Unavailable,
-                ));
-            }
+            return RangeAttempt::Done(finish_definite_error(applied, wrote_any, failure));
         }
 
         if verified.web_editor {
@@ -996,6 +1064,7 @@ fn replace_by_range<B: AxBackend>(
                         applied,
                         error: Some(PlatformError::Unsupported),
                         unconfirmed: false,
+                        reason: Some(ReplaceReason::RangeUnsupported),
                         normalized: None,
                     }));
                 }
@@ -1063,6 +1132,7 @@ fn replace_by_range<B: AxBackend>(
                             applied,
                             error: Some(PlatformError::Unsupported),
                             unconfirmed: false,
+                            reason: Some(ReplaceReason::Unsupported),
                             normalized: None,
                         }));
                     }
@@ -1103,11 +1173,15 @@ fn replace_by_range<B: AxBackend>(
                     web_selection = Some(caret);
                     web_caret = Some(inserted_end);
                 }
-                Err((error, posted)) => {
+                Err((failure, posted)) => {
                     if posted {
-                        return RangeAttempt::Done(Ok(ReplaceOutcome::unconfirmed(applied, error)));
+                        return RangeAttempt::Done(Ok(ReplaceOutcome::unconfirmed(
+                            applied,
+                            failure.error,
+                        )
+                        .with_reason(failure.reason)));
                     }
-                    if error == PlatformError::Unsupported
+                    if failure.error == PlatformError::Unsupported
                         && !wrote_any
                         && let Some(original) = initial_raw_range
                     {
@@ -1119,7 +1193,7 @@ fn replace_by_range<B: AxBackend>(
                             original,
                         );
                     }
-                    return RangeAttempt::Done(finish_definite_error(applied, wrote_any, error));
+                    return RangeAttempt::Done(finish_definite_error(applied, wrote_any, failure));
                 }
             }
         }
@@ -1280,8 +1354,9 @@ fn replace_by_value<B: AxBackend>(
 fn finish_definite_error(
     applied: usize,
     wrote_any: bool,
-    error: PlatformError,
+    failure: impl Into<WriteFailure>,
 ) -> PlatformResult<ReplaceOutcome> {
+    let WriteFailure { error, reason } = failure.into();
     if !wrote_any {
         Err(error)
     } else {
@@ -1289,6 +1364,7 @@ fn finish_definite_error(
             applied,
             error: Some(error),
             unconfirmed: false,
+            reason: Some(reason),
             normalized: None,
         })
     }
@@ -1304,6 +1380,7 @@ mod tests {
 
     use gram_core::{
         Correction,
+        logline::ReplaceReason,
         platform::{
             FieldId, GuardedReplace, PlatformError, PlatformResult, ReplaceGuard, ReplaceOutcome,
             TextSnapshot,
@@ -1330,6 +1407,7 @@ mod tests {
     }
 
     type Hook = Box<dyn FnOnce(&mut FakeState) + Send>;
+    type Change = fn(&mut FakeState);
 
     struct FakeNode {
         pid: i32,
@@ -1966,7 +2044,8 @@ mod tests {
                         mapping: &mut offsets::WebOffsets::default(),
                     }),
                 )
-                .map(|_| ()),
+                .map(|_| ())
+                .map_err(|failure| failure.error),
                 result,
                 "{text} {range:?}"
             );
@@ -2027,6 +2106,130 @@ mod tests {
             apply(&backend, &[Correction::new(0..6, "working")]),
             Err(PlatformError::Changed)
         );
+        assert!(backend.state().keys.is_empty());
+    }
+
+    #[test]
+    fn ignored_selection_stops_on_typing_caret_motion_or_guard_changes() {
+        let changes: [(Change, PlatformError); 6] = [
+            (
+                |s| s.nodes.get_mut(&3).unwrap().value = AttrResult::Value("a workin!".into()),
+                PlatformError::Changed,
+            ),
+            (
+                |s| {
+                    s.nodes.get_mut(&3).unwrap().selection = AttrResult::Value(Utf16Range {
+                        location: 4,
+                        length: 0,
+                    })
+                },
+                PlatformError::Changed,
+            ),
+            (|s| s.focused = AttrResult::Value(2), PlatformError::Changed),
+            (
+                |s| s.nodes.get_mut(&3).unwrap().parent = Some(2),
+                PlatformError::Changed,
+            ),
+            (|s| s.trusted = false, PlatformError::AccessDenied),
+            (|s| s.secure_input = true, PlatformError::AccessDenied),
+        ];
+        for (change, error) in changes {
+            let backend = FakeBackend::web_editor("a workin");
+            backend.state().ignore_set_range = true;
+            backend.state().on_after_set_range = Some((
+                0,
+                Box::new(move |s| {
+                    s.calls.clear();
+                    s.after_range_read = Some(Box::new(move |s| {
+                        // The next poll starts when a retry would otherwise be due.
+                        std::thread::sleep(super::SELECTION_BACKOFF[0]);
+                        change(s);
+                    }));
+                }),
+            ));
+            assert_eq!(
+                apply(&backend, &[Correction::new(2..8, "working")]),
+                Err(error)
+            );
+            let s = backend.state();
+            assert_eq!(s.set_range_calls, 1);
+            assert!(s.keys.is_empty());
+            assert!(
+                s.calls
+                    .iter()
+                    .filter(|c| **c == Call::SelectedTextRange)
+                    .count()
+                    <= 2
+            );
+        }
+    }
+
+    #[test]
+    fn ignored_selection_retries_a_collapsed_old_edge_but_never_a_new_edge() {
+        for location in [1, 2] {
+            let backend = FakeBackend::web_editor("a workin");
+            backend.state().nodes.get_mut(&3).unwrap().selection = AttrResult::Value(Utf16Range {
+                location: 0,
+                length: 1,
+            });
+            backend.state().on_after_set_range = Some((
+                0,
+                Box::new(move |s| {
+                    s.nodes.get_mut(&3).unwrap().selection = AttrResult::Value(Utf16Range {
+                        location,
+                        length: 0,
+                    });
+                }),
+            ));
+            let result = apply(&backend, &[Correction::new(2..8, "working")]);
+            if location == 1 {
+                assert_eq!(result, Ok(ReplaceOutcome::complete(1)));
+                assert_eq!(backend.state().keys, ["working"]);
+            } else {
+                assert_eq!(result, Err(PlatformError::Changed));
+                assert_eq!(backend.state().set_range_calls, 1);
+                assert!(backend.state().keys.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn explicit_refusal_on_retry_stops_without_another_attempt_or_fallback() {
+        let backend = FakeBackend::web_editor("a workin");
+        backend.state().ignore_set_range = true;
+        backend.state().on_after_set_range = Some((
+            0,
+            Box::new(|s| {
+                s.set_range_result = Some(AttrResult::Missing);
+            }),
+        ));
+        assert_eq!(
+            apply(&backend, &[Correction::new(2..8, "working")]),
+            Err(PlatformError::Unsupported)
+        );
+        assert_eq!(backend.state().set_range_calls, 2);
+        assert!(backend.state().keys.is_empty());
+        assert_eq!(backend.text(), "a workin");
+    }
+
+    #[test]
+    fn slow_selection_read_cannot_authorize_a_retry_past_the_deadline() {
+        let backend = FakeBackend::web_editor("a workin");
+        backend.state().ignore_set_range = true;
+        backend.state().on_after_set_range = Some((
+            0,
+            Box::new(|s| {
+                s.after_range_read = Some(Box::new(|s| {
+                    std::thread::sleep(super::SELECTION_BACKOFF[0]);
+                    s.after_range_read = Some(Box::new(|_| std::thread::sleep(super::KEY_SETTLE)));
+                }));
+            }),
+        ));
+        assert_eq!(
+            apply(&backend, &[Correction::new(2..8, "working")]),
+            Err(PlatformError::Changed)
+        );
+        assert_eq!(backend.state().set_range_calls, 1);
         assert!(backend.state().keys.is_empty());
     }
 
@@ -2099,6 +2302,10 @@ mod tests {
         check_remapped_passage(6);
     }
 
+    fn unconfirmed_change(reason: ReplaceReason) -> ReplaceOutcome {
+        ReplaceOutcome::unconfirmed(0, PlatformError::Changed).with_reason(reason)
+    }
+
     #[test]
     fn web_key_tracks_a_prefix_in_utf16_selection_coordinates() {
         let backend = FakeBackend::web_editor("😀\n\nab");
@@ -2113,17 +2320,17 @@ mod tests {
         split.state().key_polls = [("😀\n\na🐱b".into(), 5)].into();
         assert_eq!(
             apply(&split, &edit),
-            Ok(ReplaceOutcome::unconfirmed(0, PlatformError::Changed))
+            Ok(unconfirmed_change(ReplaceReason::SelectionMismatch))
         );
     }
 
     #[test]
     fn web_key_rejects_typing_or_an_unrelated_caret_during_partial_insertion() {
-        for (text, caret) in [
-            ("a everXtime b", 7), // User typed inside the edit.
-            ("x everytime b", 7), // Changed prefix.
-            ("a everytime c", 7), // Changed suffix.
-            ("a everytime b", 1), // Moved outside the edit.
+        for (text, caret, reason) in [
+            ("a everXtime b", 7, ReplaceReason::TextMismatch),
+            ("x everytime b", 7, ReplaceReason::TextMismatch),
+            ("a everytime c", 7, ReplaceReason::TextMismatch),
+            ("a everytime b", 1, ReplaceReason::SelectionMismatch),
         ] {
             let backend = FakeBackend::web_editor("a evertime b");
             // A further poll would see the exact result. Do not retry.
@@ -2136,7 +2343,7 @@ mod tests {
                         Correction::new(11..12, "c")
                     ]
                 ),
-                Ok(ReplaceOutcome::unconfirmed(0, PlatformError::Changed))
+                Ok(unconfirmed_change(reason))
             );
             assert_eq!(backend.state().keys, ["every "]);
             assert!(backend.state().key_polls.is_empty());
@@ -2169,7 +2376,13 @@ mod tests {
             backend.state().on_after_key = Some(hook);
             assert_eq!(
                 apply(&backend, &[Correction::new(0..8, "every time")]),
-                Ok(ReplaceOutcome::unconfirmed(0, error))
+                Ok(ReplaceOutcome::unconfirmed(0, error).with_reason(
+                    if error == PlatformError::Changed {
+                        ReplaceReason::FocusLost
+                    } else {
+                        ReplaceReason::AccessDenied
+                    }
+                ))
             );
             assert_eq!(backend.state().keys, ["every "]);
         }
@@ -2182,7 +2395,7 @@ mod tests {
             let expected = if partial {
                 // A second poll would see the complete text, but would start too late.
                 backend.state().key_polls = [("everytime".into(), 5)].into();
-                ReplaceOutcome::unconfirmed(0, PlatformError::Changed)
+                unconfirmed_change(ReplaceReason::KeyTimeout)
             } else {
                 ReplaceOutcome::complete(1)
             };
@@ -2217,7 +2430,7 @@ mod tests {
                     Correction::new(9..12, "then")
                 ]
             ),
-            Ok(ReplaceOutcome::unconfirmed(0, PlatformError::Changed))
+            Ok(unconfirmed_change(ReplaceReason::KeyTimeout))
         );
         assert_eq!(backend.state().keys, ["every "]);
         assert!(
@@ -2228,6 +2441,49 @@ mod tests {
                 .count()
                 > 1
         );
+    }
+
+    #[test]
+    fn chrome_retries_the_ignored_seventh_selection_and_undo_restores_all_nine() {
+        let backend = FakeBackend::web_editor(WEB_PASSAGE);
+        {
+            let mut s = backend.state();
+            s.hook_key = 6;
+            s.on_after_key = Some(|s| {
+                assert_eq!(s.keys[5], "I");
+                s.ignore_set_range = true;
+            });
+            s.on_after_set_range = Some((
+                6,
+                Box::new(|s| {
+                    let node = &s.nodes[&3];
+                    let AttrResult::Value(text) = &node.value else {
+                        unreachable!()
+                    };
+                    let caret = word(text, "I’ve").start + 1;
+                    assert_eq!(
+                        node.selection,
+                        AttrResult::Value(Utf16Range {
+                            location: offsets::utf16_len(&text[..caret]) as isize,
+                            length: 0,
+                        })
+                    );
+                    let g = word(text, "thinging").start + 4;
+                    assert_eq!(
+                        s.calls.last(),
+                        Some(&Call::SetSelectedTextRange(Utf16Range {
+                            location: offsets::utf16_len(&text[..g]) as isize,
+                            length: 1,
+                        }))
+                    );
+                    s.ignore_set_range = false;
+                }),
+            ));
+        }
+        check_web_passage(&backend, 0);
+        let writes = backend.write_calls();
+        assert_eq!(writes[6], writes[7]);
+        assert_eq!(backend.state().key_events, 18);
     }
 
     #[test]
@@ -2372,6 +2628,7 @@ mod tests {
                 applied: 1,
                 error: Some(PlatformError::Changed),
                 unconfirmed: false,
+                reason: Some(ReplaceReason::SelectionMismatch),
                 normalized: None,
             })
         );
@@ -2410,7 +2667,7 @@ mod tests {
         ];
         assert_eq!(
             apply(&backend, &edits),
-            Ok(ReplaceOutcome::unconfirmed(0, PlatformError::Changed))
+            Ok(unconfirmed_change(ReplaceReason::KeyTimeout))
         );
         assert_eq!(backend.state().keys, [" day."]);
     }
@@ -2426,6 +2683,7 @@ mod tests {
                 applied: 1,
                 error: Some(PlatformError::Unsupported),
                 unconfirmed: false,
+                reason: Some(ReplaceReason::AmbiguousBoundary),
                 normalized: None,
             })
         );
@@ -2701,7 +2959,11 @@ mod tests {
                     guard,
                     edits: &[Correction::new(0..5, "I've")],
                 }),
-                Ok(ReplaceOutcome::unconfirmed(0, PlatformError::Changed))
+                Ok(unconfirmed_change(if guard == ReplaceGuard::Snapshot {
+                    ReplaceReason::SelectionMismatch
+                } else {
+                    ReplaceReason::TextMismatch
+                }))
             );
         }
     }
@@ -2722,7 +2984,7 @@ mod tests {
             }
             assert_eq!(
                 apply(&backend, &[Correction::new(0..6, answer)]),
-                Ok(ReplaceOutcome::unconfirmed(0, PlatformError::Changed))
+                Ok(unconfirmed_change(ReplaceReason::TextMismatch))
             );
             assert_eq!(backend.state().key_events, 2);
         }
@@ -2929,6 +3191,7 @@ mod tests {
                 applied: 1,
                 error: Some(PlatformError::Changed),
                 unconfirmed: false,
+                reason: Some(ReplaceReason::Changed),
                 normalized: None,
             }
         );
@@ -2970,6 +3233,7 @@ mod tests {
                 applied: 1,
                 error: Some(PlatformError::AccessDenied),
                 unconfirmed: false,
+                reason: Some(ReplaceReason::AccessDenied),
                 normalized: None,
             }
         );
@@ -3039,6 +3303,7 @@ mod tests {
                 applied: 1,
                 error: Some(PlatformError::Unsupported),
                 unconfirmed: false,
+                reason: Some(ReplaceReason::Unsupported),
                 normalized: None,
             }
         );
@@ -3632,7 +3897,7 @@ mod tests {
                 guard: ReplaceGuard::Snapshot,
                 edits: &edits,
             }),
-            Ok(ReplaceOutcome::unconfirmed(0, PlatformError::Changed))
+            Ok(unconfirmed_change(ReplaceReason::KeyTimeout))
         );
         assert_eq!(backend.text(), snapshot.text);
         assert_eq!(backend.state().key_events, 1);
@@ -3824,7 +4089,7 @@ mod tests {
             Some((1, Box::new(|s| s.focused = AttrResult::Value(2))));
         assert_eq!(
             apply(&backend, &[Correction::new(0..8, "first\n\nsecond")]),
-            Ok(ReplaceOutcome::unconfirmed(0, PlatformError::Changed))
+            Ok(unconfirmed_change(ReplaceReason::FocusLost))
         );
         assert_eq!(backend.text(), "first\n\ntwo");
         assert_eq!(backend.state().keys, ["first"]);
@@ -3832,26 +4097,39 @@ mod tests {
 
     #[test]
     fn web_rewrite_stops_at_an_unconfirmed_break() {
-        for hook in [
-            (|s: &mut FakeState| s.focused = AttrResult::Value(2)) as fn(&mut FakeState),
-            |s| s.nodes.get_mut(&3).unwrap().value = AttrResult::Value("user typed".into()),
-            |s| s.nodes.get_mut(&3).unwrap().value = AttrResult::Value("First.\n\n".into()),
-            |s| {
-                // The editor ignored Shift+Return. Both attributes stay at the prior key.
-                let node = s.nodes.get_mut(&3).unwrap();
-                node.value = AttrResult::Value("First.".into());
-                node.selection = AttrResult::Value(Utf16Range {
-                    location: 6,
-                    length: 0,
-                });
-            },
-        ] {
+        let cases: [(Change, ReplaceReason); 4] = [
+            (
+                |s| s.focused = AttrResult::Value(2),
+                ReplaceReason::FocusLost,
+            ),
+            (
+                |s| s.nodes.get_mut(&3).unwrap().value = AttrResult::Value("user typed".into()),
+                ReplaceReason::TextMismatch,
+            ),
+            (
+                |s| s.nodes.get_mut(&3).unwrap().value = AttrResult::Value("First.\n\n".into()),
+                ReplaceReason::TextMismatch,
+            ),
+            (
+                |s| {
+                    // The editor ignored Shift+Return. Both attributes stay at the prior key.
+                    let node = s.nodes.get_mut(&3).unwrap();
+                    node.value = AttrResult::Value("First.".into());
+                    node.selection = AttrResult::Value(Utf16Range {
+                        location: 6,
+                        length: 0,
+                    });
+                },
+                ReplaceReason::KeyTimeout,
+            ),
+        ];
+        for (hook, reason) in cases {
             let backend = FakeBackend::web_editor("draft");
             backend.state().hook_key = 2;
             backend.state().on_after_key = Some(hook);
             assert_eq!(
                 apply(&backend, &[Correction::new(0..5, "First.\nSecond.")]),
-                Ok(ReplaceOutcome::unconfirmed(0, PlatformError::Changed))
+                Ok(unconfirmed_change(reason))
             );
             assert_eq!(backend.state().keys, ["First.", "\n"]);
         }
@@ -3876,7 +4154,7 @@ mod tests {
         let backend = FakeBackend::web_editor("draft");
         assert_eq!(
             apply(&backend, &[Correction::new(0..5, "First.\r\nSecond.")]),
-            Ok(ReplaceOutcome::unconfirmed(0, PlatformError::Changed))
+            Ok(unconfirmed_change(ReplaceReason::TextMismatch))
         );
         assert_eq!(backend.state().keys, ["First.", "\n"]);
     }
@@ -3916,11 +4194,21 @@ mod tests {
 
     #[test]
     fn web_keyboard_stops_when_focus_text_or_web_ancestry_changes() {
-        for hook in [
-            (|s: &mut FakeState| s.focused = AttrResult::Value(2)) as fn(&mut FakeState),
-            |s| s.nodes.get_mut(&3).unwrap().value = AttrResult::Value("user typed".into()),
-            |s| s.nodes.get_mut(&3).unwrap().parent = Some(2),
-        ] {
+        let cases: [(Change, ReplaceReason); 3] = [
+            (
+                |s| s.focused = AttrResult::Value(2),
+                ReplaceReason::FocusLost,
+            ),
+            (
+                |s| s.nodes.get_mut(&3).unwrap().value = AttrResult::Value("user typed".into()),
+                ReplaceReason::TextMismatch,
+            ),
+            (
+                |s| s.nodes.get_mut(&3).unwrap().parent = Some(2),
+                ReplaceReason::FocusLost,
+            ),
+        ];
+        for (hook, reason) in cases {
             let backend = FakeBackend::web_editor("teh fox");
             let adapter = MacAdapter::new(backend.clone());
             let (field, snapshot) = focus_and_read(&adapter);
@@ -3933,7 +4221,7 @@ mod tests {
                     guard: ReplaceGuard::Snapshot,
                     edits: &edits,
                 }),
-                Ok(ReplaceOutcome::unconfirmed(0, PlatformError::Changed))
+                Ok(unconfirmed_change(reason))
             );
             assert_eq!(backend.state().key_events, 1);
         }

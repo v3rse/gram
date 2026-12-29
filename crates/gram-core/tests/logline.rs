@@ -122,3 +122,34 @@ fn a_repeated_key_or_a_free_value_is_refused() {
         .is_err()
     );
 }
+
+#[test]
+fn replace_reasons_round_trip_only_as_fixed_codes() {
+    use gram_core::logline::ReplaceReason;
+
+    let prefix = "2026-12-02T18:04:00Z INFO replace reason=";
+    for &reason in ReplaceReason::ALL {
+        let line = format_line(&LogEvent {
+            time: "2026-12-02T18:04:00Z",
+            level: Level::Info,
+            code: EventCode::Replace,
+            fields: &[Field::reason(reason)],
+        })
+        .unwrap();
+        let token = line.strip_prefix(prefix).unwrap();
+        assert!(token.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'));
+        assert_eq!(accepted_line(&line).as_deref(), Some(line.as_str()));
+    }
+    // Even a single word that passes the general label grammar is private.
+    for value in [
+        "private",
+        "user_text",
+        "42",
+        "offset_3",
+        "selection_timeout_extra",
+        "I’ve",
+        "two words",
+    ] {
+        assert!(parse_line(&format!("{prefix}{value}")).is_none());
+    }
+}

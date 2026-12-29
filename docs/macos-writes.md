@@ -79,7 +79,7 @@ both directions before the first edit.
 A Rewrite counts as one edit. Only a complete, confirmed passage can
 arm gram's Cmd+Z. Undo uses the same rules to restore the original
 paragraphs. A refused key or an unexpected change stops the write. Some
-text can already have changed. Gram sends no retry or automatic rollback.
+text can already have changed. Gram never resends a key or rolls back a write automatically.
 If the write stops after a key, gram leaves Undo to the editor and shows
 “Rewrite stopped. Use the editor’s Undo.”
 See [ADR 0013](adr/0013-macos-web-paragraphs.md).
@@ -116,6 +116,15 @@ accepts an exact match. It never starts another poll after the deadline.
 While the selection moves, the text must stay unchanged. The old selection
 can persist, or the caret can appear at either end of the old or requested
 selection. Gram requires the exact requested selection before posting a key.
+
+Some web editors report success but ignore `AXSelectedTextRange`. Gram waits
+50 ms before it tries the same selection again. It waits another 100 ms
+before a second and final retry. Both retries share the original 500 ms
+deadline. Each requires a fresh poll that confirms the unchanged text,
+the same focused web editor, Accessibility trust and inactive secure input.
+The range must still match the old selection or a caret at either old edge.
+A caret that reaches only an edge of the requested selection stops retries.
+Gram keeps polling for an exact match and never retries a posted key.
 
 After a key, Gram can see the old text, the deletion of the selected span,
 or a prefix of the posted text. The surrounding text must match exactly.
@@ -184,6 +193,13 @@ Every write path runs the same fail-closed checks:
 outcomes into the same notices as Linux ("Undo skipped. Text changed.", "Undo partly
 applied.", "Undo could not be verified.").
 
+The [diagnostic log](config.md#diagnostic-log) records a fixed reason for
+each partial or unconfirmed write. `selection_timeout` means the editor
+never confirmed the requested selection. `key_timeout` means gram sent a
+key and could not confirm the resulting text and caret in time.
+A selection timeout after an earlier paragraph of one Rewrite still
+reports the whole Rewrite as unconfirmed.
+
 ## Known limit
 
 Because macOS Accessibility cannot make "re-read and compare, then write" atomic across
@@ -204,7 +220,8 @@ read-back shows a mismatch, gram stops and reports an unconfirmed result.
   temporary and permanent signature break loss, deletions, matching and changed
   paragraphs, refused breaks, single-use Rewrite Undo, Firefox Undo,
   exact Undo in an unlisted Electron app, staggered text and selection updates,
-  partial insertions during a nine-edit Fix, UTF-16 chunk boundaries and
+  partial insertions and an ignored seventh selection during a nine-edit Fix,
+  bounded retries, timeout reasons, UTF-16 chunk boundaries and
   focus or text changes between keys. On macOS, a separate test reads the
   Unicode text, Return key code and flags from local Core Graphics events without posting them.
 - **Live macOS AppKit check (requires a real Mac with Accessibility granted):**

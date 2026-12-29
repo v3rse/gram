@@ -194,6 +194,8 @@ pub struct ReplaceOutcome {
     /// The edits gram saw in the field, counted from the first.
     pub applied: usize,
     pub error: Option<PlatformError>,
+    /// Optional detail for diagnostics. Never changes the error or Undo semantics.
+    pub reason: Option<crate::logline::ReplaceReason>,
     /// The edit after those may or may not be in the field: it was sent, or may have
     /// been, and gram did not see the result.
     pub unconfirmed: bool,
@@ -208,6 +210,7 @@ impl ReplaceOutcome {
             applied,
             error: None,
             unconfirmed: false,
+            reason: None,
             normalized: None,
         }
     }
@@ -218,8 +221,14 @@ impl ReplaceOutcome {
             applied,
             error: Some(error),
             unconfirmed: true,
+            reason: None,
             normalized: None,
         }
+    }
+
+    pub fn with_reason(mut self, reason: crate::logline::ReplaceReason) -> Self {
+        self.reason = Some(reason);
+        self
     }
 
     /// Use the same confirmed text for later edits, the change list and Undo.
