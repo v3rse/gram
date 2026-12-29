@@ -90,11 +90,16 @@ before typing. It never retries a navigation key or switches to a forward
 selection. A bare insertion or deletion at a measured line change stops
 before typing because one direction would need a bare caret there.
 
-After the first text key at a measured line change, gram allows one frame
-for layout and checks the separation again. When a Rewrite or Undo starts
-with Shift+Return, gram confirms the text and caret after each break and
-waits for the first text key to measure the new line. If the gap shrinks from a blank
-line to a single break, disappears or becomes unreadable, gram reports
+Gram confirms the text and caret after every key, including leading spaces
+and Shift+Return. To check a measured line change, gram needs a non-whitespace
+character on the right. It can use an unchanged word after the selection.
+Otherwise, it waits until a key supplies a character on that line. If neither
+the replacement nor the rest of the line can supply one, gram refuses the
+edit before typing.
+
+Once the character is available, gram allows one frame for layout and
+checks the separation again. If a blank line shrinks to a single break,
+the gap disappears or the bounds become unreadable, gram reports
 `ambiguous_boundary` and stops. A soft wrap can also trigger this guard.
 When the editor exposes neither the break nor usable bounds, gram can
 select backward but cannot independently confirm the document structure.
@@ -255,7 +260,8 @@ read-back shows a mismatch, gram stops and reports an unconfirmed result.
   changed-text refusal, Undo, Review, `U+FFFC`, and secure-field refusal).
   The web editor cases cover paragraph offsets, omitted Unicode separators,
   backward selections, lost blank lines with unchanged text and caret, mismatched selections,
-  mixed case, delayed smart quotes, six-key Rewrite and exact Undo,
+  leading spaces and breaks across keys, mixed case, delayed smart quotes,
+  six-key Rewrite and exact Undo,
   refusal of quote changes outside the current key, changes to paragraph offsets during Fix,
   temporary and permanent signature break loss, deletions, matching and changed
   paragraphs, refused breaks, single-use Rewrite Undo, Firefox Undo,

@@ -679,6 +679,16 @@ impl WebBoundary {
     }
 }
 
+/// Find the first non-whitespace character without crossing a break that
+/// the Rewrite itself may insert or remove.
+fn right_glyph(text: &str, start: usize) -> Option<(usize, char)> {
+    text[start..]
+        .char_indices()
+        .take_while(|(_, ch)| !LINE_BREAKS.contains(ch))
+        .find(|(_, ch)| !ch.is_whitespace())
+        .map(|(byte, ch)| (start + byte, ch))
+}
+
 fn web_boundary<B: AxBackend>(
     adapter: &MacAdapter<B>,
     target: &Target<B::Element>,
@@ -687,14 +697,8 @@ fn web_boundary<B: AxBackend>(
     start: usize,
 ) -> Result<WebBoundary, WriteFailure> {
     let left = text[..start].trim_end();
-    // A break inside the selection can be the target of an intentional
-    // Rewrite. Only protect separation that precedes the selected text.
-    let right = text[start..]
-        .trim_start_matches(|ch: char| ch.is_whitespace() && !LINE_BREAKS.contains(&ch));
-    if right.starts_with(LINE_BREAKS) {
-        return Ok(WebBoundary::Inline);
-    }
-    let (Some((before, a)), Some(b)) = (left.char_indices().next_back(), right.chars().next())
+    let (Some((before, a)), Some((after, b))) =
+        (left.char_indices().next_back(), right_glyph(text, start))
     else {
         return Ok(WebBoundary::Inline);
     };
@@ -719,8 +723,7 @@ fn web_boundary<B: AxBackend>(
             AttrResult::Error => Err(WriteFailure::from(PlatformError::Unavailable)),
         }
     };
-    let (Some(previous), Some(next)) = (bounds(before, a)?, bounds(text.len() - right.len(), b)?)
-    else {
+    let (Some(previous), Some(next)) = (bounds(before, a)?, bounds(after, b)?) else {
         return Ok(WebBoundary::Unknown);
     };
     let gap = next.y - previous.bottom();
@@ -862,8 +865,14 @@ fn replace_by_key<B: AxBackend>(
                     posted,
                 )
             })?;
-        // Leading breaks have no glyph on the right to measure yet.
-        let check_layout = pending_layout && key != EditorKey::ShiftReturn;
+        // A key can contain only indentation or a break. Wait for a glyph
+        // on this line, including any visible text in the unchanged suffix.
+        let layout_start = if rest.is_empty() && key == EditorKey::ShiftReturn {
+            bytes.start + consumed
+        } else {
+            bytes.start
+        };
+        let check_layout = pending_layout && right_glyph(&after, layout_start).is_some();
         let confirmed = check_web_state(
             adapter,
             target,
@@ -883,7 +892,7 @@ fn replace_by_key<B: AxBackend>(
         .map_err(|error| (error, true))?;
         if check_layout {
             pending_layout = false;
-            let actual = web_boundary(adapter, target, mapping, &confirmed.1, bytes.start)
+            let actual = web_boundary(adapter, target, mapping, &confirmed.1, layout_start)
                 .map_err(|error| (error, true))?;
             if actual != boundary && actual != WebBoundary::BlankLine {
                 return Err((
@@ -1171,11 +1180,17 @@ fn replace_by_range<B: AxBackend>(
         } else {
             WebBoundary::Inline
         };
+        // If neither the replacement nor the suffix can supply a glyph,
+        // refuse before typing instead of losing the layout check.
+        let loses_measurement = boundary.separated()
+            && replacement.trim().is_empty()
+            && right_glyph(&window, end).is_none();
         // Repeat the insertion/Undo guard if the editor changed its map.
-        if (start == end || replacement.is_empty())
-            && (mapping.ambiguous_caret(start)
-                || mapping.ambiguous_caret(end)
-                || boundary.separated())
+        if loses_measurement
+            || ((start == end || replacement.is_empty())
+                && (mapping.ambiguous_caret(start)
+                    || mapping.ambiguous_caret(end)
+                    || boundary.separated()))
         {
             return RangeAttempt::Done(finish_definite_error(
                 applied,
@@ -2905,6 +2920,82 @@ mod tests {
             let backend = FakeBackend::web_editor(&format!("First.\n{from}"));
             rewrite_tail(backend, "First.\n", from, to);
         }
+    }
+
+    #[test]
+    fn leading_whitespace_around_a_break_survives_rewrite_and_undo() {
+        for suffix in ["", "\n\nThird"] {
+            for (from, to) in [(" \nSecond", "Second"), ("Second", " \nSecond")] {
+                check_web_end_caret(
+                    &format!("First.\n{from}{suffix}"),
+                    &format!("First.\n{to}{suffix}"),
+                    Correction::new(7..7 + from.len(), to),
+                    Correction::new(7..7 + to.len(), from),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn leading_whitespace_can_fill_an_entire_key() {
+        let padded = format!("{}Second", " ".repeat(super::MAX_KEY_UNITS + 1));
+        rewrite_tail(
+            FakeBackend::web_editor("First.\nSecond"),
+            "First.\n",
+            "Second",
+            &padded,
+        );
+    }
+
+    #[test]
+    fn leading_whitespace_before_a_break_keeps_the_layout_check_pending() {
+        let backend = FakeBackend::web_editor("Done.Second");
+        backend.state().dom_break = Some(5);
+        backend.state().hook_key = 3;
+        backend.state().on_after_key = Some(|s| s.dom_break = None);
+        assert_eq!(
+            apply(&backend, &[Correction::new(5..11, " \nSecond")]),
+            Ok(unconfirmed_change(ReplaceReason::AmbiguousBoundary))
+        );
+        assert_eq!(backend.state().keys, [" ", "\n", "Second"]);
+    }
+
+    #[test]
+    fn leading_whitespace_checks_layout_with_an_unchanged_word_on_the_right() {
+        let backend = FakeBackend::web_editor("Done.   Second");
+        backend.state().dom_break = Some(5);
+        backend.state().on_after_key = Some(|s| s.dom_break = None);
+        assert_eq!(
+            apply(&backend, &[Correction::new(5..8, " ")]),
+            Ok(unconfirmed_change(ReplaceReason::AmbiguousBoundary))
+        );
+        assert_eq!(backend.state().keys, [" "]);
+    }
+
+    #[test]
+    fn leading_whitespace_cannot_erase_the_only_glyph_at_a_measured_boundary() {
+        for suffix in ["", "\nThird"] {
+            let backend = FakeBackend::web_editor(&format!("Done.Second{suffix}"));
+            backend.state().dom_break = Some(5);
+            assert_eq!(
+                apply(&backend, &[Correction::new(5..11, " ")]),
+                Err(PlatformError::Unsupported)
+            );
+            assert!(backend.write_calls().is_empty());
+            assert!(backend.state().keys.is_empty());
+        }
+    }
+
+    #[test]
+    fn final_break_measures_the_unchanged_word_after_it() {
+        let backend = FakeBackend::web_editor("Done.Second word");
+        backend.state().dom_break = Some(5);
+        backend.state().on_after_key = Some(|s| s.dom_break = None);
+        assert_eq!(
+            apply(&backend, &[Correction::new(5..11, "\n")]),
+            Ok(unconfirmed_change(ReplaceReason::AmbiguousBoundary))
+        );
+        assert_eq!(backend.state().keys, ["\n"]);
     }
 
     #[test]
