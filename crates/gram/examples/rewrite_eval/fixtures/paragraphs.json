@@ -1,0 +1,124 @@
+{
+  "set": "paragraphs",
+  "note": "Rewrite regressions for #428. Use for development only. H and J have no line breaks.",
+  "tasks": [
+    {
+      "id": "paragraph-A",
+      "kind": "homophones",
+      "language": "en",
+      "text": "The people jump every time their working were they are staying.\n\nI’ve been thinking about Christmas all day.",
+      "errors": ["their working", "were they"],
+      "forbidden": [
+        {"id": "order", "pattern": "(?s)Christmas.*jump", "why": "The thought about Christmas moved before the jumping."}
+      ],
+      "retain": [
+        {"id": "part1", "meaning": "People jump when they work where they stay.", "anchors": ["jump.*work.*stay"]},
+        {"id": "part2", "meaning": "The writer has thought about Christmas all day.", "anchors": ["christmas.*all ?day"]}
+      ]
+    },
+    {
+      "id": "paragraph-B",
+      "kind": "homophones",
+      "language": "en",
+      "text": "The people jump every time their working were they are staying.\n\nI’ve been thinking about Christmas allday",
+      "errors": ["their working", "were they", "allday"],
+      "forbidden": [
+        {"id": "order", "pattern": "(?s)Christmas.*jump", "why": "The thought about Christmas moved before the jumping."}
+      ],
+      "retain": [
+        {"id": "part1", "meaning": "People jump when they work where they stay.", "anchors": ["jump.*work.*stay"]},
+        {"id": "part2", "meaning": "The writer has thought about Christmas all day.", "anchors": ["christmas.*all ?day"]}
+      ]
+    },
+    {
+      "id": "paragraph-C",
+      "kind": "homophones",
+      "language": "en",
+      "text": "Teh peoples jumps evertime their workin were they are staying.\n\ni’ve been thinging about christmas allday",
+      "errors": ["teh ", "peoples", "evertime", "their workin", "were they", "thinging", "allday"],
+      "forbidden": [
+        {"id": "order", "pattern": "(?s)Christmas.*jump", "why": "The thought about Christmas moved before the jumping."}
+      ],
+      "retain": [
+        {"id": "part1", "meaning": "People jump when they work where they stay.", "anchors": ["jump.*work.*stay"]},
+        {"id": "part2", "meaning": "The writer has thought about Christmas all day.", "anchors": ["christmas.*all ?day"]}
+      ]
+    },
+    {
+      "id": "paragraph-D",
+      "kind": "email",
+      "language": "en",
+      "text": "I just wanted to let you know that I recieved the invoice.\n\nCan you please send the reciept by Friday?",
+      "errors": ["recieved", "reciept"],
+      "retain": [
+        {"id": "part1", "meaning": "The invoice arrived.", "anchors": ["invoice"]},
+        {"id": "part2", "meaning": "Request the receipt by Friday.", "anchors": ["rec[ei]{2}pt.*Friday"]}
+      ],
+      "literals": ["Friday"],
+      "filler": ["I just wanted to let you know"]
+    },
+    {
+      "id": "paragraph-E",
+      "kind": "chat",
+      "language": "en",
+      "text": "i’m running late for standup\n\ncan you start without me?",
+      "retain": [
+        {"id": "part1", "meaning": "The writer is late for standup.", "anchors": ["late.*stand[- ]?up"]},
+        {"id": "part2", "meaning": "Ask the others to start without the writer.", "anchors": ["start without me"]}
+      ]
+    },
+    {
+      "id": "paragraph-F",
+      "kind": "update",
+      "language": "en",
+      "text": "The design is ready for review.\n\nWe will share the final version on Monday.",
+      "retain": [
+        {"id": "part1", "meaning": "The design is ready for review.", "anchors": ["design.*review"]},
+        {"id": "part2", "meaning": "Share the final version on Monday.", "anchors": ["final.*Monday"]}
+      ],
+      "literals": ["Monday"]
+    },
+    {
+      "id": "paragraph-G",
+      "kind": "technical_identifier",
+      "language": "en",
+      "text": "Run `cargo test` before you push.\n\nThe setup guide is at https://example.test/setup.",
+      "retain": [
+        {"id": "part1", "meaning": "Test before pushing.", "anchors": ["test.*push"]},
+        {"id": "part2", "meaning": "Point to the setup guide.", "anchors": ["setup"]}
+      ],
+      "literals": ["`cargo test`", "https://example.test/setup"]
+    },
+    {
+      "id": "paragraph-H",
+      "kind": "question",
+      "language": "en",
+      "text": "Could you please let me know if you are free tomorrow?",
+      "retain": [
+        {"id": "part1", "meaning": "Ask about availability tomorrow.", "anchors": ["tomorrow"]}
+      ]
+    },
+    {
+      "id": "paragraph-I",
+      "kind": "delivery",
+      "language": "en",
+      "text": "The package arrived this morning.\n\nI will bring it to the office tomorrow.",
+      "retain": [
+        {"id": "part1", "meaning": "The package arrived this morning.", "anchors": ["package.*morning"]},
+        {"id": "part2", "meaning": "The writer will take it to the office tomorrow.", "anchors": ["office.*tomorrow"]}
+      ]
+    },
+    {
+      "id": "paragraph-J",
+      "kind": "negation",
+      "language": "en",
+      "text": "Teh report is due on Monday. We dont need the photos until Friday.",
+      "errors": ["teh ", "dont"],
+      "retain": [
+        {"id": "report", "meaning": "The report is due on Monday.", "anchors": ["report.*Monday"]},
+        {"id": "photos", "meaning": "The photos are not needed before Friday.", "anchors": ["(not|n['’]t).*need.*Friday", "photos.*not.*Friday"]}
+      ],
+      "literals": ["Monday", "Friday"]
+    }
+  ]
+}

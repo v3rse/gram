@@ -17,7 +17,7 @@ use std::{
     time::Duration,
 };
 
-use futures::{FutureExt, StreamExt, future::BoxFuture};
+use futures::{FutureExt, StreamExt, TryStreamExt, future::BoxFuture};
 use gram::{
     SystemClock,
     daemon_log::DaemonLog,
@@ -383,6 +383,7 @@ async fn a_corrupt_model_on_disk_is_removed_so_the_download_is_offered_again() {
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
     Answer,
+    AddedBreak,
     /// Sends one chunk, then drops the connection like a crash.
     DieMidAnswer,
 }
@@ -508,7 +509,8 @@ impl Launch for FakeLauncher {
                             // Closing without the last chunk is how a dead server looks.
                             return;
                         }
-                        let _ = conn.write_all(event(" world").as_bytes()).await;
+                        let tail = if mode == Mode::AddedBreak { r"\nworld" } else { " world" };
+                        let _ = conn.write_all(event(tail).as_bytes()).await;
                         let done = "data: [DONE]\n\n";
                         let _ = conn
                             .write_all(format!("{:x}\r\n{done}\r\n0\r\n\r\n", done.len()).as_bytes())
@@ -581,7 +583,60 @@ async fn rewrites_through_the_server_with_the_most_likely_text() {
     assert_eq!(chunks, [Ok("Hello".into()), Ok(" world".into())]);
     let bodies = launcher.bodies.lock().unwrap();
     assert_eq!(bodies[0]["temperature"], 0.0);
-    assert_eq!(bodies[0]["messages"][1]["content"], "Me and him goes");
+    let turns = bodies[0]["messages"].as_array().unwrap();
+    assert_eq!(
+        turns.last().unwrap()["content"],
+        "Make concise: Me and him goes"
+    );
+    assert_eq!(turns[turns.len() - 2]["role"], "assistant");
+}
+
+#[tokio::test]
+async fn local_rewrite_keeps_blank_lines_and_indentation_out_of_the_model() {
+    let launcher = FakeLauncher::new();
+    let (provider, _root) = provider(&launcher, &SystemClock);
+    for tone in Tone::ALL {
+        let chunks: Result<String, _> = provider
+            .rewrite(
+                FIFTEEN,
+                "\n  One \r\n\t\r\nTwo\n\nThree\u{2029}".into(),
+                tone,
+            )
+            .try_collect()
+            .await;
+        assert_eq!(
+            chunks.unwrap(),
+            "\n  Hello world \r\n\t\r\nHello world\n\nHello world\u{2029}"
+        );
+    }
+    let bodies = launcher.bodies.lock().unwrap();
+    assert_eq!(bodies.len(), Tone::ALL.len() * 3);
+    for (body, line) in bodies
+        .iter()
+        .zip(["One", "Two", "Three"].into_iter().cycle())
+    {
+        let last = body["messages"].as_array().unwrap().last().unwrap();
+        assert!(
+            last["content"]
+                .as_str()
+                .unwrap()
+                .ends_with(&format!(": {line}"))
+        );
+    }
+}
+
+#[tokio::test]
+async fn local_rewrite_stops_on_an_invented_break_or_cancellation() {
+    let launcher = FakeLauncher::new();
+    let (provider, _root) = provider(&launcher, &SystemClock);
+    let rewrite = || provider.rewrite(FIFTEEN, "First.\n\nSecond.".into(), Tone::Formal);
+    let mut cancelled = rewrite();
+    assert_eq!(cancelled.next().await, Some(Ok("Hello".into())));
+    drop(cancelled);
+    *launcher.mode.lock().unwrap() = Mode::AddedBreak;
+    let chunks: Vec<_> = rewrite().collect().await;
+    assert_eq!(chunks, [Ok("Hello".into()), Err(RewriteError::BadOutput)]);
+    assert_eq!(launcher.bodies.lock().unwrap().len(), 2);
 }
 
 #[tokio::test]

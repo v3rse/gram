@@ -22,6 +22,7 @@ pub use opencode::OpenCode;
 
 pub(crate) use completion::secure_transport;
 
+#[derive(Clone)]
 struct ProviderStart {
     log: DiagnosticLog,
     flow: Flow,

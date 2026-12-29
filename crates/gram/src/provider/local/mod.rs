@@ -17,7 +17,10 @@ pub use assets::{Asset, LocalAssets};
 pub use download::DownloadSnapshot;
 pub use server::{Launch, Lease, ProcessLauncher, Running, Supervisor};
 
-use super::{ProviderStart, completion::ChatCompletion};
+use super::{
+    ProviderStart,
+    completion::{ChatCompletion, Prompt},
+};
 
 /// How long the server may sit unused before it is stopped.
 pub const DEFAULT_IDLE: Duration = Duration::from_secs(15 * 60);
@@ -164,7 +167,7 @@ impl<C: Clock + Clone + Send + Sync + 'static> LocalProvider<C> {
         text: String,
         tone: Tone,
     ) -> RewriteStream<'static> {
-        self.complete(idle, text, super::completion::instructions(tone))
+        self.complete_with_limit(idle, text, Prompt::Rewrite(tone), None, None)
     }
 
     /// Run a greedy completion against the local `llama-server` with custom system instructions.
@@ -174,14 +177,14 @@ impl<C: Clock + Clone + Send + Sync + 'static> LocalProvider<C> {
         text: String,
         prompt: String,
     ) -> RewriteStream<'static> {
-        self.complete_with_limit(idle, text, prompt, None, None)
+        self.complete_with_limit(idle, text, Prompt::Custom(prompt), None, None)
     }
 
     pub(super) fn complete_with_limit(
         &self,
         idle: Option<Duration>,
         text: String,
-        prompt: String,
+        prompt: Prompt,
         output_limit: Option<usize>,
         start: Option<ProviderStart>,
     ) -> RewriteStream<'static> {
@@ -196,13 +199,16 @@ impl<C: Clock + Clone + Send + Sync + 'static> LocalProvider<C> {
                 ChatCompletion::local(lease.client().clone(), provider.assets.tier().model_name());
             let lease = Arc::new(lease);
             // A server that dies mid-answer ends the stream early. Say so, not "bad output".
-            Ok(request
-                .request_with_instructions(
+            let response = match prompt {
+                Prompt::Rewrite(tone) => request.local_rewrite(text, tone, start),
+                Prompt::Custom(prompt) => request.request_with_instructions(
                     text,
                     prompt,
                     output_limit.map(|limit| ("max_tokens", limit)),
                     start,
-                )
+                ),
+            };
+            Ok(response
                 .then(move |item| {
                     let lease = lease.clone();
                     async move {

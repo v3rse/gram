@@ -198,6 +198,7 @@ On Linux, the lookup checks the active window before reaching its AT-SPI field. 
 2. **Rewrite**
    - `gram trigger rewrite` reads the active selection, checks `Blocklist` / password guards, streams a rewrite in the remembered **Tone** (`Concise`, `Friendly`, `Formal`) from `ConfiguredRewriter`, and previews it in the Rewrite card until the user accepts, changes tone, or cancels.
    - Core restores the writer’s quote style before it paginates the completed preview. Only a confirmed passage arms Undo. A partial write directs the writer to the editor’s Undo.
+   - Local Rewrite streams one nonblank line at a time through the same server lease. The provider keeps the source whitespace at each end of the line and rejects generated line breaks. The deadline covers the whole passage. External Rewrite providers and Corrections with the Rewrite provider tier still get one request per passage. See [Local Provider](rewrite.md#local-provider).
    - Rune gives only the Rewrite tone tabs and buttons pointer input, with or without key capture. The overlay keeps keyboard focus in the editor. Core checks the drawn frame and focused field before acting on a click. A tone change restarts the stream from the original passage. Accept uses the same guarded replacement as captured Enter.
 
 ## Text Access Setup on Linux
