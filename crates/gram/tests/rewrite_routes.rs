@@ -110,8 +110,20 @@ async fn check_passage(route: Route, passage: &Passage, complete: bool) {
                 let rewriter =
                     ConfiguredRewriter::new(Some(config), Some(local));
                 let server = async {
-                    let (conn, _) = listener.accept().await.unwrap();
-                    reply(read_request(conn).await, route, passage, complete).await;
+                    if passage.input.contains('\n') {
+                        for (input, answer) in passage.input.lines().zip(passage.answer) {
+                            let line = Passage {
+                                input,
+                                answer: [answer.trim_end(), ""],
+                                ..*passage
+                            };
+                            let (conn, _) = listener.accept().await.unwrap();
+                            reply(read_request(conn).await, route, &line, complete).await;
+                        }
+                    } else {
+                        let (conn, _) = listener.accept().await.unwrap();
+                        reply(read_request(conn).await, route, passage, complete).await;
+                    }
                 };
                 tokio::join!(server, check_output(&rewriter, route, passage, complete));
             }
@@ -185,6 +197,13 @@ async fn check_output(
         .await;
     let [first, second] = passage.answer;
     let expected = match (route, complete) {
+        (Route::Local, true) if passage.input.contains('\n') => {
+            vec![
+                Ok(first.trim_end().into()),
+                Ok("\n".into()),
+                Ok(second.into()),
+            ]
+        }
         (Route::OpenCode, true) => vec![Ok(passage.answer.concat())],
         (Route::OpenCode, false) => vec![Err(RewriteError::BadOutput)],
         (_, true) => vec![Ok(first.into()), Ok(second.into())],
@@ -213,9 +232,18 @@ async fn reply<S: AsyncWrite + Unpin>(
         Route::Local | Route::Compatible => {
             assert_eq!(body["stream"], true);
             assert_eq!(body["messages"][0]["role"], "system");
-            assert_eq!(body["messages"][1], user);
             if matches!(route, Route::Local) {
                 assert_eq!(body["temperature"], 0.0);
+                let last = body["messages"].as_array().unwrap().last().unwrap();
+                assert_eq!(last["role"], "user");
+                assert!(
+                    last["content"]
+                        .as_str()
+                        .unwrap()
+                        .ends_with(&format!(": {}", passage.input))
+                );
+            } else {
+                assert_eq!(body["messages"][1], user);
             }
             body["messages"][0]["content"].as_str().unwrap()
         }

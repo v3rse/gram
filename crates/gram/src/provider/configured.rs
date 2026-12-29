@@ -18,6 +18,7 @@ use tokio::sync::watch;
 
 use super::{
     ProviderStart,
+    completion::Prompt,
     local::{DownloadSnapshot, LocalAssets, LocalProvider},
 };
 use crate::{
@@ -211,7 +212,7 @@ impl ConfiguredRewriter {
 
     fn request(&self, text: String, tone: Tone) -> Result<RewriteStream<'_>, RewriteError> {
         let rewrite = self.snapshot()?.rewrite;
-        let prompt = super::completion::instructions(tone);
+        let prompt = Prompt::Rewrite(tone);
         self.request_with(rewrite, text, prompt, Flow::Rewrite, None)
     }
 
@@ -219,7 +220,7 @@ impl ConfiguredRewriter {
         &self,
         rewrite: RewriteFields,
         text: String,
-        prompt: String,
+        prompt: Prompt,
         flow: Flow,
         engine: Option<CorrectionEngine>,
     ) -> Result<RewriteStream<'_>, RewriteError> {
@@ -245,6 +246,10 @@ impl ConfiguredRewriter {
             }
             #[cfg(not(feature = "local-only"))]
             Chosen::Remote(provider, rewrite) => {
+                let prompt = match prompt {
+                    Prompt::Rewrite(tone) => super::completion::instructions(tone),
+                    Prompt::Custom(prompt) => prompt,
+                };
                 let output_limit = output_limit.map(|limit| limit + REASONING_HEADROOM);
                 let client = self.inner.client.clone()?;
                 // OpenCode may leave the model out to use its own default.
@@ -354,7 +359,7 @@ impl ConfiguredRewriter {
             CorrectionEngine::Provider => self.local_correction(&rewrite, flow, text, prompt),
             #[cfg(not(feature = "local-only"))]
             CorrectionEngine::Provider => self
-                .request_with(rewrite, text, prompt, flow, Some(engine))
+                .request_with(rewrite, text, Prompt::Custom(prompt), flow, Some(engine))
                 .unwrap_or_else(|error| stream::iter([Err(error)]).boxed()),
         }
     }
@@ -382,7 +387,7 @@ impl ConfiguredRewriter {
         local.complete_with_limit(
             Self::idle_duration(rewrite.idle_minutes),
             text,
-            prompt,
+            Prompt::Custom(prompt),
             Some(limit),
             start,
         )

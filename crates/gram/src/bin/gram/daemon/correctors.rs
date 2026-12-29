@@ -580,7 +580,11 @@ mod by_sentence {
                     break body;
                 }
             };
-            let input = body["messages"][1]["content"].as_str().unwrap().to_owned();
+            let turns = body["messages"].as_array().unwrap();
+            let input = turns.last().unwrap()["content"]
+                .as_str()
+                .unwrap()
+                .to_owned();
             let prompt = body["messages"][0]["content"].as_str().unwrap();
             self.prompts.lock().unwrap().push(prompt.to_owned());
             let answer = (self.answer)(&input);
@@ -988,7 +992,8 @@ mod by_sentence {
                 assert!(parts.iter().all(|part| part.as_ref().unwrap().len() == 1));
             }
             let mut rewrite = rig.routed.rewriter.rewrite(TEXT.into(), Tone::Concise);
-            assert_eq!(rewrite.next().await, Some(Ok(fix(TEXT).unwrap())));
+            let draft = format!("Make concise: {TEXT}");
+            assert_eq!(rewrite.next().await, Some(Ok(fix(&draft).unwrap())));
             // All three flows use the local sentence cache. Only Rewrite sends the passage.
             assert_eq!(
                 rig.model.take(),
@@ -996,7 +1001,7 @@ mod by_sentence {
                     "We was late today.",
                     "We were late today. He dont mind it.",
                     "We were late today. He doesn't mind it. They was very tired.",
-                    TEXT,
+                    draft.as_str(),
                 ]
             );
             assert!(model.take().is_empty());

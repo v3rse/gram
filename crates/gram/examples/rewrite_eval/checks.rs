@@ -4,7 +4,7 @@
 #[cfg(test)]
 use std::collections::BTreeSet;
 
-use gram_core::Tone;
+use gram_core::{Tone, platform::LINE_BREAKS};
 use regex::Regex;
 
 use crate::fixtures::{Task, regex};
@@ -85,6 +85,17 @@ const ENGLISH: [&str; 11] = [
     "the", "and", "you", "your", "will", "please", "with", "for", "that", "this", "have",
 ];
 
+// Preserve both the separator sequence and which lines were blank. A count alone
+// misses a blank line moved elsewhere in a list.
+fn same_lines(source: &str, output: &str) -> bool {
+    let blank = |line: &str| line.trim().is_empty();
+    source.matches(LINE_BREAKS).eq(output.matches(LINE_BREAKS))
+        && source
+            .split(LINE_BREAKS)
+            .map(blank)
+            .eq(output.split(LINE_BREAKS).map(blank))
+}
+
 pub fn check(task: &Task, tone: Tone, output: &str) -> Findings {
     let source = plain(&task.text);
     let out = plain(output);
@@ -93,6 +104,17 @@ pub fn check(task: &Task, tone: Tone, output: &str) -> Findings {
     let (words_in, words_out) = (words(&source), words(&out));
     let english = task.language == "en";
 
+    if !same_lines(&task.text, output) {
+        flag(
+            "line_breaks_changed",
+            "line breaks or blank lines changed".into(),
+        );
+    }
+    for error in &task.errors {
+        if out.to_lowercase().contains(&error.to_lowercase()) {
+            flag("error_left", error.clone());
+        }
+    }
     for literal in &task.literals {
         if !output.contains(literal) {
             flag("lost_literal", literal.clone());

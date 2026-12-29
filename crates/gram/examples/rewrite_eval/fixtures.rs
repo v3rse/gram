@@ -42,6 +42,9 @@ pub struct Task {
     /// Phrases Concise should drop.
     #[serde(default)]
     pub filler: Vec<String>,
+    /// Known errors in this passage. These are review hints, never runtime corrections.
+    #[serde(default)]
+    pub errors: Vec<String>,
     /// Words of the source language an answer in that language will usually still contain.
     #[serde(default)]
     pub language_markers: Vec<String>,
@@ -74,7 +77,7 @@ pub struct FixtureSet {
     pub sha256: String,
 }
 
-pub const SETS: [&str; 2] = ["development", "confirmation"];
+pub const SETS: [&str; 3] = ["development", "paragraphs", "confirmation"];
 
 pub fn regex(pattern: &str) -> Result<Regex, String> {
     RegexBuilder::new(pattern)
@@ -103,6 +106,7 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 pub fn load(name: &str) -> Result<FixtureSet, String> {
     let raw = match name {
         "development" => include_str!("fixtures/development.json"),
+        "paragraphs" => include_str!("fixtures/paragraphs.json"),
         "confirmation" => include_str!("fixtures/confirmation.json"),
         other => {
             return Err(format!(

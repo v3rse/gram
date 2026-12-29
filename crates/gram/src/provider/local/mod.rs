@@ -4,9 +4,9 @@ mod assets;
 mod download;
 mod server;
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{path::PathBuf, time::Duration};
 
-use futures::{StreamExt, TryStreamExt, stream};
+use futures::{StreamExt, stream};
 use gram_core::{
     Clock, DownloadOffer, DownloadProgress, DownloadStream, LocalModelTier, RewriteError,
     RewriteStream, Tone,
@@ -17,7 +17,10 @@ pub use assets::{Asset, LocalAssets};
 pub use download::DownloadSnapshot;
 pub use server::{Launch, Lease, ProcessLauncher, Running, Supervisor};
 
-use super::{ProviderStart, completion::ChatCompletion};
+use super::{
+    ProviderStart,
+    completion::{ChatCompletion, Prompt},
+};
 
 /// How long the server may sit unused before it is stopped.
 pub const DEFAULT_IDLE: Duration = Duration::from_secs(15 * 60);
@@ -164,7 +167,7 @@ impl<C: Clock + Clone + Send + Sync + 'static> LocalProvider<C> {
         text: String,
         tone: Tone,
     ) -> RewriteStream<'static> {
-        self.complete(idle, text, super::completion::instructions(tone))
+        self.complete_with_limit(idle, text, Prompt::Rewrite(tone), None, None)
     }
 
     /// Run a greedy completion against the local `llama-server` with custom system instructions.
@@ -174,14 +177,14 @@ impl<C: Clock + Clone + Send + Sync + 'static> LocalProvider<C> {
         text: String,
         prompt: String,
     ) -> RewriteStream<'static> {
-        self.complete_with_limit(idle, text, prompt, None, None)
+        self.complete_with_limit(idle, text, Prompt::Custom(prompt), None, None)
     }
 
     pub(super) fn complete_with_limit(
         &self,
         idle: Option<Duration>,
         text: String,
-        prompt: String,
+        prompt: Prompt,
         output_limit: Option<usize>,
         start: Option<ProviderStart>,
     ) -> RewriteStream<'static> {
@@ -190,36 +193,36 @@ impl<C: Clock + Clone + Send + Sync + 'static> LocalProvider<C> {
         }
         let provider = self.clone_handles();
         let epoch = self.supervisor.stop_count();
-        stream::once(async move {
+        async_stream::try_stream! {
             let lease = provider.start(idle, epoch).await?;
             let request =
                 ChatCompletion::local(lease.client().clone(), provider.assets.tier().model_name());
-            let lease = Arc::new(lease);
-            // A server that dies mid-answer ends the stream early. Say so, not "bad output".
-            Ok(request
-                .request_with_instructions(
+            let mut response = match prompt {
+                Prompt::Rewrite(tone) => request.local_rewrite(text, tone, start),
+                Prompt::Custom(prompt) => request.request_with_instructions(
                     text,
                     prompt,
                     output_limit.map(|limit| ("max_tokens", limit)),
                     start,
-                )
-                .then(move |item| {
-                    let lease = lease.clone();
-                    async move {
-                        if !lease.current() {
-                            return Err(RewriteError::Unavailable);
-                        }
-                        match item {
-                            Err(RewriteError::BadOutput) if lease.server_gone().await => {
-                                Err(RewriteError::Unavailable)
-                            }
-                            item => item,
-                        }
-                    }
-                })
-                .boxed())
-        })
-        .try_flatten()
+                ),
+            };
+            loop {
+                // A tier change or delete must also stop the next line from starting.
+                if !lease.current() {
+                    Err(RewriteError::Unavailable)?;
+                }
+                let item = response.next().await;
+                if !lease.current() {
+                    Err(RewriteError::Unavailable)?;
+                }
+                let Some(item) = item else { break };
+                // A server that dies mid-answer ends the stream early.
+                if matches!(item, Err(RewriteError::BadOutput)) && lease.server_gone().await {
+                    Err(RewriteError::Unavailable)?;
+                }
+                yield item?;
+            }
+        }
         .boxed()
     }
 
