@@ -1,7 +1,7 @@
 //! English spelling clues for a single local model request. The answer still
 //! has to pass both Correction diffs against the writer's unmodified input.
 
-use std::collections::HashSet;
+use std::{cell::LazyCell, collections::HashSet};
 
 use harper_core::{
     IrregularNouns,
@@ -16,7 +16,7 @@ pub struct LocalSpellingInput<'a> {
 }
 
 impl<'a> LocalSpellingInput<'a> {
-    /// Only help with a grammar conflict accompanied by a separate likely typo.
+    /// Require a grammar conflict and a likely typo or a second grammar conflict.
     /// A missing final g alone can just be the writer's voice.
     pub fn prepare(original: &'a str, dictionary: &HashSet<String>) -> Option<Self> {
         let body = original.strip_suffix(['.', '!', '?']).unwrap_or(original);
@@ -26,6 +26,14 @@ impl<'a> LocalSpellingInput<'a> {
         }
         let mut words: Vec<_> = sentence.split(' ').collect();
         let plural = double_plural(&words);
+        let lexicon = LazyCell::new(MutableDictionary::curated);
+        let unknown = |w: &str| frequency(w).is_none() && !lexicon.contains_word_str(w);
+        let progressive = |w: &str| {
+            lexicon
+                .get_word_metadata_str(w)
+                .is_some_and(|m| m.is_verb_progressive_form())
+        };
+        let shortened = |w: &str| w.ends_with("in") && unknown(w) && progressive(&format!("{w}g"));
         // A possessive before an -ing word can be right ("their working hours").
         // Offer a choice only with a second conflict: "were" cannot introduce
         // a location clause with its own subject and present-tense verb.
@@ -35,6 +43,7 @@ impl<'a> LocalSpellingInput<'a> {
                     &w[2..],
                     ["were", "they" | "we" | "you", "are"] | ["were", "he" | "she" | "it", "is"]
                 )
+                && (progressive(w[1]) || shortened(w[1]))
         });
         let final_choice = match words.as_slice() {
             [.., previous, last]
@@ -53,8 +62,6 @@ impl<'a> LocalSpellingInput<'a> {
             return None;
         }
 
-        let lexicon = MutableDictionary::curated();
-        let unknown = |w: &str| frequency(w).is_none() && !lexicon.contains_word_str(w);
         if location.is_none()
             && choose_sentence_start(&words[0].to_ascii_lowercase()).is_none()
             && !words.iter().enumerate().skip(1).any(|(i, &w)| {
@@ -70,22 +77,19 @@ impl<'a> LocalSpellingInput<'a> {
         if let Some(base) = plural {
             words[1] = base;
         }
-        let progressive = |w: &str| {
-            lexicon
-                .get_word_metadata_str(w)
-                .is_some_and(|m| m.is_verb_progressive_form())
+        // Prioritize the verb at the choice, even if a later word also ends in -in.
+        let missing_g = if let Some(at) = choice {
+            shortened(words[at + 1]).then_some(at + 1)
+        } else {
+            words
+                .iter()
+                .rposition(|w| w.ends_with("in") && unknown(w))
+                .filter(|&i| i > 0 && shortened(words[i]))
         };
         let full;
-        if let Some(word) = words
-            .iter_mut()
-            .skip(1)
-            .rev()
-            .find(|w| w.ends_with("in") && unknown(w))
-        {
-            full = format!("{word}g");
-            if progressive(&full) {
-                *word = &full;
-            }
+        if let Some(at) = missing_g {
+            full = format!("{}g", words[at]);
+            words[at] = &full;
         }
         if let Some(at) = choice {
             if !progressive(words[at + 1]) {
@@ -114,25 +118,17 @@ impl<'a> LocalSpellingInput<'a> {
         }
         if let Some(either) = self.text.split_whitespace().find(|word| word.contains('/')) {
             let (written, contraction) = either.split_once('/')?;
-            // Require the verb and any location clause to survive intact.
             let (_, tail) = self.text.split_once(either)?;
-            let punctuation = ['.', '!', '?'];
-            let before = answer
-                .trim_end_matches(punctuation)
-                .strip_suffix(tail.trim_end_matches(punctuation))?;
-            let mut words = before.split_whitespace().rev();
-            let chosen = words.next()?;
+            let (chosen, previous) = choice_in_answer(tail, &answer)?;
+            let is_contraction = |word: &str| word.replace('’', "'") == contraction;
             // A model can copy both alternatives with a space instead of the slash.
-            if words
-                .next()
-                .is_some_and(|word| word == written || word == contraction)
-            {
+            if previous.is_some_and(|word| word == written || is_contraction(word)) {
                 return None;
             }
             if chosen == either {
                 let at = answer.rfind(either)?;
                 answer.replace_range(at..at + either.len(), written);
-            } else if chosen != written && chosen != contraction {
+            } else if chosen != written && !is_contraction(chosen) {
                 return None;
             }
         }
@@ -145,6 +141,39 @@ impl<'a> LocalSpellingInput<'a> {
         }
         Some(answer)
     }
+}
+
+// A final choice fixes the last verb in place. A mid-sentence choice only
+// anchors the verb and "where <subject> <is/are>". Later words can still change.
+fn choice_in_answer<'a>(tail: &'a str, answer: &'a str) -> Option<(&'a str, Option<&'a str>)> {
+    let punctuation = ['.', '!', '?'];
+    let sentence = answer
+        .trim_end_matches(punctuation)
+        .rsplit(punctuation)
+        .next()?;
+    let words: Vec<_> = sentence.split_whitespace().collect();
+    let anchor: Vec<_> = tail
+        .trim_end_matches(punctuation)
+        .split_whitespace()
+        .take(4)
+        .collect();
+    let before = match anchor.as_slice() {
+        [verb] => words.strip_suffix(&[*verb])?,
+        [_, "where", _, _] => {
+            let mut matches = words
+                .windows(4)
+                .enumerate()
+                .filter(|(_, span)| *span == anchor);
+            let (at, _) = matches.next()?;
+            if matches.next().is_some() {
+                return None;
+            }
+            &words[..at]
+        }
+        _ => return None,
+    };
+    let (chosen, previous) = before.split_last()?;
+    Some((*chosen, previous.last().copied()))
 }
 
 fn contraction_choice(word: &str) -> Option<&'static str> {
@@ -239,12 +268,48 @@ mod tests {
             "I think their they're playing where we are staying.",
             "I think they're playing where we were staying.",
             "I think playing where we are staying.",
+            "They're playing where we are staying. I think they are here.",
+            "I think they're playing where we are playing where we are staying.",
         ] {
             assert_eq!(input.resolve(bad.into()), None);
         }
         for word in ["their", "playing", "were"] {
             assert!(LocalSpellingInput::prepare(text, &HashSet::from([word.into()])).is_none());
         }
+    }
+
+    #[test]
+    fn location_clue_allows_later_fixes_and_curly_contractions() {
+        let text = "I’ve heard their workin were they are stayin on christmas and its cold.";
+        let input = LocalSpellingInput::prepare(text, &HashSet::new());
+        assert!(input.is_none(), "non-ASCII sentence");
+        let text =
+            "I’ve heard. I think their workin were they are stayin on christmas and its cold.";
+        let input = LocalSpellingInput::prepare(text, &HashSet::new()).unwrap();
+        assert_eq!(
+            input.text(),
+            "I’ve heard. I think their/they're working where they are stayin on christmas and its cold."
+        );
+        let good = "I’ve heard. I think they’re working where they are staying on Christmas and it's cold.";
+        assert_eq!(input.resolve(good.into()).as_deref(), Some(good));
+        assert_eq!(
+            input.resolve(good.replace("they’re", "they’re their")),
+            None
+        );
+        assert_eq!(
+            input.resolve(good.replace("where they are", "where they aren't")),
+            None
+        );
+    }
+
+    #[test]
+    fn a_non_verb_does_not_displace_an_independent_plural_clue() {
+        let text = "Teh peoples jumps when their friends were they are staying.";
+        let input = LocalSpellingInput::prepare(text, &HashSet::new()).unwrap();
+        assert_eq!(
+            input.text(),
+            "Teh people jumps when their friends were they are staying."
+        );
     }
 
     #[test]

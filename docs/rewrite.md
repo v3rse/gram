@@ -310,7 +310,7 @@ therefore does not wait for the rest of the text. The times are in
   and a contraction before a final verb. A casual ending alone does not trigger this.
   When a verb in `-ing` precedes a clause such as `were they are staying`, gram can also suggest `where` to the model.
   For example, it sends `their/they're working where they are staying` for `their working were they are staying`.
-  The answer must keep the verb and the location clause intact.
+  The answer must keep the verb and the start of the clause, such as `working where they are`. Later words can still change.
   The clues skip Dictionary words, names with capitals inside the sentence and explicit
   elisions such as `goin'`. If the model copies both choices, gram keeps the original word.
   It rejects a stray slash, a missing choice or a lower word count on these requests.
