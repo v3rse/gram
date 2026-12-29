@@ -92,7 +92,7 @@ Restore gram's change on leaving the app and [at shutdown](../../crates/gram-mac
 
 ### The card jumps displays or Settings opens behind another window
 
-- [Read `NSScreen` on the main thread](../../crates/gram-macos/src/sys.rs). AppKit measures upward. Convert once with [`ScreenRect::from_appkit`](../../crates/gram-shell/src/platform.rs), using `primary_height - y - height`. AX already measures downward. Test a display above the primary in points.
+- [Read `NSScreen` on the main thread](../../crates/gram-macos/src/sys.rs). AppKit measures upward. Convert once with [`ScreenRect::from_appkit`](../../crates/gram-core/src/platform.rs), using `primary_height - y - height`. AX already measures downward. Test a display above the primary in points.
 - [`LSUIElement`](../../packaging/macos/Info.plist) keeps the daemon out of the Dock. [Settings](../../crates/gram-shell/src/settings_window.rs) needs Regular activation while open. Raise that window and restore Accessory on close. A callback from an older window must not hide a new one.
 
 ### Setup names a pane the writer cannot find

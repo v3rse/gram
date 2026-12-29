@@ -117,7 +117,8 @@ For `a aple → an apple`, accepting only the spelling leaves `a apple`. A case 
 Each acceptance writes one step. The session shifts later ranges, remembers accepted changes and skips without writing.
 
 The shell confirms the frame before Core handles an answer. Key capture is a lease, permission to intercept specific keys for a limited time.
-With hints, Enter accepts, Shift+Enter skips and Esc closes. Review renews its 60-second lease after each answer.
+With hints, Enter accepts, Shift+Enter skips and Esc closes. On Mac, use Return for Enter.
+Review renews its 60-second lease after each answer.
 Without capture, use Accept, Skip or Close. Available Fix, Review and Rewrite shortcuts can also answer the visible card in that order.
 See the [key rules](../review.md#keys) and [step tests](../../crates/gram-core/tests/review.rs).
 
@@ -175,7 +176,8 @@ hand edit → folder event ─────────────────�
 Only the watcher publishes the file's current contents. On invalid reload, keep the last good settings.
 Publishing the save callback's older copy can undo a newer hand edit.
 
-[OnboardingFlow](../../crates/gram-core/src/onboarding.rs) tracks Welcome, model choice, Practice and setup.
+[OnboardingFlow](../../crates/gram-core/src/onboarding.rs) starts with Welcome, model choice and Practice.
+After platform setup, the writer chooses how much help to receive and sees the Fix shortcut.
 Choosing a tier saves a preference. Download needs consent. Practice uses offline spelling even before the writer grants desktop access.
 After installation, Fix and Review need a fresh trigger. A still-open Rewrite card can resume its preview.
 

@@ -74,6 +74,10 @@ gram_test -p gram-linux --lib
 gram_test -p gram-linux --test setup
 ```
 
+The [real add-on tests](../../crates/gram-linux/src/addon/fcitx.rs) can pass without running their assertions.
+They return early if `dbus-daemon`, `fcitx5`, `gram.conf` or `libgramaddon.so` is missing.
+The last two files belong in `target/addon` unless you set `GRAM_ADDON_BUILD` to another build directory.
+
 For integration, follow the [private desktop instructions](../onboarding.md#5-live--headless-desktop-checks).
 Use the [Chromium position cases](../chromium-electron.md#caret-checks-before-a-write) for selection changes. Use [the add-on protocol](../addon-dbus.md) for wire types and version rules.
 
@@ -82,7 +86,7 @@ Use the [Chromium position cases](../chromium-electron.md#caret-checks-before-a-
 [`run`](../../crates/gram-shell/src/lib.rs) owns Rune's main event loop. Keep slow work off the UI thread.
 Wayland uses layer-shell. AppKit uses a non-activating `NSPanel`. Both leave keyboard focus in the editor.
 
-1. Start with [`platform.rs`](../../crates/gram-shell/src/platform.rs). `ScreenRect::from_appkit` converts bottom-up rectangles. Keep visible bounds separate from shadow padding.
+1. Follow [`flip_appkit_rect`](../../crates/gram-shell/src/platform.rs) into [`ScreenRect::from_appkit`](../../crates/gram-core/src/platform.rs) to convert bottom-up rectangles. Keep visible bounds separate from shadow padding.
 2. In [`overlay_input_for`](../../crates/gram-shell/src/lib.rs), use `OverlayInput::None` for a passive hint. Use `Regions` for active buttons, tabs or rows. Clear regions when the card folds or closes.
 3. For a new setting, add its entry in [`sections.rs`](../../crates/gram-shell/src/settings/sections.rs). Follow it through [search](../../crates/gram-shell/src/settings/search.rs) and [the page renderer](../../crates/gram-shell/src/settings.rs). Test keyboard access too.
 4. Compare [the theme preview](../../crates/gram-shell/src/settings/theme.rs) with [`Finish`](../../crates/gram-shell/src/finish.rs) for Cobalt, Graphite and Ember. Reduced motion keeps the orb still. High contrast needs legible solid backgrounds.
@@ -159,6 +163,7 @@ Run these fixtures without pushing a tag or using release credentials.
 ```sh
 bash scripts/fixtures/test-ci-changes.sh
 python3 -B scripts/fixtures/test-ci-retry-macos.py
+python3 -B scripts/fixtures/test-ci-uploads.py
 python3 -B scripts/fixtures/test-release-linux.py
 python3 -B scripts/fixtures/test-release-macos.py
 ```
