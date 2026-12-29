@@ -18,6 +18,12 @@ For every task, follow the [contributor entry points](docs/onboarding.md#1-read-
 
 If `AGENTS.local.md` exists next to this file, read it too. It holds a maintainer's local workflow notes and is never committed.
 
+### Optional reference
+
+[Human contributor handbook](docs/human-onboarding/README.md) · [Field guide](docs/human-onboarding/04-where-the-bodies-are-buried.md)
+
+Agents, skip the handbook at startup and open only the relevant section when you need a playbook or a trap lookup.
+
 ### Git and pull requests
 
 - One issue, one short-lived branch, one small PR to `main`. The PR body says `Closes #N`.
