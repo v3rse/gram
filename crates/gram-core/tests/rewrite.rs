@@ -442,6 +442,45 @@ fn enter_is_caught_without_replacing_during_streaming_and_tone_changes() {
 }
 
 #[test]
+fn return_stays_caught_through_superseded_tone_renewals() {
+    let adapter = FakePlatformAdapter::new(placed("Draft"));
+    run_with(
+        &adapter,
+        &FakeClock::default(),
+        FakeRewrite(|_, _| stream::pending().boxed()),
+        |step, surfaces| {
+            let hints = || {
+                matches!(surfaces.lock().unwrap().last(),
+                Some(SurfaceState::Rewrite {card, ..}) if card.catches_keys)
+            };
+            step(Some(Command::Trigger(Trigger::Rewrite)));
+            assert!(!hints());
+            let first = adapter.pause_next_catch_keys();
+            step(Some(Command::SurfaceDrawn(rewrite_frame(surfaces))));
+            assert!(!hints());
+            drop(first);
+            step(None);
+            assert!(hints());
+            for _ in 0..3 {
+                let pending = adapter.pause_next_catch_keys();
+                assert!(adapter.press_key(CaughtKey::Tab));
+                step(None);
+                assert!(adapter.press_key(CaughtKey::Enter));
+                let next = adapter.pause_next_catch_keys();
+                step(Some(Command::Trigger(Trigger::Rewrite)));
+                assert!(adapter.press_key(CaughtKey::Enter));
+                drop((pending, next));
+                step(None);
+                assert!(hints());
+                assert!(adapter.press_key(CaughtKey::Enter));
+                step(None);
+            }
+            assert_eq!(adapter.replace_count(), 0);
+        },
+    );
+}
+
+#[test]
 fn cycles_tones_with_both_keys_and_remembers_the_last_tone_in_other_apps() {
     let adapter = FakePlatformAdapter::new(placed("First app"));
     let clock = FakeClock::default();
@@ -918,9 +957,21 @@ fn key_capture_restart_re_arms_rewrite_keys_or_falls_back_to_clicks() {
             step(Some(Command::Trigger(Trigger::Rewrite)));
             step(Some(Command::SurfaceDrawn(rewrite_frame(surfaces))));
 
-            // Add-on returns right away: keys are re-armed and Enter still works.
+            let focus = adapter.pause_next_focus_reply();
+            let capture = adapter.pause_next_catch_keys();
             adapter.drop_key_capture();
             step(None);
+            let hints = || {
+                matches!(surfaces.lock().unwrap().last(),
+                Some(SurfaceState::Rewrite {card, ..}) if card.catches_keys)
+            };
+            assert!(!hints(), "Return advertised during focus lookup");
+            drop(focus);
+            step(None);
+            assert!(!hints(), "Return advertised before capture succeeded");
+            drop(capture);
+            step(None);
+            assert!(hints());
             assert!(adapter.key_lease().is_some());
             assert!(adapter.press_key(CaughtKey::Enter));
             step(None);

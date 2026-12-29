@@ -62,9 +62,11 @@ Shift+Return and Esc. During a check, Core can request Esc alone.
 After a write, a separate tap can catch one fresh Cmd+Z in the current layout.
 Leave other keys, modified shortcuts and repeats with the editor.
 
-Before suppressing a key, verify the original field through Accessibility
-and deliver the action to Core. Never log key events. Stop the tap on focus
-loss, stream drop, deadline or tap disable. If capture fails, keep the card
+[ADR 0014](0014-macos-card-key-capture.md) supersedes the original per-key
+Accessibility check and timeout rule. Verify focus before installation and
+on a separate worker. Deliver the action to Core before suppressing the key.
+Never log key events. Stop on focus loss, stream drop, deadline, user disable
+or a failed timeout recovery. If capture fails, keep the card
 controls clickable. Review can use registered shortcuts instead. Keep the
 editor's Undo key available if the Undo tap fails.
 See [the manual Mac checks](../onboarding.md#live-macos-shortcut-and-undo-checks).

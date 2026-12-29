@@ -50,7 +50,8 @@ impl fmt::Debug for ReviewContext {
 
 /// The keys the card shows. Where gram cannot catch keys in the field, they are the
 /// trigger keys: `Esc` goes to the app, so the Rewrite shortcut closes Review.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// The empty default keeps all hints hidden while capture is pending.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ReviewKeys {
     /// Captured card keys stay fixed when the global shortcut labels change.
     pub captured: bool,

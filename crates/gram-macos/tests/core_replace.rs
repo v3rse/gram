@@ -1000,12 +1000,13 @@ fn core_rewrite_uses_card_keys_then_switches_to_undo_or_clicks_on_tap_failure() 
             other => panic!("expected preview, got {other:?}"),
         };
         step(Some(Command::Trigger(Trigger::Rewrite)));
-        let frame = preview(Tone::Concise, true);
+        // Wait for the tap before advertising Return.
+        let frame = preview(Tone::Concise, false);
         // Permission can change after the capability probe.
         backend.state().undo_only = denied;
         step(Some(Command::SurfaceDrawn(frame)));
+        let frame = preview(Tone::Concise, !denied);
         if denied {
-            let frame = preview(Tone::Concise, false);
             step(Some(Command::SurfaceDrawn(frame)));
             step(Some(Command::RewriteAction {
                 frame,
@@ -1016,8 +1017,15 @@ fn core_rewrite_uses_card_keys_then_switches_to_undo_or_clicks_on_tap_failure() 
                 backend.state().keys,
                 [CaughtKey::Enter, CaughtKey::Tab, CaughtKey::Escape]
             );
-            backend.send_key(CaughtKey::Tab);
-            step(None);
+            for tone in [Tone::Friendly, Tone::Formal, Tone::Concise, Tone::Friendly] {
+                backend.send_key(CaughtKey::Tab);
+                step(None);
+                preview(tone, true);
+                assert!(backend.state().keys.contains(&CaughtKey::Enter));
+                backend.send_key(CaughtKey::Enter);
+                step(None);
+                assert_eq!(backend.text(), original, "the preview has not been drawn");
+            }
         }
         let frame = preview(Tone::Friendly, !denied);
         assert_eq!(backend.text(), original);

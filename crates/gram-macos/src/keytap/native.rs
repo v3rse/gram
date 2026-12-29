@@ -1,4 +1,5 @@
 use std::{
+    cell::OnceCell,
     ffi::c_void,
     ptr::{self, NonNull},
     sync::Arc,
@@ -6,13 +7,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use futures::{StreamExt, channel::oneshot, stream};
+use futures::channel::oneshot;
 use gram_core::{
     CaughtKey,
     platform::{EventStream, FieldId, PlatformError, PlatformResult},
 };
 use objc2::rc::autoreleasepool;
-use objc2_app_kit::{NSEvent, NSEventModifierFlags};
+use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSWorkspace};
 use objc2_core_foundation::{
     CFMachPort, CFRetained, CFRunLoop, CFRunLoopRunResult, kCFRunLoopDefaultMode,
 };
@@ -21,7 +22,7 @@ use objc2_core_graphics::{
 };
 use objc2_foundation::NSString;
 
-use super::{Context, Guard, Lease};
+use super::{Context, Guard, Lease, RewriteTap};
 use crate::{adapter::MacAdapter, sys::SysBackend};
 
 const FOCUS_POLL: Duration = Duration::from_millis(40);
@@ -46,6 +47,11 @@ unsafe extern "C" {
 }
 
 struct Capture {
+    focus: Arc<Focus>,
+    port: OnceCell<CFRetained<CFMachPort>>,
+}
+
+struct Focus {
     adapter: Arc<MacAdapter<SysBackend>>,
     field: FieldId,
     pid: i32,
@@ -54,19 +60,38 @@ struct Capture {
 
 impl Drop for Capture {
     fn drop(&mut self) {
-        self.lease.finish();
+        self.focus.lease.finish();
     }
 }
 
-impl Context for Capture {
+fn frontmost(pid: i32) -> bool {
+    autoreleasepool(|_| {
+        NSWorkspace::sharedWorkspace()
+            .frontmostApplication()
+            .is_some_and(|app| app.processIdentifier() == pid)
+    })
+}
+
+impl Context for Focus {
     fn now(&self) -> Instant {
         Instant::now()
     }
 
-    fn still_focused(&self) -> bool {
-        self.adapter.target_for(&self.field).is_ok_and(|target| {
-            target.pid == self.pid && self.adapter.verify_writable(&target).is_ok()
-        })
+    fn can_capture(&self) -> bool {
+        !SysBackend::is_secure_event_input_enabled()
+            && frontmost(self.pid)
+            && self
+                .adapter
+                .target_for(&self.field)
+                .is_ok_and(|target| target.pid == self.pid && !target.is_password)
+    }
+
+    fn verify_field(&self) -> PlatformResult<()> {
+        let target = self.adapter.target_for(&self.field)?;
+        if target.pid != self.pid {
+            return Err(PlatformError::Changed);
+        }
+        self.adapter.verify_writable(&target).map(|_| ())
     }
 }
 
@@ -103,45 +128,43 @@ pub(crate) fn can_catch(adapter: &MacAdapter<SysBackend>, field: &FieldId) -> Pl
 
 pub(crate) async fn catch(
     adapter: Arc<MacAdapter<SysBackend>>,
+    rewrite_tap: &RewriteTap,
     field: FieldId,
     keys: &[CaughtKey],
     deadline: Instant,
 ) -> PlatformResult<EventStream<CaughtKey>> {
-    let pid = adapter.target_for(&field)?.pid;
+    let target = adapter.target_for(&field)?;
+    if target.is_password || SysBackend::is_secure_event_input_enabled() {
+        return Err(PlatformError::AccessDenied);
+    }
+    if !frontmost(target.pid) {
+        return Err(PlatformError::Changed);
+    }
+    if let Some(stream) = rewrite_tap.renew(&field, keys, deadline, Instant::now) {
+        return Ok(stream);
+    }
     let (lease, events) = Lease::new(deadline, keys);
     let lease = Arc::new(lease);
-    let guard = Guard(lease.clone());
-    if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-        let lease = Arc::downgrade(&lease);
-        runtime.spawn(async move {
-            tokio::time::sleep_until(deadline.into()).await;
-            if let Some(lease) = lease.upgrade() {
-                lease.close();
-            }
-        });
-    }
-
+    let guard = Guard::new(field.clone(), lease.clone(), events);
+    let focus = Arc::new(Focus {
+        adapter,
+        field,
+        pid: target.pid,
+        lease,
+    });
     let (ready, result) = oneshot::channel();
     thread::Builder::new()
         .name("gram-key-tap".into())
         .spawn(move || {
             let capture = Capture {
-                adapter,
-                field,
-                pid,
-                lease,
+                focus,
+                port: OnceCell::new(),
             };
             run(&capture, ready);
         })
         .map_err(|_| PlatformError::Unavailable)?;
     result.await.map_err(|_| PlatformError::Unavailable)??;
-    Ok(
-        stream::unfold((events, guard), |(mut events, guard)| async move {
-            let key = events.next().await?;
-            Some((key, (events, guard)))
-        })
-        .boxed(),
-    )
+    Ok(rewrite_tap.subscribe(guard))
 }
 
 fn run(capture: &Capture, ready: oneshot::Sender<PlatformResult<()>>) {
@@ -152,28 +175,47 @@ fn run(capture: &Capture, ready: oneshot::Sender<PlatformResult<()>>) {
             return;
         }
     };
+    // A slow editor must never hold up the run loop, even between events.
+    let monitor = capture.focus.clone();
+    if thread::Builder::new()
+        .name("gram-key-focus".into())
+        .spawn(move || {
+            loop {
+                thread::sleep(FOCUS_POLL);
+                if !monitor.lease.check_focus(monitor.as_ref()) {
+                    break;
+                }
+            }
+        })
+        .is_err()
+    {
+        let _ = ready.send(Err(PlatformError::Unavailable));
+        return;
+    }
+    let focus = capture.focus.as_ref();
+    let _ = capture.port.set(port.clone());
     if ready.send(Ok(())).is_err() {
         return;
     }
 
     // SAFETY: The default mode is a process-lifetime Core Foundation string.
     let mode = unsafe { kCFRunLoopDefaultMode };
-    let mut next_focus_check = Instant::now() + FOCUS_POLL;
-    while port.is_valid() && capture.lease.before_deadline(capture) {
-        if Instant::now() >= next_focus_check {
-            if !capture.lease.check_focus(capture) {
-                break;
-            }
-            next_focus_check = Instant::now() + FOCUS_POLL;
-        }
-        let remaining = next_focus_check
-            .min(capture.lease.deadline)
-            .saturating_duration_since(Instant::now());
+    while port.is_valid() && focus.lease.before_deadline(focus) {
+        // Re-read the deadline after each slice. A renewal can shorten it, and
+        // an old timer must never close a renewed stream.
+        let remaining = focus
+            .lease
+            .state
+            .lock()
+            .unwrap()
+            .deadline
+            .saturating_duration_since(Instant::now())
+            .min(FOCUS_POLL);
         if remaining.is_zero() {
             continue;
         }
         let result = CFRunLoop::run_in_mode(mode, remaining.as_secs_f64(), true);
-        capture.lease.returned();
+        focus.lease.returned();
         if matches!(
             result,
             CFRunLoopRunResult::Finished | CFRunLoopRunResult::Stopped
@@ -187,17 +229,18 @@ fn install(capture: &Capture) -> PlatformResult<CFRetained<CFMachPort>> {
     if !SysBackend::is_process_trusted() {
         return Err(PlatformError::AccessDenied);
     }
-    if !capture.lease.check_focus(capture) {
+    let focus = capture.focus.as_ref();
+    if !focus.lease.check_focus(focus) {
         return Err(PlatformError::Changed);
     }
     let run_loop = CFRunLoop::current().ok_or(PlatformError::Unavailable)?;
-    let port = create_port(capture.pid, Some(capture)).ok_or(PlatformError::AccessDenied)?;
+    let port = create_port(focus.pid, Some(capture)).ok_or(PlatformError::AccessDenied)?;
     if !CGEvent::tap_is_enabled(&port) {
         port.invalidate();
         return Err(PlatformError::Unavailable);
     }
     let stop = Removal(port.clone());
-    if !capture.lease.set_removal(move || stop.invalidate()) {
+    if !focus.lease.set_removal(move || stop.invalidate()) {
         return Err(PlatformError::Changed);
     }
     let source =
@@ -238,9 +281,29 @@ unsafe extern "C" fn handle_event(
         return event;
     };
     let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let focus = capture.focus.as_ref();
+        if matches!(
+            event_type,
+            CGEventType::TapDisabledByTimeout | CGEventType::TapDisabledByUserInput
+        ) {
+            // Respect user disable. A timeout can resume only this exact live
+            // port. Failure closes the stream so Core withdraws the hints.
+            focus.lease.disabled(
+                focus,
+                event_type == CGEventType::TapDisabledByTimeout,
+                || {
+                    capture.port.get().is_some_and(|port| {
+                        if !port.is_valid() {
+                            return false;
+                        }
+                        CGEvent::tap_enable(port, true);
+                        CGEvent::tap_is_enabled(port)
+                    })
+                },
+            );
+            return false;
+        }
         if event_type != CGEventType::KeyDown {
-            // macOS can disable a tap. End the lease instead of re-enabling it.
-            capture.lease.close();
             return false;
         }
         // SAFETY: The event is valid for this call, unless Core Graphics passed null.
@@ -251,9 +314,9 @@ unsafe extern "C" fn handle_event(
         let flags = CGEvent::flags(Some(event)).0;
         let repeat =
             CGEvent::integer_value_field(Some(event), CGEventField::KeyboardEventAutorepeat) != 0;
-        capture
+        focus
             .lease
-            .event(capture, code, flags, repeat, || command_z(event))
+            .event(focus, code, flags, repeat, || command_z(event))
     }));
     if caught.unwrap_or(false) {
         ptr::null_mut()

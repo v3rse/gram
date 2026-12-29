@@ -4,19 +4,21 @@
 pub(crate) mod native;
 
 use std::{
-    sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    sync::{Arc, Mutex, Weak},
+    time::Instant,
 };
 
-use futures::channel::mpsc;
-use gram_core::CaughtKey;
+use futures::{StreamExt, channel::mpsc, stream};
+use gram_core::{
+    CaughtKey,
+    platform::{EventStream, FieldId, PlatformError, PlatformResult},
+};
 
 // CGEvent's device-independent modifier bits. Caps Lock and device bits do not
 // change the shortcut. Shift+Cmd+Z goes to the app as Redo.
 const SHIFT: u64 = 1 << 17;
 const COMMAND: u64 = 1 << 20;
 const MODIFIER_MASK: u64 = COMMAND | SHIFT | (1 << 18) | (1 << 19) | (1 << 22) | (1 << 23);
-const MAX_DECISION_TIME: Duration = Duration::from_millis(40);
 
 fn is_undo_chord(flags: u64, repeat: bool, is_z: impl FnOnce() -> bool) -> bool {
     flags & MODIFIER_MASK == COMMAND && !repeat && is_z()
@@ -26,37 +28,111 @@ fn is_undo_chord(flags: u64, repeat: bool, is_z: impl FnOnce() -> bool) -> bool 
 /// installing a tap or asking for desktop permissions.
 trait Context {
     fn now(&self) -> Instant;
-    fn still_focused(&self) -> bool;
+    /// Only local state, Secure Event Input and the frontmost PID. No AX IPC.
+    fn can_capture(&self) -> bool;
+    /// Full field verification, off the tap run loop.
+    fn verify_field(&self) -> PlatformResult<()>;
 }
 
 struct Lease {
-    deadline: Instant,
-    keys: Vec<CaughtKey>,
+    undo: bool,
     state: Mutex<State>,
 }
 
 struct State {
-    sender: Option<mpsc::Sender<CaughtKey>>,
+    deadline: Instant,
+    keys: Vec<CaughtKey>,
+    sender: Option<mpsc::UnboundedSender<CaughtKey>>,
     delivering: bool,
     remove_tap: Option<Box<dyn FnOnce() + Send>>,
 }
 
-struct Guard(Arc<Lease>);
+/// A tone change or stream completion transfers ownership of the same tap
+/// and pending actions. Only streams keep this guard alive after installation.
+struct Guard {
+    field: FieldId,
+    lease: Arc<Lease>,
+    events: Mutex<mpsc::UnboundedReceiver<CaughtKey>>,
+}
 
 impl Drop for Guard {
     fn drop(&mut self) {
-        self.0.close();
+        self.lease.close();
+    }
+}
+
+impl Guard {
+    fn new(field: FieldId, lease: Arc<Lease>, events: mpsc::UnboundedReceiver<CaughtKey>) -> Self {
+        Self {
+            field,
+            lease,
+            events: Mutex::new(events),
+        }
+    }
+
+    fn stream(self: Arc<Self>) -> EventStream<CaughtKey> {
+        stream::poll_fn(move |cx| self.events.lock().unwrap().poll_next_unpin(cx)).boxed()
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct RewriteTap(Mutex<Weak<Guard>>);
+
+impl RewriteTap {
+    fn renew(
+        &self,
+        field: &FieldId,
+        keys: &[CaughtKey],
+        deadline: Instant,
+        now: impl FnOnce() -> Instant,
+    ) -> Option<EventStream<CaughtKey>> {
+        // Only Rewrite requests Tab. Never reuse a card tap for Undo or
+        // another field, even when both fields belong to the same process.
+        if !keys.contains(&CaughtKey::Tab) {
+            return None;
+        }
+        let guard = self.0.lock().unwrap().upgrade()?;
+        if guard.field != *field {
+            return None;
+        }
+        {
+            let mut state = guard.lease.state.lock().unwrap();
+            let now = now();
+            if state.sender.is_none() || now >= state.deadline || now >= deadline {
+                return None;
+            }
+            state.deadline = deadline;
+            state.keys = keys.to_vec();
+        }
+        Some(guard.stream())
+    }
+
+    fn subscribe(&self, guard: Guard) -> EventStream<CaughtKey> {
+        let guard = Arc::new(guard);
+        if guard
+            .lease
+            .state
+            .lock()
+            .unwrap()
+            .keys
+            .contains(&CaughtKey::Tab)
+        {
+            *self.0.lock().unwrap() = Arc::downgrade(&guard);
+        }
+        guard.stream()
     }
 }
 
 impl Lease {
-    fn new(deadline: Instant, keys: &[CaughtKey]) -> (Self, mpsc::Receiver<CaughtKey>) {
-        // One sender reserves one slot. Never block the tap or queue a burst of answers.
-        let (sender, receiver) = mpsc::channel(0);
+    fn new(deadline: Instant, keys: &[CaughtKey]) -> (Self, mpsc::UnboundedReceiver<CaughtKey>) {
+        // Only fresh requested actions, never text or auto-repeat. A pending
+        // Tab must not fill the channel and send the next Return to the app.
+        let (sender, receiver) = mpsc::unbounded();
         let lease = Self {
-            deadline,
-            keys: keys.to_vec(),
+            undo: keys.contains(&CaughtKey::Undo),
             state: Mutex::new(State {
+                deadline,
+                keys: keys.to_vec(),
                 sender: Some(sender),
                 delivering: false,
                 remove_tap: None,
@@ -103,22 +179,44 @@ impl Lease {
     }
 
     fn before_deadline(&self, context: &impl Context) -> bool {
-        let active = self.state.lock().unwrap().sender.is_some();
-        if active && context.now() < self.deadline {
+        let state = self.state.lock().unwrap();
+        if state.sender.is_some() && context.now() < state.deadline {
+            return true;
+        }
+        drop(state);
+        self.close();
+        false
+    }
+
+    fn check_focus(&self, context: &impl Context) -> bool {
+        if !self.before_deadline(context) {
+            return false;
+        }
+        // A busy editor can miss a metadata request. Retry that request once
+        // off the tap thread. Never retry a denial or a change of focus.
+        let mut verified = context.verify_field();
+        if verified == Err(PlatformError::Unavailable) && self.eligible(context) {
+            verified = context.verify_field();
+        }
+        if verified.is_err() {
+            self.close();
+            return false;
+        }
+        self.eligible(context)
+    }
+
+    fn eligible(&self, context: &impl Context) -> bool {
+        if self.before_deadline(context) && context.can_capture() {
             return true;
         }
         self.close();
         false
     }
 
-    fn check_focus(&self, context: &impl Context) -> bool {
-        if self.before_deadline(context) && context.still_focused() {
-            // Accessibility can take time. Close if another thread dropped the stream
-            // or if the deadline passed during that call.
-            return self.before_deadline(context);
+    fn disabled(&self, context: &impl Context, timeout: bool, enable: impl FnOnce() -> bool) {
+        if !timeout || !self.eligible(context) || !enable() {
+            self.close();
         }
-        self.close();
-        false
     }
 
     fn requested_key(
@@ -130,7 +228,7 @@ impl Lease {
     ) -> Option<CaughtKey> {
         // Core also requests Escape after Fix/Review. On macOS that lease
         // has always left Escape with the editor.
-        if self.keys.contains(&CaughtKey::Undo) {
+        if self.undo {
             return is_undo_chord(flags, repeat, is_z).then_some(CaughtKey::Undo);
         }
         if repeat {
@@ -144,7 +242,7 @@ impl Lease {
             (0x35, 0) => CaughtKey::Escape,
             _ => return None,
         };
-        self.keys.contains(&key).then_some(key)
+        Some(key)
     }
 
     /// Suppress only after delivering the action to the still-open stream.
@@ -156,19 +254,18 @@ impl Lease {
         repeat: bool,
         is_z: impl FnOnce() -> bool,
     ) -> bool {
-        let started = context.now();
-        if !self.before_deadline(context) {
+        // Check Secure Event Input before even resolving the Undo shortcut.
+        if !self.eligible(context) {
             return false;
         }
         let Some(key) = self.requested_key(code, flags, repeat, is_z) else {
             return false;
         };
-        if !self.check_focus(context) {
+        let mut state = self.state.lock().unwrap();
+        if !state.keys.contains(&key) {
             return false;
         }
-        let mut state = self.state.lock().unwrap();
-        let now = context.now();
-        if now >= self.deadline || now.duration_since(started) >= MAX_DECISION_TIME {
+        if context.now() >= state.deadline {
             drop(state);
             self.close();
             return false;
@@ -176,7 +273,7 @@ impl Lease {
         let Some(sender) = &mut state.sender else {
             return false;
         };
-        if sender.try_send(key).is_err() {
+        if sender.unbounded_send(key).is_err() {
             return false;
         }
         state.delivering = true;
@@ -195,6 +292,7 @@ mod tests {
             Arc,
             atomic::{AtomicBool, Ordering},
         },
+        time::Duration,
     };
 
     use super::*;
@@ -202,7 +300,10 @@ mod tests {
     struct Fake {
         now: Cell<Instant>,
         focused: Cell<bool>,
+        secure: Cell<bool>,
+        frontmost: Cell<bool>,
         focus_delay: Cell<Duration>,
+        failure: Cell<Option<PlatformError>>,
     }
 
     impl Context for Fake {
@@ -210,30 +311,92 @@ mod tests {
             self.now.get()
         }
 
-        fn still_focused(&self) -> bool {
+        fn can_capture(&self) -> bool {
+            !self.secure.get() && self.frontmost.get()
+        }
+
+        fn verify_field(&self) -> PlatformResult<()> {
             self.now.set(self.now.get() + self.focus_delay.get());
-            self.focused.get()
+            if let Some(error) = self.failure.take() {
+                return Err(error);
+            }
+            self.focused
+                .get()
+                .then_some(())
+                .ok_or(PlatformError::Changed)
         }
     }
 
-    fn fixture() -> (Fake, Arc<Lease>, mpsc::Receiver<CaughtKey>, Arc<AtomicBool>) {
+    fn fixture() -> (
+        Fake,
+        Arc<Lease>,
+        mpsc::UnboundedReceiver<CaughtKey>,
+        Arc<AtomicBool>,
+    ) {
         fixture_for(&[CaughtKey::Undo])
     }
 
     fn fixture_for(
         keys: &[CaughtKey],
-    ) -> (Fake, Arc<Lease>, mpsc::Receiver<CaughtKey>, Arc<AtomicBool>) {
+    ) -> (
+        Fake,
+        Arc<Lease>,
+        mpsc::UnboundedReceiver<CaughtKey>,
+        Arc<AtomicBool>,
+    ) {
         let now = Instant::now();
         let fake = Fake {
             now: Cell::new(now),
             focused: Cell::new(true),
+            secure: Cell::new(false),
+            frontmost: Cell::new(true),
             focus_delay: Cell::default(),
+            failure: Cell::default(),
         };
         let (lease, undo) = Lease::new(now + Duration::from_secs(4), keys);
         let removed = Arc::new(AtomicBool::new(false));
         let stop = removed.clone();
         assert!(lease.set_removal(move || stop.store(true, Ordering::Relaxed)));
         (fake, Arc::new(lease), undo, removed)
+    }
+
+    #[test]
+    fn slow_accessibility_never_delays_or_leaks_return() {
+        let (fake, lease, mut rx, removed) = fixture_for(&[CaughtKey::Enter]);
+        fake.focus_delay.set(Duration::from_millis(100));
+        let before = fake.now();
+        assert!(lease.event(&fake, 36, 0, false, || unreachable!()));
+        assert_eq!(fake.now(), before, "the tap waited for Accessibility");
+        assert_eq!(rx.try_recv(), Ok(CaughtKey::Enter));
+        assert!(!removed.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn a_missed_focus_reply_can_recover_but_a_denial_releases_return() {
+        let (fake, lease, mut rx, removed) = fixture_for(&[CaughtKey::Enter]);
+        fake.failure.set(Some(PlatformError::Unavailable));
+        assert!(lease.check_focus(&fake));
+        assert!(lease.event(&fake, 36, 0, false, || unreachable!()));
+        lease.returned();
+        assert_eq!(rx.try_recv(), Ok(CaughtKey::Enter));
+        fake.failure.set(Some(PlatformError::AccessDenied));
+        assert!(!lease.check_focus(&fake));
+        assert!(!lease.event(&fake, 36, 0, false, || unreachable!()));
+        assert!(removed.load(Ordering::Relaxed));
+        assert_eq!(rx.try_recv(), Err(mpsc::TryRecvError::Closed));
+    }
+
+    #[test]
+    fn rapid_tabs_do_not_let_return_through_while_core_is_busy() {
+        use CaughtKey::*;
+        let (fake, lease, mut rx, _) = fixture_for(&[Tab, Enter]);
+        for code in [48, 48, 48, 36] {
+            assert!(lease.event(&fake, code, 0, false, || unreachable!()));
+            lease.returned();
+        }
+        for key in [Tab, Tab, Tab, Enter] {
+            assert_eq!(rx.try_recv(), Ok(key));
+        }
     }
 
     #[test]
@@ -267,24 +430,89 @@ mod tests {
     fn deadline_is_exclusive_even_when_it_passes_during_focus_check() {
         let (fake, lease, mut undo, removed) = fixture();
         fake.focus_delay.set(Duration::from_secs(4));
+        assert!(!lease.check_focus(&fake));
         assert!(!lease.event(&fake, 6, COMMAND, false, || true));
         assert!(removed.load(Ordering::Relaxed));
         assert_eq!(undo.try_recv(), Err(mpsc::TryRecvError::Closed));
     }
 
     #[test]
-    fn a_slow_focus_check_leaves_undo_to_the_app() {
-        let (fake, lease, mut undo, removed) = fixture();
-        fake.focus_delay.set(MAX_DECISION_TIME);
-        assert!(!lease.event(&fake, 6, COMMAND, false, || true));
+    fn secure_input_or_another_app_ends_capture_before_return() {
+        for secure in [true, false] {
+            let (fake, lease, mut rx, removed) = fixture_for(&[CaughtKey::Enter]);
+            fake.secure.set(secure);
+            fake.frontmost.set(secure);
+            assert!(!lease.event(&fake, 36, 0, false, || unreachable!()));
+            assert!(removed.load(Ordering::Relaxed));
+            assert_eq!(rx.try_recv(), Err(mpsc::TryRecvError::Closed));
+        }
+    }
+
+    #[test]
+    fn secure_input_skips_even_undo_layout_lookup() {
+        let (fake, lease, _, removed) = fixture();
+        fake.secure.set(true);
+        assert!(!lease.event(&fake, 6, COMMAND, false, || panic!("secure input")));
         assert!(removed.load(Ordering::Relaxed));
-        assert_eq!(undo.try_recv(), Err(mpsc::TryRecvError::Closed));
+    }
+
+    #[test]
+    fn only_a_live_timeout_can_resume_the_same_tap() {
+        for (timeout, secure, enabled) in [
+            (true, false, true),
+            (true, false, false),
+            (true, true, true),
+            (false, false, true),
+        ] {
+            let (fake, lease, mut rx, removed) = fixture_for(&[CaughtKey::Enter]);
+            fake.secure.set(secure);
+            lease.disabled(&fake, timeout, || {
+                assert!(timeout && !secure);
+                enabled
+            });
+            let resumed = timeout && !secure && enabled;
+            assert_eq!(removed.load(Ordering::Relaxed), !resumed);
+            assert_eq!(lease.event(&fake, 36, 0, false, || unreachable!()), resumed);
+            assert_eq!(rx.try_recv().ok(), resumed.then_some(CaughtKey::Enter));
+        }
+    }
+
+    #[test]
+    fn rewrite_renewal_preserves_queued_keys_and_the_new_deadline() {
+        use CaughtKey::*;
+        let keys = [Tab, Enter];
+        let field = FieldId("editor".into());
+        let cache = RewriteTap::default();
+        let (fake, lease, events, removed) = fixture_for(&keys);
+        let mut stream = cache.subscribe(Guard::new(field.clone(), lease.clone(), events));
+        for _ in 0..4 {
+            assert!(lease.event(&fake, 48, 0, false, || unreachable!()));
+            lease.returned();
+        }
+        assert!(lease.event(&fake, 36, 0, false, || unreachable!()));
+        lease.returned();
+        for _ in 0..4 {
+            assert_eq!(futures::executor::block_on(stream.next()), Some(Tab));
+            let now = fake.now();
+            stream = cache
+                .renew(&field, &keys, now + Duration::from_secs(6), || now)
+                .unwrap();
+            fake.now.set(now + Duration::from_secs(2));
+            assert!(lease.before_deadline(&fake));
+            assert!(!removed.load(Ordering::Relaxed));
+        }
+        assert_eq!(futures::executor::block_on(stream.next()), Some(Enter));
+        assert!(lease.event(&fake, 36, 0, false, || unreachable!()));
+        lease.returned();
+        drop(stream);
+        assert!(removed.load(Ordering::Relaxed));
+        assert!(!lease.event(&fake, 36, 0, false, || unreachable!()));
     }
 
     #[test]
     fn deadline_removes_tap_even_without_a_key() {
         let (fake, lease, mut undo, removed) = fixture();
-        fake.now.set(lease.deadline);
+        fake.now.set(lease.state.lock().unwrap().deadline);
         assert!(!lease.before_deadline(&fake));
         assert!(removed.load(Ordering::Relaxed));
         assert_eq!(undo.try_recv(), Err(mpsc::TryRecvError::Closed));
@@ -304,7 +532,7 @@ mod tests {
     #[test]
     fn closed_lease_rejects_late_installation() {
         let (_, lease, mut undo, removed) = fixture();
-        drop(Guard(lease.clone()));
+        lease.close();
         assert!(removed.load(Ordering::Relaxed));
         assert_eq!(undo.try_recv(), Err(mpsc::TryRecvError::Closed));
         let stopped = Arc::new(AtomicBool::new(false));
@@ -352,6 +580,7 @@ mod tests {
         assert!(!key(6, COMMAND, false));
         assert!(!key(0, 0, false));
         fake.focused.set(false);
+        assert!(!lease.check_focus(&fake));
         assert!(!key(48, 0, false));
         assert!(removed.load(Ordering::Relaxed));
         fake.focused.set(true);
@@ -377,9 +606,8 @@ mod tests {
             }
             assert!(send(code, flags));
             lease.returned();
-            assert!(!send(code, flags), "pending key");
             assert_eq!(rx.try_recv(), Ok(requested));
-            drop(Guard(lease.clone()));
+            lease.close();
             assert!(!send(code, flags));
             assert!(removed.load(Ordering::Relaxed));
         }
@@ -399,13 +627,14 @@ mod tests {
     #[test]
     fn disabled_or_expired_card_taps_stop_delivery_and_release_the_port() {
         for expired in [false, true] {
-            let (fake, lease, mut rx, removed) = fixture_for(&[CaughtKey::Tab]);
+            let (fake, lease, mut rx, removed) = fixture_for(&[CaughtKey::Enter]);
             if expired {
-                fake.now.set(lease.deadline);
+                fake.now.set(lease.state.lock().unwrap().deadline);
             } else {
                 lease.close();
             }
-            assert!(!lease.event(&fake, 48, 0, false, || false));
+            lease.disabled(&fake, true, || panic!("cannot revive a dead tap"));
+            assert!(!lease.event(&fake, 36, 0, false, || false));
             assert_eq!(rx.try_recv(), Err(mpsc::TryRecvError::Closed));
             assert!(removed.load(Ordering::Relaxed));
         }
@@ -413,10 +642,11 @@ mod tests {
 
     #[test]
     fn dropping_the_card_during_delivery_defers_removal_until_callback_return() {
-        let (fake, lease, mut rx, removed) = fixture_for(&[CaughtKey::Tab]);
+        let (fake, lease, rx, removed) = fixture_for(&[CaughtKey::Tab]);
+        let guard = Guard::new(FieldId("editor".into()), lease.clone(), rx);
         assert!(lease.event(&fake, 48, 0, false, || false));
-        assert_eq!(rx.try_recv(), Ok(CaughtKey::Tab));
-        drop(Guard(lease.clone()));
+        assert_eq!(guard.events.lock().unwrap().try_recv(), Ok(CaughtKey::Tab));
+        drop(guard);
         assert!(!removed.load(Ordering::Relaxed));
         assert!(!lease.event(&fake, 48, 0, false, || false));
         lease.returned();

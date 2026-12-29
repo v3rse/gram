@@ -139,8 +139,11 @@ If the Provider rejects authentication and the keyring was locked, the capsule
 asks you to unlock it and try again. Other Provider failures keep their usual
 notices. A key supplied through the environment still takes precedence.
 
-Where key capture is available, gram holds the card keys while the card is on
-screen. The request has 30 seconds to stream, then the preview gives you 60
+Wait for the key hints before pressing Return. Without capture, Return goes to
+the editor and can send a message. Use the buttons when the hints disappear.
+On macOS, gram keeps the same tap while you change tones with Tab.
+If capture ends, gram hides the hints before it checks focus and tries again.
+The request has 30 seconds to stream, then the preview gives you 60
 seconds to decide. After that the keys go back to the app, even if the daemon hangs.
 
 ## Local Provider
