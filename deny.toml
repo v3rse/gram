@@ -33,11 +33,6 @@ ignore = [
     # AVX-512 backend only, and that backend is compiled on nightly. gram's
     # toolchain is stable. A wrong result rejects a signature; it does not accept one.
     { id = "RUSTSEC-2026-0620", reason = "Stable builds do not compile the AVX-512 backend. Verification uses verify_strict; a bad result refuses the build." },
-    # A peer on the same bus can interrupt Gram's connection with zbus 5.19.0.
-    # atspi-common, atspi-proxies, accesskit_unix (via rune) and ksni require
-    # zbus ^5. The fix requires zbus >= 6.9.0. When atspi, accesskit_unix and
-    # rune support that version, upgrade all zbus users and remove this waiver.
-    { id = "RUSTSEC-2026-0724", reason = "Gram uses only the user's session and accessibility buses. It never runs a system-bus service." },
 ]
 
 [bans]
