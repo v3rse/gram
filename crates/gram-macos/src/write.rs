@@ -360,7 +360,7 @@ fn check_web_state<B: AxBackend>(
     mut caret: Option<WebCaret<'_>>,
 ) -> PlatformResult<Utf16Range> {
     let deadline = Instant::now() + KEY_SETTLE;
-    while Instant::now() < deadline {
+    loop {
         let verified = adapter.verify_writable(target)?;
         if !verified.web_editor {
             return Err(PlatformError::Changed);
@@ -394,21 +394,24 @@ fn check_web_state<B: AxBackend>(
                 return Err(PlatformError::Changed);
             }
         }
-        if waiting_on.is_some() && Instant::now() >= deadline {
-            return Err(PlatformError::Changed);
-        }
+        // The deadline limits retries. An AX read already in flight can
+        // still confirm the exact text and mapped caret.
         if text == expected.0 && range == wanted {
             return Ok(range);
         }
+        // The original caret can persist while AX adopts the new paragraph map.
         let settling = waiting_on
             .as_ref()
             .is_some_and(|update| update.pending(&text, range, expected));
         if !settling {
             return Err(PlatformError::Changed);
         }
-        std::thread::sleep(Duration::from_millis(10));
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        std::thread::sleep(remaining.min(Duration::from_millis(10)));
+        if Instant::now() >= deadline {
+            return Err(PlatformError::Changed);
+        }
     }
-    Err(PlatformError::Changed)
 }
 
 /// A numeric range can round-trip even when it selects different text.
@@ -1890,27 +1893,33 @@ mod tests {
     }
 
     #[test]
-    fn web_selection_can_collapse_at_the_requested_edge_before_settling() {
-        let backend = FakeBackend::web_editor("a workin");
-        backend.state().on_after_set_range = Some((
-            0,
-            Box::new(|s| {
-                let node = s.nodes.get_mut(&3).unwrap();
-                let requested = node.selection.clone();
-                node.selection = AttrResult::Value(Utf16Range {
-                    location: 2,
-                    length: 0,
-                });
-                s.after_range_read = Some(Box::new(move |s| {
-                    s.nodes.get_mut(&3).unwrap().selection = requested;
-                }));
-            }),
-        ));
-        assert_eq!(
-            apply(&backend, &[Correction::new(2..8, "working")]),
-            Ok(ReplaceOutcome::complete(1))
-        );
-        assert_eq!(backend.state().keys, ["working"]);
+    fn web_selection_can_collapse_at_either_edge_of_the_old_or_requested_selection() {
+        for location in [0, 1, 2, 8] {
+            let backend = FakeBackend::web_editor("a workin");
+            backend.state().nodes.get_mut(&3).unwrap().selection = AttrResult::Value(Utf16Range {
+                location: 0,
+                length: 1,
+            });
+            backend.state().on_after_set_range = Some((
+                0,
+                Box::new(move |s| {
+                    let node = s.nodes.get_mut(&3).unwrap();
+                    let requested = node.selection.clone();
+                    node.selection = AttrResult::Value(Utf16Range {
+                        location,
+                        length: 0,
+                    });
+                    s.after_range_read = Some(Box::new(move |s| {
+                        s.nodes.get_mut(&3).unwrap().selection = requested;
+                    }));
+                }),
+            ));
+            assert_eq!(
+                apply(&backend, &[Correction::new(2..8, "working")]),
+                Ok(ReplaceOutcome::complete(1))
+            );
+            assert_eq!(backend.state().keys, ["working"]);
+        }
     }
 
     #[test]
@@ -2072,6 +2081,28 @@ mod tests {
             assert_eq!(
                 apply(&backend, &[Correction::new(0..8, "every time")]),
                 Ok(ReplaceOutcome::unconfirmed(0, error))
+            );
+            assert_eq!(backend.state().keys, ["every "]);
+        }
+    }
+
+    #[test]
+    fn web_key_accepts_only_an_exact_result_when_an_ax_read_crosses_the_deadline() {
+        for partial in [false, true] {
+            let backend = FakeBackend::web_editor("evertime");
+            let expected = if partial {
+                // A second poll would see the complete text, but would start too late.
+                backend.state().key_polls = [("everytime".into(), 5)].into();
+                ReplaceOutcome::unconfirmed(0, PlatformError::Changed)
+            } else {
+                ReplaceOutcome::complete(1)
+            };
+            backend.state().on_after_key = Some(|s| {
+                s.after_range_read = Some(Box::new(|_| std::thread::sleep(super::KEY_SETTLE)));
+            });
+            assert_eq!(
+                apply(&backend, &[Correction::new(0..8, "every time")]),
+                Ok(expected)
             );
             assert_eq!(backend.state().keys, ["every "]);
         }

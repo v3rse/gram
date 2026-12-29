@@ -94,7 +94,9 @@ and key-up pair. Each pair carries up to 20 UTF-16 units. Gram never
 splits a surrogate pair between keys.
 
 Web editors can update `AXValue` and `AXSelectedTextRange` in either order.
-After moving the selection or posting a key, Gram waits up to 500 ms.
+After moving the selection or posting a key, Gram can start another poll
+for up to 500 ms. If a poll finishes after that deadline, Gram still
+accepts an exact match. It never starts another poll after the deadline.
 While the selection moves, the text must stay unchanged. The old selection
 can persist, or the caret can appear at either end of the old or requested
 selection. Gram requires the exact requested selection before posting a key.
