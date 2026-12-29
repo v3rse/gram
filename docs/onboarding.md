@@ -1,8 +1,4 @@
-# Developer Onboarding
-
-This guide gets humans and coding agents from a fresh clone of `gram` to green tests, a local build, and safe desktop verification without stepping on known traps.
-
-> **Keep this doc current:** If your change alters prerequisites, build/test commands, workspace layout, scripts, or invariants, update this file in the same PR (see [`AGENTS.md`](../AGENTS.md#documentation-maintenance-required)).
+# Developer onboarding
 
 ## 1. Read First (5 minutes)
 
@@ -12,7 +8,7 @@ For every task, read [`AGENTS.md`](../AGENTS.md) for branch, review, public hygi
 
 Agents, skip the handbook at startup and open only the relevant section when you need a playbook or a trap lookup.
 
-Then follow the links that fit your task:
+Choose the row for your task.
 
 | Task | Read |
 | --- | --- |
@@ -20,8 +16,9 @@ Then follow the links that fit your task:
 | Beta homepage | [Build and preview the static site](../site/README.md) |
 | Change a subsystem | [Subsystem reading map](#7-subsystem-reading-map), relevant [architecture sections](architecture.md#workspace-crates--components) and linked ADRs |
 | macOS | [macOS prerequisites](#macos-apple-silicon), [macOS checks](#macos-checks), [ADR 0006](adr/0006-macos-platform-adapter.md) |
+| Install or use the CLI | [Quick Start](../README.md#quick-start), [commands](../README.md#common-commands) |
 | Desktop QA | [Desktop checks and safety](#5-live--headless-desktop-checks), [ADR 0007](adr/0007-private-desktop-qa.md) |
-| Domain or architectural decision | [Domain guidance](agents/domain.md), [ADRs](adr/) |
+| Domain or architectural decision | [Domain guidance](agents/domain.md), [decision index](architecture.md#architectural-decisions-adrs) |
 
 Check these entry-point links with `python3 scripts/check-contributor-links.py`.
 
@@ -56,7 +53,7 @@ Use Apple Silicon with macOS 14 or later. Install Xcode Command Line Tools and `
 xcode-select --install
 ```
 
-CI builds and tests on the arm64 `macos-15` runner. Intel Macs and universal builds are not supported in this slice ([ADR 0006](adr/0006-macos-platform-adapter.md)).
+CI builds and tests on the arm64 `macos-15` runner. Intel Macs and universal builds are not supported ([ADR 0006](adr/0006-macos-platform-adapter.md)).
 
 ### Optional tools
 - **`cargo-deny`** — Runs the license/advisory check (`cargo deny --locked --all-features check`). CI pins `0.22.2`.
@@ -70,77 +67,19 @@ CI builds and tests on the arm64 `macos-15` runner. Intel Macs and universal bui
 
 ## 3. Repository Layout
 
-```
-gram/
-├── Cargo.toml                 # Workspace root, Rune [patch.crates-io], dev profile tweaks
-├── rust-toolchain.toml        # Pinned Rust channel (1.99.1)
-├── deny.toml                  # License, ban, and advisory policy
-├── AGENTS.md                  # Agent rules, doc maintenance contract, skill pointers
-├── GLOSSARY.md                # Canonical domain vocabulary
-├── crates/
-│   ├── gram/                  # Main binary: CLI, daemon, config, providers, setup, report, reset
-│   ├── gram-core/             # Platform-free state machine, pipelines, guards, traits, test fakes
-│   ├── gram-linux/            # Linux PlatformAdapter (AT-SPI2, Hyprland, Chromium/Electron, fcitx5, secrets)
-│   ├── gram-macos/            # macOS PlatformAdapter (macOS 14+ arm64; AX focus/read/guarded replace, geometry, focus watch, Keychain/file secrets, SMAppService login item)
-│   ├── gram-shell/            # Rune UI: floating field-edge surfaces + Settings window
-│   └── gram-spelling/         # Harper spelling + bundled word-frequency data
-├── addon/                     # C++17 fcitx5 module (CMake + Ninja)
-├── assets/                    # App and tray SVGs, hicolor PNGs, and gram.icns
-├── data/                      # systemd user unit, .desktop file, fcitx5 addon descriptor template
-├── packaging/                 # Distro and platform packaging (Arch PKGBUILD, macOS Info.plist)
-├── scripts/                   # Release and macOS dev bundlers, installer, signing, and check scripts
-└── docs/                      # Architecture, ADRs, subsystem specs, diagrams, acceptance checklist
-```
+| Path | Contents |
+| --- | --- |
+| `Cargo.toml`, `rust-toolchain.toml`, `deny.toml` | Workspace, pinned Rust version and dependency policy |
+| [crates/](architecture.md#workspace-crates--components), [addon/](../addon/) | Six Rust crates and the C++17 fcitx5 module |
+| [assets/](../assets/), [data/](../data/) | Icons, systemd user unit, launcher and add-on descriptor |
+| [packaging/](../packaging/), [scripts/](../scripts/) | Arch package, Mac bundle metadata, builds, installers, signing and tests |
+| [docs/](.) | [Subsystem guides](#7-subsystem-reading-map), [decisions](adr/) and acceptance checks |
 
 ## 4. Build, Lint, and Test
 
 ### Fast local checks (matches CI `checks` job)
 
-CI runs formatting, the shell fixtures, and the dependency audit before it
-installs the Linux build libraries. Failures in those checks stop the job
-before Clippy or workspace tests compile code.
-
-Website changes run hygiene and the Linux checks. CI checks the JavaScript
-syntax on Linux and runs `site/build.sh` if it is present. If the change only
-touches `site/` and paths already allowed for docs-only changes, CI skips
-`macos`. Site changes with additions and deletions can include a move and run
-the Mac checks. Native changes and unknown diffs also run the Mac checks.
-
-Run the CI fixtures and lint after editing a workflow or its scripts.
-
-```sh
-bash scripts/fixtures/test-ci-changes.sh
-python3 -B scripts/fixtures/test-ci-retry-macos.py
-python3 -B scripts/fixtures/test-ci-uploads.py
-python3 -B scripts/fixtures/test-release-linux.py
-actionlint
-```
-
-New CI runs cancel earlier first attempts for the same pull request. Pushes
-to `main`, release workflows, and reruns use separate groups.
-
-On pushes to `main`, the `release-bundle` job still builds the full unsigned
-Linux bundle and checks the signature script, archive checksum and installer.
-It keeps the bundle on the runner.
-The [Linux tag workflow](updates.md#cutting-a-linux-release) writes directly to an existing private draft.
-
-The [capacity retry workflow](../.github/workflows/retry-macos.yml) starts
-working after it lands on the default branch. It can retry the `macos` job
-once on a current `main` push or a run linked to one current pull request. It checks that
-the other jobs reached their expected results. GitHub must report the hosted
-runner acquisition failure and show that the job had no runner and no steps.
-GitHub provides a general notice about runner capacity even for jobs that
-start, so the notice alone is insufficient. Workflows cancelled by a person
-or superseded by a newer run are ineligible. Fork pull requests with no
-reliable PR association in the Actions API are also ineligible. The retry
-workflow checks the branch and attempt just before the request. GitHub does
-not offer a rerun request tied atomically to the current branch head.
-
-The Linux `checks` and macOS `macos` jobs cache builds of Cargo dependencies.
-Each platform and job has its own key, which includes the runner image, Rust
-pin, and Cargo inputs. Successful push runs on `v3rse/gram`'s `main` branch
-can save entries. Pull request runs can restore an exact match. On a miss,
-Cargo builds from scratch. Both jobs run their full checks on hits and misses.
+From the repository root, run `cargo build --workspace --locked` to build the Rust crates. On Linux, [build the add-on](#build-the-fcitx5-c-add-on) before testing its integration.
 
 ```sh
 # 1. Formatting
@@ -176,9 +115,61 @@ rm -rf "$scratch"
 The Linux installer tests cover an interrupted switch, a retry with the same bundle, and service restart failures. They use temporary homes and a fake systemd command. See the [installer restart behavior](updates.md#installing-over-a-running-gram).
 
 Run only the Rewrite evaluation tests with `cargo test -p gram --example rewrite_eval --locked --offline`.
-Use the Linux isolation above. The tests use a fake provider and synthetic passages.
+On Linux, replace the test command in the isolated block above. The tests use a fake provider and synthetic passages.
 See the [Rewrite evaluation guide](rewrite-evaluation.md) for running and rating a baseline.
 Use `run --set paragraphs` with the guide’s provider and output options to compare tone and line breaks.
+
+### CI workflows
+
+On pull requests and pushes to `main`, hygiene always runs. [The classifier](../scripts/ci-changes.sh) skips `checks`, `macos` and `release-bundle` for docs alone. This includes `docs/`, top-level Markdown and GitHub issue and PR templates. Skipped jobs count as passed. If classification fails, CI runs all applicable jobs.
+
+CI runs formatting, the shell fixtures, and the dependency audit before it
+installs the Linux build libraries. Failures in those checks stop the job
+before Clippy or workspace tests compile code.
+
+Website changes run hygiene and the Linux checks. CI checks the JavaScript
+syntax on Linux and runs `site/build.sh` if it is present. If the change only
+touches `site/` and paths already allowed for docs-only changes, CI skips
+`macos`. Site changes with additions and deletions can include a move and run
+the Mac checks. Native changes and unknown diffs also run the Mac checks.
+
+Run the CI fixtures and lint after editing a workflow or its scripts.
+
+```sh
+bash scripts/fixtures/test-ci-changes.sh
+python3 -B scripts/fixtures/test-ci-retry-macos.py
+python3 -B scripts/fixtures/test-ci-uploads.py
+python3 -B scripts/fixtures/test-release-macos.py
+python3 -B scripts/fixtures/test-release-linux.py
+actionlint
+```
+
+Use Python 3.11 or later for the offline release fixtures.
+
+New CI runs cancel earlier first attempts for the same pull request. Pushes
+to `main`, release workflows, and reruns use separate groups.
+
+On pushes to `main`, the `release-bundle` job still builds the full unsigned
+Linux bundle and checks the signature script, archive checksum and installer.
+It keeps the bundle on the runner.
+The [Linux tag workflow](updates.md#cutting-a-linux-release) writes directly to an existing private draft.
+
+The [capacity retry workflow](../.github/workflows/retry-macos.yml) on the default branch can retry the `macos` job
+once on a current `main` push or a run linked to one current pull request. It checks that
+the other jobs reached their expected results. GitHub must report the hosted
+runner acquisition failure and show that the job had no runner and no steps.
+GitHub provides a general notice about runner capacity even for jobs that
+start, so the notice alone is insufficient. Workflows cancelled by a person
+or superseded by a newer run are ineligible. Fork pull requests with no
+reliable PR association in the Actions API are also ineligible. The retry
+workflow checks the branch and attempt just before the request. GitHub does
+not offer a rerun request tied atomically to the current branch head.
+
+The Linux `checks` and macOS `macos` jobs cache builds of Cargo dependencies.
+Each platform and job has its own key, which includes the runner image, Rust
+pin, and Cargo inputs. Successful push runs on `v3rse/gram`'s `main` branch
+can save entries. Pull request runs can restore an exact match. On a miss,
+Cargo builds from scratch. Both jobs run their full checks on hits and misses.
 
 ### macOS checks
 
@@ -194,7 +185,16 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 PATH="$(brew --prefix openssl@3)/bin:$PATH" cargo test --workspace --locked
 ```
 
-Run these commands directly on macOS. On macOS, `gram-shell` enables Rune's `metal-backend` feature. The tests cover the workspace, the CLI (`macos_cli`), the CLI talking to the daemon's control socket including `Desktop::connect` / `Desktop::serve_control` and `gram settings` starting the daemon (`macos_control`), the live `gram daemon` startup/CLI/shutdown smoke test (`macos_daemon`), `gram-macos` workspace identity and Accessibility read/replace checks (`macos_ax`), geometry and focus-watch checks on the main thread (`macos_geometry`, which places the fixture on every display), plus portable UTF-16 offset, role-classification, privacy, guarded-replace/undo, display and work-area conversion across scales and arrangements, notice-anchor, focus-watch state machine, Keychain/file fallback, and autostart tests that also run on Linux, Keychain store/read/update/delete (when the runner has an unlocked login keychain, otherwise skipped), `SMAppService.mainApp` status querying, `AVAudioPlayer` WAV decoding/initialization, per-target asset pins, `kqueue` `llama-server` supervision (`local_model`), and `gram-shell`'s coordinate-conversion, placement, key-label, and Settings UI tests. The fixture tests in `macos_ax` and `macos_geometry` drive the AppKit fixture (`examples/ax_fixture.rs`). The current `macos-15` runner reports `AXIsProcessTrusted()` as true and activates the fixture window, so CI runs them for real on its one display. On a host without the grant, or where the window cannot become frontmost, they skip with an explicit `SKIP:` notice instead of failing. Every fixture window is the same app, so the tests run one fixture at a time (`tests/fixture`). The socket transport's own tests (`host::control::socket`) and `gram-shell`'s portable coordinate/string tests also run on Linux. Live overlay and AppKit Accessibility read/write checks require a real Mac with an interactive desktop session and Accessibility permission granted. The fcitx5 add-on and release signature fixture script are Linux checks.
+Run these commands directly on macOS. The [manual checklist](macos-acceptance.md) covers sound, login, Keychain prompts, live Accessibility, displays and the menu bar.
+
+| Tests | Coverage |
+| --- | --- |
+| `macos_cli`, `macos_control`, `macos_daemon` | CLI, `MacPlatform::connect`, `Desktop::connect`, `Desktop::serve_control`, Settings startup, the real daemon and shutdown |
+| `macos_ax`, `macos_geometry` | App identity, Accessibility reads and writes, geometry and focus events on the main thread. The tests serialize the shared AppKit fixture in `tests/fixture`. |
+| Native services | Keychain create, read, update and delete with an unlocked login keychain. Login item status, WAV decoding with `AVAudioPlayer`, target asset pins and `kqueue` supervision in `local_model`. |
+| Also on Linux | Socket transport (`host::control::socket`), UTF-16 offsets, roles, privacy, guarded writes and Undo, display conversion, placement, notice anchors, focus watch, Keychain fallback and autostart logic. Shell tests cover coordinates, key labels and Settings. |
+
+The `macos-15` runner can activate the fixture on its single display with `AXIsProcessTrusted()` true. Look for `SKIP:` if your Mac lacks permission or cannot bring the fixture forward. A locked login keychain also skips the store test. Live overlays and Accessibility need an interactive Mac with permission. The add-on and signature fixture script run on Linux.
 
 The portable macOS tests cover web selections, paragraph offsets and
 [guarded paste](adr/0015-macos-atomic-web-paste.md) with a fake clipboard.
@@ -205,28 +205,11 @@ The `macos_daemon` smoke test starts the real daemon under Rune in a temporary h
 
 The `macos_tray` test drives AppKit directly on the main thread. It checks all three states, template image sizes, menu actions, and the fallback to Settings when a save fails. It delays AppKit past the startup deadline with a paused clock and stops a separate startup before the worker takes the reply. Both cases must leave no item. A fresh start must create one item and send one callback per action.
 
-**Checks that require a real Mac (beyond headless `macos-15` CI):**
-
-1. **Audible sound playback:** Run `cargo test -p gram --test sounds -- --ignored plays_through_coreaudio` on a Mac with speakers/headphones and confirm Start, Done, and Error chimes play cleanly in order.
-2. **Bundled `SMAppService` login item register/unregister:** Build `target/macos-dev/gram.app` with `scripts/mac-dev.sh`, check `sfltool dumpbtm`, verify `gram` can register/unregister via `SMAppService.mainApp` inside the signed `.app` bundle, confirm **System Settings → General → Login Items** reflects the toggle without launching `gram` immediately, and remove the test item afterwards.
-3. **Locked Keychain / GUI unlock prompt:** With the login keychain locked in **Keychain Access**, verify `read_secret` / `store_secret` prompts or returns `KeyringLocked` without falling back to `~/.config/gram/secrets`, and verify the item created under service `io.github.v3rse.gram` stays readable across rebuilds signed with the `gram Dev` certificate.
-4. **Live AppKit Accessibility read and guarded replace:** With Accessibility permission granted, run `cargo test -p gram-macos --test macos_ax -- --nocapture` and confirm both fixture tests run without `SKIP:` notices (plain `NSTextField`, multiline `NSTextView` with CRLF/emoji, stale-snapshot refusal, Undo, read-only field, and `NSSecureTextField` blocking).
-5. **Geometry on two displays with different scales:** Connect a 1x external display beside a Retina display, with their tops at different heights, and run `cargo test -p gram-macos --test macos_geometry -- --nocapture`. The test opens the fixture on every display in turn and ends with a `Text` watch event after a replace. Confirm one `macOS geometry check` line per display, each `work_area` below that display's menu bar and above its Dock (in points, top-down from the primary display), and the test passing. Repeat with the menu bar moved to the external display (**System Settings → Displays → Arrange**). Once `gram daemon` runs on macOS, confirm the capsule and cards sit at the field's edge on both displays.
-6. **Menu bar item ([#43](https://github.com/v3rse/gram/issues/43)).** Use a disposable macOS account. Open the signed `target/macos-dev/gram.app` in Finder.
-   - Switch between Light and Dark in **System Settings → Appearance**. Make sure that the icon stays visible and sharp on Retina and 1× displays.
-   - Click the icon. Make sure that the menu lists **Open Settings**, **Quiet hints**, **Mute sounds** or **Unmute sounds**, and **Quit gram**.
-   - Click **Mute sounds**. Make sure that the orb becomes hollow when Setup checks pass and `~/.config/gram/config.toml` shows `sounds = false`. Click **Unmute sounds** to restore the filled orb.
-   - Click **Quiet hints**. Make sure that the checkmark and `[always_on] enabled` change. With a remote Provider selected for Corrections, make sure that the menu item names the Provider.
-   - Click **Open Settings**. Make sure that Settings opens or comes to the front. When setup needs attention, close Settings and click **Open Settings (setup needed)**. Make sure that Settings opens on **Help & Troubleshooting**.
-   - Switch to TextEdit. Use **Open Settings** again. Make sure that the same window comes forward and accepts keyboard input. Repeat with Settings minimized and with gram hidden.
-   - While Settings is open, find gram in the Dock and switch back with Cmd+Tab. In **Search settings**, make sure that Fix and Rewrite leave the text alone. Try the displayed Fix shortcut in [Practice](#macos-setup-and-reset-checks).
-   - Close Settings. Make sure that gram leaves the Dock and Cmd+Tab and the menu bar item stays available. Reopen Settings and close it again.
-   - Click **Quit gram**. Make sure that the icon, `~/Library/Application Support/gram/run/control.sock`, and any `llama-server` that gram started are gone.
-   - Reopen gram in Finder. Make sure that Settings opens and the menu bar shows one gram icon.
+CI starts the signed dev executable with no arguments in an isolated home and checks that the daemon accepts a Setup request. The CLI smoke tests check doctor output and a declined report. The reset tests check path boundaries and retry behavior. The Keychain test clears an isolated test service when the runner has an unlocked login keychain.
 
 ### macOS dev bundle and signing
 
-Build and sign the agent app bundle (`io.github.v3rse.gram`, `LSUIElement = true`) on Apple Silicon macOS with [`scripts/mac-dev.sh`](../scripts/mac-dev.sh):
+On Apple Silicon, [`scripts/mac-dev.sh`](../scripts/mac-dev.sh) signs the app bundle (`io.github.v3rse.gram`, `LSUIElement = true`). The script can add a certificate to your login Keychain and change trust for your account. Proceed only if you accept that change. To require an existing identity, pass `--identity "gram Dev"` or the full name of your Apple Development identity.
 
 ```sh
 # Build target/macos-dev/gram.app (debug binary by default; pass --release for release)
@@ -240,8 +223,6 @@ The bundler renders [`packaging/macos/Info.plist`](../packaging/macos/Info.plist
 
 The bundler includes the [license and notices](correction-assets.md#macos-dev-bundle) before signing.
 
-**Stable signing identity (required so Accessibility grants survive rebuilds):**
-
 - macOS ties Accessibility grants to the bundle identifier (`io.github.v3rse.gram`) and code-signing designated requirement. An ad-hoc signature (`-`) changes on every compile and invalidates the grant, so dev builds never fall back to ad-hoc signing.
 - `scripts/mac-dev.sh` selects a signing identity in this order (override with `--identity <name-or-sha1>` or `GRAM_MACOS_SIGN_IDENTITY`):
   1. An existing valid `gram Dev` identity in the login keychain.
@@ -250,7 +231,7 @@ The bundler includes the [license and notices](correction-assets.md#macos-dev-bu
 - On the first run that creates `gram Dev`, macOS shows one standard GUI authorization prompt for user trust settings. Every later rebuild reuses the same certificate fingerprint without prompting. To remove it later, delete `gram Dev` from **Keychain Access → login → My Certificates**.
 - On `macos-15`, CI runs `scripts/mac-dev.sh --ad-hoc --dmg` with a Local-only debug binary. It mounts the unsigned disk image and verifies the `.app` with `codesign --verify --deep --strict`. `hdiutil create`, `verify` and `attach` go through [`scripts/hdiutil-retry.sh`](../scripts/hdiutil-retry.sh), which retries `Resource busy` 3 times, 5 s apart, with a warning on the run for each retry. Any other error fails at once. Do not use `--ad-hoc` for local Accessibility testing.
 
-**Verify bundle launch and grant survival on a Mac:**
+To test launch and permission after a rebuild, use a disposable Mac account.
 
 1. Run `scripts/mac-dev.sh`.
 2. Inspect the signature: `codesign -dvv target/macos-dev/gram.app` (confirm `Identifier=io.github.v3rse.gram` and `Authority=gram Dev` or your `Apple Development:` certificate).
@@ -260,123 +241,11 @@ The bundler includes the [license and notices](correction-assets.md#macos-dev-bu
 
 ### Private tester disk image on Apple Silicon
 
-Use a disposable account on an Apple Silicon Mac with macOS 14 or later.
-For the build, connect to the internet. Install the [Xcode Command Line
-Tools](#macos-apple-silicon) and [rustup](https://rustup.rs/). Keep the image private.
-Inspect the [files and notices](correction-assets.md#release-checks) in the app, including Harper assets embedded in the executable.
-
-The app needs a stable signing identity so that Accessibility access survives
-rebuilds. You do not need a paid Apple membership. By default, the script
-reuses a valid `gram Dev` or `Apple Development` identity. If neither exists,
-it creates a self-signed `gram Dev` certificate and imports it into your login
-Keychain. macOS asks you to trust it for code signing in your account.
-Only proceed if you accept that change. To require an existing identity
-without creating one or changing trust, add `--identity "gram Dev"` or pass
-the full name of your existing Apple Development identity.
-
-In Terminal, open your copy of the `gram` repository and run the build.
-If you need a copy, run `git clone https://github.com/v3rse/gram.git` and then `cd gram` first.
-
-```sh
-scripts/mac-dev.sh --dmg
-```
-
-The script signs the Local-only app and prints the path to the unsigned
-`target/macos-dev/gram-<version>-arm64.dmg`. This is a local development
-build. It has no Developer ID signature or notarization for distribution.
-
-1. Quit any running copy of gram. Open the disk image in Finder.
-2. Copy `gram.app` from the image to Applications. Eject the image.
-3. Open the copy in Applications. After Welcome, select **Download model**. Wait for **Ready**, then disconnect the Mac from the network.
-4. In Setup, [give that copy of gram access to TextEdit](#macos-setup-and-reset-checks). If macOS requests a restart, reopen gram.
-5. In a plain-text TextEdit document, type `We was waiting.` Press Ctrl+Period.
-6. Make sure that Fix produces `We were waiting.` Press Cmd+Z during the Undo cue to restore the original.
-
-Practice uses built-in spelling. The TextEdit grammar change tests Local AI. Rewrite shares the downloaded model.
+Follow the [private install and offline TextEdit test](macos-acceptance.md#private-tester-disk-image-on-apple-silicon). For a release, follow [Retain a private macOS beta](updates.md#retain-a-private-macos-beta).
 
 ### macOS Setup and reset checks
 
-CI starts the signed dev executable with no arguments in an isolated home and checks that the daemon accepts a Setup request. The CLI smoke tests check doctor output and a declined report. The reset tests check path boundaries and retry behavior. The Keychain test clears an isolated test service when the runner has an unlocked login keychain.
-
-On a fresh macOS account, open the signed bundle in Finder before granting Accessibility. Stay offline. After Welcome, choose **Skip** on **Choose your model**. In **Practice**, add a word to the sample. Press the Fix shortcut shown while the field has focus. Make sure that the count and changes match the correction. Press Cmd+Z and check that your added word remains.
-
-Continue to **Set up gram**. Use **Back** to make sure that Practice keeps its text and focus. Continue again. Make sure that System Settings opens only when you activate **Open Accessibility Settings**.
-
-Leave access off in System Settings and return to gram. Make sure that the card still shows **Access off** and gives you a way to try again. Use **Skip** to reach Help & Troubleshooting. In **Try a Fix**, use **Fix** and **Undo**. Try Return on a correct sentence and check for **Nothing to fix**. Repeat without a downloaded model or a registered shortcut. The sample must still work. Quit and reopen the app. Make sure that it opens Help & Troubleshooting and that **Run setup** reopens Welcome.
-
-In **Set up gram** and **Help & Troubleshooting**, check that the instructions match. Click **Open Accessibility Settings**. Under **System Settings → Privacy & Security**, follow the instructions for the pane that opens.
-
-- On macOS 14–26, turn on gram in **Accessibility**. If gram is missing, add `gram.app` with **+**.
-- On macOS 27 or later, look for **System & App Protection Override**. If prompted, click **Choose Apps**. Change **Ask First** to **Always** for TextEdit. **Override System Protections** gives gram control of all apps. [Apple's guide](https://support.apple.com/en-us/149699) uses **At Any Time** and **Bypass System Protections** for these options.
-
-Return to gram and check for **Ready**. If access stays off, quit and reopen gram from Finder. Check the status again in **Help & Troubleshooting**.
-
-Continue to the assistance choice. Make sure that choosing **Quiet hints** shows **2 to fix** beside the sample sentence. Use **Back** and **Continue** to make sure that the choice stays selected. Use **Skip** and make sure that **Writing** still shows the saved setting.
-
-Run setup again and choose **Continue** on **How much help**. Compare the final Fix shortcut and its registration status with **General → Shortcuts**. Repeat with a valid custom chord saved before launch. Use that shortcut in both Practice and Help. Press it again and immediately switch to a TextEdit document with a spelling mistake. Check that the document stays unchanged. Repeat while closing Settings. Press the shortcut in TextEdit and check that only the document changes.
-
-On the last sheet, confirm the saved assistance choice. Make sure that the Local AI offer does not appear again. Choose **Done** while offline. In Help, choose **Download model** and check the retry action. Reconnect, retry and cancel. Start the download in **Models**. Check progress in Help and Models. After installation, check for **Installed** in Help and **Ready** in Models.
-
-Repeat the first launch with a clean account and a running background daemon. Opening ordinary Settings leaves Welcome pending until the first Setup request.
-
-On a Mac with a disposable user account, install a signed bundle built with `scripts/mac-dev.sh`. Open the app in Finder. Download a model and grant Accessibility in Settings → Help & Troubleshooting. Then make the first Fix in TextEdit using only the app and its shortcut. Confirm permission status changes there. If macOS asks for a restart, reopen gram from Finder. Fix uses Accessibility and registered shortcuts. Setup does not request Input Monitoring.
-
-In the same disposable account, enable **Launch at login** in Settings → General. Log out and back in. Check that gram starts and that Settings opens on **Help & Troubleshooting**. Stage downloaded assets. The tester has no API key controls. Run the following from the installed bundle:
-
-```sh
-/Applications/gram.app/Contents/MacOS/gram doctor
-/Applications/gram.app/Contents/MacOS/gram report
-/Applications/gram.app/Contents/MacOS/gram reset
-```
-
-Decline the report. Confirm the reset prompt. Check that the daemon stops and gram disappears from Login Items and the pane where you granted access. The tester leaves credentials in place. Check that the settings file, logs, caches, and data paths listed in [Architecture](architecture.md#macos) are gone. Look for app files named `io.github.v3rse.gram` in `~/Library/Preferences` and `~/Library/Saved Application State`. Run reset again to check that it succeeds twice. Reopen gram in Finder to test setup again. Check key storage separately in a development build.
-
-If you run reset from a script, pass `--yes` after reviewing what it removes. An unfinished reset prints the operations to retry. Reset uses the main app login item through Service Management, so gram does not place a LaunchAgent plist in your Library. Move the app to the Trash for a full uninstall.
-
-### Retain a private macOS beta
-
-Routine CI discards the test image. [Retain macOS beta](../.github/workflows/release-macos.yml)
-keeps the release DMG that passes the mounted checks and offline Practice below.
-The app has an ad-hoc signature. The DMG is unsigned and unnotarized.
-Keep macOS protections enabled. A maintainer still needs to test the app on a Mac.
-
-Use an existing GitHub draft marked as a prerelease. It must target `main`
-and have the exact title `Gram X.Y.Z beta for Linux and macOS`. GitHub can
-show a temporary `untagged-*` name or the matching `vX.Y.Z` tag.
-With write access, find the draft ID in the authenticated release list.
-
-```sh
-gh api --paginate repos/v3rse/gram/releases --jq '.[] | select(.draft and .prerelease) | [.id, .name, .target_commitish, .tag_name]'
-```
-
-In Actions, select **Retain macOS beta** and run it on `main`. Enter
-`version` without `v`, the full reviewed `source_sha` at the tip of `main`,
-and the numeric `draft_id`. If `main` advances during the build, review the
-new commit before trying again. A push of `vX.Y.Z` starts the Mac workflow
-independently of Linux. The tag must point to a commit on `main`, and exactly
-one draft must match. Neither trigger creates a tag or publishes the draft.
-
-Keep the draft unpublished throughout the upload. The workflow checks the draft
-before each file and compares GitHub's SHA-256 digest with the local digest.
-It uploads the DMG last. If any file already exists or an upload fails,
-inspect the draft for partial files before retrying. The workflow never
-replaces files. It does not store the image in Actions artifacts.
-
-After a successful run, use the authenticated GitHub Releases page to download
-the DMG, its `.sha256` file and its `.provenance.json` file from the draft
-to an empty directory. Replace `X.Y.Z` with the reviewed version.
-
-```sh
-image=gram-X.Y.Z-arm64.dmg
-cat "$image.provenance.json"
-shasum -a 256 -c "$image.sha256"
-hdiutil verify "$image"
-```
-
-Compare the repository, commit, run ID and attempt with the successful Actions run.
-Make sure that the checksum matches the digest in the provenance file.
-Run `python3 -B scripts/fixtures/test-release-macos.py` to test the upload
-checks offline.
+Use a disposable account for [first launch and permissions](macos-acceptance.md#macos-setup-and-reset-checks) and [login and reset](macos-acceptance.md#login-and-reset). Reset removes local data.
 
 ### Offline Fix and Rewrite on macOS
 
@@ -396,49 +265,13 @@ bundle supervises the real `llama-server`. The test expects a shorter reply
 about testing the new editor. You can place `--rewrite` before or after the
 bundle options.
 
-For the live Fix and Rewrite checks, use a disposable account and a plain-text
-TextEdit document.
-
-1. Run `scripts/mac-dev.sh --release`.
-2. [Give the signed app access to TextEdit](#macos-setup-and-reset-checks). Grant Input Monitoring if macOS asks.
-3. Run `open -n target/macos-dev/gram.app --args daemon`.
-4. In Settings → Models, select the local Provider and download the model.
-5. Disconnect Wi-Fi and Ethernet. Quit gram and restart the same signed bundle.
-6. Type `We was waiting.` in TextEdit. Press Ctrl+Period and check for `We were waiting.`.
-7. Type `We are currently in the process of testing the new editor.` and select it.
-8. Press Ctrl+Comma. If the preview has multiple pages, click **Next page** until you reach the last page.
-9. Click **Accept**. Make sure that TextEdit keeps focus and only the selection changes, with no added newline.
-10. Open the preview again and click **Dismiss**. Make sure that the field stays unchanged.
-11. Run the linked Correction benchmark on AC power and record the results.
-
-For the [physical Mac acceptance check](https://github.com/v3rse/gram/issues/43),
-use a fresh test profile with the local Provider and no model. Trigger Rewrite
-and click **Cancel** on the offer. Make sure that no download starts. Trigger
-Rewrite again and click **Download**. Make sure that progress appears and
-**Cancel** stops the transfer. With a completed preview open, change the
-selection and click **Accept**. Make sure that gram leaves the text unchanged.
+Continue with [offline TextEdit and consent checks](macos-acceptance.md#offline-fix-and-rewrite-on-macos).
 
 ### Live macOS shortcut and undo checks
 
 Linux and macOS CI both exercise card keys and the Undo lease with a fake clock and focus. macOS CI also compiles and links Rune's Carbon backend and the native event tap. Actual hotkey delivery, privacy grants, and event interception require the maintainer's interactive Mac.
 
-Use a disposable user account and throwaway editor documents.
-
-1. Build the signed bundle with `scripts/mac-dev.sh`. Start it with `open -n target/macos-dev/gram.app --args daemon`.
-2. Before granting privacy permissions, run `target/macos-dev/gram.app/Contents/MacOS/gram settings`. Make sure that the three default chords show as active. If Cmd+Shift+3 is enabled for screenshots, set `fix = "Cmd+Shift+3"` under `[hotkeys]` in `~/.config/gram/config.toml`. Restart gram and make sure that the Fix row stays inactive while Review and Rewrite stay active. Remove the test override and restart again.
-3. [Give that copy of gram access to the test editors](#macos-setup-and-reset-checks). Enable Input Monitoring for the same bundle if macOS requires it. Quit and restart gram after changing either permission.
-4. With the local model available, focus a throwaway editor document. Press Ctrl+Period, Ctrl+Shift+Period and Ctrl+Comma. Run each action separately. Make sure that Fix, Review and Rewrite keep focus in the editor. Check that Cmd+Period still cancels an editor dialog. Save a custom Fix shortcut with Option and restart gram. Compare the shortcut in onboarding, Help and General. Try the old and new shortcuts.
-   - With General open, switch from US to plain Dvorak without restarting gram. Look for `Ctrl+V`, `Ctrl+Shift+V` and `Ctrl+W` with the defaults. Compare Fix in General, Help and onboarding.
-   - With key hints visible, click each Rewrite tone and press Tab. Make sure that the editor keeps focus and the selection stays unchanged. Use Shift+Return to turn a page, Return to accept and Esc to dismiss a new preview.
-   - In a disposable, offline editor with no send destination, press Tab three times quickly during Rewrite. Press Return while the response streams. Make sure that the editor receives no Return and the draft stays unchanged. After the final preview shows the Return hint, press Return once. Make sure that only the preview replaces the draft.
-   - In Review, try Return, Shift+Return and Esc. Move to another field and make sure that it receives the keys.
-   - If macOS denies key capture, try the Rewrite tabs and buttons again. With a Review card open, switch between US and plain Dvorak. Check that the three button hints change with the layout without moving to another step. Check the next step too.
-   - On US, set `fix = "Cmd+."` under `[hotkeys]` and restart gram. This reserved shortcut makes the file invalid. Run `gram trigger review` with the test document focused. Check that Accept, Skip and Close work by click. With key capture off, make sure that they show no shortcut hints. Remove the invalid entry, restart gram and check the hints again.
-   - On US, record `Cmd+E` for Fix and restart gram. Switch to plain Dvorak. Make sure that Fix becomes inactive and Review and Rewrite still work. Press `Cmd+.` in a dialog. It must cancel the dialog without starting Fix.
-   - Switch to Dvorak-QWERTY Command, then back to US. Make sure that `Cmd+E` starts Fix once on each layout. Repeat the switches and check that the saved shortcuts stay unchanged.
-5. Apply a Correction, then press Cmd+Z while the Undo cue is visible. Make sure that gram restores the original text once. Repeat on a non-US layout, such as German QWERTZ. Cmd+Shift+Z, Cmd+Y, Esc and ordinary typing must still reach the editor while the cue is visible.
-6. Open a second document in the same editor and give it an edit to undo. Apply a Correction in the first document, switch to the second, and press Cmd+Z. The second document's own Undo must run. Repeat with a second app, then repeat without moving focus and wait for the cue to disappear before pressing Cmd+Z.
-7. Apply a Correction and quit gram with the cue still visible. Make sure that Cmd+Z reaches the editor. Repeat after disabling Input Monitoring, if it was required. If the tap is denied, the Correction can still apply and the capsule omits the Undo cue.
+Follow the [manual shortcut and Undo procedure](macos-acceptance.md#live-macos-shortcut-and-undo-checks) with disposable documents.
 
 ### Build the fcitx5 C++ add-on
 
@@ -449,25 +282,9 @@ cmake --build target/addon
 
 This produces `target/addon/libgramaddon.so` and a local `target/addon/gram.conf` descriptor. See [`docs/addon-dbus.md`](addon-dbus.md) for the D-Bus protocol and add-on versioning (`addon/VERSION`).
 
-### First-run model choice
-
-After Welcome, Local AI defaults to Fast (Qwen3.5-0.8B, about 533 MB).
-Balanced uses Qwen3.5-2B (about 1.28 GB). Accurate uses Qwen3.5-4B (about 2.74 GB).
-The download total includes any missing runtime files.
-Use the arrow keys to select a tier. Selection saves the choice without downloading.
-Select **Download model** to start. Check progress, **Cancel** and **Retry download** after a failure.
-If the model is **Ready**, select **Continue**.
-**Skip** opens Practice with the built-in spelling engine. Live spelling also works offline.
-In development builds, choose a provider in Settings → Models. Select **Bring your own AI** in Settings → Advanced to use it for Corrections.
-
-Without the selected model, trigger Fix, Review or Rewrite in a supported field.
-Each local action must ask before downloading. After installation, run Fix or Review again.
-Rewrite resumes its preview while the card stays open.
-
 ### Tester builds
 
-Use the Cargo feature `local-only` for the v0.2.0 tester on Linux and macOS.
-It is on by default. Cargo compiles out external clients, dispatch and credential handling.
+Linux and macOS default to the [`local-only` feature](architecture.md#build-and-settings-boundaries).
 Only for development, use `cargo build --locked -p gram --no-default-features` to include them.
 Run the same isolated workspace tests with `--no-default-features` to exercise those clients against stubs.
 Rebuild with the defaults before packaging.
@@ -501,22 +318,11 @@ See the [release checks](correction-assets.md#release-checks) and [Local AI benc
 
 ### Cut a Linux release
 
-Before tagging, follow the [release procedure](updates.md#release-procedure). Save the matching draft prerelease before pushing the tag.
 In the [isolated test environment](#fast-local-checks-matches-ci-checks-job), run
 `cargo test --locked -p gram --test install release_build_packs_the_bundle_and_its_sha256`
 to check the Linux archive with fixture files.
 
-The [Linux tag workflow](../.github/workflows/release.yml) uses Docker on the hosted Ubuntu runner for the build and packaged key test.
-The protected `release` environment signs the verified digest in a `gram-release-v2` manifest.
-The workflow keeps all six Linux files on the draft. It never publishes or replaces an asset.
-Run `python3 -B scripts/fixtures/test-release-linux.py` from the repository root with Python 3.11 or later to simulate transfers offline.
-
-Maintainer manual steps (full guide in [`docs/updates.md`](updates.md#cutting-a-linux-release)):
-1. Use the existing signing key that matches `data/update-public-key`. Follow the [release environment setup](updates.md#one-time-repository-setup-maintainer) if needed.
-2. Push tag `v<version>` on `main` matching `gram version`, approve the `release` environment jobs, and smoke-test the draft release (install, upgrade over a running gram, which the installer restarts, and `gram reset` on a clean Linux machine) before publishing.
-3. For Arch / AUR (`packaging/arch/PKGBUILD`, `pkgname=gram-writing-bin` because Arch's `extra/gram` is an unrelated code editor; confirm the final AUR name before upload), run `updpkgsums`, `makepkg --printsrcinfo > .SRCINFO`, verify `makepkg -si`, and push to AUR. Pacman manages updates (`.package-managed` disables the in-app self-updater; source distro builds can set `GRAM_DISABLE_SELF_UPDATE=1`), and `gram-writing-bin.install` prints the post-install (`systemctl --user enable --now gram.service` and `gram setup`), post-upgrade, and pre-remove (`gram reset`) steps.
-
-AppImage and Nix packaging remain deferred because the host must load the fcitx5 add-on.
+Before pushing a tag, [prepare the draft and follow the release procedure](updates.md#release-procedure).
 
 ## 5. Live & Headless Desktop Checks
 
@@ -622,22 +428,18 @@ Before releasing, a person runs the manual steps on a live Omarchy desktop. Agen
 
 ## 6. Key Gotchas & Invariants
 
-- **Slow Fix replies:** With [Peek before Fix](review.md#peek-before-fix), the first request returns the preview count. By default, `gram trigger fix` waits for the final write, even when the first Correction appears immediately. Repeated requests for the same text in the same field share one result through the Undo window. The private `check-flow-guards.sh` fixture tests both cases. Allow up to 35 seconds for the reply on Linux and macOS. Other commands keep their five-second reply timeout.
-
+- Allow 35 seconds for `gram trigger fix`. [Repeat presses and Undo](architecture.md#repeat-fix-and-undo) share a result. `scripts/check-flow-guards.sh` tests both modes, including Peek.
 - **Rune patches in root `Cargo.toml`:** `gram-shell` depends on a pinned revision of `anomalyco/rune`. The `[patch.crates-io]` table in the workspace `Cargo.toml` must stay aligned with that pinned revision.
 - **`sha2` dev optimization:** `[profile.dev.package.sha2] opt-level = 3` is intentional — hashing the ~530 MB local GGUF model in debug mode is otherwise unusably slow.
 - **Protected text & privacy invariants:** Never bypass `Protected text` filtering, password-field blocking, or `Blocklist` checks. Any LLM Correction path must stay diff-guarded ([ADR 0005](adr/0005-optional-diff-guarded-llm-corrections.md)).
-- **Dynamic app discovery:** Setup reads the XDG user application directory first, then `$XDG_DATA_DIRS` (or `GRAM_APPLICATION_DIRS` in tests), and lets a user entry mask the system entry. It skips `Hidden=true` entries and Omarchy web apps, keeps `NoDisplay` aliases, and groups entries that launch the same executable (except apps that share a system `electron` runtime). Do not replace this with a blanket `.AppImage` match: that would edit unrelated launchers. Unknown AppImages need the optional `7z` read-only check. Keep password managers out of discovery (`PASSWORD_MANAGERS` in `desktop.rs`). Tests stand in for `7z` with the scripts in `crates/gram-linux/tests/fixtures/`.
-- **Launcher reset is exact or hands-off:** `gram reset` acts on a launcher only when it is a regular file that matches `<app>.desktop.gram-written` byte for byte and the saved copy named by `.gram-kind` is there. The one exception is a launcher from a released version that kept no record: reset acts on it only when it is byte-identical to that release's output for that app. Otherwise reset keeps everything and prints a notice ([ADR 0004](adr/0004-seamless-reversible-platform-setup.md)). After an app update, you may have to remove `ACCESSIBILITY_ENABLED=1` and `--force-renderer-accessibility` by hand. Do not add logic that unpicks a changed file, and do not change `legacy_overrides` in `desktop.rs`: it repeats released writers byte for byte.
+- Keep [launcher detection](chromium-electron.md#setup-finds-app-launchers) narrow. Never match all AppImages. Preserve `PASSWORD_MANAGERS` and the byte-exact `legacy_overrides` in `desktop.rs`. [Reset](chromium-electron.md#what-reset-does-with-a-launcher) must leave changed files alone.
 - **Shortcuts are user settings:** The Fix, Review and Rewrite chords are the platform adapter's `HotkeyPolicy` defaults with the user's `[hotkeys]` over them (`HotkeyPolicy::resolve`). Never hardcode `Super+.` or any other chord in a hint, error, notice, or label a user sees. Use the label the platform reports, or the resolved chord. Keep desktop-specific defaults and reserved chords out of `gram-core`. Test fixtures may use the defaults.
 - **Stub programs in tests:** Write a stub that a test runs with `write_executable` or `copy_executable` from `crates/test-support/executable.rs`, never with `fs::write` or `fs::copy`. Those let a program started by a parallel test inherit the open file, and Linux then refuses to run the stub ("text file busy"). A rename does not fix this.
 - **HTTP stubs in tests:** A stub that answers one request per connection sends `Connection: close`. Without it the client can reuse the connection just as the stub closes it, and the next request fails now and then.
 - **Tray tests need their own process:** `ksni` finds its bus in the environment. Each D-Bus check in `crates/gram/tests/tray.rs` starts a private `dbus-daemon` and runs in a child process that knows only that bus. The ignored `*_child` tests are those children and do nothing when run by hand.
-- **Live config reload:** The daemon watches `~/.config/gram/config.toml` and applies edits without a restart ([`docs/config.md`](config.md)). Keep publication in the daemon's watcher. A Settings save wakes it to reread the file, so a delayed save cannot supersede a newer edit. The file events are inotify on Linux and FSEvents on macOS (`crates/gram/src/host/watch.rs`). The macOS watcher can only be run on a Mac or on the `macos-15` CI job.
+- Test [FSEvents](config.md) on a Mac or `macos-15`. Keep publication in the daemon watcher.
   In `live_reload` tests, wait for the watch to start before creating an empty `config.toml`. Wait for its creation wake before testing edits, removal, or swap files. FSEvents can report a setup write during a later assertion.
-- **macOS adapter:** `gram-macos` implements Focus, app identity, secure-field detection, UTF-16 offsets, Accessibility text access, guarded replace, field geometry and work areas, the notice anchor, the `AXObserver` focus watch, card keys and Undo capture, Keychain/file secrets and login items. Rune registers the global shortcuts. `gram daemon` starts on macOS, serves `trigger`/`settings`/`mute` over the control socket, and shuts down on `SIGTERM`, `SIGINT`, or **Quit gram**. Finder opens Settings on Help & Troubleshooting and starts the menu bar item. The macOS host handles `setup`, `doctor`, `report`, and `reset`. See the [macOS design](adr/0006-macos-platform-adapter.md) for the native services and privacy rules.
 - **Disk hygiene:** Debug + release Rust builds plus seeded targets can exceed 15–20 GB. Run `cargo clean` (or clean `target/`) when wrapping up heavy workstreams.
-- **Git workflow:** One issue, one short-lived branch, one small PR to `main` that says `Closes #N`. Never push directly to `main`, never force-push. CI (`fmt`, `clippy`, `test` on Ubuntu and macOS, `signature`, `cargo-deny`, `hygiene`) must be green before merging. CI runs on pull requests and on pushes to `main`. When a change touches only `docs/`, top-level `*.md` files or the GitHub issue and PR templates, [`scripts/ci-changes.sh`](../scripts/ci-changes.sh) tells CI to skip `checks`, `macos`, and `release-bundle`. The `hygiene` job always runs. Skipped jobs count as passed. If the `changes` job fails, every applicable build job runs. Agent-written PRs open as drafts and are marked ready, with auto-merge, only after a review from a different model family approves the latest commit (see `AGENTS.md`).
 - **Public repository:** Run `scripts/check-public-hygiene.sh origin/main` before you push. It runs gitleaks on the commits after the base, on the staged changes, and on tracked files plus untracked files that git does not ignore. It skips ignored build output such as `target/`, so it also passes after a build. It also rejects home paths and AI attribution trailers.
 
 ## 7. Subsystem Reading Map
@@ -645,14 +447,15 @@ Before releasing, a person runs the manual steps on a live Omarchy desktop. Agen
 | If you are touching… | Read first |
 | --- | --- |
 | Core flows, state machine, guards | [`docs/architecture.md`](architecture.md), [`GLOSSARY.md`](../GLOSSARY.md), [ADR 0001](adr/0001-rust-daemon-with-rune-shell.md) |
-| Correction engines, spelling, LLM diff-guard | [ADR 0011](adr/0011-local-ai-default.md), [ADR 0012](adr/0012-remove-proofbird.md), [ADR 0005](adr/0005-optional-diff-guarded-llm-corrections.md), [`docs/correction-assets.md`](correction-assets.md), [`docs/correction-benchmark.md`](correction-benchmark.md) |
+| Correction engines, spelling, LLM diff-guard | [Selection guards](review.md#selection-and-protected-text), [ADR 0011](adr/0011-local-ai-default.md), [ADR 0012](adr/0012-remove-proofbird.md), [ADR 0005](adr/0005-optional-diff-guarded-llm-corrections.md), [`docs/correction-assets.md`](correction-assets.md), [`docs/correction-benchmark.md`](correction-benchmark.md) |
 | Review flow & dependent Corrections | [`docs/review.md`](review.md), [`docs/review-dependencies.md`](review-dependencies.md) |
-| Rewrite & Providers (local `llama-server`, OpenAI, Anthropic, OpenCode) | [`docs/rewrite.md`](rewrite.md) |
+| Rewrite and providers | [Provider guide](rewrite.md), [evaluation](rewrite-evaluation.md) |
 | Linux Text access, AT-SPI writes, Chromium/Electron | [`docs/linux-writes.md`](linux-writes.md), [`docs/chromium-electron.md`](chromium-electron.md) |
 | macOS platform adapter, native design, guarded AX writes | [ADR 0006](adr/0006-macos-platform-adapter.md), [`docs/macos-writes.md`](macos-writes.md), [`docs/architecture.md`](architecture.md) |
 | Dynamic app discovery, first-use Text access, launcher drift | [`docs/chromium-electron.md`](chromium-electron.md), [ADR 0004](adr/0004-seamless-reversible-platform-setup.md), `crates/gram-linux/src/desktop.rs` and `setup.rs` |
 | fcitx5 C++ add-on & key catching | [`docs/addon-dbus.md`](addon-dbus.md) |
-| Settings, `config.toml`, hotkeys | [`docs/config.md`](config.md), [ADR 0004](adr/0004-seamless-reversible-platform-setup.md) |
-| Tray icon and menu bar | [`docs/architecture.md`](architecture.md), [`docs/config.md`](config.md#tray-icon), `crates/gram/src/host/tray.rs`, `tray/sni.rs`, `tray/macos.rs`, and `crates/gram-macos/src/status_item.rs` |
+| Settings, `config.toml`, hotkeys | [`docs/config.md`](config.md), [defaults and timers](defaults-inventory.md), [ADR 0004](adr/0004-seamless-reversible-platform-setup.md) |
+| Rune, tray icon and menu bar | [Shell](shell.md), [`docs/config.md`](config.md#tray-icon), `crates/gram/src/host/tray.rs`, `tray/sni.rs`, `tray/macos.rs`, and `crates/gram-macos/src/status_item.rs` |
 | Shortcuts (`[hotkeys]`, chord rules, Hyprland binds) | [`docs/config.md`](config.md#shortcuts-hotkeys), `crates/gram-core/src/hotkey.rs`, `crates/gram-linux/src/hotkeys.rs`, `crates/gram-linux/src/setup/shortcuts.rs` |
 | Packaging, signing, self-updates | [`docs/updates.md`](updates.md), [ADR 0003](adr/0003-apache-2-licence.md) |
+| Release acceptance | [Linux checklist](acceptance-checklist.md), [Mac checklist](macos-acceptance.md) |

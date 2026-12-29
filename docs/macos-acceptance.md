@@ -1,0 +1,127 @@
+# macOS acceptance checklist
+
+These checks need a person at an Apple Silicon Mac. Use a disposable account and throwaway documents. Reset removes local data. Follow the [desktop safety rules](onboarding.md#5-live--headless-desktop-checks).
+
+Start with the [signed development bundle](onboarding.md#macos-dev-bundle-and-signing). Run the [offline tests](#offline-fix-and-rewrite-on-macos) and [shortcut checks](#live-macos-shortcut-and-undo-checks) before the final reset.
+
+## Native services and displays
+
+1. **Audible sound playback:** Run `cargo test -p gram --test sounds -- --ignored plays_through_coreaudio` on a Mac with speakers/headphones and confirm Start, Done, and Error chimes play cleanly in order.
+2. **Bundled `SMAppService` login item register/unregister:** Build `target/macos-dev/gram.app` with `scripts/mac-dev.sh`, check `sfltool dumpbtm`, verify `gram` can register/unregister via `SMAppService.mainApp` inside the signed `.app` bundle, confirm **System Settings → General → Login Items** reflects the toggle without launching `gram` immediately, and remove the test item afterwards.
+3. **Locked Keychain / GUI unlock prompt:** With the login keychain locked in **Keychain Access**, verify `read_secret` / `store_secret` prompts or returns `KeyringLocked` without falling back to `~/.config/gram/secrets`, and verify the item created under service `io.github.v3rse.gram` stays readable across rebuilds signed with the `gram Dev` certificate.
+4. **Live AppKit Accessibility read and guarded replace:** With Accessibility permission granted, run `cargo test -p gram-macos --test macos_ax -- --nocapture` and confirm both fixture tests run without `SKIP:` notices (plain `NSTextField`, multiline `NSTextView` with CRLF/emoji, stale-snapshot refusal, Undo, read-only field, and `NSSecureTextField` blocking).
+5. **Geometry on two displays with different scales:** Connect a 1x external display beside a Retina display, with their tops at different heights, and run `cargo test -p gram-macos --test macos_geometry -- --nocapture`. The test opens the fixture on every display in turn and ends with a `Text` watch event after a replace. Confirm one `macOS geometry check` line per display, each `work_area` below that display's menu bar and above its Dock (in points, top-down from the primary display), and the test passing. Repeat with the menu bar moved to the external display (**System Settings → Displays → Arrange**). Once `gram daemon` runs on macOS, confirm the capsule and cards sit at the field's edge on both displays.
+6. **Menu bar item ([#43](https://github.com/v3rse/gram/issues/43)).** Use a disposable macOS account. Open the signed `target/macos-dev/gram.app` in Finder.
+   - Switch between Light and Dark in **System Settings → Appearance**. Make sure that the icon stays visible and sharp on Retina and 1× displays.
+   - Click the icon. Make sure that the menu lists **Open Settings**, **Quiet hints**, **Mute sounds** or **Unmute sounds**, and **Quit gram**.
+   - Click **Mute sounds**. Make sure that the orb becomes hollow when Setup checks pass and `~/.config/gram/config.toml` shows `sounds = false`. Click **Unmute sounds** to restore the filled orb.
+   - Click **Quiet hints**. Make sure that the checkmark and `[always_on] enabled` change. With a remote Provider selected for Corrections, make sure that the menu item names the Provider.
+   - Click **Open Settings**. Make sure that Settings opens or comes to the front. When setup needs attention, close Settings and click **Open Settings (setup needed)**. Make sure that Settings opens on **Help & Troubleshooting**.
+   - Switch to TextEdit. Use **Open Settings** again. Make sure that the same window comes forward and accepts keyboard input. Repeat with Settings minimized and with gram hidden.
+   - While Settings is open, find gram in the Dock and switch back with Cmd+Tab. In **Search settings**, make sure that Fix and Rewrite leave the text alone. Try the displayed Fix shortcut in [Practice](#macos-setup-and-reset-checks).
+   - Close Settings. Make sure that gram leaves the Dock and Cmd+Tab and the menu bar item stays available. Reopen Settings and close it again.
+   - Click **Quit gram**. Make sure that the icon, `~/Library/Application Support/gram/run/control.sock`, and any `llama-server` that gram started are gone.
+   - Reopen gram in Finder. Make sure that Settings opens and the menu bar shows one gram icon.
+
+## Private tester disk image on Apple Silicon
+
+Use a Mac with macOS 14 or later and internet access. You do not need a paid Apple membership. Keep the image private.
+
+1. Install the [build tools](onboarding.md#macos-apple-silicon) and [rustup](https://rustup.rs/).
+2. [Clone the repository](../README.md#build-from-source) and read the [signing and trust rules](onboarding.md#macos-dev-bundle-and-signing).
+3. From the repository root, run `scripts/mac-dev.sh --dmg`. Inspect the [files and notices](correction-assets.md#release-checks) in the app.
+
+The script signs the Local-only app and prints the path to the unsigned
+`target/macos-dev/gram-<version>-arm64.dmg`. This is a local development
+build. It has no Developer ID signature or notarization for distribution.
+
+1. Quit any running copy of gram. Open the disk image in Finder.
+2. Copy `gram.app` from the image to Applications. Eject the image.
+3. Open the copy in Applications. After Welcome, select **Download model**. Wait for **Ready**, then disconnect the Mac from the network.
+4. In Setup, [give that copy of gram access to TextEdit](#macos-setup-and-reset-checks). If macOS requests a restart, reopen gram.
+5. In a plain-text TextEdit document, type `We was waiting.` Press Ctrl+Period.
+6. Make sure that Fix produces `We were waiting.` Press Cmd+Z during the Undo cue to restore the original.
+
+Practice uses built-in spelling. The TextEdit grammar change tests Local AI. Rewrite shares the downloaded model.
+
+## macOS Setup and reset checks
+
+On a fresh macOS account, open the signed bundle in Finder before granting Accessibility. Stay offline. After Welcome, choose **Skip** on **Choose your model**. In **Practice**, add a word to the sample. Press the Fix shortcut shown while the field has focus. Make sure that the count and changes match the correction. Press Cmd+Z and check that your added word remains.
+
+Continue to **Set up gram**. Use **Back** to make sure that Practice keeps its text and focus. Continue again. Make sure that System Settings opens only when you activate **Open Accessibility Settings**.
+
+Leave access off in System Settings and return to gram. Make sure that the card still shows **Access off** and gives you a way to try again. Use **Skip** to reach Help & Troubleshooting. In **Try a Fix**, use **Fix** and **Undo**. Try Return on a correct sentence and check for **Nothing to fix**. Repeat without a downloaded model or a registered shortcut. The sample must still work. Quit and reopen the app. Make sure that it opens Help & Troubleshooting and that **Run setup** reopens Welcome.
+
+In Set up gram and Help & Troubleshooting, make sure that the instructions match. Follow the [steps for your macOS version](../README.md#first-fix-on-macos) to grant access to TextEdit.
+
+Return to gram and check for **Ready**. If access stays off, quit and reopen gram from Finder. Check the status again in **Help & Troubleshooting**.
+
+Continue to the assistance choice. Make sure that choosing **Quiet hints** shows **2 to fix** beside the sample sentence. Use **Back** and **Continue** to make sure that the choice stays selected. Use **Skip** and make sure that **Writing** still shows the saved setting.
+
+Run setup again and choose **Continue** on **How much help**. Compare the final Fix shortcut and its registration status with **General → Shortcuts**. Repeat with a valid custom chord saved before launch. Use that shortcut in both Practice and Help. Press it again and immediately switch to a TextEdit document with a spelling mistake. Check that the document stays unchanged. Repeat while closing Settings. Press the shortcut in TextEdit and check that only the document changes.
+
+On the last sheet, confirm the saved assistance choice. Make sure that the Local AI offer does not appear again. Choose **Done** while offline. In Help, choose **Download model** and check the retry action. Reconnect, retry and cancel. Start the download in **Models**. Check progress in Help and Models. After installation, check for **Installed** in Help and **Ready** in Models.
+
+Repeat the first launch with a clean account and a running background daemon. Opening ordinary Settings leaves Welcome pending until the first Setup request.
+
+## Offline Fix and Rewrite on macOS
+
+Run the [mounted image and local provider tests](onboarding.md#offline-fix-and-rewrite-on-macos) first.
+
+For the live Fix and Rewrite checks, use a disposable account and a plain-text
+TextEdit document.
+
+1. Run `scripts/mac-dev.sh --release`.
+2. [Give the signed app access to TextEdit](#macos-setup-and-reset-checks). Grant Input Monitoring if macOS asks.
+3. Run `open -n target/macos-dev/gram.app --args daemon`.
+4. In Settings → Models, select the local Provider and download the model.
+5. Disconnect Wi-Fi and Ethernet. Quit gram and restart the same signed bundle.
+6. Type `We was waiting.` in TextEdit. Press Ctrl+Period and check for `We were waiting.`.
+7. Type `We are currently in the process of testing the new editor.` and select it.
+8. Press Ctrl+Comma. If the preview has multiple pages, click **Next page** until you reach the last page.
+9. Click **Accept**. Make sure that TextEdit keeps focus and only the selection changes, with no added newline.
+10. Open the preview again and click **Dismiss**. Make sure that the field stays unchanged.
+11. Run the [Correction benchmark](correction-benchmark.md#apple-silicon-macos) on AC power and record the results.
+
+For the [physical Mac acceptance check](https://github.com/v3rse/gram/issues/43),
+use a fresh test profile with the local Provider and no model. Trigger Rewrite
+and click **Cancel** on the offer. Make sure that no download starts. Trigger
+Rewrite again and click **Download**. Make sure that progress appears and
+**Cancel** stops the transfer. With a completed preview open, change the
+selection and click **Accept**. Make sure that gram leaves the text unchanged.
+
+## Live macOS shortcut and undo checks
+
+Use a disposable user account and throwaway editor documents.
+
+1. Build the signed bundle with `scripts/mac-dev.sh`. Start it with `open -n target/macos-dev/gram.app --args daemon`.
+2. Before granting privacy permissions, run `target/macos-dev/gram.app/Contents/MacOS/gram settings`. Make sure that the three default chords show as active. If Cmd+Shift+3 is enabled for screenshots, set `fix = "Cmd+Shift+3"` under `[hotkeys]` in `~/.config/gram/config.toml`. Restart gram and make sure that the Fix row stays inactive while Review and Rewrite stay active. Remove the test override and restart again.
+3. [Give that copy of gram access to the test editors](#macos-setup-and-reset-checks). Enable Input Monitoring for the same bundle if macOS requires it. Quit and restart gram after changing either permission.
+4. With the local model available, focus a throwaway editor document. Press Ctrl+Period, Ctrl+Shift+Period and Ctrl+Comma. Run each action separately. Make sure that Fix, Review and Rewrite keep focus in the editor. Check that Cmd+Period still cancels an editor dialog. Save a custom Fix shortcut with Option and restart gram. Compare the shortcut in onboarding, Help and General. Try the old and new shortcuts.
+   - With General open, switch from US to plain Dvorak without restarting gram. Look for `Ctrl+V`, `Ctrl+Shift+V` and `Ctrl+W` with the defaults. Compare Fix in General, Help and onboarding.
+   - With key hints visible, click each Rewrite tone and press Tab. Make sure that the editor keeps focus and the selection stays unchanged. Use Shift+Return to turn a page, Return to accept and Esc to dismiss a new preview.
+   - In a disposable, offline editor with no send destination, press Tab three times quickly during Rewrite. Press Return while the response streams. Make sure that the editor receives no Return and the draft stays unchanged. After the final preview shows the Return hint, press Return once. Make sure that only the preview replaces the draft.
+   - In Review, try Return, Shift+Return and Esc. Move to another field and make sure that it receives the keys.
+   - If macOS denies key capture, try the Rewrite tabs and buttons again. With a Review card open, switch between US and plain Dvorak. Check that the three button hints change with the layout without moving to another step. Check the next step too.
+   - On US, set `fix = "Cmd+."` under `[hotkeys]` and restart gram. This reserved shortcut makes the file invalid. Run `gram trigger review` with the test document focused. Check that Accept, Skip and Close work by click. With key capture off, make sure that they show no shortcut hints. Remove the invalid entry, restart gram and check the hints again.
+   - On US, record `Cmd+E` for Fix and restart gram. Switch to plain Dvorak. Make sure that Fix becomes inactive and Review and Rewrite still work. Press `Cmd+.` in a dialog. It must cancel the dialog without starting Fix.
+   - Switch to Dvorak-QWERTY Command, then back to US. Make sure that `Cmd+E` starts Fix once on each layout. Repeat the switches and check that the saved shortcuts stay unchanged.
+5. Apply a Correction, then press Cmd+Z while the Undo cue is visible. Make sure that gram restores the original text once. Repeat on a non-US layout, such as German QWERTZ. Cmd+Shift+Z, Cmd+Y, Esc and ordinary typing must still reach the editor while the cue is visible.
+6. Open a second document in the same editor and give it an edit to undo. Apply a Correction in the first document, switch to the second, and press Cmd+Z. The second document's own Undo must run. Repeat with a second app, then repeat without moving focus and wait for the cue to disappear before pressing Cmd+Z.
+7. Apply a Correction and quit gram with the cue still visible. Make sure that Cmd+Z reaches the editor. Repeat after disabling Input Monitoring, if it was required. If the tap is denied, the Correction can still apply and the capsule omits the Undo cue.
+
+## Login and reset
+
+On a Mac with a disposable user account, install a signed bundle built with `scripts/mac-dev.sh`. Open the app in Finder. Download a model and grant Accessibility in Settings → Help & Troubleshooting. Then make the first Fix in TextEdit using only the app and its shortcut. Confirm permission status changes there. If macOS asks for a restart, reopen gram from Finder. Fix uses Accessibility and registered shortcuts. Setup does not request Input Monitoring.
+
+In the same disposable account, enable **Launch at login** in Settings → General. Log out and back in. Check that gram starts and that Settings opens on **Help & Troubleshooting**. Stage downloaded assets. The tester has no API key controls. Run the following from the installed bundle:
+
+```sh
+/Applications/gram.app/Contents/MacOS/gram doctor
+/Applications/gram.app/Contents/MacOS/gram report
+/Applications/gram.app/Contents/MacOS/gram reset
+```
+
+Decline the report. Confirm the reset prompt. Check that the daemon stops and gram disappears from Login Items and the pane where you granted access. The tester leaves credentials in place. Check that the settings file, logs, caches, and data paths listed in [Architecture](architecture.md#macos) are gone. Look for app files named `io.github.v3rse.gram` in `~/Library/Preferences` and `~/Library/Saved Application State`. Run reset again to check that it succeeds twice. Reopen gram in Finder to test setup again. Check key storage separately in a development build.
+
+If you run reset from a script, pass `--yes` after reviewing what it removes. An unfinished reset prints the operations to retry. Reset uses the main app login item through Service Management, so gram does not place a LaunchAgent plist in your Library. Move the app to the Trash for a full uninstall.

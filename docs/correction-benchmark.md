@@ -1,7 +1,7 @@
 # Correction corpus and latency
 
 The [daemon benchmark](#reproducing-target-checks) measures Local AI. Use `full_correction_benchmark` for the seeded corpus, clean controls, Protected text and warm latency.
-The historical Fast results below refer to the [retired tagger](adr/0012-remove-proofbird.md).
+The historical `fast` engine used the [retired tagger](adr/0012-remove-proofbird.md). The current Fast model is Qwen3.5-0.8B.
 Run the spelling tests separately with `cargo test --locked -p gram-spelling`.
 
 ### Apple Silicon macOS
@@ -20,7 +20,7 @@ To test the pinned Fast model, follow [the benchmark setup](#reproducing-target-
 The test sends two passages through the local sentence pipeline. It requires `they're working where they are staying` in both results.
 It also checks that four correct sentences stay unchanged. These cases cover one reported error. They cannot establish general accuracy.
 
-## Local LLM Correction prompt (#109)
+## Local LLM Correction prompt
 
 The historical results below predate the homophone instructions. The old prompt asked
 for a strict copy editor with a long list of things to preserve. It held a
@@ -46,11 +46,11 @@ Protected literals):
 | Old strict prompt (research run 2026-12-09, CPU) | 24 | 20 | 0 | 0 | 0 | 16 |
 | Plain prompt (research run 2026-12-09, CPU) | 31 | 31 | 1 | 0 | 0 | 35 |
 | Plain prompt (research run 2026-12-09, iGPU) | 32 | 32 | 1 | 0 | 0 | 36 |
-| Plain prompt (rerun for #109, CPU) | 31 | 31 | 1 | 0 | 0 | not rerun |
+| Plain prompt (rerun, CPU) | 31 | 31 | 1 | 0 | 0 | not rerun |
 
 - The rerun used this repo's harness unchanged (`hex_correction_benchmark`
   with `GRAM_BENCH_ENGINE=local_llm`, CPU only, see
-  [Hex on-device models](hex-correction-spike.md)). It scored 2
+  [retired experiments](#retired-experiments)). It scored 2
   wrong seeded edits and 1 wrong probe change, and rejected no requests.
   Clean text and Protected text stayed at 0 changes.
 - The rerun did not record timing. The host was busy with other jobs (load
@@ -68,7 +68,7 @@ Protected literals):
 - The `provider` engine sends the same prompt to a hosted model. Only
   `local_llm` was measured.
 
-## Spelling clues for the local model (#318)
+## Spelling clues for the local model
 
 The [local sentence check](rewrite.md#the-local-llm-checks-one-sentence-at-a-time)
 can give Qwen spelling clues in its one request. A broader experiment that
@@ -101,11 +101,15 @@ speedup estimate. In this historical run, cold Harper initialization took the fi
 With the old daemon startup path, that check took 727 ms in a separate run.
 Peak memory in the benchmark process rose from 27 to 35 MiB. The model server stayed at about 232 MiB.
 
-## Model spikes
+## Retired experiments
 
-- [Hex on-device models (#104)](hex-correction-spike.md) tests a typing-model guard on Fast and documents why the cleanup tagger does not fit Correction.
-- [Context re-ranking (#106)](context-correction-spike.md) let a word-pair model or the Hex typing model choose among candidate words by the words around them. The gain on `dev` did not hold on `sealed`, so neither was built.
-- [Holding back model edits (#197)](held-back-edits.md) tested four rules that stop the local model's unwanted edits. They cut the extra edits on `dev` from 120 to 42 and kept 150 of 151 wanted word edits. The target was 40, so nothing was built.
+The old Fast tagger and its Hex guard left the build in [ADR 0012](adr/0012-remove-proofbird.md). The links below preserve the original measurements, license research, file hashes and test methods.
+
+| Experiment | Result |
+| --- | --- |
+| [Hex typing guard and cleanup tagger](https://github.com/v3rse/gram/blob/ad3e9196ceb0b4e9c191c06ac33ee92f67e1ec60/docs/hex-correction-spike.md) | The guard prevented one wrong change at 2.3 to 2.4 times the warm p95 latency. The cleanup labels cannot replace misspelled words or fix grammar. |
+| [Ranking candidates by context](https://github.com/v3rse/gram/blob/ad3e9196ceb0b4e9c191c06ac33ee92f67e1ec60/docs/context-correction-spike.md) | On `sealed`, word pairs gained one exact fix in 155. Hex gained five but added one extra edit. The archive had no license grant for its weights. Do not tune on this split. [Reproduction code](https://github.com/v3rse/gram/pull/193) at `c526bfa`. |
+| [Holding back model edits](held-back-edits.md) | The rules missed the target and can leave a sentence half changed. |
 
 ## Local server speculation
 
@@ -141,7 +145,7 @@ machine on AC before quoting them.
 To repeat the check, start two servers with the launch arguments in `ProcessLauncher`, one with
 the three flags, send the same passages at temperature 0, and compare the replies.
 
-## Local LLM sentence by sentence (#111)
+## Local LLM sentence by sentence
 
 The local LLM used to check the whole passage in one request, so the first
 Correction waited for the last word.
@@ -169,7 +173,7 @@ Qwen3.5-0.8B warm:
   which a sentence needs its neighbour. Whole passage against sentence by
   sentence, through the same guards.
 
-**Measured on the #111 branch at `39e2c5e`.** The warm model met the
+**Measured at `39e2c5e`.** The warm model met the
 first-Correction target in five of six cases. Three sentences on CPU took
 1,000.86 ms at the median. On eight sentences the first Correction arrived
 sooner, but the whole run took more than twice as long on both backends.
@@ -209,7 +213,7 @@ To repeat the measurements, use the isolated local model setup below with
 Set `GRAM_BENCH_FILTER` to `1`, `3`, `8` or `neighbours` for one group.
 Use the same power profile for both paths and run other heavy jobs separately.
 
-## Spelling confidence (GRAM-51)
+## Spelling confidence
 
 The spelling engine no longer takes Harper's first suggestion. It ranks
 Harper's candidates by a keyboard-aware edit cost, word frequency and Harper's
@@ -226,10 +230,10 @@ family (`studing`), when the typo is the regular ending on an irregular verb
 (`crates/gram-spelling/data/THIRD-PARTY.md`).
 
 `crates/gram-spelling/tests/confidence.rs` needs no model. It checks the wrong
-suggestions GRAM-35 found, ties, dialect-specific words and the 104 common
+suggestions from the [Review study](review-dependencies.md), ties, dialect-specific words and the 104 common
 typos in `tests/fixtures/typos.txt` (none may be wrong).
 
-Round 2 added four typo sets outside the tuning fixture, in
+Four typo sets outside the tuning fixture live in
 `crates/gram-spelling/tests/fixtures/` (`heldout.txt`, `heldout-2.txt`,
 `heldout-3.txt`, `heldout-4.txt`). Only `heldout-4.txt` is held out: it was
 written and committed before the last rules and run only once they were final.
@@ -239,7 +243,11 @@ out of reach. The test asserts a wrong-word ceiling per set.
 
 ### Joined words
 
-The ignored `joined_word_benchmark` runs with the composed tests above. It reads
+When no single word is close enough, [built-in spelling](../crates/gram-spelling/src/lib.rs) looks for a missing space and a typo. It tries known phrases first. Otherwise one common word must be intact and the other must have a unique repair in both dialects. This can miss short or unfamiliar words and mistakes in both halves.
+
+At a sentence start, a capitalized split needs an accepted pair. The engine looks for a subject and verb on both sides of a comma. A determiner and possible noun can indicate a schedule. Skipping uncertain cases can miss introductions without punctuation or a clear subject. See the [current tests](../crates/gram-spelling/tests/confidence.rs).
+
+The [retired `joined_word_benchmark`](https://github.com/v3rse/gram/blob/7a83597104ea07e2627e8e031c54ffdd3043ad6e/crates/gram-spelling/tests/composed.rs) read
 `joined-dev.tsv` and `joined-evaluation.tsv` in the spelling test fixtures. Each row
 lists the source, phrase group, error size, input and expected output. The two
 files use different intended word pairs. The evaluation file was fixed before
@@ -255,7 +263,7 @@ development and is now a regression set.
   miss. Any other result is wrong. Controls must stay unchanged. For changed
   text, the test requires exact Undo and reports any further changes on repeat.
 
-## Everyday harder error and clean control set (#17)
+## Everyday harder error and clean control set
 
 `crates/gram-spelling/tests/fixtures/corrections/everyday.json` is a separate
 78-item evaluation set (46 error items covering 49 target edits, plus 32 clean
@@ -265,7 +273,7 @@ floor (`FIXED_FLOOR = 23`), 30-trap ceiling (`TRAPS_CEILING = 1`), and warm
 1 s paragraph budget. Because LLM engines keep collective agreement as written
 after [#177](https://github.com/v3rse/gram/pull/177), `email-3` (`the team decide`
 / `decides`) and `long-1` (`The garden committee meet` / `meets`) keep their
-38-error `reference` for `composed.rs` (`fast`) and list `accept` variants with
+38-error `reference` for the retired `composed.rs` test (`fast`) and list `accept` variants with
 both collective forms for LLM benchmark scoring (`Score::record_sample`).
 
 - **Error items (46):** `were_where` (`Were`/`Where`, 4), `their_there_theyre` (4),
@@ -288,8 +296,8 @@ schema/label invariants, no identical sentences with existing `corrections/*.jso
 and typo fixtures (a few controls intentionally mirror `traps.json` idioms),
 scorer behavior on exact/missed/partial/extra-edit/rejected outcomes, collective
 `accept` variants on `email-3`, and `SpellingCorrector` clean-control behavior
-on every `cargo test` run. LLM-authored sentences can favor LLMs, so #17 also has
-a [human-written evaluation set](#human-written-evaluation-set-17).
+on every `cargo test` run. LLM-authored sentences can favor LLMs, so the benchmark also includes
+a [human-written evaluation set](#human-written-evaluation-set).
 
 ### Reproducing target checks
 
@@ -378,7 +386,7 @@ Notes and honest gaps:
   (`openai`, `anthropic`, `google`, `openrouter`, `opencode`, `ollama`,
   `llama_cpp`) were not run in this evaluation.
 
-## Human-written evaluation set (#17)
+## Human-written evaluation set
 
 This set holds only text that people wrote and people corrected, taken from
 published datasets. It has two splits. Each split has 155 items with errors and
@@ -476,7 +484,7 @@ tests use invented sentences.
   reference does not have.
 - Case never counts in these numbers. Case-only edits have their own count.
 - Word edits and punctuation edits are counted separately.
-- A split or joined word is one edit, also beside another mistake. Until #106 it merged
+- A split or joined word is one edit, also beside another mistake. The old scorer merged it
   with its neighbour, so fixing only one of the two could count as wrong.
 
 ### Fast baseline
@@ -484,9 +492,9 @@ tests use invented sentences.
 Build `1235482` used the pinned Proofbird v2.0.0 int8 and Harper. The harness
 change does not touch the engine. Each edit cell shows matched / missed / extra.
 
-Both splits were scored again after the split and joined word fix for #106. No item changed
+Both splits were scored again after the split and joined word fix for context ranking. No item changed
 its result. Only the number of missed edits fell. The `sealed` rows come from the one run for
-#106, on the same engine.
+context ranking on the same engine.
 
 | Split | Source | Errors | Exact | Partial | Missed | Wrong | Word edits | Punctuation edits | Case-only edits |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |

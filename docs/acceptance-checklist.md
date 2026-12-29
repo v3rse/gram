@@ -1,6 +1,6 @@
 # Live acceptance checklist
 
-This is the release check on a live Omarchy desktop. It covers every open item of [issue #7](https://github.com/v3rse/gram/issues/7). One person can run it in one sitting, in the order below. Plan about three hours.
+A person runs this release checklist on a live Omarchy desktop. Allow about three hours. Agents run only the [private suite](onboarding.md#5-live--headless-desktop-checks). For macOS, use the [Mac checklist](macos-acceptance.md).
 
 How to use it:
 
@@ -117,12 +117,12 @@ cmake -S addon -B target/addon -G Ninja
 cmake --build target/addon
 scripts/build-release.sh --out target/release-bundle
 
-GRAM_BUNDLE=target/release-bundle/gram-0.1.0-x86_64-unknown-linux-gnu.tar.gz sh scripts/install.sh
+GRAM_BUNDLE="target/release-bundle/gram-$(target/release/gram version)-x86_64-unknown-linux-gnu.tar.gz" sh scripts/install.sh
 ```
 
-The installer reads the checksum from the `.sha256` file next to the bundle. It prints `Installed gram 0.1.0` and two paths. It enables and starts `gram.service`, and links `~/.local/bin/gram`.
+Here `<version>` means the version of the binary you built. The installer reads the checksum from the `.sha256` file next to the bundle. It prints `Installed gram <version>` and two paths. It enables and starts `gram.service`, and links `~/.local/bin/gram`.
 
-When a running gram switches builds, the installer restarts `gram.service` and any running `omarchy-fcitx5.service`. It prints `Restarted gram.service. gram 0.1.0 is running.` If the installer lists older build files that gram or fcitx5 still uses, close or restart the processes that use those files. Then run the installer again. After an install over a running gram, make sure that `gram settings` shows the new build and Input method has no "Needs setup" notice.
+When a running gram switches builds, the installer restarts `gram.service` and any running `omarchy-fcitx5.service`. It prints `Restarted gram.service. gram <version> is running.` If the installer lists older build files that gram or fcitx5 still uses, close or restart the processes that use those files. Then run the installer again. After an install over a running gram, make sure that `gram settings` shows the new build and Input method has no "Needs setup" notice.
 
 Then run Setup and answer `y` to each change:
 
@@ -131,7 +131,7 @@ gram setup
 ```
 
 - [ ] **0.2 Install and setup**
-  1. Run `gram version`. It prints `0.1.0`.
+  1. Run `gram version`. The output must match `target/release/gram version`.
   2. Run `gram doctor`. Every check line shows `✓`. The last line, `Install path: …`, has no mark. `Input method: ✓` means the fcitx5 add-on is loaded.
   3. Run `systemctl --user is-active gram.service`. It prints `active`.
 
@@ -147,15 +147,17 @@ GRAM_ACCEPTANCE_REWRITE_DIR=/path/to/fixture/gram/rewrite scripts/run-acceptance
 
 Logs go to `target/acceptance-logs/<check>.log`. The placement check uses two virtual displays at `1.25×` and `1.5×` (rotated), with a top bar. The surfaces check saves PNGs in `target/acceptance-logs/surfaces-*/`.
 
-- [ ] **0.3 Scripted suite.** Pass when every check prints `PASS`, `EXPECTED FAILURE` (a known issue, named in the log) or `NEEDS REVIEW`. For `NEEDS REVIEW`, compare `contact-sheet.png` in the surfaces folder with [`surfaces-rubric.md`](../scripts/qa/surfaces-rubric.md), and note the result. Record the pass, skip and fail counts. Include the issue number for known failures, such as the [Settings paint probe](https://github.com/v3rse/gram/issues/81). For a skip or failure, see the summary and the check's log.
+- [ ] **0.3 Scripted suite.** Count only `PASS` as a pass. Record `EXPECTED FAILURE` and `NEEDS REVIEW` separately. Neither fails the run. For `NEEDS REVIEW`, compare `contact-sheet.png` in the surfaces folder with [`surfaces-rubric.md`](../scripts/qa/surfaces-rubric.md), and note the result. Record the pass, skip and fail counts. Include the issue number for known failures, such as the [Settings paint probe](https://github.com/v3rse/gram/issues/81). For a skip or failure, see the summary and the check's log.
 
   **Result:** ______ **Notes:** ______
 
 ### 0.4 Turn on Always-on
 
+Before the live editor tests, download [Fast](rewrite.md#local-provider) in Settings → Models. The private suite uses its own copy. Leave Labs experiments off for these tests.
+
 Run `gram settings`. Under **Models**, confirm that the selected Local AI model is **Ready**. Open **Writing** and choose **Quiet hints**. Keep the pause at **Normal** (700 ms). This writes `enabled = true` under `[always_on]` in `~/.config/gram/config.toml`, and gram applies it at once.
 
-### 0.5 Tray icon (#4, #80, #100)
+### 0.5 Tray icon
 
 `check-settings.sh` tests the menu with no panel. This step checks the icon in your own bar. Note which bar you checked (Omarchy's Quickshell bar, Waybar, or another). If you can, check both Quickshell and Waybar.
 
@@ -173,8 +175,6 @@ Run `gram settings`. Under **Models**, confirm that the selected Local AI model 
 ---
 
 ## 1. GTK and Qt apps
-
-Covers the issue #7 app matrix and the GRAM-75 tall-editor item for GTK and Qt.
 
 Do the steps below in each app. Start each app after gram is running. Use a fresh empty document or field each time.
 
@@ -260,8 +260,6 @@ Start it with `omawrite`. Read, locate, replace and undo already passed here in 
 
 ## 2. Browsers with the local test page
 
-Covers the [#11](https://github.com/v3rse/gram/issues/11) retest (fixed by PR #70), the GRAM-75 orb contrast and Firefox tall-editor items, and the live part of the Chromium CPU item.
-
 The test page is [`scripts/fixtures/acceptance-fields.html`](../scripts/fixtures/acceptance-fields.html). It loads nothing from the network. Open it from the repository root:
 
 ```sh
@@ -272,7 +270,7 @@ Change the ending (`#white`, `#black`, `#three`, `#lines`, `#tall`, `#password`)
 
 **Prefilled fields.** Before a Fix in `#three` or `#lines`, click in the field, press `Ctrl+End`, type `x` and press `Backspace`. Chromium may not share the text of a field nobody has typed in yet, and gram then says `Text changed. Press again.`. The scripted check does the same key press (see PR #70).
 
-### 2.1 Partial undo, three paragraphs (#11)
+### 2.1 Partial undo, three paragraphs
 
 1. Open `#three`. Do the prefilled-field key press.
 2. Click at the end of the **first** paragraph.
@@ -286,21 +284,21 @@ Fail: any round where undo restores only some paragraphs, or the capsule says `U
 
   **Result:** ______ **Notes:** ______
 
-### 2.2 Long field, 300 paragraphs (#11)
+### 2.2 Long field, 300 paragraphs
 
 1. Open `#lines`. Do the prefilled-field key press. Leave the caret at the very end of the last paragraph.
-2. Press `Super+.`. This can take several seconds on a field this long ([#19](https://github.com/v3rse/gram/issues/19)). Pass: the capsule says `3 fixed · Only part of this field was checked · Ctrl+Z undo`. The field is longer than the 4000-byte read cap, so gram checks only the text near the caret (see [chromium-electron.md](chromium-electron.md#how-gram-works-here)). Paragraphs 299 and 300 read `I will receive it.` and `I can receive one and receive two.`.
+2. Press `Super+.`. This can take several seconds on a field this long ([#19](https://github.com/v3rse/gram/issues/19)). Pass: the capsule says `3 fixed · Only part of this field was checked · Ctrl+Z undo`. The field is longer than the 4000-byte read cap, so gram checks only the text near the caret (see [chromium-electron.md](chromium-electron.md#how-gram-works-on-linux)). Paragraphs 299 and 300 read `I will receive it.` and `I can receive one and receive two.`.
 3. Tap `Ctrl+Z` once at the cue. Do not hold it, and do not type while the undo runs: a key press stops it. Undo also takes several seconds here.
 4. Pass: both paragraphs read `recieve` again.
 5. Do three rounds (reload between rounds).
 
-Fail: text left partly restored, or a capsule other than the expected one. If it fails, also note how long the Fix took. The cause of the original report is still open in [#68](https://github.com/v3rse/gram/issues/68); link your issue there.
+Fail: text left partly restored, or a capsule other than the expected one. If it fails, also note how long the Fix took. Link the report to the [original case](https://github.com/v3rse/gram/issues/68).
 
 - [ ] **2.2** Three rounds, all restored.
 
   **Result:** ______ **Notes:** ______
 
-### 2.3 Orb and capsule on real white and black fields (GRAM-75)
+### 2.3 Orb and capsule on real white and black fields
 
 1. Open `#white`. Type **S1** and press `Super+.`.
 2. Watch the busy orb and the capsule. Pass: the luminous pixel orb with its soft halo has no hard dark disc on white, stays attached at the end of the result capsule, and the capsule edge is clearly visible.
@@ -322,7 +320,7 @@ The CPU numbers come from the scripted run in [section 5](#5-chromium-accessibil
 
   **Result:** ______ **Notes:** ______
 
-### 2.5 Tall editors anchor to the caret (GRAM-75)
+### 2.5 Tall editors anchor to the caret
 
 ```sh
 firefox --new-window "file://$PWD/scripts/fixtures/acceptance-fields.html#tall"
@@ -346,9 +344,7 @@ placement.
 
 ## 3. Electron apps: T3 Code and Signal
 
-Covers the GRAM-71 and GRAM-66 items.
-
-### 3.1 Signal and T3 Code: one setup pass, restart while signed in (GRAM-66)
+### 3.1 Signal and T3 Code: one setup pass, restart while signed in
 
 Sign in to both apps first.
 
@@ -366,7 +362,7 @@ If a Fix shows `Enable Text access for … in Settings → Help & Troubleshootin
 
   **Result:** ______ **Notes:** ______
 
-### 3.2 Fix and undo in T3 Code's Lexical composer (GRAM-71)
+### 3.2 Fix and undo in T3 Code's Lexical composer
 
 Open an empty or scratch thread in the T3 Code app. Use its composer and leave the message unsent. Record `check-lexical` as a separate fixture result.
 
@@ -381,7 +377,7 @@ Open an empty or scratch thread in the T3 Code app. Use its composer and leave t
 
 ---
 
-## 4. Status orb fixtures and reduced motion (GRAM-75)
+## 4. Status orb fixtures and reduced motion
 
 Run this from the repository root. It shows the status states on a pure white, then a pure black backdrop: idle, busy, streaming, ready and error.
 
@@ -551,7 +547,7 @@ If no keyring is available at all, Settings asks before it saves to a file (`No 
 
 This section changes your shortcuts, then removes gram and installs it again.
 
-### 9.1 Rebind Fix, Review and Rewrite, and Apply to Hyprland (GRAM-78)
+### 9.1 Rebind Fix, Review and Rewrite, and Apply to Hyprland
 
 1. Run `gram settings`. Open **General**.
 2. On the Fix row, press **Change**, then press `Super+Alt+F9`. Do the same for Review with `Super+Alt+F10` and Rewrite with `Super+Alt+F11`. If one of these is already bound on your system, pick another free chord and note it.
@@ -590,7 +586,7 @@ Use ordinary reset for this round trip. `gram reset --purge` also offers to remo
 4. Install again, from the repository root:
 
    ```sh
-   GRAM_BUNDLE=target/release-bundle/gram-0.1.0-x86_64-unknown-linux-gnu.tar.gz sh scripts/install.sh
+   GRAM_BUNDLE="target/release-bundle/gram-$(target/release/gram version)-x86_64-unknown-linux-gnu.tar.gz" sh scripts/install.sh
    ```
 
 5. Pass, after the install:

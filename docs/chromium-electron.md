@@ -12,11 +12,9 @@ If focus moves, the new editor needs its own press. One Undo reverts only the ne
 * **Read.** gram reads the field through AT-SPI, as in every app. Chromium shows a web page to AT-SPI only when accessibility is on (see below). When Chromium exposes a rich editor as supported editable paragraph child blocks (`<p>` or `<div>`), gram joins their text into one read and projects your caret or selection onto the joined text. A selection that crosses blocks is read as one bounded passage with its exact projected range. Every direct child of the editor must be such a block. If one is not (for example, a bulleted list, `<ul>`), gram does not join any of them. It reads the active child (the one with your caret or selection) when it can identify one. Otherwise it may stay on the outer editor, for example when your selection spans several children. The outer editor's own text holds only placeholders for its children.
 * **Read cap.** gram reads up to **4000 bytes** around your selection or caret. It trims at spaces where it can without dropping the selection. The capsule says **"Only part of this field was checked"** after a Fix. gram changes only text inside that part.
   If a correction makes that part longer, pressing Fix again compares exactly the part gram wrote, even when it now exceeds 4000 bytes. Moving the caret outside that part or making a new selection starts a fresh check on the next press. If gram cannot locate the caret or confirm a selection, the repeat leaves the existing Undo alone.
-* **Write.** gram uses AT-SPI to select each Correction's range in the paragraph block that owns it. The [fcitx5 add-on](addon-dbus.md) sends each change separately, so formatting between Corrections stays in place. Rust checks the focused field and the whole bounded snapshot before each write. The add-on checks the projected block context around the edit. A deletion uses one request to delete the characters before the caret. A Correction whose range crosses a block boundary is refused in this grouped path. In a cross-block selection, Corrections that each sit inside one block still apply.
-* **Embedded objects.** Inline child elements show to AT-SPI as `U+FFFC` placeholder characters. gram treats every `U+FFFC` as hard **Protected text**, so no Correction can edit or delete an embedded object.
-* **Guard.** gram checks the text and selection again before each write. The add-on refuses to write during composition. A new key press or a change of input context interrupts the batch. Earlier Corrections stay applied, and gram stops sending changes.
+* **Write.** The toolkit name selects the route. Chromium and Electron use [guarded fcitx5 commits](addon-dbus.md#writes). Each Correction must fit its [own block](linux-writes.md#chromium-paragraphs). Separate commits keep formatting between Corrections. Deletions remove characters before the caret. Composition, a new key or a changed input context can stop the batch. Earlier changes stay.
+* **Embedded objects.** AT-SPI represents inline objects as `U+FFFC`. Corrections can never change or delete them.
 * **Undo.** Press `Ctrl+Z` while the Undo cue appears to undo the whole batch through gram, as long as the field still holds the expected text. The window lasts four seconds by default, or seven with [Click to revert](review.md#click-to-revert) on a fully read field. Afterward the app handles a new `Ctrl+Z` press. In rich editors, the app can give separate Corrections separate undo steps. [Chromium accessibility selection code](https://chromium.googlesource.com/chromium/src/+/9f771c84231a80894401b400f1a0d9ce34db6019/third_party/blink/renderer/modules/accessibility/ax_selection.cc#407)
-* **Which route.** gram-linux asks the app for its toolkit name. Chromium and Electron write through the add-on. Other apps use toolkit editing when available. The core asks for one guarded batch in either case.
 
 ### Read-only spelling
 
@@ -47,6 +45,15 @@ The exclusion covers launchers only. The session variables and `electron-flags.c
 Setup writes a user launcher override with `ACCESSIBILITY_ENABLED=1` and `--force-renderer-accessibility`. It keeps the original in a backup or source copy, keeps an exact copy of what it wrote in `<app>.desktop.gram-written`, and refreshes the desktop database after a batch, so MIME and `x-scheme-handler` aliases update. The change takes effect at the next launch.
 
 On the first trigger in a recognized app that has no AT-SPI tree, gram shows **Enable Text access for … in Settings → Help & Troubleshooting**. If the launcher already has the flags, it shows **Restart … so gram can reach it** instead. Click the button next to the named app to approve its launcher changes (during the first-run guided wizard, **Text access for apps** sits below the current step collapsed under **Show apps** so the wizard stays visible). Open **Technical details** to inspect the paths and flags before you click. Quit the app completely, including its tray process, and open it once from the launcher. If a launcher that gram changed no longer has the settings (for example, after an app update), Settings shows **Restore Text access**. **Restarts** in **Settings → Help & Troubleshooting** lists open apps whose window class matches a discovered launcher and that gram cannot read yet.
+
+### Discovery and write rules
+
+The shared implementation lives in `crates/gram-linux/src/desktop.rs` and `setup.rs`.
+
+- The default search starts in `~/.local/share/applications`, then uses `/usr/local/share:/usr/share`. In tests `GRAM_APPLICATION_DIRS` replaces the system search. Even a hidden user entry masks the system entry. Skip `omarchy-launch-webapp`, Flatpak, Snap, `sh` and `bash` wrappers.
+- Check for `resources/app.asar`, `app.asar` or `resources/app/package.json` with `chrome_crashpad_handler`. The SquashFS listing can also identify Chromium runtime files. Known IDs and `X-Electron` work without `7z`. Tests use `OmarchySetup::with_appimage_inspector` and `crates/gram-linux/tests/fixtures/`.
+- Only a failed on-request trigger without an AT-SPI application root uses `text_access_app` to map the window class. This lookup reads no field.
+- Plan each change before consent and recheck under the lock. Apply only approved changes. Use atomic writes, preserve permissions and never write through symlinks. Process the longest chain first. Set `DBusActivatable=false` when needed. A missing `update-desktop-database` is harmless. Reset also covers apps since uninstalled. See [saved paths](architecture.md#linux).
 
 ### What reset does with a launcher
 
@@ -79,7 +86,9 @@ Same-user tampering with gram's own recovery files is outside the threat model: 
 Some Chromium and Electron windows report their active state only after an accessibility client registers for events.
 With **Only when asked**, gram waits for your request.
 For a recognized window, gram briefly registers for active state changes if your saved desktop accessibility setting is on.
-This registration collects no signals. It ends after the field lookup.
+Skip registration if a gram watch already runs. A transient [bus status](linux-writes.md#accessibility-bus) alone does not grant permission.
+The `object:state-changed:active` connection has no signal match. It closes after discovery or cancellation.
+The adapter rechecks the Hyprland window and requires AT-SPI `ACTIVE` before field lookup.
 If gram cannot read the setting or the setting is off, it skips this step.
 
 The accessibility bus serves all apps. Other apps can see the registration and start exposing their accessibility trees.
@@ -157,24 +166,7 @@ Press `Ctrl+Z` within four seconds to restore the draft. Leave the message unsen
 
 ## Caret checks before a write
 
-The Linux adapter saves the caret with the original snapshot, in Chromium's
-AT-SPI character offsets. It checks the caret and selection again before
-selecting the correction. This also detects a reversal of the same selection.
-The adapter rechecks the selection it asked for before sending the edit.
-The fcitx5 add-on checks the active input context and surrounding text at
-commit time. See [the Linux write limits](linux-writes.md#caret-and-selection-checks).
-
-Some editors show markup when the selection enters a word or hide a link
-when it leaves. On Linux, gram stops before moving the selection across
-adjacent pieces of text that the editor exposes as separate static text
-nodes with no children.
-This can also skip a safe edit across two styled spans. A correction within
-one piece can still work. Plain paragraphs and text separated by an embedded
-object keep their usual checks. See [Chromium paragraphs](linux-writes.md#chromium-paragraphs).
-
-On Linux, gram moves the caret with an empty selection. This keeps the
-editor focused when a corrected sentence precedes a focusable URL.
-It never asks the editor to take focus back.
+Before moving the selection, gram [checks its direction and caret](linux-writes.md#caret-and-selection-checks). A move across [adjacent text nodes](linux-writes.md#chromium-paragraphs) can expose markup or hide a link. This can rule out a safe edit across styled spans. A change within one span can still work. An empty selection keeps focus near a link. gram never asks the editor to take focus back.
 
 AT-SPI selection and Wayland input are separate. A change can arrive after
 the last accessibility read or before the input method sees new surrounding
@@ -225,19 +217,7 @@ switch apps or quit gram normally.
 When the app cannot measure a text range, gram tries the caret and then the
 editor's frame. If neither is available, gram uses the visible window.
 
-Gram uses guarded keyboard events for editable fields inside an `AXWebArea`
-in the same process. This works without an app list or an activation switch.
-Native text fields outside the web area use direct Accessibility writes,
-even in the same app. Chrome and VS Code can report
-success for an Accessibility selected-text write without changing the text.
-gram selects the keyboard path before the first edit. It requires a readable
-selection and confirms both the range and the selected text. In multiline
-fields, Rewrite can span paragraphs. Gram pastes the whole Rewrite and
-its Undo with one Cmd+V each. It also pastes long or multiline edits.
-Gram restores the saved clipboard if the owner stays the same. Short
-single-line Corrections use one Unicode key or Backspace. Gram never
-posts Return and refuses tabs and other control characters.
-See [macOS writes](macos-writes.md).
+Only editable fields inside a same-process `AXWebArea` use keyboard events. Native fields in the same app use Accessibility. See [macOS write methods](macos-writes.md#write-methods) for selection checks, single-paste Rewrite and Undo, and clipboard limits.
 
 The macOS CI job runs live AppKit fixtures for guarded edits, geometry, and
 password-field checks. Portable fixtures cover web editor activation and

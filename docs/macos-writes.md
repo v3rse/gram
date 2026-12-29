@@ -14,7 +14,21 @@ cannot replace the target. Gram rechecks the identified element, app and
 secure-input state before reading. Every write still verifies the focused
 element and expected text.
 
+## App identity, focus and location
+
+`focused_app`, `open_apps` and `field_identity` use `NSWorkspace` and `NSRunningApplication` to identify the frontmost app and regular running apps without Accessibility calls. `NSWorkspace::frontmostApplication` identifies the active app. Use the bundle ID or the executable name for an unbundled app. Return `AccessDenied` without stable identity.
+
+After the Blocklist check, verify the approved app and Secure Event Input before Accessibility calls. Confirm trust and query the process-scoped `AXFocusedUIElement`. Inspect only `AXRole`, `AXSubrole`, `AXEnabled` and whether the value or web selection is settable. Walk `AXParent` to `AXApplication`. Errors, cycles, secure ancestors and cross-process elements stop the read. Verify focus, editability and security before and after reading `AXValue` and `AXSelectedTextRange`. Convert UTF-16 to UTF-8 byte ranges through `offsets.rs`.
+
+`locate` applies the same guards. Measure the field with `AXPosition` and `AXSize`, the window with `AXWindow` or the window server, and the caret with `AXBoundsForRange`. Recheck focus afterward. `notice_anchor` uses only the window server. See [geometry and focus watch](adr/0006-macos-platform-adapter.md#geometry-and-focus-watch).
+
+`gram-ax-watch` creates, uses and releases each `AXObserver` on its own `CFRunLoop`. The last stream closing stops that thread. `WatchHub` rejects old observer generations and background text changes. It tracks `AXFocusedUIElementChanged`, `AXFocusedWindowChanged` and `AXValueChanged`. A verified `focus()` repairs the tracked element only if no intervening focus event arrived.
+
+`keytap.rs` limits `CGEventTap` to requested keys in the focused editor process. A worker verifies focus metadata. The tap uses cached focus, frontmost process, secure input and deadline. It never waits on Accessibility. After a write it can catch Cmd+Z once. See [the capture rules](adr/0014-macos-card-key-capture.md).
+
 ## Write methods
+
+Core passes the original flow through `replace_for_flow` for both Apply and Undo. Choose the method before trimming shared text. See [ADR 0015](adr/0015-macos-atomic-web-paste.md).
 
 | Strategy | When used | Accessibility calls |
 | --- | --- | --- |
@@ -237,19 +251,7 @@ Every write path runs the same fail-closed checks:
 
 ## What a write reports
 
-`MacPlatform::replace` obeys the same `ReplaceOutcome` contract as Linux
-([`docs/linux-writes.md`](linux-writes.md#what-a-write-reports)):
-
-| Result | Meaning |
-| --- | --- |
-| `Err(..)` | None of the edits is in the field: gram sent nothing, the OS denied Accessibility, or the app returned an explicit attribute-unsupported refusal and `AXValue` still holds the original text. |
-| `Ok(ReplaceOutcome { error: None, .. })` | gram confirmed every edit in `AXValue` and best-effort restored the adjusted caret or selection. |
-| `Ok(ReplaceOutcome { applied, error: Some(..), unconfirmed: false })` | gram confirmed the first `applied` edits in ascending order and stopped before sending edit `applied + 1`. The selection can reflect the last range gram set. |
-| `Ok(ReplaceOutcome { applied, error: Some(..), unconfirmed: true })` | Edit `applied + 1` was sent (or an IPC error/timeout left its delivery uncertain) and gram could not confirm the resulting text. |
-
-`gram-core` builds Undo from the confirmed prefix (`0..applied`) only, and turns Undo
-outcomes into the same notices as Linux ("Undo skipped. Text changed.", "Undo partly
-applied.", "Undo could not be verified.").
+`MacPlatform::replace` uses the [shared result and Undo contract](linux-writes.md#what-a-write-reports). A definite refusal includes denied access or an unsupported attribute with unchanged `AXValue`. After success, gram tries to restore the mapped caret or selection. After a partial write, the last selected range can remain. A timeout with uncertain delivery counts as unconfirmed.
 
 The [diagnostic log](config.md#diagnostic-log) records a fixed reason for
 a refused preflight or a partial or unconfirmed write. `selection_timeout` means the editor

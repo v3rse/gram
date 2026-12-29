@@ -14,7 +14,7 @@ Source: `addon/gram.cpp`. Client: `crates/gram-linux/src/addon.rs`.
 * **Refuses password and sensitive fields.** An input context flagged `PasswordOrSensitive` is never armed.
 * **Lets go by itself.** It releases the keys when the field loses focus, the daemon loses its bus name, or the deadline passes.
 
-The selection report carries no field text. Reading goes through AT-SPI. Replacing goes through AT-SPI in GTK (see GRAM-25 and GRAM-49) and through `BeginWrite`, `WriteRevision` and `GuardedCommit` in Chromium and Electron (see [chromium-electron.md](chromium-electron.md)).
+The selection report carries no field text. Reading goes through AT-SPI. Replacing goes through AT-SPI in GTK and through `BeginWrite`, `WriteRevision` and `GuardedCommit` in Chromium and Electron (see [chromium-electron.md](chromium-electron.md)).
 
 ## D-Bus
 
@@ -94,7 +94,7 @@ The add-on keeps `Ctrl+Z` repeats from a press it caught until Z is released, th
 
 If the `ArmIn` reply is pending when the window closes, gram hides the capsule. It gives the reply and any key the add-on kept up to 500 ms past the end of the window. If the reply never arrives, gram drops the pending Undo so Always-on can resume.
 
-For Review, gram arms `enter`, `shift-enter` and `escape` for 60 seconds and arms them again after every accept or skip. See `docs/review.md`. The change card lists as many Corrections as fit. If space runs out, the last available row shows `+N more`.
+For Review, gram arms `enter`, `shift-enter` and `escape` for 60 seconds and arms them again after every accept or skip. See [Review key capture](review.md#key-lease). The change card lists as many Corrections as fit. If space runs out, the last available row shows `+N more`.
 
 ## Versions
 
@@ -108,13 +108,9 @@ The add-on accepts calls only from the connection that owns `org.gram.Gram`. It 
 
 ## Install
 
-`gram setup` writes `~/.local/share/fcitx5/addon/gram.conf` with an absolute `Library=` path and restarts fcitx5. To install the descriptor by hand while developing:
-
-Needs `cmake`, `ninja`, a C++17 compiler and the fcitx5 headers (Arch package `fcitx5`).
+`gram setup` writes `~/.local/share/fcitx5/addon/gram.conf` with an absolute `Library=` path and restarts fcitx5. To install the descriptor by hand on a test account, [build the add-on](onboarding.md#build-the-fcitx5-c-add-on) with a C++17 compiler first. Agents must [use a private session](onboarding.md#5-live--headless-desktop-checks).
 
 ```sh
-cmake -S addon -B target/addon -G Ninja
-cmake --build target/addon
 mkdir -p ~/.local/share/fcitx5/addon
 cp target/addon/gram.conf ~/.local/share/fcitx5/addon/gram.conf
 ```
@@ -125,7 +121,7 @@ Do not install the add-on into `/usr/lib/fcitx5`.
 
 ## Reset
 
-`gram reset` removes the add-on descriptor, gram's fcitx5 override and the other setup changes, then restarts fcitx5. It also asks before unsetting `GNOME_ACCESSIBILITY`, `QT_LINUX_ACCESSIBILITY_ALWAYS_ON` and `ACCESSIBILITY_ENABLED` for new processes in this session. `dbus-update-activation-environment` has no matching unset, so a program started by D-Bus activation keeps those values until the next login. `--purge` also removes settings, keyring items, the fallback secrets file and downloaded models. `--yes` applies the shown changes without asking.
+`gram reset` removes the add-on descriptor, gram's fcitx5 override and the other setup changes, then restarts fcitx5. It also asks before unsetting `GNOME_ACCESSIBILITY`, `QT_LINUX_ACCESSIBILITY_ALWAYS_ON` and `ACCESSIBILITY_ENABLED` for new processes in this session. `dbus-update-activation-environment` has no matching unset, so a program started by D-Bus activation keeps those values until the next login. `--purge` also removes settings and downloaded models. Only a development build also removes keyring items and the fallback secrets file. `--yes` applies the shown changes without asking.
 
 ## Testing
 

@@ -1,12 +1,26 @@
-# Review
+# Fix and Review
 
-Review shows one Correction at a time. The user accepts or skips each one, and focus never leaves the field.
+Use [Fix](config.md#shortcuts-hotkeys) or `gram trigger fix` to apply Corrections as they arrive. Keep the original field focused. When the Undo cue appears, press Ctrl+Z on Linux or Cmd+Z on macOS to restore the batch. The default four seconds start when the write finishes. On Linux the cue requires a compatible [fcitx5 add-on](addon-dbus.md).
+
+During a check, a captured Esc stops the next change. You can still undo earlier changes. Pressing Fix again on the same text shares the result without extending Undo. If you type or change the selection, press again for a new check. See [repeat Fix](architecture.md#repeat-fix-and-undo).
+
+## Review
+
+Review shows one step at a time. Accept or skip each step without leaving the field.
 
 Start Review with the [Review shortcut](config.md#shortcuts-hotkeys) or run `gram trigger review`. Review checks the selection or the whole field with the selected Correction engine, even when [Instant spelling-only Fix](config.md#labs) is on. Review changes nothing until the user accepts a step.
+
+## Selection and Protected text
 
 When a selection cuts through a word or Protected text, Fix and Review skip edits to the fragment. For example, selecting the end of a link and the words after it still lets you fix a typo in those words. Select the whole word to check its spelling.
 
 Fix and Review preserve recognized paths, shell assignments such as `PATH=/opt/teh/bin`, and shell command lines that start with a `$` prompt. Put a bare command such as `cargo check` in backticks to mark it as code in prose.
+
+Core finds cut words and hard-protected spans in the available snapshot with the current Dictionary. If they cover the selection, it sends nothing. Otherwise the engine receives only the selection. Core checks selection-relative UTF-8 byte ranges and drops whole linked steps that touch a fragment.
+
+Match handles and identifiers separately from domains so overlapping spans stay protected. This covers dotted handles, leading `::`, `parse::<usize>()` and `item->render()`. Pair each `${` with its closing brace on the same line, even in nested variables. At selection edges, keep attached digits and slash-linked words together. The same abbreviation rule protects names after titles in selections and whole fields. Never change embedded objects (`U+FFFC`).
+
+Built-in spelling uses the snapshot to avoid adding a capital at a clipped start. It preserves lexical capitals and filters the original byte ranges.
 
 ## Peek before Fix
 
@@ -28,6 +42,8 @@ Linked edits, such as `a aple → an apple`, share one row. If gram can read onl
 
 ![Peek with the middle change unchecked](images/change-card-labs/checklist.png)
 
+Core normalizes the batch against the original snapshot. `SurfaceState::Peek` requires space for every row. Each toggle changes a flag and restarts the 250 ms wait after the new `SurfaceDrawn`. A fresh Fix verifies the snapshot, filters the original edits and calls `FixRun::write`. Both Labs cards group linked changes with `review_steps`.
+
 The Review shortcut still starts step-by-step Review. During a preview it discards the batch and starts a fresh Review of the current selection or field.
 Practice in Settings keeps its usual controls.
 
@@ -42,6 +58,8 @@ While the Undo cue is visible, press `Ctrl+Z` on Linux or `Cmd+Z` on macOS to un
 If the field loses focus or its text changes, gram refuses the click.
 If gram can read only part of the field, the card keeps its usual four-second Undo window without clickable rows.
 
+Core accepts only a drawn row on the current card. It compares the full written text, submits one guarded inverse and waits for confirmation. It then updates the expected text and shifts later inverse ranges by the byte difference.
+
 ![Fix result with one revert arrow per row](images/change-card-labs/revert.png)
 
 ## What the user sees
@@ -55,7 +73,7 @@ Choose **Download** or **Cancel**. Once the model is ready, press the Review sho
 
 In builds with all providers, if Review asks you to unlock the keyring,
 unlock it and press the Review shortcut again. See
-[Provider key handling](rewrite.md).
+[Provider key handling](rewrite.md#provider-keys).
 
 With Local AI, sentences are checked one at a time, so the first card shows while the rest of the text is still being checked. The total and the dots on the card grow as more steps are found, for example from "1/1" to "1/3". The card keeps its place and its keys. If the user answers faster than the model, the busy orb shows until the next step, with `Esc` caught where gram can catch keys. Where it cannot, a trigger key pressed during that wait does nothing. It is still one Review, with one result and one undo. Bring your own AI checks the whole text first, so the total appears with the first card.
 
@@ -95,7 +113,7 @@ Other presses of the trigger keys follow the usual rule: where keys are caught, 
 
 On Linux, the fcitx5 add-on catches the keys. On macOS, gram uses a temporary event tap for the focused editor process. Review requests only Esc while the busy orb shows. Once the card appears, Review requests Enter, Shift+Enter and Esc for 60 seconds. Each accept or skip starts a fresh 60 seconds for the next card. Capture ends when the field loses focus or the deadline passes.
 
-gram shows each card first. It catches `Enter` and `Shift+Enter` and accepts button clicks only after the shell reports that card drawn and presented (`Command::SurfaceDrawn`), so no key or click answers a card that is not on screen yet. A card that replaces another waits for its own report; until then `Enter`, `Shift+Enter`, and button clicks do nothing. (GRAM-36's Rewrite pages use the same idea; the two share `Command::SurfaceDrawn`.) The 60 s lease is the life of the card. A key, button click, or trigger that arrives at or after the deadline is handled as if the timer had fired first: the card is gone, so the key or click answers nothing. A press of the Fix shortcut that arrives then starts a fresh Fix: the old card is cleared without an Idle surface, so the waiting `gram trigger fix` is answered by the new Fix and not by the old card's dismissal. The Rewrite shortcut at that point likewise starts a fresh Rewrite.
+gram shows each card first. It catches `Enter` and `Shift+Enter` and accepts button clicks only after the shell reports that card drawn and presented (`Command::SurfaceDrawn`), so no key or click answers a card that is not on screen yet. A card that replaces another waits for its own report; until then `Enter`, `Shift+Enter`, and button clicks do nothing. Rewrite pages use the same signal. The 60 s lease is the life of the card. A key, button click, or trigger that arrives at or after the deadline is handled as if the timer had fired first: the card is gone, so the key or click answers nothing. A press of the Fix shortcut that arrives then starts a fresh Fix: the old card is cleared without an Idle surface, so the waiting `gram trigger fix` is answered by the new Fix and not by the old card's dismissal. The Rewrite shortcut at that point likewise starts a fresh Rewrite.
 
 If focus moves while a card is prepared, Review ends without a card. Where the trigger keys answer or close the card, a trigger rechecks that the field still has focus before it answers, because a queued trigger can reach the core before the focus event does.
 
@@ -114,18 +132,17 @@ After the last step, Linux can capture Ctrl+Z and Esc for four seconds. macOS ca
 
 ## Steps and dependent Corrections
 
-When an LLM splits or joins words, the change can shift a word into the next edit. Review shows these linked edits on one card. Accept or skip the whole change. If any part touches a Dictionary word or other Protected text, Fix and Review leave the group alone. You can still accept an independent typo fix beside it.
+`diff_llm_corrections` compares character and word boundaries even if the word count stays the same. When an LLM splits or joins words, the change can shift a word into the next edit. Review shows these linked edits on one card. Accept or skip the whole change. If any part touches a Dictionary word or other Protected text, Fix and Review leave the group alone. You can still accept an independent typo fix beside it.
 
-A step is one Correction, except that an article change (`a` ↔ `an`, in any case, not a change of case alone) and the Correction that rewrites the word right after it (only whitespace between, both sides a word) are one step, written as one replace. A comma deletion or a capital-only change next to an article stays its own step. See `docs/review-dependencies.md` for why, and for what the tests on real engine output found.
+A step is one Correction, except that an article change (`a` ↔ `an`, in any case, not a change of case alone) and the Correction that rewrites the word right after it (only whitespace between, both sides a word) are one step, written as one replace. A comma deletion or a capital-only change next to an article stays its own step. See the [grouping evidence](review-dependencies.md).
 
 ## Tests
 
 * Core seam: `crates/gram-core/tests/review.rs`. Steps that arrive one sentence at a time: `crates/gram-core/tests/correction_run.rs`.
-* Dependent Corrections on real examples (needs the pinned model, see `docs/correction-benchmark.md`): `cargo test --release -p gram-spelling --test review_dependencies -- --ignored --nocapture`.
 * Live: `scripts/check-review.sh target/debug/gram target/addon` (needs `labwc` as the private parent compositor).
 
 ## Live acceptance
 
 `scripts/check-review.sh` runs on `scripts/lib/private-session.sh` (a private headless `labwc` + nested Hyprland). It verifies key-caught Review in GTK3 and Chromium, fallback trigger-key Review in Qt5 (real key presses through the private compositor's binds, including closing by the Rewrite shortcut and the Qt5 app's own `Ctrl+Z`), and clicking the **Accept**, **Skip**, and **Close** buttons (plus double-click safety and click-through on non-button areas) in GTK3 and Chromium while focus, caret, and selection stay in the field. In the Chromium case the page copies the keys, clicks, selection, and whether the textarea has focus into the window title, so the check reads real evidence from the browser.
 
-Pending, to run on a person's live hardware: clicking the buttons on a real Linux desktop, clicking on a real Mac, the Firefox case (GRAM-48; no fixture here), the screen reader check, and a look at the card and capsule on a real screen ("1 fixed · 1 skipped" must fit its capsule).
+Pending, to run on a person's live hardware: clicking the buttons on a real Linux desktop, clicking on a real Mac, the Firefox case without a fixture, the screen reader check, and a look at the card and capsule on a real screen ("1 fixed · 1 skipped" must fit its capsule).

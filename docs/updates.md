@@ -4,7 +4,7 @@ gram looks for a newer build once a day. It never installs one on its own. Setti
 
 ## What a release contains
 
-The v0.2.0 tester uses the [Local-only build](onboarding.md#tester-builds).
+The tester uses the [Local-only build](onboarding.md#tester-builds).
 Both bundle scripts check `gram build-info` and scan the executable for external service URLs, client names and key variables.
 Only test fixtures use `--fixture` to skip this check. Fixture mode rejects signing.
 The Linux tarball contains `VERSION`, `TARGET`, `gram`, `lib/libgramaddon.so` and `share/`.
@@ -58,7 +58,7 @@ The [Linux workflow](../.github/workflows/release.yml) runs only on a `v*` tag p
 
 1. `check-tag` requires a numeric version and a commit on `origin/main`.
 2. `prepare-key-check` signs a test message in the protected environment.
-3. `build-linux` selects the existing draft. A Docker container builds the local-only application and compares `gram version` with the tag.
+3. `build-linux` selects the existing draft. On the hosted Ubuntu runner, a Docker container builds the local-only application and compares `gram version` with the tag.
    A separate container reads the archive, checks the version and target, and runs the packaged key test without network access.
    Neither container receives runner credentials. Only the draft API steps use the write token.
    After the test passes, the runner hashes the archive and attaches it directly to the draft.
@@ -80,7 +80,7 @@ If the binary holds no key, or another key, the job stops. The check asks the bi
 `scripts/sign-release.sh` writes `<bundle>.manifest` and `<bundle>.manifest.sig`, and writes the public key into the copy of `install.sh` it is given. It passes the key to openssl on standard input and turns shell tracing off. Sign a bundle locally the same way:
 
 ```sh
-GRAM_SIGNING_KEY="$(cat gram-release-key.pem)" scripts/sign-release.sh target/release-bundle/gram-0.1.0-x86_64-unknown-linux-gnu.tar.gz target/release-bundle/install.sh
+GRAM_SIGNING_KEY="$(cat gram-release-key.pem)" scripts/sign-release.sh "target/release-bundle/gram-$(target/release/gram version)-x86_64-unknown-linux-gnu.tar.gz" target/release-bundle/install.sh
 ```
 
 `scripts/check-release-signature.sh` signs a throwaway file with a throwaway key it deletes. It checks the signing script, not the release.
@@ -93,6 +93,8 @@ GRAM_SIGNING_KEY="$(cat gram-release-key.pem)" scripts/sign-release.sh target/re
 2. Set `GRAM_SIGNING_KEY` in the `release` environment to the existing PEM private key that matches `data/update-public-key`.
 
 ### Release procedure
+
+The same tag also starts [Retain a private macOS beta](#retain-a-private-macos-beta).
 
 Before tagging, save exactly one draft prerelease titled `Gram <version> beta for Linux and macOS` targeting `main`.
 For example, use `Gram 0.2.0 beta for Linux and macOS` for `v0.2.0`.
@@ -139,6 +141,50 @@ that the [release inputs and notices](correction-assets.md#release-checks) match
 ### Other Linux formats (deferred)
 
 AppImage and Nix packaging remain deferred. The host must load the fcitx5 C++ add-on.
+
+## Retain a private macOS beta
+
+Routine CI discards the test image. [Retain macOS beta](../.github/workflows/release-macos.yml)
+keeps the release DMG that passes the mounted checks and [offline Practice](onboarding.md#offline-fix-and-rewrite-on-macos).
+The app has an ad-hoc signature. The DMG is unsigned and unnotarized.
+Keep macOS protections enabled. A maintainer still needs to test the app on a Mac.
+
+Use the [same draft prerelease as Linux](#release-procedure).
+
+With write access, find the draft ID in the authenticated release list.
+
+```sh
+gh api --paginate repos/v3rse/gram/releases --jq '.[] | select(.draft and .prerelease) | [.id, .name, .target_commitish, .tag_name]'
+```
+
+In Actions, select **Retain macOS beta** and run it on `main`. Enter
+`version` without `v`, the full reviewed `source_sha` at the tip of `main`,
+and the numeric `draft_id`. If `main` advances during the build, review the
+new commit before trying again. A push of `vX.Y.Z` starts the Mac workflow
+independently of Linux. The tag must point to a commit on `main`, and exactly
+one draft must match. Neither trigger creates a tag or publishes the draft.
+
+Keep the draft unpublished throughout the upload. The workflow checks the draft
+before each file and compares GitHub's SHA-256 digest with the local digest.
+It uploads the DMG last. If any file already exists or an upload fails,
+inspect the draft for partial files before retrying. The workflow never
+replaces files. It does not store the image in Actions artifacts.
+
+After a successful run, use the authenticated GitHub Releases page to download
+the DMG, its `.sha256` file and its `.provenance.json` file from the draft
+to an empty directory. Replace `X.Y.Z` with the reviewed version.
+
+```sh
+image=gram-X.Y.Z-arm64.dmg
+cat "$image.provenance.json"
+shasum -a 256 -c "$image.sha256"
+hdiutil verify "$image"
+```
+
+Compare the repository, commit, run ID and attempt with the successful Actions run.
+Make sure that the checksum matches the digest in the provenance file.
+Run `python3 -B scripts/fixtures/test-release-macos.py` to test the upload
+checks offline.
 
 ## Install on click
 

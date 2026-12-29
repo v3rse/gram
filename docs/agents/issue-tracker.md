@@ -25,7 +25,7 @@ Break a large issue into sub-issues before coding, so each PR stays small.
 
 ## Pull requests
 
-One issue, one short-lived branch, one small PR to `main`. The PR body says `Closes #<n>`. Don't collect several issues on a long-lived integration branch.
+Follow the [branch and review rules](../../AGENTS.md#git-and-pull-requests) for each issue.
 
 **PRs as a request surface: no.** _(Set to `yes` if this repo treats external PRs as feature requests; `/triage` reads this flag.)_
 
