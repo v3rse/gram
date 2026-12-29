@@ -118,7 +118,7 @@ pub enum SurfaceState {
     /// a later check is clean or the user triggers gram.
     ToFix {
         count: usize,
-        /// The key that runs Fix, as the platform labels it.
+        /// The shortcut for the full check (Review when Fix only checks spelling).
         hotkey: String,
         shown_at: Instant,
         placement: Option<SurfacePlacement>,

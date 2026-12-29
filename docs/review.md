@@ -2,7 +2,7 @@
 
 Review shows one Correction at a time. The user accepts or skips each one, and focus never leaves the field.
 
-Start Review with the [Review shortcut](config.md#shortcuts-hotkeys) or run `gram trigger review`. The daemon runs the same Correction pipeline as Fix on the selection, or on the whole field. Review changes nothing until the user accepts a step.
+Start Review with the [Review shortcut](config.md#shortcuts-hotkeys) or run `gram trigger review`. Review checks the selection or the whole field with the selected Correction engine, even when [Instant spelling-only Fix](config.md#labs) is on. Review changes nothing until the user accepts a step.
 
 When a selection cuts through a word or Protected text, Fix and Review skip edits to the fragment. For example, selecting the end of a link and the words after it still lets you fix a typo in those words. Select the whole word to check its spelling.
 
@@ -18,7 +18,7 @@ Turn on **Peek before Fix** in [Settings → Labs](config.md#labs) to preview a 
 
 In the list, `∅` marks an empty side of an insertion or deletion. Dots show repeated spaces and spaces at the edges of a change.
 Keep typing, switch fields or press `Esc` to dismiss the preview. If gram cannot capture `Esc`, the cue says “type to dismiss”.
-The preview closes after one minute or when you change [Catch homophones](config.md#labs). If the text or selection changes before the write, gram discards the batch.
+The preview closes after one minute or when you change [Catch homophones or Instant spelling-only Fix](config.md#labs). If the text or selection changes before the write, gram discards the batch.
 If the full list cannot fit, gram suggests Review and makes no changes. You can also select a shorter passage.
 
 The Review shortcut still starts step-by-step Review. During a preview it discards the batch and starts a fresh Review of the current selection or field.

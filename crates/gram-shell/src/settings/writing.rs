@@ -822,6 +822,8 @@ mod tests {
     #[cfg(target_os = "linux")]
     fn spelling_in_other_apps_leaves_practice_and_quiet_hints_alone() {
         let (mut rt, _, saved) = live_rig(true);
+        assert!(!page_text(&rt).contains("Spelling in other apps"));
+        crate::settings::tests::click(&mut rt, "nav-labs");
         assert!(page_text(&rt).contains("Spelling in other apps"));
         let before = rt.state.info.config.clone();
         let key = "spelling-other-apps-switch";

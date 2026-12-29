@@ -365,7 +365,13 @@ async fn check(
         .await
         .ok()
         .and_then(|(_, placement)| placement);
-    let hotkey = hotkey_label(platform, &config.hotkeys, Trigger::Fix).await;
+    // The full count can include grammar changes that spelling-only Fix cannot apply.
+    let trigger = if config.instant_spelling_only_fix {
+        Trigger::Review
+    } else {
+        Trigger::Fix
+    };
+    let hotkey = hotkey_label(platform, &config.hotkeys, trigger).await;
     Checked::ToFix(Shown {
         field,
         count,

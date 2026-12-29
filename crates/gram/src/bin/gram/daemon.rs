@@ -304,7 +304,7 @@ async fn serve(
     let hint_dictionary = dictionary.clone();
     let hint_worker = Arc::new(tokio::sync::Semaphore::new(1));
     let mut core = Core::new(platform.clone(), corrector, SystemClock)
-        .with_practice_corrector(gram::spelling::practice_corrector(&dictionary))
+        .with_spelling_corrector(gram::spelling::practice_corrector(&dictionary))
         .with_local_spelling(move |text| {
             let dictionary = hint_dictionary.clone();
             let worker = hint_worker.clone();
@@ -803,6 +803,21 @@ async fn refresh_rewrite(
     .await;
 }
 
+/// Initialize the shared spelling rules and word frequencies off the command loop.
+/// Only the built-in sample goes through the checker, never a desktop field.
+fn prepare_instant_fix() {
+    static PREPARE: std::sync::Once = std::sync::Once::new();
+    PREPARE.call_once(|| {
+        tokio::task::spawn_blocking(|| {
+            let _ = tokio::runtime::Handle::current().block_on(gram::spelling::fix_practice_text(
+                &Dictionary::default(),
+                &SystemClock,
+                gram_core::PRACTICE_TEXT,
+            ));
+        });
+    });
+}
+
 fn publish_config_update(
     watcher: &mut ConfigWatcher,
     view: &Mutex<SettingsInfo>,
@@ -820,6 +835,9 @@ fn publish_config_update(
     let command = match update {
         WatchUpdate::Update(Update::Changed(config)) => {
             let config = *config;
+            if config.instant_spelling_only_fix {
+                prepare_instant_fix();
+            }
             view.config_error = None;
             if view.config.hotkeys != config.hotkeys {
                 view.hotkeys_error = None;

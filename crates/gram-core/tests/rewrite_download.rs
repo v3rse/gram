@@ -203,7 +203,7 @@ fn setup_shortcut_uses_offline_spelling_and_the_desktop_undo_guard() {
         let remote = FakeCorrector::new([]);
         let practice = FakeCorrector::new([gram_core::Correction::new(0..3, "the")]);
         let mut core = Core::new(adapter.clone(), remote.clone(), FakeClock::default())
-            .with_practice_corrector(practice.clone())
+            .with_spelling_corrector(practice.clone())
             .with_rewriter(NeedsModel::default());
         let (send, receive) = mpsc::unbounded();
         let mut run = pin!(core.run(receive, |_| {}));

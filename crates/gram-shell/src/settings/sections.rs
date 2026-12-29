@@ -86,7 +86,7 @@ pub(super) const fn entry(
 }
 
 impl Entry {
-    const fn when(mut self, available: fn(&Model) -> bool) -> Self {
+    pub(super) const fn when(mut self, available: fn(&Model) -> bool) -> Self {
         self.available = available;
         self
     }
@@ -158,13 +158,6 @@ const SECTIONS: [Section; Page::ALL.len()] = [
                 "practice demo offline assistance live",
                 super::writing::view,
             ),
-            entry(
-                "spelling-other-apps",
-                "Spelling in other apps",
-                "Show a local spelling suggestion beside the word. Make the change yourself in the editor.",
-                "live offline typing",
-                spelling_other_apps,
-            ).when(|_| cfg!(target_os = "linux")),
         ],
     },
     Section {
@@ -374,9 +367,11 @@ const SECTIONS: [Section; Page::ALL.len()] = [
                 "offline disk storage weights fast balanced accurate qwen",
                 local_model,
             )
-            .when(|m| m.info.rewrite.provider == RewriteChoice::Local
-                || m.info.config.correction_engine == CorrectionEngine::LocalLlm
-                || m.info.rewrite.model_bytes > 0),
+            .when(|m| {
+                m.info.rewrite.provider == RewriteChoice::Local
+                    || m.info.config.correction_engine == CorrectionEngine::LocalLlm
+                    || m.info.rewrite.model_bytes > 0
+            }),
             entry(
                 "idle-unload",
                 "Idle unload",
@@ -551,17 +546,6 @@ fn writing_notice(_: &'static str, model: &Model, p: Palette) -> Option<El> {
 
 pub(super) const ONLY_WHEN_ASKED: &str = "Only when asked";
 pub(super) const QUIET_HINTS: &str = "Quiet hints";
-
-fn spelling_other_apps(title: &'static str, model: &Model, p: Palette) -> Option<El> {
-    Some(toggle_row(
-        p,
-        "spelling-other-apps",
-        title,
-        "gram checks spelling on this computer. When a suggestion appears, make the change yourself or keep typing.",
-        model.info.config.live_spelling_other_apps,
-        SettingsChange::LiveSpellingOtherApps,
-    ))
-}
 
 fn how_much_help(title: &'static str, model: &Model, p: Palette) -> Option<El> {
     let on = model.info.config.always_on;

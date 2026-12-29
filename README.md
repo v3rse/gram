@@ -2,7 +2,7 @@
 
 **gram** is a free, Apache-2.0 desktop writing assistant that fixes and rewrites text in the focused field.
 
-Local AI is the default for Fix, Review, Quiet hints and Rewrite. In setup, choose [Fast, Balanced or Accurate](docs/rewrite.md#local-provider), then select **Download model**. You can skip the download and try spelling offline. The next local Fix, Review or Rewrite offers the selected model. The [tester build](docs/onboarding.md#tester-builds) keeps your saved connections and keys for a later build with all providers.
+Local AI is the default for Fix, Review, Quiet hints and Rewrite. In setup, choose [Fast, Balanced or Accurate](docs/rewrite.md#local-provider), then select **Download model**. You can skip the download and try spelling offline. The next action that needs Local AI offers the selected model. The [tester build](docs/onboarding.md#tester-builds) keeps your saved connections and keys for a later build with all providers.
 
 > **Status:** Linux / Wayland MVP (`v0.1.0`, targeting Omarchy / Hyprland). The Linux tester release is tracked in the [MVP milestone](https://github.com/v3rse/gram/milestone/1), macOS support in the [macOS milestone](https://github.com/v3rse/gram/milestone/3), and broader Wayland desktop support in the [v1.0 milestone](https://github.com/v3rse/gram/milestone/2).
 
@@ -48,11 +48,13 @@ On Linux, open **Settings → Help & Troubleshooting** and scroll to **Try it** 
 
 In **Settings → Writing**, use **Try it here** to check, fix and undo sample text on your computer. Your Fix shortcut works in that field and stays on this computer. Turn on **Live spelling** there to try one spelling suggestion after each word; nothing changes until you accept, and it affects only that field.
 
-On Linux, turn on **Settings → Writing → Spelling in other apps** to see a suggestion such as **teh → the** near the caret. Keep typing or correct the word in your editor. The switch is off by default. It runs locally and leaves the [Quiet hints schedule and manual shortcuts](docs/config.md#spelling-in-other-apps-on-linux) alone.
+On Linux, turn on **Settings → Labs → Spelling in other apps** to see a suggestion such as **teh → the** near the caret. Keep typing or correct the word in your editor. The switch is off by default. It runs locally and leaves the [Quiet hints schedule and manual shortcuts](docs/config.md#spelling-in-other-apps-on-linux) alone.
 
 New Blocklist defaults apply on upgrade. If you remove a built-in entry in **Settings → Privacy & Apps**, gram keeps that choice. [Blocklist upgrades](docs/config.md#blocklist-upgrades)
 
 Choose **Settings → Theme** to preview the orb and writing pop-ups in [Cobalt, Graphite or Ember](docs/config.md#orb-and-pop-up-theme). Cobalt is the default.
+
+For offline typo fixes on Linux and macOS, turn on [Instant spelling-only Fix](docs/config.md#labs) in **Settings → Labs**. Fix uses built-in spelling without a model download. Review and Quiet hints still use the selected Correction engine.
 
 In **Settings → Labs**, turn on [Peek before Fix](docs/review.md#peek-before-fix) to see all proposed changes before applying them. Press Fix again to apply them or keep typing to dismiss the preview.
 

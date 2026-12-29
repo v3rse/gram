@@ -1241,6 +1241,30 @@ fn labs_peek_before_fix_is_an_independent_opt_in() {
 }
 
 #[test]
+fn instant_spelling_only_fix_reloads_without_changing_live_spelling_or_the_engine() {
+    let path = dir("instant-spelling").join("config.toml");
+    assert!(!config::load(&path).unwrap().instant_spelling_only_fix);
+    assert!(config::parse("[labs]\ninstant_spelling_only_fix = 'yes'").is_err());
+    fs::write(&path, "[live_spelling]\nother_apps = true # keep\npractice = true\n[labs]\npeek_before_fix = true\n").unwrap();
+    let mut expected = config::load(&path).unwrap();
+    assert_eq!(expected.live_spelling_other_apps, cfg!(target_os = "linux"));
+    assert!(!expected.instant_spelling_only_fix);
+    let mut watcher = ConfigWatcher::new(path.clone());
+    watcher.poll();
+    for enabled in [true, false] {
+        config::save(&path, SettingsChange::InstantSpellingOnlyFix(enabled)).unwrap();
+        expected.instant_spelling_only_fix = enabled;
+        assert_eq!(config::load(&path).unwrap(), expected);
+        assert!(matches!(watcher.poll(), Some(Update::Changed(c)) if *c == expected));
+        assert!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .contains("other_apps = true # keep")
+        );
+    }
+}
+
+#[test]
 fn labs_homophones_are_off_by_default_and_reload_independently() {
     let path = dir("homophones").join("config.toml");
     let defaults = config::load(&path).unwrap();

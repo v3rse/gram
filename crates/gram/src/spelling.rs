@@ -22,7 +22,7 @@ pub async fn fix_practice_text(
     fix_text(&practice_corrector(dictionary), clock, passage).await
 }
 
-/// The same spelling and protection rules for in-window and desktop practice.
+/// Shared spelling and protection rules for Practice and Instant spelling-only Fix.
 pub fn practice_corrector(dictionary: &Dictionary) -> CorrectionPipeline {
     CorrectionPipeline::spelling_only(SharedSpelling(shared_spelling()))
         .with_lexical_capitals(gram_spelling::has_lexical_capital)

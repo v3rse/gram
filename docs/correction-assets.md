@@ -4,8 +4,8 @@ Gram includes spelling and downloads Local AI separately. [ADR 0011](adr/0011-lo
 
 ## Release inputs
 
-- [gram-spelling](../crates/gram-spelling/) uses Harper and the [word frequency list](../crates/gram-spelling/data/THIRD-PARTY.md). The executable includes both. Live spelling, Practice and Try it share the Dictionary and work offline on a new profile.
-- Local Fix, Review, Quiet hints and Rewrite share the selected Qwen3.5 model and `llama-server`. The user chooses Fast, Balanced or Accurate and approves the download. The [local provider](rewrite.md#local-provider) checks the files against [the pinned catalog](../crates/gram/src/provider/local/assets.rs).
+- [gram-spelling](../crates/gram-spelling/) uses Harper and the [word frequency list](../crates/gram-spelling/data/THIRD-PARTY.md). The executable includes both. [Instant spelling-only Fix](config.md#labs), Live spelling, Practice and Try it share the Dictionary and work offline on a new profile.
+- By default, local Fix, Review, Quiet hints and Rewrite share the selected Qwen3.5 model and `llama-server`. The user chooses Fast, Balanced or Accurate and approves the download. The [local provider](rewrite.md#local-provider) checks the files against [the pinned catalog](../crates/gram/src/provider/local/assets.rs).
 - The [llama.cpp b12867 macOS arm64 archive](https://github.com/ggml-org/llama.cpp/releases/download/b12867/llama-b12867-bin-macos-arm64.tar.gz) is 16,968,447 bytes. Its SHA-256 is `86770616da1c5b9057890adb6d47f101eac06bca20303e00bb24fb23b03393c2`.
 
 ## Release checks

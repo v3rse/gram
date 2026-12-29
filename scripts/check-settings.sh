@@ -514,6 +514,17 @@ done
 pass 'Theme saves and reloads each orb and pop-up finish'
 
 click_node 'page tab' Labs
+wait_until 'Instant Fix off by default' switch_is_off 'Instant spelling-only Fix'
+wait_until 'Spelling in other apps off by default' switch_is_off 'Spelling in other apps'
+click_node 'toggle button' 'Instant spelling-only Fix'
+wait_until 'Instant Fix saved' config_has 'instant_spelling_only_fix = true'
+fixture other
+trigger
+[[ $status == 0 && $reply == '1 fixed' ]] ||
+    fail "Expected an offline spelling fix without a model (got: $reply)."
+ps_stop "$fixture_pid"
+click_node 'toggle button' 'Spelling in other apps'
+wait_until 'Spelling in other apps saved' config_has 'other_apps = true'
 wait_until 'Peek before Fix off by default' switch_is_off 'Peek before Fix'
 wait_until 'Catch homophones off by default' switch_is_off 'Catch homophones'
 wait_until 'Warm-up off by default' switch_is_off 'Warm up local model at startup'
@@ -528,6 +539,8 @@ click_node 'toggle button' 'Peek before Fix'
 wait_until 'Peek before Fix saved' config_has 'peek_before_fix = true'
 fresh_window
 click_node 'page tab' Labs
+wait_until 'Instant Fix on in a fresh window' switch_is_on 'Instant spelling-only Fix'
+wait_until 'Spelling in other apps on in a fresh window' switch_is_on 'Spelling in other apps'
 wait_until 'Peek before Fix on in a fresh window' switch_is_on 'Peek before Fix'
 wait_until 'Catch homophones on in a fresh window' switch_is_on 'Catch homophones'
 wait_until 'Warm-up on in a fresh window' switch_is_on 'Warm up local model at startup'
@@ -541,7 +554,11 @@ click_node 'toggle button' 'Catch homophones'
 wait_until 'Catch homophones disabled' config_has 'catch_homophones = false'
 click_node 'toggle button' 'Peek before Fix'
 wait_until 'Peek before Fix disabled' config_has 'peek_before_fix = false'
-pass 'Labs saves and reloads all four experiments'
+click_node 'toggle button' 'Instant spelling-only Fix'
+wait_until 'Instant Fix disabled' config_has 'instant_spelling_only_fix = false'
+click_node 'toggle button' 'Spelling in other apps'
+wait_until 'Spelling in other apps disabled' config_has 'other_apps = false'
+pass 'Labs saves and reloads all experiments and Fix works without a model'
 
 # Search from a different section, then select the result and clear an empty search by keyboard.
 click_node 'page tab' Writing

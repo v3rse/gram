@@ -38,7 +38,7 @@ _Avoid_: autocorrect, live mode
 
 ## Spelling in other apps
 
-A separate Linux option that shows one local spelling suggestion near the caret. The writer makes any change in the editor. Ignoring the suggestion leaves the word eligible for later checks. Off by default, saved as `[live_spelling] other_apps`.
+A separate Linux option in Settings → Labs that shows one local spelling suggestion near the caret. The writer makes any change in the editor. Ignoring the suggestion leaves the word eligible for later checks. Off by default, saved as `[live_spelling] other_apps`.
 
 _Avoid_: autocorrect, live mode
 
@@ -47,6 +47,10 @@ _Avoid_: autocorrect, live mode
 The flow where gram applies all Corrections without asking, briefly shows what changed, and lets one keystroke revert them all. The local LLM finishes one sentence at a time, and gram applies each when it is ready. It is still one change to revert.
 
 _Avoid_: auto-fix, autocorrect
+
+## Instant spelling-only Fix
+
+An optional experiment in Settings → Labs. Fix uses built-in spelling without a model download or an AI request. Review and Quiet hints keep using the selected Correction engine.
 
 ## Peek before Fix
 
@@ -100,7 +104,7 @@ _Avoid_: backend, engine (when the provider is meant)
 
 ## Local model tier
 
-The Qwen3.5 model that gram runs on this computer for local Rewrite and Corrections. Live spelling, Practice and Try it use built-in spelling without a model download. Fast (0.8B) is the default. Balanced (2B) and Accurate (4B) trade speed and memory for accuracy. The old `fast` Correction engine setting now selects Local AI and preserves the chosen model tier.
+The Qwen3.5 model that gram runs on this computer for local Rewrite and Corrections. Instant spelling-only Fix, Live spelling, Practice and Try it use built-in spelling without a model download. Fast (0.8B) is the default. Balanced (2B) and Accurate (4B) trade speed and memory for accuracy. The old `fast` Correction engine setting now selects Local AI and preserves the chosen model tier.
 
 ## Update
 
