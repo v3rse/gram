@@ -187,6 +187,60 @@ fn abbreviations_lists_and_line_endings_keep_their_ranges() {
 }
 
 #[test]
+fn first_fix_keeps_paragraph_corrections_across_editor_line_endings() {
+    let first = "Teh peoples jumps evertime their workin were they are staying.";
+    let fixed_first = "The people jump every time they're working where they are staying.";
+    let second = "i’ve been thinging about christmas allday";
+    let fixed_second = "I’ve been thinking about Christmas all day.";
+    for gap in [
+        "\n", "\r\n", "\r", "\u{85}", "\u{2029}", "\u{2028}", " \n\n", "\n\n",
+    ] {
+        let text = format!("{first}{gap}{second} ");
+        let out = fixed(&text, &[], |input| {
+            if input == first {
+                fixed_first.to_owned()
+            } else if input.replace("\r\n", "\n") == format!("{fixed_first}\n\n{second}") {
+                format!("{fixed_first}\n\n{fixed_second}")
+            } else {
+                // Fast missed both capitals after one newline.
+                input
+                    .replace("thinging", "thinking")
+                    .replace("allday", "all day")
+            }
+        });
+        assert_eq!(out, format!("{fixed_first}{gap}{fixed_second} "), "{gap:?}");
+    }
+}
+
+#[test]
+fn crlf_inside_a_sentence_cannot_hide_a_capital_after_the_context() {
+    for text in [
+        "Hi Esi,\r\n\r\nWe arrived last week.\r\n\r\ni’ve been thinking about it.",
+        "We arrived last week.\r\ni’ve been thinking about it.\r\nBest,\r\nKofi",
+    ] {
+        let out = fixed(text, &[], |input| {
+            input.replace("\r\n", "\n").replace("i’ve", "I’ve")
+        });
+        assert_eq!(out, text.replace("i’ve", "I’ve"));
+    }
+}
+
+#[test]
+fn paragraph_context_respects_the_request_limit_and_keeps_non_whitespace() {
+    let prefix = "We arrived last week.\n";
+    let second = format!(
+        "I was thinking about {}",
+        "x".repeat(4_000 - prefix.len() - "I was thinking about ".len())
+    );
+    let (sent, _) = run(&format!("{prefix}{second}"), &[], str::to_owned);
+    assert_eq!(sent[1], second);
+
+    let text = "We arrived last week.\n\n123 456 789\n\nI was thinking about it.";
+    let (sent, _) = run(text, &[], str::to_owned);
+    assert_eq!(sent[1], text);
+}
+
+#[test]
 fn web_passage_keeps_the_apostrophe_in_later_sentence_context() {
     let text = "Teh peoples jumps evertime their workin were they are staying.\n\ni’ve been thinging about christmas allday. It was fun.";
     let (sent, answers) = run(text, &[], |input| {

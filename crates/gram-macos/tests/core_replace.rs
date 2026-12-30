@@ -44,6 +44,7 @@ struct State {
     frontmost: RunningApp,
     focused: Option<u64>,
     nodes: HashMap<u64, Node>,
+    report_bounds: bool,
     selected_text_calls: usize,
     fail_selected_text_at: Option<(usize, AttrResult<()>, bool)>,
     on_after_set_range: Option<(usize, Hook)>,
@@ -110,6 +111,7 @@ impl HarnessBackend {
             frontmost: app,
             focused: Some(3),
             nodes,
+            report_bounds: false,
             selected_text_calls: 0,
             fail_selected_text_at: None,
             on_after_set_range: None,
@@ -291,6 +293,21 @@ impl AxBackend for HarnessBackend {
         AttrResult::Value(value[bytes].into())
     }
 
+    fn bounds_for_range(&self, element: &u64, range: Utf16Range) -> AttrResult<ScreenRect> {
+        let state = self.state();
+        if !state.report_bounds {
+            return AttrResult::Missing;
+        }
+        let text = &state.nodes[element].value;
+        let byte = offsets::utf16_to_byte(text, range.location as usize).unwrap();
+        AttrResult::Value(ScreenRect {
+            x: 0.,
+            y: text[..byte].matches(LINE_BREAKS).count() as f64 * 20.,
+            width: 10.,
+            height: 20.,
+        })
+    }
+
     fn pasteboard(&self) -> PlatformResult<&dyn Pasteboard> {
         Ok(self)
     }
@@ -305,6 +322,15 @@ impl AxBackend for HarnessBackend {
                 String::from_utf8(state.board[0][0].1.clone()).unwrap()
             }
             EditorKey::Backspace => String::new(),
+            EditorKey::ShiftRight => {
+                let mut state = self.state();
+                let node = state.nodes.get_mut(element).unwrap();
+                let (loc, len) = node.selection.unwrap();
+                let end = offsets::utf16_to_byte(&node.value, (loc + len) as usize).unwrap();
+                let next = node.value[end..].graphemes(true).next().unwrap();
+                node.selection = Some((loc, len + offsets::utf16_len(next) as isize));
+                return Ok(());
+            }
             EditorKey::ShiftLeft | EditorKey::ShiftOptionUp => {
                 let mut state = self.state();
                 let node = state.nodes.get_mut(element).unwrap();
@@ -1298,6 +1324,77 @@ fn web_fix_and_review_use_the_actual_quote_for_the_next_edit_and_undo() {
         assert!(run.as_mut().now_or_never().is_none());
         assert_eq!(backend.text(), original);
     }
+}
+
+#[test]
+fn gmail_signature_fix_applies_both_batches_and_one_undo_restores_the_draft() {
+    // AX reports success but collapses every range ending at the last word,
+    // including the inverse range on Undo. Keyboard selections still work.
+    fn collapse_at_break(state: &mut State) {
+        let node = state.nodes.get_mut(&3).unwrap();
+        let (start, length) = node.selection.unwrap();
+        let end = start + length;
+        let byte = offsets::utf16_to_byte(&node.value, end as usize).unwrap();
+        if node.value[byte..].starts_with("\n\n-- ") {
+            node.selection = Some((end, 0));
+        }
+        state.on_after_set_range = Some((state.set_range_calls, Box::new(collapse_at_break)));
+    }
+
+    let original = "Teh people jumps evertime I am workin.\n\ni’ve been thinging about christmas allday\n\n-- \nTeam";
+    let fixed = "The people jump every time I am working.\n\nI’ve been thinking about Christmas all day.\n\n-- \nTeam";
+    let caret = offsets::utf16_len(original.split_once("\n-- ").unwrap().0) as isize;
+    let backend = HarnessBackend::new("AXTextArea", original, Some((caret, 0)));
+    {
+        let mut state = backend.state();
+        state.report_bounds = true;
+        state.frontmost.bundle_id = Some("com.google.Chrome".into());
+        state.nodes.get_mut(&2).unwrap().role = "AXWebArea";
+        state.nodes.get_mut(&3).unwrap().selected_text_settable = false;
+        state.on_after_set_range = Some((0, Box::new(collapse_at_break)));
+    }
+    let harness = CoreHarness {
+        adapter: MacAdapter::new(backend.clone()),
+        backend: backend.clone(),
+    };
+    let clock = FakeClock::default();
+    let parts = [
+        [
+            ("Teh", "The"),
+            ("jumps", "jump"),
+            ("evertime", "every time"),
+            ("workin", "working"),
+        ],
+        [
+            ("i’ve", "I’ve"),
+            ("thinging", "thinking"),
+            ("christmas", "Christmas"),
+            ("allday", "all day."),
+        ],
+    ]
+    .map(|pairs| {
+        let edits = pairs.map(|(from, to)| Correction::new(word(original, from), to));
+        (std::time::Duration::ZERO, Ok(edits.to_vec()))
+    });
+    let mut core = Core::new(
+        harness,
+        FakeCorrector::in_parts(clock.clone(), parts),
+        clock,
+    );
+    let (commands, inbox) = mpsc::unbounded();
+    let mut run = pin!(core.run(inbox, |_| {}));
+    for _ in 0..2 {
+        commands
+            .unbounded_send(Command::Trigger(Trigger::Fix))
+            .unwrap();
+        assert!(run.as_mut().now_or_never().is_none());
+        assert_eq!(backend.text(), fixed);
+        backend.send_key(CaughtKey::Undo);
+        assert!(run.as_mut().now_or_never().is_none());
+        assert_eq!(backend.text(), original);
+        assert_eq!(backend.state().nodes[&3].selection, Some((caret, 0)));
+    }
+    assert_eq!(backend.state().pastes, 0);
 }
 
 #[test]

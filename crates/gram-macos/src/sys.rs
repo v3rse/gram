@@ -613,6 +613,7 @@ fn editor_key(
     // Never send plain Return. In a chat composer it can submit the draft.
     let (code, flags) = match key {
         EditorKey::ShiftLeft => (0x7b, CGEventFlags::MaskShift),
+        EditorKey::ShiftRight => (0x7c, CGEventFlags::MaskShift),
         EditorKey::ShiftOptionUp => (0x7e, CGEventFlags::MaskShift | CGEventFlags::MaskAlternate),
         EditorKey::Paste(_) => (paste_code, CGEventFlags::MaskCommand),
         EditorKey::Backspace => (0x33, CGEventFlags::empty()),
@@ -963,6 +964,7 @@ mod tests {
         for (key, code, flags) in [
             (EditorKey::Paste(1), 0x0b, CGEventFlags::MaskCommand),
             (EditorKey::ShiftLeft, 0x7b, CGEventFlags::MaskShift),
+            (EditorKey::ShiftRight, 0x7c, CGEventFlags::MaskShift),
             (
                 EditorKey::ShiftOptionUp,
                 0x7e,

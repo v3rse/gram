@@ -39,6 +39,50 @@ fn becomes(cases: &[(&str, &str, &str)]) {
 }
 
 #[test]
+fn repeat_fix_keeps_contractions_and_accepts_neighboring_corrections() {
+    unchanged(&[
+        (
+            "I know they're working where they are staying.",
+            "I know they are working where they are staying.",
+        ),
+        (
+            "I’ve been thinking about Christmas all day.",
+            "I have been thinking about Christmas all day.",
+        ),
+        (
+            "We're ready and you're here.",
+            "We are ready and you are here.",
+        ),
+        (
+            "I don't think they’ll come.",
+            "I do not think they will come.",
+        ),
+        (
+            "I can’t come but she’s ready.",
+            "I cannot come but she is ready.",
+        ),
+    ]);
+    becomes(&[
+        (
+            "i’ve been thinging about christmas.",
+            "I have been thinking about Christmas.",
+            "I’ve been thinking about Christmas.",
+        ),
+        (
+            "I think they're workin here.",
+            "I think they are working here.",
+            "I think they're working here.",
+        ),
+    ]);
+    accepted(&[
+        ("I know their working here.", "I know they're working here."),
+        ("I think they're car is here.", "I think their car is here."),
+        ("I think they’re lost.", "I think they were lost."),
+        ("I wonder where they're.", "I wonder where they are."),
+    ]);
+}
+
+#[test]
 fn keeps_us_and_british_spelling_in_both_directions() {
     let pairs = [
         ("the colour of the door", "the color of the door"),

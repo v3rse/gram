@@ -43,8 +43,9 @@ If gram cannot capture keys, the editor receives them and the controls still wor
 
 Wait for the key hints before pressing Return. Without capture, Return goes to
 the editor and can send a message. Use the buttons when the hints disappear.
-On macOS, gram keeps the same tap and pending keys while you change tones with Tab.
-If capture ends, gram hides the hints before it checks focus and tries again.
+On macOS, gram keeps the same active tap and pending keys across Tone changes
+and preview completion. If capture stops, gram hides the hints and checks focus
+before it tries again. You can still use the buttons during that retry.
 The request has 30 seconds to stream, then the preview gives you 60
 seconds to decide. After that the keys go back to the app, even if the daemon hangs.
 
@@ -316,6 +317,8 @@ therefore does not wait for the rest of the text. The times are in
   Corrections in place, and the sentence itself. Alone, a sentence can look right when it is not:
   `I buy some bread` after `I went to the market yesterday`. With one sentence of context the
   model still missed fixes that it made with the whole text. Context over 600 bytes is left out.
+  When a line break separates two sentences, gram shows the model a blank line between them.
+  Fast can miss capitals after a single line break. The editor keeps its original spacing and line breaks.
   gram uses only the Corrections inside the sentence it asked about.
 * **Spelling clues.** When a likely typo accompanies a grammar conflict, gram can simplify
   the model's task in the same request. It can remove an extra plural ending before a
@@ -341,8 +344,9 @@ therefore does not wait for the rest of the text. The times are in
   change. A changed sentence is checked again, and so are the two after it, because their
   context changed. The cache is in memory only and holds at most 64 KiB of text. It is never written to
   disk or logged. Any settings change empties it, and so does quitting gram. An answer counts only
-  for the same text, context, engine, model, prompt and Dictionary. gram does not know when the
-  screen locks, so a lock does not empty it.
+  for the same request text, context, engine, model, prompt and Dictionary.
+  Fix can reuse an answer from Quiet hints without a new `inference` event. Switching model tiers clears those answers, even if you switch back.
+  gram does not know when the screen locks, so a lock does not empty it.
 
 **For Corrections with the Rewrite provider tier**, gram sends the whole text once and does not cache the answer.
 One request for each sentence repeats the prompt and the context every time. That can cost
@@ -362,6 +366,7 @@ applies. The rules apply to both Correction engines. They have no setting.
 | Kept as written | Example | Still corrected |
 | --- | --- | --- |
 | Straight or curly apostrophes and quotation marks | `it’s` and `it's`, `“yes”` and `"yes"` | `i’ve` → `I’ve`, `dont` → `don't` |
+| Common contractions that the model spells out | `they're working`, `I’ve been`, `don't` | `I know where they're.` → `I know where they are.` |
 | US or British spelling, in both directions | `colour` and `color`, `organise` and `organize` | `humourous` → `humorous`, `surprize` → `surprise` |
 | Singular or plural agreement after a collective noun, in both directions | `The team are ready` and `The team is ready` | `The team members is` → `are`, `Each team are` → `is` |
 | A word repeated on purpose | `I know that that is true`, `very very good` | `the the` → `the`, `It is is` → `It is` |

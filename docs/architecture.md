@@ -57,7 +57,7 @@ The same in-memory spelling engine and Dictionary serve Instant spelling-only Fi
 
 `daemon/correctors.rs` routes a `CorrectionRequest`. `CorrectionEngine` defaults to `LocalLlm`. An old `engine = "fast"` keeps the model tier and selects Local AI. [Instant spelling-only Fix](config.md#labs) takes the offline path before download checks. When first enabled, a worker loads the shared spelling data with the Practice sentence.
 
-`Passage` in `llm_correction/passage.rs` builds requests and interprets replies without calling a model. English sentence rules live in `sentences.rs`. `RoutedCorrector` sends requests and owns the in-memory `SentenceCache`. On a miss, `LocalSpellingInput` can change a copy. Both diffs, the cache key and Undo use the original. See [sentence processing](rewrite.md#the-local-llm-checks-one-sentence-at-a-time) and [request limits](rewrite.md#correction-requests).
+`Passage` in `llm_correction/passage.rs` builds requests and interprets replies without calling a model. English sentence rules live in `sentences.rs`. `RoutedCorrector` sends requests and owns the in-memory `SentenceCache`. The request uses a blank line for line breaks between sentences. The cache and first diff use that request before `LocalSpellingInput` adds clues to a copy. The second diff and Undo use the original passage. See [sentence processing](rewrite.md#the-local-llm-checks-one-sentence-at-a-time) and [request limits](rewrite.md#correction-requests).
 
 `Corrector` streams finished parts in order, one per local sentence or one for the entire provider request. Each part keeps linked edits together. Both AI routes use `CORRECTION_INSTRUCTIONS`, `diff_llm_corrections` and [Protected text checks](review.md#selection-and-protected-text). One failed part leaves the others usable. The result reports partial coverage, or an error if nothing succeeded.
 
@@ -84,6 +84,11 @@ Fix replies after the run. Its 35 seconds include the 30-second Correction deadl
 ### Rewrite
 
 `ConfiguredRewriter` streams the [chosen tone](rewrite.md#preview-and-accept) from the original passage. A tone change restarts that stream. Core restores quote style before paginating the completed preview. Button clicks and captured Enter require the current drawn frame and focused field. Only a confirmed replacement arms Undo. A partial write directs the writer to the editor’s Undo.
+
+Core requests keys after the first draw. It hides the hints while it renews
+capture and when the key stream ends. Core handles any keys the adapter caught
+before replying. It shows hints only when the stream waits for more input.
+A pending retry leaves the preview, its deadline and its buttons active.
 
 ### Reliability stats
 

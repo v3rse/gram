@@ -6,7 +6,10 @@
 use std::{collections::HashSet, ops::Range, sync::Arc};
 
 use super::{diff_llm_corrections, sentences::sentences};
-use crate::{Correction, CorrectionError, protected::ProtectedText};
+use crate::{
+    Correction, CorrectionError, platform::LINE_BREAKS, protected::ProtectedText,
+    rewrite::INPUT_LIMIT,
+};
 
 /// How many sentences before this one are sent with it. With one, the model missed fixes in
 /// the seeded corpus that it made with the whole passage. Two gave the same fixes.
@@ -62,13 +65,28 @@ impl Passage {
     /// What to send next, or `None` when every sentence was asked about.
     pub fn next_request(&mut self) -> Option<SentenceRequest> {
         let range = self.sentences.next()?;
+        // The reply normalizer restores CRLF throughout a CRLF request.
+        // A synthetic LF beside a CRLF greeting would hide the next capital.
+        let blank_line = if self.text.contains("\r\n") {
+            "\r\n\r\n"
+        } else {
+            "\n\n"
+        };
         // The nearest sentences that fit, each with the space that follows it in the passage.
         let mut context = Vec::new();
         let mut bytes = 0;
         for (before, corrected) in self.previous.iter().rev().take(CONTEXT_SENTENCES) {
             let gap = &self.text[before.end..context.last().map_or(range.start, |(at, _, _)| *at)];
+            // Fast often copies lower case after a single line break. Give it
+            // a blank line between sentences. Only context changes, so the
+            // sentence and its byte range still refer to the original text.
+            let gap = if gap.contains(LINE_BREAKS) && gap.trim().is_empty() {
+                blank_line
+            } else {
+                gap
+            };
             bytes += corrected.len() + gap.len();
-            if bytes > MAX_CONTEXT_BYTES {
+            if bytes > MAX_CONTEXT_BYTES || bytes + range.len() > INPUT_LIMIT {
                 break;
             }
             context.push((before.start, corrected.as_str(), gap));

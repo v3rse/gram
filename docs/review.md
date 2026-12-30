@@ -4,6 +4,9 @@ Use [Fix](config.md#shortcuts-hotkeys) or `gram trigger fix` to apply Correction
 
 During a check, a captured Esc stops the next change. You can still undo earlier changes. Pressing Fix again on the same text shares the result without extending Undo. If you type or change the selection, press again for a new check. See [repeat Fix](architecture.md#repeat-fix-and-undo).
 
+AI Fix and Review keep common contractions such as `they're working` and `I’ve been` when the model only spells them out.
+They can still correct `their working` to `they're working` or capitalize `i’ve` without changing the apostrophe.
+
 ## Review
 
 Review shows one step at a time. Accept or skip each step without leaving the field.

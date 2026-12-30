@@ -17,7 +17,9 @@ Record trigger-to-display time separately in the [live offline check](developmen
 
 The [Correction prompt](../crates/gram-core/src/correction.rs) asks both AI engines to check commonly confused words in context.
 To test the pinned Fast model, follow [the benchmark setup](#reproducing-target-checks) and replace `everyday_correction_benchmark` with `homophone_correction_benchmark`.
-The test sends two passages through the local sentence pipeline. It requires `they're working where they are staying` in both results.
+The test checks the same passage with a single LF, a single CRLF and a blank line. It also checks a partly corrected version.
+The first pass must produce `they're working where they are staying` and `I’ve been thinking about Christmas all day.` with the original line breaks.
+A second pass must leave each result unchanged.
 It also checks that four correct sentences stay unchanged. These cases cover one reported error. They cannot establish general accuracy.
 
 ## Local LLM Correction prompt

@@ -199,6 +199,8 @@ The `macos-15` runner can activate the fixture on its single display with `AXIsP
 The portable macOS tests cover web selections, paragraph offsets and
 [guarded paste](adr/0015-macos-atomic-web-paste.md) with a fake clipboard.
 The native key tests inspect local events without posting them.
+The portable `keytap` tests simulate a disabled tap without a system notification.
+The Core `rewrite` tests cover closed capture replies and slow previews during capture recovery.
 For Chrome, Slack and Firefox, see the [manual web editor checks](chromium-electron.md#macos).
 
 The `macos_daemon` smoke test starts the real daemon under Rune in a temporary home directory. It waits for `step=tray result=ok`, which gram logs after AppKit creates the item and its menu. The test also checks that the daemon logs one tray startup before it exits.
