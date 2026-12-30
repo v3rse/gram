@@ -79,6 +79,15 @@ the same span. A nonempty span must occupy at least one selection position.
 Gram also uses the latest map to restore the selection, even after the
 last break disappears.
 
+When a selection reaches an empty paragraph at the end of the field,
+`AXSelectedTextRange` can count a final break that `AXSelectedText` omits.
+Gram checks the selection the same way when it reads the passage and
+before it writes. It leaves trailing breaks outside the passage only if
+`AXSelectedText` matches the remaining nonempty text exactly, including
+any omissions proven by the paragraph map. If both attributes include
+the break, it stays selected. A change to that selection stops Rewrite.
+The full field must still match, including every trailing break.
+
 ### Paragraph starts
 
 A selection can highlight the right letters and still start in the previous
@@ -242,7 +251,7 @@ Every write path runs the same fail-closed checks:
    Before any edit, gram allows one 25 ms recheck of a mismatched snapshot.
    A selection change on the final poll before edit zero also requires a fresh
    snapshot match. A moved caret still counts as no selection. A persistent
-   change to selected text or range stops the write. Focus or privacy failures
+   change to the [mapped selection](#web-editor-selections) stops the write. Focus or privacy failures
    always stop immediately.
 4. **Re-verification between select and replace:** After setting
    `AXSelectedTextRange` and before writing text or sending a key, gram re-verifies focus and
@@ -294,7 +303,7 @@ or arrive after Cmd+V is posted but before the editor reads it.
   The web editor cases cover paragraph offsets, omitted Unicode separators,
   backward selections, lost blank lines with unchanged text and caret, mismatched selections,
   leading spaces and breaks, delayed smart quotes, one-paste Rewrite and Undo,
-  structural paragraph normalization, changes to paragraph offsets during Fix,
+  trailing empty paragraphs, structural paragraph normalization, changes to paragraph offsets during Fix,
   signature breaks and collapsed selections, and a nine-edit Fix with exact Undo.
   The Core test repeats Fix and Undo for eight Corrections with the caret
   on the blank line above a signature.

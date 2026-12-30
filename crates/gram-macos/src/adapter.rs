@@ -6,6 +6,7 @@
 //! guarded write / partial-apply / undo rule run in unit tests on both Linux and macOS CI
 //! without requiring an Accessibility grant.
 
+use std::ops::Range;
 use std::sync::{
     Mutex,
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -907,6 +908,50 @@ impl<B: AxBackend> MacAdapter<B> {
         Err(PlatformError::Unsupported.into())
     }
 
+    /// A range ending in the last empty paragraph can include breaks that
+    /// AXSelectedText excludes. Only shorten the user's selection when the
+    /// selected text proves the shorter span. Never widen it or turn it into
+    /// a caret (which would make Rewrite use the whole field).
+    pub(crate) fn web_snapshot_selection(
+        &self,
+        target: &Target<B::Element>,
+        mapping: &offsets::WebOffsets,
+        text: &str,
+        bytes: Range<usize>,
+    ) -> Result<Range<usize>, gram_core::platform::WriteFailure> {
+        use gram_core::{
+            logline::ReplaceReason,
+            platform::{LINE_BREAKS, WriteFailure},
+        };
+        let span = &text[bytes.clone()];
+        let passage = span.trim_end_matches(LINE_BREAKS);
+        if passage.is_empty()
+            || passage.len() == span.len()
+            || !text[bytes.end..].chars().all(|c| LINE_BREAKS.contains(&c))
+        {
+            return Ok(bytes);
+        }
+        let element = write::verify_editor(self, target, true)?.element;
+        let selected = self.backend.selected_text(element);
+        write::verify_editor(self, target, true)?;
+        match selected {
+            AttrResult::Value(value) => {
+                let matches =
+                    |s: &str| value == s || mapping.matches_range_text(bytes.start, s, &value);
+                if matches(span) {
+                    Ok(bytes)
+                } else if matches(passage) {
+                    Ok(bytes.start..bytes.start + passage.len())
+                } else {
+                    Err(WriteFailure::changed(ReplaceReason::SelectionMismatch))
+                }
+            }
+            AttrResult::Missing => Err(PlatformError::Unsupported.into()),
+            AttrResult::Denied => Err(PlatformError::AccessDenied.into()),
+            AttrResult::Error => Err(PlatformError::Unavailable.into()),
+        }
+    }
+
     /// Read text and selection for `field` only while it remains focused, editable, and
     /// non-secure. Re-verifies focus and security after reading so a mid-read switch to a
     /// password field never returns text.
@@ -924,9 +969,12 @@ impl<B: AxBackend> MacAdapter<B> {
         let selection = match self.backend.selected_text_range(element) {
             AttrResult::Value(range) => {
                 let bytes = if web_editor {
-                    self.web_offsets(&target, &text, false)
+                    let map = self
+                        .web_offsets(&target, &text, false)
+                        .map_err(|failure| failure.error)?;
+                    let bytes = map.selection_bytes(&text, range.location, range.length)?;
+                    self.web_snapshot_selection(&target, &map, &text, bytes)
                         .map_err(|failure| failure.error)?
-                        .selection_bytes(&text, range.location, range.length)?
                 } else {
                     offsets::cf_range_to_bytes(&text, range.location, range.length)?
                 };

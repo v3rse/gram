@@ -236,14 +236,7 @@ fn read_preflight<B: AxBackend>(
     } else {
         offsets::WebOffsets::default()
     };
-    let saved = check_initial_selection(
-        &mapping,
-        &text,
-        raw,
-        request.expected.selection.as_ref(),
-        request.guard,
-    )
-    .map_err(selection_failure)?;
+    let saved = check_initial_selection(adapter, target, request, raw, web.then_some(&mapping))?;
     if web && saved.is_none() {
         return Err(WriteFailure {
             error: PlatformError::Unsupported,
@@ -1002,45 +995,45 @@ fn read_selected_range<B: AxBackend>(
     }
 }
 
-fn check_initial_selection(
-    mapping: &offsets::WebOffsets,
-    current_text: &str,
-    raw_range: Option<Utf16Range>,
-    expected_selection: Option<&Range<usize>>,
-    guard: ReplaceGuard,
-) -> PlatformResult<Option<Range<usize>>> {
-    match raw_range {
-        Some(range) => match mapping.selection_bytes(current_text, range.location, range.length) {
-            Ok(bytes) => {
-                // Keep the saved selection in AXValue units until the final
-                // map is known. Raw selection positions may change after a key.
-                let saved = offsets::byte_range_to_utf16(current_text, bytes.clone())?;
-                let current_selection = (!bytes.is_empty()).then_some(bytes);
-                if guard == ReplaceGuard::Snapshot
-                    && current_selection.as_ref()
-                        != expected_selection.filter(|range| !range.is_empty())
-                {
-                    return Err(PlatformError::Changed);
-                }
-                Ok(Some(saved))
-            }
-            Err(err) => {
-                if guard == ReplaceGuard::Snapshot {
-                    Err(err.into())
-                } else {
-                    // Undo (`ReplaceGuard::TextOnly`) only requires the text to match;
-                    // ignore an unplaceable cursor range rather than blocking Undo.
-                    Ok(None)
-                }
-            }
-        },
-        None => {
-            if guard == ReplaceGuard::Snapshot && expected_selection.is_some() {
-                return Err(PlatformError::Changed);
-            }
-            Ok(None)
+fn check_initial_selection<B: AxBackend>(
+    adapter: &MacAdapter<B>,
+    target: &Target<B::Element>,
+    request: &GuardedReplace<'_>,
+    raw: Option<Utf16Range>,
+    web_map: Option<&offsets::WebOffsets>,
+) -> Result<Option<Range<usize>>, WriteFailure> {
+    let snapshot = request.guard == ReplaceGuard::Snapshot;
+    let expected = request.expected.selection.as_ref();
+    let Some(range) = raw else {
+        if snapshot && expected.is_some() {
+            return Err(WriteFailure::changed(ReplaceReason::SelectionMismatch));
+        }
+        return Ok(None);
+    };
+    let text = &request.expected.text;
+    let mapped = match web_map {
+        Some(map) => map.selection_bytes(text, range.location, range.length),
+        None => offsets::cf_range_to_bytes(text, range.location, range.length),
+    };
+    let mut bytes = match mapped {
+        Ok(bytes) => bytes,
+        // Undo only guards the text. Ignore an unplaceable cursor.
+        Err(_) if !snapshot => return Ok(None),
+        Err(error) => return Err(selection_failure(error.into())),
+    };
+    if snapshot {
+        if let Some(map) = web_map {
+            bytes = adapter.web_snapshot_selection(target, map, text, bytes)?;
+        }
+        if (!bytes.is_empty()).then_some(&bytes) != expected.filter(|range| !range.is_empty()) {
+            return Err(WriteFailure::changed(ReplaceReason::SelectionMismatch));
         }
     }
+    // Save AXValue units until the final map is known. Raw selection
+    // positions can change after a key.
+    offsets::byte_range_to_utf16(text, bytes)
+        .map(Some)
+        .map_err(|error| selection_failure(error.into()))
 }
 
 fn adjust_utf16_range(
@@ -1606,14 +1599,7 @@ fn replace_by_value<B: AxBackend>(
         }
     } else if request.guard == ReplaceGuard::Snapshot {
         let current_raw = read_selected_range(backend, verified.element)?;
-        let _ = check_initial_selection(
-            &offsets::WebOffsets::default(),
-            &current_text,
-            current_raw,
-            request.expected.selection.as_ref(),
-            ReplaceGuard::Snapshot,
-        )
-        .map_err(selection_failure)?;
+        check_initial_selection(adapter, target, request, current_raw, None)?;
     }
     verify_editor(adapter, target, false)?;
 
@@ -1698,10 +1684,10 @@ mod tests {
 
     use gram_core::{
         Correction,
-        logline::ReplaceReason,
+        logline::{Flow, ReplaceReason},
         platform::{
             FieldId, GuardedReplace, PlatformError, PlatformResult, ReplaceGuard, ReplaceOutcome,
-            TextSnapshot,
+            TextSnapshot, WriteFailure,
         },
     };
 
@@ -3721,6 +3707,167 @@ mod tests {
         rewrite_tail(backend.clone(), "", original, concise);
         assert_eq!(backend.state().keys, [concise, original]);
         assert_eq!(backend.state().pastes, 2);
+    }
+
+    #[test]
+    fn rewrite_and_undo_keep_a_trailing_empty_paragraph_when_only_the_range_counts_it() {
+        let prefix = "Keep 😀 ";
+        let passage = "First.\n\nSecond.";
+        let original = format!("{prefix}{passage}\n");
+        let raw = passage.replace("\n\n", "\n");
+        let selection = |extra| Utf16Range {
+            location: offsets::utf16_len(prefix) as isize,
+            length: offsets::utf16_len(&raw) as isize + extra,
+        };
+        for (read, accept) in [(0, 1), (1, 0), (1, 1)] {
+            let backend = FakeBackend::web_editor(&original);
+            {
+                let mut state = backend.state();
+                state.collapse_blank_line = true;
+                state.nodes.get_mut(&3).unwrap().selection = AttrResult::Value(selection(read));
+                state.selected = Some(AttrResult::Value(raw.clone()));
+            }
+            let adapter = MacAdapter::new(backend.clone());
+            let (field, snapshot) = focus_and_read(&adapter);
+            let span = snapshot.selection.clone().unwrap();
+            backend.state().nodes.get_mut(&3).unwrap().selection =
+                AttrResult::Value(selection(accept));
+            let replace = |expected: &TextSnapshot, guard, edit| {
+                adapter.replace_for_flow(
+                    GuardedReplace {
+                        field: &field,
+                        expected,
+                        guard,
+                        edits: &[edit],
+                    },
+                    Flow::Rewrite,
+                )
+            };
+            assert_eq!(
+                replace(
+                    &snapshot,
+                    ReplaceGuard::Snapshot,
+                    Correction::new(span.clone(), "Both.")
+                ),
+                Ok(ReplaceOutcome::complete(1))
+            );
+            assert_eq!(&snapshot.text[span], passage);
+            backend.state().selected = None;
+            let after = adapter.read(&field).unwrap();
+            assert_eq!(after.text, format!("{prefix}Both.\n"));
+            let undo = Correction::new(word(&after.text, "Both."), passage);
+            backend.state().nodes.get_mut(&3).unwrap().value =
+                AttrResult::Value(format!("{}!", after.text));
+            assert_eq!(
+                replace(&after, ReplaceGuard::TextOnly, undo.clone()),
+                Err(WriteFailure::changed(ReplaceReason::TextMismatch))
+            );
+            assert_eq!(backend.text(), format!("{}!", after.text));
+            backend.state().nodes.get_mut(&3).unwrap().value =
+                AttrResult::Value(after.text.clone());
+            assert_eq!(
+                replace(&after, ReplaceGuard::TextOnly, undo),
+                Ok(ReplaceOutcome::complete(1))
+            );
+            assert!(adapter.read(&field).unwrap() == snapshot);
+            assert_eq!(backend.state().keys, ["Both.", passage]);
+            assert_eq!(backend.state().pastes, 2);
+        }
+    }
+
+    #[test]
+    fn rewrite_with_a_trailing_empty_paragraph_refuses_real_text_and_selection_changes() {
+        let original = "First.\nSecond.\n";
+        let end = original.len() as isize;
+        for (initial, text, start, length, reason) in [
+            (
+                end,
+                "First.\nEdited.\n",
+                0,
+                end,
+                ReplaceReason::TextMismatch,
+            ),
+            (
+                end,
+                "First.\nSecond.",
+                0,
+                end - 1,
+                ReplaceReason::TextMismatch,
+            ),
+            (end, original, 0, end - 1, ReplaceReason::SelectionMismatch),
+            (end - 1, original, 0, end, ReplaceReason::SelectionMismatch),
+            (end, original, 1, end - 1, ReplaceReason::SelectionMismatch),
+        ] {
+            let backend = FakeBackend::web_editor(original);
+            backend.state().nodes.get_mut(&3).unwrap().selection = AttrResult::Value(Utf16Range {
+                location: 0,
+                length: initial,
+            });
+            let adapter = MacAdapter::new(backend.clone());
+            let (field, snapshot) = focus_and_read(&adapter);
+            {
+                let mut state = backend.state();
+                let node = state.nodes.get_mut(&3).unwrap();
+                node.value = AttrResult::Value(text.into());
+                node.selection = AttrResult::Value(Utf16Range {
+                    location: start,
+                    length,
+                });
+            }
+            assert_eq!(
+                adapter.replace_for_flow(
+                    GuardedReplace {
+                        field: &field,
+                        expected: &snapshot,
+                        guard: ReplaceGuard::Snapshot,
+                        edits: &[Correction::new(
+                            snapshot.selection.clone().unwrap(),
+                            "Both."
+                        )],
+                    },
+                    Flow::Rewrite,
+                ),
+                Err(WriteFailure::changed(reason))
+            );
+            assert_eq!(backend.text(), text);
+            assert!(backend.write_calls().is_empty());
+            assert_eq!(backend.state().pasteboard_touches, 0);
+            assert_eq!(backend.state().key_events, 0);
+        }
+    }
+
+    #[test]
+    fn a_trailing_empty_paragraph_cannot_hide_a_different_selected_passage() {
+        let text = "First.\n\nSecond. \n";
+        for selected in [
+            "First.\nSecond. ",
+            "First.\n\nSecond.",
+            "First.\n\nEdited. ",
+            "",
+        ] {
+            let backend = FakeBackend::web_editor(text);
+            backend.state().nodes.get_mut(&3).unwrap().selection = AttrResult::Value(Utf16Range {
+                location: 0,
+                length: text.len() as isize,
+            });
+            let adapter = MacAdapter::new(backend.clone());
+            let (field, snapshot) = focus_and_read(&adapter);
+            backend.state().selected = Some(AttrResult::Value(selected.into()));
+            assert_eq!(
+                adapter.replace_for_flow(
+                    GuardedReplace {
+                        field: &field,
+                        expected: &snapshot,
+                        guard: ReplaceGuard::Snapshot,
+                        edits: &[Correction::new(0..text.len(), "Both.")],
+                    },
+                    Flow::Rewrite,
+                ),
+                Err(WriteFailure::changed(ReplaceReason::SelectionMismatch))
+            );
+            assert!(backend.write_calls().is_empty());
+            assert_eq!(backend.state().pasteboard_touches, 0);
+        }
     }
 
     #[test]
