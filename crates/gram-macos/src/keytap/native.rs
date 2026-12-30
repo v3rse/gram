@@ -22,7 +22,7 @@ use objc2_core_graphics::{
 };
 use objc2_foundation::NSString;
 
-use super::{Context, Guard, Lease, RewriteTap};
+use super::{Context, Guard, Lease, RewriteTap, Tap};
 use crate::{adapter::MacAdapter, sys::SysBackend};
 
 const FOCUS_POLL: Duration = Duration::from_millis(40);
@@ -95,16 +95,21 @@ impl Context for Focus {
     }
 }
 
-/// A retained port used only to invalidate the tap. Core Foundation synchronizes
-/// invalidation with port delivery. The worker alone owns the callback context.
-struct Removal(CFRetained<CFMachPort>);
+/// The run loop alone owns the callback context.
+struct ProcessTap(CFRetained<CFMachPort>);
 
-// SAFETY: Retain/release and CFMachPortInvalidate can run off the port's run loop.
-// Removal never accesses the callback context or runs the port's source.
-unsafe impl Send for Removal {}
+// SAFETY: Port status, invalidation and release can run off the port's run
+// loop. ProcessTap never accesses the callback context or runs its source.
+unsafe impl Send for ProcessTap {}
 
-impl Removal {
-    fn invalidate(self) {
+impl Tap for ProcessTap {
+    fn enabled(&self) -> bool {
+        self.0.is_valid() && CGEvent::tap_is_enabled(&self.0)
+    }
+}
+
+impl Drop for ProcessTap {
+    fn drop(&mut self) {
         self.0.invalidate();
     }
 }
@@ -193,14 +198,14 @@ fn run(capture: &Capture, ready: oneshot::Sender<PlatformResult<()>>) {
         return;
     }
     let focus = capture.focus.as_ref();
-    let _ = capture.port.set(port.clone());
-    if ready.send(Ok(())).is_err() {
+    let _ = capture.port.set(port);
+    if !focus.lease.running(focus) || ready.send(Ok(())).is_err() {
         return;
     }
 
     // SAFETY: The default mode is a process-lifetime Core Foundation string.
     let mode = unsafe { kCFRunLoopDefaultMode };
-    while port.is_valid() && focus.lease.before_deadline(focus) {
+    loop {
         // Re-read the deadline after each slice. A renewal can shorten it, and
         // an old timer must never close a renewed stream.
         let remaining = focus
@@ -212,14 +217,15 @@ fn run(capture: &Capture, ready: oneshot::Sender<PlatformResult<()>>) {
             .saturating_duration_since(Instant::now())
             .min(FOCUS_POLL);
         if remaining.is_zero() {
-            continue;
+            break;
         }
         let result = CFRunLoop::run_in_mode(mode, remaining.as_secs_f64(), true);
         focus.lease.returned();
         if matches!(
             result,
             CFRunLoopRunResult::Finished | CFRunLoopRunResult::Stopped
-        ) {
+        ) || !focus.lease.running(focus)
+        {
             break;
         }
     }
@@ -239,14 +245,17 @@ fn install(capture: &Capture) -> PlatformResult<CFRetained<CFMachPort>> {
         port.invalidate();
         return Err(PlatformError::Unavailable);
     }
-    let stop = Removal(port.clone());
-    if !focus.lease.set_removal(move || stop.invalidate()) {
+    if !focus.lease.set_tap(ProcessTap(port.clone())) {
         return Err(PlatformError::Changed);
     }
     let source =
         CFMachPort::new_run_loop_source(None, Some(&port), 0).ok_or(PlatformError::Unavailable)?;
     // SAFETY: The default mode is a process-lifetime Core Foundation string.
-    run_loop.add_source(Some(&source), unsafe { kCFRunLoopDefaultMode });
+    let mode = unsafe { kCFRunLoopDefaultMode };
+    run_loop.add_source(Some(&source), mode);
+    if !run_loop.contains_source(Some(&source), mode) {
+        return Err(PlatformError::Unavailable);
+    }
     Ok(port)
 }
 

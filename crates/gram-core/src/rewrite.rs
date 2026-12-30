@@ -344,7 +344,8 @@ impl<'a> RewriteDraft<'a> {
     }
 
     pub fn use_pointer_controls(&mut self) {
-        self.input.catches_keys = false;
+        // A failed attempt applies to this frame. The next Tone or completed
+        // preview can try again if the field originally supported capture.
         self.await_draw();
     }
 
@@ -471,9 +472,7 @@ impl<'a> DownloadPrompt<'a> {
 
     pub fn use_pointer_controls(&mut self) {
         self.catches_keys = false;
-        if let Some(input) = &mut self.rewrite {
-            input.catches_keys = false;
-        }
+        // The preview requests its own capture after the download.
         self.await_draw();
     }
 

@@ -34,6 +34,11 @@ trait Context {
     fn verify_field(&self) -> PlatformResult<()>;
 }
 
+/// Dropping the installed tap invalidates its port.
+trait Tap: Send {
+    fn enabled(&self) -> bool;
+}
+
 struct Lease {
     undo: bool,
     state: Mutex<State>,
@@ -44,7 +49,15 @@ struct State {
     keys: Vec<CaughtKey>,
     sender: Option<mpsc::UnboundedSender<CaughtKey>>,
     delivering: bool,
-    remove_tap: Option<Box<dyn FnOnce() + Send>>,
+    tap: Option<Box<dyn Tap>>,
+}
+
+impl State {
+    fn running(&self, now: Instant) -> bool {
+        self.sender.is_some()
+            && now < self.deadline
+            && self.tap.as_ref().is_some_and(|tap| tap.enabled())
+    }
 }
 
 /// A tone change or stream completion transfers ownership of the same tap
@@ -98,7 +111,9 @@ impl RewriteTap {
         {
             let mut state = guard.lease.state.lock().unwrap();
             let now = now();
-            if state.sender.is_none() || now >= state.deadline || now >= deadline {
+            if !state.running(now) || now >= deadline {
+                drop(state);
+                guard.lease.close();
                 return None;
             }
             state.deadline = deadline;
@@ -135,20 +150,18 @@ impl Lease {
                 keys: keys.to_vec(),
                 sender: Some(sender),
                 delivering: false,
-                remove_tap: None,
+                tap: None,
             }),
         };
         (lease, receiver)
     }
 
-    fn set_removal(&self, remove_tap: impl FnOnce() + Send + 'static) -> bool {
+    fn set_tap(&self, tap: impl Tap + 'static) -> bool {
         let mut state = self.state.lock().unwrap();
         if state.sender.is_some() {
-            state.remove_tap = Some(Box::new(remove_tap));
+            state.tap = Some(Box::new(tap));
             return true;
         }
-        drop(state);
-        remove_tap();
         false
     }
 
@@ -157,16 +170,14 @@ impl Lease {
         let sender = state.sender.take();
         // Core can drop its stream as soon as the send wakes it. In that case the
         // worker removes the port after Core Graphics processes the callback return.
-        let remove_tap = if state.delivering {
+        let tap = if state.delivering {
             None
         } else {
-            state.remove_tap.take()
+            state.tap.take()
         };
         drop(state);
-        if let Some(remove_tap) = remove_tap {
-            remove_tap();
-        }
         drop(sender);
+        drop(tap);
     }
 
     fn returned(&self) {
@@ -184,6 +195,16 @@ impl Lease {
             return true;
         }
         drop(state);
+        self.close();
+        false
+    }
+
+    // Only check the port after installation and outside the callback. A
+    // timeout notification arrives with the tap disabled by definition.
+    fn running(&self, context: &impl Context) -> bool {
+        if self.state.lock().unwrap().running(context.now()) {
+            return true;
+        }
         self.close();
         false
     }
@@ -297,7 +318,25 @@ mod tests {
 
     use super::*;
 
+    struct FakeTap {
+        enabled: Arc<AtomicBool>,
+        removed: Arc<AtomicBool>,
+    }
+
+    impl Tap for FakeTap {
+        fn enabled(&self) -> bool {
+            self.enabled.load(Ordering::Relaxed)
+        }
+    }
+
+    impl Drop for FakeTap {
+        fn drop(&mut self) {
+            self.removed.store(true, Ordering::Relaxed);
+        }
+    }
+
     struct Fake {
+        tap_enabled: Arc<AtomicBool>,
         now: Cell<Instant>,
         focused: Cell<bool>,
         secure: Cell<bool>,
@@ -346,6 +385,7 @@ mod tests {
     ) {
         let now = Instant::now();
         let fake = Fake {
+            tap_enabled: Arc::new(AtomicBool::new(true)),
             now: Cell::new(now),
             focused: Cell::new(true),
             secure: Cell::new(false),
@@ -355,8 +395,10 @@ mod tests {
         };
         let (lease, undo) = Lease::new(now + Duration::from_secs(4), keys);
         let removed = Arc::new(AtomicBool::new(false));
-        let stop = removed.clone();
-        assert!(lease.set_removal(move || stop.store(true, Ordering::Relaxed)));
+        assert!(lease.set_tap(FakeTap {
+            enabled: fake.tap_enabled.clone(),
+            removed: removed.clone(),
+        }));
         (fake, Arc::new(lease), undo, removed)
     }
 
@@ -478,6 +520,35 @@ mod tests {
     }
 
     #[test]
+    fn a_silently_disabled_rewrite_tap_ends_without_an_event_or_renewal() {
+        use CaughtKey::*;
+        let keys = [Tab, Enter, Escape];
+        for renew in [false, true] {
+            let (fake, lease, events, removed) = fixture_for(&keys);
+            let field = FieldId("editor".into());
+            let cache = RewriteTap::default();
+            lease.state.lock().unwrap().deadline = fake.now() + Duration::from_secs(30);
+            let mut stream = cache.subscribe(Guard::new(field.clone(), lease.clone(), events));
+            assert!(lease.running(&fake));
+            fake.now.set(fake.now() + Duration::from_secs(29));
+            fake.tap_enabled.store(false, Ordering::Relaxed);
+            if renew {
+                let deadline = fake.now() + Duration::from_secs(60);
+                assert!(
+                    cache
+                        .renew(&field, &keys, deadline, || fake.now())
+                        .is_none()
+                );
+            } else {
+                assert!(!lease.running(&fake));
+            }
+            assert!(removed.load(Ordering::Relaxed));
+            assert_eq!(futures::FutureExt::now_or_never(stream.next()), Some(None));
+            assert!(!lease.event(&fake, 36, 0, false, || unreachable!()));
+        }
+    }
+
+    #[test]
     fn rewrite_renewal_preserves_queued_keys_and_the_new_deadline() {
         use CaughtKey::*;
         let keys = [Tab, Enter];
@@ -536,8 +607,10 @@ mod tests {
         assert!(removed.load(Ordering::Relaxed));
         assert_eq!(undo.try_recv(), Err(mpsc::TryRecvError::Closed));
         let stopped = Arc::new(AtomicBool::new(false));
-        let flag = stopped.clone();
-        assert!(!lease.set_removal(move || flag.store(true, Ordering::Relaxed)));
+        assert!(!lease.set_tap(FakeTap {
+            enabled: Arc::new(AtomicBool::new(true)),
+            removed: stopped.clone(),
+        }));
         assert!(stopped.load(Ordering::Relaxed));
     }
 
