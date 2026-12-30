@@ -55,7 +55,7 @@ enabled = false      # gram generates install_id only after opt-in
 [appearance]         # Settings → Theme
 theme = "cobalt"     # "cobalt" (default), "graphite" or "ember"
 
-[corrections]        # Settings → Advanced (Correction engine)
+[corrections]        # Settings → General (Correction engine in development builds)
 engine = "local_llm" # Local AI by default, or "provider" for Bring your own AI in development builds
 
 [always_on]          # Settings → Writing (How much help, Pause before checking)
@@ -337,7 +337,7 @@ The sidebar groups settings by section.
 
 | Section | What it holds |
 | --- | --- |
-| General | Launch at login, sounds and the three shortcuts. |
+| General | Launch at login, sounds, the three shortcuts and **Config file**. Development builds also show the Correction engine. |
 | Writing | Choose **Only when asked** (the default) or **Quiet hints** for full checks. Choose a pause of **Short** (500 ms), **Normal** (700 ms, the default) or **Long** (1200 ms) with Quiet hints. Try spelling in the practice field. |
 | Models | Local model selection, downloads, disk usage, deletion, idle unload and where to choose the Rewrite tone. Development builds also show the provider and its connection settings. |
 | Theme | [Orb and pop-up theme](#orb-and-pop-up-theme) and a live preview. |
@@ -345,9 +345,10 @@ The sidebar groups settings by section.
 | Privacy & Apps | Privacy rules, **Pause gram in an app** (the Blocklist) and [reliability stats](#reliability-stats). |
 | Labs | [Writing and local model experiments](#labs), including [Spelling in other apps](#spelling-in-other-apps-on-linux) on Linux. |
 | Help & Troubleshooting | Setup status, **Run setup**, the Mac practice field and local model download, the `gram report` command to copy, updates, version, licences and credits. |
-| Advanced | The settings file. Development builds also show the Correction engine. |
 
-When gram sends text to a remote Provider, **Models** and **Writing** name the Provider and explain when it receives text. **Advanced** also shows the notice for Corrections next to the engine choice.
+Search for `config file` and press `Enter` to see the path at the bottom of [General](images/theme/general.png). Choose **Open folder** to open the folder that holds `config.toml`.
+
+When gram sends text to a remote Provider, **Models** and **Writing** name the Provider and explain when it receives text. **General** also shows the notice for Corrections next to the engine choice.
 
 Onboarding starts its assistance preview from your saved choice. **Only when asked** is the default for a fresh profile. **Continue** saves a changed choice to `[always_on].enabled`. **Skip** or closing the window discards the preview choice. You can change this setting later in **Writing**.
 

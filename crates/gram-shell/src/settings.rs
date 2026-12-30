@@ -255,7 +255,7 @@ impl SettingsInfo {
     }
 
     /// Models and Writing show the Corrections and Rewrite notices together.
-    /// Advanced shows this notice next to the Correction engine choice.
+    /// General shows this notice next to the Correction engine choice.
     pub(crate) fn corrections_notice(&self) -> Option<String> {
         #[cfg(feature = "local-only")]
         {
@@ -337,6 +337,7 @@ pub type OnPublish = Arc<dyn Fn(&SettingsInfo) + Send + Sync>;
 /// The value selected in one Settings control.
 #[derive(Clone, PartialEq, Eq)]
 pub enum SettingsChange {
+    OpenConfigFolder,
     LaunchAtLogin(bool),
     Sounds(bool),
     Telemetry(bool),
@@ -396,6 +397,7 @@ impl SettingsChange {
                 | Self::CancelLocalModelDownload
                 | Self::DeleteLocalModel
                 | Self::InstallUpdate(_)
+                | Self::OpenConfigFolder
         )
     }
 }
@@ -403,6 +405,7 @@ impl SettingsChange {
 impl fmt::Debug for SettingsChange {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::OpenConfigFolder => formatter.write_str("OpenConfigFolder"),
             Self::LaunchAtLogin(on) => formatter.debug_tuple("LaunchAtLogin").field(on).finish(),
             Self::Theme(theme) => formatter.debug_tuple("Theme").field(theme).finish(),
             Self::Telemetry(on) => formatter.debug_tuple("Telemetry").field(on).finish(),
@@ -852,6 +855,8 @@ impl Model {
 
     /// Show a section, and drop what was half done on the one left behind.
     pub(crate) fn go_to(&mut self, page: Page, tx: &mut Tx) {
+        // Replace the panel and selection together, without Rune's default crossfade.
+        tx.instant();
         self.page = page;
         self.theme_preview = None;
         if page == Page::Theme {
@@ -979,7 +984,7 @@ impl Model {
                 view.download = LocalDownloadState::Idle;
                 view.offer = None;
             }
-            SettingsChange::InstallUpdate(_) => {}
+            SettingsChange::InstallUpdate(_) | SettingsChange::OpenConfigFolder => {}
         }
         if is_config_write {
             self.info.config_error = None;
@@ -1963,6 +1968,8 @@ fn nav_entry(page: Page, model: &Model, p: Palette) -> El {
     let mut entry = row()
         .key(format!("nav-{}", section.id))
         .role("tab")
+        .motion(rune::Spring::NONE)
+        .hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
         .label(section.title)
         .checked(selected)
         .focusable(true)
@@ -2464,7 +2471,7 @@ pub(super) mod tests {
         let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no {key}"));
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
-        // Let the new page finish its entrance so the next click lands where it is drawn.
+        // Let any changes within the page finish before the next click.
         for _ in 0..30 {
             rt.frame(1.0 / 60.0);
         }
@@ -2497,6 +2504,9 @@ pub(super) mod tests {
         let rt = runtime(model(None));
 
         assert_eq!(rt.state.page, Page::General);
+        assert!(rt.find("nav-advanced").is_none());
+        assert!(page_text(&rt).contains("Config file"));
+        assert!(page_text(&rt).contains(&rt.state.info.config_path));
         assert!(rt.find("key-label-Fix").is_some());
         assert!(rt.find("copy-Fix").is_some(), "a set key can be copied");
         assert!(rt.find("key-label-Review").is_some());
@@ -2788,13 +2798,65 @@ pub(super) mod tests {
             assert_eq!(tab.label.as_deref(), Some(page.section().title));
             assert!(tab.focus_visible, "{}", page.section().id);
         }
-        tap(&mut rt, Key::Up);
         assert_eq!(rt.state.page, Page::Help);
+        tap(&mut rt, Key::Up);
+        assert_eq!(rt.state.page, Page::Labs);
         tap(&mut rt, Key::Tab);
         assert!(
             !focused(&rt).key.is_some_and(|key| key.starts_with("nav-")),
             "Tab leaves the sidebar for the section"
         );
+    }
+
+    #[test]
+    fn sidebar_selection_and_panel_switch_on_the_first_frame() {
+        for reduced in [false, true] {
+            let mut rt = runtime(model(None));
+            rt.set_system_reduced_motion(reduced);
+            let selected = element_fill(&rt.elements(), "nav-general");
+            let mut previous = "nav-general";
+            for (tab, panel) in [("nav-labs", "labs"), ("nav-writing", "writing")] {
+                let (x, y) = rt.find(tab).unwrap();
+                rt.pointer_move(x, y);
+                rt.pointer_down(x, y);
+                rt.pointer_up(x, y);
+                rt.frame(0.0);
+                let elements = rt.elements();
+                assert!(elements.iter().all(|e| !e.exiting));
+                assert_eq!(element_fill(&elements, previous), Color::TRANSPARENT);
+                assert_eq!(element_fill(&elements, tab), selected);
+                for key in [tab, panel] {
+                    let item = elements
+                        .iter()
+                        .find(|e| e.key.as_deref() == Some(key))
+                        .unwrap();
+                    assert_eq!(item.opacity, 1.0, "{key}");
+                    assert_eq!(item.rect, item.target, "{key}");
+                }
+                previous = tab;
+            }
+        }
+    }
+
+    #[test]
+    fn config_file_search_opens_general_and_tabs_to_open_folder() {
+        let (mut state, saved) = recording(model(None));
+        state.page = Page::Writing;
+        let mut rt = Runtime::new(state, view, MIN_SIZE, Env::new(true, 1.0));
+        tap(&mut rt, Key::Tab);
+        tap(&mut rt, Key::Text("config file".into()));
+        tap(&mut rt, Key::Enter);
+        assert_eq!(rt.state.page, Page::General);
+        let entry = focused(&rt);
+        assert_eq!(entry.key.as_deref(), Some("settings-entry-settings-file"));
+        assert_eq!(entry.label.as_deref(), Some("Config file"));
+        assert!(entry.visible[3] >= entry.rect[3] - 0.5);
+        assert!(saved.lock().unwrap().is_empty());
+        tap(&mut rt, Key::Tab);
+        assert_eq!(focused(&rt).key.as_deref(), Some("open-config-folder"));
+        tap(&mut rt, Key::Text(" ".into()));
+        assert_eq!(*saved.lock().unwrap(), [SettingsChange::OpenConfigFolder]);
+        assert!(!SettingsChange::OpenConfigFolder.writes_config());
     }
 
     #[test]
@@ -2871,9 +2933,9 @@ pub(super) mod tests {
             "instant-spelling-only-fix",
             #[cfg(target_os = "linux")]
             "spelling-other-apps",
-            "dictionary",
             #[cfg(not(feature = "local-only"))]
             "correction-engine",
+            "dictionary",
         ] {
             tap(&mut rt, Key::Down);
             assert_eq!(focused(&rt).key.unwrap(), format!("search-result-{id}"));
@@ -2931,7 +2993,7 @@ pub(super) mod tests {
             (Page::Help, "diagnostic report", "report"),
             #[cfg(not(feature = "local-only"))]
             (Page::Models, "credential", "api-key"),
-            (Page::Advanced, "toml", "settings-file"),
+            (Page::General, "toml", "settings-file"),
         ] {
             rt.update(|model, _| model.search_input = TextEdit::new(query));
             rt.frame(0.0);
@@ -2944,6 +3006,7 @@ pub(super) mod tests {
             assert!(result.label.unwrap().ends_with(page.section().title));
         }
         for value in [
+            "advanced",
             "homophones",
             "correction strictness",
             "fixturelexeme",
@@ -3075,7 +3138,7 @@ pub(super) mod tests {
         ] {
             assert!(rt.find(key).is_none(), "{key}");
         }
-        click(&mut rt, "nav-advanced");
+        click(&mut rt, "nav-general");
         assert!(rt.find("correction-engine").is_none());
         for query in ["remote", "credential", "endpoint", "opencode"] {
             rt.update(|model, _| model.search_input = TextEdit::new(query));
@@ -3217,7 +3280,7 @@ pub(super) mod tests {
         for key in ["local-model", "download-model", "idle-current", "tone"] {
             assert!(rt.find(key).is_some(), "{key}");
         }
-        click(&mut rt, "nav-advanced");
+        click(&mut rt, "nav-general");
         assert!(rt.find("settings-file-path").is_some());
         for key in ["local-model", "download-model", "idle-current", "providers"] {
             assert!(rt.find(key).is_none(), "{key}");
@@ -3881,7 +3944,7 @@ pub(super) mod tests {
     fn long_settings_paths_and_error_words_wrap_at_minimum_size() {
         let marker = "long".repeat(90);
         for (page, key) in [
-            (Page::Advanced, "settings-file-path"),
+            (Page::General, "settings-file-path"),
             (Page::Dictionary, "dictionary-error"),
         ] {
             let mut state = model(None);
@@ -3936,11 +3999,11 @@ pub(super) mod tests {
         let mut tx = Tx::default();
         publish(SettingsInfo::default());
         let mut model = Model::new(false);
-        model.go_to(Page::Advanced, &mut tx);
+        model.go_to(Page::Dictionary, &mut tx);
 
         show_setup(false);
         poll(&mut model, 0.0, &mut tx);
-        assert_eq!(model.page, Page::Advanced);
+        assert_eq!(model.page, Page::Dictionary);
 
         show_setup(true);
         poll(&mut model, 0.0, &mut tx);
@@ -3949,7 +4012,7 @@ pub(super) mod tests {
         let mut broken = SettingsInfo::default();
         broken.setup.attention = true;
         publish(broken);
-        model.go_to(Page::Advanced, &mut tx);
+        model.go_to(Page::Dictionary, &mut tx);
         show_setup(false);
         poll(&mut model, 0.0, &mut tx);
         assert_eq!(model.page, Page::Help);
@@ -4801,7 +4864,7 @@ pub(super) mod tests {
         let (info, saved) = recording(info);
         let mut rt = runtime(info);
 
-        click(&mut rt, "nav-advanced");
+        click(&mut rt, "nav-general");
         assert!(rt.find("correction-engine-fast").is_none());
         assert!(page_text(&rt).contains("Local AI"));
         assert!(page_text(&rt).contains("Bring your own AI"));
@@ -4838,7 +4901,7 @@ pub(super) mod tests {
             model.info.rewrite.download = LocalDownloadState::Idle;
         });
         rt.frame(1.0 / 60.0);
-        click(&mut rt, "nav-advanced");
+        click(&mut rt, "nav-general");
         assert!(page_text(&rt).contains("Qwen3.5-0.8B runs on this computer"));
         assert!(rt.find("correction-engine-note").is_none());
 
@@ -4907,7 +4970,7 @@ pub(super) mod tests {
             let case = format!("{engine:?} {provider:?}");
 
             assert_eq!(shown(&mut rt, "writing"), (corrections, rewrite), "{case}");
-            assert_eq!(shown(&mut rt, "advanced"), (corrections, false), "{case}");
+            assert_eq!(shown(&mut rt, "general"), (corrections, false), "{case}");
             assert_eq!(rt.find("correction-engine-note").is_some(), corrections);
             assert_eq!(shown(&mut rt, "models"), (corrections, rewrite), "{case}");
             assert_eq!(rt.find("provider-remote-note").is_some(), rewrite);

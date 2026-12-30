@@ -190,7 +190,7 @@ another Provider, choose it as follows.
 
 To compare Rewrite answers on synthetic passages, see the [offline evaluation guide](rewrite-evaluation.md).
 
-Choose a provider in Settings → Models or edit [config.toml](config.md). In Settings → Advanced, choose Bring your own AI to use it for Corrections.
+Choose a provider in Settings → Models or edit [config.toml](config.md). In Settings → General, choose Bring your own AI to use it for Corrections.
 
 ```toml
 [rewrite]
