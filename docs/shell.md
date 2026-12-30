@@ -62,7 +62,7 @@ Mac Help always includes `mac-try-it`. It shares the editable sample and result 
 ## Send Feedback
 
 Help & Troubleshooting and the tray or menu bar open the same [feedback sheet](config.md#send-feedback).
-The sheet uses the Settings palette and replaces the sidebar until you close it.
+The [feedback sheet](images/feedback/after.png) uses the Settings palette and replaces the sidebar until you close it.
 Opening it again keeps the current draft. Cancel or Escape discards the draft before sending.
 While the request runs, the sheet hides Send to prevent duplicate submissions.
 The receipt belongs to this sheet. Closing Settings discards its reply channel.
