@@ -347,6 +347,10 @@ async fn homophone_correction_benchmark() {
             original.replace("\n\n", "\n"),
             corrected.replace("\n\n", "\n"),
         ),
+        (
+            original.replace("\n\n", "\r\n"),
+            corrected.replace("\n\n", "\r\n"),
+        ),
         (original.to_owned(), corrected.to_owned()),
         (
             corrected.replace("they're working where", "their working were"),

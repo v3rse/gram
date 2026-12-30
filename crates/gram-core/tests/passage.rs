@@ -199,7 +199,7 @@ fn first_fix_keeps_paragraph_corrections_across_editor_line_endings() {
         let out = fixed(&text, &[], |input| {
             if input == first {
                 fixed_first.to_owned()
-            } else if input == format!("{fixed_first}\n\n{second}") {
+            } else if input.replace("\r\n", "\n") == format!("{fixed_first}\n\n{second}") {
                 format!("{fixed_first}\n\n{fixed_second}")
             } else {
                 // Fast missed both capitals after one newline.
@@ -209,6 +209,19 @@ fn first_fix_keeps_paragraph_corrections_across_editor_line_endings() {
             }
         });
         assert_eq!(out, format!("{fixed_first}{gap}{fixed_second} "), "{gap:?}");
+    }
+}
+
+#[test]
+fn crlf_inside_a_sentence_cannot_hide_a_capital_after_the_context() {
+    for text in [
+        "Hi Esi,\r\n\r\nWe arrived last week.\r\n\r\ni’ve been thinking about it.",
+        "We arrived last week.\r\ni’ve been thinking about it.\r\nBest,\r\nKofi",
+    ] {
+        let out = fixed(text, &[], |input| {
+            input.replace("\r\n", "\n").replace("i’ve", "I’ve")
+        });
+        assert_eq!(out, text.replace("i’ve", "I’ve"));
     }
 }
 

@@ -65,6 +65,13 @@ impl Passage {
     /// What to send next, or `None` when every sentence was asked about.
     pub fn next_request(&mut self) -> Option<SentenceRequest> {
         let range = self.sentences.next()?;
+        // The reply normalizer restores CRLF throughout a CRLF request.
+        // A synthetic LF beside a CRLF greeting would hide the next capital.
+        let blank_line = if self.text.contains("\r\n") {
+            "\r\n\r\n"
+        } else {
+            "\n\n"
+        };
         // The nearest sentences that fit, each with the space that follows it in the passage.
         let mut context = Vec::new();
         let mut bytes = 0;
@@ -74,7 +81,7 @@ impl Passage {
             // a blank line between sentences. Only context changes, so the
             // sentence and its byte range still refer to the original text.
             let gap = if gap.contains(LINE_BREAKS) && gap.trim().is_empty() {
-                "\n\n"
+                blank_line
             } else {
                 gap
             };
