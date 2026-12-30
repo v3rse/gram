@@ -1,5 +1,5 @@
 //! Puts back word forms that were already right as written but that an LLM likes to change:
-//! US/British spelling, agreement with a collective noun, deliberate repeats and chat casing.
+//! Contractions, US/British spelling, agreement with a collective noun, deliberate repeats and chat casing.
 //!
 //! This edits the model's answer before the final diff, so a guarded word never hides a real fix
 //! next to it. It reads only the original text, and it can only move the answer back towards it.
@@ -482,6 +482,10 @@ impl Guard<'_> {
     fn align(&self, old: &[usize], new: &[usize]) -> Vec<(usize, usize)> {
         const UNPAIRED: f64 = 0.75;
         let pair_cost = |old: usize, new: usize| {
+            // Pair "I've" with "I" even when "have" shares more letters.
+            if self.expands_contraction(old, new) {
+                return 0.0;
+            }
             let (old, new) = (self.key(old), &*self.answer_words[new].key);
             if old == new {
                 0.0
@@ -526,9 +530,72 @@ impl Guard<'_> {
         pairs
     }
 
+    /// Only match a contraction's own expansion, never a different verb or
+    /// a possessive. Positive contractions need a following word: "I know
+    /// where they're" really does need "they are".
+    fn expands_contraction(&self, old: usize, new: usize) -> bool {
+        let Some((stem, ending)) = self.key(old).split_once('\'') else {
+            return false;
+        };
+        let first = &self.answer_words[new];
+        let Some(second) = self.answer_words.get(new + 1) else {
+            return false;
+        };
+        if second.token != first.token + 2
+            || !self.answer[first.token + 1]
+                .text
+                .chars()
+                .all(|c| matches!(c, ' ' | '\t'))
+        {
+            return false;
+        }
+        let verb = second.key.as_str();
+        if let Some(base) = self.key(old).strip_suffix("n't") {
+            let expanded = match base {
+                "ca" => "can",
+                "wo" => "will",
+                "is" | "are" | "was" | "were" | "do" | "does" | "did" | "have" | "has" | "had"
+                | "could" | "would" | "should" | "must" => base,
+                _ => return false,
+            };
+            return first.key == expanded && verb == "not";
+        }
+        first.key == stem
+            && old + 1 < self.words.len()
+            && self.follows(old + 1)
+            && matches!(
+                (stem, ending, verb),
+                ("i", "m", "am")
+                    | ("you" | "we" | "they", "re", "are")
+                    | ("i" | "you" | "we" | "they", "ve", "have")
+                    | (
+                        "he" | "she" | "it" | "that" | "who" | "there",
+                        "s",
+                        "is" | "has"
+                    )
+                    | (
+                        "i" | "you" | "he" | "she" | "it" | "we" | "they",
+                        "ll",
+                        "will"
+                    )
+                    | (
+                        "i" | "you" | "he" | "she" | "it" | "we" | "they",
+                        "d",
+                        "had" | "would"
+                    )
+            )
+    }
+
     /// What to write where the model changed the word `old` to `new`.
     fn keep_word(&mut self, old: usize, new: usize) -> String {
         let (word, changed) = (&self.words[old], &self.answer_words[new]);
+        if word.key == "can't" && changed.key == "cannot" {
+            return capitalize_like(word.text, changed.text);
+        }
+        if self.expands_contraction(old, new) && self.answer_words[new + 1].partner.is_none() {
+            self.left_out.push(new + 1);
+            return capitalize_like(word.text, changed.text);
+        }
         if let Some(form) = in_writers_spelling(&word.key, &changed.key) {
             let form = if form == word.key { word.text } else { &form };
             return capitalize_like(form, changed.text);

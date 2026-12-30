@@ -743,6 +743,42 @@ mod by_sentence {
     }
 
     #[tokio::test]
+    async fn quiet_hints_and_fix_share_complete_answers_until_a_tier_switch() {
+        let rig = rig(|input| {
+            let output = input
+                .replace("thinging", "thinking")
+                .replace("allday", "all day");
+            Some(if input.contains("\n\n") {
+                output
+                    .replace("i’ve", "I’ve")
+                    .replace("christmas", "Christmas")
+            } else {
+                output
+            })
+        });
+        let text = "We arrived last week.\ni’ve been thinging about christmas allday";
+        let expected = "We arrived last week.\nI’ve been thinking about Christmas all day";
+        let hints = rig.routed.prepare(text.into(), Flow::AlwaysOn).parts;
+        let edits = hints.try_collect::<Vec<_>>().await.unwrap().concat();
+        let batch = gram_core::apply_corrections_to_text(text, edits)
+            .unwrap()
+            .unwrap();
+        assert_eq!(batch.text, expected);
+        assert_eq!(batch.undo.apply(&batch.text).unwrap(), text);
+        assert_eq!(rig.model.take().len(), 2);
+        assert_eq!(rig.fixed(text).await, expected);
+        assert!(rig.model.take().is_empty());
+
+        let original = rig.config.get();
+        let mut other = original.clone();
+        other.rewrite.local_model = gram_core::LocalModelTier::Balanced;
+        rig.config.set(other);
+        rig.config.set(original);
+        assert_eq!(rig.fixed(text).await, expected);
+        assert_eq!(rig.model.take().len(), 2);
+    }
+
+    #[tokio::test]
     async fn tier_changes_invalidate_prepared_and_cached_local_corrections() {
         let rig = rig(fix);
         let text = "We was late.";

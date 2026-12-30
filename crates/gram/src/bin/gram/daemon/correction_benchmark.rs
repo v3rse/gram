@@ -340,14 +340,29 @@ async fn external_correction_benchmark() {
 #[ignore = "requires pinned assets and a private runtime directory; see docs/correction-benchmark.md"]
 async fn homophone_correction_benchmark() {
     let harness = setup_harness().await;
+    let original = "Teh peoples jumps evertime their workin were they are staying.\n\ni’ve been thinging about christmas allday";
     let corrected = "The people jump every time they're working where they are staying.\n\nI’ve been thinking about Christmas all day.";
-    for input in [
-        "Teh peoples jumps evertime their workin were they are staying.\n\ni’ve been thinging about christmas allday",
-        "The people jump every time their working were they are staying.\n\nI’ve been thinking about Christmas all day.",
+    for (input, expected) in [
+        (
+            original.replace("\n\n", "\n"),
+            corrected.replace("\n\n", "\n"),
+        ),
+        (
+            original.replace("\n\n", "\r\n"),
+            corrected.replace("\n\n", "\r\n"),
+        ),
+        (original.to_owned(), corrected.to_owned()),
+        (
+            corrected.replace("they're working where", "their working were"),
+            corrected.to_owned(),
+        ),
     ] {
-        let run = check_parts(&harness.corrector, input).await;
+        let run = check_parts(&harness.corrector, &input).await;
         assert_eq!(run.failed, 0);
-        assert_eq!(run.output, corrected);
+        assert_eq!(run.output, expected);
+        let repeat = check_parts(&harness.corrector, &run.output).await;
+        assert_eq!(repeat.failed, 0);
+        assert_eq!(repeat.output, run.output);
     }
     for clean in [
         "Their car is over there.",
