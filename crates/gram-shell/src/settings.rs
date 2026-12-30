@@ -769,6 +769,8 @@ pub(crate) struct Model {
     window_focused: bool,
     writing_practice: writing::Practice,
     theme_preview: Option<Instant>,
+    /// The view also knows Rune's system preference. Share it with the preview timer.
+    preview_reduced: std::cell::Cell<bool>,
     search_input: TextEdit,
     search_destination: Option<&'static str>,
     /// Why the last Dictionary, Blocklist or Rewrite entry was not accepted.
@@ -826,6 +828,7 @@ impl Model {
             window_focused: true,
             writing_practice: writing::Practice::default(),
             theme_preview: None,
+            preview_reduced: Default::default(),
             search_input: TextEdit::new(""),
             search_destination: None,
             list_error: None,
@@ -1877,6 +1880,7 @@ fn view_for_platform<const MACOS: bool>(model: &Model, cx: &mut Cx<Model>) -> El
     let reduced_motion = model.reduced_motion
         || crate::platform::prefers_reduced_motion()
         || cx.system_reduced_motion();
+    model.preview_reduced.set(reduced_motion);
     cx.reduced_motion(reduced_motion);
     let in_intro = model.in_onboarding();
     let mut palette = Palette::new(model.info.config.theme, cx.system_dark(), high_contrast);
@@ -2397,6 +2401,7 @@ pub(super) mod tests {
             window_focused: true,
             writing_practice: writing::Practice::default(),
             theme_preview: None,
+            preview_reduced: Default::default(),
             search_input: TextEdit::new(""),
             search_destination: None,
             list_error: None,

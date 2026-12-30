@@ -1,11 +1,11 @@
 //! Writing pop-ups and their Settings preview share the same materials.
-use std::f32::consts::PI;
+use std::f32::consts::{PI, TAU};
 
 use gram_core::{SurfaceTheme, platform::ScreenRect};
 use rune::{Color, El, Shape, el};
 
 use super::{
-    ORB_GRID, OrbKind, Tone, blue, cobalt_orb, muted_ink, orb_glow, primary_ink, rgb, warm,
+    ORB_GRID, OrbKind, STEADY_GLOW, Tone, blue, cobalt_orb, muted_ink, primary_ink, rgb, warm,
 };
 
 pub(super) const HINT_DURATION: f32 = 1.2;
@@ -219,7 +219,18 @@ impl Finish {
 
 /// Expand the bright aperture, keeping the outer glass and reflection fixed.
 fn ember_iris(kind: OrbKind, elapsed: f32, reduced: bool) -> [(f32, Color); 8] {
-    let dilation = orb_glow(kind, elapsed, reduced);
+    // A low, slow glow at rest. The working aperture opens wider and
+    // contracts to a pinpoint, without moving the dark outer stops.
+    let dilation = if reduced {
+        STEADY_GLOW
+    } else {
+        let (period, depth) = match kind {
+            OrbKind::Steady => (4.8, 0.14),
+            OrbKind::Busy => (1.4, 0.50),
+            OrbKind::Streaming => (0.9, 0.50),
+        };
+        STEADY_GLOW + depth * (TAU * elapsed / period).sin()
+    };
     [
         (0.0, Color::WHITE),
         (0.10 * dilation, rgb(255, 248, 203, 1.0)),
@@ -241,6 +252,13 @@ fn graphite_matrix(kind: OrbKind, elapsed: f32, reduced: bool) -> Shape {
                 let x = 10.0 + (col as f32 - 2.0) * 3.0;
                 let y = 10.0 + (row as f32 - 2.0) * 3.0;
                 let r = 0.5 + 0.12 * f32::from(mark);
+                // Pass a narrow reflection diagonally over the fixed grid.
+                let light = if reduced {
+                    0.0
+                } else {
+                    let phase = TAU * elapsed / 5.6 - (x + y) * 0.24;
+                    0.34 * phase.cos().max(0.0).powi(3)
+                };
                 // Recessed cells catch light on the upper edge and taper toward the rim.
                 shape = shape
                     .fill(
@@ -259,7 +277,12 @@ fn graphite_matrix(kind: OrbKind, elapsed: f32, reduced: bool) -> Shape {
                             [x + r, y + 0.3],
                             [x - r, y + 0.3],
                         ],
-                        rgb(238, 246, 255, 0.24 + 0.18 * f32::from(mark)),
+                        rgb(
+                            238,
+                            246,
+                            255,
+                            (0.24 + 0.18 * f32::from(mark) + light).min(1.0),
+                        ),
                     );
             }
         }
@@ -289,12 +312,75 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_working_iris_dilates_and_its_rim_stays_fixed() {
+    fn orb_motion_changes_the_drawn_frame_by_finish_and_state() {
+        // Compare Rune's actual draw commands, including gradient stops and paths.
+        let frame = |theme, kind, elapsed, reduced| {
+            let mut rt = rune::Runtime::new(
+                (theme, kind, elapsed, reduced),
+                |&(theme, kind, elapsed, reduced), _| {
+                    let orb = ScreenRect {
+                        x: 4.0,
+                        y: 4.0,
+                        width: 20.0,
+                        height: 20.0,
+                    };
+                    el().child(
+                        Finish {
+                            theme,
+                            high_contrast: false,
+                        }
+                        .orb(orb, kind, elapsed, reduced),
+                    )
+                },
+                (28.0, 28.0),
+                rune::Env::new(false, 1.0),
+            );
+            rt.frame(0.0);
+            rt.instances
+                .iter()
+                .map(|instance| {
+                    [
+                        instance.rect,
+                        instance.fill,
+                        instance.border,
+                        instance.params,
+                        instance.uv,
+                    ]
+                    .map(|values| values.map(f32::to_bits))
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut sequences = Vec::new();
+        for theme in SurfaceTheme::ALL {
+            for kind in [OrbKind::Steady, OrbKind::Busy, OrbKind::Streaming] {
+                let times = [0.0, 0.4, 1.1];
+                let frames = times.map(|t| frame(theme, kind, t, false));
+                assert!(
+                    frames[0] != frames[1] && frames[1] != frames[2],
+                    "{theme:?} {kind:?}"
+                );
+                assert!(!sequences.contains(&frames), "{theme:?} {kind:?}");
+                sequences.push(frames);
+                let still = frame(theme, kind, 0.0, true);
+                for t in times {
+                    assert!(
+                        frame(theme, kind, t, true) == still,
+                        "{theme:?} {kind:?} at {t}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_working_iris_opens_wider_and_the_rim_stays_fixed() {
         let steady = ember_iris(OrbKind::Steady, 0.0, false);
-        assert_eq!(ember_iris(OrbKind::Steady, 0.4, false), steady);
+        let resting = ember_iris(OrbKind::Steady, 0.4, false);
+        assert!(resting[2].0 > steady[2].0);
+        assert_eq!(resting[5..], steady[5..]);
         for kind in [OrbKind::Busy, OrbKind::Streaming] {
-            let active = ember_iris(kind, 0.4, false);
-            assert!(active[2].0 > steady[2].0);
+            let active = ember_iris(kind, 0.25, false);
+            assert!(active[2].0 > resting[2].0);
             assert_eq!(active[5..], steady[5..]);
             assert_eq!(ember_iris(kind, 0.4, true), steady);
         }
@@ -302,7 +388,7 @@ mod tests {
 
     #[test]
     fn kinetic_contours_stop_on_the_matrix_and_the_hint_pulses_once() {
-        let steady = graphite_matrix(OrbKind::Steady, 0.0, false);
+        let steady = graphite_matrix(OrbKind::Steady, 0.0, true);
         assert_eq!(steady.ops.len(), 21 * 2);
         for kind in [OrbKind::Busy, OrbKind::Streaming] {
             assert_ne!(

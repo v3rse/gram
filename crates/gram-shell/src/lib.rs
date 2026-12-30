@@ -26,7 +26,7 @@ pub fn publish_settings(info: SettingsInfo) {
 mod rewrite_card;
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     sync::{
         Arc, Mutex, Weak,
         atomic::{AtomicBool, Ordering},
@@ -51,6 +51,7 @@ const NAMESPACE: &str = "gram-status";
 /// The Wayland app id: it matches `gram.desktop`, so the launcher icon and window rules apply.
 const APP_ID: &str = "gram";
 const FRAME: Duration = Duration::from_millis(16);
+const REST_FRAME: Duration = Duration::from_millis(100);
 const ENTRANCE: f32 = 0.16;
 const FOLD: f32 = 0.10;
 const ORB_FADE: f32 = 0.08;
@@ -583,8 +584,10 @@ impl Shell {
             tx.instant();
             visual.refresh_platform_state();
             visual.layout = Some(layout);
-            if visual.show(outcome, mode) {
-                tx.wake_after(FRAME);
+            visual.show(outcome, mode);
+            // A card can gain an orb after a placement change without reopening.
+            if let Some(interval) = visual.pace().interval() {
+                tx.wake_after(interval);
             }
         });
         self.overlay.show();
@@ -1097,6 +1100,8 @@ struct Visual {
     outcome: Option<Instant>,
     /// The user asked for less motion: effects hold still.
     reduced_motion: bool,
+    /// Rune reports this preference in the view, outside the poll callback.
+    system_reduced_motion: Cell<bool>,
     /// High contrast: solid card with clear borders and no shadow.
     high_contrast: bool,
     /// The visual check's backdrop: width, height, and style.
@@ -1119,8 +1124,20 @@ fn overlay_input_for(mode: &Mode) -> OverlayInput {
 enum Pace {
     /// Draw the next frame.
     Animate,
+    /// Only the resting orb changes.
+    Ambient,
     /// Nothing changes until the next state.
     Rest,
+}
+
+impl Pace {
+    fn interval(self) -> Option<Duration> {
+        match self {
+            Self::Animate => Some(FRAME),
+            Self::Ambient => Some(REST_FRAME),
+            Self::Rest => None,
+        }
+    }
 }
 
 /// Tells the core when a Review card or a Rewrite page has reached the screen. The core
@@ -1139,7 +1156,7 @@ impl Visual {
         // entrance so only the amber ring moves, without replaying the fade.
         if theme == SurfaceTheme::Graphite
             && matches!(self.mode, Mode::Found(_))
-            && !self.reduced_motion
+            && !self.motion_reduced()
             && self.elapsed >= ENTRANCE
         {
             self.elapsed = ENTRANCE;
@@ -1188,7 +1205,7 @@ impl Visual {
         if matches!(&self.mode, Mode::Applied(_)) && self.entrance_opacity(self.elapsed) < 1.0 {
             return None;
         }
-        if !self.reduced_motion
+        if !self.motion_reduced()
             && matches!(self.mode, Mode::Review(_) | Mode::Rewrite(..))
             && self.entrance_opacity(self.elapsed) <= 0.0
         {
@@ -1346,35 +1363,37 @@ impl Compositor<Visual> for DrawRenderer {
 }
 
 impl Visual {
-    /// How to continue `seconds` after the mode started, for a surface that is not
-    /// fading or gone. With reduced motion only a change of what is shown needs a frame.
-    fn pace(&self, _seconds: f32) -> Pace {
+    fn motion_reduced(&self) -> bool {
+        self.reduced_motion || self.system_reduced_motion.get()
+    }
+
+    fn pace(&self) -> Pace {
+        let has_orb = self
+            .layout
+            .as_ref()
+            .is_some_and(|layout| layout.orb.is_some());
         match self.mode {
-            Mode::Spelling(..) => Pace::Rest,
+            Mode::Closing(_) => Pace::Animate,
+            Mode::Spelling(..) | Mode::Blank => Pace::Rest,
+            _ if self.motion_reduced() => Pace::Rest,
+            Mode::Busy => Pace::Animate,
+            _ if self.elapsed < ENTRANCE => Pace::Animate,
             Mode::Found(_)
                 if self.theme == SurfaceTheme::Graphite
-                    && !self.reduced_motion
                     && self.elapsed < ENTRANCE + finish::HINT_DURATION =>
             {
                 Pace::Animate
             }
-            Mode::Applied(_)
-            | Mode::Capsule { .. }
-            | Mode::Found(_)
-            | Mode::Review(_)
-            | Mode::Rewrite(_, false)
-                if self.reduced_motion || self.elapsed >= ENTRANCE =>
-            {
-                Pace::Rest
-            }
-            Mode::Busy | Mode::Rewrite(_, true) if self.reduced_motion => Pace::Rest,
-            _ => Pace::Animate,
+            Mode::Found(_) | Mode::Capsule { has_orb: false, .. } => Pace::Rest,
+            _ if !has_orb => Pace::Rest,
+            Mode::Rewrite(_, true) => Pace::Animate,
+            _ => Pace::Ambient,
         }
     }
 
     /// The scale of a capsule or card `t` seconds into its entrance.
     fn entrance(&self, t: f32) -> f32 {
-        if self.reduced_motion {
+        if self.motion_reduced() {
             1.0
         } else {
             entrance_scale(t)
@@ -1383,7 +1402,7 @@ impl Visual {
 
     /// The opacity of an opening capsule or card `t` seconds into its entrance.
     fn entrance_opacity(&self, t: f32) -> f32 {
-        if self.reduced_motion {
+        if self.motion_reduced() {
             1.0
         } else {
             (t / 0.06).clamp(0.0, 1.0)
@@ -1406,7 +1425,7 @@ impl Visual {
         false
     }
 
-    /// Put `mode` on screen. Returns true when it opens anew and needs frames.
+    /// Put `mode` on screen. Returns true when it opens anew.
     fn show(&mut self, outcome: Option<Instant>, mut mode: Mode) -> bool {
         if let Mode::Review(face) = &mut mode {
             if let Some(labels) = &self.review_shortcuts
@@ -1501,7 +1520,7 @@ impl Visual {
             | Mode::Capsule { .. }
             | Mode::Busy
             | Mode::Found(_)
-                if self.reduced_motion =>
+                if self.motion_reduced() =>
             {
                 self.set_mode(Mode::Blank);
                 KEEP_WARM
@@ -1580,22 +1599,22 @@ fn animate(visual: &mut Visual, _: f64, tx: &mut Tx) -> bool {
             tx.wake_after(KEEP_WARM);
             true
         }
-        _ => match visual.pace(seconds) {
-            Pace::Animate => {
-                visual.elapsed = seconds;
-                tx.wake_after(FRAME);
-                true
-            }
-            Pace::Rest => false,
-        },
+        _ => {
+            let Some(interval) = visual.pace().interval() else {
+                return false;
+            };
+            visual.elapsed = seconds;
+            tx.wake_after(interval);
+            true
+        }
     }
 }
 
 fn view(visual: &Visual, cx: &mut Cx<Visual>) -> El {
-    let reduced_motion = match platform::reduced_motion_env_override() {
-        Some(overridden) => overridden,
-        None => visual.reduced_motion || cx.system_reduced_motion(),
-    };
+    visual
+        .system_reduced_motion
+        .set(platform::reduced_motion_env_override().is_none() && cx.system_reduced_motion());
+    let reduced_motion = visual.motion_reduced();
     let high_contrast = match platform::high_contrast_env_override() {
         Some(overridden) => overridden,
         None => visual.high_contrast || cx.system_increased_contrast(),
@@ -1934,7 +1953,7 @@ fn capsule_view(layout: &Layout, label: &str, tone: Tone, has_orb: bool, pose: P
     )
     .children(orb_rect.map(|rect| {
         pose.finish
-            .orb(rect, OrbKind::Steady, 0.0, pose.reduced_motion)
+            .orb(rect, OrbKind::Steady, pose.elapsed, pose.reduced_motion)
             .opacity(pose.orb_opacity)
     }))
 }
@@ -1958,7 +1977,7 @@ fn review_view(layout: &Layout, face: &ReviewFace, pose: Pose, interactive: bool
     }))
     .children(layout.orb.map(|rect| {
         pose.finish
-            .orb(rect, OrbKind::Steady, 0.0, pose.reduced_motion)
+            .orb(rect, OrbKind::Steady, pose.elapsed, pose.reduced_motion)
             .opacity(pose.orb_opacity)
     }))
 }
@@ -2472,7 +2491,7 @@ fn flash_view(layout: &Layout, flash: &Flash, pose: Pose, interactive: bool) -> 
     }))
     .children(layout.orb.map(|rect| {
         pose.finish
-            .orb(rect, OrbKind::Steady, 0.0, pose.reduced_motion)
+            .orb(rect, OrbKind::Steady, pose.elapsed, pose.reduced_motion)
             .opacity(pose.orb_opacity)
     }))
 }
@@ -2826,11 +2845,11 @@ fn card(rect: ScreenRect, flash: &Flash, above: bool, finish: Finish, interactiv
 /// and black fields.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OrbKind {
-    /// A Fix or Review check is running: a slow breathing glow.
+    /// A Fix or Review check is running.
     Busy,
-    /// A Rewrite is streaming: the same orb shimmers a touch quicker.
+    /// A Rewrite is streaming.
     Streaming,
-    /// Attached to an open pop-up: luminous and calm, without pulsing.
+    /// Attached to an open pop-up, with only ambient motion.
     Steady,
 }
 
@@ -2856,6 +2875,19 @@ fn cobalt_orb(
     let glow = orb_glow(kind, elapsed, reduced_motion);
     let pulse = ((glow - 0.45) / 0.5).clamp(0.0, 1.0);
 
+    // Move the reflection across the glass at rest. While working, chase
+    // light around the four arms without moving or recoloring any pixels.
+    let (reflection, chase) = if reduced_motion {
+        ([0.41, 0.30], None)
+    } else if kind == OrbKind::Steady {
+        let drift = 0.085 * (std::f32::consts::TAU * elapsed / 6.0).sin();
+        ([0.41 + drift, 0.30], None)
+    } else {
+        let period = if kind == OrbKind::Busy { 1.4 } else { 0.9 };
+        let (sin, cos) = (std::f32::consts::TAU * elapsed / period).sin_cos();
+        ([0.41 + 0.13 * cos, 0.30 + 0.10 * sin], Some((sin, cos)))
+    };
+
     // Integer-aligned grid inside a 20 pt orb (`3, 6, 9, 12, 15`, 2 pt cells) stays crisp at
     // both 1× and 2× without half-pixel blur.
     let grid_len = ORB_GRID.len() as f32;
@@ -2880,6 +2912,12 @@ fn cobalt_orb(
 
     let pixels = ORB_GRID.iter().enumerate().flat_map(|(row, cells)| {
         cells.iter().enumerate().filter_map(move |(col, &mark)| {
+            let glow = if let Some((sin, cos)) = chase {
+                let along = (col as f32 - 2.0) * cos + (row as f32 - 2.0) * sin;
+                (glow + 0.55 * along).clamp(0.0, 1.0)
+            } else {
+                glow
+            };
             let color = match mark {
                 0 => return None,
                 1 => rgb(228, 246, 255, 0.14 + 0.10 * glow),
@@ -2903,7 +2941,7 @@ fn cobalt_orb(
         .size(size, size)
         .radius(radius)
         .fill(base_fill)
-        .radial_gradient([0.41, 0.30], size * 0.82, body_stops)
+        .radial_gradient(reflection, size * 0.82, body_stops)
         .border(
             1.0,
             if high_contrast {
@@ -3188,9 +3226,50 @@ mod tests {
         let mut visual = Visual::default();
         visual.show(None, Mode::Spelling("teh".into(), "the".into()));
         assert_eq!(overlay_input_for(&visual.mode), OverlayInput::None);
-        assert_eq!(visual.pace(0.0), Pace::Rest);
+        assert_eq!(visual.pace(), Pace::Rest);
         assert_eq!(visual.leave(), Some(KEEP_WARM));
         assert!(matches!(visual.mode, Mode::Blank));
+    }
+
+    #[test]
+    fn orb_motion_continues_after_entrance_only_with_a_visible_orb() {
+        let mut visual = Visual {
+            mode: Mode::Review(Box::new(review_face_with_keys(
+                gram_core::ReviewKeys::captured(),
+            ))),
+            elapsed: ENTRANCE,
+            started: Some(Instant::now() - Duration::from_secs(1)),
+            layout: Some(Layout {
+                capsule: rect(0.0, 0.0, 96.0, 22.0),
+                orb: Some(rect(330.0, 0.0, 20.0, 20.0)),
+                card: Some(rect(0.0, 0.0, 340.0, REVIEW_CARD_HEIGHT)),
+                above: false,
+            }),
+            ..Visual::default()
+        };
+        assert_eq!(visual.pace(), Pace::Ambient);
+        assert!(animate(&mut visual, 0.0, &mut Tx::default()));
+        assert!(visual.elapsed >= 1.0);
+        visual.layout.as_mut().unwrap().orb = None;
+        assert!(!animate(&mut visual, 0.0, &mut Tx::default()));
+    }
+
+    #[test]
+    fn orb_motion_system_preference_stops_overlay_wakes() {
+        let mut rt = rune::Runtime::new(
+            Visual {
+                mode: Mode::Busy,
+                started: Some(Instant::now()),
+                ..Visual::default()
+            },
+            view,
+            (28.0, 28.0),
+            rune::Env::new(false, 1.0),
+        );
+        rt.set_system_reduced_motion(true);
+        rt.frame(0.0);
+        assert!(!rt.update_if(|v, tx| animate(v, 0.0, tx)));
+        assert_eq!(rt.wake_deadline(), None);
     }
 
     #[test]
@@ -3209,13 +3288,13 @@ mod tests {
                 has_orb: true,
             },
         ] {
-            assert_eq!(calm(mode).pace(0.0), Pace::Rest);
+            assert_eq!(calm(mode).pace(), Pace::Rest);
         }
         let moving = Visual {
             mode: Mode::Busy,
             ..Visual::default()
         };
-        assert_eq!(moving.pace(0.0), Pace::Animate);
+        assert_eq!(moving.pace(), Pace::Animate);
     }
 
     #[test]
@@ -3603,7 +3682,7 @@ mod tests {
             elapsed: ENTRANCE,
             ..Visual::default()
         };
-        assert_eq!(visual.pace(visual.elapsed), Pace::Rest);
+        assert_eq!(visual.pace(), Pace::Rest);
         let mut rt = rune::Runtime::new(visual, view, (150.0, 40.0), rune::Env::new(true, 1.0));
         rt.frame(0.0);
         rt.update(|visual, tx| assert!(visual.set_theme(SurfaceTheme::Graphite, tx)));
@@ -3613,12 +3692,12 @@ mod tests {
         let start = visual.started;
         assert!(animate(visual, 0.0, &mut Tx::default()));
         assert_eq!(visual.entrance(visual.elapsed), 1.0);
-        assert_eq!(visual.pace(visual.elapsed), Pace::Animate);
+        assert_eq!(visual.pace(), Pace::Animate);
         assert!(!visual.set_theme(SurfaceTheme::Graphite, &mut Tx::default()));
         assert!(!visual.show(None, Mode::Found("3 to fix".into())));
         assert_eq!(visual.started, start);
         visual.elapsed = ENTRANCE + finish::HINT_DURATION;
-        assert_eq!(visual.pace(visual.elapsed), Pace::Rest);
+        assert_eq!(visual.pace(), Pace::Rest);
     }
 
     #[test]
@@ -3634,9 +3713,9 @@ mod tests {
             started: Some(Instant::now()),
             ..Visual::default()
         };
-        assert_eq!(visual.pace(0.0), Pace::Animate);
+        assert_eq!(visual.pace(), Pace::Animate);
         visual.elapsed = ENTRANCE;
-        assert_eq!(visual.pace(ENTRANCE), Pace::Rest);
+        assert_eq!(visual.pace(), Pace::Rest);
         assert_eq!(visual.leave(), Some(FRAME));
         assert!(matches!(
             visual.mode,
@@ -3792,7 +3871,7 @@ mod tests {
     }
 
     #[test]
-    fn steady_orb_never_pulses_and_review_card_anchors_to_corner_orb() {
+    fn resting_glow_is_constant_and_review_card_anchors_to_corner_orb() {
         assert_eq!(orb_glow(OrbKind::Steady, 0.2, false), STEADY_GLOW);
         let below = SurfacePlacement {
             work_area: rect(0.0, 0.0, 900.0, 600.0),
@@ -4413,7 +4492,7 @@ mod tests {
                 high_contrast: true,
                 ..Visual::default()
             };
-            assert_eq!(visual.pace(0.0), Pace::Rest);
+            assert_eq!(visual.pace(), Pace::Rest);
             assert_eq!(visual.entrance(0.0), 1.0);
             let mut rt = rune::Runtime::new(
                 visual,
@@ -4436,7 +4515,7 @@ mod tests {
             assert_eq!(rt.state.leave(), Some(KEEP_WARM));
             for mode in [Mode::Busy, Mode::Found("2 to fix".into())] {
                 rt.state.set_mode(mode);
-                assert_eq!(rt.state.pace(0.0), Pace::Rest);
+                assert_eq!(rt.state.pace(), Pace::Rest);
             }
         }
     }

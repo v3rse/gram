@@ -78,15 +78,15 @@ Settings → Personal Dictionary adds and removes `dictionary` words. gram store
 
 Open **Settings → Theme** to choose a finish. The whole window and any open writing pop-up change as soon as gram saves your choice. When you run setup again, the welcome screen and each step use the same finish.
 
-The preview shows the working orb, then the resting orb on a sample Review card. Each link below opens a screenshot of Settings.
+The sample Review card shows the working orb for 2.2 seconds, then the resting orb. Select the same finish again to replay the working animation. The preview pauses when you search or switch windows.
 
 | `[appearance] theme` | Settings and setup | Orb and pop-ups |
 | --- | --- | --- |
-| `"cobalt"` · [Light](images/theme/cobalt-light.png) · [Dark](images/theme/cobalt.png) | Blue controls on white or navy. | The original blue pixel orb and translucent navy glass. gram uses Cobalt when the key is absent. |
-| `"graphite"` · [Light](images/theme/graphite-light.png) · [Dark](images/theme/graphite.png) | Charcoal controls on cool gray in light mode, silver on carbon in dark mode. | The titanium orb shows waves during checks and Rewrite, then a grid at rest. Cards are matte charcoal. An amber ring pulses once when a Quiet hint appears or you switch an open hint to Graphite. Errors show a crimson warning. |
-| `"ember"` · [Light](images/theme/ember-light.png) · [Dark](images/theme/ember.png) | Crimson accents on warm white or matte black. Warnings use amber. | The crimson lens expands and contracts during checks and Rewrite. Cards have a black top with a red highlight above a charcoal body. Errors show an amber exclamation mark inside a broken ring. |
+| `"cobalt"` · [Light](images/theme/cobalt-light.png) · [Dark](images/theme/cobalt.png) | Blue controls on white or navy. | A reflection drifts across the blue pixel orb at rest. During checks and Rewrite, light circles the cross. Cards use translucent navy glass. This is the default finish. |
+| `"graphite"` · [Light](images/theme/graphite-light.png) · [Dark](images/theme/graphite.png) | Charcoal controls on cool gray in light mode, silver on carbon in dark mode. | Light travels diagonally across the titanium grid at rest. Waves replace the grid during checks and Rewrite. Cards are matte charcoal. An amber ring pulses once when a Quiet hint appears or you switch an open hint to Graphite. Errors show a crimson warning. |
+| `"ember"` · [Light](images/theme/ember-light.png) · [Dark](images/theme/ember.png) | Crimson accents on warm white or matte black. Warnings use amber. | The crimson lens glows slowly at rest. During checks and Rewrite, it pulses faster and opens wider. Cards have a black top with a red highlight above a charcoal body. Errors show an amber exclamation mark inside a broken ring. |
 
-Reduced motion keeps the orb and the hint ring still. High contrast gives pop-ups a solid background, black and white borders and no outer shadow.
+Reduced motion keeps the orb and the hint ring still, including in the preview. High contrast gives pop-ups a solid background, black and white borders and no outer shadow.
 Settings and setup follow the system light or dark mode. High contrast keeps the selected accent on a black or white background.
 
 ## Labs
