@@ -250,8 +250,11 @@ gram must leave your edit alone on Undo.
 
 In Confluence and T3 Code, let the gram Undo cue expire. Press Cmd+Z once.
 Check for the entire original draft, real paragraphs and no intermediate chunks.
-In Gmail, end the draft with `allday` before a signature. Run Fix and
-Undo. Check the last word, period, signature and intervening breaks.
+In Chrome, end a Gmail draft with `allday` and a blank line before the signature.
+Put the caret on that blank line. Run Fix once. Make sure that the last
+word changes to `all day.` with the earlier Corrections. Press Cmd+Z once
+while the Undo cue is visible. Compare the entire original draft, including
+the blank lines and signature. Repeat Fix on the restored draft.
 
 Switch apps and confirm the previous app's Accessibility setting is restored
 if gram changed it.

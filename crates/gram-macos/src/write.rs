@@ -761,10 +761,8 @@ fn web_boundary<B: AxBackend>(
     })
 }
 
-/// At a shared AX index a forward range can start in the previous DOM
-/// block. Place the caret at the far end and let the editor extend back
-/// through its own text. Never retry a key or fall back to a forward range.
-fn extend_backwards<B: AxBackend>(
+/// Extend from the verified caret. Never retry a key or change direction.
+fn extend_selection<B: AxBackend>(
     adapter: &MacAdapter<B>,
     target: &Target<B::Element>,
     text: &str,
@@ -773,9 +771,14 @@ fn extend_backwards<B: AxBackend>(
     mut current: Utf16Range,
     wanted: Utf16Range,
 ) -> Result<(), WriteFailure> {
+    let forward = current.location == wanted.location;
     let mut extend = |key, units: usize| {
         let next = Utf16Range {
-            location: current.location - units as isize,
+            location: if forward {
+                current.location
+            } else {
+                current.location - units as isize
+            },
             length: current.length + units as isize,
         };
         let element = verify_editor(adapter, target, true)?.element;
@@ -796,11 +799,16 @@ fn extend_backwards<B: AxBackend>(
         current = next;
         Ok::<_, WriteFailure>(())
     };
-    // A paragraph jump can only reach the start of the current block.
+    let mut rest = &text[bytes.clone()];
+    if forward {
+        for grapheme in rest.graphemes(true) {
+            extend(EditorKey::ShiftRight, offsets::utf16_len(grapheme))?;
+        }
+    }
+    // A backward paragraph jump can only reach the start of the current block.
     // Walk partial lines and separators individually, skipping only gaps
     // proven by the AXStringForRange probe.
-    let mut rest = &text[bytes.clone()];
-    while !rest.is_empty() {
+    while !forward && !rest.is_empty() {
         let line = rest.rsplit(LINE_BREAKS).next().unwrap();
         let prefix = &rest[..rest.len() - line.len()];
         let at_start = !prefix.is_empty() || text[..bytes.start].ends_with(LINE_BREAKS);
@@ -1286,12 +1294,29 @@ fn replace_by_range<B: AxBackend>(
         let utf16_end = utf16_start + len as usize;
         let mut inserted_utf16 = offsets::utf16_len(replacement);
 
+        // At a shared paragraph start only a backward selection is safe.
         let backward = verified.web_editor
             && start != end
             && (window[..start].ends_with(LINE_BREAKS) || boundary != WebBoundary::Inline);
-        let initial = if backward {
+        // AX can collapse every range ending at a break, or leave the
+        // caret on the next line. Anchor short inline Corrections inside
+        // the paragraph and let the editor select up to the break.
+        let paragraph_end =
+            verified.web_editor && start != end && window[end..].starts_with(LINE_BREAKS);
+        let forward = paragraph_end
+            && !backward
+            && verified.multiline
+            && !paste
+            && !replacement.is_empty()
+            && len <= MAX_KEY_UNITS as isize
+            && !mapping.ambiguous_caret(start);
+        let initial = if backward || forward {
             Utf16Range {
-                location: target_range.location + target_range.length,
+                location: if backward {
+                    location + target_range.length
+                } else {
+                    location
+                },
                 length: 0,
             }
         } else {
@@ -1313,16 +1338,14 @@ fn replace_by_range<B: AxBackend>(
                 (&window, initial),
                 web_selection.map(|previous| WebUpdate::Selection {
                     previous,
-                    paragraph_end: !backward
-                        && initial.length > 0
-                        && window[end..].starts_with(LINE_BREAKS),
+                    paragraph_end: paragraph_end && initial.length > 0,
                 }),
                 None,
             ) {
                 return RangeAttempt::Done(finish_definite_error(applied, wrote_any, error));
             }
-            if backward
-                && let Err(error) = extend_backwards(
+            if (backward || forward)
+                && let Err(error) = extend_selection(
                     adapter,
                     target,
                     &window,
@@ -2296,11 +2319,12 @@ mod tests {
             assert_eq!(pid, 4242);
             assert_eq!(state.focused, AttrResult::Value(*element));
             let inserted = match key {
-                EditorKey::ShiftLeft | EditorKey::ShiftOptionUp => {
+                EditorKey::ShiftRight | EditorKey::ShiftLeft | EditorKey::ShiftOptionUp => {
+                    use unicode_segmentation::UnicodeSegmentation;
                     if state.ignore_extend {
                         return Ok(());
                     }
-                    state.backward = true;
+                    state.backward = key != EditorKey::ShiftRight;
                     let collapse = state.collapse_blank_line;
                     let node = state.nodes.get_mut(element).unwrap();
                     let (AttrResult::Value(text), AttrResult::Value(range)) =
@@ -2308,12 +2332,15 @@ mod tests {
                     else {
                         unreachable!()
                     };
-                    let start = selected_bytes(text, *range, collapse).start;
-                    let before = &text[..start];
+                    let bytes = selected_bytes(text, *range, collapse);
+                    if key == EditorKey::ShiftRight {
+                        let next = text[bytes.end..].graphemes(true).next().unwrap();
+                        range.length += offsets::utf16_len(next) as isize;
+                        return Ok(());
+                    }
+                    let before = &text[..bytes.start];
                     let selected = if key == EditorKey::ShiftLeft {
-                        unicode_segmentation::UnicodeSegmentation::graphemes(before, true)
-                            .next_back()
-                            .unwrap()
+                        before.graphemes(true).next_back().unwrap()
                     } else {
                         before.rsplit(super::LINE_BREAKS).next().unwrap()
                     };
@@ -3327,12 +3354,92 @@ mod tests {
     }
 
     #[test]
-    fn gmail_trailing_word_recovers_a_collapsed_end_before_the_signature() {
+    fn gmail_signature_retry_from_the_blank_line_survives_ignored_endpoints() {
+        let text = "😀 We worked allday\n\n-- \nTeam";
+        let backend = FakeBackend::web_editor(text);
+        let end = offsets::utf16_len("😀 We worked allday") as isize;
+        let blank = Utf16Range {
+            location: end + 1,
+            length: 0,
+        };
+        // The editor ignores AX requests ending just before the blank line.
+        {
+            let mut s = backend.state();
+            s.nodes.get_mut(&3).unwrap().selection = AttrResult::Value(blank);
+            s.on_after_set_range = Some((
+                0,
+                Box::new(move |s| {
+                    let node = s.nodes.get_mut(&3).unwrap();
+                    let AttrResult::Value(range) = node.selection else {
+                        unreachable!()
+                    };
+                    if range.location + range.length == end {
+                        node.selection = AttrResult::Value(blank);
+                        s.ignore_set_range = true;
+                    }
+                }),
+            ));
+        }
+        let adapter = MacAdapter::new(backend.clone());
+        let (field, snapshot) = focus_and_read(&adapter);
+        let result = adapter.replace_for_flow(
+            GuardedReplace {
+                field: &field,
+                expected: &snapshot,
+                guard: ReplaceGuard::Snapshot,
+                edits: &[Correction::new(word(text, "allday"), "all day.")],
+            },
+            gram_core::logline::Flow::Fix,
+        );
+        assert_eq!(result, Ok(ReplaceOutcome::complete(1)));
+        assert_eq!(backend.text(), text.replace("allday", "all day."));
+        assert_eq!(backend.state().keys, [" day."]);
+        assert_eq!(backend.selection().unwrap().location, blank.location + 2);
+    }
+
+    #[test]
+    fn short_paragraph_end_counts_graphemes_after_an_omitted_break() {
+        let text = "Before\n\nAfter 😀e\u{301}\nSignature";
+        let backend = FakeBackend::web_editor(text);
+        backend.state().collapse_blank_line = true;
+        let edits = [Correction::new(word(text, "😀e\u{301}"), "done")];
+        assert_eq!(apply(&backend, &edits), Ok(ReplaceOutcome::complete(1)));
+        assert_eq!(backend.text(), "Before\n\nAfter done\nSignature");
+        assert_eq!(backend.state().keys, ["done"]);
+    }
+
+    #[test]
+    fn short_paragraph_end_requires_exact_movement_and_selected_text() {
+        let text = "I worked allday\n-- \nTeam";
+        for ignore in [true, false] {
+            let backend = FakeBackend::web_editor(text);
+            if ignore {
+                backend.state().ignore_extend = true;
+            } else {
+                backend.state().selected = Some(AttrResult::Value("day\n".into()));
+            }
+            let edits = [Correction::new(word(text, "allday"), "all day.")];
+            assert_eq!(apply(&backend, &edits), Err(PlatformError::Changed));
+            assert_eq!(backend.text(), text);
+            assert!(backend.state().keys.is_empty());
+            assert_eq!(backend.state().set_range_calls, 1);
+        }
+    }
+
+    #[test]
+    fn gmail_trailing_word_preserves_the_signature_on_fix_and_undo() {
         let original = format!("{WEB_PASSAGE}\n-- \nTeam");
         let fixed = format!("{WEB_FIXED}\n-- \nTeam");
         let backend = FakeBackend::web_editor(&original);
+        check_passage(&backend, 0, &original, &fixed);
+    }
+
+    #[test]
+    fn long_paste_still_retries_a_collapsed_range_before_the_signature() {
+        let original = "We worked allday\n-- \nTeam";
+        let backend = FakeBackend::web_editor(original);
         backend.state().on_after_set_range = Some((
-            8,
+            0,
             Box::new(|s| {
                 let node = s.nodes.get_mut(&3).unwrap();
                 let AttrResult::Value(range) = &mut node.selection else {
@@ -3342,7 +3449,11 @@ mod tests {
                 range.length = 0;
             }),
         ));
-        check_passage(&backend, 0, &original, &fixed);
+        let replacement = "throughout the entire day.";
+        let edits = [Correction::new(word(original, "allday"), replacement)];
+        assert_eq!(apply(&backend, &edits), Ok(ReplaceOutcome::complete(1)));
+        assert_eq!(backend.text(), original.replace("allday", replacement));
+        assert_eq!(backend.state().pastes, 1);
     }
 
     #[test]
