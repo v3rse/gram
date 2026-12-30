@@ -134,7 +134,7 @@ impl ChatCompletion {
                     .unwrap_or(content)
                     .trim_start();
                 let body = prose.trim_end();
-                if body.is_empty() {
+                if is_rewrite_separator(body) {
                     gap.push_str(line);
                     continue;
                 }
@@ -198,6 +198,18 @@ impl ChatCompletion {
         .try_flatten()
         .boxed()
     }
+}
+
+// Rich editors can put zero-width marks or object placeholders on an otherwise
+// blank line. Keep the entire line in the gap, but leave mixed text intact.
+fn is_rewrite_separator(body: &str) -> bool {
+    body.chars().all(|ch| {
+        ch.is_whitespace()
+            || matches!(
+                ch,
+                '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{2060}' | '\u{feff}' | '\u{fffc}'
+            )
+    })
 }
 
 /// What every Provider is told to do with the passage.

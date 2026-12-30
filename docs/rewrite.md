@@ -167,6 +167,8 @@ New requests wait for active requests to finish. The next launch uses the latest
 
 **Local Rewrite.** gram sends each nonblank line in order on the same server.
 It copies the original line breaks, blank lines, indentation and trailing whitespace into the preview.
+Some rich editors put zero-width characters or object placeholders on blank lines.
+gram copies these lines into the preview without asking the model to rewrite them.
 It also keeps common bullet markers followed by a space (`-`, `+`, `*` and `•`).
 If the model adds a line break, gram stops the Rewrite and reports invalid text.
 The model sees a few editing examples and the current line. It cannot use context from other lines.

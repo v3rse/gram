@@ -609,12 +609,35 @@ async fn local_rewrite_keeps_blank_lines_and_indentation_out_of_the_model() {
             "\n  Hello world \r\n\t\r\n- Hello world\n\n• Hello world\u{2029}"
         );
     }
+    assert_rewrite_inputs(&launcher, &["One", "Two", "Three"]);
+}
+
+#[tokio::test]
+async fn local_rewrite_copies_placeholder_lines_without_requesting_prose() {
+    let launcher = FakeLauncher::new();
+    let (provider, _root) = provider(&launcher, &SystemClock);
+    let gap = "\n\u{feff}\n\u{fffc}\n\u{200b}\n\t\u{200c} \u{200d}\u{2060}\u{a0}\n";
+    let first = "It was very, very cold.";
+    let second = "Ask \u{fffc} about the 👩\u{200d}💻.";
+    let mut previews = Vec::new();
+    for tone in Tone::ALL {
+        let preview: String = provider
+            .rewrite(FIFTEEN, format!("{first}{gap}{second}"), tone)
+            .try_collect()
+            .await
+            .unwrap();
+        previews.push(preview);
+    }
+    assert_rewrite_inputs(&launcher, &[first, second]);
+    for preview in previews {
+        assert_eq!(preview, format!("Hello world{gap}Hello world"));
+    }
+}
+
+fn assert_rewrite_inputs(launcher: &FakeLauncher, lines: &[&str]) {
     let bodies = launcher.bodies.lock().unwrap();
-    assert_eq!(bodies.len(), Tone::ALL.len() * 3);
-    for (body, line) in bodies
-        .iter()
-        .zip(["One", "Two", "Three"].into_iter().cycle())
-    {
+    assert_eq!(bodies.len(), Tone::ALL.len() * lines.len());
+    for (body, line) in bodies.iter().zip(lines.iter().cycle()) {
         let last = body["messages"].as_array().unwrap().last().unwrap();
         assert!(
             last["content"]
