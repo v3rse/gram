@@ -271,13 +271,13 @@ const SECTIONS: [Section; Page::ALL.len()] = [
     Section {
         id: "privacy",
         title: "Privacy & Apps",
-        description: "Apps gram never reads, and what it never does.",
+        description: "Choose what to share and where gram can read.",
         entries: &[
             entry(
                 "privacy-rules",
                 "Always true",
                 "See what gram never reads or collects.",
-                "privacy protected password telemetry",
+                "privacy protected password",
                 rules,
             ),
             entry(
@@ -286,6 +286,13 @@ const SECTIONS: [Section; Page::ALL.len()] = [
                 "Choose apps gram never reads.",
                 "blocklist exclude disable application",
                 pause_apps,
+            ),
+            entry(
+                "telemetry",
+                gram_core::telemetry::TITLE,
+                "Preview the last event or reset the anonymous ID.",
+                "privacy telemetry statistics beta testing",
+                telemetry,
             ),
         ],
     },
@@ -652,6 +659,58 @@ fn tone(title: &'static str, _: &Model, p: Palette) -> Option<El> {
 
 fn dictionary(_: &'static str, model: &Model, p: Palette) -> Option<El> {
     Some(pages::dictionary(model, p))
+}
+
+fn telemetry(title: &'static str, model: &Model, p: Palette) -> Option<El> {
+    let enabled = model.info.config.telemetry.enabled;
+    let description = "Send outcomes, error codes, timing, editor type, model tier, system details and a random ID. Turn off to clear the ID and pending events.";
+    let mut panel = col().w_full().gap(10.0).child(toggle_row(
+        p,
+        "share-stats",
+        title,
+        description,
+        enabled,
+        SettingsChange::Telemetry,
+    ));
+    if enabled {
+        panel = panel
+            .child(
+                row()
+                    .items_center()
+                    .justify_between()
+                    .child(text("Preview last event").font(ITEM_TITLE).color(p.text))
+                    .child(button(
+                        p,
+                        "reset-stats-id".into(),
+                        "Reset anonymous ID",
+                        |model, _| {
+                            model.change(SettingsChange::ResetTelemetryId);
+                        },
+                    )),
+            )
+            .child(
+                col()
+                    .w_full()
+                    .padding(10.0)
+                    .radius(8.0)
+                    .fill(p.input_bg)
+                    .border(1.0, p.border)
+                    .child(
+                        text(
+                            model
+                                .info
+                                .last_telemetry_event
+                                .clone()
+                                .unwrap_or_else(|| "No event recorded yet.".into()),
+                        )
+                        .key("stats-preview")
+                        .font(DESCRIPTION)
+                        .color(p.text)
+                        .wrap(),
+                    ),
+            );
+    }
+    Some(panel)
 }
 
 fn rules(title: &'static str, _: &Model, p: Palette) -> Option<El> {

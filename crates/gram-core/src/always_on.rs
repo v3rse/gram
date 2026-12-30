@@ -181,21 +181,27 @@ impl<'a> AlwaysOn<'a> {
         self.cooling.retain(|_, until| now < *until);
         // Do not even read the field for a source that is waiting.
         if self.cooling.contains_key(&corrector.source()) {
+            log.attempt.discard();
             self.check = self
                 .shown
                 .is_some()
                 .then(|| async { Checked::Held }.boxed());
             return;
         }
+        let cooling = self.cooling.clone();
         self.check = Some(
-            check(
-                platform,
-                corrector,
-                clock,
-                config,
-                self.cooling.clone(),
-                log,
-            )
+            async move {
+                let result = check(platform, corrector, clock, config, cooling, &log).await;
+                match &result {
+                    Checked::Failed(error) => log.attempt.failure(*error),
+                    Checked::RateLimited(_) => log
+                        .attempt
+                        .failure(SurfaceError::Correction(CorrectionError::RateLimited)),
+                    Checked::Clear | Checked::Held => log.attempt.discard(),
+                    Checked::ToFix(_) => {}
+                }
+                result
+            }
             .boxed(),
         );
     }
@@ -252,7 +258,7 @@ impl<'a> AlwaysOn<'a> {
         &mut self,
         cx: &mut Context<'_>,
         clock: &impl Clock,
-        log: FlowLog<'_>,
+        log: &FlowLog<'_>,
     ) -> Poll<AlwaysOnEvent> {
         if let Some(watch) = &mut self.watch
             && let Poll::Ready(Some(invalidation)) = watch.poll_next_unpin(cx)
@@ -312,7 +318,7 @@ async fn check(
     clock: &impl Clock,
     config: Config,
     cooling: Cooling,
-    log: FlowLog<'_>,
+    log: &FlowLog<'_>,
 ) -> Checked {
     let field: FieldId = match focused_field(platform, &config).await {
         Ok(Focused::Field(field)) => field,
@@ -353,6 +359,7 @@ async fn check(
             Err(error) => failed = failed.or(Some(error)),
         }
     }
+    log.attempt.hints(count, failed);
     match failed {
         // What was found is there to fix, whatever the rest of the field holds.
         _ if count > 0 => {}

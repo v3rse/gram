@@ -10,6 +10,7 @@ local-only = []
 testing = []
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }
 pulldown-cmark = { version = "0.13.6", default-features = false }
 regex = "1.13"
 unicode-segmentation = "1"

@@ -7,10 +7,13 @@ use crate::{
         FieldId, GuardedReplace, PlatformAdapter, PlatformError, PlatformResult, ReplaceOutcome,
         TextSnapshot,
     },
+    telemetry::{Attempt, EditorKind, Flow as Action, Outcome as Status, Recorder},
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct FlowLog<'a> {
+    pub(crate) attempt: Attempt,
+    recorder: Recorder,
     log: &'a DiagnosticLog,
     flow: Flow,
     now: &'a (dyn Fn() -> Instant + Sync),
@@ -22,19 +25,59 @@ impl<'a> FlowLog<'a> {
         flow: Flow,
         now: &'a (dyn Fn() -> Instant + Sync),
     ) -> Self {
-        Self { log, flow, now }
+        Self {
+            log,
+            flow,
+            now,
+            recorder: Recorder::default(),
+            attempt: Attempt::default(),
+        }
     }
 
-    pub(crate) fn record(self, level: Level, code: EventCode, field: Field<'_>) {
+    pub(crate) fn tracking(mut self, recorder: &Recorder) -> Self {
+        self.recorder = recorder.clone();
+        self.attempt = recorder.start(self.flow.into());
+        self
+    }
+
+    pub(crate) fn practice(&mut self) {
+        self.attempt.discard();
+        self.recorder = Recorder::default();
+        self.attempt = Attempt::default();
+    }
+
+    pub(crate) async fn undo(
+        &self,
+        platform: &impl PlatformAdapter,
+        request: GuardedReplace<'_>,
+    ) -> Result<ReplaceOutcome, SurfaceError> {
+        let mut log = self.clone();
+        log.attempt = self.recorder.start(Action::Undo);
+        if log.attempt.active()
+            && let Some(identity) = platform.field_identity(request.field).await
+        {
+            log.attempt.editor(EditorKind::classify(&identity));
+        }
+        let result = log.replace(platform, request).await;
+        if let Err(error) = &result {
+            log.attempt.failure(*error);
+        }
+        log.attempt.finish(Status::Ok);
+        result
+    }
+
+    pub(crate) fn record(&self, level: Level, code: EventCode, field: Field<'_>) {
         self.log
             .record(level, code, &[Field::flow(self.flow), field]);
     }
 
-    pub(crate) fn refused(self, kind: Kind) {
+    pub(crate) fn refused(&self, kind: Kind) {
+        self.attempt.refused(kind);
         self.record(Level::Warn, EventCode::Refused, Field::kind(kind));
     }
 
-    pub(crate) fn failure(self, error: SurfaceError) {
+    pub(crate) fn failure(&self, error: SurfaceError) {
+        self.attempt.failure(error);
         let (code, kind) = match error {
             SurfaceError::WriteRefused(_) | SurfaceError::Platform(PlatformError::Changed) => {
                 let reason = match error {
@@ -53,7 +96,11 @@ impl<'a> FlowLog<'a> {
                 return;
             }
             SurfaceError::Platform(reason @ PlatformError::NoField) => {
-                self.refused(Kind::Platform(reason));
+                self.record(
+                    Level::Warn,
+                    EventCode::Refused,
+                    Field::kind(Kind::Platform(reason)),
+                );
                 return;
             }
             SurfaceError::Platform(reason) => (EventCode::Error, Kind::Platform(reason)),
@@ -65,11 +112,11 @@ impl<'a> FlowLog<'a> {
     }
 
     pub(crate) async fn read(
-        self,
+        &self,
         platform: &impl PlatformAdapter,
         field: &FieldId,
     ) -> PlatformResult<TextSnapshot> {
-        if !self.log.enabled(Level::Debug) {
+        if !self.log.enabled(Level::Debug) && !self.attempt.active() {
             return platform.read(field).await;
         }
         self.record(
@@ -79,12 +126,21 @@ impl<'a> FlowLog<'a> {
         );
         let start = (self.now)();
         let snapshot = platform.read(field).await?;
+        let elapsed = (self.now)().saturating_duration_since(start);
+        let identity = platform.field_identity(field).await;
+        if self.attempt.active()
+            && let Some(identity) = &identity
+        {
+            self.attempt.editor(EditorKind::classify(identity));
+        }
+        if !self.log.enabled(Level::Debug) {
+            return Ok(snapshot);
+        }
         let mut fields = vec![
             Field::flow(self.flow),
             Field::bytes(snapshot.text.len()),
-            Field::duration((self.now)().saturating_duration_since(start)),
+            Field::duration(elapsed),
         ];
-        let identity = platform.field_identity(field).await;
         if let Some(identity) = &identity {
             fields.extend(Field::app(&identity.app));
             fields.extend(Field::toolkit(identity));
@@ -94,7 +150,7 @@ impl<'a> FlowLog<'a> {
     }
 
     pub(crate) async fn replace(
-        self,
+        &self,
         platform: &impl PlatformAdapter,
         request: GuardedReplace<'_>,
     ) -> Result<ReplaceOutcome, SurfaceError> {
@@ -111,6 +167,7 @@ impl<'a> FlowLog<'a> {
                     SurfaceError::Platform(failure.error)
                 }
             })?;
+        self.attempt.write(&outcome, count);
         if self.log.enabled(Level::Info) && (outcome.applied > 0 || outcome.unconfirmed) {
             let result = if outcome.is_complete(count) {
                 Outcome::Ok

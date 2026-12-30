@@ -303,7 +303,11 @@ async fn serve(
     let corrector = routed_corrector;
     let hint_dictionary = dictionary.clone();
     let hint_worker = Arc::new(tokio::sync::Semaphore::new(1));
+    let endpoint = env::var("GRAM_TELEMETRY_ENDPOINT").ok();
+    let telemetry = gram::telemetry::Telemetry::new(endpoint.as_deref());
+    let recorder = telemetry.recorder();
     let mut core = Core::new(platform.clone(), corrector, SystemClock)
+        .with_telemetry(recorder.clone())
         .with_spelling_corrector(gram::spelling::practice_corrector(&dictionary))
         .with_local_spelling(move |text| {
             let dictionary = hint_dictionary.clone();
@@ -403,6 +407,7 @@ async fn serve(
         shared_config.clone(),
         cache,
         install_send,
+        telemetry,
     );
     refresh_rewrite(&view, &platform, &rewriter, &shared_config).await;
     // Publish live local model download progress to Settings, log lifecycle events once for
@@ -413,12 +418,13 @@ async fn serve(
         let log = log.clone();
         tokio::spawn(async move {
             let mut last_percent: Option<u64> = None;
-            let mut started_logged = false;
+            use gram_core::telemetry::{Flow, Outcome as Status};
+            let mut download = None;
             while download_rx.changed().await.is_ok() {
                 let snapshot = *download_rx.borrow_and_update();
                 if let DownloadSnapshot::Running(progress) = snapshot {
-                    if !started_logged {
-                        started_logged = true;
+                    if download.is_none() {
+                        download = Some(recorder.start(Flow::ModelDownload));
                         log.record(
                             Level::Info,
                             EventCode::Download,
@@ -432,7 +438,15 @@ async fn serve(
                     last_percent = Some(percent);
                 } else {
                     last_percent = None;
-                    started_logged = false;
+                    if let Some(attempt) = download.take() {
+                        match snapshot {
+                            DownloadSnapshot::Done => attempt.finish(Status::Ok),
+                            DownloadSnapshot::Failed(error) => {
+                                attempt.failure(gram_core::SurfaceError::Download(error))
+                            }
+                            _ => attempt.finish(Status::Cancelled),
+                        }
+                    }
                 }
                 {
                     let mut info = view.lock().unwrap();
@@ -708,6 +722,7 @@ fn config_updates(
     shared_config: SharedConfig,
     cache: rewrite_page::KeyCache,
     install: mpsc::UnboundedSender<gram_shell::AvailableUpdate>,
+    telemetry: gram::telemetry::Telemetry,
 ) -> (Option<Command>, impl stream::Stream<Item = Command> + Send) {
     let path = config::default_path();
     let (saved, settings_saves) = mpsc::unbounded();
@@ -763,16 +778,25 @@ fn config_updates(
     let policy = platform.hotkey_policy();
     let file_wakes = stream::iter(path.as_deref().map(config::file_events)).flatten();
     let mut watcher = path.map(|path| ConfigWatcher::new(path).with_hotkey_policy(policy));
-    let initial = watcher
-        .as_mut()
-        .and_then(|watcher| publish_config_update(watcher, &view, &shared_config, &dictionary).1);
+    let apply = {
+        let view = view.clone();
+        let shared_config = shared_config.clone();
+        move |watcher: &mut ConfigWatcher| {
+            let result = publish_config_update(watcher, &view, &shared_config, &dictionary);
+            if result.0 {
+                let valid = view.lock().unwrap().config_error.is_none();
+                telemetry.configure(valid.then(|| watcher.current()), &view);
+            }
+            result
+        }
+    };
+    let initial = watcher.as_mut().and_then(|watcher| apply(watcher).1);
     // Both sources queue wakes, without carrying copies of the saved settings. The core
     // polls this stream, so one task reads the file and applies each validated snapshot.
     let changes = stream::select(file_wakes, settings_saves).filter_map(move |()| {
         let command = watcher.as_mut().and_then(|watcher| {
             let was_enabled = watcher.current().core.warm_up_on_startup;
-            let (updated, command) =
-                publish_config_update(watcher, &view, &shared_config, &dictionary);
+            let (updated, command) = apply(watcher);
             if updated {
                 let warm = !was_enabled && watcher.current().core.warm_up_on_startup;
                 // A slow key or model lookup must not delay the core config command.

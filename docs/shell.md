@@ -46,6 +46,10 @@ Use host labels. Linux shows Super, Ctrl, Alt, Enter, keyring and app class. mac
 
 `settings/hotkeys.rs` owns the recorder and Apply to Hyprland. The shell sets `APP_ID` to `gram` for the Wayland launcher and hicolor theme. `rune::set_app_icon` registers the embedded [icon](../assets/icon/README.md). On macOS, `settings_window.rs` raises the existing window and keeps gram in the Dock and Cmd+Tab [until Settings closes](adr/0006-macos-platform-adapter.md#settings-and-app-activation).
 
+Welcome offers **Share anonymous reliability stats** with a recommendation for beta testers. Only the switch changes consent. It saves immediately.
+Settings → Privacy & Apps uses the same switch. While enabled, **Preview last event** shows one JSON event and **Reset anonymous ID** starts a new session.
+See [reliability stats](config.md#reliability-stats).
+
 Linux consumes the installer’s first-run marker. On a new Mac profile without saved settings or a Welcome marker, the first Setup request opens Welcome. Finder can send this request on cold launch or over the control socket. Starting in the background or opening ordinary Settings leaves Welcome pending. Run setup in Help reopens it.
 
 1. `settings/onboarding.rs` uses `gram_core::onboarding::OnboardingFlow`. Welcome, Choose your model and Practice hide the sidebar. The model step shares the Models picker. Skip leaves the provider unchanged.

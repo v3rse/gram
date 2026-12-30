@@ -131,3 +131,7 @@ _Avoid_: systray, indicator (Always-on has its own indicator)
 The style a Rewrite aims for, picked from a fixed set: Concise, Friendly or Formal. gram starts with the tone the user picked last.
 
 _Avoid_: style, voice, mode
+
+## Reliability stats
+
+Optional reports about the outcome of an action, such as a Fix or Rewrite. They contain fixed codes and counts, never user text. Sharing starts off.

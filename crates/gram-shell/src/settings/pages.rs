@@ -429,7 +429,7 @@ pub(super) fn rules(p: Palette, title: &str) -> El {
                 "gram reads text only when you press a shortcut, or with Quiet hints."
             },
         ))
-        .child(rule("rule-telemetry", "There is no telemetry."))
+        .child(rule("rule-telemetry", "Reliability stats never include your text or app names."))
 }
 
 /// The brand, the version and the licence.
