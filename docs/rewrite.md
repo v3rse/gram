@@ -31,6 +31,12 @@ It calls out negatives, conditions and deadlines.
 Friendly and Formal aim for about the original length. No Tone asks for new greetings or sign-offs.
 Read the preview before you accept. The model can still miss a mistake or change the meaning.
 
+On macOS, some web editors show a blank line but report one line break.
+For the first 32 single breaks between nonblank lines, gram uses
+[character positions](macos-writes.md#multiline-rewrite-and-undo) to identify
+blank lines. Local Rewrite keeps those blank lines in the preview and paste.
+If positions are unavailable, gram keeps the breaks the editor reports.
+
 The completed preview keeps the quote style of your passage. For example,
 if you wrote `we’re`, a new `I've` becomes `I’ve`. When the passage mixes
 styles, gram restores the marks it can match. The text you accept uses
@@ -184,7 +190,7 @@ another Provider, choose it as follows.
 
 To compare Rewrite answers on synthetic passages, see the [offline evaluation guide](rewrite-evaluation.md).
 
-Choose a provider in Settings → Models or edit [config.toml](config.md). In Settings → Advanced, choose Bring your own AI to use it for Corrections.
+Choose a provider in Settings → Models or edit [config.toml](config.md). In Settings → General, choose Bring your own AI to use it for Corrections.
 
 ```toml
 [rewrite]

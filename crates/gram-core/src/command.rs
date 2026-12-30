@@ -940,7 +940,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                         remember(tone);
                     }
                     let deadline = self.clock.now() + REQUEST_DEADLINE;
-                    let stream = rewrite_stream(&self.rewriter, draft.input.passage(), tone);
+                    let stream = rewrite_stream(&self.rewriter, &draft.input.passage, tone);
                     draft.restart(stream, deadline);
                     flow.card_capture = rewrite_keys(&self.platform, draft);
                     flow.job = request_timeout(&self.clock, deadline).boxed();
@@ -3492,7 +3492,7 @@ fn start_draft<'a>(
     input: RewriteInput,
     rect: ScreenRect,
 ) -> SurfaceState {
-    let stream = rewrite_stream(rewriter, input.passage(), tone);
+    let stream = rewrite_stream(rewriter, &input.passage, tone);
     let deadline = clock.now() + REQUEST_DEADLINE;
     let above = flow
         .placement
@@ -3557,7 +3557,7 @@ async fn prepare_rewrite(
         .await
         .map_err(SurfaceError::Platform)?;
     let input = RewriteInput::from_snapshot(platform, field, snapshot).await?;
-    if input.passage().trim().is_empty() {
+    if input.passage.trim().is_empty() {
         return Ok(JobResult::Done(notice_state(Notice::NothingToRewrite)));
     }
     Ok(JobResult::RewriteReady { input, rect })
@@ -3593,6 +3593,7 @@ async fn accept_rewrite(
         field,
         snapshot,
         range,
+        passage,
         ..
     } = draft.input;
     let edits = [Correction::new(range.clone(), draft.output)];
@@ -3620,6 +3621,7 @@ async fn accept_rewrite(
         field,
         snapshot,
         range,
+        passage,
         &written[0].replacement,
     ))
 }
@@ -3807,9 +3809,9 @@ impl Undo {
         field: FieldId,
         mut expected: TextSnapshot,
         range: Range<usize>,
+        original: String,
         replacement: &str,
     ) -> Self {
-        let original = expected.text[range.clone()].to_owned();
         let written = range.start..range.start + replacement.len();
         expected.text.replace_range(range, replacement);
         expected.selection = None;

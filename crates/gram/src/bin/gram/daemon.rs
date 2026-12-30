@@ -749,7 +749,6 @@ fn config_updates(
     let path = config::default_path();
     let (saved, settings_saves) = mpsc::unbounded();
     if let Some(path) = path.clone() {
-        // A key is stored outside the file. Every other control writes one key in it.
         // The Settings window calls this from the UI thread, which is a runtime worker,
         // so the keyring call waits with block_in_place.
         let handle = tokio::runtime::Handle::current();
@@ -759,6 +758,10 @@ fn config_updates(
         let cache = cache.clone();
         let view = view.clone();
         shell.on_settings_change(Arc::new(move |change| {
+            if change == gram_shell::SettingsChange::OpenConfigFolder {
+                return gram::host::desktop::open_config_folder(&path)
+                    .map(|()| SettingsSave::Applied);
+            }
             if let gram_shell::SettingsChange::InstallUpdate(update) = change {
                 return if install.unbounded_send(update).is_ok() {
                     Ok(SettingsSave::Applied)

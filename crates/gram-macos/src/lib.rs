@@ -209,6 +209,19 @@ impl PlatformAdapter for MacPlatform {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    async fn rewrite_blank_lines(
+        &self,
+        field: &FieldId,
+        text: &str,
+        range: std::ops::Range<usize>,
+    ) -> PlatformResult<Vec<usize>> {
+        let inner = Arc::clone(&self.inner);
+        let field = field.clone();
+        let text = text.to_owned();
+        run_blocking(move || inner.rewrite_blank_lines(&field, &text, range)).await
+    }
+
     async fn field_identity(&self, field: &FieldId) -> Option<FieldIdentity> {
         #[cfg(target_os = "macos")]
         {

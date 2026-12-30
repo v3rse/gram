@@ -55,7 +55,7 @@ enabled = false      # gram generates install_id only after opt-in
 [appearance]         # Settings → Theme
 theme = "cobalt"     # "cobalt" (default), "graphite" or "ember"
 
-[corrections]        # Settings → Advanced (Correction engine)
+[corrections]        # Settings → General (Correction engine in development builds)
 engine = "local_llm" # Local AI by default, or "provider" for Bring your own AI in development builds
 
 [always_on]          # Settings → Writing (How much help, Pause before checking)
@@ -81,15 +81,15 @@ Settings → Personal Dictionary adds and removes `dictionary` words. gram store
 
 Open **Settings → Theme** to choose a finish. The whole window and any open writing pop-up change as soon as gram saves your choice. When you run setup again, the welcome screen and each step use the same finish.
 
-The preview shows the working orb, then the resting orb on a sample Review card. Each link below opens a screenshot of Settings.
+The sample Review card shows the working orb for 2.2 seconds, then the resting orb. Select the same finish again to replay the working animation. The preview pauses when you search or switch windows.
 
 | `[appearance] theme` | Settings and setup | Orb and pop-ups |
 | --- | --- | --- |
-| `"cobalt"` · [Light](images/theme/cobalt-light.png) · [Dark](images/theme/cobalt.png) | Blue controls on white or navy. | The original blue pixel orb and translucent navy glass. gram uses Cobalt when the key is absent. |
-| `"graphite"` · [Light](images/theme/graphite-light.png) · [Dark](images/theme/graphite.png) | Charcoal controls on cool gray in light mode, silver on carbon in dark mode. | The titanium orb shows waves during checks and Rewrite, then a grid at rest. Cards are matte charcoal. An amber ring pulses once when a Quiet hint appears or you switch an open hint to Graphite. Errors show a crimson warning. |
-| `"ember"` · [Light](images/theme/ember-light.png) · [Dark](images/theme/ember.png) | Crimson accents on warm white or matte black. Warnings use amber. | The crimson lens expands and contracts during checks and Rewrite. Cards have a black top with a red highlight above a charcoal body. Errors show an amber exclamation mark inside a broken ring. |
+| `"cobalt"` · [Light](images/theme/cobalt-light.png) · [Dark](images/theme/cobalt.png) | Blue controls on white or navy. | A reflection drifts across the blue pixel orb at rest. During checks and Rewrite, light circles the cross. Cards use translucent navy glass. This is the default finish. |
+| `"graphite"` · [Light](images/theme/graphite-light.png) · [Dark](images/theme/graphite.png) | Charcoal controls on cool gray in light mode, silver on carbon in dark mode. | Light travels diagonally across the titanium grid at rest. Waves replace the grid during checks and Rewrite. Cards are matte charcoal. An amber ring pulses once when a Quiet hint appears or you switch an open hint to Graphite. Errors show a crimson warning. |
+| `"ember"` · [Light](images/theme/ember-light.png) · [Dark](images/theme/ember.png) | Crimson accents on warm white or matte black. Warnings use amber. | The crimson lens glows slowly at rest. During checks and Rewrite, it pulses faster and opens wider. Cards have a black top with a red highlight above a charcoal body. Errors show an amber exclamation mark inside a broken ring. |
 
-Reduced motion keeps the orb and the hint ring still. High contrast gives pop-ups a solid background, black and white borders and no outer shadow.
+Reduced motion keeps the orb and the hint ring still, including in the preview. High contrast gives pop-ups a solid background, black and white borders and no outer shadow.
 Settings and setup follow the system light or dark mode. High contrast keeps the selected accent on a black or white background.
 
 ## Labs
@@ -168,7 +168,9 @@ Only **Send** submits the report. Gram shows the report ID after confirmation.
 If delivery fails or times out, **Copy report** copies the submitted JSON, including the message and any email address.
 Review it before you share it. Gram does not save a draft or retry automatically.
 
-The default destination is `https://gram.nanaadane.dev/api/feedback`.
+Gram posts up to 64 KiB of JSON to `https://gram.nanaadane.dev/api/feedback` with the header `X-Gram-Schema: 1`.
+The [v1 report](../crates/gram/src/feedback.rs) includes `schema_version`, `install_id`, `app_version`, `os`, `os_version`, `arch`, `model_tier`, `category` and `message`.
+An empty `contact_email` or an unchecked `diagnostics` attachment appears as `null`. The attachment contains `permissions` and `recent_log_lines`.
 For isolated tests, set `GRAM_FEEDBACK_ENDPOINT` in the daemon environment to the full URL of a numeric loopback listener.
 
 ## Blocklist upgrades
@@ -360,7 +362,7 @@ The sidebar groups settings by section.
 
 | Section | What it holds |
 | --- | --- |
-| General | Launch at login, sounds and the three shortcuts. |
+| General | Launch at login, sounds, the three shortcuts and **Config file**. Development builds also show the Correction engine. |
 | Writing | Choose **Only when asked** (the default) or **Quiet hints** for full checks. Choose a pause of **Short** (500 ms), **Normal** (700 ms, the default) or **Long** (1200 ms) with Quiet hints. Try spelling in the practice field. |
 | Models | Local model selection, downloads, disk usage, deletion, idle unload and where to choose the Rewrite tone. Development builds also show the provider and its connection settings. |
 | Theme | [Orb and pop-up theme](#orb-and-pop-up-theme) and a live preview. |
@@ -368,9 +370,10 @@ The sidebar groups settings by section.
 | Privacy & Apps | Privacy rules, **Pause gram in an app** (the Blocklist) and [reliability stats](#reliability-stats). |
 | Labs | [Writing and local model experiments](#labs), including [Spelling in other apps](#spelling-in-other-apps-on-linux) on Linux. |
 | Help & Troubleshooting | Setup status, **Run setup**, the Mac practice field and local model download, [Send Feedback](#send-feedback), the `gram report` command to copy, updates, version, licences and credits. |
-| Advanced | The settings file. Development builds also show the Correction engine. |
 
-When gram sends text to a remote Provider, **Models** and **Writing** name the Provider and explain when it receives text. **Advanced** also shows the notice for Corrections next to the engine choice.
+Search for `config file` and press `Enter` to see the path at the bottom of [General](images/theme/general.png). Choose **Open folder** to open the folder that holds `config.toml`.
+
+When gram sends text to a remote Provider, **Models** and **Writing** name the Provider and explain when it receives text. **General** also shows the notice for Corrections next to the engine choice.
 
 Onboarding starts its assistance preview from your saved choice. **Only when asked** is the default for a fresh profile. **Continue** saves a changed choice to `[always_on].enabled`. **Skip** or closing the window discards the preview choice. You can change this setting later in **Writing**.
 

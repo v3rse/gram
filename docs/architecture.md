@@ -27,7 +27,7 @@ The adapter also supplies app identity, focus, key capture, secrets, setup and `
 | Host module | Responsibility |
 | --- | --- |
 | `desktop.rs` | `Desktop` holds the control connection, current key labels, setup and add-on checks. Hosts implement native launch, `start_daemon`, setup, doctor, report and reset. Only Linux builds `setup`, `setup_ui` and `reset` in the library. Both hosts share the report preview and log filter. |
-| `control.rs` | `ControlHandler` handles `trigger`, `settings` and `mute`. Linux uses `org.gram.Gram` on session D-Bus. macOS uses a [private socket](adr/0006-macos-platform-adapter.md#control-socket) that also accepts Quit for reset. Linux tests exercise the socket transport. |
+| `control.rs` | `ControlHandler` handles `trigger`, `settings`, `mute` and tray actions such as [Send Feedback](#feedback). Linux uses `org.gram.Gram` on session D-Bus. macOS uses a [private socket](adr/0006-macos-platform-adapter.md#control-socket) that also accepts Quit for reset. Linux tests exercise the socket transport. |
 | `paths.rs`, `watch.rs` | Resolve [runtime paths](#runtime-files-on-disk) and feed folder events to `config::file_events`. |
 | `shortcuts.rs`, `tray.rs`, `sounds.rs` | Supply bind labels, the [tray and menu bar](shell.md#tray-and-shutdown) and nonblocking `Output` for [sounds](config.md#sounds-and-gram-mute). |
 | `process.rs` | `host::process::spawn_end_with_parent` ties `llama-server` to the daemon. See [server supervision](rewrite.md#local-provider). |
@@ -82,6 +82,12 @@ After a selection write, a separate read distinguishes a resized selection from 
 Fix replies after the run. Its 35 seconds include the 30-second Correction deadline and five seconds for the reply. Other commands get five seconds. With Peek, the first reply gives the preview count and the second reports the write.
 
 ### Rewrite
+
+Core keeps the exact field snapshot and byte range for guarded replacement.
+For Rewrite, the platform can identify single line breaks that represent
+[visible blank lines](macos-writes.md#multiline-rewrite-and-undo).
+Core includes those blank lines in the plain text for every Tone and for Undo.
+The 4,000-byte input limit includes the extra breaks.
 
 `ConfiguredRewriter` streams the [chosen tone](rewrite.md#preview-and-accept) from the original passage. A tone change restarts that stream. Core restores quote style before paginating the completed preview. Button clicks and captured Enter require the current drawn frame and focused field. Only a confirmed replacement arms Undo. A partial write directs the writer to the editor’s Undo.
 

@@ -4,32 +4,44 @@ use std::time::{Duration, Instant};
 use gram_core::{REVIEW_CARD_HEIGHT, ReviewMark, SurfaceFrame, SurfaceTheme, platform::ScreenRect};
 use rune::{El, Tx, col, el, text};
 
-use super::{ITEM_TITLE, Model, Palette, SettingsChange, search, sections::choice};
+use super::{ITEM_TITLE, Model, Page, Palette, SettingsChange, search, sections::choice};
 use crate::{OrbKind, ReviewFace, review_card};
 
 const DEMO: Duration = Duration::from_millis(2200);
 
+fn can_animate(model: &Model) -> bool {
+    model.window_focused && !model.reduced_motion && !model.preview_reduced.get()
+}
+
 pub(super) fn start_preview(model: &mut Model, tx: &mut Tx) {
-    if !model.reduced_motion && model.window_focused {
+    if can_animate(model) {
         model.theme_preview = Some(Instant::now());
         tx.wake_after(crate::FRAME);
     }
 }
 
 pub(super) fn poll(model: &mut Model, tx: &mut Tx) -> bool {
-    let Some(started) = model.theme_preview else {
-        return false;
-    };
-    if model.reduced_motion
-        || !model.window_focused
-        || search::active(model)
-        || started.elapsed() >= DEMO
-    {
-        model.theme_preview = None;
-    } else {
-        tx.wake_after(crate::FRAME);
+    if model.page != Page::Theme || !can_animate(model) || search::active(model) {
+        return model.theme_preview.take().is_some();
     }
+    // Returning from search or another window resumes the calm phase.
+    let started = model.theme_preview.get_or_insert_with(|| {
+        let now = Instant::now();
+        now.checked_sub(DEMO).unwrap_or(now)
+    });
+    tx.wake_after(if started.elapsed() < DEMO {
+        crate::FRAME
+    } else {
+        crate::REST_FRAME
+    });
     true
+}
+
+fn preview_frame(elapsed: Duration) -> (OrbKind, f32) {
+    match elapsed.checked_sub(DEMO) {
+        Some(resting) => (OrbKind::Steady, resting.as_secs_f32()),
+        None => (OrbKind::Busy, elapsed.as_secs_f32()),
+    }
 }
 
 pub(super) fn view(title: &'static str, model: &Model, p: Palette) -> Option<El> {
@@ -108,7 +120,7 @@ fn preview(model: &Model, p: Palette) -> El {
         keys: [None, None, None],
     };
     let (kind, elapsed) = match model.theme_preview {
-        Some(started) if !p.reduced_motion => (OrbKind::Busy, started.elapsed().as_secs_f32()),
+        Some(started) if !p.reduced_motion => preview_frame(started.elapsed()),
         _ => (OrbKind::Steady, 0.0),
     };
     let orb = ScreenRect {
@@ -131,17 +143,60 @@ fn preview(model: &Model, p: Palette) -> El {
             el().size(358.0, 142.0)
                 .a11y_hidden()
                 .child(review_card(rect, &sample, false, true, p.finish, false))
-                .child(p.finish.orb(orb, kind, elapsed, p.reduced_motion)),
+                .child(
+                    p.finish
+                        .orb(orb, kind, elapsed, p.reduced_motion)
+                        .instant_changes(),
+                ),
         )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::settings::{
-        Page,
-        tests::{click, element_fill, model, recording, runtime},
-    };
+    use crate::settings::tests::{click, element_fill, model, recording, runtime};
+
+    #[test]
+    fn orb_motion_preview_keeps_resting_frames_only_while_visible() {
+        let mut state = model(None);
+        state.page = Page::Theme;
+        let elapsed = DEMO + Duration::from_secs(1);
+        assert_eq!(preview_frame(Duration::ZERO), (OrbKind::Busy, 0.0));
+        assert_eq!(preview_frame(DEMO), (OrbKind::Steady, 0.0));
+        assert_eq!(preview_frame(elapsed), (OrbKind::Steady, 1.0));
+        state.theme_preview = Some(Instant::now() - elapsed);
+        let mut rt = runtime(state);
+        assert!(rt.update_if(poll));
+        rt.frame(0.0);
+        assert_eq!(rt.wake_deadline(), Some(crate::REST_FRAME.as_secs_f64()));
+        rt.state.window_focused = false;
+        rt.update_if(poll);
+        assert!(rt.state.theme_preview.is_none());
+        rt.state.window_focused = true;
+        assert!(rt.update_if(poll));
+        rt.state.search_input = rune::TextEdit::new("graphite");
+        rt.update_if(poll);
+        assert!(rt.state.theme_preview.is_none());
+    }
+
+    #[test]
+    fn orb_motion_system_preference_stops_preview_wakes() {
+        let mut state = model(None);
+        state.page = Page::Theme;
+        let mut rt = runtime(state);
+        rt.set_system_reduced_motion(true);
+        rt.frame(0.0);
+        rt.update(start_preview);
+        rt.update_if(poll);
+        rt.frame(0.0);
+        assert!(rt.state.theme_preview.is_none());
+        assert_eq!(rt.wake_deadline(), None);
+        rt.set_system_reduced_motion(false);
+        rt.frame(0.0);
+        assert!(rt.update_if(poll));
+        rt.frame(0.0);
+        assert_eq!(rt.wake_deadline(), Some(crate::REST_FRAME.as_secs_f64()));
+    }
 
     #[test]
     fn publication_repaints_an_active_overlay_without_restarting_it() {

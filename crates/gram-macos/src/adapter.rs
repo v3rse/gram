@@ -998,6 +998,48 @@ impl<B: AxBackend> MacAdapter<B> {
         })
     }
 
+    /// Measure only isolated LFs between two nonblank lines in the passage.
+    /// A wrap, an explicit empty line or missing bounds cannot add a break.
+    pub fn rewrite_blank_lines(
+        &self,
+        field: &FieldId,
+        text: &str,
+        range: Range<usize>,
+    ) -> PlatformResult<Vec<usize>> {
+        use gram_core::platform::LINE_BREAKS;
+
+        let passage = text.get(range.clone()).ok_or(PlatformError::InvalidRange)?;
+        let mut candidates = passage
+            .match_indices('\n')
+            .filter_map(|(at, _)| {
+                let left = passage[..at].rsplit(LINE_BREAKS).next()?;
+                let right = passage[at + 1..].split(LINE_BREAKS).next()?;
+                (!left.trim().is_empty() && !right.trim().is_empty()).then_some(at)
+            })
+            .peekable();
+        if candidates.peek().is_none() {
+            return Ok(Vec::new());
+        }
+        let target = self.target_for(field)?;
+        let verified = self.verify_writable(&target)?;
+        if !verified.web_editor || !verified.multiline {
+            return Ok(Vec::new());
+        }
+        let map = self
+            .web_offsets(&target, text, false)
+            .map_err(|failure| failure.error)?;
+        let mut gaps = Vec::new();
+        // Bound synchronous AX calls even for thousands of short lines.
+        for at in candidates.take(32) {
+            let boundary = write::web_boundary(self, &target, &map, text, range.start + at + 1)
+                .map_err(|failure| failure.error)?;
+            if boundary == write::WebBoundary::BlankLine {
+                gaps.push(at);
+            }
+        }
+        Ok(gaps)
+    }
+
     /// Apply a guarded batch of Corrections to `request.field`. Serialize batches so
     /// one request cannot change another request's selection between keys.
     pub fn replace(&self, request: GuardedReplace<'_>) -> PlatformResult<ReplaceOutcome> {

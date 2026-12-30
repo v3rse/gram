@@ -454,6 +454,17 @@ pub trait PlatformAdapter: Send + Sync {
     /// Read only if this field is still focused and can safely be read.
     fn read(&self, field: &FieldId) -> impl Future<Output = PlatformResult<TextSnapshot>> + Send;
 
+    /// Single LFs that represent a visual blank line inside the Rewrite range.
+    /// Return their UTF-8 byte offsets relative to the passage, in order.
+    fn rewrite_blank_lines(
+        &self,
+        _field: &FieldId,
+        _text: &str,
+        _range: Range<usize>,
+    ) -> impl Future<Output = PlatformResult<Vec<usize>>> + Send {
+        async { Ok(Vec::new()) }
+    }
+
     /// Return the selection in the exact window gram wrote, or Changed if
     /// its text differs. Adapters with capped reads must use the written range.
     fn written_selection(
@@ -653,6 +664,14 @@ impl<P: PlatformAdapter> PlatformAdapter for std::sync::Arc<P> {
     }
     fn read(&self, field: &FieldId) -> impl Future<Output = PlatformResult<TextSnapshot>> + Send {
         (**self).read(field)
+    }
+    fn rewrite_blank_lines(
+        &self,
+        field: &FieldId,
+        text: &str,
+        range: Range<usize>,
+    ) -> impl Future<Output = PlatformResult<Vec<usize>>> + Send {
+        (**self).rewrite_blank_lines(field, text, range)
     }
     fn written_selection(
         &self,

@@ -248,6 +248,11 @@ the preview. When gram shows the Undo cue, press Cmd+Z once and compare
 the entire original, including the blank line. If you type after a Rewrite,
 gram must leave your edit alone on Undo.
 
+In Confluence, Slack and Firefox with Gmail, try Local Rewrite with
+two paragraphs separated by one blank line. Try Concise, Friendly and Formal.
+Look for exactly one blank line in each preview, after Accept and after Undo.
+Repeat with a single line break and make sure that no blank line appears.
+
 In Confluence or Slack, add an empty paragraph after the second paragraph.
 Drag from the first paragraph to the start of the empty one. Accept a
 Rewrite and press Cmd+Z once. Compare the full draft, including the final
