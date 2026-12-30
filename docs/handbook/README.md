@@ -55,7 +55,7 @@ Continuous integration (CI) runs tests on proposed changes.
 
 Before you edit files, read [AGENTS.md](../../AGENTS.md) for branch rules, reviews and privacy.
 Use the [glossary](../../GLOSSARY.md) for product terms.
-Use [developer onboarding](../onboarding.md#1-read-first-5-minutes) for prerequisites, test commands and desktop safety.
+Use the [development guide](../development.md#1-read-first-5-minutes) for prerequisites, test commands and desktop safety.
 
 The [architecture guide](../architecture.md) shows where each component runs.
 An architecture decision record explains a design choice.

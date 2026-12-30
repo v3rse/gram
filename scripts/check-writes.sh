@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Set GRAM_ACCEPTANCE_REWRITE_DIR to the Fast model fixture (docs/onboarding.md, section 5).
+# Set GRAM_ACCEPTANCE_REWRITE_DIR to the Fast model fixture (docs/development.md, section 5).
 # Live write check for gram-linux (GRAM-49): fix a word in GTK 3, GTK 4, Qt 6 widget and
 # Qt Quick fields, then check the field text, selection and caret. GTK text views are also
 # checked for kept formatting and native undo (the `rich` fixtures). Qt 6, and Qt 5 when its

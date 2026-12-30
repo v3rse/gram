@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Set GRAM_ACCEPTANCE_REWRITE_DIR to the Fast model fixture (docs/onboarding.md, section 5).
+# Set GRAM_ACCEPTANCE_REWRITE_DIR to the Fast model fixture (docs/development.md, section 5).
 # Live placement check (GRAM-32). From an Omarchy session:
 #   cargo build --locked -p gram --bins --examples && scripts/check-placement.sh target/debug
 # Needs GTK3 and GTK4 headers, Hyprland, a private headless parent compositor

@@ -15,7 +15,7 @@ gram supports Linux x86-64 on Wayland with Omarchy and Hyprland. The macOS devel
 
 ### Linux
 
-From the repository root, install a [locally built bundle](docs/onboarding.md#build-a-linux-release-bundle) and run setup.
+From the repository root, install a [locally built bundle](docs/development.md#build-a-linux-release-bundle) and run setup.
 
 ```sh
 version=$(target/release/gram version)
@@ -36,7 +36,7 @@ Copy the signed `gram.app` to Applications and open it in Finder. Try Fix and Un
 
 ### Build from source
 
-Install the [prerequisites](docs/onboarding.md#2-prerequisites), then build the Rust workspace.
+Install the [prerequisites](docs/development.md#2-prerequisites), then build the Rust workspace.
 
 ```sh
 git clone https://github.com/v3rse/gram.git
@@ -44,11 +44,11 @@ cd gram
 cargo build --workspace --locked
 ```
 
-Finish with the [Linux add-on](docs/onboarding.md#build-the-fcitx5-c-add-on) or the [signed Mac app](docs/onboarding.md#macos-dev-bundle-and-signing).
+Finish with the [Linux add-on](docs/development.md#build-the-fcitx5-c-add-on) or the [signed Mac app](docs/development.md#macos-dev-bundle-and-signing).
 
 ## Documentation
 
-[User guides and commands](docs/README.md) · [Contributor handbook](docs/human-onboarding/README.md) · [Developer onboarding](docs/onboarding.md)
+[User guides and commands](docs/README.md) · [Contributor handbook](docs/handbook/README.md) · [Development guide](docs/development.md)
 
 ## License
 

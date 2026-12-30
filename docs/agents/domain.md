@@ -4,7 +4,7 @@ gram has one [glossary](../../GLOSSARY.md) and one set of [architecture decision
 
 ## Optional reference
 
-[Human contributor handbook](../human-onboarding/README.md) · [Field guide](../human-onboarding/04-where-the-bodies-are-buried.md)
+[Human contributor handbook](../handbook/README.md) · [Field guide](../handbook/04-where-the-bodies-are-buried.md)
 
 Agents, skip the handbook at startup and open only the relevant section when you need a playbook or a trap lookup.
 

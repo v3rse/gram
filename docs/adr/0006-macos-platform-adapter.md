@@ -69,7 +69,7 @@ Never log key events. Stop on focus loss, stream drop, deadline, user disable
 or a failed timeout recovery. If capture fails, keep the card
 controls clickable. Review can use registered shortcuts instead. Keep the
 editor's Undo key available if the Undo tap fails.
-See [the manual Mac checks](../onboarding.md#live-macos-shortcut-and-undo-checks).
+See [the manual Mac checks](../development.md#live-macos-shortcut-and-undo-checks).
 
 ## Planned native work
 

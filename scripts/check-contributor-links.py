@@ -8,7 +8,7 @@ from urllib.parse import unquote
 root = Path(__file__).resolve().parent.parent
 sources = {
     root / 'AGENTS.md': None,
-    root / 'docs/onboarding.md': ('## 1. Read First', '## 2. Prerequisites'),
+    root / 'docs/development.md': ('## 1. Read First', '## 2. Prerequisites'),
     root / 'docs/architecture.md': ('# Architecture', '## Workspace Crates'),
 }
 errors = []

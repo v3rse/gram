@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Set GRAM_ACCEPTANCE_REWRITE_DIR to the Fast model fixture (docs/onboarding.md, section 5).
+# Set GRAM_ACCEPTANCE_REWRITE_DIR to the Fast model fixture (docs/development.md, section 5).
 # Live check for Review (GRAM-35): accept, skip and stop one Correction at a time with focus
 # kept in the field, and the no-key-catch fallback.
 #

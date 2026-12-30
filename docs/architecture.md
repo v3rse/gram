@@ -2,7 +2,7 @@
 
 One Rust daemon runs the writing flows and the [Rune](https://github.com/anomalyco/rune) interface. The compiler selects one desktop adapter. The editor keeps focus while gram shows a card.
 
-Start with [developer onboarding](onboarding.md#1-read-first-5-minutes) for build and safety rules. Use the [decision index](#architectural-decisions-adrs) for design history. The [illustrated handbook](human-onboarding/README.md) is optional. Agents, skip it and its diagrams at startup.
+Start with the [development guide](development.md#1-read-first-5-minutes) for build and safety rules. Use the [decision index](#architectural-decisions-adrs) for design history. The [illustrated handbook](handbook/README.md) is optional. Agents, skip it and its diagrams at startup.
 
 ## Workspace Crates & Components
 
@@ -34,7 +34,7 @@ The adapter also supplies app identity, focus, key capture, secrets, setup and `
 
 ### Build and settings boundaries
 
-The default `gram/local-only` feature propagates to Core, the shell and both adapters. Only [development builds](onboarding.md#tester-builds) compile external clients, connection controls, key caches and credential stores. In the tester, `ConfiguredRewriter::choose` always selects Local, even for caller-supplied settings. The client uses a private Unix socket, ignores proxies and refuses redirects.
+The default `gram/local-only` feature propagates to Core, the shell and both adapters. Only [development builds](development.md#tester-builds) compile external clients, connection controls, key caches and credential stores. In the tester, `ConfiguredRewriter::choose` always selects Local, even for caller-supplied settings. The client uses a private Unix socket, ignores proxies and refuses redirects.
 
 Both builds share the bus name, control socket and daemon lock. To avoid dispatch to an older daemon, the tester uses `/org/gram/Gram/Local` on Linux and a `local:` request prefix on macOS. The Mac tester also refuses the `GRAM_DAEMON` development override.
 

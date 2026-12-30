@@ -17,10 +17,10 @@ Gram includes spelling and downloads Local AI separately. [ADR 0011](adr/0011-lo
 
 ## Linux install
 
-[Build the bundle](onboarding.md#build-a-linux-release-bundle) and follow the [release procedure](updates.md#release-procedure). The archive contains the license, notices and `THIRD_PARTY_LICENSES.txt` under `share/`. The Arch package puts them in `/usr/share/licenses/gram-writing-bin/`.
+[Build the bundle](development.md#build-a-linux-release-bundle) and follow the [release procedure](updates.md#release-procedure). The archive contains the license, notices and `THIRD_PARTY_LICENSES.txt` under `share/`. The Arch package puts them in `/usr/share/licenses/gram-writing-bin/`.
 
 The installer needs no model files. Older profiles can contain `$XDG_DATA_HOME/gram/corrections/proofbird/`, normally under `~/.local/share/`. Gram ignores these files. A normal reset preserves model data. `gram reset --purge` removes the legacy directory along with settings and Local AI downloads.
 
 ## macOS dev bundle
 
-On Apple Silicon, `scripts/mac-dev.sh --dmg` places the icon, license and notices in `Contents/Resources/` before signing. Run [the mounted image checks](onboarding.md#offline-fix-and-rewrite-on-macos) to test the signed app. The separate `--rewrite` check downloads the local model and runtime into a temporary directory.
+On Apple Silicon, `scripts/mac-dev.sh --dmg` places the icon, license and notices in `Contents/Resources/` before signing. Run [the mounted image checks](development.md#offline-fix-and-rewrite-on-macos) to test the signed app. The separate `--rewrite` check downloads the local model and runtime into a temporary directory.

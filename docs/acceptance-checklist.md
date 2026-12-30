@@ -1,6 +1,6 @@
 # Live acceptance checklist
 
-A person runs this release checklist on a live Omarchy desktop. Allow about three hours. Agents run only the [private suite](onboarding.md#5-live--headless-desktop-checks). For macOS, use the [Mac checklist](macos-acceptance.md).
+A person runs this release checklist on a live Omarchy desktop. Allow about three hours. Agents run only the [private suite](development.md#5-live--headless-desktop-checks). For macOS, use the [Mac checklist](macos-acceptance.md).
 
 How to use it:
 
@@ -34,7 +34,7 @@ The local-only build skips `check-keyring`. For that build, follow [7.2a](#72a-l
 | 6.1–6.3 | **Automated on virtual displays** by `check-placement.sh`. **Manual** physical displays and your desktop's display settings. |
 | 7.1a, 7.1b | **Automated on fixtures** password-field refusal and the KeePassXC Blocklist guard. **Manual** use a test database and the Chromium password field. |
 | 7.2a | **Manual, local-only tester** check the available controls and make sure that a Settings save leaves the secrets file alone. |
-| 7.2b | **Development build only.** `check-keyring.sh` covers unlock, cancel, and file consent on a private keyring. The manual check uses a throwaway account. [Build and run the private check](onboarding.md#tester-builds). |
+| 7.2b | **Development build only.** `check-keyring.sh` covers unlock, cancel, and file consent on a private keyring. The manual check uses a throwaway account. [Build and run the private check](development.md#tester-builds). |
 | 8.1 | **Automated in private session** `check-reset-reinstall.sh` simulates stopping and restarting the private user units without Setup and verifies Fix and Undo; `check-addon.sh` verifies the add-on. **Manual** real log out or reboot on your user service manager. |
 | 9.1, 9.2 | **Automated** `check-reset-reinstall.sh` covers `9.2` (`install.sh`, `gram setup --yes`, `gram reset --yes`, reinstall, and Fix/Undo) in a throwaway `$HOME`. **Manual** `9.1` (rebind and clash checks in Settings), and inspecting real user units. |
 
@@ -139,7 +139,7 @@ gram setup
 
 ### 0.3 Scripted checks
 
-These run in a private, headless session with a debug build. [Prepare a Fast model and Linux runtime fixture](onboarding.md#5-live--headless-desktop-checks) for the checks that exercise desktop Corrections.
+These run in a private, headless session with a debug build. [Prepare a Fast model and Linux runtime fixture](development.md#5-live--headless-desktop-checks) for the checks that exercise desktop Corrections.
 
 ```sh
 GRAM_ACCEPTANCE_REWRITE_DIR=/path/to/fixture/gram/rewrite scripts/run-acceptance.sh

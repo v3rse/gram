@@ -77,7 +77,7 @@ On Linux, the function points D-Bus at a nonexistent socket. It gives temporary 
 Otherwise, a test can contact your daemon or keyring. A keyring stores credentials.
 Tests can start their own message bus.
 
-1. Install the [Linux libraries](../onboarding.md#system-libraries) or [Apple Silicon prerequisites](../onboarding.md#macos-apple-silicon) for macOS 14 or later.
+1. Install the [Linux libraries](../development.md#system-libraries) or [Apple Silicon prerequisites](../development.md#macos-apple-silicon) for macOS 14 or later.
 2. Open Bash or Zsh at the repository root.
 3. Run this block in the shell that will run your tests.
 
@@ -97,7 +97,7 @@ gram_test() (
 )
 ```
 
-> For desktop tests, use a [private session](../onboarding.md#5-live--headless-desktop-checks). The function isolates Linux test connections only.
+> For desktop tests, use a [private session](../development.md#5-live--headless-desktop-checks). The function isolates Linux test connections only.
 > Leave your services, personal files and other windows alone. If a password or keyring prompt appears, stop.
 
 ## Your first 15-minute exercise
