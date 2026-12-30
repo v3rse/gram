@@ -29,7 +29,7 @@ On macOS, both adapter and shell use `ScreenRect::from_appkit`. The top coordina
 
 `settings/theme.rs` draws the real orb and Review renderer with sample text and inactive buttons. Opening Theme or selecting a finish starts a 2.2-second working animation. The preview then shows the resting animation while Theme has focus and search is closed. `finish.rs` pairs each orb with the controls and inks in the [theme guide](config.md#orb-and-pop-up-theme). Graphite and Ember have matte plates and a top hairline. Switching a resting hint to Graphite pulses once without replaying the entrance.
 
-The pop-ups and preview share the same animation clock intervals. Checks and streaming Rewrite use a 16 ms interval. After the entrance, cards and capsules with a resting orb use 100 ms. A surface without an orb stops requesting frames once its entrance and any hint pulse finish. Reduced motion stops the orb timer and holds the resting artwork in every state.
+The pop-ups and preview share the same animation clock intervals. Checks and streaming Rewrite use a 16 ms interval. After the entrance, cards and capsules with a resting orb use 100 ms. A surface without an orb stops requesting frames once its entrance and any hint pulse finish. Reduced motion stops the orb timer and holds the resting artwork in every state. When system motion resumes, the shell restarts the timer without hiding an open card or replaying its entrance.
 
 Cobalt draws a dark gradient from opaque center to frosted edge, a gradient border, top sheen, 1 px inset rim and fine grain. Neither platform uses compositor blur. Wayland layer-shell lacks the protocol and macOS leaves `system_material` off.
 

@@ -25,9 +25,10 @@ pub(super) fn poll(model: &mut Model, tx: &mut Tx) -> bool {
         return model.theme_preview.take().is_some();
     }
     // Returning from search or another window resumes the calm phase.
-    let started = model
-        .theme_preview
-        .get_or_insert_with(|| Instant::now() - DEMO);
+    let started = model.theme_preview.get_or_insert_with(|| {
+        let now = Instant::now();
+        now.checked_sub(DEMO).unwrap_or(now)
+    });
     tx.wake_after(if started.elapsed() < DEMO {
         crate::FRAME
     } else {
@@ -190,6 +191,11 @@ mod tests {
         rt.frame(0.0);
         assert!(rt.state.theme_preview.is_none());
         assert_eq!(rt.wake_deadline(), None);
+        rt.set_system_reduced_motion(false);
+        rt.frame(0.0);
+        assert!(rt.update_if(poll));
+        rt.frame(0.0);
+        assert_eq!(rt.wake_deadline(), Some(crate::REST_FRAME.as_secs_f64()));
     }
 
     #[test]

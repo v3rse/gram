@@ -1098,10 +1098,9 @@ struct Visual {
     card_click: CardClickState,
     /// When the Apply or Rewrite on screen appeared, to know its capsule from a new one.
     outcome: Option<Instant>,
-    /// The user asked for less motion: effects hold still.
+    /// The preference on the last drawn frame, and the one Rune reports in the view.
     reduced_motion: bool,
-    /// Rune reports this preference in the view, outside the poll callback.
-    system_reduced_motion: Cell<bool>,
+    frame_reduced_motion: Cell<bool>,
     /// High contrast: solid card with clear borders and no shadow.
     high_contrast: bool,
     /// The visual check's backdrop: width, height, and style.
@@ -1176,9 +1175,8 @@ impl Visual {
         }
     }
 
-    /// Refresh macOS screen work areas, reduced motion, and high contrast on the UI thread.
+    /// Refresh macOS screen work areas and high contrast on the UI thread.
     fn refresh_platform_state(&mut self) {
-        self.reduced_motion = platform::prefers_reduced_motion();
         self.high_contrast = platform::prefers_high_contrast();
         self.high_contrast_flag
             .store(self.high_contrast, Ordering::Relaxed);
@@ -1331,6 +1329,16 @@ impl Visual {
 impl Compositor<Visual> for DrawRenderer {
     fn render(&mut self, frame: &mut Frame<'_, Visual>) {
         frame.draw_ui();
+        if let Some(interval) = frame.rt.state.finish_motion_frame()
+            && let Some(overlay) = frame.rt.state.overlay.upgrade()
+        {
+            // A system preference change can redraw a sleeping overlay without
+            // going through Shell::present. Restart its timer on the UI thread.
+            overlay.update_if(move |_, tx| {
+                tx.wake_after(interval);
+                false
+            });
+        }
         if matches!(frame.rt.state.mode, Mode::Review(_))
             && std::env::var_os("GRAM_TRACE_SURFACES").is_some()
         {
@@ -1364,7 +1372,28 @@ impl Compositor<Visual> for DrawRenderer {
 
 impl Visual {
     fn motion_reduced(&self) -> bool {
-        self.reduced_motion || self.system_reduced_motion.get()
+        // Keep the first frame after a change fully visible in both directions.
+        self.reduced_motion || self.frame_reduced_motion.get()
+    }
+
+    fn finish_motion_frame(&mut self) -> Option<Duration> {
+        let was_reduced = self.reduced_motion;
+        self.reduced_motion = self.frame_reduced_motion.get();
+        if !was_reduced
+            || self.reduced_motion
+            || matches!(self.mode, Mode::Blank | Mode::Closing(_))
+        {
+            return None;
+        }
+        // This surface already appeared at full opacity, even if its first
+        // frame coincided with the system turning reduced motion off.
+        let settled = if matches!(self.mode, Mode::Found(_)) {
+            ENTRANCE + finish::HINT_DURATION
+        } else {
+            ENTRANCE
+        };
+        self.elapsed = self.elapsed.max(settled);
+        self.pace().interval()
     }
 
     fn pace(&self) -> Pace {
@@ -1603,7 +1632,7 @@ fn animate(visual: &mut Visual, _: f64, tx: &mut Tx) -> bool {
             let Some(interval) = visual.pace().interval() else {
                 return false;
             };
-            visual.elapsed = seconds;
+            visual.elapsed = seconds.max(visual.elapsed);
             tx.wake_after(interval);
             true
         }
@@ -1611,9 +1640,15 @@ fn animate(visual: &mut Visual, _: f64, tx: &mut Tx) -> bool {
 }
 
 fn view(visual: &Visual, cx: &mut Cx<Visual>) -> El {
-    visual
-        .system_reduced_motion
-        .set(platform::reduced_motion_env_override().is_none() && cx.system_reduced_motion());
+    let reduced = platform::reduce_motion(
+        platform::prefers_reduced_motion(),
+        cx.system_reduced_motion(),
+    );
+    view_with_motion(visual, cx, reduced)
+}
+
+fn view_with_motion(visual: &Visual, cx: &Cx<Visual>, reduced: bool) -> El {
+    visual.frame_reduced_motion.set(reduced);
     let reduced_motion = visual.motion_reduced();
     let high_contrast = match platform::high_contrast_env_override() {
         Some(overridden) => overridden,
@@ -3099,6 +3134,11 @@ mod tests {
         [color.r, color.g, color.b].map(|channel| (srgb_encode(channel) * 255.0).round() as u8)
     }
 
+    // The test runtime supplies the system preference, independent of the host desktop.
+    fn fixture_view(visual: &Visual, cx: &mut Cx<Visual>) -> El {
+        view_with_motion(visual, cx, cx.system_reduced_motion())
+    }
+
     #[test]
     fn surface_colours_show_as_the_design_values() {
         // Rune colours are linear light, so the sRGB values of the design must be decoded.
@@ -3262,14 +3302,63 @@ mod tests {
                 started: Some(Instant::now()),
                 ..Visual::default()
             },
-            view,
+            fixture_view,
             (28.0, 28.0),
             rune::Env::new(false, 1.0),
         );
         rt.set_system_reduced_motion(true);
         rt.frame(0.0);
+        assert_eq!(rt.state.finish_motion_frame(), None);
         assert!(!rt.update_if(|v, tx| animate(v, 0.0, tx)));
         assert_eq!(rt.wake_deadline(), None);
+        rt.set_system_reduced_motion(false);
+        rt.frame(0.0);
+        assert_eq!(rt.state.finish_motion_frame(), Some(FRAME));
+    }
+
+    #[test]
+    fn orb_motion_resumes_without_hiding_a_review_after_reduced_motion() {
+        for after_idle in [false, true] {
+            let face = review_face_with_keys(gram_core::ReviewKeys::captured());
+            let frame = face.frame;
+            let mut rt = rune::Runtime::new(
+                Visual {
+                    layout: Some(Layout {
+                        capsule: rect(0.0, 0.0, 96.0, 22.0),
+                        orb: Some(rect(330.0, 0.0, 20.0, 20.0)),
+                        card: Some(rect(0.0, 0.0, 340.0, REVIEW_CARD_HEIGHT)),
+                        above: false,
+                    }),
+                    on_drawn: Some(Box::new(|_| {})),
+                    ..Visual::default()
+                },
+                fixture_view,
+                (360.0, 150.0),
+                rune::Env::new(false, 1.0),
+            );
+            if !after_idle {
+                rt.state.show(None, Mode::Review(Box::new(face.clone())));
+            }
+            rt.set_system_reduced_motion(true);
+            rt.frame(0.0);
+            assert_eq!(rt.state.finish_motion_frame(), None);
+            assert_eq!(rt.state.pace(), Pace::Rest);
+            rt.set_system_reduced_motion(false);
+            if after_idle {
+                rt.update(|visual, _| {
+                    visual.show(None, Mode::Review(Box::new(face)));
+                });
+            }
+            rt.frame(0.0);
+            assert_eq!(rt.state.entrance_opacity(rt.state.elapsed), 1.0);
+            assert_eq!(rt.state.finish_motion_frame(), Some(REST_FRAME));
+            assert_eq!(rt.state.finish_motion_frame(), None);
+            assert_eq!(rt.state.unreported(), Some(frame));
+            assert_eq!(rt.state.entrance_opacity(rt.state.elapsed), 1.0);
+            assert_eq!(rt.state.pace(), Pace::Ambient);
+            assert!(rt.update_if(|v, tx| animate(v, 0.0, tx)));
+            assert_eq!(rt.state.entrance_opacity(rt.state.elapsed), 1.0);
+        }
     }
 
     #[test]
@@ -3368,7 +3457,7 @@ mod tests {
                     reduced_motion: true,
                     ..Visual::default()
                 };
-                let mut rt = Runtime::new(visual, view, (188.0, 94.0), Env::new(true, 1.0));
+                let mut rt = Runtime::new(visual, fixture_view, (188.0, 94.0), Env::new(true, 1.0));
                 rt.frame(0.0);
                 let tree = rt.accessibility_json().to_string();
                 for hint in ["Tab", platform::ENTER_KEY_HINT, "Esc"] {
@@ -3435,7 +3524,7 @@ mod tests {
             reduced_motion: true,
             ..Visual::default()
         };
-        let mut rt = Runtime::new(visual, view, (212.0, 112.0), Env::new(true, 1.0));
+        let mut rt = Runtime::new(visual, fixture_view, (212.0, 112.0), Env::new(true, 1.0));
         rt.frame(0.0);
         let regions = rt.hit_regions();
         assert_eq!(regions.len(), 5);
@@ -3683,7 +3772,12 @@ mod tests {
             ..Visual::default()
         };
         assert_eq!(visual.pace(), Pace::Rest);
-        let mut rt = rune::Runtime::new(visual, view, (150.0, 40.0), rune::Env::new(true, 1.0));
+        let mut rt = rune::Runtime::new(
+            visual,
+            fixture_view,
+            (150.0, 40.0),
+            rune::Env::new(true, 1.0),
+        );
         rt.frame(0.0);
         rt.update(|visual, tx| assert!(visual.set_theme(SurfaceTheme::Graphite, tx)));
         rt.frame(0.0);
@@ -4243,7 +4337,8 @@ mod tests {
                         ..Visual::default()
                     };
                     assert_eq!(overlay_input_for(&visual.mode), OverlayInput::Regions);
-                    let mut rt = Runtime::new(visual, view, (300.0, 90.0), Env::new(true, 1.0));
+                    let mut rt =
+                        Runtime::new(visual, fixture_view, (300.0, 90.0), Env::new(true, 1.0));
                     rt.frame(0.0);
                     assert_eq!(rt.hit_regions().len(), 2);
                     let (x, y) = rt.find("change-row-1").unwrap();
@@ -4774,7 +4869,7 @@ mod tests {
             OverlayInput::Regions
         ));
 
-        let mut rt = Runtime::new(visual, view, (width, height), Env::new(true, 1.0));
+        let mut rt = Runtime::new(visual, fixture_view, (width, height), Env::new(true, 1.0));
         rt.frame(0.0);
 
         let Mode::Review(shown) = &rt.state.mode else {
@@ -4937,7 +5032,7 @@ mod tests {
             })),
             ..Visual::default()
         };
-        let mut rt = Runtime::new(visual, view, (width, height), Env::new(true, 1.0));
+        let mut rt = Runtime::new(visual, fixture_view, (width, height), Env::new(true, 1.0));
         rt.frame(0.0);
 
         // 1. Double-clicking Skip across a card swap must not answer card 2 within 0.5 s.
@@ -5173,7 +5268,7 @@ mod tests {
                 reduced_motion: true,
                 ..Visual::default()
             },
-            view,
+            fixture_view,
             (width, height),
             Env::new(true, 1.0),
         );

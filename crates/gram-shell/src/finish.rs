@@ -352,6 +352,7 @@ mod tests {
         };
         let mut sequences = Vec::new();
         for theme in SurfaceTheme::ALL {
+            let still = frame(theme, OrbKind::Steady, 0.0, true);
             for kind in [OrbKind::Steady, OrbKind::Busy, OrbKind::Streaming] {
                 let times = [0.0, 0.4, 1.1];
                 let frames = times.map(|t| frame(theme, kind, t, false));
@@ -361,7 +362,6 @@ mod tests {
                 );
                 assert!(!sequences.contains(&frames), "{theme:?} {kind:?}");
                 sequences.push(frames);
-                let still = frame(theme, kind, 0.0, true);
                 for t in times {
                     assert!(
                         frame(theme, kind, t, true) == still,
