@@ -6,7 +6,10 @@
 use std::{collections::HashSet, ops::Range, sync::Arc};
 
 use super::{diff_llm_corrections, sentences::sentences};
-use crate::{Correction, CorrectionError, protected::ProtectedText};
+use crate::{
+    Correction, CorrectionError, platform::LINE_BREAKS, protected::ProtectedText,
+    rewrite::INPUT_LIMIT,
+};
 
 /// How many sentences before this one are sent with it. With one, the model missed fixes in
 /// the seeded corpus that it made with the whole passage. Two gave the same fixes.
@@ -67,8 +70,16 @@ impl Passage {
         let mut bytes = 0;
         for (before, corrected) in self.previous.iter().rev().take(CONTEXT_SENTENCES) {
             let gap = &self.text[before.end..context.last().map_or(range.start, |(at, _, _)| *at)];
+            // Fast often copies lower case after a single line break. Give it
+            // a blank line between sentences. Only context changes, so the
+            // sentence and its byte range still refer to the original text.
+            let gap = if gap.contains(LINE_BREAKS) && gap.trim().is_empty() {
+                "\n\n"
+            } else {
+                gap
+            };
             bytes += corrected.len() + gap.len();
-            if bytes > MAX_CONTEXT_BYTES {
+            if bytes > MAX_CONTEXT_BYTES || bytes + range.len() > INPUT_LIMIT {
                 break;
             }
             context.push((before.start, corrected.as_str(), gap));

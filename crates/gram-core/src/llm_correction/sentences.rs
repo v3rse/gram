@@ -9,7 +9,7 @@ use std::{ops::Range, sync::LazyLock};
 
 use regex::Regex;
 
-use crate::english::is_abbreviation;
+use crate::{english::is_abbreviation, platform::LINE_BREAKS};
 
 static GAP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").unwrap());
 
@@ -57,8 +57,10 @@ fn ends_sentence(text: &str, start: usize, gap: Range<usize>) -> bool {
     let before = &text[start..gap.start];
     let after = &text[gap.end..];
     let last_word = before.rsplit(char::is_whitespace).next().unwrap_or(before);
-    let breaks = text[gap.clone()].matches('\n').count();
-    if breaks > 1 {
+    let whitespace = &text[gap.clone()];
+    // Count CRLF once. Web editors can also expose Unicode separators.
+    let breaks = whitespace.matches(LINE_BREAKS).count() - whitespace.matches("\r\n").count();
+    if breaks > 1 || whitespace.contains('\u{2029}') {
         return true;
     }
     // The number of a list item, not a sentence: `1. Call the plumber`.
