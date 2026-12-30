@@ -48,6 +48,8 @@ Use host labels. Linux shows Super, Ctrl, Alt, Enter, keyring and app class. mac
 
 `settings/hotkeys.rs` owns the recorder and Apply to Hyprland. The shell sets `APP_ID` to `gram` for the Wayland launcher and hicolor theme. `rune::set_app_icon` registers the embedded [icon](../assets/icon/README.md). On macOS, `settings_window.rs` raises the existing window and keeps gram in the Dock and Cmd+Tab [until Settings closes](adr/0006-macos-platform-adapter.md#settings-and-app-activation).
 
+[Models](images/model-actions/after.png) and Setup share the local model picker. Below the tiers, the selected model’s status or progress stays on the left. **Download model**, **Retry download** and **Cancel** align with the right edge of the tiers. Models also shows disk usage and **Delete all models** in a separate row.
+
 Welcome offers **Share anonymous reliability stats** with a recommendation for beta testers. Only the switch changes consent. It saves immediately.
 Settings → Privacy & Apps uses the same switch. While enabled, **Preview last event** shows one JSON event and **Reset anonymous ID** starts a new session.
 See [reliability stats](config.md#reliability-stats).

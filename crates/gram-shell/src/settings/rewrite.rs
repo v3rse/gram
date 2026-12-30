@@ -144,6 +144,16 @@ fn select_tier(model: &mut Model, tier: LocalModelTier) {
     }
 }
 
+// Keep the action on the tier list's right edge as the download size arrives.
+fn model_action_row() -> El {
+    row()
+        .w_full()
+        .min_h(30.0)
+        .gap(12.0)
+        .items_center()
+        .justify_between()
+}
+
 pub(super) fn model_picker(model: &Model, p: Palette, title: &str) -> El {
     let view = &model.info.rewrite;
     // Setup uses one tab stop per radio group. Settings tabs through every control.
@@ -205,8 +215,8 @@ pub(super) fn model_picker(model: &Model, p: Palette, title: &str) -> El {
             tx.focus_when_shown(model_key(next), true);
             true
         });
-    let mut section = col().w_full().gap(8.0).child(choices);
-    let mut control = row().gap(12.0).items_center().flex_wrap();
+    let mut error = None;
+    let mut control = model_action_row();
     if view.model_installed {
         control = control.child(
             text("Ready")
@@ -218,28 +228,33 @@ pub(super) fn model_picker(model: &Model, p: Palette, title: &str) -> El {
     } else if let LocalDownloadState::Downloading { done, total } = view.download {
         let cancel = |model: &mut Model, _: &mut Tx| model.cancel_local_model_download();
         control = control
-            .child(download_progress_bar(p, done, total))
+            .child(
+                col()
+                    .shrink()
+                    .gap(4.0)
+                    .child(
+                        text(format_download_progress(view.local_model, done, total))
+                            .key("model-download-progress")
+                            .role("status")
+                            .font(DESCRIPTION)
+                            .color(p.muted)
+                            .wrap(),
+                    )
+                    .child(download_progress_bar(p, done, total)),
+            )
             .child(press_on_enter(
                 button(p, "cancel-download".into(), "Cancel", cancel),
                 cancel,
             ));
-        section = section.child(
-            text(format_download_progress(view.local_model, done, total))
-                .key("model-download-progress")
-                .role("status")
-                .font(DESCRIPTION)
-                .color(p.muted)
-                .wrap(),
-        );
     } else {
         let (status, action) = if let LocalDownloadState::Failed(message) = &view.download {
-            section = section.child(
+            error = Some(
                 text(message.clone())
                     .key("model-download-error")
                     .role("alert")
                     .font(DESCRIPTION)
                     .color(p.danger)
-                    .wrap(),
+                    .wrap_anywhere(),
             );
             ("Download failed", "Retry download")
         } else {
@@ -254,13 +269,26 @@ pub(super) fn model_picker(model: &Model, p: Palette, title: &str) -> El {
         };
         let download = |model: &mut Model, _: &mut Tx| model.download_local_model();
         control = control
-            .child(text(status).key("model-status").font(UI).color(p.text))
+            .child(
+                text(status)
+                    .key("model-status")
+                    .role("status")
+                    .font(UI)
+                    .color(p.text)
+                    .shrink()
+                    .wrap(),
+            )
             .child(press_on_enter(
                 primary_button(p, "download-model".into(), action, download),
                 download,
             ));
     }
-    section.child(control)
+    col()
+        .w_full()
+        .gap(8.0)
+        .child(choices)
+        .child(control)
+        .children(error)
 }
 
 pub(super) fn local_model(model: &Model, p: Palette, title: &str) -> El {
@@ -273,10 +301,7 @@ pub(super) fn local_model(model: &Model, p: Palette, title: &str) -> El {
         .child(model_picker(model, p, title));
     if view.model_bytes > 0 || view.model_installed {
         section = section.child(
-            row()
-                .gap(12.0)
-                .items_center()
-                .flex_wrap()
+            model_action_row()
                 .child(
                     text(format!(
                         "Models and runtime · {:.1} MB on disk",
@@ -284,7 +309,9 @@ pub(super) fn local_model(model: &Model, p: Palette, title: &str) -> El {
                     ))
                     .key("model-disk")
                     .font(DESCRIPTION)
-                    .color(p.muted),
+                    .color(p.muted)
+                    .shrink()
+                    .wrap(),
                 )
                 .child(button(
                     p,

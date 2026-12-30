@@ -3085,6 +3085,67 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn models_actions_stay_aligned_with_the_tiers_as_status_changes() {
+        fn check_row(rt: &Runtime<Model>, label: &str, action: &str) {
+            let [left, top, width, height] = rect(rt, "model-tiers");
+            let [x, y, w, h] = rect(rt, label);
+            let [ax, ay, aw, ah] = rect(rt, action);
+            assert!((x - left).abs() <= 0.5, "{label} left edge");
+            assert!((ax + aw - left - width).abs() <= 0.5, "{action} right edge");
+            assert!(
+                ay >= top + height && x + w < ax,
+                "{label} overlaps {action}"
+            );
+            assert!((y + h / 2.0 - ay - ah / 2.0).abs() <= 1.0, "{label} center");
+        }
+
+        for size in [MIN_SIZE, SIZE] {
+            let (mut state, _) = recording(model(None));
+            state.page = Page::Models;
+            state.info.rewrite.model_bytes = 586_100_000;
+            let mut rt = Runtime::new(state, view, size, Env::new(false, 1.0));
+            rt.frame(0.0);
+            for (tier, mb) in LocalModelTier::ALL.into_iter().zip([533, 1280, 2741]) {
+                click(&mut rt, &rewrite::model_key(tier));
+                check_row(&rt, "model-status", "download-model");
+                let before = rect(&rt, "download-model");
+                rt.update(|model, _| {
+                    model.info.rewrite.offer = Some(gram_core::DownloadOffer {
+                        name: tier.model_name().into(),
+                        bytes: mb * 1_000_000,
+                    });
+                });
+                rt.frame(0.0);
+                assert!(page_text(&rt).contains(&format!("{mb} MB to download")));
+                assert_eq!(rect(&rt, "download-model"), before);
+                check_row(&rt, "model-status", "download-model");
+                check_row(&rt, "model-disk", "delete-model");
+            }
+
+            click(&mut rt, "download-model");
+            assert!(rt.find("download-model").is_none());
+            let [left, _, width, _] = rect(&rt, "model-tiers");
+            let [x, y, w, h] = rect(&rt, "cancel-download");
+            let [px, py, pw, ph] = rect(&rt, "model-download-progress");
+            let [bx, by, bw, _] = rect(&rt, "download-progress-bar");
+            assert!((x + w - left - width).abs() <= 0.5);
+            assert!(px + pw < x && bx + bw < x && py + ph <= by && by < y + h);
+
+            rt.update(|model, _| {
+                model.info.rewrite.download =
+                    LocalDownloadState::Failed("Download stopped.".into());
+            });
+            rt.frame(0.0);
+            check_row(&rt, "model-status", "download-model");
+            assert!(page_text(&rt).contains("Retry download"));
+            assert!(rt.find("cancel-download").is_none());
+            assert!(rt.find("download-progress-bar").is_none());
+            let [_, y, _, h] = rect(&rt, "download-model");
+            assert!(rect(&rt, "model-download-error")[1] >= y + h);
+        }
+    }
+
+    #[test]
     fn models_shows_selection_download_and_disk_status() {
         let mut info = model(None);
         info.page = Page::Models;
