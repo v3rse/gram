@@ -852,8 +852,14 @@ tray_is 2 'Quiet hints' || fail "The Quiet hints item is $(tray_label 2)."
 tray_click 2
 wait_until 'the tray to turn Always-on on' config_has '^enabled = true$'
 pass 'With no panel running, the tray menu opens Settings, mutes sounds and turns Always-on on'
-tray_is 5 'Quit gram' || fail "The last tray item is $(tray_label 5)."
-tray_click 5
+tray_is 4 'Send Feedback' || fail "Expected Send Feedback. Got $(tray_label 4)."
+tray_click 4
+wait_until 'the feedback sheet' a11y_node button 'Preview attached diagnostics'
+click_node button 'Cancel'
+wait_until 'the feedback sheet to close' no_node button 'Preview attached diagnostics'
+pass 'Send Feedback in the tray opens the sheet without sending a report'
+tray_is 6 'Quit gram' || fail "The last tray item is $(tray_label 6)."
+tray_click 6
 status=0
 timeout 10 tail --pid="$gram_pid" -f /dev/null || fail 'Quit did not stop the daemon within 10 s.'
 wait "$gram_pid" || status=$?

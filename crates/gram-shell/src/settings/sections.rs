@@ -318,6 +318,13 @@ const SECTIONS: [Section; Page::ALL.len()] = [
             )
             .when(can_run_setup_again),
             entry(
+                "feedback",
+                "Send Feedback",
+                "Report a bug, an app compatibility issue or an idea.",
+                "contact message suggestion",
+                super::feedback::entry,
+            ),
+            entry(
                 "report",
                 "Create a report",
                 "Copy the command to create a diagnostic report.",

@@ -59,6 +59,14 @@ Linux consumes the installer’s first-run marker. On a new Mac profile without 
 
 Mac Help always includes `mac-try-it`. It shares the editable sample and result with Practice and uses `SettingsInfo::keys` for the registered shortcut. Only the local callback reports a fix. After setup, `rewrite_page::update_download` publishes the installer’s `DownloadOffer` and progress. Only Download model and Retry download request `SettingsChange::DownloadLocalModel` there.
 
+## Send Feedback
+
+Help & Troubleshooting and the tray or menu bar open the same [feedback sheet](config.md#send-feedback).
+The sheet uses the Settings palette and replaces the sidebar until you close it.
+Opening it again keeps the current draft. Cancel or Escape discards the draft before sending.
+While the request runs, the sheet hides Send to prevent duplicate submissions.
+The receipt belongs to this sheet. Closing Settings discards its reply channel.
+
 ## Practice
 
 The daemon offers Fix to Settings first. Writing, onboarding and Mac Help keep text and `TextUndo` in the window. `Shell::on_practice` calls `gram::spelling::fix_practice_text` without desktop capture. [Linux Try it](linux-writes.md#settings-shortcut-test) is the sole exception to excluding gram’s fields from desktop actions.

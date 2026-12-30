@@ -166,9 +166,10 @@ Run `gram settings`. Under **Models**, confirm that the selected Local AI model 
   2. Choose **Mute sounds**. The orb becomes hollow and keeps the bar's foreground colour. The tooltip says `gram is active, sounds muted`. Choose **Unmute sounds** and make sure that the filled orb returns.
   3. Click the icon. Pass: Settings opens. Close it.
   4. Restart the bar. Pass: the icon comes back.
-  5. Choose **Quit gram**. Wait 5 seconds and run `systemctl --user is-active gram.service`. Pass: it prints `inactive`.
-  6. Open gram from your app launcher (or run `gram settings`). Pass: `gram.service` starts again (`systemctl --user is-active gram.service` prints `active`), Settings opens, and the tray icon comes back. Close Settings.
-  7. If you see a failing Setup check during this run, look for an exclamation point beside the orb in the same foreground colour. The tooltip says `gram needs setup`, even with sounds muted. Record whether you saw this state.
+  5. Choose **Send Feedback**. Open the diagnostic preview and cancel without sending.
+  6. Choose **Quit gram**. Wait 5 seconds and run `systemctl --user is-active gram.service`. Pass: it prints `inactive`.
+  7. Open gram from your app launcher (or run `gram settings`). Pass: `gram.service` starts again (`systemctl --user is-active gram.service` prints `active`), Settings opens, and the tray icon comes back. Close Settings.
+  8. If you see a failing Setup check during this run, look for an exclamation point beside the orb in the same foreground colour. The tooltip says `gram needs setup`, even with sounds muted. Record whether you saw this state.
 
   **Bar:** ______ **Result:** ______ **Notes:** ______
 

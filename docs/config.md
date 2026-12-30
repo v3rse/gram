@@ -149,6 +149,28 @@ An invalid file suspends sharing until the settings are valid again.
 The default destination is `https://gram.nanaadane.dev/api/telemetry`.
 Set `GRAM_TELEMETRY_ENDPOINT` in the daemon environment to override the full URL. Use HTTPS or HTTP on numeric loopback for isolated tests.
 
+## Send Feedback
+
+Choose **Send Feedback** in Settings → Help & Troubleshooting, the Linux tray or the Mac menu bar.
+Choose Bug, App compatibility, Idea or Other. Enter 5 to 4000 characters. Do not paste private text or passwords.
+Leave the email field blank unless you want a reply or a fix notification.
+
+**Attach diagnostic summary** starts on for each report. It adds the Accessibility check status and up to 30 recent events from `gram.log`.
+Gram keeps timestamps, levels, event names and fixed codes. It removes app and toolkit names, free-form labels and text lengths.
+Choose **Preview attached diagnostics** to inspect the full JSON before sending.
+Clear the checkbox to omit the status and events. **Preview report** still shows the exact request.
+
+Every report includes the Gram version, OS, OS version, architecture, model tier and a random ID.
+With [reliability stats](#reliability-stats) on, Gram uses the same ID. A report can then link your message and email to those stats.
+Otherwise Gram creates a fresh ID for this report. Sending feedback never turns on reliability stats.
+
+Only **Send** submits the report. Gram shows the report ID after confirmation.
+If delivery fails or times out, **Copy report** copies the submitted JSON, including the message and any email address.
+Review it before you share it. Gram does not save a draft or retry automatically.
+
+The default destination is `https://gram.nanaadane.dev/api/feedback`.
+For isolated tests, set `GRAM_FEEDBACK_ENDPOINT` in the daemon environment to the full URL of a numeric loopback listener.
+
 ## Blocklist upgrades
 
 The Blocklist lists apps that gram never reads. In Settings → Privacy & Apps → Pause gram in an app, type an app ID or pick an open window. gram reads the window list only when you press the button. Matching uses the whole platform ID and ignores case. Keep each bundle ID that you want to block.
@@ -322,6 +344,7 @@ On Linux, click the icon to open Settings; on macOS, clicking the icon opens its
 - **Open Settings**, or **Open Settings (setup needed)** while a check is failing. While a check is failing, Settings shows **Help & Troubleshooting**, also when the window is already open.
 - **Quiet hints** flips `[always_on] enabled`. If checks would go to a remote Provider, the item names it, for example **Quiet hints (sends text to Anthropic)**. The name follows the settings in force, also while the keyring is locked or a key cannot be read. If you change where Corrections go during an Always-on check, gram drops that check and checks again after you next pause. Text that already left stays sent.
 - **Mute sounds** or **Unmute sounds** does the same as `gram mute`.
+- **[Send Feedback](#send-feedback)** opens the feedback sheet in Settings.
 - **Quit gram** stops the daemon cleanly (removing its macOS control socket and stopping any supervised `llama-server`). On Linux it stays stopped until you next log in, open gram from your app launcher, run `gram settings`, or run `systemctl --user start gram`; on macOS, `gram settings` starts it again.
 
 On Linux, as with any StatusNotifierItem, other programs in your desktop session can read this menu and choose its items over D-Bus. It holds settings only, never your text.
@@ -344,7 +367,7 @@ The sidebar groups settings by section.
 | Personal Dictionary | The Dictionary words. |
 | Privacy & Apps | Privacy rules, **Pause gram in an app** (the Blocklist) and [reliability stats](#reliability-stats). |
 | Labs | [Writing and local model experiments](#labs), including [Spelling in other apps](#spelling-in-other-apps-on-linux) on Linux. |
-| Help & Troubleshooting | Setup status, **Run setup**, the Mac practice field and local model download, the `gram report` command to copy, updates, version, licences and credits. |
+| Help & Troubleshooting | Setup status, **Run setup**, the Mac practice field and local model download, [Send Feedback](#send-feedback), the `gram report` command to copy, updates, version, licences and credits. |
 | Advanced | The settings file. Development builds also show the Correction engine. |
 
 When gram sends text to a remote Provider, **Models** and **Writing** name the Provider and explain when it receives text. **Advanced** also shows the notice for Corrections next to the engine choice.

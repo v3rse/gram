@@ -9,19 +9,18 @@ use gram_core::{
     telemetry::{Event, Flow, ModelTier, Recorder},
 };
 use gram_shell::{RewriteChoice, SettingsInfo};
-use reqwest::{Client, Url};
+use reqwest::Url;
 use serde::Serialize;
 use tokio::{sync::mpsc, task::JoinHandle};
 use uuid::{Uuid, Variant, Version};
 
-use crate::config::ValidatedConfig;
+use crate::{config::ValidatedConfig, intake};
 
 const ENDPOINT: &str = "https://gram.nanaadane.dev/api/telemetry";
 const MAX_EVENTS: usize = 50;
 const MAX_BYTES: usize = 16 * 1024;
 const CAPACITY: usize = 100;
 const FLUSH: Duration = Duration::from_secs(2);
-const TIMEOUT: Duration = Duration::from_secs(3);
 
 pub(crate) fn install_id(raw: &str) -> Option<Uuid> {
     let id = Uuid::parse_str(raw).ok()?;
@@ -30,22 +29,13 @@ pub(crate) fn install_id(raw: &str) -> Option<Uuid> {
 }
 
 fn endpoint(override_url: Option<&str>) -> Option<Url> {
-    let url = Url::parse(override_url.unwrap_or(ENDPOINT)).ok()?;
-    let local = matches!(url.host_str(), Some("127.0.0.1" | "[::1]"));
-    if (cfg!(test) || gram_core::telemetry::TESTING) && !local {
-        return None;
-    }
-    (url.scheme() == "https" || (local && url.scheme() == "http")).then_some(url)
+    intake::endpoint(override_url.unwrap_or(ENDPOINT))
 }
 
 #[derive(Serialize)]
 struct Batch<'a> {
-    schema_version: u8,
-    install_id: Uuid,
-    app_version: &'static str,
-    os: &'static str,
-    os_version: &'a str,
-    arch: &'static str,
+    #[serde(flatten)]
+    metadata: intake::Metadata<'a>,
     events: &'a [Event],
 }
 
@@ -54,12 +44,7 @@ fn encode(id: Uuid, version: &str, events: &[Event]) -> Option<Vec<u8>> {
         return None;
     }
     let body = serde_json::to_vec(&Batch {
-        schema_version: 1,
-        install_id: id,
-        app_version: env!("CARGO_PKG_VERSION"),
-        os: std::env::consts::OS,
-        os_version: version,
-        arch: std::env::consts::ARCH,
+        metadata: intake::metadata(id, version),
         events,
     })
     .ok()?;
@@ -196,13 +181,7 @@ async fn flush(
     preview: impl Fn(&Event) -> bool,
     url: Option<Url>,
 ) {
-    let client = Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(TIMEOUT)
-        .user_agent(concat!("gram/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .ok();
+    let client = intake::client();
     let version = tokio::task::spawn_blocking(crate::host::os_version)
         .await
         .unwrap_or_else(|_| "unknown".into());
@@ -226,13 +205,7 @@ async fn flush(
         }
         if let (Some(client), Some(url), Some(body)) = (&client, &url, encode(id, &version, &batch))
         {
-            let _ = client
-                .post(url.clone())
-                .header("X-Gram-Schema", "1")
-                .header("Content-Type", "application/json")
-                .body(body)
-                .send()
-                .await;
+            let _ = intake::post(client, url.clone(), body).await;
         }
     }
 }

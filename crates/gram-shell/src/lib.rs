@@ -10,9 +10,9 @@ mod settings_window;
 
 pub use icon::{APP_ICON_NAME, APP_ICON_PNG, SYMBOLIC_ICON_NAME, SYMBOLIC_ICON_SVG};
 pub use settings::{
-    AvailableUpdate, KeyInfo, LocalDownloadState, OnChange, OnListApps, OnPractice,
-    OnPracticeSpelling, OnPublish, OnSetup, OpenApp, RewriteChoice, RewriteView, SettingsChange,
-    SettingsInfo, SettingsSave, SetupAction, ShownChange, THIRD_PARTY_LICENSES,
+    AvailableUpdate, Feedback, KeyInfo, LocalDownloadState, OnChange, OnFeedback, OnListApps,
+    OnPractice, OnPracticeSpelling, OnPublish, OnSetup, OpenApp, RewriteChoice, RewriteView,
+    SettingsChange, SettingsInfo, SettingsSave, SetupAction, ShownChange, THIRD_PARTY_LICENSES,
 };
 
 /// The Mac host and Help renderer must agree on the step with the in-window sample.
@@ -342,6 +342,16 @@ impl Shell {
         *request.get_or_insert(false) |= first_run;
         drop(request);
         self.app.wake();
+    }
+
+    /// Open the feedback sheet in a new or existing Settings window.
+    pub fn open_feedback(&self) {
+        settings::request_feedback();
+        self.open_settings(false);
+    }
+
+    pub fn on_feedback(&self, prepare: OnFeedback) {
+        settings::set_on_feedback(prepare);
     }
 
     /// A handle for offering the configured Fix shortcut to the open Settings window.

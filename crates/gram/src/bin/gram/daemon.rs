@@ -110,10 +110,16 @@ enum Request {
     Shortcut(Trigger),
 }
 
+enum SettingsRequest {
+    Open,
+    Setup,
+    Feedback,
+}
+
 #[derive(Clone)]
 struct Gram {
     requests: mpsc::UnboundedSender<Request>,
-    settings: mpsc::UnboundedSender<bool>,
+    settings: mpsc::UnboundedSender<SettingsRequest>,
     quit: mpsc::UnboundedSender<()>,
     config_path: Option<PathBuf>,
     practice: Option<PracticeOffer>,
@@ -149,11 +155,17 @@ impl ControlHandler for Gram {
     }
 
     async fn open_settings(&self) -> bool {
-        self.settings.unbounded_send(false).is_ok()
+        self.settings.unbounded_send(SettingsRequest::Open).is_ok()
+    }
+
+    async fn open_feedback(&self) -> bool {
+        self.settings
+            .unbounded_send(SettingsRequest::Feedback)
+            .is_ok()
     }
 
     async fn open_setup(&self) -> bool {
-        self.settings.unbounded_send(true).is_ok()
+        self.settings.unbounded_send(SettingsRequest::Setup).is_ok()
     }
 
     async fn doctor(&self) -> (bool, String) {
@@ -253,6 +265,7 @@ async fn serve(
         hotkey_policy: Some(policy),
         ..SettingsInfo::default()
     }));
+    gram::feedback::register(shell, view.clone());
     let (tray_state, tray_states) = watch::channel(TrayState::default());
     shell.on_publish(Arc::new(move |info| {
         let next = TrayState::from(info);
@@ -558,7 +571,7 @@ async fn serve(
     // window can expire on the core's clock.
     let pending = Mutex::new(FixReplies::default());
     // The keys are read again each time, so binds added since the last visit show up.
-    let settings_requests = settings_requests.filter_map(|open_setup| {
+    let settings_requests = settings_requests.filter_map(|request| {
         let view = view.clone();
         let desktop = &desktop;
         let platform = &platform;
@@ -574,7 +587,11 @@ async fn serve(
             }
             refresh_rewrite(&view, platform, rewriter, shared_config).await;
             setup_page.prepare_open().await;
-            open_settings_window(shell, open_setup);
+            match request {
+                SettingsRequest::Open => open_settings_window(shell, false),
+                SettingsRequest::Setup => open_settings_window(shell, true),
+                SettingsRequest::Feedback => shell.open_feedback(),
+            }
             desktop.focus_own_window().await;
             None::<Command>
         }

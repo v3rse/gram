@@ -87,6 +87,7 @@ fn the_menu_follows_the_settings() {
             "Open Settings",
             "[ ] Quiet hints",
             "Mute sounds",
+            "Send Feedback",
             "-",
             "Quit gram"
         ]
@@ -102,6 +103,7 @@ fn the_menu_follows_the_settings() {
             "Open Settings (setup needed)",
             "[x] Quiet hints",
             "Unmute sounds",
+            "Send Feedback",
             "-",
             "Quit gram"
         ]
@@ -182,6 +184,10 @@ impl ControlHandler for Daemon {
         self.call("settings");
         true
     }
+    async fn open_feedback(&self) -> bool {
+        self.call("feedback");
+        true
+    }
     async fn mute(&self) -> (bool, String) {
         self.call("mute");
         (self.saves, String::new())
@@ -206,6 +212,7 @@ fn each_action_asks_the_daemon_and_a_failed_save_opens_settings() {
     };
 
     assert_eq!(run(TrayAction::OpenSettings, true), ["settings"]);
+    assert_eq!(run(TrayAction::SendFeedback, true), ["feedback"]);
     assert_eq!(run(TrayAction::Quit, true), ["quit"]);
     assert_eq!(run(TrayAction::ToggleSounds, true), ["mute"]);
     assert_eq!(run(TrayAction::ToggleAlwaysOn, true), ["always-on"]);
@@ -421,6 +428,8 @@ mod sni {
         assert_eq!(next(&mut calls).await, "always-on");
         choose(&menu, "Open Settings").await;
         assert_eq!(next(&mut calls).await, "settings");
+        choose(&menu, "Send Feedback").await;
+        assert_eq!(next(&mut calls).await, "feedback");
         // A left click on the icon.
         let _: () = item.call("Activate", &(0, 0)).await.unwrap();
         assert_eq!(next(&mut calls).await, "settings");

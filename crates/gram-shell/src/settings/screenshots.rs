@@ -1,4 +1,4 @@
-//! Render synthetic Settings and Welcome windows without opening a desktop connection.
+//! Render synthetic Settings, Welcome and feedback windows without opening a desktop connection.
 use super::{Page, Palette, SIZE, tests::model, view};
 use gram_core::{OnboardingFlow, SurfaceTheme};
 use rune::{
@@ -23,6 +23,7 @@ fn theme_screenshots() {
         for (page, name, orb) in [
             (Page::Theme, "settings", "sidebar-orb"),
             (Page::Help, "welcome", "welcome-orb"),
+            (Page::Help, "feedback", "feedback-orb"),
         ] {
             let mut centers = Vec::new();
             for theme in SurfaceTheme::ALL {
@@ -30,7 +31,10 @@ fn theme_screenshots() {
                 state.page = page;
                 state.info.config.theme = theme;
                 state.reduced_motion = true;
-                state.onboarding = OnboardingFlow::new(page == Page::Help, false);
+                state.onboarding = OnboardingFlow::new(name == "welcome", false);
+                if name == "feedback" {
+                    state.feedback = super::feedback::tests::sample();
+                }
                 let mut rt = Runtime::new(state, view, SIZE, Env::new(dark, 1.0));
                 rt.set_system_increased_contrast(high);
                 rt.set_srgb_blend(true);

@@ -79,6 +79,11 @@ mod macos {
             true
         }
 
+        async fn open_feedback(&self) -> bool {
+            self.record("feedback");
+            true
+        }
+
         async fn mute(&self) -> (bool, String) {
             self.record("mute");
             (self.saves.load(Ordering::Relaxed), String::new())
@@ -168,9 +173,9 @@ mod macos {
             active.image_accessibility_description.as_deref(),
             Some("gram is active")
         );
-        assert_eq!(active.menu_items.len(), 5);
-        assert!(active.menu_items[3].is_separator);
-        active.menu_items.remove(3);
+        assert_eq!(active.menu_items.len(), 6);
+        assert!(active.menu_items[4].is_separator);
+        active.menu_items.remove(4);
         assert_eq!(
             active.menu_items,
             vec![
@@ -196,6 +201,13 @@ mod macos {
                     has_target_and_action: true,
                 },
                 MenuItemSnapshot {
+                    title: "Send Feedback".into(),
+                    is_separator: false,
+                    checked: false,
+                    enabled: true,
+                    has_target_and_action: true,
+                },
+                MenuItemSnapshot {
                     title: "Quit gram".into(),
                     is_separator: false,
                     checked: false,
@@ -211,6 +223,9 @@ mod macos {
         assert_eq!(recv_call(&mut seen), "always-on");
         assert!(activate_menu_item(mtm, 2));
         assert_eq!(recv_call(&mut seen), "mute");
+
+        assert!(activate_menu_item(mtm, 3));
+        assert_eq!(recv_call(&mut seen), "feedback");
 
         // Muted state updates image, tooltip, and mute label.
         state_tx.send_modify(|state| state.sounds = false);
@@ -256,7 +271,7 @@ mod macos {
         assert_eq!(recv_call(&mut seen), "settings");
 
         // Quit dispatches cleanly and teardown removes both the status item and control socket.
-        assert!(activate_menu_item(mtm, 4));
+        assert!(activate_menu_item(mtm, 5));
         assert_eq!(recv_call(&mut seen), "quit");
 
         drop(control_server);
@@ -341,7 +356,7 @@ mod macos {
         assert!(activate_menu_item(mtm, 0));
         assert_eq!(recv_call(&mut seen), "settings");
         // The next action passes through the same queue, after any duplicate Settings call.
-        assert!(activate_menu_item(mtm, 4));
+        assert!(activate_menu_item(mtm, 5));
         assert_eq!(recv_call(&mut seen), "quit");
         let stop = runtime.spawn(tray::stop(restart));
         pump_until(|| stop.is_finished().then_some(()));

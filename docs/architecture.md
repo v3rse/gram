@@ -97,6 +97,14 @@ Core records one outcome per attempt, including a separate event for Undo. The d
 The config watcher starts a bounded worker only for a valid opt-in. The worker publishes the event preview to Settings and sends batches independently of writing.
 The desktop adapters supply existing field metadata. Core reduces it to an editor category before it can enter an event.
 
+### Feedback
+
+[Send Feedback](config.md#send-feedback) runs independently of the telemetry queue.
+Core validates the form and filters parsed log entries to fixed codes and timestamps.
+The daemon takes one snapshot per sheet, reads the log off the UI thread and supplies a JSON renderer.
+Settings keeps the draft in memory and uses the same renderer for preview and submission.
+The [shared HTTP client](../crates/gram/src/intake.rs) rejects redirects and proxies. Only an explicit Send starts the request.
+
 ### Setup and updates
 
 Setup plans changes before consent and verifies the plan again under the lock. See [Linux discovery and recovery](chromium-electron.md#setup-finds-app-launchers) and [Mac setup](macos-acceptance.md#macos-setup-and-reset-checks). Core verifies the signed manifest before parsing it. [Updates](updates.md) covers installation and rollback.

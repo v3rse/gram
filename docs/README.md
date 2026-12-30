@@ -24,6 +24,9 @@ Change [shortcuts](config.md#shortcuts-hotkeys) in Settings → General. To undo
 
 gram skips password fields and apps on your [Blocklist](config.md#blocklist-upgrades). Corrections leave [Protected text](../GLOSSARY.md#protected-text) and your Dictionary words alone. Read a Rewrite before accepting it. It can change any part of the passage.
 
+To report a bug, an app compatibility issue or an idea, choose [Send Feedback](config.md#send-feedback) in Help & Troubleshooting or the tray menu.
+On macOS, use the menu bar. Preview the report or turn off the diagnostic summary before you send it.
+
 ## Platform guides
 
 | Task | Guide |
