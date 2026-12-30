@@ -946,6 +946,64 @@ fn silent_focus_loss_dismisses_a_streaming_rewrite_and_drops_the_stream() {
 }
 
 #[test]
+fn a_caught_escape_precedes_a_tone_command_queued_as_capture_returns() {
+    let adapter = FakePlatformAdapter::new(placed("Draft"));
+    let clock = FakeClock::default();
+    let mut core = Core::new(
+        adapter.clone(),
+        FakeCorrector::scripted(clock.clone(), []),
+        clock,
+    )
+    .with_rewriter(FakeRewrite(|_, _| stream::pending().boxed()));
+    let (send, receive) = mpsc::unbounded();
+    let surfaces = Mutex::new(Vec::new());
+    let mut switched = false;
+    let mut run = pin!(core.run(receive, |state| {
+        if matches!(&state, SurfaceState::Rewrite { card, .. } if card.catches_keys) && !switched {
+            switched = true;
+            send.unbounded_send(Command::Trigger(Trigger::Rewrite))
+                .unwrap();
+        }
+        surfaces.lock().unwrap().push(state);
+    }));
+    send.unbounded_send(Command::Trigger(Trigger::Rewrite))
+        .unwrap();
+    assert!(run.as_mut().now_or_never().is_none());
+    let reply = adapter.pause_next_catch_reply();
+    send.unbounded_send(Command::SurfaceDrawn(rewrite_frame(&surfaces)))
+        .unwrap();
+    assert!(run.as_mut().now_or_never().is_none());
+    assert!(adapter.press_key(CaughtKey::Escape));
+    drop(reply);
+    assert!(run.as_mut().now_or_never().is_none());
+    assert!(surfaces.lock().unwrap().contains(&SurfaceState::Idle));
+}
+
+#[test]
+fn a_closed_stream_with_an_early_return_never_advertises_capture() {
+    let adapter = FakePlatformAdapter::new(placed("Draft"));
+    run_with(
+        &adapter,
+        &FakeClock::default(),
+        FakeRewrite(|_, _| stream::pending().boxed()),
+        |step, surfaces| {
+            step(Some(Command::Trigger(Trigger::Rewrite)));
+            let reply = adapter.pause_next_catch_reply();
+            step(Some(Command::SurfaceDrawn(rewrite_frame(surfaces))));
+            assert!(adapter.press_key(CaughtKey::Enter));
+            adapter.drop_key_capture();
+            let _retry = adapter.pause_next_catch_keys();
+            drop(reply);
+            step(None);
+            assert!(!surfaces.lock().unwrap().iter().any(|state| {
+                matches!(state, SurfaceState::Rewrite { card, .. } if card.catches_keys)
+            }));
+            assert_eq!(adapter.replace_count(), 0);
+        },
+    );
+}
+
+#[test]
 fn a_closed_capture_reply_never_publishes_rewrite_hints() {
     let adapter = FakePlatformAdapter::new(placed("Draft"));
     run_with(

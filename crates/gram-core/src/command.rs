@@ -494,32 +494,8 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
             let Some(flow) = &mut active else {
                 return spelling.poll(cx).map(|state| Some(Event::Spelling(state)));
             };
-            // Hold the old stream through every renewal, including a renewal
-            // superseded by another tone change. Only poll the new subscription:
-            // the Linux add-on can broadcast the same key to both.
-            if let Some(arming) = &mut flow.card_capture
-                && flow
-                    .rewrite
-                    .as_ref()
-                    .is_none_or(|draft| self.clock.now() < draft.deadline)
-                && let Poll::Ready(result) = arming.capture.as_mut().poll(cx)
-            {
-                let retry = arming.retry;
-                flow.card_capture = None;
-                // A tap can close while the installation reply is in flight.
-                // Preserve any key it already caught, including an early Tab.
-                let result = result.and_then(|keys| {
-                    let mut keys = keys.peekable();
-                    if matches!(Pin::new(&mut keys).poll_peek(cx), Poll::Ready(None)) {
-                        Err(PlatformError::Unavailable)
-                    } else {
-                        Ok(keys.boxed())
-                    }
-                });
-                if retry && result.is_err() {
-                    return Poll::Ready(Some(Event::KeysEnded));
-                }
-                return Poll::Ready(Some(Event::CardArmed(result)));
+            if let Some(event) = flow.poll_card_capture(cx, &self.clock) {
+                return Poll::Ready(Some(event));
             }
             if let Some(event) = poll_field_input(
                 &mut flow.watch,
@@ -1436,10 +1412,8 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                     | Command::RewriteAction { .. },
                 )
                 | Event::RewriteButton(_) => {}
-                Event::CardArmed(Ok(keys)) => {
-                    let flow = active.as_mut().unwrap();
-                    flow.keys = Some(keys);
-                    emit(rewrite_state(flow, self.rewrite_tone));
+                Event::CardArmed(Ok(())) => {
+                    emit(rewrite_state(active.as_ref().unwrap(), self.rewrite_tone));
                 }
                 Event::CardArmed(Err(PlatformError::Changed | PlatformError::NoField)) => {
                     active = None;
@@ -1666,6 +1640,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                         Err(error) => {
                             flow.rewrite = None;
                             flow.keys = None;
+                            flow.card_capture = None;
                             let state = failure_state(
                                 &self.platform,
                                 flow.log,
@@ -1731,6 +1706,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                         Some(Err(error)) => {
                             flow.prompt = None;
                             flow.keys = None;
+                            flow.card_capture = None;
                             // The daemon download watcher logs download failures once; build
                             // the error capsule directly here so attached toasts don't duplicate.
                             let state = SurfaceState::Error {
@@ -2037,6 +2013,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                                 flow.rewrite = None;
                                 flow.prompt = None;
                                 flow.keys = None;
+                                flow.card_capture = None;
                             }
                             let state =
                                 failure_state(&self.platform, flow.log, flow.trigger, error).await;
@@ -2101,7 +2078,7 @@ struct Flow<'a> {
     job: BoxFuture<'a, Result<JobResult, SurfaceError>>,
     watch: Option<BoxStream<'a, Invalidation>>,
     keys: Option<BoxStream<'a, CaughtKey>>,
-    card_capture: Option<Arming<'a>>,
+    card_capture: Option<CardCapture<'a>>,
     undo: Option<(Undo, Instant)>,
     /// Only a confirmed observation distinguishes a cleared selection from
     /// an editor that never restored it.
@@ -2263,6 +2240,61 @@ async fn fix_app(platform: &impl PlatformAdapter, config: &Config) -> PlatformRe
 }
 
 impl Flow<'_> {
+    fn poll_card_capture(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+        clock: &impl Clock,
+    ) -> Option<Event> {
+        let arming = self.card_capture.as_mut()?;
+        let now = clock.now();
+        if self
+            .rewrite
+            .as_ref()
+            .is_some_and(|draft| now >= draft.deadline)
+            || self
+                .prompt
+                .as_ref()
+                .is_some_and(|prompt| !prompt.is_downloading() && now >= prompt.deadline)
+        {
+            return None;
+        }
+        // Keep the old stream alive through renewal. Only poll the new one:
+        // the Linux add-on can broadcast the same key to both.
+        if let Some(request) = &mut arming.request {
+            let Poll::Ready(result) = request.as_mut().poll(cx) else {
+                return None;
+            };
+            match result {
+                Err(error) => return Some(self.finish_card_capture(Err(error))),
+                Ok(keys) => {
+                    self.keys = Some(keys);
+                    arming.request = None;
+                }
+            }
+        }
+        // Dispatch a key caught before the reply in this very turn. A Tone
+        // change can replace the stream on the next turn. Leave all other
+        // actions in the tap's shared queue, and show hints only once a
+        // poll actually waits for input instead of reporting closure.
+        let keys = self.keys.as_mut().expect("installed card capture");
+        Some(match keys.poll_next_unpin(cx) {
+            Poll::Ready(Some(key)) => Event::Command(Command::CaughtKey(key)),
+            Poll::Ready(None) => self.finish_card_capture(Err(PlatformError::Unavailable)),
+            Poll::Pending => self.finish_card_capture(Ok(())),
+        })
+    }
+
+    fn finish_card_capture(&mut self, result: PlatformResult<()>) -> Event {
+        let arming = self.card_capture.take().expect("pending card capture");
+        if result.is_err() {
+            self.keys = None;
+            if arming.retry {
+                return Event::KeysEnded;
+            }
+        }
+        Event::CardArmed(result)
+    }
+
     async fn still_focused(&mut self, platform: &impl PlatformAdapter, config: &Config) -> bool {
         let Some(field) = &self.field else {
             return false;
@@ -2354,6 +2386,12 @@ impl Flow<'_> {
     }
 }
 
+struct CardCapture<'a> {
+    /// None while dispatching actions already waiting on the new stream.
+    request: Option<BoxFuture<'a, PlatformResult<EventStream<CaughtKey>>>>,
+    retry: bool,
+}
+
 struct Arming<'a> {
     capture: BoxFuture<'a, PlatformResult<EventStream<CaughtKey>>>,
     /// A failed first try is followed by a focus check and one more.
@@ -2370,7 +2408,7 @@ enum Event {
     Spelling(SurfaceState),
     Job(Result<JobResult, SurfaceError>),
     KeysEnded,
-    CardArmed(PlatformResult<EventStream<CaughtKey>>),
+    CardArmed(PlatformResult<()>),
     /// The capture of the undo keys finished.
     Armed {
         captured: PlatformResult<EventStream<CaughtKey>>,
@@ -2632,15 +2670,17 @@ async fn handle_keys_ended<'a>(
             let config = config.clone();
             let keys = draft.keys();
             let deadline = draft.deadline;
-            flow.card_capture = Some(Arming {
+            flow.card_capture = Some(CardCapture {
                 retry: false,
-                capture: async move {
-                    if !still_focused(platform, &config, &field).await {
-                        return Err(PlatformError::Changed);
+                request: Some(
+                    async move {
+                        if !still_focused(platform, &config, &field).await {
+                            return Err(PlatformError::Changed);
+                        }
+                        platform.catch_keys(&field, keys, Some(deadline)).await
                     }
-                    platform.catch_keys(&field, keys, Some(deadline)).await
-                }
-                .boxed(),
+                    .boxed(),
+                ),
             });
         }
         return;
@@ -3429,9 +3469,11 @@ fn arm_card<'a>(
     field: FieldId,
     keys: &'static [CaughtKey],
     deadline: Instant,
-) -> Arming<'a> {
-    Arming {
-        capture: async move { platform.catch_keys(&field, keys, Some(deadline)).await }.boxed(),
+) -> CardCapture<'a> {
+    CardCapture {
+        request: Some(
+            async move { platform.catch_keys(&field, keys, Some(deadline)).await }.boxed(),
+        ),
         retry: true,
     }
 }
@@ -3440,7 +3482,7 @@ fn prompt_keys<'a>(
     platform: &'a impl PlatformAdapter,
     prompt: &DownloadPrompt<'_>,
     deadline: Instant,
-) -> Option<Arming<'a>> {
+) -> Option<CardCapture<'a>> {
     prompt
         .catches_keys
         .then(|| arm_card(platform, prompt.field.clone(), prompt.keys(), deadline))
@@ -3454,7 +3496,7 @@ async fn lease_timer(clock: &impl Clock, deadline: Instant) -> Result<JobResult,
 fn rewrite_keys<'a>(
     platform: &'a impl PlatformAdapter,
     draft: &RewriteDraft<'_>,
-) -> Option<Arming<'a>> {
+) -> Option<CardCapture<'a>> {
     if !draft.visible || !draft.input.catches_keys {
         return None;
     }

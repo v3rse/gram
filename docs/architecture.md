@@ -86,9 +86,9 @@ Fix replies after the run. Its 35 seconds include the 30-second Correction deadl
 `ConfiguredRewriter` streams the [chosen tone](rewrite.md#preview-and-accept) from the original passage. A tone change restarts that stream. Core restores quote style before paginating the completed preview. Button clicks and captured Enter require the current drawn frame and focused field. Only a confirmed replacement arms Undo. A partial write directs the writer to the editor’s Undo.
 
 Core requests keys after the first draw. It hides the hints while it renews
-capture and when the key stream ends. A capture reply with an already closed
-stream cannot turn the hints back on. A pending retry leaves the preview,
-its deadline and its buttons active.
+capture and when the key stream ends. Core handles any keys the adapter caught
+before replying. It shows hints only when the stream waits for more input.
+A pending retry leaves the preview, its deadline and its buttons active.
 
 ### Setup and updates
 
