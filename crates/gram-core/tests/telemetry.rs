@@ -158,3 +158,48 @@ fn quiet_hints_count_checks_without_writing() {
     assert_eq!(events[0].flow, Flow::AlwaysOnHint);
     assert_eq!(events[0].outcome, Outcome::NothingToFix);
 }
+
+#[test]
+fn setup_practice_never_records_a_trigger() {
+    for trigger in Trigger::ALL {
+        let (recorder, events) = recording();
+        let mut sample = field();
+        sample.is_setup_practice = true;
+        let mut core = Core::new(
+            FakePlatformAdapter::new(sample),
+            FakeCorrector::new([]),
+            FakeClock::default(),
+        )
+        .with_spelling_corrector(FakeCorrector::new([]))
+        .with_telemetry(recorder);
+        let (tx, rx) = mpsc::unbounded();
+        tx.unbounded_send(Command::Trigger(trigger)).unwrap();
+        assert!(core.run(rx, |_| {}).now_or_never().is_none());
+        assert!(events.lock().unwrap().is_empty(), "{trigger:?}");
+    }
+}
+
+#[test]
+fn cancelled_focus_lookup_is_not_a_quiet_hint_check() {
+    let (recorder, events) = recording();
+    let clock = FakeClock::default();
+    let adapter = FakePlatformAdapter::new(field());
+    let mut core =
+        Core::new(adapter.clone(), FakeCorrector::new([]), clock.clone()).with_telemetry(recorder);
+    let (tx, rx) = mpsc::unbounded();
+    let mut run = pin!(core.run(rx, |_| {}));
+    tx.unbounded_send(Command::ConfigChanged(
+        Config::default().with_always_on(true),
+    ))
+    .unwrap();
+    assert!(run.as_mut().now_or_never().is_none());
+    let paused = adapter.pause_next_focus_reply();
+    adapter.set_field_text("typing");
+    assert!(run.as_mut().now_or_never().is_none());
+    clock.advance(Duration::from_secs(1));
+    assert!(run.as_mut().now_or_never().is_none());
+    adapter.set_field_text("typing again");
+    assert!(run.as_mut().now_or_never().is_none());
+    assert!(paused.is_canceled());
+    assert!(events.lock().unwrap().is_empty());
+}

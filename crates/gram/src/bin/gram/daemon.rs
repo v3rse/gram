@@ -442,7 +442,12 @@ async fn serve(
                         match snapshot {
                             DownloadSnapshot::Done => attempt.finish(Status::Ok),
                             DownloadSnapshot::Failed(error) => {
-                                attempt.failure(gram_core::SurfaceError::Download(error))
+                                attempt.failure(gram_core::SurfaceError::Download(error));
+                                attempt.finish(if error == gram_core::DownloadError::Cancelled {
+                                    Status::Cancelled
+                                } else {
+                                    Status::Error
+                                });
                             }
                             _ => attempt.finish(Status::Cancelled),
                         }

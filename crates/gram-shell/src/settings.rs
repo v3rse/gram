@@ -5554,6 +5554,7 @@ pub(super) mod tests {
             );
             seen.push(k);
         }
+        assert!(seen.iter().any(|k| k == "welcome-stats-switch"));
         assert!(seen.iter().any(|k| k == "onboarding-skip"));
         assert!(seen.iter().any(|k| k == "onboarding-continue"));
         if focused(&rt).key.as_deref() != Some("onboarding-continue") {
@@ -5562,6 +5563,7 @@ pub(super) mod tests {
         assert_eq!(focused(&rt).key.as_deref(), Some("onboarding-continue"));
         tap(&mut rt, Key::Text(" ".into()));
         assert_eq!(rt.state.onboarding.step(), OnboardingStep::Model);
+        assert!(!rt.state.info.config.telemetry.enabled);
         for _ in 0..5 {
             tap(&mut rt, Key::Tab);
             if focused(&rt).key.as_deref() == Some("onboarding-skip") {

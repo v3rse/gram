@@ -124,7 +124,7 @@ Here `<version>` means the version of the binary you built. The installer reads 
 
 When a running gram switches builds, the installer restarts `gram.service` and any running `omarchy-fcitx5.service`. It prints `Restarted gram.service. gram <version> is running.` If the installer lists older build files that gram or fcitx5 still uses, close or restart the processes that use those files. Then run the installer again. After an install over a running gram, make sure that `gram settings` shows the new build and Input method has no "Needs setup" notice.
 
-Then run Setup and answer `y` to each change:
+Then run Setup and answer `y` to each required change. Press Enter to leave optional reliability stats off.
 
 ```sh
 gram setup

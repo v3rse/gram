@@ -175,11 +175,18 @@ wait(
     lambda: (n := focused_node()) is not None and n.get_name() == "Continue",
 )
 # Tab only moves between Welcome controls and never lands on hidden sidebar tabs.
-for _ in range(3):
+stats = "Share anonymous reliability stats"
+welcome_controls = {"Skip", "Continue", stats}
+seen = set()
+for _ in range(len(welcome_controls)):
     subprocess.run(["wtype", "-k", "Tab"], check=True)
     time.sleep(0.08)
     node = focused_node()
-    assert node is not None and node.get_name() in ("Skip", "Continue"), node.get_name()
+    assert node is not None, "Welcome lost keyboard focus"
+    seen.add(node.get_name())
+    if node.get_name() == stats:
+        assert not node.get_state_set().contains(Atspi.StateType.CHECKED)
+assert seen == welcome_controls, seen
 tab_to("Continue", "button")
 subprocess.run(["wtype", "-k", "Return"], check=True)
 

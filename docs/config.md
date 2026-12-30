@@ -49,6 +49,9 @@ launch_at_login = true
 sounds = true
 update_check = true   # daily check; a new version installs only when you click Install
 
+[telemetry]          # Settings → Privacy & Apps
+enabled = false      # gram generates install_id only after opt-in
+
 [appearance]         # Settings → Theme
 theme = "cobalt"     # "cobalt" (default), "graphite" or "ember"
 

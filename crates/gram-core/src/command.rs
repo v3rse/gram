@@ -1408,7 +1408,8 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                             &self.corrector,
                             &self.clock,
                             self.config.clone(),
-                            always_on_log.clone().tracking(&self.telemetry),
+                            always_on_log.clone(),
+                            self.telemetry.clone(),
                         );
                     }
                 }
@@ -1749,6 +1750,11 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                                 || (flow.trigger == Trigger::Fix
                                     && self.config.instant_spelling_only_fix)
                             {
+                                if practice {
+                                    flow.log.practice();
+                                    flow.click_to_revert = false;
+                                    flow.peek = None;
+                                }
                                 // Neither the Setup sample nor spelling-only Fix can fall back to AI.
                                 let Some(corrector) = self
                                     .spelling_corrector
@@ -1766,11 +1772,6 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                                     .await;
                                     continue;
                                 };
-                                if practice {
-                                    flow.log.practice();
-                                    flow.click_to_revert = false;
-                                    flow.peek = None;
-                                }
                                 flow.spelling = Some(corrector);
                             }
                             if flow.trigger == Trigger::Fix {
