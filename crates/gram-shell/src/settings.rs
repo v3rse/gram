@@ -774,6 +774,8 @@ pub(crate) struct Model {
     window_focused: bool,
     writing_practice: writing::Practice,
     theme_preview: Option<Instant>,
+    /// The view also knows Rune's system preference. Share it with the preview timer.
+    preview_reduced: std::cell::Cell<bool>,
     search_input: TextEdit,
     search_destination: Option<&'static str>,
     /// Why the last Dictionary, Blocklist or Rewrite entry was not accepted.
@@ -831,6 +833,7 @@ impl Model {
             window_focused: true,
             writing_practice: writing::Practice::default(),
             theme_preview: None,
+            preview_reduced: Default::default(),
             search_input: TextEdit::new(""),
             search_destination: None,
             list_error: None,
@@ -1463,6 +1466,9 @@ impl Model {
 
 fn poll(model: &mut Model, now: f64, tx: &mut Tx) -> bool {
     tx.wake_after(REFRESH);
+    let reduced = crate::platform::prefers_reduced_motion();
+    let motion_changed = model.reduced_motion != reduced;
+    model.reduced_motion = reduced;
     let preview = theme::poll(model, tx);
     let mut shared = SHARED.lock().unwrap();
     if model.on_practice.is_none() && shared.on_practice.is_some() {
@@ -1504,6 +1510,7 @@ fn poll(model: &mut Model, now: f64, tx: &mut Tx) -> bool {
             || live_toggled
             || practice_shortcut
             || preview
+            || motion_changed
             || practice_changed;
     }
     if model.in_accessibility_setup()
@@ -1884,9 +1891,9 @@ fn view_for_platform<const MACOS: bool>(model: &Model, cx: &mut Cx<Model>) -> El
     let high_contrast = crate::platform::high_contrast_env_override().unwrap_or_else(|| {
         crate::platform::prefers_high_contrast() || cx.system_increased_contrast()
     });
-    let reduced_motion = model.reduced_motion
-        || crate::platform::prefers_reduced_motion()
-        || cx.system_reduced_motion();
+    let reduced_motion =
+        crate::platform::reduce_motion(model.reduced_motion, cx.system_reduced_motion());
+    model.preview_reduced.set(reduced_motion);
     cx.reduced_motion(reduced_motion);
     let in_intro = model.in_onboarding();
     let mut palette = Palette::new(model.info.config.theme, cx.system_dark(), high_contrast);
@@ -2408,6 +2415,7 @@ pub(super) mod tests {
             window_focused: true,
             writing_practice: writing::Practice::default(),
             theme_preview: None,
+            preview_reduced: Default::default(),
             search_input: TextEdit::new(""),
             search_destination: None,
             list_error: None,

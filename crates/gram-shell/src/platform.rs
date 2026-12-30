@@ -219,6 +219,12 @@ pub(crate) fn prefers_reduced_motion() -> bool {
     }
 }
 
+/// Resolve the same environment override and native preferences in both windows.
+pub(crate) fn reduce_motion(native: bool, rune_reduced: bool) -> bool {
+    // The native preference already includes the environment override.
+    native || (reduced_motion_env_override().is_none() && rune_reduced)
+}
+
 /// `Some(bool)` when `GRAM_REDUCED_MOTION` is set in the environment, `None` otherwise.
 pub(crate) fn reduced_motion_env_override() -> Option<bool> {
     static ENV: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();

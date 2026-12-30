@@ -398,13 +398,13 @@ The Settings check (`scripts/check-settings.sh`) finds every control through AT-
 
 The Settings check samples the sidebar and content colors after each theme change. Set `GRAM_CHECK_SHOTS` to an absolute directory to keep the window captures.
 
-For all three themes in light and dark mode, with and without high contrast, run the Rune screenshot test below. It draws Settings and Welcome offscreen with sample data. It needs a GPU adapter but opens no windows. The test compares the background colors and orb pixels. Inspect the 24 PNGs for clipped text and controls.
+For all three themes in light and dark mode, with and without high contrast, run the Rune screenshot tests below. They need a GPU adapter but open no windows. Inspect the 24 Settings and Welcome screenshots for clipped text and controls. Four more sheets compare the 20 px and 36 px orbs at five timestamps, with and without reduced motion. Each finish has three rows for rest, checks and streaming Rewrite. See the [36 px frames before and after the animation change](images/theme/orb-motion.png).
 
 ```sh
 scratch=$(mktemp -d)
 mkdir -m 700 "$scratch/run"
 DBUS_SESSION_BUS_ADDRESS="unix:path=$scratch/nobus" XDG_RUNTIME_DIR="$scratch/run" \
-  GRAM_CHECK_SHOTS="$scratch/screens" cargo test --locked -p gram-shell theme_screenshots -- --ignored
+  GRAM_CHECK_SHOTS="$scratch/screens" cargo test --locked -p gram-shell settings::screenshots -- --ignored
 ```
 
 The Settings check also drives search by keyboard. It opens Shortcuts in General and Idle unload in Models, clears an empty search with `Esc`, and returns to the section tabs. It checks that the test query stays out of logs and a diagnostic report.
