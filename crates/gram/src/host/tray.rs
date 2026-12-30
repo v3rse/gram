@@ -65,6 +65,7 @@ impl TrayIcon {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayAction {
     OpenSettings,
+    SendFeedback,
     ToggleAlwaysOn,
     ToggleSounds,
     Quit,
@@ -107,7 +108,7 @@ impl TrayState {
 
     /// The entries never move. A panel drops a click on an open menu whose layout has changed,
     /// so a new state only changes labels and check marks.
-    pub fn menu(&self) -> [MenuEntry; 5] {
+    pub fn menu(&self) -> [MenuEntry; 6] {
         let item = |label: &str, action| MenuEntry::Item {
             label: label.into(),
             action,
@@ -138,6 +139,7 @@ impl TrayState {
                 },
                 TrayAction::ToggleSounds,
             ),
+            item("Send Feedback", TrayAction::SendFeedback),
             MenuEntry::Separator,
             item("Quit gram", TrayAction::Quit),
         ]
@@ -152,6 +154,10 @@ pub async fn perform(action: TrayAction, handler: &impl ControlHandler) {
         TrayAction::ToggleSounds => handler.mute().await,
         TrayAction::OpenSettings => {
             handler.open_settings().await;
+            return;
+        }
+        TrayAction::SendFeedback => {
+            handler.open_feedback().await;
             return;
         }
         TrayAction::Quit => {

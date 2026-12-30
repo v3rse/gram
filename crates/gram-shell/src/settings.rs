@@ -5,6 +5,8 @@
 //! the daemon's file watcher then applies it like any hand edit. [`sections`] says which entry
 //! each sidebar section holds.
 
+mod feedback;
+pub use feedback::{Feedback, OnFeedback};
 mod hotkeys;
 mod labs;
 mod onboarding;
@@ -533,6 +535,8 @@ struct Shared {
     practice_fix: Option<PracticeFixRequest>,
     version: u64,
     show_setup: bool,
+    show_feedback: bool,
+    on_feedback: Option<OnFeedback>,
     pending_first_run: bool,
 }
 
@@ -678,6 +682,14 @@ pub(crate) fn queue_practice_fix() -> Option<super::PracticeFix> {
     Some(super::PracticeFix { reply })
 }
 
+pub(crate) fn request_feedback() {
+    SHARED.lock().unwrap().show_feedback = true;
+}
+
+pub(crate) fn set_on_feedback(prepare: OnFeedback) {
+    SHARED.lock().unwrap().on_feedback = Some(prepare);
+}
+
 pub(crate) fn request_first_run() {
     SHARED.lock().unwrap().pending_first_run = true;
 }
@@ -754,6 +766,7 @@ pub(crate) fn opening_page(attention: bool) -> Page {
 
 pub(crate) struct Model {
     pub(crate) window_generation: u64,
+    feedback: Box<feedback::Dialog>,
     release_errors: Vec<(Trigger, String)>,
     pub(crate) page: Page,
     pub(crate) info: SettingsInfo,
@@ -813,6 +826,7 @@ impl Model {
         let setup_completed = !shared.info.setup.steps.is_empty() && !shared.info.setup.guided;
         Self {
             window_generation: 0,
+            feedback: Box::default(),
             release_errors: shared.release_errors.clone(),
             page: opening_page(first_run || start_intro || shared.info.setup.attention),
             info: shared.info.clone(),
@@ -1033,6 +1047,8 @@ impl Model {
     fn fix_target(&self) -> FixTarget {
         if !self.window_focused {
             FixTarget::Desktop
+        } else if self.feedback.is_open() {
+            FixTarget::Settings
         } else if self.practice.focused && self.shows_practice() {
             FixTarget::Practice
         } else if self.page == Page::Writing
@@ -1475,6 +1491,7 @@ fn poll(model: &mut Model, now: f64, tx: &mut Tx) -> bool {
     let motion_changed = model.reduced_motion != reduced;
     model.reduced_motion = reduced;
     let preview = theme::poll(model, tx);
+    let feedback_changed = feedback::poll(model, tx);
     let mut shared = SHARED.lock().unwrap();
     if model.on_practice.is_none() && shared.on_practice.is_some() {
         model.on_practice = shared.on_practice.clone();
@@ -1509,7 +1526,8 @@ fn poll(model: &mut Model, now: f64, tx: &mut Tx) -> bool {
         let live_toggled = model.apply_live_setting(now);
         let practice_shortcut = answer_practice_fix(model, practice_fix, tx);
         let practice_changed = model.poll_writing_practice(now, tx);
-        return show_setup
+        return feedback_changed
+            || show_setup
             || start_intro
             || focus_welcome
             || live_toggled
@@ -1910,7 +1928,10 @@ fn view_for_platform<const MACOS: bool>(model: &Model, cx: &mut Cx<Model>) -> El
         .w_full()
         .h_full()
         .fill(palette.panel)
-        .on_key(search::escape);
+        .on_key(escape);
+    if model.feedback.is_open() {
+        return shell.child(model.feedback.view(palette, titlebar));
+    }
     if !in_intro {
         shell = shell.child(sidebar(model, palette, titlebar)).child(
             el().key("divider")
@@ -2302,6 +2323,17 @@ fn window_view(model: &Model, cx: &mut Cx<Model>) -> El {
     view(model, cx)
 }
 
+fn escape(model: &mut Model, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    if model.feedback.is_open() {
+        if event.key == rune::Key::Escape && event.mods == rune::Mods::default() {
+            feedback::close(model, tx);
+            return true;
+        }
+        return false;
+    }
+    search::escape(model, event, tx)
+}
+
 pub(crate) fn spec(first_run: bool) -> AppSpec<Model> {
     let init: fn() -> Model = if first_run {
         || Model::new(true)
@@ -2311,7 +2343,7 @@ pub(crate) fn spec(first_run: bool) -> AppSpec<Model> {
     AppSpec {
         min_size: Some(MIN_SIZE),
         poll: Some(poll),
-        on_key: Some(search::escape),
+        on_key: Some(escape),
         ..AppSpec::new("gram settings", SIZE, init, window_view)
     }
 }
@@ -2364,6 +2396,7 @@ pub(super) mod tests {
     pub(super) fn model(error: Option<&str>) -> Model {
         Model {
             window_generation: 0,
+            feedback: Box::default(),
             release_errors: Vec::new(),
             page: Page::General,
             info: SettingsInfo {
@@ -2990,6 +3023,7 @@ pub(super) mod tests {
             (Page::Labs, "warm up", "warm-up-on-startup"),
             (Page::Labs, "ngram-simple", "speculative-decoding"),
             (Page::Labs, "speculative decoding", "speculative-decoding"),
+            (Page::Help, "feedback", "feedback"),
             (Page::Help, "diagnostic report", "report"),
             #[cfg(not(feature = "local-only"))]
             (Page::Models, "credential", "api-key"),
@@ -3492,7 +3526,7 @@ pub(super) mod tests {
         settings_visibility(false);
     }
 
-    fn type_into(rt: &mut Runtime<Model>, field: &str, text: &str) {
+    pub(super) fn type_into(rt: &mut Runtime<Model>, field: &str, text: &str) {
         click(rt, field);
         // A secure field ignores IME. Paste is how a password reaches it.
         if field == "api-key-field" {

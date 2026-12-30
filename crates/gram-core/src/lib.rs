@@ -6,6 +6,7 @@ mod command;
 mod correction;
 mod correction_run;
 mod english;
+pub mod feedback;
 mod flow_log;
 mod focus;
 mod folder_lock;

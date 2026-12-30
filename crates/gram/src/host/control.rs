@@ -29,6 +29,9 @@ pub trait ControlHandler: Send + Sync + 'static {
     fn rewrite(&self) -> impl Future<Output = bool> + Send;
     fn open_settings(&self) -> impl Future<Output = bool> + Send;
     fn mute(&self) -> impl Future<Output = (bool, String)> + Send;
+    fn open_feedback(&self) -> impl Future<Output = bool> + Send {
+        self.open_settings()
+    }
     fn open_setup(&self) -> impl Future<Output = bool> + Send {
         self.open_settings()
     }

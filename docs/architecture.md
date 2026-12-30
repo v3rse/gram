@@ -27,7 +27,7 @@ The adapter also supplies app identity, focus, key capture, secrets, setup and `
 | Host module | Responsibility |
 | --- | --- |
 | `desktop.rs` | `Desktop` holds the control connection, current key labels, setup and add-on checks. Hosts implement native launch, `start_daemon`, setup, doctor, report and reset. Only Linux builds `setup`, `setup_ui` and `reset` in the library. Both hosts share the report preview and log filter. |
-| `control.rs` | `ControlHandler` handles `trigger`, `settings` and `mute`. Linux uses `org.gram.Gram` on session D-Bus. macOS uses a [private socket](adr/0006-macos-platform-adapter.md#control-socket) that also accepts Quit for reset. Linux tests exercise the socket transport. |
+| `control.rs` | `ControlHandler` handles `trigger`, `settings`, `mute` and tray actions such as [Send Feedback](#feedback). Linux uses `org.gram.Gram` on session D-Bus. macOS uses a [private socket](adr/0006-macos-platform-adapter.md#control-socket) that also accepts Quit for reset. Linux tests exercise the socket transport. |
 | `paths.rs`, `watch.rs` | Resolve [runtime paths](#runtime-files-on-disk) and feed folder events to `config::file_events`. |
 | `shortcuts.rs`, `tray.rs`, `sounds.rs` | Supply bind labels, the [tray and menu bar](shell.md#tray-and-shutdown) and nonblocking `Output` for [sounds](config.md#sounds-and-gram-mute). |
 | `process.rs` | `host::process::spawn_end_with_parent` ties `llama-server` to the daemon. See [server supervision](rewrite.md#local-provider). |
@@ -102,6 +102,14 @@ A pending retry leaves the preview, its deadline and its buttons active.
 Core records one outcome per attempt, including a separate event for Undo. The daemon monitors shared model downloads.
 The config watcher starts a bounded worker only for a valid opt-in. The worker publishes the event preview to Settings and sends batches independently of writing.
 The desktop adapters supply existing field metadata. Core reduces it to an editor category before it can enter an event.
+
+### Feedback
+
+[Send Feedback](config.md#send-feedback) runs independently of the telemetry queue.
+Core validates the form and filters parsed log entries to fixed codes and timestamps.
+The daemon takes one snapshot per sheet, reads the log off the UI thread and supplies a JSON renderer.
+Settings keeps the draft in memory and uses the same renderer for preview and submission.
+The [shared HTTP client](../crates/gram/src/intake.rs) rejects redirects and proxies. Only an explicit Send starts the request.
 
 ### Setup and updates
 

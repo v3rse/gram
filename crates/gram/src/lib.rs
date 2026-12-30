@@ -1,6 +1,8 @@
 pub mod apps;
 pub mod config;
+pub mod feedback;
 pub mod host;
+mod intake;
 pub mod keys;
 pub mod sounds;
 pub mod telemetry;

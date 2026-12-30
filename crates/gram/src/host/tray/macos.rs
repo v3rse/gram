@@ -8,10 +8,11 @@ use tokio::sync::{mpsc, watch};
 use super::{MenuEntry, TrayAction, TrayIcon, TrayState, perform};
 use crate::host::control::ControlHandler;
 
-const ACTIONS: [TrayAction; 4] = [
+const ACTIONS: [TrayAction; 5] = [
     TrayAction::OpenSettings,
     TrayAction::ToggleAlwaysOn,
     TrayAction::ToggleSounds,
+    TrayAction::SendFeedback,
     TrayAction::Quit,
 ];
 

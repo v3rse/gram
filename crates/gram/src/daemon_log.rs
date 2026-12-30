@@ -18,6 +18,24 @@ pub(crate) fn log_path() -> Option<PathBuf> {
     crate::host::paths::log_directory().map(|directory| directory.join("gram.log"))
 }
 
+/// Bound reads even if an old log predates rotation. Never treat a partial
+/// first line as a new event.
+pub(crate) fn read_tail(path: &std::path::Path) -> io::Result<String> {
+    let mut file = fs::File::open(path)?;
+    let start = file.metadata()?.len().saturating_sub(MAX_BYTES);
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES).read_to_end(&mut bytes)?;
+    let tail = String::from_utf8_lossy(&bytes);
+    if start == 0 {
+        return Ok(tail.into_owned());
+    }
+    Ok(tail
+        .split_once('\n')
+        .map_or("", |(_, rest)| rest)
+        .to_owned())
+}
+
 pub struct DaemonLog {
     path: PathBuf,
     min_level: Level,

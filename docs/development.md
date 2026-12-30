@@ -401,7 +401,7 @@ The Settings check (`scripts/check-settings.sh`) finds every control through AT-
 
 The Settings check samples the sidebar and content colors after each theme change. Set `GRAM_CHECK_SHOTS` to an absolute directory to keep the window captures.
 
-For all three themes in light and dark mode, with and without high contrast, run the Rune screenshot tests below. They need a GPU adapter but open no windows. Inspect the 36 General, Theme and Welcome screenshots for clipped text and controls. Four more sheets compare the 20 px and 36 px orbs at five timestamps, with and without reduced motion. Each finish has three rows for rest, checks and streaming Rewrite. See the [36 px frames before and after the animation change](images/theme/orb-motion.png).
+For all three themes in light and dark mode, with and without high contrast, run the Rune screenshot tests below. They need a GPU adapter but open no windows. Inspect the 48 General, Theme, Welcome and Send Feedback screenshots for clipped text and controls. The feedback sheets use a synthetic message and never submit a report. Four more sheets compare the 20 px and 36 px orbs at five timestamps, with and without reduced motion. Each finish has three rows for rest, checks and streaming Rewrite. See the [36 px frames before and after the animation change](images/theme/orb-motion.png).
 
 ```sh
 scratch=$(mktemp -d)
@@ -444,6 +444,7 @@ Before releasing, a person runs the manual steps on a live Omarchy desktop. Agen
 - **Stub programs in tests:** Write a stub that a test runs with `write_executable` or `copy_executable` from `crates/test-support/executable.rs`, never with `fs::write` or `fs::copy`. Those let a program started by a parallel test inherit the open file, and Linux then refuses to run the stub ("text file busy"). A rename does not fix this.
 - **HTTP stubs in tests:** A stub that answers one request per connection sends `Connection: close`. Without it the client can reuse the connection just as the stub closes it, and the next request fails now and then.
 - **Reliability stats:** Use a loopback listener for [telemetry tests](../crates/gram/tests/telemetry.rs). Test builds refuse non-loopback destinations. For isolated daemon runs set `GRAM_TELEMETRY_ENDPOINT` to the listener’s full URL before opting in. Never send test events to the public endpoint.
+- **Send Feedback:** Use a numeric loopback listener for [feedback tests](../crates/gram/src/feedback/tests.rs). Test builds reject public destinations. Set `GRAM_FEEDBACK_ENDPOINT` to the full loopback URL before sending any synthetic report in a private session. The Settings check opens the sheet from the tray and cancels it.
 - **Tray tests need their own process:** `ksni` finds its bus in the environment. Each D-Bus check in `crates/gram/tests/tray.rs` starts a private `dbus-daemon` and runs in a child process that knows only that bus. The ignored `*_child` tests are those children and do nothing when run by hand.
 - Test [FSEvents](config.md) on a Mac or `macos-15`. Keep publication in the daemon watcher.
   In `live_reload` tests, wait for the watch to start before creating an empty `config.toml`. Wait for its creation wake before testing edits, removal, or swap files. FSEvents can report a setup write during a later assertion.

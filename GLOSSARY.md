@@ -132,6 +132,10 @@ The style a Rewrite aims for, picked from a fixed set: Concise, Friendly or Form
 
 _Avoid_: style, voice, mode
 
+## Send Feedback
+
+A report that you write and send from Settings. You can include a contact email and a diagnostic summary. You can preview the entire report.
+
 ## Reliability stats
 
 Optional reports about the outcome of an action, such as a Fix or Rewrite. They contain fixed codes and counts, never user text. Sharing starts off.

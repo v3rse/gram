@@ -126,8 +126,8 @@ pass 'Private gram.desktop is valid'
 
 # 2. Quit gram from the tray menu and confirm it stops cleanly.
 tray=org.kde.StatusNotifierItem-$gram_pid-1
-tray_is 5 'Quit gram' || fail "Unexpected tray item 5: $(tray_label 5)."
-tray_click 5
+tray_is 6 'Quit gram' || fail "Unexpected tray item 6: $(tray_label 6)."
+tray_click 6
 status=0
 timeout 10 tail --pid="$gram_pid" -f /dev/null || fail 'Quit did not stop the daemon within 10 s.'
 wait "$gram_pid" || status=$?
@@ -189,8 +189,8 @@ pass 'Opening gram from the launcher after Quit starts gram.service and opens Se
 # 7. Quit again, then verify direct `gram settings` also restarts the daemon and opens Settings.
 close_settings
 tray="org.kde.StatusNotifierItem-$restarted_pid-1"
-tray_is 5 'Quit gram' || fail "Unexpected restarted tray item 5: $(tray_label 5)."
-tray_click 5
+tray_is 6 'Quit gram' || fail "Unexpected restarted tray item 6: $(tray_label 6)."
+tray_click 6
 timeout 10 tail --pid="$restarted_pid" -f /dev/null || fail 'Second Quit did not stop the daemon within 10 s.'
 ps_stop "$restarted_pid"
 : > "$systemctl_log"
@@ -208,8 +208,8 @@ pass 'gram settings after Quit starts gram.service and opens Settings'
 
 close_settings
 tray="org.kde.StatusNotifierItem-$restarted_pid-1"
-tray_is 5 'Quit gram' || fail "Unexpected final tray item 5: $(tray_label 5)."
-tray_click 5
+tray_is 6 'Quit gram' || fail "Unexpected final tray item 6: $(tray_label 6)."
+tray_click 6
 timeout 10 tail --pid="$restarted_pid" -f /dev/null || fail 'Final Quit did not stop the daemon within 10 s.'
 ps_stop "$restarted_pid"
 rm -f "$scratch/restarted-gram.pid"
