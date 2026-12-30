@@ -26,6 +26,12 @@ After the Blocklist check, verify the approved app and Secure Event Input before
 
 `keytap.rs` limits `CGEventTap` to requested keys in the focused editor process. A worker verifies focus metadata. The tap uses cached focus, frontmost process, secure input and deadline. It never waits on Accessibility. After a write it can catch Cmd+Z once. See [the capture rules](adr/0014-macos-card-key-capture.md).
 
+The tap thread checks both port validity and capture status between run loop
+slices of up to 40 ms. A valid port can stop delivering keys without a
+disable notification. Only an explicit timeout allows gram to enable the same
+tap again. Otherwise, a disabled tap closes the key stream. Rewrite checks
+the tap again before it renews the deadline for a new Tone or a completed preview.
+
 ## Write methods
 
 Core passes the original flow through `replace_for_flow` for both Apply and Undo. Choose the method before trimming shared text. See [ADR 0015](adr/0015-macos-atomic-web-paste.md).

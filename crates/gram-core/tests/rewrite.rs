@@ -946,6 +946,113 @@ fn silent_focus_loss_dismisses_a_streaming_rewrite_and_drops_the_stream() {
 }
 
 #[test]
+fn a_closed_capture_reply_never_publishes_rewrite_hints() {
+    let adapter = FakePlatformAdapter::new(placed("Draft"));
+    run_with(
+        &adapter,
+        &FakeClock::default(),
+        FakeRewrite(|_, _| stream::iter([Ok("Ready".into())]).boxed()),
+        |step, surfaces| {
+            step(Some(Command::Trigger(Trigger::Rewrite)));
+            let reply = adapter.pause_next_catch_reply();
+            step(Some(Command::SurfaceDrawn(rewrite_frame(surfaces))));
+            assert!(adapter.key_lease().is_some());
+            adapter.drop_key_capture();
+            let retry = adapter.pause_next_catch_reply();
+            drop(reply);
+            step(None);
+            assert!(
+                !surfaces.lock().unwrap().iter().any(|state| {
+                    matches!(state, SurfaceState::Rewrite { card, .. } if card.catches_keys)
+                }),
+                "a dead subscription advertised Return"
+            );
+            // The replacement stream caught Esc before its reply reached Core.
+            assert!(adapter.press_key(CaughtKey::Escape));
+            drop(retry);
+            step(None);
+            assert_eq!(surfaces.lock().unwrap().last(), Some(&SurfaceState::Idle));
+        },
+    );
+}
+
+#[test]
+fn a_transient_capture_failure_during_streaming_does_not_disable_the_ready_card() {
+    let adapter = FakePlatformAdapter::new(placed("Draft"));
+    let (chunks, pending) = mpsc::unbounded();
+    let pending = Mutex::new(Some(pending));
+    run_with(
+        &adapter,
+        &FakeClock::default(),
+        FakeRewrite(move |_, _| pending.lock().unwrap().take().unwrap().boxed()),
+        |step, surfaces| {
+            step(Some(Command::Trigger(Trigger::Rewrite)));
+            step(Some(Command::SurfaceDrawn(rewrite_frame(surfaces))));
+            adapter.set_can_catch_keys(false);
+            adapter.drop_key_capture();
+            step(None);
+            assert!(matches!(surfaces.lock().unwrap().last(),
+                Some(SurfaceState::Rewrite { card, .. }) if !card.catches_keys));
+            adapter.set_can_catch_keys(true);
+            chunks.unbounded_send(Ok("Ready".into())).unwrap();
+            chunks.close_channel();
+            step(None);
+            step(Some(Command::SurfaceDrawn(rewrite_frame(surfaces))));
+            assert!(adapter.press_key(CaughtKey::Enter));
+            step(None);
+            assert_eq!(adapter.field_text().as_deref(), Some("Ready"));
+        },
+    );
+}
+
+#[test]
+fn a_slow_rewrite_can_finish_and_renew_while_capture_recovery_is_pending() {
+    let adapter = FakePlatformAdapter::new(placed("Draft"));
+    let clock = FakeClock::default();
+    let (chunks, pending) = mpsc::unbounded();
+    let pending = Mutex::new(Some(pending));
+    run_with(
+        &adapter,
+        &clock,
+        FakeRewrite(move |_, tone: Tone| match pending.lock().unwrap().take() {
+            Some(stream) => stream.boxed(),
+            None => stream::iter([Ok(tone.label().to_owned())]).boxed(),
+        }),
+        |step, surfaces| {
+            step(Some(Command::Trigger(Trigger::Rewrite)));
+            step(Some(Command::SurfaceDrawn(rewrite_frame(surfaces))));
+            clock.advance(Duration::from_secs(29));
+            let retry = adapter.pause_next_catch_keys();
+            adapter.drop_key_capture();
+            step(None);
+            assert!(matches!(surfaces.lock().unwrap().last(),
+                Some(SurfaceState::Rewrite { card, streaming: true, .. }) if !card.catches_keys));
+            chunks.unbounded_send(Ok("Ready".into())).unwrap();
+            chunks.close_channel();
+            step(None);
+            assert!(matches!(surfaces.lock().unwrap().last(),
+                Some(SurfaceState::Rewrite { card, streaming: false, .. }) if card.catches_keys));
+            drop(retry);
+            assert_eq!(
+                adapter.key_lease().unwrap().1,
+                Some(clock.now() + Duration::from_secs(60))
+            );
+            clock.advance(Duration::from_secs(2));
+            step(Some(Command::SurfaceDrawn(rewrite_frame(surfaces))));
+            assert!(adapter.press_key(CaughtKey::Tab));
+            step(None);
+            step(Some(Command::SurfaceDrawn(rewrite_frame(surfaces))));
+            assert!(adapter.press_key(CaughtKey::Enter));
+            step(None);
+            assert_eq!(
+                adapter.field_text().as_deref(),
+                Some(Tone::Friendly.label())
+            );
+        },
+    );
+}
+
+#[test]
 fn key_capture_restart_re_arms_rewrite_keys_or_falls_back_to_clicks() {
     let adapter = FakePlatformAdapter::new(placed("Original"));
     let clock = FakeClock::default();

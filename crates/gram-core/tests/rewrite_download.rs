@@ -646,6 +646,17 @@ fn key_capture_exit_keeps_the_offer_and_download_clickable() {
         let card = last_card(surfaces);
         assert!(matches!(card.kind, CardKind::Downloading(_)));
         assert!(!card.catches_keys);
+
+        // The download lost Esc, but the preview can acquire its own tap.
+        fixture.adapter.set_can_catch_keys(true);
+        fixture.provider.finish();
+        step(None);
+        assert!(!last_card(surfaces).catches_keys);
+        draw(step, surfaces);
+        assert!(last_card(surfaces).catches_keys);
+        assert!(fixture.adapter.press_key(CaughtKey::Escape));
+        step(None);
+        assert_eq!(surfaces.lock().unwrap().last(), Some(&SurfaceState::Idle));
     });
 }
 
