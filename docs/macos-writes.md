@@ -150,6 +150,19 @@ checks to replace ` day.` with `day`. Neither selection includes the break.
 
 ### Multiline Rewrite and Undo
 
+A web editor can show a blank line between paragraphs but report only one
+LF in `AXValue`. Before Rewrite, gram measures the first 32 single LFs
+between nonblank lines in the passage. This bounds the number of Accessibility
+calls. Gram uses the [paragraph start](#paragraph-starts) gap threshold
+and maps both characters into selection coordinates. A measured blank line
+adds one LF to the plain text for the Provider and the Undo paste.
+Adjacent lines, missing bounds, later breaks and explicit blank lines keep
+their original separators. Gram never infers a break from a wrap alone.
+
+The field snapshot and selection stay in the original coordinates. After
+Accept, Undo checks the exact value the editor kept, even when the editor
+reports the pasted blank line as one LF again.
+
 Core identifies a Rewrite and its Undo even when the passage is short.
 Gram replaces the entire verified selection in one paste. It also pastes a
 Correction if either side contains a break or the replacement exceeds

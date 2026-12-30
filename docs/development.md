@@ -198,6 +198,9 @@ The `macos-15` runner can activate the fixture on its single display with `AXIsP
 
 The portable macOS tests cover web selections, paragraph offsets and
 [guarded paste](adr/0015-macos-atomic-web-paste.md) with a fake clipboard.
+The `core_replace` tests compare the preview, paste and Undo for all three
+Rewrite Tones with a measured gap, an explicit blank line and an ordinary break.
+
 The native key tests inspect local events without posting them.
 The portable `keytap` tests simulate a disabled tap without a system notification.
 The Core `rewrite` tests cover closed capture replies and slow previews during capture recovery.

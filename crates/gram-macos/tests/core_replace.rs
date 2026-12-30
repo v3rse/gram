@@ -45,6 +45,7 @@ struct State {
     focused: Option<u64>,
     nodes: HashMap<u64, Node>,
     report_bounds: bool,
+    block_gap: bool,
     selected_text_calls: usize,
     fail_selected_text_at: Option<(usize, AttrResult<()>, bool)>,
     on_after_set_range: Option<(usize, Hook)>,
@@ -112,6 +113,7 @@ impl HarnessBackend {
             focused: Some(3),
             nodes,
             report_bounds: false,
+            block_gap: false,
             selected_text_calls: 0,
             fail_selected_text_at: None,
             on_after_set_range: None,
@@ -300,9 +302,11 @@ impl AxBackend for HarnessBackend {
         }
         let text = &state.nodes[element].value;
         let byte = offsets::utf16_to_byte(text, range.location as usize).unwrap();
+        let lines = text[..byte].matches(LINE_BREAKS).count();
+        let gap = usize::from(state.block_gap && lines > 0);
         AttrResult::Value(ScreenRect {
             x: 0.,
-            y: text[..byte].matches(LINE_BREAKS).count() as f64 * 20.,
+            y: (lines + gap) as f64 * 20.,
             width: 10.,
             height: 20.,
         })
@@ -346,8 +350,14 @@ impl AxBackend for HarnessBackend {
                 return Ok(());
             }
         };
+        // The editor stores a blank paragraph as a single AXValue break.
+        let mut stored = text.clone();
+        if self.state().block_gap {
+            self.state().block_gap = text.contains("\n\n");
+            stored = text.replacen("\n\n", "\n", 1);
+        }
         assert_eq!(
-            self.set_selected_text(element, &text),
+            self.set_selected_text(element, &stored),
             AttrResult::Value(())
         );
         let mut state = self.state();
@@ -429,6 +439,15 @@ struct CoreHarness {
 impl PlatformAdapter for CoreHarness {
     async fn read(&self, field: &FieldId) -> PlatformResult<TextSnapshot> {
         self.adapter.read(field)
+    }
+
+    async fn rewrite_blank_lines(
+        &self,
+        field: &FieldId,
+        text: &str,
+        range: Range<usize>,
+    ) -> PlatformResult<Vec<usize>> {
+        self.adapter.rewrite_blank_lines(field, text, range)
     }
 
     async fn field_identity(&self, field: &FieldId) -> Option<FieldIdentity> {
@@ -725,6 +744,64 @@ fn slack_concurrent_typing_stops_rewrite_without_inviting_a_retry() {
     );
 }
 
+#[test]
+fn confluence_and_slack_rewrite_keep_a_visual_blank_line_in_every_tone() {
+    for bundle in ["com.google.Chrome", "com.tinyspeck.slackmacgap"] {
+        check_paragraphs(bundle, "One 😀\n  Two\nEnd", true, "First 😀\n\n  Two\nEnd");
+    }
+}
+
+#[test]
+fn firefox_rewrite_keeps_one_explicit_blank_line_in_every_tone() {
+    check_paragraphs(
+        "org.mozilla.firefox",
+        "One 😀\n\n  Two\nEnd",
+        false,
+        "First 😀\n\n  Two\nEnd",
+    );
+}
+
+#[test]
+fn ordinary_lines_stay_single_in_every_tone() {
+    check_paragraphs(
+        "com.tinyspeck.slackmacgap",
+        "One 😀\n  Two\nEnd",
+        false,
+        "First 😀\n  Two\nEnd",
+    );
+}
+
+fn check_paragraphs(bundle: &str, original: &str, block_gap: bool, preview: &str) {
+    struct ByLine;
+    impl Rewriter for ByLine {
+        fn rewrite(&self, passage: String, _: Tone) -> RewriteStream<'_> {
+            // Like Local Rewrite, copy the separators from the input.
+            stream::iter([Ok(passage.replace("One", "First"))]).boxed()
+        }
+    }
+    for tone in Tone::ALL {
+        let backend = slack(original);
+        {
+            let mut state = backend.state();
+            state.frontmost.bundle_id = Some(bundle.into());
+            state.report_bounds = true;
+            state.block_gap = block_gap;
+        }
+        run_rewrite_undo(
+            backend.clone(),
+            ByLine,
+            tone,
+            Some(preview),
+            Some(&original.replace("One", "First")),
+            false,
+        );
+        let state = backend.state();
+        assert_eq!(state.pastes, 2);
+        assert_eq!(state.posted, [preview, &preview.replace("First", "One")]);
+        assert_eq!(state.block_gap, block_gap);
+    }
+}
+
 fn check_rewrite_undo(
     backend: HarnessBackend,
     passage: &'static str,
@@ -740,6 +817,24 @@ fn check_rewrite_undo(
         }
     }
 
+    run_rewrite_undo(
+        backend,
+        Rewrite(passage, answer),
+        Tone::Concise,
+        None,
+        expected,
+        changed,
+    );
+}
+
+fn run_rewrite_undo(
+    backend: HarnessBackend,
+    rewriter: impl Rewriter + 'static,
+    tone: Tone,
+    preview: Option<&str>,
+    expected: Option<&str>,
+    changed: bool,
+) {
     let original = backend.text();
     // Simulate unavailable card capture and a working Undo after the write.
     backend.state().undo_only = true;
@@ -748,7 +843,8 @@ fn check_rewrite_undo(
         backend: backend.clone(),
     };
     let mut core = Core::new(harness, FakeCorrector::new([]), FakeClock::default())
-        .with_rewriter(Rewrite(passage, answer));
+        .with_tone_preference(tone, |_| {})
+        .with_rewriter(rewriter);
     let (commands, inbox) = mpsc::unbounded();
     let last = Mutex::new(SurfaceState::Idle);
     let mut run = pin!(core.run(inbox, |state| *last.lock().unwrap() = state));
@@ -763,6 +859,10 @@ fn check_rewrite_undo(
             ..
         } => {
             assert!(!card.catches_keys);
+            assert_eq!(card.tone, tone);
+            if let Some(preview) = preview {
+                assert_eq!(card.text, preview);
+            }
             card.frame
         }
         other => panic!("expected a completed Rewrite preview, got {other:?}"),

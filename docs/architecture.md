@@ -83,6 +83,12 @@ Fix replies after the run. Its 35 seconds include the 30-second Correction deadl
 
 ### Rewrite
 
+Core keeps the exact field snapshot and byte range for guarded replacement.
+For Rewrite, the platform can identify single line breaks that represent
+[visible blank lines](macos-writes.md#multiline-rewrite-and-undo).
+Core includes those blank lines in the plain text for every Tone and for Undo.
+The 4,000-byte input limit includes the extra breaks.
+
 `ConfiguredRewriter` streams the [chosen tone](rewrite.md#preview-and-accept) from the original passage. A tone change restarts that stream. Core restores quote style before paginating the completed preview. Button clicks and captured Enter require the current drawn frame and focused field. Only a confirmed replacement arms Undo. A partial write directs the writer to the editor’s Undo.
 
 Core requests keys after the first draw. It hides the hints while it renews
