@@ -248,6 +248,12 @@ the preview. When gram shows the Undo cue, press Cmd+Z once and compare
 the entire original, including the blank line. If you type after a Rewrite,
 gram must leave your edit alone on Undo.
 
+In Confluence or Slack, add an empty paragraph after the second paragraph.
+Drag from the first paragraph to the start of the empty one. Accept a
+Rewrite and press Cmd+Z once. Compare the full draft, including the final
+empty paragraph. Repeat with a change to the text or selection before
+you accept. Gram must leave the changed draft alone.
+
 In Confluence and T3 Code, let the gram Undo cue expire. Press Cmd+Z once.
 Check for the entire original draft, real paragraphs and no intermediate chunks.
 In Chrome, end a Gmail draft with `allday` and a blank line before the signature.
