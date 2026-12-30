@@ -61,6 +61,7 @@ pub enum EditorKey<'a> {
     Backspace,
     Paste(isize),
     ShiftLeft,
+    ShiftRight,
     ShiftOptionUp,
 }
 

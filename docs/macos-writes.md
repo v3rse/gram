@@ -93,16 +93,16 @@ non-whitespace characters on either side of the edit start. A gap of at
 least half the shorter character height counts as a blank line. Adjacent
 lines can overlap by up to half that height.
 
-For an explicit break, a visible line change or unavailable bounds, gram
-places the caret at the end of the range. It selects backward one paragraph
+For an explicit break before the selection, a visible line change or unavailable
+bounds, gram places the caret at the end of the range. It selects backward one paragraph
 at a time. Shift+Option+Up selects a run longer than 20 UTF-16 units only
 when it starts immediately after an explicit break. For shorter runs and
 partial paragraphs, gram uses Shift+Left once per grapheme. It also uses
 Shift+Left to cross each separator that occupies a selection position.
 A wrap, indentation or missing bounds cannot justify a paragraph jump.
 Gram checks each movement and requires the exact range and selected text
-before typing. It never retries a navigation key or switches to a forward
-selection. A bare insertion or deletion at a measured line change stops
+before typing. It never retries a navigation key or changes direction.
+A bare insertion or deletion at a measured line change stops
 before typing because one direction would need a bare caret there.
 
 Gram confirms the text and caret after each edit. To measure a line change,
@@ -117,6 +117,21 @@ the gap disappears or the bounds become unreadable, gram reports
 When the editor exposes neither the break nor usable bounds, gram can
 select backward but cannot independently confirm the document structure.
 Undo uses the same checks.
+
+### Short Corrections at paragraph ends
+
+A web editor can collapse every range that ends just before a break.
+For example, Fix keeps `all` in `allday` and needs to select `day` before
+an email signature. Repeating the same range can leave the caret on the
+blank line below the word.
+
+For a short inline Correction before an explicit break, gram places the
+caret at the start of the text to replace. It presses Shift+Right once per
+grapheme. This applies to single-line replacements with up to 20 UTF-16
+units on each side. Paragraph starts keep the backward selection above.
+Gram confirms each movement against the unchanged text. It requires the
+exact range and selected text before it types ` day.`. Undo uses the same
+checks to replace ` day.` with `day`. Neither selection includes the break.
 
 ### Multiline Rewrite and Undo
 
@@ -281,6 +296,8 @@ or arrive after Cmd+V is posted but before the editor reads it.
   leading spaces and breaks, delayed smart quotes, one-paste Rewrite and Undo,
   structural paragraph normalization, changes to paragraph offsets during Fix,
   signature breaks and collapsed selections, and a nine-edit Fix with exact Undo.
+  The Core test repeats Fix and Undo for eight Corrections with the caret
+  on the blank line above a signature.
   The pasteboard tests use memory only. They exercise item preservation, ownership,
   errors, privacy guards and panic unwinding. The macOS event tests inspect
   Unicode text, key codes and modifiers without posting events.
