@@ -46,7 +46,7 @@ pub(super) async fn one(
     }
     let result = flow
         .log
-        .replace(
+        .undo(
             platform,
             GuardedReplace {
                 field: &undo.field,

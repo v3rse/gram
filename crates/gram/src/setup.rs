@@ -1,7 +1,8 @@
 //! `gram setup` and `gram doctor` run the same steps. Doctor only checks.
 
 use std::{
-    fs, io,
+    fs,
+    io::{self, Write},
     path::{Path, PathBuf},
 };
 
@@ -96,9 +97,39 @@ async fn capture_with(
     Ok(CheckText { text, ok })
 }
 
+fn ask_telemetry(
+    path: &Path,
+    mut input: impl io::BufRead,
+    mut output: impl Write,
+) -> Result<(), String> {
+    use gram_core::telemetry::{DESCRIPTION, RECOMMENDATION, TITLE};
+    if config::load(path).is_ok_and(|config| !config.telemetry.enabled) {
+        write!(
+            output,
+            "{TITLE} ({RECOMMENDATION})\n{DESCRIPTION}\nShare stats? [y/N] "
+        )
+        .and_then(|_| output.flush())
+        .map_err(|error| error.to_string())?;
+        let mut answer = String::new();
+        if input.read_line(&mut answer).is_ok()
+            && matches!(answer.trim().to_ascii_lowercase().as_str(), "yes" | "y")
+        {
+            config::save(path, gram_shell::SettingsChange::Telemetry(true))
+                .map_err(|error| error.to_string())?;
+        }
+    }
+    Ok(())
+}
+
 pub async fn run(mode: SetupMode, yes: bool) -> Result<(), String> {
     let check = capture(mode, yes).await?;
     print!("{}", check.text);
+    if mode == SetupMode::Fix
+        && !yes
+        && let Some(path) = config::default_path()
+    {
+        ask_telemetry(&path, io::stdin().lock(), io::stdout())?;
+    }
     if check.ok {
         Ok(())
     } else {
@@ -127,6 +158,21 @@ mod tests {
     use gram_core::setup::StepReport;
 
     use super::*;
+
+    #[test]
+    fn stats_need_an_explicit_yes() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("config.toml");
+        for answer in ["", "\n", "no\n", "maybe\n", "--yes\n"] {
+            let mut prompt = Vec::new();
+            ask_telemetry(&path, answer.as_bytes(), &mut prompt).unwrap();
+            assert!(String::from_utf8(prompt).unwrap().contains("[y/N]"));
+            assert!(!path.exists());
+        }
+        ask_telemetry(&path, &b"yes\n"[..], Vec::new()).unwrap();
+        let stats = config::load(&path).unwrap().telemetry;
+        assert!(stats.enabled && stats.install_id.is_some());
+    }
 
     #[test]
     fn doctor_prints_a_check_or_a_one_line_fix_and_fails_when_a_check_fails() {

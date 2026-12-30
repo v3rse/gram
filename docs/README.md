@@ -38,6 +38,8 @@ Track platform work in the [Linux](https://github.com/v3rse/gram/milestone/1), [
 
 The [Linux bundle](development.md#build-a-linux-release-bundle) includes the executable, fcitx5 add-on, systemd user unit, launcher, icons and notices. No root access is needed. Keep the matching `.sha256` beside the archive.
 
+[Reliability stats](config.md#reliability-stats) are optional on both platforms. Linux `gram setup --yes` skips the sharing question and never opts you in.
+
 Setup asks before changing shortcuts, Text access or fcitx5. For [Chromium and Electron](chromium-electron.md#setup-finds-app-launchers), review the app launchers in Help & Troubleshooting. Shared Electron settings can also affect password managers.
 
 To update or finish an interrupted switch, [run the installer again](updates.md#installing-over-a-running-gram). Switching builds restarts gram and can interrupt input.

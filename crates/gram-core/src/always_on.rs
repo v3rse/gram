@@ -21,6 +21,7 @@ use crate::{
     logline::Flow,
     platform::{FieldId, PlatformAdapter, PlatformError},
     surface::SurfacePlacement,
+    telemetry::Recorder,
 };
 
 /// How long typing must stop before Always-on checks the field.
@@ -176,6 +177,7 @@ impl<'a> AlwaysOn<'a> {
         clock: &'a impl Clock,
         config: Config,
         log: FlowLog<'a>,
+        recorder: Recorder,
     ) {
         let now = clock.now();
         self.cooling.retain(|_, until| now < *until);
@@ -195,6 +197,7 @@ impl<'a> AlwaysOn<'a> {
                 config,
                 self.cooling.clone(),
                 log,
+                recorder,
             )
             .boxed(),
         );
@@ -252,7 +255,7 @@ impl<'a> AlwaysOn<'a> {
         &mut self,
         cx: &mut Context<'_>,
         clock: &impl Clock,
-        log: FlowLog<'_>,
+        log: &FlowLog<'_>,
     ) -> Poll<AlwaysOnEvent> {
         if let Some(watch) = &mut self.watch
             && let Poll::Ready(Some(invalidation)) = watch.poll_next_unpin(cx)
@@ -313,6 +316,7 @@ async fn check(
     config: Config,
     cooling: Cooling,
     log: FlowLog<'_>,
+    recorder: Recorder,
 ) -> Checked {
     let field: FieldId = match focused_field(platform, &config).await {
         Ok(Focused::Field(field)) => field,
@@ -326,10 +330,18 @@ async fn check(
     if !matches!(platform.is_setup_practice(&field).await, Ok(false)) {
         return Checked::Clear;
     }
+    // A cancelled focus lookup is not a check of a readable field.
+    let log = log.tracking(&recorder);
     let snapshot = match log.read(platform, &field).await {
         Ok(snapshot) => snapshot,
-        Err(PlatformError::Changed | PlatformError::NoField) => return Checked::Clear,
-        Err(error) => return Checked::Failed(SurfaceError::Platform(error)),
+        Err(PlatformError::Changed | PlatformError::NoField) => {
+            log.attempt.discard();
+            return Checked::Clear;
+        }
+        Err(error) => {
+            log.attempt.failure(SurfaceError::Platform(error));
+            return Checked::Failed(SurfaceError::Platform(error));
+        }
     };
     // The settings can change while the field is read. What the request names is what
     // answers it, so that is what must not be waiting, and what a rate limit holds back.
@@ -341,6 +353,7 @@ async fn check(
         .get(&source)
         .is_some_and(|until| clock.now() < *until)
     {
+        log.attempt.discard();
         return Checked::Held;
     }
     // The capsule shows one count for the field, so it waits for the last part.
@@ -353,6 +366,7 @@ async fn check(
             Err(error) => failed = failed.or(Some(error)),
         }
     }
+    log.attempt.hints(count, failed);
     match failed {
         // What was found is there to fix, whatever the rest of the field holds.
         _ if count > 0 => {}

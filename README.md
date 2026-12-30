@@ -13,6 +13,8 @@ gram supports Linux x86-64 on Wayland with Omarchy and Hyprland. The macOS devel
 
 ## Quick Start
 
+Setup offers [anonymous reliability stats](docs/config.md#reliability-stats) for beta testers. Sharing starts off. You can change it in Settings → Privacy & Apps.
+
 ### Linux
 
 From the repository root, install a [locally built bundle](docs/development.md#build-a-linux-release-bundle) and run setup.

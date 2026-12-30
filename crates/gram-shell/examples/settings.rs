@@ -40,6 +40,7 @@ fn main() {
         config_path: "~/.config/gram/config.toml".into(),
         config_error: invalid.then(|| "config.toml is not valid (line 3)".into()),
         config,
+        last_telemetry_event: None,
         blocklist_defaults_added: false,
         keys: vec![
             gram_shell::KeyInfo {

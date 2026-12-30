@@ -409,8 +409,8 @@ fn welcome_sheet(model: &Model, p: Palette, reduced_motion: bool) -> El {
     let body = col()
         .w_full()
         .items_center()
-        .gap(20.0)
-        .py(12.0)
+        .gap(10.0)
+        .py(6.0)
         .child(orb_box(p.finish, 52.0, OrbKind::Steady, reduced_motion).key("welcome-orb"))
         .child(
             text("gram checks your writing in any text field on your desktop and lets you accept or skip each fix.")
@@ -418,7 +418,15 @@ fn welcome_sheet(model: &Model, p: Palette, reduced_motion: bool) -> El {
                 .font(UI)
                 .color(p.muted)
                 .wrap(),
-        );
+        )
+        .child(super::toggle_row(
+            p,
+            "welcome-stats",
+            gram_core::telemetry::TITLE,
+            &format!("{}. {}", gram_core::telemetry::RECOMMENDATION, gram_core::telemetry::DESCRIPTION),
+            model.info.config.telemetry.enabled,
+            super::SettingsChange::Telemetry,
+        ));
 
     frame(model, p, header, body)
 }

@@ -208,6 +208,7 @@ pub struct SettingsInfo {
     /// in force.
     pub config_error: Option<String>,
     pub config: Config,
+    pub last_telemetry_event: Option<String>,
     /// The saved list gained a built-in privacy protection since the last Blocklist edit.
     pub blocklist_defaults_added: bool,
     pub keys: Vec<KeyInfo>,
@@ -338,6 +339,8 @@ pub type OnPublish = Arc<dyn Fn(&SettingsInfo) + Send + Sync>;
 pub enum SettingsChange {
     LaunchAtLogin(bool),
     Sounds(bool),
+    Telemetry(bool),
+    ResetTelemetryId,
     Theme(SurfaceTheme),
     UpdateCheck(bool),
     AlwaysOn(bool),
@@ -402,6 +405,8 @@ impl fmt::Debug for SettingsChange {
         match self {
             Self::LaunchAtLogin(on) => formatter.debug_tuple("LaunchAtLogin").field(on).finish(),
             Self::Theme(theme) => formatter.debug_tuple("Theme").field(theme).finish(),
+            Self::Telemetry(on) => formatter.debug_tuple("Telemetry").field(on).finish(),
+            Self::ResetTelemetryId => formatter.write_str("ResetTelemetryId"),
             Self::Sounds(on) => formatter.debug_tuple("Sounds").field(on).finish(),
             Self::UpdateCheck(on) => formatter.debug_tuple("UpdateCheck").field(on).finish(),
             Self::AlwaysOn(on) => formatter.debug_tuple("AlwaysOn").field(on).finish(),
@@ -891,6 +896,11 @@ impl Model {
         match change {
             SettingsChange::LaunchAtLogin(on) => config.launch_at_login = on,
             SettingsChange::Theme(theme) => config.theme = theme,
+            SettingsChange::Telemetry(on) => {
+                config.telemetry.enabled = on;
+                self.info.last_telemetry_event = None;
+            }
+            SettingsChange::ResetTelemetryId => self.info.last_telemetry_event = None,
             SettingsChange::Sounds(on) => config.sounds = on,
             SettingsChange::UpdateCheck(on) => config.update_check = on,
             SettingsChange::AlwaysOn(on) => config.always_on = on,
@@ -2346,6 +2356,7 @@ pub(super) mod tests {
                 config_path: "/home/u/.config/gram/config.toml".into(),
                 config_error: error.map(String::from),
                 config: Config::default(),
+                last_telemetry_event: None,
                 blocklist_defaults_added: false,
                 hotkey_policy: Some(POLICY),
                 keys: vec![
@@ -3430,6 +3441,32 @@ pub(super) mod tests {
 
         assert!(saved.lock().unwrap().is_empty());
         assert_eq!(rt.state.dictionary_input.text, "");
+    }
+
+    #[test]
+    fn privacy_stats_preview_and_reset_follow_consent() {
+        let (initial, saved) = recording(model(None));
+        let mut rt = runtime(initial);
+        click(&mut rt, "nav-privacy");
+        assert!(rt.find("stats-preview").is_none());
+        assert!(rt.find("reset-stats-id").is_none());
+        click(&mut rt, "share-stats-switch");
+        assert!(page_text(&rt).contains("No event recorded yet."));
+        rt.update(|model, _| model.info.last_telemetry_event = Some(r#"{"flow":"fix"}"#.into()));
+        rt.frame(0.0);
+        assert!(page_text(&rt).contains(r#"{"flow":"fix"}"#));
+        click(&mut rt, "reset-stats-id");
+        assert!(page_text(&rt).contains("No event recorded yet."));
+        click(&mut rt, "share-stats-switch");
+        assert!(rt.find("stats-preview").is_none());
+        assert_eq!(
+            *saved.lock().unwrap(),
+            [
+                SettingsChange::Telemetry(true),
+                SettingsChange::ResetTelemetryId,
+                SettingsChange::Telemetry(false)
+            ]
+        );
     }
 
     #[test]
@@ -5377,6 +5414,8 @@ pub(super) mod tests {
         assert_eq!(rt.state.page, Page::Help);
         assert_eq!(rt.state.onboarding.step(), OnboardingStep::Welcome);
         assert!(rt.find("welcome-orb").is_some());
+        assert!(rt.find("welcome-stats-switch").is_some());
+        assert!(!rt.state.info.config.telemetry.enabled);
         assert!(rt.find("onboarding-back").is_none());
         assert_eq!(
             rt.elements()
@@ -5515,6 +5554,7 @@ pub(super) mod tests {
             );
             seen.push(k);
         }
+        assert!(seen.iter().any(|k| k == "welcome-stats-switch"));
         assert!(seen.iter().any(|k| k == "onboarding-skip"));
         assert!(seen.iter().any(|k| k == "onboarding-continue"));
         if focused(&rt).key.as_deref() != Some("onboarding-continue") {
@@ -5523,6 +5563,7 @@ pub(super) mod tests {
         assert_eq!(focused(&rt).key.as_deref(), Some("onboarding-continue"));
         tap(&mut rt, Key::Text(" ".into()));
         assert_eq!(rt.state.onboarding.step(), OnboardingStep::Model);
+        assert!(!rt.state.info.config.telemetry.enabled);
         for _ in 0..5 {
             tap(&mut rt, Key::Tab);
             if focused(&rt).key.as_deref() == Some("onboarding-skip") {

@@ -3016,6 +3016,7 @@ dependencies = [
  "tokio",
  "toml 1.2.3+spec-1.1.0",
  "toml_edit",
+ "uuid",
  "zbus",
 ]
 
@@ -3028,6 +3029,7 @@ dependencies = [
  "gram-core",
  "pulldown-cmark",
  "regex",
+ "serde",
  "sha2",
  "toml 1.2.3+spec-1.1.0",
  "unicode-segmentation",
@@ -7334,6 +7336,7 @@ version = "1.29.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3c14b15dffa2f4bd712103e857140aa04a4f2ff6e955c77d7eb8e53ee02a3b64"
 dependencies = [
+ "getrandom 0.4.3",
  "js-sys",
  "serde_core",
  "wasm-bindgen",

@@ -4,7 +4,7 @@ Use [Settings](#the-settings-window) to change a preference, or edit the file di
 
 In the tester, `[corrections] engine = "provider"` runs as `local_llm`.
 Local AI (`local_llm`) is the default. Older profiles with `[corrections] engine = "fast"` also load as `local_llm`. The tester ignores `[rewrite]` keys `provider`, `endpoint` and `model`, even for servers on localhost. It uses `local_model` and `idle_minutes`.
-Startup and reload leave the file alone.
+Startup and reload preserve these provider settings.
 Settings edits change only the requested preference. For example, changing Sounds preserves the saved engine, model and endpoint.
 The provider controls and key settings below apply only to development builds with `--no-default-features`.
 Explicit reset still removes settings when requested. The tester leaves the old secrets file and system credentials alone.
@@ -48,6 +48,9 @@ dictionary = ["gram", "hyprland"]
 launch_at_login = true
 sounds = true
 update_check = true   # daily check; a new version installs only when you click Install
+
+[telemetry]          # Settings → Privacy & Apps
+enabled = false      # gram generates install_id only after opt-in
 
 [appearance]         # Settings → Theme
 theme = "cobalt"     # "cobalt" (default), "graphite" or "ember"
@@ -118,6 +121,33 @@ The usual [idle timeout](#correction-and-rewrite-settings) still applies. Turnin
 
 Turn on **Speculative decoding** or set `speculative_decoding = true` to try `ngram-simple` on the [local server](rewrite.md#local-provider).
 Neither switch changes a remote Provider.
+
+## Reliability stats
+
+Sharing is optional. It starts off for both new and existing profiles.
+
+```toml
+[telemetry]
+enabled = false
+```
+
+Turn on **Share anonymous reliability stats** in Welcome or Settings → Privacy & Apps.
+Linux `gram setup` asks separately. Enter, no answer and `--yes` leave sharing off unless you already enabled it.
+On macOS, Setup uses the Welcome switch.
+
+gram sends outcomes for Fix, Review, Rewrite, Quiet hints, Undo and model downloads.
+Each event includes time, latency, edit count, fixed error codes, editor category and model tier.
+The batch includes gram and OS versions, architecture and a random installation ID. Your text, app names and Dictionary stay out of these stats.
+See [all fields and limits](adr/0016-opt-in-reliability-telemetry.md).
+
+The daemon saves `install_id` as a UUID v4 only after opt-in. If you set `enabled = true` without a valid ID, the watcher creates one.
+**Reset anonymous ID** starts a new ID. Switching off in Settings removes it.
+Both actions clear pending events and the preview. Neither can recall a sent request.
+An invalid file suspends sharing until the settings are valid again.
+
+**Preview last event** shows the last recorded JSON event, even if delivery fails. The preview and queue stay in memory.
+The default destination is `https://gram.nanaadane.dev/api/telemetry`.
+Set `GRAM_TELEMETRY_ENDPOINT` in the daemon environment to override the full URL. Use HTTPS or HTTP on numeric loopback for isolated tests.
 
 ## Blocklist upgrades
 
@@ -312,7 +342,7 @@ The sidebar groups settings by section.
 | Models | Local model selection, downloads, disk usage, deletion, idle unload and where to choose the Rewrite tone. Development builds also show the provider and its connection settings. |
 | Theme | [Orb and pop-up theme](#orb-and-pop-up-theme) and a live preview. |
 | Personal Dictionary | The Dictionary words. |
-| Privacy & Apps | What gram never does, and **Pause gram in an app** (the Blocklist). |
+| Privacy & Apps | Privacy rules, **Pause gram in an app** (the Blocklist) and [reliability stats](#reliability-stats). |
 | Labs | [Writing and local model experiments](#labs), including [Spelling in other apps](#spelling-in-other-apps-on-linux) on Linux. |
 | Help & Troubleshooting | Setup status, **Run setup**, the Mac practice field and local model download, the `gram report` command to copy, updates, version, licences and credits. |
 | Advanced | The settings file. Development builds also show the Correction engine. |

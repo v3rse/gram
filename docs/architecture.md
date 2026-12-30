@@ -90,6 +90,13 @@ capture and when the key stream ends. Core handles any keys the adapter caught
 before replying. It shows hints only when the stream waits for more input.
 A pending retry leaves the preview, its deadline and its buttons active.
 
+### Reliability stats
+
+[ADR 0016](adr/0016-opt-in-reliability-telemetry.md) defines consent and the v1 JSON fields.
+Core records one outcome per attempt, including a separate event for Undo. The daemon monitors shared model downloads.
+The config watcher starts a bounded worker only for a valid opt-in. The worker publishes the event preview to Settings and sends batches independently of writing.
+The desktop adapters supply existing field metadata. Core reduces it to an editor category before it can enter an event.
+
 ### Setup and updates
 
 Setup plans changes before consent and verifies the plan again under the lock. See [Linux discovery and recovery](chromium-electron.md#setup-finds-app-launchers) and [Mac setup](macos-acceptance.md#macos-setup-and-reset-checks). Core verifies the signed manifest before parsing it. [Updates](updates.md) covers installation and rollback.
@@ -159,3 +166,4 @@ Read the decision for the part you plan to change. Later records can replace par
 - [0013 · Write across paragraphs in macOS web editors](adr/0013-macos-web-paragraphs.md) (0015 replaces the write method)
 - [0014 · Keep Accessibility calls off the macOS key tap](adr/0014-macos-card-key-capture.md)
 - [0015 · Paste a web Rewrite in one edit on macOS](adr/0015-macos-atomic-web-paste.md)
+- [0016 · Opt-in reliability telemetry](adr/0016-opt-in-reliability-telemetry.md)

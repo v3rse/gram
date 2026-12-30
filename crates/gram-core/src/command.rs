@@ -85,6 +85,8 @@ impl SurfaceTheme {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
+    // Keep ConfigChanged compact on the command queue.
+    pub telemetry: Box<crate::telemetry::Settings>,
     pub theme: SurfaceTheme,
     /// Platform app IDs that gram must skip before reading text. Matching ignores ASCII case.
     pub blocklist: HashSet<String>,
@@ -163,6 +165,7 @@ impl Default for Config {
             blocklist: DEFAULT_BLOCKLIST.into_iter().map(String::from).collect(),
             dictionary: HashSet::new(),
             launch_at_login: true,
+            telemetry: Default::default(),
             sounds: true,
             update_check: true,
             always_on: false,
@@ -272,6 +275,7 @@ pub struct Core<P, C, T> {
     update_checked_at: Option<Instant>,
     update_checked_hook: Option<Box<dyn Fn() + Send>>,
     log: DiagnosticLog,
+    telemetry: crate::telemetry::Recorder,
 }
 
 impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
@@ -295,7 +299,13 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
             update_checked_at: None,
             update_checked_hook: None,
             log: DiagnosticLog::default(),
+            telemetry: Default::default(),
         }
+    }
+
+    pub fn with_telemetry(mut self, recorder: crate::telemetry::Recorder) -> Self {
+        self.telemetry = recorder;
+        self
     }
 
     /// Use built-in spelling for the Setup sample and Instant spelling-only Fix.
@@ -488,7 +498,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
             if let Poll::Ready(result) = updates.poll(&self.clock, cx) {
                 return Poll::Ready(Some(Event::Checked(result)));
             }
-            if let Poll::Ready(event) = always_on.poll(cx, &self.clock, always_on_log) {
+            if let Poll::Ready(event) = always_on.poll(cx, &self.clock, &always_on_log) {
                 return Poll::Ready(Some(Event::AlwaysOn(event)));
             }
             let Some(flow) = &mut active else {
@@ -650,9 +660,13 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                     } else {
                         // The first lookup may already describe a stale field. Neither
                         // request has started a check, so prepare their target afresh.
-                        flow.job =
-                            prepare_field(&self.platform, self.config.clone(), flow.log, None)
-                                .boxed();
+                        flow.job = prepare_field(
+                            &self.platform,
+                            self.config.clone(),
+                            flow.log.clone(),
+                            None,
+                        )
+                        .boxed();
                         route(TriggerRoute::JoinFix);
                     }
                     continue;
@@ -940,7 +954,8 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                     .as_ref()
                     .is_some_and(|flow| flow.trigger == trigger && flow.prompt.is_some()) => {}
                 Event::Command(Command::Trigger(trigger)) => {
-                    let flow_log = FlowLog::new(log, trigger.into(), &now);
+                    let flow_log =
+                        FlowLog::new(log, trigger.into(), &now).tracking(&self.telemetry);
                     flow_log.record(
                         Level::Info,
                         EventCode::Trigger,
@@ -963,7 +978,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                         };
                         active = Some(Flow {
                             trigger,
-                            log: flow_log,
+                            log: flow_log.clone(),
                             job: prepare_field(
                                 &self.platform,
                                 self.config.clone(),
@@ -1057,7 +1072,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                     };
                     let placement = flow.placement.expect("a Rewrite card is placed");
                     // Finish any started write before accepting another command.
-                    match accept_rewrite(&self.platform, draft, flow.log).await {
+                    match accept_rewrite(&self.platform, draft, flow.log.clone()).await {
                         Ok(undo) => {
                             let shown_at = self.clock.now();
                             start_undo(flow, &self.platform, &self.clock, undo, shown_at);
@@ -1066,6 +1081,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                                 placement,
                                 undo_key: None,
                             };
+                            flow.log.attempt.terminal(&state);
                             flow.shown = Some(state.clone());
                             emit(state);
                             self.sounds.play(Sound::Done);
@@ -1074,8 +1090,13 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                             let state = match failure {
                                 RewriteFailure::Stopped => notice_state(Notice::RewriteStopped),
                                 RewriteFailure::Refused(error) => {
-                                    failure_state(&self.platform, flow.log, Trigger::Rewrite, error)
-                                        .await
+                                    failure_state(
+                                        &self.platform,
+                                        flow.log.clone(),
+                                        Trigger::Rewrite,
+                                        error,
+                                    )
+                                    .await
                                 }
                             };
                             finish(
@@ -1100,7 +1121,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                         flow.keys = None;
                         flow.follow = None;
                         flow.arming = None;
-                        let state = match undo.apply(&self.platform, flow.log).await {
+                        let state = match undo.apply(&self.platform, flow.log.clone()).await {
                             Ok(None) => SurfaceState::Idle,
                             Ok(Some(notice)) => SurfaceState::Notice {
                                 notice,
@@ -1114,7 +1135,8 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                                 placement: Some(placement.for_undo_notice()),
                             },
                             Err(error) => {
-                                failure_state(&self.platform, flow.log, flow.trigger, error).await
+                                failure_state(&self.platform, flow.log.clone(), flow.trigger, error)
+                                    .await
                             }
                         };
                         finish(
@@ -1380,7 +1402,8 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                             &self.corrector,
                             &self.clock,
                             self.config.clone(),
-                            always_on_log,
+                            always_on_log.clone(),
+                            self.telemetry.clone(),
                         );
                     }
                 }
@@ -1643,7 +1666,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                             flow.card_capture = None;
                             let state = failure_state(
                                 &self.platform,
-                                flow.log,
+                                flow.log.clone(),
                                 Trigger::Rewrite,
                                 SurfaceError::Rewrite(error),
                             )
@@ -1734,6 +1757,11 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                                 || (flow.trigger == Trigger::Fix
                                     && self.config.instant_spelling_only_fix)
                             {
+                                if practice {
+                                    flow.log.practice();
+                                    flow.click_to_revert = false;
+                                    flow.peek = None;
+                                }
                                 // Neither the Setup sample nor spelling-only Fix can fall back to AI.
                                 let Some(corrector) = self
                                     .spelling_corrector
@@ -1751,10 +1779,6 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                                     .await;
                                     continue;
                                 };
-                                if practice {
-                                    flow.click_to_revert = false;
-                                    flow.peek = None;
-                                }
                                 flow.spelling = Some(corrector);
                             }
                             if flow.trigger == Trigger::Fix {
@@ -1847,7 +1871,8 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                                 placement: Some(placement),
                             });
                             flow.job =
-                                read_passage(&self.platform, field, Some(rect), flow.log).boxed();
+                                read_passage(&self.platform, field, Some(rect), flow.log.clone())
+                                    .boxed();
                         }
                         Ok(JobResult::PassageRead {
                             field,
@@ -1892,7 +1917,8 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                                     follow(&self.platform, &self.clock, field.clone()).boxed(),
                                 );
                                 flow.job =
-                                    prepare_rewrite(&self.platform, field, rect, flow.log).boxed();
+                                    prepare_rewrite(&self.platform, field, rect, flow.log.clone())
+                                        .boxed();
                             } else {
                                 let notice = if self
                                     .rewriter
@@ -1946,7 +1972,8 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                             flow.shown = Some(state.clone());
                             emit(state);
                             self.sounds.play(Sound::Start);
-                            flow.job = read_passage(&self.platform, field, None, flow.log).boxed();
+                            flow.job =
+                                read_passage(&self.platform, field, None, flow.log.clone()).boxed();
                         }
                         Ok(JobResult::RewriteReady { input, rect }) => {
                             if let Some(rewriter) = self.rewriter.as_deref()
@@ -2015,8 +2042,13 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                                 flow.keys = None;
                                 flow.card_capture = None;
                             }
-                            let state =
-                                failure_state(&self.platform, flow.log, flow.trigger, error).await;
+                            let state = failure_state(
+                                &self.platform,
+                                flow.log.clone(),
+                                flow.trigger,
+                                error,
+                            )
+                            .await;
                             finish(
                                 &mut active,
                                 &self.platform,
@@ -2537,6 +2569,9 @@ async fn finish<'a>(
     emit: &mut impl FnMut(SurfaceState),
     sounds: &mut Sounds,
 ) {
+    if let Some(flow) = active.as_ref() {
+        flow.log.attempt.terminal(&state);
+    }
     if let SurfaceState::Notice { placement, .. } | SurfaceState::Error { placement, .. } =
         &mut state
         && let Some(flow) = active
@@ -2981,7 +3016,7 @@ async fn take_part<'a>(
     };
     let checked = match &mut check.run {
         // Once the adapter starts a write, it commits or recovers before the next command.
-        Run::Fix(fix) => match fix.write(platform, flow.log, corrections).await {
+        Run::Fix(fix) => match fix.write(platform, flow.log.clone(), corrections).await {
             Ok(wrote) => {
                 if wrote {
                     let (expected, _) = fix.snapshot();
@@ -3015,7 +3050,8 @@ async fn take_part<'a>(
             // The field changed, or left. Nothing more is written.
             Err(error) => {
                 let Some(fix) = check.written_fix() else {
-                    let state = failure_state(platform, flow.log, flow.trigger, error).await;
+                    let state =
+                        failure_state(platform, flow.log.clone(), flow.trigger, error).await;
                     finish(active, platform, clock, state, emit, sounds).await;
                     return None;
                 };
@@ -3121,6 +3157,7 @@ async fn end_check<'a>(
                     interrupted,
                     undo_key: None,
                 };
+                flow.log.attempt.terminal(&state);
                 flow.shown = Some(state.clone());
                 emit(state);
                 sounds.play(Sound::Done);
@@ -3152,7 +3189,7 @@ async fn end_check<'a>(
     let state = match failed {
         Some(error) if checked == 0 => {
             let error = SurfaceError::Correction(error);
-            failure_state(platform, flow.log, flow.trigger, error).await
+            failure_state(platform, flow.log.clone(), flow.trigger, error).await
         }
         Some(error) => {
             flow.log.failure(SurfaceError::Correction(error));
@@ -3323,7 +3360,7 @@ async fn review_step<'a>(
     };
     // A started write finishes before the loop takes another command.
     let step = if accept {
-        review.accept(platform, flow.log).await
+        review.accept(platform, flow.log.clone()).await
     } else {
         review.skip();
         Ok(())
@@ -3331,7 +3368,7 @@ async fn review_step<'a>(
     if let Err(error) = step {
         flow.review = None;
         flow.keys = None;
-        let state = failure_state(platform, flow.log, Trigger::Review, error).await;
+        let state = failure_state(platform, flow.log.clone(), Trigger::Review, error).await;
         finish(active, platform, clock, state, emit, sounds).await;
         return;
     }
@@ -3401,6 +3438,7 @@ async fn end_review<'a>(
         card,
         undo_key: None,
     };
+    flow.log.attempt.terminal(&state);
     flow.shown = Some(state.clone());
     emit(state);
     sounds.play(Sound::Done);
@@ -3790,7 +3828,7 @@ impl Undo {
         log: FlowLog<'_>,
     ) -> Result<Option<Notice>, SurfaceError> {
         let outcome = log
-            .replace(
+            .undo(
                 platform,
                 GuardedReplace {
                     field: &self.field,
@@ -3848,7 +3886,7 @@ mod tests {
             let diagnostic = DiagnosticLog::default();
             let log = FlowLog::new(&diagnostic, flow, &Instant::now);
             let mut run = FixRun::new(field, snapshot, passage);
-            run.write(&platform, log, parts.next().await.unwrap().unwrap())
+            run.write(&platform, log.clone(), parts.next().await.unwrap().unwrap())
                 .await
                 .unwrap();
             assert_eq!(

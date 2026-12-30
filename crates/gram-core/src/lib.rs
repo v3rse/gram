@@ -27,6 +27,7 @@ mod setup_page;
 mod sound;
 mod spelling_hint;
 mod surface;
+pub mod telemetry;
 #[cfg(feature = "testing")]
 pub mod testing;
 mod text;

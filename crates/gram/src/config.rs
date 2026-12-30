@@ -52,6 +52,7 @@ struct File {
     blocklist_defaults: Option<Vec<String>>,
     dictionary: Option<Vec<String>>,
     general: Option<General>,
+    telemetry: Option<Telemetry>,
     appearance: Option<Appearance>,
     always_on: Option<AlwaysOn>,
     live_spelling: Option<LiveSpelling>,
@@ -75,6 +76,13 @@ struct Corrections {
 #[derive(Deserialize)]
 struct Appearance {
     theme: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Telemetry {
+    enabled: bool,
+    install_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -236,6 +244,16 @@ pub fn parse_snapshot_with(
         config.theme = SurfaceTheme::parse(&theme).ok_or_else(|| {
             ConfigError("appearance.theme must be cobalt, graphite or ember".into())
         })?;
+    }
+    if let Some(stats) = file.telemetry {
+        config.telemetry.enabled = stats.enabled;
+        if stats.enabled {
+            config.telemetry.install_id = stats
+                .install_id
+                .as_deref()
+                .and_then(crate::telemetry::install_id)
+                .map(|id| id.to_string());
+        }
     }
     if let Some(general) = file.general {
         config.launch_at_login = general.launch_at_login.unwrap_or(config.launch_at_login);
@@ -495,6 +513,34 @@ fn save_locked(path: &Path, change: SettingsChange) -> Result<(), ConfigError> {
         }
         SettingsChange::Theme(theme) => {
             set_in(&mut document, "appearance", "theme", theme.id().into())?
+        }
+        SettingsChange::Telemetry(false) => {
+            set_in(&mut document, "telemetry", "enabled", false.into())?;
+            if let Some(table) = document
+                .get_mut("telemetry")
+                .and_then(Item::as_table_like_mut)
+            {
+                table.remove("install_id");
+            }
+            true
+        }
+        SettingsChange::Telemetry(true) | SettingsChange::ResetTelemetryId => {
+            let reset = matches!(change, SettingsChange::ResetTelemetryId);
+            if reset && !current.telemetry.enabled {
+                return Ok(());
+            }
+            if !reset {
+                set_in(&mut document, "telemetry", "enabled", true.into())?;
+            }
+            if reset || current.telemetry.install_id.is_none() {
+                set_in(
+                    &mut document,
+                    "telemetry",
+                    "install_id",
+                    uuid::Uuid::new_v4().to_string().into(),
+                )?;
+            }
+            true
         }
         SettingsChange::Sounds(on) => set_in(&mut document, "general", "sounds", on.into())?,
         SettingsChange::UpdateCheck(on) => {
@@ -880,15 +926,31 @@ impl ConfigWatcher {
     }
 
     pub fn poll_snapshot(&mut self) -> Option<WatchUpdate> {
-        let content = read(&self.path);
+        let mut content = read(&self.path);
         if self.seen.as_ref() == Some(&content) {
             return None;
         }
-        let parsed = match &content {
+        let parse_current = |content: &Result<Option<String>, ConfigError>| match content {
             Ok(Some(text)) => parse_snapshot_with(text, &self.hotkey_policy),
             Ok(None) => Ok(ValidatedConfig::default()),
             Err(error) => Err(error.clone()),
         };
+        let mut parsed = parse_current(&content);
+        // A hand-written opt-in needs a persistent ID too. Recheck under
+        // the same lock as Settings so a concurrent opt-out always wins.
+        if parsed
+            .as_ref()
+            .is_ok_and(|s| s.core.telemetry.enabled && s.core.telemetry.install_id.is_none())
+        {
+            parsed = (|| {
+                let _lock = lock_folder(&self.path)?;
+                if read(&self.path) == content {
+                    save_locked(&self.path, SettingsChange::ResetTelemetryId)?;
+                }
+                content = read(&self.path);
+                parse_current(&content)
+            })();
+        }
         let first = self.seen.replace(content).is_none();
         let was_invalid = std::mem::replace(&mut self.invalid, parsed.is_err());
         match parsed {

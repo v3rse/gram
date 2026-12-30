@@ -3,6 +3,7 @@ pub mod config;
 pub mod host;
 pub mod keys;
 pub mod sounds;
+pub mod telemetry;
 
 use std::time::Instant;
 

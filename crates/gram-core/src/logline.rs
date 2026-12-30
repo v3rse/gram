@@ -213,7 +213,7 @@ macro_rules! labels {
         impl $name {
             pub const ALL: &'static [Self] = &[$(Self::$variant),+];
 
-            fn as_str(self) -> &'static str {
+            pub(crate) fn as_str(self) -> &'static str {
                 match self { $(Self::$variant => $label),+ }
             }
         }
@@ -321,7 +321,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Platform(error) => match error {
                 PlatformError::Changed => "text_changed",
