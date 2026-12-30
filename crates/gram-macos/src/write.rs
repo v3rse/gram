@@ -683,7 +683,7 @@ fn web_edit_trim(before: &str, after: &str) -> (usize, usize) {
 /// Compare the two glyphs across the edit's leading edge. Absolute positions
 /// can change when the editor scrolls. A wrap is also a possible boundary.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum WebBoundary {
+pub(crate) enum WebBoundary {
     Unknown,
     Inline,
     NextLine,
@@ -706,7 +706,7 @@ fn right_glyph(text: &str, start: usize) -> Option<(usize, char)> {
         .map(|(byte, ch)| (start + byte, ch))
 }
 
-fn web_boundary<B: AxBackend>(
+pub(crate) fn web_boundary<B: AxBackend>(
     adapter: &MacAdapter<B>,
     target: &Target<B::Element>,
     mapping: &offsets::WebOffsets,
@@ -5206,6 +5206,26 @@ mod tests {
             assert_eq!(backend.state().key_events, 0);
             assert_eq!(backend.text(), snapshot.text);
         }
+    }
+
+    #[test]
+    fn rewrite_measures_only_internal_single_breaks_in_mapped_selection_coordinates() {
+        let prefix = "😀\n\n";
+        let passage = "A\nB\r\nC\n  \nD\n";
+        let text = format!("{prefix}{passage}after");
+        let backend = FakeBackend::web_editor(&text);
+        backend.state().collapse_blank_line = true;
+        // The preceding blank line occupies one position, the emoji two.
+        backend.state().dom_break = Some(5);
+        let adapter = MacAdapter::new(backend.clone());
+        let (field, snapshot) = focus_and_read(&adapter);
+        let range = prefix.len()..prefix.len() + passage.len();
+        let gaps = || adapter.rewrite_blank_lines(&field, &snapshot.text, range.clone());
+        assert_eq!(gaps(), Ok(vec![1]));
+        backend.state().missing_bounds = true;
+        assert_eq!(gaps(), Ok(vec![]));
+        backend.state().secure_input = true;
+        assert_eq!(gaps(), Err(PlatformError::AccessDenied));
     }
 
     #[test]

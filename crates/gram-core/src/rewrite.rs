@@ -206,6 +206,8 @@ pub(crate) struct RewriteInput {
     pub field: FieldId,
     pub snapshot: TextSnapshot,
     pub range: Range<usize>,
+    /// Plain text for the Provider and Undo. Keep the snapshot in editor coordinates.
+    pub passage: String,
     pub capped: bool,
     pub catches_keys: bool,
 }
@@ -225,21 +227,55 @@ impl RewriteInput {
             .text
             .get(range.clone())
             .ok_or(SurfaceError::Platform(PlatformError::InvalidRange))?;
-        let capped = snapshot.truncated || passage.len() > INPUT_LIMIT;
-        range.end = range.start + passage.floor_char_boundary(INPUT_LIMIT.min(passage.len()));
+        let source = &passage[..passage.floor_char_boundary(INPUT_LIMIT.min(passage.len()))];
+        let gaps = if source.contains('\n') {
+            platform
+                .rewrite_blank_lines(
+                    &field,
+                    &snapshot.text,
+                    range.start..range.start + source.len(),
+                )
+                .await
+                .map_err(SurfaceError::Platform)?
+        } else {
+            Vec::new()
+        };
+        let (plain, consumed) = plain_passage(source, &gaps);
+        let capped = snapshot.truncated || consumed < passage.len();
+        range.end = range.start + consumed;
         let catches_keys = platform.can_catch_keys(&field).await.unwrap_or(false);
         Ok(Self {
             field,
             snapshot,
             range,
+            passage: plain,
             capped,
             catches_keys,
         })
     }
+}
 
-    pub fn passage(&self) -> &str {
-        &self.snapshot.text[self.range.clone()]
+// Count extra breaks against the Provider limit without shifting the edit's end
+// into the next character or leaving half a paragraph boundary at the cut.
+fn plain_passage(source: &str, gaps: &[usize]) -> (String, usize) {
+    let mut plain = String::with_capacity(source.len());
+    let mut start = 0;
+    let mut end = source.len();
+    for (added, &at) in gaps.iter().enumerate() {
+        if at >= end {
+            break;
+        }
+        end = source.floor_char_boundary(end.min(INPUT_LIMIT - added - 1));
+        if end <= at + 1 || source[at + 1..end].trim().is_empty() {
+            end = at;
+            break;
+        }
+        plain.push_str(&source[start..=at]);
+        plain.push('\n');
+        start = at + 1;
     }
+    plain.push_str(&source[start..end]);
+    (plain, end)
 }
 
 pub(crate) struct RewriteDraft<'a> {
@@ -313,7 +349,7 @@ impl<'a> RewriteDraft<'a> {
             return Err(RewriteError::BadOutput);
         }
         self.output = crate::llm_correction::rewrite_quotes(
-            self.input.passage(),
+            &self.input.passage,
             std::mem::take(&mut self.output),
         );
         if self.output.len() > OUTPUT_LIMIT {
@@ -613,6 +649,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rewrite_accounts_for_blank_lines_in_the_byte_limit_and_original_range() {
+        let source = format!("a\nb\nc{}😀", "d".repeat(INPUT_LIMIT - 9));
+        let (plain, end) = plain_passage(&source, &[1, 3]);
+        assert_eq!(end, INPUT_LIMIT - 4);
+        assert_eq!(&source[end..], "😀");
+        assert_eq!(plain, source[..end].replace('\n', "\n\n"));
+
+        // The break and next character must fit together.
+        let prefix = "a".repeat(INPUT_LIMIT - 5);
+        let source = format!("{prefix}\n😀");
+        assert_eq!(
+            plain_passage(&source, &[prefix.len()]),
+            (prefix, INPUT_LIMIT - 5)
+        );
+    }
+
+    #[test]
     fn a_short_or_narrow_card_slot_never_panics_and_keeps_one_row() {
         let tiny = ScreenRect {
             x: 0.0,
@@ -630,6 +683,7 @@ mod tests {
                 truncated: false,
             },
             range: 0..5,
+            passage: "hello".into(),
             capped: false,
             catches_keys: true,
         };
