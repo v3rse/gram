@@ -491,14 +491,18 @@ pass 'The running daemon starts and stops Always-on checks after changes in Sett
 # Every section opens from the sidebar, and the arrow keys move between them.
 fresh_window
 for section in General Writing Models Theme 'Personal Dictionary' 'Privacy & Apps' Labs \
-    'Help & Troubleshooting' Advanced; do
+    'Help & Troubleshooting'; do
     click_node 'page tab' "$section"
     wait_until "$section to open" page_selected "$section"
     if [[ $section == Models ]]; then
         wait_until 'Local model in Models' a11y_node '' 'Download model'
         wait_until 'Idle unload in Models' a11y_node '' 'Idle unload'
-    elif [[ $section == Advanced ]] && { a11y_node '' 'Download model' || a11y_node '' 'Idle unload'; }; then
-        fail 'Advanced repeats controls from Models.'
+    elif [[ $section == General ]]; then
+        wait_until 'Config file in General' a11y_node heading 'Config file'
+        if a11y_node 'page tab' Advanced; then fail 'Advanced is still in the sidebar.'; fi
+        if a11y_node '' 'Download model' || a11y_node '' 'Idle unload'; then
+            fail 'General repeats controls from Models.'
+        fi
     fi
     shot_window "section-$(printf '%s' "$section" | tr -cs 'A-Za-z' -)"
 done
@@ -577,6 +581,15 @@ wait_until 'focus on the shortcut result' a11y_node '' 'Shortcuts, General' 0 fo
 wtype -k Return
 wait_until 'opening the search result in General' general_selected
 wait_until 'the Shortcuts heading' a11y_node heading Shortcuts
+click_node 'page tab' Writing
+wtype -M shift -k Tab -m shift
+wait_until 'focus on Search settings for Config file' a11y_node '' 'Search settings' 0 focused
+wtype 'config file'
+wait_until 'the config file result' a11y_node '' 'Config file, General'
+wtype -k Return
+wait_until 'opening Config file in General' general_selected
+wtype -k Tab
+wait_until 'focus on Open folder' a11y_node '' 'Open folder' 0 focused
 click_node 'page tab' Writing
 wtype -M shift -k Tab -m shift
 wait_until 'focus on Search settings for Models' a11y_node '' 'Search settings' 0 focused

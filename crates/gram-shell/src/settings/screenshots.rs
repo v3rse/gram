@@ -21,6 +21,7 @@ fn theme_screenshots() {
         ("dark-high", true, true),
     ] {
         for (page, name, orb) in [
+            (Page::General, "general", "sidebar-orb"),
             (Page::Theme, "settings", "sidebar-orb"),
             (Page::Help, "welcome", "welcome-orb"),
         ] {

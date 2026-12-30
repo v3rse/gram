@@ -666,6 +666,11 @@ fn save_locked(path: &Path, change: SettingsChange) -> Result<(), ConfigError> {
                 "Deleting the model does not change config.toml".into(),
             ));
         }
+        SettingsChange::OpenConfigFolder => {
+            return Err(ConfigError(
+                "Opening the folder does not change config.toml".into(),
+            ));
+        }
         SettingsChange::InstallUpdate(_) => {
             return Err(ConfigError(
                 "Installing an update does not change config.toml".into(),

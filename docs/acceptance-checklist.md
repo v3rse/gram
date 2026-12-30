@@ -495,7 +495,7 @@ If the command prints `local-only`, run this check in the tester. [Configuration
 
 1. Note whether `~/.config/gram/secrets` exists. If it exists, record its checksum with `sha256sum`.
 2. Open **Settings → Models**. Check for Fast, Balanced and Accurate under **Local model**. Check for **Idle unload**.
-3. Make sure that **Models** has no external provider or API key controls. **Advanced** must show only the settings file.
+3. Make sure that **Models** has no external provider or API key controls. **General** must show **Config file** and **Open folder**. The Correction engine picker must be absent.
 4. In **General**, change **Sounds**. Make sure that the change saves without a keyring prompt. Restore your original choice.
 5. Make sure that an existing `secrets` file has the same checksum. If it was absent, it must still be absent.
 

@@ -9,8 +9,6 @@ use {
     gram_core::CorrectionEngine,
 };
 
-const LOCAL_ONLY: bool = cfg!(feature = "local-only");
-
 use super::{
     DESCRIPTION, ITEM_TITLE, Model, Palette, SettingsChange, UI, button, hotkeys, pages, rewrite,
     setting_row, setup, toggle_row,
@@ -27,11 +25,10 @@ pub(crate) enum Page {
     Privacy,
     Labs,
     Help,
-    Advanced,
 }
 
 impl Page {
-    pub(crate) const ALL: [Page; 9] = [
+    pub(crate) const ALL: [Page; 8] = [
         Page::General,
         Page::Writing,
         Page::Models,
@@ -40,7 +37,6 @@ impl Page {
         Page::Privacy,
         Page::Labs,
         Page::Help,
-        Page::Advanced,
     ];
 
     pub(crate) fn section(self) -> &'static Section {
@@ -124,6 +120,21 @@ const SECTIONS: [Section; Page::ALL.len()] = [
                 "Change or restore the Fix, Review and Rewrite shortcuts.",
                 "hotkey keyboard keybind key binding",
                 shortcuts,
+            ),
+            #[cfg(not(feature = "local-only"))]
+            entry(
+                "correction-engine",
+                "Correction engine",
+                "Choose how gram checks grammar and spelling.",
+                "local ai offline",
+                correction_engine,
+            ),
+            entry(
+                "settings-file",
+                "Config file",
+                "Find the file that stores your settings.",
+                "configuration toml path open folder",
+                settings_file,
             ),
         ],
     },
@@ -359,32 +370,6 @@ const SECTIONS: [Section; Page::ALL.len()] = [
                 "Read the notices for software and data gram uses.",
                 "license open source attribution",
                 licences,
-            ),
-        ],
-    },
-    Section {
-        id: "advanced",
-        title: "Advanced",
-        description: if LOCAL_ONLY {
-            "Where gram stores your settings."
-        } else {
-            "Correction engine and settings file."
-        },
-        entries: &[
-            #[cfg(not(feature = "local-only"))]
-            entry(
-                "correction-engine",
-                "Correction engine",
-                "Choose how gram checks grammar and spelling.",
-                "local ai offline",
-                correction_engine,
-            ),
-            entry(
-                "settings-file",
-                "Settings file",
-                "Find the file that stores your settings.",
-                "config configuration toml path",
-                settings_file,
             ),
         ],
     },
@@ -863,6 +848,7 @@ fn correction_engine(title: &'static str, model: &Model, p: Palette) -> Option<E
     };
     let mut section = col()
         .key("correction-engine")
+        .pt(16.0)
         .gap(8.0)
         .child(subhead(p, "correction-engine-heading", title))
         .child(
@@ -936,24 +922,37 @@ fn rewrite_error(_: &'static str, model: &Model, p: Palette) -> Option<El> {
 }
 
 fn settings_file(title: &'static str, model: &Model, p: Palette) -> Option<El> {
+    let path = &model.info.config_path;
+    let details = col()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .gap(4.0)
+        .child(subhead(p, "settings-file-heading", title))
+        .child(note(
+            p,
+            "settings-file-description",
+            "gram applies edits to this file as you save.".into(),
+        ))
+        .child(
+            text(path.clone())
+                .key("settings-file-path")
+                .font(UI)
+                .color(p.text)
+                .wrap_anywhere(),
+        );
     Some(
-        col()
+        row()
             .key("config-path")
-            .py(12.0)
-            .gap(4.0)
-            .child(subhead(p, "settings-file-heading", title))
-            .child(note(
-                p,
-                "settings-file-description",
-                "gram applies edits to this file as you save.".into(),
-            ))
-            .child(
-                text(model.info.config_path.clone())
-                    .key("settings-file-path")
-                    .font(UI)
-                    .color(p.text)
-                    .wrap_anywhere(),
-            ),
+            .py(16.0)
+            .gap(24.0)
+            .items_center()
+            .child(details)
+            .children(std::path::Path::new(path).is_absolute().then(|| {
+                button(p, "open-config-folder".into(), "Open folder", |model, _| {
+                    model.change(SettingsChange::OpenConfigFolder);
+                })
+            })),
     )
 }
 
@@ -976,7 +975,6 @@ mod tests {
                 "privacy",
                 "labs",
                 "help",
-                "advanced",
             ]
         );
         assert_eq!(
@@ -990,7 +988,6 @@ mod tests {
                 "Privacy & Apps",
                 "Labs",
                 "Help & Troubleshooting",
-                "Advanced",
             ]
         );
     }

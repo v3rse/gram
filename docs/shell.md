@@ -44,7 +44,11 @@ Use host labels. Linux shows Super, Ctrl, Alt, Enter, keyring and app class. mac
 
 ## Settings and first launch
 
-`settings/sections.rs` supplies the sidebar, panel and search with the same visibility rules and stable entry keys. Search keeps the query in the window model. Neither queries nor setting values go to the daemon through search. `SettingsInfo::corrections_notice` and `rewrite_notice` supply the provider warnings.
+`settings/sections.rs` supplies the sidebar, panel and search with the same visibility rules and stable entry keys. Sidebar clicks, arrow keys and search results switch the selection and panel in one frame. The sidebar highlight and hover state change without animation.
+
+Search keeps the query in the window model. Neither queries nor setting values go to the daemon through search. `SettingsInfo::corrections_notice` and `rewrite_notice` supply the provider warnings.
+
+In General, **Open folder** asks the daemon to open the parent folder of its config path. The daemon starts `xdg-open` on Linux or `open` on macOS. This action never writes the file.
 
 `settings/hotkeys.rs` owns the recorder and Apply to Hyprland. The shell sets `APP_ID` to `gram` for the Wayland launcher and hicolor theme. `rune::set_app_icon` registers the embedded [icon](../assets/icon/README.md). On macOS, `settings_window.rs` raises the existing window and keeps gram in the Dock and Cmd+Tab [until Settings closes](adr/0006-macos-platform-adapter.md#settings-and-app-activation).
 
