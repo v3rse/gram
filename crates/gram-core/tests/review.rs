@@ -582,6 +582,48 @@ fn fix_and_review_preserve_the_apostrophe_across_a_missing_space() {
 }
 
 #[test]
+fn review_can_skip_the_capital_after_a_blank_block_in_a_selection() {
+    check_selected_paragraphs(
+        "The rain stopped.\n\u{feff}\ni’ve packed teh bags.",
+        "The rain stopped.\n\nI've packed the bags.",
+    );
+    check_selected_paragraphs(
+        "The train arrived.\n\u{200b}\n\n\u{feff}\ni’ve found teh platform.",
+        "The train arrived.\n\nI've found the platform.",
+    );
+}
+
+fn check_selected_paragraphs(selected: &str, answer: &str) {
+    let prefix = "🙂 Keep this. ";
+    let original = format!("{prefix}{selected} Keep this too.");
+    let mut passage = Passage::new(selected.into(), Default::default());
+    let first = passage.next_request().unwrap();
+    assert!(passage.answer(&first, &first.input).unwrap().is_empty());
+    let second = passage.next_request().unwrap();
+    let edits = passage.answer(&second, answer).unwrap();
+    for trigger in [Trigger::Fix, Trigger::Review] {
+        let mut editor = field(&original);
+        editor.selection = Some(prefix.len()..prefix.len() + selected.len());
+        session(editor, edits.clone(), |ctl| {
+            ctl.trigger(trigger);
+            let mut expected = original.replace("teh", "the");
+            if trigger == Trigger::Review {
+                assert_eq!(ctl.card().from, "i’ve");
+                assert_eq!(ctl.card().to, "I’ve");
+                ctl.press(CaughtKey::ShiftEnter);
+                assert_eq!(ctl.card().from, "teh");
+                ctl.press(CaughtKey::Enter);
+            } else {
+                expected = expected.replace("i’ve", "I’ve");
+            }
+            assert_eq!(ctl.text(), expected);
+            ctl.press(CaughtKey::Undo);
+            assert_eq!(ctl.text(), original);
+        });
+    }
+}
+
+#[test]
 fn a_shifted_word_split_is_one_choice_in_review_and_fix() {
     let original = "At the café 🥐 we chek howoftn shes bakng.";
     let answer = "At the café 🥐 we check how often she’s baking.";

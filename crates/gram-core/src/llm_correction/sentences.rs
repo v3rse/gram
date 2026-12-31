@@ -11,7 +11,17 @@ use regex::Regex;
 
 use crate::{english::is_abbreviation, platform::LINE_BREAKS};
 
-static GAP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").unwrap());
+// Some web editors put a zero-width character on a line of its own in an
+// empty paragraph. Keep it in the gap so that the next word starts the
+// sentence. Each following line must be blank or contain just one marker.
+// Requiring the newline before each marker keeps inline marks in the text.
+static GAP: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\s*\n(?:[\u{200b}\u{feff}]\r?\n|\s*\n)+\s*|\s+").unwrap());
+
+pub(super) fn is_paragraph_gap(gap: &str) -> bool {
+    // A skipped sentence can leave more than whitespace between requests.
+    gap.contains(LINE_BREAKS) && GAP.find(gap).is_some_and(|m| m.len() == gap.len())
+}
 
 /// A line this long without an end mark was probably wrapped by the editor.
 const WRAPPED_LINE_CHARS: usize = 50;

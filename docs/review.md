@@ -6,6 +6,8 @@ During a check, a captured Esc stops the next change. You can still undo earlier
 
 AI Fix and Review keep common contractions such as `they're working` and `I’ve been` when the model only spells them out.
 They can still correct `their working` to `they're working` or capitalize `i’ve` without changing the apostrophe.
+Local AI keeps the [invisible marker](rewrite.md#the-local-llm-checks-one-sentence-at-a-time) that some web editors use for a blank paragraph.
+In Review, you can skip the capital in the next paragraph and still accept a later spelling correction.
 
 ## Review
 
