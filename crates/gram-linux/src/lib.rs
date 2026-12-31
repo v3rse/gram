@@ -389,8 +389,17 @@ impl LinuxPlatform {
                 target: &target,
                 field,
             };
-            if flow == Some(Flow::Rewrite) && !target.field.blocks.is_empty() {
-                return rewrite_blocks::replace(&committed, request).await;
+            if flow == Some(Flow::Rewrite) {
+                let multiline = request.expected.text.contains('\n')
+                    || request
+                        .edits
+                        .iter()
+                        .any(|edit| edit.replacement.contains('\n'));
+                if !target.field.blocks.is_empty()
+                    || (multiline && committed.field.is_compose_div().await?)
+                {
+                    return rewrite_blocks::replace(&committed, request).await;
+                }
             }
             return chromium::replace(&committed, request).await;
         }
@@ -827,6 +836,10 @@ impl CommitField for Committed<'_> {
 
     async fn read_range(&self, range: Range<usize>) -> PlatformResult<String> {
         self.field.read(range).await
+    }
+
+    fn crosses_block_join(&self, range: &Range<usize>) -> PlatformResult<bool> {
+        self.field.crosses_block_join(range)
     }
 
     async fn verify_move(
