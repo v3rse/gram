@@ -33,6 +33,7 @@ On macOS, use the menu bar. Preview the report or turn off the diagnostic summar
 | --- | --- |
 | Set up a Linux editor | [Text access and write limits](linux-writes.md) · [Chromium and Electron launchers](chromium-electron.md#setup-finds-app-launchers) · [fcitx5 add-on](addon-dbus.md) |
 | Use gram on a Mac | [Accessibility settings](#first-fix-on-macos) · [Web editors](chromium-electron.md#macos) · [Guarded writes and clipboard limits](macos-writes.md) |
+| Verify a desktop build | [Feature map and evidence](verification.md) · [Operator guide](agents/gram-verify/SKILL.md) |
 | Change a subsystem | [Subsystem reading map](development.md#7-subsystem-reading-map) · [Decision index](architecture.md#architectural-decisions-adrs) |
 
 Track platform work in the [Linux](https://github.com/v3rse/gram/milestone/1), [macOS](https://github.com/v3rse/gram/milestone/3) and [broader desktop support](https://github.com/v3rse/gram/milestone/2) milestones.

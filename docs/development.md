@@ -335,6 +335,15 @@ Before pushing a tag, [prepare the draft and follow the release procedure](updat
 
 ## 5. Live & Headless Desktop Checks
 
+Use the [verification guide](agents/gram-verify/SKILL.md) to run `scripts/gram-qa verify` for one build and model.
+Use `scripts/gram-qa report` to review all attempts and any signed-in app evidence against the [feature map](verification.md).
+Missing drivers block verification. Keep every run outside the checkout.
+The Linux CI checks run `python3 -B scripts/qa/verify/test_verify.py` with stub drivers and no desktop.
+The runner and these tests need Git and Python 3.11 or later.
+When present, CI runs the Linux driver tests with `python3 -B scripts/qa/verify/linux/test_run.py`.
+Mac CI runs `python3 -B -m unittest discover -s scripts/qa/verify/macos -p 'test_*.py'` and checks the Objective-C fixture syntax.
+CI never opts in to Mac desktop input.
+
 Scripted desktop checks live in `scripts/check-*.sh` and run inside [`scripts/lib/private-session.sh`](../scripts/lib/private-session.sh) (headless `labwc` + nested Hyprland + private D-Bus/AT-SPI/fcitx5) so they never open windows in your active session. Desktop checks that need corrections copy the Fast model and Linux runtime from a trusted fixture into the private data directory. Use a disposable profile to download Fast in Settings → Models, then set `GRAM_ACCEPTANCE_REWRITE_DIR` to its absolute `gram/rewrite` directory. It must contain `models/6ab461498e20/Qwen3.5-0.8B-Q4_K_M.gguf` and `runtime/llama-b12867-vulkan/` with its manifest. The checks never download a model or edit the source. Keep these paths in `ps_stage_local_model` in sync with the pinned catalog.
 
 The writes, flow guards, placement, Always-on, add-on, Chromium (except the position suite), privacy, Review and reset/reinstall checks need that fixture. Settings, Setup practice and Rewrite use fresh profiles without a model to check consent. On Linux, run the checks with
