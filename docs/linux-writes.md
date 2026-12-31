@@ -202,7 +202,18 @@ gram needs to restore the original caret. Before moving a selection, gram
 checks the child lengths in the affected blocks. It stops if the move touches
 or crosses a boundary between adjacent text leaves. It also stops if a
 move enters or leaves a block with such a boundary or the lengths do not
-match the block. The check uses character offsets and reads no child text.
+match the block. Chromium gives a line break (`<br>`) the same static role
+as inline text. For a one-character static leaf, gram reads that character.
+Only a line feed separates the text runs. A space or a single letter still
+counts as inline text. The check uses character offsets throughout.
+
+gram can move the selection past those line feeds. It refuses a batch
+before the first edit if a single commit would replace one of these breaks.
+Chromium can turn the breaks into new blocks and invalidate Undo. In an
+editable `div`, Rewrite and Undo use the same line checks as for separate
+blocks. This also rules out adding a line break to a single line.
+A native `textarea` still accepts changes to the line breaks.
+
 An embedded object separates two pieces of text. Even if Chromium gives a
 bold container the same static role, the container has children and occupies
 one object placeholder in its parent.

@@ -166,6 +166,14 @@ Press `Ctrl+Z` within four seconds to restore the draft. Leave the message unsen
 
 ## Caret checks before a write
 
+In a compose body, gram can move the selection across line breaks that
+Chromium reports as single line feeds. This includes a blank line made
+with two `<br>` elements. The same check applies to Fix, Review, Rewrite
+and Undo. In an editable `div`, Rewrite keeps the existing line breaks.
+If the preview changes the blank lines or line count, gram refuses
+it before writing. The [limits on edits across separate blocks](#limits)
+still apply.
+
 Before moving the selection, gram [checks its direction and caret](linux-writes.md#caret-and-selection-checks). A move across [adjacent text nodes](linux-writes.md#chromium-paragraphs) can expose markup or hide a link. This can rule out a safe edit across styled spans. A change within one span can still work. An empty selection keeps focus near a link. gram never asks the editor to take focus back.
 
 AT-SPI selection and Wayland input are separate. A change can arrive after
@@ -179,7 +187,8 @@ editor and text after a caret move.
 Run `scripts/check-chromium.sh target/debug/gram target/addon position` in
 the private fixture suite. Build the `write_check` example first. This checks
 a stale caret, a fresh correction, and Undo in a textarea and a
-plain contenteditable field with Unicode text. The full Chromium suite covers
+plain contenteditable field with Unicode text. It also checks Rewrite and
+Undo in a compose body and a multiline textarea. The full Chromium suite covers
 Unicode selections and one-step Ctrl+Z.
 The adapter tests cover delayed commits.
 

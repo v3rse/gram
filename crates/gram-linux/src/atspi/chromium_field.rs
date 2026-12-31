@@ -131,6 +131,19 @@ pub(crate) struct ChromiumField<'a> {
 }
 
 impl ChromiumField<'_> {
+    /// An editable div can expose its line breaks in one text node. Keep
+    /// native textareas on their normal single-commit route.
+    pub(crate) async fn is_compose_div(&self) -> PlatformResult<bool> {
+        let attributes = self
+            .atspi
+            .accessible(&self.field.focus_owner)
+            .await?
+            .get_attributes()
+            .await
+            .map_err(unavailable)?;
+        Ok(attributes.get("tag").is_some_and(|tag| tag == "div"))
+    }
+
     pub(crate) async fn verify_structure(&self) -> PlatformResult<()> {
         if !self.blocks.is_empty()
             && self
@@ -356,13 +369,13 @@ impl ChromiumField<'_> {
                 1.. => return Ok(None),
                 _ => return Err(PlatformError::Changed),
             }
-            let count = self
-                .atspi
-                .text_for(child)
-                .await?
-                .character_count()
-                .await
-                .map_err(unavailable)?;
+            let text = self.atspi.text_for(child).await?;
+            let count = text.character_count().await.map_err(unavailable)?;
+            // Chromium gives <br> the same Static role as adjacent inline
+            // text and omits its tag. Only a literal LF separates the runs.
+            if count == 1 && read_range(&text, 0..1).await? == "\n" {
+                return Ok(None);
+            }
             usize::try_from(count)
                 .map(Some)
                 .map_err(|_| PlatformError::Changed)

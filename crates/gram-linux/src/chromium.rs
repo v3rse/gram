@@ -124,7 +124,8 @@ impl FieldPosition {
 /// Chromium flattens adjacent static leaves into one string. Moving across
 /// their boundary can reveal markup or turn a link into an object, invalidating
 /// both the requested selection and the offsets needed to restore it.
-/// Each child contributes its character count, or one object placeholder.
+/// A text leaf contributes its character count. A separator (an object
+/// placeholder or a line break) contributes one character.
 pub(crate) fn check_inline_move(
     block: Range<usize>,
     children: &[Option<usize>],
@@ -136,6 +137,11 @@ pub(crate) fn check_inline_move(
     let mut offset = block.start;
     let mut previous_text = false;
     for child in children {
+        // Moving past a separator is safe. Selecting it for replacement
+        // can turn the line breaks into new blocks and invalidate Undo.
+        if child.is_none() && picked.contains(&offset) {
+            return Err(PlatformError::Unsupported);
+        }
         if previous_text
             && child.is_some()
             && (start < block.start || end > block.end || (start..=end).contains(&offset))
@@ -326,6 +332,21 @@ async fn replace_batch(
 
     if preflight_moves && request.edits.len() > 1 {
         verify_rewrite_moves(field, &request, current.clone()).await?;
+    }
+
+    // A raw multiline commit can rebuild the editor's blocks. Check every
+    // removed break before starting the batch, even when the selection
+    // already matches or the add-on would delete from a collapsed caret.
+    for correction in request.edits {
+        let old = &window[correction.range.clone()];
+        if old.contains('\n') {
+            let edit = minimal_edit(old, &correction.replacement);
+            if edit.removed.contains('\n') {
+                let from = guard.start + char_offset(&window, correction.range.start + edit.start);
+                let to = from + edit.removed.chars().count();
+                field.verify_move(&current, &(from..to)).await?;
+            }
+        }
     }
 
     let token = field.begin_write().await?;
@@ -1687,6 +1708,29 @@ mod tests {
 
         assert_eq!(result, Err(PlatformError::Changed));
         assert!(fake.calls().is_empty());
+    }
+
+    #[test]
+    fn line_breaks_separate_text_but_do_not_hide_an_inline_boundary() {
+        // A compose body above a signature. Each line break takes one offset.
+        let body = 5..17;
+        let lines = [Some(6), None, None, Some(4)];
+        for before in [17..17, body.clone()] {
+            assert_eq!(
+                check_inline_move(body.clone(), &lines, &before, &(5..8)),
+                Ok(())
+            );
+            assert_eq!(
+                check_inline_move(body.clone(), &lines, &before, &(7..16)),
+                Err(PlatformError::Unsupported)
+            );
+            // A one-letter span next to the first line is still inline text.
+            let styled = [Some(5), Some(1), None, None, Some(4)];
+            assert_eq!(
+                check_inline_move(body.clone(), &styled, &before, &(5..8)),
+                Err(PlatformError::Changed)
+            );
+        }
     }
 
     #[test]

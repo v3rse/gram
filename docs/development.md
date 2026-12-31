@@ -363,6 +363,16 @@ Raw replies, field text, window titles, and D-Bus bodies stay in the private ses
 
 See the header of [`scripts/check-chromium.sh`](../scripts/check-chromium.sh) for the private Chromium check cases.
 
+The compose cases start in a fresh editor without a warm-up keystroke.
+They check Fix and Undo with the caret at the end and with the body selected
+above a signature. The page reports the visible line breaks and caret position.
+The `position` suite uses a fixed Rewrite result in the same editor.
+It checks that adding or removing a line break leaves the body untouched,
+then applies a matching Rewrite and its inverse through the Linux adapter.
+A styled second line that would make the next selection unsafe must stop
+the Rewrite before the first commit. A plain textarea accepts a change
+to the line breaks and undoes it.
+
 For a first Fix with Quiet hints off, run `scripts/check-chromium.sh target/debug/gram target/addon cold`.
 Set `GRAM_CHECK_ELECTRON` to an Electron executable for a separate run in Electron.
 The private session uses a disposable GSettings keyfile so gram can read the launcher's saved choice.

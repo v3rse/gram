@@ -33,6 +33,7 @@
 #   * a user selection after an emoji limits Fix to the selected word in either direction
 #   * Fix refuses a user selection when Chromium cannot report its offsets
 #   * a selection across an empty paragraph limits Fix to the selected text in both directions
+#   * Fix and Undo keep a blank line in a compose body, with or without a signature
 #   * gram's undo restores all of three paragraphs with the caret in the first, and every
 #     Correction in a field of 300 paragraphs, in the same page used for manual acceptance
 #   * Fix and undo work with a caret or a selection within a paragraph beside a list
@@ -51,7 +52,7 @@
 #            the break kept, and one Ctrl+Z restores both. scripts/qa/prepare-lexical.sh
 #            stages a pinned Lexical from npm first (or set GRAM_LEXICAL_DIR to a staged
 #            copy); without npm or the network the suite skips with exit 77.
-#   position  Stale caret, fresh correction and undo in a textarea and contenteditable.
+#   position  Stale caret, fresh correction and undo, plus compose Rewrite and Undo.
 #   typing   Typing feel with Always-on (checklist 2.4): see scripts/qa/typing-feel.py.
 set -euo pipefail
 source "$(dirname "$(realpath -- "${BASH_SOURCE[0]}")")/lib/private-session.sh"
@@ -178,6 +179,9 @@ cat >"$scratch/page.html" <<'HTML'
 <meta charset="utf-8">
 <title>ready</title>
 <textarea id="short" rows="4" cols="60"></textarea>
+<textarea id="plain" rows="4" cols="60">I can recieve it.
+
+I will recieve it.</textarea>
 <textarea id="long" rows="8" cols="60"></textarea>
 <div id="rich" contenteditable="true" role="textbox">teh <strong>dog</strong> and recieve it</div>
 <div id="growing" contenteditable="true" role="textbox" aria-multiline="true"
@@ -197,10 +201,24 @@ cat >"$scratch/page.html" <<'HTML'
   ><p>teh dog and recieve it.</p></div>
 <div id="emptyblocks" contenteditable="true" role="textbox" aria-multiline="true"
   ><p>I can recieve it.</p><p><br></p><p>teh dog and recieve it.</p></div>
+<div id="compose" contenteditable="true" role="textbox" aria-multiline="true"
+  ><div dir="ltr">I can recieve it.<br><br>I will recieve it.</div></div>
 <div id="bigdom" style="display:none"><div id="msgs"></div><div id="biged" contenteditable="true" role="textbox" aria-multiline="true"><p dir="ltr"><span>teh dog and recieve it</span></p></div></div>
 <script>
   const [which = 'short', selection] = (location.hash.slice(1) || 'short').split(':');
   let field = document.getElementById(which);
+  if (which === 'compose' && selection === 'unsafe') {
+    field.firstChild.innerHTML = 'I can recieve it.<br><br>I <span style="background: silver">will</span> recieve it.';
+  }
+  if (which === 'compose' && selection === 'single') {
+    field.firstChild.textContent = 'I can recieve it.';
+  }
+  if (which === 'compose' && selection === 'signature') {
+    field.insertAdjacentHTML('beforeend', '<div><br></div><div>Best, Team</div>');
+  }
+  if (which === 'preview' && selection === 'break') {
+    field.firstChild.insertAdjacentHTML('beforeend', '<br><br>Done.');
+  }
   const withList = which === 'blocks' && selection?.startsWith('list');
   if (withList) {
     field.insertAdjacentHTML('beforeend', '<ul><li>teh list item</li></ul>');
@@ -221,6 +239,13 @@ cat >"$scratch/page.html" <<'HTML'
     const v = field.value ?? field.textContent;
     if (which === 'long') {
       document.title = 'near=' + v.slice(3500, 3515) + '|far=' + v.slice(-15) + '|len=' + v.length;
+    } else if (which === 'compose') {
+      const cursor = getSelection();
+      const { firstChild: first, lastChild: last } = field.firstChild;
+      const atEnd = cursor.focusNode === last && cursor.focusOffset === last.length;
+      const whole = cursor.anchorNode === first && cursor.anchorOffset === 0;
+      const position = atEnd && (cursor.isCollapsed ? 'caret' : whole && 'selected');
+      document.title = 'T:' + field.innerText.replaceAll('\n', '|') + '|' + position;
     } else if (which === 'linked') {
       const cursor = getSelection();
       const caret = document.activeElement === field && cursor.isCollapsed &&
@@ -243,12 +268,19 @@ cat >"$scratch/page.html" <<'HTML'
   function positionCaret() {
     if (which === 'long') {
       field.setSelectionRange(3508, 3508);
+    } else if (which === 'plain') {
+      field.select();
     } else if (which === 'emoji-selection') {
       const start = field.value.indexOf('teh');
       field.setSelectionRange(start + Number(selection === 'unreadable'), start + 3,
         selection === 'reverse' ? 'backward' : 'forward');
     } else if (which === 'linked') {
       getSelection().collapse(field.firstChild.firstChild, 7);
+    } else if (which === 'compose') {
+      const { firstChild: first, lastChild: last } = field.firstChild;
+      if (selection === 'unsafe') getSelection().collapse(first, 0);
+      else if (selection !== 'caret') getSelection().setBaseAndExtent(first, 0, last, last.length);
+      else getSelection().collapse(last, last.length);
     } else if (which === 'preview') {
       const end = field.firstChild.lastChild;
       getSelection().collapse(end, end.length);
@@ -293,7 +325,7 @@ cat >"$scratch/page.html" <<'HTML'
       : 'I love it 😀 teh dog and recieve it';
   }
   field.addEventListener('input', report);
-  if (which === 'linked') document.addEventListener('selectionchange', report);
+  if (which === 'linked' || which === 'compose') document.addEventListener('selectionchange', report);
   if (which === 'preview') {
     // Reveal the delimiters when the selection enters the inline text.
     // The selected letters stay the same but their offsets change.
@@ -461,7 +493,7 @@ while time.monotonic() < deadline:
     time.sleep(0.1)
 sys.exit(1)
 PY
-    if [[ $field != short && $field != lexical && $field != typing ]]; then
+    if [[ $field != short && $field != lexical && $field != typing && $field != compose:* ]]; then
         # A prefilled field can omit surrounding text until keyboard input: always in some
         # Electron fields, and now and then in Chromium on a busy machine. gram refuses a Fix
         # there ("Text changed"). So this key press hides that first-use refusal: these
@@ -553,7 +585,8 @@ check_linked() {
 
 check_preview() {
     local kind=$1 status=0 original='Please send teh and teh notes.'
-    launch_page "$kind" preview
+    if [[ ${2:-} == preview:break ]]; then original+='Done.'; fi
+    launch_page "$kind" "${2:-preview}"
     wait_for_title "T:$original"
     "$gram" trigger fix >"$scratch/reply" 2>&1 || status=$?
     (( status != 0 )) && rg -q 'Text changed' "$scratch/reply" ||
@@ -746,6 +779,20 @@ check_unreadable_selection() {
     pass "$kind: Fix refused an unreadable user selection without sending an edit."
 }
 
+check_compose() {
+    local kind=$1 mode=$2 suffix='' position=caret
+    local before='T:I can recieve it.||I will recieve it.'
+    local after='T:I can receive it.||I will receive it.'
+    if [[ $mode == signature ]]; then suffix='|||Best, Team'; position=selected; fi
+    launch_page "$kind" "compose:$mode"
+    wait_for_title "$before$suffix|$position"
+    fix
+    wait_for_title "$after$suffix|caret"
+    gram_undo "$kind: compose body" 2
+    wait_for_title "$before$suffix|caret"
+    pass "$kind: compose $mode kept the blank line and caret through Fix and Undo."
+}
+
 check_empty_middle_paragraph() {
     local kind=$1 direction=$2
     local before='T:I can recieve it.||teh dog and recieve it.'
@@ -847,6 +894,7 @@ run_kind() {
     check_rich "$1"
     check_linked "$1"
     check_preview "$1"
+    check_preview "$1" preview:break
     check_blocks "$1" caret
     check_blocks "$1" across
     check_list_paragraph "$1" listcaret
@@ -861,6 +909,8 @@ run_kind() {
     check_unreadable_selection "$1"
     check_empty_middle_paragraph "$1" forward
     check_empty_middle_paragraph "$1" reverse
+    check_compose "$1" caret
+    check_compose "$1" signature
     check_three "$1"
     check_lines "$1" 1
     if [[ $1 == chromium ]]; then
@@ -939,6 +989,13 @@ case $suite in
         check_lexical chromium
         ;;
     position)
+        launch_page chromium compose:unsafe
+        "$(dirname -- "$gram")/examples/write_check" commit-unsafe ||
+            fail 'compose: unsafe second line did not stop the whole Rewrite.'
+        if rg -q 'member=GuardedCommit' "$scratch/addon-bus"; then
+            fail 'compose: sent an edit before checking the styled second line.'
+        fi
+        pass 'compose: unsafe second line stopped Rewrite before any commit.'
         launch_page chromium short
         type_text "$original"
         wait_for_title "T:$original"
@@ -947,6 +1004,20 @@ case $suite in
         launch_page chromium emoji
         "$(dirname -- "$gram")/examples/write_check" commit-position || fail 'contenteditable position check failed.'
         pass 'contenteditable: stale caret refused, fresh correction and undo applied.'
+        launch_page chromium compose:single
+        "$(dirname -- "$gram")/examples/write_check" commit-single ||
+            fail 'compose: Rewrite inserted a break in a single line.'
+        pass 'compose: Rewrite refused a new break before writing.'
+        launch_page chromium plain
+        "$(dirname -- "$gram")/examples/write_check" commit-textarea ||
+            fail 'textarea: Rewrite could not change a blank line.'
+        pass 'textarea: Rewrite changed a blank line and Undo restored it.'
+        for mode in caret all signature; do
+            launch_page chromium "compose:$mode"
+            "$(dirname -- "$gram")/examples/write_check" commit-compose ||
+                fail "compose $mode: Rewrite or Undo changed the layout."
+            pass "compose $mode: Rewrite and Undo kept the blank line and surrounding text."
+        done
         ;;
     typing)
         check_typing
