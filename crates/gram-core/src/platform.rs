@@ -230,6 +230,9 @@ pub struct ReplaceOutcome {
     /// When the editor normalized quotes or paragraph breaks, the confirmed prefix with the
     /// actual replacement strings, in the original request coordinates.
     pub normalized: Option<Vec<Correction>>,
+    /// The editor changed position or could not confirm it after the write.
+    /// Stop further automatic edits without changing this batch's result or Undo.
+    pub continuation_interrupted: bool,
 }
 
 impl ReplaceOutcome {
@@ -240,6 +243,7 @@ impl ReplaceOutcome {
             unconfirmed: false,
             reason: None,
             normalized: None,
+            continuation_interrupted: false,
         }
     }
 
@@ -251,6 +255,7 @@ impl ReplaceOutcome {
             unconfirmed: true,
             reason: None,
             normalized: None,
+            continuation_interrupted: false,
         }
     }
 

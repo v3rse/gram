@@ -1370,6 +1370,7 @@ fn replace_by_range<B: AxBackend>(
                         unconfirmed: false,
                         reason: Some(ReplaceReason::RangeUnsupported),
                         normalized: None,
+                        continuation_interrupted: false,
                     }));
                 }
                 Ok(Some(_)) => {
@@ -1438,6 +1439,7 @@ fn replace_by_range<B: AxBackend>(
                             unconfirmed: false,
                             reason: Some(ReplaceReason::Unsupported),
                             normalized: None,
+                            continuation_interrupted: false,
                         }));
                     }
                     AttrResult::Error => {
@@ -1670,6 +1672,7 @@ fn finish_definite_error(
             unconfirmed: false,
             reason: Some(failure.reason),
             normalized: None,
+            continuation_interrupted: false,
         })
     }
 }
@@ -3334,6 +3337,7 @@ mod tests {
                 unconfirmed: false,
                 reason: Some(ReplaceReason::SelectionMismatch),
                 normalized: None,
+                continuation_interrupted: false,
             })
         );
         assert_eq!(moved.state().keys, ["I"]);
@@ -3920,6 +3924,7 @@ mod tests {
                 unconfirmed: false,
                 reason: Some(ReplaceReason::AmbiguousBoundary),
                 normalized: None,
+                continuation_interrupted: false,
             })
         );
         assert_eq!(backend.text(), "the\n\nfox");
@@ -4437,6 +4442,7 @@ mod tests {
                 unconfirmed: false,
                 reason: Some(ReplaceReason::TextMismatch),
                 normalized: None,
+                continuation_interrupted: false,
             }
         );
         // Edit 0 landed, user's "!" preserved, edits 1 & 2 never written.
@@ -4479,6 +4485,7 @@ mod tests {
                 unconfirmed: false,
                 reason: Some(ReplaceReason::AccessDenied),
                 normalized: None,
+                continuation_interrupted: false,
             }
         );
         assert_eq!(backend.text(), "the qwick foxx");
@@ -4549,6 +4556,7 @@ mod tests {
                 unconfirmed: false,
                 reason: Some(ReplaceReason::Unsupported),
                 normalized: None,
+                continuation_interrupted: false,
             }
         );
         assert_eq!(backend.text(), "the qwick");

@@ -28,7 +28,7 @@ const BREAK_REACH: usize = 200;
 /// the field included, and how long it pauses between looks.
 const SETTLE_BUDGET: Duration = Duration::from_secs(1);
 const SETTLE_STEP: Duration = Duration::from_millis(20);
-/// A field with hundreds of paragraphs is slow to read. Each wait still gets this many looks.
+/// A field with hundreds of paragraphs is slow to read. Each edit wait still gets this many looks.
 const SETTLE_LOOKS: u32 = 3;
 
 /// How gram writes to a field.
@@ -363,31 +363,14 @@ pub(crate) async fn replace(
     }
     .await;
 
+    let mut continuation_interrupted = false;
     let error = match result {
         Ok(()) => {
-            if applied > 0
-                && caret != current.caret
-                && field.write_revision(token).await.is_ok()
-                && guard
-                    .check(field, &window)
+            if applied > 0 && caret != current.caret {
+                continuation_interrupted = guard
+                    .restore_caret(field, token, &window, &current, caret)
                     .await
-                    .is_ok_and(|state| state.is_at(&current))
-                && field.select(caret..caret).await.is_ok()
-            {
-                // SetSelection can return before the caret moves across paragraphs.
-                // Wait only while the editor still shows the old caret or no position.
-                // The next Fix part must still pass its own guards on the first read.
-                let mut wait = Settle::until(Instant::now() + SETTLE_BUDGET);
-                while wait.look_again().await && field.write_revision(token).await.is_ok() {
-                    if field.verify_focus().await.is_err() {
-                        break;
-                    }
-                    match field.position(SelectionRead::Repeat).await {
-                        Ok(None) => continue,
-                        Ok(Some(state)) if state.is_at(&current) => continue,
-                        _ => break,
-                    }
-                }
+                    .is_err();
             }
             None
         }
@@ -404,6 +387,7 @@ pub(crate) async fn replace(
         unconfirmed: in_doubt,
         reason: None,
         normalized: None,
+        continuation_interrupted,
     })
 }
 
@@ -416,6 +400,43 @@ struct SnapshotGuard<'a> {
 }
 
 impl SnapshotGuard<'_> {
+    /// The edits are already confirmed. Only a later automatic write depends on this result.
+    async fn restore_caret(
+        self,
+        field: &impl CommitField,
+        token: u64,
+        window: &str,
+        previous: &FieldPosition,
+        caret: usize,
+    ) -> PlatformResult<()> {
+        field.write_revision(token).await?;
+        if !self.check(field, window).await?.is_at(previous) {
+            return Err(PlatformError::Changed);
+        }
+        field.select(caret..caret).await?;
+
+        // SetSelection can return before the caret moves across paragraphs. Bound all
+        // reads together, including a stalled reply. Never repeat the move or the edit.
+        let restored = FieldPosition {
+            count: previous.count,
+            caret,
+            selection: None,
+        };
+        tokio::time::timeout(SETTLE_BUDGET, async {
+            loop {
+                field.write_revision(token).await?;
+                field.verify_focus().await?;
+                match field.position(SelectionRead::Repeat).await? {
+                    Some(state) if state.is_at(&restored) => return Ok(()),
+                    Some(state) if !state.is_at(previous) => return Err(PlatformError::Changed),
+                    _ => tokio::time::sleep(SETTLE_STEP).await,
+                }
+            }
+        })
+        .await
+        .unwrap_or(Err(PlatformError::Changed))
+    }
+
     async fn check_initial(
         self,
         field: &impl CommitField,
@@ -941,6 +962,13 @@ mod tests {
         state: Mutex<State>,
     }
 
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Read {
+        Revision,
+        Focus,
+        Position,
+    }
+
     struct State {
         text: String,
         caret: usize,
@@ -979,6 +1007,7 @@ mod tests {
         caret_after_select: Option<usize>,
         /// A collapsed SetSelection returns before the editor publishes the caret.
         delay_restore: bool,
+        stall_after_restore: Option<Read>,
         reads_after_commit: usize,
         position_reads: usize,
         revision: u64,
@@ -1020,6 +1049,7 @@ mod tests {
                     caret_only_reads: 0,
                     caret_after_select: None,
                     delay_restore: false,
+                    stall_after_restore: None,
                     reads_after_commit: 0,
                     position_reads: 0,
                     revision: 2,
@@ -1042,6 +1072,22 @@ mod tests {
             self.state.lock().unwrap().calls.clone()
         }
 
+        async fn stall(&self, read: Read) {
+            let stalled = {
+                let state = self.state.lock().unwrap();
+                state.stall_after_restore == Some(read)
+                    && state.unplaced_reads == 0
+                    && state.writes > 0
+                    && state
+                        .calls
+                        .last()
+                        .is_some_and(|call| call.starts_with("select "))
+            };
+            if stalled {
+                std::future::pending::<()>().await;
+            }
+        }
+
         /// Lose the selection if the last call was the one the test waits for.
         fn unplace_after(state: &mut State) {
             if let Some((kind, reads)) = state.unplaced_after
@@ -1058,6 +1104,7 @@ mod tests {
 
     impl CommitField for Fake {
         async fn verify_focus(&self) -> PlatformResult<()> {
+            self.stall(Read::Focus).await;
             if self.state.lock().unwrap().focused {
                 Ok(())
             } else {
@@ -1066,6 +1113,7 @@ mod tests {
         }
 
         async fn position(&self, mode: SelectionRead) -> PlatformResult<Option<FieldPosition>> {
+            self.stall(Read::Position).await;
             let takes = self.state.lock().unwrap().position_takes;
             if !takes.is_zero() {
                 tokio::time::sleep(takes).await;
@@ -1190,6 +1238,7 @@ mod tests {
         }
 
         async fn write_revision(&self, _token: u64) -> PlatformResult<u64> {
+            self.stall(Read::Revision).await;
             self.verify_focus().await?;
             let mut state = self.state.lock().unwrap();
             if state.interrupt_after == Some(state.writes) {
@@ -1312,37 +1361,77 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_caret_restore_never_retries_the_move_or_the_confirmed_edit() {
-        for unavailable in [false, true] {
+        for moved in [Some(4..7), Some(4..4), None] {
             let fake = Fake::new("teh dog", 7);
             let expected = fake_snapshot(&fake).await;
             {
                 let mut state = fake.state.lock().unwrap();
-                if unavailable {
-                    state.unplaced_after = Some(("select 7..7", usize::MAX));
-                } else {
-                    // The writer selects another word as the caret comes back.
+                if let Some(range) = &moved {
+                    // The writer moves or selects another word as the caret comes back.
                     let read = state.position_reads + 7;
-                    state.selection_on_position = Some((read, 4..7));
-                    state.caret_on_position = Some((read, 4));
+                    state.selection_on_position =
+                        (!range.is_empty()).then(|| (read, range.clone()));
+                    state.caret_on_position = Some((read, range.start));
+                } else {
+                    state.unplaced_after = Some(("select 7..7", usize::MAX));
                 }
             }
             let started = Instant::now();
-            assert_eq!(
-                replace_one(&fake, &expected, 0..3, "the").await,
-                Ok(ReplaceOutcome::complete(1))
-            );
+            let outcome = replace_one(&fake, &expected, 0..3, "the").await.unwrap();
+            assert!(outcome.is_complete(1));
+            assert!(outcome.continuation_interrupted);
             assert_eq!(fake.text(), "the dog");
             let state = fake.state.lock().unwrap();
             assert_eq!(state.calls.len(), 3); // Select, commit, restore.
-            if unavailable {
+            if let Some(range) = moved {
+                assert_eq!(started.elapsed(), Duration::ZERO);
+                assert_eq!(state.caret, range.start);
+                assert_eq!(state.selection, (!range.is_empty()).then_some(range));
+            } else {
                 assert!(started.elapsed() >= SETTLE_BUDGET);
                 assert!(started.elapsed() <= SETTLE_BUDGET + SETTLE_STEP);
-            } else {
-                assert_eq!(started.elapsed(), Duration::ZERO);
-                assert_eq!(state.selection, Some(4..7));
-                assert_eq!(state.caret, 4);
             }
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_caret_restore_limits_in_flight_reads_and_preserves_the_confirmed_edit() {
+        for read in [Read::Revision, Read::Focus, Read::Position] {
+            let fake = Fake::new("teh dog", 7);
+            let expected = fake_snapshot(&fake).await;
+            {
+                let mut state = fake.state.lock().unwrap();
+                // Several retries already used part of the deadline when the read stalls.
+                state.unplaced_after = Some(("select 7..7", 4));
+                state.stall_after_restore = Some(read);
+            }
+            let started = Instant::now();
+            let outcome = tokio::time::timeout(
+                SETTLE_BUDGET * 3,
+                replace_one(&fake, &expected, 0..3, "the"),
+            )
+            .await
+            .expect("a stalled read must not hold up the confirmed write")
+            .unwrap();
+            assert!(started.elapsed() >= SETTLE_BUDGET);
+            assert!(started.elapsed() <= SETTLE_BUDGET + Duration::from_millis(1));
+            assert!(outcome.is_complete(1));
+            assert!(outcome.continuation_interrupted);
+            assert_eq!(fake.text(), "the dog");
+            assert_eq!(fake.calls().len(), 3);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_caret_restore_stops_on_focus_loss_after_a_confirmed_edit() {
+        let fake = Fake::new("teh dog", 7);
+        let expected = fake_snapshot(&fake).await;
+        fake.state.lock().unwrap().unfocus_on_select_after = Some(1);
+        let outcome = replace_one(&fake, &expected, 0..3, "the").await.unwrap();
+        assert!(outcome.is_complete(1));
+        assert!(outcome.continuation_interrupted);
+        assert_eq!(fake.calls().len(), 3);
+        assert_eq!(fake.text(), "the dog");
     }
 
     #[tokio::test]
@@ -1590,6 +1679,7 @@ mod tests {
                 unconfirmed: false,
                 reason: None,
                 normalized: None,
+                continuation_interrupted: false,
             }),
         );
         assert_eq!(fake.text(), "the dog and recieve it");
@@ -2122,6 +2212,7 @@ mod tests {
                 unconfirmed: true,
                 reason: None,
                 normalized: None,
+                continuation_interrupted: false,
             })
         );
     }

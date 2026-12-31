@@ -95,10 +95,19 @@ impl<'a> Check<'a> {
         }
     }
 
-    /// No part is left to wait for. The result then follows the last write at once, before a
-    /// command that was pressed during that write.
-    pub(crate) fn is_finished(&mut self) -> bool {
-        matches!(self.parts.as_mut().peek().now_or_never(), Some(None))
+    /// End immediately after the final part, before a command pressed during the write.
+    /// A lost caret only interrupts a Fix if there was more to do.
+    pub(crate) fn should_end(&mut self) -> bool {
+        if matches!(self.parts.as_mut().peek().now_or_never(), Some(None)) {
+            return true;
+        }
+        if let Run::Fix(fix) = &mut self.run
+            && fix.continuation_interrupted
+        {
+            fix.interrupted = true;
+            return true;
+        }
+        false
     }
 
     pub(crate) fn fail(&mut self, error: CorrectionError) {
@@ -133,6 +142,8 @@ pub(crate) struct FixRun {
     edits: Vec<Correction>,
     /// The run stopped before its last part was written.
     pub(crate) interrupted: bool,
+    /// A confirmed write left the editor unsafe for another automatic edit.
+    continuation_interrupted: bool,
 }
 
 impl FixRun {
@@ -144,6 +155,7 @@ impl FixRun {
             passage,
             edits: Vec::new(),
             interrupted: false,
+            continuation_interrupted: false,
         }
     }
 
@@ -223,6 +235,7 @@ impl FixRun {
         }
         let applied = outcome.confirmed(&moved).map_err(SurfaceError::Platform)?;
         self.interrupted = !outcome.is_complete(moved.len());
+        self.continuation_interrupted = outcome.continuation_interrupted;
         if outcome.normalized.is_some() {
             for (edit, actual) in edits.iter_mut().zip(applied) {
                 edit.replacement.clone_from(&actual.replacement);

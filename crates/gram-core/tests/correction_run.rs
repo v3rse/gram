@@ -197,6 +197,39 @@ fn a_selection_keeps_its_offsets_through_every_part() {
 }
 
 #[test]
+fn a_selection_during_restoration_prevents_the_next_write_but_keeps_undo() {
+    let original = "We was late.\n\nHe dont mind.";
+    let second = Ok(vec![Correction::new(17..21, "doesn't")]);
+    session(field(original), each_second([first(), second]), |ctl| {
+        ctl.trigger(Trigger::Fix);
+        ctl.adapter.select_during_restore(8..12);
+        ctl.next_part();
+        ctl.next_part();
+        assert_eq!(ctl.adapter.replace_count(), 1);
+        assert!(ctl.corrector.requests()[0].cancelled);
+        assert_eq!(ctl.text(), "We were late.\n\nHe dont mind.");
+        assert_eq!(ctl.adapter.field_selection(), Some(8..12));
+        assert_eq!(ctl.label(), "1 fixed · Stopped early");
+        ctl.press(CaughtKey::Undo);
+        assert_eq!(ctl.text(), original);
+        assert_eq!(ctl.adapter.replace_count(), 2);
+    });
+}
+
+#[test]
+fn interrupted_restoration_after_the_last_edit_is_still_a_complete_fix() {
+    session(field("We was late."), each_second([first()]), |ctl| {
+        ctl.trigger(Trigger::Fix);
+        ctl.adapter.select_during_restore(8..12);
+        ctl.next_part();
+        assert_eq!(ctl.label(), "1 fixed");
+        assert_eq!(ctl.adapter.field_selection(), Some(8..12));
+        ctl.press(CaughtKey::Undo);
+        assert_eq!(ctl.text(), "We was late.");
+    });
+}
+
+#[test]
 fn typing_during_the_run_stops_it_and_nothing_stale_is_written() {
     session(
         field(TEXT),

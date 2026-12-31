@@ -95,6 +95,7 @@ struct State {
     next_catch_reply: Option<oneshot::Receiver<()>>,
     next_replace_reply: Option<oneshot::Receiver<()>>,
     next_replace_limit: Option<usize>,
+    selection_during_restore: Option<Range<usize>>,
     next_replace_failure: Option<(usize, PlatformError)>,
     notice_anchor: Option<(ScreenRect, ScreenRect)>,
     focused_app_error: Option<PlatformError>,
@@ -311,6 +312,15 @@ impl FakePlatformAdapter {
         field.fixture.selection = selection;
     }
 
+    /// The writer selects text while the editor restores the caret after the next batch.
+    pub fn select_during_restore(&self, selection: Range<usize>) {
+        self.state().selection_during_restore = Some(selection);
+    }
+
+    pub fn field_selection(&self) -> Option<Range<usize>> {
+        self.state().field.as_ref()?.fixture.selection.clone()
+    }
+
     pub fn hold_next_replace(&self) -> oneshot::Sender<()> {
         let (release, pending) = oneshot::channel();
         self.state().pending_replace = Some(pending);
@@ -428,6 +438,7 @@ impl FakePlatformAdapter {
             request.edits = &request.edits[..limit];
             stopped = Some(PlatformError::Changed);
         }
+        let selection = state.selection_during_restore.take();
         let field = state
             .field
             .as_mut()
@@ -457,6 +468,8 @@ impl FakePlatformAdapter {
             .fixture
             .text
             .replace_range(expected.start..snapshot_end, &replaced);
+        let continuation_interrupted = selection.is_some();
+        field.fixture.selection = selection;
         state.invalidate(Invalidation::Text);
         Ok((
             ReplaceOutcome {
@@ -465,6 +478,7 @@ impl FakePlatformAdapter {
                 unconfirmed: false,
                 reason: None,
                 normalized: None,
+                continuation_interrupted,
             },
             state.next_replace_reply.take(),
         ))
