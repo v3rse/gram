@@ -1,43 +1,16 @@
-"""The AppKit document and Gram's own surface events must agree."""
+"""Compare the owned document with Gram's responses to the recorded keys."""
 import re
 
 PASSAGE = "Teh peoples jumps evertime their workin were they are staying.\n\ni’ve been thinging about christmas allday"
-TEXT = "We are currently in the process of testing the new editor."
-REVIEW = "We was waiting. Fix teh quick fox."
-REVIEWED = "We were waiting. Fix teh quick fox."
-CLEAN = "We were waiting."
-BAD = "We was waiting."
+CONTROL = "We was waiting. Fix teh quick fox."
+ACCEPTED = "We were waiting. Fix teh quick fox."
+CLEAN = "The meeting starts at noon."
 LEFT, RIGHT = "Teh start.\n\n", "\n\nTeh end."
+BOUNDED = LEFT + PASSAGE + RIGHT
 APPEND = "\n\nFix teh quick fox."
 CASES = "setup fix repeat selection review rewrite undo focus append clean meaning".split()
-
-
-def check_passage(text):
-    return bool(re.fullmatch(
-        r"The people jump every time (?:they’re|they're|they are) working where they are staying\."
-        r"\n\nI’ve been thinking about Christmas all day\.", text))
-
-
-def meaning(text):
-    if (text == TEXT or "\n" in text or "\t" in text
-            or re.search(r"\btrain\w*", text, re.I)
-            or not re.search(r"\btest(?:ing)?\b.*\bnew editor\b", text, re.I)):
-        return "fail", "Rewrite unchanged, off topic or missing the new editor test."
-    return "review", "Compare the recorded Rewrite with the original for meaning and invented details."
-
-
-def validate(action, label, actual, tone=None):
-    if action == "review":
-        return label == "1 fixed · 1 skipped" and actual == REVIEWED
-    if action == "tab":
-        return label == "Rewrite ready" and actual == TEXT and tone == "Friendly"
-    if action == "fix":
-        return check_passage(actual) and bool(re.fullmatch(r"[1-9]\d* fixed", label))
-    if action == "selection":
-        return actual == LEFT + CLEAN + RIGHT and label == "1 fixed"
-    if action == "append":
-        return actual == CLEAN + "\n\nFix the quick fox." and label == "1 fixed"
-    raise ValueError(action)
+FIX_RESULT = r"\d+ fixed.*|Nothing to fix"
+CARD = r"Review (\d+)/(\d+)"
 
 
 class Failure(Exception):
@@ -49,82 +22,179 @@ def expect(condition, detail):
         raise Failure(detail)
 
 
+def check_passage(text):
+    return bool(re.fullmatch(
+        r"The people jump every time (?:they’re|they're|they are) working where they are staying\."
+        r"\n\nI’ve been thinking about Christmas all day\.", text))
+
+
+def selected(text):
+    expect(text.startswith(LEFT) and text.endswith(RIGHT), "Selection boundaries changed.")
+    return text[len(LEFT):-len(RIGHT)]
+
+
+def corrected(label, text):
+    return bool(re.fullmatch(r"[1-9]\d* fixed", label)) and check_passage(text)
+
+
+def compare_meaning(text):
+    if re.search(r"\b(?:train\w*|railway|railroad)\b", text, re.I):
+        return "fail", "Rewrite invented a train journey."
+    if not re.search(r"\bChristmas\b", text, re.I):
+        return "fail", "Rewrite lost Christmas."
+    return "review", "Compare Fix and both Rewrite previews with the original for meaning and invented facts."
+
+
+def review(driver, control=False):
+    """Review totals can grow as later sentences arrive. Use the final observed count."""
+    original = CONTROL if control else PASSAGE
+    driver.seed(original)
+    label, text = driver.press("review", CARD)
+    match = re.fullmatch(CARD, label)
+    expect(match and match[1] == "1" and text == original, "Review did not start on the unchanged field.")
+    total = int(match[2])
+    expect(2 <= total <= len(original), "Review did not offer several corrections.")
+    for step in range(1, total + 1):
+        accept = step == (1 if control else total)
+        last = step == total
+        expected = f"1 fixed · {total - 1} skipped" if last else f"Review {step + 1}/{total}"
+        label, text = driver.press("enter" if accept else "skip", r"\d+ fixed.*" if last else CARD)
+        expect(label == expected, "Review skipped a card, changed its total or reported a partial result.")
+        if not last:
+            expect(text == (ACCEPTED if control else original), "Unexpected edit before the last card.")
+    return text
+
+
 def run_cases(driver, report):
-    def record(case, action):
+    restored = set()
+
+    def restore(source, original):
+        driver.begin("undo")
+        report.event("undo", source=source, expected=original)
+        try:
+            label, text = driver.press("undo", "idle")
+            expect(label == "idle" and text == original, "One Cmd+Z did not restore the exact original.")
+        except Failure as error:
+            report.record("undo", "fail", f"{source}: {error}")
+        else:
+            restored.add(source)
+            report.event("undo", source=source, restored=True)
+
+    def attempt(case, action):
         driver.begin(case)
         try:
             action()
         except Failure as error:
             report.record(case, "fail", str(error))
-            return False
-        if case == "repeat" and not report.passed("fix"):
-            report.record(case, "blocked", "No complete first Fix to confirm repeat behavior.")
-            return False
-        report.record(case, "pass", "Observed the shortcut, Gram response and editor state.")
-        return True
+
+    def result(case, ok, detail):
+        report.record(case, "pass" if ok else "fail", detail if not ok else "Verified field and Gram response.")
 
     def fix():
         driver.seed(PASSAGE)
-        label, text = driver.press("fix", r"\d+ fixed.*|Nothing to fix")
-        expect(validate("fix", label, text), "One Fix did not correct both paragraphs exactly.")
+        label, first = driver.press("fix", FIX_RESULT)
+        result("fix", corrected(label, first), "One Fix did not correct both paragraphs through all day.")
+        attempt("repeat", lambda: repeat(first))
 
-    def repeat():
-        previous = driver.state()["text"]
-        # Let the first Undo lease expire. Inside it, Gram can reuse a result silently.
+    def repeat(first):
+        # During the Undo window Gram can reuse the result without a new trigger.
         driver.wait_idle()
-        label, text = driver.press("fix", r"\d+ fixed.*|Nothing to fix")
-        expect(label == "Nothing to fix" and text == previous, "Second Fix changed the result.")
+        before = driver.state()["text"]
+        label, second = driver.press("fix", FIX_RESULT)
+        if label != "Nothing to fix" or first != before or first != second:
+            report.record("repeat", "fail", "The second Fix or the wait changed the first result.")
+        elif report.passed("fix"):
+            report.record("repeat", "pass", "Second Fix left both corrected paragraphs identical.")
+        else:
+            report.record("repeat", "blocked", "No complete first Fix to confirm repeat behavior.")
+
+    def fix_undo():
+        # A separate full batch keeps this Cmd+Z inside the original four-second lease.
+        driver.seed(PASSAGE)
+        label, text = driver.press("fix", FIX_RESULT)
+        expect(corrected(label, text), "No complete two-paragraph Fix for Undo.")
+        restore("fix", PASSAGE)
 
     def selection():
-        driver.seed(LEFT + BAD + RIGHT, len(LEFT), len(BAD))
-        label, text = driver.press("fix", r"\d+ fixed.*|Nothing to fix")
-        expect(validate("selection", label, text), "Fix did not stay inside the selection.")
+        driver.seed(BOUNDED, len(LEFT), len(PASSAGE))
+        label, text = driver.press("fix", FIX_RESULT)
+        bounded = text.startswith(LEFT) and text.endswith(RIGHT)
+        result("selection", bounded and corrected(label, selected(text)),
+               "Selection Fix missed a correction or changed surrounding text.")
+        if text != BOUNDED:
+            restore("selection", BOUNDED)
 
     def clean():
         driver.seed(CLEAN)
-        label, text = driver.press("fix", r"\d+ fixed.*|Nothing to fix")
-        expect(label == "Nothing to fix" and text == CLEAN, "Clean text did not stay clean.")
+        label, text = driver.press("fix", FIX_RESULT)
+        result("clean", label == "Nothing to fix" and text == CLEAN, "Clean sentence changed or was not confirmed.")
 
     def append():
-        if not report.passed("clean"):
-            driver.seed(CLEAN)
+        driver.seed(PASSAGE)
+        label, first = driver.press("fix", FIX_RESULT)
+        expect(corrected(label, first), "Initial correction for the appended paragraph was incomplete.")
         driver.append(APPEND)
-        label, text = driver.press("fix", r"\d+ fixed.*|Nothing to fix")
-        expect(validate("append", label, text), "Fix missed the new paragraph or changed its prefix.")
+        label, text = driver.press("fix", FIX_RESULT)
+        result("append", re.fullmatch(r"[1-9]\d* fixed", label) and text == first + "\n\nFix the quick fox.",
+               "New paragraph, spacing or earlier corrected paragraphs differ.")
+        if text != first + APPEND:
+            restore("append", first + APPEND)
 
-    def undo():
-        driver.seed(BAD)
-        label, text = driver.press("fix", r"\d+ fixed.*|Nothing to fix")
-        expect(label == "1 fixed" and text == CLEAN, "Undo prerequisite Fix failed.")
-        _, text = driver.press("undo", "idle")
-        expect(text == BAD, "One Cmd+Z did not restore the original.")
-
-    def review():
-        driver.seed(REVIEW)
-        _, text = driver.press("review", "Review 1/2")
-        expect(text == REVIEW, "Review changed text before Enter.")
-        _, text = driver.press("enter", "Review 2/2")
-        expect(text == REVIEWED, "Enter did not accept only the first correction.")
-        label, text = driver.press("skip", r"\d+ fixed.*")
-        expect(validate("review", label, text), "Shift+Enter did not skip the second correction.")
+    def review_case(control):
+        source = "review_control" if control else "review"
+        driver.begin(source)
+        text = review(driver, control)
+        expected = ACCEPTED if control else PASSAGE.replace("allday", "all day.")
+        report.event(source, expected=expected, observed=text)
+        if text != expected:
+            report.record("review", "fail", f"{source}: an accepted or skipped correction differs.")
+        if text != (CONTROL if control else PASSAGE):
+            restore(source, CONTROL if control else PASSAGE)
 
     def rewrite():
-        driver.seed(TEXT, 0, len(TEXT))
+        driver.seed(BOUNDED, len(LEFT), len(PASSAGE))
         _, text = driver.press("rewrite", "Rewrite ready")
-        expect(text == TEXT and driver.tone() is None, "Expected the original and default Concise tone.")
+        expect(text == BOUNDED and driver.tone() is None, "Expected the original and default Concise tone.")
         label, text = driver.press("tab", "Rewrite ready")
-        expect(validate("tab", label, text, driver.tone()), "First Tab did not produce a Friendly preview.")
+        expect(label == "Rewrite ready" and text == BOUNDED and driver.tone() == "Friendly",
+               "First Tab did not produce a Friendly preview with the original unchanged.")
         _, text = driver.press("enter", "Rewritten")
-        expect(text.strip() and text != TEXT and not re.search(r"[\n\r\t]", text),
-               "Enter did not replace the selection cleanly.")
-        report.record("meaning", *meaning(text), evidence="rewrite")
+        try:
+            body = selected(text)
+            paragraphs = body.split("\n\n")
+            expect(body != PASSAGE and len(paragraphs) == 2 and
+                   all(part.strip() and part.strip() == part and not re.search(r"[\n\r\t]", part)
+                       for part in paragraphs),
+                   "Rewrite unchanged, blank line lost or extra input in the selection.")
+            report.record("meaning", *compare_meaning(body), evidence="rewrite")
+            # GRAM_TRACE_SURFACES emits only the card state. Never infer the preview from the write.
+            report.record("rewrite", "review", "Friendly and one write observed. Compare preview text manually.")
+        finally:
+            if text != BOUNDED:
+                restore("rewrite", BOUNDED)
 
-    for action in (fix, repeat, selection, clean, append, undo, review, rewrite):
-        record(action.__name__, action)
+    attempt("fix", fix)
+    attempt("undo", fix_undo)
+    attempt("selection", selection)
+    attempt("clean", clean)
+    attempt("append", append)
+    for control in (False, True):
+        attempt("review", lambda: review_case(control))
+    if "review" not in report.rows:
+        report.record("review", "pass", "Only the last step changed. The reverse control also matched.")
+    attempt("rewrite", rewrite)
     driver.state()
-    if not report.passed("rewrite"):
-        report.record("meaning", "blocked", "No confirmed Rewrite to compare.")
-    if all(report.passed(case) for case in ("fix", "review", "rewrite")):
+    if "meaning" not in report.rows:
+        report.record("meaning", "blocked", "No complete Rewrite to compare.")
+    if "undo" not in report.rows:
+        missing = {"fix", "selection", "append", "review", "review_control", "rewrite"} - restored
+        if missing:
+            report.record("undo", "blocked", "No confirmed Undo after " + ", ".join(sorted(missing)))
+        else:
+            report.record("undo", "pass", "Each Cmd+Z restored the full original field.")
+    if "focus" in report.rows:
+        return
+    if all(report.passed(case) for case in ("fix", "review")) and report.rows["rewrite"]["status"] == "review":
         report.record("focus", "pass", "AppKit retained the same key window and first responder.")
     else:
         report.record("focus", "blocked", "Could not demonstrate focus through all three actions.")

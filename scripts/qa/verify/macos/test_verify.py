@@ -10,7 +10,8 @@ from unittest.mock import patch
 
 import run
 import model
-from scenarios import PASSAGE, REVIEWED, TEXT, check_passage, meaning, validate
+import scenarios as s
+from scenarios import PASSAGE, check_passage
 
 
 FIXED = "The people jump every time they’re working where they are staying.\n\nI’ve been thinking about Christmas all day."
@@ -32,20 +33,6 @@ class Verification(unittest.TestCase):
                     FIXED.replace("people", "peoples"), FIXED.replace("\n\n", "\n"),
                     FIXED.replace("jump", "jump "), FIXED + " Trains."):
             self.assertFalse(check_passage(bad), bad)
-
-    def test_no_invention(self):
-        self.assertEqual(meaning("We are testing the new editor.")[0], "review")
-        for bad in ("Take the train.", "We are testing the new editor on trains.", TEXT, ""):
-            self.assertEqual(meaning(bad)[0], "fail")
-
-    def test_review_and_rewrite_need_real_transitions(self):
-        self.assertTrue(validate("review", "1 fixed · 1 skipped", REVIEWED))
-        self.assertFalse(validate("review", "1 fixed", REVIEWED))
-        self.assertFalse(validate("review", "1 fixed · 1 skipped", REVIEWED.replace("teh", "the")))
-        self.assertFalse(validate("tab", "Rewrite ready", TEXT, "Concise"))
-        self.assertFalse(validate("tab", "Rewrite streaming", TEXT, "Friendly"))
-        self.assertTrue(validate("tab", "Rewrite ready", TEXT, "Friendly"))
-        self.assertFalse(validate("tab", "Rewrite ready", TEXT + "\t", "Friendly"))
 
     def test_no_desktop(self):
         with tempfile.TemporaryDirectory() as output, patch("run.platform.system", return_value="Linux"), \
@@ -153,39 +140,6 @@ class Verification(unittest.TestCase):
                 report.record(case, "pass", "unit test")
             self.assertEqual(report.flush(), 0)
 
-    def test_selection_append_partial_and_missing_second_paragraph(self):
-        from scenarios import CLEAN, LEFT, RIGHT
-        self.assertTrue(validate("selection", "1 fixed", LEFT + CLEAN + RIGHT))
-        self.assertFalse(validate("selection", "1 fixed", "The start.\n\n" + CLEAN + RIGHT))
-        self.assertFalse(validate("append", "1 fixed", CLEAN + "\nFix the quick fox."))
-        self.assertFalse(validate("fix", "9 fixed · Partial check", FIXED))
-        self.assertFalse(validate("fix", "4 fixed", FIXED.split("\n")[0]))
-
-    def test_independent_cases_survive_a_bad_first_fix(self):
-        import scenarios as s
-        from unittest.mock import Mock
-        with tempfile.TemporaryDirectory() as output:
-            report = run.Report(Path(output), "balanced")
-            driver = Mock()
-            driver.state.return_value = {"text": PASSAGE}
-            driver.tone.side_effect = [None, "Friendly"]
-            driver.press.side_effect = [
-                ("Nothing to fix", PASSAGE), ("9 fixed", FIXED),
-                ("1 fixed", s.LEFT + s.CLEAN + s.RIGHT),
-                ("Nothing to fix", s.CLEAN), ("1 fixed", s.CLEAN + "\n\nFix the quick fox."),
-                ("1 fixed", s.CLEAN), ("idle", s.BAD),
-                ("Review 1/2", s.REVIEW), ("Review 2/2", REVIEWED), ("1 fixed · 1 skipped", REVIEWED),
-                ("Rewrite ready", TEXT), ("Rewrite ready", TEXT),
-                ("Rewritten", "We are testing the new editor on trains."),
-            ]
-            s.run_cases(driver, report)
-            self.assertEqual([call.args[0] for call in driver.press.call_args_list],
-                             ["fix"] * 6 + ["undo", "review", "enter", "skip", "rewrite", "tab", "enter"])
-            self.assertEqual({key for key, row in report.rows.items() if row["status"] == "fail"},
-                             {"fix", "repeat", "meaning"})
-            self.assertTrue(report.passed("review"))
-            self.assertTrue(report.passed("undo"))
-
     def test_raw_probe_sends_both_paragraphs_and_closes_supervisor_pipe(self):
         def answer(text):
             return {"choices": [{"message": {"content": text}, "finish_reason": "stop"}]}
@@ -207,10 +161,11 @@ class Verification(unittest.TestCase):
         from scenarios import Failure
         from unittest.mock import Mock
         with tempfile.TemporaryDirectory() as output, patch("desktop.time.sleep"), \
-                patch("desktop.time.monotonic", side_effect=[0, 40] * 4):
+                patch("desktop.time.monotonic", side_effect=range(0, 300, 10)):
             path = Path(output)
             driver = desktop.Driver(None, None, path / "data/gram", path / "trace", Mock())
             driver.begin("rewrite")
+            driver.flow = "rewrite"
             driver.log = path / "log"
             for count, leak, fresh in [(2, False, True), (1, True, True), (1, False, False)]:
                 driver.trace.write_text("surface: Rewritten\n")
@@ -226,3 +181,170 @@ class Verification(unittest.TestCase):
                 driver.state = respond
                 with self.assertRaises(Failure):
                     driver.press("enter", "Rewritten")
+
+
+    def test_ci_requires_both_replies_and_the_exact_desktop_blocker(self):
+        import ci
+        with tempfile.TemporaryDirectory() as output:
+            path = Path(output)
+            binary = path / "gram"
+            binary.write_bytes(b"fixture")
+            report = run.Report(path, "fast")
+            report.meta.update(sha256=model.digest(binary), version="test")
+            report.reason = "No approved isolated macOS desktop. Raw inference only."
+            report.flush()
+            probe = dict(**report.meta, ready=True, weights=model.MODELS["fast"][3],
+                         input=PASSAGE, replies=["one", "two"], matches_passage=False)
+            run.save(path / "model.json", probe)
+            ci.check(path, binary)
+            run.save(path / "model.json", dict(probe, replies=["one"]))
+            with self.assertRaises(SystemExit):
+                ci.check(path, binary)
+            run.save(path / "model.json", probe)
+            for status, detail in [("blocked", "unrelated reason"), ("pass", report.reason)]:
+                report.record("fix", status, detail)
+                with self.assertRaises(SystemExit):
+                    ci.check(path, binary)
+
+    def test_review_waits_for_later_sentences_and_rejects_a_write_during_skip(self):
+        import desktop
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as output, patch("desktop.time.sleep"), \
+                patch("desktop.time.monotonic", side_effect=[0, 1, 2, 32, 33, 34, 35]):
+            path = Path(output)
+            driver = desktop.Driver(None, None, path / "data/gram", path / "trace", Mock())
+            driver.log = path / "log"
+
+            def state(**op):
+                with driver.trace.open("a") as trace, driver.log.open("a") as log:
+                    if op.get("key") == "review":
+                        print("INFO trigger flow=review result=started", file=log)
+                        print("surface: Review 1/5", file=trace)
+                    elif op.get("key") == "skip":
+                        print("INFO replace flow=review count=1 result=ok", file=log)
+                        print("surface: Review 2/9", file=trace)
+                    elif state.calls == 3:
+                        print("surface: Review 1/9", file=trace)
+                    state.calls += 1
+                return dict(text=PASSAGE, leak=False)
+
+            state.calls = 0
+            driver.state = state
+            self.assertEqual(driver.press("review", s.CARD), ("Review 1/9", PASSAGE))
+            with self.assertRaisesRegex(s.Failure, "Unexpected write"):
+                driver.press("skip", s.CARD)
+
+    def test_review_rejects_an_early_edit_and_wrong_skip_count(self):
+        from unittest.mock import Mock
+        for observations in [
+            [("Review 1/3", PASSAGE), ("Review 2/3", FIXED)],
+            [("Review 1/2", PASSAGE), ("2 fixed", FIXED)],
+            [("Review 1/3", PASSAGE), ("Review 3/3", PASSAGE)],
+        ]:
+            driver = Mock()
+            driver.press.side_effect = observations
+            with self.assertRaises(s.Failure):
+                s.review(driver)
+
+
+class Recording(unittest.TestCase):
+    """Script the observations only. A complete run still requires manual review."""
+    def attempt(self, changes=None, tone="Friendly"):
+        from unittest.mock import Mock
+        changes = changes or {}
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        report = run.Report(Path(folder.name), "balanced")
+        driver = Mock()
+        driver.state.return_value = {"text": FIXED}
+        driver.tone.side_effect = [None, tone]
+        self.keys = []
+        script = [
+            ("fix", "11 fixed", FIXED),
+            ("fix", "Nothing to fix", FIXED),
+            ("fix", "10 fixed", FIXED), ("undo", "idle", PASSAGE),
+            ("fix", "9 fixed", s.LEFT + FIXED + s.RIGHT),
+            ("undo", "idle", s.LEFT + PASSAGE + s.RIGHT),
+            ("fix", "Nothing to fix", s.CLEAN),
+            ("fix", "10 fixed", FIXED),
+            ("fix", "2 fixed", FIXED + "\n\nFix the quick fox."),
+            ("undo", "idle", FIXED + s.APPEND),
+            ("review", "Review 1/4", PASSAGE),
+            ("skip", "Review 2/4", PASSAGE),
+            ("skip", "Review 3/4", PASSAGE),
+            ("skip", "Review 4/4", PASSAGE),
+            ("enter", "1 fixed · 3 skipped", PASSAGE.replace("allday", "all day.")),
+            ("undo", "idle", PASSAGE),
+            ("review", "Review 1/2", s.CONTROL),
+            ("enter", "Review 2/2", s.ACCEPTED),
+            ("skip", "1 fixed · 1 skipped", s.ACCEPTED),
+            ("undo", "idle", s.CONTROL),
+            ("rewrite", "Rewrite ready", s.LEFT + PASSAGE + s.RIGHT),
+            ("tab", "Rewrite ready", s.LEFT + PASSAGE + s.RIGHT),
+            ("enter", "Rewritten", s.LEFT + FIXED + s.RIGHT),
+            ("undo", "idle", s.LEFT + PASSAGE + s.RIGHT),
+        ]
+        if tone != "Friendly":
+            del script[-2:]
+        for i, observation in changes.items():
+            script[i] = observation
+        self.driver = driver
+
+        def press(key, pattern):
+            self.keys.append(key)
+            expected, label, actual = script.pop(0)
+            self.assertEqual(key, expected)
+            return label, actual
+
+        driver.press.side_effect = press
+        s.run_cases(driver, report)
+        self.assertEqual(script, [])
+        return {key: row["status"] for key, row in report.rows.items()}
+
+    def test_full_sequence_never_proves_unseen_preview_or_meaning(self):
+        rows = self.attempt()
+        self.assertEqual(rows["rewrite"], "review")
+        self.assertEqual(rows["meaning"], "review")
+        self.assertEqual(rows["undo"], "pass")
+        self.assertEqual(rows["review"], "pass")
+        self.assertEqual(self.keys[-4:], ["rewrite", "tab", "enter", "undo"])
+        self.assertEqual(self.keys.count("undo"), 6)
+        self.driver.seed.assert_any_call(s.LEFT + PASSAGE + s.RIGHT, len(s.LEFT), len(PASSAGE))
+        self.driver.seed.assert_any_call("The meeting starts at noon.")
+
+    def test_first_tab_must_switch_tone_before_enter(self):
+        rows = self.attempt(tone="Concise")
+        self.assertEqual(self.keys[-1], "tab")
+        self.assertEqual(rows["rewrite"], "fail")
+        self.assertEqual(rows["meaning"], "blocked")
+
+    def test_partial_first_pass_is_not_repaired_by_repeat(self):
+        partial = FIXED.replace("all day.", "allday")
+        rows = self.attempt({0: ("fix", "5 fixed", partial), 1: ("fix", "2 fixed", FIXED)})
+        self.assertEqual(rows["fix"], "fail")
+        self.assertEqual(rows["repeat"], "fail")
+        self.assertEqual(rows["review"], "pass")
+
+    def test_skipped_item_edited(self):
+        rows = self.attempt({14: ("enter", "1 fixed · 3 skipped", FIXED)})
+        self.assertEqual(rows["review"], "fail")
+
+    def test_undo_must_restore_every_flow_exactly(self):
+        for index in (3, 5, 9, 15, 19, 23):
+            with self.subTest(index=index):
+                self.assertEqual(self.attempt({index: ("undo", "idle", PASSAGE + "\n")})["undo"], "fail")
+
+    def test_boundaries_gap_and_extra_enter(self):
+        for index, key, label, text, case in [
+            (4, "fix", "8 fixed", FIXED, "selection"),
+            (8, "fix", "1 fixed", FIXED + "\nFix the quick fox.", "append"),
+            (22, "enter", "Rewritten", s.LEFT + FIXED.replace("\n\n", "\n") + s.RIGHT, "rewrite"),
+            (22, "enter", "Rewritten", s.LEFT + FIXED + "\n" + s.RIGHT, "rewrite"),
+        ]:
+            with self.subTest(case=case):
+                self.assertEqual(self.attempt({index: (key, label, text)})[case], "fail")
+
+    def test_invented_fact(self):
+        train = FIXED.replace("Christmas", "Christmas on the train")
+        rows = self.attempt({22: ("enter", "Rewritten", s.LEFT + train + s.RIGHT)})
+        self.assertEqual(rows["meaning"], "fail")

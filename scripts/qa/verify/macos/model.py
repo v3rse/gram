@@ -92,7 +92,8 @@ def stage(destination, tier):
 def request(path, body=None):
     # Connect only to this Unix socket. Never fall back to a TCP connection.
     with socket.socket(socket.AF_UNIX) as sock:
-        sock.settimeout(35 if body else 2)
+        # Hosted CPU-only runners can exceed the desktop request deadline.
+        sock.settimeout(180 if body else 2)
         sock.connect(str(path))
         data = json.dumps(body).encode() if body else b""
         method = "POST /v1/chat/completions" if body else "GET /health"

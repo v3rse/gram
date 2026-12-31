@@ -59,17 +59,30 @@ It restarts the daemon with the chosen tier in the temporary configuration. The 
 It sends Ctrl+Period, Ctrl+Shift+Period and Ctrl+Comma through the session only while the fixture has focus.
 It targets the editor process for Return, Shift+Return, Tab and Cmd+Z. Loss of focus stops input.
 
-Compare `results.json` with the actions, selections, surface labels and actual text in `events.jsonl`.
-One Fix must correct both paragraphs through “Christmas all day.” and keep the blank line and curly apostrophe.
-The second Fix runs after the Undo window. A separate Fix tests Undo before the deadline.
-The driver also tests selection limits, clean text, an appended paragraph, Review accept and skip, and Rewrite.
-The first Tab must produce another ready preview and save Friendly before the single Return.
+Compare `results.json` with the actions, selections, surface labels, write counts and text in `events.jsonl`.
+The [sample](../crates/gram-macos/src/write.rs) includes two paragraphs, a blank line and a curly apostrophe.
+
+- One Fix must correct both paragraphs through “Christmas all day.” The driver saves this result before the second Fix.
+  The second Fix runs after the Undo window. It must leave the entire result unchanged.
+- Selection Fix must correct the same sample and leave both surrounding paragraphs unchanged.
+  The clean control is “The meeting starts at noon.”
+- After a fresh Fix, the driver appends another paragraph with a typo. Only that paragraph can change.
+- Review can add steps as the model checks later sentences. The driver waits through the 30-second correction deadline.
+  It presses Shift+Return on every step except the last. One Return must change only `allday` to `all day.`
+  A separate control accepts the first correction and skips the rest.
+- Rewrite uses the entire sample between unchanged paragraphs. The first Tab must start another preview and save Friendly.
+  One Return after the new preview must write once and keep the blank line.
+- A separate two-paragraph Fix tests Cmd+Z within the four-second Undo window.
+  The driver also compares the entire original after Undo for selection, the new paragraph, both Review cases and Rewrite.
 
 Exit 1 means at least one failure. Exit 2 means incomplete evidence or pending human review. Only all passes return 0.
 Keep each attempt private and use a new directory for retries. The driver stops its children and removes its temporary home.
 After review, delete only the evidence directory that you created. Leave the source assets and grants unchanged.
 
-A person still needs to confirm the model choice in Welcome, compare the Rewrite with the original and inspect the card layout.
+The surface log omits preview text. Rewrite, meaning and visual Setup still need human review.
+Compare the Friendly preview with the inserted text. Compare each preview and Fix with the original for lost clauses or invented facts.
+In Welcome, check that sharing starts off and its switch and label fit above the footer at 100% and 125% scale.
+Choose the model, go back and return. Confirm the choice persists, finish Practice and confirm model readiness.
 Use the [Setup steps](#macos-setup-and-reset-checks) and [shortcut steps](#live-macos-shortcut-and-undo-checks) on a separate authorized test desktop.
 Record the verdict separately. This fixture gives no evidence about signed-in apps or physical keyboards.
 

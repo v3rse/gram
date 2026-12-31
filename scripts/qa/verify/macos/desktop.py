@@ -12,7 +12,7 @@ import subprocess
 import time
 
 from model import Blocked
-from scenarios import Failure, run_cases
+from scenarios import Failure, run_cases, expect
 
 FLAG = "--macos-isolated-session"
 
@@ -95,6 +95,7 @@ class Driver:
         self.log = data.parents[1] / "Logs/gram/gram.log"
         self.window = None
         self.case = "focus"
+        self.flow = None
 
     def begin(self, case):
         self.case = case
@@ -143,42 +144,67 @@ class Driver:
         surface_start = len(read(self.trace))
         log_start = len(read(self.log))
         self.state(key=action)
-        deadline = time.monotonic() + 36
+        start = time.monotonic()
+        deadline = start + 36
+        settle = None
         while True:
             time.sleep(0.1)
             actual = self.state()
             labels = re.findall(r"^surface: (.+)$", read(self.trace)[surface_start:], re.M)
             matches = [label for label in labels if re.fullmatch(pattern, label)]
-            if matches or actual["leak"] or time.monotonic() >= deadline:
+            now = time.monotonic()
+            if matches and settle is None:
+                # The first Review card can precede later sentences. Wait out
+                # CORRECTION_DEADLINE (30 s) inside the 60 s Review lease.
+                # Other cards can precede capture. The helper also checks the tap.
+                settle = now + (31 if action == "review" else 0.3)
+                deadline = settle
+            if actual["leak"] or now >= deadline:
                 break
-        # The first surface can precede installation of the key capture.
-        time.sleep(0.3)
-        actual = self.state()
         log = read(self.log)[log_start:]
-        triggers = log.count(f"trigger flow={action} result=started")
-        writes = log.count("replace flow=rewrite count=1 result=ok")
+        triggers = re.findall(r"trigger flow=(\w+) result=started", log)
+        writes = re.findall(r"replace flow=(\w+) count=(\d+) result=(\w+)", log)
         self.report.event(self.case, key=action, labels=labels, actual=actual, tone=self.tone(),
-                          triggers=triggers, rewrite_writes=writes)
+                          triggers=triggers, writes=writes, elapsed_ms=round((now - start) * 1000))
         if actual["leak"]:
+            self.report.record("focus", "fail", "A shortcut or captured key reached the editor.")
             raise Failure("A shortcut or captured key reached the editor.")
-        if not matches:
-            raise Failure("No expected Gram response to " + action + ".")
-        if action in ("fix", "review", "rewrite") and triggers != 1:
-            raise Failure("Could not confirm exactly one Gram trigger for " + action + ".")
-        if action == "enter" and self.case == "rewrite":
-            if writes != 1:
-                raise Failure("Could not confirm exactly one Rewrite write.")
-        return matches[-1], actual["text"]
+        expect(matches, "No expected Gram response to " + action + ".")
+        label = matches[-1]
+        expect(labels[-1] == label, "Gram left the expected state before the next key.")
+        shortcut = action in ("fix", "review", "rewrite")
+        expect(triggers == ([action] if shortcut else []), "Missing or unexpected Gram trigger.")
+        if shortcut:
+            self.flow = action
+        expect(all(flow == self.flow and status == "ok" for flow, _, status in writes),
+               "Unexpected or incomplete editor write.")
+        if action in ("rewrite", "tab"):
+            expect("Rewrite waiting" in labels, "No new preview request before Rewrite ready.")
+            expect(before["length"] and all(before[k] == actual[k] for k in ("start", "length", "text")),
+                   "The preview changed the draft or selection before Enter.")
+        if action == "enter":
+            expect(len(writes) == 1 and writes[0][1] == "1", "Expected one accepted edit.")
+        elif action == "undo":
+            expect(len(writes) == 1, "No single confirmed Undo batch.")
+        elif action == "fix" and label != "Nothing to fix":
+            expect(writes, "Fix reported changes without a confirmed write.")
+        else:
+            expect(not writes, "Unexpected write during " + action + ".")
+        return label, actual["text"]
+
+
+def compile_editor(output, env=None):
+    subprocess.run(["/usr/bin/clang", "-fobjc-arc", "-fblocks", "-framework", "Cocoa",
+                    "-framework", "Carbon", "-framework", "ApplicationServices",
+                    Path(__file__).with_name("editor.m"), "-o", output],
+                   check=True, env=env, timeout=60, capture_output=env is not None)
 
 
 def verify(command, env, data, report):
     home = Path(env["HOME"])
     helper = [home / "editor", FLAG]
     with lock():
-        subprocess.run(["/usr/bin/clang", "-fobjc-arc", "-fblocks", "-framework", "Cocoa",
-                        "-framework", "Carbon", "-framework", "ApplicationServices",
-                        Path(__file__).with_name("editor.m"), "-o", helper[0]],
-                       check=True, env=env, timeout=60, capture_output=True)
+        compile_editor(helper[0], env)
         result = subprocess.run([*helper, "preflight"], env=env, capture_output=True, timeout=5)
         if result.returncode:
             if result.stdout:
@@ -201,7 +227,8 @@ def verify(command, env, data, report):
                 time.sleep(0.1)
             trusted(command, env, True)
             if welcome:
-                report.record("setup", "review", "Welcome opened and assets loaded. Verify the model chooser manually.")
+                report.record("setup", "review", "Welcome marker and window observed. Check sharing, layout, "
+                              "model choice, Practice and readiness manually.")
             with child([*helper, "editor", str(app.pid)], env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                        stderr=subprocess.DEVNULL) as editor:
                 driver = Driver(editor, app, data, trace, report)
