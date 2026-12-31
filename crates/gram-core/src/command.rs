@@ -1435,6 +1435,11 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                     | Command::RewriteAction { .. },
                 )
                 | Event::RewriteButton(_) => {}
+                Event::RenewRewriteKeys => {
+                    let flow = active.as_mut().unwrap();
+                    flow.card_capture =
+                        rewrite_keys(&self.platform, flow.rewrite.as_ref().unwrap());
+                }
                 Event::CardArmed(Ok(())) => {
                     emit(rewrite_state(active.as_ref().unwrap(), self.rewrite_tone));
                 }
@@ -1654,7 +1659,16 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                             let deadline = self.clock.now() + PREVIEW_LEASE;
                             draft.complete(deadline).map(|()| {
                                 flow.job = dismiss_at(&self.clock, deadline).boxed();
-                                flow.card_capture = rewrite_keys(&self.platform, draft);
+                                // The first request may already be intercepting
+                                // keys. Drain its reply before renewing. A retry
+                                // can still be waiting for a focus check.
+                                if let Some(arming) = &mut flow.card_capture
+                                    && arming.retry
+                                {
+                                    arming.renew = true;
+                                } else {
+                                    flow.card_capture = rewrite_keys(&self.platform, draft);
+                                }
                             })
                         }
                     };
@@ -2290,8 +2304,8 @@ impl Flow<'_> {
         {
             return None;
         }
-        // Keep the old stream alive through renewal. Only poll the new one:
-        // the Linux add-on can broadcast the same key to both.
+        // Keep the old stream alive through renewal. Both Rewrite streams
+        // share one queue, so only poll the new one.
         if let Some(request) = &mut arming.request {
             let Poll::Ready(result) = request.as_mut().poll(cx) else {
                 return None;
@@ -2306,7 +2320,7 @@ impl Flow<'_> {
         }
         // Dispatch a key caught before the reply in this very turn. A Tone
         // change can replace the stream on the next turn. Leave all other
-        // actions in the tap's shared queue, and show hints only once a
+        // actions in the shared queue, and show hints only once a
         // poll actually waits for input instead of reporting closure.
         let keys = self.keys.as_mut().expect("installed card capture");
         Some(match keys.poll_next_unpin(cx) {
@@ -2323,6 +2337,8 @@ impl Flow<'_> {
             if arming.retry {
                 return Event::KeysEnded;
             }
+        } else if arming.renew {
+            return Event::RenewRewriteKeys;
         }
         Event::CardArmed(result)
     }
@@ -2422,6 +2438,8 @@ struct CardCapture<'a> {
     /// None while dispatching actions already waiting on the new stream.
     request: Option<BoxFuture<'a, PlatformResult<EventStream<CaughtKey>>>>,
     retry: bool,
+    /// Completion changed the deadline or keys before this request returned.
+    renew: bool,
 }
 
 struct Arming<'a> {
@@ -2440,6 +2458,7 @@ enum Event {
     Spelling(SurfaceState),
     Job(Result<JobResult, SurfaceError>),
     KeysEnded,
+    RenewRewriteKeys,
     CardArmed(PlatformResult<()>),
     /// The capture of the undo keys finished.
     Armed {
@@ -2707,6 +2726,7 @@ async fn handle_keys_ended<'a>(
             let deadline = draft.deadline;
             flow.card_capture = Some(CardCapture {
                 retry: false,
+                renew: false,
                 request: Some(
                     async move {
                         if !still_focused(platform, &config, &field).await {
@@ -3513,6 +3533,7 @@ fn arm_card<'a>(
             async move { platform.catch_keys(&field, keys, Some(deadline)).await }.boxed(),
         ),
         retry: true,
+        renew: false,
     }
 }
 

@@ -3,7 +3,7 @@
 
 use std::{
     sync::{
-        Arc,
+        Arc, Mutex, Weak,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant},
@@ -61,6 +61,21 @@ pub(crate) struct Addon {
     /// Orders arming against the disarm that follows a dropped stream.
     serial: Arc<tokio::sync::Mutex<()>>,
     generation: Arc<AtomicU64>,
+    rewrite: Mutex<Weak<RewriteCapture>>,
+}
+
+// Only overlapping streams for the same Rewrite share a subscription. The
+// adapter must not keep the listener or its queued keys alive after close.
+struct RewriteCapture {
+    context: String,
+    events: Mutex<EventStream<CaughtKey>>,
+    guard: Arc<Release>,
+}
+
+impl RewriteCapture {
+    fn stream(self: Arc<Self>) -> EventStream<CaughtKey> {
+        futures::stream::poll_fn(move |cx| self.events.lock().unwrap().poll_next_unpin(cx)).boxed()
+    }
 }
 
 fn write_value(reply: zbus::Result<(u64, String)>) -> PlatformResult<u64> {
@@ -114,6 +129,7 @@ impl Addon {
                 .map_err(unavailable)?,
             serial: Arc::default(),
             generation: Arc::default(),
+            rewrite: Mutex::default(),
         })
     }
 
@@ -186,21 +202,43 @@ impl Addon {
         keys: &[CaughtKey],
         deadline: Option<Instant>,
     ) -> PlatformResult<EventStream<CaughtKey>> {
-        // Listen first so no key falls between arming and the first poll.
-        let caught = self.proxy.receive_key_caught().await.map_err(unavailable)?;
-        let disarmed = self.proxy.receive_disarmed().await.map_err(unavailable)?;
-        let dbus = zbus::fdo::DBusProxy::new(self.proxy.inner().connection())
-            .await
-            .map_err(unavailable)?;
-        let addon_name: zbus::names::BusName<'_> = "org.gram.Addon".try_into().unwrap();
-        let owner_changed = dbus
-            .receive_name_owner_changed_with_args(&[(0, "org.gram.Addon")])
-            .await
-            .map_err(unavailable)?;
-        let owner = dbus
-            .get_name_owner(addon_name)
-            .await
-            .map_err(|_| PlatformError::Unsupported)?;
+        // A new subscription would miss a Tab already sent to the old one.
+        // Renew the key list and deadline with ArmIn even when reusing it.
+        let rewrite = keys.contains(&CaughtKey::Tab);
+        if rewrite {
+            let active = self.rewrite.lock().unwrap().upgrade();
+            if let Some(active) = active.filter(|active| active.context == context) {
+                self.arm(context, keys, deadline, Some(active.guard.clone()))
+                    .await?;
+                return Ok(active.stream());
+            }
+        }
+        let events = self.listen().await?;
+        let guard = self.arm(context, keys, deadline, None).await?;
+        if rewrite {
+            let capture = Arc::new(RewriteCapture {
+                context: context.to_owned(),
+                events: Mutex::new(events),
+                guard,
+            });
+            *self.rewrite.lock().unwrap() = Arc::downgrade(&capture);
+            return Ok(capture.stream());
+        }
+        Ok(events
+            .map(move |key| {
+                let _armed = &guard;
+                key
+            })
+            .boxed())
+    }
+
+    async fn arm(
+        &self,
+        context: &str,
+        keys: &[CaughtKey],
+        deadline: Option<Instant>,
+        previous: Option<Arc<Release>>,
+    ) -> PlatformResult<Arc<Release>> {
         let names = keys.iter().map(|key| wire_name(*key)).collect();
         let deadline = match deadline {
             Some(deadline) if keys.contains(&CaughtKey::Undo) => {
@@ -212,12 +250,20 @@ impl Addon {
         let context = context.to_owned();
 
         let serial = self.serial.clone().lock_owned().await;
-        let guard = Release {
-            proxy: self.proxy.clone(),
-            serial: self.serial.clone(),
-            generation: self.generation.clone(),
-            mine: self.generation.fetch_add(1, Ordering::SeqCst) + 1,
-        };
+        if previous
+            .as_ref()
+            .is_some_and(|guard| guard.mine != self.generation.load(Ordering::SeqCst))
+        {
+            return Err(PlatformError::Changed);
+        }
+        let guard = previous.unwrap_or_else(|| {
+            Arc::new(Release {
+                proxy: self.proxy.clone(),
+                serial: self.serial.clone(),
+                generation: self.generation.clone(),
+                mine: self.generation.fetch_add(1, Ordering::SeqCst) + 1,
+            })
+        });
         let (ready, result) = oneshot::channel();
         // Once started, finish the call even if the caller cancels. If the
         // caller has left by then, sending the result drops the release guard.
@@ -238,7 +284,25 @@ impl Addon {
                 let _ = ready.send(result);
             }
         });
-        let guard = result.await.map_err(|_| PlatformError::Unavailable)??;
+        result.await.map_err(|_| PlatformError::Unavailable)?
+    }
+
+    async fn listen(&self) -> PlatformResult<EventStream<CaughtKey>> {
+        // Listen first so no key falls between arming and the first poll.
+        let caught = self.proxy.receive_key_caught().await.map_err(unavailable)?;
+        let disarmed = self.proxy.receive_disarmed().await.map_err(unavailable)?;
+        let dbus = zbus::fdo::DBusProxy::new(self.proxy.inner().connection())
+            .await
+            .map_err(unavailable)?;
+        let addon_name: zbus::names::BusName<'_> = "org.gram.Addon".try_into().unwrap();
+        let owner_changed = dbus
+            .receive_name_owner_changed_with_args(&[(0, "org.gram.Addon")])
+            .await
+            .map_err(unavailable)?;
+        let owner = dbus
+            .get_name_owner(addon_name)
+            .await
+            .map_err(|_| PlatformError::Unsupported)?;
         let lost_owner = owner_changed
             .filter_map(move |signal| {
                 let owner = owner.clone();
@@ -261,11 +325,6 @@ impl Addon {
             futures::stream::select_with_strategy(caught, ended, |_: &mut ()| PollNext::Left)
                 .take_while(|key| futures::future::ready(key.is_some()))
                 .filter_map(futures::future::ready)
-                .map(move |key| {
-                    // The stream owns the arming and drops it with the stream.
-                    let _armed = &guard;
-                    key
-                })
                 .boxed(),
         )
     }

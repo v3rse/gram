@@ -169,11 +169,12 @@ impl<'a> Context<'a> {
     }
 
     async fn key(&self, key: char) -> bool {
+        self.press(u32::from(key), 0).await
+    }
+
+    async fn press(&self, keysym: u32, modifiers: u32) -> bool {
         self.proxy
-            .call(
-                "ProcessKeyEvent",
-                &(u32::from(key), 0_u32, 0_u32, false, 0_u32),
-            )
+            .call("ProcessKeyEvent", &(keysym, 0_u32, modifiers, false, 0_u32))
             .await
             .unwrap()
     }
@@ -555,6 +556,62 @@ async fn only_the_daemon_may_commit() {
         try_commit(&stranger, token, 1, "teh dog", 0..3, "the").await,
         Err(PlatformError::Unsupported)
     );
+}
+
+#[tokio::test]
+async fn rewrite_keeps_the_first_tab_across_preview_completion() {
+    use CaughtKey::{Enter, Escape, ShiftEnter, Tab};
+    const TAB: u32 = 0xff09;
+    const RETURN: u32 = 0xff0d;
+    const ESCAPE: u32 = 0xff1b;
+    const SHIFT: u32 = 1;
+    let Some(session) = session().await else {
+        return;
+    };
+    let editor = Context::open(&session.app).await;
+    let addon = Addon::connect(&session.daemon).await.unwrap();
+    let id = addon.focused_id().await.unwrap();
+    assert!(!editor.press(TAB, 0).await);
+    let mut streaming = addon.catch(&id, &[Enter, Tab, Escape], None).await.unwrap();
+    assert!(editor.press(TAB, 0).await);
+    assert_eq!(streaming.next().await, Some(Tab));
+    // The provider finishes while the first key is on the bus. Core polls
+    // only the renewed stream.
+    assert!(editor.press(TAB, 0).await);
+    assert!(editor.press(RETURN, 0).await);
+    let mut ready = addon
+        .catch(&id, &[Enter, Tab, Escape, ShiftEnter], None)
+        .await
+        .unwrap();
+    drop(streaming);
+    assert!(editor.press(ESCAPE, 0).await);
+    assert_eq!(ready.next().await, Some(Tab));
+    assert_eq!(ready.next().await, Some(Enter));
+    assert_eq!(ready.next().await, Some(Escape));
+    // Closing discards queued actions, even if the same editor reopens.
+    assert!(editor.press(TAB, 0).await);
+    drop(ready);
+    until(async || (!editor.press(TAB, 0).await).then_some(())).await;
+    let mut reopened = addon.catch(&id, &[Enter, Tab, Escape], None).await.unwrap();
+    assert!(editor.press(ESCAPE, 0).await);
+    assert_eq!(reopened.next().await, Some(Escape));
+    editor
+        .proxy
+        .call::<_, _, ()>("FocusOut", &())
+        .await
+        .unwrap();
+    assert!(!editor.press(TAB, 0).await);
+    assert_eq!(reopened.next().await, None);
+    let other = Context::open(&session.app).await;
+    assert!(!other.press(TAB, 0).await);
+    let id = addon.focused_id().await.unwrap();
+    let mut review = addon
+        .catch(&id, &[Enter, ShiftEnter, Escape], None)
+        .await
+        .unwrap();
+    assert!(!other.press(TAB, 0).await);
+    assert!(other.press(RETURN, SHIFT).await);
+    assert_eq!(review.next().await, Some(ShiftEnter));
 }
 
 #[tokio::test]

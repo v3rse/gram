@@ -442,6 +442,90 @@ fn enter_is_caught_without_replacing_during_streaming_and_tone_changes() {
 }
 
 #[test]
+fn first_tab_survives_completion_before_the_first_draw_report() {
+    first_tab_at_completion(true);
+}
+
+#[test]
+fn first_tab_survives_completion_before_the_first_capture_reply() {
+    first_tab_at_completion(false);
+}
+
+fn first_tab_at_completion(during_draw: bool) {
+    let adapter = FakePlatformAdapter::new(placed("Draft"));
+    let (chunks, pending) = mpsc::unbounded();
+    let pending = Mutex::new(Some(pending));
+    run_with(
+        &adapter,
+        &FakeClock::default(),
+        FakeRewrite(move |_, tone: Tone| match pending.lock().unwrap().take() {
+            Some(stream) => stream.boxed(),
+            None => stream::iter([Ok(tone.label().to_owned())]).boxed(),
+        }),
+        |step, surfaces| {
+            step(Some(Command::Trigger(Trigger::Rewrite)));
+            let first = rewrite_frame(surfaces);
+            assert!(!adapter.press_key(CaughtKey::Tab));
+            let reply = adapter.pause_next_catch_reply();
+            let renewal = (!during_draw).then(|| {
+                step(Some(Command::SurfaceDrawn(first)));
+                adapter.pause_next_catch_keys()
+            });
+            chunks.unbounded_send(Ok("Ready".into())).unwrap();
+            chunks.close_channel();
+            step(None);
+            assert_ne!(rewrite_frame(surfaces), first);
+            if during_draw {
+                step(Some(Command::SurfaceDrawn(first)));
+            }
+            // The picker is on screen. The completed text is not drawn yet.
+            let enter = adapter.press_key(CaughtKey::Enter);
+            assert!(adapter.press_key(CaughtKey::Tab));
+            assert!(enter);
+            drop((reply, renewal));
+            step(None);
+            assert_eq!(adapter.replace_count(), 0);
+            assert!(matches!(surfaces.lock().unwrap().last(),
+                Some(SurfaceState::Rewrite { card, .. }) if card.tone == Tone::Friendly));
+            step(Some(Command::SurfaceDrawn(rewrite_frame(surfaces))));
+            assert!(adapter.press_key(CaughtKey::Enter));
+            step(None);
+            assert_eq!(adapter.replace_count(), 1);
+            assert!(!adapter.press_key(CaughtKey::Tab));
+        },
+    );
+}
+
+#[test]
+fn a_late_first_capture_reply_still_renews_for_the_completed_preview() {
+    let adapter = FakePlatformAdapter::new(placed("Draft"));
+    let clock = FakeClock::default();
+    let (chunks, pending) = mpsc::unbounded();
+    let pending = Mutex::new(Some(pending));
+    run_with(
+        &adapter,
+        &clock,
+        FakeRewrite(move |_, _| pending.lock().unwrap().take().unwrap().boxed()),
+        |step, surfaces| {
+            step(Some(Command::Trigger(Trigger::Rewrite)));
+            let reply = adapter.pause_next_catch_reply();
+            step(Some(Command::SurfaceDrawn(rewrite_frame(surfaces))));
+            chunks.unbounded_send(Ok("Page\n".repeat(100))).unwrap();
+            chunks.close_channel();
+            step(None);
+            drop(reply);
+            step(None);
+            let (keys, deadline) = adapter.key_lease().unwrap();
+            assert!(keys.contains(&CaughtKey::ShiftEnter));
+            assert_eq!(deadline, Some(clock.now() + Duration::from_secs(60)));
+            assert!(adapter.press_key(CaughtKey::Escape));
+            step(None);
+            assert!(!adapter.press_key(CaughtKey::Tab));
+        },
+    );
+}
+
+#[test]
 fn return_stays_caught_through_superseded_tone_renewals() {
     let adapter = FakePlatformAdapter::new(placed("Draft"));
     run_with(
