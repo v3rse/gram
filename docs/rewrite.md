@@ -327,6 +327,8 @@ therefore does not wait for the rest of the text. The times are in
   model still missed fixes that it made with the whole text. Context over 600 bytes is left out.
   When a line break separates two sentences, gram shows the model a blank line between them.
   Fast can miss capitals after a single line break. The editor keeps its original spacing and line breaks.
+  Some web editors put a single invisible character (`U+FEFF` or `U+200B`) on an otherwise empty line.
+  Between sentences, gram treats that line as blank in the request only. Inline marks and embedded objects stay in the request.
   gram uses only the Corrections inside the sentence it asked about.
 * **Spelling clues.** When a likely typo accompanies a grammar conflict, gram can simplify
   the model's task in the same request. It can remove an extra plural ending before a

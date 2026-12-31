@@ -213,6 +213,82 @@ fn first_fix_keeps_paragraph_corrections_across_editor_line_endings() {
 }
 
 #[test]
+fn an_invisible_blank_paragraph_keeps_the_next_capital_and_its_original_offsets() {
+    let first = "The rain stopped.";
+    for gap in [
+        "\n\n",
+        "\r\n\r\n",
+        "\n\u{feff}\n",
+        "\n\u{200b}\n",
+        "\r\n\u{feff}\r\n",
+    ] {
+        for (word, capital) in [("i’ve", "I’ve"), ("i've", "I've")] {
+            let text = format!("{first}{gap}{word} packed teh bags.");
+            let (sent, answers) = run(&text, &[], |input| {
+                if input == first {
+                    first.to_owned()
+                } else {
+                    format!("{first}\n\nI've packed the bags.")
+                }
+            });
+            let start = first.len() + gap.len();
+            let typo = text.find("teh").unwrap();
+            let edits = answers
+                .into_iter()
+                .flat_map(Result::unwrap)
+                .collect::<Vec<_>>();
+            assert_eq!(
+                edits,
+                [
+                    Correction::new(start..start + word.len(), capital),
+                    Correction::new(typo..typo + 3, "the"),
+                ],
+                "{gap:?}"
+            );
+            assert_eq!(
+                apply(&text, edits),
+                format!("{first}{gap}{capital} packed the bags.")
+            );
+            assert_eq!(
+                sent[1].replace("\r\n", "\n"),
+                format!("{first}\n\n{word} packed teh bags.")
+            );
+        }
+    }
+}
+
+#[test]
+fn only_a_marker_on_its_own_line_counts_as_a_blank_paragraph() {
+    for content in [
+        "\u{fffc}",
+        "a\u{feff}b",
+        "\u{200b}text",
+        "text\u{feff}",
+        "\u{200d}",
+    ] {
+        let text = format!("The rain stopped.\n{content}\ni’ve packed the bags.");
+        let (sent, _) = run(&text, &[], str::to_owned);
+        assert!(
+            sent.iter().any(|request| request.contains(content)),
+            "{content:?}"
+        );
+    }
+}
+
+#[test]
+fn a_changed_paragraph_break_cannot_be_part_of_a_correction() {
+    let text = "The rain stopped.\n\u{feff}\ni’ve packed teh bags.";
+    for gap in [" ", "\n", "\n\n\n"] {
+        let out = fixed(text, &[], |input| {
+            input
+                .replace("\n\ni’ve", &format!("{gap}I’ve"))
+                .replace("teh", "the")
+        });
+        assert_eq!(out, text.replace("teh", "the"), "{gap:?}");
+    }
+}
+
+#[test]
 fn crlf_inside_a_sentence_cannot_hide_a_capital_after_the_context() {
     for text in [
         "Hi Esi,\r\n\r\nWe arrived last week.\r\n\r\ni’ve been thinking about it.",
