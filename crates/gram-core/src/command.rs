@@ -1270,6 +1270,7 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                             if !could_accept
                                 && draft.can_accept(now_time)
                                 && let Some(arming) = &mut flow.card_capture
+                                && arming.can_have_keys()
                             {
                                 arming.crossed_draw = true;
                             }
@@ -2346,9 +2347,16 @@ impl Flow<'_> {
 
     fn finish_card_capture(&mut self, result: PlatformResult<()>) -> Event {
         let arming = self.card_capture.take().expect("pending card capture");
-        if result.is_err() {
+        if let Err(error) = result {
             self.keys = None;
-            if arming.retry {
+            // A streaming lease can end before its reply, even on a retry.
+            // Recheck focus once for the completed preview's own lease.
+            let renew = arming.renew
+                && matches!(
+                    error,
+                    PlatformError::Unavailable | PlatformError::Unsupported
+                );
+            if arming.retry || renew {
                 return Event::KeysEnded;
             }
         } else if arming.renew {
@@ -2462,9 +2470,11 @@ struct CardCapture<'a> {
 
 impl CardCapture<'_> {
     fn can_have_keys(&mut self) -> bool {
+        // Completion and the final draw can both ask about the same request.
+        // Once arming starts, keep that fact after consuming the notice.
         self.before_arm
-            .as_mut()
-            .is_none_or(|notice| matches!(notice.try_recv(), Ok(Some(()))))
+            .take_if(|notice| matches!(notice.try_recv(), Ok(Some(()))));
+        self.before_arm.is_none()
     }
 }
 

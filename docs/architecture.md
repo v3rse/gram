@@ -113,10 +113,14 @@ If generation finishes before the first draw report arrives, that report
 confirms only that the Tone picker is visible. Enter requires a separate draw
 report for the completed page. When generation finishes, Core can replace a
 recovery request that is still checking focus. Once the adapter starts arming
-capture, Core drains the queued keys before renewing the lease. A key has no
-timestamp, so Core ignores queued Enter presses if the last page became
-eligible for acceptance while the capture reply was pending. A capture that
-starts after that draw can accept a queued Enter.
+capture, Core drains the queued keys before renewing the lease. If the streaming
+lease expires first, Core checks focus again and tries once to capture keys
+for the remaining preview time. Closing the preview cancels that check.
+
+Keys have no timestamps. Core ignores a queued Enter if capture could already
+have intercepted it before the last page appeared. If recovery was still
+checking focus when the page appeared, Core knows that the first captured
+Enter came later and accepts it even if the capture reply was delayed.
 
 ### Reliability stats
 
