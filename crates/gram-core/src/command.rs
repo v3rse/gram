@@ -13,6 +13,7 @@ use std::{
 
 use futures::{
     FutureExt, Stream, StreamExt,
+    channel::oneshot,
     future::{BoxFuture, MaybeDone, maybe_done},
     stream::{self, BoxStream},
 };
@@ -1054,6 +1055,13 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                     flow.job = lease_timer(&self.clock, deadline).boxed();
                     emit(rewrite_state(flow, self.rewrite_tone));
                 }
+                // A late capture reply has no key timestamps. Never let a queued
+                // Enter approve text that may not have been drawn at the time.
+                Event::Command(Command::CaughtKey(CaughtKey::Enter))
+                    if active
+                        .as_ref()
+                        .and_then(|flow| flow.card_capture.as_ref())
+                        .is_some_and(|capture| capture.crossed_draw) => {}
                 Event::Command(Command::CaughtKey(CaughtKey::Enter))
                 | Event::RewriteButton(RewriteAction::Accept)
                     if active.as_ref().is_some_and(|flow| {
@@ -1257,7 +1265,14 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                             && self.clock.now() < draft.deadline
                         {
                             let was_visible = draft.visible;
+                            let could_accept = draft.can_accept(now_time);
                             draft.confirm_draw(frame);
+                            if !could_accept
+                                && draft.can_accept(now_time)
+                                && let Some(arming) = &mut flow.card_capture
+                            {
+                                arming.crossed_draw = true;
+                            }
                             if !was_visible && draft.visible {
                                 flow.card_capture = rewrite_keys(&self.platform, draft);
                             }
@@ -1659,11 +1674,10 @@ impl<P: PlatformAdapter, C: Corrector, T: Clock> Core<P, C, T> {
                             let deadline = self.clock.now() + PREVIEW_LEASE;
                             draft.complete(deadline).map(|()| {
                                 flow.job = dismiss_at(&self.clock, deadline).boxed();
-                                // The first request may already be intercepting
-                                // keys. Drain its reply before renewing. A retry
-                                // can still be waiting for a focus check.
+                                // Keep any request that can already have caught a
+                                // key, including a retry past its focus checks.
                                 if let Some(arming) = &mut flow.card_capture
-                                    && arming.retry
+                                    && arming.can_have_keys()
                                 {
                                     arming.renew = true;
                                 } else {
@@ -2437,9 +2451,21 @@ impl Flow<'_> {
 struct CardCapture<'a> {
     /// None while dispatching actions already waiting on the new stream.
     request: Option<BoxFuture<'a, PlatformResult<EventStream<CaughtKey>>>>,
+    /// Only recovery can still be waiting on a replaceable focus check.
+    before_arm: Option<oneshot::Receiver<()>>,
+    /// The last page became acceptable while the request was in flight.
+    crossed_draw: bool,
     retry: bool,
     /// Completion changed the deadline or keys before this request returned.
     renew: bool,
+}
+
+impl CardCapture<'_> {
+    fn can_have_keys(&mut self) -> bool {
+        self.before_arm
+            .as_mut()
+            .is_none_or(|notice| matches!(notice.try_recv(), Ok(Some(()))))
+    }
 }
 
 struct Arming<'a> {
@@ -2719,12 +2745,15 @@ async fn handle_keys_ended<'a>(
     };
     if let Some(draft) = &flow.rewrite {
         // Keep polling the provider, buttons and deadline during recovery.
-        // A new tone or completed preview supersedes this attempt.
+        // Completion can supersede the focus checks until capture starts.
         if clock.now() < draft.deadline && draft.visible && draft.input.catches_keys {
             let config = config.clone();
             let keys = draft.keys();
             let deadline = draft.deadline;
+            let (arming, before_arm) = oneshot::channel();
             flow.card_capture = Some(CardCapture {
+                before_arm: Some(before_arm),
+                crossed_draw: false,
                 retry: false,
                 renew: false,
                 request: Some(
@@ -2732,7 +2761,11 @@ async fn handle_keys_ended<'a>(
                         if !still_focused(platform, &config, &field).await {
                             return Err(PlatformError::Changed);
                         }
-                        platform.catch_keys(&field, keys, Some(deadline)).await
+                        platform
+                            .catch_keys_with_notice(&field, keys, Some(deadline), || {
+                                let _ = arming.send(());
+                            })
+                            .await
                     }
                     .boxed(),
                 ),
@@ -3529,6 +3562,8 @@ fn arm_card<'a>(
     deadline: Instant,
 ) -> CardCapture<'a> {
     CardCapture {
+        before_arm: None,
+        crossed_draw: false,
         request: Some(
             async move { platform.catch_keys(&field, keys, Some(deadline)).await }.boxed(),
         ),

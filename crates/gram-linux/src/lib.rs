@@ -665,12 +665,24 @@ impl PlatformAdapter for LinuxPlatform {
         keys: &[CaughtKey],
         deadline: Option<Instant>,
     ) -> PlatformResult<EventStream<CaughtKey>> {
+        self.catch_keys_with_notice(field, keys, deadline, || {})
+            .await
+    }
+
+    async fn catch_keys_with_notice(
+        &self,
+        field: &FieldId,
+        keys: &[CaughtKey],
+        deadline: Option<Instant>,
+        on_arm: impl FnOnce() + Send,
+    ) -> PlatformResult<EventStream<CaughtKey>> {
         let target = self.target_for(field).await?;
         // Every check comes before the add-on starts to intercept: once it does, a key it
         // keeps must reach gram. The context is read first and the field checked after,
         // and the add-on arms only that context.
         let context = self.addon.focused_id().await?;
         self.verify_focus(&target).await?;
+        on_arm();
         let stream = self.addon.catch(&context, keys, deadline).await?;
         trace_capture(keys);
         Ok(stream)

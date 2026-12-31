@@ -98,8 +98,12 @@ A pending retry leaves the preview, its deadline and its buttons active.
 
 If generation finishes before the first draw report arrives, that report
 confirms only that the Tone picker is visible. Enter requires a separate draw
-report for the completed page. If the first capture reply is still pending,
-Core handles its queued keys before renewing capture for the completed preview.
+report for the completed page. When generation finishes, Core can replace a
+recovery request that is still checking focus. Once the adapter starts arming
+capture, Core drains the queued keys before renewing the lease. A key has no
+timestamp, so Core ignores queued Enter presses if the last page became
+eligible for acceptance while the capture reply was pending. A capture that
+starts after that draw can accept a queued Enter.
 
 ### Reliability stats
 

@@ -712,10 +712,22 @@ impl PlatformAdapter for FakePlatformAdapter {
         keys: &[CaughtKey],
         deadline: Option<Instant>,
     ) -> PlatformResult<EventStream<CaughtKey>> {
+        self.catch_keys_with_notice(field, keys, deadline, || {})
+            .await
+    }
+
+    async fn catch_keys_with_notice(
+        &self,
+        field: &FieldId,
+        keys: &[CaughtKey],
+        deadline: Option<Instant>,
+        on_arm: impl FnOnce() + Send,
+    ) -> PlatformResult<EventStream<CaughtKey>> {
         let paused = self.state().next_catch_keys.take();
         if let Some(paused) = paused {
             let _ = paused.await;
         }
+        on_arm();
         let (receiver, reply) = {
             let mut state = self.state();
             if !state.field(field)?.can_catch_keys {

@@ -497,6 +497,169 @@ fn first_tab_at_completion(during_draw: bool) {
 }
 
 #[test]
+fn an_enter_queued_while_streaming_cannot_accept_a_later_draw() {
+    delayed_enter(EnterTiming::Streaming);
+}
+
+#[test]
+fn an_enter_queued_on_renewal_cannot_accept_a_later_draw() {
+    delayed_enter(EnterTiming::Renewing);
+}
+
+#[test]
+fn enter_after_draw_still_needs_confirmation_if_the_streaming_reply_is_pending() {
+    delayed_enter(EnterTiming::AfterDraw);
+}
+
+enum EnterTiming {
+    Streaming,
+    Renewing,
+    AfterDraw,
+}
+
+fn delayed_enter(when: EnterTiming) {
+    let adapter = FakePlatformAdapter::new(placed("Draft"));
+    let (chunks, pending) = mpsc::unbounded();
+    let pending = Mutex::new(Some(pending));
+    run_with(
+        &adapter,
+        &FakeClock::default(),
+        FakeRewrite(move |_, _| pending.lock().unwrap().take().unwrap().boxed()),
+        |step, surfaces| {
+            step(Some(Command::Trigger(Trigger::Rewrite)));
+            let streaming = rewrite_frame(surfaces);
+            let mut reply =
+                (!matches!(when, EnterTiming::Renewing)).then(|| adapter.pause_next_catch_reply());
+            step(Some(Command::SurfaceDrawn(streaming)));
+            match when {
+                EnterTiming::Streaming => assert!(adapter.press_key(CaughtKey::Enter)),
+                EnterTiming::Renewing => reply = Some(adapter.pause_next_catch_reply()),
+                EnterTiming::AfterDraw => {}
+            }
+            chunks
+                .unbounded_send(Ok("Unapproved rewrite".into()))
+                .unwrap();
+            chunks.close_channel();
+            step(None);
+            let ready = rewrite_frame(surfaces);
+            assert_ne!(streaming, ready);
+            if matches!(when, EnterTiming::Renewing) {
+                assert!(adapter.press_key(CaughtKey::Enter));
+            }
+            step(Some(Command::SurfaceDrawn(ready)));
+            if matches!(when, EnterTiming::AfterDraw) {
+                assert!(adapter.press_key(CaughtKey::Enter));
+            }
+            assert_eq!(adapter.replace_count(), 0);
+            drop(reply);
+            step(None);
+            assert_eq!(adapter.field_text().as_deref(), Some("Draft"));
+            assert_eq!(adapter.replace_count(), 0);
+            assert!(matches!(surfaces.lock().unwrap().last(),
+                Some(SurfaceState::Rewrite { card, .. }) if card.catches_keys));
+            assert!(adapter.press_key(CaughtKey::Enter));
+            step(None);
+            assert_eq!(adapter.replace_count(), 1);
+            assert!(!adapter.press_key(CaughtKey::Enter));
+        },
+    );
+}
+
+#[test]
+fn first_tab_during_a_delayed_recovery_reply_survives_completion() {
+    let adapter = FakePlatformAdapter::new(placed("Draft"));
+    let (chunks, pending) = mpsc::unbounded();
+    let pending = Mutex::new(Some(pending));
+    run_with(
+        &adapter,
+        &FakeClock::default(),
+        FakeRewrite(move |_, tone: Tone| match pending.lock().unwrap().take() {
+            Some(stream) => stream.boxed(),
+            None => stream::iter([Ok(tone.label().to_owned())]).boxed(),
+        }),
+        |step, surfaces| {
+            step(Some(Command::Trigger(Trigger::Rewrite)));
+            step(Some(Command::SurfaceDrawn(rewrite_frame(surfaces))));
+            adapter.drop_key_capture();
+            let reply = adapter.pause_next_catch_reply();
+            step(None);
+            assert!(adapter.press_key(CaughtKey::Tab));
+            chunks.unbounded_send(Ok("Ready".into())).unwrap();
+            chunks.close_channel();
+            step(None);
+            drop(reply);
+            step(None);
+            assert!(matches!(surfaces.lock().unwrap().last(),
+                Some(SurfaceState::Rewrite { card, .. }) if card.tone == Tone::Friendly));
+            assert!(adapter.press_key(CaughtKey::Escape));
+            step(None);
+            assert!(!adapter.press_key(CaughtKey::Tab));
+            assert_eq!(adapter.replace_count(), 0);
+        },
+    );
+}
+
+#[test]
+fn closing_rewrite_during_recovery_releases_keys_without_waiting_for_the_reply() {
+    for close in ["dismiss", "focus", "deadline"] {
+        let adapter = FakePlatformAdapter::new(placed("Draft"));
+        let clock = FakeClock::default();
+        run_with(
+            &adapter,
+            &clock,
+            FakeRewrite(|_, _| stream::iter([Ok("Ready".into())]).boxed()),
+            |step, surfaces| {
+                step(Some(Command::Trigger(Trigger::Rewrite)));
+                let frame = rewrite_frame(surfaces);
+                step(Some(Command::SurfaceDrawn(frame)));
+                adapter.drop_key_capture();
+                let reply = adapter.pause_next_catch_reply();
+                step(None);
+                assert!(adapter.press_key(CaughtKey::Enter));
+                match close {
+                    "dismiss" => step(Some(Command::RewriteAction {
+                        frame,
+                        action: RewriteAction::Dismiss,
+                    })),
+                    "focus" => adapter.set_focused_field(Some(placed("Another field"))),
+                    "deadline" => clock.advance(Duration::from_secs(60)),
+                    _ => unreachable!(),
+                }
+                step(None);
+                assert_eq!(surfaces.lock().unwrap().last(), Some(&SurfaceState::Idle));
+                assert!(!adapter.press_key(CaughtKey::Tab));
+                drop(reply);
+                step(None);
+                assert_eq!(adapter.replace_count(), 0);
+                assert!(!adapter.press_key(CaughtKey::Enter));
+            },
+        );
+    }
+}
+
+#[test]
+fn enter_caught_after_the_ready_page_draws_accepts_once_on_a_late_reply() {
+    let adapter = FakePlatformAdapter::new(placed("Draft"));
+    run_with(
+        &adapter,
+        &FakeClock::default(),
+        FakeRewrite(|_, _| stream::iter([Ok("Ready".into())]).boxed()),
+        |step, surfaces| {
+            step(Some(Command::Trigger(Trigger::Rewrite)));
+            let reply = adapter.pause_next_catch_reply();
+            step(Some(Command::SurfaceDrawn(rewrite_frame(surfaces))));
+            assert!(adapter.press_key(CaughtKey::Enter));
+            assert_eq!(adapter.replace_count(), 0);
+            drop(reply);
+            step(None);
+            assert_eq!(adapter.field_text().as_deref(), Some("Ready"));
+            assert_eq!(adapter.replace_count(), 1);
+            assert!(!adapter.press_key(CaughtKey::Enter));
+        },
+    );
+}
+
+#[test]
 fn a_late_first_capture_reply_still_renews_for_the_completed_preview() {
     let adapter = FakePlatformAdapter::new(placed("Draft"));
     let clock = FakeClock::default();
@@ -1149,6 +1312,15 @@ fn a_transient_capture_failure_during_streaming_does_not_disable_the_ready_card(
 
 #[test]
 fn a_slow_rewrite_can_finish_and_renew_while_capture_recovery_is_pending() {
+    finish_during_recovery(false);
+}
+
+#[test]
+fn a_slow_rewrite_can_finish_while_recovery_is_checking_focus() {
+    finish_during_recovery(true);
+}
+
+fn finish_during_recovery(checking_focus: bool) {
     let adapter = FakePlatformAdapter::new(placed("Draft"));
     let clock = FakeClock::default();
     let (chunks, pending) = mpsc::unbounded();
@@ -1164,7 +1336,11 @@ fn a_slow_rewrite_can_finish_and_renew_while_capture_recovery_is_pending() {
             step(Some(Command::Trigger(Trigger::Rewrite)));
             step(Some(Command::SurfaceDrawn(rewrite_frame(surfaces))));
             clock.advance(Duration::from_secs(29));
-            let retry = adapter.pause_next_catch_keys();
+            let retry = if checking_focus {
+                adapter.pause_next_focus_reply()
+            } else {
+                adapter.pause_next_catch_keys()
+            };
             adapter.drop_key_capture();
             step(None);
             assert!(matches!(surfaces.lock().unwrap().last(),
