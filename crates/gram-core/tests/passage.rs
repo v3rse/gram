@@ -221,6 +221,10 @@ fn an_invisible_blank_paragraph_keeps_the_next_capital_and_its_original_offsets(
         "\n\u{feff}\n",
         "\n\u{200b}\n",
         "\r\n\u{feff}\r\n",
+        "\n\u{feff}\n\n\u{200b}\n",
+        "\n\u{200b}\n\n\u{feff}\n",
+        "\r\n\u{200b}\r\n\r\n\u{feff}\r\n",
+        "\n\u{200b}\n\u{feff}\n \t\n\u{200b}\n",
     ] {
         for (word, capital) in [("i’ve", "I’ve"), ("i've", "I've")] {
             let text = format!("{first}{gap}{word} packed teh bags.");
@@ -258,6 +262,33 @@ fn an_invisible_blank_paragraph_keeps_the_next_capital_and_its_original_offsets(
 }
 
 #[test]
+fn removing_markers_in_the_reply_cannot_replace_part_of_a_blank_paragraph() {
+    let gap = "\n\u{feff}\n\n\u{200b}\n";
+    let text = format!("The rain stopped.{gap}i’ve packed teh bags.");
+    let (_, answers) = run(&text, &[], |input| {
+        input
+            .replace(['\u{feff}', '\u{200b}'], "")
+            .replace("i’ve", "I’ve")
+            .replace("teh", "the")
+    });
+    let edits = answers
+        .into_iter()
+        .flat_map(Result::unwrap)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        edits,
+        [
+            Correction::new(27..33, "I’ve"),
+            Correction::new(41..44, "the")
+        ]
+    );
+    assert_eq!(
+        apply(&text, edits),
+        format!("The rain stopped.{gap}I’ve packed the bags.")
+    );
+}
+
+#[test]
 fn only_a_marker_on_its_own_line_counts_as_a_blank_paragraph() {
     for content in [
         "\u{fffc}",
@@ -265,26 +296,36 @@ fn only_a_marker_on_its_own_line_counts_as_a_blank_paragraph() {
         "\u{200b}text",
         "text\u{feff}",
         "\u{200d}",
+        "\u{fffc}\u{200b}",
+        "\u{feff}\u{200b}",
+        " \u{200b}",
+        "\u{feff}\t",
     ] {
-        let text = format!("The rain stopped.\n{content}\ni’ve packed the bags.");
-        let (sent, _) = run(&text, &[], str::to_owned);
-        assert!(
-            sent.iter().any(|request| request.contains(content)),
-            "{content:?}"
-        );
+        for gap in ["\n", "\n\u{feff}\n\n"] {
+            let text = format!("The rain stopped.{gap}{content}\ni’ve packed the bags.");
+            let (sent, _) = run(&text, &[], str::to_owned);
+            assert!(
+                sent[1].ends_with(&format!("{}\ni’ve packed the bags.", content.trim_start())),
+                "{gap:?} {content:?}"
+            );
+        }
     }
 }
 
 #[test]
 fn a_changed_paragraph_break_cannot_be_part_of_a_correction() {
-    let text = "The rain stopped.\n\u{feff}\ni’ve packed teh bags.";
-    for gap in [" ", "\n", "\n\n\n"] {
-        let out = fixed(text, &[], |input| {
-            input
-                .replace("\n\ni’ve", &format!("{gap}I’ve"))
-                .replace("teh", "the")
-        });
-        assert_eq!(out, text.replace("teh", "the"), "{gap:?}");
+    for text in [
+        "The rain stopped.\n\u{feff}\ni’ve packed teh bags.",
+        "The rain stopped.\n\u{feff}\n\n\u{200b}\ni’ve packed teh bags.",
+    ] {
+        for gap in [" ", "\n", "\n\n\n"] {
+            let out = fixed(text, &[], |input| {
+                input
+                    .replace("\n\ni’ve", &format!("{gap}I’ve"))
+                    .replace("teh", "the")
+            });
+            assert_eq!(out, text.replace("teh", "the"), "{gap:?}");
+        }
     }
 }
 

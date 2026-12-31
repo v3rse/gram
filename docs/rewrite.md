@@ -330,7 +330,8 @@ therefore does not wait for the rest of the text. The times are in
   When a line break separates two sentences, gram shows the model a blank line between them.
   Fast can miss capitals after a single line break. The editor keeps its original spacing and line breaks.
   Some web editors put a single invisible character (`U+FEFF` or `U+200B`) on an otherwise empty line.
-  Between sentences, gram treats that line as blank in the request only. Inline marks and embedded objects stay in the request.
+  Between sentences, gram shows the model one blank line even when several of these lines alternate with ordinary blank lines.
+  The editor keeps the entire gap. Inline marks and embedded objects stay in the request.
   gram uses only the Corrections inside the sentence it asked about.
 * **Spelling clues.** When a likely typo accompanies a grammar conflict, gram can simplify
   the model's task in the same request. It can remove an extra plural ending before a
