@@ -408,10 +408,9 @@ fn welcome_sheet(model: &Model, p: Palette, reduced_motion: bool) -> El {
 
     let body = col()
         .w_full()
-        .items_center()
         .gap(10.0)
         .py(6.0)
-        .child(orb_box(p.finish, 52.0, OrbKind::Steady, reduced_motion).key("welcome-orb"))
+        .child(orb_box(p.finish, 52.0, OrbKind::Steady, reduced_motion).key("welcome-orb").self_center())
         .child(
             text("gram checks your writing in any text field on your desktop and lets you accept or skip each fix.")
                 .key("onboarding-copy")
