@@ -25,6 +25,9 @@ proof=$(mktemp -d)
 scripts/gram-qa verify --platform macos --macos-isolated-session --build target/macos-dev/gram.app --model balanced --repeat 2 --output "$proof/mac"
 ```
 
+Before each Mac attempt, the runner prints a reminder and keeps driver output private.
+The 25 seconds start when Gram opens. If [Welcome](../../macos-acceptance.md#run-the-desktop-cases) appears inactive, click its title bar once.
+
 3. Inspect each numbered directory and its sibling log. Read the first Fix result before any retry.
 4. Run the strict report for each candidate on its host. Include every run directory for that candidate and tier.
 

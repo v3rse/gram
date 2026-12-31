@@ -54,7 +54,9 @@ out=$(mktemp -d /tmp/gram-proof.XXXXXXXX)
 python3 scripts/qa/verify/macos/run.py --build "$app" --output "$out" --model balanced --macos-isolated-session
 ```
 
-The driver locks the test console against concurrent runs. Watch for Gram's Welcome window during the first 25 seconds after launch.
+The driver locks the test console against concurrent runs. It prints a reminder when it launches Gram.
+`scripts/gram-qa verify` prints its own reminder before each authorized Mac attempt and keeps driver output in the private log.
+The 25 seconds start when Gram opens, after the preliminary checks. Watch for Gram's Welcome window.
 If Welcome appears but is inactive, click its title bar once. Leave the controls alone.
 If you cannot identify Welcome, do not click. The driver never clicks or forces focus.
 

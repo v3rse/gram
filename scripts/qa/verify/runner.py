@@ -95,6 +95,9 @@ def collect(args, identity, head):
                         "use --macos-isolated-session only on a dedicated test desktop")
                 command.append("--macos-isolated-session")
             with (root / f"{index}.log").open("xb") as log:
+                if args.platform == "macos":
+                    print("If Welcome appears inactive, click its title bar once. "
+                          "The 25 seconds start when Gram opens.", flush=True)
                 record["exit"] = subprocess.run(
                     command, stdout=log, stderr=subprocess.STDOUT
                 ).returncode
