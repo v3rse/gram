@@ -64,8 +64,10 @@ gram uses the editor’s text for the remaining keys and Undo.
 If the write stops partway through, gram shows “Rewrite stopped. Use the
 editor’s Undo.” Check the draft before sending it. Only a complete Rewrite
 gets one Undo from gram.
-On Linux, accept a Rewrite one paragraph at a time in Chromium editors with separate paragraph blocks.
-gram refuses a replacement that would overwrite a block break or insert a newline there.
+On Linux, you can accept several paragraphs together in Chromium and Electron
+editors that expose [separate paragraph blocks](linux-writes.md#chromium-paragraphs).
+The preview must keep the same line breaks and blank lines.
+If gram says “Operation unavailable here”, try one paragraph at a time.
 
 The first Rewrite ever uses Concise. Later ones start with the Tone you used
 last. gram stores it for all apps in `$XDG_STATE_HOME/gram/last-tone` (or

@@ -10,6 +10,7 @@ mod events;
 mod geometry;
 mod hotkeys;
 mod hyprland;
+mod rewrite_blocks;
 #[cfg(not(feature = "local-only"))]
 mod secrets;
 #[cfg(not(feature = "local-only"))]
@@ -30,11 +31,12 @@ use std::{
 use atspi_proxies::text::TextProxy;
 use gram_core::{
     CaughtKey, HotkeyPolicy, Invalidation, PlatformAdapter, SurfacePlacement, Trigger,
+    logline::Flow,
     platform::{
         AppIdentity, EventStream, FieldGeometry, FieldId, FieldIdentity, Focus, FocusedField,
         GuardedReplace, KeyringStatus, LocateTarget, PlatformError, PlatformResult, ReplaceOutcome,
         ScreenRect, SecretStore, SetupError, SetupStatus, SetupStep, TextAccessApp, TextSnapshot,
-        VerifiedBuild,
+        VerifiedBuild, WriteFailure,
     },
 };
 use tokio::{
@@ -563,6 +565,22 @@ impl PlatformAdapter for LinuxPlatform {
             app: target.window.app_identity().ok()?,
             toolkit: target.toolkit.get().cloned(),
         })
+    }
+
+    async fn replace_for_flow(
+        &self,
+        request: GuardedReplace<'_>,
+        flow: Flow,
+    ) -> Result<ReplaceOutcome, WriteFailure> {
+        if flow == Flow::Rewrite {
+            let target = self.target_for(request.field).await?;
+            if !target.field.blocks.is_empty() {
+                return rewrite_blocks::replace(self, request)
+                    .await
+                    .map_err(Into::into);
+            }
+        }
+        self.replace(request).await.map_err(Into::into)
     }
 
     async fn replace(&self, request: GuardedReplace<'_>) -> PlatformResult<ReplaceOutcome> {

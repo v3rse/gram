@@ -16,6 +16,7 @@ tokio = { version = "1", features = ["io-util", "net", "process", "rt", "sync", 
 zbus = { version = "5.19.0", default-features = false, features = ["tokio"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
+gram-core = { workspace = true, features = ["testing"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util", "time"] }
 
 [features]
