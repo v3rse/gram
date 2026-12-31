@@ -1,8 +1,77 @@
 # macOS acceptance checklist
 
-These checks need a person at an Apple Silicon Mac. Use a disposable account and throwaway documents. Reset removes local data. Follow the [desktop safety rules](development.md#5-live--headless-desktop-checks).
+The manual checks need a person at an Apple Silicon Mac. Use a disposable account and throwaway documents. Reset removes local data. Follow the [desktop safety rules](development.md#5-live--headless-desktop-checks).
 
 Start with the [signed development bundle](development.md#macos-dev-bundle-and-signing). Run the [offline tests](#offline-fix-and-rewrite-on-macos) and [shortcut checks](#live-macos-shortcut-and-undo-checks) before the final reset.
+
+## Isolated AppKit verification
+
+Use the driver on a disposable Apple Silicon Mac with macOS 14 or later, Python 3.9 or later and Xcode Command Line Tools.
+Keep the app, assets and evidence outside the checkout.
+Use a trusted local-only tester bundle and a trusted copy of the `rewrite` directory from a disposable model installation.
+Never copy a personal profile. The driver downloads nothing.
+
+The Balanced fixture needs both paths below. Keep the installation manifest and the relative links in the runtime directory.
+
+```text
+models/f6d5376be1ed/Qwen3.5-2B-Q4_K_M.gguf
+runtime/llama-b12867-macos-arm64/.gram-runtime.json
+```
+
+For Fast, use `--model fast` with `models/6ab461498e20/Qwen3.5-0.8B-Q4_K_M.gguf` and the same runtime.
+Run the default command from the repository root. Set the two paths to your disposable copies.
+
+```sh
+export GRAM_ACCEPTANCE_REWRITE_DIR=/path/to/fixture/rewrite
+app=/path/to/gram.app
+out=$(mktemp -d /tmp/gram-proof.XXXXXXXX)
+python3 scripts/qa/verify/macos/run.py --build "$app" --output "$out" --model balanced
+```
+
+The default command needs no desktop permissions. It verifies the bundle signature, target, version and build type.
+It copies the chosen weights and runtime into a temporary home. It verifies the model digest and compares the runtime files with the installation manifest.
+The app's supervisor starts the model server on a private Unix socket with IP access blocked.
+The driver sends each paragraph separately with Gram's correction prompt.
+`model.json` records raw responses. This bypasses Gram's correction rules, editor writes and shortcuts.
+Expect exit 2 and blocked desktop cases even when the raw answers match.
+
+### Run the desktop cases
+
+Only use a separately authorized test machine with a disposable standard account named `gramqa`.
+Never use a personal or work desktop. Log in locally on its unlocked console with the US keyboard layout.
+Start with no other Gram instance or open documents. Do not type or switch apps during the run.
+
+The Gram executable needs existing Accessibility access to the editor and permission to capture keys.
+The compiled AppKit helper needs existing Accessibility and event posting access under its launcher.
+The driver checks the running app with `doctor`. It also checks for Gram's active key capture before sending card keys or Undo.
+If macOS asks for credentials or permissions, stop. Do not change grants or signing identities for this check.
+
+After separate authorization, run the same command with a fresh directory and the full flag.
+No environment variable enables desktop input.
+
+```sh
+out=$(mktemp -d /tmp/gram-proof.XXXXXXXX)
+python3 scripts/qa/verify/macos/run.py --build "$app" --output "$out" --model balanced --macos-isolated-session
+```
+
+The driver locks the test console against concurrent runs. It checks the first launch marker and a focused window in the new Gram process.
+It restarts the daemon with the chosen tier in the temporary configuration. The helper owns one plain AppKit text view.
+It sends Ctrl+Period, Ctrl+Shift+Period and Ctrl+Comma through the session only while the fixture has focus.
+It targets the editor process for Return, Shift+Return, Tab and Cmd+Z. Loss of focus stops input.
+
+Compare `results.json` with the actions, selections, surface labels and actual text in `events.jsonl`.
+One Fix must correct both paragraphs through “Christmas all day.” and keep the blank line and curly apostrophe.
+The second Fix runs after the Undo window. A separate Fix tests Undo before the deadline.
+The driver also tests selection limits, clean text, an appended paragraph, Review accept and skip, and Rewrite.
+The first Tab must produce another ready preview and save Friendly before the single Return.
+
+Exit 1 means at least one failure. Exit 2 means incomplete evidence or pending human review. Only all passes return 0.
+Keep each attempt private and use a new directory for retries. The driver stops its children and removes its temporary home.
+After review, delete only the evidence directory that you created. Leave the source assets and grants unchanged.
+
+A person still needs to confirm the model choice in Welcome, compare the Rewrite with the original and inspect the card layout.
+Use the [Setup steps](#macos-setup-and-reset-checks) and [shortcut steps](#live-macos-shortcut-and-undo-checks) on a separate authorized test desktop.
+Record the verdict separately. This fixture gives no evidence about signed-in apps or physical keyboards.
 
 ## Native services and displays
 
