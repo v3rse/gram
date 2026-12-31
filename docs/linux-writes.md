@@ -197,6 +197,13 @@ paragraph can still report the requested caret while the next key does
 nothing. The private Chromium check types after Fix and checks the new
 text, caret, selection and embedded URL.
 
+Chromium can acknowledge a caret move before it reports the new position.
+After a confirmed write, gram waits for the restored caret while the editor
+still reports the previous position or no position. This wait uses the
+[Chromium settle limits](defaults-inventory.md). It never repeats the edit
+or moves the caret again. The next sentence still needs a fresh focus and
+text check before Fix writes it.
+
 If the add-on refuses an edit after a move, gram can restore the old range
 only while the original field, text, write token and requested selection
 still match. It leaves newer input and selections alone. If the add-on

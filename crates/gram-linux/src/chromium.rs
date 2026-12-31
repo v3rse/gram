@@ -372,8 +372,22 @@ pub(crate) async fn replace(
                     .check(field, &window)
                     .await
                     .is_ok_and(|state| state.is_at(&current))
+                && field.select(caret..caret).await.is_ok()
             {
-                let _ = field.select(caret..caret).await;
+                // SetSelection can return before the caret moves across paragraphs.
+                // Wait only while the editor still shows the old caret or no position.
+                // The next Fix part must still pass its own guards on the first read.
+                let mut wait = Settle::until(Instant::now() + SETTLE_BUDGET);
+                while wait.look_again().await && field.write_revision(token).await.is_ok() {
+                    if field.verify_focus().await.is_err() {
+                        break;
+                    }
+                    match field.position(SelectionRead::Repeat).await {
+                        Ok(None) => continue,
+                        Ok(Some(state)) if state.is_at(&current) => continue,
+                        _ => break,
+                    }
+                }
             }
             None
         }
@@ -963,6 +977,8 @@ mod tests {
         caret_only_reads: usize,
         /// After each select, the reads show this caret with gram's selection.
         caret_after_select: Option<usize>,
+        /// A collapsed SetSelection returns before the editor publishes the caret.
+        delay_restore: bool,
         reads_after_commit: usize,
         position_reads: usize,
         revision: u64,
@@ -1003,6 +1019,7 @@ mod tests {
                     caret_shows_first: 0,
                     caret_only_reads: 0,
                     caret_after_select: None,
+                    delay_restore: false,
                     reads_after_commit: 0,
                     position_reads: 0,
                     revision: 2,
@@ -1140,7 +1157,11 @@ mod tests {
             state
                 .calls
                 .push(format!("select {}..{}", range.start, range.end));
-            state.caret = state.caret_after_select.unwrap_or(range.end);
+            if range.is_empty() && state.delay_restore {
+                state.caret_on_position = Some((state.position_reads + 2, range.end));
+            } else {
+                state.caret = state.caret_after_select.unwrap_or(range.end);
+            }
             state.selection = (!range.is_empty()).then_some(range);
             state.requested = state.selection.clone();
             if state.inline_preview && state.selection == Some(13..15) {
@@ -1263,6 +1284,65 @@ mod tests {
             },
         )
         .await
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_delayed_caret_restore_does_not_stop_fix_at_the_next_paragraph() {
+        let original = "I go evryday.\n\nSend teh notes.";
+        let fake = Fake::new(original, original.len());
+        fake.state.lock().unwrap().delay_restore = true;
+        let mut expected = fake_snapshot(&fake).await;
+
+        // Fix writes the first sentence while the next one is being checked.
+        let first = replace_one(&fake, &expected, 5..12, "every day").await;
+        assert_eq!(first, Ok(ReplaceOutcome::complete(1)));
+        expected.text.replace_range(5..12, "every day");
+        let start = expected.text.find("teh").unwrap();
+        let second = replace_with_guard(
+            &fake,
+            &expected,
+            ReplaceGuard::TextOnly,
+            &[Correction::new(start..start + 3, "the")],
+        )
+        .await;
+        assert_eq!(second, Ok(ReplaceOutcome::complete(1)));
+        assert_eq!(fake.text(), "I go every day.\n\nSend the notes.");
+        assert_eq!(fake.state.lock().unwrap().caret, original.len() + 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_caret_restore_never_retries_the_move_or_the_confirmed_edit() {
+        for unavailable in [false, true] {
+            let fake = Fake::new("teh dog", 7);
+            let expected = fake_snapshot(&fake).await;
+            {
+                let mut state = fake.state.lock().unwrap();
+                if unavailable {
+                    state.unplaced_after = Some(("select 7..7", usize::MAX));
+                } else {
+                    // The writer selects another word as the caret comes back.
+                    let read = state.position_reads + 7;
+                    state.selection_on_position = Some((read, 4..7));
+                    state.caret_on_position = Some((read, 4));
+                }
+            }
+            let started = Instant::now();
+            assert_eq!(
+                replace_one(&fake, &expected, 0..3, "the").await,
+                Ok(ReplaceOutcome::complete(1))
+            );
+            assert_eq!(fake.text(), "the dog");
+            let state = fake.state.lock().unwrap();
+            assert_eq!(state.calls.len(), 3); // Select, commit, restore.
+            if unavailable {
+                assert!(started.elapsed() >= SETTLE_BUDGET);
+                assert!(started.elapsed() <= SETTLE_BUDGET + SETTLE_STEP);
+            } else {
+                assert_eq!(started.elapsed(), Duration::ZERO);
+                assert_eq!(state.selection, Some(4..7));
+                assert_eq!(state.caret, 4);
+            }
+        }
     }
 
     #[tokio::test]
