@@ -5552,6 +5552,88 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn welcome_stats_fit_above_the_footer() {
+        use gram_core::telemetry::{DESCRIPTION, RECOMMENDATION, TITLE};
+
+        fn assert_inside(inner: [f32; 4], outer: [f32; 4]) {
+            let [x, y, w, h] = inner;
+            let [left, top, width, height] = outer;
+            assert!(
+                w > 0.0
+                    && h > 0.0
+                    && x >= left
+                    && y >= top
+                    && x + w <= left + width
+                    && y + h <= top + height,
+                "{inner:?} must fit inside {outer:?}"
+            );
+        }
+
+        let explanation = format!("{RECOMMENDATION}. {DESCRIPTION}");
+        for render in [view_for_platform::<false>, view_for_platform::<true>] {
+            for size in [MIN_SIZE, SIZE] {
+                for scale in [1.0, 1.25] {
+                    let mut state = model(None);
+                    state.page = Page::Help;
+                    state.onboarding.run_again(); // Include Back as well as Skip and Continue.
+                    let mut rt = Runtime::new(state, render, size, Env::new(false, scale));
+                    rt.frame(0.0);
+
+                    let card = rect(&rt, "onboarding-sheet");
+                    let row = rect(&rt, "welcome-stats");
+                    let switch = rect(&rt, "welcome-stats-switch");
+                    assert_inside(card, [0.0, 0.0, size.0, size.1]);
+                    assert_inside(row, card);
+                    assert_inside(switch, row);
+
+                    let elements = rt.elements();
+                    let text_rect = |label: &str| {
+                        elements
+                            .iter()
+                            .find(|e| e.text.as_deref() == Some(label))
+                            .unwrap()
+                            .rect
+                    };
+                    let description = text_rect(&explanation);
+                    assert!(
+                        description[2] > card[2] / 2.0,
+                        "narrow explanation: {description:?}"
+                    );
+                    for text in [text_rect(TITLE), description] {
+                        assert_inside(text, row);
+                        assert!(
+                            text[0] + text[2] < switch[0],
+                            "{text:?} overlaps {switch:?}"
+                        );
+                    }
+                    for key in ["onboarding-back", "onboarding-skip", "onboarding-continue"] {
+                        let button = rect(&rt, key);
+                        assert_inside(button, card);
+                        assert!(row[1] + row[3] < button[1], "{row:?} overlaps {key}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn welcome_stats_save_each_choice_immediately() {
+        let (mut state, saved) = recording(model(None));
+        state.page = Page::Help;
+        state.onboarding = OnboardingFlow::new(true, false);
+        let mut rt = runtime(state);
+        assert!(!rt.state.info.config.telemetry.enabled);
+        assert!(saved.lock().unwrap().is_empty());
+        let mut expected = Vec::new();
+        for enabled in [true, false] {
+            click(&mut rt, "welcome-stats-switch");
+            expected.push(SettingsChange::Telemetry(enabled));
+            assert_eq!(rt.state.info.config.telemetry.enabled, enabled);
+            assert_eq!(*saved.lock().unwrap(), expected);
+        }
+    }
+
+    #[test]
     fn first_run_welcome_and_practice_fix_undo_and_keep_text_and_focus_across_back() {
         let _lock = settings_lock();
         publish(first_run_info_with_steps());

@@ -54,7 +54,10 @@ In General, **Open folder** asks the daemon to open the parent folder of its con
 
 [Models](images/model-actions/after.png) and Setup share the local model picker. Below the tiers, the selected model’s status or progress stays on the left. **Download model**, **Retry download** and **Cancel** align with the right edge of the tiers. Models also shows disk usage and **Delete all models** in a separate row.
 
-Welcome offers **Share anonymous reliability stats** with a recommendation for beta testers. Only the switch changes consent. It saves immediately.
+Welcome centers the orb and gives the [reliability row](images/welcome-stats/after.png) the full width inside the card.
+The explanation wraps beside the switch, above the navigation buttons.
+Welcome recommends **Share anonymous reliability stats** for beta testers. Sharing starts off on a new profile.
+Only the switch changes consent. It saves immediately.
 Settings → Privacy & Apps uses the same switch. While enabled, **Preview last event** shows one JSON event and **Reset anonymous ID** starts a new session.
 See [reliability stats](config.md#reliability-stats).
 
