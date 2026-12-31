@@ -71,6 +71,8 @@ pub(crate) trait CommitField {
     /// Discard the selection gram requested for the edit that just settled.
     fn clear_requested_selection(&self);
     async fn read_range(&self, range: Range<usize>) -> PlatformResult<String>;
+    /// Does this range include a separator synthesized by the last measurement?
+    fn crosses_block_join(&self, range: &Range<usize>) -> PlatformResult<bool>;
     async fn verify_move(
         &self,
         before: &FieldPosition,
@@ -103,6 +105,7 @@ pub(crate) struct CommitRequest<'a> {
 }
 
 /// A field's size, caret, and selection, in AT-SPI characters.
+#[derive(Clone)]
 pub(crate) struct FieldPosition {
     pub(crate) count: usize,
     pub(crate) caret: usize,
@@ -123,7 +126,8 @@ impl FieldPosition {
 /// Chromium flattens adjacent static leaves into one string. Moving across
 /// their boundary can reveal markup or turn a link into an object, invalidating
 /// both the requested selection and the offsets needed to restore it.
-/// Each child contributes its character count, or one object placeholder.
+/// A text leaf contributes its character count. A separator (an object
+/// placeholder or a line break) contributes one character.
 pub(crate) fn check_inline_move(
     block: Range<usize>,
     children: &[Option<usize>],
@@ -135,6 +139,11 @@ pub(crate) fn check_inline_move(
     let mut offset = block.start;
     let mut previous_text = false;
     for child in children {
+        // Moving past a separator is safe. Selecting it for replacement
+        // can turn the line breaks into new blocks and invalidate Undo.
+        if child.is_none() && picked.contains(&offset) {
+            return Err(PlatformError::Unsupported);
+        }
         if previous_text
             && child.is_some()
             && (start < block.start || end > block.end || (start..=end).contains(&offset))
@@ -280,6 +289,23 @@ pub(crate) async fn replace(
     field: &impl CommitField,
     request: GuardedReplace<'_>,
 ) -> PlatformResult<ReplaceOutcome> {
+    replace_batch(field, request, false).await
+}
+
+/// A single accepted passage and its inverse must refuse a known unsafe
+/// selection move before any earlier line can change.
+pub(crate) async fn replace_rewrite(
+    field: &impl CommitField,
+    request: GuardedReplace<'_>,
+) -> PlatformResult<ReplaceOutcome> {
+    replace_batch(field, request, true).await
+}
+
+async fn replace_batch(
+    field: &impl CommitField,
+    request: GuardedReplace<'_>,
+    preflight_moves: bool,
+) -> PlatformResult<ReplaceOutcome> {
     request.validate()?;
     if request
         .edits
@@ -304,6 +330,29 @@ pub(crate) async fn replace(
         .all(|edit| window[edit.range.clone()] == edit.replacement)
     {
         return Ok(ReplaceOutcome::complete(request.edits.len()));
+    }
+
+    if preflight_moves && request.edits.len() > 1 {
+        verify_rewrite_moves(field, &request, current.clone()).await?;
+    }
+
+    // A raw multiline commit can rebuild the editor's blocks. Check every
+    // removed break before starting the batch, even when the selection
+    // already matches or the add-on would delete from a collapsed caret.
+    for correction in request.edits {
+        let old = &window[correction.range.clone()];
+        if old.contains('\n') {
+            let edit = minimal_edit(old, &correction.replacement);
+            if edit.removed.contains('\n') {
+                let from = guard.start + char_offset(&window, correction.range.start + edit.start);
+                let to = from + edit.removed.chars().count();
+                // A synthetic join cannot be committed. Let the normal
+                // per-edit check stop there and keep the confirmed prefix.
+                if !field.crosses_block_join(&(from..to))? {
+                    field.verify_move(&current, &(from..to)).await?;
+                }
+            }
+        }
     }
 
     let token = field.begin_write().await?;
@@ -393,6 +442,39 @@ pub(crate) async fn replace(
     })
 }
 
+// Chromium deletes backwards from a collapsed caret for an empty commit.
+fn commit_selection(range: &Range<usize>, replacement: &str) -> Range<usize> {
+    if replacement.is_empty() {
+        range.end..range.end
+    } else {
+        range.clone()
+    }
+}
+
+/// Check the sequence against the layout measured by check_initial. No
+/// selection moves here. apply_edit repeats each check on the live field.
+async fn verify_rewrite_moves(
+    field: &impl CommitField,
+    request: &GuardedReplace<'_>,
+    mut before: FieldPosition,
+) -> PlatformResult<()> {
+    let text = &request.expected.text;
+    for line in request.edits {
+        let edit = minimal_edit(&text[line.range.clone()], &line.replacement);
+        let from = request.expected.start + char_offset(text, line.range.start + edit.start);
+        let to = from + edit.removed.chars().count();
+        let picked = commit_selection(&(from..to), edit.inserted);
+        if before.range() != picked {
+            field.verify_move(&before, &picked).await?;
+        }
+        // In the original layout the caret after the inserted text maps to
+        // the end of the removed text, even when the lengths differ.
+        before.caret = to;
+        before.selection = None;
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy)]
 struct SnapshotGuard<'a> {
     start: usize,
@@ -471,11 +553,7 @@ impl SnapshotGuard<'_> {
         mut request: CommitRequest<'_>,
         in_doubt: &mut bool,
     ) -> PlatformResult<Instant> {
-        let picked = if request.replacement.is_empty() {
-            request.range.end..request.range.end
-        } else {
-            request.range.clone()
-        };
+        let picked = commit_selection(&request.range, request.replacement);
         let moved = before.range() != picked;
         if moved {
             field.verify_move(before, &picked).await?;
@@ -766,6 +844,7 @@ fn ceil_boundary(text: &str, mut index: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
+    mod rewrite_blocks;
     use std::sync::Mutex;
 
     use gram_core::Correction;
@@ -924,6 +1003,8 @@ mod tests {
 
     /// An in-memory Chromium field with an add-on that behaves like the real one.
     struct Fake {
+        // In this fixture each line is a separate editable block.
+        grouped: bool,
         state: Mutex<State>,
     }
 
@@ -946,6 +1027,7 @@ mod tests {
         /// A preview exposes three adjacent text nodes. Entering the middle
         /// one reveals delimiters and moves the selected letters with it.
         inline_preview: bool,
+        moves: Vec<(Range<usize>, Range<usize>)>,
         styled: Option<Range<usize>>,
         interrupt_after: Option<usize>,
         unfocus_on_select_after: Option<usize>,
@@ -978,6 +1060,7 @@ mod tests {
     impl Fake {
         fn new(text: &str, caret: usize) -> Self {
             Self {
+                grouped: false,
                 state: Mutex::new(State {
                     text: text.into(),
                     caret,
@@ -992,6 +1075,7 @@ mod tests {
                     lose_reply_after: None,
                     type_after_select: false,
                     inline_preview: false,
+                    moves: Vec::new(),
                     styled: None,
                     interrupt_after: None,
                     unfocus_on_select_after: None,
@@ -1119,18 +1203,38 @@ mod tests {
                 .into())
         }
 
+        fn crosses_block_join(&self, range: &Range<usize>) -> PlatformResult<bool> {
+            let state = self.state.lock().unwrap();
+            Ok(self.grouped
+                && state.text
+                    [byte_offset(&state.text, range.start)..byte_offset(&state.text, range.end)]
+                    .contains('\n'))
+        }
+
         async fn verify_move(
             &self,
             before: &FieldPosition,
             picked: &Range<usize>,
         ) -> PlatformResult<()> {
-            if self.state.lock().unwrap().inline_preview {
-                check_inline_move(
-                    0..before.count,
-                    &[Some(12), Some(3), Some(15)],
-                    &before.range(),
-                    picked,
-                )?;
+            if self.crosses_block_join(picked)? {
+                return Err(PlatformError::Unsupported);
+            }
+            let mut state = self.state.lock().unwrap();
+            state.moves.push((before.range(), picked.clone()));
+            if state.inline_preview {
+                // Only the last paragraph has adjacent static text nodes.
+                let start = state
+                    .text
+                    .rsplit_once('\n')
+                    .map_or(0, |(prefix, _)| prefix.chars().count() + 1);
+                if before.range().end >= start || picked.end >= start {
+                    check_inline_move(
+                        start..before.count,
+                        &[Some(12), Some(3), Some(15)],
+                        &before.range(),
+                        picked,
+                    )?;
+                }
             }
             Ok(())
         }
@@ -1489,6 +1593,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_grouped_fix_keeps_only_the_prefix_before_a_cross_block_edit() {
+        let original = "teh first\nI recieve \n teh report";
+        let mut edits = gram_core::diff_llm_corrections(
+            original,
+            "the first\nI receive\n the report",
+            &Default::default(),
+        )
+        .unwrap();
+        assert_eq!(edits.len(), 2);
+        assert_eq!(&original[edits[1].range.clone()], "recieve \n teh");
+        for first in ["the", "those"] {
+            let mut field = Fake::new(original, original.len());
+            field.grouped = true;
+            let before = fake_snapshot(&field).await;
+            assert_eq!(
+                replace_edits(&field, &before, &edits[1..]).await,
+                Err(PlatformError::Unsupported)
+            );
+            assert!(field.calls().is_empty());
+
+            edits[0].replacement = first.into();
+            let outcome = replace_edits(&field, &before, &edits).await.unwrap();
+            assert_eq!(outcome.applied, 1);
+            assert_eq!(outcome.error, Some(PlatformError::Unsupported));
+            assert!(!outcome.unconfirmed);
+            assert_eq!(field.state.lock().unwrap().writes, 1);
+            assert_eq!(field.text(), original.replacen("teh", first, 1));
+
+            let after = fake_snapshot(&field).await;
+            let undo = [Correction::new(0..first.len(), "teh")];
+            let restored = replace_with_guard(&field, &after, ReplaceGuard::TextOnly, &undo)
+                .await
+                .unwrap();
+            assert!(restored.is_complete(1));
+            let state = field.state.lock().unwrap();
+            assert_eq!(state.writes, 2);
+            assert_eq!(state.text, original);
+            assert_eq!(state.caret, 3);
+            assert_eq!(state.selection, None);
+        }
+    }
+
+    #[tokio::test]
     async fn an_interrupted_batch_reports_the_prefix_it_sent() {
         let fake = Fake::new("teh dog and recieve it", 22);
         let expected = fake_snapshot(&fake).await;
@@ -1624,6 +1771,29 @@ mod tests {
 
         assert_eq!(result, Err(PlatformError::Changed));
         assert!(fake.calls().is_empty());
+    }
+
+    #[test]
+    fn line_breaks_separate_text_but_do_not_hide_an_inline_boundary() {
+        // A compose body above a signature. Each line break takes one offset.
+        let body = 5..17;
+        let lines = [Some(6), None, None, Some(4)];
+        for before in [17..17, body.clone()] {
+            assert_eq!(
+                check_inline_move(body.clone(), &lines, &before, &(5..8)),
+                Ok(())
+            );
+            assert_eq!(
+                check_inline_move(body.clone(), &lines, &before, &(7..16)),
+                Err(PlatformError::Unsupported)
+            );
+            // A one-letter span next to the first line is still inline text.
+            let styled = [Some(5), Some(1), None, None, Some(4)];
+            assert_eq!(
+                check_inline_move(body.clone(), &styled, &before, &(5..8)),
+                Err(PlatformError::Changed)
+            );
+        }
     }
 
     #[test]

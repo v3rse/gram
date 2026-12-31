@@ -9,6 +9,10 @@
 //! * `newline`: a multi-line field accepts a replacement that ends in a line break.
 //! * `position`: a caret move invalidates a snapshot, then a fresh write and undo succeed.
 //! * `commit-position`: the same check through the add-on on the private session bus.
+//! * `commit-compose`: Rewrite and Undo preserve a blank line and any unselected signature.
+//! * `commit-unsafe`: an unsafe second line leaves the entire passage unchanged.
+//! * `commit-single`: Rewrite cannot add a break to a one-line compose body.
+//! * `commit-textarea`: a native textarea still accepts a change to the line breaks.
 //! * `refused`: the focused field is read-only or a password field and is never read.
 
 #[cfg(target_os = "linux")]
@@ -63,12 +67,96 @@ async fn move_caret(proxy: &TextProxy<'_>, offset: i32) {
 }
 
 #[cfg(target_os = "linux")]
+async fn check_compose(platform: &LinuxPlatform, field: &FieldId, mode: &str) {
+    use gram_core::{logline::Flow, platform::TextSnapshot};
+    let before = platform.read(field).await.unwrap();
+    let body = before.selection.clone().unwrap_or(0..before.text.len());
+    let original = &before.text[body.clone()];
+    let write = async |expected: &TextSnapshot, range, text: &str, guard, flow| {
+        platform
+            .replace_for_flow(
+                GuardedReplace {
+                    field,
+                    expected,
+                    guard,
+                    edits: &[Correction::new(range, text)],
+                },
+                flow,
+            )
+            .await
+    };
+    let apply = async |text: &str, flow| {
+        write(&before, body.clone(), text, ReplaceGuard::Snapshot, flow).await
+    };
+    let single_break = "That works.\nCan you confirm?";
+    if mode == "commit-single" {
+        assert!(original == "I can recieve it.");
+        let result = apply(single_break, Flow::Rewrite).await;
+        assert_eq!(result.unwrap_err().error, PlatformError::Unsupported);
+        assert!(platform.read(field).await.unwrap() == before);
+        return;
+    }
+    assert!(original == "I can recieve it.\n\nI will recieve it.");
+    let matching = "That works.\n\nCan you confirm?";
+    if mode == "commit-unsafe" {
+        assert_eq!(before.caret, Some(0));
+        assert_eq!(
+            apply(matching, Flow::Rewrite).await.unwrap_err().error,
+            PlatformError::Changed
+        );
+        assert!(platform.read(field).await.unwrap() == before);
+        return;
+    }
+    let replacement = if mode == "commit-textarea" {
+        "That works. Can you confirm?"
+    } else {
+        // Raw commits must not replace the breaks, even when already selected.
+        assert_eq!(
+            apply(matching, Flow::Fix).await.unwrap_err().error,
+            PlatformError::Unsupported
+        );
+        assert_eq!(
+            apply(single_break, Flow::Rewrite).await.unwrap_err().error,
+            PlatformError::Unsupported
+        );
+        assert!(platform.read(field).await.unwrap() == before);
+        matching
+    };
+    assert!(
+        apply(replacement, Flow::Rewrite)
+            .await
+            .unwrap()
+            .is_complete(1)
+    );
+    let after = platform.read(field).await.unwrap();
+    let mut wanted = before.text.clone();
+    wanted.replace_range(body.clone(), replacement);
+    assert!(after.text == wanted);
+    let written = body.start..body.start + replacement.len();
+    let undo = write(
+        &after,
+        written,
+        original,
+        ReplaceGuard::TextOnly,
+        Flow::Rewrite,
+    )
+    .await
+    .unwrap();
+    assert!(undo.is_complete(1));
+    assert!(platform.read(field).await.unwrap().text == before.text);
+}
+
+#[cfg(target_os = "linux")]
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     let mode = std::env::args().nth(1).expect("mode");
     let session = zbus::Connection::session().await.unwrap();
     let position_check = matches!(mode.as_str(), "position" | "commit-position");
-    if mode == "commit-position" {
+    let compose_check = matches!(
+        mode.as_str(),
+        "commit-compose" | "commit-single" | "commit-unsafe" | "commit-textarea"
+    );
+    if mode == "commit-position" || compose_check {
         // The Chromium fixture replaces the daemon on the private bus. The
         // add-on still authorizes only the owner of the daemon's name.
         session.request_name("org.gram.Gram").await.unwrap();
@@ -88,6 +176,9 @@ async fn main() {
     }
 
     let field = focus.field.expect("a focused field").id;
+    if compose_check {
+        return check_compose(&platform, &field, &mode).await;
+    }
     let proxy = fixture_text(&field).await;
     if position_check {
         // Start without a selection. The fixture has enough characters for both offsets.

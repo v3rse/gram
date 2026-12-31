@@ -66,8 +66,10 @@ gram uses the editor’s text for the remaining keys and Undo.
 If the write stops partway through, gram shows “Rewrite stopped. Use the
 editor’s Undo.” Check the draft before sending it. Only a complete Rewrite
 gets one Undo from gram.
-On Linux, accept a Rewrite one paragraph at a time in Chromium editors with separate paragraph blocks.
-gram refuses a replacement that would overwrite a block break or insert a newline there.
+On Linux, you can accept several paragraphs together in Chromium and Electron
+editors that expose [separate paragraph blocks](linux-writes.md#chromium-paragraphs).
+The preview must keep the same line breaks and blank lines.
+If gram says “Operation unavailable here”, try one paragraph at a time.
 
 The first Rewrite ever uses Concise. Later ones start with the Tone you used
 last. gram stores it for all apps in `$XDG_STATE_HOME/gram/last-tone` (or
@@ -329,6 +331,9 @@ therefore does not wait for the rest of the text. The times are in
   model still missed fixes that it made with the whole text. Context over 600 bytes is left out.
   When a line break separates two sentences, gram shows the model a blank line between them.
   Fast can miss capitals after a single line break. The editor keeps its original spacing and line breaks.
+  Some web editors put a single invisible character (`U+FEFF` or `U+200B`) on an otherwise empty line.
+  Between sentences, gram shows the model one blank line even when several of these lines alternate with ordinary blank lines.
+  The editor keeps the entire gap. Inline marks and embedded objects stay in the request.
   gram uses only the Corrections inside the sentence it asked about.
 * **Spelling clues.** When a likely typo accompanies a grammar conflict, gram can simplify
   the model's task in the same request. It can remove an extra plural ending before a

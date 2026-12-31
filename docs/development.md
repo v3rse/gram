@@ -114,6 +114,10 @@ rm -rf "$scratch"
 
 The Linux installer tests cover an interrupted switch, a retry with the same bundle, and service restart failures. They use temporary homes and a fake systemd command. See the [installer restart behavior](updates.md#installing-over-a-running-gram).
 
+For the Review Undo regression tests, use `cargo test --locked -p gram-core --test review review_undo_` in the isolated block above.
+The fake editor refuses replacements across paragraph breaks and embedded objects.
+The tests cover skipped steps, length changes, focus changes, newer typing and interrupted batches without a model or desktop.
+
 Run only the Rewrite evaluation tests with `cargo test -p gram --example rewrite_eval --locked --offline`.
 On Linux, replace the test command in the isolated block above. The tests use a fake provider and synthetic passages.
 See the [Rewrite evaluation guide](rewrite-evaluation.md) for running and rating a baseline.
@@ -358,6 +362,16 @@ Failure output shows known log metadata and add-on method names.
 Raw replies, field text, window titles, and D-Bus bodies stay in the private session.
 
 See the header of [`scripts/check-chromium.sh`](../scripts/check-chromium.sh) for the private Chromium check cases.
+
+The compose cases start in a fresh editor without a warm-up keystroke.
+They check Fix and Undo with the caret at the end and with the body selected
+above a signature. The page reports the visible line breaks and caret position.
+The `position` suite uses a fixed Rewrite result in the same editor.
+It checks that adding or removing a line break leaves the body untouched,
+then applies a matching Rewrite and its inverse through the Linux adapter.
+A styled second line that would make the next selection unsafe must stop
+the Rewrite before the first commit. A plain textarea accepts a change
+to the line breaks and undoes it.
 
 For a first Fix with Quiet hints off, run `scripts/check-chromium.sh target/debug/gram target/addon cold`.
 Set `GRAM_CHECK_ELECTRON` to an Electron executable for a separate run in Electron.

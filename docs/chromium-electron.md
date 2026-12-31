@@ -14,7 +14,7 @@ If focus moves, the new editor needs its own press. One Undo reverts only the ne
   If a correction makes that part longer, pressing Fix again compares exactly the part gram wrote, even when it now exceeds 4000 bytes. Moving the caret outside that part or making a new selection starts a fresh check on the next press. If gram cannot locate the caret or confirm a selection, the repeat leaves the existing Undo alone.
 * **Write.** The toolkit name selects the route. Chromium and Electron use [guarded fcitx5 commits](addon-dbus.md#writes). Each Correction must fit its [own block](linux-writes.md#chromium-paragraphs). Separate commits keep formatting between Corrections. Deletions remove characters before the caret. Composition, a new key or a changed input context can stop the batch. Earlier changes stay.
 * **Embedded objects.** AT-SPI represents inline objects as `U+FFFC`. Corrections can never change or delete them.
-* **Undo.** Press `Ctrl+Z` while the Undo cue appears to undo the whole batch through gram, as long as the field still holds the expected text. The window lasts four seconds by default, or seven with [Click to revert](review.md#click-to-revert) on a fully read field. Afterward the app handles a new `Ctrl+Z` press. In rich editors, the app can give separate Corrections separate undo steps. [Chromium accessibility selection code](https://chromium.googlesource.com/chromium/src/+/9f771c84231a80894401b400f1a0d9ce34db6019/third_party/blink/renderer/modules/accessibility/ax_selection.cc#407)
+* **Undo.** Press `Ctrl+Z` while the Undo cue appears to undo the whole batch through gram, as long as the field still holds the expected text. After [Review](review.md#writing-and-undo), gram reverses only the accepted steps and leaves the content between them intact. The window lasts four seconds by default, or seven with [Click to revert](review.md#click-to-revert) on a fully read field. Afterward the app handles a new `Ctrl+Z` press. In rich editors, the app can give separate Corrections separate undo steps. [Chromium accessibility selection code](https://chromium.googlesource.com/chromium/src/+/9f771c84231a80894401b400f1a0d9ce34db6019/third_party/blink/renderer/modules/accessibility/ax_selection.cc#407)
 
 ### Read-only spelling
 
@@ -166,6 +166,14 @@ Press `Ctrl+Z` within four seconds to restore the draft. Leave the message unsen
 
 ## Caret checks before a write
 
+In a compose body, gram can move the selection across line breaks that
+Chromium reports as single line feeds. This includes a blank line made
+with two `<br>` elements. The same check applies to Fix, Review, Rewrite
+and Undo. In an editable `div`, Rewrite keeps the existing line breaks.
+If the preview changes the blank lines or line count, gram refuses
+it before writing. The [limits on edits across separate blocks](#limits)
+still apply.
+
 Before moving the selection, gram [checks its direction and caret](linux-writes.md#caret-and-selection-checks). A move across [adjacent text nodes](linux-writes.md#chromium-paragraphs) can expose markup or hide a link. This can rule out a safe edit across styled spans. A change within one span can still work. An empty selection keeps focus near a link. gram never asks the editor to take focus back.
 
 AT-SPI selection and Wayland input are separate. A change can arrive after
@@ -179,7 +187,8 @@ editor and text after a caret move.
 Run `scripts/check-chromium.sh target/debug/gram target/addon position` in
 the private fixture suite. Build the `write_check` example first. This checks
 a stale caret, a fresh correction, and Undo in a textarea and a
-plain contenteditable field with Unicode text. The full Chromium suite covers
+plain contenteditable field with Unicode text. It also checks Rewrite and
+Undo in a compose body and a multiline textarea. The full Chromium suite covers
 Unicode selections and one-step Ctrl+Z.
 The adapter tests cover delayed commits.
 
@@ -192,7 +201,7 @@ The adapter tests cover delayed commits.
 * gram holds `Ctrl+Z` only for a Fix whose capsule has a place on screen. A field that fills its window has no room beside it, so the capsule goes to the bottom of the window. A field that is out of sight gets no capsule and no gram undo, and `Ctrl+Z` goes to the app.
 * The app's own undo can need several steps. Chromium closes the current typing group when accessibility moves a rich-text selection, and gram selects each Correction's range before it sends the edit. So one `Ctrl+Z` in the app after the Undo window may undo only one of several separate Corrections. During that window, gram's own undo reverses the whole batch.
 * A deletion-only Correction, and gram's undo of an insertion-only Correction, use a request to delete the characters before the caret, because Chromium ignores an empty commit. A live check that Chromium treats this as one undo step is still pending.
-* In the grouped paragraph path, gram refuses a Correction that crosses a paragraph boundary or introduces a newline. Committing one would rewrite the paragraph break and could change each paragraph's formatting (a list, a quote). gram stops the batch at that Correction, and earlier Corrections stay applied. A cross-block selection can still apply Corrections that each sit inside one block.
+* In a grouped editor, Fix stops at a Correction that crosses a paragraph boundary or introduces a newline. Earlier confirmed Corrections stay applied and one Undo restores them. A selection may span paragraphs when each Correction fits inside one paragraph. A literal `<br>` inside a paragraph has a separate [safety check](linux-writes.md#chromium-paragraphs). If one commit would overwrite that break, gram refuses the batch before the first edit.
 * If the outer editor reports a selection that no child block holds, Fix changes nothing and says **Text changed**. This includes selecting only the break between two paragraphs, even when the editor contains a list. The first read for a Fix, and the last check before the first edit, never read again: a later read could show only a caret where you had selected something. Only while gram waits for the app to show its own selection or edit does it read again, because a selection that is moving can look like this.
 * **Emoji and other characters outside the Basic Multilingual Plane.** After such a character (an emoji, a flag, a ZWJ sequence), Chromium reports a text selection at the wrong offsets: its AT-SPI `GetSelection` converts UTF-16 offsets to characters twice ([`GetSelectionWithText`](https://chromium.googlesource.com/chromium/src/+/main/ui/accessibility/platform/ax_platform_node_auralinux.cc)). The caret, the text and `SetSelection` are correct. gram corrects each selection that it reads. Sometimes Chromium cannot report a selection at all, for example the `eh` of `😂😂😂 teh`. For a range that gram selected itself, gram then accepts the selection only when the caret is at the end of that range. The add-on still checks the selection's length and the text around it before it commits. If you selected such a range yourself, Fix changes nothing and says **Text changed**. Select a slightly different range, or Fix with only a caret.
 * A selection larger than 4000 bytes: gram corrects the first 4000 bytes of it.
