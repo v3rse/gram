@@ -3131,7 +3131,7 @@ async fn take_part<'a>(
         emit(SurfaceState::Idle);
         return None;
     }
-    if stopped || flow.check.as_mut().is_some_and(Check::is_finished) {
+    if stopped || flow.check.as_mut().is_some_and(Check::should_end) {
         return end_check(active, platform, clock, emit, sounds).await;
     }
     None

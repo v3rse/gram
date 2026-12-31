@@ -61,7 +61,7 @@ The same in-memory spelling engine and Dictionary serve Instant spelling-only Fi
 
 `Corrector` streams finished parts in order, one per local sentence or one for the entire provider request. Each part keeps linked edits together. Both AI routes use `CORRECTION_INSTRUCTIONS`, `diff_llm_corrections` and [Protected text checks](review.md#selection-and-protected-text). One failed part leaves the others usable. The result reports partial coverage, or an error if nothing succeeded.
 
-- Fix applies each part through the `PlatformAdapter::replace` contract. `correction_run.rs` keeps the original text and the last confirmed text. Each guarded write must match the latter. One Undo covers the run.
+- Fix applies each part through the `PlatformAdapter::replace` contract. `correction_run.rs` keeps the original text and the last confirmed text. Each guarded write must match the latter. `ReplaceOutcome::continuation` tells automatic Fix whether to check just the text, require the confirmed caret with no selection, or stop. The caret check uses the adapter's own units and leaves the saved selection for repeat Fix and Undo intact. One Undo covers the confirmed edits.
 - [Review](review.md#steps-and-dependent-corrections) queues steps as parts arrive. [Peek](review.md#peek-before-fix) holds the full batch against the original snapshot.
 - Always-on waits for the last part to show a count. It hides stale counts on clear, failed recheck, rate limit or cooldown, lost field or `FocusChecked(false)`.
 
