@@ -192,6 +192,8 @@ It reuses the temporary Fast installation and local-only app. Both paragraphs mu
 All desktop cases must report that the run lacks authorization. CI discards the private results.
 This check does not score model accuracy or exercise the desktop.
 
+The portable Review tests compare the same short control before and after the long Review. They cover refusal, exact edits and Undo.
+
 The required `macos` job runs the workspace tests and checks signed bundles on Apple Silicon.
 It tests offline Practice in a temporary directory. Both disk images stay on the runner.
 

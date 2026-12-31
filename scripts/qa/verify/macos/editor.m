@@ -120,6 +120,28 @@ static void sendReply(NSDictionary *state) {
     fflush(stdout);
 }
 
+// AppKit points from the top left of our window, including its title bar.
+static NSArray *relativeRect(NSRect frame, NSRect rect) {
+    return @[@(NSMinX(rect) - NSMinX(frame)), @(NSMaxY(frame) - NSMaxY(rect)),
+             @(NSWidth(rect)), @(NSHeight(rect))];
+}
+
+static NSDictionary *reviewGeometry(void) {
+    NSRect frame = window.frame;
+    NSRect field = [window convertRectToScreen:[editor convertRect:editor.bounds toView:nil]];
+    NSRange selection = editor.selectedRange;
+    id caret = NSNull.null;
+    if (selection.length == 0 && selection.location <= editor.string.length) {
+        NSRange actual = NSMakeRange(NSNotFound, 0);
+        NSRect rect = [editor firstRectForCharacterRange:selection actualRange:&actual];
+        // A valid insertion point can have zero width. Keep out-of-field positions.
+        if (actual.location == selection.location && NSHeight(rect) > 0)
+            caret = relativeRect(frame, rect);
+    }
+    return @{@"window": @[@(NSWidth(frame)), @(NSHeight(frame))],
+             @"field": relativeRect(frame, field), @"caret": caret};
+}
+
 static void answer(void) {
     struct pollfd fd = {STDIN_FILENO, POLLIN, 0};
     if (poll(&fd, 1, 0) <= 0) return;
@@ -128,6 +150,13 @@ static void answer(void) {
     guardEditor();
     NSData *request = [NSData dataWithBytes:line length:strlen(line)];
     NSDictionary *op = [NSJSONSerialization JSONObjectWithData:request options:0 error:nil];
+    if ([op isEqual:@{@"review_geometry": @YES}]) {
+        NSDictionary *geometry = reviewGeometry();
+        guardEditor();
+        sendReply(@{@"pid": @(getpid()), @"window": @(window.windowNumber),
+                    @"focused": @YES, @"fixture_pt": geometry});
+        return;
+    }
     if (op[@"seed"]) {
         leakedKey = NO;
         editor.string = op[@"seed"];
