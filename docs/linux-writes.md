@@ -175,8 +175,11 @@ inside one block still apply to a cross-block selection.
 For a [Rewrite](rewrite.md#preview-and-accept) across blocks, gram compares
 the whole passage with the preview before it sends the first edit.
 It refuses a different line count, a changed blank line or a change to a
-line with an embedded object. It sends only the changed lines in one
-guarded batch. The editor keeps its paragraph breaks, including any extra
+line with an embedded object. Before writing, gram checks each planned
+selection move against the original paragraph and inline text boundaries.
+If a later move is unsafe, the entire passage stays unchanged. Gram checks
+again before each edit in case the field changes during the batch.
+The editor keeps its paragraph breaks, including any extra
 line feed inside an empty block. One Undo reverses a confirmed Rewrite
 with the same checks. If the batch stops partway through, use the editor’s Undo.
 

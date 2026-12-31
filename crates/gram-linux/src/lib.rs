@@ -374,6 +374,38 @@ impl LinuxPlatform {
         Ok(snapshot)
     }
 
+    async fn replace_field(
+        &self,
+        request: GuardedReplace<'_>,
+        flow: Option<Flow>,
+    ) -> PlatformResult<ReplaceOutcome> {
+        let target = self.target_for(request.field).await?;
+        if self.route(&target).await? == Route::Commit {
+            let _write = self.write.lock().await;
+            self.verify_focus(&target).await?;
+            let field = self.atspi.chromium_field(&target.field).await?;
+            let committed = Committed {
+                platform: self,
+                target: &target,
+                field,
+            };
+            if flow == Some(Flow::Rewrite) && !target.field.blocks.is_empty() {
+                return rewrite_blocks::replace(&committed, request).await;
+            }
+            return chromium::replace(&committed, request).await;
+        }
+        let _write = self.write.lock().await;
+        let target = self.target_for(request.field).await?;
+        self.verify_focus(&target).await?;
+        let live = LiveField {
+            platform: self,
+            editable: self.atspi.editable_field(&target.field).await?,
+            text: self.atspi.text(&target.field).await?,
+            target: &target,
+        };
+        write::replace_range(&live, request).await
+    }
+
     async fn target_for(&self, id: &FieldId) -> PlatformResult<Arc<Target>> {
         self.target
             .lock()
@@ -572,43 +604,13 @@ impl PlatformAdapter for LinuxPlatform {
         request: GuardedReplace<'_>,
         flow: Flow,
     ) -> Result<ReplaceOutcome, WriteFailure> {
-        if flow == Flow::Rewrite {
-            let target = self.target_for(request.field).await?;
-            if !target.field.blocks.is_empty() {
-                return rewrite_blocks::replace(self, request)
-                    .await
-                    .map_err(Into::into);
-            }
-        }
-        self.replace(request).await.map_err(Into::into)
+        self.replace_field(request, Some(flow))
+            .await
+            .map_err(Into::into)
     }
 
     async fn replace(&self, request: GuardedReplace<'_>) -> PlatformResult<ReplaceOutcome> {
-        let target = self.target_for(request.field).await?;
-        if self.route(&target).await? == Route::Commit {
-            let _write = self.write.lock().await;
-            self.verify_focus(&target).await?;
-            let field = self.atspi.chromium_field(&target.field).await?;
-            return chromium::replace(
-                &Committed {
-                    platform: self,
-                    target: &target,
-                    field,
-                },
-                request,
-            )
-            .await;
-        }
-        let _write = self.write.lock().await;
-        let target = self.target_for(request.field).await?;
-        self.verify_focus(&target).await?;
-        let live = LiveField {
-            platform: self,
-            editable: self.atspi.editable_field(&target.field).await?,
-            text: self.atspi.text(&target.field).await?,
-            target: &target,
-        };
-        write::replace_range(&live, request).await
+        self.replace_field(request, None).await
     }
 
     async fn locate(
