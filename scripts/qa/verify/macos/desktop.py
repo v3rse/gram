@@ -104,20 +104,48 @@ def trusted(command, env, running):
 def first_run(command, env, helper, data, report):
     trusted(command, env, False)
     marker = data / "welcome-shown"
+    observed = False
+    focus = "not-checked"
     with child(command, env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                stderr=subprocess.DEVNULL) as app:
         deadline = time.monotonic() + 25
-        while app.poll() is None and time.monotonic() < deadline:
-            if marker.is_file():
-                check = subprocess.run([*helper, "welcome", str(app.pid)], env=env,
-                                       timeout=5, capture_output=True)
-                if check.returncode == 2:
-                    raise Blocked("Lost console or fixture permission during Setup.")
-                if check.returncode == 0:
-                    report.event("setup", welcome_marker=True, focused_app_window=True)
-                    return True
-            time.sleep(0.25)
-    report.record("setup", "fail", "First launch did not create the Welcome marker and focus a window.")
+        print("If Gram's Welcome window appears inactive, click its title bar once within 25 seconds.",
+              flush=True)
+        try:
+            while time.monotonic() < deadline:
+                observed = observed or marker.is_file()
+                if app.poll() is not None:
+                    break
+                if observed:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    focus = "unconfirmed"
+                    check = subprocess.run([*helper, "welcome", str(app.pid)], env=env,
+                                           timeout=min(5, remaining), capture_output=True)
+                    if check.returncode == 2:
+                        raise Blocked("Could not confirm the session, permissions or Gram process ownership.")
+                    if check.returncode == 0:
+                        if time.monotonic() <= deadline:
+                            focus = "confirmed"
+                        break
+                    if check.returncode != 1:
+                        raise Blocked("Welcome focus probe failed.")
+                time.sleep(max(0, min(0.25, deadline - time.monotonic())))
+        except subprocess.TimeoutExpired:
+            raise Blocked("Welcome focus probe timed out.") from None
+        finally:
+            # Sample before child() stops the app, even if a guard refused the probe.
+            exited = app.poll() is not None
+            report.event("setup", action="welcome", marker_observed=observed,
+                         window_focus=focus, app_exited=exited)
+
+    if focus == "confirmed" and not exited:
+        return True
+    reason = "Gram exited during first launch." if exited else "First launch timed out after 25 seconds."
+    marker_detail = "Welcome marker observed." if observed else "Welcome marker not observed."
+    focus_detail = "not checked" if focus == "not-checked" else focus
+    report.record("setup", "fail", f"{reason} {marker_detail} Gram window focus {focus_detail}.")
     return False
 
 
@@ -347,8 +375,8 @@ def verify(command, env, data, report):
                 time.sleep(0.1)
             trusted(command, env, True)
             if welcome:
-                report.record("setup", "review", "Welcome marker and window observed. Check sharing, layout, "
-                              "model choice, Practice and readiness manually.")
+                report.record("setup", "review", "Observed the Welcome marker and a focused Gram window. "
+                              "Check sharing, layout, model choice, Practice and readiness manually.")
             with child([*helper, "editor", str(app.pid)], env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                        stderr=subprocess.DEVNULL) as editor:
                 Driver(editor, app, data, trace, report).run()

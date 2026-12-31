@@ -54,8 +54,23 @@ out=$(mktemp -d /tmp/gram-proof.XXXXXXXX)
 python3 scripts/qa/verify/macos/run.py --build "$app" --output "$out" --model balanced --macos-isolated-session
 ```
 
-The driver locks the test console against concurrent runs. It checks the first launch marker and a focused window in the new Gram process.
-It restarts the daemon with the chosen tier in the temporary configuration. The helper owns one plain AppKit text view.
+The driver locks the test console against concurrent runs. It prints a reminder when it launches Gram.
+`scripts/gram-qa verify` prints its own reminder before each authorized Mac attempt and keeps driver output in the private log.
+The 25 seconds start when Gram opens, after the preliminary checks. Watch for Gram's Welcome window.
+If Welcome appears but is inactive, click its title bar once. Leave the controls alone.
+If you cannot identify Welcome, do not click. The driver never clicks or forces focus.
+
+In `events.jsonl`, find the `welcome` event. `marker_observed` tells you whether the driver saw the `welcome-shown` file.
+Only then does the helper look for a focused window in the new Gram process.
+`window_focus` is `not-checked`, `unconfirmed` or `confirmed`. A window can appear without confirmed focus.
+`app_exited` tells you whether the driver saw Gram exit before cleanup.
+
+An early exit or a 25-second timeout fails Setup. The separate editor checks can still run.
+If the helper cannot confirm the session, permissions or process ownership, the driver stops.
+Each focus probe gets at most five seconds within the 25-second limit. A probe timeout stops the run.
+Even with both observations, Setup needs human review. Only a person can confirm what the window showed.
+
+For the editor checks, the driver restarts the daemon with the chosen tier in the temporary configuration. The helper owns one plain AppKit text view.
 
 After Welcome, watch the title bar of the Gram test editor. If it says `Click this title bar within 60 seconds`, click the title bar once.
 Leave the text area alone. Once the title says `Testing`, do not click or switch apps.

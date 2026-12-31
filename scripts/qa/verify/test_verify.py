@@ -18,6 +18,8 @@ assert os.environ["GRAM_ACCEPTANCE_REWRITE_DIR"] == "model-fixture"
 assert os.environ["GRAM_CHECK_ELECTRON"] == "electron-fixture"
 if Path(__file__).parent.name == "macos":
     assert sys.argv.pop() == "--macos-isolated-session"
+    print("private driver stdout")
+    print("private driver stderr", file=sys.stderr)
 assert sys.argv[1::2] == ['--output', '--build', '--model']
 out, build, model = sys.argv[2::2]
 out = Path(out)
@@ -86,6 +88,9 @@ class Protocol(unittest.TestCase):
                                 text=True, capture_output=True, cwd=self.root, env=env)
         self.assertEqual(result.returncode, expected, result.stderr + result.stdout)
         self.assertNotIn("Traceback", result.stderr)
+        self.assertNotIn("private driver", result.stdout + result.stderr)
+        if command != "verify" or self.platform != "macos" or "--macos-isolated-session" not in args:
+            self.assertNotIn("title bar", result.stdout + result.stderr)
         return result.stdout
 
     def verify(self, expected, *attempts):
@@ -184,7 +189,7 @@ class Protocol(unittest.TestCase):
         cases[0]["kind"] = "fixture"
         review("pass", 2)
 
-    def test_macos(self):
+    def macos_fixture(self):
         self.platform = self.data["platform"] = "macos"
         self.driver = self.driver.parents[1] / "macos/run.py"
         self.driver.parent.mkdir()
@@ -193,6 +198,24 @@ class Protocol(unittest.TestCase):
         binary.parent.mkdir(parents=True)
         shutil.copy(self.binary, binary)
         self.data["cases"] = [case("setup", "setup")] + [case("appkit", a) for a in ACTIONS]
+
+    def test_macos_welcome_cue_per_attempt_keeps_driver_output_private(self):
+        self.macos_fixture()
+        self.flags = ["--macos-isolated-session"]
+        attempt = dict(result=self.data, exit=0)
+        summary = self.verify(0, attempt, attempt)
+        cues = [line for line in summary.splitlines() if "title bar" in line]
+        self.assertEqual(len(cues), 2)
+        for index, cue in enumerate(cues, 1):
+            self.assertIn("Welcome", cue)
+            self.assertIn("25 seconds", cue)
+            self.assertIn("when Gram opens", cue)
+            log = (self.out / f"{index}.log").read_text()
+            self.assertIn("private driver stdout", log)
+            self.assertIn("private driver stderr", log)
+
+    def test_macos(self):
+        self.macos_fixture()
         self.assertIn("--macos-isolated-session", self.verify(2))
         self.assertFalse((self.out / "1.log").exists())
         self.out = self.root / "isolated"
