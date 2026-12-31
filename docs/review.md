@@ -130,7 +130,7 @@ After the last step, Linux can capture Ctrl+Z and Esc for four seconds. macOS ca
 * If the field changed meanwhile, gram writes nothing, shows "Text changed. Press again." and ends Review. What was accepted before stays.
 * If part of the text could not be checked, the result adds "Only part of this field was checked".
 * At the end the Apply card lists only the accepted changes, as "N fixed · M skipped", with the capsule showing the Undo shortcut while gram holds it. Where gram cannot catch keys, the capsule shows only the outcome. If every step was skipped, gram says "No changes · M skipped".
-* The Undo shortcut within 4 s puts the original text back over the span the accepted steps cover, in one guarded replace, and leaves everything outside it alone.
+* Within four seconds, press the Undo shortcut to restore all accepted steps in one guarded batch. Keep the same field focused and its text unchanged. In Chromium and Electron on Linux, gram restores each accepted step separately to preserve paragraph breaks and formatting between steps. Other editors keep one replacement across the accepted steps.
 * `Esc` stops at once and shows no Apply card. What was accepted stays; the app's own undo applies.
 
 ## Steps and dependent Corrections

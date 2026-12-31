@@ -172,6 +172,12 @@ refused because committing it would overwrite the paragraph break. The batch
 stops there and earlier Corrections stay applied. Corrections that each fit
 inside one block still apply to a cross-block selection.
 
+For Review Undo, Chromium and Electron receive one guarded batch with one
+edit per accepted step. Each edit stays inside its block. Skipped text,
+blank lines and formatting between edits stay out of the commits.
+If the batch stops, gram reports the [Undo outcome](#what-a-write-reports)
+and never retries the batch.
+
 If only the outer editor reports a selection, Fix refuses the edit. This also
 applies when gram reads one active child because the editor contains a list.
 The private Chromium check verifies Fix and Undo with a caret or a selection

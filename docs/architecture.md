@@ -62,7 +62,7 @@ The same in-memory spelling engine and Dictionary serve Instant spelling-only Fi
 `Corrector` streams finished parts in order, one per local sentence or one for the entire provider request. Each part keeps linked edits together. Both AI routes use `CORRECTION_INSTRUCTIONS`, `diff_llm_corrections` and [Protected text checks](review.md#selection-and-protected-text). One failed part leaves the others usable. The result reports partial coverage, or an error if nothing succeeded.
 
 - Fix applies each part through the `PlatformAdapter::replace` contract. `correction_run.rs` keeps the original text and the last confirmed text. Each guarded write must match the latter. One Undo covers the run.
-- [Review](review.md#steps-and-dependent-corrections) queues steps as parts arrive. [Peek](review.md#peek-before-fix) holds the full batch against the original snapshot.
+- [Review](review.md#steps-and-dependent-corrections) queues steps as parts arrive. Core builds Undo from confirmed replacements in the original snapshot coordinates. `PlatformAdapter::review_undo_per_step` lets an editor keep those edits separate in one guarded batch. The default restores one span. [Peek](review.md#peek-before-fix) holds the full batch against the original snapshot.
 - Always-on waits for the last part to show a count. It hides stale counts on clear, failed recheck, rate limit or cooldown, lost field or `FocusChecked(false)`.
 
 Before using a ready part, Core handles queued commands, field notifications and captured keys. A caught Esc can stop the next write or card. A write in progress finishes. Fix still offers Undo for earlier changes.
