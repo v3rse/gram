@@ -9,7 +9,7 @@ LEFT, RIGHT = "Teh start.\n\n", "\n\nTeh end."
 BOUNDED = LEFT + PASSAGE + RIGHT
 APPEND = "\n\nFix teh quick fox."
 CASES = "setup fix repeat selection review rewrite undo focus append clean meaning".split()
-FIX_RESULT = r"\d+ fixed.*|Nothing to fix"
+FIX_RESULT = r"[1-9]\d* fixed|Nothing to fix"
 CARD = r"Review (\d+)/(\d+)"
 
 

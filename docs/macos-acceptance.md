@@ -71,6 +71,15 @@ After initial focus, each request has a five-second reply limit. A missing reply
 Compare `results.json` with the actions, selections, surface labels, write counts and text in `events.jsonl`.
 The [sample](../crates/gram-macos/src/write.rs) includes two paragraphs, a blank line and a curly apostrophe.
 
+For each Fix, ignore any previous result before the first new `busy` label.
+Look for one new Fix trigger and one result after `busy`. Gram can draw the same result again when it enables Undo.
+For a changed field, add the counts from all successful Fix writes. The total must match the number on the result.
+For `Nothing to fix`, the text must stay unchanged and the log must show no writes.
+
+The driver allows 36 seconds for the evidence to agree, including 300 ms to catch late changes.
+If the evidence stays incomplete or conflicts, the driver fails that case and stops before it changes the document again.
+If a key reaches the editor during Fix, the driver also fails the focus check. It never retries the shortcut.
+
 - One Fix must correct both paragraphs through “Christmas all day.” The driver saves this result before the second Fix.
   The second Fix runs after the Undo window. It must leave the entire result unchanged.
 - Selection Fix must correct the same sample and leave both surrounding paragraphs unchanged.

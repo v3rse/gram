@@ -1,6 +1,7 @@
 """Run only on a separately authorized, disposable gramqa console."""
 from contextlib import contextmanager
 import fcntl
+from itertools import groupby
 import json
 import os
 from pathlib import Path
@@ -63,6 +64,34 @@ def child(args, env, **streams):
 
 def read(path):
     return path.read_text(encoding="utf-8", errors="replace") if path.exists() else ""
+
+
+def fix_problem(labels, pattern, log, changed):
+    # Moving the caret can redraw the previous result. A new Fix emits
+    # busy before reading the passage, even when it finds nothing to fix.
+    if "busy" not in labels:
+        return "No busy state for this Fix."
+    # Starting Undo capture can redraw the same result.
+    states = [label for label, _ in groupby(labels[labels.index("busy"):])]
+    if len(states) != 2 or not re.fullmatch(pattern, states[-1]):
+        return "Expected one complete Fix result after busy."
+
+    events = re.findall(r"\b(?:trigger|replace) flow=.*", log)
+    if not events or events[0] != "trigger flow=fix result=started":
+        return "Missing or unexpected Fix trigger."
+    # The model can write each sentence separately.
+    total = 0
+    for event in events[1:]:
+        write = re.fullmatch(r"replace flow=fix count=([1-9]\d*) result=ok", event)
+        if not write:
+            return "Unexpected trigger or incomplete Fix write."
+        total += int(write[1])
+    if states[-1] == "Nothing to fix":
+        if total or changed:
+            return "Clean Fix changed the field or logged a write."
+    elif not changed or not total or states[-1] != f"{total} fixed":
+        return "Fix count, confirmed writes and field change do not agree."
+    return None
 
 
 def trusted(command, env, running):
@@ -208,14 +237,32 @@ class Driver:
         self.report.event(self.case, action=action, before=before, tone=self.tone())
         surface_start = len(read(self.trace))
         log_start = len(read(self.log))
-        self.state(key=action)
+        actual = self.state(key=action)
         start = time.monotonic()
         deadline = start + 36
         settle = None
+        settled_text = None
         while True:
-            time.sleep(0.1)
-            actual = self.state()
+            if not actual["leak"]:
+                time.sleep(0.1)
+                actual = self.state()
             labels = re.findall(r"^surface: (.+)$", read(self.trace)[surface_start:], re.M)
+            if action == "fix":
+                log = read(self.log)[log_start:]
+                problem = fix_problem(labels, pattern, log, actual["text"] != before["text"])
+                now = time.monotonic()
+                if problem:
+                    settle = None
+                elif settle is None or actual["text"] != settled_text:
+                    settled_text = actual["text"]
+                    settle = now + 0.3
+                if settle is not None and settle <= now <= deadline:
+                    break
+                if actual["leak"] or now >= deadline:
+                    problem = problem or "Fix did not settle within 36 seconds."
+                    break
+                continue
+
             matches = [label for label in labels if re.fullmatch(pattern, label)]
             now = time.monotonic()
             if matches and settle is None:
@@ -225,19 +272,29 @@ class Driver:
                 settle = now + (31 if action == "review" else 0.3)
                 deadline = settle
             if actual["leak"] or now >= deadline:
+                log = read(self.log)[log_start:]
                 break
-        log = read(self.log)[log_start:]
         triggers = re.findall(r"trigger flow=(\w+) result=started", log)
         writes = re.findall(r"replace flow=(\w+) count=(\d+) result=(\w+)", log)
         self.report.event(self.case, key=action, labels=labels, actual=actual, tone=self.tone(),
                           triggers=triggers, writes=writes, elapsed_ms=round((now - start) * 1000))
         if actual["leak"]:
-            self.report.record("focus", "fail", "A shortcut or captured key reached the editor.")
-            raise Failure("A shortcut or captured key reached the editor.")
+            problem = "A shortcut or captured key reached the editor."
+            self.report.record("focus", "fail", problem)
+            if action != "fix":
+                raise Failure(problem)
+        if action == "fix":
+            if problem:
+                # Failure alone would let run_cases seed the next document
+                # while this shortcut could still write to it.
+                self.report.record(self.case, "fail", problem)
+                raise Blocked(problem)
+            self.flow = action
+            return labels[-1], actual["text"]
         expect(matches, "No expected Gram response to " + action + ".")
         label = matches[-1]
         expect(labels[-1] == label, "Gram left the expected state before the next key.")
-        shortcut = action in ("fix", "review", "rewrite")
+        shortcut = action in ("review", "rewrite")
         expect(triggers == ([action] if shortcut else []), "Missing or unexpected Gram trigger.")
         if shortcut:
             self.flow = action
@@ -251,8 +308,6 @@ class Driver:
             expect(len(writes) == 1 and writes[0][1] == "1", "Expected one accepted edit.")
         elif action == "undo":
             expect(len(writes) == 1, "No single confirmed Undo batch.")
-        elif action == "fix" and label != "Nothing to fix":
-            expect(writes, "Fix reported changes without a confirmed write.")
         else:
             expect(not writes, "Unexpected write during " + action + ".")
         return label, actual["text"]
