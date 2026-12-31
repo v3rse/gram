@@ -838,6 +838,10 @@ impl CommitField for Committed<'_> {
         self.field.read(range).await
     }
 
+    fn crosses_block_join(&self, range: &Range<usize>) -> PlatformResult<bool> {
+        self.field.crosses_block_join(range)
+    }
+
     async fn verify_move(
         &self,
         before: &FieldPosition,

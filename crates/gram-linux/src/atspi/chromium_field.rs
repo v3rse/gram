@@ -302,6 +302,14 @@ impl ChromiumField<'_> {
         *self.requested() = None;
     }
 
+    pub(crate) fn crosses_block_join(&self, range: &Range<usize>) -> PlatformResult<bool> {
+        if self.blocks.is_empty() {
+            return Ok(false);
+        }
+        let layout = self.measured().clone().ok_or(PlatformError::Changed)?;
+        layout.crosses_join(range)
+    }
+
     /// Inspect only the blocks that will gain or lose a selection. The layout
     /// comes from the position check, in the same character offsets.
     pub(crate) async fn verify_move(
@@ -512,6 +520,13 @@ impl BlockLayout {
         })
     }
 
+    fn crosses_join(&self, range: &Range<usize>) -> PlatformResult<bool> {
+        Ok(self
+            .pieces(range.clone())?
+            .iter()
+            .any(|piece| piece.line_break))
+    }
+
     fn owner(&self, range: &Range<usize>) -> PlatformResult<(usize, &Range<usize>)> {
         self.blocks
             .iter()
@@ -617,6 +632,17 @@ mod tests {
         assert_eq!(layout.blocks, [0..7, 8..8, 9..23]);
         assert_eq!(layout.count, 23);
         assert_eq!(layout.count, JOINED.chars().count());
+    }
+
+    #[test]
+    fn a_line_feed_inside_a_block_is_not_the_join_after_it() {
+        // "a\nb", an empty block, then "c".
+        let layout = BlockLayout::new(vec![3, 0, 1]);
+        assert_eq!(layout.crosses_join(&(0..3)), Ok(false));
+        assert_eq!(layout.crosses_join(&(2..4)), Ok(true));
+        assert_eq!(layout.crosses_join(&(4..5)), Ok(true));
+        assert_eq!(layout.crosses_join(&(5..6)), Ok(false));
+        assert_eq!(layout.crosses_join(&(5..7)), Err(PlatformError::Changed));
     }
 
     #[test]

@@ -71,6 +71,8 @@ pub(crate) trait CommitField {
     /// Discard the selection gram requested for the edit that just settled.
     fn clear_requested_selection(&self);
     async fn read_range(&self, range: Range<usize>) -> PlatformResult<String>;
+    /// Does this range include a separator synthesized by the last measurement?
+    fn crosses_block_join(&self, range: &Range<usize>) -> PlatformResult<bool>;
     async fn verify_move(
         &self,
         before: &FieldPosition,
@@ -344,7 +346,11 @@ async fn replace_batch(
             if edit.removed.contains('\n') {
                 let from = guard.start + char_offset(&window, correction.range.start + edit.start);
                 let to = from + edit.removed.chars().count();
-                field.verify_move(&current, &(from..to)).await?;
+                // A synthetic join cannot be committed. Let the normal
+                // per-edit check stop there and keep the confirmed prefix.
+                if !field.crosses_block_join(&(from..to))? {
+                    field.verify_move(&current, &(from..to)).await?;
+                }
             }
         }
     }
@@ -997,6 +1003,8 @@ mod tests {
 
     /// An in-memory Chromium field with an add-on that behaves like the real one.
     struct Fake {
+        // In this fixture each line is a separate editable block.
+        grouped: bool,
         state: Mutex<State>,
     }
 
@@ -1052,6 +1060,7 @@ mod tests {
     impl Fake {
         fn new(text: &str, caret: usize) -> Self {
             Self {
+                grouped: false,
                 state: Mutex::new(State {
                     text: text.into(),
                     caret,
@@ -1194,11 +1203,22 @@ mod tests {
                 .into())
         }
 
+        fn crosses_block_join(&self, range: &Range<usize>) -> PlatformResult<bool> {
+            let state = self.state.lock().unwrap();
+            Ok(self.grouped
+                && state.text
+                    [byte_offset(&state.text, range.start)..byte_offset(&state.text, range.end)]
+                    .contains('\n'))
+        }
+
         async fn verify_move(
             &self,
             before: &FieldPosition,
             picked: &Range<usize>,
         ) -> PlatformResult<()> {
+            if self.crosses_block_join(picked)? {
+                return Err(PlatformError::Unsupported);
+            }
             let mut state = self.state.lock().unwrap();
             state.moves.push((before.range(), picked.clone()));
             if state.inline_preview {
@@ -1570,6 +1590,49 @@ mod tests {
 
         assert_eq!(fake.text(), "the dog and receive it");
         assert_eq!(fake.state.lock().unwrap().styled, Some(4..7));
+    }
+
+    #[tokio::test]
+    async fn a_grouped_fix_keeps_only_the_prefix_before_a_cross_block_edit() {
+        let original = "teh first\nI recieve \n teh report";
+        let mut edits = gram_core::diff_llm_corrections(
+            original,
+            "the first\nI receive\n the report",
+            &Default::default(),
+        )
+        .unwrap();
+        assert_eq!(edits.len(), 2);
+        assert_eq!(&original[edits[1].range.clone()], "recieve \n teh");
+        for first in ["the", "those"] {
+            let mut field = Fake::new(original, original.len());
+            field.grouped = true;
+            let before = fake_snapshot(&field).await;
+            assert_eq!(
+                replace_edits(&field, &before, &edits[1..]).await,
+                Err(PlatformError::Unsupported)
+            );
+            assert!(field.calls().is_empty());
+
+            edits[0].replacement = first.into();
+            let outcome = replace_edits(&field, &before, &edits).await.unwrap();
+            assert_eq!(outcome.applied, 1);
+            assert_eq!(outcome.error, Some(PlatformError::Unsupported));
+            assert!(!outcome.unconfirmed);
+            assert_eq!(field.state.lock().unwrap().writes, 1);
+            assert_eq!(field.text(), original.replacen("teh", first, 1));
+
+            let after = fake_snapshot(&field).await;
+            let undo = [Correction::new(0..first.len(), "teh")];
+            let restored = replace_with_guard(&field, &after, ReplaceGuard::TextOnly, &undo)
+                .await
+                .unwrap();
+            assert!(restored.is_complete(1));
+            let state = field.state.lock().unwrap();
+            assert_eq!(state.writes, 2);
+            assert_eq!(state.text, original);
+            assert_eq!(state.caret, 3);
+            assert_eq!(state.selection, None);
+        }
     }
 
     #[tokio::test]

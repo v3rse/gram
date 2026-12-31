@@ -167,10 +167,11 @@ When a Chromium or Electron editor exposes supported editable paragraph child
 blocks, gram joins those blocks for the bounded read and selects each
 Correction inside the block that owns it. Rust verifies the focused field and
 the whole bounded snapshot. The add-on compares the projected text of that
-block around the edit. A replacement whose range crosses a block boundary is
-refused because committing it would overwrite the paragraph break. The batch
-stops there and earlier Corrections stay applied. Corrections that each fit
-inside one block still apply to a cross-block selection.
+block around the edit. The line feed between two blocks exists only in
+the joined read. If a Fix Correction crosses that boundary, gram stops
+at that Correction. Earlier confirmed Corrections stay applied and one
+Undo restores them. A selection can still span several blocks when each
+Correction fits inside its own block.
 
 For a [Rewrite](rewrite.md#preview-and-accept) across blocks, gram compares
 the whole passage with the preview before it sends the first edit.
@@ -207,8 +208,9 @@ as inline text. For a one-character static leaf, gram reads that character.
 Only a line feed separates the text runs. A space or a single letter still
 counts as inline text. The check uses character offsets throughout.
 
-gram can move the selection past those line feeds. It refuses a batch
-before the first edit if a single commit would replace one of these breaks.
+gram can move the selection past these literal line feeds. If a single
+commit within a block would replace one, gram refuses the batch before
+its first edit. This also applies to a body that occupies a single block.
 Chromium can turn the breaks into new blocks and invalidate Undo. In an
 editable `div`, Rewrite and Undo use the same line checks as for separate
 blocks. This also rules out adding a line break to a single line.

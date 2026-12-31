@@ -95,11 +95,14 @@ The 4,000-byte input limit includes the extra breaks.
 
 `ConfiguredRewriter` streams the [chosen tone](rewrite.md#preview-and-accept) from the original passage. A tone change restarts that stream. Core restores quote style before paginating the completed preview. Button clicks and captured Enter require the current drawn frame and focused field. Only a confirmed replacement arms Undo. A partial write directs the writer to the editor’s Undo.
 
-On Linux, the adapter splits a Rewrite across [Chromium paragraph blocks](linux-writes.md#chromium-paragraphs)
-into one guarded batch of changed lines. Under the write lock, it checks all
-planned selection moves against the original layout before the first edit.
-It checks each move again as it writes. Core counts the whole passage as
-one replacement. Undo uses the same checks on the rewritten passage.
+On Linux, Rewrite and Undo use one guarded batch of changed lines for
+[Chromium paragraph blocks](linux-writes.md#chromium-paragraphs) and for
+editable compose `div` elements that expose the body as a single text node.
+If either passage contains line feeds, gram checks that the line count and
+blank lines match. Native textareas can still change line breaks.
+Under the write lock, gram checks all planned selection moves against the
+original layout before the first edit. It checks each move again as it
+writes. Core counts the whole passage as one replacement.
 
 Core requests keys after the first draw. It hides the hints while it renews
 capture and when the key stream ends. Core handles any keys the adapter caught
