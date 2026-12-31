@@ -15,16 +15,19 @@ use futures::{
 
 use crate::HotkeyPolicy;
 use crate::platform::{
-    AppIdentity, CaughtKey, EventStream, FieldGeometry, FieldId, FieldIdentity, Focus,
-    FocusedField, GuardedReplace, Invalidation, KeyringStatus, LocateTarget, PlatformAdapter,
-    PlatformError, PlatformResult, ReplaceGuard, ReplaceOutcome, ScreenRect, SecretStore,
-    SetupError, SetupStatus, SetupStep, TextAccessApp, TextSnapshot, Trigger, VerifiedBuild,
+    AppIdentity, CaughtKey, EventStream, FieldGeometry, FieldId, FieldIdentity, FixContinuation,
+    Focus, FocusedField, GuardedReplace, Invalidation, KeyringStatus, LocateTarget,
+    PlatformAdapter, PlatformError, PlatformResult, ReplaceGuard, ReplaceOutcome, ScreenRect,
+    SecretStore, SetupError, SetupStatus, SetupStep, TextAccessApp, TextSnapshot, Trigger,
+    VerifiedBuild,
 };
 
 #[derive(Clone)]
 pub struct FakeField {
     pub text: String,
     pub selection: Option<Range<usize>>,
+    /// When present, simulate an editor that confirms a collapsed caret at the end after edits.
+    pub caret: Option<usize>,
     pub geometry: Option<FieldGeometry>,
     /// Bounds for individual byte ranges. Keys are relative to the field start.
     pub range_geometry: HashMap<Range<usize>, FieldGeometry>,
@@ -49,6 +52,7 @@ impl FakeField {
         Self {
             text: text.into(),
             selection: None,
+            caret: None,
             geometry: None,
             range_geometry: HashMap::new(),
             app: AppIdentity {
@@ -312,6 +316,13 @@ impl FakePlatformAdapter {
         field.fixture.selection = selection;
     }
 
+    pub fn set_field_caret(&self, caret: usize) {
+        let mut state = self.state();
+        let field = state.field.as_mut().expect("expected a focused test field");
+        field.fixture.caret = Some(caret);
+        field.fixture.selection = None;
+    }
+
     /// The writer selects text while the editor restores the caret after the next batch.
     pub fn select_during_restore(&self, selection: Range<usize>) {
         self.state().selection_during_restore = Some(selection);
@@ -456,7 +467,8 @@ impl FakePlatformAdapter {
         };
         if !matches
             || request.guard == ReplaceGuard::Snapshot
-                && field.fixture.selection != expected.selection
+                && (field.fixture.selection != expected.selection
+                    || field.fixture.caret.is_some() && field.fixture.caret != expected.caret)
         {
             return Err(PlatformError::Changed);
         }
@@ -468,7 +480,15 @@ impl FakePlatformAdapter {
             .fixture
             .text
             .replace_range(expected.start..snapshot_end, &replaced);
-        let continuation_interrupted = selection.is_some();
+        let continuation = if selection.is_some() {
+            FixContinuation::Interrupted
+        } else if field.fixture.caret.is_some() {
+            let caret = field.fixture.text.len();
+            field.fixture.caret = Some(caret);
+            FixContinuation::Caret(caret)
+        } else {
+            FixContinuation::TextOnly
+        };
         field.fixture.selection = selection;
         state.invalidate(Invalidation::Text);
         Ok((
@@ -478,7 +498,7 @@ impl FakePlatformAdapter {
                 unconfirmed: false,
                 reason: None,
                 normalized: None,
-                continuation_interrupted,
+                continuation,
             },
             state.next_replace_reply.take(),
         ))
@@ -587,7 +607,7 @@ impl FakePlatformAdapter {
                 .to_owned(),
             start,
             selection,
-            caret: None,
+            caret: field.caret,
             truncated: start > 0 || end < field.text.len(),
         })
     }

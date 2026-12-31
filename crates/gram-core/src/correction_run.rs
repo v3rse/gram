@@ -14,7 +14,8 @@ use crate::{
     correction::normalize_edits,
     flow_log::FlowLog,
     platform::{
-        FieldId, GuardedReplace, PlatformAdapter, PlatformError, ReplaceGuard, TextSnapshot,
+        FieldId, FixContinuation, GuardedReplace, PlatformAdapter, PlatformError, ReplaceGuard,
+        TextSnapshot,
     },
     review::ReviewSession,
 };
@@ -102,7 +103,7 @@ impl<'a> Check<'a> {
             return true;
         }
         if let Run::Fix(fix) = &mut self.run
-            && fix.continuation_interrupted
+            && fix.continuation == FixContinuation::Interrupted
         {
             fix.interrupted = true;
             return true;
@@ -142,8 +143,8 @@ pub(crate) struct FixRun {
     edits: Vec<Correction>,
     /// The run stopped before its last part was written.
     pub(crate) interrupted: bool,
-    /// A confirmed write left the editor unsafe for another automatic edit.
-    continuation_interrupted: bool,
+    /// The previous write can require a position check or stop the next part.
+    continuation: FixContinuation,
 }
 
 impl FixRun {
@@ -155,7 +156,7 @@ impl FixRun {
             passage,
             edits: Vec::new(),
             interrupted: false,
-            continuation_interrupted: false,
+            continuation: FixContinuation::TextOnly,
         }
     }
 
@@ -211,18 +212,32 @@ impl FixRun {
             })
             .collect::<Option<_>>()
             .ok_or(SurfaceError::Platform(PlatformError::InvalidRange))?;
-        // A write can drop the selection, so after the first only the text is compared.
-        let guard = if self.edits.is_empty() {
-            ReplaceGuard::Snapshot
-        } else {
-            ReplaceGuard::TextOnly
+        // The editor can move between parts. Check its last confirmed position at
+        // write time, keeping the passage selection in current for repeat Fix and Undo.
+        let collapsed;
+        let (expected, guard) = match self.continuation {
+            FixContinuation::Caret(caret) => {
+                collapsed = TextSnapshot {
+                    selection: None,
+                    caret: Some(caret),
+                    ..self.current.clone()
+                };
+                (&collapsed, ReplaceGuard::Snapshot)
+            }
+            FixContinuation::Interrupted => {
+                return Err(SurfaceError::Platform(PlatformError::Changed));
+            }
+            FixContinuation::TextOnly if self.edits.is_empty() => {
+                (&self.current, ReplaceGuard::Snapshot)
+            }
+            FixContinuation::TextOnly => (&self.current, ReplaceGuard::TextOnly),
         };
         let outcome = log
             .replace(
                 platform,
                 GuardedReplace {
                     field: &self.field,
-                    expected: &self.current,
+                    expected,
                     guard,
                     edits: &moved,
                 },
@@ -235,7 +250,6 @@ impl FixRun {
         }
         let applied = outcome.confirmed(&moved).map_err(SurfaceError::Platform)?;
         self.interrupted = !outcome.is_complete(moved.len());
-        self.continuation_interrupted = outcome.continuation_interrupted;
         if outcome.normalized.is_some() {
             for (edit, actual) in edits.iter_mut().zip(applied) {
                 edit.replacement.clone_from(&actual.replacement);
@@ -257,6 +271,7 @@ impl FixRun {
                 range.start..self.current.text.len() - (self.original.text.len() - range.end)
             })
             .filter(|range| !range.is_empty());
+        self.continuation = outcome.continuation;
         edits.truncate(outcome.applied);
         self.edits.append(&mut edits);
         Ok(true)

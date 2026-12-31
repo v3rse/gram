@@ -13,7 +13,8 @@
 use std::{ops::Range, time::Duration};
 
 use gram_core::platform::{
-    GuardedReplace, PlatformError, PlatformResult, ReplaceGuard, ReplaceOutcome, TextSnapshot,
+    FixContinuation, GuardedReplace, PlatformError, PlatformResult, ReplaceGuard, ReplaceOutcome,
+    TextSnapshot,
 };
 use tokio::time::Instant;
 
@@ -363,22 +364,27 @@ pub(crate) async fn replace(
     }
     .await;
 
-    let mut continuation_interrupted = false;
-    let error = match result {
+    let (error, continuation) = match result {
         Ok(()) => {
-            if applied > 0 && caret != current.caret {
-                continuation_interrupted = guard
+            // Even when the last edit left the caret in place, the next part must
+            // still find that collapsed caret before moving the selection.
+            let continuation = if caret == current.caret
+                || guard
                     .restore_caret(field, token, &window, &current, caret)
                     .await
-                    .is_err();
-            }
-            None
+                    .is_ok()
+            {
+                FixContinuation::Caret(caret)
+            } else {
+                FixContinuation::Interrupted
+            };
+            (None, continuation)
         }
         Err(error) => {
             if applied == 0 && !in_doubt {
                 return Err(error);
             }
-            Some(error)
+            (Some(error), FixContinuation::TextOnly)
         }
     };
     Ok(ReplaceOutcome {
@@ -387,7 +393,7 @@ pub(crate) async fn replace(
         unconfirmed: in_doubt,
         reason: None,
         normalized: None,
-        continuation_interrupted,
+        continuation,
     })
 }
 
@@ -1007,6 +1013,7 @@ mod tests {
         caret_after_select: Option<usize>,
         /// A collapsed SetSelection returns before the editor publishes the caret.
         delay_restore: bool,
+        select_after_last_read: Option<Range<usize>>,
         stall_after_restore: Option<Read>,
         reads_after_commit: usize,
         position_reads: usize,
@@ -1049,6 +1056,7 @@ mod tests {
                     caret_only_reads: 0,
                     caret_after_select: None,
                     delay_restore: false,
+                    select_after_last_read: None,
                     stall_after_restore: None,
                     reads_after_commit: 0,
                     position_reads: 0,
@@ -1157,6 +1165,16 @@ mod tests {
             } else {
                 state.selection.clone()
             };
+            // Model a selection arriving between GetNSelections and the separate
+            // caret and character-count calls on the flat Chromium route.
+            if mode == SelectionRead::Repeat
+                && state
+                    .select_after_last_read
+                    .as_ref()
+                    .is_some_and(|range| range.end == state.caret)
+            {
+                state.selection = state.select_after_last_read.take();
+            }
             if mode == SelectionRead::Collapsed && selection.is_some() {
                 return Ok(None);
             }
@@ -1335,28 +1353,78 @@ mod tests {
         .await
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn a_delayed_caret_restore_does_not_stop_fix_at_the_next_paragraph() {
-        let original = "I go evryday.\n\nSend teh notes.";
-        let fake = Fake::new(original, original.len());
-        fake.state.lock().unwrap().delay_restore = true;
-        let mut expected = fake_snapshot(&fake).await;
+    fn complete_at(applied: usize, caret: usize) -> ReplaceOutcome {
+        ReplaceOutcome {
+            continuation: FixContinuation::Caret(caret),
+            ..ReplaceOutcome::complete(applied)
+        }
+    }
 
-        // Fix writes the first sentence while the next one is being checked.
-        let first = replace_one(&fake, &expected, 5..12, "every day").await;
-        assert_eq!(first, Ok(ReplaceOutcome::complete(1)));
-        expected.text.replace_range(5..12, "every day");
+    #[tokio::test(start_paused = true)]
+    async fn a_delayed_caret_restore_guards_the_next_paragraph_against_a_late_selection() {
+        for late_selection in [false, true] {
+            let original = "I go evryday.\n\nSend teh notes.";
+            let fake = Fake::new(original, original.len());
+            let restored = original.len() + 2;
+            let selected = late_selection.then_some(restored - 6..restored);
+            {
+                let mut state = fake.state.lock().unwrap();
+                state.delay_restore = true;
+                state.select_after_last_read = selected.clone();
+            }
+            let mut expected = fake_snapshot(&fake).await;
+            let first = replace_one(&fake, &expected, 5..12, "every day")
+                .await
+                .unwrap();
+            assert_eq!(first, complete_at(1, restored));
+            assert_eq!(fake.state.lock().unwrap().selection, selected);
+            expected.text.replace_range(5..12, "every day");
+            expected.caret = Some(restored);
+            let start = expected.text.find("teh").unwrap();
+            let calls = fake.calls();
+            let second = replace_one(&fake, &expected, start..start + 3, "the").await;
+            if late_selection {
+                assert_eq!(second, Err(PlatformError::Changed));
+                assert_eq!(fake.calls(), calls);
+                assert_eq!(fake.text(), expected.text);
+                assert_eq!(fake.state.lock().unwrap().selection, selected);
+                let undo = replace_with_guard(
+                    &fake,
+                    &expected,
+                    ReplaceGuard::TextOnly,
+                    &[Correction::new(5..14, "evryday")],
+                )
+                .await
+                .unwrap();
+                assert!(undo.is_complete(1));
+                assert_eq!(fake.text(), original);
+            } else {
+                assert_eq!(second, Ok(complete_at(1, restored)));
+                assert_eq!(fake.text(), "I go every day.\n\nSend the notes.");
+                assert_eq!(fake.state.lock().unwrap().caret, restored);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_caret_already_at_the_edit_still_guards_the_next_part_in_field_units() {
+        let original = "🙂 teh.\n\nSend teh notes.";
+        let fake = Fake::new(original, 5);
+        let mut expected = fake_snapshot(&fake).await;
+        let first = replace_one(&fake, &expected, 5..8, "the").await.unwrap();
+        assert_eq!(first, complete_at(1, 5)); // Five characters, eight bytes.
+        let calls = fake.calls();
+        assert_eq!(calls.len(), 2); // Select and commit. No restore needed.
+        expected.text.replace_range(5..8, "the");
+        fake.state.lock().unwrap().caret = 8;
         let start = expected.text.find("teh").unwrap();
-        let second = replace_with_guard(
-            &fake,
-            &expected,
-            ReplaceGuard::TextOnly,
-            &[Correction::new(start..start + 3, "the")],
-        )
-        .await;
-        assert_eq!(second, Ok(ReplaceOutcome::complete(1)));
-        assert_eq!(fake.text(), "I go every day.\n\nSend the notes.");
-        assert_eq!(fake.state.lock().unwrap().caret, original.len() + 2);
+        assert_eq!(
+            replace_one(&fake, &expected, start..start + 3, "the").await,
+            Err(PlatformError::Changed)
+        );
+        assert_eq!(fake.calls(), calls);
+        assert_eq!(fake.text(), expected.text);
+        assert_eq!(fake.state.lock().unwrap().caret, 8);
     }
 
     #[tokio::test(start_paused = true)]
@@ -1379,7 +1447,7 @@ mod tests {
             let started = Instant::now();
             let outcome = replace_one(&fake, &expected, 0..3, "the").await.unwrap();
             assert!(outcome.is_complete(1));
-            assert!(outcome.continuation_interrupted);
+            assert_eq!(outcome.continuation, FixContinuation::Interrupted);
             assert_eq!(fake.text(), "the dog");
             let state = fake.state.lock().unwrap();
             assert_eq!(state.calls.len(), 3); // Select, commit, restore.
@@ -1416,7 +1484,7 @@ mod tests {
             assert!(started.elapsed() >= SETTLE_BUDGET);
             assert!(started.elapsed() <= SETTLE_BUDGET + Duration::from_millis(1));
             assert!(outcome.is_complete(1));
-            assert!(outcome.continuation_interrupted);
+            assert_eq!(outcome.continuation, FixContinuation::Interrupted);
             assert_eq!(fake.text(), "the dog");
             assert_eq!(fake.calls().len(), 3);
         }
@@ -1429,7 +1497,7 @@ mod tests {
         fake.state.lock().unwrap().unfocus_on_select_after = Some(1);
         let outcome = replace_one(&fake, &expected, 0..3, "the").await.unwrap();
         assert!(outcome.is_complete(1));
-        assert!(outcome.continuation_interrupted);
+        assert_eq!(outcome.continuation, FixContinuation::Interrupted);
         assert_eq!(fake.calls().len(), 3);
         assert_eq!(fake.text(), "the dog");
     }
@@ -1521,7 +1589,7 @@ mod tests {
 
             assert_eq!(
                 replace_one(&fake, &expected, 0..3, "the").await,
-                Ok(ReplaceOutcome::complete(1)),
+                Ok(complete_at(1, 7)),
                 "{kind}"
             );
             assert_eq!(fake.text(), "the dog", "{kind}");
@@ -1542,7 +1610,7 @@ mod tests {
 
         assert_eq!(
             replace_with_guard(&fake, &expected, ReplaceGuard::TextOnly, &inverse).await,
-            Ok(ReplaceOutcome::complete(3))
+            Ok(complete_at(3, 5))
         );
         assert_eq!(fake.text(), "teh dog and recieve it and recieve two");
     }
@@ -1596,7 +1664,7 @@ mod tests {
 
         assert_eq!(
             replace_one(&fake, &expected, 1..3, "he").await,
-            Ok(ReplaceOutcome::complete(1))
+            Ok(complete_at(1, 1))
         );
         assert_eq!(fake.text(), "the dog");
     }
@@ -1650,7 +1718,7 @@ mod tests {
                 ],
             )
             .await,
-            Ok(ReplaceOutcome::complete(2)),
+            Ok(complete_at(2, 22)),
         );
 
         assert_eq!(fake.text(), "the dog and receive it");
@@ -1679,7 +1747,7 @@ mod tests {
                 unconfirmed: false,
                 reason: None,
                 normalized: None,
-                continuation_interrupted: false,
+                continuation: FixContinuation::TextOnly,
             }),
         );
         assert_eq!(fake.text(), "the dog and recieve it");
@@ -1697,7 +1765,7 @@ mod tests {
                 &[Correction::new(1..1, "é"), Correction::new(7..11, "")],
             )
             .await,
-            Ok(ReplaceOutcome::complete(2)),
+            Ok(complete_at(2, 9)),
         );
         assert_eq!(fake.text(), "aéb dog !");
         let after = fake_snapshot(&fake).await;
@@ -1709,7 +1777,7 @@ mod tests {
                 &[Correction::new(1..3, ""), Correction::new(9..9, "🐶")],
             )
             .await,
-            Ok(ReplaceOutcome::complete(2)),
+            Ok(complete_at(2, 9)),
         );
         assert_eq!(fake.text(), "ab dog 🐶!");
     }
@@ -1743,7 +1811,7 @@ mod tests {
                 ],
             )
             .await,
-            Ok(ReplaceOutcome::complete(2)),
+            Ok(complete_at(2, 17)),
         );
         assert_eq!(fake.text(), "The dog and receive it");
         assert_eq!(fake.state.lock().unwrap().requested, None);
@@ -2031,7 +2099,7 @@ mod tests {
 
         assert_eq!(
             replace_one(&fake, &expected, 0..3, "the").await,
-            Ok(ReplaceOutcome::complete(1))
+            Ok(complete_at(1, 3))
         );
         assert_eq!(fake.text(), "the dog");
         let state = fake.state.lock().unwrap();
@@ -2212,7 +2280,7 @@ mod tests {
                 unconfirmed: true,
                 reason: None,
                 normalized: None,
-                continuation_interrupted: false,
+                continuation: FixContinuation::TextOnly,
             })
         );
     }
@@ -2310,7 +2378,7 @@ mod tests {
                 &[Correction::new(0..3, "the")],
             )
             .await,
-            Ok(ReplaceOutcome::complete(1))
+            Ok(complete_at(1, 7))
         );
     }
 
@@ -2326,7 +2394,7 @@ mod tests {
         // Matching clipped selection succeeds.
         assert_eq!(
             replace_one(&fake, &expected, 0..4, "WORD").await,
-            Ok(ReplaceOutcome::complete(1))
+            Ok(complete_at(1, 100))
         );
 
         // Selection outside the read window when snapshot expected None is rejected.

@@ -217,6 +217,47 @@ fn a_selection_during_restoration_prevents_the_next_write_but_keeps_undo() {
 }
 
 #[test]
+fn a_delayed_fix_part_checks_the_collapsed_caret_after_a_selected_write() {
+    for movement in ["none", "caret", "selection"] {
+        let mut selected = field(TEXT);
+        selected.selection = Some(0..TEXT.len());
+        selected.caret = Some(TEXT.len());
+        session(
+            selected,
+            each_second([first(), Ok(vec![]), second()]),
+            |ctl| {
+                ctl.trigger(Trigger::Fix);
+                ctl.next_part();
+                let after_first = "We were late. He dont mind. They was tired.";
+                assert_eq!(ctl.text(), after_first);
+                assert_eq!(ctl.adapter.field_selection(), None);
+                ctl.next_part(); // A clean part must not discard the guard.
+                let end = after_first.len();
+                match movement {
+                    "caret" => ctl.adapter.set_field_caret(end - 6),
+                    "selection" => ctl.adapter.set_field_selection(Some(end - 6..end)),
+                    _ => {}
+                }
+                ctl.next_part();
+                if movement == "none" {
+                    assert_eq!(ctl.label(), "2 fixed");
+                    assert_eq!(ctl.text(), "We were late. He doesn't mind. They was tired.");
+                } else {
+                    assert_eq!(ctl.label(), "1 fixed · Stopped early");
+                    assert_eq!(ctl.text(), after_first);
+                    assert_eq!(
+                        ctl.adapter.field_selection(),
+                        (movement == "selection").then_some(end - 6..end)
+                    );
+                }
+                ctl.press(CaughtKey::Undo);
+                assert_eq!(ctl.text(), TEXT);
+            },
+        );
+    }
+}
+
+#[test]
 fn interrupted_restoration_after_the_last_edit_is_still_a_complete_fix() {
     session(field("We was late."), each_second([first()]), |ctl| {
         ctl.trigger(Trigger::Fix);

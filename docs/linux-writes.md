@@ -201,8 +201,12 @@ Chromium can acknowledge a caret move before it reports the new position.
 After a confirmed write, gram waits while the editor reports the previous
 caret or no position. A single [one-second deadline](defaults-inventory.md) covers
 all reads in this wait, including replies in flight. gram never repeats the
-edit or moves the caret again. Once the requested caret appears, the next
-sentence still needs a fresh focus and text check.
+edit or moves the caret again.
+
+Before writing the next automatic Fix part, gram checks focus, text and
+the last confirmed caret in AT-SPI characters. The selection must still be
+empty, even if a new selection ends at that same caret. This check also
+applies when no caret move was needed or a clean sentence came between edits.
 
 A new selection, a different caret, lost focus, a failed read or a timeout
 stops automatic Fix before the next part. Confirmed edits still count and
