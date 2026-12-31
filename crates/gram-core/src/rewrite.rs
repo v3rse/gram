@@ -289,6 +289,7 @@ pub(crate) struct RewriteDraft<'a> {
     pages: Vec<String>,
     page: usize,
     frame: SurfaceFrame,
+    streaming_frame: Option<SurfaceFrame>,
     drawn: bool,
 }
 
@@ -311,6 +312,7 @@ impl<'a> RewriteDraft<'a> {
             pages: vec![String::new()],
             page: 0,
             frame: SurfaceFrame::new(),
+            streaming_frame: None,
             drawn: false,
         }
     }
@@ -359,6 +361,7 @@ impl<'a> RewriteDraft<'a> {
         self.stream = None;
         self.deadline = deadline;
         self.page = 0;
+        self.streaming_frame = Some(self.frame);
         self.await_draw();
         Ok(())
     }
@@ -369,6 +372,11 @@ impl<'a> RewriteDraft<'a> {
     }
 
     pub fn confirm_draw(&mut self, frame: SurfaceFrame) {
+        // The picker can already be on screen when completion overtakes
+        // its draw report. Only the current page can authorize acceptance.
+        if self.streaming_frame == Some(frame) {
+            self.visible = true;
+        }
         if self.frame == frame {
             self.visible = true;
             self.drawn = true;

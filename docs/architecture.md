@@ -109,6 +109,19 @@ capture and when the key stream ends. Core handles any keys the adapter caught
 before replying. It shows hints only when the stream waits for more input.
 A pending retry leaves the preview, its deadline and its buttons active.
 
+If generation finishes before the first draw report arrives, that report
+confirms only that the Tone picker is visible. Enter requires a separate draw
+report for the completed page. When generation finishes, Core can replace a
+recovery request that is still checking focus. Once the adapter starts arming
+capture, Core drains the queued keys before renewing the lease. If the streaming
+lease expires first, Core checks focus again and tries once to capture keys
+for the remaining preview time. Closing the preview cancels that check.
+
+Keys have no timestamps. Core ignores a queued Enter if capture could already
+have intercepted it before the last page appeared. If recovery was still
+checking focus when the page appeared, Core knows that the first captured
+Enter came later and accepts it even if the capture reply was delayed.
+
 ### Reliability stats
 
 [ADR 0016](adr/0016-opt-in-reliability-telemetry.md) defines consent and the v1 JSON fields.

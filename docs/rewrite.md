@@ -49,9 +49,14 @@ If gram cannot capture keys, the editor receives them and the controls still wor
 
 Wait for the key hints before pressing Return. Without capture, Return goes to
 the editor and can send a message. Use the buttons when the hints disappear.
-On macOS, gram keeps the same active tap and pending keys across Tone changes
-and preview completion. If capture stops, gram hides the hints and checks focus
-before it tries again. You can still use the buttons during that retry.
+On Linux and macOS, gram keeps a pending Tab across Tone changes and preview
+completion. If capture stops, gram hides the hints and checks focus before
+it tries again. You can still use the buttons during that retry. The retry
+keeps the original preview deadline.
+If gram is still checking focus when the last page appears, the first Enter
+it captures afterward accepts the preview.
+If gram cannot tell whether you pressed Enter before the last page appeared,
+it leaves the draft unchanged. Wait for the key hints and press Enter again.
 The request has 30 seconds to stream, then the preview gives you 60
 seconds to decide. After that the keys go back to the app, even if the daemon hangs.
 

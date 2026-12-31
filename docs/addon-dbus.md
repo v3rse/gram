@@ -96,6 +96,11 @@ If the `ArmIn` reply is pending when the window closes, gram hides the capsule. 
 
 For Review, gram arms `enter`, `shift-enter` and `escape` for 60 seconds and arms them again after every accept or skip. See [Review key capture](review.md#key-lease). The change card lists as many Corrections as fit. If space runs out, the last available row shows `+N more`.
 
+For Rewrite, gram keeps one signal subscription across Tone changes and preview completion in the same input context.
+Each renewal checks focus and calls `ArmIn` with the new keys and deadline.
+The same subscription delivers a Tab that the add-on already caught before renewal.
+Closing the preview drops queued keys. A new preview starts with a new subscription.
+
 ## Versions
 
 `Version` is the single source of the add-on version. `addon/VERSION` feeds both the C++ build and `gram_linux::expected_addon_version()`. The daemon reads the running add-on with `LinuxPlatform::addon_version()` and compares the two at startup. A missing add-on answers `None` and does not show the update notice. When a version is present and it differs, gram shows "gram was updated. Press <Fix shortcut> to finish", naming the user's configured Fix shortcut (`Super+.` by default). Raise the version whenever the add-on's behaviour changes: an installed add-on with the same version is taken for current.

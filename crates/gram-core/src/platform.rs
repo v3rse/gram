@@ -579,6 +579,21 @@ pub trait PlatformAdapter: Send + Sync {
         deadline: Option<Instant>,
     ) -> impl Future<Output = PlatformResult<EventStream<CaughtKey>>> + Send;
 
+    /// Call `on_arm` before the adapter can intercept any key. Until then,
+    /// Core can safely replace a pending focus check with a new request.
+    fn catch_keys_with_notice(
+        &self,
+        field: &FieldId,
+        keys: &[CaughtKey],
+        deadline: Option<Instant>,
+        on_arm: impl FnOnce() + Send,
+    ) -> impl Future<Output = PlatformResult<EventStream<CaughtKey>>> + Send {
+        async move {
+            on_arm();
+            self.catch_keys(field, keys, deadline).await
+        }
+    }
+
     // App identity
 
     /// Identify the focused app without inspecting its fields.
@@ -783,6 +798,15 @@ impl<P: PlatformAdapter> PlatformAdapter for std::sync::Arc<P> {
         deadline: Option<Instant>,
     ) -> impl Future<Output = PlatformResult<EventStream<CaughtKey>>> + Send {
         (**self).catch_keys(field, keys, deadline)
+    }
+    fn catch_keys_with_notice(
+        &self,
+        field: &FieldId,
+        keys: &[CaughtKey],
+        deadline: Option<Instant>,
+        on_arm: impl FnOnce() + Send,
+    ) -> impl Future<Output = PlatformResult<EventStream<CaughtKey>>> + Send {
+        (**self).catch_keys_with_notice(field, keys, deadline, on_arm)
     }
     fn focused_app(&self) -> impl Future<Output = PlatformResult<Option<AppIdentity>>> + Send {
         (**self).focused_app()
