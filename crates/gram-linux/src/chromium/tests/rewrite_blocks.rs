@@ -48,7 +48,7 @@ async fn an_unsafe_later_move_refuses_the_whole_rewrite_and_inverse_before_selec
         }
         assert_eq!(
             apply(&field, 0..before.len(), after, guard).await,
-            Ok(ReplaceOutcome::complete(1))
+            Ok(complete_at(1, 2))
         );
         assert_eq!(field.text(), after);
         let state = field.state.lock().unwrap();
@@ -97,7 +97,7 @@ async fn one_batch_skips_blank_blocks_and_one_inverse_restores_the_passage() {
             ReplaceGuard::Snapshot
         )
         .await,
-        Ok(ReplaceOutcome::complete(1))
+        Ok(complete_at(1, 2))
     );
     assert_eq!(field.text(), format!("🙂 {result}!"));
     assert_eq!(field.state.lock().unwrap().writes, 2);
@@ -110,7 +110,7 @@ async fn one_batch_skips_blank_blocks_and_one_inverse_restores_the_passage() {
             ReplaceGuard::TextOnly
         )
         .await,
-        Ok(ReplaceOutcome::complete(1))
+        Ok(complete_at(1, 2))
     );
     assert_eq!(field.text(), format!("🙂 {original}!"));
     assert_eq!(field.state.lock().unwrap().writes, 4);
