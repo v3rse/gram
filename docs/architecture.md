@@ -91,13 +91,15 @@ The 4,000-byte input limit includes the extra breaks.
 
 `ConfiguredRewriter` streams the [chosen tone](rewrite.md#preview-and-accept) from the original passage. A tone change restarts that stream. Core restores quote style before paginating the completed preview. Button clicks and captured Enter require the current drawn frame and focused field. Only a confirmed replacement arms Undo. A partial write directs the writer to the editor’s Undo.
 
-Core requests keys after the first draw. If completion arrives before that
-draw report, the report confirms the Tone picker alone. The completed page
-still needs its own draw report before Enter can accept it.
-If the first capture reply is pending, Core handles its queued keys before
-renewing capture for the completed preview. Core hides hints during renewal
-and when the key stream ends. It shows hints only when the stream waits for more input.
+Core requests keys after the first draw. It hides the hints while it renews
+capture and when the key stream ends. Core handles any keys the adapter caught
+before replying. It shows hints only when the stream waits for more input.
 A pending retry leaves the preview, its deadline and its buttons active.
+
+If generation finishes before the first draw report arrives, that report
+confirms only that the Tone picker is visible. Enter requires a separate draw
+report for the completed page. If the first capture reply is still pending,
+Core handles its queued keys before renewing capture for the completed preview.
 
 ### Reliability stats
 
