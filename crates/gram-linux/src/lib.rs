@@ -649,6 +649,16 @@ impl PlatformAdapter for LinuxPlatform {
         self.key_reader().label(trigger).await
     }
 
+    async fn review_undo_per_step(&self, field: &FieldId) -> bool {
+        // Each accepted write already resolved the toolkit for this target.
+        self.target_for(field).await.is_ok_and(|target| {
+            target
+                .toolkit
+                .get()
+                .is_some_and(|name| Route::for_toolkit(name) == Route::Commit)
+        })
+    }
+
     fn undo_label(&self) -> String {
         "Ctrl+Z".to_owned()
     }

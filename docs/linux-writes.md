@@ -178,6 +178,12 @@ The private Chromium check verifies Fix and Undo with a caret or a selection
 inside a paragraph beside a list. It also checks that selecting only the break
 between paragraphs sends no edit.
 
+For Review Undo, Chromium and Electron receive one guarded batch with one
+edit per accepted step. Each edit stays inside its block. Skipped text,
+blank lines and formatting between edits stay out of the commits.
+If the batch stops, gram reports the [Undo outcome](#what-a-write-reports)
+and never retries the batch.
+
 Some editors report adjacent pieces of inline text as separate static text
 nodes with no children. Selecting another piece can reveal hidden punctuation
 or collapse a link into an object. Both changes invalidate the offsets that

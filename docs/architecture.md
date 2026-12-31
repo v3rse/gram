@@ -65,6 +65,10 @@ The same in-memory spelling engine and Dictionary serve Instant spelling-only Fi
 - [Review](review.md#steps-and-dependent-corrections) queues steps as parts arrive. [Peek](review.md#peek-before-fix) holds the full batch against the original snapshot.
 - Always-on waits for the last part to show a count. It hides stale counts on clear, failed recheck, rate limit or cooldown, lost field or `FocusChecked(false)`.
 
+Core builds Review Undo from confirmed replacements in the original snapshot coordinates.
+`PlatformAdapter::review_undo_per_step` lets an editor keep those edits separate in one guarded batch.
+The default restores one span.
+
 Before using a ready part, Core handles queued commands, field notifications and captured keys. A caught Esc can stop the next write or card. A write in progress finishes. Fix still offers Undo for earlier changes.
 
 ### Repeat Fix and Undo

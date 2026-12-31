@@ -114,6 +114,10 @@ rm -rf "$scratch"
 
 The Linux installer tests cover an interrupted switch, a retry with the same bundle, and service restart failures. They use temporary homes and a fake systemd command. See the [installer restart behavior](updates.md#installing-over-a-running-gram).
 
+For the Review Undo regression tests, use `cargo test --locked -p gram-core --test review review_undo_` in the isolated block above.
+The fake editor refuses replacements across paragraph breaks and embedded objects.
+The tests cover skipped steps, length changes, focus changes, newer typing and interrupted batches without a model or desktop.
+
 Run only the Rewrite evaluation tests with `cargo test -p gram --example rewrite_eval --locked --offline`.
 On Linux, replace the test command in the isolated block above. The tests use a fake provider and synthetic passages.
 See the [Rewrite evaluation guide](rewrite-evaluation.md) for running and rating a baseline.
