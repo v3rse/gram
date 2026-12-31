@@ -14,7 +14,8 @@ use crate::{
     correction::normalize_edits,
     flow_log::FlowLog,
     platform::{
-        FieldId, GuardedReplace, PlatformAdapter, PlatformError, ReplaceGuard, TextSnapshot,
+        FieldId, FixContinuation, GuardedReplace, PlatformAdapter, PlatformError, ReplaceGuard,
+        TextSnapshot,
     },
     review::ReviewSession,
 };
@@ -95,10 +96,19 @@ impl<'a> Check<'a> {
         }
     }
 
-    /// No part is left to wait for. The result then follows the last write at once, before a
-    /// command that was pressed during that write.
-    pub(crate) fn is_finished(&mut self) -> bool {
-        matches!(self.parts.as_mut().peek().now_or_never(), Some(None))
+    /// End immediately after the final part, before a command pressed during the write.
+    /// A lost caret only interrupts a Fix if there was more to do.
+    pub(crate) fn should_end(&mut self) -> bool {
+        if matches!(self.parts.as_mut().peek().now_or_never(), Some(None)) {
+            return true;
+        }
+        if let Run::Fix(fix) = &mut self.run
+            && fix.continuation == FixContinuation::Interrupted
+        {
+            fix.interrupted = true;
+            return true;
+        }
+        false
     }
 
     pub(crate) fn fail(&mut self, error: CorrectionError) {
@@ -133,6 +143,8 @@ pub(crate) struct FixRun {
     edits: Vec<Correction>,
     /// The run stopped before its last part was written.
     pub(crate) interrupted: bool,
+    /// The previous write can require a position check or stop the next part.
+    continuation: FixContinuation,
 }
 
 impl FixRun {
@@ -144,6 +156,7 @@ impl FixRun {
             passage,
             edits: Vec::new(),
             interrupted: false,
+            continuation: FixContinuation::TextOnly,
         }
     }
 
@@ -199,18 +212,32 @@ impl FixRun {
             })
             .collect::<Option<_>>()
             .ok_or(SurfaceError::Platform(PlatformError::InvalidRange))?;
-        // A write can drop the selection, so after the first only the text is compared.
-        let guard = if self.edits.is_empty() {
-            ReplaceGuard::Snapshot
-        } else {
-            ReplaceGuard::TextOnly
+        // The editor can move between parts. Check its last confirmed position at
+        // write time, keeping the passage selection in current for repeat Fix and Undo.
+        let collapsed;
+        let (expected, guard) = match self.continuation {
+            FixContinuation::Caret(caret) => {
+                collapsed = TextSnapshot {
+                    selection: None,
+                    caret: Some(caret),
+                    ..self.current.clone()
+                };
+                (&collapsed, ReplaceGuard::Snapshot)
+            }
+            FixContinuation::Interrupted => {
+                return Err(SurfaceError::Platform(PlatformError::Changed));
+            }
+            FixContinuation::TextOnly if self.edits.is_empty() => {
+                (&self.current, ReplaceGuard::Snapshot)
+            }
+            FixContinuation::TextOnly => (&self.current, ReplaceGuard::TextOnly),
         };
         let outcome = log
             .replace(
                 platform,
                 GuardedReplace {
                     field: &self.field,
-                    expected: &self.current,
+                    expected,
                     guard,
                     edits: &moved,
                 },
@@ -244,6 +271,7 @@ impl FixRun {
                 range.start..self.current.text.len() - (self.original.text.len() - range.end)
             })
             .filter(|range| !range.is_empty());
+        self.continuation = outcome.continuation;
         edits.truncate(outcome.applied);
         self.edits.append(&mut edits);
         Ok(true)

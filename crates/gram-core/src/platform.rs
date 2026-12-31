@@ -211,6 +211,17 @@ impl WriteFailure {
     }
 }
 
+/// What a later automatic Fix part must check after a confirmed write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FixContinuation {
+    /// The editor can keep or drop the original selection.
+    TextOnly,
+    /// The editor confirmed a collapsed selection at this adapter-defined offset.
+    Caret(usize),
+    /// The editor changed position or could not confirm it.
+    Interrupted,
+}
+
 /// Outcome of a [`PlatformAdapter::replace`] batch.
 ///
 /// `replace` returns `Err` only when none of its edits is in the field or on its way
@@ -230,6 +241,8 @@ pub struct ReplaceOutcome {
     /// When the editor normalized quotes or paragraph breaks, the confirmed prefix with the
     /// actual replacement strings, in the original request coordinates.
     pub normalized: Option<Vec<Correction>>,
+    /// Independent of this batch's result and of explicit Undo.
+    pub continuation: FixContinuation,
 }
 
 impl ReplaceOutcome {
@@ -240,6 +253,7 @@ impl ReplaceOutcome {
             unconfirmed: false,
             reason: None,
             normalized: None,
+            continuation: FixContinuation::TextOnly,
         }
     }
 
@@ -251,6 +265,7 @@ impl ReplaceOutcome {
             unconfirmed: true,
             reason: None,
             normalized: None,
+            continuation: FixContinuation::TextOnly,
         }
     }
 

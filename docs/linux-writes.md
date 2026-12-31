@@ -227,6 +227,21 @@ paragraph can still report the requested caret while the next key does
 nothing. The private Chromium check types after Fix and checks the new
 text, caret, selection and embedded URL.
 
+Chromium can acknowledge a caret move before it reports the new position.
+After a confirmed write, gram waits while the editor reports the previous
+caret or no position. A single [one-second deadline](defaults-inventory.md) covers
+all reads in this wait, including replies in flight. gram never repeats the
+edit or moves the caret again.
+
+Before writing the next automatic Fix part, gram checks focus, text and
+the last confirmed caret in AT-SPI characters. The selection must still be
+empty, even if a new selection ends at that same caret. This check also
+applies when no caret move was needed or a clean sentence came between edits.
+
+A new selection, a different caret, lost focus, a failed read or a timeout
+stops automatic Fix before the next part. Confirmed edits still count and
+share one Undo. If the last part was already written, Fix reports completion.
+
 If the add-on refuses an edit after a move, gram can restore the old range
 only while the original field, text, write token and requested selection
 still match. It leaves newer input and selections alone. If the add-on
