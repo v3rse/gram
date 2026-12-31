@@ -76,13 +76,25 @@ The [sample](../crates/gram-macos/src/write.rs) includes two paragraphs, a blank
 - Selection Fix must correct the same sample and leave both surrounding paragraphs unchanged.
   The clean control is “The meeting starts at noon.”
 - After a fresh Fix, the driver appends another paragraph with a typo. Only that paragraph can change.
-- Review can add steps as the model checks later sentences. The driver waits through the 30-second correction deadline.
-  It presses Shift+Return on every step except the last. One Return must change only `allday` to `all day.`
-  A separate control accepts the first correction and skips the rest.
+- The driver runs the same short Review before the two-paragraph Review and immediately after its Undo.
+  Both short controls start with `We was waiting. Fix teh quick fox.` and accept only the first step.
+  The result must be `We were waiting. Fix teh quick fox.`
+  The long Review skips every step except the last. One Return must change only `allday` to `all day.`
+  Review can add steps as the model checks later sentences. The driver waits through the 30-second correction deadline.
 - Rewrite uses the entire sample between unchanged paragraphs. The first Tab must start another preview and save Friendly.
   One Return after the new preview must write once and keep the blank line.
 - A separate two-paragraph Fix tests Cmd+Z within the four-second Undo window.
-  The driver also compares the entire original after Undo for selection, the new paragraph, both Review cases and Rewrite.
+  The driver also compares the entire original after Undo for selection, the new paragraph, all three Reviews and Rewrite.
+
+Compare `review_before`, `review_long` and `review_after` in the private `events.jsonl` file.
+Each needs the exact edit and one exact Undo. The first failure stays in the `review` result even if later steps pass.
+For a refusal, compare the surface labels and writes with the two `fixture_pt` events.
+The helper measures before the Review shortcut and after the driver waits for the response, before any card key.
+
+All measurements use AppKit points. `window` gives the width and height including the title bar.
+`field` and `caret` give x, y, width and height from the top left of that window. Positive y goes down.
+A zero-width caret can be valid. A missing caret rectangle appears as `null`.
+These measurements describe only the test editor. They cannot establish what Gram's Accessibility lookup returned or why placement failed.
 
 Exit 1 means at least one failure. Exit 2 means incomplete evidence or pending human review. Only all passes return 0.
 Keep each attempt private and use a new directory for retries. The driver stops its children and removes its temporary home.

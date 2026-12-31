@@ -11,6 +11,7 @@ APPEND = "\n\nFix teh quick fox."
 CASES = "setup fix repeat selection review rewrite undo focus append clean meaning".split()
 FIX_RESULT = r"\d+ fixed.*|Nothing to fix"
 CARD = r"Review (\d+)/(\d+)"
+REVIEWS = ("review_before", "review_long", "review_after")
 
 
 class Failure(Exception):
@@ -45,11 +46,9 @@ def compare_meaning(text):
     return "review", "Compare Fix and both Rewrite previews with the original for meaning and invented facts."
 
 
-def review(driver, control=False):
+def review_steps(driver, control, label, text):
     """Review totals can grow as later sentences arrive. Use the final observed count."""
     original = CONTROL if control else PASSAGE
-    driver.seed(original)
-    label, text = driver.press("review", CARD)
     match = re.fullmatch(CARD, label)
     expect(match and match[1] == "1" and text == original, "Review did not start on the unchanged field.")
     total = int(match[2])
@@ -140,16 +139,46 @@ def run_cases(driver, report):
         if text != first + APPEND:
             restore("append", first + APPEND)
 
-    def review_case(control):
-        source = "review_control" if control else "review"
-        driver.begin(source)
-        text = review(driver, control)
+    def review_case(source):
+        control = source != "review_long"
+        original = CONTROL if control else PASSAGE
         expected = ACCEPTED if control else PASSAGE.replace("allday", "all day.")
+
+        def geometry(phase):
+            state = driver.state(review_geometry=True)
+            report.event(source, phase=phase, fixture_pt=state["fixture_pt"])
+
+        def failed(detail):
+            report.event(source, status="fail", detail=detail)
+            if "review" not in report.rows:
+                report.record("review", "fail", f"{source}: {detail}")
+
+        driver.begin(source)
+        driver.seed(original)
+        geometry("before")
+        try:
+            label, text = driver.press("review", CARD)
+        except Failure as error:
+            # Preserve the refusal even if the next guard stops the run.
+            failed(str(error))
+            geometry("after")
+            return
+        geometry("after")
+        try:
+            text = review_steps(driver, control, label, text)
+        except Failure as error:
+            failed(str(error))
+            return
         report.event(source, expected=expected, observed=text)
         if text != expected:
-            report.record("review", "fail", f"{source}: an accepted or skipped correction differs.")
-        if text != (CONTROL if control else PASSAGE):
-            restore(source, CONTROL if control else PASSAGE)
+            failed("An accepted or skipped correction differs.")
+        if text != original:
+            restore(source, original)
+        if text == expected:
+            if source in restored:
+                report.event(source, status="pass")
+            else:
+                failed("One Cmd+Z did not restore the exact original.")
 
     def rewrite():
         driver.seed(BOUNDED, len(LEFT), len(PASSAGE))
@@ -178,16 +207,16 @@ def run_cases(driver, report):
     attempt("selection", selection)
     attempt("clean", clean)
     attempt("append", append)
-    for control in (False, True):
-        attempt("review", lambda: review_case(control))
+    for source in REVIEWS:
+        review_case(source)
     if "review" not in report.rows:
-        report.record("review", "pass", "Only the last step changed. The reverse control also matched.")
+        report.record("review", "pass", "Both reverse controls and the long Review matched, including Undo.")
     attempt("rewrite", rewrite)
     driver.state()
     if "meaning" not in report.rows:
         report.record("meaning", "blocked", "No complete Rewrite to compare.")
     if "undo" not in report.rows:
-        missing = {"fix", "selection", "append", "review", "review_control", "rewrite"} - restored
+        missing = {"fix", "selection", "append", *REVIEWS, "rewrite"} - restored
         if missing:
             report.record("undo", "blocked", "No confirmed Undo after " + ", ".join(sorted(missing)))
         else:

@@ -182,6 +182,7 @@ Run the [isolated AppKit driver](macos-acceptance.md#isolated-appkit-verificatio
 Shortcut checks require separate authorization on a disposable test Mac.
 Run the portable reporting and safety tests with `python3 -B -m unittest discover -s scripts/qa/verify/macos -p 'test_*.py'`.
 The tests simulate the editor pipe and clock. They cover the 20-second launch limit, 60 seconds for initial focus and five seconds per reply.
+The portable Review tests compare the same short control before and after the long Review. They cover refusal, exact edits and Undo.
 See the [desktop instructions](macos-acceptance.md#run-the-desktop-cases) for the title bar cue and focus evidence.
 
 On `macos-15`, CI runs [the driver check](../scripts/qa/verify/macos/ci.py) after `real_download`.

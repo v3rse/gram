@@ -243,9 +243,9 @@ class Verification(unittest.TestCase):
             [("Review 1/3", PASSAGE), ("Review 3/3", PASSAGE)],
         ]:
             driver = Mock()
-            driver.press.side_effect = observations
+            driver.press.side_effect = observations[1:]
             with self.assertRaises(s.Failure):
-                s.review(driver)
+                s.review_steps(driver, False, *observations[0])
 
 
 class Recording(unittest.TestCase):
@@ -257,7 +257,7 @@ class Recording(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         report = run.Report(Path(folder.name), "balanced")
         driver = Mock()
-        driver.state.return_value = {"text": FIXED}
+        driver.state.return_value = {"text": FIXED, "fixture_pt": {}}
         driver.tone.side_effect = [None, tone]
         self.keys = []
         script = [
@@ -270,6 +270,10 @@ class Recording(unittest.TestCase):
             ("fix", "10 fixed", FIXED),
             ("fix", "2 fixed", FIXED + "\n\nFix the quick fox."),
             ("undo", "idle", FIXED + s.APPEND),
+            ("review", "Review 1/2", s.CONTROL),
+            ("enter", "Review 2/2", s.ACCEPTED),
+            ("skip", "1 fixed · 1 skipped", s.ACCEPTED),
+            ("undo", "idle", s.CONTROL),
             ("review", "Review 1/4", PASSAGE),
             ("skip", "Review 2/4", PASSAGE),
             ("skip", "Review 3/4", PASSAGE),
@@ -309,7 +313,7 @@ class Recording(unittest.TestCase):
         self.assertEqual(rows["undo"], "pass")
         self.assertEqual(rows["review"], "pass")
         self.assertEqual(self.keys[-4:], ["rewrite", "tab", "enter", "undo"])
-        self.assertEqual(self.keys.count("undo"), 6)
+        self.assertEqual(self.keys.count("undo"), 7)
         self.driver.seed.assert_any_call(s.LEFT + PASSAGE + s.RIGHT, len(s.LEFT), len(PASSAGE))
         self.driver.seed.assert_any_call("The meeting starts at noon.")
 
@@ -327,11 +331,11 @@ class Recording(unittest.TestCase):
         self.assertEqual(rows["review"], "pass")
 
     def test_skipped_item_edited(self):
-        rows = self.attempt({14: ("enter", "1 fixed · 3 skipped", FIXED)})
+        rows = self.attempt({18: ("enter", "1 fixed · 3 skipped", FIXED)})
         self.assertEqual(rows["review"], "fail")
 
     def test_undo_must_restore_every_flow_exactly(self):
-        for index in (3, 5, 9, 15, 19, 23):
+        for index in (3, 5, 9, 13, 19, 23, 27):
             with self.subTest(index=index):
                 self.assertEqual(self.attempt({index: ("undo", "idle", PASSAGE + "\n")})["undo"], "fail")
 
@@ -339,13 +343,13 @@ class Recording(unittest.TestCase):
         for index, key, label, text, case in [
             (4, "fix", "8 fixed", FIXED, "selection"),
             (8, "fix", "1 fixed", FIXED + "\nFix the quick fox.", "append"),
-            (22, "enter", "Rewritten", s.LEFT + FIXED.replace("\n\n", "\n") + s.RIGHT, "rewrite"),
-            (22, "enter", "Rewritten", s.LEFT + FIXED + "\n" + s.RIGHT, "rewrite"),
+            (26, "enter", "Rewritten", s.LEFT + FIXED.replace("\n\n", "\n") + s.RIGHT, "rewrite"),
+            (26, "enter", "Rewritten", s.LEFT + FIXED + "\n" + s.RIGHT, "rewrite"),
         ]:
             with self.subTest(case=case):
                 self.assertEqual(self.attempt({index: (key, label, text)})[case], "fail")
 
     def test_invented_fact(self):
         train = FIXED.replace("Christmas", "Christmas on the train")
-        rows = self.attempt({22: ("enter", "Rewritten", s.LEFT + train + s.RIGHT)})
+        rows = self.attempt({26: ("enter", "Rewritten", s.LEFT + train + s.RIGHT)})
         self.assertEqual(rows["meaning"], "fail")
