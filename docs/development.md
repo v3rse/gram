@@ -177,6 +177,16 @@ Cargo builds from scratch. Both jobs run their full checks on hits and misses.
 
 ### macOS checks
 
+Run the [isolated AppKit driver](macos-acceptance.md#isolated-appkit-verification) for offline model evidence.
+Shortcut checks require separate authorization on a disposable test Mac.
+Run the portable reporting and safety tests with `python3 -B -m unittest discover -s scripts/qa/verify/macos -p 'test_*.py'`.
+
+On `macos-15`, CI runs [the driver check](../scripts/qa/verify/macos/ci.py) after `real_download`.
+It runs the portable tests and compiles and links the AppKit helper without launching it.
+It reuses the temporary Fast installation and local-only app. Both paragraphs must get a raw reply.
+All desktop cases must report that the run lacks authorization. CI discards the private results.
+This check does not score model accuracy or exercise the desktop.
+
 The required `macos` job runs the workspace tests and checks signed bundles on Apple Silicon.
 It tests offline Practice in a temporary directory. Both disk images stay on the runner.
 

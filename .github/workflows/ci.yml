@@ -207,6 +207,7 @@ jobs:
           export GRAM_LOCAL_DATA
           trap 'rm -rf "$GRAM_LOCAL_DATA"' EXIT
           cargo test --locked -p gram --test local_real -- --ignored --exact real_download
+          python3 -B scripts/qa/verify/macos/ci.py target/macos-dev/gram.app
       - name: Verify offline Practice and notices on a temporary DMG
         timeout-minutes: 45
         run: scripts/check-macos-assets.sh --ad-hoc --binary target/debug/gram --dmg
