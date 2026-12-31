@@ -337,7 +337,15 @@ Before pushing a tag, [prepare the draft and follow the release procedure](updat
 
 Scripted desktop checks live in `scripts/check-*.sh` and run inside [`scripts/lib/private-session.sh`](../scripts/lib/private-session.sh) (headless `labwc` + nested Hyprland + private D-Bus/AT-SPI/fcitx5) so they never open windows in your active session. Desktop checks that need corrections copy the Fast model and Linux runtime from a trusted fixture into the private data directory. Use a disposable profile to download Fast in Settings → Models, then set `GRAM_ACCEPTANCE_REWRITE_DIR` to its absolute `gram/rewrite` directory. It must contain `models/6ab461498e20/Qwen3.5-0.8B-Q4_K_M.gguf` and `runtime/llama-b12867-vulkan/` with its manifest. The checks never download a model or edit the source. Keep these paths in `ps_stage_local_model` in sync with the pinned catalog.
 
-The writes, flow guards, placement, Always-on, add-on, Chromium (except the position suite), privacy, Review and reset/reinstall checks need that fixture. Settings, Setup practice and Rewrite use fresh profiles without a model to check consent. On Linux, run the checks with
+The [private Linux shortcut checks](acceptance-checklist.md#private-linux-shortcut-checks) use a separate release build and the same trusted runtime.
+For Balanced, include `models/f6d5376be1ed/Qwen3.5-2B-Q4_K_M.gguf` in the fixture.
+The driver checks the model against the [pinned catalog](../crates/gram/src/provider/local/assets.rs).
+Use Python 3.11 or later with GI and AT-SPI, Chromium, Electron, Zen, grim and the private desktop tools above.
+Set `GRAM_CHECK_ELECTRON` to the Electron executable if its name differs from `electron`.
+The driver needs `unshare`, unprivileged user and network namespaces and `ip` for loopback.
+Run its desktop-free tests with `python3 -B scripts/qa/verify/linux/test_run.py`.
+
+The writes, flow guards, placement, Always-on, add-on, Chromium (except the position suite), privacy, Review and reset/reinstall checks need the Fast fixture. Settings, Setup practice and Rewrite use fresh profiles without a model to check consent. On Linux, run the checks with
 
 ```sh
 # Run the full scripted acceptance suite

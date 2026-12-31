@@ -1,0 +1,100 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<style>
+body { margin: 15vh 8vw; font: 20px/1.5 sans-serif }
+#field { padding: 18px; border: 1px solid grey; white-space: pre-wrap }
+</style>
+<h2 id="name"></h2>
+<div id="field" contenteditable="true" role="textbox" aria-multiline="true" spellcheck="false"></div>
+<script>
+const field = document.querySelector("#field");
+const editor = location.hash.slice(1);
+document.querySelector("#name").textContent = editor + " fixture";
+const passage = "Teh peoples jumps evertime their workin were they are staying.\n\ni’ve been thinging about christmas allday";
+let sample, keys, blurs;
+
+// In innerText, an empty div containing a placeholder br counts both its
+// block boundary and its br. Join the visible blocks with one boundary.
+function lines(node) {
+  const children = [...node.childNodes];
+  if (children.length && children.every(child => child.nodeName === "DIV")) {
+    return children.map(lines).join("\n");
+  }
+  if (!node.textContent && node.querySelectorAll("br").length === 1) return "";
+  return node.innerText;
+}
+function report() {
+  const cursor = getSelection();
+  const selection = cursor.toString();
+  const range = document.createRange();
+  range.selectNodeContents(field);
+  const inside = cursor.focusNode && field.contains(cursor.focusNode);
+  if (inside) range.setEnd(cursor.focusNode, cursor.focusOffset);
+  const focus = document.hasFocus() && document.activeElement === field;
+  const engine = navigator.userAgent.match(/(Electron|Firefox|Chrome)\/[0-9.]+/g);
+  const state = [sample, lines(field), selection === passage ? true : selection ? "other" : "", focus, keys, blurs,
+                 inside ? range.toString().length : null];
+  // Browser titles have a length limit. Never shorten the text being checked.
+  const data = btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(state))));
+  document.title = "gram-fixture:" + data + "|" + engine.join(" ");
+}
+function reset(key) {
+  sample = key;
+  keys = [];
+  blurs = 0;
+  field.replaceChildren();
+  const body = document.createElement("div");
+  field.append(body);
+  const text = {
+    F1: passage,
+    F2: "Keep teh draft. " + passage + " Keep teh ending.",
+    F3: "I can recieve it. I will recieve it. I must recieve it.",
+    F4: "I can recieve it.\n\nI will recieve it.",
+    F5: "The meeting starts at noon.",
+    F6: passage,
+    F8: passage
+  }[key];
+  for (const [i, line] of text.split("\n").entries()) {
+    if (editor === "electron") {
+      const group = document.createElement("div");
+      const span = document.createElement("span");
+      if (line) span.textContent = line;
+      else span.append(document.createElement("br"));
+      group.append(span);
+      body.append(group);
+    } else {
+      if (i) body.append(document.createElement("br"));
+      body.append(line);
+    }
+  }
+  if (editor === "chromium") {
+    const gap = document.createElement("div");
+    gap.append(document.createElement("br"));
+    const signature = document.createElement("div");
+    signature.textContent = "Best, Team";
+    field.append(gap, signature);
+  }
+  field.focus();
+  const first = editor === "electron" ? body.firstChild.firstChild.firstChild : body.firstChild;
+  const last = editor === "electron" ? body.lastChild.firstChild.lastChild : body.lastChild;
+  if (key === "F2") getSelection().setBaseAndExtent(first, 16, last, last.length - " Keep teh ending.".length);
+  else if (key === "F6") getSelection().setBaseAndExtent(first, 0, last, last.length);
+  else getSelection().collapse(last, last.length);
+  report();
+}
+document.addEventListener("keydown", event => {
+  if (/^F[2-68]$/.test(event.key)) {
+    event.preventDefault();
+    reset(event.key);
+  } else if (["Enter", "Tab", "z", ".", ">"].includes(event.key)) {
+    keys.push(event.key);
+    report();
+  }
+});
+field.addEventListener("blur", () => { blurs++; report(); });
+for (const event of ["focus", "blur", "selectionchange", "input"]) {
+  window.addEventListener(event, report, true);
+}
+reset("F1");
+</script>

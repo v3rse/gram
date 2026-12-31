@@ -151,6 +151,45 @@ Logs go to `target/acceptance-logs/<check>.log`. The placement check uses two vi
 
   **Result:** ______ **Notes:** ______
 
+#### Private Linux shortcut checks
+
+Keep the Fast suite above. Run this separate check on the local-only release build with its matching add-on.
+Use a trusted, disposable [model and runtime fixture](development.md#5-live--headless-desktop-checks).
+Choose a new private output directory outside the checkout for each attempt.
+
+```sh
+export GRAM_ACCEPTANCE_REWRITE_DIR=/path/to/fixture/gram/rewrite
+export GRAM_CHECK_ELECTRON=/usr/bin/electron43
+python3 scripts/qa/verify/linux/run.py --build target --model balanced --output "$(mktemp -d)"
+```
+
+Use `--model fast` for a separate Fast comparison.
+Each run starts fresh private desktops for Setup, Chromium compose with a signature, an Electron composer with grouped lines, and Zen.
+Only loopback is available. No fixture signs in.
+Read `results.json` and each editor's `actions.jsonl` in the printed directory.
+Keep the logs, text differences and screenshots private.
+Exit 1 means a failure. Exit 2 means incomplete coverage or pending review.
+Keep all attempts, including failed ones.
+
+- Inspect the Welcome label and switch at 100% and 125%. Both must fit above the footer.
+  Leave stats off. After Back, the chosen model must still show Ready. Finish Practice.
+- Compare the first Fix with the two paragraphs in [the reference test](../crates/gram-core/tests/passage.rs).
+  Check the blank line and “I’ve been thinking about Christmas all day.” before looking at the second press.
+  Wait for the Undo window to end. A second press that preserves a partial result leaves the repeat check blocked.
+- Check the selection boundaries and focus. One Ctrl+Z must restore each batch after Fix, Review and Rewrite.
+  Fix must leave the clean control unchanged. Fixing an added paragraph must preserve earlier paragraphs.
+- In Review, wait for the total to include both paragraphs. Use Shift+Enter on every step except the last.
+  Press Enter once. Only `allday` must change to `all day.` and one Undo must restore the original draft.
+  The separate three-error control checks the same keys on a single line.
+- In Rewrite, the first Tab must select Friendly. The draft must stay unchanged until one Enter accepts.
+  Compare the accepted text with the Friendly preview and the original. Reject invented facts, lost meaning and changes to the blank line or signature.
+  Setup layout, the exact preview match and meaning need visual review. The driver leaves them open even when the automated checks succeed.
+
+Signed-in mail, chat and physical keyboard checks remain manual.
+With a supervised test account, repeat these steps in an unsent draft and an empty test conversation.
+Use only the sample text. Stop at any credential prompt or if a key could send the draft.
+Record the app, version and each result separately.
+
 ### 0.4 Turn on Always-on
 
 Before the live editor tests, download [Fast](rewrite.md#local-provider) in Settings → Models. The private suite uses its own copy. Leave Labs experiments off for these tests.
