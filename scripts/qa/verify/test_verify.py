@@ -23,7 +23,7 @@ out, build, model = sys.argv[2::2]
 out = Path(out)
 assert not list(out.iterdir())
 assert Path(build).is_dir() and model == os.environ['EXPECTED_TIER']
-data = json.loads(Path(__file__).with_name('stub.json').read_text())
+data = json.loads(Path('stub.json').read_text())
 attempt = data[int(out.name) - 1]
 if attempt['result'] is not None:
     (out / 'results.json').write_text(json.dumps(attempt['result']))
@@ -60,7 +60,13 @@ class Protocol(unittest.TestCase):
         self.binary = self.build / "release/gram"
         self.binary.parent.mkdir(parents=True)
         self.binary.write_bytes(b"candidate")
-        (self.build / "addon").mkdir()
+        addon = self.build / "addon"
+        addon.mkdir()
+        (addon / "libgramaddon.so").write_bytes(b"compiled fixture")
+        (addon / "gram.conf").write_text(f"[Addon]\nLibrary={addon}/libgramaddon\n")
+        self.shared = self.cli.parent / "lib/private-session.sh"
+        self.shared.parent.mkdir()
+        self.shared.write_text("# fixture")
         self.out = self.root / "out"
         self.platform = "linux"
         self.model = "balanced"
@@ -84,10 +90,74 @@ class Protocol(unittest.TestCase):
 
     def verify(self, expected, *attempts):
         self.driver.write_text(DRIVER)
-        self.driver.with_name("stub.json").write_text(json.dumps(
+        (self.root / "stub.json").write_text(json.dumps(
             attempts or [dict(result=self.data, exit=0)]))
         return self.invoke(expected, "verify", "--output", self.out,
                            "--repeat", str(len(attempts) or 1), *self.flags)
+
+    def complete_report(self):
+        self.verify(0)
+        manual = self.root / "manual"
+        manual.mkdir()
+        (manual / "proof").write_text("private observations")
+        cases = [case(app, action, "app") for app in APPS for action in ACTIONS]
+        (manual / "results.json").write_text(json.dumps(dict(self.data, cases=cases)))
+        args = ("report", self.out, "--manual", manual)
+        self.invoke(0, *args)
+        return args
+
+    def test_linux_addon_is_part_of_the_candidate(self):
+        args = self.complete_report()
+        for name in ("libgramaddon.so", "gram.conf"):
+            path = self.build / "addon" / name
+            original = path.read_bytes()
+            stamp = path.stat().st_mtime_ns
+            with self.subTest(changed=name):
+                path.write_bytes(original + b"# changed")
+                os.utime(path, ns=(stamp, stamp))
+                self.assertIn("candidate or model mismatch", self.invoke(2, *args))
+            with self.subTest(missing=name):
+                path.unlink()
+                self.assertIn(f"candidate {name}", self.invoke(2, *args))
+            path.write_bytes(original)
+            os.utime(path, ns=(stamp, stamp))
+            self.invoke(0, *args)
+
+    def test_linux_addon_descriptor_must_select_the_candidate(self):
+        (self.build / "addon/gram.conf").write_text("[Addon]\nLibrary=libgramaddon\n")
+        self.assertIn("candidate gram.conf", self.verify(2))
+        self.assertFalse(self.out.exists())
+
+    def test_helper_tree_and_shared_session_are_part_of_the_revision(self):
+        editor = self.driver.with_name("editor.html")
+        editor.write_text("page")
+        args = self.complete_report()
+        cache = self.driver.parent / "__pycache__"
+        cache.mkdir()
+        (cache / "drive.cpython-311.pyc").write_bytes(b"cache")
+        other = self.driver.parents[1] / "macos"
+        other.mkdir()
+        (other / "desktop.py").write_text("# unrelated platform")
+        (self.cli.parent / "unrelated.sh").write_text("# unrelated script")
+        (self.build / "addon/build.ninja").write_text("# unrelated build file")
+        self.invoke(0, *args)
+        for file in (editor, self.shared):
+            with self.subTest(changed=file.name):
+                original = file.read_bytes()
+                file.write_bytes(b"changed")
+                self.assertIn("stale harness", self.invoke(2, *args))
+                file.write_bytes(original)
+        editor.rename(editor.with_name("new.html"))
+        self.assertIn("stale harness", self.invoke(2, *args))
+        editor.with_name("new.html").unlink()
+        self.assertIn("stale harness", self.invoke(2, *args))
+        editor.write_text("page")
+        helper = self.driver.parent / "nested/drive.py"
+        helper.parent.mkdir()
+        helper.write_text("# new")
+        self.assertIn("stale harness", self.invoke(2, *args))
+        helper.unlink()
+        self.invoke(0, *args)
 
     def test_complete_run_and_manual_evidence(self):
         summary = self.verify(0)
@@ -130,8 +200,13 @@ class Protocol(unittest.TestCase):
         self.verify(2)
         self.assertFalse(self.out.exists())
         self.flags = ["--macos-isolated-session"]
-        self.verify(0)
+        args = self.complete_report()
         self.assertEqual(self.invoke(2, "report", self.out, *self.flags), "")
+        for name in ("editor.m", "model.py"):
+            with self.subTest(added=name):
+                self.driver.with_name(name).write_text("new helper")
+                self.assertIn("stale harness", self.invoke(2, *args))
+                self.driver.with_name(name).unlink()
 
     def test_macos_opt_in_on_linux_is_invalid(self):
         self.flags = ["--macos-isolated-session"]
@@ -139,7 +214,7 @@ class Protocol(unittest.TestCase):
         self.assertFalse(self.out.exists())
 
     def test_missing_driver_and_unsafe_output(self):
-        self.assertIn("driver", self.invoke(2, "verify", "--output", self.out))
+        self.assertIn("missing platform driver", self.invoke(2, "verify", "--output", self.out))
         self.invoke(2, "verify", "--output", self.cli.parent / "inside")
         self.assertFalse((self.cli.parent / "inside").exists())
 

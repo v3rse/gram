@@ -88,8 +88,9 @@ cargo fmt --all --check
 # 2. Disk image retry, with a fake hdiutil (no Mac needed)
 scripts/check-hdiutil-retry.sh
 
-# 3. Desktop log and Undo fixtures, without a desktop
+# 3. Desktop log, Undo and verification fixtures, without a desktop
 bash scripts/qa/test-check-logs.sh
+python3 -B scripts/qa/verify/test_verify.py
 
 # 4. Release signature verification fixture
 scripts/check-release-signature.sh target/signature-check
@@ -341,8 +342,7 @@ Missing drivers block verification. Keep every run outside the checkout.
 The Linux CI checks run `python3 -B scripts/qa/verify/test_verify.py` with stub drivers and no desktop.
 The runner and these tests need Git and Python 3.11 or later.
 When present, CI runs the Linux driver tests with `python3 -B scripts/qa/verify/linux/test_run.py`.
-Mac CI runs `python3 -B -m unittest discover -s scripts/qa/verify/macos -p 'test_*.py'` and checks the Objective-C fixture syntax.
-CI never opts in to Mac desktop input.
+The shared runner never opts in to Mac desktop input in CI.
 
 Scripted desktop checks live in `scripts/check-*.sh` and run inside [`scripts/lib/private-session.sh`](../scripts/lib/private-session.sh) (headless `labwc` + nested Hyprland + private D-Bus/AT-SPI/fcitx5) so they never open windows in your active session. Desktop checks that need corrections copy the Fast model and Linux runtime from a trusted fixture into the private data directory. Use a disposable profile to download Fast in Settings → Models, then set `GRAM_ACCEPTANCE_REWRITE_DIR` to its absolute `gram/rewrite` directory. It must contain `models/6ab461498e20/Qwen3.5-0.8B-Q4_K_M.gguf` and `runtime/llama-b12867-vulkan/` with its manifest. The checks never download a model or edit the source. Keep these paths in `ps_stage_local_model` in sync with the pinned catalog.
 

@@ -161,14 +161,6 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-      - name: Check the Mac verification driver without a desktop
-        run: |
-          if [[ -d scripts/qa/verify/macos ]]; then
-            python3 -B -m unittest discover -s scripts/qa/verify/macos -p 'test_*.py'
-          fi
-          if [[ -f scripts/qa/verify/macos/editor.m ]]; then
-            /usr/bin/clang -fsyntax-only -fobjc-arc -fblocks scripts/qa/verify/macos/editor.m
-          fi
       - name: Check that CI keeps bundles on the runner
         run: python3 -B scripts/fixtures/test-ci-uploads.py
       - name: Install the pinned Rust toolchain

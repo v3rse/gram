@@ -1,7 +1,7 @@
 # Desktop verification
 
 Use the [operator guide](agents/gram-verify/SKILL.md) to run `scripts/gram-qa`.
-A run covers one platform, one executable and one Local AI tier.
+A run covers one platform, one candidate build and one Local AI tier.
 Choose Balanced for the first run. Keep Fast results separate.
 A fixture is an editor that the test controls. Record the editor and how the action started.
 
@@ -106,10 +106,19 @@ A blocked case can use an empty list. Explain the reason in `detail`.
 
 The driver returns 0 for a complete pass, 1 for a failure and 2 for incomplete work.
 The runner captures each exit code and fingerprints the results and evidence in `run.json`.
-It records the Git revision and source fingerprint separately from the executable digest and reported version.
-Keep the same checkout revision for collection and reporting. The report rechecks the executable and all referenced files.
-Fixture evidence must date from the attempt. Manual evidence must postdate the candidate executable.
-These checks detect changed files. They cannot establish that an observation is true or that the whole package matches.
+Keep the same checkout revision for collection and reporting.
+The runner records the Git commit and fingerprints the paths and contents of the CLI, shared code and selected platform directory.
+On Linux, this includes `scripts/lib/private-session.sh`.
+Adding, removing, renaming or editing a helper invalidates the run. The runner excludes Python caches and the other platform directory.
+
+The report rechecks the executable digest and all referenced evidence files.
+On Linux, `run.json` also records separate SHA-256 digests for `addon/libgramaddon.so` and `addon/gram.conf`.
+Both files must remain present and unchanged. The descriptor must point to the add-on in this build directory.
+The driver and manual `sha256` fields still identify only the executable.
+Fixture evidence must date from the attempt. Manual evidence must postdate the executable and, on Linux, both add-on files.
+
+These checks cannot establish that an observation is true or that the whole package matches.
+A person must still review the physical checks and verify the release package separately.
 
 ## Compare two builds
 

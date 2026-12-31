@@ -26,23 +26,54 @@ def private_path(path):
 def candidate(args):
     build = args.build
     if args.platform == "linux":
-        require((build / "addon").is_dir(), "missing candidate addon directory")
         binary = build / "release/gram"
     else:
         require(build.suffix == ".app", "expected a candidate .app")
         binary = build / "Contents/MacOS/gram"
     require(binary.is_file() and binary.stat().st_size, "missing candidate executable")
     identity = dict(platform=args.platform, model=args.model, sha256=digest(binary))
-    return identity, binary.stat().st_mtime_ns
+    built = binary.stat().st_mtime_ns
+    if args.platform == "linux":
+        addon = build / "addon"
+        identity["addon"] = {}
+        for name in ("libgramaddon.so", "gram.conf"):
+            file = addon / name
+            require(file.is_file() and file.resolve() == file and file.stat().st_size,
+                    f"missing or redirected candidate {name}")
+            identity["addon"][name] = digest(file)
+            built = max(built, file.stat().st_mtime_ns)
+        config = (addon / "gram.conf").read_text(encoding="utf-8").splitlines()
+        libraries = [line for line in config if line.startswith("Library=")]
+        require(libraries == [f"Library={addon}/libgramaddon"],
+                "candidate gram.conf must point to its own add-on")
+    return identity, built
+
+
+def helpers(directory, platform):
+    for path in directory.iterdir():
+        if directory == HERE and path.name in EDITORS and path.name != platform:
+            continue
+        if path.name in ("__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache"):
+            continue
+        if path.suffix in (".pyc", ".pyo"):
+            continue
+        require(not path.is_symlink(), "linked verification helper")
+        if path.is_dir():
+            yield from helpers(path, platform)
+        else:
+            require(path.is_file(), "invalid verification helper")
+            yield path
 
 
 def revision(platform):
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, text=True).strip()
-    # HEAD alone cannot distinguish local changes to the runner or driver.
-    files = [REPO / "scripts/gram-qa", HERE / "runner.py", HERE / "protocol.py",
-             HERE / platform / "run.py"]
-    sources = "".join(digest(p) if p.is_file() else "missing" for p in files)
-    return dict(commit=head, sources=hashlib.sha256(sources.encode()).hexdigest())
+    # Include uncommitted helpers and fixtures. Renames can change what a driver runs.
+    files = [REPO / "scripts/gram-qa", *helpers(HERE, platform)]
+    if platform == "linux":
+        files.append(REPO / "scripts/lib/private-session.sh")
+    sources = {p.relative_to(REPO).as_posix(): digest(p) for p in files}
+    fingerprint = hashlib.sha256(json.dumps(sources, sort_keys=True).encode()).hexdigest()
+    return dict(commit=head, sources=fingerprint)
 
 
 def collect(args, identity, head):
@@ -86,6 +117,8 @@ class Report:
         self.apps = set()
         print("Harness revision", head["commit"], "sources", head["sources"])
         print("Candidate", identity["platform"], identity["model"], identity["sha256"])
+        for name, sha256 in identity.get("addon", {}).items():
+            print("Candidate", name, sha256)
 
     def block(self, reason):
         self.incomplete = True

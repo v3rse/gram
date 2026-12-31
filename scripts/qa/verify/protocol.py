@@ -61,7 +61,9 @@ def inspect(root, identity, since, manual=False):
     require(path.stat().st_mtime_ns >= since, "stale results.json")
     strings(result, "version platform model sha256")
     require(type(result.get("schema")) is int and result["schema"] == 1, "invalid schema")
-    require(all(result[k] == v for k, v in identity.items()), "wrong candidate, model or platform")
+    # The runner binds the Linux add-on in run.json. Drivers identify the executable.
+    require(all(result[k] == identity[k] for k in ("platform", "model", "sha256")),
+            "wrong candidate, model or platform")
     cases = result.get("cases")
     require(isinstance(cases, list) and cases, "missing cases")
     seen = set()
