@@ -65,6 +65,10 @@ The same in-memory spelling engine and Dictionary serve Instant spelling-only Fi
 - [Review](review.md#steps-and-dependent-corrections) queues steps as parts arrive. [Peek](review.md#peek-before-fix) holds the full batch against the original snapshot.
 - Always-on waits for the last part to show a count. It hides stale counts on clear, failed recheck, rate limit or cooldown, lost field or `FocusChecked(false)`.
 
+Core builds Review Undo from confirmed replacements in the original snapshot coordinates.
+`PlatformAdapter::review_undo_per_step` lets an editor keep those edits separate in one guarded batch.
+The default restores one span.
+
 Before using a ready part, Core handles queued commands, field notifications and captured keys. A caught Esc can stop the next write or card. A write in progress finishes. Fix still offers Undo for earlier changes.
 
 ### Repeat Fix and Undo
@@ -90,6 +94,12 @@ Core includes those blank lines in the plain text for every Tone and for Undo.
 The 4,000-byte input limit includes the extra breaks.
 
 `ConfiguredRewriter` streams the [chosen tone](rewrite.md#preview-and-accept) from the original passage. A tone change restarts that stream. Core restores quote style before paginating the completed preview. Button clicks and captured Enter require the current drawn frame and focused field. Only a confirmed replacement arms Undo. A partial write directs the writer to the editor’s Undo.
+
+On Linux, the adapter splits a Rewrite across [Chromium paragraph blocks](linux-writes.md#chromium-paragraphs)
+into one guarded batch of changed lines. Under the write lock, it checks all
+planned selection moves against the original layout before the first edit.
+It checks each move again as it writes. Core counts the whole passage as
+one replacement. Undo uses the same checks on the rewritten passage.
 
 Core requests keys after the first draw. It hides the hints while it renews
 capture and when the key stream ends. Core handles any keys the adapter caught

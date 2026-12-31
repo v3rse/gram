@@ -469,6 +469,12 @@ pub trait PlatformAdapter: Send + Sync {
     /// Read only if this field is still focused and can safely be read.
     fn read(&self, field: &FieldId) -> impl Future<Output = PlatformResult<TextSnapshot>> + Send;
 
+    /// Keep accepted steps separate in one guarded Undo batch when replacing
+    /// the intervening text can cross an editor boundary or erase formatting.
+    fn review_undo_per_step(&self, _field: &FieldId) -> impl Future<Output = bool> + Send {
+        async { false }
+    }
+
     /// Single LFs that represent a visual blank line inside the Rewrite range.
     /// Return their UTF-8 byte offsets relative to the passage, in order.
     fn rewrite_blank_lines(
@@ -679,6 +685,9 @@ impl<P: PlatformAdapter> PlatformAdapter for std::sync::Arc<P> {
     }
     fn read(&self, field: &FieldId) -> impl Future<Output = PlatformResult<TextSnapshot>> + Send {
         (**self).read(field)
+    }
+    fn review_undo_per_step(&self, field: &FieldId) -> impl Future<Output = bool> + Send {
+        (**self).review_undo_per_step(field)
     }
     fn rewrite_blank_lines(
         &self,

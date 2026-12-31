@@ -104,6 +104,7 @@ pub(crate) struct CommitRequest<'a> {
 }
 
 /// A field's size, caret, and selection, in AT-SPI characters.
+#[derive(Clone)]
 pub(crate) struct FieldPosition {
     pub(crate) count: usize,
     pub(crate) caret: usize,
@@ -281,6 +282,23 @@ pub(crate) async fn replace(
     field: &impl CommitField,
     request: GuardedReplace<'_>,
 ) -> PlatformResult<ReplaceOutcome> {
+    replace_batch(field, request, false).await
+}
+
+/// A single accepted passage and its inverse must refuse a known unsafe
+/// selection move before any earlier line can change.
+pub(crate) async fn replace_rewrite(
+    field: &impl CommitField,
+    request: GuardedReplace<'_>,
+) -> PlatformResult<ReplaceOutcome> {
+    replace_batch(field, request, true).await
+}
+
+async fn replace_batch(
+    field: &impl CommitField,
+    request: GuardedReplace<'_>,
+    preflight_moves: bool,
+) -> PlatformResult<ReplaceOutcome> {
     request.validate()?;
     if request
         .edits
@@ -305,6 +323,10 @@ pub(crate) async fn replace(
         .all(|edit| window[edit.range.clone()] == edit.replacement)
     {
         return Ok(ReplaceOutcome::complete(request.edits.len()));
+    }
+
+    if preflight_moves && request.edits.len() > 1 {
+        verify_rewrite_moves(field, &request, current.clone()).await?;
     }
 
     let token = field.begin_write().await?;
@@ -395,6 +417,39 @@ pub(crate) async fn replace(
         normalized: None,
         continuation,
     })
+}
+
+// Chromium deletes backwards from a collapsed caret for an empty commit.
+fn commit_selection(range: &Range<usize>, replacement: &str) -> Range<usize> {
+    if replacement.is_empty() {
+        range.end..range.end
+    } else {
+        range.clone()
+    }
+}
+
+/// Check the sequence against the layout measured by check_initial. No
+/// selection moves here. apply_edit repeats each check on the live field.
+async fn verify_rewrite_moves(
+    field: &impl CommitField,
+    request: &GuardedReplace<'_>,
+    mut before: FieldPosition,
+) -> PlatformResult<()> {
+    let text = &request.expected.text;
+    for line in request.edits {
+        let edit = minimal_edit(&text[line.range.clone()], &line.replacement);
+        let from = request.expected.start + char_offset(text, line.range.start + edit.start);
+        let to = from + edit.removed.chars().count();
+        let picked = commit_selection(&(from..to), edit.inserted);
+        if before.range() != picked {
+            field.verify_move(&before, &picked).await?;
+        }
+        // In the original layout the caret after the inserted text maps to
+        // the end of the removed text, even when the lengths differ.
+        before.caret = to;
+        before.selection = None;
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy)]
@@ -512,11 +567,7 @@ impl SnapshotGuard<'_> {
         mut request: CommitRequest<'_>,
         in_doubt: &mut bool,
     ) -> PlatformResult<Instant> {
-        let picked = if request.replacement.is_empty() {
-            request.range.end..request.range.end
-        } else {
-            request.range.clone()
-        };
+        let picked = commit_selection(&request.range, request.replacement);
         let moved = before.range() != picked;
         if moved {
             field.verify_move(before, &picked).await?;
@@ -807,6 +858,7 @@ fn ceil_boundary(text: &str, mut index: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
+    mod rewrite_blocks;
     use std::sync::Mutex;
 
     use gram_core::Correction;
@@ -994,6 +1046,7 @@ mod tests {
         /// A preview exposes three adjacent text nodes. Entering the middle
         /// one reveals delimiters and moves the selected letters with it.
         inline_preview: bool,
+        moves: Vec<(Range<usize>, Range<usize>)>,
         styled: Option<Range<usize>>,
         interrupt_after: Option<usize>,
         unfocus_on_select_after: Option<usize>,
@@ -1044,6 +1097,7 @@ mod tests {
                     lose_reply_after: None,
                     type_after_select: false,
                     inline_preview: false,
+                    moves: Vec::new(),
                     styled: None,
                     interrupt_after: None,
                     unfocus_on_select_after: None,
@@ -1207,13 +1261,22 @@ mod tests {
             before: &FieldPosition,
             picked: &Range<usize>,
         ) -> PlatformResult<()> {
-            if self.state.lock().unwrap().inline_preview {
-                check_inline_move(
-                    0..before.count,
-                    &[Some(12), Some(3), Some(15)],
-                    &before.range(),
-                    picked,
-                )?;
+            let mut state = self.state.lock().unwrap();
+            state.moves.push((before.range(), picked.clone()));
+            if state.inline_preview {
+                // Only the last paragraph has adjacent static text nodes.
+                let start = state
+                    .text
+                    .rsplit_once('\n')
+                    .map_or(0, |(prefix, _)| prefix.chars().count() + 1);
+                if before.range().end >= start || picked.end >= start {
+                    check_inline_move(
+                        start..before.count,
+                        &[Some(12), Some(3), Some(15)],
+                        &before.range(),
+                        picked,
+                    )?;
+                }
             }
             Ok(())
         }

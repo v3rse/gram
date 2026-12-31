@@ -7,7 +7,7 @@ use std::{
 };
 
 use futures::{FutureExt, channel::mpsc};
-use gram_core::platform::{FieldGeometry, ScreenRect};
+use gram_core::platform::{FieldGeometry, PlatformError, ScreenRect};
 use gram_core::testing::{FakeClock, FakeCorrector, FakeField, FakePlatformAdapter};
 use gram_core::{
     CaughtKey, Chord, Clock, Command, Config, Core, Correction, CorrectionError, Corrector, Notice,
@@ -406,6 +406,8 @@ fn ctrl_z_within_four_seconds_undoes_every_accepted_correction_in_one_step() {
         assert_eq!(ctl.text(), "the dog is runing and the cat sleep");
 
         ctl.advance(Duration::from_millis(3900));
+        // Editors that accept one span keep their single replacement.
+        ctl.adapter.limit_next_replace(1);
         ctl.press(CaughtKey::Undo);
         assert_eq!(ctl.text(), TEXT);
         assert_eq!(ctl.last(), SurfaceState::Idle);
@@ -427,6 +429,134 @@ fn undo_after_a_length_changing_review_restores_the_original_text() {
         ctl.press(CaughtKey::Undo);
         assert_eq!(ctl.text(), TEXT);
     });
+}
+
+#[test]
+fn review_undo_keeps_paragraph_breaks_and_inline_objects_out_of_the_edits() {
+    for gap in [
+        "\n\n",
+        "\n\n\n",
+        "\n\u{feff}\n\n",
+        "\n\u{200b}\n\n",
+        "\n\u{a0} \u{a0}\n",
+        " \u{fffc} ",
+    ] {
+        for (middle, word) in [(CaughtKey::Enter, "these"), (CaughtKey::ShiftEnter, "teh")] {
+            let passage = format!("runing teh{gap}sleeep");
+            let original = format!("🐾 {passage} here!");
+            let mut editor = field(&original);
+            editor.block_editor = true;
+            let start = "🐾 ".len();
+            editor.selection = Some(start..start + passage.len());
+            let end = passage.len();
+            let edits = [
+                Correction::new(0..6, "running"),
+                Correction::new(7..10, "these"),
+                Correction::new(end - 6..end, "sleep"),
+                Correction::new(end..end, "."),
+            ];
+            session(editor, edits, |ctl| {
+                ctl.trigger(Trigger::Review);
+                for key in [CaughtKey::Enter, middle, CaughtKey::Enter, CaughtKey::Enter] {
+                    ctl.press(key);
+                }
+                assert_eq!(ctl.text(), format!("🐾 running {word}{gap}sleep. here!"));
+                ctl.adapter.set_field_selection(Some(0.."🐾".len()));
+                let writes = ctl.adapter.replace_count();
+                ctl.press(CaughtKey::Undo);
+                assert_eq!(ctl.text(), original);
+                assert_eq!(ctl.adapter.replace_count(), writes + 1);
+                assert_eq!(ctl.last(), SurfaceState::Idle);
+            });
+        }
+    }
+}
+
+#[test]
+fn review_undo_restores_adjacent_deletions_in_order() {
+    let mut editor = field("Hello,?! world.");
+    editor.block_editor = true;
+    let edits = [Correction::new(5..6, ""), Correction::new(6..7, "")];
+    session(editor, edits, |ctl| {
+        ctl.trigger(Trigger::Review);
+        ctl.press(CaughtKey::Enter);
+        ctl.press(CaughtKey::Enter);
+        assert_eq!(ctl.text(), "Hello! world.");
+        ctl.press(CaughtKey::Undo);
+        assert_eq!(ctl.text(), "Hello,?! world.");
+    });
+}
+
+fn reviewed_blocks(script: impl FnOnce(&mut Ctl<'_>)) {
+    let mut editor = field("runing\n\nsleeep");
+    editor.block_editor = true;
+    let edits = [
+        Correction::new(0..6, "running"),
+        Correction::new(8..14, "sleep"),
+    ];
+    session(editor, edits, |ctl| {
+        ctl.trigger(Trigger::Review);
+        ctl.press(CaughtKey::Enter);
+        ctl.press(CaughtKey::Enter);
+        assert_eq!(ctl.text(), "running\n\nsleep");
+        script(ctl);
+    });
+}
+
+#[test]
+fn review_undo_reports_an_interrupted_batch_once() {
+    for unconfirmed in [false, true] {
+        reviewed_blocks(|ctl| {
+            if unconfirmed {
+                ctl.adapter
+                    .fail_next_replace_after(0, PlatformError::Changed);
+            } else {
+                ctl.adapter.limit_next_replace(1);
+            }
+            ctl.press(CaughtKey::Undo);
+            if unconfirmed {
+                assert_eq!(
+                    ctl.last().label().as_deref(),
+                    Some("Undo could not be verified.")
+                );
+            } else {
+                assert_eq!(ctl.text(), "runing\n\nsleep");
+                assert_eq!(ctl.last().label().as_deref(), Some("Undo partly applied."));
+            }
+            ctl.send(Command::CaughtKey(CaughtKey::Undo));
+            assert_eq!(ctl.adapter.replace_count(), 3);
+        });
+    }
+}
+
+#[test]
+fn review_undo_rechecks_the_original_editor_and_all_its_text() {
+    for switch in [false, true] {
+        reviewed_blocks(|ctl| {
+            let resume = ctl.adapter.hold_next_replace();
+            ctl.press(CaughtKey::Undo);
+            if switch {
+                ctl.adapter
+                    .set_focused_field(Some(field("running\n\nsleep")));
+            } else {
+                ctl.adapter.set_field_text("running\nnew\nsleep");
+            }
+            let newer = ctl.text();
+            resume.send(()).unwrap();
+            (ctl.settle)();
+            assert_eq!(ctl.text(), newer);
+            assert_eq!(ctl.adapter.replace_count(), 3);
+            if switch {
+                // The queued focus event also clears feedback for the old field.
+                assert_eq!(ctl.last(), SurfaceState::Idle);
+            } else {
+                assert_eq!(
+                    ctl.last().label().as_deref(),
+                    Some("Undo skipped. Text changed.")
+                );
+            }
+        });
+    }
 }
 
 #[test]

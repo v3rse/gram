@@ -114,6 +114,10 @@ rm -rf "$scratch"
 
 The Linux installer tests cover an interrupted switch, a retry with the same bundle, and service restart failures. They use temporary homes and a fake systemd command. See the [installer restart behavior](updates.md#installing-over-a-running-gram).
 
+For the Review Undo regression tests, use `cargo test --locked -p gram-core --test review review_undo_` in the isolated block above.
+The fake editor refuses replacements across paragraph breaks and embedded objects.
+The tests cover skipped steps, length changes, focus changes, newer typing and interrupted batches without a model or desktop.
+
 Run only the Rewrite evaluation tests with `cargo test -p gram --example rewrite_eval --locked --offline`.
 On Linux, replace the test command in the isolated block above. The tests use a fake provider and synthetic passages.
 See the [Rewrite evaluation guide](rewrite-evaluation.md) for running and rating a baseline.
@@ -413,6 +417,9 @@ DBUS_SESSION_BUS_ADDRESS="unix:path=$scratch/nobus" XDG_RUNTIME_DIR="$scratch/ru
 The Settings check also drives search by keyboard. It opens Shortcuts and Config file in General and Idle unload in Models, clears an empty search with `Esc`, and returns to the section tabs. It checks that the test query stays out of logs and a diagnostic report.
 
 The headless `gram-shell` tests check the Models action rows at 860 × 560 and 980 × 760. They switch tiers and check alignment before and after the download size arrives, during progress and after a failure.
+
+At both sizes, `welcome_stats_fit_above_the_footer` checks the Linux and macOS Welcome layouts at 100% and 125% scale.
+The reliability text and switch must fit inside the card above Back, Skip and Continue.
 
 The Setup practice check (`scripts/check-setup-practice.sh`) stages 12 Electron launchers via `GRAM_APPLICATION_DIRS`. It walks **Welcome** → **Choose your model** → **Practice** → **SetupGuide** by keyboard without a downloaded model. It checks that Tab reaches the reliability switch and sharing starts off. It checks the default Fast selection, moves to Balanced with the arrow keys and skips the download. Back must restore Balanced. It checks offline fix, undo, **Back**, and **Skip**. On restart, it checks that returning users bypass Welcome and that **Help & Troubleshooting → Run setup** opens it again. It closes and reopens Settings to make sure that the Linux guide offers the saved assistance choice. It checks that **Continue** saves the choice and that the last sheet shows the Fix shortcut and assistance mode without another download offer. **Done** returns to Help & Troubleshooting. It uses the Fix shortcut in **Try it** even without a downloaded model. After setup, it turns off Quiet hints in the private profile and closes the test listener. If the accessibility service goes idle, it types into the Help practice field and checks both the first shortcut reply and the desktop read trace. The sample uses offline spelling with desktop writes and Undo. This step uses `jq` to confirm that Settings still has focus.
 

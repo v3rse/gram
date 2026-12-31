@@ -130,9 +130,9 @@ pub(crate) struct ReviewSession {
     position: usize,
     /// How far accepted Corrections moved the text after them.
     shift: isize,
-    accepted: Vec<AppliedCorrection>,
-    /// The span of the passage, as read, that accepted Corrections cover.
-    covered: Option<Range<usize>>,
+    /// Confirmed replacements in original snapshot coordinates, in step order.
+    accepted: Vec<Correction>,
+    undo_per_step: bool,
     rect: ScreenRect,
     /// Whether gram holds Review's keys. Without them the trigger keys answer and close.
     pub(crate) catches_keys: bool,
@@ -164,7 +164,7 @@ impl ReviewSession {
             shown_steps: 0,
             shift: 0,
             accepted: Vec::new(),
-            covered: None,
+            undo_per_step: false,
             rect,
             catches_keys: false,
             hotkeys: Box::default(),
@@ -286,18 +286,18 @@ impl ReviewSession {
             .confirmed(&edits)
             .map_err(crate::SurfaceError::Platform)?[0]
             .replacement;
-        let before = self.current.text[start..end].to_owned();
+        // Ask while the adapter still has the write target. A focus check
+        // before a later Skip can refresh its metadata.
+        if self.accepted.is_empty() {
+            self.undo_per_step = platform.review_undo_per_step(&self.field).await;
+        }
         self.current.text.replace_range(start..end, written);
         self.current.selection = None;
         self.shift += written.len() as isize - (end - start) as isize;
-        let covered = self.covered.take().map_or(step.range.clone(), |covered| {
-            covered.start.min(step.range.start)..covered.end.max(step.range.end)
-        });
-        self.covered = Some(covered);
-        self.accepted.push(AppliedCorrection {
-            before,
-            after: written.clone(),
-        });
+        self.accepted.push(Correction::new(
+            self.base + step.range.start..self.base + step.range.end,
+            written,
+        ));
         self.marks[self.position] = ReviewMark::Accepted;
         self.position += 1;
         Ok(())
@@ -333,26 +333,25 @@ impl ReviewSession {
             .iter()
             .filter(|mark| **mark == ReviewMark::Skipped)
             .count();
-        let undo = self.covered.clone().map(|covered| {
-            let original =
-                self.original.text[self.base + covered.start..self.base + covered.end].to_owned();
-            let start = self.base + covered.start;
-            let mut expected = self.current.clone();
-            expected.selection = None;
-            Undo {
-                field: self.field.clone(),
-                expected,
-                inverse: vec![Correction::new(
-                    start
-                        ..(self.base + covered.end)
-                            .checked_add_signed(self.shift)
-                            .unwrap_or(start),
-                    original,
-                )],
-            }
+        let original_end = self.accepted.last().map(|edit| edit.range.end);
+        let (changes, mut inverse) =
+            crate::correction_run::changes_and_inverse(&self.original.text, self.accepted);
+        // Keep the single replacement for editors that can restore the whole span.
+        if let (Some(end), [first, .., last]) = (original_end, inverse.as_slice())
+            && !self.undo_per_step
+        {
+            inverse = vec![Correction::new(
+                first.range.start..last.range.end,
+                &self.original.text[first.range.start..end],
+            )];
+        }
+        let undo = (!inverse.is_empty()).then_some(Undo {
+            field: self.field,
+            expected: self.current,
+            inverse,
         });
         ReviewOutcome {
-            changes: self.accepted,
+            changes,
             skipped,
             partial: self.original.truncated || self.missed,
             undo,

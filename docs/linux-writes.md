@@ -172,11 +172,28 @@ refused because committing it would overwrite the paragraph break. The batch
 stops there and earlier Corrections stay applied. Corrections that each fit
 inside one block still apply to a cross-block selection.
 
+For a [Rewrite](rewrite.md#preview-and-accept) across blocks, gram compares
+the whole passage with the preview before it sends the first edit.
+It refuses a different line count, a changed blank line or a change to a
+line with an embedded object. Before writing, gram checks each planned
+selection move against the original paragraph and inline text boundaries.
+If a later move is unsafe, the entire passage stays unchanged. Gram checks
+again before each edit in case the field changes during the batch.
+The editor keeps its paragraph breaks, including any extra
+line feed inside an empty block. One Undo reverses a confirmed Rewrite
+with the same checks. If the batch stops partway through, use the editor’s Undo.
+
 If only the outer editor reports a selection, Fix refuses the edit. This also
 applies when gram reads one active child because the editor contains a list.
 The private Chromium check verifies Fix and Undo with a caret or a selection
 inside a paragraph beside a list. It also checks that selecting only the break
 between paragraphs sends no edit.
+
+For Review Undo, Chromium and Electron receive one guarded batch with one
+edit per accepted step. Each edit stays inside its block. Skipped text,
+blank lines and formatting between edits stay out of the commits.
+If the batch stops, gram reports the [Undo outcome](#what-a-write-reports)
+and never retries the batch.
 
 Some editors report adjacent pieces of inline text as separate static text
 nodes with no children. Selecting another piece can reveal hidden punctuation

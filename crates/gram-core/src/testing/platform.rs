@@ -35,6 +35,8 @@ pub struct FakeField {
     pub is_password: bool,
     pub is_setup_practice: bool,
     pub can_catch_keys: bool,
+    /// The editor refuses edits through a paragraph break or an embedded object.
+    pub block_editor: bool,
     /// The most bytes `read` returns, as in Chromium (about 4000). A longer field gives
     /// its first bytes (never half a character) with `truncated` set.
     pub read_limit: Option<usize>,
@@ -62,6 +64,7 @@ impl FakeField {
             is_password: false,
             is_setup_practice: false,
             can_catch_keys: true,
+            block_editor: false,
             read_limit: None,
             unreachable: false,
             launcher_ready: None,
@@ -473,6 +476,14 @@ impl FakePlatformAdapter {
             return Err(PlatformError::Changed);
         }
         let replaced = request.updated_text()?;
+        if field.fixture.block_editor
+            && request
+                .edits
+                .iter()
+                .any(|edit| expected.text[edit.range.clone()].contains(['\n', '\u{fffc}']))
+        {
+            return Err(PlatformError::Unsupported);
+        }
         field
             .undo
             .push((field.fixture.text.clone(), field.fixture.selection.take()));
@@ -723,6 +734,12 @@ impl PlatformAdapter for FakePlatformAdapter {
             .get(&trigger)
             .cloned()
             .ok_or(PlatformError::Unavailable)
+    }
+
+    async fn review_undo_per_step(&self, field: &FieldId) -> bool {
+        self.state()
+            .field(field)
+            .is_ok_and(|fixture| fixture.block_editor)
     }
 
     fn undo_label(&self) -> String {
