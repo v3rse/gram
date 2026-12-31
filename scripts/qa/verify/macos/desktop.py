@@ -17,6 +17,10 @@ from scenarios import Failure, run_cases, expect
 FLAG = "--macos-isolated-session"
 
 
+class FocusLost(Blocked):
+    """The editor lost focus or changed identity after acquisition."""
+
+
 def console():
     uid = os.getuid()
     if (uid == 0 or uid != os.geteuid() or pwd.getpwuid(uid).pw_name != "gramqa"
@@ -93,6 +97,7 @@ class Driver:
         self.editor, self.app = editor, app
         self.data, self.trace, self.report = data, trace, report
         self.log = data.parents[1] / "Logs/gram/gram.log"
+        self.pending = b""
         self.window = None
         self.case = "focus"
         self.flow = None
@@ -100,20 +105,80 @@ class Driver:
     def begin(self, case):
         self.case = case
 
-    def state(self, **request):
-        if self.app.poll() is not None or self.editor.poll() is not None:
-            raise Blocked("Owned process exited.")
-        self.editor.stdin.write(json.dumps(request).encode() + b"\n")
-        self.editor.stdin.flush()
-        if not select.select([self.editor.stdout], [], [], 5)[0]:
-            raise Blocked("AppKit did not acquire or confirm focus.")
-        reply = json.loads(self.editor.stdout.readline())
+    def receive(self, seconds, timeout):
+        # Both startup messages can arrive in one read. A partial line must
+        # never turn the bounded wait into a blocking readline().
+        deadline = time.monotonic() + seconds
+        while b"\n" not in self.pending:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not select.select([self.editor.stdout], [], [], remaining)[0]:
+                raise Blocked(timeout)
+            chunk = self.editor.stdout.read1(4096)
+            if not chunk:
+                raise Blocked("AppKit editor exited before completing its reply.")
+            self.pending += chunk
+        line, self.pending = self.pending.split(b"\n", 1)
+        try:
+            reply = json.loads(line)
+        except ValueError:
+            raise Blocked("Invalid AppKit reply.")
+        if not isinstance(reply, dict):
+            raise Blocked("Invalid AppKit reply.")
+        if reply.get("blocked") == "Fixture focus lost.":
+            raise FocusLost(reply["blocked"])
         if "blocked" in reply:
             raise Blocked(reply["blocked"])
-        if (reply["pid"] != self.editor.pid or not reply["focused"] or reply["window"] <= 0
-                or self.window not in (None, reply["window"])):
-            raise Blocked("AppKit window identity or focus changed.")
-        self.window = reply["window"]
+        if self.app.poll() is not None:
+            raise Blocked("Private Gram daemon exited.")
+        if (type(reply.get("pid")) is not int or reply["pid"] != self.editor.pid
+                or type(reply.get("window")) is not int
+                or reply["window"] <= 0):
+            if self.window is not None:
+                raise FocusLost("AppKit window identity changed.")
+            raise Blocked("Invalid AppKit window identity.")
+        return reply
+
+    def start(self):
+        ready = self.receive(20, "AppKit window was not ready within 20 seconds.")
+        if ready.keys() != {"pid", "window", "ready"} or ready["ready"] is not True:
+            raise Blocked("Expected AppKit window readiness.")
+        self.report.event("focus", action="window-ready", window=ready["window"])
+        focused = self.receive(60, "AppKit did not acquire initial focus within 60 seconds.")
+        if (focused.keys() != {"pid", "window", "focused"} or focused["focused"] is not True
+                or focused["window"] != ready["window"]):
+            raise Blocked("Could not confirm initial focus on the same AppKit window.")
+        self.window = focused["window"]
+        self.report.event("focus", action="initial-focus", window=self.window)
+
+    def run(self):
+        self.start()
+        try:
+            run_cases(self, self.report)
+        except FocusLost as error:
+            self.report.record("focus", "fail", str(error))
+            raise
+
+    def state(self, **request):
+        if self.window is None:
+            raise Blocked("AppKit initial focus is unconfirmed.")
+        if self.app.poll() is not None:
+            raise Blocked("Private Gram daemon exited.")
+        # On exit, drain the helper's final guard failure before reporting EOF.
+        sent = False
+        if self.editor.poll() is None and not self.pending:
+            try:
+                self.editor.stdin.write(json.dumps(request).encode() + b"\n")
+                self.editor.stdin.flush()
+                sent = True
+            except BrokenPipeError:
+                pass
+        reply = self.receive(5, "AppKit response timed out after 5 seconds.")
+        if self.editor.poll() is not None:
+            raise Blocked("AppKit editor exited.")
+        if not sent:
+            raise Blocked("Unexpected AppKit reply without a request.")
+        if reply.get("focused") is not True or reply["window"] != self.window:
+            raise FocusLost("AppKit window identity or focus changed.")
         return reply
 
     def seed(self, text, start=None, length=0):
@@ -231,10 +296,4 @@ def verify(command, env, data, report):
                               "model choice, Practice and readiness manually.")
             with child([*helper, "editor", str(app.pid)], env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                        stderr=subprocess.DEVNULL) as editor:
-                driver = Driver(editor, app, data, trace, report)
-                try:
-                    run_cases(driver, report)
-                except Blocked as error:
-                    if "focus" in str(error).lower() and driver.window is not None:
-                        report.record("focus", "fail", str(error))
-                    raise
+                Driver(editor, app, data, trace, report).run()

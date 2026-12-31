@@ -56,8 +56,17 @@ python3 scripts/qa/verify/macos/run.py --build "$app" --output "$out" --model ba
 
 The driver locks the test console against concurrent runs. It checks the first launch marker and a focused window in the new Gram process.
 It restarts the daemon with the chosen tier in the temporary configuration. The helper owns one plain AppKit text view.
+
+After Welcome, watch the title bar of the Gram test editor. If it says `Click this title bar within 60 seconds`, click the title bar once.
+Leave the text area alone. Once the title says `Testing`, do not click or switch apps.
+The driver waits up to 20 seconds for a visible window. The full minute for initial focus starts when the helper reports that window.
+The driver sends no text or keys until the helper confirms focus in the same window.
+
 It sends Ctrl+Period, Ctrl+Shift+Period and Ctrl+Comma through the session only while the fixture has focus.
-It targets the editor process for Return, Shift+Return, Tab and Cmd+Z. Loss of focus stops input.
+It targets the editor process for Return, Shift+Return, Tab and Cmd+Z. Loss of focus stops input immediately. The helper never tries to regain focus.
+
+In `events.jsonl`, look for `window-ready` and then `initial-focus`. If the editor exits early or either step times out, the shortcut cases stay blocked.
+After initial focus, each request has a five-second reply limit. A missing reply stops the run without a retry.
 
 Compare `results.json` with the actions, selections, surface labels, write counts and text in `events.jsonl`.
 The [sample](../crates/gram-macos/src/write.rs) includes two paragraphs, a blank line and a curly apostrophe.

@@ -112,12 +112,13 @@ class Verification(unittest.TestCase):
         proc = Mock(pid=42, stdin=BytesIO())
         proc.poll.return_value = None
         driver = desktop.Driver(proc, proc, Path("/tmp/data/gram"), None, None)
+        driver.window = 1
         with patch("desktop.select.select", return_value=([1], [], [])):
             for change in (None, {"pid": 7}, {"window": 2}, {"focused": False},
                            {"blocked": "Fixture focus lost."}):
                 state = dict(pid=42, window=1, focused=True)
                 state.update(change or {})
-                proc.stdout = BytesIO(json.dumps(state).encode())
+                proc.stdout = BytesIO(json.dumps(state).encode() + b"\n")
                 if change:
                     with self.assertRaises(model.Blocked):
                         driver.state()

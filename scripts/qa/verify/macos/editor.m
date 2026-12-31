@@ -64,7 +64,7 @@ static BOOL gramCapturesKeys(void) {
 
 static NSWindow *window;
 static NSTextView *editor;
-static BOOL armed, lostFocus, leakedKey;
+static BOOL ready, armed, lostFocus, leakedKey;
 
 static BOOL focused(void) {
     return NSApp.active && window.keyWindow && window.visible &&
@@ -113,6 +113,13 @@ static void press(NSString *action) {
     }
 }
 
+static void sendReply(NSDictionary *state) {
+    NSData *reply = [NSJSONSerialization dataWithJSONObject:state options:0 error:nil];
+    fwrite(reply.bytes, 1, reply.length, stdout);
+    puts("");
+    fflush(stdout);
+}
+
 static void answer(void) {
     struct pollfd fd = {STDIN_FILENO, POLLIN, 0};
     if (poll(&fd, 1, 0) <= 0) return;
@@ -136,10 +143,7 @@ static void answer(void) {
     NSDictionary *state = @{@"pid": @(getpid()), @"window": @(window.windowNumber),
                             @"text": editor.string, @"leak": @(leakedKey), @"focused": @YES,
                             @"start": @(selection.location), @"length": @(selection.length)};
-    NSData *reply = [NSJSONSerialization dataWithJSONObject:state options:0 error:nil];
-    fwrite(reply.bytes, 1, reply.length, stdout);
-    puts("");
-    fflush(stdout);
+    sendReply(state);
 }
 
 int main(int argc, const char *argv[]) {
@@ -173,7 +177,7 @@ int main(int argc, const char *argv[]) {
         [NSApp finishLaunching];
         window = [[NSWindow alloc] initWithContentRect:NSMakeRect(120, 120, 680, 320)
             styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
-        window.title = @"Gram disposable AppKit fixture";
+        window.title = @"Gram test editor";
         editor = [[NSTextView alloc] initWithFrame:window.contentView.bounds];
         editor.richText = NO;
         editor.allowsUndo = NO;
@@ -192,9 +196,22 @@ int main(int argc, const char *argv[]) {
         [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidResignKeyNotification
             object:window queue:nil usingBlock:^(NSNotification *note) { if (armed) lostFocus = YES; }];
         [NSTimer scheduledTimerWithTimeInterval:0.02 repeats:YES block:^(NSTimer *timer) {
-            if (!armed && !focused()) return;
-            armed = YES;
-            if (!focused()) lostFocus = YES;
+            if (!armed) {
+                guardSession();
+                guardGram();
+                if (!ready) {
+                    if (!window.visible || window.windowNumber <= 0) return;
+                    window.title = @"Gram test editor: Click this title bar within 60 seconds";
+                    ready = YES;
+                    sendReply(@{@"pid": @(getpid()), @"window": @(window.windowNumber), @"ready": @YES});
+                }
+                if (!focused()) return;
+                armed = YES;
+                window.title = @"Gram test editor: Testing. Do not type or switch apps.";
+                guardEditor();
+                sendReply(@{@"pid": @(getpid()), @"window": @(window.windowNumber), @"focused": @YES});
+            }
+            if (lostFocus || !focused()) stop(@"Fixture focus lost.");
             answer();
         }];
         [NSApp run];
