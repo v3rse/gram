@@ -112,7 +112,18 @@ mod macos {
                 placement.map(|p| relative(p.capsule)),
                 card.map(relative),
             );
-            fits.push(card.is_some_and(|r| inside(r, window) && inside(r, geometry.work_area)));
+            let visible_caret = geometry
+                .caret
+                .zip(geometry.visible_bounds)
+                .is_some_and(|(caret, field)| inside(caret, field));
+            fits.push(
+                visible_caret
+                    && card.is_some_and(|r| {
+                        inside(r, window)
+                            && inside(r, geometry.work_area)
+                            && last.bounds.is_some_and(|glyph| r.y >= glyph.bottom())
+                    }),
+            );
         }
         assert_eq!(fits, [true, true], "Review must fit in both editors");
     }

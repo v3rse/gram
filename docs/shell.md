@@ -14,6 +14,9 @@ Linux uses Wayland layer-shell. On macOS, Rune uses `metal-backend` and a non-ac
 
 The orb sits halfway outside its anchor. Core keeps the orb and halo inside the work area and clear of the field. Orb-less capsules keep their original bounds. `SurfacePlacement::for_card` omits the orb if its 14 px margin leaves less than 188 px for Review or Rewrite. With a visible measured anchor, `SurfacePlacement::for_review` can extend right if the card clears that anchor vertically and fits the window and work area.
 
+On macOS, the adapter can [recover a first-line caret](macos-writes.md#app-identity-focus-and-location) from the previous character.
+Review still needs space above or below the anchor inside the visible window.
+
 `platform.rs` converts `OverlayPlacement::Rect` to the origin Rune expects.
 
 | Desktop | Origin | Notice without a window |

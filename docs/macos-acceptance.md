@@ -121,7 +121,8 @@ A zero-width caret can be valid. A missing caret rectangle appears as `null`.
 These measurements describe only the test editor. They cannot establish what Gram's Accessibility lookup returned or why placement failed.
 
 The separate `macos_geometry` test uses Gram's Accessibility adapter with a fresh 680 × 320 point text view for each passage.
-Compare the `Review short` and `Review long` lines. They use the same window-relative coordinates.
+Require both `Review short` and `Review long` lines. A skipped fixture proves neither case.
+They use the same window-relative coordinates. For the short input, the caret must be inside the field and the card below the first line.
 A missing `visible` rectangle means the field is outside the usable area. A missing `caret` means the adapter could not measure the insertion point.
 Compare `last` with `caret` to spot a misplaced anchor. Compare `capsule` and `card` with the usable area.
 This test measures placement only. The shortcut sequence and Undo still require the isolated driver.
