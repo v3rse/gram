@@ -16,6 +16,10 @@ fn main() {}
 mod fixture;
 
 #[cfg(target_os = "macos")]
+#[path = "fixture/review.rs"]
+mod review;
+
+#[cfg(target_os = "macos")]
 fn main() {
     macos::run();
 }
@@ -35,27 +39,93 @@ mod macos {
     };
     use gram_macos::MacPlatform;
     use objc2::MainThreadMarker;
-    use objc2_app_kit::NSApplication;
+    use objc2_app_kit::{NSApplication, NSWorkspace};
     use objc2_core_foundation::{CFRunLoop, kCFRunLoopDefaultMode};
 
     use crate::fixture::{build_ax_fixture, spawn_fixture_with, wait_for_fixture_focus};
 
-    /// Turn the main run loop until `receiver` has a value, so main-queue work can run.
-    fn wait_on_main<T>(receiver: &mpsc::Receiver<T>, limit: Duration) -> Option<T> {
+    /// Service AppKit events while waiting for a fixture switch or a worker reply.
+    fn wait_on_main<T>(limit: Duration, mut poll: impl FnMut() -> Option<T>) -> Option<T> {
         let deadline = Instant::now() + limit;
         while Instant::now() < deadline {
-            if let Ok(value) = receiver.try_recv() {
+            if let Some(value) = poll() {
                 return Some(value);
             }
             // SAFETY: `kCFRunLoopDefaultMode` is an immutable framework constant.
             let mode = unsafe { kCFRunLoopDefaultMode };
             CFRunLoop::run_in_mode(mode, 0.02, true);
         }
-        receiver.try_recv().ok()
+        poll()
     }
 
     fn inside(inner: ScreenRect, outer: ScreenRect) -> bool {
         inner.intersection(outer) == Some(inner)
+    }
+
+    // Measure both cases before asserting so one refusal cannot hide the control.
+    fn review_geometry(bin: &std::path::PathBuf, platform: &MacPlatform) {
+        use crate::review::{LONG, SHORT};
+        let mut fits = Vec::new();
+        for (case, text) in [("short", SHORT), ("long", LONG)] {
+            let selection = format!("{}:0", text.encode_utf16().count());
+            let (_editor, ready) = spawn_fixture_with(
+                bin,
+                &["--field", "review", "--text", text, "--select", &selection],
+            );
+            let pid: i32 = ready
+                .split_whitespace()
+                .find_map(|s| s.strip_prefix("pid="))
+                .unwrap()
+                .parse()
+                .unwrap();
+            // The previous and current editors have the same app name. Let
+            // NSWorkspace process activation before asking AX for the new field.
+            let workspace = NSWorkspace::sharedWorkspace();
+            let field = wait_on_main(Duration::from_secs(5), || {
+                if workspace.frontmostApplication()?.processIdentifier() != pid {
+                    return None;
+                }
+                let focus = block_on(platform.focus()).ok()??;
+                focus.field.filter(|field| {
+                    focus.app.id == "ax_fixture" && field.id.0.starts_with(&format!("ax:{pid}:"))
+                })
+            })
+            .expect("focused Review fixture process and NSTextView");
+            assert!(!field.is_password);
+            let (geometry, placement) =
+                block_on(platform.locate_surface(&field.id)).expect("locate the Review editor");
+            let window = geometry.window;
+            let relative = |r: ScreenRect| [r.x - window.x, r.y - window.y, r.width, r.height];
+            let card = placement.and_then(|p| p.review_rect());
+            let last = block_on(
+                platform.locate(&field.id, LocateTarget::Range(text.len() - 1..text.len())),
+            )
+            .expect("locate the final character");
+            println!(
+                "Review {case} (window-relative pt): window={:?} usable={:?} field={:?} visible={:?} caret={:?} last={:?} capsule={:?} card={:?}",
+                [window.width, window.height],
+                window.intersection(geometry.work_area).map(relative),
+                geometry.bounds.map(relative),
+                geometry.visible_bounds.map(relative),
+                geometry.caret.map(relative),
+                last.bounds.map(relative),
+                placement.map(|p| relative(p.capsule)),
+                card.map(relative),
+            );
+            let visible_caret = geometry
+                .caret
+                .zip(geometry.visible_bounds)
+                .is_some_and(|(caret, field)| inside(caret, field));
+            fits.push(
+                visible_caret
+                    && card.is_some_and(|r| {
+                        inside(r, window)
+                            && inside(r, geometry.work_area)
+                            && last.bounds.is_some_and(|glyph| r.y >= glyph.bottom())
+                    }),
+            );
+        }
+        assert_eq!(fits, [true, true], "Review must fit in both editors");
     }
 
     pub fn run() {
@@ -141,7 +211,7 @@ mod macos {
             thread::spawn(move || {
                 let _ = sender.send(block_on(worker.notice_anchor()));
             });
-            let (window, area) = wait_on_main(&receiver, Duration::from_secs(5))
+            let (window, area) = wait_on_main(Duration::from_secs(5), || receiver.try_recv().ok())
                 .expect("notice anchor answers")
                 .expect("notice anchor");
             println!(
@@ -219,6 +289,8 @@ mod macos {
             seen.contains(&Invalidation::Text),
             "expected a Text invalidation after typing, saw {seen:?}"
         );
+        drop(_fixture);
+        review_geometry(&bin, &platform);
         println!("test appkit_fixture_geometry_and_watch ... ok");
         println!("test result: ok. 1 passed; 0 failed; 0 ignored");
     }

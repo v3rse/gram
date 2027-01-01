@@ -233,7 +233,7 @@ pub(crate) fn locate<B: AxBackend>(
         }
     };
     let caret = if bounds.is_none() || wants_caret_for_bounds {
-        measure_caret(backend, element)?
+        measure_caret(backend, element, bounds)?
     } else {
         None
     };
@@ -261,6 +261,7 @@ pub(crate) fn locate<B: AxBackend>(
 fn measure_caret<B: AxBackend>(
     backend: &B,
     element: &B::Element,
+    field: Option<ScreenRect>,
 ) -> PlatformResult<Option<ScreenRect>> {
     let selection = match backend.selected_text_range(element) {
         AttrResult::Value(selection) => selection,
@@ -282,6 +283,23 @@ fn measure_caret<B: AxBackend>(
         AttrResult::Denied => Err(PlatformError::AccessDenied),
     };
     if let Some(caret) = measure(at, 0)?.and_then(|line| caret_at(line.x, line)) {
+        // AX can put a first-line insertion point immediately above the
+        // editor. Use the preceding glyph only when its right edge confirms
+        // the same insertion point on the top line, without guessing an offset.
+        if selection.length == 0
+            && at > 0
+            && let Some(field) = field
+            && caret.bottom() == field.y
+            && caret.right() <= field.right()
+            && let Some(previous) = measure(at - 1, 1)?.and_then(usable)
+            && previous.x >= field.x
+            && previous.right() == caret.x
+            && previous.y == field.y
+            && previous.height == caret.height
+            && previous.bottom() <= field.bottom()
+        {
+            return Ok(caret_at(previous.right(), previous));
+        }
         return Ok(Some(caret));
     }
     if let Some(next) = measure(at, 1)?.and_then(usable) {

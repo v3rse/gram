@@ -198,7 +198,13 @@ It reuses the temporary Fast installation and local-only app. Both paragraphs mu
 All desktop cases must report that the run lacks authorization. CI discards the private results.
 This check does not score model accuracy or exercise the desktop.
 
-The portable Review tests compare the same short control before and after the long Review. They cover refusal, exact edits and Undo.
+The portable Review tests compare the same short control before and after the long Review.
+In `core_replace`, one Core instance uses a simulated Accessibility backend for all three Reviews.
+The test checks the card position, opposite accept and skip sequences, exact edits and one Undo for each passage.
+Separate controls cover a missing or misplaced caret, a hidden field and a window too short for the card.
+On macOS, `macos_geometry` also asks the adapter to locate two fresh AppKit editors with the same inputs.
+The test logs window-relative rectangles for the visible field, caret, final character and proposed card.
+See the [Mac checklist](macos-acceptance.md#isolated-appkit-verification) for the limits of this check.
 
 The required `macos` job runs the workspace tests and checks signed bundles on Apple Silicon.
 It tests offline Practice in a temporary directory. Both disk images stay on the runner.

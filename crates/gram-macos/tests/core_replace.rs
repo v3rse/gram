@@ -2,6 +2,9 @@
 //! `MacAdapter`: Apply-and-undo, partial apply, changed-text refusal, undo refusal,
 //! undo partial/unverified notices, Review step-by-step, and `AXValue` fallback.
 
+#[path = "fixture/review.rs"]
+mod review;
+
 use std::{
     collections::HashMap,
     ops::Range,
@@ -24,6 +27,7 @@ use gram_core::{
 };
 use gram_macos::{
     adapter::{AttrResult, AxBackend, EditorKey, MacAdapter, RunningApp, Utf16Range},
+    geometry::{AppKitScreen, Displays, Measured},
     hotkey_policy, offsets,
     pasteboard::{Item, Pasteboard},
 };
@@ -44,6 +48,8 @@ struct State {
     frontmost: RunningApp,
     focused: Option<u64>,
     nodes: HashMap<u64, Node>,
+    editor: Option<Measured>,
+    previous: AttrResult<ScreenRect>,
     report_bounds: bool,
     block_gap: bool,
     selected_text_calls: usize,
@@ -112,6 +118,8 @@ impl HarnessBackend {
             frontmost: app,
             focused: Some(3),
             nodes,
+            editor: None,
+            previous: AttrResult::Missing,
             report_bounds: false,
             block_gap: false,
             selected_text_calls: 0,
@@ -295,8 +303,46 @@ impl AxBackend for HarnessBackend {
         AttrResult::Value(value[bytes].into())
     }
 
+    fn frame(&self, element: &u64) -> AttrResult<ScreenRect> {
+        let Some(editor) = self.state().editor else {
+            return AttrResult::Missing;
+        };
+        match element {
+            2 => AttrResult::Value(editor.window),
+            3 => editor.bounds.map_or(AttrResult::Missing, AttrResult::Value),
+            _ => AttrResult::Missing,
+        }
+    }
+
+    fn window(&self, _: &u64) -> AttrResult<u64> {
+        AttrResult::Value(2)
+    }
+
+    fn displays(&self) -> Option<Displays> {
+        Displays::from_appkit(
+            &[AppKitScreen {
+                frame: [0., 0., 1440., 900.],
+                visible_frame: [0., 60., 1440., 810.],
+            }],
+            Some(0),
+        )
+    }
+
     fn bounds_for_range(&self, element: &u64, range: Utf16Range) -> AttrResult<ScreenRect> {
         let state = self.state();
+        if let Some(editor) = state.editor {
+            let Some((start, len)) = state.nodes[element].selection else {
+                return AttrResult::Missing;
+            };
+            let at = start + len;
+            return match (range.location, range.length) {
+                (pos, 0) if pos == at => {
+                    editor.caret.map_or(AttrResult::Missing, AttrResult::Value)
+                }
+                (pos, 1) if pos + 1 == at => state.previous.clone(),
+                _ => AttrResult::Missing,
+            };
+        }
         if !state.report_bounds {
             return AttrResult::Missing;
         }
@@ -454,7 +500,10 @@ impl PlatformAdapter for CoreHarness {
         self.adapter.field_identity(field)
     }
 
-    async fn locate(&self, _: &FieldId, _: LocateTarget) -> PlatformResult<FieldGeometry> {
+    async fn locate(&self, field: &FieldId, target: LocateTarget) -> PlatformResult<FieldGeometry> {
+        if self.backend.state().editor.is_some() {
+            return self.adapter.locate(field, target);
+        }
         let rect = ScreenRect {
             x: 0.0,
             y: 0.0,
@@ -1229,6 +1278,219 @@ fn core_apply_and_undo_work_over_ax_value_fallback() {
             ..
         } if changes.len() == 2
     )));
+}
+
+fn rect(x: f64, y: f64, width: f64, height: f64) -> ScreenRect {
+    ScreenRect {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
+fn review_editor(title: f64, x: f64, y: f64) -> Measured {
+    let window = ScreenRect::from_appkit(900., [120., 120., 680., title + 320.]);
+    Measured {
+        window,
+        bounds: Some(rect(window.x, window.y + title, 680., 320.)),
+        caret: Some(rect(window.x + x, window.y + y, 0., 14.)),
+    }
+}
+
+#[test]
+fn short_review_before_and_after_long_uses_current_caret_and_undo() {
+    // The isolated driver measured these insertion points in AppKit.
+    review_sequence(
+        review_editor(32., 184.854, 32.),
+        review_editor(32., 221.129, 60.),
+        28.,
+    );
+
+    // macos_geometry measured these AX empty ranges one line higher.
+    // Only the short caret is outside the field. The long one stays as reported.
+    review_sequence(
+        review_editor(28., 184.853515625, 14.),
+        review_editor(28., 221.12890625, 42.),
+        14.,
+    );
+}
+
+fn review_sequence(control: Measured, passage: Measured, displacement: f64) {
+    use review::{LONG, SHORT};
+    struct Steps;
+    impl gram_core::Corrector for Steps {
+        fn correct<'a>(&'a self, text: &'a str) -> gram_core::CorrectionStream<'a> {
+            let steps = match text {
+                SHORT => [("was", "were"), ("teh", "the")],
+                LONG => [("Teh", "The"), ("allday", "all day.")],
+                _ => panic!("unexpected Review input"),
+            };
+            stream::iter(steps.map(|(from, to)| Ok(Correction::new(word(text, from), to)))).boxed()
+        }
+    }
+    let backend = HarnessBackend::new("AXTextArea", SHORT, None);
+    let harness = CoreHarness {
+        adapter: MacAdapter::new(backend.clone()),
+        backend: backend.clone(),
+    };
+    let mut core = Core::new(harness, Steps, FakeClock::default());
+    let (commands, inbox) = mpsc::unbounded();
+    let drawn = Mutex::new(None);
+    let mut run = pin!(core.run(inbox, |state| {
+        if let SurfaceState::Review { card, .. } = state {
+            commands
+                .unbounded_send(Command::SurfaceDrawn(card.frame))
+                .unwrap();
+            *drawn.lock().unwrap() = Some((card.index, card.rect));
+        }
+    }));
+    let mut positions = Vec::new();
+    for text in [SHORT, LONG, SHORT] {
+        let short = text == SHORT;
+        let editor = if short { control } else { passage };
+        {
+            let mut state = backend.state();
+            state.editor = Some(editor);
+            let field = editor.bounds.unwrap();
+            state.previous = AttrResult::Value(if short {
+                rect(field.x + 181.51953125, field.y, 3.333984375, 14.)
+            } else {
+                rect(field.x + 215.12890625, field.y + 28., 6., 14.)
+            });
+            let field = state.nodes.get_mut(&3).unwrap();
+            field.value = text.into();
+            field.selection = Some((offsets::utf16_len(text) as isize, 0));
+        }
+        commands
+            .unbounded_send(Command::Trigger(Trigger::Review))
+            .unwrap();
+        assert!(run.as_mut().now_or_never().is_none());
+        let (index, rect) = drawn.lock().unwrap().take().expect("first Review card");
+        assert_eq!(index, 0);
+        assert!(rect.y >= editor.caret.unwrap().bottom());
+        positions.push(rect.y);
+        assert_eq!(rect.intersection(editor.window), Some(rect));
+        assert_eq!(backend.text(), text);
+        let expected = if short {
+            "We were waiting. Fix teh quick fox.".into()
+        } else {
+            LONG.replace("allday", "all day.")
+        };
+        let (first, second) = if short {
+            (CaughtKey::Enter, CaughtKey::ShiftEnter)
+        } else {
+            (CaughtKey::ShiftEnter, CaughtKey::Enter)
+        };
+        backend.send_key(first);
+        assert!(run.as_mut().now_or_never().is_none());
+        assert_eq!(drawn.lock().unwrap().take(), Some((1, rect)));
+        assert_eq!(backend.text(), if short { &expected } else { text });
+
+        backend.send_key(second);
+        assert!(run.as_mut().now_or_never().is_none());
+        assert_eq!(backend.text(), expected);
+        assert_eq!(backend.state().keys, [CaughtKey::Undo, CaughtKey::Escape]);
+        backend.send_key(CaughtKey::Undo);
+        assert!(run.as_mut().now_or_never().is_none());
+        assert_eq!(backend.text(), text);
+    }
+    assert_eq!(positions[1] - positions[0], displacement);
+    assert_eq!(positions[2], positions[0]);
+}
+
+#[test]
+fn recover_only_a_caret_corroborated_by_the_previous_character() {
+    let editor = review_editor(28., 185., 14.);
+    let caret = editor.caret.unwrap();
+    let raw = ScreenRect { width: 1., ..caret };
+    let previous = rect(caret.x - 4., caret.bottom(), 4., 14.);
+    let recovered = rect(caret.x, previous.y, 1., 14.);
+    let locate = |editor: Measured, glyph, selection| {
+        let backend = HarnessBackend::new("AXTextArea", "abc", Some(selection));
+        backend.state().editor = Some(editor);
+        backend.state().previous = glyph;
+        let adapter = MacAdapter::new(backend.clone());
+        let field = adapter.focus().unwrap().unwrap().field.unwrap();
+        let result = adapter.locate(&field.id, LocateTarget::Field);
+        assert_eq!(backend.state().value_reads, 0);
+        result.map(|geometry| geometry.caret.unwrap())
+    };
+    let at_end = (3, 0);
+    assert_eq!(
+        locate(editor, AttrResult::Value(previous), at_end),
+        Ok(recovered)
+    );
+    assert_eq!(
+        locate(editor, AttrResult::Denied, at_end),
+        Err(PlatformError::AccessDenied)
+    );
+    assert_eq!(locate(editor, AttrResult::Denied, (2, 1)), Ok(raw));
+    assert_eq!(locate(editor, AttrResult::Denied, (0, 0)), Ok(raw));
+    let (x, y) = (previous.x, previous.y);
+    for glyph in [
+        AttrResult::Missing,
+        AttrResult::Value(rect(x - 1., y, 4., 14.)),
+        AttrResult::Value(rect(x, y + 1., 4., 14.)),
+        AttrResult::Value(rect(x, y, 4., 7.)),
+    ] {
+        assert_eq!(locate(editor, glyph, at_end), Ok(raw));
+    }
+    // A valid in-field position or a scrolled-off line needs no extra AX query.
+    for y in [previous.y, caret.y - caret.height] {
+        let measured = Measured {
+            caret: Some(ScreenRect { y, ..caret }),
+            ..editor
+        };
+        assert_eq!(
+            locate(measured, AttrResult::Denied, at_end),
+            Ok(ScreenRect { y, ..raw })
+        );
+    }
+}
+
+#[test]
+fn review_refuses_without_a_visible_anchor_or_enough_space() {
+    let editor = review_editor(32., 184.854, 32.);
+    let mut hidden = editor;
+    hidden.bounds.as_mut().unwrap().y = editor.window.bottom();
+    let mut cramped = editor;
+    cramped.window.height = 120.;
+    let mut missing = editor;
+    missing.caret = None;
+    for measured in [review_editor(32., 184.854, 0.), missing, hidden, cramped] {
+        let backend = HarnessBackend::new(
+            "AXTextArea",
+            review::SHORT,
+            Some((offsets::utf16_len(review::SHORT) as isize, 0)),
+        );
+        backend.state().editor = Some(measured);
+        let harness = CoreHarness {
+            adapter: MacAdapter::new(backend.clone()),
+            backend: backend.clone(),
+        };
+        let mut core = Core::new(harness, FakeCorrector::new([]), FakeClock::default());
+        let (commands, inbox) = mpsc::unbounded();
+        let mut states = Vec::new();
+        {
+            let mut run = pin!(core.run(inbox, |state| states.push(state)));
+            commands
+                .unbounded_send(Command::Trigger(Trigger::Review))
+                .unwrap();
+            assert!(run.as_mut().now_or_never().is_none());
+        }
+        assert!(matches!(
+            states.last(),
+            Some(SurfaceState::Notice {
+                notice: Notice::NoReviewCard,
+                ..
+            })
+        ));
+        assert!(backend.state().keys.is_empty());
+        assert_eq!(backend.state().value_reads, 0);
+        assert_eq!(backend.state().selected_text_calls, 0);
+        assert_eq!(backend.text(), review::SHORT);
+    }
 }
 
 #[test]

@@ -3,7 +3,7 @@
 //!
 //! Usage (on macOS):
 //!   cargo run -p gram-macos --example ax_fixture -- \
-//!     --field plain|secure|textarea|readonly \
+//!     --field plain|secure|textarea|review|readonly \
 //!     [--text "initial text"] \
 //!     [--select <utf16_start>:<utf16_len>] \
 //!     [--screen <index into NSScreen.screens>]
@@ -44,6 +44,7 @@ mod macos {
         Plain,
         Secure,
         TextArea,
+        Review,
         ReadOnly,
     }
 
@@ -71,6 +72,7 @@ mod macos {
                         "plain" => FieldKind::Plain,
                         "secure" => FieldKind::Secure,
                         "textarea" => FieldKind::TextArea,
+                        "review" => FieldKind::Review,
                         "readonly" => FieldKind::ReadOnly,
                         other => {
                             eprintln!("unknown --field: {other}");
@@ -136,7 +138,13 @@ mod macos {
         app.finishLaunching();
 
         let screens = NSScreen::screens(mtm);
-        let window_size = NSSize::new(420.0, 260.0);
+        // Match the isolated Review editor in scripts/qa/verify/macos/editor.m.
+        let review = args.field == FieldKind::Review;
+        let window_size = if review {
+            NSSize::new(680.0, 320.0)
+        } else {
+            NSSize::new(420.0, 260.0)
+        };
         // AppKit coordinates grow up from the primary screen's bottom left.
         let origin = match args.screen.filter(|index| *index < screens.len()) {
             Some(index) => {
@@ -149,8 +157,11 @@ mod macos {
             None => NSPoint::new(120.0, 120.0),
         };
         let window_rect = NSRect::new(origin, window_size);
-        let style =
-            NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::Resizable;
+        let style = if review {
+            NSWindowStyleMask::Titled
+        } else {
+            NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::Resizable
+        };
         // SAFETY: Called on the main thread (`mtm`) with valid frame, style mask, and
         // `NSBackingStoreType::Buffered` on a freshly allocated `NSWindow`.
         let window = unsafe {
@@ -193,8 +204,18 @@ mod macos {
 
         let textarea = NSTextView::initWithFrame(
             mtm.alloc(),
-            NSRect::new(NSPoint::new(20.0, 20.0), NSSize::new(380.0, 88.0)),
+            if review {
+                content.bounds()
+            } else {
+                NSRect::new(NSPoint::new(20.0, 20.0), NSSize::new(380.0, 88.0))
+            },
         );
+        if review {
+            textarea.setRichText(false);
+            textarea.setAllowsUndo(false);
+            textarea.setAutomaticSpellingCorrectionEnabled(false);
+            textarea.setAutomaticQuoteSubstitutionEnabled(false);
+        }
         textarea.setEditable(true);
         textarea.setSelectable(true);
 
@@ -203,16 +224,18 @@ mod macos {
             FieldKind::Plain => plain.setStringValue(&initial),
             FieldKind::Secure => secure.setStringValue(&initial),
             FieldKind::ReadOnly => readonly.setStringValue(&initial),
-            FieldKind::TextArea => textarea.setString(&initial),
+            FieldKind::TextArea | FieldKind::Review => textarea.setString(&initial),
         }
 
         let plain_view: &NSView = &plain;
         let secure_view: &NSView = &secure;
         let readonly_view: &NSView = &readonly;
         let textarea_view: &NSView = &textarea;
-        content.addSubview(plain_view);
-        content.addSubview(secure_view);
-        content.addSubview(readonly_view);
+        if !review {
+            content.addSubview(plain_view);
+            content.addSubview(secure_view);
+            content.addSubview(readonly_view);
+        }
         content.addSubview(textarea_view);
 
         window.makeKeyAndOrderFront(None);
@@ -236,7 +259,7 @@ mod macos {
             FieldKind::ReadOnly => {
                 let _ = window.makeFirstResponder(Some(&readonly));
             }
-            FieldKind::TextArea => {
+            FieldKind::TextArea | FieldKind::Review => {
                 let _ = window.makeFirstResponder(Some(&textarea));
                 if let Some((start, len)) = args.selection {
                     textarea.setSelectedRange(NSRange::new(start, len));

@@ -22,6 +22,11 @@ After the Blocklist check, verify the approved app and Secure Event Input before
 
 `locate` applies the same guards. Measure the field with `AXPosition` and `AXSize`, the window with `AXWindow` or the window server, and the caret with `AXBoundsForRange`. Recheck focus afterward. `notice_anchor` uses only the window server. See [geometry and focus watch](adr/0006-macos-platform-adapter.md#geometry-and-focus-watch).
 
+In a tall editor, Accessibility can put an insertion point just above the first line.
+If its bottom touches the field's top edge, gram asks for the previous character's rectangle.
+Gram uses that character's right edge only when the character starts at the field's top and matches the caret's x position and height.
+This lookup reads no text. It leaves selections and in-field carets alone.
+
 `gram-ax-watch` creates, uses and releases each `AXObserver` on its own `CFRunLoop`. The last stream closing stops that thread. `WatchHub` rejects old observer generations and background text changes. It tracks `AXFocusedUIElementChanged`, `AXFocusedWindowChanged` and `AXValueChanged`. A verified `focus()` repairs the tracked element only if no intervening focus event arrived.
 
 `keytap.rs` limits `CGEventTap` to requested keys in the focused editor process. A worker verifies focus metadata. The tap uses cached focus, frontmost process, secure input and deadline. It never waits on Accessibility. After a write it can catch Cmd+Z once. See [the capture rules](adr/0014-macos-card-key-capture.md).
