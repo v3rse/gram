@@ -61,7 +61,7 @@ use crate::{
     chromium::{CommitField, CommitRequest, Delivery, FieldPosition, Route},
     events::FocusTracker,
     hyprland::{Hyprland, Window},
-    write::{GuardedField, TextOffsets},
+    write::{GuardedField, LineMode, TextOffsets},
 };
 
 /// The version the running fcitx5 add-on reports, or `None` when it is not loaded.
@@ -893,8 +893,8 @@ impl GuardedField for LiveField<'_> {
         self.editable.offsets
     }
 
-    fn multiline(&self) -> bool {
-        self.editable.multiline
+    fn line_mode(&self) -> LineMode {
+        self.editable.line_mode
     }
 
     async fn verify(&self) -> PlatformResult<()> {

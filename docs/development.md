@@ -119,6 +119,10 @@ For the Review Undo regression tests, use `cargo test --locked -p gram-core --te
 The fake editor refuses replacements across paragraph breaks and embedded objects.
 The tests cover skipped steps, length changes, focus changes, newer typing and interrupted batches without a model or desktop.
 
+For Gecko batch Undo, run `cargo test --locked -p gram-linux gecko` in the same isolated environment.
+The tests cover multiline editor flags, unchanged blank lines, and the caret after a single write.
+In the [private shortcut check](acceptance-checklist.md#private-linux-shortcut-checks), compare the field before Fix and after one captured Undo.
+
 Run only the Rewrite evaluation tests with `cargo test -p gram --example rewrite_eval --locked --offline`.
 On Linux, replace the test command in the isolated block above. The tests use a fake provider and synthetic passages.
 See the [Rewrite evaluation guide](rewrite-evaluation.md) for running and rating a baseline.
