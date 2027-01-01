@@ -149,7 +149,9 @@ python3 -B scripts/fixtures/test-release-linux.py
 actionlint
 ```
 
-Use Python 3.11 or later for the offline release fixtures.
+Use Python 3.11 or later for the offline release fixtures. The Mac fixture also needs OpenSSL 3 or later on `PATH`.
+It converts a synthetic PKCS#12 archive and simulates signing, notarization, Gatekeeper and upload failures.
+It needs no Apple account or keychain.
 
 New CI runs cancel earlier first attempts for the same pull request. Pushes
 to `main`, release workflows, and reruns use separate groups.
@@ -268,6 +270,9 @@ To test launch and permission after a rebuild, use a disposable Mac account.
 ### Private tester disk image on Apple Silicon
 
 Follow the [private install and offline TextEdit test](macos-acceptance.md#private-tester-disk-image-on-apple-silicon). For a release, follow [Retain a private macOS beta](updates.md#retain-a-private-macos-beta).
+Only the protected tag job uses `mac-dev.sh --stage-release` to prepare an unsigned Local-only app for Developer ID signing.
+After notarization, `check-macos-assets.sh --release-image` mounts the stapled DMG without rebuilding it.
+Manual runs on `main` retain an ad-hoc build on a separate development draft.
 
 ### macOS Setup and reset checks
 

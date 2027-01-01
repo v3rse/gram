@@ -238,7 +238,8 @@ Trace [the Linux workflow](../../.github/workflows/release.yml) through [draft s
 
 The signed `gram-release-v2` manifest binds the version, target and archive digest.
 [The updater](../../crates/gram-core/src/update.rs) makes sure that the signature and contents match before installation.
-[The separate Mac workflow](../../.github/workflows/release-macos.yml) keeps an unsigned disk image in the existing draft. The app inside uses an ad-hoc signature.
+[The separate Mac workflow](../../.github/workflows/release-macos.yml) keeps the signed and notarized disk image on the beta draft for approved version tags.
+Manual builds on `main` use ad-hoc signing and a separate development draft.
 
 Run these fixtures without a tag or release credentials. Leave tags and publication to the [maintainer procedure](../updates.md#release-procedure).
 

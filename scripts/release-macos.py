@@ -1,4 +1,4 @@
-"""Retain the tested image on an existing private beta draft. Never create a release."""
+"""Retain the tested image on an existing private draft. Never create a release."""
 
 import hashlib
 from http.client import HTTPSConnection
@@ -51,13 +51,14 @@ def request(token, path, file=None):
         conn.close()
 
 
-def matches(item, version):
+def matches(item, version, development=False):
     tag = item["tag_name"]
+    title = "macOS development" if development else "beta for Linux and macOS"
     return (
         item["draft"] is True and item["prerelease"] is True and item["published_at"] is None
         and item["target_commitish"] == "main"
-        and item["name"] == f"Gram {version} beta for Linux and macOS"
-        and (tag == f"v{version}" or re.fullmatch(r"untagged-[a-zA-Z0-9_-]+", tag or ""))
+        and item["name"] == f"Gram {version} {title}"
+        and ((not development and tag == f"v{version}") or re.fullmatch(r"untagged-[a-zA-Z0-9_-]+", tag or ""))
     )
 
 
@@ -92,6 +93,9 @@ def upload(env, version, directory, api):
     checksum = dmg.with_suffix(".dmg.sha256")
     proof = dmg.with_suffix(".dmg.provenance.json")
     sha256 = digest(dmg)
+    development = env["GITHUB_EVENT_NAME"] == "workflow_dispatch"
+    if not development and sha256 != env.get("GRAM_STAPLED_SHA256"):
+        raise SystemExit("Missing or changed stapled disk image.")
     checksum.write_text(f"{sha256}  {dmg.name}\n")
     proof.write_text(json.dumps({
         "repository": REPO, "sha": env["GITHUB_SHA"], "ref": env["GITHUB_REF"],
@@ -105,8 +109,8 @@ def upload(env, version, directory, api):
     pending = {checksum.name, proof.name, dmg.name}
     for file in (checksum, proof, dmg):
         item = api(path)
-        if item["id"] != release_id or not matches(item, version):
-            raise SystemExit("The selected release is not the expected unpublished beta draft.")
+        if item["id"] != release_id or not matches(item, version, development):
+            raise SystemExit("The selected release is not the expected unpublished draft.")
         if pending.intersection(asset["name"] for asset in item["assets"]):
             raise SystemExit("A macOS file already exists. Inspect the draft before retrying.")
         expected = sha256 if file == dmg else digest(file)

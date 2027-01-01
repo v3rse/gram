@@ -7,9 +7,20 @@ cd "$repo"
 check=offline_practice_and_bundle_doctor
 bundle_args=()
 build_dmg=0
+release_image=0
 dmg_out=
 while [ "$#" -gt 0 ]; do
     case "$1" in
+        --release-image)
+            if [ "$#" -ne 2 ] || [ -z "$2" ] || [ -z "${GRAM_EXPECTED_VERSION:-}" ]; then
+                printf 'check-macos-assets: expected a final image path and GRAM_EXPECTED_VERSION.\n' >&2
+                exit 1
+            fi
+            release_image=1
+            build_dmg=1
+            dmg_out=$2
+            shift 2
+            ;;
         --rewrite)
             check=rewrite_with_bundled_supervisor
             shift
@@ -37,7 +48,8 @@ while [ "$#" -gt 0 ]; do
             ;;
         -h|--help)
             printf '%s\n' 'Usage: scripts/check-macos-assets.sh [--rewrite] [--dmg] [mac-dev.sh options except --out]' \
-                '  --dmg  Run from a temporary read-only disk image. --dmg-out <path> keeps the image.'
+                '  --dmg  Run from a temporary read-only disk image. --dmg-out <path> keeps the image.' \
+                '  --release-image <path>  Check the existing stapled image on a release tag.'
             exit 0
             ;;
         *)
@@ -67,12 +79,16 @@ export XDG_CACHE_HOME="$scratch/cache"
 export TMPDIR="$scratch/tmp"
 mkdir -p "$TMPDIR"
 
-if [ "$build_dmg" -eq 1 ]; then
-    dmg_out=${dmg_out:-$scratch/gram-arm64.dmg}
-    bundle_args+=(--dmg-out "$dmg_out")
+if [ "$release_image" -eq 1 ]; then
+    scripts/hdiutil-retry.sh verify "$dmg_out"
+else
+    if [ "$build_dmg" -eq 1 ]; then
+        dmg_out=${dmg_out:-$scratch/gram-arm64.dmg}
+        bundle_args+=(--dmg-out "$dmg_out")
+    fi
+    bundle_args+=(--out "$scratch")
+    scripts/mac-dev.sh "${bundle_args[@]}"
 fi
-bundle_args+=(--out "$scratch")
-scripts/mac-dev.sh "${bundle_args[@]}"
 if [ "$check" = rewrite_with_bundled_supervisor ]; then
     cargo test --locked -p gram --test local_real -- --ignored --exact real_download
 fi
@@ -85,7 +101,11 @@ if [ "$build_dmg" -eq 1 ]; then
     scripts/hdiutil-retry.sh attach "$dmg_out" -nobrowse -readonly -mountpoint "$mount_dir"
     mounted=1
     GRAM_MACOS_APP="$mount_dir/gram.app"
-    codesign --verify --deep --strict --verbose=2 "$GRAM_MACOS_APP"
+    if [ "$release_image" -eq 1 ]; then
+        python3 -I scripts/sign-macos.py verify-app "$GRAM_MACOS_APP"
+    else
+        codesign --verify --deep --strict --verbose=2 "$GRAM_MACOS_APP"
+    fi
     binary="$GRAM_MACOS_APP/Contents/MacOS/gram"
     test "$("$binary" target)" = aarch64-apple-darwin
     if [ -n "${GRAM_EXPECTED_VERSION:-}" ] && [ "$("$binary" version)" != "$GRAM_EXPECTED_VERSION" ]; then

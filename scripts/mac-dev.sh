@@ -29,6 +29,7 @@ Build, package, and sign gram.app on Apple Silicon macOS.
 
 Options:
   --release           Build with `cargo build --locked --release -p gram --features local-only` (default: debug)
+  --stage-release     CI only. Stage an unsigned release app for the separate Developer ID step
   --binary <path>     Package an existing `gram` binary instead of running cargo build
   --out <dir>         Output directory (default: target/macos-dev)
   --identity <id>     Code-signing identity name or 40-char SHA-1 (overrides auto-selection)
@@ -44,6 +45,7 @@ EOF
 
 repo=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 release=0
+stage_release=0
 binary=
 out=
 explicit_id=${GRAM_MACOS_SIGN_IDENTITY:-}
@@ -53,6 +55,11 @@ dmg_out=
 
 while [ $# -gt 0 ]; do
     case $1 in
+        --stage-release)
+            release=1
+            stage_release=1
+            shift
+            ;;
         --release)
             release=1
             shift
@@ -261,7 +268,11 @@ EOF
     printf '%s\n' "$sha"
 }
 
-if [ "$ad_hoc" -eq 1 ]; then
+if [ "$stage_release" -eq 1 ]; then
+    [ "$version" = "${GRAM_EXPECTED_VERSION:-}" ] || die "Release version differs from the tag."
+    [ "$ad_hoc" = 0 ] && [ "$build_dmg" = 0 ] && [ -z "$explicit_id" ] \
+        || die "--stage-release cannot sign or create an image."
+elif [ "$ad_hoc" -eq 1 ]; then
     sign_id="-"
     printf 'mac-dev: using ad-hoc signing (CI only; Accessibility grants will not survive rebuilds)\n'
 elif [ -n "$explicit_id" ]; then
@@ -332,6 +343,12 @@ chmod 755 "$staging/Contents/MacOS/gram"
 cp "$tmp/gram.icns" "$staging/Contents/Resources/gram.icns"
 cp "$repo/NOTICE" "$repo/LICENSE" "$staging/Contents/Resources/"
 xattr -cr "$staging"
+
+if [ "$stage_release" -eq 1 ]; then
+    [ ! -e "$app_dir" ] || die "Release staging requires a fresh directory."
+    mv "$staging" "$app_dir"
+    exit 0
+fi
 
 codesign --force --sign "$sign_id" "$staging"
 codesign --verify --deep --strict --verbose=2 "$staging"
